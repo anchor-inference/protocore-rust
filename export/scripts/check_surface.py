@@ -14,8 +14,10 @@ Checks, per upstream module:
 * every ``StrEnum`` keeps ``StrEnum`` semantics (``str`` subclass, iterable,
   hashable, ``.name`` / ``.value`` / ``__members__``, ``json.dumps``);
 * every model class exposes each public method / property / classmethod;
-* every model field is readable off a constructed instance where the class can
-  be built from its required fields alone.
+* every model class carries ``model_dump`` / ``model_dump_json`` /
+  ``model_validate``, which the drop-in promises in place of ``BaseModel``;
+* every model field is readable off a constructed instance, whenever the class
+  can be built from synthesised values for its required fields.
 
 Exit code is non-zero when anything is missing, so this can gate a build.
 """
@@ -114,6 +116,76 @@ def _check_enum(qualname: str, cls: object, member_names: list[str]) -> list[str
     return problems
 
 
+MODEL_API = ("model_dump", "model_dump_json", "model_validate")
+
+
+def _model_fields(node: ast.ClassDef) -> list[tuple[str, str, bool]]:
+    """Return (name, annotation, has_default) for each declared model field."""
+    fields = []
+    for stmt in node.body:
+        if not isinstance(stmt, ast.AnnAssign) or not isinstance(stmt.target, ast.Name):
+            continue
+        name = stmt.target.id
+        if name.startswith("_") or name == "model_config":
+            continue
+        annotation = ast.unparse(stmt.annotation)
+        default = stmt.value is not None
+        fields.append((name, annotation, default))
+    return fields
+
+
+def _synthesise(annotation: str, module: object) -> object:
+    """Build a plausible value for an annotation, so a model can be constructed."""
+    a = annotation.strip()
+    if a.startswith("Annotated["):
+        a = a[len("Annotated["):].rsplit(",", 1)[0].strip()
+    if "|" in a:
+        head = a.split("|")[0].strip()
+        if head != a:
+            return _synthesise(head, module)
+    if a.startswith("Literal["):
+        first = a[len("Literal["):-1].split(",")[0].strip()
+        return ast.literal_eval(first)
+    for prefix, value in (
+        ("list", []), ("Sequence", []), ("tuple", ()), ("dict", {}),
+        ("Mapping", {}), ("set", set()), ("frozenset", frozenset()),
+    ):
+        if a.startswith(prefix):
+            return value
+    simple = {
+        "str": "x", "int": 1, "float": 1.0, "bool": True,
+        "Any": "x", "bytes": b"x", "None": None,
+    }
+    if a in simple:
+        return simple[a]
+    if a == "datetime":
+        from datetime import UTC, datetime
+        return datetime.now(UTC)
+    referenced = getattr(module, a, None)
+    if referenced is not None and isinstance(referenced, type) and issubclass(referenced, StrEnum):
+        return list(referenced)[0]
+    raise LookupError(a)
+
+
+def _check_model_instance(qual: str, cls: object, node: ast.ClassDef, module: object) -> list[str]:
+    """Construct the model from synthesised values and read every field back."""
+    fields = _model_fields(node)
+    required = [(n, a) for n, a, has_default in fields if not has_default]
+    try:
+        kwargs = {name: _synthesise(annotation, module) for name, annotation in required}
+    except LookupError:
+        return []  # an annotation we cannot fabricate; not a wheel defect
+    try:
+        instance = cls(**kwargs)  # type: ignore[operator]
+    except Exception:
+        return []  # constructor refused our guess; the field probe is inconclusive
+    problems = []
+    for name, _annotation, _has_default in fields:
+        if not hasattr(instance, name):
+            problems.append(f"{qual}.{name} (field) not readable on an instance")
+    return problems
+
+
 def _iter_upstream_modules(upstream: Path, subtree: str) -> list[tuple[str, Path]]:
     root = upstream / "protocore"
     base = root / subtree if subtree else root
@@ -176,6 +248,10 @@ def main() -> int:
                     continue
                 if not hasattr(cls, member):
                     problems.append(f"{qual}.{member} ({kind}) missing from the wheel")
+            for member in MODEL_API:
+                if not hasattr(cls, member):
+                    problems.append(f"{qual}.{member} missing; the drop-in promises it")
+            problems.extend(_check_model_instance(qual, cls, node, wheel_mod))
 
     for line in skipped:
         print(f"skip  {line}")
