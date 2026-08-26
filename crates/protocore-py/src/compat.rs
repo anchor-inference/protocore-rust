@@ -312,29 +312,48 @@ pub fn forbid_unknown_value_keys(py: Python<'_>, title: &str, value: &Value, all
     Ok(())
 }
 
+/// Convert an arbitrary Python object to JSON.
+///
+/// The walk is depth-bounded: a container that reaches itself, directly or
+/// through a cycle, is unreachable by a plain recursive descent and would
+/// otherwise exhaust the native stack and take the interpreter down with it.
+/// A caller's input is never allowed to do that, so an over-deep value is
+/// refused the way any other invalid input is.
 pub fn py_to_value(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
+    py_to_value_at(obj, "$", 0)
+}
+
+fn py_to_value_at(obj: &Bound<'_, PyAny>, path: &str, depth: usize) -> PyResult<Value> {
     if obj.is_none() {
         return Ok(Value::Null);
+    }
+    if depth >= MAX_DATA_NESTING_DEPTH {
+        return Err(pydantic_validation_error(
+            obj.py(),
+            "Value",
+            &format!("nested deeper than {MAX_DATA_NESTING_DEPTH} levels — gave up at {path}"),
+        ));
     }
     if let Ok(dict) = obj.cast::<PyDict>() {
         let mut map = serde_json::Map::new();
         for (k, v) in dict.iter() {
             let key: String = k.extract()?;
-            map.insert(key, py_to_value(&v)?);
+            let child = format!("{path}.{key}");
+            map.insert(key, py_to_value_at(&v, &child, depth + 1)?);
         }
         return Ok(Value::Object(map));
     }
     if let Ok(list) = obj.cast::<PyList>() {
         let mut arr = Vec::with_capacity(list.len());
-        for item in list.iter() {
-            arr.push(py_to_value(&item)?);
+        for (i, item) in list.iter().enumerate() {
+            arr.push(py_to_value_at(&item, &format!("{path}[{i}]"), depth + 1)?);
         }
         return Ok(Value::Array(arr));
     }
     if let Ok(tuple) = obj.cast::<PyTuple>() {
         let mut arr = Vec::with_capacity(tuple.len());
-        for item in tuple.iter() {
-            arr.push(py_to_value(&item)?);
+        for (i, item) in tuple.iter().enumerate() {
+            arr.push(py_to_value_at(&item, &format!("{path}[{i}]"), depth + 1)?);
         }
         return Ok(Value::Array(arr));
     }
@@ -350,7 +369,7 @@ pub fn py_to_value(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
     }
     if obj.hasattr("model_dump")? {
         if let Ok(dumped) = obj.call_method0("model_dump") {
-            return py_to_value(&dumped);
+            return py_to_value_at(&dumped, path, depth + 1);
         }
     }
     if let Ok(val) = obj.getattr("value") {
