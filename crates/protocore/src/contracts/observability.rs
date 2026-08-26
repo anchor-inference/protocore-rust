@@ -3,6 +3,13 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Optional host observability hooks.
-pub trait CacheObserverProtocol: Send + Sync {
-    fn record_run_cache_hit_rate(&self, tenant_id: &str, cache_read_tokens: i64, prompt_tokens: i64, cache_breakpoint_count: i64);
+
+pub trait CacheObserver: Send + Sync {
+    fn record_run_cache_hit_rate(
+        &self,
+        tenant_id: &str,
+        cache_read_tokens: i64,
+        prompt_tokens: i64,
+        cache_breakpoint_count: i64,
+    );
 }

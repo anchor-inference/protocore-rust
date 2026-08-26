@@ -111,7 +111,9 @@ for _cls in (
 ):
     _install_pydantic_schema(_cls)
 
-ContentBlock = TextBlock | ThinkingBlock | ToolUseBlock | ToolResultBlock
+ContentBlock = (
+    TextBlock | ThinkingBlock | ImageRefBlock | ToolUseBlock | ToolResultBlock
+)
 
 __all__ = [
     "TERMINAL_TOOL_METADATA_KEY",

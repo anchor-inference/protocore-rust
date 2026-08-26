@@ -4,16 +4,24 @@
 
 pub mod ask_user;
 pub mod attempt_ledger;
+pub mod hooks;
 pub mod lean_tool_surface;
+pub mod llm;
 pub mod memory;
+#[macro_use]
+pub mod py_model;
 pub mod references;
 pub mod resilience;
 pub mod runtime_constants;
+pub mod search;
 pub mod skills;
 pub mod terminal_answer_validation;
 pub mod tool_action_preconditions;
 pub mod tool_chunking;
+pub mod tool_registry;
+pub mod tools;
 pub mod types;
+pub mod verification;
 pub mod workspace;
 
 use pyo3::prelude::*;
@@ -36,5 +44,11 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     terminal_answer_validation::register(&contracts)?;
     tool_action_preconditions::register(&contracts)?;
     ask_user::register(&contracts)?;
+    tools::register(&contracts)?;
+    verification::register(&contracts)?;
+    llm::register(&contracts)?;
+    hooks::register(&contracts)?;
+    search::register(&contracts)?;
+    tool_registry::register(&contracts)?;
     Ok(())
 }

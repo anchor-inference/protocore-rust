@@ -1,0 +1,28 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyModule, PyType};
+
+use protocore::contracts::hooks::{
+    HookInvocation, HookResult, HookSpec, HOOK_ACTION_ALLOW, HOOK_ACTION_DENY, HOOK_ACTION_MODIFY,
+};
+
+use crate::compat::register_submodule;
+use crate::frozen_py_model;
+
+frozen_py_model!(PyHookResult, "HookResult", "protocore.contracts.hooks", HookResult);
+frozen_py_model!(PyHookSpec, "HookSpec", "protocore.contracts.hooks", HookSpec);
+frozen_py_model!(PyHookInvocation, "HookInvocation", "protocore.contracts.hooks", HookInvocation);
+
+pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
+    let m = register_submodule(parent, "hooks", "protocore._native.contracts.hooks")?;
+    m.add("HOOK_ACTION_ALLOW", HOOK_ACTION_ALLOW)?;
+    m.add("HOOK_ACTION_DENY", HOOK_ACTION_DENY)?;
+    m.add("HOOK_ACTION_MODIFY", HOOK_ACTION_MODIFY)?;
+    m.add_class::<PyHookResult>()?;
+    m.add_class::<PyHookSpec>()?;
+    m.add_class::<PyHookInvocation>()?;
+    Ok(())
+}

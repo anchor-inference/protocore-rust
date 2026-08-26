@@ -3,38 +3,187 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! LLM request/response types and provider trait.
+
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+
+use crate::contracts::types::{Message, StopReason, ToolDefinition};
+
 #[derive(Debug, thiserror::Error)]
-pub enum LLMError { #[error("{0}")] Message(String) }
-#[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-pub struct LLMContextWindowExceeded(pub String);
-#[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-pub struct LLMRateLimitError(pub String);
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProviderDeltaKind { Text, Thinking, ToolCall, Usage, Error }
+pub enum LLMError {
+    #[error("{0}")]
+    Message(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct LLMObservabilityContext {
+    #[serde(default)]
+    pub tenant_id: Option<String>,
+    #[serde(default)]
+    pub run_id: Option<String>,
+    #[serde(default)]
+    pub parent_run_id: Option<String>,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub principal_id: Option<String>,
+    #[serde(default)]
+    pub agent_id: Option<String>,
+    #[serde(default)]
+    pub call_purpose: Option<String>,
+    #[serde(default)]
+    pub call_category: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LLMRequest {
+    pub model: String,
+    #[serde(default)]
+    pub messages: Vec<Message>,
+    #[serde(default)]
+    pub tools: Vec<ToolDefinition>,
+    #[serde(default = "default_max_tokens")]
+    pub max_tokens: i64,
+    #[serde(default = "default_temperature")]
+    pub temperature: f64,
+    #[serde(default)]
+    pub extra: HashMap<String, Value>,
+    #[serde(default)]
+    pub observability: Option<LLMObservabilityContext>,
+}
+
+fn default_max_tokens() -> i64 {
+    4096
+}
+fn default_temperature() -> f64 {
+    0.7
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct LLMResponseUsage {
-    #[serde(default)] pub input_tokens: i64,
-    #[serde(default)] pub output_tokens: i64,
+    #[serde(default)]
+    pub input_tokens: i64,
+    #[serde(default)]
+    pub output_tokens: i64,
+    #[serde(default)]
+    pub cache_read_tokens: i64,
+    #[serde(default)]
+    pub cache_read_input_tokens: Option<i64>,
+    #[serde(default)]
+    pub cache_creation_input_tokens: Option<i64>,
+    #[serde(default)]
+    pub cached_tokens: Option<i64>,
+    #[serde(default)]
+    pub response_cost_usd: Option<f64>,
 }
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct LLMRequest {
-    #[serde(default)] pub messages: Vec<Value>,
-    #[serde(default)] pub tools: Vec<Value>,
-    #[serde(default)] pub extra: HashMap<String, Value>,
-}
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct LLMResponse { #[serde(default)] pub text: String }
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct LLMObservabilityContext { #[serde(default)] pub run_id: String }
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ProviderDelta { pub kind: ProviderDeltaKind, #[serde(default)] pub text: String }
+pub struct LLMStreamEvent {
+    pub name: String,
+    #[serde(default)]
+    pub payload: HashMap<String, Value>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderDeltaKind {
+    Text,
+    Thinking,
+    Progress,
+    ToolUseStart,
+    ToolUseInput,
+    ToolUseStop,
+    Finish,
+    Usage,
+}
+
+impl ProviderDeltaKind {
+    pub const ALL: [Self; 8] = [
+        Self::Text,
+        Self::Thinking,
+        Self::Progress,
+        Self::ToolUseStart,
+        Self::ToolUseInput,
+        Self::ToolUseStop,
+        Self::Finish,
+        Self::Usage,
+    ];
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Thinking => "thinking",
+            Self::Progress => "progress",
+            Self::ToolUseStart => "tool_use_start",
+            Self::ToolUseInput => "tool_use_input",
+            Self::ToolUseStop => "tool_use_stop",
+            Self::Finish => "finish",
+            Self::Usage => "usage",
+        }
+    }
+    pub fn parse(value: &str) -> Result<Self, String> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|k| k.as_str() == value)
+            .ok_or_else(|| format!("invalid ProviderDeltaKind: {value}"))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderDelta {
+    pub kind: ProviderDeltaKind,
+    #[serde(default)]
+    pub content: Option<String>,
+    #[serde(default)]
+    pub tool_call_id: Option<String>,
+    #[serde(default)]
+    pub tool_name: Option<String>,
+    #[serde(default)]
+    pub tool_input_delta: Option<String>,
+    #[serde(default)]
+    pub tool_input_final: Option<HashMap<String, Value>>,
+    #[serde(default)]
+    pub finish_reason: Option<String>,
+    #[serde(default)]
+    pub usage: Option<HashMap<String, Value>>,
+    #[serde(default)]
+    pub is_block_end: bool,
+    #[serde(default)]
+    pub truncated_by_output_cap: bool,
+    #[serde(default)]
+    pub args_partial_truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LLMResponse {
+    pub message: Message,
+    pub stop_reason: StopReason,
+    #[serde(default)]
+    pub usage: LLMResponseUsage,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CacheBreakpoint {
+    pub message_index: i64,
+    pub cache_control_type: String,
+    pub rationale: String,
+}
+
 #[async_trait::async_trait]
 pub trait ILLMProvider: Send + Sync {
-    async fn complete(&self, request: LLMRequest) -> Result<LLMResponse, LLMError>;
+    async fn complete_structured(
+        &self,
+        request: LLMRequest,
+        response_schema: Value,
+    ) -> Result<LLMResponse, LLMError>;
+    async fn complete_text(&self, request: LLMRequest) -> Result<LLMResponse, LLMError>;
+    fn count_tokens(&self, text: &str, model: Option<&str>) -> i64;
+}
+
+#[async_trait::async_trait]
+pub trait IProviderChain: Send + Sync {
+    fn remaining(&self) -> usize;
+    async fn advance(&mut self) -> Result<(), LLMError>;
 }

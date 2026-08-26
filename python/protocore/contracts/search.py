@@ -1,49 +1,22 @@
-"""ISearchIndex Protocol — pluggable search backend.
-
-Reference shape: Postgres ``tsvector`` + ``pg_trgm`` + ``pgvector`` for a
-single-database deployment, or a dedicated search cluster where one is
-already available.
-"""
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+"""Search contracts — native models, Python Protocol."""
 from __future__ import annotations
 
 from collections.abc import Sequence
 from typing import Any, Protocol, runtime_checkable
 
-from pydantic import BaseModel, ConfigDict, Field
+from protocore._native.contracts.search import Hit, IndexDoc
 
 
 class SearchError(Exception):
     """Base for search-index domain errors."""
 
 
-class IndexDoc(BaseModel):
-    """Document indexed for retrieval."""
-
-    model_config = ConfigDict(frozen=True)
-
-    doc_id: str
-    tenant_id: str
-    fields: dict[str, Any] = Field(default_factory=dict)
-    embeddings: list[float] | None = None
-
-
-class Hit(BaseModel):
-    """Single result hit."""
-
-    model_config = ConfigDict(frozen=True)
-
-    doc_id: str
-    score: float
-    fields: dict[str, Any] = Field(default_factory=dict)
-
-
 @runtime_checkable
 class ISearchIndex(Protocol):
-    """Pluggable search index (tenant-scoped)."""
-
-    async def index(self, doc: IndexDoc) -> None:
-        """Upsert a single document. Idempotent on ``doc_id``."""
-        ...
+    async def index(self, doc: IndexDoc) -> None: ...
 
     async def search(
         self,
@@ -52,13 +25,9 @@ class ISearchIndex(Protocol):
         *,
         filters: dict[str, Any] | None = None,
         limit: int = 20,
-    ) -> Sequence[Hit]:
-        """Hybrid (lexical + vector) search; multi-tenant filter required."""
-        ...
+    ) -> Sequence[Hit]: ...
 
-    async def delete(self, doc_id: str, tenant_id: str) -> bool:
-        """Remove document; return ``True`` if deleted, ``False`` if absent."""
-        ...
+    async def delete(self, doc_id: str, tenant_id: str) -> bool: ...
 
 
 __all__ = ["Hit", "ISearchIndex", "IndexDoc", "SearchError"]
