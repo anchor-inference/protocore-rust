@@ -64,8 +64,12 @@ from protocore.runtime.query import query
 ```
 
 `InMemoryLLMProvider` и остальные in-memory адаптеры — нативные классы
-с community-API (`queue_response`, …). Ход остаётся без GIL. Передать
-свой Python-объект вместо провайдера можно; это compatibility-полоса.
+с community-API (`queue_response`, …). Ход остаётся без GIL. Чтобы
+Python-хост не платил GIL на каждом событии, вызывайте
+`await engine.drive()` (события уходят в native `IEventStream`);
+`async for` по `query()` остаётся drop-in и берёт GIL на yield.
+Передать свой Python-объект вместо провайдера можно; это
+compatibility-полоса.
 
 ## Лицензия
 

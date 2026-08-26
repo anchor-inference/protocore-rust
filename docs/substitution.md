@@ -93,7 +93,9 @@ Required to remain true:
 
 - `engine.history` is a mutable sequence of `Message`. `append` / index /
   iterate persist. A snapshot taken after `append` contains the new
-  message.
+  message. Internally this is a native vector plus a Python proxy —
+  **not** a CPython `list` the loop walks under the GIL. See
+  [`native.md`](native.md).
 - `engine.state` is the `LoopState` enum, compared with `is` / `==` as
   in the tests (`engine.state is LoopState.COMPLETED`).
 - `engine.config`, `engine.llm`, `engine.tools`, `engine.events`,
@@ -116,6 +118,15 @@ iterates it would observe the previous turn’s latches.
 
 `QueryEngine.run` remains the async helper that appends, snapshots, and
 iterates the private generator.
+
+`await engine.drive()` is the **production** Python entry for a GIL-free
+turn: same admission as `run()`, events go to the native
+`IEventStream` (projected public events and snapshots), nothing is
+yielded to Python. `query()` / `run()` stay the drop-in iterators and
+do not also emit live events onto the stream (the host forwards, as in
+community), so a test that iterates does not double-publish. A host
+that keeps `async for event in query(engine)` still works and still
+pays the GIL per event.
 
 ### 2.4 Types hosts construct
 
@@ -253,6 +264,8 @@ The wheel is a drop-in when:
 3. The README example (`InMemoryLLMProvider` + `query(engine)`) runs
    unchanged **on the native lane** (the in-memory provider is a native
    class, not a Python `stream_with_tools`).
+3b. `await engine.drive()` with native in-memory collaborators completes
+    a turn without converting `TurnEvent`s to Python.
 4. A community-produced snapshot of a short in-memory run resumes on
    the native engine and reproduces the next turn’s `LLMRequest`
    messages.

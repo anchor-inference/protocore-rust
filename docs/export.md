@@ -201,8 +201,13 @@ affect export:
   (tokio + asyncio). That lane voids the GIL-free guarantee. Do not
   design the native loop around it.
 - `engine.history` must support `engine.history.append(Message(...))`
-  and later reads of the same object. A copied `Vec` that is not written
-  back breaks the documented README and the tests.
+  and later reads of the same object. Internally it is a native `Vec`
+  plus a Python proxy. Storing a `PyList` and walking it from the loop
+  is a GIL regression. A copied `Vec` that is not written back breaks
+  the documented README and the tests.
+- Production Python hosts that must not pay GIL per event call
+  `await engine.drive()` (events go to the native `IEventStream`).
+  `query()` / `run()` remain the drop-in iterators.
 - Callable config hooks (`pre_terminal_self_verify_trigger`,
   `pre_dispatch_terminal_verify_trigger`, `cache_observer`) default to
   native/`None`. A Python callable is compatibility-lane and takes the

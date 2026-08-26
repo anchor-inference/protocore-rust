@@ -66,7 +66,10 @@ from protocore.runtime.query import query
 
 `InMemoryLLMProvider` and the other in-memory adapters are native
 classes with the community API (`queue_response`, …). The turn stays
-GIL-free. Passing your own Python object as the provider is allowed;
+GIL-free. A Python host that must not pay the GIL per event calls
+`await engine.drive()` (events go to the native `IEventStream`);
+`async for` over `query()` remains the drop-in and takes the GIL at
+each yield. Passing your own Python object as the provider is allowed;
 that is the compatibility lane.
 
 ## License

@@ -92,11 +92,132 @@ These come with the same design, not as a separate project:
 | Compatibility-lane Protocol objects | drop-in for existing Python adapters | per method, documented tax |
 
 Do not put Python on: LLM streaming, compaction, permission gate, snapshot
-encode/decode, native tool bodies, token budgets.
+encode/decode, native tool bodies, token budgets, prompt render, loop
+logging, or reading `history` to build the next LLM request.
 
 ---
 
-## 6. Tests that lock this in
+## 6. Applied: when a host still meets the GIL
+
+A Rust host that depends only on `crates/protocore` never meets it. Below
+is every remaining site for a **Python** host, in the language of a run
+rather than of PyO3.
+
+### 6.1 Unavoidable host FFI (rare, not a stream)
+
+These fire because Python asked the engine to do something. They are
+once per call, not per token. They cannot be removed while Python is
+the process that owns the engine.
+
+| When | What the host wrote | GIL |
+|---|---|---|
+| Process start | `import protocore` | once, loading the extension |
+| Open a run | `QueryEngine(...)` | once |
+| Admit the user turn | `engine.history.append(Message(...))` or `run(msg)` | once per append |
+| Cooperative cancel from Python | `engine.stop()` | once; the loop then reads an atomic flag **without** the GIL |
+| After the turn | `engine.state`, `engine.snapshot()`, `print(engine.history)` | once per access |
+| Type-check / mypy / constructing kwargs | facade + stubs | not during the turn |
+
+Do not try to “optimise” these. They are cheap next to a provider
+round-trip. Do not let their existence justify GIL on the stream.
+
+### 6.2 Sites we eliminate in this crate (must not land)
+
+These would look like “the loop is native” while still taking the GIL on
+the hot path. They are forbidden on the native lane.
+
+| When it would hit | Why it is a trap | What we do instead |
+|---|---|---|
+| Every LLM request: build messages from `engine.history` | If `history` were a Python `list`, the loop would take the GIL to read it on every provider call | `history` is a native `Vec`. Python `engine.history` is a **proxy**. The turn never locks the interpreter to read or write history. |
+| Every `state_snapshot` (after each tool result, compaction, message stop) | Community persists snapshots via `IEventStream.emit`. A Python stream adapter would GIL on every persist, including huge history dumps | Default `InMemoryEventStream` is native. A production host that wants GIL-free persist passes a **native** stream (or a later native Redis adapter), not a Python object. |
+| Compaction of a large tool result | `IBlobStore.put` on the blob path. A Python store would GIL on the large payload | Default blob store is native. Same rule as the event stream. |
+| Every turn: render the system prompt | Community uses Jinja2. Calling CPython Jinja2 from the loop is a GIL on every turn, before the first token | Native renderer (`minijinja` or equivalent) over the same `.j2` assets. **No Python Jinja2 fallback** inside the turn. Prompt-string tests are the gate. |
+| Every log line inside the loop | `logging_utils` as a Python shim would GIL per warning | The crate logs with Rust (`log` / `tracing`). The Python `logging_utils` shim is facade-only and is never called from `query` / `QueryEngine`. |
+| Skill catalog / memory recall / workspace read on the turn | `ISkillStore` / `IMemory` / `IWorkspace` as Python | Default in-memory impls are native. Python objects are the compatibility lane. |
+| `count_tokens` before a stream | Python `ILLMProvider.count_tokens` | Native token estimator / native provider method. |
+
+### 6.3 Compatibility lane (host chose Python on a collaborator)
+
+These fire only if the host passed a **plain Python object** as a
+Protocol collaborator, a Python `@tool` coroutine, or a Python callable
+hook. Each one **voids the GIL-free guarantee for those calls**.
+
+| When | What the host did | GIL |
+|---|---|---|
+| Every provider delta | Python `ILLMProvider.stream_with_tools` | per delta — this *is* the stream |
+| Structured / text completion after the loop | Python `complete_structured` / `complete_text` | per call |
+| Every live SSE event the host also forwards | Python `IEventStream.emit` | per event |
+| Every snapshot persist | Python `IEventStream.emit` of `state_snapshot` | per tool result |
+| Compaction | Python `IBlobStore` | per large blob |
+| Tool dispatch | `@tool` on a Python coroutine, or a Python `Tool.run` | per invocation; **parallel** tool dispatch of Python tools serialises on the GIL | 
+| `UserPromptSubmit` / `before_run` / typed hooks | Python `IHookManager` or pluggy | per hook, a few times per turn |
+| Terminal verify / cache observer | Python callable on `QueryEngineConfig` | once per trigger, not per token |
+
+Unmodified enterprise LiteLLM + Redis-in-Python would sit entirely in
+this table. That is a supported way to *boot* the wheel; it is not the
+feature. The way off it is native collaborators, not a faster GIL
+bridge.
+
+### 6.4 Python iterating the turn (the remaining production trap)
+
+Community’s executor does:
+
+```text
+async for event in engine.run(user_msg):
+    await host_event_stream.emit(...)
+```
+
+If a Python host keeps that shape, **every `TurnEvent` takes the GIL**
+to become a Python object — text deltas, tool calls, tool results,
+`message_stop`. Native LLM and native Redis do not save this: the
+iterator itself is the tax.
+
+This is the one remaining GIL on an otherwise native-lane Python host.
+It is not required by the loop. Eliminate it with `drive()` (below).
+Keep `query()` / `run()` as the drop-in iterator for tests and for
+hosts that want in-process events.
+
+---
+
+## 7. Eliminations we take now
+
+Hard rules, not a later pass.
+
+1. **History is a native `Vec`.** The Python sequence API is a proxy
+   (`append` / index / iterate take the GIL only in the calling
+   Python thread). The loop reads and mutates the `Vec` with a Rust
+   mutex / `&mut`, never `Python::with_gil`. A design that stores
+   `history` as `Py<PyList>` is a bug in this feature.
+2. **Prompt render is native.** Same `.j2` files. If a template needs
+   a Jinja2-only construct, change the template or the native renderer.
+   Do not call CPython Jinja2 from the turn.
+3. **Loop logging is Rust.** `logging_utils.py` is not on the `query`
+   call graph.
+4. **`stop()` is an atomic flag.** Python `stop()` may take the GIL to
+   set it. The loop polls the flag without the GIL.
+5. **Production Python entry that does not iterate:** `await
+   engine.drive()`. It runs the same turn as `run()`, emits projected
+   public events **and** snapshots onto the native `IEventStream`, and
+   returns when the turn is terminal. No `TurnEvent` is converted to a
+   Python object. SSE consumers subscribe to the stream. `query()` /
+   `run()` keep community yield semantics and do **not** also emit live
+   events onto the stream (the host forwards, as today) — so tests that
+   iterate do not double-publish.
+6. **Default in-memory stores stay native** (LLM, registry, event
+   stream, hooks, skills, blobs). A Python object in any of those slots
+   is compatibility-lane and must be obvious at the call site.
+7. **In-core tools** (`memory`, `ask_user`, …) are native `Tool` impls
+   exported as classes. `@tool` on a host coroutine remains, and is
+   compatibility-lane for that dispatch.
+
+After (1)–(7), a Python host that constructs native in-memory (or later
+native HTTP / Redis) collaborators and calls `drive()` meets the GIL
+only at construction, `history.append`, `drive()` enter/exit, and
+whatever it reads afterwards. The turn in between does not take it.
+
+---
+
+## 8. Tests that lock this in
 
 Once a Rust toolchain exists:
 
@@ -107,7 +228,17 @@ cargo tree -p protocore
 
 That tree must not contain `pyo3` or `pyo3-ffi`.
 
-Drive `query()` from a Rust test with `InMemoryLLMProvider` — no Python
-interpreter attached. Community tests that construct
-`InMemoryLLMProvider` run against the wheel on the native lane, not by
-calling a Python `stream_with_tools`.
+Also:
+
+- Drive `query()` from a **Rust** test with `InMemoryLLMProvider` — no
+  Python interpreter attached.
+- Community tests that construct `InMemoryLLMProvider` run against the
+  wheel on the native lane, not by calling a Python `stream_with_tools`.
+- A Python test may `engine.history.append(...)` and then `await
+  engine.drive()`; that run must not enter `Python::with_gil` between
+  enter and return (hooked in the bindings in debug builds, or by
+  counting GIL acquisitions around `drive()`).
+- `engine.history` implemented as a Python `list` stored on the pyclass
+  fails the feature: the loop would GIL to read it. The proxy/Vec split
+  is the test.
+- Prompt rendering during `drive()` must not import or call `jinja2`.

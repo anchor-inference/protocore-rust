@@ -14,3 +14,7 @@
 - GIL-free inner loop is a feature of the mirror: `crates/protocore`
   must not depend on PyO3; Python Protocol adapters are an opt-in
   compatibility lane; in-memory adapters are native, not Python shims.
+- Remaining GIL sites are inventoried in `docs/native.md`. Eliminated in
+  the crate: history as a native vec (Python proxy), native prompt
+  render, native loop logging, `drive()` so a Python host need not
+  iterate events. Unavoidable: import / construct / append / read-after.
