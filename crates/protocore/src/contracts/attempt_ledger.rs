@@ -18,7 +18,69 @@ pub enum LedgerOutcome {
     Unknown,
 }
 
+/// What kind of thing a declared deliverable is.
+pub const DELIVERABLE_KINDS: [&str; 3] = ["file", "directory", "artifact_id"];
+
+/// A subagent's own self-classification, recorded but not trusted blindly.
+pub const SELF_REPORTED_STATUSES: [&str; 4] = ["success", "partial", "failure", "unknown"];
+
+/// The runtime's auto-classification of an attempt, orthogonal to the self-report.
+pub const RUNTIME_ATTEMPT_STATUSES: [&str; 4] = [
+    "succeeded",
+    "failed_max_iter",
+    "failed_provider",
+    "failed_other",
+];
+
+fn require_member(value: &str, allowed: &[&str], field: &str) -> Result<(), String> {
+    if allowed.contains(&value) {
+        return Ok(());
+    }
+    Err(format!(
+        "{field} must be one of {}",
+        allowed
+            .iter()
+            .map(|item| format!("'{item}'"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    ))
+}
+
+fn require_min_length(value: &str, field: &str) -> Result<(), String> {
+    if value.is_empty() {
+        return Err(format!("{field} should have at least 1 character"));
+    }
+    Ok(())
+}
+
+fn require_max_length(value: &str, limit: usize, field: &str) -> Result<(), String> {
+    if value.chars().count() > limit {
+        return Err(format!("{field} should have at most {limit} characters"));
+    }
+    Ok(())
+}
+
+fn require_non_negative(value: i64, field: &str) -> Result<(), String> {
+    if value < 0 {
+        return Err(format!("{field} must be greater than or equal to 0"));
+    }
+    Ok(())
+}
+
+fn require_sha256(value: &str, field: &str) -> Result<(), String> {
+    if value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Ok(());
+    }
+    Err(format!("{field} should match '^[a-f0-9]{{64}}$'"))
+}
+
+/// A file, directory or artifact a subagent claims to have created or modified.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DeliverableDeclaration {
     pub path: String,
     #[serde(default = "file_kind")]
@@ -37,6 +99,36 @@ pub struct DeliverableDeclaration {
     pub summary: Option<String>,
 }
 
+impl DeliverableDeclaration {
+    pub fn new(path: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            kind: file_kind(),
+            required: true,
+            min_size_bytes: None,
+            sha256_expected: None,
+            declared_by_agent: String::new(),
+            declared_at: utc_now(),
+            summary: None,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        require_min_length(&self.path, "path")?;
+        require_member(&self.kind, &DELIVERABLE_KINDS, "kind")?;
+        if let Some(size) = self.min_size_bytes {
+            require_non_negative(size, "min_size_bytes")?;
+        }
+        if let Some(expected) = &self.sha256_expected {
+            require_sha256(expected, "sha256_expected")?;
+        }
+        if let Some(summary) = &self.summary {
+            require_max_length(summary, 400, "summary")?;
+        }
+        Ok(())
+    }
+}
+
 fn file_kind() -> String {
     "file".into()
 }
@@ -47,7 +139,9 @@ fn utc_now() -> DateTime<Utc> {
     Utc::now()
 }
 
+/// The result of independently verifying a declared deliverable.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct VerificationRecord {
     #[serde(default = "utc_now")]
     pub when: DateTime<Utc>,
@@ -67,11 +161,43 @@ pub struct VerificationRecord {
     pub error: Option<String>,
 }
 
+impl VerificationRecord {
+    pub fn new(deliverable_path: impl Into<String>, exists: bool) -> Self {
+        Self {
+            when: utc_now(),
+            deliverable_path: deliverable_path.into(),
+            exists,
+            size_bytes: None,
+            content_hash: None,
+            valid_by_schema: None,
+            schema_kind: None,
+            verifier_id: workspace_stat(),
+            error: None,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        require_min_length(&self.deliverable_path, "deliverable_path")?;
+        if let Some(size) = self.size_bytes {
+            require_non_negative(size, "size_bytes")?;
+        }
+        if let Some(hash) = &self.content_hash {
+            require_sha256(hash, "content_hash")?;
+        }
+        if let Some(error) = &self.error {
+            require_max_length(error, 500, "error")?;
+        }
+        Ok(())
+    }
+}
+
 fn workspace_stat() -> String {
     "workspace_stat".into()
 }
 
+/// One subagent attempt within a run.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AttemptRecord {
     pub agent_id: String,
     #[serde(default)]
@@ -90,6 +216,36 @@ pub struct AttemptRecord {
     pub deliverables_touched: Vec<String>,
     #[serde(default)]
     pub failure_class: Option<String>,
+}
+
+impl AttemptRecord {
+    pub fn new(agent_id: impl Into<String>) -> Self {
+        Self {
+            agent_id: agent_id.into(),
+            parent_call_id: None,
+            started_at: utc_now(),
+            ended_at: None,
+            iteration_count: 0,
+            self_reported_status: unknown_status(),
+            runtime_status: None,
+            deliverables_touched: Vec::new(),
+            failure_class: None,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        require_min_length(&self.agent_id, "agent_id")?;
+        require_non_negative(self.iteration_count, "iteration_count")?;
+        require_member(
+            &self.self_reported_status,
+            &SELF_REPORTED_STATUSES,
+            "self_reported_status",
+        )?;
+        if let Some(status) = &self.runtime_status {
+            require_member(status, &RUNTIME_ATTEMPT_STATUSES, "runtime_status")?;
+        }
+        Ok(())
+    }
 }
 
 fn unknown_status() -> String {
@@ -129,7 +285,9 @@ where
     }
 }
 
+/// Per-run ledger of declarations, attempts, and verifications.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub struct AttemptLedger {
     pub run_id: String,
     #[serde(default, deserialize_with = "deserialize_declarations")]
@@ -150,6 +308,20 @@ impl AttemptLedger {
         }
     }
 
+    pub fn validate(&self) -> Result<(), String> {
+        require_min_length(&self.run_id, "run_id")?;
+        for declaration in self.declared_deliverables.values() {
+            declaration.validate()?;
+        }
+        for attempt in &self.attempts {
+            attempt.validate()?;
+        }
+        for verification in &self.verifications {
+            verification.validate()?;
+        }
+        Ok(())
+    }
+
     pub fn declare(
         &mut self,
         declaration: DeliverableDeclaration,
@@ -159,7 +331,7 @@ impl AttemptLedger {
         let path = declaration.path.clone();
         if order.is_none() {
             self.declared_deliverables.insert(path.clone(), declaration);
-            self.declared_order.remove(&path);
+            self.declared_order.shift_remove(&path);
             return;
         }
         let order = order.unwrap();
@@ -293,6 +465,87 @@ mod tests {
     fn no_declarations_unknown() {
         let ledger = AttemptLedger::new("r1");
         assert_eq!(ledger.compute_outcome(), LedgerOutcome::Unknown);
+    }
+
+    #[test]
+    fn declared_vocabularies_and_bounds_are_enforced() {
+        let mut declaration = decl("/a", true);
+        declaration.kind = "socket".into();
+        assert_eq!(
+            declaration.validate().unwrap_err(),
+            "kind must be one of 'file', 'directory', 'artifact_id'"
+        );
+
+        let mut blank = decl("", true);
+        blank.kind = "file".into();
+        assert_eq!(
+            blank.validate().unwrap_err(),
+            "path should have at least 1 character"
+        );
+
+        let mut hashed = decl("/a", true);
+        hashed.sha256_expected = Some("NOTAHASH".into());
+        assert!(hashed.validate().unwrap_err().contains("sha256_expected"));
+        hashed.sha256_expected = Some("a".repeat(64));
+        assert!(hashed.validate().is_ok());
+
+        let mut wordy = decl("/a", true);
+        wordy.summary = Some("x".repeat(401));
+        assert_eq!(
+            wordy.validate().unwrap_err(),
+            "summary should have at most 400 characters"
+        );
+
+        let mut attempt = AttemptRecord::new("agent");
+        attempt.self_reported_status = "maybe".into();
+        assert!(
+            attempt
+                .validate()
+                .unwrap_err()
+                .contains("self_reported_status")
+        );
+        attempt.self_reported_status = "success".into();
+        attempt.runtime_status = Some("exploded".into());
+        assert!(attempt.validate().unwrap_err().contains("runtime_status"));
+        attempt.runtime_status = Some("failed_max_iter".into());
+        assert!(attempt.validate().is_ok());
+
+        let mut verification = VerificationRecord::new("/a", true);
+        verification.size_bytes = Some(-1);
+        assert!(verification.validate().unwrap_err().contains("size_bytes"));
+
+        assert_eq!(
+            AttemptLedger::new("").validate().unwrap_err(),
+            "run_id should have at least 1 character"
+        );
+    }
+
+    #[test]
+    fn ledger_queries_answer_from_the_latest_verification() {
+        let mut ledger = AttemptLedger::new("r1");
+        ledger.declare(decl("/a", true), None, None);
+        ledger.declare(decl("/b", false), None, None);
+        assert!(ledger.latest_verification_for("/a").is_none());
+        assert_eq!(
+            ledger
+                .required_declarations()
+                .iter()
+                .map(|d| d.path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["/a"]
+        );
+        assert!(!ledger.any_partial_deliverable_exists());
+        assert!(!ledger.any_self_reported_success());
+
+        ledger.record_verification(VerificationRecord::new("/a", false));
+        ledger.record_verification(VerificationRecord::new("/a", true));
+        assert!(ledger.latest_verification_for("/a").unwrap().exists);
+        assert!(ledger.any_partial_deliverable_exists());
+
+        let mut attempt = AttemptRecord::new("coder");
+        attempt.self_reported_status = "success".into();
+        ledger.record_attempt(attempt);
+        assert!(ledger.any_self_reported_success());
     }
 
     #[test]

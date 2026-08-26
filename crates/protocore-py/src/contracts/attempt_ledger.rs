@@ -3,161 +3,257 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyModule, PyType};
+use pyo3::types::{PyDict, PyList, PyModule, PyString, PyTuple, PyType};
 
 use protocore::contracts::attempt_ledger::{
     AttemptLedger, AttemptRecord, DeliverableDeclaration, LedgerOutcome, VerificationRecord,
 };
 
+use serde_json::Value;
+
 use crate::compat::{
-    dump_json, dump_value, json_from_py, json_to_py, load_json, load_value,
+    datetime_to_py, dump_json, dump_value, json_to_py, load_json, load_value, py_to_value,
     pydantic_validation_error,
 };
 
-#[pyclass(name = "DeliverableDeclaration", module = "protocore.contracts.attempt_ledger")]
-#[derive(Clone)]
-struct PyDeliverableDeclaration {
-    inner: DeliverableDeclaration,
+/// Convert one Python argument into the JSON these models deserialize from.
+///
+/// The shared conversion has no reading for a ``datetime``, and every model
+/// here carries a moment a caller may hand over as one, so a timestamp is
+/// passed on in the ISO form the field persists. Containers recurse so a
+/// moment nested inside one is treated the same way; everything else defers to
+/// the shared conversion, which already knows about nested models and members
+/// of a string enum.
+fn model_input(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
+    if !obj.is_instance_of::<PyString>() && obj.hasattr("isoformat")? {
+        let moment: String = obj.call_method0("isoformat")?.extract()?;
+        return Ok(Value::String(moment));
+    }
+    if let Ok(dict) = obj.cast::<PyDict>() {
+        let mut map = serde_json::Map::new();
+        for (key, value) in dict.iter() {
+            map.insert(key.extract::<String>()?, model_input(&value)?);
+        }
+        return Ok(Value::Object(map));
+    }
+    if let Ok(list) = obj.cast::<PyList>() {
+        let items: Vec<Value> = list
+            .iter()
+            .map(|item| model_input(&item))
+            .collect::<PyResult<_>>()?;
+        return Ok(Value::Array(items));
+    }
+    if let Ok(tuple) = obj.cast::<PyTuple>() {
+        let items: Vec<Value> = tuple
+            .iter()
+            .map(|item| model_input(&item))
+            .collect::<PyResult<_>>()?;
+        return Ok(Value::Array(items));
+    }
+    py_to_value(obj)
 }
 
-#[pymethods]
-impl PyDeliverableDeclaration {
-    #[new]
-    #[pyo3(signature = (path, kind=None, required=true, **kwargs))]
-    fn new(
-        py: Python<'_>,
-        path: String,
-        kind: Option<String>,
-        required: bool,
-        kwargs: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<Self> {
-        let mut inner = DeliverableDeclaration {
-            path,
-            kind: kind.unwrap_or_else(|| "file".into()),
-            required,
-            min_size_bytes: None,
-            sha256_expected: None,
-            declared_by_agent: String::new(),
-            declared_at: chrono::Utc::now(),
-            summary: None,
-        };
-        if let Some(kw) = kwargs {
-            if let Ok(Some(v)) = kw.get_item("declared_by_agent") {
-                inner.declared_by_agent = v.extract()?;
+fn model_input_kwargs(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Value> {
+    match kwargs {
+        Some(dict) => model_input(dict.as_any()),
+        None => Ok(Value::Object(serde_json::Map::new())),
+    }
+}
+
+/// Report a rejected value the way the models it replaces report one.
+fn ve(py: Python<'_>, title: &str, message: &str) -> PyErr {
+    let restated = match message.strip_prefix("unknown field `") {
+        Some(rest) => match rest.find('`') {
+            Some(end) => format!("Extra inputs are not permitted [{}]", &rest[..end]),
+            None => message.to_string(),
+        },
+        None => message.to_string(),
+    };
+    pydantic_validation_error(py, title, &restated)
+}
+
+macro_rules! ledger_model {
+    (
+        $pystruct:ident, $pyname:literal, $ty:ty,
+        { $($field:ident : $spec:tt),* $(,)? }
+    ) => {
+        #[pyclass(name = $pyname, module = "protocore.contracts.attempt_ledger")]
+        #[derive(Clone)]
+        struct $pystruct {
+            inner: $ty,
+        }
+
+        #[pymethods]
+        impl $pystruct {
+            #[new]
+            #[pyo3(signature = (**kwargs))]
+            fn new(py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+                let inner: $ty =
+                    load_value(model_input_kwargs(kwargs)?).map_err(|e| ve(py, $pyname, &e))?;
+                inner.validate().map_err(|e| ve(py, $pyname, &e))?;
+                Ok(Self { inner })
             }
-            if let Ok(Some(v)) = kw.get_item("min_size_bytes") {
-                inner.min_size_bytes = Some(v.extract()?);
+
+            $(
+                #[getter]
+                fn $field(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+                    ledger_read!(py, self.inner.$field, $spec)
+                }
+            )*
+
+            #[pyo3(signature = (mode=None, **_kwargs))]
+            fn model_dump(
+                &self,
+                py: Python<'_>,
+                mode: Option<&str>,
+                _kwargs: Option<&Bound<'_, PyDict>>,
+            ) -> PyResult<Py<PyAny>> {
+                let _ = mode;
+                json_to_py(py, &dump_value(&self.inner)?)
             }
-            if let Ok(Some(v)) = kw.get_item("summary") {
-                inner.summary = v.extract()?;
+
+            #[pyo3(signature = (**_kwargs))]
+            fn model_dump_json(&self, _kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<String> {
+                dump_json(&self.inner)
+            }
+
+            #[classmethod]
+            fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
+                let py = cls.py();
+                if let Ok(own) = obj.cast::<Self>() {
+                    return Ok(own.borrow().clone().into_pyobject(py)?.unbind());
+                }
+                let inner: $ty =
+                    load_value(model_input(&obj)?).map_err(|e| ve(py, $pyname, &e))?;
+                inner.validate().map_err(|e| ve(py, $pyname, &e))?;
+                Ok(Py::new(py, Self { inner })?)
+            }
+
+            #[classmethod]
+            fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
+                let py = cls.py();
+                let inner: $ty = load_json(text).map_err(|e| ve(py, $pyname, &e))?;
+                inner.validate().map_err(|e| ve(py, $pyname, &e))?;
+                Ok(Py::new(py, Self { inner })?)
+            }
+
+            /// Copy the model, replacing named fields without revalidating.
+            #[pyo3(signature = (*, update=None, deep=false))]
+            fn model_copy(
+                &self,
+                py: Python<'_>,
+                update: Option<&Bound<'_, PyDict>>,
+                deep: bool,
+            ) -> PyResult<Self> {
+                let _ = deep;
+                let mut payload = dump_value(&self.inner)?;
+                if let Some(update) = update {
+                    let map = payload
+                        .as_object_mut()
+                        .ok_or_else(|| ve(py, $pyname, "model is not an object"))?;
+                    for (key, value) in update.iter() {
+                        map.insert(key.extract::<String>()?, model_input(&value)?);
+                    }
+                }
+                let inner: $ty = load_value(payload).map_err(|e| ve(py, $pyname, &e))?;
+                Ok(Self { inner })
+            }
+
+            fn __eq__(&self, other: Bound<'_, PyAny>) -> bool {
+                other
+                    .cast::<Self>()
+                    .map(|o| self.inner == o.borrow().inner)
+                    .unwrap_or(false)
+            }
+
+            fn __repr__(&self) -> PyResult<String> {
+                Ok(format!("{}({})", $pyname, dump_json(&self.inner)?))
             }
         }
-        if inner.path.is_empty() {
-            return Err(pydantic_validation_error(
+    };
+}
+
+macro_rules! ledger_read {
+    ($py:expr, $value:expr, [json]) => {
+        json_to_py($py, &dump_value(&$value)?)
+    };
+    ($py:expr, $value:expr, [dt]) => {
+        datetime_to_py($py, $value)
+    };
+    ($py:expr, $value:expr, [optdt]) => {
+        match $value {
+            Some(moment) => datetime_to_py($py, moment),
+            None => Ok($py.None()),
+        }
+    };
+    ($py:expr, $value:expr, [liststr]) => {
+        Ok(PyList::new($py, $value.iter().map(String::as_str))?
+            .unbind()
+            .into_any())
+    };
+}
+
+ledger_model!(PyDeliverableDeclaration, "DeliverableDeclaration", DeliverableDeclaration, {
+    path: [json],
+    kind: [json],
+    required: [json],
+    min_size_bytes: [json],
+    sha256_expected: [json],
+    declared_by_agent: [json],
+    declared_at: [dt],
+    summary: [json],
+});
+
+ledger_model!(PyVerificationRecord, "VerificationRecord", VerificationRecord, {
+    when: [dt],
+    deliverable_path: [json],
+    exists: [json],
+    size_bytes: [json],
+    content_hash: [json],
+    valid_by_schema: [json],
+    schema_kind: [json],
+    verifier_id: [json],
+    error: [json],
+});
+
+ledger_model!(PyAttemptRecord, "AttemptRecord", AttemptRecord, {
+    agent_id: [json],
+    parent_call_id: [json],
+    started_at: [dt],
+    ended_at: [optdt],
+    iteration_count: [json],
+    self_reported_status: [json],
+    runtime_status: [json],
+    deliverables_touched: [liststr],
+    failure_class: [json],
+});
+
+fn declaration_of(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<DeliverableDeclaration> {
+    if let Ok(own) = obj.cast::<PyDeliverableDeclaration>() {
+        return Ok(own.borrow().inner.clone());
+    }
+    load_value(model_input(obj)?).map_err(|e| ve(py, "DeliverableDeclaration", &e))
+}
+
+fn declaration_list(
+    py: Python<'_>,
+    declarations: Vec<&DeliverableDeclaration>,
+) -> PyResult<Py<PyAny>> {
+    let items: Vec<Py<PyDeliverableDeclaration>> = declarations
+        .into_iter()
+        .map(|declaration| {
+            Py::new(
                 py,
-                "DeliverableDeclaration",
-                "path min_length 1",
-            ));
-        }
-        Ok(Self { inner })
-    }
-    #[getter]
-    fn path(&self) -> String {
-        self.inner.path.clone()
-    }
-    #[getter]
-    fn required(&self) -> bool {
-        self.inner.required
-    }
-    #[getter]
-    fn declared_by_agent(&self) -> String {
-        self.inner.declared_by_agent.clone()
-    }
-    #[getter]
-    fn kind(&self) -> String {
-        self.inner.kind.clone()
-    }
-    #[getter]
-    fn summary(&self) -> Option<String> {
-        self.inner.summary.clone()
-    }
-    #[pyo3(signature = (mode=None, **_kwargs))]
-    fn model_dump(
-        &self,
-        py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<Py<PyAny>> {
-        let _ = mode;
-        json_to_py(py, &dump_value(&self.inner)?)
-    }
-}
-
-#[pyclass(name = "VerificationRecord", module = "protocore.contracts.attempt_ledger")]
-#[derive(Clone)]
-struct PyVerificationRecord {
-    inner: VerificationRecord,
-}
-
-#[pymethods]
-impl PyVerificationRecord {
-    #[new]
-    #[pyo3(signature = (deliverable_path, exists, valid_by_schema=None, **kwargs))]
-    fn new(
-        deliverable_path: String,
-        exists: bool,
-        valid_by_schema: Option<bool>,
-        kwargs: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<Self> {
-        let _ = kwargs;
-        Ok(Self {
-            inner: VerificationRecord {
-                when: chrono::Utc::now(),
-                deliverable_path,
-                exists,
-                size_bytes: None,
-                content_hash: None,
-                valid_by_schema,
-                schema_kind: None,
-                verifier_id: "workspace_stat".into(),
-                error: None,
-            },
+                PyDeliverableDeclaration {
+                    inner: declaration.clone(),
+                },
+            )
         })
-    }
+        .collect::<PyResult<_>>()?;
+    Ok(PyList::new(py, items)?.unbind().into_any())
 }
 
-#[pyclass(name = "AttemptRecord", module = "protocore.contracts.attempt_ledger")]
-#[derive(Clone)]
-struct PyAttemptRecord {
-    inner: AttemptRecord,
-}
-
-#[pymethods]
-impl PyAttemptRecord {
-    #[new]
-    #[pyo3(signature = (agent_id, self_reported_status=None, **kwargs))]
-    fn new(
-        agent_id: String,
-        self_reported_status: Option<String>,
-        kwargs: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<Self> {
-        let _ = kwargs;
-        Ok(Self {
-            inner: AttemptRecord {
-                agent_id,
-                parent_call_id: None,
-                started_at: chrono::Utc::now(),
-                ended_at: None,
-                iteration_count: 0,
-                self_reported_status: self_reported_status.unwrap_or_else(|| "unknown".into()),
-                runtime_status: None,
-                deliverables_touched: vec![],
-                failure_class: None,
-            },
-        })
-    }
-}
-
+/// Per-run ledger of declarations, attempts, and verifications.
 #[pyclass(name = "AttemptLedger", module = "protocore.contracts.attempt_ledger")]
 #[derive(Clone)]
 struct PyAttemptLedger {
@@ -167,60 +263,154 @@ struct PyAttemptLedger {
 #[pymethods]
 impl PyAttemptLedger {
     #[new]
-    #[pyo3(signature = (run_id, declared_deliverables=None, **kwargs))]
-    fn new(
-        py: Python<'_>,
-        run_id: String,
-        declared_deliverables: Option<Bound<'_, PyAny>>,
-        kwargs: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<Self> {
-        let _ = kwargs;
-        let mut inner = AttemptLedger::new(run_id);
-        if let Some(decls) = declared_deliverables {
-            if decls.cast::<pyo3::types::PyList>().is_ok() {
-                for item in decls.try_iter()? {
-                    let item = item?;
-                    if let Ok(d) = item.cast::<PyDeliverableDeclaration>() {
-                        inner.declare(d.borrow().inner.clone(), None, None);
-                    } else {
-                        let v = json_from_py(&item)?;
-                        if let Ok(d) = load_value::<DeliverableDeclaration>(v) {
-                            inner.declare(d, None, None);
-                        }
-                    }
-                }
-            } else if let Ok(dict) = decls.cast::<PyDict>() {
-                for (_k, v) in dict.iter() {
-                    if let Ok(d) = v.cast::<PyDeliverableDeclaration>() {
-                        inner.declare(d.borrow().inner.clone(), None, None);
-                    }
-                }
-            }
-        }
-        let _ = py;
+    #[pyo3(signature = (**kwargs))]
+    fn new(py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        let inner: AttemptLedger =
+            load_value(model_input_kwargs(kwargs)?).map_err(|e| ve(py, "AttemptLedger", &e))?;
+        inner
+            .validate()
+            .map_err(|e| ve(py, "AttemptLedger", &e))?;
         Ok(Self { inner })
     }
 
+    #[getter]
+    fn run_id(&self) -> String {
+        self.inner.run_id.clone()
+    }
+
+    #[getter]
+    fn declared_deliverables(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let dict = PyDict::new(py);
+        for (path, declaration) in &self.inner.declared_deliverables {
+            dict.set_item(
+                path,
+                Py::new(
+                    py,
+                    PyDeliverableDeclaration {
+                        inner: declaration.clone(),
+                    },
+                )?,
+            )?;
+        }
+        Ok(dict.unbind().into_any())
+    }
+
+    #[getter]
+    fn attempts(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let items: Vec<Py<PyAttemptRecord>> = self
+            .inner
+            .attempts
+            .iter()
+            .map(|record| {
+                Py::new(
+                    py,
+                    PyAttemptRecord {
+                        inner: record.clone(),
+                    },
+                )
+            })
+            .collect::<PyResult<_>>()?;
+        Ok(PyList::new(py, items)?.unbind().into_any())
+    }
+
+    #[getter]
+    fn verifications(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let items: Vec<Py<PyVerificationRecord>> = self
+            .inner
+            .verifications
+            .iter()
+            .map(|record| {
+                Py::new(
+                    py,
+                    PyVerificationRecord {
+                        inner: record.clone(),
+                    },
+                )
+            })
+            .collect::<PyResult<_>>()?;
+        Ok(PyList::new(py, items)?.unbind().into_any())
+    }
+
+    /// Record a declared deliverable.
     #[pyo3(signature = (declaration, *, order=None, group=None))]
     fn declare(
         &mut self,
-        declaration: Bound<'_, PyDeliverableDeclaration>,
+        py: Python<'_>,
+        declaration: Bound<'_, PyAny>,
         order: Option<i64>,
         group: Option<&str>,
-    ) {
-        self.inner
-            .declare(declaration.borrow().inner.clone(), order, group);
+    ) -> PyResult<()> {
+        let declaration = declaration_of(py, &declaration)?;
+        self.inner.declare(declaration, order, group);
+        Ok(())
     }
 
-    fn record_attempt(&mut self, record: Bound<'_, PyAttemptRecord>) {
-        self.inner.record_attempt(record.borrow().inner.clone());
+    fn record_attempt(&mut self, py: Python<'_>, record: Bound<'_, PyAny>) -> PyResult<()> {
+        let record: AttemptRecord = match record.cast::<PyAttemptRecord>() {
+            Ok(own) => own.borrow().inner.clone(),
+            Err(_) => load_value(model_input(&record)?)
+                .map_err(|e| ve(py, "AttemptRecord", &e))?,
+        };
+        self.inner.record_attempt(record);
+        Ok(())
     }
 
-    fn record_verification(&mut self, record: Bound<'_, PyVerificationRecord>) {
-        self.inner
-            .record_verification(record.borrow().inner.clone());
+    fn record_verification(&mut self, py: Python<'_>, record: Bound<'_, PyAny>) -> PyResult<()> {
+        let record: VerificationRecord = match record.cast::<PyVerificationRecord>() {
+            Ok(own) => own.borrow().inner.clone(),
+            Err(_) => load_value(model_input(&record)?)
+                .map_err(|e| ve(py, "VerificationRecord", &e))?,
+        };
+        self.inner.record_verification(record);
+        Ok(())
     }
 
+    fn latest_verification_for(&self, py: Python<'_>, path: &str) -> PyResult<Py<PyAny>> {
+        match self.inner.latest_verification_for(path) {
+            Some(record) => Ok(Py::new(
+                py,
+                PyVerificationRecord {
+                    inner: record.clone(),
+                },
+            )?
+            .into_any()),
+            None => Ok(py.None()),
+        }
+    }
+
+    fn required_declarations(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        declaration_list(py, self.inner.required_declarations())
+    }
+
+    /// True iff every required declared deliverable verifies as existing.
+    fn required_verified_exists(&self) -> bool {
+        self.inner.required_verified_exists()
+    }
+
+    /// True iff every required deliverable with a schema check also passed it.
+    fn required_verified_valid(&self) -> bool {
+        self.inner.required_verified_valid()
+    }
+
+    /// Number of required declarations not yet verified as existing.
+    fn unresolved_required_count(&self) -> usize {
+        self.inner.unresolved_required_count()
+    }
+
+    /// All declarations made by a given agent, in insertion order.
+    fn declarations_by_agent(&self, py: Python<'_>, agent_id: &str) -> PyResult<Py<PyAny>> {
+        declaration_list(py, self.inner.declarations_by_agent(agent_id))
+    }
+
+    fn any_self_reported_success(&self) -> bool {
+        self.inner.any_self_reported_success()
+    }
+
+    fn any_partial_deliverable_exists(&self) -> bool {
+        self.inner.any_partial_deliverable_exists()
+    }
+
+    /// Decide the run's outcome from declarations and verifications.
     fn compute_outcome(&self) -> String {
         match self.inner.compute_outcome() {
             LedgerOutcome::Completed => "completed".into(),
@@ -228,52 +418,6 @@ impl PyAttemptLedger {
             LedgerOutcome::Failed => "failed".into(),
             LedgerOutcome::Unknown => "unknown".into(),
         }
-    }
-
-    fn required_verified_exists(&self) -> bool {
-        self.inner.required_verified_exists()
-    }
-    fn required_verified_valid(&self) -> bool {
-        self.inner.required_verified_valid()
-    }
-    fn unresolved_required_count(&self) -> usize {
-        self.inner.unresolved_required_count()
-    }
-    fn declarations_by_agent(&self, py: Python<'_>, agent_id: &str) -> PyResult<Py<PyAny>> {
-        let items: Vec<Py<PyDeliverableDeclaration>> = self
-            .inner
-            .declarations_by_agent(agent_id)
-            .into_iter()
-            .map(|d| {
-                Py::new(
-                    py,
-                    PyDeliverableDeclaration {
-                        inner: d.clone(),
-                    },
-                )
-            })
-            .collect::<PyResult<_>>()?;
-        Ok(pyo3::types::PyList::new(py, items)?.unbind().into_any())
-    }
-
-    #[getter]
-    fn declared_deliverables(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let dict = PyDict::new(py);
-        for (path, decl) in &self.inner.declared_deliverables {
-            let obj = Py::new(
-                py,
-                PyDeliverableDeclaration {
-                    inner: decl.clone(),
-                },
-            )?;
-            dict.set_item(path, obj)?;
-        }
-        Ok(dict.unbind().into_any())
-    }
-
-    #[getter]
-    fn run_id(&self) -> String {
-        self.inner.run_id.clone()
     }
 
     #[pyo3(signature = (mode=None, **_kwargs))]
@@ -287,20 +431,66 @@ impl PyAttemptLedger {
         json_to_py(py, &dump_value(&self.inner)?)
     }
 
-    fn model_dump_json(&self) -> PyResult<String> {
+    #[pyo3(signature = (**_kwargs))]
+    fn model_dump_json(&self, _kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<String> {
         dump_json(&self.inner)
     }
 
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
+        let py = cls.py();
         if let Ok(own) = obj.cast::<Self>() {
-            return Ok(own.clone().unbind());
+            return Ok(own.borrow().clone().into_pyobject(py)?.unbind());
         }
         let inner: AttemptLedger =
-            load_value(json_from_py(&obj)?).map_err(|e| {
-                pydantic_validation_error(cls.py(), "AttemptLedger", &e)
-            })?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+            load_value(model_input(&obj)?).map_err(|e| ve(py, "AttemptLedger", &e))?;
+        inner
+            .validate()
+            .map_err(|e| ve(py, "AttemptLedger", &e))?;
+        Ok(Py::new(py, Self { inner })?)
+    }
+
+    #[classmethod]
+    fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
+        let py = cls.py();
+        let inner: AttemptLedger = load_json(text).map_err(|e| ve(py, "AttemptLedger", &e))?;
+        inner
+            .validate()
+            .map_err(|e| ve(py, "AttemptLedger", &e))?;
+        Ok(Py::new(py, Self { inner })?)
+    }
+
+    /// Copy the ledger, replacing named fields without revalidating.
+    #[pyo3(signature = (*, update=None, deep=false))]
+    fn model_copy(
+        &self,
+        py: Python<'_>,
+        update: Option<&Bound<'_, PyDict>>,
+        deep: bool,
+    ) -> PyResult<Self> {
+        let _ = deep;
+        let mut payload = dump_value(&self.inner)?;
+        if let Some(update) = update {
+            let map = payload
+                .as_object_mut()
+                .ok_or_else(|| ve(py, "AttemptLedger", "model is not an object"))?;
+            for (key, value) in update.iter() {
+                map.insert(key.extract::<String>()?, model_input(&value)?);
+            }
+        }
+        let inner: AttemptLedger = load_value(payload).map_err(|e| ve(py, "AttemptLedger", &e))?;
+        Ok(Self { inner })
+    }
+
+    fn __eq__(&self, other: Bound<'_, PyAny>) -> bool {
+        other
+            .cast::<Self>()
+            .map(|o| self.inner == o.borrow().inner)
+            .unwrap_or(false)
+    }
+
+    fn __repr__(&self) -> PyResult<String> {
+        Ok(format!("AttemptLedger({})", dump_json(&self.inner)?))
     }
 }
 
