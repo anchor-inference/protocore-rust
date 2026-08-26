@@ -11,3 +11,6 @@
 - Export map of 116 community source files, RuntimeConstants catalog of
   524 fields, and the replay helpers under `export/scripts/`.
 - Native loop and drop-in wheel are not started.
+- GIL-free inner loop is a feature of the mirror: `crates/protocore`
+  must not depend on PyO3; Python Protocol adapters are an opt-in
+  compatibility lane; in-memory adapters are native, not Python shims.

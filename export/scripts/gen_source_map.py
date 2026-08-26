@@ -21,18 +21,14 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_UPSTREAM = REPO_ROOT.parent / "protocore-community"
 
 # Files that stay Python because they are Python-shaped (inspect, pluggy,
-# stdlib logging, host-facing test adapters). The native crate still gets a
-# module so a future Rust host can call the same behaviour; the substitution
-# wheel loads the .py implementation.
+# stdlib logging). They do not sit on the inner-loop hot path.
+# In-memory adapters are native: a Python InMemoryLLMProvider would put the
+# GIL back on every test turn.
 PYTHON_SHIM = {
     "protocore/tools/decorator.py",
     "protocore/hooks/specs.py",
     "protocore/hooks/manager.py",
     "protocore/logging_utils.py",
-    "protocore/testing.py",
-    "protocore/tests_support/__init__.py",
-    "protocore/tests_support/adapters.py",
-    "protocore/tests_support/runtime.py",
 }
 
 # Wide, regularly-edited surfaces that must be generated from a catalog
@@ -55,6 +51,7 @@ BARRELS = {
     "protocore/runtime/llm/__init__.py",
     "protocore/safety/__init__.py",
     "protocore/tools/__init__.py",
+    "protocore/tests_support/__init__.py",
 }
 
 

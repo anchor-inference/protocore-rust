@@ -5,7 +5,8 @@
 
 This package is **not** a drop-in replacement yet. The import name is
 already ``protocore`` so hosts will not have to change it; the public
-surface is filled in as community files are exported. See
+surface is filled in as community files are exported. The intended
+runtime is a GIL-free native loop (``docs/native.md``). See
 ``docs/substitution.md`` before installing this over the community
 wheel.
 """

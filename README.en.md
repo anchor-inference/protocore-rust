@@ -10,6 +10,7 @@ has not been translated — what lives here is the export scaffold and the
 substitution contract.
 
 > Russian: [`README.md`](README.md) · Export: [`docs/export.md`](docs/export.md) ·
+> GIL-free loop: [`docs/native.md`](docs/native.md) ·
 > Python substitution: [`docs/substitution.md`](docs/substitution.md)
 
 ## Why two languages
@@ -17,9 +18,12 @@ substitution contract.
 `protocore-community` stays the behavioural source of truth. This tree
 is a translation that:
 
-1. Ships a pure Rust crate for a future native host.
-2. Installs, via PyO3, *in place of* the community wheel so a Python
-   host substitutes the framework without rewriting adapters.
+1. Runs a turn **without CPython**: no GIL, no GC pauses, no Pydantic,
+   no asyncio inside the loop ([`docs/native.md`](docs/native.md)).
+2. Installs, via PyO3, *in place of* the community wheel: `import
+   protocore` stays, in-memory adapters are native classes with the
+   same API. A plain Python `ILLMProvider` is a compatibility lane that
+   voids the GIL-free guarantee for those calls.
 3. Replays later community commits from a file map, not from memory.
 
 How export works, and why the map matters more than a transpiler:
@@ -60,8 +64,10 @@ from protocore.runtime.query_engine import QueryEngine, QueryEngineConfig
 from protocore.runtime.query import query
 ```
 
-and still passes the Python adapters that satisfy the community
-Protocols.
+`InMemoryLLMProvider` and the other in-memory adapters are native
+classes with the community API (`queue_response`, …). The turn stays
+GIL-free. Passing your own Python object as the provider is allowed;
+that is the compatibility lane.
 
 ## License
 

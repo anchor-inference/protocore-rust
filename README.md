@@ -8,6 +8,7 @@
 не перенесён — сейчас здесь каркас экспорта и контракт подмены.
 
 > English: [`README.en.md`](README.en.md) · Экспорт: [`docs/export.md`](docs/export.md) ·
+> Цикл без GIL: [`docs/native.md`](docs/native.md) ·
 > Подмена Python: [`docs/substitution.md`](docs/substitution.md)
 
 ## Зачем два языка
@@ -15,9 +16,12 @@
 Python-community остаётся каноном поведения. Этот репозиторий —
 перевод, который:
 
-1. Даёт чистый Rust-crate для будущего нативного хоста.
-2. Через PyO3 ставится *вместо* community-колеса и подменяет
-   фреймворк в Python без переписывания адаптеров.
+1. Ведёт ход **без CPython**: нет GIL, нет GC-пауз, нет Pydantic,
+   нет asyncio внутри цикла ([`docs/native.md`](docs/native.md)).
+2. Через PyO3 ставится *вместо* community-колеса: `import protocore`
+   остаётся, in-memory адаптеры — нативные классы с тем же API.
+   Произвольный Python-`ILLMProvider` — отдельная compatibility-полоса,
+   она снимает гарантию «без GIL» на свои вызовы.
 3. Умеет переносить последующие коммиты community по карте файлов,
    а не «на глаз».
 
@@ -59,7 +63,9 @@ from protocore.runtime.query_engine import QueryEngine, QueryEngineConfig
 from protocore.runtime.query import query
 ```
 
-и передаёт те же Python-адаптеры, что реализуют community Protocols.
+`InMemoryLLMProvider` и остальные in-memory адаптеры — нативные классы
+с community-API (`queue_response`, …). Ход остаётся без GIL. Передать
+свой Python-объект вместо провайдера можно; это compatibility-полоса.
 
 ## Лицензия
 

@@ -4,11 +4,17 @@
 
 //! Pure-Rust Protocore runtime.
 //!
-//! This crate is the native translation of `protocore-community`. It has no
-//! PyO3 dependency; Python substitution lives in `protocore-py`. Module
-//! layout follows `export/SOURCE_MAP.toml` and is filled in as files are
-//! exported. Until then this crate only advertises the package version
-//! matching the pinned community release.
+//! This crate is the native translation of `protocore-community`. A turn
+//! runs here without the Python interpreter: no GIL, no CPython GC, no
+//! Pydantic, no asyncio. That is a feature of the crate, not a property of
+//! the bindings.
+//!
+//! This crate must not depend on PyO3. Python substitution lives in
+//! `protocore-py` and may yield events to a Python host at the boundary;
+//! it must not move the loop here. Module layout follows
+//! `export/SOURCE_MAP.toml` and is filled in as files are exported. Until
+//! then this crate only advertises the package version matching the pinned
+//! community release.
 
 /// Package version, lockstep with community `pyproject.toml`.
 pub const VERSION: &str = "2.0.0a3";
@@ -21,5 +27,14 @@ mod tests {
     #[test]
     fn version_matches_community_pyproject() {
         assert_eq!(crate::VERSION, "2.0.0a3");
+    }
+
+    #[test]
+    fn runtime_crate_does_not_depend_on_pyo3() {
+        let manifest = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"));
+        assert!(
+            !manifest.to_ascii_lowercase().contains("pyo3"),
+            "crates/protocore must stay GIL-free: no PyO3 dependency"
+        );
     }
 }

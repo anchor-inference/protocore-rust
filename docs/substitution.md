@@ -9,6 +9,11 @@ owes Python. The translation mechanics live in [`export.md`](export.md).
 observable commitments, checked by running the community test suite
 against the wheel.
 
+The turn behind those imports is GIL-free when collaborators are the
+native classes this wheel exports. Passing a plain Python Protocol
+object is allowed and is a **compatibility lane** that voids that
+guarantee. See [`native.md`](native.md).
+
 ---
 
 ## 1. Install and import
@@ -62,12 +67,16 @@ QueryEngine(
 )
 ```
 
-Collaborators are **whatever Python objects the host already passes**.
-They are not required to subclass a Rust type. They must provide the
-methods the corresponding community Protocol documents
-(`stream_with_tools`, `complete_structured`, `complete_text`,
-`count_tokens` on the LLM; `compute_effective_surface` / `get` on the
-registry; and so on). Missing methods fail at the call, as today.
+Default collaborators are the **native classes** this wheel exports
+(`InMemoryLLMProvider`, `InMemoryToolRegistry`, …). They satisfy the
+community method names (`queue_response`, `stream_with_tools`, …) so
+existing construction code keeps working, and the turn does not take
+the GIL.
+
+A host may still pass a plain Python object that duck-types the
+community Protocol. Missing methods fail at the call, as today. That
+object is wrapped only in `protocore-py`; each method takes the GIL.
+That is the compatibility lane, not the README default.
 
 ### 2.2 Mutable engine state the host touches
 
@@ -161,29 +170,35 @@ second snapshot dialect.
 
 ## 3. What the native loop calls back into Python
 
-Every community Protocol method is a potential GIL acquisition. The
-hot path is `ILLMProvider.stream_with_tools`: one Python `__anext__` per
-provider delta.
+**On the native lane: nothing inside the turn.** In-memory adapters are
+Rust. LLM streaming, compaction, permission, snapshot, native tools —
+no GIL.
 
-Rules:
+**At the Python-host boundary:** converting a `TurnEvent` for
+`async for` takes the GIL for that yield and releases it. Constructing
+the engine from Python takes the GIL at the call, not for the rest of
+the turn.
+
+**On the compatibility lane only:** each Protocol method on a plain
+Python collaborator takes the GIL. The hot path is
+`ILLMProvider.stream_with_tools` — one Python `__anext__` per provider
+delta — and that **voids the GIL-free guarantee** for those calls.
+
+Rules for that lane, so it does not deadlock:
 
 - Use `pyo3-async-runtimes` with the tokio runtime the native loop
   already sits on. Do not start a second asyncio loop.
 - Hold the GIL only for the Python call and the conversion of that one
   event into a native `ProviderDelta`. Release it while waiting on
-  tokio work (compaction, budget math, permission gate).
+  tokio work.
 - Convert errors by **type name and constructor kwargs** so
-  `except LLMRateLimitError` in the native loop (and in Python hosts)
-  still distinguishes rate-limit from timeout from context-window.
-  Raising a generic `PyErr` that the loop cannot classify would collapse
-  the recovery taxonomy.
+  `except LLMRateLimitError` still distinguishes rate-limit from
+  timeout from context-window.
 - `count_tokens` is sync in community. Call it as sync, under the GIL.
-- `IEventStream` publish is on the streaming path; it must not buffer a
-  turn’s events until the turn ends.
+- Do not batch provider events unless a stream-segmentation test proves
+  identity.
 
-In-memory adapters used by tests (`InMemoryLLMProvider.queue_response`,
-…) stay Python so the community fixtures keep working. They are shims
-over native types, not a second mock framework.
+Do not put this wrapper in `crates/protocore`.
 
 ---
 
@@ -197,16 +212,22 @@ pass:
    sees the previous turn.
 2. **History lost across the boundary.** `append` on a proxy list that
    does not write through.
-3. **Provider stream deadlock.** Native code holds the GIL while polling
-   a Python async iterator that needs the event loop; or the Python
-   iterator tries to call back into a `#[pyclass]` already borrowed.
-4. **Dropped deltas.** Batching provider events to save GIL trips
-   changes SSE timing. Community tests around stream block segmentation
-   will catch some of this; a live SSE host is the rest. Do not batch
-   unless a test proves identity.
-5. **Snapshot key drift.** A serde rename that community JSON does not
+3. **GIL taken on the native lane.** `query()` with `InMemoryLLMProvider`
+   must not enter CPython except to yield events the Python test asks
+   for. A PyO3 callback on `stream_with_tools` in that lane is a
+   feature regression.
+4. **Provider stream deadlock (compatibility lane).** Native code holds
+   the GIL while polling a Python async iterator that needs the event
+   loop; or the Python iterator tries to call back into a `#[pyclass]`
+   already borrowed.
+5. **Dropped deltas (compatibility lane).** Batching provider events to
+   save GIL trips changes SSE timing. Do not batch unless a test proves
+   identity.
+6. **Snapshot key drift.** A serde rename that community JSON does not
    use. Round-trip fixtures from community snapshots must sit in
    `export/generated/` once phase 6 starts.
+7. **False “no GIL” claim.** Advertising a GIL-free *Python process*
+   because the crate is Rust. The yield-point GIL is real; document it.
 
 ---
 
@@ -230,7 +251,8 @@ The wheel is a drop-in when:
 2. The named source-shape exceptions are listed, each with a native
    replacement check.
 3. The README example (`InMemoryLLMProvider` + `query(engine)`) runs
-   unchanged.
+   unchanged **on the native lane** (the in-memory provider is a native
+   class, not a Python `stream_with_tools`).
 4. A community-produced snapshot of a short in-memory run resumes on
    the native engine and reproduces the next turn’s `LLMRequest`
    messages.

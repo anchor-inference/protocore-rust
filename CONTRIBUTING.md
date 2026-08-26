@@ -12,6 +12,9 @@ it is a typed equivalent (ownership, errors, Send/Sync bounds).
 2. Confirm the file you want exists in `export/SOURCE_MAP.toml`.
 3. Preserve community identifiers (module, type, function, field).
 4. Do not split a file community has not split.
+5. Do not add PyO3, `Py<PyAny>`, or a GIL acquisition to
+   `crates/protocore`. Python belongs in `protocore-py`, at the
+   boundary, not inside a turn. See `docs/native.md`.
 
 ## Replay a community commit
 

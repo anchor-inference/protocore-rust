@@ -872,7 +872,7 @@ status = "todo"
 
 [[files]]
 src = "protocore/testing.py"
-kind = "python-shim"
+kind = "native"
 rust = "crates/protocore/src/testing.rs"
 py = "python/protocore/testing.py"
 bind = "crates/protocore-py/src/testing.rs"
@@ -880,7 +880,7 @@ status = "todo"
 
 [[files]]
 src = "protocore/tests_support/__init__.py"
-kind = "python-shim"
+kind = "barrel"
 rust = "crates/protocore/src/tests_support/mod.rs"
 py = "python/protocore/tests_support/__init__.py"
 bind = "crates/protocore-py/src/tests_support/mod.rs"
@@ -888,7 +888,7 @@ status = "todo"
 
 [[files]]
 src = "protocore/tests_support/adapters.py"
-kind = "python-shim"
+kind = "native"
 rust = "crates/protocore/src/tests_support/adapters.rs"
 py = "python/protocore/tests_support/adapters.py"
 bind = "crates/protocore-py/src/tests_support/adapters.rs"
@@ -896,7 +896,7 @@ status = "todo"
 
 [[files]]
 src = "protocore/tests_support/runtime.py"
-kind = "python-shim"
+kind = "native"
 rust = "crates/protocore/src/tests_support/runtime.rs"
 py = "python/protocore/tests_support/runtime.py"
 bind = "crates/protocore-py/src/tests_support/runtime.rs"
