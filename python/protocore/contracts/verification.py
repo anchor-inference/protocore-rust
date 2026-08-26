@@ -1,22 +1,26 @@
 # This Source Code Form is subject to the terms of the Mozilla Public
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
-"""Verification contracts — native models, Python error type."""
+"""Typed, domain-neutral contracts for candidate verification.
+
+The models are native; the phase labels below stay ordinary ``StrEnum``
+classes so a member is a ``str``, iterates, hashes, and serialises the way the
+rest of the surface expects.
+"""
 from __future__ import annotations
 
+from enum import StrEnum
+
 from protocore._native.contracts.verification import (
-    TERMINAL_VERIFICATION_STATES,
     ArtifactDeclaration,
     CandidateBundle,
     CandidateReleasedProjection,
     CitationSpan,
-    DeliveryMode,
     EvidenceLedger,
     EvidenceLedgerReference,
     EvidenceProducerBinding,
     EvidenceRecord,
     InheritedEvidencePrefix,
-    ReleaseDecision,
     RequirementsManifest,
     ResolvedVerificationBinding,
     ResolvedVerificationCheck,
@@ -24,27 +28,103 @@ from protocore._native.contracts.verification import (
     VerificationBudget,
     VerificationCheckResult,
     VerificationCheckSelector,
-    VerificationCheckStatus,
-    VerificationDelivery,
     VerificationExecutionBindingReference,
     VerificationExecutionPlan,
     VerificationFinding,
     VerificationLifecycle,
-    VerificationMode,
     VerificationProfile,
     VerificationReport,
     VerificationResourceUse,
-    VerificationSeverity,
-    VerificationState,
     assert_verification_transition,
     is_terminal_verification_state,
 )
 
 
+class DeliveryMode(StrEnum):
+    """How a candidate is intended to be delivered to its reader."""
+
+    inline = "inline"
+    artifact = "artifact"
+    both = "both"
+
+
+class VerificationMode(StrEnum):
+    """Policy posture selected for a verification profile."""
+
+    shadow = "shadow"
+    warn = "warn"
+    enforce = "enforce"
+
+
+class VerificationDelivery(StrEnum):
+    """Visibility policy for candidate content while checks execute."""
+
+    optimistic = "optimistic"
+    gated = "gated"
+
+
+class VerificationCheckStatus(StrEnum):
+    """Outcome of one verification check."""
+
+    passed = "pass"
+    failed = "fail"
+    error = "error"
+    skipped = "skip"
+
+
+class VerificationSeverity(StrEnum):
+    """Ordered impact label supplied by a check implementation."""
+
+    info = "info"
+    low = "low"
+    medium = "medium"
+    high = "high"
+    critical = "critical"
+
+
+class ReleaseDecision(StrEnum):
+    """The policy outcome recorded after verification."""
+
+    release = "release"
+    warn = "warn"
+    block = "block"
+
+
+class VerificationState(StrEnum):
+    """Durable phase of an optional verification lifecycle."""
+
+    not_requested = "not_requested"
+    executing = "executing"
+    candidate_ready = "candidate_ready"
+    verifying = "verifying"
+    repair_requested = "repair_requested"
+    pickup = "pickup"
+    released = "released"
+    warned = "warned"
+    blocked = "blocked"
+    failed = "failed"
+    cancelled = "cancelled"
+    budget_exhausted = "budget_exhausted"
+
+
+TERMINAL_VERIFICATION_STATES = frozenset(
+    {
+        VerificationState.released,
+        VerificationState.warned,
+        VerificationState.blocked,
+        VerificationState.failed,
+        VerificationState.cancelled,
+        VerificationState.budget_exhausted,
+    }
+)
+
+
 class InvalidVerificationTransitionError(ValueError):
+    """Raised when a verification phase change violates the transition table."""
+
     def __init__(self, from_state: VerificationState, to_state: VerificationState) -> None:
         super().__init__(
-            f"invalid VerificationState transition: {from_state} → {to_state}"
+            f"invalid VerificationState transition: {from_state.value} → {to_state.value}"
         )
         self.from_state = from_state
         self.to_state = to_state

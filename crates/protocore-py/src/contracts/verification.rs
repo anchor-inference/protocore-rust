@@ -2,307 +2,799 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyFrozenSet, PyModule, PyType};
+use pyo3::types::{PyDict, PyFrozenSet, PyList, PyModule, PyString, PyTuple, PyType};
+use serde_json::Value;
 
 use protocore::contracts::verification::{
-    assert_verification_transition, is_terminal_verification_state, terminal_verification_states,
     ArtifactDeclaration, CandidateBundle, CandidateReleasedProjection, CitationSpan, DeliveryMode,
     EvidenceLedger, EvidenceLedgerReference, EvidenceProducerBinding, EvidenceRecord,
-    InheritedEvidencePrefix, ReleaseDecision, RequirementsManifest, ResolvedVerificationBinding,
-    ResolvedVerificationCheck, RunTreeOrigin, VerificationBudget, VerificationCheckResult,
-    VerificationCheckSelector, VerificationCheckStatus, VerificationDelivery,
-    VerificationExecutionBindingReference, VerificationExecutionPlan, VerificationFinding,
-    VerificationLifecycle, VerificationMode, VerificationProfile, VerificationReport,
-    VerificationResourceUse, VerificationSeverity, VerificationState,
+    InheritedEvidencePrefix, InvalidVerificationTransitionError, LifecycleError, ReleaseDecision,
+    RequirementsManifest, ResolvedVerificationBinding, ResolvedVerificationCheck, RunTreeOrigin,
+    VerificationBudget, VerificationCheckResult, VerificationCheckSelector, VerificationCheckStatus,
+    VerificationDelivery, VerificationExecutionBindingReference, VerificationExecutionPlan,
+    VerificationFinding, VerificationLifecycle, VerificationMode, VerificationProfile,
+    VerificationReport, VerificationResourceUse, VerificationSeverity, VerificationState,
+    assert_verification_transition, is_terminal_verification_state,
 };
 
-use crate::compat::{intern_enum_iter, pydantic_validation_error, register_submodule};
-use crate::frozen_py_model;
+use crate::compat::{
+    datetime_to_py, dump_json, dump_value, json_to_py, load_json, load_value,
+    pydantic_validation_error, py_to_value, register_submodule,
+};
 
-fn intern_state(py: Python<'_>, inner: VerificationState) -> PyResult<Py<PyVerificationState>> {
-    let cls = py
-        .import("protocore._native.contracts.verification")?
-        .getattr("VerificationState")?;
-    Ok(cls
-        .getattr(inner.as_str())?
-        .cast::<PyVerificationState>()?
-        .clone()
-        .unbind())
+/// Report a rejected value the way the models it replaces report one.
+///
+/// A refused unknown key arrives from the deserializer in its own wording, so
+/// it is restated here in the spelling every other model on this surface uses.
+fn ve(py: Python<'_>, title: &str, message: &str) -> PyErr {
+    let restated = match message.strip_prefix("unknown field `") {
+        Some(rest) => match rest.find('`') {
+            Some(end) => format!("Extra inputs are not permitted [{}]", &rest[..end]),
+            None => message.to_string(),
+        },
+        None => message.to_string(),
+    };
+    pydantic_validation_error(py, title, &restated)
 }
 
-#[pyclass(frozen, name = "VerificationState", module = "protocore.contracts.verification")]
-#[derive(Clone, Copy)]
-struct PyVerificationState {
-    inner: VerificationState,
+/// Convert one Python argument into the JSON these models deserialize from.
+///
+/// The shared conversion has no reading for a ``datetime``, and every model
+/// here carries a moment a caller may hand over as one, so a timestamp is
+/// passed on in the ISO form the field persists. Containers recurse so a
+/// moment nested inside one is treated the same way; everything else defers to
+/// the shared conversion, which already knows about nested models and members
+/// of a string enum.
+fn model_input(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
+    if !obj.is_instance_of::<PyString>() && obj.hasattr("isoformat")? {
+        let moment: String = obj.call_method0("isoformat")?.extract()?;
+        return Ok(Value::String(moment));
+    }
+    if let Ok(dict) = obj.cast::<PyDict>() {
+        let mut map = serde_json::Map::new();
+        for (key, value) in dict.iter() {
+            map.insert(key.extract::<String>()?, model_input(&value)?);
+        }
+        return Ok(Value::Object(map));
+    }
+    if let Ok(list) = obj.cast::<PyList>() {
+        let items: Vec<Value> = list
+            .iter()
+            .map(|item| model_input(&item))
+            .collect::<PyResult<_>>()?;
+        return Ok(Value::Array(items));
+    }
+    if let Ok(tuple) = obj.cast::<PyTuple>() {
+        let items: Vec<Value> = tuple
+            .iter()
+            .map(|item| model_input(&item))
+            .collect::<PyResult<_>>()?;
+        return Ok(Value::Array(items));
+    }
+    py_to_value(obj)
 }
 
-#[pymethods]
-impl PyVerificationState {
-    #[new]
-    fn new(py: Python<'_>, value: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
-        if let Ok(own) = value.cast::<Self>() {
-            return intern_state(py, own.get().inner);
-        }
-        let s: String = value.extract()?;
-        intern_state(py, VerificationState::parse(&s).map_err(pyo3::exceptions::PyValueError::new_err)?)
-    }
-    fn __str__(&self) -> &'static str {
-        self.inner.as_str()
-    }
-    fn __hash__(&self) -> isize {
-        self.inner.as_str().as_bytes().iter().fold(0isize, |h, b| h.wrapping_mul(31).wrapping_add(*b as isize))
-    }
-    fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
-        if let Ok(o) = other.cast::<Self>() {
-            return Ok(self.inner == o.get().inner);
-        }
-        if let Ok(s) = other.extract::<String>() {
-            return Ok(self.inner.as_str() == s);
-        }
-        Ok(false)
-    }
-    #[getter]
-    fn value(&self) -> &'static str {
-        self.inner.as_str()
-    }
-    #[classmethod]
-    fn __iter__<'py>(cls: &Bound<'py, PyType>) -> PyResult<Bound<'py, PyAny>> {
-        intern_enum_iter(
-            cls,
-            &[
-                "not_requested",
-                "executing",
-                "candidate_ready",
-                "verifying",
-                "repair_requested",
-                "pickup",
-                "released",
-                "warned",
-                "blocked",
-                "failed",
-                "cancelled",
-                "budget_exhausted",
-            ],
-        )
+fn model_input_kwargs(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Value> {
+    match kwargs {
+        Some(dict) => model_input(dict.as_any()),
+        None => Ok(Value::Object(serde_json::Map::new())),
     }
 }
 
-macro_rules! wire_enum {
-    ($pystruct:ident, $pyname:literal, $ty:ty, $parse:path, $as_str:ident) => {
+/// Resolve an interned member of one of the facade's ``StrEnum`` classes.
+///
+/// The facade is imported at call time rather than at module load: the native
+/// module is built first and the facade is what imports it.
+fn facade_enum_member(py: Python<'_>, class_name: &str, member: &str) -> PyResult<Py<PyAny>> {
+    let facade = py.import("protocore.contracts.verification")?;
+    Ok(facade.getattr(class_name)?.getattr(member)?.unbind())
+}
+
+fn intern_delivery_mode(py: Python<'_>, value: DeliveryMode) -> PyResult<Py<PyAny>> {
+    let member = match value {
+        DeliveryMode::Inline => "inline",
+        DeliveryMode::Artifact => "artifact",
+        DeliveryMode::Both => "both",
+    };
+    facade_enum_member(py, "DeliveryMode", member)
+}
+
+fn intern_verification_mode(py: Python<'_>, value: VerificationMode) -> PyResult<Py<PyAny>> {
+    let member = match value {
+        VerificationMode::Shadow => "shadow",
+        VerificationMode::Warn => "warn",
+        VerificationMode::Enforce => "enforce",
+    };
+    facade_enum_member(py, "VerificationMode", member)
+}
+
+fn intern_verification_delivery(
+    py: Python<'_>,
+    value: VerificationDelivery,
+) -> PyResult<Py<PyAny>> {
+    let member = match value {
+        VerificationDelivery::Optimistic => "optimistic",
+        VerificationDelivery::Gated => "gated",
+    };
+    facade_enum_member(py, "VerificationDelivery", member)
+}
+
+fn intern_check_status(py: Python<'_>, value: VerificationCheckStatus) -> PyResult<Py<PyAny>> {
+    let member = match value {
+        VerificationCheckStatus::Passed => "passed",
+        VerificationCheckStatus::Failed => "failed",
+        VerificationCheckStatus::Error => "error",
+        VerificationCheckStatus::Skipped => "skipped",
+    };
+    facade_enum_member(py, "VerificationCheckStatus", member)
+}
+
+fn intern_severity(py: Python<'_>, value: VerificationSeverity) -> PyResult<Py<PyAny>> {
+    let member = match value {
+        VerificationSeverity::Info => "info",
+        VerificationSeverity::Low => "low",
+        VerificationSeverity::Medium => "medium",
+        VerificationSeverity::High => "high",
+        VerificationSeverity::Critical => "critical",
+    };
+    facade_enum_member(py, "VerificationSeverity", member)
+}
+
+fn intern_release_decision(py: Python<'_>, value: ReleaseDecision) -> PyResult<Py<PyAny>> {
+    let member = match value {
+        ReleaseDecision::Release => "release",
+        ReleaseDecision::Warn => "warn",
+        ReleaseDecision::Block => "block",
+    };
+    facade_enum_member(py, "ReleaseDecision", member)
+}
+
+fn state_member(value: VerificationState) -> &'static str {
+    // Every member of this one is spelled exactly like its wire value.
+    value.as_str()
+}
+
+fn intern_state(py: Python<'_>, value: VerificationState) -> PyResult<Py<PyAny>> {
+    facade_enum_member(py, "VerificationState", state_member(value))
+}
+
+fn extract_state(value: &Bound<'_, PyAny>) -> PyResult<VerificationState> {
+    let name: String = value.extract()?;
+    VerificationState::parse(&name).map_err(PyValueError::new_err)
+}
+
+/// Raise the phase-change refusal the facade declares, carrying both members.
+fn transition_error(py: Python<'_>, err: &InvalidVerificationTransitionError) -> PyErr {
+    let built = (|| -> PyResult<PyErr> {
+        let facade = py.import("protocore.contracts.verification")?;
+        let cls = facade.getattr("InvalidVerificationTransitionError")?;
+        let from = intern_state(py, err.from_state)?;
+        let to = intern_state(py, err.to_state)?;
+        Ok(PyErr::from_value(cls.call1((from, to))?))
+    })();
+    built.unwrap_or_else(|_| PyValueError::new_err(err.to_string()))
+}
+
+fn lifecycle_error(py: Python<'_>, err: LifecycleError) -> PyErr {
+    match err {
+        LifecycleError::Transition(inner) => transition_error(py, &inner),
+        LifecycleError::Invalid(message) => ve(py, "VerificationLifecycle", &message),
+    }
+}
+
+/// Return a recursively immutable representation of JSON-compatible data.
+fn freeze_json(py: Python<'_>, value: &Value) -> PyResult<Py<PyAny>> {
+    match value {
+        Value::Object(map) => {
+            let inner = PyDict::new(py);
+            for (key, item) in map {
+                inner.set_item(key, freeze_json(py, item)?)?;
+            }
+            let types = py.import("types")?;
+            Ok(types
+                .getattr("MappingProxyType")?
+                .call1((inner,))?
+                .unbind())
+        }
+        Value::Array(items) => {
+            let frozen: Vec<Py<PyAny>> = items
+                .iter()
+                .map(|item| freeze_json(py, item))
+                .collect::<PyResult<_>>()?;
+            Ok(PyTuple::new(py, frozen)?.unbind().into_any())
+        }
+        other => json_to_py(py, other),
+    }
+}
+
+fn freeze_json_object(
+    py: Python<'_>,
+    map: &std::collections::HashMap<String, Value>,
+) -> PyResult<Py<PyAny>> {
+    let value = serde_json::to_value(map).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    freeze_json(py, &value)
+}
+
+/// Rebuild one sealed reader-facing block as the conversation type it came from.
+///
+/// A candidate carries only text and image references, so the block is handed
+/// back as that model rather than as the JSON the ledger persists. A block the
+/// conversation types decline to rebuild falls back to a frozen mapping, which
+/// keeps a malformed record readable instead of unreachable.
+fn content_block_to_py(py: Python<'_>, value: &Value) -> PyResult<Py<PyAny>> {
+    let class_name = match value.get("kind").and_then(Value::as_str) {
+        Some("image_ref") => "ImageRefBlock",
+        Some("text") => "TextBlock",
+        _ => return freeze_json(py, value),
+    };
+    let rebuilt = (|| -> PyResult<Py<PyAny>> {
+        let types = py.import("protocore.contracts.types")?;
+        let payload = json_to_py(py, value)?;
+        Ok(types
+            .getattr(class_name)?
+            .call_method1("model_validate", (payload,))?
+            .unbind())
+    })();
+    match rebuilt {
+        Ok(block) => Ok(block),
+        Err(_) => freeze_json(py, value),
+    }
+}
+
+macro_rules! vread {
+    ($py:expr, $value:expr, [json]) => {
+        json_to_py($py, &dump_value(&$value)?)
+    };
+    ($py:expr, $value:expr, [via $conv:path]) => {
+        $conv($py, $value)
+    };
+    ($py:expr, $value:expr, [dt]) => {
+        datetime_to_py($py, $value)
+    };
+    ($py:expr, $value:expr, [wrap $w:ident]) => {
+        Ok(Py::new($py, $w {
+            inner: $value.clone(),
+        })?
+        .into_any())
+    };
+    ($py:expr, $value:expr, [optwrap $w:ident]) => {
+        match &$value {
+            Some(item) => Ok(Py::new($py, $w {
+                inner: item.clone(),
+            })?
+            .into_any()),
+            None => Ok($py.None()),
+        }
+    };
+    ($py:expr, $value:expr, [seqwrap $w:ident]) => {{
+        let items: Vec<Py<PyAny>> = $value
+            .iter()
+            .map(|item| {
+                Ok(Py::new($py, $w {
+                    inner: item.clone(),
+                })?
+                .into_any())
+            })
+            .collect::<PyResult<_>>()?;
+        Ok(PyTuple::new($py, items)?.unbind().into_any())
+    }};
+    ($py:expr, $value:expr, [blocks]) => {{
+        let items: Vec<Py<PyAny>> = $value
+            .iter()
+            .map(|item| content_block_to_py($py, item))
+            .collect::<PyResult<_>>()?;
+        Ok(PyTuple::new($py, items)?.unbind().into_any())
+    }};
+    ($py:expr, $value:expr, [seqstr]) => {
+        Ok(PyTuple::new($py, $value.iter().map(String::as_str))?
+            .unbind()
+            .into_any())
+    };
+    ($py:expr, $value:expr, [frozenstr]) => {
+        Ok(PyFrozenSet::new($py, $value.iter().map(String::as_str))?
+            .unbind()
+            .into_any())
+    };
+    ($py:expr, $value:expr, [frozenjson]) => {
+        freeze_json_object($py, &$value)
+    };
+}
+
+macro_rules! vmodel {
+    (
+        $pystruct:ident, $pyname:literal, $ty:ty,
+        { $($field:ident : $spec:tt),* $(,)? }
+        $(, extra { $($extra:tt)* })?
+    ) => {
         #[pyclass(frozen, name = $pyname, module = "protocore.contracts.verification")]
-        #[derive(Clone, Copy)]
+        #[derive(Clone)]
         struct $pystruct {
             inner: $ty,
         }
+
         #[pymethods]
         impl $pystruct {
             #[new]
-            fn new(py: Python<'_>, value: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
-                if let Ok(own) = value.cast::<Self>() {
+            #[pyo3(signature = (**kwargs))]
+            fn new(py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+                let value = model_input_kwargs(kwargs)?;
+                let inner: $ty = load_value(value).map_err(|e| ve(py, $pyname, &e))?;
+                inner.validate().map_err(|e| ve(py, $pyname, &e))?;
+                Ok(Self { inner })
+            }
+
+            $(
+                #[getter]
+                fn $field(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+                    vread!(py, self.inner.$field, $spec)
+                }
+            )*
+
+            fn __setattr__(
+                &self,
+                py: Python<'_>,
+                _name: &str,
+                _value: Bound<'_, PyAny>,
+            ) -> PyResult<()> {
+                Err(crate::compat::frozen_error(py, $pyname))
+            }
+
+            #[pyo3(signature = (mode=None, **_kwargs))]
+            fn model_dump(
+                &self,
+                py: Python<'_>,
+                mode: Option<&str>,
+                _kwargs: Option<&Bound<'_, PyDict>>,
+            ) -> PyResult<Py<PyAny>> {
+                let _ = mode;
+                json_to_py(py, &dump_value(&self.inner)?)
+            }
+
+            #[pyo3(signature = (**_kwargs))]
+            fn model_dump_json(&self, _kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<String> {
+                dump_json(&self.inner)
+            }
+
+            #[classmethod]
+            fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
+                let py = cls.py();
+                if let Ok(own) = obj.cast::<Self>() {
                     return Ok(own.clone().unbind());
                 }
-                let s: String = value.extract()?;
-                let inner = $parse(&s).map_err(pyo3::exceptions::PyValueError::new_err)?;
-                let cls = py
-                    .import("protocore._native.contracts.verification")?
-                    .getattr($pyname)?;
-                Ok(cls.getattr(inner.$as_str())?.cast::<Self>()?.clone().unbind())
+                let inner: $ty =
+                    load_value(model_input(&obj)?).map_err(|e| ve(py, $pyname, &e))?;
+                inner.validate().map_err(|e| ve(py, $pyname, &e))?;
+                Ok(Py::new(py, Self { inner })?)
             }
-            fn __str__(&self) -> &'static str {
-                self.inner.$as_str()
+
+            #[classmethod]
+            fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
+                let py = cls.py();
+                let inner: $ty = load_json(text).map_err(|e| ve(py, $pyname, &e))?;
+                inner.validate().map_err(|e| ve(py, $pyname, &e))?;
+                Ok(Py::new(py, Self { inner })?)
             }
-            fn __hash__(&self) -> isize {
-                self.inner.$as_str().as_bytes().iter().fold(0isize, |h, b| h.wrapping_mul(31).wrapping_add(*b as isize))
-            }
-            #[getter]
-            fn value(&self) -> &'static str {
-                self.inner.$as_str()
-            }
-            fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
-                if let Ok(o) = other.cast::<Self>() {
-                    return Ok(self.inner == o.get().inner);
+
+            /// Copy the model, replacing named fields without revalidating.
+            #[pyo3(signature = (*, update=None, deep=false))]
+            fn model_copy(
+                &self,
+                py: Python<'_>,
+                update: Option<&Bound<'_, PyDict>>,
+                deep: bool,
+            ) -> PyResult<Self> {
+                let _ = deep;
+                let mut payload = dump_value(&self.inner)?;
+                if let Some(update) = update {
+                    let map = payload
+                        .as_object_mut()
+                        .ok_or_else(|| ve(py, $pyname, "model is not an object"))?;
+                    for (key, value) in update.iter() {
+                        map.insert(key.extract::<String>()?, model_input(&value)?);
+                    }
                 }
-                if let Ok(s) = other.extract::<String>() {
-                    return Ok(self.inner.$as_str() == s);
-                }
-                Ok(false)
+                let inner: $ty = load_value(payload).map_err(|e| ve(py, $pyname, &e))?;
+                Ok(Self { inner })
             }
+
+            fn __eq__(&self, other: Bound<'_, PyAny>) -> bool {
+                other
+                    .cast::<Self>()
+                    .map(|o| self.inner == o.get().inner)
+                    .unwrap_or(false)
+            }
+
+            fn __hash__(&self) -> PyResult<isize> {
+                let payload = dump_json(&self.inner)?;
+                Ok(payload
+                    .as_bytes()
+                    .iter()
+                    .fold(0isize, |acc, b| acc.wrapping_mul(31).wrapping_add(*b as isize)))
+            }
+
+            fn __repr__(&self) -> PyResult<String> {
+                Ok(format!("{}({})", $pyname, dump_json(&self.inner)?))
+            }
+
+            $($($extra)*)?
         }
     };
 }
 
-wire_enum!(PyDeliveryMode, "DeliveryMode", DeliveryMode, DeliveryMode::parse, as_str);
-wire_enum!(PyVerificationMode, "VerificationMode", VerificationMode, VerificationMode::parse, as_str);
-wire_enum!(PyVerificationDelivery, "VerificationDelivery", VerificationDelivery, VerificationDelivery::parse, as_str);
-wire_enum!(PyVerificationCheckStatus, "VerificationCheckStatus", VerificationCheckStatus, VerificationCheckStatus::parse, as_str);
-wire_enum!(PyVerificationSeverity, "VerificationSeverity", VerificationSeverity, VerificationSeverity::parse, as_str);
-wire_enum!(PyReleaseDecision, "ReleaseDecision", ReleaseDecision, ReleaseDecision::parse, as_str);
+vmodel!(PyRequirementsManifest, "RequirementsManifest", RequirementsManifest, {
+    revision: [json],
+    requirements: [frozenjson],
+});
 
-frozen_py_model!(PyRequirementsManifest, "RequirementsManifest", "protocore.contracts.verification", RequirementsManifest);
-frozen_py_model!(PyArtifactDeclaration, "ArtifactDeclaration", "protocore.contracts.verification", ArtifactDeclaration);
-frozen_py_model!(PyCitationSpan, "CitationSpan", "protocore.contracts.verification", CitationSpan);
-frozen_py_model!(PyEvidenceRecord, "EvidenceRecord", "protocore.contracts.verification", EvidenceRecord);
-frozen_py_model!(PyInheritedEvidencePrefix, "InheritedEvidencePrefix", "protocore.contracts.verification", InheritedEvidencePrefix);
-frozen_py_model!(PyEvidenceLedger, "EvidenceLedger", "protocore.contracts.verification", EvidenceLedger);
-frozen_py_model!(PyEvidenceLedgerReference, "EvidenceLedgerReference", "protocore.contracts.verification", EvidenceLedgerReference);
-frozen_py_model!(PyCandidateBundle, "CandidateBundle", "protocore.contracts.verification", CandidateBundle);
-frozen_py_model!(PyVerificationCheckSelector, "VerificationCheckSelector", "protocore.contracts.verification", VerificationCheckSelector);
-frozen_py_model!(PyVerificationExecutionBindingReference, "VerificationExecutionBindingReference", "protocore.contracts.verification", VerificationExecutionBindingReference);
-frozen_py_model!(PyResolvedVerificationCheck, "ResolvedVerificationCheck", "protocore.contracts.verification", ResolvedVerificationCheck);
-frozen_py_model!(PyVerificationExecutionPlan, "VerificationExecutionPlan", "protocore.contracts.verification", VerificationExecutionPlan);
-frozen_py_model!(PyResolvedVerificationBinding, "ResolvedVerificationBinding", "protocore.contracts.verification", ResolvedVerificationBinding);
-frozen_py_model!(PyVerificationBudget, "VerificationBudget", "protocore.contracts.verification", VerificationBudget);
-frozen_py_model!(PyVerificationProfile, "VerificationProfile", "protocore.contracts.verification", VerificationProfile);
-frozen_py_model!(PyVerificationFinding, "VerificationFinding", "protocore.contracts.verification", VerificationFinding);
-frozen_py_model!(PyVerificationResourceUse, "VerificationResourceUse", "protocore.contracts.verification", VerificationResourceUse);
-frozen_py_model!(PyVerificationCheckResult, "VerificationCheckResult", "protocore.contracts.verification", VerificationCheckResult);
-frozen_py_model!(PyVerificationReport, "VerificationReport", "protocore.contracts.verification", VerificationReport);
-frozen_py_model!(PyCandidateReleasedProjection, "CandidateReleasedProjection", "protocore.contracts.verification", CandidateReleasedProjection);
-frozen_py_model!(PyVerificationLifecycle, "VerificationLifecycle", "protocore.contracts.verification", VerificationLifecycle);
+vmodel!(PyArtifactDeclaration, "ArtifactDeclaration", ArtifactDeclaration, {
+    artifact_id: [json],
+    reference: [json],
+    media_type: [json],
+    size_bytes: [json],
+    digest: [json],
+});
 
-#[pyclass(frozen, name = "RunTreeOrigin", module = "protocore.contracts.verification")]
-#[derive(Clone)]
-struct PyRunTreeOrigin {
-    inner: RunTreeOrigin,
-}
+vmodel!(PyCitationSpan, "CitationSpan", CitationSpan, {
+    claim_id: [json],
+    evidence_record_id: [json],
+    start_offset: [json],
+    end_offset: [json],
+});
 
-#[pymethods]
-impl PyRunTreeOrigin {
-    #[new]
-    #[pyo3(signature = (**kwargs))]
-    fn new(py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
-        let inner: RunTreeOrigin = crate::compat::load_value(crate::compat::kwargs_to_value(kwargs)?)
-            .map_err(|e| pydantic_validation_error(py, "RunTreeOrigin", &e))?;
-        inner
-            .validate()
-            .map_err(|e| pydantic_validation_error(py, "RunTreeOrigin", &e))?;
-        Ok(Self { inner })
-    }
+vmodel!(PyRunTreeOrigin, "RunTreeOrigin", RunTreeOrigin, {
+    run_id: [json],
+    root_run_id: [json],
+    depth: [json],
+    parent_run_id: [json],
+    subagent_id: [json],
+}, extra {
+    /// Return whether this origin belongs to the given durable root run.
     fn belongs_to_root(&self, run_id: &str) -> bool {
         self.inner.belongs_to_root(run_id)
     }
-    #[getter]
-    fn run_id(&self) -> String {
-        self.inner.run_id.clone()
-    }
-    #[getter]
-    fn root_run_id(&self) -> String {
-        self.inner.root_run_id.clone()
-    }
-    #[getter]
-    fn depth(&self) -> i64 {
-        self.inner.depth
-    }
-    #[pyo3(signature = (mode=None, **_kwargs))]
-    fn model_dump(
-        &self,
-        py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<Py<PyAny>> {
-        let _ = mode;
-        crate::compat::json_to_py(py, &crate::compat::dump_value(&self.inner)?)
-    }
-    #[classmethod]
-    fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
-        if let Ok(own) = obj.cast::<Self>() {
-            return Ok(own.clone().unbind());
-        }
-        let inner: RunTreeOrigin = crate::compat::load_value(crate::compat::py_to_value(&obj)?)
-            .map_err(|e| pydantic_validation_error(cls.py(), "RunTreeOrigin", &e))?;
-        inner
-            .validate()
-            .map_err(|e| pydantic_validation_error(cls.py(), "RunTreeOrigin", &e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
-    }
-}
+});
 
-#[pyclass(frozen, name = "EvidenceProducerBinding", module = "protocore.contracts.verification")]
-#[derive(Clone)]
-struct PyEvidenceProducerBinding {
-    inner: EvidenceProducerBinding,
-}
+vmodel!(PyEvidenceRecord, "EvidenceRecord", EvidenceRecord, {
+    record_id: [json],
+    origin: [wrap PyRunTreeOrigin],
+    producer_id: [json],
+    producer_revision: [json],
+    subject_id: [json],
+    subject_reference: [json],
+    digest: [json],
+    observed_at: [dt],
+    metadata: [frozenjson],
+});
 
-#[pymethods]
-impl PyEvidenceProducerBinding {
-    #[new]
-    #[pyo3(signature = (producer_id, producer_revision, **kwargs))]
-    fn new(
-        py: Python<'_>,
-        producer_id: String,
-        producer_revision: String,
-        kwargs: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<Self> {
-        let _ = kwargs;
-        let inner = EvidenceProducerBinding {
-            producer_id,
-            producer_revision,
+vmodel!(PyEvidenceProducerBinding, "EvidenceProducerBinding", EvidenceProducerBinding, {
+    producer_id: [json],
+    producer_revision: [json],
+});
+
+vmodel!(PyInheritedEvidencePrefix, "InheritedEvidencePrefix", InheritedEvidencePrefix, {
+    source_id: [json],
+    record_ids: [seqstr],
+    digest: [json],
+});
+
+vmodel!(PyEvidenceLedgerReference, "EvidenceLedgerReference", EvidenceLedgerReference, {
+    ledger_id: [json],
+    digest: [json],
+});
+
+vmodel!(PyEvidenceLedger, "EvidenceLedger", EvidenceLedger, {
+    ledger_id: [json],
+    attempt_owner: [wrap PyRunTreeOrigin],
+    records: [seqwrap PyEvidenceRecord],
+    inherited: [optwrap PyInheritedEvidencePrefix],
+}, extra {
+    /// Return a stable digest over the ordered immutable evidence records.
+    #[getter]
+    fn digest(&self) -> String {
+        self.inner.digest()
+    }
+
+    /// Return a new ledger with one record appended exactly once.
+    fn append(&self, py: Python<'_>, record: Bound<'_, PyAny>) -> PyResult<Self> {
+        let record = match record.cast::<PyEvidenceRecord>() {
+            Ok(own) => own.get().inner.clone(),
+            Err(_) => load_value(model_input(&record)?)
+                .map_err(|e| ve(py, "EvidenceRecord", &e))?,
         };
-        inner
-            .validate()
-            .map_err(|e| pydantic_validation_error(py, "EvidenceProducerBinding", &e))?;
+        let inner = self
+            .inner
+            .append(record)
+            .map_err(|e| ve(py, "EvidenceLedger", &e))?;
         Ok(Self { inner })
     }
-    #[getter]
-    fn producer_id(&self) -> String {
-        self.inner.producer_id.clone()
-    }
-    #[getter]
-    fn producer_revision(&self) -> String {
-        self.inner.producer_revision.clone()
-    }
-    #[pyo3(signature = (mode=None, **_kwargs))]
-    fn model_dump(
-        &self,
-        py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<Py<PyAny>> {
-        let _ = mode;
-        crate::compat::json_to_py(py, &crate::compat::dump_value(&self.inner)?)
-    }
-}
+});
 
-#[pyfunction]
-fn py_is_terminal(state: Bound<'_, PyAny>) -> PyResult<bool> {
-    let s: String = if let Ok(own) = state.cast::<PyVerificationState>() {
-        own.get().inner.as_str().to_string()
-    } else {
-        state.extract()?
-    };
-    let st = VerificationState::parse(&s).map_err(pyo3::exceptions::PyValueError::new_err)?;
-    Ok(is_terminal_verification_state(st))
-}
+vmodel!(PyCandidateBundle, "CandidateBundle", CandidateBundle, {
+    candidate_id: [json],
+    run_id: [json],
+    generation_attempt: [json],
+    content_reference: [json],
+    content_blocks: [blocks],
+    artifacts: [seqwrap PyArtifactDeclaration],
+    requirements: [wrap PyRequirementsManifest],
+    evidence_ledger: [wrap PyEvidenceLedgerReference],
+    citations: [seqwrap PyCitationSpan],
+    delivery_mode: [via intern_delivery_mode],
+    reader_capabilities: [frozenstr],
+});
 
-#[pyfunction]
-fn py_assert_transition(from: Bound<'_, PyAny>, to: Bound<'_, PyAny>) -> PyResult<()> {
-    let parse = |v: Bound<'_, PyAny>| -> PyResult<VerificationState> {
-        if let Ok(own) = v.cast::<PyVerificationState>() {
-            return Ok(own.get().inner);
+vmodel!(PyVerificationCheckSelector, "VerificationCheckSelector", VerificationCheckSelector, {
+    check_id: [json],
+    revision: [json],
+    accepted_artifact_types: [seqstr],
+});
+
+vmodel!(
+    PyVerificationExecutionBindingReference,
+    "VerificationExecutionBindingReference",
+    VerificationExecutionBindingReference,
+    {
+        binding_id: [json],
+        binding_digest: [json],
+        provider_id: [json],
+        provider_contract_revision: [json],
+    }
+);
+
+vmodel!(PyResolvedVerificationCheck, "ResolvedVerificationCheck", ResolvedVerificationCheck, {
+    check_id: [json],
+    selector_revision: [json],
+    accepted_artifact_types: [seqstr],
+    tool_id: [json],
+    tool_revision: [json],
+    tool_schema_digest: [json],
+    settings_digest: [json],
+    capability_contract_revision: [json],
+    execution_binding: [wrap PyVerificationExecutionBindingReference],
+    deterministic: [json],
+    idempotent: [json],
+});
+
+vmodel!(PyVerificationExecutionPlan, "VerificationExecutionPlan", VerificationExecutionPlan, {
+    checks: [seqwrap PyResolvedVerificationCheck],
+}, extra {
+    /// Return a deterministic integrity fingerprint for the resolved plan.
+    #[getter]
+    fn digest(&self) -> String {
+        self.inner.digest()
+    }
+
+    /// Return the canonical JSON-compatible form persisted with a run.
+    fn snapshot(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        json_to_py(py, &self.inner.snapshot())
+    }
+});
+
+vmodel!(PyVerificationBudget, "VerificationBudget", VerificationBudget, {
+    max_repair_cycles: [json],
+    max_tokens: [json],
+    max_duration_ms: [json],
+    max_cost_microunits: [json],
+    max_concurrency: [json],
+});
+
+vmodel!(PyVerificationProfile, "VerificationProfile", VerificationProfile, {
+    profile_id: [json],
+    revision: [json],
+    enabled: [json],
+    mode: [via intern_verification_mode],
+    delivery: [via intern_verification_delivery],
+    checks: [seqwrap PyVerificationCheckSelector],
+    budget: [wrap PyVerificationBudget],
+});
+
+vmodel!(PyResolvedVerificationBinding, "ResolvedVerificationBinding", ResolvedVerificationBinding, {
+    profile_id: [json],
+    profile_revision: [json],
+    profile_checks: [seqwrap PyVerificationCheckSelector],
+    execution_plan: [wrap PyVerificationExecutionPlan],
+}, extra {
+    /// Bind an exact immutable profile selection to its resolved tools.
+    #[classmethod]
+    fn from_profile(
+        cls: &Bound<'_, PyType>,
+        profile: Bound<'_, PyAny>,
+        execution_plan: Bound<'_, PyAny>,
+    ) -> PyResult<Py<Self>> {
+        let py = cls.py();
+        let profile: VerificationProfile = match profile.cast::<PyVerificationProfile>() {
+            Ok(own) => own.get().inner.clone(),
+            Err(_) => load_value(model_input(&profile)?)
+                .map_err(|e| ve(py, "VerificationProfile", &e))?,
+        };
+        let plan: VerificationExecutionPlan =
+            match execution_plan.cast::<PyVerificationExecutionPlan>() {
+                Ok(own) => own.get().inner.clone(),
+                Err(_) => load_value(model_input(&execution_plan)?)
+                    .map_err(|e| ve(py, "VerificationExecutionPlan", &e))?,
+            };
+        let inner = ResolvedVerificationBinding::from_profile(&profile, plan)
+            .map_err(|e| ve(py, "ResolvedVerificationBinding", &e))?;
+        Ok(Py::new(py, Self { inner })?)
+    }
+
+    /// Return a deterministic integrity fingerprint for the complete binding.
+    #[getter]
+    fn digest(&self) -> String {
+        self.inner.digest()
+    }
+
+    /// Return a self-authenticating JSON-compatible persisted envelope.
+    fn snapshot(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        json_to_py(py, &self.inner.snapshot())
+    }
+
+    /// Restore a persisted binding only if its admission digest still matches.
+    #[classmethod]
+    fn from_snapshot(cls: &Bound<'_, PyType>, snapshot: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
+        let py = cls.py();
+        let value = model_input(&snapshot)?;
+        let inner = ResolvedVerificationBinding::from_snapshot(&value)
+            .map_err(|e| ve(py, "ResolvedVerificationBinding", &e))?;
+        Ok(Py::new(py, Self { inner })?)
+    }
+});
+
+vmodel!(PyVerificationFinding, "VerificationFinding", VerificationFinding, {
+    code: [json],
+    severity: [via intern_severity],
+    evidence_record_ids: [seqstr],
+    citation_spans: [seqwrap PyCitationSpan],
+    repair_hint: [json],
+});
+
+vmodel!(PyVerificationResourceUse, "VerificationResourceUse", VerificationResourceUse, {
+    tokens: [json],
+    duration_ms: [json],
+    cost_microunits: [json],
+});
+
+vmodel!(PyVerificationCheckResult, "VerificationCheckResult", VerificationCheckResult, {
+    check_id: [json],
+    revision: [json],
+    status: [via intern_check_status],
+    severity: [via intern_severity],
+    findings: [seqwrap PyVerificationFinding],
+    deterministic: [json],
+    idempotent: [json],
+    resource_use: [wrap PyVerificationResourceUse],
+});
+
+vmodel!(PyVerificationReport, "VerificationReport", VerificationReport, {
+    report_id: [json],
+    candidate_id: [json],
+    profile_id: [json],
+    profile_revision: [json],
+    results: [seqwrap PyVerificationCheckResult],
+    decision: [via intern_release_decision],
+});
+
+vmodel!(
+    PyCandidateReleasedProjection,
+    "CandidateReleasedProjection",
+    CandidateReleasedProjection,
+    {
+        candidate_id: [json],
+        report_id: [json],
+        decision: [via intern_release_decision],
+        content_reference: [json],
+        content_blocks: [blocks],
+        artifacts: [seqwrap PyArtifactDeclaration],
+        citations: [seqwrap PyCitationSpan],
+        evidence_ledger: [wrap PyEvidenceLedgerReference],
+        delivery_mode: [via intern_delivery_mode],
+    },
+    extra {
+        /// Build a projection only from a terminal release/warn lifecycle.
+        #[classmethod]
+        fn from_lifecycle(
+            cls: &Bound<'_, PyType>,
+            lifecycle: Bound<'_, PyAny>,
+        ) -> PyResult<Py<Self>> {
+            let py = cls.py();
+            let lifecycle: VerificationLifecycle =
+                match lifecycle.cast::<PyVerificationLifecycle>() {
+                    Ok(own) => own.get().inner.clone(),
+                    Err(_) => load_value(model_input(&lifecycle)?)
+                        .map_err(|e| ve(py, "VerificationLifecycle", &e))?,
+                };
+            let inner = CandidateReleasedProjection::from_lifecycle(&lifecycle)
+                .map_err(|e| ve(py, "CandidateReleasedProjection", &e))?;
+            Ok(Py::new(py, Self { inner })?)
         }
-        let s: String = v.extract()?;
-        VerificationState::parse(&s).map_err(pyo3::exceptions::PyValueError::new_err)
-    };
-    assert_verification_transition(parse(from)?, parse(to)?).map_err(|e| {
-        pyo3::exceptions::PyValueError::new_err(e.to_string())
-    })
+
+        /// Return the stable JSON payload for a reader-facing projection.
+        fn event_payload(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+            json_to_py(py, &self.inner.event_payload())
+        }
+    }
+);
+
+vmodel!(PyVerificationLifecycle, "VerificationLifecycle", VerificationLifecycle, {
+    state: [via intern_state],
+    ledger: [optwrap PyEvidenceLedger],
+    candidate: [optwrap PyCandidateBundle],
+    report: [optwrap PyVerificationReport],
+    repair_cycles: [json],
+    restore_error: [json],
+}, extra {
+    /// Return the next legal lifecycle state without mutating prior state.
+    fn transition_to(&self, py: Python<'_>, state: Bound<'_, PyAny>) -> PyResult<Self> {
+        let state = extract_state(&state)?;
+        let inner = self
+            .inner
+            .transition_to(state)
+            .map_err(|e| lifecycle_error(py, e))?;
+        Ok(Self { inner })
+    }
+
+    /// Attach a report and enter its matching terminal decision state.
+    fn terminalize(&self, py: Python<'_>, report: Bound<'_, PyAny>) -> PyResult<Self> {
+        let report: VerificationReport = match report.cast::<PyVerificationReport>() {
+            Ok(own) => own.get().inner.clone(),
+            Err(_) => load_value(model_input(&report)?)
+                .map_err(|e| ve(py, "VerificationReport", &e))?,
+        };
+        let inner = self
+            .inner
+            .terminalize(report)
+            .map_err(|e| lifecycle_error(py, e))?;
+        Ok(Self { inner })
+    }
+
+    /// Produce deterministic JSON-compatible state for a run snapshot.
+    fn snapshot(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        json_to_py(py, &self.inner.snapshot())
+    }
+
+    /// Restore typed lifecycle state; malformed durable data fails closed.
+    #[classmethod]
+    fn from_snapshot(cls: &Bound<'_, PyType>, value: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
+        let py = cls.py();
+        let payload = model_input(&value).unwrap_or(Value::Null);
+        let inner = VerificationLifecycle::from_snapshot(&payload);
+        Ok(Py::new(py, Self { inner })?)
+    }
+});
+
+/// Return whether no further lifecycle phase may be entered.
+///
+/// This asks whether the value is one of the terminal phases, so a value that
+/// names no phase at all simply is not one of them.
+#[pyfunction]
+#[pyo3(name = "is_terminal_verification_state")]
+fn py_is_terminal(state: Bound<'_, PyAny>) -> bool {
+    match extract_state(&state) {
+        Ok(state) => is_terminal_verification_state(state),
+        Err(_) => false,
+    }
+}
+
+#[pyfunction]
+#[pyo3(name = "assert_verification_transition")]
+fn py_assert_transition(
+    py: Python<'_>,
+    from_state: Bound<'_, PyAny>,
+    to_state: Bound<'_, PyAny>,
+) -> PyResult<()> {
+    let from = extract_state(&from_state)?;
+    let to = extract_state(&to_state)?;
+    assert_verification_transition(from, to).map_err(|e| transition_error(py, &e))
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let py = parent.py();
     let m = register_submodule(
         parent,
         "verification",
         "protocore._native.contracts.verification",
     )?;
-    m.add_class::<PyVerificationState>()?;
-    m.add_class::<PyDeliveryMode>()?;
-    m.add_class::<PyVerificationMode>()?;
-    m.add_class::<PyVerificationDelivery>()?;
-    m.add_class::<PyVerificationCheckStatus>()?;
-    m.add_class::<PyVerificationSeverity>()?;
-    m.add_class::<PyReleaseDecision>()?;
     m.add_class::<PyRunTreeOrigin>()?;
     m.add_class::<PyEvidenceProducerBinding>()?;
     m.add_class::<PyRequirementsManifest>()?;
@@ -326,157 +818,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyVerificationReport>()?;
     m.add_class::<PyCandidateReleasedProjection>()?;
     m.add_class::<PyVerificationLifecycle>()?;
-
-    {
-        let cls = m.getattr("VerificationState")?;
-        for s in VerificationState::ALL {
-            cls.setattr(
-                s.as_str(),
-                Py::new(py, PyVerificationState { inner: s })?,
-            )?;
-        }
-    }
-
-    let set_enum = |cls_name: &str, items: Vec<(&str, Py<PyAny>)>| -> PyResult<()> {
-        let cls = m.getattr(cls_name)?;
-        for (name, obj) in items {
-            cls.setattr(name, obj)?;
-        }
-        Ok(())
-    };
-    set_enum(
-        "DeliveryMode",
-        ["inline", "artifact", "both"]
-            .into_iter()
-            .map(|n| {
-                (
-                    n,
-                    Py::new(
-                        py,
-                        PyDeliveryMode {
-                            inner: DeliveryMode::parse(n).unwrap(),
-                        },
-                    )
-                    .unwrap()
-                    .into_any(),
-                )
-            })
-            .collect(),
-    )?;
-    set_enum(
-        "VerificationMode",
-        ["shadow", "warn", "enforce"]
-            .into_iter()
-            .map(|n| {
-                (
-                    n,
-                    Py::new(
-                        py,
-                        PyVerificationMode {
-                            inner: VerificationMode::parse(n).unwrap(),
-                        },
-                    )
-                    .unwrap()
-                    .into_any(),
-                )
-            })
-            .collect(),
-    )?;
-    set_enum(
-        "VerificationDelivery",
-        ["optimistic", "gated"]
-            .into_iter()
-            .map(|n| {
-                (
-                    n,
-                    Py::new(
-                        py,
-                        PyVerificationDelivery {
-                            inner: VerificationDelivery::parse(n).unwrap(),
-                        },
-                    )
-                    .unwrap()
-                    .into_any(),
-                )
-            })
-            .collect(),
-    )?;
-    set_enum(
-        "VerificationCheckStatus",
-        [("pass", "passed"), ("fail", "failed"), ("error", "error"), ("skip", "skipped")]
-            .into_iter()
-            .map(|(wire, _)| {
-                (
-                    wire,
-                    Py::new(
-                        py,
-                        PyVerificationCheckStatus {
-                            inner: VerificationCheckStatus::parse(wire).unwrap(),
-                        },
-                    )
-                    .unwrap()
-                    .into_any(),
-                )
-            })
-            .collect(),
-    )?;
-    // Community uses passed="pass" member name `passed`
-    {
-        let cls = m.getattr("VerificationCheckStatus")?;
-        cls.setattr("passed", cls.getattr("pass")?)?;
-        cls.setattr("failed", cls.getattr("fail")?)?;
-        cls.setattr("skipped", cls.getattr("skip")?)?;
-    }
-    set_enum(
-        "VerificationSeverity",
-        ["info", "low", "medium", "high", "critical"]
-            .into_iter()
-            .map(|n| {
-                (
-                    n,
-                    Py::new(
-                        py,
-                        PyVerificationSeverity {
-                            inner: VerificationSeverity::parse(n).unwrap(),
-                        },
-                    )
-                    .unwrap()
-                    .into_any(),
-                )
-            })
-            .collect(),
-    )?;
-    set_enum(
-        "ReleaseDecision",
-        ["release", "warn", "block"]
-            .into_iter()
-            .map(|n| {
-                (
-                    n,
-                    Py::new(
-                        py,
-                        PyReleaseDecision {
-                            inner: ReleaseDecision::parse(n).unwrap(),
-                        },
-                    )
-                    .unwrap()
-                    .into_any(),
-                )
-            })
-            .collect(),
-    )?;
-
-    let mut terminal = Vec::new();
-    for st in terminal_verification_states() {
-        terminal.push(intern_state(py, st)?);
-    }
-    m.add("TERMINAL_VERIFICATION_STATES", PyFrozenSet::new(py, terminal)?)?;
     m.add_function(wrap_pyfunction!(py_is_terminal, &m)?)?;
     m.add_function(wrap_pyfunction!(py_assert_transition, &m)?)?;
-    m.setattr("is_terminal_verification_state", m.getattr("py_is_terminal")?)?;
-    m.setattr(
-        "assert_verification_transition",
-        m.getattr("py_assert_transition")?,
-    )?;
     Ok(())
 }
