@@ -17,3 +17,6 @@ protocore = { workspace = true }
 pyo3 = { workspace = true, features = ["extension-module", "abi3-py312"] }
 pythonize = { workspace = true }
 serde_json = { workspace = true }
+serde = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }

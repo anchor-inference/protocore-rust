@@ -1,0 +1,1053 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+use std::collections::HashMap;
+
+use pyo3::prelude::*;
+use pyo3::types::{PyBytes, PyDict, PyModule, PyTuple, PyType};
+use serde_json::Value;
+
+use protocore::contracts::workspace::{
+    decode_content_str, encode_content_json, WorkspaceHit, WorkspaceLifecycle, WorkspaceScope,
+    WorkspaceScopeRef, WorkspaceUnit, WorkspaceWriteDecision, WorkspaceWriteOutcome,
+    DEFAULT_WORKSPACE_LIFECYCLE,
+};
+
+use crate::compat::{
+    datetime_to_py, dump_json, dump_value, extract_datetime, extract_f64, extract_i64,
+    intern_enum_hash, intern_enum_iter, json_from_py, json_to_py, load_json, load_value,
+    merge_args_kwargs, optional_field, pydantic_validation_error, py_to_value, register_submodule,
+    require_field,
+};
+
+fn ve(py: Python<'_>, title: &str, msg: &str) -> PyErr {
+    pydantic_validation_error(py, title, msg)
+}
+
+const SCOPE_ATTRS: &[&str] = &["session", "task", "project", "knowledge_base"];
+const LIFECYCLE_ATTRS: &[&str] = &["scratch", "durable"];
+const WRITE_DECISION_ATTRS: &[&str] = &["created", "replaced", "unchanged"];
+
+const SCOPE_REF_FIELDS: &[&str] = &["scope", "scope_key"];
+const UNIT_FIELDS: &[&str] = &[
+    "id",
+    "tenant_id",
+    "scope",
+    "scope_key",
+    "path",
+    "lifecycle",
+    "size_bytes",
+    "sha256",
+    "content_type",
+    "searchable_text",
+    "summary",
+    "metadata",
+    "source_refs",
+    "embedding",
+    "content",
+    "version",
+    "created_at",
+    "updated_at",
+    "last_accessed_at",
+    "access_count",
+];
+const OUTCOME_FIELDS: &[&str] = &["unit", "decision", "evicted_paths"];
+const HIT_FIELDS: &[&str] = &["unit", "score"];
+
+fn intern_attr(py: Python<'_>, module: &str, cls_name: &str, attr: &str) -> PyResult<Py<PyAny>> {
+    let cls = py.import(module)?.getattr(cls_name)?;
+    Ok(cls.getattr(attr)?.unbind())
+}
+
+fn intern_scope_member(py: Python<'_>, inner: WorkspaceScope) -> PyResult<Py<PyWorkspaceScope>> {
+    let cls = py
+        .import("protocore._native.contracts.workspace")?
+        .getattr("WorkspaceScope")?;
+    Ok(cls
+        .getattr(inner.as_str())?
+        .cast::<PyWorkspaceScope>()?
+        .clone()
+        .unbind())
+}
+
+fn intern_lifecycle_member(
+    py: Python<'_>,
+    inner: WorkspaceLifecycle,
+) -> PyResult<Py<PyWorkspaceLifecycle>> {
+    let cls = py
+        .import("protocore._native.contracts.workspace")?
+        .getattr("WorkspaceLifecycle")?;
+    Ok(cls
+        .getattr(inner.as_str())?
+        .cast::<PyWorkspaceLifecycle>()?
+        .clone()
+        .unbind())
+}
+
+fn intern_ws_decision_member(
+    py: Python<'_>,
+    inner: WorkspaceWriteDecision,
+) -> PyResult<Py<PyWorkspaceWriteDecision>> {
+    let cls = py
+        .import("protocore._native.contracts.workspace")?
+        .getattr("WorkspaceWriteDecision")?;
+    Ok(cls
+        .getattr(inner.as_str())?
+        .cast::<PyWorkspaceWriteDecision>()?
+        .clone()
+        .unbind())
+}
+
+fn intern_scope(py: Python<'_>, scope: WorkspaceScope) -> PyResult<Py<PyAny>> {
+    intern_attr(
+        py,
+        "protocore.contracts.workspace",
+        "WorkspaceScope",
+        scope.as_str(),
+    )
+    .or_else(|_| {
+        intern_attr(
+            py,
+            "protocore._native.contracts.workspace",
+            "WorkspaceScope",
+            scope.as_str(),
+        )
+    })
+}
+
+fn intern_lifecycle(py: Python<'_>, lc: WorkspaceLifecycle) -> PyResult<Py<PyAny>> {
+    intern_attr(
+        py,
+        "protocore.contracts.workspace",
+        "WorkspaceLifecycle",
+        lc.as_str(),
+    )
+    .or_else(|_| {
+        intern_attr(
+            py,
+            "protocore._native.contracts.workspace",
+            "WorkspaceLifecycle",
+            lc.as_str(),
+        )
+    })
+}
+
+fn intern_decision(py: Python<'_>, decision: WorkspaceWriteDecision) -> PyResult<Py<PyAny>> {
+    intern_attr(
+        py,
+        "protocore.contracts.workspace",
+        "WorkspaceWriteDecision",
+        decision.as_str(),
+    )
+    .or_else(|_| {
+        intern_attr(
+            py,
+            "protocore._native.contracts.workspace",
+            "WorkspaceWriteDecision",
+            decision.as_str(),
+        )
+    })
+}
+
+fn extract_scope(py: Python<'_>, title: &str, v: &Bound<'_, PyAny>) -> PyResult<WorkspaceScope> {
+    if let Ok(own) = v.cast::<PyWorkspaceScope>() {
+        return Ok(own.get().inner);
+    }
+    let s: String = v
+        .extract()
+        .map_err(|_| ve(py, title, "Input should be a valid WorkspaceScope"))?;
+    WorkspaceScope::from_wire(&s)
+        .ok_or_else(|| ve(py, title, &format!("{s:?} is not a valid WorkspaceScope")))
+}
+
+fn extract_lifecycle(
+    py: Python<'_>,
+    title: &str,
+    v: &Bound<'_, PyAny>,
+) -> PyResult<WorkspaceLifecycle> {
+    if let Ok(own) = v.cast::<PyWorkspaceLifecycle>() {
+        return Ok(own.get().inner);
+    }
+    let s: String = v
+        .extract()
+        .map_err(|_| ve(py, title, "Input should be a valid WorkspaceLifecycle"))?;
+    WorkspaceLifecycle::from_wire(&s)
+        .ok_or_else(|| ve(py, title, &format!("{s:?} is not a valid WorkspaceLifecycle")))
+}
+
+fn extract_decision(
+    py: Python<'_>,
+    title: &str,
+    v: &Bound<'_, PyAny>,
+) -> PyResult<WorkspaceWriteDecision> {
+    if let Ok(own) = v.cast::<PyWorkspaceWriteDecision>() {
+        return Ok(own.get().inner);
+    }
+    let s: String = v
+        .extract()
+        .map_err(|_| ve(py, title, "Input should be a valid WorkspaceWriteDecision"))?;
+    WorkspaceWriteDecision::from_wire(&s).ok_or_else(|| {
+        ve(
+            py,
+            title,
+            &format!("{s:?} is not a valid WorkspaceWriteDecision"),
+        )
+    })
+}
+
+fn extract_str_list(v: &Bound<'_, PyAny>) -> PyResult<Vec<String>> {
+    v.extract()
+}
+
+fn extract_metadata(py: Python<'_>, title: &str, v: &Bound<'_, PyAny>) -> PyResult<HashMap<String, Value>> {
+    load_value(json_from_py(v)?).map_err(|e| ve(py, title, &e))
+}
+
+fn extract_embedding(v: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
+    let mut out = Vec::new();
+    for item in v.try_iter()? {
+        out.push(extract_f64(&item?)?);
+    }
+    Ok(out)
+}
+
+fn extract_content(py: Python<'_>, title: &str, v: &Bound<'_, PyAny>) -> PyResult<Option<Vec<u8>>> {
+    if v.is_none() {
+        return Ok(None);
+    }
+    if let Ok(b) = v.cast::<PyBytes>() {
+        return Ok(Some(b.as_bytes().to_vec()));
+    }
+    if let Ok(b) = v.extract::<Vec<u8>>() {
+        return Ok(Some(b));
+    }
+    if let Ok(s) = v.extract::<String>() {
+        return decode_content_str(&s)
+            .map(Some)
+            .map_err(|e| ve(py, title, &e.0));
+    }
+    Err(ve(
+        py,
+        title,
+        "WorkspaceUnit.content must be bytes, a string, or null",
+    ))
+}
+
+fn wrap_unit(py: Python<'_>, inner: WorkspaceUnit) -> PyResult<Py<PyWorkspaceUnit>> {
+    Py::new(py, PyWorkspaceUnit { inner })
+}
+
+#[pyclass(frozen, name = "WorkspaceScope", module = "protocore.contracts.workspace")]
+#[derive(Clone, Copy)]
+struct PyWorkspaceScope {
+    inner: WorkspaceScope,
+}
+
+#[pymethods]
+impl PyWorkspaceScope {
+    #[new]
+    fn new(py: Python<'_>, value: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
+        if let Ok(own) = value.cast::<Self>() {
+            return intern_scope_member(py, own.get().inner);
+        }
+        let s: String = value.extract().map_err(|_| {
+            pyo3::exceptions::PyValueError::new_err(format!("{value} is not a valid WorkspaceScope"))
+        })?;
+        let inner = WorkspaceScope::from_wire(&s).ok_or_else(|| {
+            pyo3::exceptions::PyValueError::new_err(format!("{s:?} is not a valid WorkspaceScope"))
+        })?;
+        intern_scope_member(py, inner)
+    }
+
+    fn __str__(&self) -> &'static str {
+        self.inner.as_str()
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "<WorkspaceScope.{}: '{}'>",
+            self.inner.as_str(),
+            self.inner.as_str()
+        )
+    }
+
+    fn __hash__(&self, py: Python<'_>) -> PyResult<isize> {
+        intern_enum_hash(py, self.inner.as_str())
+    }
+
+    fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
+        if let Ok(o) = other.cast::<Self>() {
+            return Ok(self.inner == o.get().inner);
+        }
+        if let Ok(s) = other.extract::<String>() {
+            return Ok(self.inner.as_str() == s);
+        }
+        Ok(false)
+    }
+
+    #[getter]
+    fn value(&self) -> &'static str {
+        self.inner.as_str()
+    }
+
+    #[classmethod]
+    fn __iter__<'py>(cls: &Bound<'py, PyType>) -> PyResult<Bound<'py, PyAny>> {
+        intern_enum_iter(cls, SCOPE_ATTRS)
+    }
+
+    #[classmethod]
+    fn __len__(_cls: &Bound<'_, PyType>) -> usize {
+        WorkspaceScope::ALL.len()
+    }
+}
+
+#[pyclass(frozen, name = "WorkspaceLifecycle", module = "protocore.contracts.workspace")]
+#[derive(Clone, Copy)]
+struct PyWorkspaceLifecycle {
+    inner: WorkspaceLifecycle,
+}
+
+#[pymethods]
+impl PyWorkspaceLifecycle {
+    #[new]
+    fn new(py: Python<'_>, value: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
+        if let Ok(own) = value.cast::<Self>() {
+            return intern_lifecycle_member(py, own.get().inner);
+        }
+        let s: String = value.extract().map_err(|_| {
+            pyo3::exceptions::PyValueError::new_err(format!(
+                "{value} is not a valid WorkspaceLifecycle"
+            ))
+        })?;
+        let inner = WorkspaceLifecycle::from_wire(&s).ok_or_else(|| {
+            pyo3::exceptions::PyValueError::new_err(format!(
+                "{s:?} is not a valid WorkspaceLifecycle"
+            ))
+        })?;
+        intern_lifecycle_member(py, inner)
+    }
+
+    fn __str__(&self) -> &'static str {
+        self.inner.as_str()
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "<WorkspaceLifecycle.{}: '{}'>",
+            self.inner.as_str(),
+            self.inner.as_str()
+        )
+    }
+
+    fn __hash__(&self, py: Python<'_>) -> PyResult<isize> {
+        intern_enum_hash(py, self.inner.as_str())
+    }
+
+    fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
+        if let Ok(o) = other.cast::<Self>() {
+            return Ok(self.inner == o.get().inner);
+        }
+        if let Ok(s) = other.extract::<String>() {
+            return Ok(self.inner.as_str() == s);
+        }
+        Ok(false)
+    }
+
+    #[getter]
+    fn value(&self) -> &'static str {
+        self.inner.as_str()
+    }
+
+    #[classmethod]
+    fn __iter__<'py>(cls: &Bound<'py, PyType>) -> PyResult<Bound<'py, PyAny>> {
+        intern_enum_iter(cls, LIFECYCLE_ATTRS)
+    }
+}
+
+#[pyclass(
+    frozen,
+    name = "WorkspaceWriteDecision",
+    module = "protocore.contracts.workspace"
+)]
+#[derive(Clone, Copy)]
+struct PyWorkspaceWriteDecision {
+    inner: WorkspaceWriteDecision,
+}
+
+#[pymethods]
+impl PyWorkspaceWriteDecision {
+    #[new]
+    fn new(py: Python<'_>, value: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
+        if let Ok(own) = value.cast::<Self>() {
+            return intern_ws_decision_member(py, own.get().inner);
+        }
+        let s: String = value.extract().map_err(|_| {
+            pyo3::exceptions::PyValueError::new_err(format!(
+                "{value} is not a valid WorkspaceWriteDecision"
+            ))
+        })?;
+        let inner = WorkspaceWriteDecision::from_wire(&s).ok_or_else(|| {
+            pyo3::exceptions::PyValueError::new_err(format!(
+                "{s:?} is not a valid WorkspaceWriteDecision"
+            ))
+        })?;
+        intern_ws_decision_member(py, inner)
+    }
+
+    fn __str__(&self) -> &'static str {
+        self.inner.as_str()
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "<WorkspaceWriteDecision.{}: '{}'>",
+            self.inner.as_str(),
+            self.inner.as_str()
+        )
+    }
+
+    fn __hash__(&self, py: Python<'_>) -> PyResult<isize> {
+        intern_enum_hash(py, self.inner.as_str())
+    }
+
+    fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
+        if let Ok(o) = other.cast::<Self>() {
+            return Ok(self.inner == o.get().inner);
+        }
+        if let Ok(s) = other.extract::<String>() {
+            return Ok(self.inner.as_str() == s);
+        }
+        Ok(false)
+    }
+
+    #[getter]
+    fn value(&self) -> &'static str {
+        self.inner.as_str()
+    }
+
+    #[classmethod]
+    fn __iter__<'py>(cls: &Bound<'py, PyType>) -> PyResult<Bound<'py, PyAny>> {
+        intern_enum_iter(cls, WRITE_DECISION_ATTRS)
+    }
+}
+
+#[pyclass(frozen, name = "WorkspaceScopeRef", module = "protocore.contracts.workspace")]
+#[derive(Clone)]
+struct PyWorkspaceScopeRef {
+    inner: WorkspaceScopeRef,
+}
+
+#[pymethods]
+impl PyWorkspaceScopeRef {
+    #[new]
+    #[pyo3(signature = (*args, **kwargs))]
+    fn new(
+        py: Python<'_>,
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Self> {
+        let title = "WorkspaceScopeRef";
+        let fields = merge_args_kwargs(py, title, SCOPE_REF_FIELDS, args, kwargs)?;
+        let scope = extract_scope(py, title, &require_field(py, title, &fields, "scope")?)?;
+        let scope_key: String = require_field(py, title, &fields, "scope_key")?.extract()?;
+        let inner = WorkspaceScopeRef { scope, scope_key };
+        inner.validate().map_err(|e| ve(py, title, &e.0))?;
+        Ok(Self { inner })
+    }
+
+    #[getter]
+    fn scope(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        intern_scope(py, self.inner.scope)
+    }
+
+    #[getter]
+    fn scope_key(&self) -> String {
+        self.inner.scope_key.clone()
+    }
+
+    fn as_tuple(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(PyTuple::new(
+            py,
+            [self.inner.scope.as_str(), self.inner.scope_key.as_str()],
+        )?
+        .unbind()
+        .into_any())
+    }
+
+    #[pyo3(signature = (mode=None, **_kwargs))]
+    fn model_dump(
+        &self,
+        py: Python<'_>,
+        mode: Option<&str>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
+        let d = PyDict::new(py);
+        if matches!(mode, Some("json")) {
+            d.set_item("scope", self.inner.scope.as_str())?;
+        } else {
+            d.set_item("scope", intern_scope(py, self.inner.scope)?)?;
+        }
+        d.set_item("scope_key", self.inner.scope_key.as_str())?;
+        Ok(d.unbind().into_any())
+    }
+
+    fn model_dump_json(&self) -> PyResult<String> {
+        dump_json(&self.inner)
+    }
+
+    fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
+        Ok(other
+            .cast::<Self>()
+            .map(|o| self.inner == o.get().inner)
+            .unwrap_or(false))
+    }
+}
+
+#[pyclass(frozen, name = "WorkspaceUnit", module = "protocore.contracts.workspace")]
+#[derive(Clone)]
+struct PyWorkspaceUnit {
+    inner: WorkspaceUnit,
+}
+
+impl PyWorkspaceUnit {
+    fn from_fields(py: Python<'_>, fields: &Bound<'_, PyDict>) -> PyResult<Self> {
+        let title = "WorkspaceUnit";
+        let id: String = require_field(py, title, fields, "id")?.extract()?;
+        let tenant_id: String = require_field(py, title, fields, "tenant_id")?.extract()?;
+        let scope = extract_scope(py, title, &require_field(py, title, fields, "scope")?)?;
+        let scope_key: String = require_field(py, title, fields, "scope_key")?.extract()?;
+        let path: String = require_field(py, title, fields, "path")?.extract()?;
+        let lifecycle = match optional_field(fields, "lifecycle")? {
+            Some(v) => extract_lifecycle(py, title, &v)?,
+            None => DEFAULT_WORKSPACE_LIFECYCLE,
+        };
+        let size_bytes = extract_i64(&require_field(py, title, fields, "size_bytes")?)?;
+        let sha256: String = require_field(py, title, fields, "sha256")?.extract()?;
+        let content_type = match optional_field(fields, "content_type")? {
+            Some(v) => v.extract()?,
+            None => "text/plain; charset=utf-8".into(),
+        };
+        let searchable_text = match optional_field(fields, "searchable_text")? {
+            Some(v) => v.extract()?,
+            None => String::new(),
+        };
+        let summary = match optional_field(fields, "summary")? {
+            Some(v) => Some(v.extract()?),
+            None => None,
+        };
+        let metadata = match optional_field(fields, "metadata")? {
+            Some(v) => extract_metadata(py, title, &v)?,
+            None => HashMap::new(),
+        };
+        let source_refs = match optional_field(fields, "source_refs")? {
+            Some(v) => extract_str_list(&v)?,
+            None => vec![],
+        };
+        let embedding = match optional_field(fields, "embedding")? {
+            Some(v) => Some(extract_embedding(&v)?),
+            None => None,
+        };
+        let content = match optional_field(fields, "content")? {
+            Some(v) => extract_content(py, title, &v)?,
+            None => None,
+        };
+        let version = match optional_field(fields, "version")? {
+            Some(v) => extract_i64(&v)?,
+            None => 1,
+        };
+        let created_at = extract_datetime(py, title, &require_field(py, title, fields, "created_at")?)?;
+        let updated_at = extract_datetime(py, title, &require_field(py, title, fields, "updated_at")?)?;
+        let last_accessed_at = match optional_field(fields, "last_accessed_at")? {
+            Some(v) => Some(extract_datetime(py, title, &v)?),
+            None => None,
+        };
+        let access_count = match optional_field(fields, "access_count")? {
+            Some(v) => extract_i64(&v)?,
+            None => 0,
+        };
+        let inner = WorkspaceUnit {
+            id,
+            tenant_id,
+            scope,
+            scope_key,
+            path,
+            lifecycle,
+            size_bytes,
+            sha256,
+            content_type,
+            searchable_text,
+            summary,
+            metadata,
+            source_refs,
+            embedding,
+            content,
+            version,
+            created_at,
+            updated_at,
+            last_accessed_at,
+            access_count,
+        };
+        inner.validate().map_err(|e| ve(py, title, &e.0))?;
+        Ok(Self { inner })
+    }
+}
+
+#[pymethods]
+impl PyWorkspaceUnit {
+    #[new]
+    #[pyo3(signature = (*args, **kwargs))]
+    fn new(
+        py: Python<'_>,
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Self> {
+        let fields = merge_args_kwargs(py, "WorkspaceUnit", UNIT_FIELDS, args, kwargs)?;
+        Self::from_fields(py, &fields)
+    }
+
+    #[getter]
+    fn id(&self) -> String {
+        self.inner.id.clone()
+    }
+    #[getter]
+    fn tenant_id(&self) -> String {
+        self.inner.tenant_id.clone()
+    }
+    #[getter]
+    fn scope(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        intern_scope(py, self.inner.scope)
+    }
+    #[getter]
+    fn scope_key(&self) -> String {
+        self.inner.scope_key.clone()
+    }
+    #[getter]
+    fn path(&self) -> String {
+        self.inner.path.clone()
+    }
+    #[getter]
+    fn lifecycle(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        intern_lifecycle(py, self.inner.lifecycle)
+    }
+    #[getter]
+    fn size_bytes(&self) -> i64 {
+        self.inner.size_bytes
+    }
+    #[getter]
+    fn sha256(&self) -> String {
+        self.inner.sha256.clone()
+    }
+    #[getter]
+    fn content_type(&self) -> String {
+        self.inner.content_type.clone()
+    }
+    #[getter]
+    fn searchable_text(&self) -> String {
+        self.inner.searchable_text.clone()
+    }
+    #[getter]
+    fn summary(&self) -> Option<String> {
+        self.inner.summary.clone()
+    }
+    #[getter]
+    fn metadata(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        json_to_py(py, &dump_value(&self.inner.metadata)?)
+    }
+    #[getter]
+    fn source_refs(&self) -> Vec<String> {
+        self.inner.source_refs.clone()
+    }
+    #[getter]
+    fn embedding(&self) -> Option<Vec<f64>> {
+        self.inner.embedding.clone()
+    }
+    #[getter]
+    fn content(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        match &self.inner.content {
+            None => Ok(py.None()),
+            Some(b) => Ok(PyBytes::new(py, b).unbind().into_any()),
+        }
+    }
+    #[getter]
+    fn version(&self) -> i64 {
+        self.inner.version
+    }
+    #[getter]
+    fn created_at(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        datetime_to_py(py, self.inner.created_at)
+    }
+    #[getter]
+    fn updated_at(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        datetime_to_py(py, self.inner.updated_at)
+    }
+    #[getter]
+    fn last_accessed_at(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        match self.inner.last_accessed_at {
+            Some(dt) => datetime_to_py(py, dt),
+            None => Ok(py.None()),
+        }
+    }
+    #[getter]
+    fn access_count(&self) -> i64 {
+        self.inner.access_count
+    }
+
+    #[pyo3(signature = (mode=None, **_kwargs))]
+    fn model_dump(
+        &self,
+        py: Python<'_>,
+        mode: Option<&str>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
+        dump_unit(py, &self.inner, matches!(mode, Some("json")))
+    }
+
+    fn model_dump_json(&self) -> PyResult<String> {
+        dump_json(&self.inner)
+    }
+
+    #[classmethod]
+    fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
+        if let Ok(own) = obj.cast::<Self>() {
+            return Ok(own.clone().unbind());
+        }
+        if let Ok(d) = obj.cast::<PyDict>() {
+            return Ok(Py::new(cls.py(), Self::from_fields(cls.py(), &d)?)?);
+        }
+        let inner: WorkspaceUnit =
+            load_value(py_to_value(&obj)?).map_err(|e| ve(cls.py(), "WorkspaceUnit", &e))?;
+        inner
+            .validate()
+            .map_err(|e| ve(cls.py(), "WorkspaceUnit", &e.0))?;
+        Ok(Py::new(cls.py(), Self { inner })?)
+    }
+
+    #[classmethod]
+    fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
+        let inner: WorkspaceUnit =
+            load_json(text).map_err(|e| ve(cls.py(), "WorkspaceUnit", &e))?;
+        inner
+            .validate()
+            .map_err(|e| ve(cls.py(), "WorkspaceUnit", &e.0))?;
+        Ok(Py::new(cls.py(), Self { inner })?)
+    }
+
+    #[pyo3(signature = (*, update=None, deep=false))]
+    fn model_copy(
+        &self,
+        py: Python<'_>,
+        update: Option<&Bound<'_, PyDict>>,
+        deep: bool,
+    ) -> PyResult<Py<Self>> {
+        let _ = deep;
+        let mut inner = self.inner.clone();
+        if let Some(update) = update {
+            apply_unit_update(py, &mut inner, update)?;
+        }
+        inner
+            .validate()
+            .map_err(|e| ve(py, "WorkspaceUnit", &e.0))?;
+        wrap_unit(py, inner)
+    }
+
+    fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
+        Ok(other
+            .cast::<Self>()
+            .map(|o| self.inner == o.get().inner)
+            .unwrap_or(false))
+    }
+}
+
+fn apply_unit_update(
+    py: Python<'_>,
+    inner: &mut WorkspaceUnit,
+    update: &Bound<'_, PyDict>,
+) -> PyResult<()> {
+    let title = "WorkspaceUnit";
+    for (k, v) in update.iter() {
+        let name: String = k.extract()?;
+        match name.as_str() {
+            "id" => inner.id = v.extract()?,
+            "tenant_id" => inner.tenant_id = v.extract()?,
+            "scope" => inner.scope = extract_scope(py, title, &v)?,
+            "scope_key" => inner.scope_key = v.extract()?,
+            "path" => inner.path = v.extract()?,
+            "lifecycle" => inner.lifecycle = extract_lifecycle(py, title, &v)?,
+            "size_bytes" => inner.size_bytes = extract_i64(&v)?,
+            "sha256" => inner.sha256 = v.extract()?,
+            "content_type" => inner.content_type = v.extract()?,
+            "searchable_text" => inner.searchable_text = v.extract()?,
+            "summary" => {
+                inner.summary = if v.is_none() {
+                    None
+                } else {
+                    Some(v.extract()?)
+                }
+            }
+            "metadata" => inner.metadata = extract_metadata(py, title, &v)?,
+            "source_refs" => inner.source_refs = extract_str_list(&v)?,
+            "embedding" => {
+                inner.embedding = if v.is_none() {
+                    None
+                } else {
+                    Some(extract_embedding(&v)?)
+                }
+            }
+            "content" => inner.content = extract_content(py, title, &v)?,
+            "version" => inner.version = extract_i64(&v)?,
+            "created_at" => inner.created_at = extract_datetime(py, title, &v)?,
+            "updated_at" => inner.updated_at = extract_datetime(py, title, &v)?,
+            "last_accessed_at" => {
+                inner.last_accessed_at = if v.is_none() {
+                    None
+                } else {
+                    Some(extract_datetime(py, title, &v)?)
+                }
+            }
+            "access_count" => inner.access_count = extract_i64(&v)?,
+            other => {
+                return Err(ve(
+                    py,
+                    title,
+                    &format!("Extra inputs are not permitted [{other}]"),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn dump_unit(py: Python<'_>, inner: &WorkspaceUnit, json_mode: bool) -> PyResult<Py<PyAny>> {
+    let d = PyDict::new(py);
+    d.set_item("id", inner.id.as_str())?;
+    d.set_item("tenant_id", inner.tenant_id.as_str())?;
+    d.set_item("scope_key", inner.scope_key.as_str())?;
+    d.set_item("path", inner.path.as_str())?;
+    d.set_item("size_bytes", inner.size_bytes)?;
+    d.set_item("sha256", inner.sha256.as_str())?;
+    d.set_item("content_type", inner.content_type.as_str())?;
+    d.set_item("searchable_text", inner.searchable_text.as_str())?;
+    d.set_item("summary", inner.summary.clone())?;
+    d.set_item("metadata", json_to_py(py, &dump_value(&inner.metadata)?)?)?;
+    d.set_item("source_refs", inner.source_refs.clone())?;
+    d.set_item("embedding", inner.embedding.clone())?;
+    d.set_item("version", inner.version)?;
+    d.set_item("access_count", inner.access_count)?;
+    if json_mode {
+        d.set_item("scope", inner.scope.as_str())?;
+        d.set_item("lifecycle", inner.lifecycle.as_str())?;
+        d.set_item("created_at", inner.created_at.to_rfc3339())?;
+        d.set_item("updated_at", inner.updated_at.to_rfc3339())?;
+        match inner.last_accessed_at {
+            Some(dt) => d.set_item("last_accessed_at", dt.to_rfc3339())?,
+            None => d.set_item("last_accessed_at", py.None())?,
+        }
+        match &inner.content {
+            None => d.set_item("content", py.None())?,
+            Some(b) => d.set_item("content", encode_content_json(b))?,
+        }
+    } else {
+        d.set_item("scope", intern_scope(py, inner.scope)?)?;
+        d.set_item("lifecycle", intern_lifecycle(py, inner.lifecycle)?)?;
+        d.set_item("created_at", datetime_to_py(py, inner.created_at)?)?;
+        d.set_item("updated_at", datetime_to_py(py, inner.updated_at)?)?;
+        match inner.last_accessed_at {
+            Some(dt) => d.set_item("last_accessed_at", datetime_to_py(py, dt)?)?,
+            None => d.set_item("last_accessed_at", py.None())?,
+        }
+        match &inner.content {
+            None => d.set_item("content", py.None())?,
+            Some(b) => d.set_item("content", PyBytes::new(py, b))?,
+        }
+    }
+    Ok(d.unbind().into_any())
+}
+
+fn extract_unit(py: Python<'_>, title: &str, v: &Bound<'_, PyAny>) -> PyResult<WorkspaceUnit> {
+    if let Ok(own) = v.cast::<PyWorkspaceUnit>() {
+        return Ok(own.get().inner.clone());
+    }
+    if let Ok(d) = v.cast::<PyDict>() {
+        return Ok(PyWorkspaceUnit::from_fields(py, &d)?.inner);
+    }
+    let inner: WorkspaceUnit = load_value(py_to_value(v)?).map_err(|e| ve(py, title, &e))?;
+    inner.validate().map_err(|e| ve(py, title, &e.0))?;
+    Ok(inner)
+}
+
+#[pyclass(
+    frozen,
+    name = "WorkspaceWriteOutcome",
+    module = "protocore.contracts.workspace"
+)]
+#[derive(Clone)]
+struct PyWorkspaceWriteOutcome {
+    inner: WorkspaceWriteOutcome,
+}
+
+#[pymethods]
+impl PyWorkspaceWriteOutcome {
+    #[new]
+    #[pyo3(signature = (*args, **kwargs))]
+    fn new(
+        py: Python<'_>,
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Self> {
+        let title = "WorkspaceWriteOutcome";
+        let fields = merge_args_kwargs(py, title, OUTCOME_FIELDS, args, kwargs)?;
+        let unit = extract_unit(py, title, &require_field(py, title, &fields, "unit")?)?;
+        let decision = extract_decision(py, title, &require_field(py, title, &fields, "decision")?)?;
+        let evicted_paths = match optional_field(&fields, "evicted_paths")? {
+            Some(v) => extract_str_list(&v)?,
+            None => vec![],
+        };
+        let inner = WorkspaceWriteOutcome {
+            unit,
+            decision,
+            evicted_paths,
+        };
+        inner.validate().map_err(|e| ve(py, title, &e.0))?;
+        Ok(Self { inner })
+    }
+
+    #[getter]
+    fn unit(&self, py: Python<'_>) -> PyResult<Py<PyWorkspaceUnit>> {
+        wrap_unit(py, self.inner.unit.clone())
+    }
+
+    #[getter]
+    fn decision(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        intern_decision(py, self.inner.decision)
+    }
+
+    #[getter]
+    fn evicted_paths(&self) -> Vec<String> {
+        self.inner.evicted_paths.clone()
+    }
+
+    #[pyo3(signature = (mode=None, **_kwargs))]
+    fn model_dump(
+        &self,
+        py: Python<'_>,
+        mode: Option<&str>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
+        let json_mode = matches!(mode, Some("json"));
+        let d = PyDict::new(py);
+        d.set_item("unit", dump_unit(py, &self.inner.unit, json_mode)?)?;
+        if json_mode {
+            d.set_item("decision", self.inner.decision.as_str())?;
+        } else {
+            d.set_item("decision", intern_decision(py, self.inner.decision)?)?;
+        }
+        d.set_item("evicted_paths", self.inner.evicted_paths.clone())?;
+        Ok(d.unbind().into_any())
+    }
+
+    fn model_dump_json(&self) -> PyResult<String> {
+        dump_json(&self.inner)
+    }
+
+    fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
+        Ok(other
+            .cast::<Self>()
+            .map(|o| self.inner == o.get().inner)
+            .unwrap_or(false))
+    }
+}
+
+#[pyclass(frozen, name = "WorkspaceHit", module = "protocore.contracts.workspace")]
+#[derive(Clone)]
+struct PyWorkspaceHit {
+    inner: WorkspaceHit,
+}
+
+#[pymethods]
+impl PyWorkspaceHit {
+    #[new]
+    #[pyo3(signature = (*args, **kwargs))]
+    fn new(
+        py: Python<'_>,
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Self> {
+        let title = "WorkspaceHit";
+        let fields = merge_args_kwargs(py, title, HIT_FIELDS, args, kwargs)?;
+        let unit = extract_unit(py, title, &require_field(py, title, &fields, "unit")?)?;
+        let score = extract_f64(&require_field(py, title, &fields, "score")?)?;
+        let inner = WorkspaceHit { unit, score };
+        inner.validate().map_err(|e| ve(py, title, &e.0))?;
+        Ok(Self { inner })
+    }
+
+    #[getter]
+    fn unit(&self, py: Python<'_>) -> PyResult<Py<PyWorkspaceUnit>> {
+        wrap_unit(py, self.inner.unit.clone())
+    }
+
+    #[getter]
+    fn score(&self) -> f64 {
+        self.inner.score
+    }
+
+    #[pyo3(signature = (mode=None, **_kwargs))]
+    fn model_dump(
+        &self,
+        py: Python<'_>,
+        mode: Option<&str>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
+        let json_mode = matches!(mode, Some("json"));
+        let d = PyDict::new(py);
+        d.set_item("unit", dump_unit(py, &self.inner.unit, json_mode)?)?;
+        d.set_item("score", self.inner.score)?;
+        Ok(d.unbind().into_any())
+    }
+
+    fn model_dump_json(&self) -> PyResult<String> {
+        dump_json(&self.inner)
+    }
+
+    fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
+        Ok(other
+            .cast::<Self>()
+            .map(|o| self.inner == o.get().inner)
+            .unwrap_or(false))
+    }
+}
+
+pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
+    let py = parent.py();
+    let m = register_submodule(parent, "workspace", "protocore._native.contracts.workspace")?;
+    m.add_class::<PyWorkspaceScope>()?;
+    m.add_class::<PyWorkspaceLifecycle>()?;
+    m.add_class::<PyWorkspaceWriteDecision>()?;
+    m.add_class::<PyWorkspaceScopeRef>()?;
+    m.add_class::<PyWorkspaceUnit>()?;
+    m.add_class::<PyWorkspaceWriteOutcome>()?;
+    m.add_class::<PyWorkspaceHit>()?;
+
+    let scope_cls = m.getattr("WorkspaceScope")?;
+    for inner in WorkspaceScope::ALL {
+        scope_cls.setattr(inner.as_str(), Py::new(py, PyWorkspaceScope { inner })?)?;
+    }
+    let life_cls = m.getattr("WorkspaceLifecycle")?;
+    for inner in WorkspaceLifecycle::ALL {
+        life_cls.setattr(inner.as_str(), Py::new(py, PyWorkspaceLifecycle { inner })?)?;
+    }
+    let decision_cls = m.getattr("WorkspaceWriteDecision")?;
+    for inner in WorkspaceWriteDecision::ALL {
+        decision_cls.setattr(
+            inner.as_str(),
+            Py::new(py, PyWorkspaceWriteDecision { inner })?,
+        )?;
+    }
+
+    m.add(
+        "DEFAULT_WORKSPACE_LIFECYCLE",
+        life_cls.getattr(DEFAULT_WORKSPACE_LIFECYCLE.as_str())?,
+    )?;
+    Ok(())
+}

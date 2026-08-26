@@ -12,4 +12,8 @@ pub struct BlobNotFoundError(pub String);
 #[error("{0}")]
 pub struct BlobStoreUnavailableError(pub String);
 #[async_trait::async_trait]
-pub trait IBlobStore: Send + Sync {}
+pub trait IBlobStore: Send + Sync {
+    async fn put(&self, tenant_id: &str, content: Vec<u8>) -> Result<(), BlobStoreError>;
+    async fn get(&self, tenant_id: &str, r#ref: &str) -> Result<Vec<u8>, BlobNotFoundError>;
+    async fn delete(&self, tenant_id: &str, r#ref: &str) -> Result<bool, BlobStoreError>;
+}

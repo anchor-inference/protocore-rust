@@ -4,10 +4,10 @@
 
 //! Attempt ledger types and outcome computation.
 
-use std::collections::HashMap;
-
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
+use indexmap::IndexMap;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -96,17 +96,50 @@ fn unknown_status() -> String {
     "unknown".into()
 }
 
+fn deserialize_declarations<'de, D>(
+    deserializer: D,
+) -> Result<IndexMap<String, DeliverableDeclaration>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    match value {
+        Value::Null => Ok(IndexMap::new()),
+        Value::Array(items) => {
+            let mut map = IndexMap::new();
+            for item in items {
+                let d: DeliverableDeclaration =
+                    serde_json::from_value(item).map_err(serde::de::Error::custom)?;
+                map.insert(d.path.clone(), d);
+            }
+            Ok(map)
+        }
+        Value::Object(obj) => {
+            let mut map = IndexMap::new();
+            for (key, item) in obj {
+                let d: DeliverableDeclaration =
+                    serde_json::from_value(item).map_err(serde::de::Error::custom)?;
+                map.insert(key, d);
+            }
+            Ok(map)
+        }
+        other => Err(serde::de::Error::custom(format!(
+            "declared_deliverables expected map or list, got {other}"
+        ))),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct AttemptLedger {
     pub run_id: String,
-    #[serde(default)]
-    pub declared_deliverables: HashMap<String, DeliverableDeclaration>,
+    #[serde(default, deserialize_with = "deserialize_declarations")]
+    pub declared_deliverables: IndexMap<String, DeliverableDeclaration>,
     #[serde(default)]
     pub attempts: Vec<AttemptRecord>,
     #[serde(default)]
     pub verifications: Vec<VerificationRecord>,
     #[serde(skip)]
-    declared_order: HashMap<String, (String, i64)>,
+    declared_order: IndexMap<String, (String, i64)>,
 }
 
 impl AttemptLedger {

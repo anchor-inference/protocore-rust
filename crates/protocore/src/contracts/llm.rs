@@ -35,4 +35,6 @@ pub struct LLMObservabilityContext { #[serde(default)] pub run_id: String }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProviderDelta { pub kind: ProviderDeltaKind, #[serde(default)] pub text: String }
 #[async_trait::async_trait]
-pub trait ILLMProvider: Send + Sync {}
+pub trait ILLMProvider: Send + Sync {
+    async fn complete(&self, request: LLMRequest) -> Result<LLMResponse, LLMError>;
+}

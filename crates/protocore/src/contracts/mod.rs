@@ -5,6 +5,7 @@
 //! Native contract types and traits.
 
 pub mod agent_dispatch;
+pub mod ask_user;
 pub mod attempt_ledger;
 pub mod blob;
 pub mod events;

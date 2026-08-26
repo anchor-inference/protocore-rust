@@ -1,0 +1,323 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyModule, PyType};
+
+use protocore::contracts::skills::{
+    SkillBundle, SkillFileRef, SkillIndexEntry, SkillUpsertInput, SKILL_ENTRY_MIME_TYPE,
+    SKILL_ENTRY_PATH,
+};
+use protocore::contracts::types::SkillManifest;
+
+use crate::compat::{
+    dump_json, dump_value, frozen_error, json_to_py, kwargs_to_value, load_value,
+    py_to_value, pydantic_validation_error,
+};
+
+fn ve(py: Python<'_>, title: &str, msg: impl ToString) -> PyErr {
+    pydantic_validation_error(py, title, &msg.to_string())
+}
+
+fn skill_manifest_from_obj(obj: &Bound<'_, PyAny>) -> PyResult<SkillManifest> {
+    if obj.hasattr("model_dump")? {
+        if let Ok(dumped) = obj.call_method0("model_dump") {
+            return load_value(py_to_value(&dumped)?).map_err(|e| ve(obj.py(), "SkillManifest", e));
+        }
+    }
+    if let Ok(id) = obj.getattr("id") {
+        if let Ok(id) = id.extract::<String>() {
+            let opt_str = |name: &str| -> PyResult<Option<String>> {
+                match obj.getattr(name) {
+                    Ok(v) if v.is_none() => Ok(None),
+                    Ok(v) => Ok(Some(v.extract()?)),
+                    Err(_) => Ok(None),
+                }
+            };
+            return Ok(SkillManifest {
+                id,
+                name: obj.getattr("name")?.extract()?,
+                description: obj.getattr("description")?.extract()?,
+                tenant_id: opt_str("tenant_id")?,
+                bundle_ref: opt_str("bundle_ref")?,
+            });
+        }
+    }
+    load_value(py_to_value(obj)?).map_err(|e| ve(obj.py(), "SkillManifest", e))
+}
+
+fn wrap_types_manifest(py: Python<'_>, inner: &SkillManifest) -> PyResult<Py<PyAny>> {
+    let types = py.import("protocore._native.contracts.types")?;
+    let cls = types.getattr("SkillManifest")?;
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("tenant_id", inner.tenant_id.clone())?;
+    kwargs.set_item("bundle_ref", inner.bundle_ref.clone())?;
+    Ok(cls
+        .call(
+            (
+                inner.id.clone(),
+                inner.name.clone(),
+                inner.description.clone(),
+            ),
+            Some(&kwargs),
+        )?
+        .unbind())
+}
+
+#[pyclass(name = "SkillIndexEntry", module = "protocore.contracts.skills")]
+#[derive(Clone)]
+struct PySkillIndexEntry {
+    inner: SkillIndexEntry,
+}
+
+#[pymethods]
+impl PySkillIndexEntry {
+    #[new]
+    #[pyo3(signature = (**kwargs))]
+    fn new(py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        let inner: SkillIndexEntry =
+            load_value(kwargs_to_value(kwargs)?).map_err(|e| ve(py, "SkillIndexEntry", e))?;
+        Ok(Self { inner })
+    }
+    fn __setattr__(&self, py: Python<'_>, _name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
+        Err(frozen_error(py, "SkillIndexEntry"))
+    }
+    #[getter]
+    fn id(&self) -> String {
+        self.inner.id.clone()
+    }
+    #[getter]
+    fn name(&self) -> String {
+        self.inner.name.clone()
+    }
+    #[getter]
+    fn description(&self) -> String {
+        self.inner.description.clone()
+    }
+    #[getter]
+    fn enabled(&self) -> bool {
+        self.inner.enabled
+    }
+    #[pyo3(signature = (mode=None, **_kwargs))]
+    fn model_dump(
+        &self,
+        py: Python<'_>,
+        mode: Option<&str>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
+        let _ = mode;
+        json_to_py(py, &dump_value(&self.inner)?)
+    }
+    fn model_dump_json(&self) -> PyResult<String> {
+        dump_json(&self.inner)
+    }
+    #[classmethod]
+    fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
+        if let Ok(own) = obj.cast::<Self>() {
+            return Ok(own.clone().unbind());
+        }
+        let inner: SkillIndexEntry =
+            load_value(py_to_value(&obj)?).map_err(|e| ve(cls.py(), "SkillIndexEntry", e))?;
+        Ok(Py::new(cls.py(), Self { inner })?)
+    }
+    fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
+        Ok(other
+            .cast::<Self>()
+            .map(|o| self.inner == o.borrow().inner)
+            .unwrap_or(false))
+    }
+}
+
+#[pyclass(name = "SkillBundle", module = "protocore.contracts.skills")]
+#[derive(Clone)]
+struct PySkillBundle {
+    inner: SkillBundle,
+}
+
+#[pymethods]
+impl PySkillBundle {
+    #[new]
+    #[pyo3(signature = (**kwargs))]
+    fn new(py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        let Some(kw) = kwargs else {
+            return Err(ve(py, "SkillBundle", "manifest and body are required"));
+        };
+        let manifest_obj = kw
+            .get_item("manifest")?
+            .ok_or_else(|| ve(py, "SkillBundle", "manifest is required"))?;
+        let body: String = kw
+            .get_item("body")?
+            .ok_or_else(|| ve(py, "SkillBundle", "body is required"))?
+            .extract()?;
+        let manifest = skill_manifest_from_obj(&manifest_obj)?;
+        Ok(Self {
+            inner: SkillBundle { manifest, body },
+        })
+    }
+    fn __setattr__(&self, py: Python<'_>, _name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
+        Err(frozen_error(py, "SkillBundle"))
+    }
+    #[getter]
+    fn manifest(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        wrap_types_manifest(py, &self.inner.manifest)
+    }
+    #[getter]
+    fn body(&self) -> String {
+        self.inner.body.clone()
+    }
+    #[pyo3(signature = (mode=None, **_kwargs))]
+    fn model_dump(
+        &self,
+        py: Python<'_>,
+        mode: Option<&str>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
+        let _ = mode;
+        json_to_py(py, &dump_value(&self.inner)?)
+    }
+    fn model_dump_json(&self) -> PyResult<String> {
+        dump_json(&self.inner)
+    }
+    #[classmethod]
+    fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
+        if let Ok(own) = obj.cast::<Self>() {
+            return Ok(own.clone().unbind());
+        }
+        let value = py_to_value(&obj)?;
+        let inner: SkillBundle =
+            load_value(value).map_err(|e| ve(cls.py(), "SkillBundle", e))?;
+        Ok(Py::new(cls.py(), Self { inner })?)
+    }
+}
+
+#[pyclass(name = "SkillUpsertInput", module = "protocore.contracts.skills")]
+#[derive(Clone)]
+struct PySkillUpsertInput {
+    inner: SkillUpsertInput,
+}
+
+#[pymethods]
+impl PySkillUpsertInput {
+    #[new]
+    #[pyo3(signature = (**kwargs))]
+    fn new(py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        let inner: SkillUpsertInput =
+            load_value(kwargs_to_value(kwargs)?).map_err(|e| ve(py, "SkillUpsertInput", e))?;
+        Ok(Self { inner })
+    }
+    fn __setattr__(&self, py: Python<'_>, _name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
+        Err(frozen_error(py, "SkillUpsertInput"))
+    }
+    #[getter]
+    fn name(&self) -> String {
+        self.inner.name.clone()
+    }
+    #[getter]
+    fn description(&self) -> String {
+        self.inner.description.clone()
+    }
+    #[getter]
+    fn body_md(&self) -> String {
+        self.inner.body_md.clone()
+    }
+    #[getter]
+    fn enabled(&self) -> bool {
+        self.inner.enabled
+    }
+    #[pyo3(signature = (mode=None, **_kwargs))]
+    fn model_dump(
+        &self,
+        py: Python<'_>,
+        mode: Option<&str>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
+        let _ = mode;
+        json_to_py(py, &dump_value(&self.inner)?)
+    }
+    fn model_dump_json(&self) -> PyResult<String> {
+        dump_json(&self.inner)
+    }
+    #[classmethod]
+    fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
+        if let Ok(own) = obj.cast::<Self>() {
+            return Ok(own.clone().unbind());
+        }
+        let inner: SkillUpsertInput =
+            load_value(py_to_value(&obj)?).map_err(|e| ve(cls.py(), "SkillUpsertInput", e))?;
+        Ok(Py::new(cls.py(), Self { inner })?)
+    }
+}
+
+#[pyclass(name = "SkillFileRef", module = "protocore.contracts.skills")]
+#[derive(Clone)]
+struct PySkillFileRef {
+    inner: SkillFileRef,
+}
+
+#[pymethods]
+impl PySkillFileRef {
+    #[new]
+    #[pyo3(signature = (**kwargs))]
+    fn new(py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        let inner: SkillFileRef =
+            load_value(kwargs_to_value(kwargs)?).map_err(|e| ve(py, "SkillFileRef", e))?;
+        inner.validate().map_err(|e| ve(py, "SkillFileRef", e))?;
+        Ok(Self { inner })
+    }
+    fn __setattr__(&self, py: Python<'_>, _name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
+        Err(frozen_error(py, "SkillFileRef"))
+    }
+    #[getter]
+    fn path(&self) -> String {
+        self.inner.path.clone()
+    }
+    #[getter]
+    fn size_bytes(&self) -> i64 {
+        self.inner.size_bytes
+    }
+    #[getter]
+    fn mime_type(&self) -> String {
+        self.inner.mime_type.clone()
+    }
+    #[getter]
+    fn content_hash(&self) -> String {
+        self.inner.content_hash.clone()
+    }
+    #[pyo3(signature = (mode=None, **_kwargs))]
+    fn model_dump(
+        &self,
+        py: Python<'_>,
+        mode: Option<&str>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
+        let _ = mode;
+        json_to_py(py, &dump_value(&self.inner)?)
+    }
+    fn model_dump_json(&self) -> PyResult<String> {
+        dump_json(&self.inner)
+    }
+    #[classmethod]
+    fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
+        if let Ok(own) = obj.cast::<Self>() {
+            return Ok(own.clone().unbind());
+        }
+        let inner: SkillFileRef =
+            load_value(py_to_value(&obj)?).map_err(|e| ve(cls.py(), "SkillFileRef", e))?;
+        inner
+            .validate()
+            .map_err(|e| ve(cls.py(), "SkillFileRef", e))?;
+        Ok(Py::new(cls.py(), Self { inner })?)
+    }
+}
+
+pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
+    let m = crate::compat::register_submodule(parent, "skills", "protocore._native.contracts.skills")?;
+    m.add("SKILL_ENTRY_PATH", SKILL_ENTRY_PATH)?;
+    m.add("SKILL_ENTRY_MIME_TYPE", SKILL_ENTRY_MIME_TYPE)?;
+    m.add_class::<PySkillIndexEntry>()?;
+    m.add_class::<PySkillBundle>()?;
+    m.add_class::<PySkillUpsertInput>()?;
+    m.add_class::<PySkillFileRef>()?;
+    Ok(())
+}

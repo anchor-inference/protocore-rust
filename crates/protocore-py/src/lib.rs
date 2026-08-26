@@ -7,6 +7,8 @@
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyModule};
 
+mod compat;
+mod contracts;
 mod json_utils;
 
 #[pymodule]
@@ -15,6 +17,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("UPSTREAM_COMMIT", protocore::UPSTREAM_COMMIT)?;
     register_constants(m)?;
     json_utils::register(m)?;
+    contracts::register(m)?;
     Ok(())
 }
 

@@ -111,6 +111,21 @@ pub enum TodoStatus {
     Blocked,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HookEvent {
+    PreToolUse,
+    PostToolUse,
+    UserPromptSubmit,
+    SessionStart,
+    SessionEnd,
+    PreCompact,
+    PostCompact,
+    FileChanged,
+    SubagentStart,
+    SubagentStop,
+}
+
 fn skip_public_visibility(value: &BlockVisibility) -> bool {
     matches!(value, BlockVisibility::Public)
 }
@@ -160,6 +175,73 @@ impl ContentBlock {
             visibility: BlockVisibility::Public,
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TextBlock {
+    #[serde(default = "text_kind")]
+    pub kind: ContentBlockKind,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "skip_public_visibility")]
+    pub visibility: BlockVisibility,
+}
+
+fn text_kind() -> ContentBlockKind {
+    ContentBlockKind::Text
+}
+
+impl TextBlock {
+    pub fn new(text: impl Into<String>, visibility: BlockVisibility) -> Self {
+        Self {
+            kind: ContentBlockKind::Text,
+            text: text.into(),
+            visibility,
+        }
+    }
+
+    pub fn model_dump(&self) -> Result<Value, serde_json::Error> {
+        serde_json::to_value(self)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ThinkingBlock {
+    #[serde(default = "thinking_kind")]
+    pub kind: ContentBlockKind,
+    pub text: String,
+}
+
+fn thinking_kind() -> ContentBlockKind {
+    ContentBlockKind::Thinking
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ImageRefBlock {
+    #[serde(default = "image_kind")]
+    pub kind: ContentBlockKind,
+    pub blob_ref: String,
+    #[serde(default = "default_png")]
+    pub mime_type: String,
+}
+
+fn image_kind() -> ContentBlockKind {
+    ContentBlockKind::ImageRef
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolResultBlock {
+    #[serde(default = "tool_result_kind")]
+    pub kind: ContentBlockKind,
+    pub tool_call_id: String,
+    pub content: String,
+    #[serde(default)]
+    pub is_error: bool,
+    #[serde(default)]
+    pub metadata: HashMap<String, Value>,
+}
+
+fn tool_result_kind() -> ContentBlockKind {
+    ContentBlockKind::ToolResult
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

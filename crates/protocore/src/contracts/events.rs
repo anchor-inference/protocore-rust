@@ -5,5 +5,10 @@
 //! IEventStream trait.
 #[derive(Debug, thiserror::Error)]
 pub enum EventStreamError { #[error("{0}")] Message(String) }
+use crate::contracts::types::Event;
+
 #[async_trait::async_trait]
-pub trait IEventStream: Send + Sync {}
+pub trait IEventStream: Send + Sync {
+    async fn emit(&self, event: Event) -> Result<(), EventStreamError>;
+    async fn trim(&self, run_id: &str, tenant_id: &str, max_len: i64) -> Result<(), EventStreamError>;
+}
