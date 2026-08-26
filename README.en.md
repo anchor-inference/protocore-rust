@@ -35,6 +35,7 @@ How export works, and why the map matters more than a transpiler:
 | | |
 |---|---|
 | Upstream pin | `c326b1a` (`protocore-community`, `2.0.0a3`) |
+| Rust | 1.98.0, edition 2024 (`rust-toolchain.toml`) |
 | Mapped files | 116 |
 | RuntimeConstants fields | 524 (catalog already extracted) |
 | Native loop | not started |

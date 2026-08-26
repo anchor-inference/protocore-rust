@@ -18,3 +18,6 @@
   the crate: history as a native vec (Python proxy), native prompt
   render, native loop logging, `drive()` so a Python host need not
   iterate events. Unavoidable: import / construct / append / read-after.
+- Toolchain pin is Rust 1.98.0 (current stable) and edition 2024. The
+  previous 1.82 / edition 2021 pin was a conservative starting value,
+  not a PyO3 or maturin ceiling.

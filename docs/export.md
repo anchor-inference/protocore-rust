@@ -337,7 +337,7 @@ test. The compatibility lane is phase 8.
 
 This workspace image does not currently provide `rustc` / `cargo` /
 `maturin`. The files are laid out for them; they are not runnable here
-until a toolchain is installed (`rust-toolchain.toml` pins 1.82).
+until a toolchain is installed (`rust-toolchain.toml` pins 1.98.0).
 
 ```bash
 # regenerate correspondence after a community file appears

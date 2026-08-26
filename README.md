@@ -34,6 +34,7 @@ Python-community остаётся каноном поведения. Этот р
 | | |
 |---|---|
 | Upstream pin | `c326b1a` (`protocore-community`, `2.0.0a3`) |
+| Rust | 1.98.0, edition 2024 (`rust-toolchain.toml`) |
 | Файлов в карте | 116 |
 | Полей RuntimeConstants | 524 (каталог уже извлечён) |
 | Нативный цикл | не начат |
