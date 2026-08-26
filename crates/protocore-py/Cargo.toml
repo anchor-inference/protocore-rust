@@ -1,0 +1,17 @@
+[package]
+name = "protocore-py"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "PyO3 bindings that expose the native Protocore crate as import protocore"
+publish.workspace = true
+
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+protocore = { workspace = true }
+pyo3 = { workspace = true, features = ["extension-module", "abi3-py312"] }

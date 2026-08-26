@@ -1,0 +1,23 @@
+[workspace]
+members = ["crates/protocore", "crates/protocore-py"]
+resolver = "2"
+
+[workspace.package]
+version = "2.0.0-alpha.3"
+edition = "2021"
+rust-version = "1.82"
+license = "MPL-2.0"
+authors = ["Aleksandr Tikhonov"]
+description = "Protocol-first pure core for LLM agent orchestration (Rust translation of protocore-community)"
+publish = false
+
+[workspace.dependencies]
+protocore = { path = "crates/protocore" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+async-trait = "0.1"
+indexmap = { version = "2", features = ["serde"] }
+regex = "1"
+pyo3 = { version = "0.23", default-features = false, features = ["macros"] }

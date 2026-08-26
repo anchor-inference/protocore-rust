@@ -1,0 +1,48 @@
+[build-system]
+requires = ["maturin>=1.7,<2"]
+build-backend = "maturin"
+
+[project]
+name = "protocore-rust"
+version = "2.0.0a3"
+description = "Rust translation of protocore-community with a PyO3 drop-in for import protocore"
+readme = "README.en.md"
+requires-python = ">=3.12"
+license = "MPL-2.0"
+authors = [{ name = "Aleksandr Tikhonov" }]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Programming Language :: Rust",
+    "Typing :: Typed",
+]
+# Pydantic stays a runtime dependency of the Python facade: @tool builds
+# JSON Schema from host callables via TypeAdapter, and python-shim adapters
+# construct the same models the native types will mimic.
+dependencies = [
+    "pydantic>=2.7",
+    "pluggy>=1.5",
+    "typing-extensions>=4.12",
+    "jinja2>=3.1,<4",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.2",
+    "pytest-asyncio>=0.23",
+    "mypy>=1.10",
+    "maturin>=1.7,<2",
+]
+
+[tool.maturin]
+manifest-path = "crates/protocore-py/Cargo.toml"
+python-source = "python"
+module-name = "protocore._native"
+features = ["pyo3/extension-module"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["python"]

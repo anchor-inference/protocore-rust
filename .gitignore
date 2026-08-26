@@ -1,0 +1,41 @@
+# --- Rust ---
+/target
+**/*.rs.bk
+Cargo.lock
+
+# The library is not published; a lockfile would pin the translator's
+# toolchain without helping a host. Revisit when a binary is shipped.
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+.venv/
+venv/
+.python-version
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+
+# --- Native extension artifacts ---
+*.so
+*.dylib
+*.pyd
+*.dll
+
+# --- Build output ---
+build/
+dist/
+target/
+
+# --- Coverage / editors / OS ---
+.coverage
+.coverage.*
+htmlcov/
+.idea/
+.vscode/
+*.iml
+*.swp
+.DS_Store
+Thumbs.db

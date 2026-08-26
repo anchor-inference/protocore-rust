@@ -1,0 +1,8 @@
+# Pinned protocore-community revision this tree is translating.
+# Bump only after the corresponding community commits have been replayed
+# (see docs/export.md and export/scripts/upstream_status.py).
+commit=c326b1a7ad6eab880a37e98d4d48a8ba9fba52d4
+short=c326b1a
+date=2026-08-21
+path=../protocore-community
+package_version=2.0.0a3

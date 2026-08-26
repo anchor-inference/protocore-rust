@@ -1,0 +1,67 @@
+# Protocore (Rust)
+
+Зеркало [`protocore-community`](https://github.com/ascorblack-labs/protocore-community)
+на Rust: тот же агентный цикл, те же контракты, тот же импорт
+`import protocore` для Python-хоста.
+
+Репозиторий **локальный**. Публичного remote пока нет. Код рантайма ещё
+не перенесён — сейчас здесь каркас экспорта и контракт подмены.
+
+> English: [`README.en.md`](README.en.md) · Экспорт: [`docs/export.md`](docs/export.md) ·
+> Подмена Python: [`docs/substitution.md`](docs/substitution.md)
+
+## Зачем два языка
+
+Python-community остаётся каноном поведения. Этот репозиторий —
+перевод, который:
+
+1. Даёт чистый Rust-crate для будущего нативного хоста.
+2. Через PyO3 ставится *вместо* community-колеса и подменяет
+   фреймворк в Python без переписывания адаптеров.
+3. Умеет переносить последующие коммиты community по карте файлов,
+   а не «на глаз».
+
+Как устроен экспорт и почему карта важнее транспайлера —
+[`docs/export.md`](docs/export.md). Что именно обещано Python-хосту —
+[`docs/substitution.md`](docs/substitution.md).
+
+## Состояние
+
+| | |
+|---|---|
+| Upstream pin | `c326b1a` (`protocore-community`, `2.0.0a3`) |
+| Файлов в карте | 116 |
+| Полей RuntimeConstants | 524 (каталог уже извлечён) |
+| Нативный цикл | не начат |
+| Drop-in колесо | не готово, не публиковать |
+
+## Дерево
+
+```
+crates/protocore/       чистая библиотека, без PyO3
+crates/protocore-py/    cdylib `protocore._native`
+python/protocore/       фасад импортов (то же имя пакета)
+export/SOURCE_MAP.toml  соответствие community → native
+export/UPSTREAM         закреплённый SHA
+```
+
+## Подмена (когда колесо будет готово)
+
+```bash
+pip uninstall protocore
+pip install dist/protocore_rust-*.whl   # import name остаётся `protocore`
+```
+
+Хост по-прежнему пишет:
+
+```python
+from protocore.runtime.query_engine import QueryEngine, QueryEngineConfig
+from protocore.runtime.query import query
+```
+
+и передаёт те же Python-адаптеры, что реализуют community Protocols.
+
+## Лицензия
+
+Mozilla Public License 2.0. Перевод MPL-файла — Modification;
+см. [`LICENSE`](LICENSE) и [`NOTICE`](NOTICE).

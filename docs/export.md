@@ -1,0 +1,337 @@
+# Export of protocore-community into Rust
+
+This is the operational contract for turning
+[`protocore-community`](../../protocore-community) into this repository, and
+for replaying every later community commit without a second archaeology
+pass.
+
+The Python package remains the **behavioural source of truth**. This tree is
+a **translation**, not a fork of product policy. A drift that cannot be
+explained as a typed equivalent of a community change is a bug in the
+export, not an improvement.
+
+Pinned upstream: see [`export/UPSTREAM`](../export/UPSTREAM)
+(`c326b1a`, package `2.0.0a3`). File correspondence:
+[`export/SOURCE_MAP.toml`](../export/SOURCE_MAP.toml) (116 source files).
+
+---
+
+## 1. What “export” means
+
+Export is not a one-shot dump of Python into `.rs` files. It is a
+repeatable pipeline with four outputs:
+
+1. **A pure Rust crate** (`crates/protocore`) that a future Rust host can
+   depend on with no Python in process.
+2. **A PyO3 extension** (`crates/protocore-py`, module `protocore._native`)
+   plus a Python facade (`python/protocore/`) that is a **drop-in** for the
+   community import graph. A Python host substitutes the framework by
+   installing this wheel instead of the community wheel; adapters, tools,
+   and tests keep their current imports. Details:
+   [`substitution.md`](substitution.md).
+3. **A source map** that says, for every community file, where its Rust,
+   facade, and binding counterparts live, and whether the file is native,
+   generated, a Python shim, a barrel, or an asset.
+4. **A replay playbook** so a later community commit is classified and
+   applied in minutes, not re-designed.
+
+The substitution requirement is what forces PyO3 (or an equivalent ABI). A
+Rust-only rewrite that Python hosts must re-wrap by hand is not this
+project.
+
+---
+
+## 2. Hard constraints
+
+- **Isomorphic module tree.** `protocore/runtime/query.py` translates to
+  `crates/protocore/src/runtime/query.rs` and is imported from Python as
+  `protocore.runtime.query`. Do not split, merge, or rename a file until
+  community does. `query.py` is ~11k lines; that is a correspondence cost
+  we accept.
+- **Preserve community identifiers.** Module names, type names, function
+  names (including a leading `_`), struct fields, and enum variant spellings
+  stay greppable across both trees. Idiomatic Rust lints
+  (`non_camel_case_types`, `non_snake_case`) are allowed at the boundary;
+  a rename that makes a community hunk unrecognisable is not.
+- **Python hosts keep their adapters.** `ILLMProvider`, `IRunStore`,
+  `IHookManager` and the rest remain duck-typed Protocols. Rust calls
+  into the Python objects the host already wrote. We do not ask enterprise
+  (or any other host) to reimplement adapters in Rust to try the native
+  core.
+- **`query(engine)` stays a sync function** that resets per-turn state at
+  the call and returns an async iterator. It is not an async generator.
+  Hosts and tests depend on the reset happening before the first
+  `__anext__`.
+- **Snapshot JSON is a substitution ABI.** `QueryEngine.snapshot()` /
+  `resume_from_snapshot()` must round-trip a community snapshot. A host
+  that stored a run on the Python core must be able to resume it on the
+  native core (and the other way around) without a migration.
+- **No planning metadata** in this repository’s source, tests, docs
+  shipped with the crate, or commit messages. This file describes the
+  export on its own terms.
+- **MPL-2.0, file-level copyleft.** Translation of an MPL file is a
+  Modification. Every derived `.rs` / `.py` file carries the Exhibit A
+  notice; `LICENSE` and `NOTICE` ship with the source.
+
+---
+
+## 3. Layout
+
+```
+protocore-rust/
+├── crates/protocore/          # pure Rust library, no PyO3
+├── crates/protocore-py/       # cdylib: protocore._native
+├── python/protocore/          # import-path facade (the drop-in)
+├── export/
+│   ├── UPSTREAM               # pinned community SHA
+│   ├── SOURCE_MAP.toml        # 1:1 file correspondence
+│   ├── generated/             # catalogs extracted from community
+│   └── scripts/               # map / catalog / replay helpers
+└── docs/
+    ├── export.md              # this file
+    └── substitution.md        # Python drop-in contract
+```
+
+Why two crates plus a facade, not one `cdylib` that *is* the library:
+
+- A later Rust host (CLI, service, embedding) must not drag CPython.
+- The facade is where Python-shaped seams live (`@tool`, pluggy hook
+  specs, `typing.Protocol` stubs) without contaminating the native crate.
+- Maturin can evolve the extension layout without rewriting the runtime.
+
+---
+
+## 4. File kinds
+
+Every community file is one of:
+
+| kind | Meaning | How a later community patch is replayed |
+|---|---|---|
+| `native` | Behaviour lives in Rust. PyO3 exports it. | Translate the hunk in the mapped `.rs` file, same function names. |
+| `generated` | Produced from `export/generated/*`. | Re-extract the catalog, regenerate, do not hand-edit the struct. |
+| `python-shim` | Stays Python because it *is* Python (inspect, pluggy, logging, in-memory test adapters). | Copy the file into `python/protocore/...`. Keep a native module only if a Rust host needs the same behaviour. |
+| `barrel` | `__init__.py` re-exports. | Update `mod.rs` and the thin Python re-export together. |
+| `asset` | Templates, `py.typed`. | Copy bytes. Jinja templates stay byte-identical. |
+
+Current counts at pin `c326b1a`: **90 native, 10 barrel, 8 python-shim,
+7 asset, 1 generated** (116 files). Regenerated by
+`python3 export/scripts/gen_source_map.py --write`.
+
+Python-shaped seams (shims), on purpose:
+
+- `tools/decorator.py` — `inspect.signature` + Pydantic `TypeAdapter` on
+  *host* callables. A Rust decorator cannot see a Python function’s
+  annotations without the GIL and the same Pydantic pass; copying the
+  shim is the substitution.
+- `hooks/specs.py`, `hooks/manager.py` — pluggy hookspecs and the
+  in-process `HookManager`. The loop itself is driven by the host’s
+  `IHookManager` adapter (a Protocol), which Rust calls through PyO3.
+- `logging_utils.py` — stdlib logging.
+- `testing.py` + `tests_support/*` — in-memory adapters that tests and
+  the README construct. They stay Python objects that satisfy the same
+  Protocols, built on native types, so `queue_response(...)` keeps
+  working.
+
+Generated, on purpose:
+
+- `contracts/runtime_constants.py` — 524 fields. Extracted to
+  `export/generated/runtime_constants_catalog.json`. The Rust struct,
+  serde, PyO3 getters, and Python kwargs all come from this catalog.
+  Adding a field in community is “re-extract + regenerate”, not a 524-way
+  dual-write.
+
+---
+
+## 5. Identifier and type rules
+
+These exist so `git show` on a community commit is mechanically
+actionable.
+
+1. **Same path suffix.** `runtime/context/budgets.py` ↔
+   `runtime/context/budgets.rs`.
+2. **Same function name.** `_reset_per_turn_state` stays
+   `_reset_per_turn_state` (`pub(crate)` as needed).
+3. **Same field name on the wire and on the struct.**
+   `model_context_window`, not `modelContextWindow` and not
+   `model_ctx_win`.
+4. **Same enum *value* strings.** `LoopState.PENDING` serialises as
+   `"pending"` today; keep the wire value even if the Rust variant is
+   spelled `Pending` internally. Prefer keeping the Python spelling when
+   it is a legal Rust identifier.
+5. **Pydantic models become serde structs** with a PyO3 class that
+   implements the methods hosts actually call: constructor kwargs,
+   attribute access, `model_dump` / `model_dump_json` /
+   `model_validate` / `model_validate_json` / `model_copy`, frozen
+   assignment errors, `extra="forbid"`. 104 community tests mention
+   `model_dump` / `model_validate` / `BaseModel`.
+6. **Protocols are not Rust traits on the Python side.** For
+   substitution, a Protocol argument is `Py<PyAny>` (or a small wrapper
+   that `getattr`s the documented methods). The *native* crate still
+   defines a trait (`LlmProvider`, …) so a Rust host implements it
+   without Python. The PyO3 crate is the impl of that trait over a
+   Python object.
+7. **Do not introduce a second configuration object.** Every tunable
+   remains a `RuntimeConstants` field, generated from the catalog.
+
+---
+
+## 6. The PyO3 substitution seam
+
+See [`substitution.md`](substitution.md) for the host-facing contract.
+The implementation rules that affect export:
+
+- Distribution name: `protocore-rust`. **Import name: `protocore`.**
+  Installing this wheel is how a host substitutes the framework.
+- `query` / `QueryEngine` / `QueryEngineConfig` / `TurnEvent` /
+  `RuntimeConstants` / the `I*` names / `@tool` / in-memory adapters are
+  the load-bearing surface. If those imports resolve and behave, a host
+  does not need to know the loop is native.
+- Collaborators (`llm_provider`, `tool_registry`, `event_stream`,
+  `hook_manager`, `skill_store`, `blob_store`, optional
+  `provider_chain`) stay Python objects. Cross-language calls happen
+  per Protocol method, not per host rewrite.
+- Async is the hard part. Community providers are async iterators
+  (`stream_with_tools`). The native loop is tokio. The bridge is
+  `pyo3-async-runtimes` (tokio + asyncio). Never block the GIL waiting
+  on a provider; never run Python without the GIL.
+- `engine.history` must support `engine.history.append(Message(...))`
+  and later reads of the same object. A copied `Vec` that is not written
+  back breaks the documented README and the tests.
+- Callable config hooks (`pre_terminal_self_verify_trigger`,
+  `pre_dispatch_terminal_verify_trigger`, `cache_observer`) are Python
+  callables. Native code invokes them with the engine (and, for
+  pre-dispatch, the `ToolCall`).
+
+---
+
+## 7. Tests as the portability gate
+
+Community tests are **not rewritten into Rust first**. They *are* the
+substitution suite.
+
+Run them against this wheel in an isolated environment that does **not**
+have the community `protocore/` package on `sys.path`:
+
+```text
+maturin build --release
+python -m venv /tmp/protocore-native
+/tmp/protocore-native/bin/pip install dist/*.whl pytest pytest-asyncio
+/tmp/protocore-native/bin/pytest /path/to/protocore-community/tests
+```
+
+Two classes of community tests will not pass unmodified, and that is
+expected:
+
+| class | examples | what we do |
+|---|---|---|
+| **Behavioural** | almost all of `tests/unit/runtime/`, contract tests, constructible smoke | must pass against the wheel; this is the gate |
+| **Source-shape** | `tests/test_core_import_boundary.py` (AST-walks the community tree), `tests/unit/runtime/test_rearm_state_inventory.py` (`inspect.getsource` of `QueryEngine.__init__`), a handful of `getsource` tests | tracked as a named exception list; replaced by native lints + an attribute-inventory generated from the constructor, not silently skipped |
+
+`test_core_import_boundary.py` is bound to `Path(__file__).parents[1] /
+"protocore"` — the *community checkout*, not the installed package. Running
+it from the community tree while the wheel is installed would give a
+false pass. The compat harness must either skip it or point it at
+`python/protocore/` plus a Rust-side “no `protocore_*` crate deps” check.
+
+---
+
+## 8. Replay playbook (later community commits)
+
+This is the whole point of the map.
+
+1. `python3 export/scripts/upstream_status.py`
+   prints `pin..HEAD` and tags every touched file with its SOURCE_MAP
+   kind.
+2. Apply commits **in order**, one community commit per replay commit
+   here, so `git log` stays comparable.
+3. Per kind:
+   - `generated` — re-run `extract_rc_catalog.py --write`, regenerate
+     Rust/PyO3/Python, compile.
+   - `python-shim` / `asset` — copy the file, keep native identifiers
+     if a twin exists.
+   - `barrel` — update `__all__` / `mod.rs` / facade together.
+   - `native` — open the mapped `.rs`, apply the hunk at the same
+     function. Do not take the chance to “clean it up”.
+   - `community-test` — drop the new test into the compat run; it
+     should fail until the native hunk lands. The failing test is the
+     spec.
+   - `unmapped` — a new community file. Add a SOURCE_MAP entry
+     (re-run `gen_source_map.py`), then classify it. Never leave
+     unmapped files in a replay.
+4. Run the isolated community pytest against the wheel.
+5. Bump `export/UPSTREAM` to the commit just absorbed. That bump is its
+   own commit.
+
+Refuse:
+
+- Splitting `query.rs` because it is large. Wait for community to split
+  `query.py`.
+- Renaming a private helper while replaying a behavioural fix.
+- Regenerating RuntimeConstants by hand “just this once”.
+- Absorbing several community commits into one native commit unless they
+  are a single revert/fixup.
+
+---
+
+## 9. Phased translation
+
+Order is dependency order, not line count. Each phase is done when the
+**community tests that import only that surface** pass on the wheel.
+
+| phase | surface | why this order |
+|---|---|---|
+| 0 | repository, map, catalogs, pin (this scaffold) | without correspondence, later phases cannot replay |
+| 1 | `constants`, `json_utils`, `contracts/types`, enums, wire helpers | everything else serialises through these |
+| 2 | remaining `contracts/*` except RuntimeConstants | Protocols + error types; PyO3 wrappers for models |
+| 3 | generated `RuntimeConstants` | catalog → struct; the 524-field trap, done once |
+| 4 | leaf runtime (`loop_state`, `token_counting`, `chain_parser`, `wire_format`, `tool_retrieval`, safety, ingress) | no QueryEngine yet, but unit tests exist |
+| 5 | context / compaction / budgets / skill index / tool registry / dispatch / permission | the loop’s collaborators |
+| 6 | `QueryEngine` + snapshot/resume/rearm | state ownership and the history list |
+| 7 | `query()` + delta bridge + finalization | the 11k-line loop, last on purpose |
+| 8 | shims (`@tool`, hooks, in-memory adapters) + facade completeness | substitution for the README snippet |
+| 9 | isolated community suite as the release gate | “seamless” is a test result, not a claim |
+
+Phase 7 is where GIL/async risk concentrates. Do not start it until
+phase 6 can snapshot/resume a Python-constructed engine whose
+`llm_provider` is the community `InMemoryLLMProvider`.
+
+---
+
+## 10. What we are not doing
+
+- **Automatic Python→Rust transpilers** as the implementation. They do
+  not preserve Protocol duck typing, Pydantic validators, or the sync
+  `query()` contract, and their output cannot be replayed against a
+  community hunk.
+- **An idiomatic rewrite** that invents new module boundaries. That is
+  a later project, after the two trees can move in lockstep.
+- **Sharing a process with the community package.** The two
+  distributions both own the top-level name `protocore`. A host
+  installs one of them. Side-by-side import is not a goal.
+- **Asking hosts to implement traits in Rust** to get the native loop.
+  That would not be a substitution.
+- **Publishing or wiring GitLab** in this phase. The repository is
+  local until the owner opens a remote.
+
+---
+
+## 11. Commands (once a Rust toolchain exists)
+
+This workspace image does not currently provide `rustc` / `cargo` /
+`maturin`. The files are laid out for them; they are not runnable here
+until a toolchain is installed (`rust-toolchain.toml` pins 1.82).
+
+```bash
+# regenerate correspondence after a community file appears
+python3 export/scripts/gen_source_map.py --write
+
+# regenerate the 524-field catalog
+python3 export/scripts/extract_rc_catalog.py --write
+
+# show unabsorbed community commits, classified
+python3 export/scripts/upstream_status.py
+
+# later
+cargo test -p protocore
+maturin develop -m crates/protocore-py/Cargo.toml
+```
