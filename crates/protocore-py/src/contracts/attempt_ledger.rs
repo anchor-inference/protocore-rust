@@ -5,6 +5,7 @@
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyModule, PyString, PyTuple, PyType};
 
+use protocore::constants::MAX_DATA_NESTING_DEPTH;
 use protocore::contracts::attempt_ledger::{
     AttemptLedger, AttemptRecord, DeliverableDeclaration, LedgerOutcome, VerificationRecord,
 };
@@ -15,50 +16,6 @@ use crate::compat::{
     datetime_to_py, dump_json, dump_value, json_to_py, load_json, load_value, py_to_value,
     pydantic_validation_error,
 };
-
-/// Convert one Python argument into the JSON these models deserialize from.
-///
-/// The shared conversion has no reading for a ``datetime``, and every model
-/// here carries a moment a caller may hand over as one, so a timestamp is
-/// passed on in the ISO form the field persists. Containers recurse so a
-/// moment nested inside one is treated the same way; everything else defers to
-/// the shared conversion, which already knows about nested models and members
-/// of a string enum.
-fn model_input(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
-    if !obj.is_instance_of::<PyString>() && obj.hasattr("isoformat")? {
-        let moment: String = obj.call_method0("isoformat")?.extract()?;
-        return Ok(Value::String(moment));
-    }
-    if let Ok(dict) = obj.cast::<PyDict>() {
-        let mut map = serde_json::Map::new();
-        for (key, value) in dict.iter() {
-            map.insert(key.extract::<String>()?, model_input(&value)?);
-        }
-        return Ok(Value::Object(map));
-    }
-    if let Ok(list) = obj.cast::<PyList>() {
-        let items: Vec<Value> = list
-            .iter()
-            .map(|item| model_input(&item))
-            .collect::<PyResult<_>>()?;
-        return Ok(Value::Array(items));
-    }
-    if let Ok(tuple) = obj.cast::<PyTuple>() {
-        let items: Vec<Value> = tuple
-            .iter()
-            .map(|item| model_input(&item))
-            .collect::<PyResult<_>>()?;
-        return Ok(Value::Array(items));
-    }
-    py_to_value(obj)
-}
-
-fn model_input_kwargs(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Value> {
-    match kwargs {
-        Some(dict) => model_input(dict.as_any()),
-        None => Ok(Value::Object(serde_json::Map::new())),
-    }
-}
 
 /// Report a rejected value the way the models it replaces report one.
 fn ve(py: Python<'_>, title: &str, message: &str) -> PyErr {
@@ -71,6 +28,95 @@ fn ve(py: Python<'_>, title: &str, message: &str) -> PyErr {
     };
     pydantic_validation_error(py, title, &restated)
 }
+
+/// Convert one Python argument into the JSON these models deserialize from.
+///
+/// The shared conversion has no reading for a ``datetime``, and every model
+/// here carries a moment a caller may hand over as one, so a timestamp is
+/// passed on in the ISO form the field persists. Containers recurse so a
+/// moment nested inside one is treated the same way; everything else defers to
+/// the shared conversion, which already knows about nested models and members
+/// of a string enum.
+fn model_input(py: Python<'_>, title: &str, obj: &Bound<'_, PyAny>) -> PyResult<Value> {
+    model_input_at(py, title, obj, "$", 0)
+}
+
+fn model_input_at(
+    py: Python<'_>,
+    title: &str,
+    obj: &Bound<'_, PyAny>,
+    path: &str,
+    depth: usize,
+) -> PyResult<Value> {
+    // A container that holds itself has no bottom, so the walk is bounded
+    // rather than trusted to end. Without this the recursion runs off the
+    // stack and takes the interpreter with it.
+    if depth >= MAX_DATA_NESTING_DEPTH {
+        return Err(ve(
+            py,
+            title,
+            &format!("nested deeper than {MAX_DATA_NESTING_DEPTH} levels — gave up at {path}"),
+        ));
+    }
+    if !obj.is_instance_of::<PyString>() && obj.hasattr("isoformat")? {
+        let moment: String = obj.call_method0("isoformat")?.extract()?;
+        return Ok(Value::String(moment));
+    }
+    if let Ok(dict) = obj.cast::<PyDict>() {
+        let mut map = serde_json::Map::new();
+        for (key, value) in dict.iter() {
+            let Ok(name) = key.extract::<String>() else {
+                return Err(ve(
+                    py,
+                    title,
+                    &format!("Input should be a valid string [key at {path}]"),
+                ));
+            };
+            let value = model_input_at(py, title, &value, &format!("{path}.{name}"), depth + 1)?;
+            map.insert(name, value);
+        }
+        return Ok(Value::Object(map));
+    }
+    if let Ok(list) = obj.cast::<PyList>() {
+        let mut items = Vec::with_capacity(list.len());
+        for (index, item) in list.iter().enumerate() {
+            items.push(model_input_at(
+                py,
+                title,
+                &item,
+                &format!("{path}[{index}]"),
+                depth + 1,
+            )?);
+        }
+        return Ok(Value::Array(items));
+    }
+    if let Ok(tuple) = obj.cast::<PyTuple>() {
+        let mut items = Vec::with_capacity(tuple.len());
+        for (index, item) in tuple.iter().enumerate() {
+            items.push(model_input_at(
+                py,
+                title,
+                &item,
+                &format!("{path}[{index}]"),
+                depth + 1,
+            )?);
+        }
+        return Ok(Value::Array(items));
+    }
+    py_to_value(obj)
+}
+
+fn model_input_kwargs(
+    py: Python<'_>,
+    title: &str,
+    kwargs: Option<&Bound<'_, PyDict>>,
+) -> PyResult<Value> {
+    match kwargs {
+        Some(dict) => model_input(py, title, dict.as_any()),
+        None => Ok(Value::Object(serde_json::Map::new())),
+    }
+}
+
 
 macro_rules! ledger_model {
     (
@@ -89,7 +135,7 @@ macro_rules! ledger_model {
             #[pyo3(signature = (**kwargs))]
             fn new(py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
                 let inner: $ty =
-                    load_value(model_input_kwargs(kwargs)?).map_err(|e| ve(py, $pyname, &e))?;
+                    load_value(model_input_kwargs(py, $pyname, kwargs)?).map_err(|e| ve(py, $pyname, &e))?;
                 inner.validate().map_err(|e| ve(py, $pyname, &e))?;
                 Ok(Self { inner })
             }
@@ -124,7 +170,7 @@ macro_rules! ledger_model {
                     return Ok(own.borrow().clone().into_pyobject(py)?.unbind());
                 }
                 let inner: $ty =
-                    load_value(model_input(&obj)?).map_err(|e| ve(py, $pyname, &e))?;
+                    load_value(model_input(py, $pyname, &obj)?).map_err(|e| ve(py, $pyname, &e))?;
                 inner.validate().map_err(|e| ve(py, $pyname, &e))?;
                 Ok(Py::new(py, Self { inner })?)
             }
@@ -152,11 +198,32 @@ macro_rules! ledger_model {
                         .as_object_mut()
                         .ok_or_else(|| ve(py, $pyname, "model is not an object"))?;
                     for (key, value) in update.iter() {
-                        map.insert(key.extract::<String>()?, model_input(&value)?);
+                        map.insert(key.extract::<String>()?, model_input(py, $pyname, &value)?);
                     }
                 }
                 let inner: $ty = load_value(payload).map_err(|e| ve(py, $pyname, &e))?;
                 Ok(Self { inner })
+            }
+
+            /// Assign one declared field, as an ordinary mutable record does.
+            fn __setattr__(
+                &mut self,
+                py: Python<'_>,
+                name: &str,
+                value: Bound<'_, PyAny>,
+            ) -> PyResult<()> {
+                let mut payload = dump_value(&self.inner)?;
+                let map = payload
+                    .as_object_mut()
+                    .ok_or_else(|| ve(py, $pyname, "model is not an object"))?;
+                if !map.contains_key(name) {
+                    return Err(pyo3::exceptions::PyAttributeError::new_err(
+                        name.to_string(),
+                    ));
+                }
+                map.insert(name.to_string(), model_input(py, $pyname, &value)?);
+                self.inner = load_value(payload).map_err(|e| ve(py, $pyname, &e))?;
+                Ok(())
             }
 
             fn __eq__(&self, other: Bound<'_, PyAny>) -> bool {
@@ -232,7 +299,8 @@ fn declaration_of(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<Deliverabl
     if let Ok(own) = obj.cast::<PyDeliverableDeclaration>() {
         return Ok(own.borrow().inner.clone());
     }
-    load_value(model_input(obj)?).map_err(|e| ve(py, "DeliverableDeclaration", &e))
+    load_value(model_input(py, "DeliverableDeclaration", obj)?)
+        .map_err(|e| ve(py, "DeliverableDeclaration", &e))
 }
 
 fn declaration_list(
@@ -266,7 +334,7 @@ impl PyAttemptLedger {
     #[pyo3(signature = (**kwargs))]
     fn new(py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
         let inner: AttemptLedger =
-            load_value(model_input_kwargs(kwargs)?).map_err(|e| ve(py, "AttemptLedger", &e))?;
+            load_value(model_input_kwargs(py, "AttemptLedger", kwargs)?).map_err(|e| ve(py, "AttemptLedger", &e))?;
         inner
             .validate()
             .map_err(|e| ve(py, "AttemptLedger", &e))?;
@@ -278,6 +346,11 @@ impl PyAttemptLedger {
         self.inner.run_id.clone()
     }
 
+    /// The declarations recorded so far, keyed by path.
+    ///
+    /// This reads the ledger rather than lending it out: the mapping is a
+    /// view, so a write aimed at it is refused instead of being dropped. Add a
+    /// declaration through `declare`.
     #[getter]
     fn declared_deliverables(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let dict = PyDict::new(py);
@@ -292,9 +365,14 @@ impl PyAttemptLedger {
                 )?,
             )?;
         }
-        Ok(dict.unbind().into_any())
+        let types = py.import("types")?;
+        Ok(types.getattr("MappingProxyType")?.call1((dict,))?.unbind())
     }
 
+    /// The attempts recorded so far, in the order they were recorded.
+    ///
+    /// A view, for the reason given on `declared_deliverables`; add one
+    /// through `record_attempt`.
     #[getter]
     fn attempts(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let items: Vec<Py<PyAttemptRecord>> = self
@@ -310,9 +388,13 @@ impl PyAttemptLedger {
                 )
             })
             .collect::<PyResult<_>>()?;
-        Ok(PyList::new(py, items)?.unbind().into_any())
+        Ok(PyTuple::new(py, items)?.unbind().into_any())
     }
 
+    /// The verifications recorded so far, in the order they were recorded.
+    ///
+    /// A view, for the reason given on `declared_deliverables`; add one
+    /// through `record_verification`.
     #[getter]
     fn verifications(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let items: Vec<Py<PyVerificationRecord>> = self
@@ -328,7 +410,7 @@ impl PyAttemptLedger {
                 )
             })
             .collect::<PyResult<_>>()?;
-        Ok(PyList::new(py, items)?.unbind().into_any())
+        Ok(PyTuple::new(py, items)?.unbind().into_any())
     }
 
     /// Record a declared deliverable.
@@ -348,7 +430,7 @@ impl PyAttemptLedger {
     fn record_attempt(&mut self, py: Python<'_>, record: Bound<'_, PyAny>) -> PyResult<()> {
         let record: AttemptRecord = match record.cast::<PyAttemptRecord>() {
             Ok(own) => own.borrow().inner.clone(),
-            Err(_) => load_value(model_input(&record)?)
+            Err(_) => load_value(model_input(py, "AttemptRecord", &record)?)
                 .map_err(|e| ve(py, "AttemptRecord", &e))?,
         };
         self.inner.record_attempt(record);
@@ -358,7 +440,7 @@ impl PyAttemptLedger {
     fn record_verification(&mut self, py: Python<'_>, record: Bound<'_, PyAny>) -> PyResult<()> {
         let record: VerificationRecord = match record.cast::<PyVerificationRecord>() {
             Ok(own) => own.borrow().inner.clone(),
-            Err(_) => load_value(model_input(&record)?)
+            Err(_) => load_value(model_input(py, "VerificationRecord", &record)?)
                 .map_err(|e| ve(py, "VerificationRecord", &e))?,
         };
         self.inner.record_verification(record);
@@ -443,7 +525,7 @@ impl PyAttemptLedger {
             return Ok(own.borrow().clone().into_pyobject(py)?.unbind());
         }
         let inner: AttemptLedger =
-            load_value(model_input(&obj)?).map_err(|e| ve(py, "AttemptLedger", &e))?;
+            load_value(model_input(py, "AttemptLedger", &obj)?).map_err(|e| ve(py, "AttemptLedger", &e))?;
         inner
             .validate()
             .map_err(|e| ve(py, "AttemptLedger", &e))?;
@@ -475,11 +557,30 @@ impl PyAttemptLedger {
                 .as_object_mut()
                 .ok_or_else(|| ve(py, "AttemptLedger", "model is not an object"))?;
             for (key, value) in update.iter() {
-                map.insert(key.extract::<String>()?, model_input(&value)?);
+                map.insert(key.extract::<String>()?, model_input(py, "AttemptLedger", &value)?);
             }
         }
         let inner: AttemptLedger = load_value(payload).map_err(|e| ve(py, "AttemptLedger", &e))?;
         Ok(Self { inner })
+    }
+
+    /// Assign one declared field, as an ordinary mutable record does.
+    fn __setattr__(
+        &mut self,
+        py: Python<'_>,
+        name: &str,
+        value: Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        let mut payload = dump_value(&self.inner)?;
+        let map = payload
+            .as_object_mut()
+            .ok_or_else(|| ve(py, "AttemptLedger", "model is not an object"))?;
+        if !map.contains_key(name) {
+            return Err(pyo3::exceptions::PyAttributeError::new_err(name.to_string()));
+        }
+        map.insert(name.to_string(), model_input(py, "AttemptLedger", &value)?);
+        self.inner = load_value(payload).map_err(|e| ve(py, "AttemptLedger", &e))?;
+        Ok(())
     }
 
     fn __eq__(&self, other: Bound<'_, PyAny>) -> bool {

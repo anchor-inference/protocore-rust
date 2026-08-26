@@ -261,12 +261,23 @@ where
     let value = Value::deserialize(deserializer)?;
     match value {
         Value::Null => Ok(IndexMap::new()),
+        // The natural shape on the wire from a subagent's answer is a list.
+        // An entry that names no path is not a declaration at all, so it is
+        // passed over rather than failing the batch it arrived in; an entry
+        // that does name one is held to the whole declaration contract.
         Value::Array(items) => {
             let mut map = IndexMap::new();
             for item in items {
-                let d: DeliverableDeclaration =
+                let names_a_path = item
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .is_some_and(|path| !path.is_empty());
+                if !names_a_path {
+                    continue;
+                }
+                let declaration: DeliverableDeclaration =
                     serde_json::from_value(item).map_err(serde::de::Error::custom)?;
-                map.insert(d.path.clone(), d);
+                map.insert(declaration.path.clone(), declaration);
             }
             Ok(map)
         }
@@ -517,6 +528,31 @@ mod tests {
         assert_eq!(
             AttemptLedger::new("").validate().unwrap_err(),
             "run_id should have at least 1 character"
+        );
+    }
+
+    #[test]
+    fn a_wire_batch_keeps_the_entries_that_name_a_path() {
+        let ledger: AttemptLedger = serde_json::from_value(serde_json::json!({
+            "run_id": "r",
+            "declared_deliverables": [
+                {"path": "a.html", "declared_by_agent": "coder"},
+                {"nopath": 1},
+                5,
+                {"path": ""},
+            ],
+        }))
+        .unwrap();
+        assert_eq!(
+            ledger.declared_deliverables.keys().collect::<Vec<_>>(),
+            vec!["a.html"]
+        );
+        assert!(
+            serde_json::from_value::<AttemptLedger>(serde_json::json!({
+                "run_id": "r",
+                "declared_deliverables": [{"path": "a.html", "bogus": 1}],
+            }))
+            .is_err()
         );
     }
 

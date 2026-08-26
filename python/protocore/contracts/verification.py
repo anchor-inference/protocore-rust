@@ -139,7 +139,6 @@ __all__ = [
     "DeliveryMode",
     "EvidenceLedger",
     "EvidenceLedgerReference",
-    "EvidenceProducerBinding",
     "EvidenceRecord",
     "InheritedEvidencePrefix",
     "InvalidVerificationTransitionError",

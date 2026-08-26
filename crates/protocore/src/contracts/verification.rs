@@ -12,23 +12,99 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+
+use crate::contracts::types::{BlockVisibility, ImageRefBlock, TextBlock};
 
 fn utc_now() -> DateTime<Utc> {
     Utc::now()
 }
 
-/// Hash a JSON-compatible value using one stable cross-process encoding.
+/// Render one float the way the reference encoding renders it.
 ///
-/// The encoding is the compact, key-sorted, non-escaping form: `serde_json`
-/// writes maps in key order and leaves non-ASCII text as UTF-8, which is the
-/// same byte sequence Python produces with `sort_keys=True`,
-/// `separators=(",", ":")` and `ensure_ascii=False`.
+/// Two implementations that disagree here disagree about every digest that
+/// covers a number, so the shortest round-tripping digits are laid out under
+/// the reference rule rather than this language's: fixed notation while the
+/// decimal point sits within the window `(-4, 16]`, exponential outside it
+/// with a sign and at least two exponent digits, and a trailing `.0` on a
+/// value that would otherwise read as an integer.
+fn canonical_float(value: f64) -> String {
+    if !value.is_finite() {
+        // A digest is taken over JSON, which has no spelling for these; the
+        // encoder refuses the value before it can reach a fingerprint.
+        return String::from("null");
+    }
+    let shortest = format!("{value:e}");
+    let (mantissa, exponent) = match shortest.split_once('e') {
+        Some(parts) => parts,
+        None => return shortest,
+    };
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    let sign = if mantissa.starts_with('-') { "-" } else { "" };
+    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    // Where the decimal point sits, counted from the left of the digits.
+    let point = exponent + 1;
+
+    if point <= -4 || point > 16 {
+        let mut out = String::from(sign);
+        out.push_str(&digits[..1]);
+        if digits.len() > 1 {
+            out.push('.');
+            out.push_str(&digits[1..]);
+        }
+        let power = point - 1;
+        let mark = if power < 0 { '-' } else { '+' };
+        out.push_str(&format!("e{mark}{:02}", power.abs()));
+        return out;
+    }
+    if point <= 0 {
+        return format!("{sign}0.{}{digits}", "0".repeat(-point as usize));
+    }
+    let point = point as usize;
+    if point >= digits.len() {
+        return format!("{sign}{digits}{}.0", "0".repeat(point - digits.len()));
+    }
+    format!("{sign}{}.{}", &digits[..point], &digits[point..])
+}
+
+struct CanonicalFloats;
+
+impl serde_json::ser::Formatter for CanonicalFloats {
+    fn write_f32<W>(&mut self, writer: &mut W, value: f32) -> std::io::Result<()>
+    where
+        W: ?Sized + std::io::Write,
+    {
+        writer.write_all(canonical_float(value as f64).as_bytes())
+    }
+
+    fn write_f64<W>(&mut self, writer: &mut W, value: f64) -> std::io::Result<()>
+    where
+        W: ?Sized + std::io::Write,
+    {
+        writer.write_all(canonical_float(value).as_bytes())
+    }
+}
+
+/// Encode a JSON-compatible value in the one form every reader fingerprints.
+///
+/// Compact separators, keys in order, non-ASCII left as UTF-8, and floats laid
+/// out by [`canonical_float`] — the byte sequence the reference implementation
+/// produces with `sort_keys=True`, `separators=(",", ":")` and
+/// `ensure_ascii=False`.
+pub fn canonical_encoding(value: &Value) -> String {
+    let mut buffer = Vec::new();
+    let mut encoder = serde_json::Serializer::with_formatter(&mut buffer, CanonicalFloats);
+    if value.serialize(&mut encoder).is_err() {
+        return String::from("null");
+    }
+    String::from_utf8(buffer).unwrap_or_else(|_| String::from("null"))
+}
+
+/// Hash a JSON-compatible value using one stable cross-process encoding.
 pub fn canonical_digest(value: &Value) -> String {
-    let payload = serde_json::to_string(value).unwrap_or_else(|_| String::from("null"));
-    sha256_hex(payload.as_bytes())
+    sha256_hex(canonical_encoding(value).as_bytes())
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -432,7 +508,6 @@ pub struct ArtifactDeclaration {
     pub artifact_id: String,
     pub reference: String,
     pub media_type: String,
-    #[serde(default)]
     pub size_bytes: i64,
     pub digest: String,
 }
@@ -447,9 +522,7 @@ impl ArtifactDeclaration {
 pub struct CitationSpan {
     pub claim_id: String,
     pub evidence_record_id: String,
-    #[serde(default)]
     pub start_offset: i64,
-    #[serde(default)]
     pub end_offset: i64,
 }
 
@@ -749,7 +822,6 @@ impl EvidenceLedgerReference {
 pub struct CandidateBundle {
     pub candidate_id: String,
     pub run_id: String,
-    #[serde(default)]
     pub generation_attempt: i64,
     #[serde(default)]
     pub content_reference: Option<String>,
@@ -757,7 +829,7 @@ pub struct CandidateBundle {
     /// fields. Operational tool blocks retain mutable metadata by contract and
     /// belong to run history, not to a sealed deliverable.
     #[serde(default)]
-    pub content_blocks: Vec<Value>,
+    pub content_blocks: Vec<CandidateContentBlock>,
     #[serde(default)]
     pub artifacts: Vec<ArtifactDeclaration>,
     pub requirements: RequirementsManifest,
@@ -769,24 +841,54 @@ pub struct CandidateBundle {
     pub reader_capabilities: Vec<String>,
 }
 
-fn validate_reader_facing_blocks(blocks: &[Value], context: &str) -> Result<(), String> {
-    for block in blocks {
-        let kind = block.get("kind").and_then(Value::as_str).unwrap_or("");
-        if kind != "text" && kind != "image_ref" {
-            return Err(format!(
-                "{context} content blocks must be reader-facing text or image references"
-            ));
+/// One sealed reader-facing block: prose or an image reference, nothing else.
+///
+/// Operational tool blocks retain mutable metadata by contract and belong to
+/// run history, so the candidate cannot hold one — the shape refuses it rather
+/// than a check catching it afterwards.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum CandidateContentBlock {
+    Text(TextBlock),
+    ImageRef(ImageRefBlock),
+}
+
+impl<'de> Deserialize<'de> for CandidateContentBlock {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = Value::deserialize(deserializer)?;
+        // An omitted kind reads as prose, which is what the block declaration
+        // itself defaults to.
+        match value.get("kind").and_then(Value::as_str).unwrap_or("text") {
+            "text" => TextBlock::deserialize(value)
+                .map(Self::Text)
+                .map_err(serde::de::Error::custom),
+            "image_ref" => ImageRefBlock::deserialize(value)
+                .map(Self::ImageRef)
+                .map_err(serde::de::Error::custom),
+            other => Err(serde::de::Error::custom(format!(
+                "candidate content blocks must be reader-facing text or image references, got {other}"
+            ))),
         }
-        if kind == "text" {
-            let visibility = block
-                .get("visibility")
-                .and_then(Value::as_str)
-                .unwrap_or("public");
-            if visibility == "hidden" || visibility == "debug" {
-                return Err(format!(
-                    "{context} must not contain non-reader-visible text blocks"
-                ));
-            }
+    }
+}
+
+fn validate_reader_facing_blocks(
+    blocks: &[CandidateContentBlock],
+    context: &str,
+) -> Result<(), String> {
+    for block in blocks {
+        if let CandidateContentBlock::Text(text) = block
+            && matches!(
+                text.visibility,
+                BlockVisibility::Hidden | BlockVisibility::Debug
+            )
+        {
+            return Err(format!(
+                "{context} must not contain non-reader-visible text blocks"
+            ));
         }
     }
     Ok(())
@@ -1143,11 +1245,8 @@ impl VerificationFinding {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VerificationResourceUse {
-    #[serde(default)]
     pub tokens: i64,
-    #[serde(default)]
     pub duration_ms: i64,
-    #[serde(default)]
     pub cost_microunits: i64,
 }
 
@@ -1214,7 +1313,7 @@ pub struct CandidateReleasedProjection {
     #[serde(default)]
     pub content_reference: Option<String>,
     #[serde(default)]
-    pub content_blocks: Vec<Value>,
+    pub content_blocks: Vec<CandidateContentBlock>,
     #[serde(default)]
     pub artifacts: Vec<ArtifactDeclaration>,
     #[serde(default)]
@@ -1640,11 +1739,10 @@ mod tests {
             run_id: "run-1".into(),
             generation_attempt: 1,
             content_reference: None,
-            content_blocks: vec![serde_json::json!({
-                "kind": "text",
-                "text": "candidate output",
-                "visibility": "public",
-            })],
+            content_blocks: vec![CandidateContentBlock::Text(TextBlock::new(
+                "candidate output",
+                BlockVisibility::Public,
+            ))],
             artifacts: vec![],
             requirements: RequirementsManifest {
                 revision: "requirements-1".into(),
@@ -1978,6 +2076,37 @@ mod tests {
         assert_eq!(
             binding.snapshot()["digest"],
             Value::String(binding.digest())
+        );
+    }
+
+    /// Every float below is spelled the way the reference encoding spells it,
+    /// including the window where fixed notation gives way to exponential and
+    /// the two-digit, always-signed exponent that follows.
+    #[test]
+    fn canonical_float_matches_the_reference_spelling() {
+        for (value, expected) in [
+            (0.0_f64, "0.0"),
+            (-0.0, "-0.0"),
+            (1.0, "1.0"),
+            (-2.5, "-2.5"),
+            (100.0, "100.0"),
+            (0.1, "0.1"),
+            (1e-4, "0.0001"),
+            (1e-5, "1e-05"),
+            (2.5e-5, "2.5e-05"),
+            (1e-7, "1e-07"),
+            (1.2345e-7, "1.2345e-07"),
+            (5e-324, "5e-324"),
+            (1e15, "1000000000000000.0"),
+            (1e16, "1e+16"),
+            (1.7976931348623157e308, "1.7976931348623157e+308"),
+            (1234.5678, "1234.5678"),
+        ] {
+            assert_eq!(canonical_float(value), expected, "{value:?}");
+        }
+        assert_eq!(
+            canonical_encoding(&serde_json::json!({"b": 1e-5, "a": [1e-4, 1.0]})),
+            r#"{"a":[0.0001,1.0],"b":1e-05}"#
         );
     }
 
@@ -2568,25 +2697,31 @@ mod tests {
     fn candidate_refuses_operational_and_non_reader_visible_blocks() {
         let ledger = ledger_with_record();
         let mut bundle = candidate(&ledger);
-        bundle.content_blocks = vec![serde_json::json!({
-            "kind": "tool_result",
-            "tool_call_id": "call-1",
-            "content": "output",
-        })];
+        bundle.content_blocks = vec![];
         assert!(
-            bundle
-                .validate()
-                .unwrap_err()
-                .contains("reader-facing text or image references")
+            serde_json::from_value::<CandidateContentBlock>(serde_json::json!({
+                "kind": "tool_result",
+                "tool_call_id": "call-1",
+                "content": "output",
+            }))
+            .unwrap_err()
+            .to_string()
+            .contains("reader-facing text or image references")
+        );
+        assert!(
+            serde_json::from_value::<CandidateContentBlock>(serde_json::json!({"kind": "text"}))
+                .is_err()
+        );
+        assert!(
+            serde_json::from_value::<CandidateContentBlock>(serde_json::json!({"text": "x"}))
+                .is_ok()
         );
 
-        for visibility in ["hidden", "debug"] {
+        for visibility in [BlockVisibility::Hidden, BlockVisibility::Debug] {
             let mut hidden = candidate(&ledger);
-            hidden.content_blocks = vec![serde_json::json!({
-                "kind": "text",
-                "text": "internal",
-                "visibility": visibility,
-            })];
+            hidden.content_blocks = vec![CandidateContentBlock::Text(TextBlock::new(
+                "internal", visibility,
+            ))];
             assert!(
                 hidden
                     .validate()

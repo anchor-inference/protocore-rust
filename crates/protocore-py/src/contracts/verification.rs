@@ -7,8 +7,11 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFrozenSet, PyList, PyModule, PyString, PyTuple, PyType};
 use serde_json::Value;
 
+use protocore::constants::MAX_DATA_NESTING_DEPTH;
 use protocore::contracts::verification::{
-    ArtifactDeclaration, CandidateBundle, CandidateReleasedProjection, CitationSpan, DeliveryMode,
+    canonical_encoding,
+    ArtifactDeclaration, CandidateBundle, CandidateContentBlock, CandidateReleasedProjection,
+    CitationSpan, DeliveryMode,
     EvidenceLedger, EvidenceLedgerReference, EvidenceProducerBinding, EvidenceRecord,
     InheritedEvidencePrefix, InvalidVerificationTransitionError, LifecycleError, ReleaseDecision,
     RequirementsManifest, ResolvedVerificationBinding, ResolvedVerificationCheck, RunTreeOrigin,
@@ -23,6 +26,7 @@ use crate::compat::{
     datetime_to_py, dump_json, dump_value, json_to_py, load_json, load_value,
     pydantic_validation_error, py_to_value, register_submodule,
 };
+
 
 /// Report a rejected value the way the models it replaces report one.
 ///
@@ -47,7 +51,27 @@ fn ve(py: Python<'_>, title: &str, message: &str) -> PyErr {
 /// moment nested inside one is treated the same way; everything else defers to
 /// the shared conversion, which already knows about nested models and members
 /// of a string enum.
-fn model_input(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
+fn model_input(py: Python<'_>, title: &str, obj: &Bound<'_, PyAny>) -> PyResult<Value> {
+    model_input_at(py, title, obj, "$", 0)
+}
+
+fn model_input_at(
+    py: Python<'_>,
+    title: &str,
+    obj: &Bound<'_, PyAny>,
+    path: &str,
+    depth: usize,
+) -> PyResult<Value> {
+    // A container that holds itself has no bottom, so the walk is bounded
+    // rather than trusted to end. Without this the recursion runs off the
+    // stack and takes the interpreter with it.
+    if depth >= MAX_DATA_NESTING_DEPTH {
+        return Err(ve(
+            py,
+            title,
+            &format!("nested deeper than {MAX_DATA_NESTING_DEPTH} levels — gave up at {path}"),
+        ));
+    }
     if !obj.is_instance_of::<PyString>() && obj.hasattr("isoformat")? {
         let moment: String = obj.call_method0("isoformat")?.extract()?;
         return Ok(Value::String(moment));
@@ -55,30 +79,54 @@ fn model_input(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
     if let Ok(dict) = obj.cast::<PyDict>() {
         let mut map = serde_json::Map::new();
         for (key, value) in dict.iter() {
-            map.insert(key.extract::<String>()?, model_input(&value)?);
+            let Ok(name) = key.extract::<String>() else {
+                return Err(ve(
+                    py,
+                    title,
+                    &format!("Input should be a valid string [key at {path}]"),
+                ));
+            };
+            let value = model_input_at(py, title, &value, &format!("{path}.{name}"), depth + 1)?;
+            map.insert(name, value);
         }
         return Ok(Value::Object(map));
     }
     if let Ok(list) = obj.cast::<PyList>() {
-        let items: Vec<Value> = list
-            .iter()
-            .map(|item| model_input(&item))
-            .collect::<PyResult<_>>()?;
+        let mut items = Vec::with_capacity(list.len());
+        for (index, item) in list.iter().enumerate() {
+            items.push(model_input_at(
+                py,
+                title,
+                &item,
+                &format!("{path}[{index}]"),
+                depth + 1,
+            )?);
+        }
         return Ok(Value::Array(items));
     }
     if let Ok(tuple) = obj.cast::<PyTuple>() {
-        let items: Vec<Value> = tuple
-            .iter()
-            .map(|item| model_input(&item))
-            .collect::<PyResult<_>>()?;
+        let mut items = Vec::with_capacity(tuple.len());
+        for (index, item) in tuple.iter().enumerate() {
+            items.push(model_input_at(
+                py,
+                title,
+                &item,
+                &format!("{path}[{index}]"),
+                depth + 1,
+            )?);
+        }
         return Ok(Value::Array(items));
     }
     py_to_value(obj)
 }
 
-fn model_input_kwargs(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Value> {
+fn model_input_kwargs(
+    py: Python<'_>,
+    title: &str,
+    kwargs: Option<&Bound<'_, PyDict>>,
+) -> PyResult<Value> {
     match kwargs {
-        Some(dict) => model_input(dict.as_any()),
+        Some(dict) => model_input(py, title, dict.as_any()),
         None => Ok(Value::Object(serde_json::Map::new())),
     }
 }
@@ -220,18 +268,17 @@ fn freeze_json_object(
 /// Rebuild one sealed reader-facing block as the conversation type it came from.
 ///
 /// A candidate carries only text and image references, so the block is handed
-/// back as that model rather than as the JSON the ledger persists. A block the
-/// conversation types decline to rebuild falls back to a frozen mapping, which
-/// keeps a malformed record readable instead of unreachable.
-fn content_block_to_py(py: Python<'_>, value: &Value) -> PyResult<Py<PyAny>> {
-    let class_name = match value.get("kind").and_then(Value::as_str) {
-        Some("image_ref") => "ImageRefBlock",
-        Some("text") => "TextBlock",
-        _ => return freeze_json(py, value),
+/// back as that model rather than as the JSON the candidate persists. A block
+/// the conversation types decline to rebuild falls back to a frozen mapping,
+/// which keeps a stored record readable instead of unreachable.
+fn content_block_to_py(py: Python<'_>, block: &CandidateContentBlock) -> PyResult<Py<PyAny>> {
+    let (class_name, value) = match block {
+        CandidateContentBlock::Text(text) => ("TextBlock", dump_value(text)?),
+        CandidateContentBlock::ImageRef(image) => ("ImageRefBlock", dump_value(image)?),
     };
     let rebuilt = (|| -> PyResult<Py<PyAny>> {
         let types = py.import("protocore.contracts.types")?;
-        let payload = json_to_py(py, value)?;
+        let payload = json_to_py(py, &value)?;
         Ok(types
             .getattr(class_name)?
             .call_method1("model_validate", (payload,))?
@@ -239,7 +286,7 @@ fn content_block_to_py(py: Python<'_>, value: &Value) -> PyResult<Py<PyAny>> {
     })();
     match rebuilt {
         Ok(block) => Ok(block),
-        Err(_) => freeze_json(py, value),
+        Err(_) => freeze_json(py, &value),
     }
 }
 
@@ -319,7 +366,7 @@ macro_rules! vmodel {
             #[new]
             #[pyo3(signature = (**kwargs))]
             fn new(py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
-                let value = model_input_kwargs(kwargs)?;
+                let value = model_input_kwargs(py, $pyname, kwargs)?;
                 let inner: $ty = load_value(value).map_err(|e| ve(py, $pyname, &e))?;
                 inner.validate().map_err(|e| ve(py, $pyname, &e))?;
                 Ok(Self { inner })
@@ -354,7 +401,7 @@ macro_rules! vmodel {
 
             #[pyo3(signature = (**_kwargs))]
             fn model_dump_json(&self, _kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<String> {
-                dump_json(&self.inner)
+                Ok(canonical_encoding(&dump_value(&self.inner)?))
             }
 
             #[classmethod]
@@ -364,7 +411,7 @@ macro_rules! vmodel {
                     return Ok(own.clone().unbind());
                 }
                 let inner: $ty =
-                    load_value(model_input(&obj)?).map_err(|e| ve(py, $pyname, &e))?;
+                    load_value(model_input(py, $pyname, &obj)?).map_err(|e| ve(py, $pyname, &e))?;
                 inner.validate().map_err(|e| ve(py, $pyname, &e))?;
                 Ok(Py::new(py, Self { inner })?)
             }
@@ -392,7 +439,7 @@ macro_rules! vmodel {
                         .as_object_mut()
                         .ok_or_else(|| ve(py, $pyname, "model is not an object"))?;
                     for (key, value) in update.iter() {
-                        map.insert(key.extract::<String>()?, model_input(&value)?);
+                        map.insert(key.extract::<String>()?, model_input(py, $pyname, &value)?);
                     }
                 }
                 let inner: $ty = load_value(payload).map_err(|e| ve(py, $pyname, &e))?;
@@ -406,8 +453,13 @@ macro_rules! vmodel {
                     .unwrap_or(false)
             }
 
+            /// Hash the ordered encoding, so two equal models always agree.
+            ///
+            /// A free-form map is stored unordered, so hashing the model's own
+            /// serialisation would give one value two hashes and quietly lose
+            /// it out of a set.
             fn __hash__(&self) -> PyResult<isize> {
-                let payload = dump_json(&self.inner)?;
+                let payload = canonical_encoding(&dump_value(&self.inner)?);
                 Ok(payload
                     .as_bytes()
                     .iter()
@@ -415,7 +467,11 @@ macro_rules! vmodel {
             }
 
             fn __repr__(&self) -> PyResult<String> {
-                Ok(format!("{}({})", $pyname, dump_json(&self.inner)?))
+                Ok(format!(
+                    "{}({})",
+                    $pyname,
+                    canonical_encoding(&dump_value(&self.inner)?)
+                ))
             }
 
             $($($extra)*)?
@@ -500,13 +556,16 @@ vmodel!(PyEvidenceLedger, "EvidenceLedger", EvidenceLedger, {
     fn append(&self, py: Python<'_>, record: Bound<'_, PyAny>) -> PyResult<Self> {
         let record = match record.cast::<PyEvidenceRecord>() {
             Ok(own) => own.get().inner.clone(),
-            Err(_) => load_value(model_input(&record)?)
+            Err(_) => load_value(model_input(py, "EvidenceRecord", &record)?)
                 .map_err(|e| ve(py, "EvidenceRecord", &e))?,
         };
-        let inner = self
-            .inner
-            .append(record)
-            .map_err(|e| ve(py, "EvidenceLedger", &e))?;
+        // A record built here rather than handed over as one still has to be a
+        // record: an origin the constructor would refuse must not enter the
+        // ledger and be digested.
+        record
+            .validate()
+            .map_err(|e| ve(py, "EvidenceRecord", &e))?;
+        let inner = self.inner.append(record).map_err(PyValueError::new_err)?;
         Ok(Self { inner })
     }
 });
@@ -606,17 +665,17 @@ vmodel!(PyResolvedVerificationBinding, "ResolvedVerificationBinding", ResolvedVe
         let py = cls.py();
         let profile: VerificationProfile = match profile.cast::<PyVerificationProfile>() {
             Ok(own) => own.get().inner.clone(),
-            Err(_) => load_value(model_input(&profile)?)
+            Err(_) => load_value(model_input(py, "VerificationProfile", &profile)?)
                 .map_err(|e| ve(py, "VerificationProfile", &e))?,
         };
         let plan: VerificationExecutionPlan =
             match execution_plan.cast::<PyVerificationExecutionPlan>() {
                 Ok(own) => own.get().inner.clone(),
-                Err(_) => load_value(model_input(&execution_plan)?)
+                Err(_) => load_value(model_input(py, "VerificationExecutionPlan", &execution_plan)?)
                     .map_err(|e| ve(py, "VerificationExecutionPlan", &e))?,
             };
-        let inner = ResolvedVerificationBinding::from_profile(&profile, plan)
-            .map_err(|e| ve(py, "ResolvedVerificationBinding", &e))?;
+        let inner =
+            ResolvedVerificationBinding::from_profile(&profile, plan).map_err(PyValueError::new_err)?;
         Ok(Py::new(py, Self { inner })?)
     }
 
@@ -635,9 +694,9 @@ vmodel!(PyResolvedVerificationBinding, "ResolvedVerificationBinding", ResolvedVe
     #[classmethod]
     fn from_snapshot(cls: &Bound<'_, PyType>, snapshot: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
         let py = cls.py();
-        let value = model_input(&snapshot)?;
-        let inner = ResolvedVerificationBinding::from_snapshot(&value)
-            .map_err(|e| ve(py, "ResolvedVerificationBinding", &e))?;
+        let value = model_input(py, "ResolvedVerificationBinding", &snapshot)?;
+        let inner =
+            ResolvedVerificationBinding::from_snapshot(&value).map_err(PyValueError::new_err)?;
         Ok(Py::new(py, Self { inner })?)
     }
 });
@@ -702,11 +761,11 @@ vmodel!(
             let lifecycle: VerificationLifecycle =
                 match lifecycle.cast::<PyVerificationLifecycle>() {
                     Ok(own) => own.get().inner.clone(),
-                    Err(_) => load_value(model_input(&lifecycle)?)
+                    Err(_) => load_value(model_input(py, "VerificationLifecycle", &lifecycle)?)
                         .map_err(|e| ve(py, "VerificationLifecycle", &e))?,
                 };
             let inner = CandidateReleasedProjection::from_lifecycle(&lifecycle)
-                .map_err(|e| ve(py, "CandidateReleasedProjection", &e))?;
+                .map_err(PyValueError::new_err)?;
             Ok(Py::new(py, Self { inner })?)
         }
 
@@ -739,7 +798,7 @@ vmodel!(PyVerificationLifecycle, "VerificationLifecycle", VerificationLifecycle,
     fn terminalize(&self, py: Python<'_>, report: Bound<'_, PyAny>) -> PyResult<Self> {
         let report: VerificationReport = match report.cast::<PyVerificationReport>() {
             Ok(own) => own.get().inner.clone(),
-            Err(_) => load_value(model_input(&report)?)
+            Err(_) => load_value(model_input(py, "VerificationReport", &report)?)
                 .map_err(|e| ve(py, "VerificationReport", &e))?,
         };
         let inner = self
@@ -758,7 +817,7 @@ vmodel!(PyVerificationLifecycle, "VerificationLifecycle", VerificationLifecycle,
     #[classmethod]
     fn from_snapshot(cls: &Bound<'_, PyType>, value: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
         let py = cls.py();
-        let payload = model_input(&value).unwrap_or(Value::Null);
+        let payload = model_input(py, "VerificationLifecycle", &value).unwrap_or(Value::Null);
         let inner = VerificationLifecycle::from_snapshot(&payload);
         Ok(Py::new(py, Self { inner })?)
     }
