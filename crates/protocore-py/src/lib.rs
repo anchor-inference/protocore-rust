@@ -10,6 +10,7 @@ use pyo3::types::{PyDict, PyModule};
 mod compat;
 mod contracts;
 mod json_utils;
+mod runtime;
 
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -18,6 +19,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     register_constants(m)?;
     json_utils::register(m)?;
     contracts::register(m)?;
+    runtime::register(m)?;
     Ok(())
 }
 

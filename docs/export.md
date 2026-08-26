@@ -141,9 +141,11 @@ Generated, on purpose:
 
 - `contracts/runtime_constants.py` — 524 fields. Extracted to
   `export/generated/runtime_constants_catalog.json`. The Rust struct,
-  serde, PyO3 getters, and Python kwargs all come from this catalog.
+  serde, its validation and the declared metadata every field advertises
+  (`model_fields`, `model_json_schema`) all come from this catalog.
   Adding a field in community is “re-extract + regenerate”, not a 524-way
-  dual-write.
+  dual-write. The Python facade re-exports the native class and is not
+  generated: it holds no field list to drift.
 
 ---
 

@@ -143,6 +143,12 @@ minimum:
 - `model_validate(...)` / `model_validate_json(...)`
 - `model_copy(update=...)` where community tests use it
 
+Where community tests read the *model* rather than an instance, the class
+carries that too. `RuntimeConstants` exposes `model_fields` — a mapping of
+declared name to a field object with `description`, `default` and
+`annotation` — and `model_json_schema()`. Both are built from the field
+catalog, so a name absent from the snapshot is absent from both.
+
 `isinstance(obj, Message)` works. `isinstance(obj, pydantic.BaseModel)`
 is **not** promised: native types are not Pydantic models. Hosts that
 rely on BaseModel specifically (rare; 104 test hits are on our own

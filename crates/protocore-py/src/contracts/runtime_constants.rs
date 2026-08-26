@@ -7,15 +7,76 @@ use pyo3::types::{PyDict, PyList, PyModule, PyType};
 use serde_json::Value;
 
 use protocore::contracts::RuntimeConstants;
+use protocore::contracts::runtime_constants::{FIELDS, FieldSpec};
 
 use crate::compat::{
-    dump_json, dump_value, json_to_py, load_json, py_to_value, pydantic_validation_error,
+    dump_json, dump_value, frozen_error, json_to_py, load_json, py_to_value,
+    pydantic_validation_error,
 };
+
+/// What one declared field says about itself, for a caller reading the model
+/// rather than an instance. Carries the description a dashboard row shows and
+/// the default it falls back to — the part of pydantic's field object the
+/// snapshot's own callers read.
+#[pyclass(frozen, name = "FieldInfo", module = "protocore.contracts.runtime_constants")]
+struct PyFieldInfo {
+    spec: &'static FieldSpec,
+    default: Value,
+}
+
+#[pymethods]
+impl PyFieldInfo {
+    #[getter]
+    fn description(&self) -> Option<&'static str> {
+        if self.spec.description.is_empty() {
+            None
+        } else {
+            Some(self.spec.description)
+        }
+    }
+
+    #[getter]
+    fn annotation(&self) -> &'static str {
+        self.spec.annotation
+    }
+
+    #[getter]
+    fn default(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        json_to_py(py, &self.default)
+    }
+
+    /// Every field of the snapshot carries a default, so none is ever required.
+    fn is_required(&self) -> bool {
+        false
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "FieldInfo(annotation={}, required=False)",
+            self.spec.annotation
+        )
+    }
+}
 
 #[pyclass(frozen, name = "RuntimeConstants", module = "protocore.contracts.runtime_constants")]
 #[derive(Clone)]
-struct PyRuntimeConstants {
-    inner: RuntimeConstants,
+pub(crate) struct PyRuntimeConstants {
+    pub(crate) inner: RuntimeConstants,
+}
+
+/// Read a snapshot back out of whatever a caller passed: the native class
+/// itself, or anything that dumps to the same field names.
+pub(crate) fn snapshot_from_py(obj: &Bound<'_, PyAny>) -> PyResult<RuntimeConstants> {
+    if let Ok(own) = obj.cast::<PyRuntimeConstants>() {
+        return Ok(own.get().inner.clone());
+    }
+    let value = if obj.hasattr("model_dump")? {
+        py_to_value(&obj.call_method0("model_dump")?)?
+    } else {
+        py_to_value(obj)?
+    };
+    serde_json::from_value(value)
+        .map_err(|e| pydantic_validation_error(obj.py(), "RuntimeConstants", &e.to_string()))
 }
 
 #[pymethods]
@@ -53,6 +114,113 @@ impl PyRuntimeConstants {
             Some(v) => json_to_py(py, v),
             None => Err(pyo3::exceptions::PyAttributeError::new_err(name.to_string())),
         }
+    }
+
+    fn __setattr__(&self, py: Python<'_>, _name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
+        Err(frozen_error(py, "RuntimeConstants"))
+    }
+
+    /// Two snapshots carrying the same values are the same snapshot: a host
+    /// rebuilds one on every invalidation, and identity would call every
+    /// rebuild a change.
+    fn __eq__(&self, other: Bound<'_, PyAny>) -> bool {
+        other
+            .cast::<Self>()
+            .map(|o| self.inner == o.get().inner)
+            .unwrap_or(false)
+    }
+
+    /// Hash the serialisation, so two equal snapshots always agree.
+    fn __hash__(&self) -> PyResult<isize> {
+        let payload = dump_json(&self.inner)?;
+        Ok(payload
+            .as_bytes()
+            .iter()
+            .fold(0isize, |acc, b| acc.wrapping_mul(31).wrapping_add(*b as isize)))
+    }
+
+    /// The declared fields, in declaration order. A name absent from here is a
+    /// name the snapshot does not carry, and a producer sending it is refused.
+    #[classattr]
+    fn model_fields(py: Python<'_>) -> PyResult<Py<PyDict>> {
+        let defaults = dump_value(&RuntimeConstants::default())?;
+        let out = PyDict::new(py);
+        for spec in FIELDS.iter() {
+            let default = defaults.get(spec.name).cloned().unwrap_or(Value::Null);
+            out.set_item(spec.name, Py::new(py, PyFieldInfo { spec, default })?)?;
+        }
+        Ok(out.unbind())
+    }
+
+    #[classmethod]
+    #[pyo3(signature = (**_kwargs))]
+    fn model_json_schema(
+        cls: &Bound<'_, PyType>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
+        let py = cls.py();
+        let defaults = dump_value(&RuntimeConstants::default())?;
+        let mut properties = serde_json::Map::new();
+        for spec in FIELDS.iter() {
+            let mut property = serde_json::Map::new();
+            property.insert("type".into(), Value::String(spec.json_type.to_string()));
+            if let Some(item) = spec.item_type {
+                let mut items = serde_json::Map::new();
+                items.insert("type".into(), Value::String(item.to_string()));
+                property.insert("items".into(), Value::Object(items));
+            }
+            if !spec.allowed_values.is_empty() {
+                property.insert(
+                    "enum".into(),
+                    Value::Array(
+                        spec.allowed_values
+                            .iter()
+                            .map(|v| Value::String((*v).to_string()))
+                            .collect(),
+                    ),
+                );
+            }
+            for (key, bound) in [
+                ("exclusiveMinimum", spec.exclusive_minimum),
+                ("minimum", spec.minimum),
+                ("maximum", spec.maximum),
+            ] {
+                let Some(value) = bound else { continue };
+                // The bound of an integer field is an integer, the way the
+                // field it bounds is: a whole number written as a fraction
+                // reads as a different kind of limit.
+                let number = if spec.json_type == "integer" && value.fract() == 0.0 {
+                    Some(serde_json::Number::from(value as i64))
+                } else {
+                    serde_json::Number::from_f64(value)
+                };
+                if let Some(number) = number {
+                    property.insert(key.into(), Value::Number(number));
+                }
+            }
+            if let Some(min_length) = spec.min_length {
+                property.insert("minLength".into(), Value::Number(min_length.into()));
+            }
+            if !spec.description.is_empty() {
+                property.insert(
+                    "description".into(),
+                    Value::String(spec.description.to_string()),
+                );
+            }
+            if let Some(default) = defaults.get(spec.name) {
+                property.insert("default".into(), default.clone());
+            }
+            properties.insert(spec.name.to_string(), Value::Object(property));
+        }
+        let mut schema = serde_json::Map::new();
+        schema.insert(
+            "title".into(),
+            Value::String("RuntimeConstants".to_string()),
+        );
+        schema.insert("type".into(), Value::String("object".to_string()));
+        schema.insert("additionalProperties".into(), Value::Bool(false));
+        schema.insert("properties".into(), Value::Object(properties));
+        json_to_py(py, &Value::Object(schema))
     }
 
     #[getter]
