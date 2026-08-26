@@ -1,0 +1,40 @@
+protocore/runtime/query.py:9415 ~ 9423
+protocore/runtime/query.py:9536 ~ 9544
+protocore/runtime/query.py:9664 ~ 9672
+protocore/runtime/query.py:9762 ~ 9770
+^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Duplicate block:
+--------------------------
+protocore/runtime/query.py:9544 ~ 9563
+protocore/runtime/query.py:9672 ~ 9691
+protocore/runtime/query.py:9770 ~ 9788
+^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Duplicate block:
+--------------------------
+protocore/runtime/query.py:9544 ~ 9570
+protocore/runtime/query.py:9672 ~ 9698
+^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Duplicate block:
+--------------------------
+protocore/runtime/query.py:9554 ~ 9570
+protocore/runtime/query.py:9682 ~ 9698
+protocore/runtime/query.py:9779 ~ 9795
+^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Duplicate block:
+--------------------------
+protocore/contracts/memory.py:380 ~ 394
+protocore/tests_support/adapters.py:557 ~ 571
+^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Duplicate block:
+--------------------------
+protocore/contracts/workspace.py:536 ~ 554
+protocore/tests_support/adapters.py:945 ~ 963
+^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Total duplicate rate: 2.68%
+Total unique rate: 98.39%

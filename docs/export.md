@@ -354,3 +354,7 @@ cargo test -p protocore
 cargo tree -p protocore          # must not contain pyo3
 maturin develop -m crates/protocore-py/Cargo.toml
 ```
+
+Static portability / complexity scan of the pinned community tree
+(radon, lizard, complexipy, plus `export/analysis/port_scan.py`):
+[`export/analysis/REPORT.md`](../export/analysis/REPORT.md).

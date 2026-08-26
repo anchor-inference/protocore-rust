@@ -1,0 +1,4470 @@
+{
+  "root": "protocore",
+  "file_count": 109,
+  "hit_count": 262,
+  "stats": {
+    "sync_fn": 894,
+    "protocol_class": 26,
+    "async_fn": 228,
+    "pydantic_model": 98,
+    "any_use": 326,
+    "any_ann": 97,
+    "many_args": 18,
+    "cpu_call": 81,
+    "inspect": 7,
+    "dynamic_getattr": 15,
+    "sync_generator": 4,
+    "threading": 3,
+    "cpu_in_async": 46,
+    "nested_loop_in_async": 84,
+    "sync_fs_in_async": 1,
+    "yield_from": 3,
+    "explicit_cpu_offload": 1,
+    "varkw": 3
+  },
+  "hits_by_kind": {
+    "many_args": 18,
+    "cpu_call": 81,
+    "inspect": 7,
+    "dynamic_getattr": 15,
+    "threading": 3,
+    "cpu_in_async": 46,
+    "nested_loop_in_async": 84,
+    "sync_fs_in_async": 1,
+    "yield_from": 3,
+    "explicit_cpu_offload": 1,
+    "varkw": 3
+  },
+  "largest_files": [
+    {
+      "file": "runtime/query.py",
+      "bytes": 523737,
+      "nloc": 7855,
+      "hits": 102,
+      "async_fn": 36,
+      "sync_fn": 130
+    },
+    {
+      "file": "contracts/runtime_constants.py",
+      "bytes": 377786,
+      "nloc": 6858,
+      "hits": 0,
+      "async_fn": 1,
+      "sync_fn": 1
+    },
+    {
+      "file": "runtime/tool_dispatch.py",
+      "bytes": 102718,
+      "nloc": 1706,
+      "hits": 9,
+      "async_fn": 5,
+      "sync_fn": 31
+    },
+    {
+      "file": "runtime/query_engine.py",
+      "bytes": 133424,
+      "nloc": 1620,
+      "hits": 10,
+      "async_fn": 5,
+      "sync_fn": 47
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "bytes": 67758,
+      "nloc": 1544,
+      "hits": 27,
+      "async_fn": 57,
+      "sync_fn": 47
+    },
+    {
+      "file": "contracts/types.py",
+      "bytes": 55380,
+      "nloc": 997,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 15
+    },
+    {
+      "file": "contracts/verification.py",
+      "bytes": 46813,
+      "nloc": 927,
+      "hits": 22,
+      "async_fn": 0,
+      "sync_fn": 51
+    },
+    {
+      "file": "runtime/context/compaction.py",
+      "bytes": 52815,
+      "nloc": 911,
+      "hits": 13,
+      "async_fn": 2,
+      "sync_fn": 23
+    },
+    {
+      "file": "runtime/loop_strategies.py",
+      "bytes": 46266,
+      "nloc": 737,
+      "hits": 7,
+      "async_fn": 6,
+      "sync_fn": 13
+    },
+    {
+      "file": "json_utils.py",
+      "bytes": 31741,
+      "nloc": 715,
+      "hits": 8,
+      "async_fn": 0,
+      "sync_fn": 33
+    },
+    {
+      "file": "tools/memory.py",
+      "bytes": 39727,
+      "nloc": 709,
+      "hits": 3,
+      "async_fn": 3,
+      "sync_fn": 28
+    },
+    {
+      "file": "runtime/resilience.py",
+      "bytes": 45310,
+      "nloc": 706,
+      "hits": 3,
+      "async_fn": 6,
+      "sync_fn": 15
+    },
+    {
+      "file": "contracts/workspace.py",
+      "bytes": 37352,
+      "nloc": 685,
+      "hits": 1,
+      "async_fn": 6,
+      "sync_fn": 3
+    },
+    {
+      "file": "runtime/context/session_memory.py",
+      "bytes": 38456,
+      "nloc": 654,
+      "hits": 3,
+      "async_fn": 0,
+      "sync_fn": 27
+    },
+    {
+      "file": "runtime/longfile_convergence.py",
+      "bytes": 41826,
+      "nloc": 638,
+      "hits": 9,
+      "async_fn": 0,
+      "sync_fn": 30
+    },
+    {
+      "file": "contracts/memory.py",
+      "bytes": 29792,
+      "nloc": 564,
+      "hits": 1,
+      "async_fn": 6,
+      "sync_fn": 3
+    },
+    {
+      "file": "runtime/background.py",
+      "bytes": 18831,
+      "nloc": 530,
+      "hits": 0,
+      "async_fn": 16,
+      "sync_fn": 23
+    },
+    {
+      "file": "runtime/tool_permission.py",
+      "bytes": 26078,
+      "nloc": 493,
+      "hits": 1,
+      "async_fn": 1,
+      "sync_fn": 21
+    },
+    {
+      "file": "runtime/context/manager.py",
+      "bytes": 21009,
+      "nloc": 407,
+      "hits": 0,
+      "async_fn": 2,
+      "sync_fn": 10
+    },
+    {
+      "file": "contracts/__init__.py",
+      "bytes": 9465,
+      "nloc": 386,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 0
+    },
+    {
+      "file": "runtime/read_dedup_cache.py",
+      "bytes": 17901,
+      "nloc": 366,
+      "hits": 10,
+      "async_fn": 0,
+      "sync_fn": 16
+    },
+    {
+      "file": "runtime/finalization_gate.py",
+      "bytes": 15976,
+      "nloc": 341,
+      "hits": 6,
+      "async_fn": 4,
+      "sync_fn": 4
+    },
+    {
+      "file": "contracts/resilience.py",
+      "bytes": 17398,
+      "nloc": 331,
+      "hits": 0,
+      "async_fn": 1,
+      "sync_fn": 7
+    },
+    {
+      "file": "tools/ask_user.py",
+      "bytes": 16398,
+      "nloc": 327,
+      "hits": 2,
+      "async_fn": 1,
+      "sync_fn": 7
+    },
+    {
+      "file": "contracts/tool_action_preconditions.py",
+      "bytes": 15769,
+      "nloc": 321,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 0
+    }
+  ],
+  "high_hits": [
+    {
+      "file": "events.py",
+      "line": 186,
+      "func": "EventBus.publish",
+      "kind": "inspect",
+      "weight": "high",
+      "detail": "inspect.isawaitable"
+    },
+    {
+      "file": "hooks/manager.py",
+      "line": 95,
+      "func": "HookManager.invoke",
+      "kind": "dynamic_getattr",
+      "weight": "high",
+      "detail": "getattr"
+    },
+    {
+      "file": "hooks/manager.py",
+      "line": 134,
+      "func": "HookManager.invoke",
+      "kind": "inspect",
+      "weight": "high",
+      "detail": "inspect.isawaitable"
+    },
+    {
+      "file": "runtime/adaptive_safety_band.py",
+      "line": 127,
+      "func": "AdaptiveSafetyBand.__init__",
+      "kind": "threading",
+      "weight": "high",
+      "detail": "threading.Lock"
+    },
+    {
+      "file": "runtime/context/compaction.py",
+      "line": 497,
+      "func": "run_tier1_truncation",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "message.model_copy"
+    },
+    {
+      "file": "runtime/context/compaction.py",
+      "line": 518,
+      "func": "run_tier1_truncation",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "hexdigest"
+    },
+    {
+      "file": "runtime/context/compaction.py",
+      "line": 518,
+      "func": "run_tier1_truncation",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "hashlib.sha256"
+    },
+    {
+      "file": "runtime/context/compaction.py",
+      "line": 536,
+      "func": "run_tier1_truncation",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "message.model_copy"
+    },
+    {
+      "file": "runtime/context/compaction.py",
+      "line": 562,
+      "func": "run_tier1_truncation",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/context/compaction.py",
+      "line": 575,
+      "func": "run_tier1_truncation",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "hexdigest"
+    },
+    {
+      "file": "runtime/context/compaction.py",
+      "line": 575,
+      "func": "run_tier1_truncation",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "hashlib.sha256"
+    },
+    {
+      "file": "runtime/context/compaction.py",
+      "line": 612,
+      "func": "run_tier1_truncation",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "message.model_copy"
+    },
+    {
+      "file": "runtime/context/compaction.py",
+      "line": 1098,
+      "func": "run_tier2_summarisation",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "json.loads"
+    },
+    {
+      "file": "runtime/finalization_gate.py",
+      "line": 280,
+      "func": "_verify_one",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "workspace.read_bytes"
+    },
+    {
+      "file": "runtime/finalization_gate.py",
+      "line": 280,
+      "func": "_verify_one",
+      "kind": "sync_fs_in_async",
+      "weight": "high",
+      "detail": "workspace.read_bytes"
+    },
+    {
+      "file": "runtime/finalization_gate.py",
+      "line": 291,
+      "func": "_verify_one",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "hexdigest"
+    },
+    {
+      "file": "runtime/finalization_gate.py",
+      "line": 291,
+      "func": "_verify_one",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "hashlib.sha256"
+    },
+    {
+      "file": "runtime/longfile_convergence.py",
+      "line": 291,
+      "func": "observe_tool_result",
+      "kind": "dynamic_getattr",
+      "weight": "high",
+      "detail": "setattr"
+    },
+    {
+      "file": "runtime/longfile_convergence.py",
+      "line": 402,
+      "func": "register_completed_turn",
+      "kind": "dynamic_getattr",
+      "weight": "high",
+      "detail": "getattr"
+    },
+    {
+      "file": "runtime/longfile_convergence.py",
+      "line": 403,
+      "func": "register_completed_turn",
+      "kind": "dynamic_getattr",
+      "weight": "high",
+      "detail": "setattr"
+    },
+    {
+      "file": "runtime/longfile_convergence.py",
+      "line": 721,
+      "func": "set_force_next_tool",
+      "kind": "dynamic_getattr",
+      "weight": "high",
+      "detail": "setattr"
+    },
+    {
+      "file": "runtime/longfile_convergence.py",
+      "line": 738,
+      "func": "peek_force_next_tool",
+      "kind": "dynamic_getattr",
+      "weight": "high",
+      "detail": "getattr"
+    },
+    {
+      "file": "runtime/longfile_convergence.py",
+      "line": 753,
+      "func": "take_force_next_tool",
+      "kind": "dynamic_getattr",
+      "weight": "high",
+      "detail": "getattr"
+    },
+    {
+      "file": "runtime/longfile_convergence.py",
+      "line": 755,
+      "func": "take_force_next_tool",
+      "kind": "dynamic_getattr",
+      "weight": "high",
+      "detail": "setattr"
+    },
+    {
+      "file": "runtime/loop_strategies.py",
+      "line": 462,
+      "func": "DeepStrategy._fetch_plan",
+      "kind": "dynamic_getattr",
+      "weight": "high",
+      "detail": "setattr"
+    },
+    {
+      "file": "runtime/loop_strategies.py",
+      "line": 546,
+      "func": "DeepStrategy._fetch_plan_fallback",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/loop_strategies.py",
+      "line": 603,
+      "func": "DeepStrategy._fetch_plan_fallback",
+      "kind": "dynamic_getattr",
+      "weight": "high",
+      "detail": "setattr"
+    },
+    {
+      "file": "runtime/loop_strategies.py",
+      "line": 792,
+      "func": "DeepStrategy._plan_turn_reasoning",
+      "kind": "dynamic_getattr",
+      "weight": "high",
+      "detail": "getattr"
+    },
+    {
+      "file": "runtime/loop_strategies.py",
+      "line": 796,
+      "func": "DeepStrategy._plan_turn_reasoning",
+      "kind": "dynamic_getattr",
+      "weight": "high",
+      "detail": "delattr"
+    },
+    {
+      "file": "runtime/loop_strategies.py",
+      "line": 925,
+      "func": "_normalised_deltas",
+      "kind": "inspect",
+      "weight": "high",
+      "detail": "inspect.iscoroutine"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 448,
+      "func": "_populate_discovered_rules",
+      "kind": "inspect",
+      "weight": "high",
+      "detail": "inspect.isawaitable"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 724,
+      "func": "_projected_turn_events",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 804,
+      "func": "_query_raw",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 905,
+      "func": "_query_raw",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "engine.latest_user_message.model_dump"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 1730,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 1763,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 1769,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 1789,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 1812,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 1835,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 1910,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 1963,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 1975,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 1995,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2018,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2030,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2039,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2133,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2141,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2189,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2202,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2211,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2239,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2305,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2340,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2353,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=4"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2356,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=4"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2392,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2396,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2411,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2431,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=4"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2434,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=4"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2482,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2548,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2555,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2635,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2642,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2667,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2753,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2759,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2852,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2857,
+      "func": "_stream_one_assistant_message",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "json.dumps"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2921,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2946,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2948,
+      "func": "_stream_one_assistant_message",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "json.dumps"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3042,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3063,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3066,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3098,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3102,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3181,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3230,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3342,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3383,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3387,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3422,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3474,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3545,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3559,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3564,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3576,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3641,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3685,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=4"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3720,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=4"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3751,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=4"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3794,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3902,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3927,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3950,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=4"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3970,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=4"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3986,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=4"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 4031,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 4096,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 4098,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 4145,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 4181,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 4674,
+      "func": "_drive_one_stream",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 4769,
+      "func": "_drive_one_stream",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 4829,
+      "func": "_drive_one_stream",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 4840,
+      "func": "_drive_one_stream",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 4861,
+      "func": "_drive_one_stream",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 4883,
+      "func": "_drive_one_stream",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 4893,
+      "func": "_drive_one_stream",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 4903,
+      "func": "_drive_one_stream",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 8400,
+      "func": "_salvage_truncated_write_to_disk",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "json.dumps"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 8553,
+      "func": "_maybe_seal_longfile_at_voluntary_finish",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "json.dumps"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 10945,
+      "func": "_as_provider_deltas",
+      "kind": "inspect",
+      "weight": "high",
+      "detail": "inspect.iscoroutine"
+    },
+    {
+      "file": "runtime/query_engine.py",
+      "line": 1153,
+      "func": "QueryEngine.run",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query_engine.py",
+      "line": 1494,
+      "func": "QueryEngine.rearm",
+      "kind": "dynamic_getattr",
+      "weight": "high",
+      "detail": "setattr"
+    },
+    {
+      "file": "runtime/query_engine.py",
+      "line": 1501,
+      "func": "QueryEngine.rearm",
+      "kind": "dynamic_getattr",
+      "weight": "high",
+      "detail": "delattr"
+    },
+    {
+      "file": "runtime/query_engine.py",
+      "line": 2017,
+      "func": "QueryEngine.resume_from_snapshot",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "Message.model_validate"
+    },
+    {
+      "file": "runtime/query_engine.py",
+      "line": 2406,
+      "func": "QueryEngine._persist_snapshot",
+      "kind": "explicit_cpu_offload",
+      "weight": "high",
+      "detail": "asyncio.to_thread"
+    },
+    {
+      "file": "runtime/read_dedup_cache.py",
+      "line": 199,
+      "func": "ReadDedupCache.__init__",
+      "kind": "threading",
+      "weight": "high",
+      "detail": "threading.Lock"
+    },
+    {
+      "file": "runtime/tool_dispatch.py",
+      "line": 1642,
+      "func": "ToolDispatcher.dispatch",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "ctx.model_copy"
+    },
+    {
+      "file": "runtime/tool_dispatch.py",
+      "line": 1680,
+      "func": "ToolDispatcher.dispatch",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "ctx.model_copy"
+    },
+    {
+      "file": "runtime/tool_dispatch.py",
+      "line": 1717,
+      "func": "ToolDispatcher.dispatch",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "json.dumps"
+    },
+    {
+      "file": "runtime/tool_dispatch.py",
+      "line": 1959,
+      "func": "ToolDispatcher.dispatch",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "pause.payload.model_dump"
+    },
+    {
+      "file": "runtime/tool_dispatch.py",
+      "line": 2063,
+      "func": "ToolDispatcher.dispatch",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "record.model_copy"
+    },
+    {
+      "file": "runtime/tool_registry.py",
+      "line": 79,
+      "func": "ToolRegistry.__init__",
+      "kind": "threading",
+      "weight": "high",
+      "detail": "threading.RLock"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 260,
+      "func": "InMemoryLLMProvider.stream_with_tools",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "_json.dumps"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 353,
+      "func": "InMemoryBlobStore.put",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "hexdigest"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 353,
+      "func": "InMemoryBlobStore.put",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "hashlib.sha256"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 650,
+      "func": "InMemoryMemory.write",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "best.model_copy"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 989,
+      "func": "InMemoryWorkspace.write",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "hexdigest"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 989,
+      "func": "InMemoryWorkspace.write",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "hashlib.sha256"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 1068,
+      "func": "InMemoryWorkspace.write",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "unit.model_copy"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 1089,
+      "func": "InMemoryWorkspace.write",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "existing.model_copy"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 1094,
+      "func": "InMemoryWorkspace.write",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "existing.model_copy"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 1121,
+      "func": "InMemoryWorkspace.write",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "replaced.model_copy"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 1142,
+      "func": "InMemoryWorkspace.read",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "unit.model_copy"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 1202,
+      "func": "InMemoryWorkspace.search",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "unit.model_copy"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 1212,
+      "func": "InMemoryWorkspace.search",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "reinforced.model_copy"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 1240,
+      "func": "InMemoryWorkspace.list",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "u.model_copy"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 1486,
+      "func": "InMemorySkillStore.list_files",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "hexdigest"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 1486,
+      "func": "InMemorySkillStore.list_files",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "hashlib.sha256"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 1501,
+      "func": "InMemorySkillStore.list_files",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "hexdigest"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 1501,
+      "func": "InMemorySkillStore.list_files",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "hashlib.sha256"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 1629,
+      "func": "InMemoryRunStore.update_status",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "run.model_copy"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 1640,
+      "func": "InMemoryRunStore.list",
+      "kind": "dynamic_getattr",
+      "weight": "high",
+      "detail": "getattr"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 1650,
+      "func": "InMemoryRunStore.flush_terminal",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "run.model_copy"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 1701,
+      "func": "InMemoryEventStream.subscribe",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "tools/ask_user.py",
+      "line": 401,
+      "func": "AskUserTool.invoke",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "AskUserInput.model_validate"
+    },
+    {
+      "file": "tools/decorator.py",
+      "line": 37,
+      "func": "_build_schema",
+      "kind": "inspect",
+      "weight": "high",
+      "detail": "inspect.signature"
+    },
+    {
+      "file": "tools/decorator.py",
+      "line": 73,
+      "func": "_wrap",
+      "kind": "inspect",
+      "weight": "high",
+      "detail": "inspect.iscoroutinefunction"
+    },
+    {
+      "file": "tools/memory.py",
+      "line": 437,
+      "func": "RememberTool.invoke",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "RememberInput.model_validate"
+    },
+    {
+      "file": "tools/memory.py",
+      "line": 578,
+      "func": "RecallTool.invoke",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "RecallInput.model_validate"
+    },
+    {
+      "file": "tools/memory.py",
+      "line": 740,
+      "func": "ForgetTool.invoke",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "ForgetInput.model_validate"
+    }
+  ],
+  "hits": [
+    {
+      "file": "contracts/memory.py",
+      "line": 380,
+      "func": "IMemory",
+      "kind": "many_args",
+      "weight": "low",
+      "detail": "write (12 args)"
+    },
+    {
+      "file": "contracts/verification.py",
+      "line": 73,
+      "func": "_canonical_frozen_object",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "json.dumps"
+    },
+    {
+      "file": "contracts/verification.py",
+      "line": 82,
+      "func": "_canonical_frozen_object",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "json.loads"
+    },
+    {
+      "file": "contracts/verification.py",
+      "line": 111,
+      "func": "_canonical_digest",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "json.dumps"
+    },
+    {
+      "file": "contracts/verification.py",
+      "line": 118,
+      "func": "_canonical_digest",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "hexdigest"
+    },
+    {
+      "file": "contracts/verification.py",
+      "line": 118,
+      "func": "_canonical_digest",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "hashlib.sha256"
+    },
+    {
+      "file": "contracts/verification.py",
+      "line": 518,
+      "func": "EvidenceLedger.digest",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "self.model_dump"
+    },
+    {
+      "file": "contracts/verification.py",
+      "line": 527,
+      "func": "EvidenceLedger.digest",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "json.dumps"
+    },
+    {
+      "file": "contracts/verification.py",
+      "line": 533,
+      "func": "EvidenceLedger.digest",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "hexdigest"
+    },
+    {
+      "file": "contracts/verification.py",
+      "line": 533,
+      "func": "EvidenceLedger.digest",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "hashlib.sha256"
+    },
+    {
+      "file": "contracts/verification.py",
+      "line": 551,
+      "func": "EvidenceLedger.append",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "self.model_copy"
+    },
+    {
+      "file": "contracts/verification.py",
+      "line": 724,
+      "func": "VerificationExecutionPlan.digest",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "self.model_dump"
+    },
+    {
+      "file": "contracts/verification.py",
+      "line": 728,
+      "func": "VerificationExecutionPlan.snapshot",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "self.model_dump"
+    },
+    {
+      "file": "contracts/verification.py",
+      "line": 787,
+      "func": "ResolvedVerificationBinding.digest",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "self.model_dump"
+    },
+    {
+      "file": "contracts/verification.py",
+      "line": 791,
+      "func": "ResolvedVerificationBinding.snapshot",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "self.model_dump"
+    },
+    {
+      "file": "contracts/verification.py",
+      "line": 804,
+      "func": "ResolvedVerificationBinding.from_snapshot",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "cls.model_validate"
+    },
+    {
+      "file": "contracts/verification.py",
+      "line": 949,
+      "func": "CandidateReleasedProjection.event_payload",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "self.model_dump"
+    },
+    {
+      "file": "contracts/verification.py",
+      "line": 1069,
+      "func": "VerificationLifecycle.transition_to",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "self.model_dump"
+    },
+    {
+      "file": "contracts/verification.py",
+      "line": 1090,
+      "func": "VerificationLifecycle.transition_to",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "self.model_validate"
+    },
+    {
+      "file": "contracts/verification.py",
+      "line": 1100,
+      "func": "VerificationLifecycle.terminalize",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "self.model_validate"
+    },
+    {
+      "file": "contracts/verification.py",
+      "line": 1100,
+      "func": "VerificationLifecycle.terminalize",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "self.model_dump"
+    },
+    {
+      "file": "contracts/verification.py",
+      "line": 1104,
+      "func": "VerificationLifecycle.snapshot",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "self.model_dump"
+    },
+    {
+      "file": "contracts/verification.py",
+      "line": 1120,
+      "func": "VerificationLifecycle.from_snapshot",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "cls.model_validate"
+    },
+    {
+      "file": "contracts/workspace.py",
+      "line": 536,
+      "func": "IWorkspace",
+      "kind": "many_args",
+      "weight": "low",
+      "detail": "write (16 args)"
+    },
+    {
+      "file": "events.py",
+      "line": 186,
+      "func": "EventBus.publish",
+      "kind": "inspect",
+      "weight": "high",
+      "detail": "inspect.isawaitable"
+    },
+    {
+      "file": "hooks/manager.py",
+      "line": 95,
+      "func": "HookManager.invoke",
+      "kind": "dynamic_getattr",
+      "weight": "high",
+      "detail": "getattr"
+    },
+    {
+      "file": "hooks/manager.py",
+      "line": 134,
+      "func": "HookManager.invoke",
+      "kind": "inspect",
+      "weight": "high",
+      "detail": "inspect.isawaitable"
+    },
+    {
+      "file": "ingress.py",
+      "line": 37,
+      "func": "parse_envelope",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "AgentEnvelope.model_validate"
+    },
+    {
+      "file": "ingress.py",
+      "line": 44,
+      "func": "serialize_envelope",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "json.dumps"
+    },
+    {
+      "file": "ingress.py",
+      "line": 45,
+      "func": "serialize_envelope",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "envelope.model_dump"
+    },
+    {
+      "file": "json_utils.py",
+      "line": 183,
+      "func": "_parse_any",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "json.loads"
+    },
+    {
+      "file": "json_utils.py",
+      "line": 306,
+      "func": "parse_complete_json",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "json.loads"
+    },
+    {
+      "file": "json_utils.py",
+      "line": 334,
+      "func": "is_strict_json_text",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "json.loads"
+    },
+    {
+      "file": "json_utils.py",
+      "line": 383,
+      "func": "structured_json_candidates",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "json.loads"
+    },
+    {
+      "file": "json_utils.py",
+      "line": 441,
+      "func": "structured_json_strings",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "json.dumps"
+    },
+    {
+      "file": "json_utils.py",
+      "line": 687,
+      "func": "RobustStreamingJSONParser.consume",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "json.dumps"
+    },
+    {
+      "file": "json_utils.py",
+      "line": 792,
+      "func": "JsonOutputParser.get_format_instructions",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "json.dumps"
+    },
+    {
+      "file": "json_utils.py",
+      "line": 851,
+      "func": "JsonOutputParser._validate",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "self.pydantic_object.model_validate"
+    },
+    {
+      "file": "runtime/adaptive_safety_band.py",
+      "line": 97,
+      "func": "AdaptiveSafetyBand",
+      "kind": "many_args",
+      "weight": "low",
+      "detail": "__init__ (10 args)"
+    },
+    {
+      "file": "runtime/adaptive_safety_band.py",
+      "line": 127,
+      "func": "AdaptiveSafetyBand.__init__",
+      "kind": "threading",
+      "weight": "high",
+      "detail": "threading.Lock"
+    },
+    {
+      "file": "runtime/adaptive_safety_band.py",
+      "line": 269,
+      "func": "AdaptiveSafetyBand",
+      "kind": "many_args",
+      "weight": "low",
+      "detail": "load_or_create (10 args)"
+    },
+    {
+      "file": "runtime/context/compaction.py",
+      "line": 182,
+      "func": "_block_text_for_estimation",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "block.model_dump_json"
+    },
+    {
+      "file": "runtime/context/compaction.py",
+      "line": 285,
+      "func": "_stable_turn_key",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "hashlib.sha256"
+    },
+    {
+      "file": "runtime/context/compaction.py",
+      "line": 300,
+      "func": "_stable_turn_key",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "digest.hexdigest"
+    },
+    {
+      "file": "runtime/context/compaction.py",
+      "line": 497,
+      "func": "run_tier1_truncation",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "message.model_copy"
+    },
+    {
+      "file": "runtime/context/compaction.py",
+      "line": 518,
+      "func": "run_tier1_truncation",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "hexdigest"
+    },
+    {
+      "file": "runtime/context/compaction.py",
+      "line": 518,
+      "func": "run_tier1_truncation",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "hashlib.sha256"
+    },
+    {
+      "file": "runtime/context/compaction.py",
+      "line": 536,
+      "func": "run_tier1_truncation",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "message.model_copy"
+    },
+    {
+      "file": "runtime/context/compaction.py",
+      "line": 562,
+      "func": "run_tier1_truncation",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/context/compaction.py",
+      "line": 575,
+      "func": "run_tier1_truncation",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "hexdigest"
+    },
+    {
+      "file": "runtime/context/compaction.py",
+      "line": 575,
+      "func": "run_tier1_truncation",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "hashlib.sha256"
+    },
+    {
+      "file": "runtime/context/compaction.py",
+      "line": 612,
+      "func": "run_tier1_truncation",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "message.model_copy"
+    },
+    {
+      "file": "runtime/context/compaction.py",
+      "line": 908,
+      "func": "<module>",
+      "kind": "many_args",
+      "weight": "low",
+      "detail": "run_tier2_summarisation (8 args)"
+    },
+    {
+      "file": "runtime/context/compaction.py",
+      "line": 1098,
+      "func": "run_tier2_summarisation",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "json.loads"
+    },
+    {
+      "file": "runtime/context/session_memory.py",
+      "line": 380,
+      "func": "_parse_args",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "json.loads"
+    },
+    {
+      "file": "runtime/context/session_memory.py",
+      "line": 714,
+      "func": "_tag_seeded",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "message.model_copy"
+    },
+    {
+      "file": "runtime/context/session_memory.py",
+      "line": 744,
+      "func": "_tag_seeded_reference",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "message.model_copy"
+    },
+    {
+      "file": "runtime/finalization_contract.py",
+      "line": 228,
+      "func": "parse_finalization_contract",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "json.loads"
+    },
+    {
+      "file": "runtime/finalization_contract.py",
+      "line": 241,
+      "func": "parse_finalization_contract",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "DeliverableDeclaration.model_validate"
+    },
+    {
+      "file": "runtime/finalization_gate.py",
+      "line": 280,
+      "func": "_verify_one",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "workspace.read_bytes"
+    },
+    {
+      "file": "runtime/finalization_gate.py",
+      "line": 280,
+      "func": "_verify_one",
+      "kind": "sync_fs_in_async",
+      "weight": "high",
+      "detail": "workspace.read_bytes"
+    },
+    {
+      "file": "runtime/finalization_gate.py",
+      "line": 291,
+      "func": "_verify_one",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "hexdigest"
+    },
+    {
+      "file": "runtime/finalization_gate.py",
+      "line": 291,
+      "func": "_verify_one",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "hashlib.sha256"
+    },
+    {
+      "file": "runtime/finalization_gate.py",
+      "line": 349,
+      "func": "_schema_check_payload",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "json.loads"
+    },
+    {
+      "file": "runtime/finalization_gate.py",
+      "line": 351,
+      "func": "_schema_check_payload",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "json.loads"
+    },
+    {
+      "file": "runtime/longfile_convergence.py",
+      "line": 143,
+      "func": "_parse_byte_result",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "json.loads"
+    },
+    {
+      "file": "runtime/longfile_convergence.py",
+      "line": 291,
+      "func": "observe_tool_result",
+      "kind": "dynamic_getattr",
+      "weight": "high",
+      "detail": "setattr"
+    },
+    {
+      "file": "runtime/longfile_convergence.py",
+      "line": 402,
+      "func": "register_completed_turn",
+      "kind": "dynamic_getattr",
+      "weight": "high",
+      "detail": "getattr"
+    },
+    {
+      "file": "runtime/longfile_convergence.py",
+      "line": 403,
+      "func": "register_completed_turn",
+      "kind": "dynamic_getattr",
+      "weight": "high",
+      "detail": "setattr"
+    },
+    {
+      "file": "runtime/longfile_convergence.py",
+      "line": 721,
+      "func": "set_force_next_tool",
+      "kind": "dynamic_getattr",
+      "weight": "high",
+      "detail": "setattr"
+    },
+    {
+      "file": "runtime/longfile_convergence.py",
+      "line": 738,
+      "func": "peek_force_next_tool",
+      "kind": "dynamic_getattr",
+      "weight": "high",
+      "detail": "getattr"
+    },
+    {
+      "file": "runtime/longfile_convergence.py",
+      "line": 753,
+      "func": "take_force_next_tool",
+      "kind": "dynamic_getattr",
+      "weight": "high",
+      "detail": "getattr"
+    },
+    {
+      "file": "runtime/longfile_convergence.py",
+      "line": 755,
+      "func": "take_force_next_tool",
+      "kind": "dynamic_getattr",
+      "weight": "high",
+      "detail": "setattr"
+    },
+    {
+      "file": "runtime/longfile_convergence.py",
+      "line": 858,
+      "func": "_tool_use_block",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "json.loads"
+    },
+    {
+      "file": "runtime/loop_guard.py",
+      "line": 116,
+      "func": "canonical_tool_fingerprint",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "json.loads"
+    },
+    {
+      "file": "runtime/loop_guard.py",
+      "line": 123,
+      "func": "canonical_tool_fingerprint",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "json.dumps"
+    },
+    {
+      "file": "runtime/loop_guard.py",
+      "line": 127,
+      "func": "canonical_tool_fingerprint",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "json.dumps"
+    },
+    {
+      "file": "runtime/loop_strategies.py",
+      "line": 462,
+      "func": "DeepStrategy._fetch_plan",
+      "kind": "dynamic_getattr",
+      "weight": "high",
+      "detail": "setattr"
+    },
+    {
+      "file": "runtime/loop_strategies.py",
+      "line": 546,
+      "func": "DeepStrategy._fetch_plan_fallback",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/loop_strategies.py",
+      "line": 603,
+      "func": "DeepStrategy._fetch_plan_fallback",
+      "kind": "dynamic_getattr",
+      "weight": "high",
+      "detail": "setattr"
+    },
+    {
+      "file": "runtime/loop_strategies.py",
+      "line": 742,
+      "func": "DeepStrategy._append_plan_turn",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "json.dumps"
+    },
+    {
+      "file": "runtime/loop_strategies.py",
+      "line": 792,
+      "func": "DeepStrategy._plan_turn_reasoning",
+      "kind": "dynamic_getattr",
+      "weight": "high",
+      "detail": "getattr"
+    },
+    {
+      "file": "runtime/loop_strategies.py",
+      "line": 796,
+      "func": "DeepStrategy._plan_turn_reasoning",
+      "kind": "dynamic_getattr",
+      "weight": "high",
+      "detail": "delattr"
+    },
+    {
+      "file": "runtime/loop_strategies.py",
+      "line": 925,
+      "func": "_normalised_deltas",
+      "kind": "inspect",
+      "weight": "high",
+      "detail": "inspect.iscoroutine"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 294,
+      "func": "_llm_history",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "block.model_copy"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 302,
+      "func": "_llm_history",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "message.model_copy"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 448,
+      "func": "_populate_discovered_rules",
+      "kind": "inspect",
+      "weight": "high",
+      "detail": "inspect.isawaitable"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 724,
+      "func": "_projected_turn_events",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 804,
+      "func": "_query_raw",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 905,
+      "func": "_query_raw",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "engine.latest_user_message.model_dump"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 1473,
+      "func": "_persist_partial_attempt_to_history",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "json.dumps"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 1623,
+      "func": "_text_delta_events",
+      "kind": "yield_from",
+      "weight": "med",
+      "detail": "_text_delta_events"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 1730,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 1763,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 1769,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 1789,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 1812,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 1835,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 1910,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 1963,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 1975,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 1995,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2018,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2030,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2039,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2133,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2141,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2189,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2202,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2211,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2239,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2305,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2340,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2353,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=4"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2356,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=4"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2392,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2396,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2411,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2431,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=4"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2434,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=4"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2482,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2548,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2555,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2635,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2642,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2667,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2753,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2759,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2852,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2857,
+      "func": "_stream_one_assistant_message",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "json.dumps"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2921,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2946,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 2948,
+      "func": "_stream_one_assistant_message",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "json.dumps"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3042,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3063,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3066,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3098,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3102,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3181,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3230,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3342,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3383,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3387,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3422,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3474,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3545,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3559,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3564,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3576,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3641,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3685,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=4"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3720,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=4"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3751,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=4"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3794,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3902,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3927,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3950,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=4"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3970,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=4"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 3986,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=4"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 4031,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=3"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 4096,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 4098,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 4145,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 4181,
+      "func": "_stream_one_assistant_message",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 4627,
+      "func": "_emit_pending_head",
+      "kind": "yield_from",
+      "weight": "med",
+      "detail": "_emit_pending_head"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 4658,
+      "func": "_emit_pending_head",
+      "kind": "yield_from",
+      "weight": "med",
+      "detail": "_emit_pending_head"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 4674,
+      "func": "_drive_one_stream",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 4769,
+      "func": "_drive_one_stream",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 4829,
+      "func": "_drive_one_stream",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 4840,
+      "func": "_drive_one_stream",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 4861,
+      "func": "_drive_one_stream",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 4883,
+      "func": "_drive_one_stream",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 4893,
+      "func": "_drive_one_stream",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 4903,
+      "func": "_drive_one_stream",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 6700,
+      "func": "_terminal_candidate_hash",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "hexdigest"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 6700,
+      "func": "_terminal_candidate_hash",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "hashlib.sha256"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 7522,
+      "func": "_parse_write_call",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "json.loads"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 8400,
+      "func": "_salvage_truncated_write_to_disk",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "json.dumps"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 8553,
+      "func": "_maybe_seal_longfile_at_voluntary_finish",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "json.dumps"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 8837,
+      "func": "_rewrite_deferred_tool_result_events",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "evt.model_copy"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 9219,
+      "func": "_rehydrate_satisfied_from_history",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "json.loads"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 10324,
+      "func": "_assert_history_has_matching_pending_tool_use",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "json.dumps"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 10474,
+      "func": "_repair_outbound_tool_pairing",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "message.model_copy"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 10518,
+      "func": "_repair_outbound_tool_pairing",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "message.model_copy"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 10552,
+      "func": "_normalize_outbound_system_messages",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "message.model_copy"
+    },
+    {
+      "file": "runtime/query.py",
+      "line": 10945,
+      "func": "_as_provider_deltas",
+      "kind": "inspect",
+      "weight": "high",
+      "detail": "inspect.iscoroutine"
+    },
+    {
+      "file": "runtime/query_engine.py",
+      "line": 496,
+      "func": "QueryEngine",
+      "kind": "many_args",
+      "weight": "low",
+      "detail": "__init__ (10 args)"
+    },
+    {
+      "file": "runtime/query_engine.py",
+      "line": 1153,
+      "func": "QueryEngine.run",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "runtime/query_engine.py",
+      "line": 1256,
+      "func": "QueryEngine._stamp_run_outcome",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "event.model_copy"
+    },
+    {
+      "file": "runtime/query_engine.py",
+      "line": 1376,
+      "func": "QueryEngine.effective_tool_policy",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "base.model_copy"
+    },
+    {
+      "file": "runtime/query_engine.py",
+      "line": 1494,
+      "func": "QueryEngine.rearm",
+      "kind": "dynamic_getattr",
+      "weight": "high",
+      "detail": "setattr"
+    },
+    {
+      "file": "runtime/query_engine.py",
+      "line": 1501,
+      "func": "QueryEngine.rearm",
+      "kind": "dynamic_getattr",
+      "weight": "high",
+      "detail": "delattr"
+    },
+    {
+      "file": "runtime/query_engine.py",
+      "line": 1740,
+      "func": "QueryEngine.append_tool_evidence",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "lifecycle.model_copy"
+    },
+    {
+      "file": "runtime/query_engine.py",
+      "line": 1830,
+      "func": "QueryEngine.snapshot",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "m.model_dump"
+    },
+    {
+      "file": "runtime/query_engine.py",
+      "line": 2017,
+      "func": "QueryEngine.resume_from_snapshot",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "Message.model_validate"
+    },
+    {
+      "file": "runtime/query_engine.py",
+      "line": 2406,
+      "func": "QueryEngine._persist_snapshot",
+      "kind": "explicit_cpu_offload",
+      "weight": "high",
+      "detail": "asyncio.to_thread"
+    },
+    {
+      "file": "runtime/read_dedup_cache.py",
+      "line": 78,
+      "func": "<module>",
+      "kind": "many_args",
+      "weight": "low",
+      "detail": "make_dedup_key (8 args)"
+    },
+    {
+      "file": "runtime/read_dedup_cache.py",
+      "line": 114,
+      "func": "make_dedup_key",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "hexdigest"
+    },
+    {
+      "file": "runtime/read_dedup_cache.py",
+      "line": 114,
+      "func": "make_dedup_key",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "hashlib.sha256"
+    },
+    {
+      "file": "runtime/read_dedup_cache.py",
+      "line": 132,
+      "func": "<module>",
+      "kind": "many_args",
+      "weight": "low",
+      "detail": "_build_cache_key (8 args)"
+    },
+    {
+      "file": "runtime/read_dedup_cache.py",
+      "line": 199,
+      "func": "ReadDedupCache.__init__",
+      "kind": "threading",
+      "weight": "high",
+      "detail": "threading.Lock"
+    },
+    {
+      "file": "runtime/read_dedup_cache.py",
+      "line": 228,
+      "func": "ReadDedupCache.content_hash",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "hashlib.sha256"
+    },
+    {
+      "file": "runtime/read_dedup_cache.py",
+      "line": 233,
+      "func": "ReadDedupCache.content_hash",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "hasher.hexdigest"
+    },
+    {
+      "file": "runtime/read_dedup_cache.py",
+      "line": 254,
+      "func": "ReadDedupCache.tool_key",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "json.dumps"
+    },
+    {
+      "file": "runtime/read_dedup_cache.py",
+      "line": 261,
+      "func": "ReadDedupCache",
+      "kind": "many_args",
+      "weight": "low",
+      "detail": "check (9 args)"
+    },
+    {
+      "file": "runtime/read_dedup_cache.py",
+      "line": 312,
+      "func": "ReadDedupCache",
+      "kind": "many_args",
+      "weight": "low",
+      "detail": "record (10 args)"
+    },
+    {
+      "file": "runtime/resilience.py",
+      "line": 441,
+      "func": "TokenBucketRetryBudget.snapshot",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "bucket.model_copy"
+    },
+    {
+      "file": "runtime/resilience.py",
+      "line": 556,
+      "func": "ResiliencePolicy",
+      "kind": "many_args",
+      "weight": "low",
+      "detail": "decide (11 args)"
+    },
+    {
+      "file": "runtime/resilience.py",
+      "line": 791,
+      "func": "<module>",
+      "kind": "many_args",
+      "weight": "low",
+      "detail": "resilient_transport_call (9 args)"
+    },
+    {
+      "file": "runtime/result_eviction.py",
+      "line": 92,
+      "func": "evict_history_for_llm",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "block.model_copy"
+    },
+    {
+      "file": "runtime/result_eviction.py",
+      "line": 102,
+      "func": "evict_history_for_llm",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "message.model_copy"
+    },
+    {
+      "file": "runtime/runtime_constants.py",
+      "line": 12,
+      "func": "<module>",
+      "kind": "varkw",
+      "weight": "med",
+      "detail": "default_runtime_constants **overrides"
+    },
+    {
+      "file": "runtime/soft_stop.py",
+      "line": 207,
+      "func": "restricted_policy",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "policy.model_copy"
+    },
+    {
+      "file": "runtime/soft_stop.py",
+      "line": 295,
+      "func": "<module>",
+      "kind": "varkw",
+      "weight": "med",
+      "detail": "_state_event **extra"
+    },
+    {
+      "file": "runtime/telemetry.py",
+      "line": 28,
+      "func": "<module>",
+      "kind": "varkw",
+      "weight": "med",
+      "detail": "start_span **attributes"
+    },
+    {
+      "file": "runtime/tool_dispatch.py",
+      "line": 417,
+      "func": "_annotate_tool_result_event",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "event.model_copy"
+    },
+    {
+      "file": "runtime/tool_dispatch.py",
+      "line": 1164,
+      "func": "ToolDispatcher._error_signature",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "hexdigest"
+    },
+    {
+      "file": "runtime/tool_dispatch.py",
+      "line": 1164,
+      "func": "ToolDispatcher._error_signature",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "hashlib.sha256"
+    },
+    {
+      "file": "runtime/tool_dispatch.py",
+      "line": 1603,
+      "func": "ToolDispatcher",
+      "kind": "many_args",
+      "weight": "low",
+      "detail": "dispatch (8 args)"
+    },
+    {
+      "file": "runtime/tool_dispatch.py",
+      "line": 1642,
+      "func": "ToolDispatcher.dispatch",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "ctx.model_copy"
+    },
+    {
+      "file": "runtime/tool_dispatch.py",
+      "line": 1680,
+      "func": "ToolDispatcher.dispatch",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "ctx.model_copy"
+    },
+    {
+      "file": "runtime/tool_dispatch.py",
+      "line": 1717,
+      "func": "ToolDispatcher.dispatch",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "json.dumps"
+    },
+    {
+      "file": "runtime/tool_dispatch.py",
+      "line": 1959,
+      "func": "ToolDispatcher.dispatch",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "pause.payload.model_dump"
+    },
+    {
+      "file": "runtime/tool_dispatch.py",
+      "line": 2063,
+      "func": "ToolDispatcher.dispatch",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "record.model_copy"
+    },
+    {
+      "file": "runtime/tool_permission.py",
+      "line": 459,
+      "func": "ToolPermissionGate",
+      "kind": "many_args",
+      "weight": "low",
+      "detail": "check (8 args)"
+    },
+    {
+      "file": "runtime/tool_preconditions.py",
+      "line": 333,
+      "func": "derive_satisfied_from_messages",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "json.loads"
+    },
+    {
+      "file": "runtime/tool_registry.py",
+      "line": 79,
+      "func": "ToolRegistry.__init__",
+      "kind": "threading",
+      "weight": "high",
+      "detail": "threading.RLock"
+    },
+    {
+      "file": "runtime/usage_ledger.py",
+      "line": 37,
+      "func": "<module>",
+      "kind": "many_args",
+      "weight": "low",
+      "detail": "append_usage (8 args)"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 174,
+      "func": "InMemoryLLMProvider.queue_tool_call_response",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "_json.dumps"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 260,
+      "func": "InMemoryLLMProvider.stream_with_tools",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "_json.dumps"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 353,
+      "func": "InMemoryBlobStore.put",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "hexdigest"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 353,
+      "func": "InMemoryBlobStore.put",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "hashlib.sha256"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 557,
+      "func": "InMemoryMemory",
+      "kind": "many_args",
+      "weight": "low",
+      "detail": "write (12 args)"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 650,
+      "func": "InMemoryMemory.write",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "best.model_copy"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 718,
+      "func": "InMemoryMemory._rank",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "rec.model_copy"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 878,
+      "func": "InMemoryWorkspace",
+      "kind": "many_args",
+      "weight": "low",
+      "detail": "_gc (8 args)"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 945,
+      "func": "InMemoryWorkspace",
+      "kind": "many_args",
+      "weight": "low",
+      "detail": "write (16 args)"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 989,
+      "func": "InMemoryWorkspace.write",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "hexdigest"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 989,
+      "func": "InMemoryWorkspace.write",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "hashlib.sha256"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 1068,
+      "func": "InMemoryWorkspace.write",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "unit.model_copy"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 1089,
+      "func": "InMemoryWorkspace.write",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "existing.model_copy"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 1094,
+      "func": "InMemoryWorkspace.write",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "existing.model_copy"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 1121,
+      "func": "InMemoryWorkspace.write",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "replaced.model_copy"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 1142,
+      "func": "InMemoryWorkspace.read",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "unit.model_copy"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 1202,
+      "func": "InMemoryWorkspace.search",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "unit.model_copy"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 1212,
+      "func": "InMemoryWorkspace.search",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "reinforced.model_copy"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 1240,
+      "func": "InMemoryWorkspace.list",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "u.model_copy"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 1486,
+      "func": "InMemorySkillStore.list_files",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "hexdigest"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 1486,
+      "func": "InMemorySkillStore.list_files",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "hashlib.sha256"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 1501,
+      "func": "InMemorySkillStore.list_files",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "hexdigest"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 1501,
+      "func": "InMemorySkillStore.list_files",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "hashlib.sha256"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 1629,
+      "func": "InMemoryRunStore.update_status",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "run.model_copy"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 1640,
+      "func": "InMemoryRunStore.list",
+      "kind": "dynamic_getattr",
+      "weight": "high",
+      "detail": "getattr"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 1650,
+      "func": "InMemoryRunStore.flush_terminal",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "run.model_copy"
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "line": 1701,
+      "func": "InMemoryEventStream.subscribe",
+      "kind": "nested_loop_in_async",
+      "weight": "high",
+      "detail": "depth=2"
+    },
+    {
+      "file": "tools/ask_user.py",
+      "line": 111,
+      "func": "_resolve",
+      "kind": "cpu_call",
+      "weight": "med",
+      "detail": "copy.deepcopy"
+    },
+    {
+      "file": "tools/ask_user.py",
+      "line": 401,
+      "func": "AskUserTool.invoke",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "AskUserInput.model_validate"
+    },
+    {
+      "file": "tools/decorator.py",
+      "line": 37,
+      "func": "_build_schema",
+      "kind": "inspect",
+      "weight": "high",
+      "detail": "inspect.signature"
+    },
+    {
+      "file": "tools/decorator.py",
+      "line": 73,
+      "func": "_wrap",
+      "kind": "inspect",
+      "weight": "high",
+      "detail": "inspect.iscoroutinefunction"
+    },
+    {
+      "file": "tools/memory.py",
+      "line": 437,
+      "func": "RememberTool.invoke",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "RememberInput.model_validate"
+    },
+    {
+      "file": "tools/memory.py",
+      "line": 578,
+      "func": "RecallTool.invoke",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "RecallInput.model_validate"
+    },
+    {
+      "file": "tools/memory.py",
+      "line": 740,
+      "func": "ForgetTool.invoke",
+      "kind": "cpu_in_async",
+      "weight": "high",
+      "detail": "ForgetInput.model_validate"
+    }
+  ],
+  "files": [
+    {
+      "file": "__init__.py",
+      "bytes": 6153,
+      "nloc": 218,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 0
+    },
+    {
+      "file": "constants.py",
+      "bytes": 3434,
+      "nloc": 38,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 0
+    },
+    {
+      "file": "contracts/__init__.py",
+      "bytes": 9465,
+      "nloc": 386,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 0
+    },
+    {
+      "file": "contracts/agent_dispatch.py",
+      "bytes": 2045,
+      "nloc": 45,
+      "hits": 0,
+      "async_fn": 3,
+      "sync_fn": 1
+    },
+    {
+      "file": "contracts/attempt_ledger.py",
+      "bytes": 14539,
+      "nloc": 288,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 14
+    },
+    {
+      "file": "contracts/blob.py",
+      "bytes": 2644,
+      "nloc": 69,
+      "hits": 0,
+      "async_fn": 6,
+      "sync_fn": 1
+    },
+    {
+      "file": "contracts/events.py",
+      "bytes": 1452,
+      "nloc": 35,
+      "hits": 0,
+      "async_fn": 2,
+      "sync_fn": 1
+    },
+    {
+      "file": "contracts/hooks.py",
+      "bytes": 4685,
+      "nloc": 104,
+      "hits": 0,
+      "async_fn": 4,
+      "sync_fn": 0
+    },
+    {
+      "file": "contracts/lean_tool_surface.py",
+      "bytes": 13246,
+      "nloc": 282,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 4
+    },
+    {
+      "file": "contracts/llm.py",
+      "bytes": 16040,
+      "nloc": 318,
+      "hits": 0,
+      "async_fn": 3,
+      "sync_fn": 5
+    },
+    {
+      "file": "contracts/memory.py",
+      "bytes": 29792,
+      "nloc": 564,
+      "hits": 1,
+      "async_fn": 6,
+      "sync_fn": 3
+    },
+    {
+      "file": "contracts/observability.py",
+      "bytes": 2567,
+      "nloc": 54,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 1
+    },
+    {
+      "file": "contracts/prompts.py",
+      "bytes": 4226,
+      "nloc": 79,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 1
+    },
+    {
+      "file": "contracts/references.py",
+      "bytes": 10059,
+      "nloc": 167,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 6
+    },
+    {
+      "file": "contracts/resilience.py",
+      "bytes": 17398,
+      "nloc": 331,
+      "hits": 0,
+      "async_fn": 1,
+      "sync_fn": 7
+    },
+    {
+      "file": "contracts/run.py",
+      "bytes": 2878,
+      "nloc": 70,
+      "hits": 0,
+      "async_fn": 6,
+      "sync_fn": 0
+    },
+    {
+      "file": "contracts/runtime_constants.py",
+      "bytes": 377786,
+      "nloc": 6858,
+      "hits": 0,
+      "async_fn": 1,
+      "sync_fn": 1
+    },
+    {
+      "file": "contracts/search.py",
+      "bytes": 1646,
+      "nloc": 44,
+      "hits": 0,
+      "async_fn": 3,
+      "sync_fn": 0
+    },
+    {
+      "file": "contracts/session.py",
+      "bytes": 1604,
+      "nloc": 37,
+      "hits": 0,
+      "async_fn": 4,
+      "sync_fn": 0
+    },
+    {
+      "file": "contracts/skills.py",
+      "bytes": 6724,
+      "nloc": 154,
+      "hits": 0,
+      "async_fn": 11,
+      "sync_fn": 0
+    },
+    {
+      "file": "contracts/terminal_answer_validation.py",
+      "bytes": 11099,
+      "nloc": 234,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 1
+    },
+    {
+      "file": "contracts/todo.py",
+      "bytes": 960,
+      "nloc": 25,
+      "hits": 0,
+      "async_fn": 2,
+      "sync_fn": 0
+    },
+    {
+      "file": "contracts/tool_action_preconditions.py",
+      "bytes": 15769,
+      "nloc": 321,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 0
+    },
+    {
+      "file": "contracts/tool_chunking.py",
+      "bytes": 3588,
+      "nloc": 55,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 1
+    },
+    {
+      "file": "contracts/tool_registry.py",
+      "bytes": 6071,
+      "nloc": 127,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 9
+    },
+    {
+      "file": "contracts/tools.py",
+      "bytes": 5904,
+      "nloc": 96,
+      "hits": 0,
+      "async_fn": 1,
+      "sync_fn": 3
+    },
+    {
+      "file": "contracts/types.py",
+      "bytes": 55380,
+      "nloc": 997,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 15
+    },
+    {
+      "file": "contracts/verification.py",
+      "bytes": 46813,
+      "nloc": 927,
+      "hits": 22,
+      "async_fn": 0,
+      "sync_fn": 51
+    },
+    {
+      "file": "contracts/workspace.py",
+      "bytes": 37352,
+      "nloc": 685,
+      "hits": 1,
+      "async_fn": 6,
+      "sync_fn": 3
+    },
+    {
+      "file": "events.py",
+      "bytes": 6960,
+      "nloc": 144,
+      "hits": 1,
+      "async_fn": 1,
+      "sync_fn": 4
+    },
+    {
+      "file": "hooks/__init__.py",
+      "bytes": 365,
+      "nloc": 7,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 0
+    },
+    {
+      "file": "hooks/manager.py",
+      "bytes": 7157,
+      "nloc": 143,
+      "hits": 2,
+      "async_fn": 1,
+      "sync_fn": 4
+    },
+    {
+      "file": "hooks/specs.py",
+      "bytes": 2371,
+      "nloc": 75,
+      "hits": 0,
+      "async_fn": 8,
+      "sync_fn": 0
+    },
+    {
+      "file": "ingress.py",
+      "bytes": 1631,
+      "nloc": 38,
+      "hits": 3,
+      "async_fn": 0,
+      "sync_fn": 2
+    },
+    {
+      "file": "json_utils.py",
+      "bytes": 31741,
+      "nloc": 715,
+      "hits": 8,
+      "async_fn": 0,
+      "sync_fn": 33
+    },
+    {
+      "file": "logging_utils.py",
+      "bytes": 876,
+      "nloc": 21,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 1
+    },
+    {
+      "file": "prompts/__init__.py",
+      "bytes": 928,
+      "nloc": 23,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 0
+    },
+    {
+      "file": "prompts/jinja_provider.py",
+      "bytes": 11038,
+      "nloc": 185,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 5
+    },
+    {
+      "file": "runtime/__init__.py",
+      "bytes": 2808,
+      "nloc": 91,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 0
+    },
+    {
+      "file": "runtime/adaptive_safety_band.py",
+      "bytes": 12479,
+      "nloc": 263,
+      "hits": 3,
+      "async_fn": 6,
+      "sync_fn": 12
+    },
+    {
+      "file": "runtime/answer_narration.py",
+      "bytes": 11989,
+      "nloc": 175,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 4
+    },
+    {
+      "file": "runtime/background.py",
+      "bytes": 18831,
+      "nloc": 530,
+      "hits": 0,
+      "async_fn": 16,
+      "sync_fn": 23
+    },
+    {
+      "file": "runtime/candidate_delivery.py",
+      "bytes": 4581,
+      "nloc": 85,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 4
+    },
+    {
+      "file": "runtime/chain_parser.py",
+      "bytes": 6029,
+      "nloc": 147,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 2
+    },
+    {
+      "file": "runtime/compact_checkpoint.py",
+      "bytes": 4232,
+      "nloc": 109,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 5
+    },
+    {
+      "file": "runtime/context/__init__.py",
+      "bytes": 1267,
+      "nloc": 49,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 0
+    },
+    {
+      "file": "runtime/context/budgets.py",
+      "bytes": 3784,
+      "nloc": 80,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 2
+    },
+    {
+      "file": "runtime/context/compaction.py",
+      "bytes": 52815,
+      "nloc": 911,
+      "hits": 13,
+      "async_fn": 2,
+      "sync_fn": 23
+    },
+    {
+      "file": "runtime/context/manager.py",
+      "bytes": 21009,
+      "nloc": 407,
+      "hits": 0,
+      "async_fn": 2,
+      "sync_fn": 10
+    },
+    {
+      "file": "runtime/context/session_memory.py",
+      "bytes": 38456,
+      "nloc": 654,
+      "hits": 3,
+      "async_fn": 0,
+      "sync_fn": 27
+    },
+    {
+      "file": "runtime/correctness_bind.py",
+      "bytes": 2607,
+      "nloc": 71,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 4
+    },
+    {
+      "file": "runtime/deadline_clock.py",
+      "bytes": 2842,
+      "nloc": 59,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 3
+    },
+    {
+      "file": "runtime/events/__init__.py",
+      "bytes": 800,
+      "nloc": 18,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 0
+    },
+    {
+      "file": "runtime/events/envelope.py",
+      "bytes": 2182,
+      "nloc": 47,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 2
+    },
+    {
+      "file": "runtime/events/memory.py",
+      "bytes": 1042,
+      "nloc": 23,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 5
+    },
+    {
+      "file": "runtime/events/types.py",
+      "bytes": 3871,
+      "nloc": 64,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 0
+    },
+    {
+      "file": "runtime/execution_profile.py",
+      "bytes": 1870,
+      "nloc": 42,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 3
+    },
+    {
+      "file": "runtime/finalization_contract.py",
+      "bytes": 13162,
+      "nloc": 201,
+      "hits": 2,
+      "async_fn": 0,
+      "sync_fn": 3
+    },
+    {
+      "file": "runtime/finalization_gate.py",
+      "bytes": 15976,
+      "nloc": 341,
+      "hits": 6,
+      "async_fn": 4,
+      "sync_fn": 4
+    },
+    {
+      "file": "runtime/intent.py",
+      "bytes": 3097,
+      "nloc": 88,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 9
+    },
+    {
+      "file": "runtime/lanes.py",
+      "bytes": 3215,
+      "nloc": 90,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 8
+    },
+    {
+      "file": "runtime/live_control.py",
+      "bytes": 4178,
+      "nloc": 116,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 9
+    },
+    {
+      "file": "runtime/llm/__init__.py",
+      "bytes": 610,
+      "nloc": 14,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 0
+    },
+    {
+      "file": "runtime/llm/delta_bridge.py",
+      "bytes": 8128,
+      "nloc": 189,
+      "hits": 0,
+      "async_fn": 1,
+      "sync_fn": 2
+    },
+    {
+      "file": "runtime/longfile_convergence.py",
+      "bytes": 41826,
+      "nloc": 638,
+      "hits": 9,
+      "async_fn": 0,
+      "sync_fn": 30
+    },
+    {
+      "file": "runtime/loop_guard.py",
+      "bytes": 4459,
+      "nloc": 129,
+      "hits": 3,
+      "async_fn": 0,
+      "sync_fn": 5
+    },
+    {
+      "file": "runtime/loop_state.py",
+      "bytes": 3029,
+      "nloc": 85,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 3
+    },
+    {
+      "file": "runtime/loop_strategies.py",
+      "bytes": 46266,
+      "nloc": 737,
+      "hits": 7,
+      "async_fn": 6,
+      "sync_fn": 13
+    },
+    {
+      "file": "runtime/path_policy.py",
+      "bytes": 3012,
+      "nloc": 70,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 4
+    },
+    {
+      "file": "runtime/pending_reads.py",
+      "bytes": 16694,
+      "nloc": 300,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 16
+    },
+    {
+      "file": "runtime/permission_widen.py",
+      "bytes": 2812,
+      "nloc": 76,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 5
+    },
+    {
+      "file": "runtime/prompt_caching.py",
+      "bytes": 7150,
+      "nloc": 144,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 1
+    },
+    {
+      "file": "runtime/query.py",
+      "bytes": 523737,
+      "nloc": 7855,
+      "hits": 102,
+      "async_fn": 36,
+      "sync_fn": 130
+    },
+    {
+      "file": "runtime/query_engine.py",
+      "bytes": 133424,
+      "nloc": 1620,
+      "hits": 10,
+      "async_fn": 5,
+      "sync_fn": 47
+    },
+    {
+      "file": "runtime/read_dedup_cache.py",
+      "bytes": 17901,
+      "nloc": 366,
+      "hits": 10,
+      "async_fn": 0,
+      "sync_fn": 16
+    },
+    {
+      "file": "runtime/resilience.py",
+      "bytes": 45310,
+      "nloc": 706,
+      "hits": 3,
+      "async_fn": 6,
+      "sync_fn": 15
+    },
+    {
+      "file": "runtime/result_eviction.py",
+      "bytes": 4349,
+      "nloc": 106,
+      "hits": 2,
+      "async_fn": 0,
+      "sync_fn": 5
+    },
+    {
+      "file": "runtime/rules_activation.py",
+      "bytes": 4204,
+      "nloc": 120,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 8
+    },
+    {
+      "file": "runtime/run_tool_preconditions.py",
+      "bytes": 7213,
+      "nloc": 135,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 7
+    },
+    {
+      "file": "runtime/run_work_budget.py",
+      "bytes": 13221,
+      "nloc": 226,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 15
+    },
+    {
+      "file": "runtime/runtime_constants.py",
+      "bytes": 1172,
+      "nloc": 22,
+      "hits": 1,
+      "async_fn": 1,
+      "sync_fn": 2
+    },
+    {
+      "file": "runtime/session_tree.py",
+      "bytes": 1668,
+      "nloc": 52,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 3
+    },
+    {
+      "file": "runtime/skill_index.py",
+      "bytes": 3339,
+      "nloc": 77,
+      "hits": 0,
+      "async_fn": 1,
+      "sync_fn": 2
+    },
+    {
+      "file": "runtime/soft_stop.py",
+      "bytes": 12725,
+      "nloc": 259,
+      "hits": 2,
+      "async_fn": 0,
+      "sync_fn": 11
+    },
+    {
+      "file": "runtime/subagent_budget.py",
+      "bytes": 8268,
+      "nloc": 134,
+      "hits": 0,
+      "async_fn": 5,
+      "sync_fn": 5
+    },
+    {
+      "file": "runtime/telemetry.py",
+      "bytes": 1292,
+      "nloc": 40,
+      "hits": 1,
+      "async_fn": 0,
+      "sync_fn": 4
+    },
+    {
+      "file": "runtime/terminal_payload_normalize.py",
+      "bytes": 4268,
+      "nloc": 68,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 1
+    },
+    {
+      "file": "runtime/token_counting.py",
+      "bytes": 4931,
+      "nloc": 102,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 3
+    },
+    {
+      "file": "runtime/tool_dispatch.py",
+      "bytes": 102718,
+      "nloc": 1706,
+      "hits": 9,
+      "async_fn": 5,
+      "sync_fn": 31
+    },
+    {
+      "file": "runtime/tool_permission.py",
+      "bytes": 26078,
+      "nloc": 493,
+      "hits": 1,
+      "async_fn": 1,
+      "sync_fn": 21
+    },
+    {
+      "file": "runtime/tool_pool.py",
+      "bytes": 4935,
+      "nloc": 114,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 2
+    },
+    {
+      "file": "runtime/tool_preconditions.py",
+      "bytes": 12700,
+      "nloc": 291,
+      "hits": 1,
+      "async_fn": 0,
+      "sync_fn": 11
+    },
+    {
+      "file": "runtime/tool_registry.py",
+      "bytes": 15756,
+      "nloc": 269,
+      "hits": 1,
+      "async_fn": 0,
+      "sync_fn": 13
+    },
+    {
+      "file": "runtime/tool_result_split.py",
+      "bytes": 1179,
+      "nloc": 28,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 2
+    },
+    {
+      "file": "runtime/tool_retrieval.py",
+      "bytes": 12782,
+      "nloc": 246,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 9
+    },
+    {
+      "file": "runtime/typed_hooks.py",
+      "bytes": 2447,
+      "nloc": 73,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 6
+    },
+    {
+      "file": "runtime/usage.py",
+      "bytes": 3311,
+      "nloc": 76,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 6
+    },
+    {
+      "file": "runtime/usage_ledger.py",
+      "bytes": 1933,
+      "nloc": 66,
+      "hits": 1,
+      "async_fn": 0,
+      "sync_fn": 6
+    },
+    {
+      "file": "runtime/wire_format.py",
+      "bytes": 4259,
+      "nloc": 90,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 5
+    },
+    {
+      "file": "safety/__init__.py",
+      "bytes": 317,
+      "nloc": 12,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 0
+    },
+    {
+      "file": "safety/shell.py",
+      "bytes": 13211,
+      "nloc": 124,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 2
+    },
+    {
+      "file": "testing.py",
+      "bytes": 1002,
+      "nloc": 36,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 0
+    },
+    {
+      "file": "tests_support/__init__.py",
+      "bytes": 1110,
+      "nloc": 37,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 0
+    },
+    {
+      "file": "tests_support/adapters.py",
+      "bytes": 67758,
+      "nloc": 1544,
+      "hits": 27,
+      "async_fn": 57,
+      "sync_fn": 47
+    },
+    {
+      "file": "tests_support/runtime.py",
+      "bytes": 2453,
+      "nloc": 75,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 1
+    },
+    {
+      "file": "tools/__init__.py",
+      "bytes": 1248,
+      "nloc": 48,
+      "hits": 0,
+      "async_fn": 0,
+      "sync_fn": 0
+    },
+    {
+      "file": "tools/ask_user.py",
+      "bytes": 16398,
+      "nloc": 327,
+      "hits": 2,
+      "async_fn": 1,
+      "sync_fn": 7
+    },
+    {
+      "file": "tools/decorator.py",
+      "bytes": 3434,
+      "nloc": 81,
+      "hits": 2,
+      "async_fn": 1,
+      "sync_fn": 5
+    },
+    {
+      "file": "tools/memory.py",
+      "bytes": 39727,
+      "nloc": 709,
+      "hits": 3,
+      "async_fn": 3,
+      "sync_fn": 28
+    }
+  ]
+}
