@@ -36,230 +36,6 @@ fn ve_msg(py: Python<'_>, title: &str, msg: &str) -> PyErr {
     pydantic_validation_error(py, title, msg)
 }
 
-macro_rules! intern_enum {
-    ($py:ident, $m:ident, $cls:ty, $pairs:expr) => {{
-        let ty = $m.getattr(stringify!($cls))?;
-        for (attr, obj) in $pairs {
-            ty.setattr(attr, obj)?;
-        }
-    }};
-}
-
-#[pyclass(frozen, name = "MessageRole", module = "protocore.contracts.types")]
-#[derive(Clone, Copy)]
-struct PyMessageRole {
-    inner: MessageRole,
-}
-
-impl PyMessageRole {
-    fn wire(self) -> &'static str {
-        match self.inner {
-            MessageRole::System => "system",
-            MessageRole::User => "user",
-            MessageRole::Assistant => "assistant",
-            MessageRole::Tool => "tool",
-        }
-    }
-}
-
-#[pymethods]
-impl PyMessageRole {
-    #[new]
-    fn new(py: Python<'_>, value: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
-        intern_enum_member(py, "MessageRole", value)
-    }
-    fn __str__(&self) -> &'static str {
-        self.wire()
-    }
-    fn __repr__(&self) -> String {
-        format!("<MessageRole.{v}: '{v}'>", v = self.wire())
-    }
-    fn __hash__(&self) -> isize {
-        self.wire().len() as isize
-    }
-    fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
-        if let Ok(o) = other.cast::<Self>() {
-            return Ok(self.inner == o.get().inner);
-        }
-        if let Ok(s) = other.extract::<String>() {
-            return Ok(self.wire() == s);
-        }
-        Ok(false)
-    }
-    #[getter]
-    fn value(&self) -> &'static str {
-        self.wire()
-    }
-}
-
-#[pyclass(frozen, name = "RunStatus", module = "protocore.contracts.types")]
-#[derive(Clone, Copy)]
-struct PyRunStatus {
-    inner: RunStatus,
-}
-
-impl PyRunStatus {
-    fn wire(self) -> &'static str {
-        match self.inner {
-            RunStatus::Queued => "queued",
-            RunStatus::Running => "running",
-            RunStatus::Completed => "completed",
-            RunStatus::Partial => "partial",
-            RunStatus::Error => "error",
-            RunStatus::Cancelled => "cancelled",
-            RunStatus::Incomplete => "incomplete",
-            RunStatus::Paused => "paused",
-        }
-    }
-}
-
-#[pymethods]
-impl PyRunStatus {
-    #[new]
-    fn new(py: Python<'_>, value: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
-        intern_enum_member(py, "RunStatus", value)
-    }
-    fn __str__(&self) -> &'static str {
-        self.wire()
-    }
-    fn __repr__(&self) -> String {
-        format!("<RunStatus.{v}: '{v}'>", v = self.wire())
-    }
-    fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
-        if let Ok(o) = other.cast::<Self>() {
-            return Ok(self.inner == o.get().inner);
-        }
-        if let Ok(s) = other.extract::<String>() {
-            return Ok(self.wire() == s);
-        }
-        Ok(false)
-    }
-    #[getter]
-    fn value(&self) -> &'static str {
-        self.wire()
-    }
-}
-
-#[pyclass(frozen, name = "ContentBlockKind", module = "protocore.contracts.types")]
-#[derive(Clone, Copy)]
-struct PyContentBlockKind {
-    inner: ContentBlockKind,
-}
-
-impl PyContentBlockKind {
-    fn wire(self) -> &'static str {
-        match self.inner {
-            ContentBlockKind::Text => "text",
-            ContentBlockKind::ToolUse => "tool_use",
-            ContentBlockKind::ToolResult => "tool_result",
-            ContentBlockKind::Thinking => "thinking",
-            ContentBlockKind::ImageRef => "image_ref",
-        }
-    }
-}
-
-#[pymethods]
-impl PyContentBlockKind {
-    #[new]
-    fn new(py: Python<'_>, value: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
-        intern_enum_member(py, "ContentBlockKind", value)
-    }
-    fn __str__(&self) -> &'static str {
-        self.wire()
-    }
-    fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
-        if let Ok(o) = other.cast::<Self>() {
-            return Ok(self.inner == o.get().inner);
-        }
-        if let Ok(s) = other.extract::<String>() {
-            return Ok(self.wire() == s);
-        }
-        Ok(false)
-    }
-    #[getter]
-    fn value(&self) -> &'static str {
-        self.wire()
-    }
-}
-
-#[pyclass(frozen, name = "BlockVisibility", module = "protocore.contracts.types")]
-#[derive(Clone, Copy)]
-struct PyBlockVisibility {
-    inner: BlockVisibility,
-}
-
-impl PyBlockVisibility {
-    fn wire(self) -> &'static str {
-        match self.inner {
-            BlockVisibility::Public => "public",
-            BlockVisibility::Collapsed => "collapsed",
-            BlockVisibility::Hidden => "hidden",
-            BlockVisibility::Debug => "debug",
-        }
-    }
-}
-
-#[pymethods]
-impl PyBlockVisibility {
-    #[new]
-    fn new(py: Python<'_>, value: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
-        intern_enum_member(py, "BlockVisibility", value)
-    }
-    fn __str__(&self) -> &'static str {
-        self.wire()
-    }
-    fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
-        if let Ok(o) = other.cast::<Self>() {
-            return Ok(self.inner == o.get().inner);
-        }
-        if let Ok(s) = other.extract::<String>() {
-            return Ok(self.wire() == s);
-        }
-        Ok(false)
-    }
-    #[getter]
-    fn value(&self) -> &'static str {
-        self.wire()
-    }
-}
-
-#[pyclass(frozen, name = "EnvelopeKind", module = "protocore.contracts.types")]
-#[derive(Clone, Copy)]
-struct PyEnvelopeKind {
-    inner: EnvelopeKind,
-}
-
-impl PyEnvelopeKind {
-    fn wire(self) -> &'static str {
-        match self.inner {
-            EnvelopeKind::Task => "task",
-            EnvelopeKind::Control => "control",
-            EnvelopeKind::Result => "result",
-            EnvelopeKind::Error => "error",
-        }
-    }
-}
-
-#[pymethods]
-impl PyEnvelopeKind {
-    #[new]
-    fn new(py: Python<'_>, value: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
-        intern_enum_member(py, "EnvelopeKind", value)
-    }
-    fn __str__(&self) -> &'static str {
-        self.wire()
-    }
-    fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
-        if let Ok(o) = other.cast::<Self>() {
-            return Ok(self.inner == o.get().inner);
-        }
-        if let Ok(s) = other.extract::<String>() {
-            return Ok(self.wire() == s);
-        }
-        Ok(false)
-    }
-}
-
 #[pyclass(frozen, name = "TextBlock", module = "protocore.contracts.types")]
 #[derive(Clone)]
 struct PyTextBlock {
@@ -290,7 +66,7 @@ impl PyTextBlock {
 
     #[getter]
     fn kind(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        intern_kind(py, self.inner.kind).map(|v| v.into_any())
+        intern_kind(py, self.inner.kind)
     }
     #[getter]
     fn text(&self) -> String {
@@ -298,7 +74,7 @@ impl PyTextBlock {
     }
     #[getter]
     fn visibility(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        intern_vis(py, self.inner.visibility).map(|v| v.into_any())
+        intern_vis(py, self.inner.visibility)
     }
 
     #[pyo3(signature = (mode=None, **_kwargs))]
@@ -334,9 +110,6 @@ impl PyTextBlock {
 }
 
 fn extract_visibility(v: &Bound<'_, PyAny>) -> PyResult<BlockVisibility> {
-    if let Ok(own) = v.cast::<PyBlockVisibility>() {
-        return Ok(own.get().inner);
-    }
     let s: String = v.extract()?;
     Ok(match s.as_str() {
         "collapsed" => BlockVisibility::Collapsed,
@@ -346,34 +119,16 @@ fn extract_visibility(v: &Bound<'_, PyAny>) -> PyResult<BlockVisibility> {
     })
 }
 
-fn intern_enum_member<T>(
-    py: Python<'_>,
-    class_name: &str,
-    value: Bound<'_, PyAny>,
-) -> PyResult<Py<T>>
-where
-    T: pyo3::PyClass,
-{
-    if let Ok(own) = value.cast::<T>() {
-        return Ok(own.clone().unbind());
-    }
-    let s: String = value.extract()?;
-    let attr = match (class_name, s.as_str()) {
-        ("BlockVisibility", "public") => "PUBLIC",
-        ("BlockVisibility", "collapsed") => "COLLAPSED",
-        ("BlockVisibility", "hidden") => "HIDDEN",
-        ("BlockVisibility", "debug") => "DEBUG",
-        ("BlockVisibility", other) => other,
-        (_, other) => other,
-    };
-    let types = py.import("protocore._native.contracts.types")?;
-    let cls = types.getattr(class_name)?;
-    Ok(cls.getattr(attr)?.cast::<T>()?.clone().unbind())
+/// Resolve an interned member of one of the facade's ``StrEnum`` classes.
+///
+/// The facade is imported at call time rather than at module load: the native
+/// module is built first and the facade is what imports it.
+fn facade_enum_member(py: Python<'_>, class_name: &str, member: &str) -> PyResult<Py<PyAny>> {
+    let types = py.import("protocore.contracts.types")?;
+    Ok(types.getattr(class_name)?.getattr(member)?.unbind())
 }
 
-fn intern_kind(py: Python<'_>, kind: ContentBlockKind) -> PyResult<Py<PyContentBlockKind>> {
-    let types = py.import("protocore._native.contracts.types")?;
-    let cls = types.getattr("ContentBlockKind")?;
+fn intern_kind(py: Python<'_>, kind: ContentBlockKind) -> PyResult<Py<PyAny>> {
     let name = match kind {
         ContentBlockKind::Text => "text",
         ContentBlockKind::ToolUse => "tool_use",
@@ -381,36 +136,30 @@ fn intern_kind(py: Python<'_>, kind: ContentBlockKind) -> PyResult<Py<PyContentB
         ContentBlockKind::Thinking => "thinking",
         ContentBlockKind::ImageRef => "image_ref",
     };
-    Ok(cls.getattr(name)?.cast::<PyContentBlockKind>()?.clone().unbind())
+    facade_enum_member(py, "ContentBlockKind", name)
 }
 
-fn intern_vis(py: Python<'_>, vis: BlockVisibility) -> PyResult<Py<PyBlockVisibility>> {
-    let types = py.import("protocore._native.contracts.types")?;
-    let cls = types.getattr("BlockVisibility")?;
+fn intern_vis(py: Python<'_>, vis: BlockVisibility) -> PyResult<Py<PyAny>> {
     let name = match vis {
         BlockVisibility::Public => "PUBLIC",
         BlockVisibility::Collapsed => "COLLAPSED",
         BlockVisibility::Hidden => "HIDDEN",
         BlockVisibility::Debug => "DEBUG",
     };
-    Ok(cls.getattr(name)?.cast::<PyBlockVisibility>()?.clone().unbind())
+    facade_enum_member(py, "BlockVisibility", name)
 }
 
-fn intern_role(py: Python<'_>, role: MessageRole) -> PyResult<Py<PyMessageRole>> {
-    let types = py.import("protocore._native.contracts.types")?;
-    let cls = types.getattr("MessageRole")?;
+fn intern_role(py: Python<'_>, role: MessageRole) -> PyResult<Py<PyAny>> {
     let name = match role {
         MessageRole::System => "system",
         MessageRole::User => "user",
         MessageRole::Assistant => "assistant",
         MessageRole::Tool => "tool",
     };
-    Ok(cls.getattr(name)?.cast::<PyMessageRole>()?.clone().unbind())
+    facade_enum_member(py, "MessageRole", name)
 }
 
 fn intern_run_status(py: Python<'_>, status: RunStatus) -> PyResult<Py<PyAny>> {
-    let types = py.import("protocore._native.contracts.types")?;
-    let cls = types.getattr("RunStatus")?;
     let name = match status {
         RunStatus::Queued => "queued",
         RunStatus::Running => "running",
@@ -421,12 +170,10 @@ fn intern_run_status(py: Python<'_>, status: RunStatus) -> PyResult<Py<PyAny>> {
         RunStatus::Incomplete => "incomplete",
         RunStatus::Paused => "paused",
     };
-    Ok(cls.getattr(name)?.cast::<PyRunStatus>()?.clone().unbind().into_any())
+    facade_enum_member(py, "RunStatus", name)
 }
 
 fn intern_stop_reason(py: Python<'_>, reason: StopReason) -> PyResult<Py<PyAny>> {
-    let types = py.import("protocore._native.contracts.types")?;
-    let cls = types.getattr("StopReason")?;
     let name = match reason {
         StopReason::EndTurn => "end_turn",
         StopReason::ToolUse => "tool_use",
@@ -436,24 +183,20 @@ fn intern_stop_reason(py: Python<'_>, reason: StopReason) -> PyResult<Py<PyAny>>
         StopReason::Error => "error",
         StopReason::Cancelled => "cancelled",
     };
-    Ok(cls.getattr(name)?.cast::<PyStopReason>()?.clone().unbind().into_any())
+    facade_enum_member(py, "StopReason", name)
 }
 
 fn intern_todo_status(py: Python<'_>, status: TodoStatus) -> PyResult<Py<PyAny>> {
-    let types = py.import("protocore._native.contracts.types")?;
-    let cls = types.getattr("TodoStatus")?;
     let name = match status {
         TodoStatus::Pending => "pending",
         TodoStatus::InProgress => "in_progress",
         TodoStatus::Completed => "completed",
         TodoStatus::Blocked => "blocked",
     };
-    Ok(cls.getattr(name)?.cast::<PyTodoStatus>()?.clone().unbind().into_any())
+    facade_enum_member(py, "TodoStatus", name)
 }
 
 fn intern_hook_event(py: Python<'_>, event: HookEvent) -> PyResult<Py<PyAny>> {
-    let types = py.import("protocore._native.contracts.types")?;
-    let cls = types.getattr("HookEvent")?;
     let name = match event {
         HookEvent::PreToolUse => "pre_tool_use",
         HookEvent::PostToolUse => "post_tool_use",
@@ -466,13 +209,10 @@ fn intern_hook_event(py: Python<'_>, event: HookEvent) -> PyResult<Py<PyAny>> {
         HookEvent::SubagentStart => "subagent_start",
         HookEvent::SubagentStop => "subagent_stop",
     };
-    Ok(cls.getattr(name)?.cast::<PyHookEvent>()?.clone().unbind().into_any())
+    facade_enum_member(py, "HookEvent", name)
 }
 
 fn extract_run_status(v: &Bound<'_, PyAny>) -> PyResult<RunStatus> {
-    if let Ok(own) = v.cast::<PyRunStatus>() {
-        return Ok(own.get().inner);
-    }
     let s: String = v.extract()?;
     Ok(match s.as_str() {
         "queued" => RunStatus::Queued,
@@ -494,9 +234,6 @@ fn extract_run_status(v: &Bound<'_, PyAny>) -> PyResult<RunStatus> {
 }
 
 fn extract_stop_reason(v: &Bound<'_, PyAny>) -> PyResult<StopReason> {
-    if let Ok(own) = v.cast::<PyStopReason>() {
-        return Ok(own.get().inner);
-    }
     let s: String = v.extract()?;
     Ok(match s.as_str() {
         "end_turn" => StopReason::EndTurn,
@@ -517,9 +254,6 @@ fn extract_stop_reason(v: &Bound<'_, PyAny>) -> PyResult<StopReason> {
 }
 
 fn extract_todo_status(v: &Bound<'_, PyAny>) -> PyResult<TodoStatus> {
-    if let Ok(own) = v.cast::<PyTodoStatus>() {
-        return Ok(own.get().inner);
-    }
     let s: String = v.extract()?;
     Ok(match s.as_str() {
         "pending" => TodoStatus::Pending,
@@ -634,7 +368,7 @@ impl PyThinkingBlock {
     }
     #[getter]
     fn kind(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        intern_kind(py, self.inner.kind).map(|v| v.into_any())
+        intern_kind(py, self.inner.kind)
     }
     #[pyo3(signature = (mode=None, **_kwargs))]
     fn model_dump(
@@ -868,7 +602,7 @@ impl PyImageRefBlock {
     }
     #[getter]
     fn kind(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        intern_kind(py, self.inner.kind).map(|v| v.into_any())
+        intern_kind(py, self.inner.kind)
     }
     #[getter]
     fn blob_ref(&self) -> String {
@@ -911,9 +645,6 @@ impl PyImageRefBlock {
 }
 
 fn extract_role(v: &Bound<'_, PyAny>) -> PyResult<MessageRole> {
-    if let Ok(own) = v.cast::<PyMessageRole>() {
-        return Ok(own.get().inner);
-    }
     let s: String = v.extract()?;
     Ok(match s.as_str() {
         "system" => MessageRole::System,
@@ -1091,7 +822,7 @@ impl PyMessage {
 
     #[getter]
     fn role(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        intern_role(py, self.inner.role).map(|v| v.into_any())
+        intern_role(py, self.inner.role)
     }
     #[getter]
     fn content_blocks(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
@@ -1412,15 +1143,11 @@ impl PyAgentEnvelope {
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
         forbid_extra(py, "AgentEnvelope", kwargs, &["kind", "payload", "id", "created_at", "metadata"])?;
-        let kind = if let Ok(k) = kind.cast::<PyEnvelopeKind>() {
-            k.get().inner
-        } else {
-            match kind.extract::<String>()?.as_str() {
-                "task" => EnvelopeKind::Task,
-                "control" => EnvelopeKind::Control,
-                "result" => EnvelopeKind::Result,
-                _ => EnvelopeKind::Error,
-            }
+        let kind = match kind.extract::<String>()?.as_str() {
+            "task" => EnvelopeKind::Task,
+            "control" => EnvelopeKind::Control,
+            "result" => EnvelopeKind::Result,
+            _ => EnvelopeKind::Error,
         };
         AgentEnvelope::new(kind, payload)
             .map(|inner| Self { inner })
@@ -1567,171 +1294,6 @@ impl PyToolParameterSchema {
     ) -> PyResult<Py<PyAny>> {
         let _ = mode;
         json_to_py(py, &dump_value(&self.inner)?)
-    }
-}
-
-#[pyclass(frozen, name = "StopReason", module = "protocore.contracts.types")]
-#[derive(Clone, Copy)]
-struct PyStopReason {
-    inner: StopReason,
-}
-
-impl PyStopReason {
-    fn wire(self) -> &'static str {
-        match self.inner {
-            StopReason::EndTurn => "end_turn",
-            StopReason::ToolUse => "tool_use",
-            StopReason::MaxTokens => "max_tokens",
-            StopReason::MaxTurns => "max_turns",
-            StopReason::StopSequence => "stop_sequence",
-            StopReason::Error => "error",
-            StopReason::Cancelled => "cancelled",
-        }
-    }
-}
-
-#[pymethods]
-impl PyStopReason {
-    #[new]
-    fn new(value: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
-        if let Ok(own) = value.cast::<Self>() {
-            return Ok(own.clone().unbind());
-        }
-        let s: String = value.extract()?;
-        let cls = value.py().import("protocore._native.contracts.types")?.getattr("StopReason")?;
-        Ok(cls.getattr(s.as_str())?.cast::<Self>()?.clone().unbind())
-    }
-    fn __str__(&self) -> &'static str {
-        self.wire()
-    }
-    fn __repr__(&self) -> String {
-        format!("<StopReason.{v}: '{v}'>", v = self.wire())
-    }
-    fn __hash__(&self) -> isize {
-        self.wire().len() as isize
-    }
-    fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
-        if let Ok(o) = other.cast::<Self>() {
-            return Ok(self.inner == o.get().inner);
-        }
-        if let Ok(s) = other.extract::<String>() {
-            return Ok(self.wire() == s);
-        }
-        Ok(false)
-    }
-    #[getter]
-    fn value(&self) -> &'static str {
-        self.wire()
-    }
-}
-
-#[pyclass(frozen, name = "TodoStatus", module = "protocore.contracts.types")]
-#[derive(Clone, Copy)]
-struct PyTodoStatus {
-    inner: TodoStatus,
-}
-
-impl PyTodoStatus {
-    fn wire(self) -> &'static str {
-        match self.inner {
-            TodoStatus::Pending => "pending",
-            TodoStatus::InProgress => "in_progress",
-            TodoStatus::Completed => "completed",
-            TodoStatus::Blocked => "blocked",
-        }
-    }
-}
-
-#[pymethods]
-impl PyTodoStatus {
-    #[new]
-    fn new(value: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
-        if let Ok(own) = value.cast::<Self>() {
-            return Ok(own.clone().unbind());
-        }
-        let s: String = value.extract()?;
-        let cls = value.py().import("protocore._native.contracts.types")?.getattr("TodoStatus")?;
-        Ok(cls.getattr(s.as_str())?.cast::<Self>()?.clone().unbind())
-    }
-    fn __str__(&self) -> &'static str {
-        self.wire()
-    }
-    fn __repr__(&self) -> String {
-        format!("<TodoStatus.{v}: '{v}'>", v = self.wire())
-    }
-    fn __hash__(&self) -> isize {
-        self.wire().len() as isize
-    }
-    fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
-        if let Ok(o) = other.cast::<Self>() {
-            return Ok(self.inner == o.get().inner);
-        }
-        if let Ok(s) = other.extract::<String>() {
-            return Ok(self.wire() == s);
-        }
-        Ok(false)
-    }
-    #[getter]
-    fn value(&self) -> &'static str {
-        self.wire()
-    }
-}
-
-#[pyclass(frozen, name = "HookEvent", module = "protocore.contracts.types")]
-#[derive(Clone, Copy)]
-struct PyHookEvent {
-    inner: HookEvent,
-}
-
-impl PyHookEvent {
-    fn wire(self) -> &'static str {
-        match self.inner {
-            HookEvent::PreToolUse => "pre_tool_use",
-            HookEvent::PostToolUse => "post_tool_use",
-            HookEvent::UserPromptSubmit => "user_prompt_submit",
-            HookEvent::SessionStart => "session_start",
-            HookEvent::SessionEnd => "session_end",
-            HookEvent::PreCompact => "pre_compact",
-            HookEvent::PostCompact => "post_compact",
-            HookEvent::FileChanged => "file_changed",
-            HookEvent::SubagentStart => "subagent_start",
-            HookEvent::SubagentStop => "subagent_stop",
-        }
-    }
-}
-
-#[pymethods]
-impl PyHookEvent {
-    #[new]
-    fn new(value: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
-        if let Ok(own) = value.cast::<Self>() {
-            return Ok(own.clone().unbind());
-        }
-        let s: String = value.extract()?;
-        let cls = value.py().import("protocore._native.contracts.types")?.getattr("HookEvent")?;
-        Ok(cls.getattr(s.as_str())?.cast::<Self>()?.clone().unbind())
-    }
-    fn __str__(&self) -> &'static str {
-        self.wire()
-    }
-    fn __repr__(&self) -> String {
-        format!("<HookEvent.{v}: '{v}'>", v = self.wire())
-    }
-    fn __hash__(&self) -> isize {
-        self.wire().len() as isize
-    }
-    fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
-        if let Ok(o) = other.cast::<Self>() {
-            return Ok(self.inner == o.get().inner);
-        }
-        if let Ok(s) = other.extract::<String>() {
-            return Ok(self.wire() == s);
-        }
-        Ok(false)
-    }
-    #[getter]
-    fn value(&self) -> &'static str {
-        self.wire()
     }
 }
 
@@ -3567,13 +3129,7 @@ pub(crate) fn wrap_tool_definition(
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let py = parent.py();
     let m = crate::compat::register_submodule(parent, "types", "protocore._native.contracts.types")?;
-    m.add_class::<PyMessageRole>()?;
-    m.add_class::<PyRunStatus>()?;
-    m.add_class::<PyContentBlockKind>()?;
-    m.add_class::<PyBlockVisibility>()?;
-    m.add_class::<PyEnvelopeKind>()?;
     m.add_class::<PyTextBlock>()?;
     m.add_class::<PyThinkingBlock>()?;
     m.add_class::<PyImageRefBlock>()?;
@@ -3586,12 +3142,9 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyAgentEnvelope>()?;
     m.add_class::<PyToolDefinition>()?;
     m.add_class::<PyToolParameterSchema>()?;
-    m.add_class::<PyStopReason>()?;
-    m.add_class::<PyHookEvent>()?;
     m.add_class::<PyRun>()?;
     m.add_class::<PyRunState>()?;
     m.add_class::<PySession>()?;
-    m.add_class::<PyTodoStatus>()?;
     m.add_class::<PyTodo>()?;
     m.add_class::<PySkillManifest>()?;
     m.add_class::<PySubagentDef>()?;
@@ -3607,88 +3160,5 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
         "PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY",
         PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY,
     )?;
-
-    let role = m.getattr("MessageRole")?;
-    for (name, inner) in [
-        ("system", MessageRole::System),
-        ("user", MessageRole::User),
-        ("assistant", MessageRole::Assistant),
-        ("tool", MessageRole::Tool),
-    ] {
-        role.setattr(name, Py::new(py, PyMessageRole { inner })?)?;
-    }
-    let status = m.getattr("RunStatus")?;
-    for (name, inner) in [
-        ("queued", RunStatus::Queued),
-        ("running", RunStatus::Running),
-        ("completed", RunStatus::Completed),
-        ("partial", RunStatus::Partial),
-        ("error", RunStatus::Error),
-        ("cancelled", RunStatus::Cancelled),
-        ("incomplete", RunStatus::Incomplete),
-        ("paused", RunStatus::Paused),
-    ] {
-        status.setattr(name, Py::new(py, PyRunStatus { inner })?)?;
-    }
-    let kind = m.getattr("ContentBlockKind")?;
-    for (name, inner) in [
-        ("text", ContentBlockKind::Text),
-        ("tool_use", ContentBlockKind::ToolUse),
-        ("tool_result", ContentBlockKind::ToolResult),
-        ("thinking", ContentBlockKind::Thinking),
-        ("image_ref", ContentBlockKind::ImageRef),
-    ] {
-        kind.setattr(name, Py::new(py, PyContentBlockKind { inner })?)?;
-    }
-    let vis = m.getattr("BlockVisibility")?;
-    vis.setattr("PUBLIC", Py::new(py, PyBlockVisibility { inner: BlockVisibility::Public })?)?;
-    vis.setattr("COLLAPSED", Py::new(py, PyBlockVisibility { inner: BlockVisibility::Collapsed })?)?;
-    vis.setattr("HIDDEN", Py::new(py, PyBlockVisibility { inner: BlockVisibility::Hidden })?)?;
-    vis.setattr("DEBUG", Py::new(py, PyBlockVisibility { inner: BlockVisibility::Debug })?)?;
-    let env = m.getattr("EnvelopeKind")?;
-    for (name, inner) in [
-        ("task", EnvelopeKind::Task),
-        ("control", EnvelopeKind::Control),
-        ("result", EnvelopeKind::Result),
-        ("error", EnvelopeKind::Error),
-    ] {
-        env.setattr(name, Py::new(py, PyEnvelopeKind { inner })?)?;
-    }
-    let stop = m.getattr("StopReason")?;
-    for (name, inner) in [
-        ("end_turn", StopReason::EndTurn),
-        ("tool_use", StopReason::ToolUse),
-        ("max_tokens", StopReason::MaxTokens),
-        ("max_turns", StopReason::MaxTurns),
-        ("stop_sequence", StopReason::StopSequence),
-        ("error", StopReason::Error),
-        ("cancelled", StopReason::Cancelled),
-    ] {
-        stop.setattr(name, Py::new(py, PyStopReason { inner })?)?;
-    }
-    let todo_status = m.getattr("TodoStatus")?;
-    for (name, inner) in [
-        ("pending", TodoStatus::Pending),
-        ("in_progress", TodoStatus::InProgress),
-        ("completed", TodoStatus::Completed),
-        ("blocked", TodoStatus::Blocked),
-    ] {
-        todo_status.setattr(name, Py::new(py, PyTodoStatus { inner })?)?;
-    }
-    let hook = m.getattr("HookEvent")?;
-    for (name, inner) in [
-        ("pre_tool_use", HookEvent::PreToolUse),
-        ("post_tool_use", HookEvent::PostToolUse),
-        ("user_prompt_submit", HookEvent::UserPromptSubmit),
-        ("session_start", HookEvent::SessionStart),
-        ("session_end", HookEvent::SessionEnd),
-        ("pre_compact", HookEvent::PreCompact),
-        ("post_compact", HookEvent::PostCompact),
-        ("file_changed", HookEvent::FileChanged),
-        ("subagent_start", HookEvent::SubagentStart),
-        ("subagent_stop", HookEvent::SubagentStop),
-    ] {
-        hook.setattr(name, Py::new(py, PyHookEvent { inner })?)?;
-    }
     Ok(())
 }
