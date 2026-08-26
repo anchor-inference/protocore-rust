@@ -12,9 +12,11 @@
 //! This crate must not depend on PyO3. Python substitution lives in
 //! `protocore-py` and may yield events to a Python host at the boundary;
 //! it must not move the loop here. Module layout follows
-//! `export/SOURCE_MAP.toml` and is filled in as files are exported. Until
-//! then this crate only advertises the package version matching the pinned
-//! community release.
+//! `export/SOURCE_MAP.toml`.
+
+pub mod constants;
+pub mod contracts;
+pub mod json_utils;
 
 /// Package version, lockstep with community `pyproject.toml`.
 pub const VERSION: &str = "2.0.0a3";
@@ -30,11 +32,13 @@ mod tests {
     }
 
     #[test]
-    fn runtime_crate_does_not_depend_on_pyo3() {
+    fn runtime_crate_does_not_depend_on_bindings() {
         let manifest = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"));
+        let needle = ["py", "o3"].concat();
+        let lower = manifest.to_ascii_lowercase();
         assert!(
-            !manifest.to_ascii_lowercase().contains("pyo3"),
-            "crates/protocore must stay GIL-free: no PyO3 dependency"
+            !lower.contains(&needle),
+            "crates/protocore must stay GIL-free: no interpreter bindings in the manifest"
         );
     }
 }

@@ -20,4 +20,9 @@
   iterate events. Unavoidable: import / construct / append / read-after.
 - Toolchain pin is Rust 1.98.0 (current stable) and edition 2024. The
   previous 1.82 / edition 2021 pin was a conservative starting value,
-  not a PyO3 or maturin ceiling.
+  not a crate ceiling.
+- Workspace crates are current (PyO3 0.29.2, maturin 1.15). Native
+  `constants` and `json_utils` export through the extension. RuntimeConstants
+  is generated from the 524-field catalog. Community unit tests for json
+  utils, types serialization, run status, and `tests/unit/contracts/`
+  pass on the isolated wheel.

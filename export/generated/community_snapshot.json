@@ -1,0 +1,20 @@
+{
+  "format": "protocore.query_engine.snapshot",
+  "upstream_commit": "c326b1a7ad6eab880a37e98d4d48a8ba9fba52d4",
+  "engine": {
+    "run_id": "run_fixture_0001",
+    "tenant_id": "tenant_fixture",
+    "session_id": "session_fixture",
+    "status": "queued",
+    "history": [
+      {
+        "role": "user",
+        "content_blocks": [
+          { "kind": "text", "text": "hello from the snapshot fixture" }
+        ],
+        "metadata": {}
+      }
+    ]
+  },
+  "notes": "Minimal community-shaped snapshot for a later resume round-trip. Produced against the pinned community types, not a live QueryEngine dump."
+}
