@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from enum import StrEnum
 from typing import Any, Protocol, runtime_checkable
 
 from protocore._native.contracts.llm import (
@@ -15,8 +16,25 @@ from protocore._native.contracts.llm import (
     LLMResponseUsage,
     LLMStreamEvent,
     ProviderDelta,
-    ProviderDeltaKind,
 )
+
+
+class ProviderDeltaKind(StrEnum):
+    """Normalised provider-stream delta kinds.
+
+    Adapters translate upstream provider events (Anthropic SSE, OpenAI
+    chat.completions stream, vLLM custom stream, ...) into a sequence of
+    :class:`ProviderDelta` envelopes keyed on these kinds.
+    """
+
+    text = "text"
+    thinking = "thinking"
+    progress = "progress"
+    tool_use_start = "tool_use_start"
+    tool_use_input = "tool_use_input"
+    tool_use_stop = "tool_use_stop"
+    finish = "finish"
+    usage = "usage"
 
 
 class LLMError(Exception):

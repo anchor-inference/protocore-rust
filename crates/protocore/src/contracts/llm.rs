@@ -187,3 +187,59 @@ pub trait IProviderChain: Send + Sync {
     fn remaining(&self) -> usize;
     async fn advance(&mut self) -> Result<(), LLMError>;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_delta_kind_wire_values() {
+        let names: Vec<_> = ProviderDeltaKind::ALL.iter().map(|k| k.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "text",
+                "thinking",
+                "progress",
+                "tool_use_start",
+                "tool_use_input",
+                "tool_use_stop",
+                "finish",
+                "usage",
+            ]
+        );
+        for kind in ProviderDeltaKind::ALL {
+            assert_eq!(ProviderDeltaKind::parse(kind.as_str()).unwrap(), kind);
+            assert_eq!(
+                serde_json::to_value(kind).unwrap(),
+                Value::String(kind.as_str().into())
+            );
+        }
+        assert!(ProviderDeltaKind::parse("nope").is_err());
+    }
+
+    #[test]
+    fn provider_delta_round_trip_keeps_every_field() {
+        let mut final_args = HashMap::new();
+        final_args.insert("path".to_string(), Value::String("a.txt".into()));
+        let delta = ProviderDelta {
+            kind: ProviderDeltaKind::ToolUseStop,
+            content: Some("chunk".into()),
+            tool_call_id: Some("call-1".into()),
+            tool_name: Some("Write".into()),
+            tool_input_delta: Some("{\"pa".into()),
+            tool_input_final: Some(final_args),
+            finish_reason: Some("length".into()),
+            usage: None,
+            is_block_end: true,
+            truncated_by_output_cap: true,
+            args_partial_truncated: true,
+        };
+        let dump = serde_json::to_value(&delta).unwrap();
+        assert_eq!(dump["kind"], "tool_use_stop");
+        assert_eq!(dump["tool_input_final"]["path"], "a.txt");
+        assert_eq!(dump["truncated_by_output_cap"], Value::Bool(true));
+        let rebuilt: ProviderDelta = serde_json::from_value(dump).unwrap();
+        assert_eq!(rebuilt, delta);
+    }
+}

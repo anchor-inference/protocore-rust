@@ -3,11 +3,10 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyFrozenSet, PyModule, PyType};
+use pyo3::types::{PyDict, PyModule, PyType};
 
 use protocore::contracts::resilience::{
     ResilienceAction, ResilienceDecision, ResilienceErrorClass, RetryBudgetState, TransportCallSpec,
-    RETRYABLE_ERROR_CLASSES,
 };
 
 use crate::compat::{
@@ -19,116 +18,21 @@ fn ve(py: Python<'_>, title: &str, msg: impl ToString) -> PyErr {
     pydantic_validation_error(py, title, &msg.to_string())
 }
 
-#[pyclass(frozen, name = "ResilienceErrorClass", module = "protocore.contracts.resilience")]
-#[derive(Clone, Copy)]
-struct PyResilienceErrorClass {
-    inner: ResilienceErrorClass,
+/// Resolve an interned member of one of the facade's ``StrEnum`` classes.
+///
+/// The facade is imported at call time rather than at module load: the native
+/// module is built first and the facade is what imports it.
+fn facade_enum_member(py: Python<'_>, class_name: &str, member: &str) -> PyResult<Py<PyAny>> {
+    let facade = py.import("protocore.contracts.resilience")?;
+    Ok(facade.getattr(class_name)?.getattr(member)?.unbind())
 }
 
-#[pymethods]
-impl PyResilienceErrorClass {
-    #[new]
-    fn new(py: Python<'_>, value: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
-        if let Ok(own) = value.cast::<Self>() {
-            return intern_error_class(py, own.get().inner);
-        }
-        let s: String = if let Ok(v) = value.getattr("value") {
-            v.extract().unwrap_or_else(|_| value.extract().unwrap_or_default())
-        } else {
-            value.extract()?
-        };
-        intern_error_class(
-            py,
-            ResilienceErrorClass::parse(&s).map_err(|e| {
-                pyo3::exceptions::PyValueError::new_err(e)
-            })?,
-        )
-    }
-    fn __str__(&self) -> &'static str {
-        self.inner.as_str()
-    }
-    fn __repr__(&self) -> String {
-        format!("<ResilienceErrorClass.{v}: '{v}'>", v = self.inner.as_str())
-    }
-    fn __hash__(&self) -> isize {
-        self.inner.as_str().len() as isize
-    }
-    fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
-        if let Ok(o) = other.cast::<Self>() {
-            return Ok(self.inner == o.get().inner);
-        }
-        if let Ok(s) = other.extract::<String>() {
-            return Ok(self.inner.as_str() == s);
-        }
-        Ok(false)
-    }
-    #[getter]
-    fn value(&self) -> &'static str {
-        self.inner.as_str()
-    }
+fn intern_error_class(py: Python<'_>, inner: ResilienceErrorClass) -> PyResult<Py<PyAny>> {
+    facade_enum_member(py, "ResilienceErrorClass", inner.as_str())
 }
 
-#[pyclass(frozen, name = "ResilienceAction", module = "protocore.contracts.resilience")]
-#[derive(Clone, Copy)]
-struct PyResilienceAction {
-    inner: ResilienceAction,
-}
-
-#[pymethods]
-impl PyResilienceAction {
-    #[new]
-    fn new(py: Python<'_>, value: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
-        if let Ok(own) = value.cast::<Self>() {
-            return intern_action(py, own.get().inner);
-        }
-        let s: String = value.extract()?;
-        intern_action(
-            py,
-            ResilienceAction::parse(&s).map_err(|e| pyo3::exceptions::PyValueError::new_err(e))?,
-        )
-    }
-    fn __str__(&self) -> &'static str {
-        self.inner.as_str()
-    }
-    fn __repr__(&self) -> String {
-        format!("<ResilienceAction.{v}: '{v}'>", v = self.inner.as_str())
-    }
-    fn __hash__(&self) -> isize {
-        self.inner.as_str().len() as isize
-    }
-    fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
-        if let Ok(o) = other.cast::<Self>() {
-            return Ok(self.inner == o.get().inner);
-        }
-        if let Ok(s) = other.extract::<String>() {
-            return Ok(self.inner.as_str() == s);
-        }
-        Ok(false)
-    }
-    #[getter]
-    fn value(&self) -> &'static str {
-        self.inner.as_str()
-    }
-}
-
-fn intern_error_class(py: Python<'_>, inner: ResilienceErrorClass) -> PyResult<Py<PyResilienceErrorClass>> {
-    let m = py.import("protocore._native.contracts.resilience")?;
-    let cls = m.getattr("ResilienceErrorClass")?;
-    Ok(cls
-        .getattr(inner.as_str())?
-        .cast::<PyResilienceErrorClass>()?
-        .clone()
-        .unbind())
-}
-
-fn intern_action(py: Python<'_>, inner: ResilienceAction) -> PyResult<Py<PyResilienceAction>> {
-    let m = py.import("protocore._native.contracts.resilience")?;
-    let cls = m.getattr("ResilienceAction")?;
-    Ok(cls
-        .getattr(inner.as_str())?
-        .cast::<PyResilienceAction>()?
-        .clone()
-        .unbind())
+fn intern_action(py: Python<'_>, inner: ResilienceAction) -> PyResult<Py<PyAny>> {
+    facade_enum_member(py, "ResilienceAction", inner.as_str())
 }
 
 #[pyclass(name = "ResilienceDecision", module = "protocore.contracts.resilience")]
@@ -154,11 +58,11 @@ impl PyResilienceDecision {
     }
 
     #[getter]
-    fn error_class(&self, py: Python<'_>) -> PyResult<Py<PyResilienceErrorClass>> {
+    fn error_class(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         intern_error_class(py, self.inner.error_class)
     }
     #[getter]
-    fn action(&self, py: Python<'_>) -> PyResult<Py<PyResilienceAction>> {
+    fn action(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         intern_action(py, self.inner.action)
     }
     #[getter]
@@ -421,34 +325,14 @@ impl PyTransportCallSpec {
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let py = parent.py();
     let m = crate::compat::register_submodule(
         parent,
         "resilience",
         "protocore._native.contracts.resilience",
     )?;
-    m.add_class::<PyResilienceErrorClass>()?;
-    m.add_class::<PyResilienceAction>()?;
     m.add_class::<PyResilienceDecision>()?;
     m.add_class::<PyRetryBudgetState>()?;
     m.add_class::<PyTransportCallSpec>()?;
 
-    let err_cls = m.getattr("ResilienceErrorClass")?;
-    for inner in ResilienceErrorClass::ALL {
-        err_cls.setattr(
-            inner.as_str(),
-            Py::new(py, PyResilienceErrorClass { inner })?,
-        )?;
-    }
-    let act_cls = m.getattr("ResilienceAction")?;
-    for inner in ResilienceAction::ALL {
-        act_cls.setattr(inner.as_str(), Py::new(py, PyResilienceAction { inner })?)?;
-    }
-
-    let mut retryable = Vec::new();
-    for inner in RETRYABLE_ERROR_CLASSES {
-        retryable.push(err_cls.getattr(inner.as_str())?);
-    }
-    m.add("RETRYABLE_ERROR_CLASSES", PyFrozenSet::new(py, retryable)?)?;
     Ok(())
 }

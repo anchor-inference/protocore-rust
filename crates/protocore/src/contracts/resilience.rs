@@ -393,6 +393,47 @@ mod tests {
     }
 
     #[test]
+    fn taxonomy_enums_survive_the_wire() {
+        for class in ResilienceErrorClass::ALL {
+            assert_eq!(ResilienceErrorClass::parse(class.as_str()).unwrap(), class);
+            assert_eq!(
+                serde_json::to_value(class).unwrap(),
+                Value::String(class.as_str().into())
+            );
+            assert_eq!(class.to_string(), class.as_str());
+        }
+        for action in ResilienceAction::ALL {
+            assert_eq!(ResilienceAction::parse(action.as_str()).unwrap(), action);
+            assert_eq!(
+                serde_json::to_value(action).unwrap(),
+                Value::String(action.as_str().into())
+            );
+        }
+        assert!(ResilienceErrorClass::parse("nope").is_err());
+        assert!(ResilienceAction::parse("nope").is_err());
+    }
+
+    #[test]
+    fn decision_round_trip_keeps_every_field() {
+        let decision = ResilienceDecision {
+            error_class: ResilienceErrorClass::RateLimited,
+            action: ResilienceAction::BackoffAndRetry,
+            retryable: true,
+            backoff_seconds: 2.5,
+            finalization_recommended: false,
+            reason_detail: "429 from host".into(),
+        };
+        decision.validate().unwrap();
+        let dump = serde_json::to_value(&decision).unwrap();
+        assert_eq!(dump["error_class"], "rate_limited");
+        assert_eq!(dump["action"], "backoff_and_retry");
+        assert_eq!(dump["backoff_seconds"], 2.5);
+        assert_eq!(dump["reason_detail"], "429 from host");
+        let rebuilt: ResilienceDecision = serde_json::from_value(dump).unwrap();
+        assert_eq!(rebuilt, decision);
+    }
+
+    #[test]
     fn transport_spec_defaults_idempotent() {
         let spec = TransportCallSpec::default();
         assert!(spec.idempotent);

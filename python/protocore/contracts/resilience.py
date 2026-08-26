@@ -4,84 +4,92 @@
 """Resilience contract — native data types, Python Protocol + errors."""
 from __future__ import annotations
 
+from enum import StrEnum
 from typing import Any, Protocol, runtime_checkable
 
 from protocore._native.contracts.resilience import (
-    RETRYABLE_ERROR_CLASSES,
     ResilienceDecision,
     RetryBudgetState,
     TransportCallSpec,
 )
-from protocore._native.contracts.resilience import (
-    ResilienceAction as _NativeResilienceAction,
+
+
+class ResilienceErrorClass(StrEnum):
+    """Backend-agnostic failure taxonomy (the *what kind* of failure).
+
+    Deliberately small — the union of the recovery-relevant distinctions
+    both reference agents converged on, with NO provider/wire specifics.
+    The host classifiers (LLM ``FailoverReason``, the transport
+    timeout predicate) collapse their rich, wire-format-aware verdicts
+    onto exactly one of these neutral classes.
+    """
+
+    transient_retryable = "transient_retryable"
+    """Transient/flaky failure that may clear on its own — network blip,
+    5xx, single-VM hiccup, transport read-timeout. Retryable subject to
+    the budget + deadline reserve + idempotency stance."""
+
+    rate_limited = "rate_limited"
+    """Provider/host signalled a rate limit (429 / quota / pushback).
+    Retryable, and the backoff honours a server-stated reset when one is
+    known."""
+
+    timeout_rebuild = "timeout_rebuild"
+    """A failure where the right move is to rebuild the client/connection
+    before retrying, not re-issue on the same (likely dead) socket."""
+
+    context_overflow = "context_overflow"
+    """The request exceeded the model/context window — compress, do not
+    failover. Not a transport retry."""
+
+    payload_too_large = "payload_too_large"
+    """The request/argument body itself is too large — shrink it (drop
+    blocks / chunk the tool call) then retry."""
+
+    deterministic_abort = "deterministic_abort"
+    """A deterministic NO — auth/billing/policy-blocked/model-not-found /
+    a malformed deterministic 4xx. Retrying unchanged hits the same wall."""
+
+    unknown = "unknown"
+    """Unclassifiable. Default-safe: retry once with backoff under the
+    budget, then abort."""
+
+
+RETRYABLE_ERROR_CLASSES: frozenset[ResilienceErrorClass] = frozenset(
+    {
+        ResilienceErrorClass.transient_retryable,
+        ResilienceErrorClass.rate_limited,
+        ResilienceErrorClass.timeout_rebuild,
+        ResilienceErrorClass.unknown,
+    }
 )
-from protocore._native.contracts.resilience import (
-    ResilienceErrorClass as _NativeResilienceErrorClass,
-)
+"""Error classes that are candidate-retryable (still gated by budget,
+deadline reserve, and the per-call idempotency stance)."""
 
 
-class _ErrorClassMeta(type):
-    def __iter__(cls):
-        native = _NativeResilienceErrorClass
-        return iter(
-            (
-                native.transient_retryable,
-                native.rate_limited,
-                native.timeout_rebuild,
-                native.context_overflow,
-                native.payload_too_large,
-                native.deterministic_abort,
-                native.unknown,
-            )
-        )
+class ResilienceAction(StrEnum):
+    """The neutral recovery strategy chosen for a classified failure."""
 
-    def __call__(cls, value):
-        return _NativeResilienceErrorClass(value)
+    retry = "retry"
+    """Re-attempt the same request immediately (transient, first retries)."""
 
-    def __instancecheck__(cls, instance):
-        return isinstance(instance, _NativeResilienceErrorClass)
+    backoff_and_retry = "backoff_and_retry"
+    """Wait a (jittered, decorrelated) backoff, then retry."""
 
+    rebuild_and_retry = "rebuild_and_retry"
+    """Rebuild the client/connection, then retry (timeout_rebuild)."""
 
-class ResilienceErrorClass(metaclass=_ErrorClassMeta):
-    transient_retryable = _NativeResilienceErrorClass.transient_retryable
-    rate_limited = _NativeResilienceErrorClass.rate_limited
-    timeout_rebuild = _NativeResilienceErrorClass.timeout_rebuild
-    context_overflow = _NativeResilienceErrorClass.context_overflow
-    payload_too_large = _NativeResilienceErrorClass.payload_too_large
-    deterministic_abort = _NativeResilienceErrorClass.deterministic_abort
-    unknown = _NativeResilienceErrorClass.unknown
+    compress_and_retry = "compress_and_retry"
+    """Compress/compact the request (context_overflow) then retry."""
 
+    shrink_and_retry = "shrink_and_retry"
+    """Shrink the request/argument body (payload_too_large) then retry."""
 
-class _ActionMeta(type):
-    def __iter__(cls):
-        native = _NativeResilienceAction
-        return iter(
-            (
-                native.retry,
-                native.backoff_and_retry,
-                native.rebuild_and_retry,
-                native.compress_and_retry,
-                native.shrink_and_retry,
-                native.finalize_now,
-                native.abort,
-            )
-        )
+    finalize_now = "finalize_now"
+    """Stop retrying and finalise on best evidence."""
 
-    def __call__(cls, value):
-        return _NativeResilienceAction(value)
-
-    def __instancecheck__(cls, instance):
-        return isinstance(instance, _NativeResilienceAction)
-
-
-class ResilienceAction(metaclass=_ActionMeta):
-    retry = _NativeResilienceAction.retry
-    backoff_and_retry = _NativeResilienceAction.backoff_and_retry
-    rebuild_and_retry = _NativeResilienceAction.rebuild_and_retry
-    compress_and_retry = _NativeResilienceAction.compress_and_retry
-    shrink_and_retry = _NativeResilienceAction.shrink_and_retry
-    finalize_now = _NativeResilienceAction.finalize_now
-    abort = _NativeResilienceAction.abort
+    abort = "abort"
+    """No recovery available — surface the failure as terminal."""
 
 
 class ResilienceError(Exception):
