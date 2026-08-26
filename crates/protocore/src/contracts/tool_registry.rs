@@ -83,6 +83,30 @@ mod tests {
     }
 
     #[test]
+    fn policy_round_trip_keeps_every_field() {
+        let policy = ToolVisibilityPolicy {
+            visible: HashSet::from(["Read".to_string()]),
+            blocked: HashSet::from(["Bash".to_string()]),
+            pinned: HashSet::from(["Grep".to_string()]),
+            forced_pinned: HashSet::from(["Agent".to_string()]),
+        };
+        let dump = serde_json::to_value(&policy).unwrap();
+        assert_eq!(dump["visible"], serde_json::json!(["Read"]));
+        assert_eq!(dump["blocked"], serde_json::json!(["Bash"]));
+        assert_eq!(dump["pinned"], serde_json::json!(["Grep"]));
+        assert_eq!(dump["forced_pinned"], serde_json::json!(["Agent"]));
+        let rebuilt: ToolVisibilityPolicy = serde_json::from_value(dump).unwrap();
+        assert_eq!(rebuilt, policy);
+    }
+
+    #[test]
+    fn policy_defaults_to_empty_sets() {
+        let policy: ToolVisibilityPolicy = serde_json::from_str("{}").unwrap();
+        assert_eq!(policy, ToolVisibilityPolicy::default());
+        assert!(policy.visible.is_empty());
+    }
+
+    #[test]
     fn visible_whitelist_unions_pins() {
         let p = ToolVisibilityPolicy {
             visible: HashSet::from(["Read".into()]),

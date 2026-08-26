@@ -102,6 +102,28 @@ pub enum EnvelopeKind {
     Error,
 }
 
+impl EnvelopeKind {
+    pub const ALL: [Self; 4] = [Self::Task, Self::Control, Self::Result, Self::Error];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Task => "task",
+            Self::Control => "control",
+            Self::Result => "result",
+            Self::Error => "error",
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self, TypeValidationError> {
+        Self::ALL
+            .into_iter()
+            .find(|k| k.as_str() == value)
+            .ok_or_else(|| {
+                TypeValidationError::Message(format!("invalid EnvelopeKind: {value}"))
+            })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TodoStatus {
@@ -480,18 +502,32 @@ pub struct AgentEnvelope {
 
 impl AgentEnvelope {
     pub fn new(kind: EnvelopeKind, payload: String) -> Result<Self, TypeValidationError> {
-        if payload.chars().count() > MAX_ENVELOPE_PAYLOAD_CHARS {
-            return Err(TypeValidationError::Message(format!(
-                "envelope payload exceeds {MAX_ENVELOPE_PAYLOAD_CHARS} chars"
-            )));
-        }
-        Ok(Self {
+        let envelope = Self {
             id: new_id(),
             kind,
             payload,
             created_at: utc_now(),
             metadata: HashMap::new(),
-        })
+        };
+        envelope.validate()?;
+        Ok(envelope)
+    }
+
+    pub fn validate(&self) -> Result<(), TypeValidationError> {
+        if self.payload.chars().count() > MAX_ENVELOPE_PAYLOAD_CHARS {
+            return Err(TypeValidationError::Message(format!(
+                "envelope payload exceeds {MAX_ENVELOPE_PAYLOAD_CHARS} chars"
+            )));
+        }
+        Ok(())
+    }
+
+    pub fn model_dump_json(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string(self)
+    }
+
+    pub fn model_validate_json(text: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(text)
     }
 }
 
@@ -635,9 +671,9 @@ pub struct ToolParameterSchema {
     pub properties: HashMap<String, Value>,
     #[serde(default)]
     pub required: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub additional_properties: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub chunkable_content_mutation: Option<bool>,
 }
 
@@ -650,9 +686,9 @@ pub struct ToolDefinition {
     pub name: String,
     pub description: String,
     pub parameters: ToolParameterSchema,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub preconditions: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub path_fields: Option<Vec<String>>,
 }
 
@@ -843,5 +879,204 @@ mod tests {
     fn envelope_cap() {
         let payload = "x".repeat(MAX_ENVELOPE_PAYLOAD_CHARS + 1);
         assert!(AgentEnvelope::new(EnvelopeKind::Task, payload).is_err());
+    }
+
+    #[test]
+    fn envelope_kind_wire_values() {
+        let names: Vec<_> = EnvelopeKind::ALL.iter().map(|k| k.as_str()).collect();
+        assert_eq!(names, vec!["task", "control", "result", "error"]);
+        for kind in EnvelopeKind::ALL {
+            assert_eq!(EnvelopeKind::parse(kind.as_str()).unwrap(), kind);
+            assert_eq!(
+                serde_json::to_value(kind).unwrap(),
+                Value::String(kind.as_str().into())
+            );
+        }
+        assert!(EnvelopeKind::parse("nope").is_err());
+    }
+
+    #[test]
+    fn envelope_round_trip_keeps_every_field() {
+        let mut metadata = HashMap::new();
+        metadata.insert("origin".into(), Value::String("chat".into()));
+        let envelope = AgentEnvelope {
+            id: "fixed-id".into(),
+            kind: EnvelopeKind::Result,
+            payload: "hello".into(),
+            created_at: DateTime::parse_from_rfc3339("2026-01-02T03:04:05Z")
+                .unwrap()
+                .with_timezone(&Utc),
+            metadata,
+        };
+        envelope.validate().unwrap();
+        let dump = serde_json::to_value(&envelope).unwrap();
+        assert_eq!(dump["id"], "fixed-id");
+        assert_eq!(dump["kind"], "result");
+        assert_eq!(dump["payload"], "hello");
+        assert_eq!(dump["metadata"]["origin"], "chat");
+        let rebuilt = AgentEnvelope::model_validate_json(&envelope.model_dump_json().unwrap())
+            .unwrap();
+        assert_eq!(rebuilt, envelope);
+    }
+
+    #[test]
+    fn envelope_validate_enforces_payload_cap() {
+        let mut envelope = AgentEnvelope::new(EnvelopeKind::Task, "ok".into()).unwrap();
+        assert!(envelope.validate().is_ok());
+        envelope.payload = "x".repeat(MAX_ENVELOPE_PAYLOAD_CHARS + 1);
+        assert!(envelope.validate().is_err());
+    }
+
+    #[test]
+    fn tool_call_truncation_flags_round_trip() {
+        let call = ToolCall {
+            id: "call-1".into(),
+            name: "Write".into(),
+            arguments: HashMap::new(),
+            truncated_by_output_cap: true,
+            args_partial_truncated: true,
+        };
+        let dump = serde_json::to_value(&call).unwrap();
+        assert_eq!(dump["truncated_by_output_cap"], Value::Bool(true));
+        assert_eq!(dump["args_partial_truncated"], Value::Bool(true));
+        let rebuilt = ToolCall::model_validate_json(&call.model_dump_json().unwrap()).unwrap();
+        assert_eq!(rebuilt, call);
+    }
+
+    #[test]
+    fn tool_call_flags_default_to_false() {
+        let call: ToolCall = serde_json::from_str(r#"{"name":"Read"}"#).unwrap();
+        assert!(!call.truncated_by_output_cap);
+        assert!(!call.args_partial_truncated);
+        assert!(!call.id.is_empty());
+    }
+
+    #[test]
+    fn tool_result_round_trip_keeps_every_field() {
+        let mut metadata = HashMap::new();
+        metadata.insert("exit_code".into(), Value::from(0));
+        let result = ToolResult {
+            tool_call_id: "call-1".into(),
+            content: "output".into(),
+            is_error: true,
+            metadata,
+            evidence_records: vec![],
+        };
+        let dump = serde_json::to_value(&result).unwrap();
+        assert_eq!(dump["tool_call_id"], "call-1");
+        assert_eq!(dump["content"], "output");
+        assert_eq!(dump["is_error"], Value::Bool(true));
+        assert_eq!(dump["metadata"]["exit_code"], 0);
+        assert_eq!(dump["evidence_records"], Value::Array(vec![]));
+        let rebuilt = ToolResult::model_validate_json(&result.model_dump_json().unwrap()).unwrap();
+        assert_eq!(rebuilt, result);
+    }
+
+    #[test]
+    fn tool_result_defaults_match_declaration() {
+        let result: ToolResult =
+            serde_json::from_str(r#"{"tool_call_id":"c","content":"out"}"#).unwrap();
+        assert!(!result.is_error);
+        assert!(result.metadata.is_empty());
+        assert!(result.evidence_records.is_empty());
+    }
+
+    #[test]
+    fn tool_blocks_dump_their_kind() {
+        let use_block = ToolUseBlock::new("call-1", "Bash", "{}").unwrap();
+        assert_eq!(use_block.kind, ContentBlockKind::ToolUse);
+        assert_eq!(
+            serde_json::to_value(&use_block).unwrap()["kind"],
+            "tool_use"
+        );
+
+        let result_block = ToolResultBlock {
+            kind: ContentBlockKind::ToolResult,
+            tool_call_id: "call-1".into(),
+            content: "out".into(),
+            is_error: false,
+            metadata: HashMap::new(),
+        };
+        let dump = serde_json::to_value(&result_block).unwrap();
+        assert_eq!(dump["kind"], "tool_result");
+        assert_eq!(dump["is_error"], Value::Bool(false));
+        let rebuilt: ToolResultBlock = serde_json::from_value(dump).unwrap();
+        assert_eq!(rebuilt, result_block);
+    }
+
+    #[test]
+    fn tool_parameter_schema_dumps_its_optional_flags() {
+        let schema = ToolParameterSchema {
+            r#type: "object".into(),
+            properties: HashMap::new(),
+            required: vec![],
+            additional_properties: None,
+            chunkable_content_mutation: None,
+        };
+        let dump = serde_json::to_value(&schema).unwrap();
+        assert_eq!(dump["type"], "object");
+        assert_eq!(dump["additional_properties"], Value::Null);
+        assert_eq!(dump["chunkable_content_mutation"], Value::Null);
+
+        let strict = ToolParameterSchema {
+            additional_properties: Some(false),
+            chunkable_content_mutation: Some(true),
+            required: vec!["content".into()],
+            ..schema
+        };
+        let dump = serde_json::to_value(&strict).unwrap();
+        assert_eq!(dump["additional_properties"], Value::Bool(false));
+        assert_eq!(dump["chunkable_content_mutation"], Value::Bool(true));
+        let rebuilt: ToolParameterSchema = serde_json::from_value(dump).unwrap();
+        assert_eq!(rebuilt, strict);
+    }
+
+    #[test]
+    fn tool_definition_round_trip_keeps_every_field() {
+        let definition = ToolDefinition {
+            name: "Write".into(),
+            description: "write a file".into(),
+            parameters: ToolParameterSchema {
+                r#type: "object".into(),
+                properties: HashMap::new(),
+                required: vec!["path".into()],
+                additional_properties: Some(false),
+                chunkable_content_mutation: Some(true),
+            },
+            preconditions: Some(vec!["Read".into()]),
+            path_fields: Some(vec!["path".into()]),
+        };
+        let dump = serde_json::to_value(&definition).unwrap();
+        assert_eq!(dump["name"], "Write");
+        assert_eq!(dump["preconditions"][0], "Read");
+        assert_eq!(dump["path_fields"][0], "path");
+        let rebuilt: ToolDefinition = serde_json::from_value(dump).unwrap();
+        assert_eq!(rebuilt, definition);
+
+        let bare: ToolDefinition = serde_json::from_str(
+            r#"{"name":"Read","description":"d","parameters":{}}"#,
+        )
+        .unwrap();
+        assert_eq!(bare.preconditions, None);
+        assert_eq!(bare.path_fields, None);
+        assert_eq!(bare.parameters.r#type, "object");
+    }
+
+    #[test]
+    fn event_round_trip_keeps_every_field() {
+        let mut payload = HashMap::new();
+        payload.insert("delta".into(), Value::String("hi".into()));
+        let event = Event {
+            id: "ev-1".into(),
+            run_id: "run-1".into(),
+            name: "text_delta".into(),
+            payload,
+            created_at: Utc::now(),
+        };
+        let rebuilt = Event::model_validate_json(&event.model_dump_json().unwrap()).unwrap();
+        assert_eq!(rebuilt.id, "ev-1");
+        assert_eq!(rebuilt.run_id, "run-1");
+        assert_eq!(rebuilt.name, "text_delta");
+        assert_eq!(rebuilt.payload["delta"], "hi");
     }
 }

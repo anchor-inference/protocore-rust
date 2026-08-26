@@ -95,6 +95,38 @@ impl PyToolVisibilityPolicy {
     fn model_dump_json(&self) -> PyResult<String> {
         dump_json(&self.inner)
     }
+    #[classmethod]
+    fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
+        let py = cls.py();
+        if let Ok(own) = obj.cast::<Self>() {
+            return Ok(own.clone().unbind());
+        }
+        if let Ok(fields) = obj.cast::<PyDict>() {
+            return Ok(Py::new(
+                py,
+                Self {
+                    inner: ToolVisibilityPolicy {
+                        visible: set_from_py(fields.get_item("visible")?)?,
+                        blocked: set_from_py(fields.get_item("blocked")?)?,
+                        pinned: set_from_py(fields.get_item("pinned")?)?,
+                        forced_pinned: set_from_py(fields.get_item("forced_pinned")?)?,
+                    },
+                },
+            )?);
+        }
+        let inner: ToolVisibilityPolicy =
+            load_value(py_to_value(&obj)?).map_err(|e| ve(py, e))?;
+        Ok(Py::new(py, Self { inner })?)
+    }
+    #[classmethod]
+    fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
+        let inner: ToolVisibilityPolicy =
+            crate::compat::load_json(text).map_err(|e| ve(cls.py(), e))?;
+        Ok(Py::new(cls.py(), Self { inner })?)
+    }
+    fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
+        Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
+    }
 }
 
 #[pyfunction]

@@ -587,6 +587,50 @@ mod tests {
     }
 
     #[test]
+    fn scope_ref_round_trip_keeps_every_field() {
+        let scope_ref = WorkspaceScopeRef {
+            scope: WorkspaceScope::KnowledgeBase,
+            scope_key: "kb-1".into(),
+        };
+        scope_ref.validate().unwrap();
+        let dump = serde_json::to_value(&scope_ref).unwrap();
+        assert_eq!(dump["scope"], "knowledge_base");
+        assert_eq!(dump["scope_key"], "kb-1");
+        let rebuilt: WorkspaceScopeRef = serde_json::from_value(dump).unwrap();
+        assert_eq!(rebuilt, scope_ref);
+    }
+
+    #[test]
+    fn write_outcome_round_trip_keeps_every_field() {
+        let outcome = WorkspaceWriteOutcome {
+            unit: sample_unit(None),
+            decision: WorkspaceWriteDecision::Replaced,
+            evicted_paths: vec!["old.txt".into()],
+        };
+        outcome.validate().unwrap();
+        let dump = serde_json::to_value(&outcome).unwrap();
+        assert_eq!(dump["decision"], "replaced");
+        assert_eq!(dump["evicted_paths"], serde_json::json!(["old.txt"]));
+        assert_eq!(dump["unit"]["path"], "b.bin");
+        let rebuilt: WorkspaceWriteOutcome = serde_json::from_value(dump).unwrap();
+        assert_eq!(rebuilt, outcome);
+    }
+
+    #[test]
+    fn hit_round_trip_keeps_every_field() {
+        let hit = WorkspaceHit {
+            unit: sample_unit(None),
+            score: 0.75,
+        };
+        hit.validate().unwrap();
+        let dump = serde_json::to_value(&hit).unwrap();
+        assert_eq!(dump["score"], 0.75);
+        assert_eq!(dump["unit"]["id"], "u");
+        let rebuilt: WorkspaceHit = serde_json::from_value(dump).unwrap();
+        assert_eq!(rebuilt, hit);
+    }
+
+    #[test]
     fn unit_rejects_empty_scope_key_and_negative_size() {
         let mut unit = sample_unit(None);
         unit.scope_key.clear();

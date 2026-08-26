@@ -496,6 +496,37 @@ impl PyWorkspaceScopeRef {
         dump_json(&self.inner)
     }
 
+    #[classmethod]
+    fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
+        let py = cls.py();
+        if let Ok(own) = obj.cast::<Self>() {
+            return Ok(own.clone().unbind());
+        }
+        let title = "WorkspaceScopeRef";
+        if let Ok(fields) = obj.cast::<PyDict>() {
+            let scope = extract_scope(py, title, &require_field(py, title, fields, "scope")?)?;
+            let scope_key: String = require_field(py, title, fields, "scope_key")?.extract()?;
+            let inner = WorkspaceScopeRef { scope, scope_key };
+            inner.validate().map_err(|e| ve(py, title, &e.0))?;
+            return Ok(Py::new(py, Self { inner })?);
+        }
+        let inner: WorkspaceScopeRef =
+            load_value(py_to_value(&obj)?).map_err(|e| ve(py, title, &e))?;
+        inner.validate().map_err(|e| ve(py, title, &e.0))?;
+        Ok(Py::new(py, Self { inner })?)
+    }
+
+    #[classmethod]
+    fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
+        let py = cls.py();
+        let inner: WorkspaceScopeRef =
+            load_json(text).map_err(|e| ve(py, "WorkspaceScopeRef", &e))?;
+        inner
+            .validate()
+            .map_err(|e| ve(py, "WorkspaceScopeRef", &e.0))?;
+        Ok(Py::new(py, Self { inner })?)
+    }
+
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other
             .cast::<Self>()
@@ -950,6 +981,46 @@ impl PyWorkspaceWriteOutcome {
         dump_json(&self.inner)
     }
 
+    #[classmethod]
+    fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
+        let py = cls.py();
+        if let Ok(own) = obj.cast::<Self>() {
+            return Ok(own.clone().unbind());
+        }
+        let title = "WorkspaceWriteOutcome";
+        if let Ok(fields) = obj.cast::<PyDict>() {
+            let unit = extract_unit(py, title, &require_field(py, title, fields, "unit")?)?;
+            let decision =
+                extract_decision(py, title, &require_field(py, title, fields, "decision")?)?;
+            let evicted_paths = match optional_field(fields, "evicted_paths")? {
+                Some(v) => extract_str_list(&v)?,
+                None => vec![],
+            };
+            let inner = WorkspaceWriteOutcome {
+                unit,
+                decision,
+                evicted_paths,
+            };
+            inner.validate().map_err(|e| ve(py, title, &e.0))?;
+            return Ok(Py::new(py, Self { inner })?);
+        }
+        let inner: WorkspaceWriteOutcome =
+            load_value(py_to_value(&obj)?).map_err(|e| ve(py, title, &e))?;
+        inner.validate().map_err(|e| ve(py, title, &e.0))?;
+        Ok(Py::new(py, Self { inner })?)
+    }
+
+    #[classmethod]
+    fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
+        let py = cls.py();
+        let inner: WorkspaceWriteOutcome =
+            load_json(text).map_err(|e| ve(py, "WorkspaceWriteOutcome", &e))?;
+        inner
+            .validate()
+            .map_err(|e| ve(py, "WorkspaceWriteOutcome", &e.0))?;
+        Ok(Py::new(py, Self { inner })?)
+    }
+
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other
             .cast::<Self>()
@@ -1008,6 +1079,33 @@ impl PyWorkspaceHit {
 
     fn model_dump_json(&self) -> PyResult<String> {
         dump_json(&self.inner)
+    }
+
+    #[classmethod]
+    fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
+        let py = cls.py();
+        if let Ok(own) = obj.cast::<Self>() {
+            return Ok(own.clone().unbind());
+        }
+        let title = "WorkspaceHit";
+        if let Ok(fields) = obj.cast::<PyDict>() {
+            let unit = extract_unit(py, title, &require_field(py, title, fields, "unit")?)?;
+            let score = extract_f64(&require_field(py, title, fields, "score")?)?;
+            let inner = WorkspaceHit { unit, score };
+            inner.validate().map_err(|e| ve(py, title, &e.0))?;
+            return Ok(Py::new(py, Self { inner })?);
+        }
+        let inner: WorkspaceHit = load_value(py_to_value(&obj)?).map_err(|e| ve(py, title, &e))?;
+        inner.validate().map_err(|e| ve(py, title, &e.0))?;
+        Ok(Py::new(py, Self { inner })?)
+    }
+
+    #[classmethod]
+    fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
+        let py = cls.py();
+        let inner: WorkspaceHit = load_json(text).map_err(|e| ve(py, "WorkspaceHit", &e))?;
+        inner.validate().map_err(|e| ve(py, "WorkspaceHit", &e.0))?;
+        Ok(Py::new(py, Self { inner })?)
     }
 
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
