@@ -19,6 +19,7 @@ use crate::runtime::events::envelope::{intern_event_type, turn_event_from_py};
 /// Decide whether an internal turn event may reach a reader-facing stream.
 #[pyclass(
     frozen,
+    subclass,
     name = "CandidateDeliveryGate",
     module = "protocore.runtime.candidate_delivery"
 )]

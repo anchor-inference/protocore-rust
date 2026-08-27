@@ -196,3 +196,31 @@
 - `export/scripts/check_surface.py` walks the underscored names too, and its
   `ALLOWED_ABSENT` map is empty: nothing the reference publishes is missing.
 
+### A model as a base, and a type a checker can read
+
+- Every class the reference writes in Python can be derived from here. 178 of the
+  202 types the extension publishes were not a base at all: `class Sub(Message)`
+  raised `TypeError`, and a host that derives from a model to attach its own
+  serialisation had nowhere to stand. They are bases now, and a frozen model stays
+  frozen through one — a subclass instance refuses an assignment with the same
+  error its base raises, so nothing is loosened by making the type extensible.
+  Six are left as they were: the five awaitables and the event fanout the
+  extension keeps for itself, which the reference does not publish. An
+  enumeration is still not a base, because Python does not extend one that has
+  members.
+- 92 stubs sit beside the extension modules, written from the declaration the
+  reference makes for each name — the same bases, the same fields, the same
+  signatures, the same defaults — by `export/scripts/gen_native_stubs.py`, which
+  also reports a stale or unreadable one with `--check`. `py.typed` was shipped
+  with nothing behind it: a fifty-line consumer under `mypy --strict` was told
+  three things the reference never told it. The same file now reports the same
+  thing under both interpreters, character for character.
+- Every facade module names every upstream declaration in its `__all__`; 54 were
+  short of it, `protocore.contracts.types` by 23 names. A name imported out of
+  the extension and bound again reads to a checker as a private binding, so an
+  import the reference accepts was refused.
+- `export/scripts/check_surface.py` now reads three more things: that a module's
+  `__all__` names everything the module declares, that a class the reference
+  writes in Python is a base here and an enumeration is not, and that a subclass
+  of a frozen model refuses an assignment the way its base does. Each was a class
+  of divergence the walk could not see, and each was real when it was added.

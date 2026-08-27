@@ -13,7 +13,7 @@ use protocore::runtime::read_dedup_cache::{
 use crate::compat::register_submodule;
 
 /// One recorded read: how big it was, and when it was recorded.
-#[pyclass(name = "_ReadCacheEntry", module = "protocore.runtime.read_dedup_cache")]
+#[pyclass(subclass, name = "_ReadCacheEntry", module = "protocore.runtime.read_dedup_cache")]
 #[derive(Clone)]
 pub(crate) struct PyReadCacheEntry {
     #[pyo3(get, set)]
@@ -173,7 +173,7 @@ fn build_cache_key_py(
 /// substitutes an instrumented set to prove eviction touches exactly one of
 /// them per evicted key. Native containers would answer those questions with
 /// a copy, which is not an answer.
-#[pyclass(name = "ReadDedupCache", module = "protocore.runtime.read_dedup_cache")]
+#[pyclass(subclass, name = "ReadDedupCache", module = "protocore.runtime.read_dedup_cache")]
 pub(crate) struct PyReadDedupCache {
     #[pyo3(get, set)]
     _ttl_seconds: i64,

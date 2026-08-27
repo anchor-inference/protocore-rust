@@ -32,6 +32,9 @@ class ShellPolicyVerdict(StrEnum):
 
 
 __all__ = [
+    "_CMDPOS",
+    "_COMPILED",
+    "_DENY_PATTERNS",
     "DefaultShellSafetyPolicy",
     "ShellPolicyDecision",
     "ShellPolicyVerdict",

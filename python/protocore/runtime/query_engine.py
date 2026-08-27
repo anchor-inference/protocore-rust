@@ -179,6 +179,7 @@ _READER_TURN_INTERIOR_EVENT_TYPES = frozenset(
 __all__ = [
     "REASONING_EFFORTS",
     "RUN_MODES",
+    "_READER_TURN_INTERIOR_EVENT_TYPES",
     "QueryEngine",
     "QueryEngineConfig",
 ]

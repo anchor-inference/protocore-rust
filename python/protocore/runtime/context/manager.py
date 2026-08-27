@@ -20,6 +20,7 @@ _logger = get_logger(__name__)
 __all__ = [
     "ContextBundle",
     "ContextManager",
+    "_logger",
     "detect_active_language",
     "estimate_history_tokens",
 ]

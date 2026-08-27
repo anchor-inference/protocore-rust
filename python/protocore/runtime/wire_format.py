@@ -25,7 +25,11 @@ _PARSE_RE = re.compile(_PARSE_PATTERN_SOURCE)
 CompactionVariant = Literal["SNAPSHOT", "RERUN"]
 
 __all__ = [
+    "_MARKER",
+    "_PARSE_RE",
     "CompactionVariant",
+    "_b64",
+    "_unb64",
     "is_compacted_placeholder",
     "parse_compacted_placeholder",
     "render_compacted_placeholder",

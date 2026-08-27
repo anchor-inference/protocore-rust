@@ -25,8 +25,13 @@ from protocore._native.runtime.read_dedup_cache import (
 CapabilityFingerprint = tuple[str, frozenset[str]]
 
 __all__ = [
+    "_DEFAULT_MAX_ENTRIES",
+    "_DEFAULT_TTL_SECONDS",
+    "_NO_CAPABILITY",
     "CapabilityFingerprint",
     "ReadDedupCache",
+    "_ReadCacheEntry",
+    "_build_cache_key",
     "make_capability_fingerprint",
     "make_dedup_key",
 ]

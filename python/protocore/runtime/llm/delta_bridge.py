@@ -14,4 +14,9 @@ from protocore._native.runtime.llm.delta_bridge import (
 
 _FINISH_REASON = Literal["stop", "tool_use", "length", "content_filter"]
 
-__all__ = ["delta_to_turn_events", "stream_events_to_provider_deltas"]
+__all__ = [
+    "_FINISH_REASON",
+    "_normalise_finish_reason",
+    "delta_to_turn_events",
+    "stream_events_to_provider_deltas",
+]

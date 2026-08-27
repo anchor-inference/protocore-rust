@@ -73,7 +73,7 @@ fn stage_from_py(obj: Option<&Bound<'_, PyAny>>) -> PyResult<PermissionStage> {
 }
 
 /// The outcome envelope one gate run produces.
-#[pyclass(frozen, name = "ToolPermissionDecision", module = "protocore.runtime.tool_permission")]
+#[pyclass(frozen, subclass, name = "ToolPermissionDecision", module = "protocore.runtime.tool_permission")]
 #[derive(Clone)]
 pub(crate) struct PyToolPermissionDecision {
     pub(crate) inner: ToolPermissionDecision,
@@ -235,7 +235,7 @@ fn frozen_dataclass_error(py: Python<'_>) -> PyErr {
 /// The policy is a field, and it is the one the caller passed: a host that
 /// stacks its own deny patterns hands one in, and evaluating through the stock
 /// one instead would quietly ignore the configuration it was given.
-#[pyclass(frozen, name = "ShellSafetyPolicyAdapter", module = "protocore.runtime.tool_permission")]
+#[pyclass(frozen, subclass, name = "ShellSafetyPolicyAdapter", module = "protocore.runtime.tool_permission")]
 pub(crate) struct PyShellSafetyPolicyAdapter {
     policy: Py<PyAny>,
 }
@@ -297,7 +297,7 @@ impl PyShellSafetyPolicyAdapter {
 }
 
 /// A host allowlist for the http class.
-#[pyclass(frozen, name = "HttpDnsAllowlistPolicy", module = "protocore.runtime.tool_permission")]
+#[pyclass(frozen, subclass, name = "HttpDnsAllowlistPolicy", module = "protocore.runtime.tool_permission")]
 pub(crate) struct PyHttpDnsAllowlistPolicy {
     inner: HttpDnsAllowlistPolicy,
 }
@@ -359,7 +359,7 @@ impl PyHttpDnsAllowlistPolicy {
 }
 
 /// A denied-prefix policy for the workspace class.
-#[pyclass(frozen, name = "WorkspacePathPolicy", module = "protocore.runtime.tool_permission")]
+#[pyclass(frozen, subclass, name = "WorkspacePathPolicy", module = "protocore.runtime.tool_permission")]
 pub(crate) struct PyWorkspacePathPolicy {
     inner: WorkspacePathPolicy,
 }

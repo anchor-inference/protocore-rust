@@ -93,7 +93,7 @@ fn frozen_dataclass_error(py: Python<'_>) -> PyErr {
 /// the run has to pause. Every failure mode arrives here rather than as a raised
 /// exception — the one exception being a run-level cancel, which is not a
 /// failure of the call.
-#[pyclass(frozen, name = "DispatchOutcome", module = "protocore.runtime.tool_dispatch")]
+#[pyclass(frozen, subclass, name = "DispatchOutcome", module = "protocore.runtime.tool_dispatch")]
 pub(crate) struct PyDispatchOutcome {
     tool_call: Py<PyAny>,
     success: bool,

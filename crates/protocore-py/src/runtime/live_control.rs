@@ -16,7 +16,7 @@ use crate::compat::{json_to_py, py_to_value, register_submodule};
 use crate::contracts::runtime_constants::snapshot_from_py;
 
 /// One pending steer or follow-up item.
-#[pyclass(frozen, name = "QueuedPrompt", module = "protocore.runtime.live_control")]
+#[pyclass(frozen, subclass, name = "QueuedPrompt", module = "protocore.runtime.live_control")]
 pub(crate) struct PyQueuedPrompt {
     inner: Mutex<QueuedPrompt>,
 }

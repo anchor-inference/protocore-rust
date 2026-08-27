@@ -40,7 +40,7 @@ fn verdict_from_py(obj: &Bound<'_, PyAny>) -> PyResult<ShellPolicyVerdict> {
 }
 
 /// Result of policy evaluation.
-#[pyclass(frozen, name = "ShellPolicyDecision", module = "protocore.safety.shell")]
+#[pyclass(frozen, subclass, name = "ShellPolicyDecision", module = "protocore.safety.shell")]
 #[derive(Clone)]
 pub(crate) struct PyShellPolicyDecision {
     pub(crate) inner: ShellPolicyDecision,
@@ -135,6 +135,7 @@ impl PyShellPolicyDecision {
 /// Conservative deny policy applied to every sub-command of a chain.
 #[pyclass(
     frozen,
+    subclass,
     name = "DefaultShellSafetyPolicy",
     module = "protocore.safety.shell"
 )]

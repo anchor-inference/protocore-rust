@@ -24,4 +24,10 @@ class ChainOperator(StrEnum):
 _TWO_CHAR_OPS: Final[frozenset[str]] = frozenset(["&&", "||"])
 _ONE_CHAR_OPS: Final[frozenset[str]] = frozenset(["|", ";"])
 
-__all__ = ["ChainOperator", "CommandSegment", "parse_chain"]
+__all__ = [
+    "_ONE_CHAR_OPS",
+    "_TWO_CHAR_OPS",
+    "ChainOperator",
+    "CommandSegment",
+    "parse_chain",
+]

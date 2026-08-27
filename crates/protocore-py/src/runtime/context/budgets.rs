@@ -41,7 +41,7 @@ fn frozen_instance_error(py: Python<'_>, name: &str) -> PyErr {
     built().unwrap_or_else(|_| PyAttributeError::new_err(message))
 }
 
-#[pyclass(frozen, name = "TokenBudgets", module = "protocore.runtime.context.budgets")]
+#[pyclass(frozen, subclass, name = "TokenBudgets", module = "protocore.runtime.context.budgets")]
 #[derive(Clone)]
 pub(crate) struct PyTokenBudgets {
     inner: TokenBudgets,

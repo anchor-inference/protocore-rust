@@ -39,6 +39,13 @@ class AdaptiveBandStore(Protocol):
 
 
 __all__ = [
+    "_DEFAULT_HISTORY",
+    "_DEFAULT_INITIAL",
+    "_DEFAULT_MAX_BAND",
+    "_DEFAULT_MIN_BAND",
+    "_DEFAULT_SAFETY_OVERHEAD",
+    "_EMA_WEIGHT_NEW",
+    "_EMA_WEIGHT_PRIOR",
     "AdaptiveBandSnapshot",
     "AdaptiveBandStore",
     "AdaptiveSafetyBand",

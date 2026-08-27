@@ -37,7 +37,7 @@ fn operator_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Option<ChainOperator>> {
 }
 
 /// A single sub-command in a chain.
-#[pyclass(frozen, name = "CommandSegment", module = "protocore.runtime.chain_parser")]
+#[pyclass(frozen, subclass, name = "CommandSegment", module = "protocore.runtime.chain_parser")]
 #[derive(Clone)]
 pub(crate) struct PyCommandSegment {
     pub(crate) inner: CommandSegment,

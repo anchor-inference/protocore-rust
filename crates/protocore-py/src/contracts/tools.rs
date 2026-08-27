@@ -91,7 +91,7 @@ fn wrap_verification_model(
 /// the live mapping rather than as data. A caller that reaches into the bag
 /// holds the same object the dispatcher writes to, which is the whole point of
 /// the bag.
-#[pyclass(frozen, name = "ToolContext", module = "protocore.contracts.tools")]
+#[pyclass(frozen, subclass, name = "ToolContext", module = "protocore.contracts.tools")]
 struct PyToolContext {
     inner: ToolContext,
     given: GivenFields,

@@ -20,6 +20,7 @@ from protocore._native.runtime.rules_activation import (
 __all__ = [
     "HIDDEN_PREFIX",
     "RuleFile",
+    "_as_path_body",
     "activate_on_filesystem_touch",
     "ancestor_rule_paths",
     "bodies_for_prompt",

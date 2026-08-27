@@ -289,7 +289,7 @@ impl EventFanout {
 /// In-process typed pub/sub. Async-safe within one pod.
 ///
 /// Cross-pod fan-out is not this class; that is `IEventStream`.
-#[pyclass(frozen, name = "EventBus", module = "protocore.events")]
+#[pyclass(frozen, subclass, name = "EventBus", module = "protocore.events")]
 pub(crate) struct PyEventBus {
     subs: Mutex<Subscriptions<Py<PyAny>>>,
 }

@@ -12,7 +12,7 @@ use protocore::runtime::usage::TokenUsage;
 use crate::compat::register_submodule;
 
 /// The cumulative and this-turn usage breakdown one engine accumulates.
-#[pyclass(frozen, name = "TokenUsage", module = "protocore.runtime.usage")]
+#[pyclass(frozen, subclass, name = "TokenUsage", module = "protocore.runtime.usage")]
 pub(crate) struct PyTokenUsage {
     inner: Mutex<TokenUsage>,
 }

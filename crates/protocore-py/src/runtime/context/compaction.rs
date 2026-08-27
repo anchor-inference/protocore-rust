@@ -96,7 +96,7 @@ fn exhausted(py: Python<'_>, message: &str) -> PyErr {
 // ---------------------------------------------------------------------------
 
 /// Outcome of Tier 1 — tool-result truncation.
-#[pyclass(frozen, name = "Tier1Result", module = "protocore.runtime.context.compaction")]
+#[pyclass(frozen, subclass, name = "Tier1Result", module = "protocore.runtime.context.compaction")]
 #[derive(Clone)]
 pub(crate) struct PyTier1Result {
     inner: Tier1Result,
@@ -155,7 +155,7 @@ impl PyTier1Result {
 }
 
 /// Outcome of Tier 2 — old-turn summarisation.
-#[pyclass(frozen, name = "Tier2Result", module = "protocore.runtime.context.compaction")]
+#[pyclass(frozen, subclass, name = "Tier2Result", module = "protocore.runtime.context.compaction")]
 #[derive(Clone)]
 pub(crate) struct PyTier2Result {
     inner: Tier2Result,
@@ -216,7 +216,7 @@ pub(crate) fn tier2_to_py(py: Python<'_>, inner: Tier2Result) -> PyResult<Py<PyA
 /// One compaction attempt's combined outcome.
 ///
 /// Carries the provenance a caller needs for its compaction events.
-#[pyclass(name = "CompactionAttempt", module = "protocore.runtime.context.compaction")]
+#[pyclass(subclass, name = "CompactionAttempt", module = "protocore.runtime.context.compaction")]
 pub(crate) struct PyCompactionAttempt {
     #[pyo3(get, set)]
     tier1: Option<Py<PyAny>>,
@@ -258,7 +258,7 @@ impl PyCompactionAttempt {
 ///
 /// The collections are the caller's own, because a host reads and edits them
 /// between passes and persists them across a snapshot.
-#[pyclass(name = "CompactionState", module = "protocore.runtime.context.compaction")]
+#[pyclass(subclass, name = "CompactionState", module = "protocore.runtime.context.compaction")]
 pub(crate) struct PyCompactionState {
     #[pyo3(get, set)]
     retry_count: i64,
@@ -344,6 +344,7 @@ impl PyCompactionState {
 /// One atomic compaction unit: the history positions that move together.
 #[pyclass(
     frozen,
+    subclass,
     name = "_SummarisationUnit",
     module = "protocore.runtime.context.compaction"
 )]

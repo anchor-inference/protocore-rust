@@ -57,6 +57,8 @@ __all__ = [
     "STAGE_WITHDRAWN",
     "STOP_REASON",
     "SYNTHETIC_RECOVERY_SOFT_STOP",
+    "_logger",
+    "_state_event",
     "cause",
     "enter",
     "finalize",

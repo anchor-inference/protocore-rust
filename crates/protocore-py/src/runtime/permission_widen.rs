@@ -21,7 +21,7 @@ fn frozen_instance_error(py: Python<'_>, name: &str) -> PyErr {
 }
 
 /// One stored approval: the shape it records, and the text that shape is about.
-#[pyclass(frozen, name = "CommandGrant", module = "protocore.runtime.permission_widen")]
+#[pyclass(frozen, subclass, name = "CommandGrant", module = "protocore.runtime.permission_widen")]
 #[derive(Clone)]
 pub(crate) struct PyCommandGrant {
     inner: CommandGrant,

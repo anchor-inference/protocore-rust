@@ -19,7 +19,7 @@ use crate::contracts::runtime_constants::snapshot_from_py;
 use crate::coroutine::{NativeCoroutine, Settled, Shared, await_py, shared};
 
 /// One session-scoped background command.
-#[pyclass(name = "BackgroundTask", module = "protocore.runtime.background")]
+#[pyclass(subclass, name = "BackgroundTask", module = "protocore.runtime.background")]
 pub(crate) struct PyBackgroundTask {
     #[pyo3(get, set)]
     id: String,
@@ -415,7 +415,7 @@ fn clip_output_py(raw: &str, rc: Bound<'_, PyAny>) -> PyResult<String> {
 }
 
 /// A stand-in for a sandbox process group, for a caller that scripts one.
-#[pyclass(name = "FakeHandle", module = "protocore.runtime.background", dict)]
+#[pyclass(subclass, name = "FakeHandle", module = "protocore.runtime.background", dict)]
 pub(crate) struct PyFakeHandle {
     #[pyo3(get, set)]
     pid: Py<PyAny>,
@@ -472,7 +472,7 @@ impl PyFakeHandle {
 }
 
 /// A runner a caller can finish and kill without a real subprocess.
-#[pyclass(name = "FakeRunner", module = "protocore.runtime.background", dict)]
+#[pyclass(subclass, name = "FakeRunner", module = "protocore.runtime.background", dict)]
 pub(crate) struct PyFakeRunner {
     #[pyo3(get, set)]
     handles: Py<PyAny>,
@@ -528,7 +528,7 @@ impl PyFakeRunner {
 
 /// The pool: records that are persisted before anything is emitted, and a
 /// runner. Never a fork in the loop's own process.
-#[pyclass(name = "BackgroundPool", module = "protocore.runtime.background", dict)]
+#[pyclass(subclass, name = "BackgroundPool", module = "protocore.runtime.background", dict)]
 pub(crate) struct PyBackgroundPool {
     #[pyo3(get, set)]
     runner: Py<PyAny>,

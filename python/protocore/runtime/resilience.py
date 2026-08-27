@@ -54,8 +54,20 @@ _RETRY_ACTION_FOR_CLASS: dict[ResilienceErrorClass, ResilienceAction] = {
 }
 
 __all__ = [
+    "_LLM_REASON_TO_CLASS",
+    "_MAX_HONOURED_RATE_LIMIT_RESET_SECONDS",
+    "_RATE_LIMIT_MARKERS",
+    "_RETRY_ACTION_FOR_CLASS",
+    "_STALE_CONNECTION_MARKERS",
+    "_TRANSIENT_TIMEOUT_MARKERS",
     "ResiliencePolicy",
     "TokenBucketRetryBudget",
+    "_PolicyParams",
+    "_any_marker",
+    "_classified_verdict",
+    "_coerce_positive_seconds",
+    "_maybe_rebuild_transport",
+    "_resolve_policy_params",
     "classify_transport_error",
     "deadline_finalization_reserve_ok",
     "decorrelated_jitter_backoff",

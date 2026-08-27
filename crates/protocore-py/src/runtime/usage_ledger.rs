@@ -16,7 +16,7 @@ use crate::compat::{json_to_py, register_submodule};
 use crate::contracts::runtime_constants::snapshot_from_py;
 
 /// One recorded unit of spend.
-#[pyclass(frozen, name = "UsageRow", module = "protocore.runtime.usage_ledger")]
+#[pyclass(frozen, subclass, name = "UsageRow", module = "protocore.runtime.usage_ledger")]
 pub(crate) struct PyUsageRow {
     inner: Mutex<UsageRow>,
 }

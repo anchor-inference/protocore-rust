@@ -14,7 +14,7 @@ use crate::compat::{json_to_py, register_submodule};
 use crate::contracts::runtime_constants::snapshot_from_py;
 
 /// One named lane and its position in the shared history.
-#[pyclass(frozen, name = "Lane", module = "protocore.runtime.lanes")]
+#[pyclass(frozen, subclass, name = "Lane", module = "protocore.runtime.lanes")]
 pub(crate) struct PyLane {
     inner: Mutex<Lane>,
 }

@@ -20,4 +20,10 @@ from protocore._native.runtime.path_policy import (
 # walked natively; this is the same splitter as a Python object.
 _COMMAND_SPLIT = re.compile(r"[\s;|&<>()`]+")
 
-__all__ = ["deny_reason", "foreign_user_path", "paths_in_command"]
+__all__ = [
+    "_COMMAND_SPLIT",
+    "_globs",
+    "deny_reason",
+    "foreign_user_path",
+    "paths_in_command",
+]

@@ -427,7 +427,7 @@ impl PyQueryEngineConfig {
 /// values, which is what lets a turn walk them without the interpreter. This
 /// object is the mutable sequence a host holds: an append here is an append
 /// the engine sees, and every message read back out is the native class.
-#[pyclass(frozen, name = "_History", module = "protocore.runtime.query_engine")]
+#[pyclass(frozen, subclass, name = "_History", module = "protocore.runtime.query_engine")]
 pub(crate) struct PyHistory {
     shared: Arc<Mutex<EngineState>>,
 }
@@ -955,6 +955,7 @@ const REARM_ATTACHED_KEPT: [&str; 1] = ["_helpers"];
 /// can resume it from a snapshot after another crashes.
 #[pyclass(
     frozen,
+    subclass,
     dict,
     name = "QueryEngine",
     module = "protocore.runtime.query_engine"

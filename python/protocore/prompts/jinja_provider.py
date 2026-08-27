@@ -261,5 +261,7 @@ class JinjaPromptTemplateProvider:
 __all__ = [
     "BUNDLED_TEMPLATES",
     "BUNDLED_TEMPLATE_DIR",
+    "_BUNDLED_INCLUDE_ALLOWLIST",
     "JinjaPromptTemplateProvider",
+    "_AllowlistedFileSystemLoader",
 ]

@@ -57,12 +57,23 @@ _THINKING_PROCESS_PREFIX_RE: Final[re.Pattern[str]] = re.compile(
 )
 
 __all__ = [
+    "_JSON_FENCE_RE",
+    "_THINKING_PROCESS_PREFIX_RE",
+    "_THINK_TAG_RE",
+    "_THINK_TAG_UNCLOSED_RE",
     "JSONNestingDepthExceeded",
     "JsonOutputParser",
     "OutputParserException",
     "PartialJSONParser",
     "RobustStreamingJSONParser",
     "StreamingJSONParser",
+    "_coerce_generation_text",
+    "_escape_json_pointer_token",
+    "_exceeds_nesting_depth",
+    "_extract_json_slice",
+    "_json_diff",
+    "_parse_any",
+    "_reject_deep_nesting",
     "is_strict_json_text",
     "parse_complete_json",
     "parse_complete_json_any",

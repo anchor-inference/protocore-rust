@@ -76,6 +76,7 @@ _VALID_TRANSITIONS: Final[dict[LoopState, frozenset[LoopState]]] = {
 
 __all__ = [
     "TERMINAL_STATES",
+    "_VALID_TRANSITIONS",
     "InvalidStateTransitionError",
     "LoopState",
     "assert_transition",

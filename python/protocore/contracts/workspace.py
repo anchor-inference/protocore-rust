@@ -142,6 +142,7 @@ class IWorkspace(Protocol):
 
 __all__ = [
     "DEFAULT_WORKSPACE_LIFECYCLE",
+    "_WORKSPACE_CONTENT_B64_PREFIX",
     "IWorkspace",
     "WorkspaceConflictError",
     "WorkspaceError",

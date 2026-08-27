@@ -27,6 +27,7 @@ fn frozen_instance_error(py: Python<'_>, name: &str) -> PyErr {
 /// The answer to "may this call start `requested` child runs?".
 #[pyclass(
     frozen,
+    subclass,
     name = "ChildRunGrant",
     module = "protocore.runtime.run_work_budget"
 )]
@@ -110,6 +111,7 @@ impl PyChildRunGrant {
 /// The monotonic record of the total work done under one root run.
 #[pyclass(
     frozen,
+    subclass,
     name = "RunWorkLedger",
     module = "protocore.runtime.run_work_budget"
 )]

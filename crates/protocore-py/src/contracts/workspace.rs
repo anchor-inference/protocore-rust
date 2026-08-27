@@ -238,7 +238,7 @@ fn wrap_unit(py: Python<'_>, inner: WorkspaceUnit) -> PyResult<Py<PyWorkspaceUni
     Py::new(py, PyWorkspaceUnit { inner, given: GivenFields::unrecorded() })
 }
 
-#[pyclass(frozen, name = "WorkspaceScope", module = "protocore.contracts.workspace")]
+#[pyclass(frozen, subclass, name = "WorkspaceScope", module = "protocore.contracts.workspace")]
 #[derive(Clone, Copy)]
 struct PyWorkspaceScope {
     inner: WorkspaceScope,
@@ -302,7 +302,7 @@ impl PyWorkspaceScope {
     }
 }
 
-#[pyclass(frozen, name = "WorkspaceLifecycle", module = "protocore.contracts.workspace")]
+#[pyclass(frozen, subclass, name = "WorkspaceLifecycle", module = "protocore.contracts.workspace")]
 #[derive(Clone, Copy)]
 struct PyWorkspaceLifecycle {
     inner: WorkspaceLifecycle,
@@ -367,6 +367,7 @@ impl PyWorkspaceLifecycle {
 
 #[pyclass(
     frozen,
+    subclass,
     name = "WorkspaceWriteDecision",
     module = "protocore.contracts.workspace"
 )]
@@ -432,7 +433,7 @@ impl PyWorkspaceWriteDecision {
     }
 }
 
-#[pyclass(frozen, name = "WorkspaceScopeRef", module = "protocore.contracts.workspace")]
+#[pyclass(frozen, subclass, name = "WorkspaceScopeRef", module = "protocore.contracts.workspace")]
 #[derive(Clone)]
 struct PyWorkspaceScopeRef {
     inner: WorkspaceScopeRef,
@@ -546,7 +547,7 @@ impl PyWorkspaceScopeRef {
     }
 }
 
-#[pyclass(frozen, name = "WorkspaceUnit", module = "protocore.contracts.workspace")]
+#[pyclass(frozen, subclass, name = "WorkspaceUnit", module = "protocore.contracts.workspace")]
 #[derive(Clone)]
 struct PyWorkspaceUnit {
     inner: WorkspaceUnit,
@@ -938,6 +939,7 @@ fn extract_unit(py: Python<'_>, title: &str, v: &Bound<'_, PyAny>) -> PyResult<W
 
 #[pyclass(
     frozen,
+    subclass,
     name = "WorkspaceWriteOutcome",
     module = "protocore.contracts.workspace"
 )]
@@ -1069,7 +1071,7 @@ impl PyWorkspaceWriteOutcome {
     }
 }
 
-#[pyclass(frozen, name = "WorkspaceHit", module = "protocore.contracts.workspace")]
+#[pyclass(frozen, subclass, name = "WorkspaceHit", module = "protocore.contracts.workspace")]
 #[derive(Clone)]
 struct PyWorkspaceHit {
     inner: WorkspaceHit,

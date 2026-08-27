@@ -987,4 +987,7 @@ __all__ = [
     "InMemoryTodoStorage",
     "InMemoryToolRegistry",
     "InMemoryWorkspace",
+    "_normalise_memory_text",
+    "_path_safe",
+    "_token_jaccard",
 ]

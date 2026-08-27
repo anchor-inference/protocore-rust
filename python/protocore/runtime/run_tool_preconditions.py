@@ -15,6 +15,7 @@ from protocore._native.runtime.run_tool_preconditions import (
 )
 
 __all__ = [
+    "_clip_error",
     "charge_attempt",
     "current_entry",
     "failure_message",

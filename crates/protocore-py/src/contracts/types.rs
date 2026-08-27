@@ -45,7 +45,7 @@ fn ve_msg(py: Python<'_>, title: &str, msg: &str) -> PyErr {
     pydantic_validation_error(py, title, msg)
 }
 
-#[pyclass(frozen, name = "TextBlock", module = "protocore.contracts.types")]
+#[pyclass(frozen, subclass, name = "TextBlock", module = "protocore.contracts.types")]
 #[derive(Clone)]
 struct PyTextBlock {
     inner: TextBlock,
@@ -371,7 +371,7 @@ fn dump_mode<T: serde::Serialize>(
     json_to_py(py, &dump_value(inner)?)
 }
 
-#[pyclass(frozen, name = "ThinkingBlock", module = "protocore.contracts.types")]
+#[pyclass(frozen, subclass, name = "ThinkingBlock", module = "protocore.contracts.types")]
 #[derive(Clone)]
 struct PyThinkingBlock {
     inner: ThinkingBlock,
@@ -451,7 +451,7 @@ impl PyThinkingBlock {
     }
 }
 
-#[pyclass(frozen, name = "ToolUseBlock", module = "protocore.contracts.types")]
+#[pyclass(frozen, subclass, name = "ToolUseBlock", module = "protocore.contracts.types")]
 #[derive(Clone)]
 struct PyToolUseBlock {
     inner: ToolUseBlock,
@@ -551,7 +551,7 @@ impl PyToolUseBlock {
     }
 }
 
-#[pyclass(frozen, name = "ToolResultBlock", module = "protocore.contracts.types")]
+#[pyclass(frozen, subclass, name = "ToolResultBlock", module = "protocore.contracts.types")]
 #[derive(Clone)]
 struct PyToolResultBlock {
     inner: ToolResultBlock,
@@ -667,7 +667,7 @@ impl PyToolResultBlock {
     }
 }
 
-#[pyclass(frozen, name = "ImageRefBlock", module = "protocore.contracts.types")]
+#[pyclass(frozen, subclass, name = "ImageRefBlock", module = "protocore.contracts.types")]
 #[derive(Clone)]
 struct PyImageRefBlock {
     inner: ImageRefBlock,
@@ -878,7 +878,7 @@ pub(crate) fn block_to_py(py: Python<'_>, block: &protocore::contracts::types::C
     }
 }
 
-#[pyclass(frozen, name = "Message", module = "protocore.contracts.types")]
+#[pyclass(frozen, subclass, name = "Message", module = "protocore.contracts.types")]
 struct PyMessage {
     inner: Message,
     given: GivenFields,
@@ -1152,7 +1152,7 @@ impl PyMessage {
 /// hand a call arguments holding an object that is not serialisable at all. The
 /// dispatcher is the place that refuses one, and it can only refuse what
 /// reached it intact.
-#[pyclass(frozen, name = "ToolCall", module = "protocore.contracts.types")]
+#[pyclass(frozen, subclass, name = "ToolCall", module = "protocore.contracts.types")]
 struct PyToolCall {
     inner: ToolCall,
     given: GivenFields,
@@ -1440,7 +1440,7 @@ fn extract_evidence_records(
     Ok((records, dumped))
 }
 
-#[pyclass(frozen, name = "ToolResult", module = "protocore.contracts.types")]
+#[pyclass(frozen, subclass, name = "ToolResult", module = "protocore.contracts.types")]
 struct PyToolResult {
     inner: ToolResult,
     given: GivenFields,
@@ -1681,7 +1681,7 @@ impl PyToolResult {
     }
 }
 
-#[pyclass(frozen, name = "Event", module = "protocore.contracts.types")]
+#[pyclass(frozen, subclass, name = "Event", module = "protocore.contracts.types")]
 #[derive(Clone)]
 struct PyEvent {
     inner: Event,
@@ -1816,7 +1816,7 @@ fn extract_envelope_kind(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<E
     EnvelopeKind::parse(&name).map_err(|e| ve(py, "AgentEnvelope", e))
 }
 
-#[pyclass(frozen, name = "AgentEnvelope", module = "protocore.contracts.types")]
+#[pyclass(frozen, subclass, name = "AgentEnvelope", module = "protocore.contracts.types")]
 #[derive(Clone)]
 pub(crate) struct PyAgentEnvelope {
     pub(crate) inner: AgentEnvelope,
@@ -1962,7 +1962,7 @@ impl PyAgentEnvelope {
     }
 }
 
-#[pyclass(frozen, name = "ToolDefinition", module = "protocore.contracts.types")]
+#[pyclass(frozen, subclass, name = "ToolDefinition", module = "protocore.contracts.types")]
 #[derive(Clone)]
 pub(crate) struct PyToolDefinition {
     inner: protocore::contracts::types::ToolDefinition,
@@ -2077,7 +2077,7 @@ impl PyToolDefinition {
     }
 }
 
-#[pyclass(frozen, name = "ToolParameterSchema", module = "protocore.contracts.types")]
+#[pyclass(frozen, subclass, name = "ToolParameterSchema", module = "protocore.contracts.types")]
 #[derive(Clone)]
 struct PyToolParameterSchema {
     inner: protocore::contracts::types::ToolParameterSchema,
@@ -2194,7 +2194,7 @@ impl PyToolParameterSchema {
     }
 }
 
-#[pyclass(frozen, name = "Run", module = "protocore.contracts.types")]
+#[pyclass(frozen, subclass, name = "Run", module = "protocore.contracts.types")]
 #[derive(Clone)]
 struct PyRun {
     inner: Run,
@@ -2367,7 +2367,7 @@ impl PyRun {
     }
 }
 
-#[pyclass(name = "RunState", module = "protocore.contracts.types")]
+#[pyclass(subclass, name = "RunState", module = "protocore.contracts.types")]
 #[derive(Clone)]
 struct PyRunState {
     inner: RunState,
@@ -2543,7 +2543,7 @@ impl PyRunState {
     }
 }
 
-#[pyclass(frozen, name = "Session", module = "protocore.contracts.types")]
+#[pyclass(frozen, subclass, name = "Session", module = "protocore.contracts.types")]
 #[derive(Clone)]
 struct PySession {
     inner: Session,
@@ -2669,7 +2669,7 @@ impl PySession {
     }
 }
 
-#[pyclass(frozen, name = "Todo", module = "protocore.contracts.types")]
+#[pyclass(frozen, subclass, name = "Todo", module = "protocore.contracts.types")]
 #[derive(Clone)]
 struct PyTodo {
     inner: Todo,
@@ -2766,7 +2766,7 @@ impl PyTodo {
     }
 }
 
-#[pyclass(frozen, name = "SkillManifest", module = "protocore.contracts.types")]
+#[pyclass(frozen, subclass, name = "SkillManifest", module = "protocore.contracts.types")]
 #[derive(Clone)]
 struct PySkillManifest {
     inner: SkillManifest,
@@ -2871,7 +2871,7 @@ impl PySkillManifest {
     }
 }
 
-#[pyclass(frozen, name = "SubagentDef", module = "protocore.contracts.types")]
+#[pyclass(frozen, subclass, name = "SubagentDef", module = "protocore.contracts.types")]
 #[derive(Clone)]
 struct PySubagentDef {
     inner: SubagentDef,
@@ -3112,7 +3112,7 @@ fn ledger_to_py(py: Python<'_>, ledger: &AttemptLedger) -> PyResult<Py<PyAny>> {
     Ok(cls.call_method1("model_validate", (obj,))?.unbind())
 }
 
-#[pyclass(frozen, name = "SubagentResult", module = "protocore.contracts.types")]
+#[pyclass(frozen, subclass, name = "SubagentResult", module = "protocore.contracts.types")]
 #[derive(Clone)]
 struct PySubagentResult {
     inner: SubagentResult,
@@ -3243,7 +3243,7 @@ impl PySubagentResult {
     }
 }
 
-#[pyclass(frozen, name = "SubagentTask", module = "protocore.contracts.types")]
+#[pyclass(frozen, subclass, name = "SubagentTask", module = "protocore.contracts.types")]
 #[derive(Clone)]
 struct PySubagentTask {
     inner: SubagentTask,
@@ -3336,7 +3336,7 @@ impl PySubagentTask {
     }
 }
 
-#[pyclass(frozen, name = "BlobMetadata", module = "protocore.contracts.types")]
+#[pyclass(frozen, subclass, name = "BlobMetadata", module = "protocore.contracts.types")]
 #[derive(Clone)]
 struct PyBlobMetadata {
     inner: BlobMetadata,
@@ -3523,7 +3523,7 @@ impl PyBlobMetadata {
     }
 }
 
-#[pyclass(frozen, name = "ToolPrecondition", module = "protocore.contracts.types")]
+#[pyclass(frozen, subclass, name = "ToolPrecondition", module = "protocore.contracts.types")]
 #[derive(Clone)]
 struct PyToolPrecondition {
     inner: ToolPrecondition,
@@ -3604,7 +3604,7 @@ impl PyToolPrecondition {
     }
 }
 
-#[pyclass(frozen, name = "CompactionSourceRef", module = "protocore.contracts.types")]
+#[pyclass(frozen, subclass, name = "CompactionSourceRef", module = "protocore.contracts.types")]
 #[derive(Clone)]
 pub(crate) struct PyCompactionSourceRef {
     pub(crate) inner: CompactionSourceRef,
@@ -3746,7 +3746,7 @@ impl PyCompactionSourceRef {
     }
 }
 
-#[pyclass(frozen, name = "LLMCallRecord", module = "protocore.contracts.types")]
+#[pyclass(frozen, subclass, name = "LLMCallRecord", module = "protocore.contracts.types")]
 #[derive(Clone)]
 struct PyLLMCallRecord {
     inner: LLMCallRecord,
@@ -3883,7 +3883,7 @@ impl PyLLMCallRecord {
     }
 }
 
-#[pyclass(frozen, name = "ToolCallRecord", module = "protocore.contracts.types")]
+#[pyclass(frozen, subclass, name = "ToolCallRecord", module = "protocore.contracts.types")]
 #[derive(Clone)]
 struct PyToolCallRecord {
     inner: ToolCallRecord,
@@ -4092,7 +4092,7 @@ fn validate_execution_report(py: Python<'_>, report: &ExecutionReport) -> PyResu
     Ok(())
 }
 
-#[pyclass(frozen, name = "ExecutionReport", module = "protocore.contracts.types")]
+#[pyclass(frozen, subclass, name = "ExecutionReport", module = "protocore.contracts.types")]
 #[derive(Clone)]
 struct PyExecutionReport {
     inner: ExecutionReport,

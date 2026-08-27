@@ -43,6 +43,7 @@ fn refused(message: String) -> PyErr {
 /// The validated epoch and the monotonic anchor that preserves consumed time.
 #[pyclass(
     frozen,
+    subclass,
     name = "DeadlineClockRestore",
     module = "protocore.runtime.deadline_clock"
 )]

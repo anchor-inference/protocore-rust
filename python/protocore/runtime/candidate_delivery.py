@@ -14,4 +14,7 @@ from protocore.runtime.events import EventType
 
 _HELD_CANDIDATE_EVENT_TYPES: Final[frozenset[EventType]] = _held_candidate_event_types()
 
-__all__ = ["CandidateDeliveryGate"]
+__all__ = [
+    "_HELD_CANDIDATE_EVENT_TYPES",
+    "CandidateDeliveryGate",
+]

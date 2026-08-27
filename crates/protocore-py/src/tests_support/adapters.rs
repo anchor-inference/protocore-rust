@@ -223,6 +223,7 @@ impl PyInMemoryLLMProvider {
 /// in the provider that will emit it.
 #[pyclass(
     frozen,
+    subclass,
     name = "_ScriptedStreams",
     module = "protocore.tests_support.adapters"
 )]

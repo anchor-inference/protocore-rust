@@ -19,6 +19,7 @@ use crate::runtime::context::compaction::messages_from_py;
 /// One compaction boundary: what was dropped, and what survives it.
 #[pyclass(
     frozen,
+    subclass,
     name = "CompactCheckpoint",
     module = "protocore.runtime.compact_checkpoint"
 )]

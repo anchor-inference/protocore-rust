@@ -354,7 +354,7 @@ macro_rules! vmodel {
         { $($field:ident : $spec:tt),* $(,)? }
         $(, extra { $($extra:tt)* })?
     ) => {
-        #[pyclass(frozen, name = $pyname, module = "protocore.contracts.verification")]
+        #[pyclass(frozen, subclass, name = $pyname, module = "protocore.contracts.verification")]
         #[derive(Clone)]
         struct $pystruct {
             inner: $ty,

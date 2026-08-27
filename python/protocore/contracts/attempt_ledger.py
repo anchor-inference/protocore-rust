@@ -50,4 +50,5 @@ __all__ = [
     "RuntimeAttemptStatus",
     "SelfReportedStatus",
     "VerificationRecord",
+    "_utc_now",
 ]

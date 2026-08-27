@@ -15,6 +15,7 @@ use protocore::runtime::tool_retrieval::{
 /// A candidate tool with its searchable text.
 #[pyclass(
     frozen,
+    subclass,
     name = "ToolRetrievalCandidate",
     module = "protocore.runtime.tool_retrieval"
 )]

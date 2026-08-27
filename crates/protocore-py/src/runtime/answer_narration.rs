@@ -24,6 +24,7 @@ fn frozen_instance_error(py: Python<'_>, name: &str) -> PyErr {
 /// How much leading narration the text has, and whether that can still grow.
 #[pyclass(
     frozen,
+    subclass,
     name = "NarrationSpan",
     module = "protocore.runtime.answer_narration"
 )]

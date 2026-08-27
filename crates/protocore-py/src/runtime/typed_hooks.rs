@@ -16,7 +16,7 @@ use crate::compat::{json_to_py, py_to_value, register_submodule};
 use crate::contracts::runtime_constants::snapshot_from_py;
 
 /// What a hook decided.
-#[pyclass(frozen, name = "HookOutcome", module = "protocore.runtime.typed_hooks")]
+#[pyclass(frozen, subclass, name = "HookOutcome", module = "protocore.runtime.typed_hooks")]
 pub(crate) struct PyHookOutcome {
     inner: Mutex<HookOutcome>,
 }
@@ -132,7 +132,7 @@ impl PyHookOutcome {
 ///
 /// The handlers themselves stay the caller's own callables: a hook is host
 /// code, and holding the object it registered is what lets it be called.
-#[pyclass(frozen, name = "HookRegistry", module = "protocore.runtime.typed_hooks")]
+#[pyclass(frozen, subclass, name = "HookRegistry", module = "protocore.runtime.typed_hooks")]
 pub(crate) struct PyHookRegistry {
     handlers: Mutex<IndexMap<String, Vec<Py<PyAny>>>>,
 }

@@ -38,6 +38,14 @@ _CONTRACT_BLOCK_RE: Final[re.Pattern[str]] = re.compile(
 __all__ = [
     "CONTRACT_CLOSE_TAG",
     "CONTRACT_OPEN_TAG",
+    "_CONTRACT_BLOCK_RE",
+    "_LEADER_FINALIZATION_CONTRACT_PROMPT",
+    "_PLACEHOLDER_PATHS",
+    "_RECEIPT_CHAT_ONLY_EN",
+    "_RECEIPT_CHAT_ONLY_RU",
+    "_RECEIPT_VISIBLE_EN",
+    "_RECEIPT_VISIBLE_RU",
+    "_is_placeholder_path",
     "build_finalization_contract_block",
     "parse_finalization_contract",
 ]

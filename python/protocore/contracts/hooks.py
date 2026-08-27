@@ -41,6 +41,7 @@ class IHookManager(Protocol):
 
 __all__ = [
     "HookActionKind",
+    "HookActionLiteral",
     "HookExecutorKind",
     "HookFailureMode",
     "HookInvocation",

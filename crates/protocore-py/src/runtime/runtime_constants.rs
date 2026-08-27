@@ -25,6 +25,7 @@ fn default_runtime_constants_py(
 /// An in-memory provider that answers every scope with one fixed snapshot.
 #[pyclass(
     frozen,
+    subclass,
     name = "StaticRuntimeConstantsProvider",
     module = "protocore.runtime.runtime_constants"
 )]

@@ -37,6 +37,7 @@ impl Slot {
 /// at construction.
 #[pyclass(
     frozen,
+    subclass,
     name = "InMemoryRuntime",
     module = "protocore.tests_support.runtime"
 )]

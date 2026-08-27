@@ -32,6 +32,16 @@ _logger = get_logger(__name__)
 
 __all__ = [
     "FORCED_TOOL_NAME",
+    "_abandoned",
+    "_already_read",
+    "_attempts_exhausted",
+    "_declared_paths",
+    "_logger",
+    "_normalise",
+    "_record_declarations",
+    "_record_read",
+    "_resolve_path_from_args",
+    "_same_file",
     "charge_forced_attempt",
     "is_enabled",
     "note_not_forced",

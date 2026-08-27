@@ -151,6 +151,7 @@ class InvalidVerificationTransitionError(ValueError):
 
 __all__ = [
     "TERMINAL_VERIFICATION_STATES",
+    "_VERIFICATION_TRANSITIONS",
     "ArtifactDeclaration",
     "CandidateBundle",
     "CandidateReleasedProjection",
@@ -158,6 +159,7 @@ __all__ = [
     "DeliveryMode",
     "EvidenceLedger",
     "EvidenceLedgerReference",
+    "EvidenceProducerBinding",
     "EvidenceRecord",
     "InheritedEvidencePrefix",
     "InvalidVerificationTransitionError",
@@ -181,6 +183,16 @@ __all__ = [
     "VerificationResourceUse",
     "VerificationSeverity",
     "VerificationState",
+    "_allow_absent_identifier",
+    "_canonical_digest",
+    "_canonical_frozen_object",
+    "_freeze_json",
+    "_freeze_json_object",
+    "_require_known_evidence_record_ids",
+    "_require_nonempty_identifier",
+    "_thaw_json",
+    "_thaw_json_object",
+    "_utcnow",
     "assert_verification_transition",
     "is_terminal_verification_state",
 ]

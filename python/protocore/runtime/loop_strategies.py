@@ -59,9 +59,18 @@ class AgentLoop(Protocol):
 __all__ = [
     "PLAN_SUMMARY_MAX_LENGTH",
     "PLAN_TOOL_NAME",
+    "_DEEP_PLAN_REASONING_ATTR",
+    "_PLAN_FALLBACK_RESPONSE_FORMATS",
     "AgentLoop",
     "DeepStrategy",
     "DirectStrategy",
+    "_is_fallback_worthy",
+    "_logger",
+    "_normalised_deltas",
+    "_parse_plan_text",
+    "_plan_fallback_instruction",
+    "_plan_max_tokens",
+    "_plan_tool_definition",
     "plan_tool_schema",
     "select_strategy",
 ]

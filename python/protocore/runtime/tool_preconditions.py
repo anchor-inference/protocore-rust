@@ -38,10 +38,17 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "SATISFIED_PRECONDITIONS_KEY",
+    "_DEFAULT_PATH_FIELDS",
+    "_PARAM_RE",
+    "_PRECONDITION_PATH_FIELDS_BY_TOOL_SUFFIX",
+    "_is_precondition_satisfied",
+    "_normalize_path",
+    "_satisfaction_path_fields",
     "check_preconditions",
     "compute_masked_tools",
     "derive_satisfied_from_messages",
     "load_satisfied_set",
+    "logger",
     "record_satisfaction",
     "resolve_precondition",
     "store_satisfied_set",

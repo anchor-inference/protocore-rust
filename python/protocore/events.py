@@ -154,4 +154,11 @@ type _HandlerSync = Callable[[dict[str, Any]], None]
 type _HandlerAsync = Callable[[dict[str, Any]], Awaitable[None]]
 type Handler = _HandlerSync | _HandlerAsync
 
-__all__ = ["EventBus", "EventName", "Handler"]
+__all__ = [
+    "EventBus",
+    "EventName",
+    "Handler",
+    "_HandlerAsync",
+    "_HandlerSync",
+    "_logger",
+]

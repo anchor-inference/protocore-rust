@@ -32,7 +32,7 @@ fn set_from_py(obj: Option<Bound<'_, PyAny>>) -> PyResult<std::collections::Hash
     Ok(out)
 }
 
-#[pyclass(frozen, name = "ToolVisibilityPolicy", module = "protocore.contracts.tool_registry")]
+#[pyclass(frozen, subclass, name = "ToolVisibilityPolicy", module = "protocore.contracts.tool_registry")]
 #[derive(Clone)]
 struct PyToolVisibilityPolicy {
     inner: ToolVisibilityPolicy,

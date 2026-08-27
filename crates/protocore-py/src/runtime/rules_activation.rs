@@ -21,7 +21,7 @@ fn frozen_instance_error(py: Python<'_>, name: &str) -> PyErr {
 }
 
 /// One discovered instruction file and where it came from.
-#[pyclass(frozen, name = "RuleFile", module = "protocore.runtime.rules_activation")]
+#[pyclass(frozen, subclass, name = "RuleFile", module = "protocore.runtime.rules_activation")]
 #[derive(Clone)]
 pub(crate) struct PyRuleFile {
     inner: RuleFile,

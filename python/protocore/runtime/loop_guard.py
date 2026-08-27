@@ -20,6 +20,7 @@ GuardKind = Literal["stream_repeat", "identical_tool"]
 __all__ = [
     "GuardKind",
     "LoopGuardHit",
+    "_normalize_passage",
     "canonical_tool_fingerprint",
     "identical_tool_should_block",
     "inspect_stream_repeat",

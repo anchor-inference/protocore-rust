@@ -33,7 +33,18 @@ from protocore._native.runtime.tool_retrieval import (
 _WORD_RE = re.compile(r"\w+", re.UNICODE)
 
 __all__ = [
+    "_BM25_B",
+    "_BM25_K1",
+    "_DEFAULT_MAX_QUERY_TERMS",
+    "_FALLBACK_MIN_PREFIX_LEN",
+    "_FALLBACK_MIN_TOKEN_LEN",
+    "_STOPWORDS",
+    "_STOPWORDS_EN",
+    "_STOPWORDS_RU",
+    "_WORD_RE",
     "ToolRetrievalCandidate",
+    "_tokenize",
+    "_tokens_match",
     "bm25_score",
     "build_candidate",
     "compute_avgdl",

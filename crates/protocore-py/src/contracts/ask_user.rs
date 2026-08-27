@@ -27,7 +27,7 @@ fn ve(py: Python<'_>, title: &str, msg: impl ToString) -> PyErr {
     pydantic_validation_error(py, title, &msg.to_string())
 }
 
-#[pyclass(name = "AskUserOption", module = "protocore.tools.ask_user")]
+#[pyclass(subclass, name = "AskUserOption", module = "protocore.tools.ask_user")]
 #[derive(Clone)]
 struct PyAskUserOption {
     inner: AskUserOption,
@@ -99,7 +99,7 @@ impl PyAskUserOption {
     }
 }
 
-#[pyclass(name = "AskUserQuestion", module = "protocore.tools.ask_user")]
+#[pyclass(subclass, name = "AskUserQuestion", module = "protocore.tools.ask_user")]
 #[derive(Clone)]
 struct PyAskUserQuestion {
     inner: AskUserQuestion,
@@ -186,7 +186,7 @@ impl PyAskUserQuestion {
     }
 }
 
-#[pyclass(name = "AskUserInput", module = "protocore.tools.ask_user")]
+#[pyclass(subclass, name = "AskUserInput", module = "protocore.tools.ask_user")]
 #[derive(Clone)]
 struct PyAskUserInput {
     inner: AskUserInput,
@@ -268,7 +268,7 @@ impl PyAskUserInput {
     }
 }
 
-#[pyclass(name = "AskUserAnswer", module = "protocore.tools.ask_user")]
+#[pyclass(subclass, name = "AskUserAnswer", module = "protocore.tools.ask_user")]
 #[derive(Clone)]
 struct PyAskUserAnswer {
     inner: AskUserAnswer,
@@ -337,7 +337,7 @@ impl PyAskUserAnswer {
     }
 }
 
-#[pyclass(name = "AskUserOutput", module = "protocore.tools.ask_user")]
+#[pyclass(subclass, name = "AskUserOutput", module = "protocore.tools.ask_user")]
 #[derive(Clone)]
 struct PyAskUserOutput {
     inner: AskUserOutput,

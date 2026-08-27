@@ -39,7 +39,7 @@ fn ve(py: Python<'_>, title: &str, msg: impl ToString) -> PyErr {
     pydantic_validation_error(py, title, &msg.to_string())
 }
 
-#[pyclass(name = "ToolActionPreconditionPredicate", module = "protocore.contracts.tool_action_preconditions")]
+#[pyclass(subclass, name = "ToolActionPreconditionPredicate", module = "protocore.contracts.tool_action_preconditions")]
 #[derive(Clone)]
 struct PyToolActionPreconditionPredicate {
     inner: ToolActionPreconditionPredicate,
@@ -112,7 +112,7 @@ impl PyToolActionPreconditionPredicate {
     }
 }
 
-#[pyclass(name = "ToolActionPreconditionRule", module = "protocore.contracts.tool_action_preconditions")]
+#[pyclass(subclass, name = "ToolActionPreconditionRule", module = "protocore.contracts.tool_action_preconditions")]
 #[derive(Clone)]
 struct PyToolActionPreconditionRule {
     inner: ToolActionPreconditionRule,
@@ -204,7 +204,7 @@ impl PyToolActionPreconditionRule {
     }
 }
 
-#[pyclass(name = "ToolActionPreconditionSpec", module = "protocore.contracts.tool_action_preconditions")]
+#[pyclass(subclass, name = "ToolActionPreconditionSpec", module = "protocore.contracts.tool_action_preconditions")]
 #[derive(Clone)]
 pub(crate) struct PyToolActionPreconditionSpec {
     inner: ToolActionPreconditionSpec,
@@ -300,7 +300,7 @@ impl PyToolActionPreconditionSpec {
     }
 }
 
-#[pyclass(name = "ToolActionPreconditionResult", module = "protocore.contracts.tool_action_preconditions")]
+#[pyclass(subclass, name = "ToolActionPreconditionResult", module = "protocore.contracts.tool_action_preconditions")]
 #[derive(Clone)]
 struct PyToolActionPreconditionResult {
     inner: ToolActionPreconditionResult,

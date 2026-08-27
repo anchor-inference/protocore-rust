@@ -129,7 +129,7 @@ fn wrap_record(py: Python<'_>, inner: MemoryRecord) -> PyResult<Py<PyMemoryRecor
     Py::new(py, PyMemoryRecord { inner, given: GivenFields::unrecorded() })
 }
 
-#[pyclass(frozen, name = "MemoryScope", module = "protocore.contracts.memory")]
+#[pyclass(frozen, subclass, name = "MemoryScope", module = "protocore.contracts.memory")]
 #[derive(Clone, Copy)]
 struct PyMemoryScope {
     inner: MemoryScope,
@@ -204,7 +204,7 @@ impl PyMemoryScope {
     }
 }
 
-#[pyclass(frozen, name = "MemoryWriteDecision", module = "protocore.contracts.memory")]
+#[pyclass(frozen, subclass, name = "MemoryWriteDecision", module = "protocore.contracts.memory")]
 #[derive(Clone, Copy)]
 struct PyMemoryWriteDecision {
     inner: MemoryWriteDecision,
@@ -269,7 +269,7 @@ impl PyMemoryWriteDecision {
     }
 }
 
-#[pyclass(frozen, name = "ScopeRef", module = "protocore.contracts.memory")]
+#[pyclass(frozen, subclass, name = "ScopeRef", module = "protocore.contracts.memory")]
 #[derive(Clone)]
 struct PyScopeRef {
     inner: ScopeRef,
@@ -353,7 +353,7 @@ impl PyScopeRef {
     }
 }
 
-#[pyclass(frozen, name = "MemoryRecord", module = "protocore.contracts.memory")]
+#[pyclass(frozen, subclass, name = "MemoryRecord", module = "protocore.contracts.memory")]
 #[derive(Clone)]
 struct PyMemoryRecord {
     inner: MemoryRecord,
@@ -642,7 +642,7 @@ fn extract_record(py: Python<'_>, title: &str, v: &Bound<'_, PyAny>) -> PyResult
     Ok(inner)
 }
 
-#[pyclass(frozen, name = "MemoryWriteResult", module = "protocore.contracts.memory")]
+#[pyclass(frozen, subclass, name = "MemoryWriteResult", module = "protocore.contracts.memory")]
 #[derive(Clone)]
 struct PyMemoryWriteResult {
     inner: MemoryWriteResult,
@@ -731,7 +731,7 @@ impl PyMemoryWriteResult {
     }
 }
 
-#[pyclass(frozen, name = "MemoryHit", module = "protocore.contracts.memory")]
+#[pyclass(frozen, subclass, name = "MemoryHit", module = "protocore.contracts.memory")]
 #[derive(Clone)]
 struct PyMemoryHit {
     inner: MemoryHit,

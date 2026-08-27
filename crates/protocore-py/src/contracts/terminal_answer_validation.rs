@@ -34,7 +34,7 @@ fn ve(py: Python<'_>, title: &str, msg: impl ToString) -> PyErr {
     pydantic_validation_error(py, title, &msg.to_string())
 }
 
-#[pyclass(name = "TerminalAnswerRefRule", module = "protocore.contracts.terminal_answer_validation")]
+#[pyclass(subclass, name = "TerminalAnswerRefRule", module = "protocore.contracts.terminal_answer_validation")]
 #[derive(Clone)]
 struct PyTerminalAnswerRefRule {
     inner: TerminalAnswerRefRule,
@@ -134,7 +134,7 @@ impl PyTerminalAnswerRefRule {
     }
 }
 
-#[pyclass(name = "TerminalAnswerValidationSpec", module = "protocore.contracts.terminal_answer_validation")]
+#[pyclass(subclass, name = "TerminalAnswerValidationSpec", module = "protocore.contracts.terminal_answer_validation")]
 #[derive(Clone)]
 pub(crate) struct PyTerminalAnswerValidationSpec {
     inner: TerminalAnswerValidationSpec,
@@ -234,7 +234,7 @@ impl PyTerminalAnswerValidationSpec {
     }
 }
 
-#[pyclass(name = "TerminalAnswerValidationResult", module = "protocore.contracts.terminal_answer_validation")]
+#[pyclass(subclass, name = "TerminalAnswerValidationResult", module = "protocore.contracts.terminal_answer_validation")]
 #[derive(Clone)]
 struct PyTerminalAnswerValidationResult {
     inner: TerminalAnswerValidationResult,

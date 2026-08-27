@@ -32,4 +32,7 @@ def get_logger(name: str) -> logging.Logger:
     return logger
 
 
-__all__ = ["get_logger"]
+__all__ = [
+    "_DEFAULT_LEVEL",
+    "get_logger",
+]

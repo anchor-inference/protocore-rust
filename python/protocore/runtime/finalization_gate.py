@@ -53,9 +53,17 @@ class WorkspaceStatProtocol(Protocol):
 
 __all__ = [
     "DEFAULT_FINALIZATION_CONTENT_VERIFY_MAX_BYTES",
+    "_FINALIZATION_PROMPT_FAILED_HEADER",
+    "_FINALIZATION_PROMPT_PARTIAL_HEADER",
+    "_FINALIZATION_PROMPT_SUCCESS_HEADER",
+    "_FINALIZATION_PROMPT_UNKNOWN",
     "FinalizationDecision",
     "WorkspaceStatProtocol",
     "WorkspaceStatResult",
+    "_format_paths_for_prompt",
+    "_schema_check_payload",
+    "_supports_schema_check",
+    "_verify_one",
     "decide_finalization",
     "logger",
     "verify_declared_deliverables",

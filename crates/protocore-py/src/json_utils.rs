@@ -133,7 +133,7 @@ fn py_coerce_generation_text(generation: &Bound<'_, PyAny>) -> PyResult<String> 
     Ok(generation.str()?.to_string())
 }
 
-#[pyclass(name = "PartialJSONParser", module = "protocore.json_utils")]
+#[pyclass(subclass, name = "PartialJSONParser", module = "protocore.json_utils")]
 struct PyPartialJSONParser {
     inner: NativePartial,
 }
@@ -176,7 +176,7 @@ impl PyPartialJSONParser {
     }
 }
 
-#[pyclass(name = "StreamingJSONParser", module = "protocore.json_utils")]
+#[pyclass(subclass, name = "StreamingJSONParser", module = "protocore.json_utils")]
 struct PyStreamingJSONParser {
     inner: NativeStreaming,
 }
@@ -209,7 +209,7 @@ impl PyStreamingJSONParser {
     }
 }
 
-#[pyclass(name = "RobustStreamingJSONParser", module = "protocore.json_utils")]
+#[pyclass(subclass, name = "RobustStreamingJSONParser", module = "protocore.json_utils")]
 struct PyRobustStreamingJSONParser {
     inner: NativeRobust,
 }
@@ -242,7 +242,7 @@ impl PyRobustStreamingJSONParser {
     }
 }
 
-#[pyclass(name = "JsonOutputParser", module = "protocore.json_utils")]
+#[pyclass(subclass, name = "JsonOutputParser", module = "protocore.json_utils")]
 struct PyJsonOutputParser {
     pydantic_object: Option<Py<PyAny>>,
     max_depth: usize,

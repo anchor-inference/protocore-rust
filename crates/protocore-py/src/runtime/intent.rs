@@ -17,7 +17,7 @@ use crate::compat::{json_to_py, register_submodule};
 use crate::contracts::runtime_constants::snapshot_from_py;
 
 /// One committed intent to run a mutating tool.
-#[pyclass(frozen, name = "IntentRecord", module = "protocore.runtime.intent")]
+#[pyclass(frozen, subclass, name = "IntentRecord", module = "protocore.runtime.intent")]
 pub(crate) struct PyIntentRecord {
     inner: Mutex<IntentRecord>,
 }

@@ -385,7 +385,7 @@ fn plan_max_tokens(engine: &Bound<'_, PyAny>, context: &Bound<'_, PyAny>) -> PyR
 ///
 /// The native-thinking axis is threaded onto the request by the shared stream;
 /// it is not a strategy's concern.
-#[pyclass(name = "DirectStrategy", module = "protocore.runtime.loop_strategies")]
+#[pyclass(subclass, name = "DirectStrategy", module = "protocore.runtime.loop_strategies")]
 pub(crate) struct DirectStrategy;
 
 #[pymethods]
@@ -415,7 +415,7 @@ impl DirectStrategy {
 /// exactly one reasoning envelope and a recorded planning turn; the shared loop
 /// then drives the real action with the full surface. The plan never dispatches
 /// anything itself — it only records intent.
-#[pyclass(name = "DeepStrategy", module = "protocore.runtime.loop_strategies")]
+#[pyclass(subclass, name = "DeepStrategy", module = "protocore.runtime.loop_strategies")]
 pub(crate) struct DeepStrategy;
 
 #[pymethods]

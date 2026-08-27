@@ -123,7 +123,7 @@ macro_rules! ledger_model {
         $pystruct:ident, $pyname:literal, $ty:ty,
         { $($field:ident : $spec:tt),* $(,)? }
     ) => {
-        #[pyclass(name = $pyname, module = "protocore.contracts.attempt_ledger")]
+        #[pyclass(subclass, name = $pyname, module = "protocore.contracts.attempt_ledger")]
         #[derive(Clone)]
         struct $pystruct {
             inner: $ty,
@@ -366,7 +366,7 @@ pub(crate) fn wrap_declarations(
 }
 
 /// Per-run ledger of declarations, attempts, and verifications.
-#[pyclass(name = "AttemptLedger", module = "protocore.contracts.attempt_ledger")]
+#[pyclass(subclass, name = "AttemptLedger", module = "protocore.contracts.attempt_ledger")]
 #[derive(Clone)]
 struct PyAttemptLedger {
     inner: AttemptLedger,

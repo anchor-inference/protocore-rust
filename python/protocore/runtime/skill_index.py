@@ -18,6 +18,7 @@ TokenCounter = Callable[[str], Awaitable[int]]
 __all__ = [
     "SYSTEM_REMINDER_HEADER",
     "TokenCounter",
+    "_wrap",
     "derive_skill_index_budget_tokens",
     "render_skills_catalog",
 ]

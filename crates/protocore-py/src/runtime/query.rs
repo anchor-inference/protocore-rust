@@ -6039,7 +6039,7 @@ fn pre_tool_use_match_predicate(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyR
 ///
 /// Holding nothing means the registry could not be listed, and every name is
 /// answered yes.
-#[pyclass(frozen, name = "_HookMatchPredicate", module = "protocore.runtime.query")]
+#[pyclass(frozen, subclass, name = "_HookMatchPredicate", module = "protocore.runtime.query")]
 pub(crate) struct HookMatchPredicate {
     matchers: Option<Vec<IndexMap<String, Value>>>,
 }
@@ -6411,7 +6411,7 @@ async fn drain_deferred(
 }
 
 /// The callback a dispatch admits its evidence through.
-#[pyclass(frozen, name = "_AdmitEvidence", module = "protocore.runtime.query")]
+#[pyclass(frozen, subclass, name = "_AdmitEvidence", module = "protocore.runtime.query")]
 pub(crate) struct AdmitEvidence {
     engine: Py<PyAny>,
 }
@@ -8310,7 +8310,7 @@ fn replay_dispatcher_helper_state(
 /// starved a neighbouring run's socket read and reported a stall that was not
 /// one. Both buffers are write-only until the stream ends, so deferring the
 /// join changes nothing anybody can observe.
-#[pyclass(name = "_StreamAttemptResult", module = "protocore.runtime.query")]
+#[pyclass(subclass, name = "_StreamAttemptResult", module = "protocore.runtime.query")]
 pub(crate) struct StreamAttemptResult {
     #[pyo3(get, set)]
     finish_reason: Option<String>,

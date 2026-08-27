@@ -45,4 +45,21 @@ _PURPOSE: Final = re.compile(_PURPOSE_PATTERN_SOURCE, re.IGNORECASE)
 _DELIVERABLE: Final = re.compile(_DELIVERABLE_PATTERN_SOURCE, re.IGNORECASE)
 _PRESENTATIVE: Final = re.compile(_PRESENTATIVE_PATTERN_SOURCE, re.IGNORECASE)
 
-__all__ = ["NarrationSpan", "leading_narration_span"]
+__all__ = [
+    "_ACT_1SG",
+    "_DELIVERABLE",
+    "_DONE",
+    "_ENOUGH",
+    "_INTENT_VERB",
+    "_MATERIAL",
+    "_MAX_INTENT_SENTENCE_CHARS",
+    "_MAX_STATE_SENTENCE_CHARS",
+    "_PRESENTATIVE",
+    "_PURPOSE",
+    "_SELF",
+    "_SENTENCE_END",
+    "NarrationSpan",
+    "_is_intent",
+    "_is_state",
+    "leading_narration_span",
+]

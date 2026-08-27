@@ -42,7 +42,7 @@ pub(crate) fn intern_event_type(py: Python<'_>, kind: EventType) -> PyResult<Py<
 ///
 /// The payload shape is discriminated by `type`. A caller treats an envelope as
 /// immutable once yielded — the loop owns its lifetime.
-#[pyclass(frozen, name = "TurnEvent", module = "protocore.runtime.events.envelope")]
+#[pyclass(frozen, subclass, name = "TurnEvent", module = "protocore.runtime.events.envelope")]
 #[derive(Clone)]
 pub(crate) struct PyTurnEvent {
     pub(crate) inner: TurnEvent,

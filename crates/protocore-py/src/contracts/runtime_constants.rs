@@ -104,7 +104,7 @@ fn field_info(spec: &'static FieldSpec, default: Value) -> PyFieldInfo {
     )
 }
 
-#[pyclass(frozen, name = "RuntimeConstants", module = "protocore.contracts.runtime_constants")]
+#[pyclass(frozen, subclass, name = "RuntimeConstants", module = "protocore.contracts.runtime_constants")]
 #[derive(Clone)]
 pub(crate) struct PyRuntimeConstants {
     pub(crate) inner: RuntimeConstants,

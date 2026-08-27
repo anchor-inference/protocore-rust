@@ -183,4 +183,7 @@ class HookManager:
         )
 
 
-__all__ = ["HookManager"]
+__all__ = [
+    "HookManager",
+    "_logger",
+]

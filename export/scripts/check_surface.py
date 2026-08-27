@@ -19,7 +19,13 @@ Checks, per upstream module:
 * every model field is readable off a constructed instance, whenever the class
   can be built from synthesised values for its required fields;
 * a field holding another model reads back as that model, not as a plain
-  mapping — a host that reaches through one would otherwise get a ``dict``.
+  mapping — a host that reaches through one would otherwise get a ``dict``;
+* every name a module declares is named in that module's ``__all__``, so a
+  consumer importing it is told the same thing the reference tells it;
+* every class upstream writes in Python can be subclassed on the wheel, and a
+  subclass of a frozen model still refuses assignment the way its base does —
+  an extension type is not a base and holds no ``__dict__`` unless it says so,
+  so neither follows from the class merely existing.
 
 Exit code is non-zero when anything is missing, so this can gate a build.
 """
@@ -221,6 +227,82 @@ def _build_nested(cls: type, depth: int = 0) -> object:
         raise LookupError(cls.__name__) from exc
 
 
+# The bases upstream writes for an enumeration. Python refuses to extend an
+# enumeration that has members, so the wheel has to refuse too; every other
+# class upstream writes is an ordinary Python class and can be extended.
+ENUM_BASES = ("StrEnum", "IntEnum", "Enum", "IntFlag", "Flag")
+
+
+def _subclass_of(cls: type) -> type:
+    """Derive from a class the way a consumer's ``class Sub(Base):`` does."""
+    meta = type(cls)
+    name = f"_Sub{cls.__name__}"
+    namespace = meta.__prepare__(name, (cls,)) if hasattr(meta, "__prepare__") else {}
+    return meta(name, (cls,), namespace)  # type: ignore[call-overload]
+
+
+def _check_subclassing(qual: str, cls: object, bases: list[str]) -> list[str]:
+    """A class upstream writes in Python is a base; the wheel's has to be one."""
+    if not isinstance(cls, type):
+        return []
+    enum = any(base.split(".")[-1] in ENUM_BASES for base in bases)
+    try:
+        _subclass_of(cls)
+    except Exception as exc:
+        if enum:
+            return []
+        return [f"{qual} cannot be subclassed: {exc}"]
+    if enum:
+        return [f"{qual} can be extended; an enumeration with members cannot"]
+    return []
+
+
+def _check_frozen_subclass(qual: str, cls: type, kwargs: dict) -> list[str]:
+    """A subclass of a frozen model refuses assignment the way its base does."""
+    try:
+        base = cls(**kwargs)
+    except Exception:
+        return []
+    field = next(iter(kwargs), None)
+    if field is None:
+        return []
+    try:
+        setattr(base, field, kwargs[field])
+    except Exception as exc:
+        refused = type(exc)
+    else:
+        return []  # the base takes an assignment; a subclass may too
+    try:
+        sub = _subclass_of(cls)(**kwargs)
+    except Exception:
+        return []
+    try:
+        setattr(sub, field, kwargs[field])
+    except Exception as exc:
+        if not isinstance(exc, refused):
+            return [
+                f"{qual} subclass refuses assignment with {type(exc).__name__}, "
+                f"the base with {refused.__name__}"
+            ]
+        return []
+    return [f"{qual} subclass takes an assignment its base refuses"]
+
+
+def _check_all(modname: str, wheel_mod: object, declared: list[str]) -> list[str]:
+    """Every name the module declares is named in its ``__all__``.
+
+    The reference declares its names in the module a consumer imports them
+    from, so an import of one works whether or not ``__all__`` mentions it.
+    Here the same name is imported from the extension and bound again, which a
+    checker reads as a private binding unless the module says otherwise.
+    """
+    exported = getattr(wheel_mod, "__all__", None)
+    if exported is None:
+        return [f"{modname} declares no __all__"]
+    missing = [name for name in declared if name not in exported]
+    return [f"{modname}.{name} is not in __all__" for name in sorted(missing)]
+
+
 def _check_model_instance(qual: str, cls: object, node: ast.ClassDef, module: object) -> list[str]:
     """Construct the model from synthesised values and read every field back."""
     fields = _model_fields(node)
@@ -233,7 +315,7 @@ def _check_model_instance(qual: str, cls: object, node: ast.ClassDef, module: ob
         instance = cls(**kwargs)  # type: ignore[operator]
     except Exception:
         return []  # constructor refused our guess; the field probe is inconclusive
-    problems = []
+    problems = _check_frozen_subclass(qual, cls, kwargs)  # type: ignore[arg-type]
     for name, _annotation, _has_default in fields:
         if not hasattr(instance, name):
             problems.append(f"{qual}.{name} (field) not readable on an instance")
@@ -302,11 +384,16 @@ def main() -> int:
         checked += 1
         tree = ast.parse(path.read_text())
 
-        for name, (kind, _bases) in _public_module_names(path).items():
+        declared = _public_module_names(path)
+        for name, (kind, _bases) in declared.items():
             if f"{modname}.{name}" in ALLOWED_ABSENT:
                 continue
             if not hasattr(wheel_mod, name):
                 problems.append(f"{modname}.{name} ({kind}) missing from the wheel")
+        problems.extend(_check_all(modname, wheel_mod, [
+            name for name in declared
+            if f"{modname}.{name}" not in ALLOWED_ABSENT
+        ]))
 
         for node in tree.body:
             if not isinstance(node, ast.ClassDef):
@@ -316,6 +403,7 @@ def main() -> int:
             if cls is None:
                 continue
             qual = f"{modname}.{node.name}"
+            problems.extend(_check_subclassing(qual, cls, bases))
             if any("StrEnum" in b for b in bases):
                 problems.extend(_check_enum(qual, cls, _enum_member_names(node)))
                 continue

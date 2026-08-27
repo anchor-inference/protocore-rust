@@ -16,7 +16,7 @@ macro_rules! frozen_py_model {
         $ty:ty,
         interned = [$(($field:literal, $enum_module:literal, $enum_class:literal)),* $(,)?]
     ) => {
-        #[pyclass(frozen, name = $pyname, module = $module)]
+        #[pyclass(frozen, subclass, name = $pyname, module = $module)]
         #[derive(Clone)]
         struct $pystruct {
             inner: $ty,

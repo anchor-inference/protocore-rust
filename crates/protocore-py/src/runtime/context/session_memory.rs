@@ -43,6 +43,7 @@ fn memory_value(obj: &Bound<'_, PyAny>) -> PyResult<SessionMemory> {
 
 /// Structured file registry built only from parsed tool-call arguments.
 #[pyclass(
+    subclass,
     name = "ArtifactLedger",
     module = "protocore.runtime.context.session_memory"
 )]
@@ -125,6 +126,7 @@ impl PyArtifactLedger {
 
 /// The durable, per-session structured memory carried across runs.
 #[pyclass(
+    subclass,
     name = "SessionMemory",
     module = "protocore.runtime.context.session_memory"
 )]
@@ -252,7 +254,7 @@ impl PySessionMemory {
 }
 
 /// Outcome of a pure [`fold_run`] — assembly only.
-#[pyclass(name = "FoldResult", module = "protocore.runtime.context.session_memory")]
+#[pyclass(subclass, name = "FoldResult", module = "protocore.runtime.context.session_memory")]
 pub(crate) struct PyFoldResult {
     inner: FoldResult,
 }

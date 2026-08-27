@@ -30,8 +30,8 @@ SequenceLike = list[QueuedPrompt]
 __all__ = [
     "QueueKind",
     "QueueMode",
-    "SequenceLike",
     "QueuedPrompt",
+    "SequenceLike",
     "enqueue",
     "lease_key",
     "new_queued_prompt",

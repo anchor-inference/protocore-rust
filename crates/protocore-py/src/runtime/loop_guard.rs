@@ -24,7 +24,7 @@ fn frozen_instance_error(py: Python<'_>, name: &str) -> PyErr {
 }
 
 /// One firing of the loop guard.
-#[pyclass(frozen, name = "LoopGuardHit", module = "protocore.runtime.loop_guard")]
+#[pyclass(frozen, subclass, name = "LoopGuardHit", module = "protocore.runtime.loop_guard")]
 #[derive(Clone)]
 pub(crate) struct PyLoopGuardHit {
     inner: LoopGuardHit,

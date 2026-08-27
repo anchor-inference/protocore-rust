@@ -363,6 +363,9 @@ python3 export/scripts/gen_runtime_constants.py --write
 # regenerate what every other model declares, and the schema of each
 python3 export/scripts/gen_model_meta.py --write
 
+# regenerate the stubs beside the extension, from the same declarations
+python3 export/scripts/gen_native_stubs.py --write
+
 # show unabsorbed community commits, classified
 python3 export/scripts/upstream_status.py
 

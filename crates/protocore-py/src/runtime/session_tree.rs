@@ -20,7 +20,7 @@ use crate::contracts::runtime_constants::snapshot_from_py;
 /// serialised picture of them: a branch's history holds the very messages the
 /// source held, and a caller amends the record in place the way the reference
 /// does when a fork becomes a clone.
-#[pyclass(name = "SessionBranch", module = "protocore.runtime.session_tree")]
+#[pyclass(subclass, name = "SessionBranch", module = "protocore.runtime.session_tree")]
 pub(crate) struct PySessionBranch {
     #[pyo3(get, set)]
     session_id: Py<PyAny>,

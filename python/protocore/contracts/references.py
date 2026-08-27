@@ -24,4 +24,15 @@ from protocore._native.contracts.references import (
 # A percent escape, compiled on both sides from the same text.
 _PERCENT_ESCAPE_RE: Final[re.Pattern[str]] = re.compile(_PERCENT_ESCAPE_PATTERN_SOURCE)
 
-__all__ = ["SUBLOCATOR_RE", "normalize_ref"]
+__all__ = [
+    "SUBLOCATOR_RE",
+    "_PERCENT_ESCAPE_RE",
+    "_QUOTE_CHARS",
+    "_UNRESERVED",
+    "_decode_unreserved_escape",
+    "_percent_decode_unreserved",
+    "_remove_dot_segments",
+    "_strip_enclosing_quotes",
+    "_strip_final_extension",
+    "normalize_ref",
+]

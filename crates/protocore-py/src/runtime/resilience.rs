@@ -252,6 +252,7 @@ fn deadline_finalization_reserve_ok(
 /// The resolved knobs a policy decides with.
 #[pyclass(
     frozen,
+    subclass,
     name = "_PolicyParams",
     module = "protocore.runtime.resilience"
 )]

@@ -37,7 +37,7 @@ fn intern_action(py: Python<'_>, inner: ResilienceAction) -> PyResult<Py<PyAny>>
     facade_enum_member(py, "ResilienceAction", inner.as_str())
 }
 
-#[pyclass(name = "ResilienceDecision", module = "protocore.contracts.resilience")]
+#[pyclass(subclass, name = "ResilienceDecision", module = "protocore.contracts.resilience")]
 #[derive(Clone)]
 struct PyResilienceDecision {
     inner: ResilienceDecision,
@@ -134,7 +134,7 @@ impl PyResilienceDecision {
     }
 }
 
-#[pyclass(name = "RetryBudgetState", module = "protocore.contracts.resilience")]
+#[pyclass(subclass, name = "RetryBudgetState", module = "protocore.contracts.resilience")]
 #[derive(Clone)]
 struct PyRetryBudgetState {
     inner: RetryBudgetState,
@@ -303,7 +303,7 @@ pub(crate) fn wrap_decision(
     Ok(Py::new(py, PyResilienceDecision { inner, given: GivenFields::unrecorded() })?.into_any())
 }
 
-#[pyclass(name = "TransportCallSpec", module = "protocore.contracts.resilience")]
+#[pyclass(subclass, name = "TransportCallSpec", module = "protocore.contracts.resilience")]
 #[derive(Clone)]
 struct PyTransportCallSpec {
     inner: TransportCallSpec,

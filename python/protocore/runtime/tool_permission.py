@@ -89,6 +89,10 @@ __all__ = [
     "SIDE_EFFECT_SANDBOX",
     "SIDE_EFFECT_STATE_ONLY",
     "SIDE_EFFECT_WORKSPACE",
+    "_DEFAULT_SIDE_EFFECT_MAP",
+    "_HELPERS_METADATA_KEY",
+    "_SHELL_COMMAND_ARG_ALIASES",
+    "_WORKSPACE_PATH_ARG_ALIASES",
     "HttpDnsAllowlistPolicy",
     "IToolSafetyPolicy",
     "PermissionStage",
@@ -97,4 +101,6 @@ __all__ = [
     "ToolPermissionGate",
     "ToolPermissionOutcome",
     "WorkspacePathPolicy",
+    "_logger",
+    "_session_grant_covers",
 ]

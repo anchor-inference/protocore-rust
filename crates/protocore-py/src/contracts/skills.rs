@@ -65,7 +65,7 @@ fn wrap_types_manifest(py: Python<'_>, inner: &SkillManifest) -> PyResult<Py<PyA
         .unbind())
 }
 
-#[pyclass(name = "SkillIndexEntry", module = "protocore.contracts.skills")]
+#[pyclass(subclass, name = "SkillIndexEntry", module = "protocore.contracts.skills")]
 #[derive(Clone)]
 struct PySkillIndexEntry {
     inner: SkillIndexEntry,
@@ -134,7 +134,7 @@ impl PySkillIndexEntry {
     }
 }
 
-#[pyclass(name = "SkillBundle", module = "protocore.contracts.skills")]
+#[pyclass(subclass, name = "SkillBundle", module = "protocore.contracts.skills")]
 #[derive(Clone)]
 struct PySkillBundle {
     inner: SkillBundle,
@@ -221,7 +221,7 @@ impl PySkillBundle {
     }
 }
 
-#[pyclass(name = "SkillUpsertInput", module = "protocore.contracts.skills")]
+#[pyclass(subclass, name = "SkillUpsertInput", module = "protocore.contracts.skills")]
 #[derive(Clone)]
 struct PySkillUpsertInput {
     inner: SkillUpsertInput,
@@ -303,7 +303,7 @@ impl PySkillUpsertInput {
     }
 }
 
-#[pyclass(name = "SkillFileRef", module = "protocore.contracts.skills")]
+#[pyclass(subclass, name = "SkillFileRef", module = "protocore.contracts.skills")]
 #[derive(Clone)]
 struct PySkillFileRef {
     inner: SkillFileRef,

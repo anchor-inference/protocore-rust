@@ -28,6 +28,7 @@ fn frozen_instance_error(py: Python<'_>, name: &str) -> PyErr {
 /// A band's state as it is written down and read back.
 #[pyclass(
     frozen,
+    subclass,
     name = "AdaptiveBandSnapshot",
     module = "protocore.runtime.adaptive_safety_band"
 )]
@@ -134,6 +135,7 @@ impl PyAdaptiveBandSnapshot {
 /// The store a band uses when nothing else is wired up: bands live in-process.
 #[pyclass(
     frozen,
+    subclass,
     name = "NullAdaptiveBandStore",
     module = "protocore.runtime.adaptive_safety_band"
 )]
@@ -164,6 +166,7 @@ impl PyNullAdaptiveBandStore {
 /// worst linear in the observation history, so contention is negligible.
 #[pyclass(
     frozen,
+    subclass,
     dict,
     name = "AdaptiveSafetyBand",
     module = "protocore.runtime.adaptive_safety_band"

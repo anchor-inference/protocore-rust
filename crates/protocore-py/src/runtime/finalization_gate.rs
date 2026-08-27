@@ -28,6 +28,7 @@ fn frozen_instance_error(py: Python<'_>, name: &str) -> PyErr {
 /// The stat shape the gate needs, and no more.
 #[pyclass(
     frozen,
+    subclass,
     name = "WorkspaceStatResult",
     module = "protocore.runtime.finalization_gate"
 )]
@@ -110,6 +111,7 @@ impl PyWorkspaceStatResult {
 /// How the leader's final turn should frame its answer.
 #[pyclass(
     frozen,
+    subclass,
     name = "FinalizationDecision",
     module = "protocore.runtime.finalization_gate"
 )]

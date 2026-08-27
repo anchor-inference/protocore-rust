@@ -105,4 +105,10 @@ def tool(
     return _wrap
 
 
-__all__ = ["tool"]
+__all__ = [
+    "P",
+    "R",
+    "ToolFunc",
+    "_build_schema",
+    "tool",
+]

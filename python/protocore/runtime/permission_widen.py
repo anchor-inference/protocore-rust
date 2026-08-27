@@ -25,6 +25,8 @@ _METACHAR = re.compile(r"[|&;<>`$(){}]|&&|\|\|")
 _ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*= ")
 
 __all__ = [
+    "_ENV_ASSIGN",
+    "_METACHAR",
     "CommandGrant",
     "GrantKind",
     "apply_widen",

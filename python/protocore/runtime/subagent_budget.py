@@ -10,4 +10,8 @@ from protocore._native.runtime.subagent_budget import (
     SubagentTreePermit,
 )
 
-__all__ = ["SubagentTreeBudget", "SubagentTreePermit"]
+__all__ = [
+    "_UNLIMITED_TREE_CAP",
+    "SubagentTreeBudget",
+    "SubagentTreePermit",
+]

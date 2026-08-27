@@ -268,9 +268,37 @@ pass:
 ## 5. mypy and `py.typed`
 
 Community is `py.typed` and mypy-strict for the package. The facade
-ships `py.typed` plus stubs that match the public signatures. Hosts that
-type-check against community today should type-check against this wheel
-without adding `type: ignore` on the load-bearing surface.
+ships `py.typed`, and beside every extension module a stub written from
+the declaration the reference makes for the same name: the same bases,
+the same fields, the same signatures, the same defaults.
+
+```bash
+python3 export/scripts/gen_native_stubs.py --write   # 92 stubs
+python3 export/scripts/gen_native_stubs.py --check   # stale or unreadable -> non-zero
+```
+
+Nothing in a stub is invented. Each name the facade takes out of
+`protocore._native` is declared upstream in ordinary Python, and the stub
+carries that declaration; the handful of names that are the extension's
+own — the text a facade compiles into a pattern, a table it reads — have
+their shape read off the object. Because the models keep `BaseModel` as
+their base, a checker synthesises the same constructor the reference
+gives it, field for field.
+
+What that buys: the same file run under both interpreters with
+`mypy --strict` reports the same thing, character for character. Without
+the stubs it did not — a `model_dump` came back as `Any` and three
+returns in a fifty-line consumer were errors the reference never raised.
+
+A facade module also names every upstream declaration in its `__all__`.
+The reference declares those names in the module a consumer imports them
+from, so an import of one works there whether or not `__all__` mentions
+it; here the same name is imported from the extension and bound again,
+which a checker reads as a private binding unless the module says
+otherwise. See §6 for what that changes.
+
+Names a class writes with a leading underscore are not in the stubs,
+because the extension types do not carry them — also §6.
 
 Implementation types behind `_native` are not part of that surface.
 
@@ -297,6 +325,28 @@ several are reachable from a test.
 - A pattern anchored with `$` matches at the end of the text here, where the
   reference also matches just before a trailing newline. Reachable only through
   a hook matcher whose `$regex` is tested against a tool name ending in one.
+- A field holding a model hands back an equal value, not the same object:
+  `engine.config.rc is engine.config.rc` is false here and true on the reference,
+  which keeps the instance it was handed. The value compares equal, dumps
+  identically and reads the same; only the identity differs. Reachable from a
+  caller that compares with `is`.
+- A `@field_serializer` declared on a subclass of a model does not run. The
+  class can be derived from and the instance behaves as its base does, but the
+  dump is written from the native value and does not read pydantic's decorators,
+  so a subclass that respells a field serialises the way its base does. Making
+  it run would mean handing every model's `model_dump` the instance it is called
+  on and collecting pydantic's descriptors from the class.
+- A module's `__all__` names every name the module declares, where the
+  reference's own `__all__` names a subset of them. `from protocore.contracts.types
+  import *` therefore binds names the reference's star-import leaves out; importing
+  any one of them by name behaves the same on both, which is what a checker and a
+  host actually do.
+- 67 of the 113 names an upstream class writes with a leading underscore are absent
+  here: 38 validators and 4 serializers, whose work is done in the constructor;
+  4 attributes and 21 methods whose work is done in Rust. `check_surface.py` reads
+  a class's public members and does not read these, so a green run does not speak
+  for them. Reachable from a test that reaches into a class, not from the
+  documented surface.
 - `protocore.__version__` is the reference's own string, character for
   character. The reference's module-level version and its distribution metadata
   do not agree with each other, and a host reading a version off `import

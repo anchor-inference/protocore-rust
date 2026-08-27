@@ -12,4 +12,8 @@ from __future__ import annotations
 from protocore._native.runtime.events.envelope import TurnEvent, _utcnow_ms
 from protocore.runtime.events.types import EventType
 
-__all__ = ["EventType", "TurnEvent"]
+__all__ = [
+    "EventType",
+    "TurnEvent",
+    "_utcnow_ms",
+]

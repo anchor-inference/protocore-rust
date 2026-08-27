@@ -35,7 +35,7 @@ fn ve(py: Python<'_>, title: &str, msg: impl ToString) -> PyErr {
 /// different tool as far as a provider is concerned.
 macro_rules! memory_input {
     ($pystruct:ident, $pyname:literal, $ty:ty, $schema:path, { $($field:ident : $kind:tt),* $(,)? }) => {
-        #[pyclass(frozen, name = $pyname, module = "protocore.tools.memory")]
+        #[pyclass(frozen, subclass, name = $pyname, module = "protocore.tools.memory")]
         #[derive(Clone)]
         pub(crate) struct $pystruct {
             inner: $ty,

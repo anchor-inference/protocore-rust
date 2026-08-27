@@ -115,4 +115,5 @@ __all__ = [
     "AskUserPauseRequested",
     "AskUserQuestion",
     "AskUserTool",
+    "_inline_json_schema",
 ]

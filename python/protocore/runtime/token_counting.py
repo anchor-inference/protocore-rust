@@ -38,6 +38,10 @@ class LanguageProfile(StrEnum):
 
 
 __all__ = [
+    "_CJK_RE",
+    "_CYRILLIC_JSON_ESCAPE_RE",
+    "_CYRILLIC_RE",
+    "_JSON_STRUCT_CHARS",
     "LanguageProfile",
     "chars_per_token",
     "detect_profile",

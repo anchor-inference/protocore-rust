@@ -30,7 +30,7 @@ frozen_py_model!(
 // Hand-written rather than macro-generated: the generic wrapper answers every
 // attribute out of the dumped form, which would hand `message` back as a plain
 // mapping instead of the model a caller is entitled to reach through.
-#[pyclass(frozen, name = "LLMResponse", module = "protocore.contracts.llm")]
+#[pyclass(frozen, subclass, name = "LLMResponse", module = "protocore.contracts.llm")]
 #[derive(Clone)]
 pub(crate) struct PyLLMResponse {
     pub(crate) inner: LLMResponse,
@@ -121,7 +121,7 @@ frozen_py_model!(PyCacheBreakpoint, "CacheBreakpoint", "protocore.contracts.llm"
 /// caller compares one of these by value — a request's context is asserted
 /// against the context that was handed in — and because a request has to give
 /// this back as itself, not as a plain mapping.
-#[pyclass(frozen, name = "LLMObservabilityContext", module = "protocore.contracts.llm")]
+#[pyclass(frozen, subclass, name = "LLMObservabilityContext", module = "protocore.contracts.llm")]
 #[derive(Clone)]
 pub(crate) struct PyLLMObservabilityContext {
     pub(crate) inner: LLMObservabilityContext,
@@ -210,7 +210,7 @@ pub(crate) fn observability_from_py(
 /// Hand-written for the same reason as the context above — the collections it
 /// carries are read back as the native conversation types, not as mappings, so
 /// a caller can estimate a prompt from a recorded request.
-#[pyclass(frozen, name = "LLMRequest", module = "protocore.contracts.llm")]
+#[pyclass(frozen, subclass, name = "LLMRequest", module = "protocore.contracts.llm")]
 #[derive(Clone)]
 pub(crate) struct PyLLMRequest {
     pub(crate) inner: LLMRequest,

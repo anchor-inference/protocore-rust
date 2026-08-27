@@ -34,6 +34,7 @@ use crate::runtime::context::compaction::{
 /// and the (possibly compacted) history.
 #[pyclass(
     frozen,
+    subclass,
     name = "ContextBundle",
     module = "protocore.runtime.context.manager"
 )]
@@ -153,6 +154,7 @@ fn estimate_history_tokens_py(history: Bound<'_, PyAny>, rc: Bound<'_, PyAny>) -
 #[pyclass(
     dict,
     frozen,
+    subclass,
     name = "ContextManager",
     module = "protocore.runtime.context.manager"
 )]

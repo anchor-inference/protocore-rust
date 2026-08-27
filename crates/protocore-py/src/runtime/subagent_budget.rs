@@ -20,6 +20,7 @@ use crate::coroutine::{NativeCoroutine, Settled, await_py, shared};
 /// all, so every transition is bookkeeping and the bound never blocks.
 #[pyclass(
     frozen,
+    subclass,
     name = "SubagentTreeBudget",
     module = "protocore.runtime.subagent_budget"
 )]
@@ -107,6 +108,7 @@ impl PySubagentTreeBudget {
 /// keeping the flag readable from the driver.
 #[pyclass(
     frozen,
+    subclass,
     name = "SubagentTreePermit",
     module = "protocore.runtime.subagent_budget"
 )]
