@@ -9,19 +9,38 @@
 //! so this module is not yet the whole of what a facade would need to
 //! re-export.
 
+use std::collections::HashSet;
+
 use indexmap::IndexMap;
 use pyo3::prelude::*;
-use pyo3::types::{PyFrozenSet, PyList, PyModule, PyTuple};
-use serde_json::Value;
+use pyo3::types::{PyDict, PyFrozenSet, PyList, PyModule, PyTuple};
+use serde_json::{Map, Value};
 
 use protocore::contracts::llm::ProviderDeltaKind;
-use protocore::contracts::types::BlockVisibility;
+use protocore::contracts::runtime_constants::RuntimeConstants;
+use protocore::contracts::types::{
+    BlockVisibility, ContentBlock, Message, MessageRole, SYNTHETIC_RECOVERY_METADATA_KEY,
+    SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR, TERMINAL_TOOL_METADATA_KEY,
+};
+use protocore::runtime::events::{EventType, TurnEvent};
 use protocore::runtime::query as loop_decisions;
 
 use crate::compat::{facade_member, py_to_value, register_submodule};
 use crate::contracts::runtime_constants::snapshot_from_py;
 use crate::contracts::types::{message_from_py, message_to_py};
 use crate::runtime::context::compaction::messages_from_py;
+use crate::runtime::events::envelope::turn_event_to_py;
+
+/// The logger name the reference's own diagnostics carry.
+const LOGGER_NAME: &str = "protocore.runtime.query";
+
+/// Write one already-formatted diagnostic through the host's own logging.
+fn warn(py: Python<'_>, message: &str) -> PyResult<()> {
+    py.import("protocore.logging_utils")?
+        .call_method1("get_logger", (LOGGER_NAME,))?
+        .call_method1("warning", (message,))?;
+    Ok(())
+}
 
 /// Read a call's arguments as data, whichever way the caller carries them.
 fn arguments_of(tool_call: &Bound<'_, PyAny>) -> PyResult<IndexMap<String, Value>> {
@@ -528,6 +547,608 @@ fn hook_matchers_could_match_tool_py(
     Ok(loop_decisions::hook_matchers_could_match_tool(&read, tool_name))
 }
 
+// ---------------------------------------------------------------------------
+// reading the engine
+// ---------------------------------------------------------------------------
+//
+// Everything below reads the engine through its attributes rather than off the
+// native class, so a focused fixture standing in for one works the way the
+// reference lets it.
+
+fn cfg<'py>(engine: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    engine.getattr("config")
+}
+
+fn rc_of<'py>(engine: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    cfg(engine)?.getattr("rc")
+}
+
+fn rc_snapshot(engine: &Bound<'_, PyAny>) -> PyResult<RuntimeConstants> {
+    snapshot_from_py(&rc_of(engine)?)
+}
+
+fn run_id_of(engine: &Bound<'_, PyAny>) -> PyResult<String> {
+    cfg(engine)?.getattr("run_id")?.extract()
+}
+
+fn turn_id_of(engine: &Bound<'_, PyAny>) -> PyResult<String> {
+    engine.call_method0("turn_id")?.extract()
+}
+
+fn expected_terminal_tool(engine: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
+    Ok(cfg(engine)?
+        .getattr("expected_terminal_tool")?
+        .extract::<Option<String>>()?
+        .filter(|name| !name.is_empty()))
+}
+
+fn state_value(engine: &Bound<'_, PyAny>) -> PyResult<String> {
+    let state = engine.getattr("state")?;
+    match state.getattr("value").and_then(|v| v.extract::<String>()) {
+        Ok(text) => Ok(text),
+        Err(_) => state.str()?.extract(),
+    }
+}
+
+fn history_messages(engine: &Bound<'_, PyAny>) -> PyResult<Vec<Message>> {
+    messages_from_py(&engine.getattr("history")?)
+}
+
+/// The per-run helper bag, when it is the mutable mapping a host composed.
+fn helper_bag<'py>(engine: &Bound<'py, PyAny>) -> Option<Bound<'py, PyDict>> {
+    engine
+        .getattr("_helpers")
+        .ok()
+        .and_then(|value| value.cast_into::<PyDict>().ok())
+}
+
+/// Build one envelope with the run's id already on it.
+fn event(
+    py: Python<'_>,
+    kind: EventType,
+    run_id: &str,
+    payload: Map<String, Value>,
+) -> PyResult<Py<PyAny>> {
+    turn_event_to_py(py, TurnEvent::new(kind, run_id, payload))
+}
+
+/// A payload built from pairs, in the order the reference writes them.
+fn payload(pairs: Vec<(&str, Value)>) -> Map<String, Value> {
+    pairs
+        .into_iter()
+        .map(|(key, value)| (key.to_string(), value))
+        .collect()
+}
+
+/// The value of a phase, whichever spelling the caller holds it as.
+fn loop_state(py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
+    facade_member(py, "protocore.runtime.loop_state", "LoopState", name)
+}
+
+// ---------------------------------------------------------------------------
+// the wind-down
+// ---------------------------------------------------------------------------
+
+/// Begin the run wind-down for `cause`. The ONE entry point.
+///
+/// Returns the events the caller must forward, or none when the wind-down does
+/// not apply — it is off, or it is already running. Nothing is the caller's
+/// signal to take its own terminal path, which is exactly what a second bound
+/// reached DURING the wind-down should do: the run was already told to stop and
+/// is now out of the turns it was given to do it.
+///
+/// Every bound routes here. Before, each ended somewhere different: one
+/// appended a paragraph of advice to a tool result and let the agent keep
+/// working, one nudged then forged an answer, one granted a best-effort turn,
+/// one just stopped. What the caller does after this returns is mechanical and
+/// the same everywhere: grant the wind-down its turns, persist, rebuild the
+/// context so the next stream sees the narrowed surface, and continue.
+#[pyfunction]
+#[pyo3(name = "_enter_soft_stop")]
+#[pyo3(signature = (engine, *, cause))]
+fn enter_soft_stop(py: Python<'_>, engine: Bound<'_, PyAny>, cause: &str) -> PyResult<Py<PyAny>> {
+    let soft_stop = py.import("protocore.runtime.soft_stop")?;
+    let out = PyList::empty(py);
+    if !soft_stop
+        .call_method1("is_enabled", (&engine,))?
+        .is_truthy()?
+    {
+        return Ok(out.into_any().unbind());
+    }
+    if soft_stop.call_method1("is_armed", (&engine,))?.is_truthy()? {
+        return Ok(out.into_any().unbind());
+    }
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("cause_name", cause)?;
+    let events = soft_stop.call_method("enter", (&engine,), Some(&kwargs))?;
+    for item in events.try_iter()? {
+        out.append(item?)?;
+    }
+    if !out.is_empty() {
+        // The terminal-only guard shares this latch with the voluntary-finish
+        // contract repair: it is what makes a blocked non-terminal dispatch
+        // answer with an instruction to finalise rather than a bare denial.
+        engine.setattr("_terminal_only_active", true)?;
+    }
+    Ok(out.into_any().unbind())
+}
+
+/// Turns the wind-down gets, counted from where the run actually is.
+#[pyfunction]
+#[pyo3(name = "_soft_stop_turn_budget")]
+fn soft_stop_turn_budget(engine: Bound<'_, PyAny>, assistant_message_idx: i64) -> PyResult<i64> {
+    Ok(assistant_message_idx + rc_snapshot(&engine)?.soft_stop_max_turns)
+}
+
+/// Whether this run has dispatched its whole cumulative tool-call budget.
+///
+/// Counted off the ledger's ordinal, which advances once per dispatched call in
+/// transcript order on both the serial and the parallel path, and is persisted
+/// — so a run re-driven on another host does not get a fresh budget. A leader
+/// and each subagent run in separate engines with separate ledgers, so a
+/// subagent's own calls are its own.
+#[pyfunction]
+#[pyo3(name = "_tool_call_budget_reached")]
+fn tool_call_budget_reached(engine: Bound<'_, PyAny>) -> PyResult<bool> {
+    let rc = rc_snapshot(&engine)?;
+    let delegated = !cfg(&engine)?.getattr("parent_run_id")?.is_none();
+    let cap = if delegated {
+        rc.subagent_tool_call_soft_cap
+    } else {
+        rc.leader_tool_call_soft_cap
+    };
+    if cap <= 0 {
+        return Ok(false);
+    }
+    let seq: i64 = engine.getattr("_tool_call_ledger_seq")?.extract()?;
+    Ok(seq >= cap)
+}
+
+// ---------------------------------------------------------------------------
+// the envelopes a turn emits about itself
+// ---------------------------------------------------------------------------
+
+/// Build one phase-change envelope.
+///
+/// The caller passes both ends explicitly, so the payload is accurate however
+/// the transition is ordered against the emission. Reading the engine's own
+/// phase here would make the "from" self-referential once the transition had
+/// already been applied.
+#[pyfunction]
+#[pyo3(name = "_emit_state_change")]
+#[pyo3(signature = (engine, from_state, to_state, *, reason))]
+fn emit_state_change(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    from_state: Bound<'_, PyAny>,
+    to_state: Bound<'_, PyAny>,
+    reason: &str,
+) -> PyResult<Py<PyAny>> {
+    let read = |value: &Bound<'_, PyAny>| -> PyResult<String> {
+        match value.getattr("value").and_then(|v| v.extract::<String>()) {
+            Ok(text) => Ok(text),
+            Err(_) => value.str()?.extract(),
+        }
+    };
+    event(
+        py,
+        EventType::StateChanged,
+        &run_id_of(&engine)?,
+        payload(vec![
+            ("from", Value::from(read(&from_state)?)),
+            ("to", Value::from(read(&to_state)?)),
+            ("reason", Value::from(reason)),
+        ]),
+    )
+}
+
+/// The one settle envelope a run emits, if it has not emitted one yet.
+#[pyfunction]
+#[pyo3(name = "_maybe_run_settled_event")]
+fn maybe_run_settled_event(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    if !rc_snapshot(&engine)?.run_settled_enabled
+        || engine.getattr("_run_settled_emitted")?.is_truthy()?
+    {
+        return Ok(py.None());
+    }
+    let phase = state_value(&engine)?;
+    if phase == "compacting" {
+        return Ok(py.None());
+    }
+    engine.setattr("_run_settled_emitted", true)?;
+    let ledger = py_to_value(&engine.getattr("tool_call_ledger")?)?;
+    event(
+        py,
+        EventType::RunSettled,
+        &run_id_of(&engine)?,
+        payload(vec![
+            ("turn_id", Value::from(turn_id_of(&engine)?)),
+            ("phase_was", Value::from(phase)),
+            ("will_continue", Value::Bool(false)),
+            // The two facts about the run neither the status nor the stop
+            // reason carries: was the reader answered, and what did the run
+            // actually call. Both ride the settle event because it fires once
+            // per run, unlike the stop envelope, which fires per round.
+            (
+                "has_final_answer",
+                Value::Bool(engine.getattr("has_final_answer")?.is_truthy()?),
+            ),
+            ("tool_calls", ledger),
+            (
+                "tool_calls_truncated",
+                Value::Bool(engine.getattr("tool_call_ledger_truncated")?.is_truthy()?),
+            ),
+        ]),
+    )
+}
+
+/// The token block a stop envelope carries.
+///
+/// Includes the cache split, so a reader downstream can compute a hit rate
+/// without going back to the run's own state for it.
+#[pyfunction]
+#[pyo3(name = "_tokens_used_payload")]
+fn tokens_used_payload(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let usage = engine.getattr("total_usage")?;
+    let out = PyDict::new(py);
+    out.set_item("input", usage.getattr("this_turn_input")?)?;
+    out.set_item("output", usage.getattr("this_turn_output")?)?;
+    out.set_item("total", usage.call_method0("this_turn_total")?)?;
+    out.set_item("cache_read", usage.getattr("this_turn_cache_read")?)?;
+    out.set_item("cache_creation", usage.getattr("this_turn_cache_creation")?)?;
+    Ok(out.into_any().unbind())
+}
+
+/// The observability envelope one provider call carries.
+#[pyfunction]
+#[pyo3(name = "_observability_context")]
+#[pyo3(signature = (engine, *, call_purpose, call_category))]
+fn observability_context(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    call_purpose: &str,
+    call_category: &str,
+) -> PyResult<Py<PyAny>> {
+    let config = cfg(&engine)?;
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("tenant_id", config.getattr("tenant_id")?)?;
+    kwargs.set_item("run_id", config.getattr("run_id")?)?;
+    kwargs.set_item("parent_run_id", config.getattr("parent_run_id")?)?;
+    kwargs.set_item("session_id", config.getattr("session_id")?)?;
+    kwargs.set_item("agent_id", config.getattr("subagent_id")?)?;
+    kwargs.set_item("call_purpose", call_purpose)?;
+    kwargs.set_item("call_category", call_category)?;
+    Ok(py
+        .import("protocore.contracts.llm")?
+        .getattr("LLMObservabilityContext")?
+        .call((), Some(&kwargs))?
+        .unbind())
+}
+
+/// Which category of call this engine's own provider calls belong to.
+#[pyfunction]
+#[pyo3(name = "_provider_call_category")]
+fn provider_call_category(engine: Bound<'_, PyAny>) -> PyResult<&'static str> {
+    if cfg(&engine)?.getattr("parent_run_id")?.is_none() {
+        return Ok("agent_call");
+    }
+    Ok("subagent_call")
+}
+
+/// Pin a result the call asked to keep.
+#[pyfunction]
+#[pyo3(name = "_pin_keep_flag")]
+fn pin_keep_flag(engine: Bound<'_, PyAny>, tool_call: Bound<'_, PyAny>) -> PyResult<()> {
+    let arguments = tool_call.getattr("arguments")?;
+    if let Value::Object(map) = py_to_value(&arguments)?
+        && map.get("keep") == Some(&Value::Bool(true))
+    {
+        engine.call_method1("pin_tool_result", (tool_call.getattr("id")?,))?;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// the terminal tool
+// ---------------------------------------------------------------------------
+
+/// The terminal tool this engine declares, if it declares one.
+#[pyfunction]
+#[pyo3(name = "_resolved_terminal_tool_name")]
+fn resolved_terminal_tool_name(engine: Bound<'_, PyAny>) -> PyResult<Option<String>> {
+    expected_terminal_tool(&engine)
+}
+
+/// Whether a non-terminal dispatch must now be refused.
+///
+/// Armed by the wind-down and by nothing else. The narrowed surface already
+/// means a withdrawn tool is neither advertised nor admitted, so this is not
+/// what stops the call — it is what the model reads when it tries one anyway,
+/// off a stale schema in its own context.
+#[pyfunction]
+#[pyo3(name = "_terminal_only_enforced")]
+fn terminal_only_enforced(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<bool> {
+    py.import("protocore.runtime.soft_stop")?
+        .call_method1("tools_withdrawn", (&engine,))?
+        .is_truthy()
+}
+
+/// Whether this call is refused because the run is finalising.
+///
+/// True only when the wind-down has withdrawn the tools, the latch the turn
+/// flipped is set, a terminal tool actually resolves — with none there is
+/// nothing to force, so the guard never blocks — no successful terminal result
+/// is in the transcript yet, and the call is not that terminal tool.
+#[pyfunction]
+#[pyo3(name = "_terminal_only_blocks")]
+fn terminal_only_blocks(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    tool_call: Bound<'_, PyAny>,
+) -> PyResult<bool> {
+    if !terminal_only_enforced(py, engine.clone())? {
+        return Ok(false);
+    }
+    if !engine
+        .getattr("_terminal_only_active")
+        .map(|value| value.is_truthy().unwrap_or(false))
+        .unwrap_or(false)
+    {
+        return Ok(false);
+    }
+    let expected = expected_terminal_tool(&engine)?;
+    if loop_decisions::history_has_terminal_tool_result(
+        &history_messages(&engine)?,
+        expected.as_deref(),
+    ) {
+        return Ok(false);
+    }
+    let Some(terminal_tool_name) = expected else {
+        return Ok(false);
+    };
+    let name: String = tool_call.getattr("name")?.extract()?;
+    Ok(name != terminal_tool_name)
+}
+
+/// Whether THIS run has a successful terminal tool result.
+#[pyfunction]
+#[pyo3(name = "_history_has_terminal_tool_result")]
+fn history_has_terminal_tool_result(engine: Bound<'_, PyAny>) -> PyResult<bool> {
+    Ok(loop_decisions::history_has_terminal_tool_result(
+        &history_messages(&engine)?,
+        expected_terminal_tool(&engine)?.as_deref(),
+    ))
+}
+
+/// Whether the result just appended for this call is a terminal one.
+#[pyfunction]
+#[pyo3(name = "_history_tool_result_is_terminal")]
+fn history_tool_result_is_terminal(
+    engine: Bound<'_, PyAny>,
+    tool_call_id: &str,
+) -> PyResult<bool> {
+    Ok(loop_decisions::history_tool_result_is_terminal(
+        &history_messages(&engine)?,
+        tool_call_id,
+        expected_terminal_tool(&engine)?.as_deref(),
+    ))
+}
+
+/// Whether the run needs the contract-repair nudge toward its terminal tool.
+#[pyfunction]
+#[pyo3(name = "_terminal_tool_nudge_required")]
+fn terminal_tool_nudge_required(engine: Bound<'_, PyAny>) -> PyResult<bool> {
+    if history_has_terminal_tool_result(engine.clone())? {
+        return Ok(false);
+    }
+    Ok(expected_terminal_tool(&engine)?.is_some() && rc_snapshot(&engine)?.terminal_tool_nudge_enabled)
+}
+
+/// Whether a successful outcome explicitly ends the loop.
+///
+/// The parallel-dispatch counterpart of the transcript question, with the same
+/// guard: where a terminal tool is declared, a flagged success counts only when
+/// the call's name matches it.
+#[pyfunction]
+#[pyo3(name = "_dispatch_outcome_is_terminal")]
+#[pyo3(signature = (outcome, *, engine, tool_name))]
+fn dispatch_outcome_is_terminal(
+    outcome: Bound<'_, PyAny>,
+    engine: Bound<'_, PyAny>,
+    tool_name: &str,
+) -> PyResult<bool> {
+    if outcome.is_none()
+        || !outcome.getattr("success")?.is_truthy()?
+        || outcome.getattr("is_error")?.is_truthy()?
+    {
+        return Ok(false);
+    }
+    let metadata = outcome.getattr("metadata")?;
+    let flagged = match py_to_value(&metadata)? {
+        Value::Object(map) => map.get(TERMINAL_TOOL_METADATA_KEY) == Some(&Value::Bool(true)),
+        _ => false,
+    };
+    if !flagged {
+        return Ok(false);
+    }
+    let Some(expected) = expected_terminal_tool(&engine)? else {
+        return Ok(true);
+    };
+    Ok(tool_name == expected)
+}
+
+/// Whether THIS run landed a successful write.
+///
+/// The tools that count come from the constants, so no host tool name is
+/// hardcoded. Scoped to this run: a follow-up run inherits an earlier one's
+/// write through history seeding, and over the whole transcript that write
+/// would drop the write-first steer from the nudge for exactly the run that
+/// has produced nothing.
+#[pyfunction]
+#[pyo3(name = "_history_has_file_write_result")]
+fn history_has_file_write_result(engine: Bound<'_, PyAny>) -> PyResult<bool> {
+    let rc = rc_snapshot(&engine)?;
+    let write_names: HashSet<&str> = rc
+        .terminal_tool_nudge_file_write_tool_names
+        .iter()
+        .map(String::as_str)
+        .collect();
+    if write_names.is_empty() {
+        return Ok(false);
+    }
+    let history = history_messages(&engine)?;
+    for message in history.iter().filter(|m| loop_decisions::is_this_run_message(m)) {
+        for block in &message.content_blocks {
+            let ContentBlock::ToolResult {
+                tool_call_id,
+                is_error,
+                ..
+            } = block
+            else {
+                continue;
+            };
+            if *is_error {
+                continue;
+            }
+            if let Some(name) = loop_decisions::tool_name_for_call_id(&history, tool_call_id)
+                && write_names.contains(name.as_str())
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Whether this run called at least one non-terminal tool.
+///
+/// The answer floor is a length test, and a length test cannot by itself tell
+/// a reply that collapsed from one that is correctly brief. What separates
+/// them is whether there was anything to report: a run that searched,
+/// delegated or wrote files and then answered in a few dozen characters has
+/// under-reported its own work, while a run that answered a greeting without
+/// touching a tool has reported everything it had.
+#[pyfunction]
+#[pyo3(name = "_run_did_non_terminal_work")]
+fn run_did_non_terminal_work(engine: Bound<'_, PyAny>, terminal_tool: &str) -> PyResult<bool> {
+    let history = history_messages(&engine)?;
+    Ok(history
+        .iter()
+        .filter(|m| loop_decisions::is_this_run_message(m))
+        .any(|message| {
+            message
+                .content_blocks
+                .iter()
+                .any(|block| loop_decisions::is_non_terminal_tool_activity(block, terminal_tool))
+        }))
+}
+
+/// Whether the last turn is the prose-gate repair the dispatch just appended.
+///
+/// Lets the serial loop see a prose-gate refusal without a transient flag: the
+/// refusal appends a non-terminal error result plus a synthetic user turn
+/// tagged as that repair. When that is the tail, the loop stops the batch
+/// rather than dispatching a later sibling after the repair turn.
+#[pyfunction]
+#[pyo3(name = "_prose_gate_just_injected")]
+fn prose_gate_just_injected(engine: Bound<'_, PyAny>) -> PyResult<bool> {
+    let history = history_messages(&engine)?;
+    let Some(last) = history.last() else {
+        return Ok(false);
+    };
+    Ok(last.role == MessageRole::User
+        && last.metadata.get(SYNTHETIC_RECOVERY_METADATA_KEY)
+            == Some(&Value::from(SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR)))
+}
+
+/// Whether the run's wall-clock budget is nearly spent.
+///
+/// Measured from where the run started, and fired early enough that a final
+/// terminal round-trip can still complete before anything outside kills the
+/// run. No budget, or a clock never stamped, means no deadline. A negative
+/// start is valid after a resume, where the persisted elapsed time exceeds the
+/// new process's own uptime.
+#[pyfunction]
+#[pyo3(name = "_terminal_deadline_reached")]
+fn terminal_deadline_reached(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<bool> {
+    let rc = rc_snapshot(&engine)?;
+    if rc.agent_max_seconds <= 0.0 {
+        return Ok(false);
+    }
+    let started: f64 = engine
+        .getattr("_run_started_monotonic")
+        .ok()
+        .and_then(|value| value.extract().ok())
+        .unwrap_or(0.0);
+    if started == 0.0 {
+        return Ok(false);
+    }
+    // Floored at zero, so a slack at or beyond the budget still finalises
+    // promptly rather than going negative.
+    let threshold = (rc.agent_max_seconds - rc.agent_deadline_finalize_slack_seconds).max(0.0);
+    let now: f64 = py
+        .import("time")?
+        .call_method0("monotonic")?
+        .extract()?;
+    Ok((now - started) >= threshold)
+}
+
+/// The consecutive-error cap the breaker trips on.
+///
+/// A corrupted or absent value degrades to the declared default, so the
+/// breaker can never trip on the very first error; a value below two would
+/// mean exactly that, so it is clamped out.
+#[pyfunction]
+#[pyo3(name = "_resolve_max_consecutive_tool_errors")]
+fn resolve_max_consecutive_tool_errors(engine: Bound<'_, PyAny>) -> PyResult<i64> {
+    let raw = rc_of(&engine)?
+        .getattr("max_consecutive_tool_errors")
+        .ok()
+        .and_then(|value| value.extract::<i64>().ok());
+    Ok(match raw {
+        Some(value) if value >= 2 => value,
+        _ => 3,
+    })
+}
+
+/// The current safety band, or nothing at all.
+///
+/// Zero when the band is off, when nothing wired one into the bag, or when
+/// reading it raises — the record-keeping plane must never block a call.
+#[pyfunction]
+#[pyo3(name = "_resolve_safety_band_value")]
+fn resolve_safety_band_value(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<i64> {
+    if !rc_of(&engine)?
+        .getattr("adaptive_safety_band_enabled")
+        .map(|value| value.is_truthy().unwrap_or(false))
+        .unwrap_or(false)
+    {
+        return Ok(0);
+    }
+    let Some(bag) = helper_bag(&engine) else {
+        return Ok(0);
+    };
+    let Some(band) = bag.get_item("adaptive_safety_band")? else {
+        return Ok(0);
+    };
+    if band.is_none() {
+        return Ok(0);
+    }
+    let current = band
+        .call_method0("current")
+        .and_then(|value| value.extract::<i64>());
+    match current {
+        Ok(value) => Ok(std::cmp::max(0, value)),
+        Err(_) => {
+            warn(
+                py,
+                "adaptive_safety_band.current() raised — assuming band=0",
+            )?;
+            Ok(0)
+        }
+    }
+}
+
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(parent, "query", "protocore._native.runtime.query")?;
     m.add("INTERNAL_ERROR_KIND", loop_decisions::INTERNAL_ERROR_KIND)?;
@@ -597,6 +1218,28 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(terminal_only_error_message_py, &m)?)?;
     m.add_function(wrap_pyfunction!(count_terminal_answer_cited_refs_py, &m)?)?;
     m.add_function(wrap_pyfunction!(hook_matchers_could_match_tool_py, &m)?)?;
+    m.add_function(wrap_pyfunction!(enter_soft_stop, &m)?)?;
+    m.add_function(wrap_pyfunction!(soft_stop_turn_budget, &m)?)?;
+    m.add_function(wrap_pyfunction!(tool_call_budget_reached, &m)?)?;
+    m.add_function(wrap_pyfunction!(emit_state_change, &m)?)?;
+    m.add_function(wrap_pyfunction!(maybe_run_settled_event, &m)?)?;
+    m.add_function(wrap_pyfunction!(tokens_used_payload, &m)?)?;
+    m.add_function(wrap_pyfunction!(observability_context, &m)?)?;
+    m.add_function(wrap_pyfunction!(provider_call_category, &m)?)?;
+    m.add_function(wrap_pyfunction!(pin_keep_flag, &m)?)?;
+    m.add_function(wrap_pyfunction!(resolved_terminal_tool_name, &m)?)?;
+    m.add_function(wrap_pyfunction!(terminal_only_enforced, &m)?)?;
+    m.add_function(wrap_pyfunction!(terminal_only_blocks, &m)?)?;
+    m.add_function(wrap_pyfunction!(history_has_terminal_tool_result, &m)?)?;
+    m.add_function(wrap_pyfunction!(history_tool_result_is_terminal, &m)?)?;
+    m.add_function(wrap_pyfunction!(terminal_tool_nudge_required, &m)?)?;
+    m.add_function(wrap_pyfunction!(dispatch_outcome_is_terminal, &m)?)?;
+    m.add_function(wrap_pyfunction!(history_has_file_write_result, &m)?)?;
+    m.add_function(wrap_pyfunction!(run_did_non_terminal_work, &m)?)?;
+    m.add_function(wrap_pyfunction!(prose_gate_just_injected, &m)?)?;
+    m.add_function(wrap_pyfunction!(terminal_deadline_reached, &m)?)?;
+    m.add_function(wrap_pyfunction!(resolve_max_consecutive_tool_errors, &m)?)?;
+    m.add_function(wrap_pyfunction!(resolve_safety_band_value, &m)?)?;
     m.add(
         "_TERMINAL_ANSWER_REFS_KEY",
         loop_decisions::TERMINAL_ANSWER_REFS_KEY,

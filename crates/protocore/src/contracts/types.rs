@@ -31,6 +31,28 @@ pub const COMPACTION_SUMMARY_METADATA_KEY: &str = "protocore.compaction_summary"
 pub const COMPACTION_REFERENCE_METADATA_KEY: &str = "protocore.compaction_reference";
 pub const SESSION_HISTORY_SEED_METADATA_KEY: &str = "protocore.session_history_seed";
 
+/// The words the runtime puts in the model's mouth to keep a run moving.
+///
+/// Each names one recovery, and the value is what a message's metadata
+/// carries so a later reader can tell the runtime's own scaffolding from
+/// something the model said. Every predicate that asks "did the model answer"
+/// excludes a turn carrying one of these.
+pub const SYNTHETIC_RECOVERY_POST_TOOL_EMPTY_NUDGE: &str = "post_tool_empty_nudge";
+pub const SYNTHETIC_RECOVERY_TRUNCATION_CONTINUE: &str = "tool_call_truncation_recovery";
+pub const SYNTHETIC_RECOVERY_MAX_OUTPUT_CONTINUE: &str = "max_output_token_recovery";
+pub const SYNTHETIC_RECOVERY_THINKING_CONTINUE: &str = "thinking_continue_prompt";
+pub const SYNTHETIC_RECOVERY_PRE_TERMINAL_SELF_VERIFY: &str = "pre_terminal_self_verify";
+pub const SYNTHETIC_RECOVERY_LONGFILE_CONTINUE: &str = "longfile_continue";
+pub const SYNTHETIC_RECOVERY_TERMINAL_REPAIR: &str = "terminal_candidate_repair";
+pub const SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR: &str = "finalize_prose_gate_repair";
+pub const SYNTHETIC_RECOVERY_PRE_DISPATCH_TERMINAL_VERIFY: &str = "pre_dispatch_terminal_verify";
+pub const SYNTHETIC_RECOVERY_CIRCUIT_BREAKER: &str = "tool_error_circuit_breaker";
+pub const SYNTHETIC_RECOVERY_SANDBOX_DOWN_NUDGE: &str = "sandbox_down_inline_strategy";
+pub const SYNTHETIC_RECOVERY_GUARANTEED_TERMINAL: &str = "guaranteed_terminal_scaffold";
+pub const SYNTHETIC_RECOVERY_TERMINAL_TOOL_NUDGE: &str = "terminal_tool_nudge";
+pub const SYNTHETIC_RECOVERY_LONGFILE_SALVAGE: &str = "longfile_truncation_salvage";
+pub const SYNTHETIC_RECOVERY_LONGFILE_TERMINAL_SEAL: &str = "longfile_terminal_seal";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MessageRole {
