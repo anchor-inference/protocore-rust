@@ -12,7 +12,7 @@
 use std::collections::HashSet;
 
 use indexmap::IndexMap;
-use pyo3::exceptions::{PyRuntimeError, PyStopAsyncIteration};
+use pyo3::exceptions::{PyRuntimeError, PyStopAsyncIteration, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFrozenSet, PyList, PyModule, PyString, PyTuple};
 use serde_json::{Map, Value};
@@ -22,7 +22,9 @@ use protocore::contracts::runtime_constants::RuntimeConstants;
 use protocore::contracts::types::{
     BlockVisibility, ContentBlock, Message, MessageRole, SYNTHETIC_RECOVERY_METADATA_KEY,
     SYNTHETIC_RECOVERY_POST_TOOL_EMPTY_NUDGE, SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR,
+    PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY, SYNTHETIC_RECOVERY_CIRCUIT_BREAKER,
     SYNTHETIC_RECOVERY_TERMINAL_TOOL_NUDGE, TERMINAL_TOOL_METADATA_KEY,
+    TOOL_RESULT_CONSECUTIVE_CAP_ELIGIBLE_METADATA_KEY,
 };
 use protocore::contracts::types::utc_now;
 use protocore::runtime::events::{EventType, TurnEvent};
@@ -4764,6 +4766,786 @@ fn record_chunk_write_success(
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// the draft a refusal must not throw away
+// ---------------------------------------------------------------------------
+
+/// Preserve the first substantive terminal draft, and refuse a regression.
+///
+/// Without this, a run whose first terminal call was refused and whose repair
+/// turn came back with an empty or much shorter body loses the answer it had
+/// already written. The first substantive draft is kept, and a later body that
+/// regresses is refused once — after which the regressed body is allowed
+/// through, so the run finalises rather than looping.
+#[pyfunction]
+#[pyo3(name = "_resolve_terminal_candidate_corrective")]
+fn resolve_terminal_candidate_corrective(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    tool_call: Bound<'_, PyAny>,
+    corrective: Option<String>,
+) -> PyResult<Py<PyAny>> {
+    let as_py = |value: &Option<String>| -> Py<PyAny> {
+        match value {
+            None => py.None(),
+            Some(text) => PyString::new(py, text).into_any().unbind(),
+        }
+    };
+    let rc = rc_snapshot(&engine)?;
+    if !rc.terminal_candidate_preserve_enabled {
+        return Ok(as_py(&corrective));
+    }
+    let args = arguments_of(&tool_call)?;
+    let message = loop_decisions::terminal_candidate_message(&args);
+    let message_chars = message.chars().count() as i64;
+    let min_chars = std::cmp::max(0, rc.terminal_answer_min_message_chars);
+    let is_substantive = message_chars >= std::cmp::max(1, min_chars);
+
+    let saved = engine.getattr("_terminal_candidate")?;
+    let held = saved
+        .cast::<PyDict>()
+        .ok()
+        .filter(|held| {
+            held.get_item("substantive")
+                .ok()
+                .flatten()
+                .map(|value| value.is_truthy().unwrap_or(false))
+                .unwrap_or(false)
+        });
+    let run_id = run_id_of(&engine)?;
+    let tenant_id: String = cfg(&engine)?.getattr("tenant_id")?.str()?.extract()?;
+
+    if let Some(held) = held {
+        // A substantive draft is already preserved. A regression is an empty
+        // body, or one shorter than the floor where a floor is set.
+        let regressed = message.is_empty() || (min_chars > 0 && message_chars < min_chars);
+        if !regressed {
+            // This body is substantive too — defer to the ordinary verdict and
+            // leave the preserved draft alone.
+            return Ok(as_py(&corrective));
+        }
+        let saved_chars = held
+            .get_item("message_chars")?
+            .map(|value| value.str().and_then(|s| s.extract::<String>()))
+            .transpose()?
+            .unwrap_or_else(|| "None".to_string());
+        if !engine.getattr("_terminal_candidate_reveto_used")?.is_truthy()? {
+            engine.setattr("_terminal_candidate_reveto_used", true)?;
+            let forced = corrective.clone().unwrap_or_else(|| {
+                loop_decisions::TERMINAL_CANDIDATE_REVETO_FALLBACK.to_string()
+            });
+            warn(
+                py,
+                &format!(
+                    "DIAG terminal_candidate.regressed run={run_id} tenant={tenant_id} action=reveto saved_chars={saved_chars} new_chars={message_chars}"
+                ),
+            )?;
+            return Ok(PyString::new(py, &forced).into_any().unbind());
+        }
+        // The repair credit is spent — let the regressed body through so the
+        // run finalises rather than looping.
+        warn(
+            py,
+            &format!(
+                "DIAG terminal_candidate.regressed run={run_id} tenant={tenant_id} action=allow saved_chars={saved_chars} new_chars={message_chars}"
+            ),
+        )?;
+        return Ok(py.None());
+    }
+
+    // Nothing substantive held yet. Preserve this body only when the verdict
+    // is a refusal AND the body is worth keeping.
+    if corrective.as_deref().is_some_and(|text| !text.is_empty()) && is_substantive {
+        let hash = loop_decisions::terminal_candidate_hash(&message);
+        let candidate = PyDict::new(py);
+        candidate.set_item("tool", tool_call.getattr("name")?)?;
+        candidate.set_item(
+            "args",
+            terminal_candidate_snapshot_args(py, tool_call.clone())?,
+        )?;
+        candidate.set_item("veto_reason", "pre_dispatch_terminal_verify")?;
+        candidate.set_item("candidate_hash", &hash)?;
+        candidate.set_item("message_chars", message_chars)?;
+        candidate.set_item("substantive", true)?;
+        engine.setattr("_terminal_candidate", candidate)?;
+        warn(
+            py,
+            &format!(
+                "DIAG terminal_candidate.preserved run={run_id} tenant={tenant_id} chars={message_chars} hash={hash}"
+            ),
+        )?;
+    }
+    Ok(as_py(&corrective))
+}
+
+/// Whether a preserved draft stands behind this terminal call.
+#[pyfunction]
+#[pyo3(name = "_terminal_candidate_repair_applies")]
+fn terminal_candidate_repair_applies(
+    engine: Bound<'_, PyAny>,
+    tool_call: Bound<'_, PyAny>,
+) -> PyResult<bool> {
+    if !rc_snapshot(&engine)?.terminal_candidate_preserve_enabled {
+        return Ok(false);
+    }
+    let Some(expected) = expected_terminal_tool(&engine)? else {
+        return Ok(false);
+    };
+    let name: String = tool_call.getattr("name")?.extract()?;
+    if name != expected {
+        return Ok(false);
+    }
+    let saved = engine.getattr("_terminal_candidate")?;
+    let Ok(held) = saved.cast::<PyDict>() else {
+        return Ok(false);
+    };
+    Ok(held
+        .get_item("substantive")?
+        .map(|value| value.is_truthy().unwrap_or(false))
+        .unwrap_or(false))
+}
+
+/// Whether this terminal call is checked once before it is dispatched.
+#[pyfunction]
+#[pyo3(name = "_pre_dispatch_terminal_verify_applies")]
+fn pre_dispatch_terminal_verify_applies(
+    engine: Bound<'_, PyAny>,
+    tool_call: Bound<'_, PyAny>,
+) -> PyResult<bool> {
+    let rc = rc_snapshot(&engine)?;
+    if !rc.pre_dispatch_terminal_verify_enabled {
+        return Ok(false);
+    }
+    let Some(expected) = expected_terminal_tool(&engine)? else {
+        return Ok(false);
+    };
+    let name: String = tool_call.getattr("name")?.extract()?;
+    if name != expected {
+        return Ok(false);
+    }
+    if engine
+        .getattr("_pre_dispatch_terminal_verify_used")
+        .map(|value| value.is_truthy().unwrap_or(false))
+        .unwrap_or(false)
+    {
+        return Ok(false);
+    }
+    let used: i64 = engine
+        .getattr("_self_verify_extra_turns_used")
+        .ok()
+        .and_then(|value| value.extract().ok())
+        .unwrap_or(0);
+    if used >= rc.pre_terminal_self_verify_max_extra_turns {
+        return Ok(false);
+    }
+    Ok(!cfg(&engine)?
+        .getattr("pre_dispatch_terminal_verify_trigger")?
+        .is_none())
+}
+
+/// The correction that check asks for, or nothing.
+///
+/// A check that raises never breaks the dispatch: it is recorded and the call
+/// goes through, because a broken verifier must not be able to stop a run
+/// answering.
+#[pyfunction]
+#[pyo3(name = "_resolve_pre_dispatch_terminal_veto")]
+fn resolve_pre_dispatch_terminal_veto(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    tool_call: Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let trigger = cfg(&engine)?.getattr("pre_dispatch_terminal_verify_trigger")?;
+    if trigger.is_none() {
+        return Ok(py.None());
+    }
+    let corrective = match trigger.call1((&engine, &tool_call)) {
+        Ok(value) => value,
+        Err(err) => {
+            let detail = err.value(py).str()?.extract::<String>()?;
+            warn(
+                py,
+                &format!(
+                    "DIAG query.pre_dispatch_terminal_verify.trigger_failed run={} error={detail}",
+                    run_id_of(&engine)?
+                ),
+            )?;
+            return Ok(py.None());
+        }
+    };
+    if !corrective.is_truthy()? {
+        return Ok(py.None());
+    }
+    Ok(corrective.unbind())
+}
+
+// ---------------------------------------------------------------------------
+// a tool that keeps failing the same way
+// ---------------------------------------------------------------------------
+
+/// Track the same-tool, same-error streak and take the tool away at the cap.
+///
+/// A success of ANY tool breaks the streak, because "consecutive" means what
+/// it says: a failure, a success, then two more failures is not three in a
+/// row. A soft error that opted out of capping — an ordinary non-zero exit
+/// used as data — neither advances the streak nor resets it, exactly as the
+/// dispatcher treats it.
+///
+/// On the cap the tool is taken away for the rest of the run and one
+/// corrective turn is returned, once: the latch lives on the engine, so a run
+/// resumed elsewhere does not repeat it.
+#[pyfunction]
+#[pyo3(name = "_circuit_breaker_track_and_maybe_trip")]
+fn circuit_breaker_track_and_maybe_trip(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    tool_call: Bound<'_, PyAny>,
+    outcome: Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let tool_name: String = tool_call.getattr("name")?.extract()?;
+    if !outcome.getattr("is_error")?.is_truthy()? {
+        engine.setattr("_circuit_breaker_streak", py.None())?;
+        return Ok(py.None());
+    }
+    let metadata = match py_to_value(&outcome.getattr("metadata")?)? {
+        Value::Object(map) => map,
+        _ => Map::new(),
+    };
+    let cap_eligible = match metadata.get(TOOL_RESULT_CONSECUTIVE_CAP_ELIGIBLE_METADATA_KEY) {
+        Some(Value::Bool(flag)) => *flag,
+        _ => true,
+    };
+    if !cap_eligible {
+        return Ok(py.None());
+    }
+    let broken = engine.getattr("_circuit_broken_tools")?;
+    if broken.contains(&tool_name)? {
+        return Ok(py.None());
+    }
+    let error_kind = outcome.getattr("error_kind")?;
+    let error_class: String = if error_kind.is_none() {
+        "error".to_string()
+    } else {
+        match error_kind.getattr("value") {
+            Ok(value) => value.str()?.extract()?,
+            Err(_) => error_kind.str()?.extract()?,
+        }
+    };
+
+    let state = engine.getattr("_circuit_breaker_streak")?;
+    let mut count: i64 = 0;
+    let mut last_tool: Option<String> = None;
+    let mut last_class: Option<String> = None;
+    if let Ok(held) = state.cast::<PyDict>() {
+        last_tool = held
+            .get_item("tool_name")?
+            .and_then(|value| value.extract::<String>().ok());
+        last_class = held
+            .get_item("error_class")?
+            .and_then(|value| value.extract::<String>().ok());
+        if let Some(raw) = held.get_item("count")?
+            && let Ok(value) = raw.extract::<i64>()
+            && value >= 0
+        {
+            count = value;
+        }
+    }
+    count = if last_tool.as_deref() == Some(tool_name.as_str())
+        && last_class.as_deref() == Some(error_class.as_str())
+    {
+        count + 1
+    } else {
+        1
+    };
+    let streak = PyDict::new(py);
+    streak.set_item("tool_name", &tool_name)?;
+    streak.set_item("error_class", &error_class)?;
+    streak.set_item("count", count)?;
+    engine.setattr("_circuit_breaker_streak", streak)?;
+
+    let cap = resolve_max_consecutive_tool_errors(engine.clone())?;
+    if count < cap {
+        return Ok(py.None());
+    }
+    broken.call_method1("add", (&tool_name,))?;
+    warn(
+        py,
+        &format!(
+            "DIAG query.circuit_breaker.tripped run={} tenant={} tool={tool_name} error_class={error_class} count={count} cap={cap}",
+            run_id_of(&engine)?,
+            cfg(&engine)?.getattr("tenant_id")?.str()?
+        ),
+    )?;
+    let notified = engine.getattr("_circuit_breaker_notified_tools")?;
+    if notified.contains(&tool_name)? {
+        return Ok(py.None());
+    }
+    notified.call_method1("add", (&tool_name,))?;
+    Ok(
+        PyString::new(py, &loop_decisions::circuit_breaker_corrective_text(&tool_name))
+            .into_any()
+            .unbind(),
+    )
+}
+
+// ---------------------------------------------------------------------------
+// what a dispatch leaves in the transcript
+// ---------------------------------------------------------------------------
+
+/// Take the evidence a tool produced, or refuse the outcome that carried it.
+///
+/// Evidence on an unsuccessful dispatch is refused rather than dropped: the
+/// stored record rejects that shape at construction, and refusing keeps the
+/// runtime closed if some other dispatcher ever builds one directly. Evidence
+/// with no registered producer is refused for the same reason — an unbound
+/// claim is not evidence.
+#[pyfunction]
+#[pyo3(name = "_ingest_tool_evidence")]
+fn ingest_tool_evidence(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    outcome: Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let records = outcome.getattr("evidence_records")?;
+    if !records.is_truthy()? {
+        return Ok(outcome.unbind());
+    }
+    let refuse = |content: &str| -> PyResult<Py<PyAny>> {
+        let dispatch = py.import("protocore.runtime.tool_dispatch")?;
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("success", false)?;
+        kwargs.set_item("is_error", true)?;
+        kwargs.set_item(
+            "error_kind",
+            dispatch.getattr("DispatchErrorKind")?.getattr("execution")?,
+        )?;
+        kwargs.set_item("content", content)?;
+        kwargs.set_item("evidence_records", PyTuple::empty(py))?;
+        Ok(py
+            .import("dataclasses")?
+            .call_method("replace", (&outcome,), Some(&kwargs))?
+            .unbind())
+    };
+    if outcome.getattr("is_error")?.is_truthy()? || !outcome.getattr("success")?.is_truthy()? {
+        return refuse("tool evidence is invalid on an unsuccessful dispatch");
+    }
+    let producer = outcome.getattr("evidence_producer")?;
+    if producer.is_none() {
+        return refuse("tool evidence has no registered producer binding");
+    }
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("producer", &producer)?;
+    match engine.call_method("append_tool_evidence", (&records,), Some(&kwargs)) {
+        Ok(_) => Ok(outcome.unbind()),
+        Err(err) if err.is_instance_of::<pyo3::exceptions::PyValueError>(py) => {
+            let kind = err.get_type(py).name()?.extract::<String>()?;
+            warn(
+                py,
+                &format!(
+                    "tool evidence rejected run={} call_id={} error={kind}",
+                    run_id_of(&engine)?,
+                    outcome.getattr("tool_call")?.getattr("id")?.str()?
+                ),
+            )?;
+            let detail: String = err.value(py).str()?.extract()?;
+            refuse(&format!("tool evidence rejected: {detail}"))
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// Append a deferred result and forget the call it answers.
+///
+/// The parallel path's counterpart to the tail of a serial dispatch, without
+/// the persist, so a caller can append several and persist once. Every
+/// observation the serial path makes is made here too — the byte production, a
+/// run-level obligation, the read-back gate and the chunk bookkeeping — so the
+/// two paths leave the same state behind.
+#[pyfunction]
+#[pyo3(name = "_apply_deferred_tool_history")]
+#[pyo3(signature = (engine, tool_call, outcome, *, track_circuit_breaker=true))]
+fn apply_deferred_tool_history(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    tool_call: Bound<'_, PyAny>,
+    outcome: Bound<'_, PyAny>,
+    track_circuit_breaker: bool,
+) -> PyResult<()> {
+    let is_error = outcome.getattr("is_error")?.is_truthy()?;
+    let content: String = outcome.getattr("content")?.extract()?;
+    if !is_error {
+        record_chunk_write_success(engine.clone(), tool_call.clone())?;
+    }
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("is_error", is_error)?;
+    py.import("protocore.runtime.longfile_convergence")?.call_method(
+        "observe_tool_result",
+        (&engine, &tool_call, &content),
+        Some(&kwargs),
+    )?;
+    py.import("protocore.runtime.run_tool_preconditions")?.call_method(
+        "observe_tool_result",
+        (&engine, &tool_call, &content),
+        Some(&kwargs),
+    )?;
+    py.import("protocore.runtime.pending_reads")?.call_method(
+        "observe_tool_result",
+        (&engine, &tool_call, outcome.getattr("metadata")?),
+        Some(&kwargs),
+    )?;
+
+    let call_id: String = tool_call.getattr("id")?.extract()?;
+    let hinted = tool_result_content_with_finalization_hint(outcome.clone())?;
+    let metadata: IndexMap<String, Value> = match py_to_value(&outcome.getattr("metadata")?)? {
+        Value::Object(map) => map.into_iter().collect(),
+        _ => IndexMap::new(),
+    };
+    let result = Message {
+        role: MessageRole::Tool,
+        content_blocks: vec![ContentBlock::ToolResult {
+            tool_call_id: call_id.clone(),
+            content: hinted,
+            is_error,
+            metadata,
+        }],
+        reasoning_content: None,
+        created_at: utc_now(),
+        metadata: IndexMap::new(),
+    };
+    let history = engine.getattr("history")?;
+    history.call_method1("append", (message_to_py(py, result)?,))?;
+
+    // Appended after this call's own result so the order stays valid. Skipped
+    // for a terminal-gate refusal, which must not read as a tool failure.
+    if track_circuit_breaker {
+        let corrective =
+            circuit_breaker_track_and_maybe_trip(py, engine.clone(), tool_call, outcome)?;
+        if !corrective.bind(py).is_none() {
+            append_synthetic_turn(
+                py,
+                &engine,
+                MessageRole::User,
+                &corrective.bind(py).extract::<String>()?,
+                SYNTHETIC_RECOVERY_CIRCUIT_BREAKER,
+            )?;
+        }
+    }
+    engine.call_method1("forget_tool_name", (call_id,))?;
+    Ok(())
+}
+
+/// Rewrite the buffered envelopes so they carry the outcome that stands.
+///
+/// A parallel batch runs its calls together and reports them in the order the
+/// model asked for, and the cap decisions are transcript-order state, so a
+/// replay may rewrite an outcome after the batch has already produced its
+/// envelope. What a reader sees must say what the transcript stores.
+#[pyfunction]
+#[pyo3(name = "_rewrite_deferred_tool_result_events")]
+fn rewrite_deferred_tool_result_events(
+    py: Python<'_>,
+    events: Bound<'_, PyAny>,
+    outcome: Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let call_id: String = outcome.getattr("tool_call")?.getattr("id")?.extract()?;
+    let success = outcome.getattr("success")?.is_truthy()?;
+    let content: String = outcome.getattr("content")?.extract()?;
+    let error_kind = outcome.getattr("error_kind")?;
+    let metadata = outcome.getattr("metadata")?;
+    let out = PyList::empty(py);
+    for item in events.try_iter()? {
+        let item = item?;
+        let kind: String = match item.getattr("type")?.getattr("value") {
+            Ok(value) => value.str()?.extract()?,
+            Err(_) => item.getattr("type")?.str()?.extract()?,
+        };
+        let event_payload = item.getattr("payload")?;
+        let same_call = event_payload
+            .call_method1("get", ("tool_call_id",))?
+            .extract::<Option<String>>()
+            .unwrap_or(None)
+            .as_deref()
+            == Some(call_id.as_str());
+        if kind != "tool_result" || !same_call {
+            out.append(item)?;
+            continue;
+        }
+        let rewritten = PyDict::new(py);
+        for (key, value) in event_payload.cast::<PyDict>()?.iter() {
+            rewritten.set_item(key, value)?;
+        }
+        rewritten.set_item("success", success)?;
+        if let Some(blocks) = rewritten.get_item("content_blocks")?
+            && let Ok(blocks) = blocks.cast::<PyList>()
+        {
+            let new_blocks = PyList::empty(py);
+            for block in blocks.iter() {
+                match block.cast::<PyDict>() {
+                    Ok(mapping) => {
+                        let copy = PyDict::new(py);
+                        for (key, value) in mapping.iter() {
+                            copy.set_item(key, value)?;
+                        }
+                        if copy
+                            .get_item("type")?
+                            .map(|value| value.str().and_then(|s| s.extract::<String>()))
+                            .transpose()?
+                            .as_deref()
+                            == Some("text")
+                        {
+                            copy.set_item("text", &content)?;
+                        }
+                        new_blocks.append(copy)?;
+                    }
+                    Err(_) => new_blocks.append(block)?,
+                }
+            }
+            rewritten.set_item("content_blocks", new_blocks)?;
+        }
+        if !success {
+            let error = PyDict::new(py);
+            if let Some(existing) = rewritten.get_item("error")?
+                && let Ok(mapping) = existing.cast::<PyDict>()
+            {
+                for (key, value) in mapping.iter() {
+                    error.set_item(key, value)?;
+                }
+            }
+            if !error_kind.is_none() {
+                error.set_item("kind", error_kind.getattr("value")?)?;
+            }
+            error.set_item("message", &content)?;
+            rewritten.set_item("error", error)?;
+        } else {
+            let _ = rewritten.del_item("error");
+        }
+        if metadata.is_truthy().unwrap_or(false) {
+            let copy = PyDict::new(py);
+            for (key, value) in metadata.cast::<PyDict>()?.iter() {
+                copy.set_item(key, value)?;
+            }
+            rewritten.set_item("metadata", copy)?;
+        } else {
+            let _ = rewritten.del_item("metadata");
+        }
+        let update = PyDict::new(py);
+        update.set_item("payload", rewritten)?;
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("update", update)?;
+        out.append(item.call_method("model_copy", (), Some(&kwargs))?)?;
+    }
+    Ok(out.into_any().unbind())
+}
+
+/// Store the partial text and completed calls of a failed stream attempt.
+///
+/// The deltas of the failed attempt already reached the reader before the
+/// failure was raised, and the ordinary path appends the assistant turn at the
+/// end of the stream loop — which a failure exits before. Without this the
+/// reader sees the partial live and a reload does not.
+#[pyfunction]
+#[pyo3(name = "_persist_partial_attempt_to_history")]
+fn persist_partial_attempt_to_history(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    stream_result: Bound<'_, PyAny>,
+) -> PyResult<()> {
+    let text: String = stream_result.getattr("text_buffer")?.extract()?;
+    let reasoning: String = stream_result.getattr("reasoning_buffer")?.extract()?;
+    let mut blocks: Vec<ContentBlock> = Vec::new();
+    if !text.is_empty() {
+        let cut: i64 = stream_result
+            .getattr("narration_prefix_chars")
+            .ok()
+            .and_then(|value| value.extract().ok())
+            .unwrap_or(0);
+        blocks.extend(loop_decisions::split_answer_text_blocks(
+            &text,
+            usize::try_from(cut).unwrap_or(0),
+        ));
+    }
+    for call in stream_result.getattr("tool_calls")?.try_iter()? {
+        let call = call?;
+        let arguments = call.getattr("arguments")?;
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("ensure_ascii", false)?;
+        let arguments_json: String = py
+            .import("json")?
+            .call_method("dumps", (arguments,), Some(&kwargs))?
+            .extract()?;
+        blocks.push(ContentBlock::ToolUse {
+            tool_call_id: call.getattr("id")?.extract()?,
+            name: call.getattr("name")?.extract()?,
+            arguments_json,
+        });
+    }
+    if blocks.is_empty() && reasoning.is_empty() {
+        return Ok(());
+    }
+    let mut metadata: IndexMap<String, Value> = IndexMap::new();
+    metadata.insert(
+        PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY.to_string(),
+        Value::Bool(true),
+    );
+    let turn = Message {
+        role: MessageRole::Assistant,
+        content_blocks: blocks,
+        reasoning_content: (!reasoning.is_empty()).then_some(reasoning),
+        created_at: utc_now(),
+        metadata,
+    };
+    engine
+        .getattr("history")?
+        .call_method1("append", (message_to_py(py, turn)?,))?;
+    Ok(())
+}
+
+/// The recovery message for one or more calls the output cap cut.
+///
+/// A chunkable content mutation gets the structured write-then-append-then-seal
+/// message naming the path and the per-call budget; anything else gets the
+/// generic resume, so a non-content call is not misrouted into a file
+/// protocol.
+///
+/// The continue-with-append direction is given only where a chunk has actually
+/// been written for that path. A repeat truncation before any chunk landed
+/// keeps the write-a-header protocol — never telling the model to append to a
+/// file that does not exist — but lowers the header budget once per prior
+/// unproductive prompt, so the next attempt is smaller than the one that just
+/// truncated.
+#[pyfunction]
+#[pyo3(name = "_build_truncation_chunk_recovery_text")]
+fn build_truncation_chunk_recovery_text(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    truncated_tool_calls: Bound<'_, PyAny>,
+) -> PyResult<String> {
+    let rc = rc_snapshot(&engine)?;
+    let mut sections: Vec<String> = Vec::new();
+    for call in truncated_tool_calls.try_iter()? {
+        let call = call?;
+        let name: String = call.getattr("name")?.extract()?;
+        if !is_content_mutation_truncation(py, engine.clone(), call.clone())? {
+            sections.push(
+                rc.tool_call_truncation_resume_prompt
+                    .replace("{tool_name}", &name),
+            );
+            continue;
+        }
+        let args = arguments_of(&call)?;
+        let path = loop_decisions::truncated_call_path(&args);
+        let started = engine
+            .getattr("_mid_chunked_write_paths")?
+            .contains(&path)?;
+        let (chunk_budget, mid_note_en, mid_note_ru) = if started {
+            (
+                rc.write_chunk_token_budget,
+                rc.truncation_chunk_recovery_mid_chunked_note_en
+                    .replace("{path}", &path),
+                rc.truncation_chunk_recovery_mid_chunked_note_ru
+                    .replace("{path}", &path),
+            )
+        } else {
+            let counts = engine.getattr("_truncation_recovery_prompt_counts")?;
+            let prior: i64 = counts
+                .call_method1("get", (&path, 0))?
+                .extract()
+                .unwrap_or(0);
+            counts.set_item(&path, prior + 1)?;
+            (
+                loop_decisions::lowered_header_budget(&rc, prior),
+                String::new(),
+                String::new(),
+            )
+        };
+        let render = |template: &str, note_key: &str, note: &str| -> String {
+            template
+                .replace("{tool_name}", &name)
+                .replace("{path}", &path)
+                .replace("{chunk_budget_tokens}", &chunk_budget.to_string())
+                .replace(note_key, note)
+        };
+        let english = render(
+            &rc.truncation_chunk_recovery_message_en,
+            "{mid_chunked_note_en}",
+            &mid_note_en,
+        );
+        let russian = render(
+            &rc.truncation_chunk_recovery_message_ru,
+            "{mid_chunked_note_ru}",
+            &mid_note_ru,
+        );
+        sections.push(format!("{english}\n\n{russian}"));
+    }
+    Ok(sections.join("\n\n"))
+}
+
+/// Refuse an approved call that is not the one the run is waiting on.
+///
+/// The approval names one call; a caller resuming with a different id, a
+/// different tool or different arguments is resuming something nobody
+/// approved.
+#[pyfunction]
+#[pyo3(name = "_assert_history_has_matching_pending_tool_use")]
+fn assert_history_has_matching_pending_tool_use(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    tool_call: Bound<'_, PyAny>,
+) -> PyResult<()> {
+    let pending: Option<String> = engine
+        .call_method0("pending_approval_tool_call_id")?
+        .extract()?;
+    let call_id: String = tool_call.getattr("id")?.extract()?;
+    if pending.as_deref() != Some(call_id.as_str()) {
+        // Rendered the way the interpreter renders it, because the message
+        // names two identifiers and a reader compares them by eye.
+        let shown = |value: &Bound<'_, PyAny>| -> PyResult<String> {
+            value.repr()?.extract()
+        };
+        let named = shown(&engine.call_method0("pending_approval_tool_call_id")?)?;
+        let got = shown(&tool_call.getattr("id")?)?;
+        return Err(PyValueError::new_err(format!(
+            "approved tool call is not the pending approval: expected {named}, got {got}"
+        )));
+    }
+    let name: String = tool_call.getattr("name")?.extract()?;
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("ensure_ascii", false)?;
+    let expected_arguments_json: String = py
+        .import("json")?
+        .call_method("dumps", (tool_call.getattr("arguments")?,), Some(&kwargs))?
+        .extract()?;
+    for message in history_messages(&engine)? {
+        for block in &message.content_blocks {
+            let ContentBlock::ToolUse {
+                tool_call_id,
+                name: block_name,
+                arguments_json,
+            } = block
+            else {
+                continue;
+            };
+            if tool_call_id != &call_id {
+                continue;
+            }
+            if block_name != &name {
+                return Err(PyValueError::new_err(format!(
+                    "approved tool call does not match pending tool name: {call_id}"
+                )));
+            }
+            if arguments_json != &expected_arguments_json {
+                return Err(PyValueError::new_err(format!(
+                    "approved tool call does not match pending tool input: {call_id}"
+                )));
+            }
+            return Ok(());
+        }
+    }
+    Err(PyValueError::new_err(format!(
+        "approved tool call is not pending in history: {call_id}"
+    )))
+}
+
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(parent, "query", "protocore._native.runtime.query")?;
     m.add("INTERNAL_ERROR_KIND", loop_decisions::INTERNAL_ERROR_KIND)?;
@@ -4938,6 +5720,17 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(rehydrate_satisfied_from_history, &m)?)?;
     m.add_function(wrap_pyfunction!(build_replay_metadata, &m)?)?;
     m.add_function(wrap_pyfunction!(record_chunk_write_success, &m)?)?;
+    m.add_function(wrap_pyfunction!(resolve_terminal_candidate_corrective, &m)?)?;
+    m.add_function(wrap_pyfunction!(terminal_candidate_repair_applies, &m)?)?;
+    m.add_function(wrap_pyfunction!(pre_dispatch_terminal_verify_applies, &m)?)?;
+    m.add_function(wrap_pyfunction!(resolve_pre_dispatch_terminal_veto, &m)?)?;
+    m.add_function(wrap_pyfunction!(circuit_breaker_track_and_maybe_trip, &m)?)?;
+    m.add_function(wrap_pyfunction!(ingest_tool_evidence, &m)?)?;
+    m.add_function(wrap_pyfunction!(apply_deferred_tool_history, &m)?)?;
+    m.add_function(wrap_pyfunction!(rewrite_deferred_tool_result_events, &m)?)?;
+    m.add_function(wrap_pyfunction!(persist_partial_attempt_to_history, &m)?)?;
+    m.add_function(wrap_pyfunction!(build_truncation_chunk_recovery_text, &m)?)?;
+    m.add_function(wrap_pyfunction!(assert_history_has_matching_pending_tool_use, &m)?)?;
     m.add("HelperStateTooDeep", m.py().get_type::<HelperStateTooDeep>())?;
     m.add(
         "_DISPATCHER_HELPER_KEYS_TO_SNAPSHOT",
