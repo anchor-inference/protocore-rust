@@ -187,5 +187,9 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("ShellSafetyError", exception)?;
     m.add_class::<PyShellPolicyDecision>()?;
     m.add_class::<PyDefaultShellSafetyPolicy>()?;
+    let py = m.py();
+    m.add("_CMDPOS", protocore::safety::shell::CMDPOS)?;
+    let patterns: Vec<(String, &str)> = protocore::safety::shell::deny_patterns();
+    m.add("_DENY_PATTERNS", pyo3::types::PyTuple::new(py, patterns)?)?;
     Ok(())
 }

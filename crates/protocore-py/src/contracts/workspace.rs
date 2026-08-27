@@ -1177,6 +1177,10 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyWorkspaceUnit>()?;
     m.add_class::<PyWorkspaceWriteOutcome>()?;
     m.add_class::<PyWorkspaceHit>()?;
+    m.add(
+        "_WORKSPACE_CONTENT_B64_PREFIX",
+        protocore::contracts::workspace::WORKSPACE_CONTENT_B64_PREFIX,
+    )?;
 
     let scope_cls = m.getattr("WorkspaceScope")?;
     for inner in WorkspaceScope::ALL {

@@ -72,7 +72,7 @@ impl ShellPolicyDecision {
 /// benign wrappers `nohup`, `setsid` and `time` are permitted through it,
 /// because each is already denied elsewhere when used in attack form, so the
 /// anchor stays consistent without re-introducing false positives.
-const CMDPOS: &str = concat!(
+pub const CMDPOS: &str = concat!(
     r"(?:^|[;&|\n`]|\$\()",
     r"\s*",
     r"(?:env\s+(?:\w+=\S*\s+)*)?",
@@ -110,8 +110,8 @@ struct DenyRule {
 /// way to write an inline script and its body is part of the full-command
 /// match, so a payload inside one is still caught by the rule it violates.
 /// Process substitution stays blocked: it has no legitimate analogue here.
-fn deny_rules() -> Vec<DenyRule> {
-    let specs: Vec<(String, &'static str)> = vec![
+pub fn deny_patterns() -> Vec<(String, &'static str)> {
+    vec![
         // --- carriage return -------------------------------------------
         (r"\r".into(), "carriage return injection forbidden"),
         // --- privilege escalation --------------------------------------
@@ -258,9 +258,12 @@ fn deny_rules() -> Vec<DenyRule> {
             r"\b(tmux|screen|nohup)\b".into(),
             "long-running process forbidden",
         ),
-    ];
+    ]
+}
 
-    specs
+/// The same patterns, compiled.
+fn deny_rules() -> Vec<DenyRule> {
+    deny_patterns()
         .into_iter()
         .map(|(pattern, reason)| DenyRule {
             regex: RegexBuilder::new(&compilable(&pattern))

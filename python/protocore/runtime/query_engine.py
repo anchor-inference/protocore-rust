@@ -58,6 +58,8 @@ class QueryEngineConfig(_NativeQueryEngineConfig):
     def __delattr__(self, name: str) -> None:
         raise FrozenInstanceError(f"cannot delete field {name!r}")
 
+from protocore.runtime.events import EventType
+
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from protocore.runtime.events import TurnEvent
 
@@ -159,6 +161,20 @@ async def _drive_one_turn(
         engine._current_turn_task = None
         await engine._persist_snapshot()
 
+
+# What a reader turn emits from inside a tool round rather than around it. The
+# engine projects a turn's public events natively; this states the same set as
+# a value, for a caller that filters a stream of its own the same way.
+_READER_TURN_INTERIOR_EVENT_TYPES = frozenset(
+    {
+        EventType.TOOL_SURFACE_ADVERTISED,
+        EventType.TOOL_USE_START,
+        EventType.TOOL_USE_INPUT_DELTA,
+        EventType.TOOL_USE_STOP,
+        EventType.TOOL_RESULT,
+        EventType.TOOL_CALL_PENDING,
+    }
+)
 
 __all__ = [
     "REASONING_EFFORTS",

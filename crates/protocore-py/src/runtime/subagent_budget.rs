@@ -203,5 +203,6 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     m.add_class::<PySubagentTreeBudget>()?;
     m.add_class::<PySubagentTreePermit>()?;
+    m.add("_UNLIMITED_TREE_CAP", protocore::runtime::subagent_budget::UNLIMITED_TREE_CAP)?;
     Ok(())
 }

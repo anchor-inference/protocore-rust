@@ -30,7 +30,7 @@ pub struct LoopGuardHit {
 }
 
 /// Collapse every run of whitespace so two spellings of one passage compare.
-fn normalize_passage(text: &str) -> String {
+pub fn normalize_passage(text: &str) -> String {
     text.split_whitespace().collect::<Vec<&str>>().join(" ")
 }
 

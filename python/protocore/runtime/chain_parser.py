@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from enum import StrEnum
+from typing import Final
 
 from protocore._native.runtime.chain_parser import CommandSegment, parse_chain
 
@@ -17,5 +18,10 @@ class ChainOperator(StrEnum):
     OR = "||"
     SEMI = ";"
 
+
+# The operators the parser splits on, by width. The split itself is native;
+# these state the same vocabulary as a value.
+_TWO_CHAR_OPS: Final[frozenset[str]] = frozenset(["&&", "||"])
+_ONE_CHAR_OPS: Final[frozenset[str]] = frozenset(["|", ";"])
 
 __all__ = ["ChainOperator", "CommandSegment", "parse_chain"]

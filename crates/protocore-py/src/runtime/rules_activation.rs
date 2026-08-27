@@ -203,6 +203,21 @@ fn bodies_for_prompt_py(
     Ok(PyList::new(py, bodies)?.into_any().unbind())
 }
 
+/// One rule file as the pair it is written as.
+#[pyfunction]
+#[pyo3(name = "_as_path_body")]
+fn as_path_body_py(item: &Bound<'_, PyAny>) -> PyResult<(String, String)> {
+    if item.len()? < 2 {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "rule file tuple must be (path, body)",
+        ));
+    }
+    Ok((
+        item.get_item(0)?.str()?.to_string_lossy().into_owned(),
+        item.get_item(1)?.str()?.to_string_lossy().into_owned(),
+    ))
+}
+
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
@@ -218,5 +233,6 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(is_trusted_py, &m)?)?;
     m.add_function(wrap_pyfunction!(activate_on_filesystem_touch_py, &m)?)?;
     m.add_function(wrap_pyfunction!(bodies_for_prompt_py, &m)?)?;
+    m.add_function(wrap_pyfunction!(as_path_body_py, &m)?)?;
     Ok(())
 }

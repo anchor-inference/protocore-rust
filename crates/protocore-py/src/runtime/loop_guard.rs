@@ -155,6 +155,13 @@ fn identical_tool_should_block_py(
     Ok(identical_tool_should_block(fingerprint, &counts, &constants))
 }
 
+/// One passage with its runs of whitespace collapsed, as the guard compares it.
+#[pyfunction]
+#[pyo3(name = "_normalize_passage")]
+fn normalize_passage_py(text: &str) -> String {
+    protocore::runtime::loop_guard::normalize_passage(text)
+}
+
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(parent, "loop_guard", "protocore._native.runtime.loop_guard")?;
     m.add_class::<PyLoopGuardHit>()?;
@@ -162,5 +169,6 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(inspect_stream_repeat_py, &m)?)?;
     m.add_function(wrap_pyfunction!(canonical_tool_fingerprint_py, &m)?)?;
     m.add_function(wrap_pyfunction!(identical_tool_should_block_py, &m)?)?;
+    m.add_function(wrap_pyfunction!(normalize_passage_py, &m)?)?;
     Ok(())
 }

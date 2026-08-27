@@ -7,10 +7,17 @@ A deny is a tool error, not a crash.
 """
 from __future__ import annotations
 
+import re
+
 from protocore._native.runtime.path_policy import (
+    _globs,
     deny_reason,
     foreign_user_path,
     paths_in_command,
 )
+
+# What separates one path from the next in a shell command. The command is
+# walked natively; this is the same splitter as a Python object.
+_COMMAND_SPLIT = re.compile(r"[\s;|&<>()`]+")
 
 __all__ = ["deny_reason", "foreign_user_path", "paths_in_command"]

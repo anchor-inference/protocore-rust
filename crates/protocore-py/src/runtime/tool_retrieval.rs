@@ -234,6 +234,20 @@ fn normalized_fallback_match_py(
     candidates_to_py(py, found)
 }
 
+/// Lowercase, split on word boundaries, drop stopwords.
+#[pyfunction]
+#[pyo3(name = "_tokenize")]
+fn tokenize_py(text: &str) -> Vec<String> {
+    tool_retrieval::tokenize(text)
+}
+
+/// Loose normalised match between one query token and one document token.
+#[pyfunction]
+#[pyo3(name = "_tokens_match")]
+fn tokens_match_py(query_token: &str, doc_token: &str) -> bool {
+    tool_retrieval::tokens_match(query_token, doc_token)
+}
+
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = crate::compat::register_submodule(
         parent,
@@ -248,5 +262,25 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(reduce_query_py, &m)?)?;
     m.add_function(wrap_pyfunction!(retrieve_tools_py, &m)?)?;
     m.add_function(wrap_pyfunction!(normalized_fallback_match_py, &m)?)?;
+    m.add_function(wrap_pyfunction!(tokenize_py, &m)?)?;
+    m.add_function(wrap_pyfunction!(tokens_match_py, &m)?)?;
+    let py = m.py();
+    m.add(
+        "_STOPWORDS_EN",
+        pyo3::types::PyFrozenSet::new(py, tool_retrieval::STOPWORDS_EN)?,
+    )?;
+    m.add(
+        "_STOPWORDS_RU",
+        pyo3::types::PyFrozenSet::new(py, tool_retrieval::STOPWORDS_RU)?,
+    )?;
+    m.add(
+        "_STOPWORDS",
+        pyo3::types::PyFrozenSet::new(py, tool_retrieval::STOPWORDS.iter())?,
+    )?;
+    m.add("_BM25_K1", tool_retrieval::BM25_K1)?;
+    m.add("_BM25_B", tool_retrieval::BM25_B)?;
+    m.add("_DEFAULT_MAX_QUERY_TERMS", DEFAULT_MAX_QUERY_TERMS)?;
+    m.add("_FALLBACK_MIN_TOKEN_LEN", tool_retrieval::FALLBACK_MIN_TOKEN_LEN)?;
+    m.add("_FALLBACK_MIN_PREFIX_LEN", tool_retrieval::FALLBACK_MIN_PREFIX_LEN)?;
     Ok(())
 }

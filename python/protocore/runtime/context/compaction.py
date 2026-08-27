@@ -32,6 +32,12 @@ from protocore._native.runtime.context.compaction import (
     run_tier1_truncation,
     run_tier2_summarisation,
 )
+from protocore.logging_utils import get_logger
+
+# The module's own logger. Everything here logs natively; this is the same
+# logger under the same name, for a caller that reaches for it to raise or
+# lower what this module says.
+_logger = get_logger(__name__)
 
 
 class CompactionExhaustedError(RuntimeError):

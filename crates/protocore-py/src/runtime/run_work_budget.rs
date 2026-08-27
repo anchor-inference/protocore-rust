@@ -187,6 +187,8 @@ impl PyRunWorkLedger {
 }
 
 /// Build a ledger from a constants snapshot, unlimited when it has none.
+#[pyfunction]
+#[pyo3(name = "_mint")]
 fn mint(py: Python<'_>, rc: &Bound<'_, PyAny>) -> PyResult<Py<PyRunWorkLedger>> {
     let read = |name: &str| -> i64 {
         rc.getattr(name)
@@ -263,6 +265,8 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     m.add_class::<PyChildRunGrant>()?;
     m.add_class::<PyRunWorkLedger>()?;
+    m.add("_UNLIMITED", protocore::runtime::run_work_budget::UNLIMITED)?;
+    m.add_function(wrap_pyfunction!(mint, &m)?)?;
     m.add_function(wrap_pyfunction!(resolve_run_work_ledger_py, &m)?)?;
     m.add_function(wrap_pyfunction!(run_work_ledger_from_py, &m)?)?;
     Ok(())

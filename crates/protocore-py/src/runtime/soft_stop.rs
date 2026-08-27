@@ -129,6 +129,29 @@ fn notification_text_py(engine: Bound<'_, PyAny>, cause_name: &str) -> PyResult<
     ))
 }
 
+/// The state change a wind-down step reports, carrying what caused it.
+#[pyfunction]
+#[pyo3(name = "_state_event", signature = (engine, reason, *, cause_name, **extra))]
+fn state_event_py(
+    py: Python<'_>,
+    engine: &Bound<'_, PyAny>,
+    reason: &str,
+    cause_name: &str,
+    extra: Option<&Bound<'_, PyDict>>,
+) -> PyResult<Py<PyAny>> {
+    let mut carried: Vec<(String, Py<PyAny>)> = Vec::new();
+    if let Some(extra) = extra {
+        for (key, value) in extra.iter() {
+            carried.push((key.extract()?, value.unbind()));
+        }
+    }
+    let borrowed: Vec<(&str, Py<PyAny>)> = carried
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.clone_ref(py)))
+        .collect();
+    state_event(py, engine, reason, cause_name, borrowed)
+}
+
 fn state_event(
     py: Python<'_>,
     engine: &Bound<'_, PyAny>,
@@ -261,5 +284,6 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(notification_text_py, &m)?)?;
     m.add_function(wrap_pyfunction!(enter, &m)?)?;
     m.add_function(wrap_pyfunction!(finalize, &m)?)?;
+    m.add_function(wrap_pyfunction!(state_event_py, &m)?)?;
     Ok(())
 }

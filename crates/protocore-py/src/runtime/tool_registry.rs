@@ -276,6 +276,17 @@ impl PyToolRegistry {
     }
 }
 
+/// A tool's optional multilingual retrieval hint.
+///
+/// Read off the tool rather than required of it, so a plain tool without the
+/// declaration is still a tool. The hint joins the discovery corpus only,
+/// never the wire description.
+#[pyfunction]
+#[pyo3(name = "_search_hint")]
+fn search_hint_py(tool: &Bound<'_, PyAny>) -> String {
+    search_hint(tool)
+}
+
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
@@ -283,5 +294,6 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
         "protocore._native.runtime.tool_registry",
     )?;
     m.add_class::<PyToolRegistry>()?;
+    m.add_function(wrap_pyfunction!(search_hint_py, &m)?)?;
     Ok(())
 }

@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 /// English stopwords. Kept as a list rather than a stemmer: retrieval here is
 /// over short tool descriptions, where dropping function words is the whole
 /// win and anything heavier is noise.
-const STOPWORDS_EN: &[&str] = &[
+pub const STOPWORDS_EN: &[&str] = &[
     "a", "an", "the", "and", "or", "but", "of", "for", "in", "on", "at", "to", "from", "with",
     "without", "as", "is", "are", "was", "were", "be", "been", "being", "this", "that", "these",
     "those", "it", "its", "by", "if", "then", "else", "do", "does", "did", "have", "has", "had",
@@ -32,7 +32,7 @@ const STOPWORDS_EN: &[&str] = &[
 
 /// Russian stopwords, so a Russian query is reduced the same way an English
 /// one is.
-const STOPWORDS_RU: &[&str] = &[
+pub const STOPWORDS_RU: &[&str] = &[
     "и", "в", "не", "на", "что", "я", "с", "со", "как", "а", "то", "все", "она", "так", "его",
     "но", "да", "ты", "к", "у", "же", "вы", "за", "бы", "по", "только", "ее", "мне", "было",
     "вот", "от", "меня", "еще", "нет", "о", "из", "ему", "теперь", "когда", "даже", "ну", "вдруг",
@@ -41,7 +41,7 @@ const STOPWORDS_RU: &[&str] = &[
     "надо", "ней", "для", "мы", "тебя", "их", "чем", "была", "сам",
 ];
 
-static STOPWORDS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
+pub static STOPWORDS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
     STOPWORDS_EN
         .iter()
         .chain(STOPWORDS_RU.iter())
@@ -50,14 +50,14 @@ static STOPWORDS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
 });
 
 /// Word splitter: keeps letters and digits, drops punctuation.
-static WORD_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\w+").expect("word split compiles"));
+pub static WORD_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\w+").expect("word split compiles"));
 
 /// BM25 term-frequency saturation. Frozen here rather than made tunable:
 /// retrieval that changes shape per tenant is worse than retrieval that is
 /// merely imperfect.
-const BM25_K1: f64 = 1.5;
+pub const BM25_K1: f64 = 1.5;
 /// BM25 length normalisation, frozen for the same reason.
-const BM25_B: f64 = 0.75;
+pub const BM25_B: f64 = 0.75;
 
 /// A candidate tool with its searchable text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,7 +69,7 @@ pub struct ToolRetrievalCandidate {
 }
 
 /// Lowercase, split on word boundaries, drop stopwords.
-fn tokenize(text: &str) -> Vec<String> {
+pub fn tokenize(text: &str) -> Vec<String> {
     let lowered = text.to_lowercase();
     WORD_RE
         .find_iter(&lowered)
@@ -271,17 +271,17 @@ pub fn retrieve_tools(
 
 /// Shortest query token the zero-score fallback will act on; anything shorter
 /// over-matches.
-const FALLBACK_MIN_TOKEN_LEN: usize = 3;
+pub const FALLBACK_MIN_TOKEN_LEN: usize = 3;
 /// Shortest shared prefix the fallback accepts, long enough to absorb an
 /// inflectional ending.
-const FALLBACK_MIN_PREFIX_LEN: usize = 4;
+pub const FALLBACK_MIN_PREFIX_LEN: usize = 4;
 
 /// Loose normalised match between one query token and one document token.
 ///
 /// Containment either way, or a shared prefix long enough to absorb an
 /// inflectional ending. The prefix floor scales down for short tokens but
 /// never below [`FALLBACK_MIN_PREFIX_LEN`].
-fn tokens_match(query_token: &str, doc_token: &str) -> bool {
+pub fn tokens_match(query_token: &str, doc_token: &str) -> bool {
     if query_token.contains(doc_token) || doc_token.contains(query_token) {
         return true;
     }

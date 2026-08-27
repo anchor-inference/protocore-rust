@@ -86,6 +86,17 @@ fn delta_to_turn_events_py(
     Ok(out.into_any().unbind())
 }
 
+/// Map a provider's own stop reason onto the four the loop knows.
+#[pyfunction]
+#[pyo3(name = "_normalise_finish_reason")]
+fn normalise_finish_reason_py(value: &Bound<'_, PyAny>) -> PyResult<&'static str> {
+    let stated = match value.extract::<String>() {
+        Ok(text) => serde_json::Value::String(text),
+        Err(_) => serde_json::Value::String(value.str()?.to_string_lossy().into_owned()),
+    };
+    Ok(protocore::runtime::llm::delta_bridge::normalise_finish_reason(&stated))
+}
+
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
@@ -94,5 +105,6 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     m.add_function(wrap_pyfunction!(stream_events_to_provider_deltas_py, &m)?)?;
     m.add_function(wrap_pyfunction!(delta_to_turn_events_py, &m)?)?;
+    m.add_function(wrap_pyfunction!(normalise_finish_reason_py, &m)?)?;
     Ok(())
 }

@@ -69,10 +69,18 @@ fn derive_skill_index_budget_tokens_py(
     derive_skill_index_budget_tokens(model_context_window, skill_index_budget_ratio)
 }
 
+/// One block of lines inside the reminder the catalog is delivered in.
+#[pyfunction]
+#[pyo3(name = "_wrap")]
+fn wrap_py(lines: Vec<String>) -> String {
+    protocore::runtime::skill_index::wrap(&lines)
+}
+
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(parent, "skill_index", "protocore._native.runtime.skill_index")?;
     m.add("SYSTEM_REMINDER_HEADER", SYSTEM_REMINDER_HEADER)?;
     m.add_function(wrap_pyfunction!(render_skills_catalog_py, &m)?)?;
     m.add_function(wrap_pyfunction!(derive_skill_index_budget_tokens_py, &m)?)?;
+    m.add_function(wrap_pyfunction!(wrap_py, &m)?)?;
     Ok(())
 }

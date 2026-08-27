@@ -119,6 +119,21 @@ fn failure_message_py(engine: Bound<'_, PyAny>) -> PyResult<String> {
     Ok(pre::failure_message(&entries, &progress))
 }
 
+/// Clip a tool's error to the bound the run's constants set for it.
+///
+/// The text travels on the run's terminal frame and into every snapshot after
+/// it, and a tool result has no length of its own.
+#[pyfunction]
+#[pyo3(name = "_clip_error")]
+fn clip_error_py(engine: &Bound<'_, PyAny>, error: &str) -> PyResult<String> {
+    let limit: i64 = engine
+        .getattr("config")?
+        .getattr("rc")?
+        .getattr("run_tool_precondition_error_max_chars")?
+        .extract()?;
+    Ok(protocore::runtime::run_tool_preconditions::clip_error(error, limit))
+}
+
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
@@ -131,5 +146,6 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(observe_tool_result_py, &m)?)?;
     m.add_function(wrap_pyfunction!(is_exhausted_py, &m)?)?;
     m.add_function(wrap_pyfunction!(failure_message_py, &m)?)?;
+    m.add_function(wrap_pyfunction!(clip_error_py, &m)?)?;
     Ok(())
 }

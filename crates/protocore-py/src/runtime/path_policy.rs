@@ -37,10 +37,19 @@ fn foreign_user_path_py(path: &str, user_id: &str) -> bool {
     policy::foreign_user_path(path, user_id)
 }
 
+/// The deny globs a snapshot configures, in the order it wrote them.
+#[pyfunction]
+#[pyo3(name = "_globs")]
+fn globs_py(rc: &Bound<'_, PyAny>) -> PyResult<Vec<String>> {
+    let configured: String = rc.getattr("path_protection_deny_globs")?.extract()?;
+    Ok(protocore::runtime::path_policy::deny_globs(&configured))
+}
+
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(parent, "path_policy", "protocore._native.runtime.path_policy")?;
     m.add_function(wrap_pyfunction!(deny_reason_py, &m)?)?;
     m.add_function(wrap_pyfunction!(paths_in_command_py, &m)?)?;
     m.add_function(wrap_pyfunction!(foreign_user_path_py, &m)?)?;
+    m.add_function(wrap_pyfunction!(globs_py, &m)?)?;
     Ok(())
 }

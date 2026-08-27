@@ -553,6 +553,13 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("RECALL_MAX_LIMIT", RECALL_MAX_LIMIT)?;
     m.add("DEFAULT_MEMORY_KIND", DEFAULT_MEMORY_KIND)?;
     m.add("NO_MATCHING_MEMORIES", NO_MATCHING_MEMORIES)?;
+    m.add(
+        "_EMPTY_ALLOWLIST_FALLBACK",
+        pyo3::types::PyFrozenSet::new(
+            m.py(),
+            [protocore::tools::memory::EMPTY_ALLOWLIST_FALLBACK],
+        )?,
+    )?;
     m.add_class::<PyRememberInput>()?;
     m.add_class::<PyRecallInput>()?;
     m.add_class::<PyForgetInput>()?;

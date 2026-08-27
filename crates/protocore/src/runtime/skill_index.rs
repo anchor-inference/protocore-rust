@@ -17,7 +17,7 @@ use crate::contracts::skills::SkillIndexEntry;
 /// What the block says before it lists anything.
 pub const SYSTEM_REMINDER_HEADER: &str = "Skills are tools, not files. There is no /workspace/.skills/ and Read/Glob/Bash cannot open a skill. To use one, call exactly Skill(skill=\"<name>\").";
 
-fn wrap(lines: &[String]) -> String {
+pub fn wrap(lines: &[String]) -> String {
     let body = lines.join("\n");
     format!("<system-reminder>\n{SYSTEM_REMINDER_HEADER}\n\n{body}\n</system-reminder>")
 }

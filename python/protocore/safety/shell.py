@@ -6,10 +6,21 @@ from __future__ import annotations
 
 from enum import StrEnum
 
+import re
+
 from protocore._native.safety.shell import (
+    _CMDPOS,
+    _DENY_PATTERNS,
     DefaultShellSafetyPolicy,
     ShellPolicyDecision,
     ShellSafetyError,
+)
+
+# The deny list as Python patterns. The policy itself matches natively; this
+# compiles the same patterns the native side is built from, for a caller that
+# reads the list to explain a decision or to extend it.
+_COMPILED = tuple(
+    (re.compile(pattern, re.IGNORECASE), reason) for pattern, reason in _DENY_PATTERNS
 )
 
 

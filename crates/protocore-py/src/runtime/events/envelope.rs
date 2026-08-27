@@ -256,6 +256,13 @@ pub(crate) fn turn_event_from_py(obj: &Bound<'_, PyAny>) -> PyResult<TurnEvent> 
     load_value(py_to_value(obj)?).map_err(|e| ve(obj.py(), &e))
 }
 
+/// Milliseconds since the epoch, the stamp a client sorts a stream by.
+#[pyfunction]
+#[pyo3(name = "_utcnow_ms")]
+fn utcnow_ms_py() -> i64 {
+    protocore::runtime::events::envelope::utcnow_ms()
+}
+
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
@@ -263,6 +270,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
         "protocore._native.runtime.events.envelope",
     )?;
     m.add_class::<PyTurnEvent>()?;
+    m.add_function(wrap_pyfunction!(utcnow_ms_py, &m)?)?;
     Ok(())
 }
 

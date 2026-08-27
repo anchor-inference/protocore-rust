@@ -35,6 +35,45 @@ TERMINAL_STATES: Final[frozenset[LoopState]] = frozenset(
     LoopState(value) for value in _terminal_state_values()
 )
 
+# The transitions each phase permits. The engine asserts them natively; this
+# states the same table as a value, for a caller that reads it to decide
+# whether a move is possible before making it.
+_VALID_TRANSITIONS: Final[dict[LoopState, frozenset[LoopState]]] = {
+    LoopState.PENDING: frozenset(
+        {
+            LoopState.RUNNING,
+            LoopState.CANCELLED,
+            LoopState.FAILED,
+        }
+    ),
+    LoopState.RUNNING: frozenset(
+        {
+            LoopState.AWAITING,
+            LoopState.COMPACTING,
+            LoopState.COMPLETED,
+            LoopState.FAILED,
+            LoopState.CANCELLED,
+        }
+    ),
+    LoopState.AWAITING: frozenset(
+        {
+            LoopState.RUNNING,
+            LoopState.CANCELLED,
+            LoopState.FAILED,
+        }
+    ),
+    LoopState.COMPACTING: frozenset(
+        {
+            LoopState.RUNNING,
+            LoopState.FAILED,
+            LoopState.CANCELLED,
+        }
+    ),
+    LoopState.COMPLETED: frozenset(),
+    LoopState.FAILED: frozenset(),
+    LoopState.CANCELLED: frozenset(),
+}
+
 __all__ = [
     "TERMINAL_STATES",
     "InvalidStateTransitionError",

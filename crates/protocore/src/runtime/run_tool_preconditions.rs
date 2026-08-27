@@ -68,7 +68,7 @@ pub fn outstanding_tool(entries: &[ToolPrecondition], progress: &Progress) -> Op
 ///
 /// A tool result is unbounded, and this string travels on the run's terminal
 /// error frame and into every snapshot after it.
-fn clip_error(error: &str, max_chars: i64) -> String {
+pub fn clip_error(error: &str, max_chars: i64) -> String {
     let text = error.trim();
     let limit = usize::try_from(max_chars).unwrap_or(0);
     if text.chars().count() <= limit {

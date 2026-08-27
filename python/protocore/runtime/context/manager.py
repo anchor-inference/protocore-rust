@@ -10,6 +10,12 @@ from protocore._native.runtime.context.manager import (
     detect_active_language,
     estimate_history_tokens,
 )
+from protocore.logging_utils import get_logger
+
+# The module's own logger. Everything here logs natively; this is the same
+# logger under the same name, for a caller that reaches for it to raise or
+# lower what this module says.
+_logger = get_logger(__name__)
 
 __all__ = [
     "ContextBundle",
