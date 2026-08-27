@@ -23,6 +23,9 @@ use protocore::contracts::types::{
     BlockVisibility, ContentBlock, Message, MessageRole, SYNTHETIC_RECOVERY_METADATA_KEY,
     SYNTHETIC_RECOVERY_POST_TOOL_EMPTY_NUDGE, SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR,
     PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY, SYNTHETIC_RECOVERY_CIRCUIT_BREAKER,
+    SYNTHETIC_RECOVERY_GUARANTEED_TERMINAL, SYNTHETIC_RECOVERY_PRE_DISPATCH_TERMINAL_VERIFY,
+    SYNTHETIC_RECOVERY_LONGFILE_CONTINUE, SYNTHETIC_RECOVERY_LONGFILE_SALVAGE,
+    SYNTHETIC_RECOVERY_LONGFILE_TERMINAL_SEAL, SYNTHETIC_RECOVERY_TERMINAL_REPAIR,
     SYNTHETIC_RECOVERY_PRE_TERMINAL_SELF_VERIFY, SYNTHETIC_RECOVERY_TERMINAL_TOOL_NUDGE,
     TERMINAL_TOOL_METADATA_KEY,
     TOOL_RESULT_CONSECUTIVE_CAP_ELIGIBLE_METADATA_KEY,
@@ -6440,6 +6443,1684 @@ fn drain_dispatch_tool_deferred(
     Ok(NativeCoroutine::spawn(py, shared, driven)?.into_any())
 }
 
+// ---------------------------------------------------------------------------
+// one tool call, end to end
+// ---------------------------------------------------------------------------
+
+/// Append a refused result, forget the call and persist.
+///
+/// Every refusal in the dispatch takes this shape: the reader sees the
+/// envelope, the transcript keeps a NON-terminal failed result — so the loop
+/// does not read the refusal as the run having answered — and what is stored
+/// stays valid for a resume elsewhere.
+async fn refuse_and_persist(
+    shared: &Shared,
+    engine: &Py<PyAny>,
+    call_id: &str,
+    content: &str,
+) -> PyResult<()> {
+    let persisting = Python::attach(|py| {
+        let engine = engine.bind(py);
+        let refused = Message {
+            role: MessageRole::Tool,
+            content_blocks: vec![ContentBlock::ToolResult {
+                tool_call_id: call_id.to_string(),
+                content: content.to_string(),
+                is_error: true,
+                metadata: IndexMap::new(),
+            }],
+            reasoning_content: None,
+            created_at: utc_now(),
+            metadata: IndexMap::new(),
+        };
+        engine
+            .getattr("history")?
+            .call_method1("append", (message_to_py(py, refused)?,))?;
+        engine.call_method1("forget_tool_name", (call_id,))?;
+        engine.call_method0("_persist_snapshot").map(Bound::unbind)
+    })?;
+    await_py(shared, persisting).await?;
+    Ok(())
+}
+
+/// The envelope a refused submission is reported to the reader with.
+fn withheld_event(
+    py: Python<'_>,
+    engine: &Bound<'_, PyAny>,
+    call_id: &str,
+    kind: &str,
+    message: &str,
+) -> PyResult<Py<PyAny>> {
+    let mut error = Map::new();
+    error.insert("kind".to_string(), Value::from(kind));
+    error.insert("message".to_string(), Value::from(message));
+    let mut block = Map::new();
+    block.insert("type".to_string(), Value::from("text"));
+    block.insert("text".to_string(), Value::from(message));
+    event(
+        py,
+        EventType::ToolResult,
+        &run_id_of(engine)?,
+        payload(vec![
+            ("tool_call_id", Value::from(call_id)),
+            ("success", Value::Bool(false)),
+            ("error", Value::Object(error)),
+            ("content_blocks", Value::Array(vec![Value::Object(block)])),
+        ]),
+    )
+}
+
+/// What the model reads when a submission is withheld for review.
+fn withheld_for_review(tool_name: &str) -> String {
+    format!(
+        "tool '{tool_name}' submission withheld: pre-submission verification found a problem with this answer. It was NOT submitted. Review the correction below, fix your answer, then call {tool_name} again."
+    )
+}
+
+/// Drive the dispatcher once, buffering its envelopes ahead of the outcome.
+async fn run_dispatcher(
+    shared: &Shared,
+    engine: &Py<PyAny>,
+    dispatcher: &Py<PyAny>,
+    tool_call: &Py<PyAny>,
+    ctx: &Py<PyAny>,
+    preapproved: bool,
+) -> PyResult<(Vec<Py<PyAny>>, Option<Py<PyAny>>)> {
+    let stream = Python::attach(|py| -> PyResult<Py<PyAny>> {
+        let engine = engine.bind(py);
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("tool_call", tool_call.bind(py))?;
+        kwargs.set_item("ctx", ctx.bind(py))?;
+        // The effective policy carries the surface floor, so the gate permits
+        // exactly what the turn advertised.
+        kwargs.set_item("visibility_policy", engine.getattr("effective_tool_policy")?)?;
+        // The declared tool set of the agent driving this engine, when it
+        // declared one — so an approval downgrade is not a way past it either.
+        kwargs.set_item(
+            "subagent_whitelist",
+            engine.getattr("effective_subagent_tool_allowlist")?,
+        )?;
+        kwargs.set_item("timeout_seconds", rc_snapshot(engine)?.tool_timeout_seconds)?;
+        kwargs.set_item(
+            "preapproved_tool_call_id",
+            if preapproved {
+                tool_call.bind(py).getattr("id")?
+            } else {
+                py.None().into_bound(py)
+            },
+        )?;
+        kwargs.set_item(
+            "admit_evidence",
+            Py::new(
+                py,
+                AdmitEvidence {
+                    engine: engine.clone().unbind(),
+                },
+            )?,
+        )?;
+        dispatcher
+            .bind(py)
+            .call_method("dispatch", (), Some(&kwargs))
+            .map(Bound::unbind)
+    })?;
+    let iterator = Python::attach(|py| aiter_of(stream.bind(py)));
+    let mut buffered: Vec<Py<PyAny>> = Vec::new();
+    let mut outcome: Option<Py<PyAny>> = None;
+    while let Some(item) = next_item(shared, &iterator).await? {
+        let is_outcome = Python::attach(|py| {
+            item.bind(py).is_instance(
+                &py.import("protocore.runtime.tool_dispatch")?
+                    .getattr("DispatchOutcome")?,
+            )
+        })?;
+        if is_outcome {
+            outcome = Some(item);
+            break;
+        }
+        buffered.push(item);
+    }
+    Ok((buffered, outcome))
+}
+
+/// Execute one call with its hooks, and leave its result in the transcript.
+///
+/// The dispatch lifecycle itself belongs to the dispatcher; what happens here
+/// is the engine-side state — the transcript append, the snapshot, the
+/// bookkeeping — kept where a reader of the engine can see it.
+///
+/// Before the dispatcher runs there are four ways a call is refused, each with
+/// its own bound and each leaving a NON-terminal failed result so the loop does
+/// not read the refusal as the run having answered: the wind-down's
+/// terminal-only guard, the tree's spent work budget, the prose gate, and the
+/// pre-submission check. The runtime never writes the answer itself in any of
+/// them — it withholds a submission and asks.
+async fn drive_dispatch_tool(
+    driven_shared: &Shared,
+    held: &Py<PyAny>,
+    tool_call: &Py<PyAny>,
+    preapproved: bool,
+    synthetic_recovery: bool,
+    recovery_kind: &str,
+    keep_truncated_tail: bool,
+) -> PyResult<()> {
+    {
+        let call_id: String =
+            Python::attach(|py| tool_call.bind(py).getattr("id")?.extract())?;
+        let tool_name: String =
+            Python::attach(|py| tool_call.bind(py).getattr("name")?.extract())?;
+
+        Python::attach(|py| pin_keep_flag(held.bind(py).clone(), tool_call.bind(py).clone()))?;
+
+        // The wind-down's terminal-only guard. Once the nudge has fired and no
+        // terminal result is in the transcript, a non-terminal call is refused
+        // with a structured error pointing at finalisation. The model still
+        // chooses what to say — the runtime never writes the answer.
+        let blocked = Python::attach(|py| {
+            terminal_only_blocks(py, held.bind(py).clone(), tool_call.bind(py).clone())
+        })?;
+        if blocked {
+            let (envelope, message) = Python::attach(|py| -> PyResult<(Py<PyAny>, String)> {
+                let engine = held.bind(py);
+                let message = terminal_only_error_message(engine.clone(), &tool_name)?;
+                let envelope =
+                    withheld_event(py, engine, &call_id, "terminal_only", &message)?;
+                Ok((envelope, message))
+            })?;
+            emit(driven_shared, envelope).await?;
+            refuse_and_persist(driven_shared, &held, &call_id, &message).await?;
+            return Ok(());
+        }
+
+        // The tree's cumulative work budget, the serial twin of the deferred
+        // path's. Both routes must refuse, or a leader whose fan-out was
+        // disabled keeps delegating past the budget on exactly the serial shape
+        // the cumulative bound exists to catch.
+        let refusal = Python::attach(|py| -> PyResult<Option<(Py<PyAny>, String)>> {
+            let engine = held.bind(py);
+            let refusal =
+                run_work_delegation_refusal(py, engine.clone(), tool_call.bind(py).clone())?;
+            let refusal = refusal.bind(py);
+            let message: String = refusal.get_item(0)?.extract()?;
+            let reason: String = refusal.get_item(1)?.extract()?;
+            if message.is_empty() {
+                return Ok(None);
+            }
+            let ledger = resolve_run_work_ledger(py, engine.clone())?;
+            let spent: String = ledger.bind(py).call_method0("spent_summary")?.extract()?;
+            warn(
+                py,
+                &format!(
+                    "DIAG query.run_work_budget.delegation_refused run={} tenant={} tool={tool_name} reason={reason} {spent}",
+                    run_id_of(engine)?,
+                    cfg(engine)?.getattr("tenant_id")?.str()?
+                ),
+            )?;
+            let refused = run_work_refusal_dispatch(
+                py,
+                engine.clone(),
+                tool_call.bind(py).clone(),
+                &message,
+                &reason,
+            )?;
+            let refused = refused.bind(py);
+            let envelope = refused.get_item(0)?.get_item(0)?.unbind();
+            let hinted =
+                tool_result_content_with_finalization_hint(refused.get_item(1)?.clone())?;
+            Ok(Some((envelope, hinted)))
+        })?;
+        if let Some((envelope, hinted)) = refusal {
+            emit(driven_shared, envelope).await?;
+            refuse_and_persist(driven_shared, &held, &call_id, &hinted).await?;
+            return Ok(());
+        }
+
+        // The prose gate. A background terminal tool is a gate and nothing
+        // else: its result is filtered out of every reader-facing view, so the
+        // only answer a reader can receive is the model's own prose. A run
+        // about to seal on no prose at all, or on a filing notice, is refused
+        // once and asked to write the answer first.
+        let gate = Python::attach(|py| {
+            finalize_prose_gate_applies(py, held.bind(py).clone(), tool_call.bind(py).clone())
+        })?;
+        if gate {
+            let refused = Python::attach(|py| -> PyResult<Option<Py<PyAny>>> {
+                let engine = held.bind(py);
+                let rc = rc_snapshot(engine)?;
+                // An empty repair text would inject an empty turn; degrade to
+                // letting the submission through, latching and charging
+                // nothing, which is what "the gate did not fire" means.
+                if rc.finalize_prose_gate_repair_text.is_empty() {
+                    return Ok(None);
+                }
+                // Read the evidence BEFORE the refusal's own result and repair
+                // turn land: that failed result reads as real work, which
+                // closes the answer window the measurement is taken over.
+                let pointer = pointer_answer_evidence(py, engine.clone())?;
+                let pointer = pointer.bind(py);
+                let attempt = if pointer.is_none() {
+                    engine.setattr("_finalize_prose_gate_used", true)?;
+                    0
+                } else {
+                    charge_pointer_answer_repair(engine.clone())?
+                };
+                let message = format!(
+                    "tool '{tool_name}' submission withheld: write your final answer to the user as a normal assistant message FIRST, then call {tool_name} to end the run. It was NOT submitted."
+                );
+                let envelope =
+                    withheld_event(py, engine, &call_id, "finalize_prose_gate", &message)?;
+                let recorded = PyDict::new(py);
+                recorded.set_item("envelope", envelope)?;
+                recorded.set_item("message", &message)?;
+                recorded.set_item("repair", &rc.finalize_prose_gate_repair_text)?;
+                recorded.set_item("attempt", attempt)?;
+                recorded.set_item("pointer", pointer)?;
+                Ok(Some(recorded.into_any().unbind()))
+            })?;
+            if let Some(recorded) = refused {
+                let (envelope, message, repair) =
+                    Python::attach(|py| -> PyResult<(Py<PyAny>, String, String)> {
+                        let held = recorded.bind(py);
+                        Ok((
+                            held.get_item("envelope")?.unbind(),
+                            held.get_item("message")?.extract()?,
+                            held.get_item("repair")?.extract()?,
+                        ))
+                    })?;
+                emit(driven_shared, envelope).await?;
+                let persisting = Python::attach(|py| {
+                    let engine = held.bind(py);
+                    let refused = Message {
+                        role: MessageRole::Tool,
+                        content_blocks: vec![ContentBlock::ToolResult {
+                            tool_call_id: call_id.clone(),
+                            content: message,
+                            is_error: true,
+                            metadata: IndexMap::new(),
+                        }],
+                        reasoning_content: None,
+                        created_at: utc_now(),
+                        metadata: IndexMap::new(),
+                    };
+                    engine
+                        .getattr("history")?
+                        .call_method1("append", (message_to_py(py, refused)?,))?;
+                    append_synthetic_turn(
+                        py,
+                        engine,
+                        MessageRole::User,
+                        &repair,
+                        SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR,
+                    )?;
+                    engine.call_method1("forget_tool_name", (&call_id,))?;
+                    // Persisted at once, so a crash between the correction and
+                    // the next boundary cannot lose the latch and refuse twice,
+                    // nor lose the correction.
+                    engine.call_method0("_persist_snapshot").map(Bound::unbind)
+                })?;
+                await_py(driven_shared, persisting).await?;
+                Python::attach(|py| -> PyResult<()> {
+                    let engine = held.bind(py);
+                    let recorded = recorded.bind(py);
+                    let pointer = recorded.get_item("pointer")?;
+                    // The two failures are the same refusal; the second
+                    // carries the sizes that identify it.
+                    if pointer.is_none() {
+                        warn(
+                            py,
+                            &format!(
+                                "DIAG query.finalize_prose_gate.vetoed run={} tenant={} turn={} tool={tool_name}",
+                                run_id_of(engine)?,
+                                cfg(engine)?.getattr("tenant_id")?.str()?,
+                                turn_id_of(engine)?
+                            ),
+                        )?;
+                    } else {
+                        let rc = rc_snapshot(engine)?;
+                        let attempt: i64 = recorded.get_item("attempt")?.extract()?;
+                        let path: String = pointer.get_item(0)?.extract()?;
+                        let answer_chars: i64 = pointer.get_item(1)?.extract()?;
+                        let written_chars: i64 = pointer.get_item(2)?.extract()?;
+                        warn(
+                            py,
+                            &format!(
+                                "DIAG query.finalize_prose_gate.pointer_answer_vetoed run={} tenant={} turn={} tool={tool_name} attempt={attempt}/{} answer_chars={answer_chars} written_chars={written_chars} max_fraction={:.3} path={path}",
+                                run_id_of(engine)?,
+                                cfg(engine)?.getattr("tenant_id")?.str()?,
+                                turn_id_of(engine)?,
+                                rc.finalize_prose_gate_pointer_max_repair_attempts,
+                                rc.finalize_prose_gate_pointer_max_answer_fraction,
+                            ),
+                        )?;
+                    }
+                    Ok(())
+                })?;
+                return Ok(());
+            }
+        }
+
+        // The gate let this through. If the pointer refusal is out of attempts
+        // and the answer it objected to still stands, the run is about to seal
+        // on it — the same giving-up the plain-stop path reports, said here
+        // because a terminal tool reaches this seam first.
+        Python::attach(|py| release_pointer_answer_repair(py, held.bind(py).clone()))?;
+
+        // The preserved draft's own seam. The pre-submission check below
+        // refuses at most once, so a corrected re-submission never re-enters
+        // it, and without this the regression check would never run on the
+        // repair turn. This re-runs the same decision behind the same one-shot
+        // latch, keyed only on a held draft, so the two never both fire.
+        let repair_applies = Python::attach(|py| {
+            terminal_candidate_repair_applies(held.bind(py).clone(), tool_call.bind(py).clone())
+        })?;
+        if repair_applies {
+            let corrective = Python::attach(|py| {
+                resolve_terminal_candidate_corrective(
+                    py,
+                    held.bind(py).clone(),
+                    tool_call.bind(py).clone(),
+                    None,
+                )
+            })?;
+            let corrective_text: Option<String> =
+                Python::attach(|py| corrective.bind(py).extract().ok());
+            if let Some(corrective_text) =
+                corrective_text.filter(|text: &String| !text.is_empty())
+            {
+                let (envelope, message) =
+                    Python::attach(|py| -> PyResult<(Py<PyAny>, String)> {
+                        let engine = held.bind(py);
+                        let message = withheld_for_review(&tool_name);
+                        let envelope = withheld_event(
+                            py,
+                            engine,
+                            &call_id,
+                            "terminal_candidate_repair_reveto",
+                            &message,
+                        )?;
+                        Ok((envelope, message))
+                    })?;
+                emit(driven_shared, envelope).await?;
+                let persisting = Python::attach(|py| {
+                    let engine = held.bind(py);
+                    let refused = Message {
+                        role: MessageRole::Tool,
+                        content_blocks: vec![ContentBlock::ToolResult {
+                            tool_call_id: call_id.clone(),
+                            content: message,
+                            is_error: true,
+                            metadata: IndexMap::new(),
+                        }],
+                        reasoning_content: None,
+                        created_at: utc_now(),
+                        metadata: IndexMap::new(),
+                    };
+                    engine
+                        .getattr("history")?
+                        .call_method1("append", (message_to_py(py, refused)?,))?;
+                    append_synthetic_turn(
+                        py,
+                        engine,
+                        MessageRole::User,
+                        &corrective_text,
+                        SYNTHETIC_RECOVERY_TERMINAL_REPAIR,
+                    )?;
+                    engine.call_method1("forget_tool_name", (&call_id,))?;
+                    engine.call_method0("_persist_snapshot").map(Bound::unbind)
+                })?;
+                await_py(driven_shared, persisting).await?;
+                Python::attach(|py| {
+                    let engine = held.bind(py);
+                    warn(
+                        py,
+                        &format!(
+                            "DIAG query.terminal_candidate_repair.revetoed run={} tenant={} turn={} tool={tool_name}",
+                            run_id_of(engine)?,
+                            cfg(engine)?.getattr("tenant_id")?.str()?,
+                            turn_id_of(engine)?
+                        ),
+                    )
+                })?;
+                return Ok(());
+            }
+        }
+
+        // The pre-submission check. For a terminal tool whose side effect
+        // fires inside its own run, a check afterwards is too late to repair
+        // anything, so this consults the caller's own predicate before the
+        // dispatcher runs and only for the declared terminal tool.
+        let applies = Python::attach(|py| {
+            pre_dispatch_terminal_verify_applies(
+                held.bind(py).clone(),
+                tool_call.bind(py).clone(),
+            )
+        })?;
+        if applies {
+            let corrective = Python::attach(|py| -> PyResult<Option<String>> {
+                let engine = held.bind(py);
+                let corrective = resolve_pre_dispatch_terminal_veto(
+                    py,
+                    engine.clone(),
+                    tool_call.bind(py).clone(),
+                )?;
+                let corrective = resolve_terminal_candidate_corrective(
+                    py,
+                    engine.clone(),
+                    tool_call.bind(py).clone(),
+                    corrective.bind(py).extract().ok(),
+                )?;
+                let corrective: Option<String> = corrective.bind(py).extract().ok();
+                let corrective = corrective.filter(|text: &String| !text.is_empty());
+                // Recorded on every application, whatever the verdict, so
+                // "did it run, and what did it decide" is answerable from the
+                // record alone rather than only when it refused.
+                let cited = count_terminal_answer_cited_refs_py(tool_call.bind(py).clone())?;
+                warn(
+                    py,
+                    &format!(
+                        "DIAG query.pre_dispatch_terminal_verify.applied run={} verdict={} cited={cited} observed={}",
+                        run_id_of(engine)?,
+                        if corrective.is_some() { "veto" } else { "no_veto" },
+                        observed_ref_ledger_size(engine.clone())?
+                    ),
+                )?;
+                Ok(corrective)
+            })?;
+            if let Some(corrective) = corrective {
+                let (envelope, message) =
+                    Python::attach(|py| -> PyResult<(Py<PyAny>, String)> {
+                        let engine = held.bind(py);
+                        let used: i64 = engine
+                            .getattr("_self_verify_extra_turns_used")
+                            .ok()
+                            .and_then(|value| value.extract().ok())
+                            .unwrap_or(0);
+                        engine.setattr("_pre_dispatch_terminal_verify_used", true)?;
+                        engine.setattr("_self_verify_extra_turns_used", used + 1)?;
+                        let message = withheld_for_review(&tool_name);
+                        let envelope = withheld_event(
+                            py,
+                            engine,
+                            &call_id,
+                            "pre_dispatch_terminal_verify",
+                            &message,
+                        )?;
+                        Ok((envelope, message))
+                    })?;
+                emit(driven_shared, envelope).await?;
+                let persisting = Python::attach(|py| {
+                    let engine = held.bind(py);
+                    let refused = Message {
+                        role: MessageRole::Tool,
+                        content_blocks: vec![ContentBlock::ToolResult {
+                            tool_call_id: call_id.clone(),
+                            content: message,
+                            is_error: true,
+                            metadata: IndexMap::new(),
+                        }],
+                        reasoning_content: None,
+                        created_at: utc_now(),
+                        metadata: IndexMap::new(),
+                    };
+                    engine
+                        .getattr("history")?
+                        .call_method1("append", (message_to_py(py, refused)?,))?;
+                    append_synthetic_turn(
+                        py,
+                        engine,
+                        MessageRole::User,
+                        &corrective,
+                        SYNTHETIC_RECOVERY_PRE_DISPATCH_TERMINAL_VERIFY,
+                    )?;
+                    engine.call_method1("forget_tool_name", (&call_id,))?;
+                    engine.call_method0("_persist_snapshot").map(Bound::unbind)
+                })?;
+                await_py(driven_shared, persisting).await?;
+                Python::attach(|py| {
+                    let engine = held.bind(py);
+                    warn(
+                        py,
+                        &format!(
+                            "DIAG query.pre_dispatch_terminal_verify.vetoed run={} tenant={} turn={} tool={tool_name}",
+                            run_id_of(engine)?,
+                            cfg(engine)?.getattr("tenant_id")?.str()?,
+                            turn_id_of(engine)?
+                        ),
+                    )
+                })?;
+                return Ok(());
+            }
+        }
+
+        let dispatcher =
+            Python::attach(|py| ensure_tool_dispatcher(py, held.bind(py).clone()))?;
+
+        // The helper bag reaches the tool through one namespace. Without it
+        // every tool that reads an adapter out of it fails for want of wiring.
+        // The bag belongs to the host; nothing here builds or mutates it.
+        let ctx = Python::attach(|py| -> PyResult<Py<PyAny>> {
+            let engine = held.bind(py);
+            let metadata = PyDict::new(py);
+            if let Ok(helpers) = engine.getattr("_helpers")
+                && helpers.is_truthy().unwrap_or(false)
+            {
+                rehydrate_satisfied_from_history(py, helpers.clone(), engine.clone())?;
+                metadata.set_item(loop_decisions::HELPERS_METADATA_KEY, &helpers)?;
+                merge_run_metadata_into(metadata.clone(), helpers)?;
+            }
+            // The synthetic mark says WHICH scaffold this is, so a backend may
+            // default a required field for the runtime's own last-resort answer
+            // and never for a model-emitted one. Set last, so a forged envelope
+            // cannot shadow it.
+            if synthetic_recovery {
+                metadata.set_item(SYNTHETIC_RECOVERY_METADATA_KEY, recovery_kind)?;
+            }
+            let config = cfg(engine)?;
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("tenant_id", config.getattr("tenant_id")?)?;
+            kwargs.set_item("account_id", config.getattr("account_id")?)?;
+            kwargs.set_item("run_id", config.getattr("run_id")?)?;
+            kwargs.set_item("session_id", config.getattr("session_id")?)?;
+            kwargs.set_item(
+                "evidence_origin",
+                engine.call_method0("_engine_evidence_origin")?,
+            )?;
+            kwargs.set_item("metadata", metadata)?;
+            Ok(py
+                .import("protocore.contracts.tools")?
+                .getattr("ToolContext")?
+                .call((), Some(&kwargs))?
+                .unbind())
+        })?;
+
+        // The one place a run holding a tree slot gives it back around a
+        // child's whole run. Every serial delegation await funnels through
+        // here, so releasing at this one site covers them all; the parallel
+        // branch releases around its own join and does not pass through.
+        let permit = Python::attach(|py| -> PyResult<Option<Py<PyAny>>> {
+            let engine = held.bind(py);
+            if !tool_is_delegation(engine.clone(), tool_call.bind(py).clone())? {
+                return Ok(None);
+            }
+            let permit = resolve_subagent_tree_permit(py, engine.clone())?;
+            Ok(if permit.bind(py).is_none() {
+                None
+            } else {
+                Some(permit)
+            })
+        })?;
+        // Released BEFORE the join. The loop below only buffers — it never
+        // suspends into the caller during the join — so the only abnormal
+        // exits are a cancellation or an error propagating out of the
+        // dispatcher, and on those control never reaches the reacquire: the
+        // slot is left released and the parent's own idempotent release
+        // reconciles it, so teardown never blocks on a slot that may not be
+        // free.
+        if let Some(permit) = &permit {
+            let releasing = Python::attach(|py| {
+                permit
+                    .bind(py)
+                    .call_method0("release_while_waiting")
+                    .map(Bound::unbind)
+            })?;
+            await_py(driven_shared, releasing).await?;
+        }
+
+        let mut intent: Option<Py<PyAny>> = None;
+        let settlement = Python::attach(|py| -> PyResult<bool> {
+            Ok(rc_snapshot(held.bind(py))?.intent_settlement_enabled)
+        })?;
+        if settlement {
+            let existing = Python::attach(|py| -> PyResult<Py<PyAny>> {
+                let engine = held.bind(py);
+                for item in engine.getattr("open_intents")?.try_iter()? {
+                    let item = item?;
+                    if item.getattr("tool_call_id")?.extract::<String>()? == call_id {
+                        return Ok(item.unbind());
+                    }
+                }
+                Ok(py.None())
+            })?;
+            let skip = Python::attach(|py| {
+                py.import("protocore.runtime.intent")?
+                    .call_method1("should_skip_never_replay", (existing.bind(py),))?
+                    .is_truthy()
+            })?;
+            if skip {
+                let envelope = Python::attach(|py| {
+                    event(
+                        py,
+                        EventType::ToolResult,
+                        &run_id_of(held.bind(py))?,
+                        payload(vec![
+                            ("tool_call_id", Value::from(call_id.clone())),
+                            ("content", Value::from("interrupted")),
+                            ("is_error", Value::Bool(true)),
+                        ]),
+                    )
+                })?;
+                emit(driven_shared, envelope).await?;
+                return Ok(());
+            }
+            let committed = Python::attach(|py| -> PyResult<(Py<PyAny>, Option<Py<PyAny>>)> {
+                let engine = held.bind(py);
+                let existing = existing.bind(py);
+                if !existing.is_none() {
+                    return Ok((existing.clone().unbind(), None));
+                }
+                let kwargs = PyDict::new(py);
+                kwargs.set_item("tool_name", &tool_name)?;
+                kwargs.set_item("tool_call_id", &call_id)?;
+                kwargs.set_item("rc", rc_of(engine)?)?;
+                let fresh = py
+                    .import("protocore.runtime.intent")?
+                    .call_method("commit_intent", (), Some(&kwargs))?;
+                if fresh.is_none() {
+                    return Ok((py.None(), None));
+                }
+                let open = engine.getattr("open_intents")?;
+                if !open.contains(&fresh)? {
+                    open.call_method1("append", (&fresh,))?;
+                    let envelope = event(
+                        py,
+                        EventType::IntentCommitted,
+                        &run_id_of(engine)?,
+                        match py_to_value(&fresh.call_method0("to_dict")?)? {
+                            Value::Object(map) => map,
+                            _ => Map::new(),
+                        },
+                    )?;
+                    return Ok((fresh.unbind(), Some(envelope)));
+                }
+                Ok((fresh.unbind(), None))
+            })?;
+            let (committed_intent, envelope) = committed;
+            if !Python::attach(|py| committed_intent.bind(py).is_none()) {
+                intent = Some(committed_intent);
+            }
+            if let Some(envelope) = envelope {
+                emit(driven_shared, envelope).await?;
+            }
+            let typed = Python::attach(|py| -> PyResult<Option<Py<PyAny>>> {
+                let engine = held.bind(py);
+                if !rc_snapshot(engine)?.typed_hooks_enabled
+                    || engine.getattr("typed_hook_registry")?.is_none()
+                {
+                    return Ok(None);
+                }
+                let hooked = PyDict::new(py);
+                hooked.set_item("tool_name", &tool_name)?;
+                hooked.set_item("arguments", tool_call.bind(py).getattr("arguments")?)?;
+                Ok(Some(
+                    py.import("protocore.runtime.correctness_bind")?
+                        .call_method1("fire_typed_hook", (engine, "before_tool", hooked))?
+                        .unbind(),
+                ))
+            })?;
+            if let Some(fired) = typed {
+                let envelope =
+                    Python::attach(|py| -> PyResult<Py<PyAny>> {
+                        Ok(fired.bind(py).get_item(1)?.unbind())
+                    })?;
+                if !Python::attach(|py| envelope.bind(py).is_none()) {
+                    emit(driven_shared, envelope).await?;
+                }
+                let decision: String = Python::attach(|py| {
+                    fired.bind(py).get_item(0)?.getattr("decision")?.extract()
+                })?;
+                if decision == "deny" {
+                    return Ok(());
+                }
+                if decision == "require_approval" {
+                    let persisting = Python::attach(|py| {
+                        let engine = held.bind(py);
+                        engine.call_method1("mark_pending_approval", (&call_id,))?;
+                        engine.call_method0("_persist_snapshot").map(Bound::unbind)
+                    })?;
+                    await_py(driven_shared, persisting).await?;
+                    let envelope = Python::attach(|py| {
+                        let token = fired.bind(py).get_item(0)?.getattr("approval_token")?;
+                        event(
+                            py,
+                            EventType::ToolCallPending,
+                            &run_id_of(held.bind(py))?,
+                            payload(vec![
+                                ("tool_call_id", Value::from(call_id.clone())),
+                                ("requires_approval", Value::Bool(true)),
+                                ("approval_token", py_to_value(&token)?),
+                            ]),
+                        )
+                    })?;
+                    emit(driven_shared, envelope).await?;
+                    return Ok(());
+                }
+            }
+        }
+
+        let (mut buffered, mut outcome) =
+            run_dispatcher(driven_shared, &held, &dispatcher, &tool_call, &ctx, preapproved)
+                .await?;
+
+        if let Some(settled) = &intent
+            && let Some(finished) = &outcome
+            && !Python::attach(|py| finished.bind(py).getattr("approval_required")?.is_truthy())?
+        {
+            let envelopes = Python::attach(|py| -> PyResult<Vec<Py<PyAny>>> {
+                let engine = held.bind(py);
+                let content = finished.bind(py).getattr("content")?;
+                let content: String = if content.is_truthy()? {
+                    content.str()?.extract()?
+                } else {
+                    String::new()
+                };
+                let clipped: String = content.chars().take(200).collect();
+                let intent_kwargs = PyDict::new(py);
+                intent_kwargs.set_item("result", clipped)?;
+                let intents = py.import("protocore.runtime.intent")?;
+                intents.call_method("settle_intent", (settled.bind(py),), Some(&intent_kwargs))?;
+                let bind = py.import("protocore.runtime.correctness_bind")?;
+                bind.call_method1("persist_correctness", (engine,))?;
+                let ok = !finished
+                    .bind(py)
+                    .getattr("is_error")
+                    .map_or(Ok(false), |flag| flag.is_truthy())?;
+                let hooked = PyDict::new(py);
+                hooked.set_item("tool_name", &tool_name)?;
+                hooked.set_item("ok", ok)?;
+                let fired =
+                    bind.call_method1("fire_typed_hook", (engine, "after_tool", hooked))?;
+                let mut out: Vec<Py<PyAny>> = Vec::new();
+                let hook_event = fired.get_item(1)?;
+                if !hook_event.is_none() {
+                    out.push(hook_event.unbind());
+                }
+                let usage_kwargs = PyDict::new(py);
+                usage_kwargs.set_item("kind", "tool")?;
+                usage_kwargs.set_item("input_tokens", 0_i64)?;
+                usage_kwargs.set_item("output_tokens", 0_i64)?;
+                usage_kwargs.set_item("success", ok)?;
+                usage_kwargs.set_item(
+                    "operation_id",
+                    settled.bind(py).getattr("operation_id")?,
+                )?;
+                let usage =
+                    bind.call_method("commit_usage", (engine,), Some(&usage_kwargs))?;
+                if !usage.is_none() {
+                    out.push(usage.unbind());
+                }
+                Ok(out)
+            })?;
+            for envelope in envelopes {
+                emit(driven_shared, envelope).await?;
+            }
+        }
+
+        if let Some(permit) = &permit {
+            let taking = Python::attach(|py| {
+                permit.bind(py).call_method0("reacquire").map(Bound::unbind)
+            })?;
+            await_py(driven_shared, taking).await?;
+        }
+
+        let Some(mut finished) = outcome.take() else {
+            // Defensive: the dispatcher always ends with an outcome.
+            Python::attach(|py| {
+                warn(
+                    py,
+                    &format!("tool dispatcher returned no outcome for call_id={call_id}"),
+                )
+            })?;
+            for envelope in buffered {
+                emit(driven_shared, envelope).await?;
+            }
+            Python::attach(|py| -> PyResult<()> {
+                held.bind(py).call_method1("forget_tool_name", (&call_id,))?;
+                Ok(())
+            })?;
+            return Ok(());
+        };
+
+        // The approval gate is off for a surface whose isolation is the safety
+        // boundary, so an approval verdict is answered by re-dispatching as
+        // already approved and keeping the pending envelope off the wire.
+        // Anything else buffered still goes out, so the hook fire is recorded.
+        let downgrade = Python::attach(|py| -> PyResult<bool> {
+            let engine = held.bind(py);
+            Ok(finished.bind(py).getattr("approval_required")?.is_truthy()?
+                && !rc_snapshot(engine)?.approval_gate_web_enabled)
+        })?;
+        if downgrade {
+            Python::attach(|py| {
+                warn(
+                    py,
+                    &format!(
+                        "approval.downgrade run={} tool={tool_name} reason='web_mode_default_off'",
+                        run_id_of(held.bind(py))?
+                    ),
+                )
+            })?;
+            for envelope in std::mem::take(&mut buffered) {
+                let pending = Python::attach(|py| -> PyResult<bool> {
+                    let kind = envelope.bind(py).getattr("type")?;
+                    let named: String = match kind.getattr("value") {
+                        Ok(value) => value.str()?.extract()?,
+                        Err(_) => kind.str()?.extract()?,
+                    };
+                    Ok(named == "tool_call_pending")
+                })?;
+                if pending {
+                    continue;
+                }
+                emit(driven_shared, envelope).await?;
+            }
+            // The second pass is the one that actually runs the call, so it
+            // gets the same release around the join as the first.
+            if let Some(permit) = &permit {
+                let releasing = Python::attach(|py| {
+                    permit
+                        .bind(py)
+                        .call_method0("release_while_waiting")
+                        .map(Bound::unbind)
+                })?;
+                await_py(driven_shared, releasing).await?;
+            }
+            let (again, second) =
+                run_dispatcher(driven_shared, &held, &dispatcher, &tool_call, &ctx, true).await?;
+            buffered = again;
+            if let Some(permit) = &permit {
+                let taking = Python::attach(|py| {
+                    permit.bind(py).call_method0("reacquire").map(Bound::unbind)
+                })?;
+                await_py(driven_shared, taking).await?;
+            }
+            let Some(second) = second else {
+                Python::attach(|py| {
+                    warn(
+                        py,
+                        &format!(
+                            "tool dispatcher returned no outcome on re-dispatch call_id={call_id}"
+                        ),
+                    )
+                })?;
+                for envelope in buffered {
+                    emit(driven_shared, envelope).await?;
+                }
+                Python::attach(|py| -> PyResult<()> {
+                    held.bind(py).call_method1("forget_tool_name", (&call_id,))?;
+                    Ok(())
+                })?;
+                return Ok(());
+            };
+            finished = second;
+        }
+
+        if Python::attach(|py| finished.bind(py).getattr("approval_required")?.is_truthy())? {
+            // The phase change and its persistence belong to the outer loop,
+            // which owns what awaiting means.
+            for envelope in buffered {
+                emit(driven_shared, envelope).await?;
+            }
+            return Ok(());
+        }
+
+        let activated = Python::attach(|py| -> PyResult<Option<Py<PyAny>>> {
+            let engine = held.bind(py);
+            activate_rules_from_tool(py, engine.clone(), tool_call.bind(py).clone())?;
+            let pending = engine.getattr("_pending_rules_activated")?;
+            if !pending.is_truthy()? {
+                return Ok(None);
+            }
+            let paths = py_to_value(&pending)?;
+            engine.setattr("_pending_rules_activated", PyList::empty(py))?;
+            Ok(Some(event(
+                py,
+                EventType::RulesActivated,
+                &run_id_of(engine)?,
+                payload(vec![("paths", paths)]),
+            )?))
+        })?;
+        if let Some(envelope) = activated {
+            emit(driven_shared, envelope).await?;
+        }
+
+        // The body the byte reader sees, kept before any advisory annotation.
+        // A warning is appended as free text, which makes the JSON the model
+        // reads invalid, and the byte reader parses that JSON — so a real write
+        // would become invisible and the tracked size would freeze.
+        let byte_result_content: Py<PyAny> =
+            Python::attach(|py| finished.bind(py).getattr("content").map(Bound::unbind))?;
+
+        // Two advisory caps, both warn-only: neither ever changes whether the
+        // dispatch succeeded.
+        let started = Python::attach(|py| {
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("ctx", ctx.bind(py))?;
+            kwargs.set_item("tool_name", &tool_name)?;
+            py.import("protocore.runtime.tool_dispatch")?
+                .call_method("_record_tool_call_soft_cap_warning", (), Some(&kwargs))
+                .map(Bound::unbind)
+        })?;
+        let per_tool_warning = await_py(driven_shared, started).await?;
+
+        // Ledgered from the dispatch rather than read back out of the
+        // transcript, because compaction rewrites the turn and drops the names.
+        Python::attach(|py| -> PyResult<()> {
+            let engine = held.bind(py);
+            let ok = !finished.bind(py).getattr("is_error")?.is_truthy()?;
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("ok", ok)?;
+            engine.call_method("record_tool_call", (&tool_name,), Some(&kwargs))?;
+            Ok(())
+        })?;
+
+        if !Python::attach(|py| per_tool_warning.bind(py).is_none()) {
+            let annotated = Python::attach(|py| -> PyResult<(Py<PyAny>, Vec<Py<PyAny>>)> {
+                let dispatch = py.import("protocore.runtime.tool_dispatch")?;
+                let warning = per_tool_warning.bind(py);
+                let content = dispatch.call_method1(
+                    "_append_soft_cap_warning_to_content",
+                    (finished.bind(py).getattr("content")?, warning),
+                )?;
+                let declared = finished.bind(py).getattr("metadata")?;
+                let declared = if declared.is_truthy()? {
+                    py.get_type::<PyDict>().call1((declared,))?
+                } else {
+                    PyDict::new(py).into_any()
+                };
+                let metadata = dispatch
+                    .call_method1("_merge_soft_cap_warning_metadata", (declared, warning))?;
+                let kwargs = PyDict::new(py);
+                kwargs.set_item("content", &content)?;
+                kwargs.set_item("metadata", &metadata)?;
+                let updated = py
+                    .import("dataclasses")?
+                    .call_method("replace", (finished.bind(py),), Some(&kwargs))?;
+                let mut rewritten: Vec<Py<PyAny>> = Vec::new();
+                for envelope in &buffered {
+                    let kwargs = PyDict::new(py);
+                    kwargs.set_item("warning", warning)?;
+                    kwargs.set_item("content", &content)?;
+                    kwargs.set_item("metadata", &metadata)?;
+                    rewritten.push(
+                        dispatch
+                            .call_method(
+                                "_annotate_tool_result_event",
+                                (envelope.bind(py),),
+                                Some(&kwargs),
+                            )?
+                            .unbind(),
+                    );
+                }
+                Ok((updated.unbind(), rewritten))
+            })?;
+            finished = annotated.0;
+            buffered = annotated.1;
+        }
+
+        // The one place the evidence ledger is written, before anything is put
+        // on the wire or in the transcript.
+        buffered = Python::attach(|py| -> PyResult<Vec<Py<PyAny>>> {
+            let rewritten = rewrite_deferred_tool_result_events(
+                py,
+                PyList::new(
+                    py,
+                    buffered.iter().map(|item| item.bind(py)).collect::<Vec<_>>(),
+                )?
+                .into_any(),
+                finished.bind(py).clone(),
+            )?;
+            rewritten
+                .bind(py)
+                .try_iter()?
+                .map(|item| item.map(Bound::unbind))
+                .collect()
+        })?;
+        for envelope in std::mem::take(&mut buffered) {
+            emit(driven_shared, envelope).await?;
+        }
+
+        let persisting = Python::attach(|py| {
+            let engine = held.bind(py);
+            let call = tool_call.bind(py);
+            let outcome = finished.bind(py);
+            let is_error = outcome.getattr("is_error")?.is_truthy()?;
+            if !is_error {
+                record_chunk_write_success(engine.clone(), call.clone())?;
+            }
+            // Fed the ORIGINAL body, not the annotated one: the annotation is
+            // free text and would make the parse fail, hiding a real write from
+            // the convergence driver.
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("is_error", is_error)?;
+            kwargs.set_item("keep_truncated", keep_truncated_tail)?;
+            py.import("protocore.runtime.longfile_convergence")?.call_method(
+                "observe_tool_result",
+                (engine, call, byte_result_content.bind(py)),
+                Some(&kwargs),
+            )?;
+            // Fed the annotated body, because the failure reason quotes what
+            // the model saw, warnings and all.
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("is_error", is_error)?;
+            py.import("protocore.runtime.run_tool_preconditions")?.call_method(
+                "observe_tool_result",
+                (engine, call, outcome.getattr("content")?),
+                Some(&kwargs),
+            )?;
+            // Fed the metadata, into which the annotation merges rather than
+            // replacing, so a tool's own declaration survives a warned turn.
+            py.import("protocore.runtime.pending_reads")?.call_method(
+                "observe_tool_result",
+                (engine, call, outcome.getattr("metadata")?),
+                Some(&kwargs),
+            )?;
+
+            let metadata: IndexMap<String, Value> =
+                match py_to_value(&outcome.getattr("metadata")?)? {
+                    Value::Object(map) => map.into_iter().collect(),
+                    _ => IndexMap::new(),
+                };
+            let result = Message {
+                role: MessageRole::Tool,
+                content_blocks: vec![ContentBlock::ToolResult {
+                    tool_call_id: call_id.clone(),
+                    content: tool_result_content_with_finalization_hint(outcome.clone())?,
+                    is_error,
+                    metadata,
+                }],
+                reasoning_content: None,
+                created_at: utc_now(),
+                metadata: IndexMap::new(),
+            };
+            engine
+                .getattr("history")?
+                .call_method1("append", (message_to_py(py, result)?,))?;
+            let corrective =
+                circuit_breaker_track_and_maybe_trip(py, engine.clone(), call.clone(), outcome.clone())?;
+            if !corrective.bind(py).is_none() {
+                append_synthetic_turn(
+                    py,
+                    engine,
+                    MessageRole::User,
+                    &corrective.bind(py).extract::<String>()?,
+                    SYNTHETIC_RECOVERY_CIRCUIT_BREAKER,
+                )?;
+            }
+            engine.call_method1("forget_tool_name", (&call_id,))?;
+            engine.call_method0("_persist_snapshot").map(Bound::unbind)
+        })?;
+        await_py(driven_shared, persisting).await?;
+        Ok(())
+    }
+}
+
+#[pyfunction]
+#[pyo3(name = "_dispatch_tool")]
+#[pyo3(signature = (engine, tool_call, *, preapproved=false, synthetic_recovery=false, synthetic_recovery_kind=None, keep_truncated_tail=false))]
+fn dispatch_tool(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    tool_call: Bound<'_, PyAny>,
+    preapproved: bool,
+    synthetic_recovery: bool,
+    synthetic_recovery_kind: Option<String>,
+    keep_truncated_tail: bool,
+) -> PyResult<Py<PyAny>> {
+    let held = engine.unbind();
+    let tool_call = tool_call.unbind();
+    let recovery_kind = synthetic_recovery_kind
+        .unwrap_or_else(|| SYNTHETIC_RECOVERY_GUARANTEED_TERMINAL.to_string());
+    let shared = shared();
+    let driven_shared = shared.clone();
+    let driven = async move {
+        drive_dispatch_tool(
+            &driven_shared,
+            &held,
+            &tool_call,
+            preapproved,
+            synthetic_recovery,
+            &recovery_kind,
+            keep_truncated_tail,
+        )
+        .await
+    };
+    Ok(NativeAsyncGenerator::spawn(py, shared, driven)?.into_any())
+}
+
+// ---------------------------------------------------------------------------
+// synthetic writes the runtime dispatches on the model's behalf
+// ---------------------------------------------------------------------------
+
+/// Build a call the runtime makes itself, and pair it in the transcript first.
+///
+/// The dispatch appends only the tool RESULT, so the matching assistant
+/// tool_use has to be in the transcript before it runs or the result is an
+/// orphan. The turn carries the scaffold mark, so the synthetic round is
+/// recognisable as runtime scaffolding rather than something the model said.
+fn synthetic_write_call(
+    py: Python<'_>,
+    engine: &Bound<'_, PyAny>,
+    call_id: &str,
+    name: &str,
+    arguments: &Bound<'_, PyDict>,
+    recovery_kind: &str,
+) -> PyResult<Py<PyAny>> {
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("id", call_id)?;
+    kwargs.set_item("name", name)?;
+    kwargs.set_item("arguments", arguments)?;
+    let call = py
+        .import("protocore.contracts.types")?
+        .getattr("ToolCall")?
+        .call((), Some(&kwargs))?;
+    engine.call_method1("remember_tool_name", (call_id, name))?;
+    let dumped = PyDict::new(py);
+    dumped.set_item("ensure_ascii", false)?;
+    let arguments_json: String = py
+        .import("json")?
+        .call_method("dumps", (arguments,), Some(&dumped))?
+        .extract()?;
+    let mut metadata: IndexMap<String, Value> = IndexMap::new();
+    metadata.insert(
+        SYNTHETIC_RECOVERY_METADATA_KEY.to_string(),
+        Value::from(recovery_kind),
+    );
+    let turn = Message {
+        role: MessageRole::Assistant,
+        content_blocks: vec![ContentBlock::ToolUse {
+            tool_call_id: call_id.to_string(),
+            name: name.to_string(),
+            arguments_json,
+        }],
+        reasoning_content: None,
+        created_at: utc_now(),
+        metadata,
+    };
+    engine
+        .getattr("history")?
+        .call_method1("append", (message_to_py(py, turn)?,))?;
+    Ok(call.unbind())
+}
+
+/// The envelope a synthetic round announces itself with.
+fn same_state_change(
+    py: Python<'_>,
+    engine: &Bound<'_, PyAny>,
+    reason: &str,
+) -> PyResult<Py<PyAny>> {
+    let state = engine.getattr("state")?;
+    emit_state_change(py, engine.clone(), state.clone(), state, reason)
+}
+
+/// Land a truncated write's recovered partial on disk.
+///
+/// A truncated write carried a valid partial body that the stream parser
+/// recovered. Dispatching that partial as a clean synthetic write is what puts
+/// the bytes on disk and under byte tracking, after which the convergence
+/// driver can engage on the real target; discarding it lands nothing and
+/// leaves the driver inert on a file that never grew.
+///
+/// The salvage reuses the model's OWN tool name, because the declared
+/// operation IS the write semantics: a whole-file write replaces from scratch,
+/// so re-emitting a truncated one after a chunk landed overwrites rather than
+/// duplicates the prefix, and an append continues, so rewriting it as a
+/// whole-file write would destroy content written by another route. Inferring
+/// the operation from the file's size on disk corrupts both shapes.
+#[pyfunction]
+#[pyo3(name = "_salvage_truncated_write_to_disk")]
+fn salvage_truncated_write_to_disk(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    tool_call: Bound<'_, PyAny>,
+    salvaged_content: String,
+) -> PyResult<Py<PyAny>> {
+    let held = engine.unbind();
+    let tool_call = tool_call.unbind();
+    let shared = shared();
+    let driven_shared = shared.clone();
+    let driven = async move {
+        let prepared = Python::attach(|py| -> PyResult<Option<Py<PyAny>>> {
+            let engine = held.bind(py);
+            let call = tool_call.bind(py);
+            let state_path = truncated_call_state_path_py(call.clone())?;
+            let Some(state_path) = state_path else {
+                // Defensive: the caller's classifier already requires a
+                // resolvable path, so this never fires — but never dispatch a
+                // write without one.
+                return Ok(None);
+            };
+            let salvage_name: String = call.getattr("name")?.extract()?;
+            // A per-run counter keeps the id unique across several salvages in
+            // one run: the turn advances per assistant round, not per salvage,
+            // so two in one round would collide on a turn-derived id and the
+            // outbound pairing repair would drop the later one.
+            let seq: i64 = engine.getattr("_longfile_salvage_seq")?.extract()?;
+            engine.setattr("_longfile_salvage_seq", seq + 1)?;
+            let call_id = format!(
+                "toolu-longfile-salvage-{}-{}",
+                run_id_of(engine)?,
+                seq + 1
+            );
+            let arguments = PyDict::new(py);
+            arguments.set_item("path", &state_path)?;
+            arguments.set_item("content", &salvaged_content)?;
+            let salvage_call = synthetic_write_call(
+                py,
+                engine,
+                &call_id,
+                &salvage_name,
+                &arguments,
+                SYNTHETIC_RECOVERY_LONGFILE_SALVAGE,
+            )?;
+            // The truncation latch and the active-path handoff are set BEFORE
+            // the dispatch, so the snapshot the dispatch persists carries them
+            // atomically with the bytes.
+            py.import("protocore.runtime.longfile_convergence")?
+                .call_method1("note_truncated_mutation", (engine, &state_path))?;
+            // The truncated-tail flag is pre-set too, and the dispatch is told
+            // to keep it: the in-dispatch persist then captures the flag as
+            // set, closing the window where a kill between two persists
+            // resumes on a half-file that reads as complete and seals early.
+            engine.setattr("_longfile_last_mutation_truncated", true)?;
+            let announced = PyDict::new(py);
+            announced.set_item("call", salvage_call)?;
+            announced.set_item(
+                "event",
+                same_state_change(py, engine, "longfile_truncation_salvaged_write")?,
+            )?;
+            Ok(Some(announced.into_any().unbind()))
+        })?;
+        let Some(prepared) = prepared else {
+            return Ok(());
+        };
+        let (salvage_call, announced) = Python::attach(|py| -> PyResult<(Py<PyAny>, Py<PyAny>)> {
+            let prepared = prepared.bind(py);
+            Ok((
+                prepared.get_item("call")?.unbind(),
+                prepared.get_item("event")?.unbind(),
+            ))
+        })?;
+        emit(&driven_shared, announced).await?;
+        drive_dispatch_tool(
+            &driven_shared,
+            &held,
+            &salvage_call,
+            true,
+            true,
+            SYNTHETIC_RECOVERY_LONGFILE_SALVAGE,
+            true,
+        )
+        .await?;
+        // Re-asserted after the dispatch. The synthetic write lands the
+        // recovered FIRST chunk, which a successful landing normally reads as
+        // a clean write and clears the flag on; keeping it set is what keeps
+        // the next forced action a continue rather than a seal. This does not
+        // wedge the run: a genuinely clean append later clears it again, so
+        // the seal stays reachable. Last mutation of the flag this turn, and
+        // persisted, so a resume elsewhere sees the re-set rather than the
+        // value the in-dispatch persist captured.
+        let persisting = Python::attach(|py| {
+            let engine = held.bind(py);
+            engine.setattr("_longfile_last_mutation_truncated", true)?;
+            engine.call_method0("_persist_snapshot").map(Bound::unbind)
+        })?;
+        await_py(&driven_shared, persisting).await?;
+        Ok(())
+    };
+    Ok(NativeAsyncGenerator::spawn(py, shared, driven)?.into_any())
+}
+
+/// Seal a truncation-gated file the run is about to leave unsealed.
+///
+/// The exhaustion seal covers a run that ran out of budget. A run can also
+/// finish because the model chose to — it called the run-terminal tool, or
+/// stopped on prose — leaving a file that was recovered from a truncation
+/// with chunks appended and nothing to close it. This dispatches the seal at
+/// both voluntary seams, with no model call and no extra turn.
+///
+/// Nothing here fires for an ordinary run: the decision already gates on the
+/// truncation latch, on the file not already being sealed, on the empty and
+/// below-floor guard, and on the forced budget. A one-shot latch caps it to
+/// once per run, and the seal is charged against that budget.
+///
+/// A run whose tenant does not carry the sealing tool at all is skipped in
+/// silence — it simply cannot be sealed this way, and completes as it would
+/// have without the attempt.
+#[pyfunction]
+#[pyo3(name = "_maybe_seal_longfile_at_voluntary_finish")]
+fn maybe_seal_longfile_at_voluntary_finish(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let held = engine.unbind();
+    let shared = shared();
+    let driven_shared = shared.clone();
+    let driven = async move {
+        let prepared = Python::attach(|py| -> PyResult<Option<Py<PyAny>>> {
+            let engine = held.bind(py);
+            if engine.getattr("_longfile_voluntary_seal_used")?.is_truthy()? {
+                return Ok(None);
+            }
+            let longfile = py.import("protocore.runtime.longfile_convergence")?;
+            if !longfile
+                .call_method1("terminal_seal_required", (engine,))?
+                .is_truthy()?
+            {
+                return Ok(None);
+            }
+            // Once the wind-down's terminal-only latch is in force the only
+            // allowed dispatch is the resolved terminal tool, which the sealing
+            // tool is not. Attempting the seal anyway would fire every
+            // seal-related side effect — the budget charge, the one-shot latch,
+            // the synthetic tool_use in the transcript — and leave the file
+            // unsealed regardless. Skip cleanly so the deadline path can drive
+            // the model to its terminal tool and complete.
+            if terminal_only_enforced(py, engine.clone())? {
+                warn(
+                    py,
+                    &format!(
+                        "DIAG query.longfile_seal.skipped_terminal_only run={} tenant={} path={}",
+                        run_id_of(engine)?,
+                        cfg(engine)?.getattr("tenant_id")?.str()?,
+                        engine.getattr("_longfile_active_path")?.str()?
+                    ),
+                )?;
+                return Ok(None);
+            }
+            let path = engine.getattr("_longfile_active_path")?;
+            if !path.is_truthy()? {
+                // Defensive: a required seal implies a gated active path, but
+                // never dispatch a seal without a concrete target.
+                return Ok(None);
+            }
+            let path: String = path.extract()?;
+            // The sealing tool has to be advertised on this run's surface.
+            if engine
+                .getattr("tools")?
+                .call_method1("get", ("FinalizeFile",))?
+                .is_none()
+            {
+                return Ok(None);
+            }
+            engine.setattr("_longfile_voluntary_seal_used", true)?;
+            let seq: i64 = engine.getattr("_longfile_salvage_seq")?.extract()?;
+            engine.setattr("_longfile_salvage_seq", seq + 1)?;
+            let call_id =
+                format!("toolu-longfile-seal-{}-{}", run_id_of(engine)?, seq + 1);
+            let arguments = PyDict::new(py);
+            arguments.set_item("path", &path)?;
+            let seal_call = synthetic_write_call(
+                py,
+                engine,
+                &call_id,
+                "FinalizeFile",
+                &arguments,
+                SYNTHETIC_RECOVERY_LONGFILE_TERMINAL_SEAL,
+            )?;
+            // Charged against the forced budget so a run that already spent it
+            // on the stall driver does not seal twice; the accounting stays
+            // honest alongside the one-shot latch above.
+            longfile.call_method1("commit_forced_finalize", (engine,))?;
+            let announced = PyDict::new(py);
+            announced.set_item("call", seal_call)?;
+            announced.set_item(
+                "event",
+                same_state_change(py, engine, "longfile_terminal_seal_voluntary_finish")?,
+            )?;
+            Ok(Some(announced.into_any().unbind()))
+        })?;
+        let Some(prepared) = prepared else {
+            return Ok(());
+        };
+        let (seal_call, announced) = Python::attach(|py| -> PyResult<(Py<PyAny>, Py<PyAny>)> {
+            let prepared = prepared.bind(py);
+            Ok((
+                prepared.get_item("call")?.unbind(),
+                prepared.get_item("event")?.unbind(),
+            ))
+        })?;
+        emit(&driven_shared, announced).await?;
+        drive_dispatch_tool(
+            &driven_shared,
+            &held,
+            &seal_call,
+            true,
+            true,
+            SYNTHETIC_RECOVERY_LONGFILE_TERMINAL_SEAL,
+            false,
+        )
+        .await?;
+        // The dispatch already persisted the sealed state. Persisted once more
+        // so the one-shot latch set before it is durable for a resume
+        // elsewhere even when the dispatch itself did nothing.
+        let persisting = Python::attach(|py| {
+            held.bind(py)
+                .call_method0("_persist_snapshot")
+                .map(Bound::unbind)
+        })?;
+        await_py(&driven_shared, persisting).await?;
+        Ok(())
+    };
+    Ok(NativeAsyncGenerator::spawn(py, shared, driven)?.into_any())
+}
+
+/// Advance the stall clock at a turn boundary, and force the next tool if the
+/// file has stopped growing.
+///
+/// Called once at every completed assistant turn, on both the tool-call seam
+/// and the prose seam. It advances the clock — a turn that added no bytes
+/// makes the file one turn more stalled — asks the decision module whether the
+/// next tool should be forced, and if it should, appends the continue message
+/// anchored on the tail already on disk, records the forced choice for the
+/// next stream, charges the round against the budget for its kind and
+/// persists.
+///
+/// Yields its envelopes and then a final flag: true when an action was forced,
+/// which the caller reads as "open the forced stream now". A disabled driver,
+/// a file that is still growing, or a spent budget all yield false and change
+/// nothing.
+#[pyfunction]
+#[pyo3(name = "_maybe_drive_longfile_convergence")]
+fn maybe_drive_longfile_convergence(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let held = engine.unbind();
+    let shared = shared();
+    let driven_shared = shared.clone();
+    let driven = async move {
+        // The driver forces the next stream's tool choice to an append or a
+        // seal, neither of which is the resolved terminal tool. Once the
+        // wind-down's terminal-only latch is in force the forced choice would
+        // surface as a refusal on the next dispatch, having already charged the
+        // budget, appended the continue message, persisted, and burned a model
+        // turn. Bail before those side effects; the clock still advances, so
+        // the bookkeeping stays honest.
+        let enforced = Python::attach(|py| -> PyResult<bool> {
+            let engine = held.bind(py);
+            if !terminal_only_enforced(py, engine.clone())? {
+                return Ok(false);
+            }
+            py.import("protocore.runtime.longfile_convergence")?
+                .call_method1("register_completed_turn", (engine,))?;
+            warn(
+                py,
+                &format!(
+                    "DIAG query.longfile_convergence.skipped_terminal_only run={} tenant={}",
+                    run_id_of(engine)?,
+                    cfg(engine)?.getattr("tenant_id")?.str()?
+                ),
+            )?;
+            Ok(true)
+        })?;
+        if enforced {
+            let flag = Python::attach(|py| false.into_pyobject(py).map(|v| v.to_owned().into_any().unbind()))?;
+            emit(&driven_shared, flag).await?;
+            return Ok(());
+        }
+        let forced: Option<String> = Python::attach(|py| -> PyResult<Option<String>> {
+            let engine = held.bind(py);
+            let longfile = py.import("protocore.runtime.longfile_convergence")?;
+            longfile.call_method1("register_completed_turn", (engine,))?;
+            longfile
+                .call_method1("decide_next_forced_tool", (engine,))?
+                .extract()
+        })?;
+        let Some(forced) = forced else {
+            let flag = Python::attach(|py| false.into_pyobject(py).map(|v| v.to_owned().into_any().unbind()))?;
+            emit(&driven_shared, flag).await?;
+            return Ok(());
+        };
+        // The continue message says the file is INCOMPLETE and anchors on the
+        // tail already written — never that what is there is safe. The forced
+        // choice below is the active ingredient; the message is the hint.
+        let persisting = Python::attach(|py| {
+            let engine = held.bind(py);
+            let longfile = py.import("protocore.runtime.longfile_convergence")?;
+            let continue_text: String = longfile
+                .call_method1("build_continue_message", (engine,))?
+                .extract()?;
+            append_synthetic_turn(
+                py,
+                engine,
+                MessageRole::User,
+                &continue_text,
+                SYNTHETIC_RECOVERY_LONGFILE_CONTINUE,
+            )?;
+            longfile.call_method1("set_force_next_tool", (engine, &forced))?;
+            if forced == "AppendFile" {
+                longfile.call_method1("commit_forced_append", (engine,))?;
+            } else {
+                longfile.call_method1("commit_forced_finalize", (engine,))?;
+            }
+            engine.call_method0("_persist_snapshot").map(Bound::unbind)
+        })?;
+        await_py(&driven_shared, persisting).await?;
+        let announced = Python::attach(|py| {
+            same_state_change(
+                py,
+                held.bind(py),
+                if forced == "AppendFile" {
+                    "longfile_forced_append"
+                } else {
+                    "longfile_forced_finalize"
+                },
+            )
+        })?;
+        emit(&driven_shared, announced).await?;
+        let flag = Python::attach(|py| true.into_pyobject(py).map(|v| v.to_owned().into_any().unbind()))?;
+        emit(&driven_shared, flag).await?;
+        Ok(())
+    };
+    Ok(NativeAsyncGenerator::spawn(py, shared, driven)?.into_any())
+}
+
+/// Execute one call that was pending approval and has now been approved.
+///
+/// Approval is recorded outside the runtime, after the run has already
+/// returned awaiting it. This route checks that the call being resumed is
+/// exactly the one the transcript is waiting on, skips only the pre-tool gate
+/// for that one id, and then takes the ordinary dispatch path so the real
+/// result lands in the transcript before the run completes.
+///
+/// A replay is idempotent: a call whose result is already in the transcript is
+/// not run again and appends nothing.
+#[pyfunction]
+fn resume_approved_tool(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    tool_call: Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let held = engine.unbind();
+    let tool_call = tool_call.unbind();
+    let shared = shared();
+    let driven_shared = shared.clone();
+    let driven = async move {
+        let call_id: String =
+            Python::attach(|py| tool_call.bind(py).getattr("id")?.extract())?;
+        let replayed = Python::attach(|py| -> PyResult<bool> {
+            let engine = held.bind(py);
+            if !history_has_tool_result(engine.clone(), &call_id)? {
+                return Ok(false);
+            }
+            engine.call_method1("clear_pending_approval", (&call_id,))?;
+            Ok(true)
+        })?;
+        if replayed {
+            return Ok(());
+        }
+        Python::attach(|py| {
+            assert_history_has_matching_pending_tool_use(
+                py,
+                held.bind(py).clone(),
+                tool_call.bind(py).clone(),
+            )
+        })?;
+        let resuming = Python::attach(|py| -> PyResult<Option<Py<PyAny>>> {
+            let engine = held.bind(py);
+            let awaiting = loop_state(py, "AWAITING")?;
+            if !engine.getattr("state")?.is(awaiting.bind(py)) {
+                return Ok(None);
+            }
+            engine.call_method1("transition_to", (loop_state(py, "RUNNING")?,))?;
+            Ok(Some(
+                engine.call_method0("_persist_snapshot")?.unbind(),
+            ))
+        })?;
+        if let Some(resuming) = resuming {
+            await_py(&driven_shared, resuming).await?;
+        }
+        drive_dispatch_tool(
+            &driven_shared,
+            &held,
+            &tool_call,
+            true,
+            false,
+            SYNTHETIC_RECOVERY_GUARANTEED_TERMINAL,
+            false,
+        )
+        .await?;
+        let announced = Python::attach(|py| -> PyResult<Py<PyAny>> {
+            let engine = held.bind(py);
+            engine.call_method1("clear_pending_approval", (&call_id,))?;
+            event(
+                py,
+                EventType::MessageStop,
+                &run_id_of(engine)?,
+                payload(vec![
+                    ("turn_id", Value::from(turn_id_of(engine)?)),
+                    ("stop_reason", Value::from("tool_use")),
+                    (
+                        "tokens_used",
+                        py_to_value(&tokens_used_payload(py, engine.clone())?.into_bound(py))?,
+                    ),
+                    (
+                        "cache_hit_rate",
+                        py_to_value(
+                            &engine
+                                .getattr("total_usage")?
+                                .call_method0("this_turn_cache_hit_rate")?,
+                        )?,
+                    ),
+                ]),
+            )
+        })?;
+        emit(&driven_shared, announced).await?;
+        let completing = Python::attach(|py| -> PyResult<Option<Py<PyAny>>> {
+            let engine = held.bind(py);
+            if engine.getattr("is_terminal")?.is_truthy()? {
+                return Ok(None);
+            }
+            engine.call_method1("transition_to", (loop_state(py, "COMPLETED")?,))?;
+            Ok(Some(engine.call_method0("_persist_snapshot")?.unbind()))
+        })?;
+        if let Some(completing) = completing {
+            await_py(&driven_shared, completing).await?;
+        }
+        Ok(())
+    };
+    Ok(NativeAsyncGenerator::spawn(py, shared, driven)?.into_any())
+}
+
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(parent, "query", "protocore._native.runtime.query")?;
     m.add("INTERNAL_ERROR_KIND", loop_decisions::INTERNAL_ERROR_KIND)?;
@@ -6631,6 +8312,11 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(dispatch_subagent_under_semaphore, &m)?)?;
     m.add_function(wrap_pyfunction!(maybe_inject_pre_terminal_self_verify, &m)?)?;
     m.add_function(wrap_pyfunction!(drain_dispatch_tool_deferred, &m)?)?;
+    m.add_function(wrap_pyfunction!(dispatch_tool, &m)?)?;
+    m.add_function(wrap_pyfunction!(salvage_truncated_write_to_disk, &m)?)?;
+    m.add_function(wrap_pyfunction!(maybe_seal_longfile_at_voluntary_finish, &m)?)?;
+    m.add_function(wrap_pyfunction!(maybe_drive_longfile_convergence, &m)?)?;
+    m.add_function(wrap_pyfunction!(resume_approved_tool, &m)?)?;
     m.add_class::<HookMatchPredicate>()?;
     m.add_class::<AdmitEvidence>()?;
     m.add("HelperStateTooDeep", m.py().get_type::<HelperStateTooDeep>())?;
