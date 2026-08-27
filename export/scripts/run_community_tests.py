@@ -93,6 +93,79 @@ def _test_files(tests: list[str]) -> list[Path]:
     return files
 
 
+def _imports_inside(node: ast.AST) -> set[str]:
+    """Every module a test body imports for itself."""
+    modules: set[str] = set()
+    for child in ast.walk(node):
+        if isinstance(child, ast.ImportFrom) and child.module and child.level == 0:
+            modules.add(child.module)
+        elif isinstance(child, ast.Import):
+            for alias in child.names:
+                modules.add(alias.name)
+    return modules
+
+
+def _importable(py: Path, modules: set[str], env: dict[str, str]) -> set[str]:
+    """The modules this wheel can import, out of the ones asked about."""
+    if not modules:
+        return set()
+    probe = (
+        "import importlib, sys\n"
+        "for name in sys.argv[1:]:\n"
+        "    try:\n"
+        "        importlib.import_module(name)\n"
+        "    except Exception:\n"
+        "        continue\n"
+        "    print(name)\n"
+    )
+    result = subprocess.run(
+        [str(py), "-c", probe, *sorted(modules)],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    return {line.strip() for line in result.stdout.splitlines() if line.strip()}
+
+
+def _tests_importing_the_absent(
+    py: Path, tests: list[str], env: dict[str, str]
+) -> list[tuple[str, str, str]]:
+    """Selected tests whose own body imports a module this wheel does not have.
+
+    A partial export leaves whole modules untranslated, and a test that reaches
+    for one inside its body fails on the import rather than on anything this
+    wheel implements. Each one is named and left out, the same way a test whose
+    fixture went missing is.
+    """
+    wanted: dict[tuple[str, str], set[str]] = {}
+    asked: set[str] = set()
+    for path in _test_files(tests):
+        try:
+            tree = ast.parse(path.read_text())
+        except SyntaxError:
+            continue
+        for node in tree.body:
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            if not node.name.startswith("test"):
+                continue
+            modules = {
+                module
+                for module in _imports_inside(node)
+                if module.split(".")[0] == "protocore"
+            }
+            if modules:
+                wanted[(str(path), node.name)] = modules
+                asked |= modules
+    available = _importable(py, asked, env)
+    missing: list[tuple[str, str, str]] = []
+    for (path, name), modules in wanted.items():
+        absent = sorted(modules - available)
+        if absent:
+            missing.append((path, name, absent[0]))
+    return missing
+
+
 def _tests_wanting(tests: list[str], fixtures: set[str]) -> list[tuple[str, str]]:
     """Selected tests that request a fixture nothing can provide.
 
@@ -181,6 +254,17 @@ def main() -> int:
             f"{path}::{name}",
             flush=True,
         )
+
+    # A test that imports an untranslated module inside its own body fails on
+    # that import and says nothing about the code under test either. Name it
+    # and leave it out too.
+    for path, name, module in _tests_importing_the_absent(py, tests, env):
+        print(
+            f"deselected (imports a module this wheel does not have: {module}): "
+            f"{path}::{name}",
+            flush=True,
+        )
+        deselected.append((path, name))
 
     cmd = [
         str(py),

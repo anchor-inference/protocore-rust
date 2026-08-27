@@ -33,10 +33,15 @@ pub(crate) enum Resume {
 }
 
 /// The one-slot channel between the driver and whatever it suspended inside.
+///
+/// `yielded` carries a suspension that belongs to the caller's event loop.
+/// `item` carries a value a native asynchronous generator produced, which stops
+/// one step of `async for` instead of parking it.
 #[derive(Default)]
 pub(crate) struct Channel {
     resume: Option<Resume>,
     yielded: Option<Py<PyAny>>,
+    item: Option<Py<PyAny>>,
 }
 
 pub(crate) type Shared = Arc<Mutex<Channel>>;
@@ -121,6 +126,39 @@ impl Future for AwaitPy {
                 Err(err) => Poll::Ready(Err(err)),
             }
         })
+    }
+}
+
+/// Produce one item from a native asynchronous generator.
+///
+/// The item is parked in the shared slot and the future suspends once, so the
+/// step of `async for` that is running ends with that item. The next step
+/// resumes here and the generator body carries on.
+pub(crate) fn emit(shared: &Shared, item: Py<PyAny>) -> Emit {
+    Emit {
+        shared: shared.clone(),
+        item: Some(item),
+    }
+}
+
+/// The future [`emit`] hands back.
+pub(crate) struct Emit {
+    shared: Shared,
+    item: Option<Py<PyAny>>,
+}
+
+impl Future for Emit {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        match this.item.take() {
+            Some(item) => {
+                this.shared.lock().expect("item slot").item = Some(item);
+                Poll::Pending
+            }
+            None => Poll::Ready(()),
+        }
     }
 }
 
@@ -219,6 +257,134 @@ impl NativeCoroutine {
     fn close(&self) {
         self.state.lock().expect("driver state").future = None;
     }
+}
+
+type Generating = Pin<Box<dyn Future<Output = PyResult<()>> + Send>>;
+
+struct GeneratorState {
+    future: Option<Generating>,
+    shared: Shared,
+}
+
+/// The asynchronous iterator a native generating entry point returns.
+///
+/// `async for` asks it for one step at a time. Each step drives the same Rust
+/// future until it either parks an item — which ends that step — or suspends
+/// into something Python owns, which is handed straight to the caller's event
+/// loop the way any other suspension is.
+#[pyclass(frozen, name = "_NativeAsyncGenerator", module = "protocore._native.coroutine")]
+pub(crate) struct NativeAsyncGenerator {
+    state: Mutex<GeneratorState>,
+}
+
+impl NativeAsyncGenerator {
+    /// Wrap a native future that emits items so a caller can `async for` it.
+    pub(crate) fn spawn<F>(py: Python<'_>, shared: Shared, future: F) -> PyResult<Py<Self>>
+    where
+        F: Future<Output = PyResult<()>> + Send + 'static,
+    {
+        Py::new(
+            py,
+            Self {
+                state: Mutex::new(GeneratorState {
+                    future: Some(Box::pin(future)),
+                    shared,
+                }),
+            },
+        )
+    }
+
+    /// One step: an item ends it, a suspension is passed through, and the end
+    /// of the generator raises `StopAsyncIteration`.
+    fn step(&self, py: Python<'_>, resume: Resume) -> PyResult<Py<PyAny>> {
+        let mut state = self.state.lock().expect("generator state");
+        if state.future.is_none() {
+            return Err(match resume {
+                Resume::Throw(args) => thrown(args.bind(py)),
+                Resume::Send(_) => PyStopAsyncIteration::new_err(()),
+            });
+        }
+        state.shared.lock().expect("resume slot").resume = Some(resume);
+        let waker = Waker::noop().clone();
+        let mut context = Context::from_waker(&waker);
+        let polled = state
+            .future
+            .as_mut()
+            .expect("a live future")
+            .as_mut()
+            .poll(&mut context);
+        match polled {
+            Poll::Pending => {
+                let mut channel = state.shared.lock().expect("yield slot");
+                if let Some(item) = channel.item.take() {
+                    channel.yielded = None;
+                    return Err(PyStopIteration::new_err(item));
+                }
+                Ok(channel.yielded.take().unwrap_or_else(|| py.None()))
+            }
+            Poll::Ready(outcome) => {
+                state.future = None;
+                match outcome {
+                    Ok(()) => Err(PyStopAsyncIteration::new_err(())),
+                    Err(err) => Err(err),
+                }
+            }
+        }
+    }
+}
+
+#[pymethods]
+impl NativeAsyncGenerator {
+    fn __aiter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    fn __anext__(slf: PyRef<'_, Self>, py: Python<'_>) -> PyResult<Py<GeneratorStep>> {
+        Py::new(
+            py,
+            GeneratorStep {
+                generator: slf.into(),
+            },
+        )
+    }
+
+    /// Drop the generator without running the rest of it.
+    fn aclose(&self, py: Python<'_>) -> PyResult<Py<Settled>> {
+        self.state.lock().expect("generator state").future = None;
+        Settled::value(py, py.None())
+    }
+}
+
+/// One awaited step of a native asynchronous generator.
+#[pyclass(frozen, name = "_NativeAsyncGeneratorStep", module = "protocore._native.coroutine")]
+pub(crate) struct GeneratorStep {
+    generator: Py<NativeAsyncGenerator>,
+}
+
+#[pymethods]
+impl GeneratorStep {
+    fn __await__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    fn __next__(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        self.generator.get().step(py, Resume::Send(py.None()))
+    }
+
+    fn send(&self, py: Python<'_>, value: Py<PyAny>) -> PyResult<Py<PyAny>> {
+        self.generator.get().step(py, Resume::Send(value))
+    }
+
+    #[pyo3(signature = (*args))]
+    fn throw(&self, py: Python<'_>, args: Py<PyTuple>) -> PyResult<Py<PyAny>> {
+        self.generator.get().step(py, Resume::Throw(args))
+    }
+
+    fn close(&self) {}
 }
 
 /// An awaitable whose answer is already known.
@@ -322,6 +488,8 @@ impl SettledStream {
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = crate::compat::register_submodule(parent, "coroutine", "protocore._native.coroutine")?;
+    m.add_class::<NativeAsyncGenerator>()?;
+    m.add_class::<GeneratorStep>()?;
     m.add_class::<NativeCoroutine>()?;
     m.add_class::<Settled>()?;
     m.add_class::<SettledStream>()?;

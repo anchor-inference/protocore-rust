@@ -5,7 +5,9 @@
 
 Exported so far: token counting, budget derivation, wire-format placeholders,
 the chain parser, tool retrieval, the loop state machine, the context bundle
-with two-tier compaction, and the per-turn streaming envelope.
+with two-tier compaction, the per-turn streaming envelope, and the tool
+surface — the catalogue, the permission pipeline, the precondition graph and
+the dispatcher.
 """
 from __future__ import annotations
 
@@ -27,6 +29,22 @@ from protocore.runtime.loop_state import (
     assert_transition,
     is_terminal,
 )
+from protocore.runtime.tool_dispatch import (
+    DispatchErrorKind,
+    DispatchOutcome,
+    ToolDispatcher,
+    consume_sandbox_down_injection_signal,
+)
+from protocore.runtime.tool_permission import (
+    HttpDnsAllowlistPolicy,
+    PermissionStage,
+    ShellSafetyPolicyAdapter,
+    ToolPermissionDecision,
+    ToolPermissionGate,
+    ToolPermissionOutcome,
+    WorkspacePathPolicy,
+)
+from protocore.runtime.tool_registry import ToolRegistry
 
 __all__ = [
     "CompactionAttempt",
@@ -34,15 +52,27 @@ __all__ = [
     "CompactionState",
     "ContextBundle",
     "ContextManager",
+    "DispatchErrorKind",
+    "DispatchOutcome",
     "EventType",
+    "HttpDnsAllowlistPolicy",
     "InMemoryTurnEventBuffer",
     "InvalidStateTransitionError",
     "LoopState",
+    "PermissionStage",
+    "ShellSafetyPolicyAdapter",
     "Tier1Result",
     "Tier2Result",
     "TokenBudgets",
+    "ToolDispatcher",
+    "ToolPermissionDecision",
+    "ToolPermissionGate",
+    "ToolPermissionOutcome",
+    "ToolRegistry",
     "TurnEvent",
+    "WorkspacePathPolicy",
     "assert_transition",
+    "consume_sandbox_down_injection_signal",
     "derive_budgets",
     "is_terminal",
 ]

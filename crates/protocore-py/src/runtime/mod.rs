@@ -9,6 +9,7 @@ pub mod context;
 pub mod events;
 pub mod loop_state;
 pub mod token_counting;
+pub mod tool_dispatch;
 pub mod tool_permission;
 pub mod tool_preconditions;
 pub mod tool_registry;
@@ -25,6 +26,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     events::register(&m)?;
     loop_state::register(&m)?;
     token_counting::register(&m)?;
+    tool_dispatch::register(&m)?;
     tool_permission::register(&m)?;
     tool_preconditions::register(&m)?;
     tool_registry::register(&m)?;

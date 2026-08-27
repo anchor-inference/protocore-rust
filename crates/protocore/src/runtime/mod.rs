@@ -9,6 +9,7 @@ pub mod context;
 pub mod events;
 pub mod loop_state;
 pub mod token_counting;
+pub mod tool_dispatch;
 pub mod tool_permission;
 pub mod tool_preconditions;
 pub mod tool_registry;
