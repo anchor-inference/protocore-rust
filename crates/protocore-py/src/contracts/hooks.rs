@@ -18,10 +18,9 @@ frozen_py_model!(
     "HookSpec",
     "protocore.contracts.hooks",
     HookSpec,
-    interned = [
-        ("event", "protocore.contracts.types", "HookEvent"),
-        ("executor", "protocore.contracts.hooks", "HookExecutorKind"),
-    ]
+    // `executor` is deliberately absent: upstream types it as a Literal alias,
+    // not an enum, so it reads back as the plain string it was written as.
+    interned = [("event", "protocore.contracts.types", "HookEvent")]
 );
 frozen_py_model!(
     PyHookInvocation,
