@@ -118,7 +118,19 @@ def _check_enum(qualname: str, cls: object, member_names: list[str]) -> list[str
     return problems
 
 
-MODEL_API = ("model_dump", "model_dump_json", "model_validate")
+# The methods the drop-in promises on every model in place of a pydantic base
+# class. A host reaches for these on any model it is handed, so a class that
+# has some of them and not others is a gap the upstream suite cannot see:
+# upstream inherits all of them from BaseModel and so never tests for them.
+MODEL_API = (
+    "model_dump",
+    "model_dump_json",
+    "model_validate",
+    "model_validate_json",
+    "model_copy",
+    "model_fields",
+    "model_json_schema",
+)
 
 
 def _model_fields(node: ast.ClassDef) -> list[tuple[str, str, bool]]:
