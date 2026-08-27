@@ -198,35 +198,35 @@ impl NativeCoroutine {
         )
     }
 
+    /// The future is taken out of the cell for the duration of the poll, so
+    /// nothing this step reaches back into can block on the lock that guards it.
     fn step(&self, py: Python<'_>, resume: Resume) -> PyResult<Option<Py<PyAny>>> {
-        let mut state = self.state.lock().expect("driver state");
-        if state.future.is_none() {
-            return match resume {
-                Resume::Throw(args) => Err(thrown(args.bind(py))),
-                Resume::Send(_) => Ok(None),
-            };
-        }
-        state.shared.lock().expect("resume slot").resume = Some(resume);
-        let waker = Waker::noop().clone();
-        let mut context = Context::from_waker(&waker);
-        let polled = state
-            .future
-            .as_mut()
-            .expect("a live future")
-            .as_mut()
-            .poll(&mut context);
-        match polled {
-            Poll::Pending => {
-                let yielded = state.shared.lock().expect("yield slot").yielded.take();
-                Ok(Some(yielded.unwrap_or_else(|| py.None())))
-            }
-            Poll::Ready(outcome) => {
-                state.future = None;
-                match outcome {
-                    Ok(value) => Err(PyStopIteration::new_err(value)),
-                    Err(err) => Err(err),
+        let (mut future, shared) = {
+            let mut state = self.state.lock().expect("driver state");
+            match state.future.take() {
+                Some(future) => (future, state.shared.clone()),
+                None => {
+                    return match resume {
+                        Resume::Throw(args) => Err(thrown(args.bind(py))),
+                        Resume::Send(_) => Ok(None),
+                    };
                 }
             }
+        };
+        shared.lock().expect("resume slot").resume = Some(resume);
+        let waker = Waker::noop().clone();
+        let mut context = Context::from_waker(&waker);
+        let polled = future.as_mut().poll(&mut context);
+        match polled {
+            Poll::Pending => {
+                self.state.lock().expect("driver state").future = Some(future);
+                let yielded = shared.lock().expect("yield slot").yielded.take();
+                Ok(Some(yielded.unwrap_or_else(|| py.None())))
+            }
+            Poll::Ready(outcome) => match outcome {
+                Ok(value) => Err(PyStopIteration::new_err(value)),
+                Err(err) => Err(err),
+            },
         }
     }
 }
