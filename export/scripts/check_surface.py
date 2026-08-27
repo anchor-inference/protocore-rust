@@ -467,6 +467,19 @@ def main() -> int:
                     continue
                 if not hasattr(cls, member):
                     problems.append(f"{qual}.{member} ({kind}) missing from the wheel")
+            # A class states its shape in its annotations, and callers read it
+            # back with typing.get_type_hints or by walking __annotations__.
+            declared = {
+                stmt.target.id
+                for stmt in node.body
+                if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name)
+            }
+            carried = set(getattr(cls, "__annotations__", {}) or {})
+            for name in sorted(declared - carried):
+                if f"{qual}.{name}" in ALLOWED_ABSENT:
+                    continue
+                problems.append(f"{qual}.{name} missing from the type's __annotations__")
+
             wanted = _init_attributes(node)
             if wanted:
                 try:
