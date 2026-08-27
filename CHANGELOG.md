@@ -10,7 +10,6 @@
   (PyO3 `protocore._native`), `python/protocore` (import facade).
 - Export map of 116 community source files, RuntimeConstants catalog of
   524 fields, and the replay helpers under `export/scripts/`.
-- Native loop and drop-in wheel are not started.
 - GIL-free inner loop is a feature of the mirror: `crates/protocore`
   must not depend on PyO3; Python Protocol adapters are an opt-in
   compatibility lane; in-memory adapters are native, not Python shims.
@@ -39,11 +38,35 @@
 - The turn loop's own decisions are native — block visibility, the
   provider-advance verdict, retry backoff, the finalization hint, the four
   outbound wire repairs, the run boundary and every question scoped to it —
-  while its orchestration is still the reference's, so there is no
-  `protocore.runtime.query` facade yet.
+  and so is the orchestration around them: `protocore.runtime.query` and
+  `protocore.runtime.loop_strategies` are on the wheel with their facades.
 - `json_utils` gained an encoder that writes the reference's own JSON bytes:
   sorted keys, compact separators and the ASCII escape, which is what a tool
   fingerprint is compared as.
 - Frozen models compare by content, hash to match, and survive a defensive
   deep copy; a field typed as an enumeration reads back as that enumeration's
   member rather than as the text it serialises to.
+
+### Everything the reference publishes
+
+- The last eighteen modules landed. Native: the session approval widener, path
+  protection, session branching, terminal-answer normalisation, the tool pool,
+  the finalization contract and gate, the adaptive safety band, the read
+  deduplication cache, background tasks, resilience, and the three memory
+  verbs. Python by design: the hook dispatcher and its specs, the prompt
+  template provider, and the tool decorator — each is the interpreter's own
+  machinery rather than anything this translation has an opinion about.
+- Every upstream module is importable from the wheel and matches the surface it
+  publishes: `check_surface.py` reports 109 modules and no problems.
+- The whole upstream suite is green: 2,960 passed, 16 deselected, nothing
+  failed and nothing errored. Every deselection is a named source-shape
+  exception answered by a substitute that reads what is installed.
+- A caller reaches what the reference lets it reach: a turn's metadata edited
+  through the transcript reaches the transcript, a frozen config admits the
+  standard escape hatch, a dispatcher and an engine can be built without their
+  collaborators, and a message can be copied with an update.
+- The package barrel re-exports what the reference's does, and
+  `python/protocore/__init__.py` says what the package is: the reference's
+  README example runs against it unmodified with byte-identical output, and a
+  snapshot written by either implementation resumes on the other and asks the
+  model the same thing next turn.
