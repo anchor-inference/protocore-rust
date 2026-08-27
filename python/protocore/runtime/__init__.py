@@ -5,5 +5,18 @@
 from __future__ import annotations
 
 from protocore.runtime.context import TokenBudgets, derive_budgets
+from protocore.runtime.loop_state import (
+    InvalidStateTransitionError,
+    LoopState,
+    assert_transition,
+    is_terminal,
+)
 
-__all__ = ["TokenBudgets", "derive_budgets"]
+__all__ = [
+    "InvalidStateTransitionError",
+    "LoopState",
+    "TokenBudgets",
+    "assert_transition",
+    "derive_budgets",
+    "is_terminal",
+]

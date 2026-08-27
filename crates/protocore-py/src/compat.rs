@@ -391,3 +391,16 @@ pub fn kwargs_to_value(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Value> {
         None => Ok(Value::Object(serde_json::Map::new())),
     }
 }
+
+/// Resolve an interned member of one of the facade's `StrEnum` classes.
+///
+/// The facade is imported at call time rather than at module load: the native
+/// module is built first and the facade is what imports it.
+pub fn facade_member(
+    py: Python<'_>,
+    module: &str,
+    class_name: &str,
+    member: &str,
+) -> PyResult<Py<PyAny>> {
+    Ok(py.import(module)?.getattr(class_name)?.getattr(member)?.unbind())
+}

@@ -2858,8 +2858,31 @@ impl PyToolPrecondition {
 
 #[pyclass(frozen, name = "CompactionSourceRef", module = "protocore.contracts.types")]
 #[derive(Clone)]
-struct PyCompactionSourceRef {
+pub(crate) struct PyCompactionSourceRef {
+    pub(crate) inner: CompactionSourceRef,
+}
+
+/// Read a compaction source reference back out of whatever a caller passed.
+pub(crate) fn compaction_source_ref_from_py(
+    obj: &Bound<'_, PyAny>,
+) -> PyResult<CompactionSourceRef> {
+    if let Ok(own) = obj.cast::<PyCompactionSourceRef>() {
+        return Ok(own.get().inner.clone());
+    }
+    let value = if obj.hasattr("model_dump")? {
+        py_to_value(&obj.call_method0("model_dump")?)?
+    } else {
+        py_to_value(obj)?
+    };
+    load_value(value).map_err(|e| ve_msg(obj.py(), "CompactionSourceRef", &e))
+}
+
+/// Hand a compaction source reference back to Python as the native class.
+pub(crate) fn compaction_source_ref_to_py(
+    py: Python<'_>,
     inner: CompactionSourceRef,
+) -> PyResult<Py<PyAny>> {
+    Ok(Py::new(py, PyCompactionSourceRef { inner })?.into_any())
 }
 
 #[pymethods]
