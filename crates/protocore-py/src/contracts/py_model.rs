@@ -20,6 +20,7 @@ macro_rules! frozen_py_model {
         #[derive(Clone)]
         struct $pystruct {
             inner: $ty,
+            given: $crate::compat::GivenFields,
         }
 
         #[pymethods]
@@ -29,7 +30,10 @@ macro_rules! frozen_py_model {
             fn new(py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
                 let inner: $ty = $crate::compat::load_value($crate::compat::kwargs_to_value(kwargs)?)
                     .map_err(|e| $crate::compat::pydantic_validation_error(py, $pyname, &e))?;
-                Ok(Self { inner })
+                Ok(Self {
+                    inner,
+                    given: $crate::compat::GivenFields::from_kwargs(kwargs)?,
+                })
             }
 
             fn __setattr__(
@@ -65,19 +69,23 @@ macro_rules! frozen_py_model {
                 $crate::compat::json_to_py(py, v)
             }
 
-            #[pyo3(signature = (mode=None, **_kwargs))]
+            #[pyo3(signature = (*args, **kwargs))]
             fn model_dump(
                 &self,
                 py: Python<'_>,
-                mode: Option<&str>,
-                _kwargs: Option<&Bound<'_, PyDict>>,
+                args: &Bound<'_, pyo3::types::PyTuple>,
+                kwargs: Option<&Bound<'_, PyDict>>,
             ) -> PyResult<Py<PyAny>> {
-                let _ = mode;
-                $crate::compat::json_to_py(py, &$crate::compat::dump_value(&self.inner)?)
+                $crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
             }
 
-            fn model_dump_json(&self) -> PyResult<String> {
-                $crate::compat::dump_json(&self.inner)
+            #[pyo3(signature = (*args, **kwargs))]
+            fn model_dump_json(
+                &self,
+                args: &Bound<'_, pyo3::types::PyTuple>,
+                kwargs: Option<&Bound<'_, PyDict>>,
+            ) -> PyResult<String> {
+                $crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
             }
 
             /// Two of these are equal when their content is, the way the
@@ -126,7 +134,8 @@ macro_rules! frozen_py_model {
                     .map_err(|e| {
                         $crate::compat::pydantic_validation_error(cls.py(), $pyname, &e)
                     })?;
-                Ok(Py::new(cls.py(), Self { inner })?)
+                let given = $crate::compat::GivenFields::from_py(&obj)?;
+                Ok(Py::new(cls.py(), Self { inner, given })?)
             }
         }
     };

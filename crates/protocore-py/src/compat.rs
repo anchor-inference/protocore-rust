@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use std::collections::HashMap;
+
 use chrono::{DateTime, Datelike, NaiveDateTime, TimeZone, Timelike, Utc};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -428,6 +430,22 @@ fn py_to_value_at(obj: &Bound<'_, PyAny>, path: &str, depth: usize) -> PyResult<
     json_from_py(obj)
 }
 
+/// A mapping as data, with anything that will not go through JSON standing in
+/// as nothing.
+///
+/// A bag a host writes into may hold a live object, and a dump keyword is
+/// decided by which keys are there rather than by what is under them — a key
+/// that cannot be written out is still a key, and a bag with something in it
+/// is still not the empty one a field defaults to.
+pub fn lenient_map(dict: &Bound<'_, PyDict>) -> PyResult<serde_json::Map<String, Value>> {
+    let mut map = serde_json::Map::new();
+    for (key, value) in dict.iter() {
+        let key = key.str()?.to_string_lossy().into_owned();
+        map.insert(key, py_to_value(&value).unwrap_or(Value::Null));
+    }
+    Ok(map)
+}
+
 pub fn kwargs_to_value(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Value> {
     match kwargs {
         Some(d) => py_to_value(d.as_any()),
@@ -446,6 +464,1436 @@ pub fn facade_member(
     member: &str,
 ) -> PyResult<Py<PyAny>> {
     Ok(py.import(module)?.getattr(class_name)?.getattr(member)?.unbind())
+}
+
+// ---- model_dump ---------------------------------------------------------
+
+/// A dumped value in the shape serde saw it, not the shape JSON flattens it to.
+///
+/// `serde_json::Value` writes a model's fields and a plain mapping's entries as
+/// the same object, and the reference treats the two differently: it drops a
+/// model field holding nothing while leaving a mapping's entries alone, and it
+/// measures a model field against that field's default while a mapping is just
+/// data. Keeping them apart here is what lets a dump answer the same way.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Node {
+    Leaf(Value),
+    Seq(Vec<Node>),
+    Map(Vec<(String, Node)>),
+    Struct(&'static str, Vec<(String, Node)>),
+}
+
+impl Node {
+    /// The entries under this value, the name of the model they belong to
+    /// where they are a model's fields, and nothing where they are not.
+    fn entries(&self) -> Option<(&Vec<(String, Node)>, Option<&'static str>)> {
+        match self {
+            Node::Struct(name, fields) => Some((fields, Some(name))),
+            Node::Map(entries) => Some((entries, None)),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct NodeError(String);
+
+impl std::fmt::Display for NodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NodeError {}
+
+impl serde::ser::Error for NodeError {
+    fn custom<T: std::fmt::Display>(msg: T) -> Self {
+        NodeError(msg.to_string())
+    }
+}
+
+/// Serialise a value into a [`Node`], keeping struct and map apart.
+pub fn dump_node<T: Serialize>(value: &T) -> PyResult<Node> {
+    value
+        .serialize(NodeSerializer)
+        .map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+struct NodeSerializer;
+
+struct SeqBuilder(Vec<Node>);
+struct MapBuilder {
+    entries: Vec<(String, Node)>,
+    key: Option<String>,
+    model: Option<&'static str>,
+}
+
+fn leaf<T: Into<Value>>(v: T) -> Result<Node, NodeError> {
+    Ok(Node::Leaf(v.into()))
+}
+
+impl serde::Serializer for NodeSerializer {
+    type Ok = Node;
+    type Error = NodeError;
+    type SerializeSeq = SeqBuilder;
+    type SerializeTuple = SeqBuilder;
+    type SerializeTupleStruct = SeqBuilder;
+    type SerializeTupleVariant = SeqBuilder;
+    type SerializeMap = MapBuilder;
+    type SerializeStruct = MapBuilder;
+    type SerializeStructVariant = MapBuilder;
+
+    fn serialize_bool(self, v: bool) -> Result<Node, NodeError> {
+        leaf(v)
+    }
+    fn serialize_i8(self, v: i8) -> Result<Node, NodeError> {
+        leaf(v)
+    }
+    fn serialize_i16(self, v: i16) -> Result<Node, NodeError> {
+        leaf(v)
+    }
+    fn serialize_i32(self, v: i32) -> Result<Node, NodeError> {
+        leaf(v)
+    }
+    fn serialize_i64(self, v: i64) -> Result<Node, NodeError> {
+        leaf(v)
+    }
+    fn serialize_i128(self, v: i128) -> Result<Node, NodeError> {
+        Ok(Node::Leaf(serde_json::to_value(v).map_err(|e| NodeError(e.to_string()))?))
+    }
+    fn serialize_u8(self, v: u8) -> Result<Node, NodeError> {
+        leaf(v)
+    }
+    fn serialize_u16(self, v: u16) -> Result<Node, NodeError> {
+        leaf(v)
+    }
+    fn serialize_u32(self, v: u32) -> Result<Node, NodeError> {
+        leaf(v)
+    }
+    fn serialize_u64(self, v: u64) -> Result<Node, NodeError> {
+        leaf(v)
+    }
+    fn serialize_u128(self, v: u128) -> Result<Node, NodeError> {
+        Ok(Node::Leaf(serde_json::to_value(v).map_err(|e| NodeError(e.to_string()))?))
+    }
+    fn serialize_f32(self, v: f32) -> Result<Node, NodeError> {
+        self.serialize_f64(v as f64)
+    }
+    fn serialize_f64(self, v: f64) -> Result<Node, NodeError> {
+        match serde_json::Number::from_f64(v) {
+            Some(n) => Ok(Node::Leaf(Value::Number(n))),
+            None => Ok(Node::Leaf(Value::Null)),
+        }
+    }
+    fn serialize_char(self, v: char) -> Result<Node, NodeError> {
+        leaf(v.to_string())
+    }
+    fn serialize_str(self, v: &str) -> Result<Node, NodeError> {
+        leaf(v)
+    }
+    fn serialize_bytes(self, v: &[u8]) -> Result<Node, NodeError> {
+        Ok(Node::Seq(v.iter().map(|b| Node::Leaf((*b).into())).collect()))
+    }
+    fn serialize_none(self) -> Result<Node, NodeError> {
+        Ok(Node::Leaf(Value::Null))
+    }
+    fn serialize_some<T: ?Sized + Serialize>(self, v: &T) -> Result<Node, NodeError> {
+        v.serialize(self)
+    }
+    fn serialize_unit(self) -> Result<Node, NodeError> {
+        Ok(Node::Leaf(Value::Null))
+    }
+    fn serialize_unit_struct(self, _name: &'static str) -> Result<Node, NodeError> {
+        Ok(Node::Leaf(Value::Null))
+    }
+    fn serialize_unit_variant(
+        self,
+        _name: &'static str,
+        _index: u32,
+        variant: &'static str,
+    ) -> Result<Node, NodeError> {
+        leaf(variant)
+    }
+    fn serialize_newtype_struct<T: ?Sized + Serialize>(
+        self,
+        _name: &'static str,
+        v: &T,
+    ) -> Result<Node, NodeError> {
+        v.serialize(self)
+    }
+    fn serialize_newtype_variant<T: ?Sized + Serialize>(
+        self,
+        _name: &'static str,
+        _index: u32,
+        variant: &'static str,
+        v: &T,
+    ) -> Result<Node, NodeError> {
+        Ok(Node::Map(vec![(variant.to_string(), v.serialize(NodeSerializer)?)]))
+    }
+    fn serialize_seq(self, len: Option<usize>) -> Result<SeqBuilder, NodeError> {
+        Ok(SeqBuilder(Vec::with_capacity(len.unwrap_or(0))))
+    }
+    fn serialize_tuple(self, len: usize) -> Result<SeqBuilder, NodeError> {
+        Ok(SeqBuilder(Vec::with_capacity(len)))
+    }
+    fn serialize_tuple_struct(
+        self,
+        _name: &'static str,
+        len: usize,
+    ) -> Result<SeqBuilder, NodeError> {
+        Ok(SeqBuilder(Vec::with_capacity(len)))
+    }
+    fn serialize_tuple_variant(
+        self,
+        _name: &'static str,
+        _index: u32,
+        _variant: &'static str,
+        len: usize,
+    ) -> Result<SeqBuilder, NodeError> {
+        Ok(SeqBuilder(Vec::with_capacity(len)))
+    }
+    fn serialize_map(self, len: Option<usize>) -> Result<MapBuilder, NodeError> {
+        Ok(MapBuilder {
+            entries: Vec::with_capacity(len.unwrap_or(0)),
+            key: None,
+            model: None,
+        })
+    }
+    fn serialize_struct(self, name: &'static str, len: usize) -> Result<MapBuilder, NodeError> {
+        Ok(MapBuilder {
+            entries: Vec::with_capacity(len),
+            key: None,
+            model: Some(name),
+        })
+    }
+    fn serialize_struct_variant(
+        self,
+        name: &'static str,
+        _index: u32,
+        _variant: &'static str,
+        len: usize,
+    ) -> Result<MapBuilder, NodeError> {
+        Ok(MapBuilder {
+            entries: Vec::with_capacity(len),
+            key: None,
+            model: Some(name),
+        })
+    }
+}
+
+impl serde::ser::SerializeSeq for SeqBuilder {
+    type Ok = Node;
+    type Error = NodeError;
+    fn serialize_element<T: ?Sized + Serialize>(&mut self, v: &T) -> Result<(), NodeError> {
+        self.0.push(v.serialize(NodeSerializer)?);
+        Ok(())
+    }
+    fn end(self) -> Result<Node, NodeError> {
+        Ok(Node::Seq(self.0))
+    }
+}
+
+impl serde::ser::SerializeTuple for SeqBuilder {
+    type Ok = Node;
+    type Error = NodeError;
+    fn serialize_element<T: ?Sized + Serialize>(&mut self, v: &T) -> Result<(), NodeError> {
+        serde::ser::SerializeSeq::serialize_element(self, v)
+    }
+    fn end(self) -> Result<Node, NodeError> {
+        Ok(Node::Seq(self.0))
+    }
+}
+
+impl serde::ser::SerializeTupleStruct for SeqBuilder {
+    type Ok = Node;
+    type Error = NodeError;
+    fn serialize_field<T: ?Sized + Serialize>(&mut self, v: &T) -> Result<(), NodeError> {
+        serde::ser::SerializeSeq::serialize_element(self, v)
+    }
+    fn end(self) -> Result<Node, NodeError> {
+        Ok(Node::Seq(self.0))
+    }
+}
+
+impl serde::ser::SerializeTupleVariant for SeqBuilder {
+    type Ok = Node;
+    type Error = NodeError;
+    fn serialize_field<T: ?Sized + Serialize>(&mut self, v: &T) -> Result<(), NodeError> {
+        serde::ser::SerializeSeq::serialize_element(self, v)
+    }
+    fn end(self) -> Result<Node, NodeError> {
+        Ok(Node::Seq(self.0))
+    }
+}
+
+/// A mapping key is text by the time it reaches a dump, whatever it is in Rust.
+fn key_text<T: ?Sized + Serialize>(key: &T) -> Result<String, NodeError> {
+    match key.serialize(NodeSerializer)? {
+        Node::Leaf(Value::String(s)) => Ok(s),
+        Node::Leaf(other) => Ok(other.to_string()),
+        _ => Err(NodeError("mapping key is not a scalar".to_string())),
+    }
+}
+
+impl serde::ser::SerializeMap for MapBuilder {
+    type Ok = Node;
+    type Error = NodeError;
+    fn serialize_key<T: ?Sized + Serialize>(&mut self, key: &T) -> Result<(), NodeError> {
+        self.key = Some(key_text(key)?);
+        Ok(())
+    }
+    fn serialize_value<T: ?Sized + Serialize>(&mut self, v: &T) -> Result<(), NodeError> {
+        let key = self
+            .key
+            .take()
+            .ok_or_else(|| NodeError("mapping value without a key".to_string()))?;
+        self.entries.push((key, v.serialize(NodeSerializer)?));
+        Ok(())
+    }
+    fn end(self) -> Result<Node, NodeError> {
+        Ok(Node::Map(self.entries))
+    }
+}
+
+impl serde::ser::SerializeStruct for MapBuilder {
+    type Ok = Node;
+    type Error = NodeError;
+    fn serialize_field<T: ?Sized + Serialize>(
+        &mut self,
+        name: &'static str,
+        v: &T,
+    ) -> Result<(), NodeError> {
+        self.entries
+            .push((name.to_string(), v.serialize(NodeSerializer)?));
+        Ok(())
+    }
+    fn skip_field(&mut self, _name: &'static str) -> Result<(), NodeError> {
+        Ok(())
+    }
+    fn end(self) -> Result<Node, NodeError> {
+        Ok(match self.model {
+            Some(name) => Node::Struct(name, self.entries),
+            None => Node::Map(self.entries),
+        })
+    }
+}
+
+impl serde::ser::SerializeStructVariant for MapBuilder {
+    type Ok = Node;
+    type Error = NodeError;
+    fn serialize_field<T: ?Sized + Serialize>(
+        &mut self,
+        name: &'static str,
+        v: &T,
+    ) -> Result<(), NodeError> {
+        serde::ser::SerializeStruct::serialize_field(self, name, v)
+    }
+    fn skip_field(&mut self, _name: &'static str) -> Result<(), NodeError> {
+        Ok(())
+    }
+    fn end(self) -> Result<Node, NodeError> {
+        serde::ser::SerializeStruct::end(self)
+    }
+}
+
+// ---- what a caller asked a dump to leave out ----------------------------
+
+/// A field selection, as `include` and `exclude` are written.
+///
+/// A leaf selects the whole value under it; a keyed selection reaches into it.
+/// `__all__` stands for every entry at that level and merges with whatever the
+/// same selection says about one of them by name or by position.
+#[derive(Clone, Debug, PartialEq)]
+enum Sel {
+    All,
+    Keys(Vec<(SelKey, Sel)>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum SelKey {
+    Name(String),
+    Index(i64),
+    Every,
+}
+
+fn merge_sel(a: Option<Sel>, b: Option<Sel>) -> Option<Sel> {
+    match (a, b) {
+        (None, other) | (other, None) => other,
+        (Some(Sel::All), _) | (_, Some(Sel::All)) => Some(Sel::All),
+        (Some(Sel::Keys(mut left)), Some(Sel::Keys(right))) => {
+            for (key, sel) in right {
+                match left.iter_mut().find(|(k, _)| *k == key) {
+                    Some(slot) => {
+                        let merged = merge_sel(Some(slot.1.clone()), Some(sel));
+                        slot.1 = merged.unwrap_or(Sel::All);
+                    }
+                    None => left.push((key, sel)),
+                }
+            }
+            Some(Sel::Keys(left))
+        }
+    }
+}
+
+impl Sel {
+    fn lookup(&self, key: &SelKey) -> Option<Sel> {
+        match self {
+            Sel::All => Some(Sel::All),
+            Sel::Keys(entries) => {
+                let named = entries
+                    .iter()
+                    .find(|(k, _)| k == key)
+                    .map(|(_, s)| s.clone());
+                let every = entries
+                    .iter()
+                    .find(|(k, _)| *k == SelKey::Every)
+                    .map(|(_, s)| s.clone());
+                merge_sel(named, every)
+            }
+        }
+    }
+
+    fn for_name(&self, name: &str) -> Option<Sel> {
+        self.lookup(&SelKey::Name(name.to_string()))
+    }
+
+    /// A position selects by its own index and by the negative one that names
+    /// it from the end, the way a caller writing `-1` means the last entry.
+    fn for_index(&self, index: usize, len: usize) -> Option<Sel> {
+        let from_end = index as i64 - len as i64;
+        merge_sel(
+            self.lookup(&SelKey::Index(index as i64)),
+            self.lookup(&SelKey::Index(from_end)),
+        )
+    }
+}
+
+fn selector_type_error(label: &str) -> PyErr {
+    pyo3::exceptions::PyTypeError::new_err(format!("`{label}` argument must be a set or dict."))
+}
+
+fn parse_selector(label: &str, obj: &Bound<'_, PyAny>) -> PyResult<Option<Sel>> {
+    if obj.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(parse_selection(label, obj)?))
+}
+
+fn parse_selection(label: &str, obj: &Bound<'_, PyAny>) -> PyResult<Sel> {
+    let py = obj.py();
+    if let Ok(dict) = obj.cast::<PyDict>() {
+        let mut entries = Vec::new();
+        for (key, value) in dict.iter() {
+            let Some(key) = selection_key(&key)? else {
+                continue;
+            };
+            entries.push((key, parse_nested_selection(label, &value)?));
+        }
+        return Ok(Sel::Keys(entries));
+    }
+    let is_collection = obj.is_instance_of::<PyList>()
+        || obj.is_instance_of::<PyTuple>()
+        || obj.is_instance(&py.get_type::<pyo3::types::PySet>())?
+        || obj.is_instance(&py.get_type::<pyo3::types::PyFrozenSet>())?;
+    if !is_collection {
+        return Err(selector_type_error(label));
+    }
+    let mut entries = Vec::new();
+    for item in obj.try_iter()? {
+        if let Some(key) = selection_key(&item?)? {
+            entries.push((key, Sel::All));
+        }
+    }
+    Ok(Sel::Keys(entries))
+}
+
+/// A selection written against one entry: a container reaches further in,
+/// anything else selects the whole entry.
+fn parse_nested_selection(label: &str, obj: &Bound<'_, PyAny>) -> PyResult<Sel> {
+    let py = obj.py();
+    let reaches_in = obj.is_instance_of::<PyDict>()
+        || obj.is_instance_of::<PyList>()
+        || obj.is_instance_of::<PyTuple>()
+        || obj.is_instance(&py.get_type::<pyo3::types::PySet>())?
+        || obj.is_instance(&py.get_type::<pyo3::types::PyFrozenSet>())?;
+    if reaches_in {
+        parse_selection(label, obj)
+    } else {
+        Ok(Sel::All)
+    }
+}
+
+fn selection_key(obj: &Bound<'_, PyAny>) -> PyResult<Option<SelKey>> {
+    if let Ok(name) = obj.extract::<String>()
+        && obj.is_instance_of::<pyo3::types::PyString>()
+    {
+        return Ok(Some(if name == "__all__" {
+            SelKey::Every
+        } else {
+            SelKey::Name(name)
+        }));
+    }
+    if obj.is_instance_of::<pyo3::types::PyBool>() {
+        return Ok(None);
+    }
+    if let Ok(index) = obj.extract::<i64>() {
+        return Ok(Some(SelKey::Index(index)));
+    }
+    Ok(None)
+}
+
+// ---- what a caller asked a dump for -------------------------------------
+
+/// Every keyword the reference's `model_dump` answers to.
+const DUMP_KEYWORDS: [&str; 14] = [
+    "mode",
+    "include",
+    "exclude",
+    "context",
+    "by_alias",
+    "exclude_unset",
+    "exclude_defaults",
+    "exclude_none",
+    "exclude_computed_fields",
+    "round_trip",
+    "warnings",
+    "fallback",
+    "serialize_as_any",
+    "polymorphic_serialization",
+];
+
+/// Every keyword the reference's `model_dump_json` answers to.
+const DUMP_JSON_KEYWORDS: [&str; 15] = [
+    "indent",
+    "ensure_ascii",
+    "include",
+    "exclude",
+    "context",
+    "by_alias",
+    "exclude_unset",
+    "exclude_defaults",
+    "exclude_none",
+    "exclude_computed_fields",
+    "round_trip",
+    "warnings",
+    "fallback",
+    "serialize_as_any",
+    "polymorphic_serialization",
+];
+
+/// A dump request, read off the call the way the reference reads it.
+///
+/// None of these models declares a serialisation alias, so `by_alias` names the
+/// same fields either way and is carried without changing the answer. The rest
+/// of the keywords the reference accepts and does not let change a dump of
+/// these models are accepted here on the same terms: a caller passing one gets
+/// the dump, and a caller misspelling one gets told.
+pub struct DumpOptions {
+    pub mode: Option<String>,
+    pub indent: Option<usize>,
+    pub ensure_ascii: bool,
+    include: Option<Sel>,
+    exclude: Option<Sel>,
+    exclude_unset: bool,
+    exclude_defaults: bool,
+    exclude_none: bool,
+}
+
+fn unexpected_keyword(method: &str, name: &str) -> PyErr {
+    pyo3::exceptions::PyTypeError::new_err(format!(
+        "BaseModel.{method}() got an unexpected keyword argument '{name}'"
+    ))
+}
+
+fn no_positional(method: &str, count: usize) -> PyErr {
+    pyo3::exceptions::PyTypeError::new_err(format!(
+        "BaseModel.{method}() takes 1 positional argument but {} were given",
+        count + 1
+    ))
+}
+
+impl DumpOptions {
+    fn parse(
+        method: &str,
+        accepted: &[&str],
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Self> {
+        if !args.is_empty() {
+            return Err(no_positional(method, args.len()));
+        }
+        let mut opts = Self {
+            mode: None,
+            indent: None,
+            ensure_ascii: false,
+            include: None,
+            exclude: None,
+            exclude_unset: false,
+            exclude_defaults: false,
+            exclude_none: false,
+        };
+        let Some(kwargs) = kwargs else {
+            return Ok(opts);
+        };
+        for (key, value) in kwargs.iter() {
+            let name: String = key.extract()?;
+            if !accepted.iter().any(|a| *a == name) {
+                return Err(unexpected_keyword(method, &name));
+            }
+            match name.as_str() {
+                "mode" => opts.mode = value.extract::<Option<String>>()?,
+                "indent" => opts.indent = value.extract::<Option<usize>>()?,
+                "ensure_ascii" => opts.ensure_ascii = value.is_truthy()?,
+                "include" => opts.include = parse_selector("include", &value)?,
+                "exclude" => opts.exclude = parse_selector("exclude", &value)?,
+                "exclude_unset" => opts.exclude_unset = value.is_truthy()?,
+                "exclude_defaults" => opts.exclude_defaults = value.is_truthy()?,
+                "exclude_none" => opts.exclude_none = value.is_truthy()?,
+                _ => {}
+            }
+        }
+        Ok(opts)
+    }
+
+    fn filters(&self) -> bool {
+        self.include.is_some()
+            || self.exclude.is_some()
+            || self.exclude_unset
+            || self.exclude_defaults
+            || self.exclude_none
+    }
+
+    fn json_mode(&self) -> bool {
+        self.mode.as_deref() == Some("json")
+    }
+}
+
+// ---- what a caller supplied ---------------------------------------------
+
+/// What a caller handed a model when it built it.
+///
+/// The reference keeps, on every instance, the fields the caller actually
+/// supplied, and `exclude_unset` answers out of that record — for a nested
+/// model too, out of the record that nested model kept for itself. A native
+/// model is a fully populated struct and keeps no such record, so the
+/// constructors and the validators keep the caller's input here, nested models
+/// included.
+///
+/// The record is written as JSON: an object records a model's supplied fields
+/// by name, an array records a sequence position by position, `true` says the
+/// value under it was supplied whole, and null says no record was kept. A value
+/// the runtime built for itself has no caller and so no record, and there is no
+/// true answer to what a caller left unset on it — asking for one says so
+/// rather than inventing it.
+#[derive(Clone, Debug, Default)]
+pub struct GivenFields(Option<std::sync::Arc<Value>>);
+
+impl GivenFields {
+    /// No record: nobody supplied this value field by field.
+    pub fn unrecorded() -> Self {
+        Self(None)
+    }
+
+    /// The record a caller's input makes.
+    pub fn of(value: Value) -> Self {
+        Self(Some(std::sync::Arc::new(value)))
+    }
+
+    /// The record the keywords of a constructor call make.
+    pub fn from_kwargs(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        match kwargs {
+            Some(dict) => Ok(Self::of(shape_of_py(dict.as_any())?)),
+            None => Ok(Self::of(Value::Object(serde_json::Map::new()))),
+        }
+    }
+
+    /// The record whatever a validator was handed makes.
+    pub fn from_py(obj: &Bound<'_, PyAny>) -> PyResult<Self> {
+        Ok(Self::of(shape_of_py(obj)?))
+    }
+
+    /// The record a decoded document makes.
+    pub fn from_value(value: &Value) -> Self {
+        Self::of(shape_of_value(value))
+    }
+
+    /// Add to a record the fields a copy replaced.
+    pub fn with(&self, update: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        let Some(update) = update else {
+            return Ok(self.clone());
+        };
+        let Some(Value::Object(base)) = self.0.as_deref().cloned() else {
+            return Ok(self.clone());
+        };
+        let mut base = base;
+        if let Value::Object(added) = shape_of_py(update.as_any())? {
+            for (key, value) in added {
+                base.insert(key, value);
+            }
+        }
+        Ok(Self::of(Value::Object(base)))
+    }
+
+    fn record(&self) -> Option<&Value> {
+        self.0.as_deref()
+    }
+}
+
+/// The keywords that ask a model for its own record, built once.
+static UNSET_ONLY: pyo3::sync::PyOnceLock<Py<PyDict>> = pyo3::sync::PyOnceLock::new();
+
+fn unset_only(py: Python<'_>) -> PyResult<&Bound<'_, PyDict>> {
+    Ok(UNSET_ONLY
+        .get_or_try_init(py, || -> PyResult<Py<PyDict>> {
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("exclude_unset", true)?;
+            Ok(kwargs.unbind())
+        })?
+        .bind(py))
+}
+
+/// Read the record a Python value makes of what was supplied under it.
+fn shape_of_py(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
+    // A scalar has nothing under it, and is much the commonest thing a caller
+    // hands over, so it is answered before anything is looked up on it.
+    if obj.is_none()
+        || obj.is_instance_of::<pyo3::types::PyString>()
+        || obj.is_instance_of::<pyo3::types::PyBool>()
+        || obj.is_instance_of::<pyo3::types::PyInt>()
+        || obj.is_instance_of::<PyFloat>()
+    {
+        return Ok(Value::Bool(true));
+    }
+    if let Ok(dict) = obj.cast::<PyDict>() {
+        let mut map = serde_json::Map::new();
+        for (key, value) in dict.iter() {
+            map.insert(key.str()?.to_string_lossy().into_owned(), shape_of_py(&value)?);
+        }
+        return Ok(Value::Object(map));
+    }
+    if obj.is_instance_of::<PyList>() || obj.is_instance_of::<PyTuple>() {
+        let mut items = Vec::new();
+        for item in obj.try_iter()? {
+            items.push(shape_of_py(&item?)?);
+        }
+        return Ok(Value::Array(items));
+    }
+    // A model keeps its own record; read it by asking the model what a caller
+    // left unset, which is the record itself.
+    if obj.hasattr("model_dump")? {
+        let kwargs = unset_only(obj.py())?;
+        return match obj.call_method("model_dump", (), Some(kwargs)) {
+            Ok(dumped) => shape_of_py(&dumped),
+            Err(_) => Ok(Value::Null),
+        };
+    }
+    Ok(Value::Bool(true))
+}
+
+/// Whether one constructor argument was supplied, and in what shape.
+///
+/// A binding's constructor takes its arguments already typed, so what it can
+/// still see is whether an optional one arrived at all and, for one that
+/// carries a model or a mapping, what that value records for itself.
+pub trait Supplied {
+    fn supplied(&self) -> PyResult<Option<Value>>;
+}
+
+macro_rules! supplied_scalar {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            impl Supplied for $ty {
+                fn supplied(&self) -> PyResult<Option<Value>> {
+                    Ok(Some(Value::Bool(true)))
+                }
+            }
+        )*
+    };
+}
+
+supplied_scalar!(String, bool, i8, i16, i32, i64, u8, u16, u32, u64, usize, f32, f64);
+
+impl<T: Supplied> Supplied for Option<T> {
+    fn supplied(&self) -> PyResult<Option<Value>> {
+        match self {
+            Some(value) => value.supplied(),
+            None => Ok(None),
+        }
+    }
+}
+
+impl<T> Supplied for Vec<T> {
+    fn supplied(&self) -> PyResult<Option<Value>> {
+        Ok(Some(Value::Bool(true)))
+    }
+}
+
+impl Supplied for Bound<'_, PyAny> {
+    fn supplied(&self) -> PyResult<Option<Value>> {
+        if self.is_none() {
+            Ok(None)
+        } else {
+            Ok(Some(shape_of_py(self)?))
+        }
+    }
+}
+
+/// The record a constructor's named arguments and extra keywords make.
+pub fn given_fields(
+    named: &[(&str, &dyn Supplied)],
+    kwargs: Option<&Bound<'_, PyDict>>,
+) -> PyResult<GivenFields> {
+    let mut map = serde_json::Map::new();
+    for (name, value) in named {
+        if let Some(shape) = value.supplied()? {
+            map.insert((*name).to_string(), shape);
+        }
+    }
+    if let Some(kwargs) = kwargs
+        && let Value::Object(extra) = shape_of_py(kwargs.as_any())?
+    {
+        for (key, value) in extra {
+            map.insert(key, value);
+        }
+    }
+    Ok(GivenFields::of(Value::Object(map)))
+}
+
+/// The record positional and keyword arguments make, read in field order.
+pub fn given_positional(
+    fields: &[&str],
+    args: &Bound<'_, PyTuple>,
+    kwargs: Option<&Bound<'_, PyDict>>,
+) -> PyResult<GivenFields> {
+    let mut map = serde_json::Map::new();
+    for (index, name) in fields.iter().enumerate() {
+        if index < args.len() {
+            map.insert((*name).to_string(), shape_of_py(&args.get_item(index)?)?);
+        }
+    }
+    if let Some(kwargs) = kwargs
+        && let Value::Object(extra) = shape_of_py(kwargs.as_any())?
+    {
+        for (key, value) in extra {
+            map.insert(key, value);
+        }
+    }
+    Ok(GivenFields::of(Value::Object(map)))
+}
+
+fn shape_of_value(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), shape_of_value(v)))
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.iter().map(shape_of_value).collect()),
+        _ => Value::Bool(true),
+    }
+}
+
+fn unrecorded_error() -> PyErr {
+    pyo3::exceptions::PyNotImplementedError::new_err(
+        "exclude_unset has no answer for a value the runtime built: a native model \
+         carries no record of what a caller supplied unless a caller built it",
+    )
+}
+
+// ---- turning a dump request into deletions ------------------------------
+
+/// Where a value sits inside a dump.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Seg {
+    Key(String),
+    Index(usize),
+}
+
+/// Fields serde carries as a variant tag and the reference declares as an
+/// ordinary field with a fixed default.
+///
+/// A block's `kind` picks the variant on the way in, so it can never read back
+/// as anything but the value the reference's default for that block pins it to
+/// — which makes it a field sitting at its default, and a dump that leaves
+/// defaults out leaves it out. Serde cannot decode the block without the tag,
+/// so the probe that measures every other field against its default has to be
+/// told about this one.
+const VARIANT_TAGS: [(&str, &str); 1] = [("ContentBlock", "kind")];
+
+/// Fields the reference validates the default of before storing it.
+///
+/// Validating a mapping's default leaves the stored value a different object
+/// from the default it was built out of, so the two never compare equal and
+/// the field is never left out as one sitting at its default. Only the two
+/// mappings the verification contracts declare that way behave like this.
+const VALIDATED_DEFAULTS: [(&str, &str); 2] = [
+    ("RequirementsManifest", "requirements"),
+    ("EvidenceRecord", "metadata"),
+];
+
+fn is_validated_default(model: Option<&'static str>, name: &str) -> bool {
+    let Some(model) = model else {
+        return false;
+    };
+    VALIDATED_DEFAULTS
+        .iter()
+        .any(|(owner, field)| *owner == model && *field == name)
+}
+
+fn is_variant_tag(model: Option<&'static str>, name: &str) -> bool {
+    let Some(model) = model else {
+        return false;
+    };
+    VARIANT_TAGS
+        .iter()
+        .any(|(owner, field)| *owner == model && *field == name)
+}
+
+/// What a dump request comes to: the entries to delete, and where.
+#[derive(Debug, Default, Clone)]
+pub struct DumpPlan {
+    drop_keys: Vec<String>,
+    drop_indices: Vec<usize>,
+    keys: Vec<(String, DumpPlan)>,
+    indices: Vec<(usize, DumpPlan)>,
+}
+
+impl DumpPlan {
+    fn is_empty(&self) -> bool {
+        self.drop_keys.is_empty()
+            && self.drop_indices.is_empty()
+            && self.keys.is_empty()
+            && self.indices.is_empty()
+    }
+}
+
+/// What a model's fields hold when nobody supplies them.
+///
+/// A native model keeps no table of its own defaults; serde does, in the
+/// attributes that let a field be absent from a document. So a field is
+/// measured against its default by taking it out of the dump and reading the
+/// value back: what comes back in its place is what the field defaults to, and
+/// a field that cannot be taken out is one the reference declares as required,
+/// which has no default to be equal to.
+struct DefaultProbe<T> {
+    full: Value,
+    stated: Option<Value>,
+    subject: std::marker::PhantomData<T>,
+}
+
+fn entry_at<'a>(value: &'a Value, path: &[Seg]) -> Option<&'a Value> {
+    let mut here = value;
+    for seg in path {
+        here = match (here, seg) {
+            (Value::Object(map), Seg::Key(key)) => map.get(key)?,
+            (Value::Array(items), Seg::Index(index)) => items.get(*index)?,
+            _ => return None,
+        };
+    }
+    Some(here)
+}
+
+fn entry_at_mut<'a>(value: &'a mut Value, path: &[Seg]) -> Option<&'a mut Value> {
+    let mut here = value;
+    for seg in path {
+        here = match (here, seg) {
+            (Value::Object(map), Seg::Key(key)) => map.get_mut(key)?,
+            (Value::Array(items), Seg::Index(index)) => items.get_mut(*index)?,
+            _ => return None,
+        };
+    }
+    Some(here)
+}
+
+fn take_field(value: &mut Value, path: &[Seg], name: &str) -> bool {
+    match entry_at_mut(value, path) {
+        Some(Value::Object(map)) => map.shift_remove(name).is_some(),
+        _ => false,
+    }
+}
+
+fn field_at<'a>(value: &'a Value, path: &[Seg], name: &str) -> Option<&'a Value> {
+    match entry_at(value, path) {
+        Some(Value::Object(map)) => map.get(name),
+        _ => None,
+    }
+}
+
+impl<T: Serialize + DeserializeOwned> DefaultProbe<T> {
+    fn new(inner: &T, stated: Option<Value>) -> PyResult<Self> {
+        Ok(Self {
+            full: dump_value(inner)?,
+            stated,
+            subject: std::marker::PhantomData,
+        })
+    }
+
+    fn read_back(&self, candidate: &Value) -> Option<Value> {
+        let decoded: T = serde_json::from_value(candidate.clone()).ok()?;
+        serde_json::to_value(&decoded).ok()
+    }
+
+    /// What each of one model's fields defaults to, and nothing where the
+    /// field has no default.
+    fn defaults_at(&self, path: &[Seg], names: &[String]) -> HashMap<String, Option<Value>> {
+        let mut out: HashMap<String, Option<Value>> = HashMap::new();
+        // A model that states its own defaults is taken at its word; the probe
+        // only answers for what it leaves unsaid.
+        let mut names: Vec<String> = names.to_vec();
+        if let Some(stated) = &self.stated {
+            names.retain(|name| match field_at(stated, path, name) {
+                Some(value) => {
+                    out.insert(name.clone(), Some(value.clone()));
+                    false
+                }
+                None => true,
+            });
+        }
+        if names.is_empty() {
+            return out;
+        }
+        let names = &names[..];
+        let mut candidate = self.full.clone();
+        let mut took_all = true;
+        for name in names {
+            if !take_field(&mut candidate, path, name) {
+                took_all = false;
+            }
+        }
+        if took_all
+            && let Some(read) = self.read_back(&candidate)
+        {
+            for name in names {
+                out.insert(name.clone(), field_at(&read, path, name).cloned());
+            }
+            return out;
+        }
+        for name in names {
+            let mut one = self.full.clone();
+            if !take_field(&mut one, path, name) {
+                out.insert(name.clone(), None);
+                continue;
+            }
+            let default = self
+                .read_back(&one)
+                .and_then(|read| field_at(&read, path, name).cloned());
+            out.insert(name.clone(), default);
+        }
+        out
+    }
+}
+
+/// The dump a tree holds, as plain JSON.
+fn node_value(node: &Node) -> Value {
+    match node {
+        Node::Leaf(value) => value.clone(),
+        Node::Seq(items) => Value::Array(items.iter().map(node_value).collect()),
+        Node::Map(entries) | Node::Struct(_, entries) => Value::Object(
+            entries
+                .iter()
+                .map(|(key, child)| (key.clone(), node_value(child)))
+                .collect(),
+        ),
+    }
+}
+
+/// A selection that reaches no further is no restriction on what is under it.
+fn narrow(sel: &Sel) -> Option<&Sel> {
+    match sel {
+        Sel::All => None,
+        Sel::Keys(_) => Some(sel),
+    }
+}
+
+/// What a record of supplied fields says about one entry under it.
+///
+/// Nothing means the value was supplied whole and nothing under it is filtered.
+fn given_child<'a>(given: Option<&'a Value>, seg: &Seg) -> PyResult<Option<&'a Value>> {
+    let Some(given) = given else {
+        return Ok(None);
+    };
+    match (given, seg) {
+        (Value::Object(map), Seg::Key(key)) => Ok(map.get(key)),
+        (Value::Array(items), Seg::Index(index)) => Ok(items.get(*index)),
+        (Value::Null, _) => Err(unrecorded_error()),
+        _ => Ok(None),
+    }
+}
+
+struct PlanContext<'a, T> {
+    opts: &'a DumpOptions,
+    probe: Option<DefaultProbe<T>>,
+}
+
+fn build_plan<T: Serialize + DeserializeOwned>(
+    ctx: &PlanContext<'_, T>,
+    node: &Node,
+    path: &mut Vec<Seg>,
+    include: Option<&Sel>,
+    exclude: Option<&Sel>,
+    given: Option<&Value>,
+) -> PyResult<DumpPlan> {
+    let mut plan = DumpPlan::default();
+    match node {
+        Node::Leaf(_) => Ok(plan),
+        Node::Seq(items) => {
+            let len = items.len();
+            for (index, child) in items.iter().enumerate() {
+                let inc = match include {
+                    None => Some(Sel::All),
+                    Some(sel) => sel.for_index(index, len),
+                };
+                let Some(inc) = inc else {
+                    plan.drop_indices.push(index);
+                    continue;
+                };
+                let exc = exclude.and_then(|sel| sel.for_index(index, len));
+                if exc.as_ref() == Some(&Sel::All) {
+                    plan.drop_indices.push(index);
+                    continue;
+                }
+                let seg = Seg::Index(index);
+                let child_given = given_child(given, &seg)?;
+                path.push(seg);
+                let sub = build_plan(
+                    ctx,
+                    child,
+                    path,
+                    narrow(&inc),
+                    exc.as_ref().and_then(narrow),
+                    child_given,
+                );
+                path.pop();
+                let sub = sub?;
+                if !sub.is_empty() {
+                    plan.indices.push((index, sub));
+                }
+            }
+            Ok(plan)
+        }
+        _ => {
+            let Some((entries, model)) = node.entries() else {
+                return Ok(plan);
+            };
+            let is_model = model.is_some();
+            if is_model
+                && ctx.opts.exclude_unset
+                && matches!(given, Some(Value::Null))
+            {
+                return Err(unrecorded_error());
+            }
+            let names: Vec<String> = entries.iter().map(|(key, _)| key.clone()).collect();
+            let defaults = match (is_model, ctx.opts.exclude_defaults, &ctx.probe) {
+                (true, true, Some(probe)) => Some(probe.defaults_at(path, &names)),
+                _ => None,
+            };
+            for (name, child) in entries {
+                let inc = match include {
+                    None => Some(Sel::All),
+                    Some(sel) => sel.for_name(name),
+                };
+                let Some(inc) = inc else {
+                    plan.drop_keys.push(name.clone());
+                    continue;
+                };
+                let exc = exclude.and_then(|sel| sel.for_name(name));
+                if exc.as_ref() == Some(&Sel::All) {
+                    plan.drop_keys.push(name.clone());
+                    continue;
+                }
+                if is_model && ctx.opts.exclude_none && matches!(child, Node::Leaf(Value::Null)) {
+                    plan.drop_keys.push(name.clone());
+                    continue;
+                }
+                if is_model
+                    && ctx.opts.exclude_unset
+                    && matches!(given, Some(Value::Object(map)) if !map.contains_key(name))
+                {
+                    plan.drop_keys.push(name.clone());
+                    continue;
+                }
+                if ctx.opts.exclude_defaults && is_variant_tag(model, name) {
+                    plan.drop_keys.push(name.clone());
+                    continue;
+                }
+                if let Some(defaults) = &defaults
+                    && !is_validated_default(model, name)
+                    && matches!(defaults.get(name), Some(Some(value)) if *value == node_value(child))
+                {
+                    plan.drop_keys.push(name.clone());
+                    continue;
+                }
+                let seg = Seg::Key(name.clone());
+                let child_given = given_child(given, &seg)?;
+                path.push(seg);
+                let sub = build_plan(
+                    ctx,
+                    child,
+                    path,
+                    narrow(&inc),
+                    exc.as_ref().and_then(narrow),
+                    child_given,
+                );
+                path.pop();
+                let sub = sub?;
+                if !sub.is_empty() {
+                    plan.keys.push((name.clone(), sub));
+                }
+            }
+            Ok(plan)
+        }
+    }
+}
+
+// ---- carrying the deletions out -----------------------------------------
+
+fn apply_plan_py(py: Python<'_>, obj: Py<PyAny>, plan: &DumpPlan) -> PyResult<Py<PyAny>> {
+    if plan.is_empty() {
+        return Ok(obj);
+    }
+    let bound = obj.bind(py);
+    if let Ok(dict) = bound.cast::<PyDict>() {
+        for key in &plan.drop_keys {
+            if dict.contains(key.as_str())? {
+                dict.del_item(key.as_str())?;
+            }
+        }
+        for (key, sub) in &plan.keys {
+            if let Some(child) = dict.get_item(key.as_str())? {
+                dict.set_item(key.as_str(), apply_plan_py(py, child.unbind(), sub)?)?;
+            }
+        }
+        return Ok(obj);
+    }
+    if let Ok(list) = bound.cast::<PyList>() {
+        let mut kept: Vec<Py<PyAny>> = Vec::with_capacity(list.len());
+        for (index, item) in list.iter().enumerate() {
+            if plan.drop_indices.contains(&index) {
+                continue;
+            }
+            let item = match plan.indices.iter().find(|(i, _)| *i == index) {
+                Some((_, sub)) => apply_plan_py(py, item.unbind(), sub)?,
+                None => item.unbind(),
+            };
+            kept.push(item);
+        }
+        return Ok(PyList::new(py, kept)?.unbind().into_any());
+    }
+    Ok(obj)
+}
+
+fn apply_plan_value(value: Value, plan: &DumpPlan) -> Value {
+    if plan.is_empty() {
+        return value;
+    }
+    match value {
+        Value::Object(map) => {
+            let mut kept = serde_json::Map::new();
+            for (key, child) in map {
+                if plan.drop_keys.contains(&key) {
+                    continue;
+                }
+                let child = match plan.keys.iter().find(|(name, _)| *name == key) {
+                    Some((_, sub)) => apply_plan_value(child, sub),
+                    None => child,
+                };
+                kept.insert(key, child);
+            }
+            Value::Object(kept)
+        }
+        Value::Array(items) => Value::Array(
+            items
+                .into_iter()
+                .enumerate()
+                .filter(|(index, _)| !plan.drop_indices.contains(index))
+                .map(|(index, item)| match plan.indices.iter().find(|(i, _)| *i == index) {
+                    Some((_, sub)) => apply_plan_value(item, sub),
+                    None => item,
+                })
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+// ---- the dump a model answers with --------------------------------------
+
+fn dump_plan<T: Serialize + DeserializeOwned>(
+    inner: &T,
+    stated: Option<&T>,
+    given: &GivenFields,
+    opts: &DumpOptions,
+) -> PyResult<DumpPlan> {
+    if !opts.filters() {
+        return Ok(DumpPlan::default());
+    }
+    let record = match (opts.exclude_unset, given.record()) {
+        (true, None) => return Err(unrecorded_error()),
+        (true, Some(record)) => Some(record),
+        (false, _) => None,
+    };
+    let probe = match opts.exclude_defaults {
+        true => Some(DefaultProbe::new(
+            inner,
+            match stated {
+                Some(stated) => Some(dump_value(stated)?),
+                None => None,
+            },
+        )?),
+        false => None,
+    };
+    let ctx = PlanContext { opts, probe };
+    let node = dump_node(inner)?;
+    let mut path = Vec::new();
+    build_plan(
+        &ctx,
+        &node,
+        &mut path,
+        opts.include.as_ref().and_then(narrow),
+        opts.exclude.as_ref().and_then(narrow),
+        record,
+    )
+}
+
+/// Answer a `model_dump` call, given the dump the model makes of itself.
+///
+/// Every model routes its dump through here so that a keyword a caller writes
+/// means on this package what it means on the reference: a field left out stays
+/// out, and a keyword that is not one of the reference's is refused rather than
+/// quietly dropped.
+pub fn model_dump_with<T, F>(
+    py: Python<'_>,
+    inner: &T,
+    given: &GivenFields,
+    args: &Bound<'_, PyTuple>,
+    kwargs: Option<&Bound<'_, PyDict>>,
+    dumped: F,
+) -> PyResult<Py<PyAny>>
+where
+    T: Serialize + DeserializeOwned,
+    F: FnOnce(Python<'_>, Option<&str>) -> PyResult<Py<PyAny>>,
+{
+    let opts = DumpOptions::parse("model_dump", &DUMP_KEYWORDS, args, kwargs)?;
+    let plan = dump_plan(inner, None, given, &opts)?;
+    let out = dumped(py, opts.mode.as_deref())?;
+    apply_plan_py(py, out, &plan)
+}
+
+/// Answer a `model_dump` call for a model that states its own defaults.
+///
+/// Serde reads a field's default out of the model being able to do without it
+/// in a document. A model written out in full every time — a configuration
+/// whose every field is always present — gives that no purchase, and states
+/// its defaults itself instead. That statement is what a request to leave
+/// defaults out is measured against.
+pub fn model_dump_stated<T: Serialize + DeserializeOwned>(
+    py: Python<'_>,
+    inner: &T,
+    stated: &T,
+    given: &GivenFields,
+    args: &Bound<'_, PyTuple>,
+    kwargs: Option<&Bound<'_, PyDict>>,
+) -> PyResult<Py<PyAny>> {
+    let opts = DumpOptions::parse("model_dump", &DUMP_KEYWORDS, args, kwargs)?;
+    let plan = dump_plan(inner, Some(stated), given, &opts)?;
+    let out = json_to_py(py, &dump_value(inner)?)?;
+    apply_plan_py(py, out, &plan)
+}
+
+/// Answer a `model_dump_json` call for a model that states its own defaults.
+pub fn model_dump_json_stated<T: Serialize + DeserializeOwned>(
+    inner: &T,
+    stated: &T,
+    given: &GivenFields,
+    args: &Bound<'_, PyTuple>,
+    kwargs: Option<&Bound<'_, PyDict>>,
+) -> PyResult<String> {
+    let opts = DumpOptions::parse("model_dump_json", &DUMP_JSON_KEYWORDS, args, kwargs)?;
+    let plan = dump_plan(inner, Some(stated), given, &opts)?;
+    write_json(&apply_plan_value(dump_value(inner)?, &plan), &opts)
+}
+
+/// Answer a `model_dump` call for a model whose dump is its own serialisation.
+pub fn model_dump<T: Serialize + DeserializeOwned>(
+    py: Python<'_>,
+    inner: &T,
+    given: &GivenFields,
+    args: &Bound<'_, PyTuple>,
+    kwargs: Option<&Bound<'_, PyDict>>,
+) -> PyResult<Py<PyAny>> {
+    model_dump_with(py, inner, given, args, kwargs, |py, _mode| {
+        json_to_py(py, &dump_value(inner)?)
+    })
+}
+
+/// Answer a `model_dump_json` call, given the document the model makes of
+/// itself.
+pub fn model_dump_json_with<T, F>(
+    inner: &T,
+    given: &GivenFields,
+    args: &Bound<'_, PyTuple>,
+    kwargs: Option<&Bound<'_, PyDict>>,
+    dumped: F,
+) -> PyResult<String>
+where
+    T: Serialize + DeserializeOwned,
+    F: FnOnce() -> PyResult<Value>,
+{
+    let opts = DumpOptions::parse("model_dump_json", &DUMP_JSON_KEYWORDS, args, kwargs)?;
+    let plan = dump_plan(inner, None, given, &opts)?;
+    let value = apply_plan_value(dumped()?, &plan);
+    write_json(&value, &opts)
+}
+
+/// Answer a `model_dump_json` call for a model whose document is its own
+/// serialisation.
+pub fn model_dump_json<T: Serialize + DeserializeOwned>(
+    inner: &T,
+    given: &GivenFields,
+    args: &Bound<'_, PyTuple>,
+    kwargs: Option<&Bound<'_, PyDict>>,
+) -> PyResult<String> {
+    model_dump_json_with(inner, given, args, kwargs, || dump_value(inner))
+}
+
+fn write_json(value: &Value, opts: &DumpOptions) -> PyResult<String> {
+    let text = match opts.indent {
+        None => serde_json::to_string(value).map_err(|e| PyValueError::new_err(e.to_string()))?,
+        Some(width) => {
+            let pad = " ".repeat(width);
+            let mut out = Vec::new();
+            let formatter = serde_json::ser::PrettyFormatter::with_indent(pad.as_bytes());
+            let mut ser = serde_json::Serializer::with_formatter(&mut out, formatter);
+            value
+                .serialize(&mut ser)
+                .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            String::from_utf8(out).map_err(|e| PyValueError::new_err(e.to_string()))?
+        }
+    };
+    Ok(if opts.ensure_ascii {
+        escape_non_ascii(&text)
+    } else {
+        text
+    })
+}
+
+/// Write every character outside ASCII as an escape.
+///
+/// A JSON document's structure is ASCII throughout, so anything above it sits
+/// inside a string and can be replaced by the escape that names it.
+fn escape_non_ascii(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if ch.is_ascii() {
+            out.push(ch);
+            continue;
+        }
+        let mut buf = [0u16; 2];
+        for unit in ch.encode_utf16(&mut buf) {
+            out.push_str(&format!("\\u{unit:04x}"));
+        }
+    }
+    out
 }
 
 // ---- declared fields ----------------------------------------------------

@@ -15,10 +15,10 @@ use protocore::contracts::memory::{
 };
 
 use crate::compat::{
-    datetime_to_py, dump_json, dump_value, extract_datetime, extract_f64, extract_i64,
+    GivenFields, datetime_to_py, dump_value, extract_datetime, extract_f64, extract_i64,
     intern_enum_hash, intern_enum_iter, json_from_py, json_to_py, load_json, load_value,
-    merge_args_kwargs, optional_field, pydantic_validation_error, py_to_value, register_submodule,
-    require_field,
+    merge_args_kwargs, optional_field, py_to_value, pydantic_validation_error,
+    register_submodule, require_field,
 };
 
 fn ve(py: Python<'_>, title: &str, msg: &str) -> PyErr {
@@ -126,7 +126,7 @@ fn extract_embedding(v: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
 }
 
 fn wrap_record(py: Python<'_>, inner: MemoryRecord) -> PyResult<Py<PyMemoryRecord>> {
-    Py::new(py, PyMemoryRecord { inner })
+    Py::new(py, PyMemoryRecord { inner, given: GivenFields::unrecorded() })
 }
 
 #[pyclass(frozen, name = "MemoryScope", module = "protocore.contracts.memory")]
@@ -273,6 +273,7 @@ impl PyMemoryWriteDecision {
 #[derive(Clone)]
 struct PyScopeRef {
     inner: ScopeRef,
+    given: GivenFields,
 }
 
 #[pymethods]
@@ -292,6 +293,7 @@ impl PyScopeRef {
         };
         Ok(Self {
             inner: ScopeRef { scope, scope_key },
+            given: GivenFields::from_py(fields.as_any())?,
         })
     }
 
@@ -314,18 +316,25 @@ impl PyScopeRef {
         .into_any())
     }
 
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        dump_scope_ref(py, &self.inner, matches!(mode, Some("json")))
+        crate::compat::model_dump_with(py, &self.inner, &self.given, args, kwargs, |py, mode| {
+            dump_scope_ref(py, &self.inner, matches!(mode, Some("json")))
+        })
     }
 
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
 
     #[classmethod]
@@ -335,7 +344,7 @@ impl PyScopeRef {
         }
         let inner: ScopeRef =
             load_value(py_to_value(&obj)?).map_err(|e| ve(cls.py(), "ScopeRef", &e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
 
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
@@ -361,6 +370,7 @@ fn dump_scope_ref(py: Python<'_>, inner: &ScopeRef, json_mode: bool) -> PyResult
 #[derive(Clone)]
 struct PyMemoryRecord {
     inner: MemoryRecord,
+    given: GivenFields,
 }
 
 impl PyMemoryRecord {
@@ -426,7 +436,7 @@ impl PyMemoryRecord {
             access_count,
         };
         inner.validate().map_err(|e| ve(py, title, &e.0))?;
-        Ok(Self { inner })
+        Ok(Self { inner, given: GivenFields::unrecorded() })
     }
 }
 
@@ -440,7 +450,9 @@ impl PyMemoryRecord {
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
         let fields = merge_args_kwargs(py, "MemoryRecord", MEMORY_RECORD_FIELDS, args, kwargs)?;
-        Self::from_fields(py, &fields)
+        let mut built = Self::from_fields(py, &fields)?;
+        built.given = GivenFields::from_py(fields.as_any())?;
+        Ok(built)
     }
 
     #[getter]
@@ -507,18 +519,25 @@ impl PyMemoryRecord {
         self.inner.access_count
     }
 
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        dump_record(py, &self.inner, matches!(mode, Some("json")))
+        crate::compat::model_dump_with(py, &self.inner, &self.given, args, kwargs, |py, mode| {
+            dump_record(py, &self.inner, matches!(mode, Some("json")))
+        })
     }
 
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
 
     #[classmethod]
@@ -527,14 +546,16 @@ impl PyMemoryRecord {
             return Ok(own.clone().unbind());
         }
         if let Ok(d) = obj.cast::<PyDict>() {
-            return Ok(Py::new(cls.py(), Self::from_fields(cls.py(), &d)?)?);
+            let mut built = Self::from_fields(cls.py(), &d)?;
+            built.given = GivenFields::from_py(d.as_any())?;
+            return Ok(Py::new(cls.py(), built)?);
         }
         let inner: MemoryRecord =
             load_value(py_to_value(&obj)?).map_err(|e| ve(cls.py(), "MemoryRecord", &e))?;
         inner
             .validate()
             .map_err(|e| ve(cls.py(), "MemoryRecord", &e.0))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
 
     #[classmethod]
@@ -544,7 +565,10 @@ impl PyMemoryRecord {
         inner
             .validate()
             .map_err(|e| ve(cls.py(), "MemoryRecord", &e.0))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        let given = GivenFields::from_value(
+            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
+        );
+        Ok(Py::new(cls.py(), Self { inner, given })?)
     }
 
     #[pyo3(signature = (*, update=None, deep=false))]
@@ -670,6 +694,7 @@ fn extract_record(py: Python<'_>, title: &str, v: &Bound<'_, PyAny>) -> PyResult
 #[derive(Clone)]
 struct PyMemoryWriteResult {
     inner: MemoryWriteResult,
+    given: GivenFields,
 }
 
 #[pymethods]
@@ -696,7 +721,7 @@ impl PyMemoryWriteResult {
             similarity,
         };
         inner.validate().map_err(|e| ve(py, title, &e.0))?;
-        Ok(Self { inner })
+        Ok(Self { inner, given: GivenFields::from_py(fields.as_any())? })
     }
 
     #[getter]
@@ -714,27 +739,34 @@ impl PyMemoryWriteResult {
         self.inner.similarity
     }
 
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        let json_mode = matches!(mode, Some("json"));
-        let d = PyDict::new(py);
-        d.set_item("record", dump_record(py, &self.inner.record, json_mode)?)?;
-        if json_mode {
-            d.set_item("decision", self.inner.decision.as_str())?;
-        } else {
-            d.set_item("decision", intern_decision(py, self.inner.decision)?)?;
-        }
-        d.set_item("similarity", self.inner.similarity)?;
-        Ok(d.unbind().into_any())
+        crate::compat::model_dump_with(py, &self.inner, &self.given, args, kwargs, |py, mode| {
+            let json_mode = matches!(mode, Some("json"));
+            let d = PyDict::new(py);
+            d.set_item("record", dump_record(py, &self.inner.record, json_mode)?)?;
+            if json_mode {
+                d.set_item("decision", self.inner.decision.as_str())?;
+            } else {
+                d.set_item("decision", intern_decision(py, self.inner.decision)?)?;
+            }
+            d.set_item("similarity", self.inner.similarity)?;
+            Ok(d.unbind().into_any())
+        })
     }
 
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
 
     #[classmethod]
@@ -747,7 +779,7 @@ impl PyMemoryWriteResult {
         inner
             .validate()
             .map_err(|e| ve(cls.py(), "MemoryWriteResult", &e.0))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
 
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
@@ -762,6 +794,7 @@ impl PyMemoryWriteResult {
 #[derive(Clone)]
 struct PyMemoryHit {
     inner: MemoryHit,
+    given: GivenFields,
 }
 
 #[pymethods]
@@ -779,7 +812,7 @@ impl PyMemoryHit {
         let score = extract_f64(&require_field(py, title, &fields, "score")?)?;
         let inner = MemoryHit { record, score };
         inner.validate().map_err(|e| ve(py, title, &e.0))?;
-        Ok(Self { inner })
+        Ok(Self { inner, given: GivenFields::from_py(fields.as_any())? })
     }
 
     #[getter]
@@ -792,22 +825,29 @@ impl PyMemoryHit {
         self.inner.score
     }
 
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        let json_mode = matches!(mode, Some("json"));
-        let d = PyDict::new(py);
-        d.set_item("record", dump_record(py, &self.inner.record, json_mode)?)?;
-        d.set_item("score", self.inner.score)?;
-        Ok(d.unbind().into_any())
+        crate::compat::model_dump_with(py, &self.inner, &self.given, args, kwargs, |py, mode| {
+            let json_mode = matches!(mode, Some("json"));
+            let d = PyDict::new(py);
+            d.set_item("record", dump_record(py, &self.inner.record, json_mode)?)?;
+            d.set_item("score", self.inner.score)?;
+            Ok(d.unbind().into_any())
+        })
     }
 
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
 
     #[classmethod]
@@ -818,7 +858,7 @@ impl PyMemoryHit {
         let inner: MemoryHit =
             load_value(py_to_value(&obj)?).map_err(|e| ve(cls.py(), "MemoryHit", &e))?;
         inner.validate().map_err(|e| ve(cls.py(), "MemoryHit", &e.0))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
 
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {

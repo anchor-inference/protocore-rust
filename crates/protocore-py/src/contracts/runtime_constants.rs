@@ -10,7 +10,7 @@ use protocore::contracts::RuntimeConstants;
 use protocore::contracts::runtime_constants::{FIELDS, FieldSpec};
 
 use crate::compat::{
-    dump_json, dump_value, frozen_error, json_to_py, load_json, py_to_value,
+    GivenFields, dump_json, dump_value, frozen_error, json_to_py, load_json, py_to_value,
     pydantic_validation_error,
 };
 
@@ -62,6 +62,7 @@ impl PyFieldInfo {
 #[derive(Clone)]
 pub(crate) struct PyRuntimeConstants {
     pub(crate) inner: RuntimeConstants,
+    given: GivenFields,
 }
 
 /// Read a snapshot back out of whatever a caller passed: the native class
@@ -81,7 +82,7 @@ pub(crate) fn snapshot_from_py(obj: &Bound<'_, PyAny>) -> PyResult<RuntimeConsta
 
 /// Hand a snapshot back as the native class.
 pub(crate) fn wrap_snapshot(py: Python<'_>, inner: RuntimeConstants) -> PyResult<Py<PyAny>> {
-    Ok(Py::new(py, PyRuntimeConstants { inner })?.into_any())
+    Ok(Py::new(py, PyRuntimeConstants { inner, given: GivenFields::unrecorded() })?.into_any())
 }
 
 #[pymethods]
@@ -110,7 +111,7 @@ impl PyRuntimeConstants {
         inner
             .validate()
             .map_err(|e| pydantic_validation_error(py, "RuntimeConstants", &e))?;
-        Ok(Self { inner })
+        Ok(Self { inner, given: GivenFields::from_kwargs(kwargs)? })
     }
 
     fn __getattr__(&self, py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
@@ -256,19 +257,36 @@ impl PyRuntimeConstants {
         Ok(PyList::new(py, items)?.unbind().into_any())
     }
 
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        let _ = mode;
-        json_to_py(py, &dump_value(&self.inner)?)
+        crate::compat::model_dump_stated(
+            py,
+            &self.inner,
+            &RuntimeConstants::default(),
+            &self.given,
+            args,
+            kwargs,
+        )
     }
 
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json_stated(
+            &self.inner,
+            &RuntimeConstants::default(),
+            &self.given,
+            args,
+            kwargs,
+        )
     }
 
     /// A copy of this configuration with some values replaced.
@@ -297,7 +315,7 @@ impl PyRuntimeConstants {
         }
         let inner: RuntimeConstants = serde_json::from_value(Value::Object(fields))
             .map_err(|e| pydantic_validation_error(py, "RuntimeConstants", &e.to_string()))?;
-        Ok(Py::new(py, Self { inner })?.into_any())
+        Ok(Py::new(py, Self { inner, given: self.given.with(update)? })?.into_any())
     }
 
     #[classmethod]
@@ -317,7 +335,7 @@ impl PyRuntimeConstants {
         inner
             .validate()
             .map_err(|e| pydantic_validation_error(cls.py(), "RuntimeConstants", &e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
 
     #[classmethod]
@@ -327,7 +345,10 @@ impl PyRuntimeConstants {
         inner
             .validate()
             .map_err(|e| pydantic_validation_error(cls.py(), "RuntimeConstants", &e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        let given = GivenFields::from_value(
+            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
+        );
+        Ok(Py::new(cls.py(), Self { inner, given })?)
     }
 }
 

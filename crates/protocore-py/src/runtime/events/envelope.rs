@@ -10,8 +10,8 @@ use protocore::runtime::events::envelope::{TurnEvent, utcnow_ms};
 use protocore::runtime::events::types::EventType;
 
 use crate::compat::{
-    dump_json, dump_value, facade_member, frozen_error, json_to_py, load_value,
-    pydantic_validation_error, py_to_value, register_submodule,
+    GivenFields, dump_value, facade_member, frozen_error, json_to_py, load_value, py_to_value,
+    pydantic_validation_error, register_submodule,
 };
 
 fn ve(py: Python<'_>, message: &str) -> PyErr {
@@ -46,22 +46,36 @@ pub(crate) fn intern_event_type(py: Python<'_>, kind: EventType) -> PyResult<Py<
 #[derive(Clone)]
 pub(crate) struct PyTurnEvent {
     pub(crate) inner: TurnEvent,
+    given: GivenFields,
 }
 
 #[pymethods]
 impl PyTurnEvent {
     #[new]
-    #[pyo3(signature = (r#type, run_id, payload=None, id=None, schema_version=1, server_ts_ms=None, **kwargs))]
+    #[pyo3(signature = (r#type, run_id, payload=None, id=None, schema_version=None, server_ts_ms=None, **kwargs))]
     fn new(
         py: Python<'_>,
         r#type: Bound<'_, PyAny>,
         run_id: String,
         payload: Option<Bound<'_, PyAny>>,
         id: Option<String>,
-        schema_version: i64,
+        schema_version: Option<i64>,
         server_ts_ms: Option<i64>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
+        let given = crate::compat::given_fields(
+            &[
+                ("type", &r#type),
+                ("run_id", &run_id),
+                ("payload", &payload),
+                ("id", &id),
+                ("schema_version", &schema_version),
+                ("server_ts_ms", &server_ts_ms),
+            ],
+            kwargs,
+        )?;
+        let schema_version = schema_version.unwrap_or(1);
+
         crate::compat::forbid_extra(
             py,
             "TurnEvent",
@@ -90,9 +104,7 @@ impl PyTurnEvent {
                 run_id,
                 payload,
                 schema_version,
-                server_ts_ms: server_ts_ms.unwrap_or_else(utcnow_ms),
-            },
-        })
+                server_ts_ms: server_ts_ms.unwrap_or_else(utcnow_ms)}, given})
     }
 
     #[getter]
@@ -181,22 +193,26 @@ impl PyTurnEvent {
                 }
             }
         }
-        Py::new(py, Self { inner })
+        Py::new(py, Self { inner, given: self.given.with(update)? })
     }
 
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        let _ = mode;
-        json_to_py(py, &dump_value(&self.inner)?)
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
 
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
 
     #[classmethod]
@@ -206,14 +222,17 @@ impl PyTurnEvent {
         }
         let inner: TurnEvent =
             load_value(py_to_value(&obj)?).map_err(|e| ve(cls.py(), &e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
 
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let inner: TurnEvent =
             crate::compat::load_json(text).map_err(|e| ve(cls.py(), &e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        let given = GivenFields::from_value(
+            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
+        );
+        Ok(Py::new(cls.py(), Self { inner, given })?)
     }
 
     fn __eq__(&self, other: Bound<'_, PyAny>) -> bool {
@@ -235,7 +254,7 @@ impl PyTurnEvent {
 
 /// Hand a turn event back as the native class.
 pub(crate) fn turn_event_to_py(py: Python<'_>, event: TurnEvent) -> PyResult<Py<PyAny>> {
-    Ok(Py::new(py, PyTurnEvent { inner: event })?.into_any())
+    Ok(Py::new(py, PyTurnEvent { inner: event, given: GivenFields::unrecorded() })?.into_any())
 }
 
 /// Read a turn event off whatever the caller passed.

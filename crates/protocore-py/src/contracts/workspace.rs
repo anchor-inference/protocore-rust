@@ -15,10 +15,10 @@ use protocore::contracts::workspace::{
 };
 
 use crate::compat::{
-    datetime_to_py, dump_json, dump_value, extract_datetime, extract_f64, extract_i64,
+    GivenFields, datetime_to_py, dump_value, extract_datetime, extract_f64, extract_i64,
     intern_enum_hash, intern_enum_iter, json_from_py, json_to_py, load_json, load_value,
-    merge_args_kwargs, optional_field, pydantic_validation_error, py_to_value, register_submodule,
-    require_field,
+    merge_args_kwargs, optional_field, py_to_value, pydantic_validation_error,
+    register_submodule, require_field,
 };
 
 fn ve(py: Python<'_>, title: &str, msg: &str) -> PyErr {
@@ -235,7 +235,7 @@ fn extract_content(py: Python<'_>, title: &str, v: &Bound<'_, PyAny>) -> PyResul
 }
 
 fn wrap_unit(py: Python<'_>, inner: WorkspaceUnit) -> PyResult<Py<PyWorkspaceUnit>> {
-    Py::new(py, PyWorkspaceUnit { inner })
+    Py::new(py, PyWorkspaceUnit { inner, given: GivenFields::unrecorded() })
 }
 
 #[pyclass(frozen, name = "WorkspaceScope", module = "protocore.contracts.workspace")]
@@ -436,6 +436,7 @@ impl PyWorkspaceWriteDecision {
 #[derive(Clone)]
 struct PyWorkspaceScopeRef {
     inner: WorkspaceScopeRef,
+    given: GivenFields,
 }
 
 #[pymethods]
@@ -453,7 +454,7 @@ impl PyWorkspaceScopeRef {
         let scope_key: String = require_field(py, title, &fields, "scope_key")?.extract()?;
         let inner = WorkspaceScopeRef { scope, scope_key };
         inner.validate().map_err(|e| ve(py, title, &e.0))?;
-        Ok(Self { inner })
+        Ok(Self { inner, given: GivenFields::from_py(fields.as_any())? })
     }
 
     #[getter]
@@ -475,25 +476,32 @@ impl PyWorkspaceScopeRef {
         .into_any())
     }
 
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        let d = PyDict::new(py);
-        if matches!(mode, Some("json")) {
-            d.set_item("scope", self.inner.scope.as_str())?;
-        } else {
-            d.set_item("scope", intern_scope(py, self.inner.scope)?)?;
-        }
-        d.set_item("scope_key", self.inner.scope_key.as_str())?;
-        Ok(d.unbind().into_any())
+        crate::compat::model_dump_with(py, &self.inner, &self.given, args, kwargs, |py, mode| {
+            let d = PyDict::new(py);
+            if matches!(mode, Some("json")) {
+                d.set_item("scope", self.inner.scope.as_str())?;
+            } else {
+                d.set_item("scope", intern_scope(py, self.inner.scope)?)?;
+            }
+            d.set_item("scope_key", self.inner.scope_key.as_str())?;
+            Ok(d.unbind().into_any())
+        })
     }
 
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
 
     #[classmethod]
@@ -508,12 +516,12 @@ impl PyWorkspaceScopeRef {
             let scope_key: String = require_field(py, title, fields, "scope_key")?.extract()?;
             let inner = WorkspaceScopeRef { scope, scope_key };
             inner.validate().map_err(|e| ve(py, title, &e.0))?;
-            return Ok(Py::new(py, Self { inner })?);
+            return Ok(Py::new(py, Self { inner, given: GivenFields::from_py(&obj)? })?);
         }
         let inner: WorkspaceScopeRef =
             load_value(py_to_value(&obj)?).map_err(|e| ve(py, title, &e))?;
         inner.validate().map_err(|e| ve(py, title, &e.0))?;
-        Ok(Py::new(py, Self { inner })?)
+        Ok(Py::new(py, Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
 
     #[classmethod]
@@ -524,7 +532,10 @@ impl PyWorkspaceScopeRef {
         inner
             .validate()
             .map_err(|e| ve(py, "WorkspaceScopeRef", &e.0))?;
-        Ok(Py::new(py, Self { inner })?)
+        let given = GivenFields::from_value(
+            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
+        );
+        Ok(Py::new(py, Self { inner, given })?)
     }
 
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
@@ -539,6 +550,7 @@ impl PyWorkspaceScopeRef {
 #[derive(Clone)]
 struct PyWorkspaceUnit {
     inner: WorkspaceUnit,
+    given: GivenFields,
 }
 
 impl PyWorkspaceUnit {
@@ -620,7 +632,7 @@ impl PyWorkspaceUnit {
             access_count,
         };
         inner.validate().map_err(|e| ve(py, title, &e.0))?;
-        Ok(Self { inner })
+        Ok(Self { inner, given: GivenFields::unrecorded() })
     }
 }
 
@@ -634,7 +646,9 @@ impl PyWorkspaceUnit {
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
         let fields = merge_args_kwargs(py, "WorkspaceUnit", UNIT_FIELDS, args, kwargs)?;
-        Self::from_fields(py, &fields)
+        let mut built = Self::from_fields(py, &fields)?;
+        built.given = GivenFields::from_py(fields.as_any())?;
+        Ok(built)
     }
 
     #[getter]
@@ -724,18 +738,25 @@ impl PyWorkspaceUnit {
         self.inner.access_count
     }
 
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        dump_unit(py, &self.inner, matches!(mode, Some("json")))
+        crate::compat::model_dump_with(py, &self.inner, &self.given, args, kwargs, |py, mode| {
+            dump_unit(py, &self.inner, matches!(mode, Some("json")))
+        })
     }
 
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
 
     #[classmethod]
@@ -751,7 +772,7 @@ impl PyWorkspaceUnit {
         inner
             .validate()
             .map_err(|e| ve(cls.py(), "WorkspaceUnit", &e.0))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
 
     #[classmethod]
@@ -761,7 +782,10 @@ impl PyWorkspaceUnit {
         inner
             .validate()
             .map_err(|e| ve(cls.py(), "WorkspaceUnit", &e.0))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        let given = GivenFields::from_value(
+            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
+        );
+        Ok(Py::new(cls.py(), Self { inner, given })?)
     }
 
     #[pyo3(signature = (*, update=None, deep=false))]
@@ -915,6 +939,7 @@ fn extract_unit(py: Python<'_>, title: &str, v: &Bound<'_, PyAny>) -> PyResult<W
 #[derive(Clone)]
 struct PyWorkspaceWriteOutcome {
     inner: WorkspaceWriteOutcome,
+    given: GivenFields,
 }
 
 #[pymethods]
@@ -940,7 +965,7 @@ impl PyWorkspaceWriteOutcome {
             evicted_paths,
         };
         inner.validate().map_err(|e| ve(py, title, &e.0))?;
-        Ok(Self { inner })
+        Ok(Self { inner, given: GivenFields::from_py(fields.as_any())? })
     }
 
     #[getter]
@@ -958,27 +983,34 @@ impl PyWorkspaceWriteOutcome {
         self.inner.evicted_paths.clone()
     }
 
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        let json_mode = matches!(mode, Some("json"));
-        let d = PyDict::new(py);
-        d.set_item("unit", dump_unit(py, &self.inner.unit, json_mode)?)?;
-        if json_mode {
-            d.set_item("decision", self.inner.decision.as_str())?;
-        } else {
-            d.set_item("decision", intern_decision(py, self.inner.decision)?)?;
-        }
-        d.set_item("evicted_paths", self.inner.evicted_paths.clone())?;
-        Ok(d.unbind().into_any())
+        crate::compat::model_dump_with(py, &self.inner, &self.given, args, kwargs, |py, mode| {
+            let json_mode = matches!(mode, Some("json"));
+            let d = PyDict::new(py);
+            d.set_item("unit", dump_unit(py, &self.inner.unit, json_mode)?)?;
+            if json_mode {
+                d.set_item("decision", self.inner.decision.as_str())?;
+            } else {
+                d.set_item("decision", intern_decision(py, self.inner.decision)?)?;
+            }
+            d.set_item("evicted_paths", self.inner.evicted_paths.clone())?;
+            Ok(d.unbind().into_any())
+        })
     }
 
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
 
     #[classmethod]
@@ -1002,12 +1034,12 @@ impl PyWorkspaceWriteOutcome {
                 evicted_paths,
             };
             inner.validate().map_err(|e| ve(py, title, &e.0))?;
-            return Ok(Py::new(py, Self { inner })?);
+            return Ok(Py::new(py, Self { inner, given: GivenFields::from_py(&obj)? })?);
         }
         let inner: WorkspaceWriteOutcome =
             load_value(py_to_value(&obj)?).map_err(|e| ve(py, title, &e))?;
         inner.validate().map_err(|e| ve(py, title, &e.0))?;
-        Ok(Py::new(py, Self { inner })?)
+        Ok(Py::new(py, Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
 
     #[classmethod]
@@ -1018,7 +1050,10 @@ impl PyWorkspaceWriteOutcome {
         inner
             .validate()
             .map_err(|e| ve(py, "WorkspaceWriteOutcome", &e.0))?;
-        Ok(Py::new(py, Self { inner })?)
+        let given = GivenFields::from_value(
+            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
+        );
+        Ok(Py::new(py, Self { inner, given })?)
     }
 
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
@@ -1033,6 +1068,7 @@ impl PyWorkspaceWriteOutcome {
 #[derive(Clone)]
 struct PyWorkspaceHit {
     inner: WorkspaceHit,
+    given: GivenFields,
 }
 
 #[pymethods]
@@ -1050,7 +1086,7 @@ impl PyWorkspaceHit {
         let score = extract_f64(&require_field(py, title, &fields, "score")?)?;
         let inner = WorkspaceHit { unit, score };
         inner.validate().map_err(|e| ve(py, title, &e.0))?;
-        Ok(Self { inner })
+        Ok(Self { inner, given: GivenFields::from_py(fields.as_any())? })
     }
 
     #[getter]
@@ -1063,22 +1099,29 @@ impl PyWorkspaceHit {
         self.inner.score
     }
 
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        let json_mode = matches!(mode, Some("json"));
-        let d = PyDict::new(py);
-        d.set_item("unit", dump_unit(py, &self.inner.unit, json_mode)?)?;
-        d.set_item("score", self.inner.score)?;
-        Ok(d.unbind().into_any())
+        crate::compat::model_dump_with(py, &self.inner, &self.given, args, kwargs, |py, mode| {
+            let json_mode = matches!(mode, Some("json"));
+            let d = PyDict::new(py);
+            d.set_item("unit", dump_unit(py, &self.inner.unit, json_mode)?)?;
+            d.set_item("score", self.inner.score)?;
+            Ok(d.unbind().into_any())
+        })
     }
 
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
 
     #[classmethod]
@@ -1093,11 +1136,11 @@ impl PyWorkspaceHit {
             let score = extract_f64(&require_field(py, title, fields, "score")?)?;
             let inner = WorkspaceHit { unit, score };
             inner.validate().map_err(|e| ve(py, title, &e.0))?;
-            return Ok(Py::new(py, Self { inner })?);
+            return Ok(Py::new(py, Self { inner, given: GivenFields::from_py(&obj)? })?);
         }
         let inner: WorkspaceHit = load_value(py_to_value(&obj)?).map_err(|e| ve(py, title, &e))?;
         inner.validate().map_err(|e| ve(py, title, &e.0))?;
-        Ok(Py::new(py, Self { inner })?)
+        Ok(Py::new(py, Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
 
     #[classmethod]
@@ -1105,7 +1148,10 @@ impl PyWorkspaceHit {
         let py = cls.py();
         let inner: WorkspaceHit = load_json(text).map_err(|e| ve(py, "WorkspaceHit", &e))?;
         inner.validate().map_err(|e| ve(py, "WorkspaceHit", &e.0))?;
-        Ok(Py::new(py, Self { inner })?)
+        let given = GivenFields::from_value(
+            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
+        );
+        Ok(Py::new(py, Self { inner, given })?)
     }
 
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {

@@ -12,8 +12,8 @@ use protocore::contracts::skills::{
 use protocore::contracts::types::SkillManifest;
 
 use crate::compat::{
-    dump_json, dump_value, frozen_error, json_to_py, kwargs_to_value, load_value,
-    py_to_value, pydantic_validation_error,
+    GivenFields, frozen_error, kwargs_to_value, load_value, py_to_value,
+    pydantic_validation_error,
 };
 
 fn ve(py: Python<'_>, title: &str, msg: impl ToString) -> PyErr {
@@ -69,6 +69,7 @@ fn wrap_types_manifest(py: Python<'_>, inner: &SkillManifest) -> PyResult<Py<PyA
 #[derive(Clone)]
 struct PySkillIndexEntry {
     inner: SkillIndexEntry,
+    given: GivenFields,
 }
 
 #[pymethods]
@@ -78,7 +79,7 @@ impl PySkillIndexEntry {
     fn new(py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
         let inner: SkillIndexEntry =
             load_value(kwargs_to_value(kwargs)?).map_err(|e| ve(py, "SkillIndexEntry", e))?;
-        Ok(Self { inner })
+        Ok(Self { inner, given: GivenFields::from_kwargs(kwargs)? })
     }
     fn __setattr__(&self, py: Python<'_>, _name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
         Err(frozen_error(py, "SkillIndexEntry"))
@@ -99,18 +100,22 @@ impl PySkillIndexEntry {
     fn enabled(&self) -> bool {
         self.inner.enabled
     }
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        let _ = mode;
-        json_to_py(py, &dump_value(&self.inner)?)
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -119,7 +124,7 @@ impl PySkillIndexEntry {
         }
         let inner: SkillIndexEntry =
             load_value(py_to_value(&obj)?).map_err(|e| ve(cls.py(), "SkillIndexEntry", e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other
@@ -133,6 +138,7 @@ impl PySkillIndexEntry {
 #[derive(Clone)]
 struct PySkillBundle {
     inner: SkillBundle,
+    given: GivenFields,
 }
 
 #[pymethods]
@@ -153,6 +159,7 @@ impl PySkillBundle {
         let manifest = skill_manifest_from_obj(&manifest_obj)?;
         Ok(Self {
             inner: SkillBundle { manifest, body },
+            given: GivenFields::from_kwargs(kwargs)?,
         })
     }
     fn __setattr__(&self, py: Python<'_>, _name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
@@ -166,18 +173,22 @@ impl PySkillBundle {
     fn body(&self) -> String {
         self.inner.body.clone()
     }
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        let _ = mode;
-        json_to_py(py, &dump_value(&self.inner)?)
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -187,7 +198,7 @@ impl PySkillBundle {
         let value = py_to_value(&obj)?;
         let inner: SkillBundle =
             load_value(value).map_err(|e| ve(cls.py(), "SkillBundle", e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
 }
 
@@ -195,6 +206,7 @@ impl PySkillBundle {
 #[derive(Clone)]
 struct PySkillUpsertInput {
     inner: SkillUpsertInput,
+    given: GivenFields,
 }
 
 #[pymethods]
@@ -204,7 +216,7 @@ impl PySkillUpsertInput {
     fn new(py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
         let inner: SkillUpsertInput =
             load_value(kwargs_to_value(kwargs)?).map_err(|e| ve(py, "SkillUpsertInput", e))?;
-        Ok(Self { inner })
+        Ok(Self { inner, given: GivenFields::from_kwargs(kwargs)? })
     }
     fn __setattr__(&self, py: Python<'_>, _name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
         Err(frozen_error(py, "SkillUpsertInput"))
@@ -225,18 +237,22 @@ impl PySkillUpsertInput {
     fn enabled(&self) -> bool {
         self.inner.enabled
     }
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        let _ = mode;
-        json_to_py(py, &dump_value(&self.inner)?)
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -245,7 +261,7 @@ impl PySkillUpsertInput {
         }
         let inner: SkillUpsertInput =
             load_value(py_to_value(&obj)?).map_err(|e| ve(cls.py(), "SkillUpsertInput", e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
 }
 
@@ -253,6 +269,7 @@ impl PySkillUpsertInput {
 #[derive(Clone)]
 struct PySkillFileRef {
     inner: SkillFileRef,
+    given: GivenFields,
 }
 
 #[pymethods]
@@ -263,7 +280,7 @@ impl PySkillFileRef {
         let inner: SkillFileRef =
             load_value(kwargs_to_value(kwargs)?).map_err(|e| ve(py, "SkillFileRef", e))?;
         inner.validate().map_err(|e| ve(py, "SkillFileRef", e))?;
-        Ok(Self { inner })
+        Ok(Self { inner, given: GivenFields::from_kwargs(kwargs)? })
     }
     fn __setattr__(&self, py: Python<'_>, _name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
         Err(frozen_error(py, "SkillFileRef"))
@@ -284,18 +301,22 @@ impl PySkillFileRef {
     fn content_hash(&self) -> String {
         self.inner.content_hash.clone()
     }
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        let _ = mode;
-        json_to_py(py, &dump_value(&self.inner)?)
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -307,7 +328,7 @@ impl PySkillFileRef {
         inner
             .validate()
             .map_err(|e| ve(cls.py(), "SkillFileRef", e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
 }
 

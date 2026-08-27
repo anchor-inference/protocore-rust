@@ -13,8 +13,8 @@ use protocore::contracts::attempt_ledger::{
 use serde_json::Value;
 
 use crate::compat::{
-    datetime_to_py, dump_json, dump_value, json_to_py, load_json, load_value, py_to_value,
-    pydantic_validation_error,
+    GivenFields, datetime_to_py, dump_json, dump_value, json_to_py, load_json, load_value,
+    py_to_value, pydantic_validation_error,
 };
 
 /// Report a rejected value the way the models it replaces report one.
@@ -127,6 +127,7 @@ macro_rules! ledger_model {
         #[derive(Clone)]
         struct $pystruct {
             inner: $ty,
+            given: GivenFields,
         }
 
         #[pymethods]
@@ -137,7 +138,10 @@ macro_rules! ledger_model {
                 let inner: $ty =
                     load_value(model_input_kwargs(py, $pyname, kwargs)?).map_err(|e| ve(py, $pyname, &e))?;
                 inner.validate().map_err(|e| ve(py, $pyname, &e))?;
-                Ok(Self { inner })
+                Ok(Self {
+                    inner,
+                    given: GivenFields::from_kwargs(kwargs)?,
+                })
             }
 
             $(
@@ -147,20 +151,23 @@ macro_rules! ledger_model {
                 }
             )*
 
-            #[pyo3(signature = (mode=None, **_kwargs))]
+            #[pyo3(signature = (*args, **kwargs))]
             fn model_dump(
                 &self,
                 py: Python<'_>,
-                mode: Option<&str>,
-                _kwargs: Option<&Bound<'_, PyDict>>,
+                args: &Bound<'_, pyo3::types::PyTuple>,
+                kwargs: Option<&Bound<'_, PyDict>>,
             ) -> PyResult<Py<PyAny>> {
-                let _ = mode;
-                json_to_py(py, &dump_value(&self.inner)?)
+                crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
             }
 
-            #[pyo3(signature = (**_kwargs))]
-            fn model_dump_json(&self, _kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<String> {
-                dump_json(&self.inner)
+            #[pyo3(signature = (*args, **kwargs))]
+            fn model_dump_json(
+                &self,
+                args: &Bound<'_, pyo3::types::PyTuple>,
+                kwargs: Option<&Bound<'_, PyDict>>,
+            ) -> PyResult<String> {
+                crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
             }
 
             #[classmethod]
@@ -172,7 +179,8 @@ macro_rules! ledger_model {
                 let inner: $ty =
                     load_value(model_input(py, $pyname, &obj)?).map_err(|e| ve(py, $pyname, &e))?;
                 inner.validate().map_err(|e| ve(py, $pyname, &e))?;
-                Ok(Py::new(py, Self { inner })?)
+                let given = GivenFields::from_py(&obj)?;
+                Ok(Py::new(py, Self { inner, given })?)
             }
 
             #[classmethod]
@@ -180,7 +188,10 @@ macro_rules! ledger_model {
                 let py = cls.py();
                 let inner: $ty = load_json(text).map_err(|e| ve(py, $pyname, &e))?;
                 inner.validate().map_err(|e| ve(py, $pyname, &e))?;
-                Ok(Py::new(py, Self { inner })?)
+                let given = GivenFields::from_value(
+                    &serde_json::from_str(text).unwrap_or(Value::Null),
+                );
+                Ok(Py::new(py, Self { inner, given })?)
             }
 
             /// Copy the model, replacing named fields without revalidating.
@@ -202,7 +213,7 @@ macro_rules! ledger_model {
                     }
                 }
                 let inner: $ty = load_value(payload).map_err(|e| ve(py, $pyname, &e))?;
-                Ok(Self { inner })
+                Ok(Self { inner, given: self.given.with(update)? })
             }
 
             /// Assign one declared field, as an ordinary mutable record does.
@@ -313,7 +324,7 @@ fn declaration_list(
             Py::new(
                 py,
                 PyDeliverableDeclaration {
-                    inner: declaration.clone(),
+                    inner: declaration.clone(), given: GivenFields::unrecorded(),
                 },
             )
         })
@@ -337,7 +348,7 @@ pub(crate) fn wrap_verification(
     py: Python<'_>,
     inner: VerificationRecord,
 ) -> PyResult<Py<PyAny>> {
-    Ok(Py::new(py, PyVerificationRecord { inner })?.into_any())
+    Ok(Py::new(py, PyVerificationRecord { inner, given: GivenFields::unrecorded() })?.into_any())
 }
 
 /// Hand a list of declarations back as the class this module publishes.
@@ -351,7 +362,7 @@ pub(crate) fn wrap_declarations(
 ) -> PyResult<Py<PyList>> {
     let items: Vec<Py<PyDeliverableDeclaration>> = declarations
         .into_iter()
-        .map(|inner| Py::new(py, PyDeliverableDeclaration { inner }))
+        .map(|inner| Py::new(py, PyDeliverableDeclaration { inner, given: GivenFields::unrecorded() }))
         .collect::<PyResult<_>>()?;
     Ok(PyList::new(py, items)?.unbind())
 }
@@ -361,6 +372,7 @@ pub(crate) fn wrap_declarations(
 #[derive(Clone)]
 struct PyAttemptLedger {
     inner: AttemptLedger,
+    given: GivenFields,
 }
 
 #[pymethods]
@@ -373,7 +385,7 @@ impl PyAttemptLedger {
         inner
             .validate()
             .map_err(|e| ve(py, "AttemptLedger", &e))?;
-        Ok(Self { inner })
+        Ok(Self { inner, given: GivenFields::from_kwargs(kwargs)? })
     }
 
     #[getter]
@@ -395,7 +407,7 @@ impl PyAttemptLedger {
                 Py::new(
                     py,
                     PyDeliverableDeclaration {
-                        inner: declaration.clone(),
+                        inner: declaration.clone(), given: GivenFields::unrecorded(),
                     },
                 )?,
             )?;
@@ -418,7 +430,7 @@ impl PyAttemptLedger {
                 Py::new(
                     py,
                     PyAttemptRecord {
-                        inner: record.clone(),
+                        inner: record.clone(), given: GivenFields::unrecorded(),
                     },
                 )
             })
@@ -440,7 +452,7 @@ impl PyAttemptLedger {
                 Py::new(
                     py,
                     PyVerificationRecord {
-                        inner: record.clone(),
+                        inner: record.clone(), given: GivenFields::unrecorded(),
                     },
                 )
             })
@@ -487,7 +499,7 @@ impl PyAttemptLedger {
             Some(record) => Ok(Py::new(
                 py,
                 PyVerificationRecord {
-                    inner: record.clone(),
+                    inner: record.clone(), given: GivenFields::unrecorded(),
                 },
             )?
             .into_any()),
@@ -537,20 +549,23 @@ impl PyAttemptLedger {
         }
     }
 
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        let _ = mode;
-        json_to_py(py, &dump_value(&self.inner)?)
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
 
-    #[pyo3(signature = (**_kwargs))]
-    fn model_dump_json(&self, _kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
 
     #[classmethod]
@@ -564,7 +579,7 @@ impl PyAttemptLedger {
         inner
             .validate()
             .map_err(|e| ve(py, "AttemptLedger", &e))?;
-        Ok(Py::new(py, Self { inner })?)
+        Ok(Py::new(py, Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
 
     #[classmethod]
@@ -574,7 +589,10 @@ impl PyAttemptLedger {
         inner
             .validate()
             .map_err(|e| ve(py, "AttemptLedger", &e))?;
-        Ok(Py::new(py, Self { inner })?)
+        let given = GivenFields::from_value(
+            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
+        );
+        Ok(Py::new(py, Self { inner, given })?)
     }
 
     /// Copy the ledger, replacing named fields without revalidating.
@@ -596,7 +614,7 @@ impl PyAttemptLedger {
             }
         }
         let inner: AttemptLedger = load_value(payload).map_err(|e| ve(py, "AttemptLedger", &e))?;
-        Ok(Self { inner })
+        Ok(Self { inner, given: self.given.with(update)? })
     }
 
     /// Assign one declared field, as an ordinary mutable record does.

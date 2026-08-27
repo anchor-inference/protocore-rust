@@ -70,3 +70,32 @@
   README example runs against it unmodified with byte-identical output, and a
   snapshot written by either implementation resumes on the other and asks the
   model the same thing next turn.
+
+### Every keyword a dump takes
+
+- `model_dump` and `model_dump_json` answer to the keywords the reference
+  answers to, and refuse the ones it refuses. `include` and `exclude` reach as
+  far in as they are written — by name, by position, through `__all__`, as a
+  set, a list, a tuple or a mapping — `exclude_none` drops a model field
+  holding nothing while leaving a free-form mapping's entries alone,
+  `exclude_defaults` measures each field against what it defaults to,
+  `exclude_unset` answers out of what the caller supplied, and `by_alias` names
+  the same fields because none of these models declares an alias.
+  `model_dump_json` also takes `indent` and `ensure_ascii`. A keyword that is
+  not one of the reference's is a `TypeError`, and so is a positional argument;
+  before this every keyword was accepted and discarded, so a dump written to
+  keep a field out emitted it.
+- The filtering lives in one place: the models hand `compat.rs` the value they
+  serialise and the record of what a caller supplied, and it decides what to
+  delete. A model that writes out in full every time states its own defaults
+  for the measurement; one whose bag lives as a Python mapping hands that over
+  too, so a full bag is not read as an empty one.
+- Constructors, validators and copies keep the record `exclude_unset` answers
+  out of, nested models included. A value the runtime assembled for itself has
+  no caller and no record, and says so rather than answering with every field.
+- A verification model's `model_dump_json` writes its fields in the order the
+  model declares them. It used to write the ordered encoding that a digest is
+  compared as, which is still what the digest and the repr are built from.
+- `export/analysis/dump_matrix.py` is the two-sided check: every model against
+  every keyword, printed in one stable form, run under both implementations and
+  diffed.

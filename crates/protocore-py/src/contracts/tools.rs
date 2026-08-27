@@ -13,8 +13,8 @@ use protocore::contracts::tools::{
 use protocore::contracts::verification::{EvidenceProducerBinding, RunTreeOrigin};
 
 use crate::compat::{
-    dump_value, frozen_error, json_to_py, load_value, py_to_value, pydantic_validation_error,
-    register_submodule,
+    GivenFields, dump_value, frozen_error, json_to_py, load_value, py_to_value,
+    pydantic_validation_error, register_submodule,
 };
 
 fn ve(py: Python<'_>, msg: impl ToString) -> PyErr {
@@ -112,6 +112,7 @@ fn copied_containers<'py>(py: Python<'py>, obj: &Bound<'py, PyAny>) -> PyResult<
 #[pyclass(frozen, name = "ToolContext", module = "protocore.contracts.tools")]
 struct PyToolContext {
     inner: ToolContext,
+    given: GivenFields,
     metadata: Py<PyDict>,
 }
 
@@ -119,7 +120,7 @@ impl Clone for PyToolContext {
     fn clone(&self) -> Self {
         Python::attach(|py| Self {
             inner: self.inner.clone(),
-            metadata: self.metadata.clone_ref(py),
+            metadata: self.metadata.clone_ref(py), given: self.given.clone(),
         })
     }
 }
@@ -127,7 +128,7 @@ impl Clone for PyToolContext {
 #[pymethods]
 impl PyToolContext {
     #[new]
-    #[pyo3(signature = (tenant_id, run_id, session_id, account_id=None, workspace_id=None, evidence_origin=None, evidence_producer_binding=None, evidence_admission_deferred=false, metadata=None, **_kwargs))]
+    #[pyo3(signature = (tenant_id, run_id, session_id, account_id=None, workspace_id=None, evidence_origin=None, evidence_producer_binding=None, evidence_admission_deferred=None, metadata=None, **_kwargs))]
     fn new(
         py: Python<'_>,
         tenant_id: String,
@@ -137,10 +138,26 @@ impl PyToolContext {
         workspace_id: Option<String>,
         evidence_origin: Option<Bound<'_, PyAny>>,
         evidence_producer_binding: Option<Bound<'_, PyAny>>,
-        evidence_admission_deferred: bool,
+        evidence_admission_deferred: Option<bool>,
         metadata: Option<Bound<'_, PyAny>>,
         _kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
+        let given = crate::compat::given_fields(
+            &[
+                ("tenant_id", &tenant_id),
+                ("run_id", &run_id),
+                ("session_id", &session_id),
+                ("account_id", &account_id),
+                ("workspace_id", &workspace_id),
+                ("evidence_origin", &evidence_origin),
+                ("evidence_producer_binding", &evidence_producer_binding),
+                ("evidence_admission_deferred", &evidence_admission_deferred),
+                ("metadata", &metadata),
+            ],
+            None,
+        )?;
+        let evidence_admission_deferred = evidence_admission_deferred.unwrap_or(false);
+
         let bag = PyDict::new(py);
         if let Some(m) = metadata {
             if !m.is_none() {
@@ -159,7 +176,7 @@ impl PyToolContext {
                 evidence_admission_deferred,
                 metadata: Default::default(),
             },
-            metadata: bag.unbind(),
+            metadata: bag.unbind(), given,
         })
     }
 
@@ -213,35 +230,46 @@ impl PyToolContext {
         self.metadata.clone_ref(py).into_any()
     }
 
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        let dumped = json_to_py(py, &dump_value(&self.inner)?)?;
-        let dumped = dumped.bind(py).cast::<PyDict>()?.clone();
-        if mode == Some("json") {
-            dumped.set_item("metadata", self.metadata_as_json(py)?)?;
-        } else {
-            dumped.set_item(
-                "metadata",
-                copied_containers(py, self.metadata.bind(py).as_any())?,
-            )?;
-        }
-        Ok(dumped.into_any().unbind())
+        let subject = self.subject(py);
+        crate::compat::model_dump_with(py, &subject, &self.given, args, kwargs, |py, mode| {
+            let dumped = json_to_py(py, &dump_value(&self.inner)?)?;
+            let dumped = dumped.bind(py).cast::<PyDict>()?.clone();
+            if mode == Some("json") {
+                dumped.set_item("metadata", self.metadata_as_json(py)?)?;
+            } else {
+                dumped.set_item(
+                    "metadata",
+                    copied_containers(py, self.metadata.bind(py).as_any())?,
+                )?;
+            }
+            Ok(dumped.into_any().unbind())
+        })
     }
-    fn model_dump_json(&self, py: Python<'_>) -> PyResult<String> {
-        let mut value = dump_value(&self.inner)?;
-        if let Value::Object(map) = &mut value {
-            map.insert(
-                "metadata".to_string(),
-                py_to_value(self.metadata.bind(py).as_any())?,
-            );
-        }
-        serde_json::to_string(&value)
-            .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        py: Python<'_>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        let subject = self.subject(py);
+        crate::compat::model_dump_json_with(&subject, &self.given, args, kwargs, || {
+            let mut value = dump_value(&self.inner)?;
+            if let Value::Object(map) = &mut value {
+                map.insert(
+                    "metadata".to_string(),
+                    py_to_value(self.metadata.bind(py).as_any())?,
+                );
+            }
+            Ok(value)
+        })
     }
 
     /// A copy of this context with some fields replaced.
@@ -288,7 +316,7 @@ impl PyToolContext {
                 }
             }
         }
-        Py::new(py, Self { inner, metadata })
+        Py::new(py, Self { inner, metadata, given: self.given.with(update)? })
     }
 
     #[classmethod]
@@ -315,18 +343,32 @@ impl PyToolContext {
             }
             let inner: ToolContext =
                 load_value(py_to_value(scalars.as_any())?).map_err(|e| ve(py, e))?;
-            return Py::new(py, Self { inner, metadata: bag.unbind() });
+            let given = GivenFields::from_py(&obj)?;
+            return Py::new(py, Self { inner, metadata: bag.unbind(), given });
         }
         let inner: ToolContext = load_value(py_to_value(&obj)?).map_err(|e| ve(py, e))?;
         let metadata = json_to_py(py, &dump_value(&inner.metadata)?)?;
         let metadata = metadata.bind(py).cast::<PyDict>()?.clone().unbind();
         let mut inner = inner;
         inner.metadata = Default::default();
-        Py::new(py, Self { inner, metadata })
+        Py::new(py, Self { inner, metadata, given: GivenFields::from_py(&obj)? })
     }
 }
 
 impl PyToolContext {
+    /// The context as it is written out, for a dump to be measured against.
+    ///
+    /// The bag lives as the mapping a host writes into rather than beside the
+    /// rest of the fields, so a dump measured against the rest alone would
+    /// read an empty bag and call a full one a field at its default.
+    fn subject(&self, py: Python<'_>) -> ToolContext {
+        let mut subject = self.inner.clone();
+        if let Ok(bag) = crate::compat::lenient_map(self.metadata.bind(py)) {
+            subject.metadata = bag.into_iter().collect();
+        }
+        subject
+    }
+
     /// The bag as JSON, for a dump that has to be serialisable.
     fn metadata_as_json(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let value = py_to_value(self.metadata.bind(py).as_any())?;

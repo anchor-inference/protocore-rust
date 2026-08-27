@@ -12,7 +12,7 @@ use protocore::contracts::tool_action_preconditions::{
 };
 
 use crate::compat::{
-    dump_json, dump_value, forbid_extra, forbid_unknown_value_keys, frozen_error, json_to_py,
+    GivenFields, dump_value, forbid_extra, forbid_unknown_value_keys, frozen_error, json_to_py,
     kwargs_to_value, load_json, load_value, py_to_value, pydantic_validation_error,
 };
 
@@ -43,6 +43,7 @@ fn ve(py: Python<'_>, title: &str, msg: impl ToString) -> PyErr {
 #[derive(Clone)]
 struct PyToolActionPreconditionPredicate {
     inner: ToolActionPreconditionPredicate,
+    given: GivenFields,
 }
 
 #[pymethods]
@@ -53,7 +54,7 @@ impl PyToolActionPreconditionPredicate {
         forbid_extra(py, "ToolActionPreconditionPredicate", kwargs, PREDICATE_KEYS)?;
         let inner: ToolActionPreconditionPredicate = load_value(kwargs_to_value(kwargs)?)
             .map_err(|e| ve(py, "ToolActionPreconditionPredicate", e))?;
-        Ok(Self { inner })
+        Ok(Self { inner, given: GivenFields::from_kwargs(kwargs)? })
     }
     #[getter]
     fn name(&self) -> String {
@@ -75,18 +76,22 @@ impl PyToolActionPreconditionPredicate {
     fn required_observed_refs(&self) -> Vec<String> {
         self.inner.required_observed_refs.clone()
     }
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        let _ = mode;
-        json_to_py(py, &dump_value(&self.inner)?)
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -97,7 +102,7 @@ impl PyToolActionPreconditionPredicate {
         forbid_unknown_value_keys(cls.py(), "ToolActionPreconditionPredicate", &value, PREDICATE_KEYS)?;
         let inner: ToolActionPreconditionPredicate =
             load_value(value).map_err(|e| ve(cls.py(), "ToolActionPreconditionPredicate", e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other
@@ -111,6 +116,7 @@ impl PyToolActionPreconditionPredicate {
 #[derive(Clone)]
 struct PyToolActionPreconditionRule {
     inner: ToolActionPreconditionRule,
+    given: GivenFields,
 }
 
 #[pymethods]
@@ -121,7 +127,7 @@ impl PyToolActionPreconditionRule {
         forbid_extra(py, "ToolActionPreconditionRule", kwargs, RULE_KEYS)?;
         let inner: ToolActionPreconditionRule = load_value(kwargs_to_value(kwargs)?)
             .map_err(|e| ve(py, "ToolActionPreconditionRule", e))?;
-        Ok(Self { inner })
+        Ok(Self { inner, given: GivenFields::from_kwargs(kwargs)? })
     }
     #[getter]
     fn name(&self) -> String {
@@ -148,7 +154,7 @@ impl PyToolActionPreconditionRule {
             .map(|p| {
                 Py::new(
                     py,
-                    PyToolActionPreconditionPredicate { inner: p.clone() },
+                    PyToolActionPreconditionPredicate { inner: p.clone(), given: GivenFields::unrecorded() },
                 )
             })
             .collect::<PyResult<_>>()?;
@@ -162,18 +168,22 @@ impl PyToolActionPreconditionRule {
     fn mode_override(&self) -> Option<String> {
         self.inner.mode_override.clone()
     }
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        let _ = mode;
-        json_to_py(py, &dump_value(&self.inner)?)
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -184,7 +194,7 @@ impl PyToolActionPreconditionRule {
         forbid_unknown_value_keys(cls.py(), "ToolActionPreconditionRule", &value, RULE_KEYS)?;
         let inner: ToolActionPreconditionRule =
             load_value(value).map_err(|e| ve(cls.py(), "ToolActionPreconditionRule", e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other
@@ -198,13 +208,14 @@ impl PyToolActionPreconditionRule {
 #[derive(Clone)]
 pub(crate) struct PyToolActionPreconditionSpec {
     inner: ToolActionPreconditionSpec,
+    given: GivenFields,
 }
 
 pub(crate) fn wrap_spec(
     py: Python<'_>,
     inner: ToolActionPreconditionSpec,
 ) -> PyResult<Py<PyToolActionPreconditionSpec>> {
-    Py::new(py, PyToolActionPreconditionSpec { inner })
+    Py::new(py, PyToolActionPreconditionSpec { inner, given: GivenFields::unrecorded() })
 }
 
 #[pymethods]
@@ -215,7 +226,7 @@ impl PyToolActionPreconditionSpec {
         forbid_extra(py, "ToolActionPreconditionSpec", kwargs, SPEC_KEYS)?;
         let inner: ToolActionPreconditionSpec = load_value(kwargs_to_value(kwargs)?)
             .map_err(|e| ve(py, "ToolActionPreconditionSpec", e))?;
-        Ok(Self { inner })
+        Ok(Self { inner, given: GivenFields::from_kwargs(kwargs)? })
     }
     fn __setattr__(
         &self,
@@ -234,7 +245,7 @@ impl PyToolActionPreconditionSpec {
             .map(|r| {
                 Py::new(
                     py,
-                    PyToolActionPreconditionRule { inner: r.clone() },
+                    PyToolActionPreconditionRule { inner: r.clone(), given: GivenFields::unrecorded() },
                 )
             })
             .collect::<PyResult<_>>()?;
@@ -244,18 +255,22 @@ impl PyToolActionPreconditionSpec {
     fn metadata(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         json_to_py(py, &dump_value(&self.inner.metadata)?)
     }
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        let _ = mode;
-        json_to_py(py, &dump_value(&self.inner)?)
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -266,13 +281,16 @@ impl PyToolActionPreconditionSpec {
         forbid_unknown_value_keys(cls.py(), "ToolActionPreconditionSpec", &value, SPEC_KEYS)?;
         let inner: ToolActionPreconditionSpec =
             load_value(value).map_err(|e| ve(cls.py(), "ToolActionPreconditionSpec", e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let inner: ToolActionPreconditionSpec =
             load_json(text).map_err(|e| ve(cls.py(), "ToolActionPreconditionSpec", e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        let given = GivenFields::from_value(
+            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
+        );
+        Ok(Py::new(cls.py(), Self { inner, given })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other
@@ -286,6 +304,7 @@ impl PyToolActionPreconditionSpec {
 #[derive(Clone)]
 struct PyToolActionPreconditionResult {
     inner: ToolActionPreconditionResult,
+    given: GivenFields,
 }
 
 #[pymethods]
@@ -296,7 +315,7 @@ impl PyToolActionPreconditionResult {
         forbid_extra(py, "ToolActionPreconditionResult", kwargs, RESULT_KEYS)?;
         let inner: ToolActionPreconditionResult = load_value(kwargs_to_value(kwargs)?)
             .map_err(|e| ve(py, "ToolActionPreconditionResult", e))?;
-        Ok(Self { inner })
+        Ok(Self { inner, given: GivenFields::from_kwargs(kwargs)? })
     }
     #[getter]
     fn allowed(&self) -> bool {
@@ -314,18 +333,22 @@ impl PyToolActionPreconditionResult {
     fn effective_mode(&self) -> String {
         self.inner.effective_mode.clone()
     }
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        let _ = mode;
-        json_to_py(py, &dump_value(&self.inner)?)
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -336,7 +359,7 @@ impl PyToolActionPreconditionResult {
         forbid_unknown_value_keys(cls.py(), "ToolActionPreconditionResult", &value, RESULT_KEYS)?;
         let inner: ToolActionPreconditionResult =
             load_value(value).map_err(|e| ve(cls.py(), "ToolActionPreconditionResult", e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other

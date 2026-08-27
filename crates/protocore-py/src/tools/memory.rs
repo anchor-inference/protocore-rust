@@ -19,7 +19,7 @@ use protocore::tools::memory::{
 };
 
 use crate::compat::{
-    dump_json, dump_value, frozen_error, json_to_py, kwargs_to_value, load_value, py_to_value,
+    GivenFields, dump_json, frozen_error, json_to_py, kwargs_to_value, load_value, py_to_value,
     pydantic_validation_error, register_submodule,
 };
 
@@ -39,6 +39,7 @@ macro_rules! memory_input {
         #[derive(Clone)]
         pub(crate) struct $pystruct {
             inner: $ty,
+            given: GivenFields,
         }
 
         #[pymethods]
@@ -50,7 +51,9 @@ macro_rules! memory_input {
                     .map_err(|e| ve(py, $pyname, e))?;
                 let inner = inner.normalised();
                 inner.validate().map_err(|e| ve(py, $pyname, e))?;
-                Ok(Self { inner })
+                Ok(Self {
+                    inner,
+                    given: GivenFields::from_kwargs(kwargs)?})
             }
 
             $(
@@ -69,19 +72,23 @@ macro_rules! memory_input {
                 Err(frozen_error(py, $pyname))
             }
 
-            #[pyo3(signature = (mode=None, **_kwargs))]
+            #[pyo3(signature = (*args, **kwargs))]
             fn model_dump(
                 &self,
                 py: Python<'_>,
-                mode: Option<&str>,
-                _kwargs: Option<&Bound<'_, PyDict>>,
+                args: &Bound<'_, pyo3::types::PyTuple>,
+                kwargs: Option<&Bound<'_, PyDict>>,
             ) -> PyResult<Py<PyAny>> {
-                let _ = mode;
-                json_to_py(py, &dump_value(&self.inner)?)
+                crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
             }
 
-            fn model_dump_json(&self) -> PyResult<String> {
-                dump_json(&self.inner)
+            #[pyo3(signature = (*args, **kwargs))]
+            fn model_dump_json(
+                &self,
+                args: &Bound<'_, pyo3::types::PyTuple>,
+                kwargs: Option<&Bound<'_, PyDict>>,
+            ) -> PyResult<String> {
+                crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
             }
 
             #[classmethod]
@@ -94,7 +101,8 @@ macro_rules! memory_input {
                     load_value(py_to_value(&obj)?).map_err(|e| ve(py, $pyname, e))?;
                 let inner = inner.normalised();
                 inner.validate().map_err(|e| ve(py, $pyname, e))?;
-                Ok(Py::new(py, Self { inner })?)
+                let given = GivenFields::from_py(&obj)?;
+                Ok(Py::new(py, Self { inner, given })?)
             }
 
             #[classmethod]

@@ -10,7 +10,7 @@ use protocore::contracts::tool_registry::{
 };
 
 use crate::compat::{
-    dump_json, dump_value, frozen_error, json_to_py, kwargs_to_value, load_value, py_to_value,
+    GivenFields, frozen_error, kwargs_to_value, load_value, py_to_value,
     pydantic_validation_error, register_submodule,
 };
 
@@ -36,6 +36,7 @@ fn set_from_py(obj: Option<Bound<'_, PyAny>>) -> PyResult<std::collections::Hash
 #[derive(Clone)]
 struct PyToolVisibilityPolicy {
     inner: ToolVisibilityPolicy,
+    given: GivenFields,
 }
 
 #[pymethods]
@@ -50,6 +51,16 @@ impl PyToolVisibilityPolicy {
         forced_pinned: Option<Bound<'_, PyAny>>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
+        let given = crate::compat::given_fields(
+            &[
+                ("visible", &visible),
+                ("blocked", &blocked),
+                ("pinned", &pinned),
+                ("forced_pinned", &forced_pinned),
+            ],
+            kwargs,
+        )?;
+
         let _ = kwargs;
         let _ = py;
         Ok(Self {
@@ -57,9 +68,7 @@ impl PyToolVisibilityPolicy {
                 visible: set_from_py(visible)?,
                 blocked: set_from_py(blocked)?,
                 pinned: set_from_py(pinned)?,
-                forced_pinned: set_from_py(forced_pinned)?,
-            },
-        })
+                forced_pinned: set_from_py(forced_pinned)?}, given})
     }
     fn __setattr__(&self, py: Python<'_>, _name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
         Err(frozen_error(py, "ToolVisibilityPolicy"))
@@ -82,18 +91,22 @@ impl PyToolVisibilityPolicy {
             .unbind()
             .into_any())
     }
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        let _ = mode;
-        json_to_py(py, &dump_value(&self.inner)?)
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -111,18 +124,22 @@ impl PyToolVisibilityPolicy {
                         pinned: set_from_py(fields.get_item("pinned")?)?,
                         forced_pinned: set_from_py(fields.get_item("forced_pinned")?)?,
                     },
+                    given: GivenFields::from_py(&obj)?,
                 },
             )?);
         }
         let inner: ToolVisibilityPolicy =
             load_value(py_to_value(&obj)?).map_err(|e| ve(py, e))?;
-        Ok(Py::new(py, Self { inner })?)
+        Ok(Py::new(py, Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let inner: ToolVisibilityPolicy =
             crate::compat::load_json(text).map_err(|e| ve(cls.py(), e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        let given = GivenFields::from_value(
+            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
+        );
+        Ok(Py::new(cls.py(), Self { inner, given })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
@@ -146,7 +163,7 @@ pub(crate) fn policy_from_py(obj: &Bound<'_, PyAny>) -> PyResult<ToolVisibilityP
 
 /// Hand a visibility policy back as the native class.
 pub(crate) fn wrap_policy(py: Python<'_>, inner: ToolVisibilityPolicy) -> PyResult<Py<PyAny>> {
-    Ok(Py::new(py, PyToolVisibilityPolicy { inner })?.into_any())
+    Ok(Py::new(py, PyToolVisibilityPolicy { inner, given: GivenFields::unrecorded() })?.into_any())
 }
 
 #[pyfunction]

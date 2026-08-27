@@ -13,7 +13,7 @@ use protocore::contracts::ask_user::{
 };
 
 use crate::compat::{
-    dump_json, dump_value, forbid_extra, forbid_unknown_value_keys, frozen_error, json_to_py,
+    GivenFields, forbid_extra, forbid_unknown_value_keys, frozen_error, json_to_py,
     kwargs_to_value, load_json, load_value, py_to_value, pydantic_validation_error,
 };
 
@@ -31,6 +31,7 @@ fn ve(py: Python<'_>, title: &str, msg: impl ToString) -> PyErr {
 #[derive(Clone)]
 struct PyAskUserOption {
     inner: AskUserOption,
+    given: GivenFields,
 }
 
 #[pymethods]
@@ -42,7 +43,7 @@ impl PyAskUserOption {
         let inner: AskUserOption =
             load_value(kwargs_to_value(kwargs)?).map_err(|e| ve(py, "AskUserOption", e))?;
         inner.validate().map_err(|e| ve(py, "AskUserOption", e))?;
-        Ok(Self { inner })
+        Ok(Self { inner, given: GivenFields::from_kwargs(kwargs)? })
     }
     fn __setattr__(&self, py: Python<'_>, _name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
         Err(frozen_error(py, "AskUserOption"))
@@ -59,18 +60,22 @@ impl PyAskUserOption {
     fn preview(&self) -> Option<String> {
         self.inner.preview.clone()
     }
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        let _ = mode;
-        json_to_py(py, &dump_value(&self.inner)?)
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -84,7 +89,7 @@ impl PyAskUserOption {
         inner
             .validate()
             .map_err(|e| ve(cls.py(), "AskUserOption", e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other
@@ -98,6 +103,7 @@ impl PyAskUserOption {
 #[derive(Clone)]
 struct PyAskUserQuestion {
     inner: AskUserQuestion,
+    given: GivenFields,
 }
 
 #[pymethods]
@@ -109,7 +115,7 @@ impl PyAskUserQuestion {
         let inner: AskUserQuestion =
             load_value(kwargs_to_value(kwargs)?).map_err(|e| ve(py, "AskUserQuestion", e))?;
         inner.validate().map_err(|e| ve(py, "AskUserQuestion", e))?;
-        Ok(Self { inner })
+        Ok(Self { inner, given: GivenFields::from_kwargs(kwargs)? })
     }
     fn __setattr__(&self, py: Python<'_>, _name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
         Err(frozen_error(py, "AskUserQuestion"))
@@ -128,7 +134,7 @@ impl PyAskUserQuestion {
             .inner
             .options
             .iter()
-            .map(|o| Py::new(py, PyAskUserOption { inner: o.clone() }))
+            .map(|o| Py::new(py, PyAskUserOption { inner: o.clone(), given: GivenFields::unrecorded() }))
             .collect::<PyResult<_>>()?;
         Ok(PyList::new(py, items)?.unbind().into_any())
     }
@@ -141,18 +147,22 @@ impl PyAskUserQuestion {
     fn allow_custom(&self) -> bool {
         self.inner.allow_custom
     }
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        let _ = mode;
-        json_to_py(py, &dump_value(&self.inner)?)
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -166,7 +176,7 @@ impl PyAskUserQuestion {
         inner
             .validate()
             .map_err(|e| ve(cls.py(), "AskUserQuestion", e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other
@@ -180,6 +190,7 @@ impl PyAskUserQuestion {
 #[derive(Clone)]
 struct PyAskUserInput {
     inner: AskUserInput,
+    given: GivenFields,
 }
 
 #[pymethods]
@@ -191,7 +202,7 @@ impl PyAskUserInput {
         let inner: AskUserInput =
             load_value(kwargs_to_value(kwargs)?).map_err(|e| ve(py, "AskUserInput", e))?;
         inner.validate().map_err(|e| ve(py, "AskUserInput", e))?;
-        Ok(Self { inner })
+        Ok(Self { inner, given: GivenFields::from_kwargs(kwargs)? })
     }
     fn __setattr__(&self, py: Python<'_>, _name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
         Err(frozen_error(py, "AskUserInput"))
@@ -202,22 +213,26 @@ impl PyAskUserInput {
             .inner
             .questions
             .iter()
-            .map(|q| Py::new(py, PyAskUserQuestion { inner: q.clone() }))
+            .map(|q| Py::new(py, PyAskUserQuestion { inner: q.clone(), given: GivenFields::unrecorded() }))
             .collect::<PyResult<_>>()?;
         Ok(PyList::new(py, items)?.unbind().into_any())
     }
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        let _ = mode;
-        json_to_py(py, &dump_value(&self.inner)?)
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -231,7 +246,7 @@ impl PyAskUserInput {
         inner
             .validate()
             .map_err(|e| ve(cls.py(), "AskUserInput", e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
@@ -240,7 +255,10 @@ impl PyAskUserInput {
         inner
             .validate()
             .map_err(|e| ve(cls.py(), "AskUserInput", e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        let given = GivenFields::from_value(
+            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
+        );
+        Ok(Py::new(cls.py(), Self { inner, given })?)
     }
     #[classmethod]
     fn model_json_schema(_cls: &Bound<'_, PyType>, py: Python<'_>) -> PyResult<Py<PyAny>> {
@@ -258,6 +276,7 @@ impl PyAskUserInput {
 #[derive(Clone)]
 struct PyAskUserAnswer {
     inner: AskUserAnswer,
+    given: GivenFields,
 }
 
 #[pymethods]
@@ -269,7 +288,7 @@ impl PyAskUserAnswer {
         let inner: AskUserAnswer =
             load_value(kwargs_to_value(kwargs)?).map_err(|e| ve(py, "AskUserAnswer", e))?;
         inner.validate().map_err(|e| ve(py, "AskUserAnswer", e))?;
-        Ok(Self { inner })
+        Ok(Self { inner, given: GivenFields::from_kwargs(kwargs)? })
     }
     #[getter]
     fn question(&self) -> String {
@@ -283,18 +302,22 @@ impl PyAskUserAnswer {
     fn custom(&self) -> Option<String> {
         self.inner.custom.clone()
     }
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        let _ = mode;
-        json_to_py(py, &dump_value(&self.inner)?)
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -308,7 +331,7 @@ impl PyAskUserAnswer {
         inner
             .validate()
             .map_err(|e| ve(cls.py(), "AskUserAnswer", e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other
@@ -322,6 +345,7 @@ impl PyAskUserAnswer {
 #[derive(Clone)]
 struct PyAskUserOutput {
     inner: AskUserOutput,
+    given: GivenFields,
 }
 
 #[pymethods]
@@ -333,7 +357,7 @@ impl PyAskUserOutput {
         let inner: AskUserOutput =
             load_value(kwargs_to_value(kwargs)?).map_err(|e| ve(py, "AskUserOutput", e))?;
         inner.validate().map_err(|e| ve(py, "AskUserOutput", e))?;
-        Ok(Self { inner })
+        Ok(Self { inner, given: GivenFields::from_kwargs(kwargs)? })
     }
     #[getter]
     fn answers(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
@@ -341,22 +365,26 @@ impl PyAskUserOutput {
             .inner
             .answers
             .iter()
-            .map(|a| Py::new(py, PyAskUserAnswer { inner: a.clone() }))
+            .map(|a| Py::new(py, PyAskUserAnswer { inner: a.clone(), given: GivenFields::unrecorded() }))
             .collect::<PyResult<_>>()?;
         Ok(PyList::new(py, items)?.unbind().into_any())
     }
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        let _ = mode;
-        json_to_py(py, &dump_value(&self.inner)?)
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -370,7 +398,7 @@ impl PyAskUserOutput {
         inner
             .validate()
             .map_err(|e| ve(cls.py(), "AskUserOutput", e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other

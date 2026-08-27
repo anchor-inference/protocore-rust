@@ -33,7 +33,7 @@ use protocore::contracts::types::{
 };
 
 use crate::compat::{
-    dump_json, dump_value, forbid_extra, json_from_py, json_to_py, load_json, load_value,
+    GivenFields, dump_value, forbid_extra, json_from_py, json_to_py, load_json, load_value,
     merge_args_kwargs, py_to_value, pydantic_validation_error, require_field,
 };
 
@@ -49,6 +49,7 @@ fn ve_msg(py: Python<'_>, title: &str, msg: &str) -> PyErr {
 #[derive(Clone)]
 struct PyTextBlock {
     inner: TextBlock,
+    given: GivenFields,
 }
 
 #[pymethods]
@@ -62,6 +63,15 @@ impl PyTextBlock {
         kind: Option<Bound<'_, PyAny>>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
+        let given = crate::compat::given_fields(
+            &[
+                ("text", &text),
+                ("visibility", &visibility),
+                ("kind", &kind),
+            ],
+            kwargs,
+        )?;
+
         forbid_extra(py, "TextBlock", kwargs, &["text", "visibility", "kind"])?;
         let _ = kind;
         let vis = match visibility {
@@ -69,8 +79,7 @@ impl PyTextBlock {
             Some(v) => extract_visibility(&v)?,
         };
         Ok(Self {
-            inner: TextBlock::new(text, vis),
-        })
+            inner: TextBlock::new(text, vis), given})
     }
 
     #[getter]
@@ -86,18 +95,22 @@ impl PyTextBlock {
         intern_vis(py, self.inner.visibility)
     }
 
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        let _ = mode;
-        json_to_py(py, &dump_value(&self.inner)?)
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -106,12 +119,15 @@ impl PyTextBlock {
         }
         let value = json_from_py(&obj)?;
         let inner: TextBlock = load_value(value).map_err(|e| ve_msg(cls.py(), "TextBlock", &e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let inner: TextBlock = load_json(text).map_err(|e| ve_msg(cls.py(), "TextBlock", &e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        let given = GivenFields::from_value(
+            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
+        );
+        Ok(Py::new(cls.py(), Self { inner, given })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
@@ -350,6 +366,7 @@ fn dump_mode<T: serde::Serialize>(
 #[derive(Clone)]
 struct PyThinkingBlock {
     inner: ThinkingBlock,
+    given: GivenFields,
 }
 
 #[pymethods]
@@ -362,14 +379,20 @@ impl PyThinkingBlock {
         kind: Option<Bound<'_, PyAny>>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
+        let given = crate::compat::given_fields(
+            &[
+                ("text", &text),
+                ("kind", &kind),
+            ],
+            kwargs,
+        )?;
+
         forbid_extra(py, "ThinkingBlock", kwargs, &["text", "kind"])?;
         let _ = kind;
         Ok(Self {
             inner: ThinkingBlock {
                 kind: ContentBlockKind::Thinking,
-                text,
-            },
-        })
+                text}, given})
     }
     #[getter]
     fn text(&self) -> String {
@@ -379,18 +402,22 @@ impl PyThinkingBlock {
     fn kind(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         intern_kind(py, self.inner.kind)
     }
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        let _ = mode;
-        json_to_py(py, &dump_value(&self.inner)?)
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -399,13 +426,16 @@ impl PyThinkingBlock {
         }
         let inner: ThinkingBlock =
             load_value(json_from_py(&obj)?).map_err(|e| ve_msg(cls.py(), "ThinkingBlock", &e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let inner: ThinkingBlock =
             load_json(text).map_err(|e| ve_msg(cls.py(), "ThinkingBlock", &e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        let given = GivenFields::from_value(
+            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
+        );
+        Ok(Py::new(cls.py(), Self { inner, given })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
@@ -416,6 +446,7 @@ impl PyThinkingBlock {
 #[derive(Clone)]
 struct PyToolUseBlock {
     inner: ToolUseBlock,
+    given: GivenFields,
 }
 
 #[pymethods]
@@ -430,6 +461,16 @@ impl PyToolUseBlock {
         kind: Option<Bound<'_, PyAny>>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
+        let given = crate::compat::given_fields(
+            &[
+                ("tool_call_id", &tool_call_id),
+                ("name", &name),
+                ("arguments_json", &arguments_json),
+                ("kind", &kind),
+            ],
+            kwargs,
+        )?;
+
         forbid_extra(
             py,
             "ToolUseBlock",
@@ -438,7 +479,7 @@ impl PyToolUseBlock {
         )?;
         let _ = kind;
         ToolUseBlock::new(tool_call_id, name, arguments_json)
-            .map(|inner| Self { inner })
+            .map(|inner| Self { inner, given })
             .map_err(|e| ve(py, "ToolUseBlock", e))
     }
     #[getter]
@@ -457,18 +498,22 @@ impl PyToolUseBlock {
     fn arguments_json(&self) -> String {
         self.inner.arguments_json.clone()
     }
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        let _ = mode;
-        json_to_py(py, &dump_value(&self.inner)?)
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -484,7 +529,7 @@ impl PyToolUseBlock {
                 &format!("tool-call arguments exceed {MAX_TOOL_CALL_ARGUMENT_BYTES} bytes"),
             ));
         }
-        Ok(Py::new(cls.py(), Self { inner })?)
+        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
@@ -499,21 +544,34 @@ impl PyToolUseBlock {
 #[derive(Clone)]
 struct PyToolResultBlock {
     inner: ToolResultBlock,
+    given: GivenFields,
 }
 
 #[pymethods]
 impl PyToolResultBlock {
     #[new]
-    #[pyo3(signature = (tool_call_id, content, is_error=false, metadata=None, kind=None, **kwargs))]
+    #[pyo3(signature = (tool_call_id, content, is_error=None, metadata=None, kind=None, **kwargs))]
     fn new(
         py: Python<'_>,
         tool_call_id: String,
         content: String,
-        is_error: bool,
+        is_error: Option<bool>,
         metadata: Option<Bound<'_, PyAny>>,
         kind: Option<Bound<'_, PyAny>>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
+        let given = crate::compat::given_fields(
+            &[
+                ("tool_call_id", &tool_call_id),
+                ("content", &content),
+                ("is_error", &is_error),
+                ("metadata", &metadata),
+                ("kind", &kind),
+            ],
+            kwargs,
+        )?;
+        let is_error = is_error.unwrap_or(false);
+
         forbid_extra(
             py,
             "ToolResultBlock",
@@ -541,7 +599,7 @@ impl PyToolResultBlock {
         }
         .validate()
         .map_err(|e| ve(py, "ToolResultBlock", e))?;
-        Ok(Self { inner })
+        Ok(Self { inner, given })
     }
     #[getter]
     fn kind(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
@@ -563,18 +621,22 @@ impl PyToolResultBlock {
     fn metadata(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         json_to_py(py, &dump_value(&self.inner.metadata)?)
     }
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        let _ = mode;
-        json_to_py(py, &dump_value(&self.inner)?)
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -583,7 +645,7 @@ impl PyToolResultBlock {
         }
         let inner: ToolResultBlock =
             load_value(json_from_py(&obj)?).map_err(|e| ve_msg(cls.py(), "ToolResultBlock", &e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
@@ -594,6 +656,7 @@ impl PyToolResultBlock {
 #[derive(Clone)]
 struct PyImageRefBlock {
     inner: ImageRefBlock,
+    given: GivenFields,
 }
 
 #[pymethods]
@@ -607,15 +670,22 @@ impl PyImageRefBlock {
         kind: Option<Bound<'_, PyAny>>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
+        let given = crate::compat::given_fields(
+            &[
+                ("blob_ref", &blob_ref),
+                ("mime_type", &mime_type),
+                ("kind", &kind),
+            ],
+            kwargs,
+        )?;
+
         forbid_extra(py, "ImageRefBlock", kwargs, &["blob_ref", "mime_type", "kind"])?;
         let _ = kind;
         Ok(Self {
             inner: ImageRefBlock {
                 kind: ContentBlockKind::ImageRef,
                 blob_ref,
-                mime_type: mime_type.unwrap_or_else(|| "image/png".into()),
-            },
-        })
+                mime_type: mime_type.unwrap_or_else(|| "image/png".into())}, given})
     }
     #[getter]
     fn kind(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
@@ -629,17 +699,22 @@ impl PyImageRefBlock {
     fn mime_type(&self) -> String {
         self.inner.mime_type.clone()
     }
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        dump_mode(py, &self.inner, mode)
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -648,13 +723,16 @@ impl PyImageRefBlock {
         }
         let inner: ImageRefBlock =
             load_value(json_from_py(&obj)?).map_err(|e| ve_msg(cls.py(), "ImageRefBlock", &e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let inner: ImageRefBlock =
             load_json(text).map_err(|e| ve_msg(cls.py(), "ImageRefBlock", &e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        let given = GivenFields::from_value(
+            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
+        );
+        Ok(Py::new(cls.py(), Self { inner, given })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
@@ -719,6 +797,7 @@ pub(crate) fn block_to_py(py: Python<'_>, block: &protocore::contracts::types::C
             py,
             PyTextBlock {
                 inner: TextBlock::new(text.clone(), *visibility),
+                given: GivenFields::unrecorded(),
             },
         )?
         .into_any()),
@@ -729,6 +808,7 @@ pub(crate) fn block_to_py(py: Python<'_>, block: &protocore::contracts::types::C
                     kind: ContentBlockKind::Thinking,
                     text: text.clone(),
                 },
+                given: GivenFields::unrecorded(),
             },
         )?
         .into_any()),
@@ -745,6 +825,7 @@ pub(crate) fn block_to_py(py: Python<'_>, block: &protocore::contracts::types::C
                     name: name.clone(),
                     arguments_json: arguments_json.clone(),
                 },
+                given: GivenFields::unrecorded(),
             },
         )?
         .into_any()),
@@ -763,6 +844,7 @@ pub(crate) fn block_to_py(py: Python<'_>, block: &protocore::contracts::types::C
                     is_error: *is_error,
                     metadata: metadata.clone(),
                 },
+                given: GivenFields::unrecorded(),
             },
         )?
         .into_any()),
@@ -774,6 +856,7 @@ pub(crate) fn block_to_py(py: Python<'_>, block: &protocore::contracts::types::C
                     blob_ref: blob_ref.clone(),
                     mime_type: mime_type.clone(),
                 },
+                given: GivenFields::unrecorded(),
             },
         )?
         .into_any()),
@@ -783,6 +866,7 @@ pub(crate) fn block_to_py(py: Python<'_>, block: &protocore::contracts::types::C
 #[pyclass(frozen, name = "Message", module = "protocore.contracts.types")]
 struct PyMessage {
     inner: Message,
+    given: GivenFields,
     /// The metadata as the live mapping a caller holds.
     ///
     /// A caller that reaches for a turn's metadata and edits it in place is
@@ -796,8 +880,7 @@ impl Clone for PyMessage {
     fn clone(&self) -> Self {
         Python::attach(|py| Self {
             inner: self.inner.clone(),
-            metadata: self.metadata.clone_ref(py),
-        })
+            metadata: self.metadata.clone_ref(py), given: self.given.clone()})
     }
 }
 
@@ -826,6 +909,17 @@ impl PyMessage {
         metadata: Option<Bound<'_, PyAny>>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
+        let given = crate::compat::given_fields(
+            &[
+                ("role", &role),
+                ("content_blocks", &content_blocks),
+                ("reasoning_content", &reasoning_content),
+                ("created_at", &created_at),
+                ("metadata", &metadata),
+            ],
+            kwargs,
+        )?;
+
         forbid_extra(
             py,
             "Message",
@@ -866,8 +960,7 @@ impl PyMessage {
         let held = json_to_py(py, &dump_value(&inner.metadata)?)?;
         Ok(Self {
             metadata: held.bind(py).cast::<PyDict>()?.clone().unbind(),
-            inner,
-        })
+            inner, given})
     }
 
     #[getter]
@@ -899,18 +992,30 @@ impl PyMessage {
         self.inner.text()
     }
 
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        let _ = mode;
-        json_to_py(py, &dump_value(&self.message(py)?)?)
+        let subject = self.message(py)?;
+        crate::compat::model_dump_with(py, &subject, &self.given, args, kwargs, |py, mode| {
+            let _ = mode;
+            json_to_py(py, &dump_value(&subject)?)
+        })
     }
-    fn model_dump_json(&self, py: Python<'_>) -> PyResult<String> {
-        dump_json(&self.message(py)?)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        py: Python<'_>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        let subject = self.message(py)?;
+        crate::compat::model_dump_json_with(&subject, &self.given, args, kwargs, || {
+            dump_value(&subject)
+        })
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -919,7 +1024,9 @@ impl PyMessage {
         }
         let value = json_from_py(&obj)?;
         let inner = Message::model_validate(value).map_err(|e| ve(cls.py(), "Message", e))?;
-        Ok(Py::new(cls.py(), message_holder(cls.py(), inner)?)?)
+        let mut holder = message_holder(cls.py(), inner)?;
+        holder.given = GivenFields::from_py(&obj)?;
+        Ok(Py::new(cls.py(), holder)?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
@@ -931,7 +1038,11 @@ impl PyMessage {
             ));
         }
         let inner = Message::model_validate_json(text).map_err(|e| ve(cls.py(), "Message", e))?;
-        Ok(Py::new(cls.py(), message_holder(cls.py(), inner)?)?)
+        let mut holder = message_holder(cls.py(), inner)?;
+        holder.given = GivenFields::from_value(
+            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
+        );
+        Ok(Py::new(cls.py(), holder)?)
     }
     fn __eq__(&self, py: Python<'_>, other: Bound<'_, PyAny>) -> PyResult<bool> {
         let Ok(other) = other.cast::<Self>() else {
@@ -981,6 +1092,7 @@ impl PyMessage {
         }
         let inner = Message::model_validate(payload).map_err(|e| ve(py, "Message", e))?;
         let mut holder = message_holder(py, inner)?;
+        holder.given = self.given.with(update)?;
         if let Some(metadata) = metadata {
             holder.metadata = metadata;
         }
@@ -1013,15 +1125,14 @@ impl PyMessage {
 #[pyclass(frozen, name = "ToolCall", module = "protocore.contracts.types")]
 struct PyToolCall {
     inner: ToolCall,
-    arguments: Py<PyDict>,
-}
+    given: GivenFields,
+    arguments: Py<PyDict>}
 
 impl Clone for PyToolCall {
     fn clone(&self) -> Self {
         Python::attach(|py| Self {
             inner: self.inner.clone(),
-            arguments: self.arguments.clone_ref(py),
-        })
+            arguments: self.arguments.clone_ref(py), given: self.given.clone()})
     }
 }
 
@@ -1029,6 +1140,19 @@ impl PyToolCall {
     /// The arguments as JSON, for a dump that has to be serialisable.
     fn arguments_value(&self, py: Python<'_>) -> PyResult<Value> {
         py_to_value(self.arguments.bind(py).as_any())
+    }
+
+    /// The call as it is written out, for a dump to be measured against.
+    ///
+    /// The arguments live as the mapping a caller holds rather than beside the
+    /// rest of the fields, so a dump measured against the rest alone would read
+    /// an empty mapping and call a full one a field at its default.
+    fn subject(&self, py: Python<'_>) -> ToolCall {
+        match self.dumped(py).and_then(|value| {
+            load_value(value).map_err(|e| ve_msg(py, "ToolCall", &e))
+        }) {
+            Ok(subject) => subject,
+            Err(_) => self.inner.clone()}
     }
 
     fn dumped(&self, py: Python<'_>) -> PyResult<Value> {
@@ -1043,16 +1167,29 @@ impl PyToolCall {
 #[pymethods]
 impl PyToolCall {
     #[new]
-    #[pyo3(signature = (name, arguments=None, id=None, truncated_by_output_cap=false, args_partial_truncated=false, **kwargs))]
+    #[pyo3(signature = (name, arguments=None, id=None, truncated_by_output_cap=None, args_partial_truncated=None, **kwargs))]
     fn new(
         py: Python<'_>,
         name: String,
         arguments: Option<Bound<'_, PyAny>>,
         id: Option<String>,
-        truncated_by_output_cap: bool,
-        args_partial_truncated: bool,
+        truncated_by_output_cap: Option<bool>,
+        args_partial_truncated: Option<bool>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
+        let given = crate::compat::given_fields(
+            &[
+                ("name", &name),
+                ("arguments", &arguments),
+                ("id", &id),
+                ("truncated_by_output_cap", &truncated_by_output_cap),
+                ("args_partial_truncated", &args_partial_truncated),
+            ],
+            kwargs,
+        )?;
+        let truncated_by_output_cap = truncated_by_output_cap.unwrap_or(false);
+        let args_partial_truncated = args_partial_truncated.unwrap_or(false);
+
         forbid_extra(
             py,
             "ToolCall",
@@ -1080,10 +1217,8 @@ impl PyToolCall {
                 name,
                 arguments: Default::default(),
                 truncated_by_output_cap,
-                args_partial_truncated,
-            },
-            arguments: bag.unbind(),
-        })
+                args_partial_truncated},
+            arguments: bag.unbind(), given})
     }
     #[getter]
     fn name(&self) -> String {
@@ -1105,19 +1240,30 @@ impl PyToolCall {
     fn args_partial_truncated(&self) -> bool {
         self.inner.args_partial_truncated
     }
-    fn model_dump_json(&self, py: Python<'_>) -> PyResult<String> {
-        serde_json::to_string(&self.dumped(py)?)
-            .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        py: Python<'_>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        let subject = self.subject(py);
+        crate::compat::model_dump_json_with(&subject, &self.given, args, kwargs, || {
+            self.dumped(py)
+        })
     }
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        let _ = mode;
-        json_to_py(py, &self.dumped(py)?)
+        let subject = self.subject(py);
+        crate::compat::model_dump_with(py, &subject, &self.given, args, kwargs, |py, mode| {
+            let _ = mode;
+            json_to_py(py, &self.dumped(py)?)
+        })
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -1151,8 +1297,7 @@ impl PyToolCall {
                 py,
                 Self {
                     inner,
-                    arguments: bag.unbind(),
-                },
+                    arguments: bag.unbind(), given: GivenFields::from_py(&obj)?},
             );
         }
         let inner: ToolCall =
@@ -1184,7 +1329,7 @@ impl PyToolCall {
         let arguments = arguments.bind(py).cast::<PyDict>()?.clone().unbind();
         let mut inner = inner;
         inner.arguments = Default::default();
-        Py::new(py, Self { inner, arguments })
+        Py::new(py, Self { inner, arguments, given: GivenFields::unrecorded() })
     }
 }
 
@@ -1225,6 +1370,7 @@ fn extract_evidence_records(
 #[pyclass(frozen, name = "ToolResult", module = "protocore.contracts.types")]
 struct PyToolResult {
     inner: ToolResult,
+    given: GivenFields,
     /// The records exactly as the tool handed them over, so a reader gets the
     /// typed model back rather than the JSON the result serialises to.
     records: Vec<Py<PyAny>>,
@@ -1235,6 +1381,7 @@ impl Clone for PyToolResult {
         Python::attach(|py| Self {
             inner: self.inner.clone(),
             records: self.records.iter().map(|r| r.clone_ref(py)).collect(),
+            given: self.given.clone(),
         })
     }
 }
@@ -1271,10 +1418,8 @@ impl PyToolResult {
                 content,
                 is_error,
                 metadata,
-                evidence_records: dumped,
-            },
-            records,
-        })
+                evidence_records: dumped},
+            records, given: GivenFields::unrecorded()})
     }
 
     /// Rebuild from a decoded result. JSON carries no typed record, so a blob
@@ -1289,24 +1434,34 @@ impl PyToolResult {
         }
         Ok(Self {
             inner,
-            records: Vec::new(),
-        })
+            records: Vec::new(), given: GivenFields::unrecorded()})
     }
 }
 
 #[pymethods]
 impl PyToolResult {
     #[new]
-    #[pyo3(signature = (tool_call_id, content, is_error=false, metadata=None, evidence_records=None, **kwargs))]
+    #[pyo3(signature = (tool_call_id, content, is_error=None, metadata=None, evidence_records=None, **kwargs))]
     fn new(
         py: Python<'_>,
         tool_call_id: String,
         content: String,
-        is_error: bool,
+        is_error: Option<bool>,
         metadata: Option<Bound<'_, PyAny>>,
         evidence_records: Option<Bound<'_, PyAny>>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
+        let given = crate::compat::given_fields(
+            &[
+                ("tool_call_id", &tool_call_id),
+                ("content", &content),
+                ("is_error", &is_error),
+                ("metadata", &metadata),
+                ("evidence_records", &evidence_records),
+            ],
+            kwargs,
+        )?;
+        let is_error = is_error.unwrap_or(false);
         forbid_extra(
             py,
             "ToolResult",
@@ -1319,7 +1474,9 @@ impl PyToolResult {
                 "evidence_records",
             ],
         )?;
-        Self::build(py, tool_call_id, content, is_error, metadata, evidence_records)
+        let mut built = Self::build(py, tool_call_id, content, is_error, metadata, evidence_records)?;
+        built.given = given;
+        Ok(built)
     }
     #[getter]
     fn tool_call_id(&self) -> String {
@@ -1342,18 +1499,22 @@ impl PyToolResult {
         let items: Vec<Py<PyAny>> = self.records.iter().map(|r| r.clone_ref(py)).collect();
         Ok(PyTuple::new(py, items)?.unbind().into_any())
     }
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        let _ = mode;
-        json_to_py(py, &dump_value(&self.inner)?)
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -1389,16 +1550,24 @@ impl PyToolResult {
                 fields.get_item("metadata")?,
                 fields.get_item("evidence_records")?,
             )?;
+            let mut built = built;
+            built.given = GivenFields::from_py(fields.as_any())?;
             return Ok(Py::new(py, built)?);
         }
         let inner: ToolResult =
             load_value(json_from_py(&obj)?).map_err(|e| ve_msg(py, "ToolResult", &e))?;
-        Ok(Py::new(py, Self::from_inner(py, inner)?)?)
+        let mut built = Self::from_inner(py, inner)?;
+        built.given = GivenFields::from_py(&obj)?;
+        Ok(Py::new(py, built)?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let inner: ToolResult = load_json(text).map_err(|e| ve_msg(cls.py(), "ToolResult", &e))?;
-        Ok(Py::new(cls.py(), Self::from_inner(cls.py(), inner)?)?)
+        let mut built = Self::from_inner(cls.py(), inner)?;
+        built.given = GivenFields::from_value(
+            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
+        );
+        Ok(Py::new(cls.py(), built)?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
@@ -1409,6 +1578,7 @@ impl PyToolResult {
 #[derive(Clone)]
 struct PyEvent {
     inner: Event,
+    given: GivenFields,
 }
 
 #[pymethods]
@@ -1424,6 +1594,17 @@ impl PyEvent {
         created_at: Option<Bound<'_, PyAny>>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
+        let given = crate::compat::given_fields(
+            &[
+                ("run_id", &run_id),
+                ("name", &name),
+                ("payload", &payload),
+                ("id", &id),
+                ("created_at", &created_at),
+            ],
+            kwargs,
+        )?;
+
         forbid_extra(py, "Event", kwargs, &["run_id", "name", "payload", "id", "created_at"])?;
         let payload = match payload {
             Some(p) => load_value(json_from_py(&p)?).map_err(|e| ve_msg(py, "Event", &e))?,
@@ -1447,7 +1628,7 @@ impl PyEvent {
         }
         .validate()
         .map_err(|e| ve(py, "Event", e))?;
-        Ok(Self { inner })
+        Ok(Self { inner, given })
     }
     #[getter]
     fn id(&self) -> String {
@@ -1469,17 +1650,22 @@ impl PyEvent {
     fn created_at(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         datetime_to_py(py, self.inner.created_at)
     }
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        dump_mode(py, &self.inner, mode)
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -1488,12 +1674,15 @@ impl PyEvent {
         }
         let inner: Event =
             load_value(json_from_py(&obj)?).map_err(|e| ve_msg(cls.py(), "Event", &e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let inner: Event = load_json(text).map_err(|e| ve_msg(cls.py(), "Event", &e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        let given = GivenFields::from_value(
+            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
+        );
+        Ok(Py::new(cls.py(), Self { inner, given })?)
     }
 }
 
@@ -1510,6 +1699,7 @@ fn extract_envelope_kind(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<E
 #[derive(Clone)]
 pub(crate) struct PyAgentEnvelope {
     pub(crate) inner: AgentEnvelope,
+    given: GivenFields,
 }
 
 /// Read an envelope back out of whatever a caller passed: the native class
@@ -1531,7 +1721,7 @@ pub(crate) fn agent_envelope_from_py(obj: &Bound<'_, PyAny>) -> PyResult<AgentEn
 
 /// Hand an envelope back to Python as the native class.
 pub(crate) fn agent_envelope_to_py(py: Python<'_>, inner: AgentEnvelope) -> PyResult<Py<PyAny>> {
-    Ok(Py::new(py, PyAgentEnvelope { inner })?.into_any())
+    Ok(Py::new(py, PyAgentEnvelope { inner, given: GivenFields::unrecorded() })?.into_any())
 }
 
 const ENVELOPE_FIELDS: &[&str] = &["id", "kind", "payload", "created_at", "metadata"];
@@ -1562,7 +1752,7 @@ impl PyAgentEnvelope {
             metadata,
         };
         inner.validate().map_err(|e| ve(py, "AgentEnvelope", e))?;
-        Ok(Self { inner })
+        Ok(Self { inner, given: GivenFields::unrecorded() })
     }
 }
 
@@ -1576,7 +1766,9 @@ impl PyAgentEnvelope {
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
         let fields = merge_args_kwargs(py, "AgentEnvelope", ENVELOPE_FIELDS, args, kwargs)?;
-        Self::from_fields(py, &fields)
+        let mut built = Self::from_fields(py, &fields)?;
+        built.given = GivenFields::from_py(fields.as_any())?;
+        Ok(built)
     }
 
     #[getter]
@@ -1600,17 +1792,22 @@ impl PyAgentEnvelope {
         json_to_py(py, &dump_value(&self.inner.metadata)?)
     }
 
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        dump_mode(py, &self.inner, mode)
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -1620,19 +1817,24 @@ impl PyAgentEnvelope {
         }
         if let Ok(fields) = obj.cast::<PyDict>() {
             forbid_extra(py, "AgentEnvelope", Some(fields), ENVELOPE_FIELDS)?;
-            return Ok(Py::new(py, Self::from_fields(py, fields)?)?);
+            let mut built = Self::from_fields(py, fields)?;
+            built.given = GivenFields::from_py(fields.as_any())?;
+            return Ok(Py::new(py, built)?);
         }
         let inner: AgentEnvelope =
             load_value(json_from_py(&obj)?).map_err(|e| ve_msg(py, "AgentEnvelope", &e))?;
         inner.validate().map_err(|e| ve(py, "AgentEnvelope", e))?;
-        Ok(Py::new(py, Self { inner })?)
+        Ok(Py::new(py, Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let py = cls.py();
         let inner: AgentEnvelope = load_json(text).map_err(|e| ve_msg(py, "AgentEnvelope", &e))?;
         inner.validate().map_err(|e| ve(py, "AgentEnvelope", e))?;
-        Ok(Py::new(py, Self { inner })?)
+        let given = GivenFields::from_value(
+            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
+        );
+        Ok(Py::new(py, Self { inner, given })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
@@ -1643,6 +1845,7 @@ impl PyAgentEnvelope {
 #[derive(Clone)]
 pub(crate) struct PyToolDefinition {
     inner: protocore::contracts::types::ToolDefinition,
+    given: GivenFields,
 }
 
 #[pymethods]
@@ -1658,6 +1861,17 @@ impl PyToolDefinition {
         path_fields: Option<Vec<String>>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
+        let given = crate::compat::given_fields(
+            &[
+                ("name", &name),
+                ("description", &description),
+                ("parameters", &parameters),
+                ("preconditions", &preconditions),
+                ("path_fields", &path_fields),
+            ],
+            kwargs,
+        )?;
+
         forbid_extra(
             py,
             "ToolDefinition",
@@ -1675,9 +1889,7 @@ impl PyToolDefinition {
                 description,
                 parameters,
                 preconditions,
-                path_fields,
-            },
-        })
+                path_fields}, given})
     }
     #[getter]
     fn name(&self) -> String {
@@ -1692,8 +1904,7 @@ impl PyToolDefinition {
         Py::new(
             py,
             PyToolParameterSchema {
-                inner: self.inner.parameters.clone(),
-            },
+                inner: self.inner.parameters.clone(), given: GivenFields::unrecorded()},
         )
     }
     #[getter]
@@ -1704,18 +1915,22 @@ impl PyToolDefinition {
     fn path_fields(&self) -> Option<Vec<String>> {
         self.inner.path_fields.clone()
     }
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        let _ = mode;
-        json_to_py(py, &dump_value(&self.inner)?)
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -1725,13 +1940,16 @@ impl PyToolDefinition {
         }
         let inner: protocore::contracts::types::ToolDefinition =
             load_value(py_to_value(&obj)?).map_err(|e| ve_msg(py, "ToolDefinition", &e))?;
-        Ok(Py::new(py, Self { inner })?)
+        Ok(Py::new(py, Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let inner: protocore::contracts::types::ToolDefinition =
             load_json(text).map_err(|e| ve_msg(cls.py(), "ToolDefinition", &e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        let given = GivenFields::from_value(
+            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
+        );
+        Ok(Py::new(cls.py(), Self { inner, given })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
@@ -1742,6 +1960,7 @@ impl PyToolDefinition {
 #[derive(Clone)]
 struct PyToolParameterSchema {
     inner: protocore::contracts::types::ToolParameterSchema,
+    given: GivenFields,
 }
 
 #[pymethods]
@@ -1757,6 +1976,17 @@ impl PyToolParameterSchema {
         chunkable_content_mutation: Option<bool>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
+        let given = crate::compat::given_fields(
+            &[
+                ("properties", &properties),
+                ("required", &required),
+                ("type", &r#type),
+                ("additional_properties", &additional_properties),
+                ("chunkable_content_mutation", &chunkable_content_mutation),
+            ],
+            kwargs,
+        )?;
+
         forbid_extra(
             py,
             "ToolParameterSchema",
@@ -1779,9 +2009,7 @@ impl PyToolParameterSchema {
                 properties,
                 required: required.unwrap_or_default(),
                 additional_properties,
-                chunkable_content_mutation,
-            },
-        })
+                chunkable_content_mutation}, given})
     }
     #[getter]
     #[pyo3(name = "type")]
@@ -1804,18 +2032,22 @@ impl PyToolParameterSchema {
     fn chunkable_content_mutation(&self) -> Option<bool> {
         self.inner.chunkable_content_mutation
     }
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        let _ = mode;
-        json_to_py(py, &dump_value(&self.inner)?)
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -1825,13 +2057,16 @@ impl PyToolParameterSchema {
         }
         let inner: protocore::contracts::types::ToolParameterSchema =
             load_value(py_to_value(&obj)?).map_err(|e| ve_msg(py, "ToolParameterSchema", &e))?;
-        Ok(Py::new(py, Self { inner })?)
+        Ok(Py::new(py, Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let inner: protocore::contracts::types::ToolParameterSchema =
             load_json(text).map_err(|e| ve_msg(cls.py(), "ToolParameterSchema", &e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        let given = GivenFields::from_value(
+            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
+        );
+        Ok(Py::new(cls.py(), Self { inner, given })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
@@ -1842,6 +2077,7 @@ impl PyToolParameterSchema {
 #[derive(Clone)]
 struct PyRun {
     inner: Run,
+    given: GivenFields,
 }
 
 #[pymethods]
@@ -1859,6 +2095,19 @@ impl PyRun {
         detail_blob_ref: Option<String>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
+        let given = crate::compat::given_fields(
+            &[
+                ("id", &id),
+                ("tenant_id", &tenant_id),
+                ("session_id", &session_id),
+                ("status", &status),
+                ("created_at", &created_at),
+                ("updated_at", &updated_at),
+                ("detail_blob_ref", &detail_blob_ref),
+            ],
+            kwargs,
+        )?;
+
         forbid_extra(
             py,
             "Run",
@@ -1889,11 +2138,8 @@ impl PyRun {
                 },
                 updated_at: match updated_at {
                     Some(dt) => extract_datetime(&dt)?,
-                    None => protocore::contracts::types::utc_now(),
-                },
-                detail_blob_ref,
-            },
-        })
+                    None => protocore::contracts::types::utc_now()},
+                detail_blob_ref}, given})
     }
     #[getter]
     fn id(&self) -> String {
@@ -1959,19 +2205,24 @@ impl PyRun {
                 };
             }
         }
-        Py::new(py, Self { inner })
+        Py::new(py, Self { inner, given: self.given.with(update)? })
     }
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        dump_mode(py, &self.inner, mode)
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -1980,12 +2231,15 @@ impl PyRun {
         }
         let inner: Run =
             load_value(json_from_py(&obj)?).map_err(|e| ve_msg(cls.py(), "Run", &e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let inner: Run = load_json(text).map_err(|e| ve_msg(cls.py(), "Run", &e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        let given = GivenFields::from_value(
+            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
+        );
+        Ok(Py::new(cls.py(), Self { inner, given })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
@@ -1996,24 +2250,42 @@ impl PyRun {
 #[derive(Clone)]
 struct PyRunState {
     inner: RunState,
+    given: GivenFields,
 }
 
 #[pymethods]
 impl PyRunState {
     #[new]
-    #[pyo3(signature = (run_id, tenant_id, status, current_turn=0, total_tokens_in=0, total_tokens_out=0, last_event_id=None, started_at=None, **kwargs))]
+    #[pyo3(signature = (run_id, tenant_id, status, current_turn=None, total_tokens_in=None, total_tokens_out=None, last_event_id=None, started_at=None, **kwargs))]
     fn new(
         py: Python<'_>,
         run_id: String,
         tenant_id: String,
         status: Bound<'_, PyAny>,
-        current_turn: i64,
-        total_tokens_in: i64,
-        total_tokens_out: i64,
+        current_turn: Option<i64>,
+        total_tokens_in: Option<i64>,
+        total_tokens_out: Option<i64>,
         last_event_id: Option<String>,
         started_at: Option<Bound<'_, PyAny>>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
+        let given = crate::compat::given_fields(
+            &[
+                ("run_id", &run_id),
+                ("tenant_id", &tenant_id),
+                ("status", &status),
+                ("current_turn", &current_turn),
+                ("total_tokens_in", &total_tokens_in),
+                ("total_tokens_out", &total_tokens_out),
+                ("last_event_id", &last_event_id),
+                ("started_at", &started_at),
+            ],
+            kwargs,
+        )?;
+        let current_turn = current_turn.unwrap_or(0);
+        let total_tokens_in = total_tokens_in.unwrap_or(0);
+        let total_tokens_out = total_tokens_out.unwrap_or(0);
+
         forbid_extra(
             py,
             "RunState",
@@ -2040,10 +2312,7 @@ impl PyRunState {
                 last_event_id,
                 started_at: match started_at {
                     Some(dt) => extract_datetime(&dt)?,
-                    None => protocore::contracts::types::utc_now(),
-                },
-            },
-        })
+                    None => protocore::contracts::types::utc_now()}}, given})
     }
     #[getter]
     fn run_id(&self) -> String {
@@ -2111,17 +2380,22 @@ impl PyRunState {
         self.inner.started_at = extract_datetime(&value)?;
         Ok(())
     }
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        dump_mode(py, &self.inner, mode)
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -2130,12 +2404,15 @@ impl PyRunState {
         }
         let inner: RunState =
             load_value(json_from_py(&obj)?).map_err(|e| ve_msg(cls.py(), "RunState", &e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let inner: RunState = load_json(text).map_err(|e| ve_msg(cls.py(), "RunState", &e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        let given = GivenFields::from_value(
+            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
+        );
+        Ok(Py::new(cls.py(), Self { inner, given })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other
@@ -2149,6 +2426,7 @@ impl PyRunState {
 #[derive(Clone)]
 struct PySession {
     inner: Session,
+    given: GivenFields,
 }
 
 #[pymethods]
@@ -2165,6 +2443,18 @@ impl PySession {
         metadata: Option<Bound<'_, PyAny>>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
+        let given = crate::compat::given_fields(
+            &[
+                ("id", &id),
+                ("tenant_id", &tenant_id),
+                ("title", &title),
+                ("created_at", &created_at),
+                ("last_message_at", &last_message_at),
+                ("metadata", &metadata),
+            ],
+            kwargs,
+        )?;
+
         forbid_extra(
             py,
             "Session",
@@ -2193,10 +2483,7 @@ impl PySession {
                 },
                 metadata: match metadata {
                     Some(m) => extract_metadata(&m)?,
-                    None => IndexMap::new(),
-                },
-            },
-        })
+                    None => IndexMap::new()}}, given})
     }
     #[getter]
     fn id(&self) -> String {
@@ -2222,17 +2509,22 @@ impl PySession {
     fn metadata(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         json_to_py(py, &dump_value(&self.inner.metadata)?)
     }
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        dump_mode(py, &self.inner, mode)
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -2241,12 +2533,15 @@ impl PySession {
         }
         let inner: Session =
             load_value(json_from_py(&obj)?).map_err(|e| ve_msg(cls.py(), "Session", &e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let inner: Session = load_json(text).map_err(|e| ve_msg(cls.py(), "Session", &e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        let given = GivenFields::from_value(
+            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
+        );
+        Ok(Py::new(cls.py(), Self { inner, given })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
@@ -2257,6 +2552,7 @@ impl PySession {
 #[derive(Clone)]
 struct PyTodo {
     inner: Todo,
+    given: GivenFields,
 }
 
 #[pymethods]
@@ -2271,6 +2567,16 @@ impl PyTodo {
         created_at: Option<Bound<'_, PyAny>>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
+        let given = crate::compat::given_fields(
+            &[
+                ("content", &content),
+                ("id", &id),
+                ("status", &status),
+                ("created_at", &created_at),
+            ],
+            kwargs,
+        )?;
+
         forbid_extra(py, "Todo", kwargs, &["content", "id", "status", "created_at"])?;
         Ok(Self {
             inner: Todo {
@@ -2282,10 +2588,7 @@ impl PyTodo {
                 },
                 created_at: match created_at {
                     Some(dt) => extract_datetime(&dt)?,
-                    None => protocore::contracts::types::utc_now(),
-                },
-            },
-        })
+                    None => protocore::contracts::types::utc_now()}}, given})
     }
     #[getter]
     fn id(&self) -> String {
@@ -2303,17 +2606,22 @@ impl PyTodo {
     fn created_at(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         datetime_to_py(py, self.inner.created_at)
     }
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        dump_mode(py, &self.inner, mode)
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -2322,12 +2630,15 @@ impl PyTodo {
         }
         let inner: Todo =
             load_value(json_from_py(&obj)?).map_err(|e| ve_msg(cls.py(), "Todo", &e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let inner: Todo = load_json(text).map_err(|e| ve_msg(cls.py(), "Todo", &e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        let given = GivenFields::from_value(
+            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
+        );
+        Ok(Py::new(cls.py(), Self { inner, given })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
@@ -2338,6 +2649,7 @@ impl PyTodo {
 #[derive(Clone)]
 struct PySkillManifest {
     inner: SkillManifest,
+    given: GivenFields,
 }
 
 #[pymethods]
@@ -2353,6 +2665,17 @@ impl PySkillManifest {
         bundle_ref: Option<String>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
+        let given = crate::compat::given_fields(
+            &[
+                ("id", &id),
+                ("name", &name),
+                ("description", &description),
+                ("tenant_id", &tenant_id),
+                ("bundle_ref", &bundle_ref),
+            ],
+            kwargs,
+        )?;
+
         forbid_extra(
             py,
             "SkillManifest",
@@ -2365,9 +2688,7 @@ impl PySkillManifest {
                 name,
                 description,
                 tenant_id,
-                bundle_ref,
-            },
-        })
+                bundle_ref}, given})
     }
     #[getter]
     fn id(&self) -> String {
@@ -2389,17 +2710,22 @@ impl PySkillManifest {
     fn bundle_ref(&self) -> Option<String> {
         self.inner.bundle_ref.clone()
     }
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        dump_mode(py, &self.inner, mode)
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -2408,13 +2734,16 @@ impl PySkillManifest {
         }
         let inner: SkillManifest =
             load_value(json_from_py(&obj)?).map_err(|e| ve_msg(cls.py(), "SkillManifest", &e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let inner: SkillManifest =
             load_json(text).map_err(|e| ve_msg(cls.py(), "SkillManifest", &e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        let given = GivenFields::from_value(
+            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
+        );
+        Ok(Py::new(cls.py(), Self { inner, given })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
@@ -2425,6 +2754,7 @@ impl PySkillManifest {
 #[derive(Clone)]
 struct PySubagentDef {
     inner: SubagentDef,
+    given: GivenFields,
 }
 
 #[pymethods]
@@ -2445,6 +2775,22 @@ impl PySubagentDef {
         skill_whitelist: Option<Bound<'_, PyAny>>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
+        let given = crate::compat::given_fields(
+            &[
+                ("id", &id),
+                ("tenant_id", &tenant_id),
+                ("name", &name),
+                ("description", &description),
+                ("system_prompt", &system_prompt),
+                ("tool_whitelist", &tool_whitelist),
+                ("pinned_tools", &pinned_tools),
+                ("blocked_tools", &blocked_tools),
+                ("tool_call_soft_caps", &tool_call_soft_caps),
+                ("skill_whitelist", &skill_whitelist),
+            ],
+            kwargs,
+        )?;
+
         forbid_extra(
             py,
             "SubagentDef",
@@ -2488,10 +2834,7 @@ impl PySubagentDef {
                 },
                 skill_whitelist: match skill_whitelist {
                     Some(v) => extract_string_vec(&v)?,
-                    None => Vec::new(),
-                },
-            },
-        })
+                    None => Vec::new()}}, given})
     }
     #[getter]
     fn id(&self) -> String {
@@ -2533,17 +2876,22 @@ impl PySubagentDef {
     fn skill_whitelist(&self) -> Vec<String> {
         self.inner.skill_whitelist.clone()
     }
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        dump_mode(py, &self.inner, mode)
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -2552,13 +2900,16 @@ impl PySubagentDef {
         }
         let inner: SubagentDef =
             load_value(json_from_py(&obj)?).map_err(|e| ve_msg(cls.py(), "SubagentDef", &e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let inner: SubagentDef =
             load_json(text).map_err(|e| ve_msg(cls.py(), "SubagentDef", &e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        let given = GivenFields::from_value(
+            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
+        );
+        Ok(Py::new(cls.py(), Self { inner, given })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
@@ -2644,6 +2995,7 @@ fn ledger_to_py(py: Python<'_>, ledger: &AttemptLedger) -> PyResult<Py<PyAny>> {
 #[derive(Clone)]
 struct PySubagentResult {
     inner: SubagentResult,
+    given: GivenFields,
 }
 
 #[pymethods]
@@ -2660,6 +3012,18 @@ impl PySubagentResult {
         declared_deliverables: Option<Bound<'_, PyAny>>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
+        let given = crate::compat::given_fields(
+            &[
+                ("subagent_id", &subagent_id),
+                ("parent_run_id", &parent_run_id),
+                ("output", &output),
+                ("success", &success),
+                ("metadata", &metadata),
+                ("declared_deliverables", &declared_deliverables),
+            ],
+            kwargs,
+        )?;
+
         forbid_extra(
             py,
             "SubagentResult",
@@ -2687,11 +3051,8 @@ impl PySubagentResult {
                 success,
                 metadata: match metadata {
                     Some(m) => extract_metadata(&m)?,
-                    None => IndexMap::new(),
-                },
-                declared_deliverables: declared,
-            },
-        })
+                    None => IndexMap::new()},
+                declared_deliverables: declared}, given})
     }
     #[getter]
     fn subagent_id(&self) -> String {
@@ -2721,17 +3082,22 @@ impl PySubagentResult {
         }
         Ok(PyList::new(py, items)?.unbind().into_any())
     }
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        dump_mode(py, &self.inner, mode)
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -2740,13 +3106,16 @@ impl PySubagentResult {
         }
         let inner: SubagentResult =
             load_value(json_from_py(&obj)?).map_err(|e| ve_msg(cls.py(), "SubagentResult", &e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let inner: SubagentResult =
             load_json(text).map_err(|e| ve_msg(cls.py(), "SubagentResult", &e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        let given = GivenFields::from_value(
+            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
+        );
+        Ok(Py::new(cls.py(), Self { inner, given })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
@@ -2757,6 +3126,7 @@ impl PySubagentResult {
 #[derive(Clone)]
 struct PySubagentTask {
     inner: SubagentTask,
+    given: GivenFields,
 }
 
 #[pymethods]
@@ -2770,6 +3140,15 @@ impl PySubagentTask {
         task_prompt: String,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
+        let given = crate::compat::given_fields(
+            &[
+                ("subagent_id", &subagent_id),
+                ("parent_run_id", &parent_run_id),
+                ("task_prompt", &task_prompt),
+            ],
+            kwargs,
+        )?;
+
         forbid_extra(
             py,
             "SubagentTask",
@@ -2777,7 +3156,7 @@ impl PySubagentTask {
             &["subagent_id", "parent_run_id", "task_prompt"],
         )?;
         SubagentTask::new(subagent_id, parent_run_id, task_prompt)
-            .map(|inner| Self { inner })
+            .map(|inner| Self { inner, given })
             .map_err(|e| ve(py, "SubagentTask", e))
     }
     #[getter]
@@ -2792,17 +3171,22 @@ impl PySubagentTask {
     fn task_prompt(&self) -> String {
         self.inner.task_prompt.clone()
     }
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        dump_mode(py, &self.inner, mode)
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -2818,7 +3202,7 @@ impl PySubagentTask {
                 &format!("task_prompt exceeds {MAX_DELEGATE_TASK_CHARS} chars"),
             ));
         }
-        Ok(Py::new(cls.py(), Self { inner })?)
+        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
@@ -2833,6 +3217,7 @@ impl PySubagentTask {
 #[derive(Clone)]
 struct PyBlobMetadata {
     inner: BlobMetadata,
+    given: GivenFields,
 }
 
 #[pymethods]
@@ -2844,6 +3229,12 @@ impl PyBlobMetadata {
         args: &Bound<'_, PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
+        let given = crate::compat::given_positional(
+            &["ref", "tenant_id", "content_type", "size_bytes", "sha256", "created_at", "metadata"],
+            args,
+            kwargs,
+        )?;
+
         forbid_extra(
             py,
             "BlobMetadata",
@@ -2938,9 +3329,7 @@ impl PyBlobMetadata {
                 size_bytes,
                 sha256,
                 created_at,
-                metadata,
-            },
-        })
+                metadata}, given})
     }
     #[getter]
     #[pyo3(name = "ref")]
@@ -2971,17 +3360,22 @@ impl PyBlobMetadata {
     fn metadata(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         json_to_py(py, &dump_value(&self.inner.metadata)?)
     }
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        dump_mode(py, &self.inner, mode)
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -2990,13 +3384,16 @@ impl PyBlobMetadata {
         }
         let inner: BlobMetadata =
             load_value(json_from_py(&obj)?).map_err(|e| ve_msg(cls.py(), "BlobMetadata", &e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let inner: BlobMetadata =
             load_json(text).map_err(|e| ve_msg(cls.py(), "BlobMetadata", &e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        let given = GivenFields::from_value(
+            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
+        );
+        Ok(Py::new(cls.py(), Self { inner, given })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
@@ -3007,25 +3404,34 @@ impl PyBlobMetadata {
 #[derive(Clone)]
 struct PyToolPrecondition {
     inner: ToolPrecondition,
+    given: GivenFields,
 }
 
 #[pymethods]
 impl PyToolPrecondition {
     #[new]
-    #[pyo3(signature = (tool, calls=1, **kwargs))]
+    #[pyo3(signature = (tool, calls=None, **kwargs))]
     fn new(
         py: Python<'_>,
         tool: String,
-        calls: i64,
+        calls: Option<i64>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
+        let given = crate::compat::given_fields(
+            &[
+                ("tool", &tool),
+                ("calls", &calls),
+            ],
+            kwargs,
+        )?;
+        let calls = calls.unwrap_or(1);
+
         forbid_extra(py, "ToolPrecondition", kwargs, &["tool", "calls"])?;
         if calls < 1 {
             return Err(ve_msg(py, "ToolPrecondition", "calls must be >= 1"));
         }
         Ok(Self {
-            inner: ToolPrecondition { tool, calls },
-        })
+            inner: ToolPrecondition { tool, calls }, given})
     }
     #[getter]
     fn tool(&self) -> String {
@@ -3035,17 +3441,22 @@ impl PyToolPrecondition {
     fn calls(&self) -> i64 {
         self.inner.calls
     }
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        dump_mode(py, &self.inner, mode)
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -3057,7 +3468,7 @@ impl PyToolPrecondition {
         if inner.calls < 1 {
             return Err(ve_msg(cls.py(), "ToolPrecondition", "calls must be >= 1"));
         }
-        Ok(Py::new(cls.py(), Self { inner })?)
+        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
@@ -3072,6 +3483,7 @@ impl PyToolPrecondition {
 #[derive(Clone)]
 pub(crate) struct PyCompactionSourceRef {
     pub(crate) inner: CompactionSourceRef,
+    given: GivenFields,
 }
 
 /// Read a compaction source reference back out of whatever a caller passed.
@@ -3094,7 +3506,7 @@ pub(crate) fn compaction_source_ref_to_py(
     py: Python<'_>,
     inner: CompactionSourceRef,
 ) -> PyResult<Py<PyAny>> {
-    Ok(Py::new(py, PyCompactionSourceRef { inner })?.into_any())
+    Ok(Py::new(py, PyCompactionSourceRef { inner, given: GivenFields::unrecorded() })?.into_any())
 }
 
 #[pymethods]
@@ -3111,6 +3523,18 @@ impl PyCompactionSourceRef {
         preview: Option<String>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
+        let given = crate::compat::given_fields(
+            &[
+                ("blob_ref", &blob_ref),
+                ("original_tokens", &original_tokens),
+                ("sha256", &sha256),
+                ("label", &label),
+                ("tool_name", &tool_name),
+                ("preview", &preview),
+            ],
+            kwargs,
+        )?;
+
         forbid_extra(
             py,
             "CompactionSourceRef",
@@ -3131,9 +3555,7 @@ impl PyCompactionSourceRef {
                 sha256,
                 label: label.unwrap_or_else(|| "tool_result".into()),
                 tool_name: tool_name.unwrap_or_default(),
-                preview: preview.unwrap_or_default(),
-            },
-        })
+                preview: preview.unwrap_or_default()}, given})
     }
     #[getter]
     fn blob_ref(&self) -> String {
@@ -3159,17 +3581,22 @@ impl PyCompactionSourceRef {
     fn preview(&self) -> String {
         self.inner.preview.clone()
     }
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        dump_mode(py, &self.inner, mode)
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -3178,13 +3605,16 @@ impl PyCompactionSourceRef {
         }
         let inner: CompactionSourceRef = load_value(json_from_py(&obj)?)
             .map_err(|e| ve_msg(cls.py(), "CompactionSourceRef", &e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let inner: CompactionSourceRef =
             load_json(text).map_err(|e| ve_msg(cls.py(), "CompactionSourceRef", &e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        let given = GivenFields::from_value(
+            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
+        );
+        Ok(Py::new(cls.py(), Self { inner, given })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
@@ -3195,23 +3625,40 @@ impl PyCompactionSourceRef {
 #[derive(Clone)]
 struct PyLLMCallRecord {
     inner: LLMCallRecord,
+    given: GivenFields,
 }
 
 #[pymethods]
 impl PyLLMCallRecord {
     #[new]
-    #[pyo3(signature = (model, call_id=None, input_tokens=0, output_tokens=0, duration_ms=0, stop_reason=None, error=None, **kwargs))]
+    #[pyo3(signature = (model, call_id=None, input_tokens=None, output_tokens=None, duration_ms=None, stop_reason=None, error=None, **kwargs))]
     fn new(
         py: Python<'_>,
         model: String,
         call_id: Option<String>,
-        input_tokens: i64,
-        output_tokens: i64,
-        duration_ms: i64,
+        input_tokens: Option<i64>,
+        output_tokens: Option<i64>,
+        duration_ms: Option<i64>,
         stop_reason: Option<Bound<'_, PyAny>>,
         error: Option<String>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
+        let given = crate::compat::given_fields(
+            &[
+                ("model", &model),
+                ("call_id", &call_id),
+                ("input_tokens", &input_tokens),
+                ("output_tokens", &output_tokens),
+                ("duration_ms", &duration_ms),
+                ("stop_reason", &stop_reason),
+                ("error", &error),
+            ],
+            kwargs,
+        )?;
+        let input_tokens = input_tokens.unwrap_or(0);
+        let output_tokens = output_tokens.unwrap_or(0);
+        let duration_ms = duration_ms.unwrap_or(0);
+
         forbid_extra(
             py,
             "LLMCallRecord",
@@ -3238,9 +3685,7 @@ impl PyLLMCallRecord {
                 output_tokens,
                 duration_ms,
                 stop_reason,
-                error,
-            },
-        })
+                error}, given})
     }
     #[getter]
     fn call_id(&self) -> String {
@@ -3273,17 +3718,22 @@ impl PyLLMCallRecord {
     fn error(&self) -> Option<String> {
         self.inner.error.clone()
     }
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        dump_mode(py, &self.inner, mode)
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -3292,13 +3742,16 @@ impl PyLLMCallRecord {
         }
         let inner: LLMCallRecord =
             load_value(json_from_py(&obj)?).map_err(|e| ve_msg(cls.py(), "LLMCallRecord", &e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let inner: LLMCallRecord =
             load_json(text).map_err(|e| ve_msg(cls.py(), "LLMCallRecord", &e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        let given = GivenFields::from_value(
+            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
+        );
+        Ok(Py::new(cls.py(), Self { inner, given })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
@@ -3309,22 +3762,36 @@ impl PyLLMCallRecord {
 #[derive(Clone)]
 struct PyToolCallRecord {
     inner: ToolCallRecord,
+    given: GivenFields,
 }
 
 #[pymethods]
 impl PyToolCallRecord {
     #[new]
-    #[pyo3(signature = (tool_call_id, name, arguments_json, success, duration_ms=0, error=None, **kwargs))]
+    #[pyo3(signature = (tool_call_id, name, arguments_json, success, duration_ms=None, error=None, **kwargs))]
     fn new(
         py: Python<'_>,
         tool_call_id: String,
         name: String,
         arguments_json: String,
         success: bool,
-        duration_ms: i64,
+        duration_ms: Option<i64>,
         error: Option<String>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
+        let given = crate::compat::given_fields(
+            &[
+                ("tool_call_id", &tool_call_id),
+                ("name", &name),
+                ("arguments_json", &arguments_json),
+                ("success", &success),
+                ("duration_ms", &duration_ms),
+                ("error", &error),
+            ],
+            kwargs,
+        )?;
+        let duration_ms = duration_ms.unwrap_or(0);
+
         forbid_extra(
             py,
             "ToolCallRecord",
@@ -3354,9 +3821,7 @@ impl PyToolCallRecord {
                 arguments_json,
                 success,
                 duration_ms,
-                error,
-            },
-        })
+                error}, given})
     }
     #[getter]
     fn tool_call_id(&self) -> String {
@@ -3382,17 +3847,22 @@ impl PyToolCallRecord {
     fn error(&self) -> Option<String> {
         self.inner.error.clone()
     }
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        dump_mode(py, &self.inner, mode)
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -3410,7 +3880,7 @@ impl PyToolCallRecord {
                 ),
             ));
         }
-        Ok(Py::new(cls.py(), Self { inner })?)
+        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
@@ -3499,6 +3969,7 @@ fn validate_execution_report(py: Python<'_>, report: &ExecutionReport) -> PyResu
 #[derive(Clone)]
 struct PyExecutionReport {
     inner: ExecutionReport,
+    given: GivenFields,
 }
 
 #[pymethods]
@@ -3518,6 +3989,21 @@ impl PyExecutionReport {
         attempt_ledger: Option<Bound<'_, PyAny>>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
+        let given = crate::compat::given_fields(
+            &[
+                ("run_id", &run_id),
+                ("status", &status),
+                ("events", &events),
+                ("tool_calls", &tool_calls),
+                ("llm_calls", &llm_calls),
+                ("warnings", &warnings),
+                ("subagent_runs", &subagent_runs),
+                ("artifacts", &artifacts),
+                ("attempt_ledger", &attempt_ledger),
+            ],
+            kwargs,
+        )?;
+
         forbid_extra(
             py,
             "ExecutionReport",
@@ -3579,7 +4065,7 @@ impl PyExecutionReport {
             },
         };
         validate_execution_report(py, &inner)?;
-        Ok(Self { inner })
+        Ok(Self { inner, given })
     }
     #[getter]
     fn run_id(&self) -> String {
@@ -3594,7 +4080,7 @@ impl PyExecutionReport {
         let mut items = Vec::new();
         for e in &self.inner.events {
             items.push(
-                Py::new(py, PyEvent { inner: e.clone() })?
+                Py::new(py, PyEvent { inner: e.clone(), given: GivenFields::unrecorded() })?
                     .into_any(),
             );
         }
@@ -3607,7 +4093,7 @@ impl PyExecutionReport {
             items.push(
                 Py::new(
                     py,
-                    PyToolCallRecord { inner: r.clone() },
+                    PyToolCallRecord { inner: r.clone(), given: GivenFields::unrecorded() },
                 )?
                 .into_any(),
             );
@@ -3619,7 +4105,7 @@ impl PyExecutionReport {
         let mut items = Vec::new();
         for r in &self.inner.llm_calls {
             items.push(
-                Py::new(py, PyLLMCallRecord { inner: r.clone() })?
+                Py::new(py, PyLLMCallRecord { inner: r.clone(), given: GivenFields::unrecorded() })?
                     .into_any(),
             );
         }
@@ -3634,7 +4120,7 @@ impl PyExecutionReport {
         let mut items = Vec::new();
         for r in &self.inner.subagent_runs {
             items.push(
-                Py::new(py, PySubagentResult { inner: r.clone() })?
+                Py::new(py, PySubagentResult { inner: r.clone(), given: GivenFields::unrecorded() })?
                     .into_any(),
             );
         }
@@ -3651,17 +4137,22 @@ impl PyExecutionReport {
             None => Ok(None),
         }
     }
-    #[pyo3(signature = (mode=None, **_kwargs))]
+    #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
         &self,
         py: Python<'_>,
-        mode: Option<&str>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        dump_mode(py, &self.inner, mode)
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    #[pyo3(signature = (*args, **kwargs))]
+    fn model_dump_json(
+        &self,
+        args: &Bound<'_, pyo3::types::PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<String> {
+        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -3671,14 +4162,17 @@ impl PyExecutionReport {
         let inner: ExecutionReport =
             load_value(json_from_py(&obj)?).map_err(|e| ve_msg(cls.py(), "ExecutionReport", &e))?;
         validate_execution_report(cls.py(), &inner)?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let inner: ExecutionReport =
             load_json(text).map_err(|e| ve_msg(cls.py(), "ExecutionReport", &e))?;
         validate_execution_report(cls.py(), &inner)?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        let given = GivenFields::from_value(
+            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
+        );
+        Ok(Py::new(cls.py(), Self { inner, given })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
@@ -3689,7 +4183,7 @@ pub(crate) fn wrap_tool_definition(
     py: Python<'_>,
     def: protocore::contracts::types::ToolDefinition,
 ) -> PyResult<Py<PyToolDefinition>> {
-    Py::new(py, PyToolDefinition { inner: def })
+    Py::new(py, PyToolDefinition { inner: def, given: GivenFields::unrecorded() })
 }
 
 /// Read a conversation message off whatever the caller passed.
@@ -3711,7 +4205,7 @@ pub(crate) fn wrap_tool_precondition(
     py: Python<'_>,
     inner: protocore::contracts::types::ToolPrecondition,
 ) -> PyResult<Py<PyAny>> {
-    Ok(Py::new(py, PyToolPrecondition { inner })?.into_any())
+    Ok(Py::new(py, PyToolPrecondition { inner, given: GivenFields::unrecorded() })?.into_any())
 }
 
 pub(crate) fn message_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Message> {
@@ -3768,8 +4262,7 @@ pub(crate) fn message_to_py_with_metadata(
         py,
         PyMessage {
             metadata,
-            inner: message,
-        },
+            inner: message, given: GivenFields::unrecorded()},
     )?
     .into_any())
 }
@@ -3778,8 +4271,7 @@ fn message_holder(py: Python<'_>, message: Message) -> PyResult<PyMessage> {
     let held = json_to_py(py, &dump_value(&message.metadata)?)?;
     Ok(PyMessage {
         metadata: held.bind(py).cast::<PyDict>()?.clone().unbind(),
-        inner: message,
-    })
+        inner: message, given: GivenFields::unrecorded()})
 }
 
 /// Hand blob metadata back as the native class.
@@ -3787,7 +4279,7 @@ pub(crate) fn wrap_blob_metadata(
     py: Python<'_>,
     inner: protocore::contracts::types::BlobMetadata,
 ) -> PyResult<Py<PyAny>> {
-    Ok(Py::new(py, PyBlobMetadata { inner })?.into_any())
+    Ok(Py::new(py, PyBlobMetadata { inner, given: GivenFields::unrecorded() })?.into_any())
 }
 
 /// Read a tool definition off whatever the caller passed.

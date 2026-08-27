@@ -304,6 +304,31 @@ several are reachable from a test.
 - A deeply nested JSON document that exceeds the interpreter's own recursion
   limit raises there and reads as invalid here. Reachable only through a
   deliverable's schema check on a pathological file.
+- `model_dump(exclude_unset=True)` refuses, with a `NotImplementedError`, on a
+  value the runtime built rather than a caller. The reference keeps on every
+  instance the fields the caller supplied; a native model keeps that record only
+  where a caller went through a constructor, a validator or a copy, and a value
+  the loop assembled for itself has no caller and so no true answer. It says so
+  rather than answering with every field.
+- A constructor argument the reference declares as optional and a caller writes
+  out as its own default — `None`, or the literal a signature names — counts as
+  supplied there and unsupplied here, for `exclude_unset` only. A binding's
+  constructor reads its arguments already typed and cannot tell an omitted one
+  from one written out; the arguments that name a literal default take `None`
+  as their absent value here so the two stay apart wherever they can.
+- A malformed `include` / `exclude` raises the `TypeError` plainly here. On the
+  reference it arrives wrapped in a `PydanticSerializationError` for the block
+  classes, whose declared serialiser is where the argument is first read.
+- A dump keyword that reaches into the free-form bag on `ToolContext` — or the
+  arguments on `ToolCall` — sees a key whose value will not go through JSON as
+  a key holding nothing. Whether the field is there, and which keys are under
+  it, is what the keyword decides on, and both of those are read; what is under
+  a key the dump then hands back is the live object either way.
+- Two of the methods a model inherits from `BaseModel` are on some of these
+  classes and not others: 66 of the 105 model classes have no `model_copy`, and
+  29 have no `model_validate_json`. Each is present where something reached for
+  it and absent where nothing has yet. A host that calls one on a class that
+  does not carry it gets an `AttributeError`.
 
 ## 7. Declaring substitution ready
 

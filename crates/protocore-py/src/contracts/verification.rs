@@ -23,9 +23,9 @@ use protocore::contracts::verification::{
 };
 
 use crate::compat::{
-    ModelFieldSpec, declared_fields,
-    datetime_to_py, dump_json, dump_value, json_to_py, load_json, load_value,
-    pydantic_validation_error, py_to_value, register_submodule,
+    GivenFields, ModelFieldSpec, datetime_to_py, declared_fields, dump_json, dump_value,
+    json_to_py, load_json, load_value, py_to_value, pydantic_validation_error,
+    register_submodule,
 };
 
 
@@ -303,15 +303,13 @@ macro_rules! vread {
     };
     ($py:expr, $value:expr, [wrap $w:ident]) => {
         Ok(Py::new($py, $w {
-            inner: $value.clone(),
-        })?
+            inner: $value.clone(), given: GivenFields::unrecorded()})?
         .into_any())
     };
     ($py:expr, $value:expr, [optwrap $w:ident]) => {
         match &$value {
             Some(item) => Ok(Py::new($py, $w {
-                inner: item.clone(),
-            })?
+                inner: item.clone(), given: GivenFields::unrecorded()})?
             .into_any()),
             None => Ok($py.None()),
         }
@@ -321,8 +319,7 @@ macro_rules! vread {
             .iter()
             .map(|item| {
                 Ok(Py::new($py, $w {
-                    inner: item.clone(),
-                })?
+                    inner: item.clone(), given: GivenFields::unrecorded()})?
                 .into_any())
             })
             .collect::<PyResult<_>>()?;
@@ -491,6 +488,7 @@ macro_rules! vmodel {
         #[derive(Clone)]
         struct $pystruct {
             inner: $ty,
+            given: GivenFields,
         }
 
         #[pymethods]
@@ -501,7 +499,9 @@ macro_rules! vmodel {
                 let value = model_input_kwargs(py, $pyname, kwargs)?;
                 let inner: $ty = load_value(value).map_err(|e| ve(py, $pyname, &e))?;
                 inner.validate().map_err(|e| ve(py, $pyname, &e))?;
-                Ok(Self { inner })
+                Ok(Self {
+                    inner,
+                    given: GivenFields::from_kwargs(kwargs)?})
             }
 
             $(
@@ -520,20 +520,23 @@ macro_rules! vmodel {
                 Err(crate::compat::frozen_error(py, $pyname))
             }
 
-            #[pyo3(signature = (mode=None, **_kwargs))]
+            #[pyo3(signature = (*args, **kwargs))]
             fn model_dump(
                 &self,
                 py: Python<'_>,
-                mode: Option<&str>,
-                _kwargs: Option<&Bound<'_, PyDict>>,
+                args: &Bound<'_, pyo3::types::PyTuple>,
+                kwargs: Option<&Bound<'_, PyDict>>,
             ) -> PyResult<Py<PyAny>> {
-                let _ = mode;
-                json_to_py(py, &dump_value(&self.inner)?)
+                crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
             }
 
-            #[pyo3(signature = (**_kwargs))]
-            fn model_dump_json(&self, _kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<String> {
-                Ok(canonical_encoding(&dump_value(&self.inner)?))
+            #[pyo3(signature = (*args, **kwargs))]
+            fn model_dump_json(
+                &self,
+                args: &Bound<'_, pyo3::types::PyTuple>,
+                kwargs: Option<&Bound<'_, PyDict>>,
+            ) -> PyResult<String> {
+                crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
             }
 
             #[classmethod]
@@ -545,7 +548,8 @@ macro_rules! vmodel {
                 let inner: $ty =
                     load_value(model_input(py, $pyname, &obj)?).map_err(|e| ve(py, $pyname, &e))?;
                 inner.validate().map_err(|e| ve(py, $pyname, &e))?;
-                Ok(Py::new(py, Self { inner })?)
+                let given = GivenFields::from_py(&obj)?;
+                Ok(Py::new(py, Self { inner, given })?)
             }
 
             #[classmethod]
@@ -553,7 +557,10 @@ macro_rules! vmodel {
                 let py = cls.py();
                 let inner: $ty = load_json(text).map_err(|e| ve(py, $pyname, &e))?;
                 inner.validate().map_err(|e| ve(py, $pyname, &e))?;
-                Ok(Py::new(py, Self { inner })?)
+                let given = GivenFields::from_value(
+                    &serde_json::from_str(text).unwrap_or(Value::Null),
+                );
+                Ok(Py::new(py, Self { inner, given })?)
             }
 
             /// What this model declares: every field, and what each one is.
@@ -585,7 +592,7 @@ macro_rules! vmodel {
                     }
                 }
                 let inner: $ty = load_value(payload).map_err(|e| ve(py, $pyname, &e))?;
-                Ok(Self { inner })
+                Ok(Self { inner, given: self.given.with(update)? })
             }
 
             fn __eq__(&self, other: Bound<'_, PyAny>) -> bool {
@@ -708,7 +715,7 @@ vmodel!(PyEvidenceLedger, "EvidenceLedger", EvidenceLedger, {
             .validate()
             .map_err(|e| ve(py, "EvidenceRecord", &e))?;
         let inner = self.inner.append(record).map_err(PyValueError::new_err)?;
-        Ok(Self { inner })
+        Ok(Self { inner, given: GivenFields::unrecorded() })
     }
 });
 
@@ -818,7 +825,7 @@ vmodel!(PyResolvedVerificationBinding, "ResolvedVerificationBinding", ResolvedVe
             };
         let inner =
             ResolvedVerificationBinding::from_profile(&profile, plan).map_err(PyValueError::new_err)?;
-        Ok(Py::new(py, Self { inner })?)
+        Ok(Py::new(py, Self { inner, given: GivenFields::unrecorded() })?)
     }
 
     /// Return a deterministic integrity fingerprint for the complete binding.
@@ -839,7 +846,7 @@ vmodel!(PyResolvedVerificationBinding, "ResolvedVerificationBinding", ResolvedVe
         let value = model_input(py, "ResolvedVerificationBinding", &snapshot)?;
         let inner =
             ResolvedVerificationBinding::from_snapshot(&value).map_err(PyValueError::new_err)?;
-        Ok(Py::new(py, Self { inner })?)
+        Ok(Py::new(py, Self { inner, given: GivenFields::unrecorded() })?)
     }
 });
 
@@ -908,7 +915,7 @@ vmodel!(
                 };
             let inner = CandidateReleasedProjection::from_lifecycle(&lifecycle)
                 .map_err(PyValueError::new_err)?;
-            Ok(Py::new(py, Self { inner })?)
+            Ok(Py::new(py, Self { inner, given: GivenFields::unrecorded() })?)
         }
 
         /// Return the stable JSON payload for a reader-facing projection.
@@ -933,7 +940,7 @@ vmodel!(PyVerificationLifecycle, "VerificationLifecycle", VerificationLifecycle,
             .inner
             .transition_to(state)
             .map_err(|e| lifecycle_error(py, e))?;
-        Ok(Self { inner })
+        Ok(Self { inner, given: GivenFields::unrecorded() })
     }
 
     /// Attach a report and enter its matching terminal decision state.
@@ -947,7 +954,7 @@ vmodel!(PyVerificationLifecycle, "VerificationLifecycle", VerificationLifecycle,
             .inner
             .terminalize(report)
             .map_err(|e| lifecycle_error(py, e))?;
-        Ok(Self { inner })
+        Ok(Self { inner, given: GivenFields::unrecorded() })
     }
 
     /// Produce deterministic JSON-compatible state for a run snapshot.
@@ -961,7 +968,7 @@ vmodel!(PyVerificationLifecycle, "VerificationLifecycle", VerificationLifecycle,
         let py = cls.py();
         let payload = model_input(py, "VerificationLifecycle", &value).unwrap_or(Value::Null);
         let inner = VerificationLifecycle::from_snapshot(&payload);
-        Ok(Py::new(py, Self { inner })?)
+        Ok(Py::new(py, Self { inner, given: GivenFields::unrecorded() })?)
     }
 });
 
@@ -1041,7 +1048,7 @@ pub(crate) fn wrap_lifecycle(
     py: Python<'_>,
     inner: VerificationLifecycle,
 ) -> PyResult<Py<PyAny>> {
-    Ok(Py::new(py, PyVerificationLifecycle { inner })?.into_any())
+    Ok(Py::new(py, PyVerificationLifecycle { inner, given: GivenFields::unrecorded() })?.into_any())
 }
 
 /// Hand a terminal candidate projection back as the native class.
@@ -1049,7 +1056,7 @@ pub(crate) fn wrap_candidate_released_projection(
     py: Python<'_>,
     inner: CandidateReleasedProjection,
 ) -> PyResult<Py<PyAny>> {
-    Ok(Py::new(py, PyCandidateReleasedProjection { inner })?.into_any())
+    Ok(Py::new(py, PyCandidateReleasedProjection { inner, given: GivenFields::unrecorded() })?.into_any())
 }
 
 /// Read a sealed candidate off the native class or off plain data.
