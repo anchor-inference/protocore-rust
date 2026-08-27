@@ -15,6 +15,7 @@ pub mod intent;
 pub mod lanes;
 pub mod live_control;
 pub mod llm;
+pub mod longfile_convergence;
 pub mod loop_guard;
 pub mod loop_state;
 pub mod pending_reads;
@@ -53,6 +54,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     lanes::register(&m)?;
     live_control::register(&m)?;
     llm::register(&m)?;
+    longfile_convergence::register(&m)?;
     loop_guard::register(&m)?;
     loop_state::register(&m)?;
     pending_reads::register(&m)?;

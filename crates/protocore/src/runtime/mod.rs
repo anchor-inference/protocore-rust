@@ -15,6 +15,7 @@ pub mod intent;
 pub mod lanes;
 pub mod live_control;
 pub mod llm;
+pub mod longfile_convergence;
 pub mod loop_guard;
 pub mod loop_state;
 pub mod pending_reads;
