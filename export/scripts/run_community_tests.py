@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import os
 import subprocess
 import sys
@@ -67,6 +68,58 @@ def _unimportable(py: Path, conftests: list[Path], env: dict[str, str]) -> list[
     return [line for line in result.stdout.splitlines() if line.strip()]
 
 
+def _fixture_names(conftest: Path) -> set[str]:
+    """Every fixture a conftest defines at module level."""
+    names: set[str] = set()
+    tree = ast.parse(conftest.read_text())
+    for node in tree.body:
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for decorator in node.decorator_list:
+            if "fixture" in ast.unparse(decorator):
+                names.add(node.name)
+                break
+    return names
+
+
+def _test_files(tests: list[str]) -> list[Path]:
+    files: list[Path] = []
+    for item in tests:
+        path = Path(item)
+        if path.is_dir():
+            files.extend(sorted(path.rglob("test_*.py")))
+        elif path.suffix == ".py":
+            files.append(path)
+    return files
+
+
+def _tests_wanting(tests: list[str], fixtures: set[str]) -> list[tuple[str, str]]:
+    """Selected tests that request a fixture nothing can provide.
+
+    A test is matched on the parameters it declares, which is how pytest itself
+    resolves a fixture. Without the conftest those parameters have no source, so
+    the test cannot run at all; it is reported and left out rather than counted
+    as a failure of the code under test.
+    """
+    if not fixtures:
+        return []
+    wanting: list[tuple[str, str]] = []
+    for path in _test_files(tests):
+        try:
+            tree = ast.parse(path.read_text())
+        except SyntaxError:
+            continue
+        for node in tree.body:
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            if not node.name.startswith("test"):
+                continue
+            declared = {arg.arg for arg in node.args.args}
+            if declared & fixtures:
+                wanting.append((str(path), node.name))
+    return wanting
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("tests", nargs="+", help="community test files or dirs")
@@ -106,13 +159,26 @@ def main() -> int:
     # answer while the export is partial, but it costs every conftest fixture,
     # so it is announced rather than done quietly.
     blocked = _unimportable(py, _conftests_for(tests), env)
+    lost_fixtures: set[str] = set()
     for line in blocked:
         path, _, reason = line.partition("\t")
         print(f"conftest not importable from the wheel: {path} ({reason})", flush=True)
+        lost_fixtures |= _fixture_names(Path(path))
     if blocked:
         print(
             "running with --noconftest: no conftest fixture is available to any "
             "selected test",
+            flush=True,
+        )
+
+    # A test that asks for one of those fixtures has no source for it and errors
+    # on setup, which says nothing about the code under test. Name each one and
+    # leave it out, so the run reports on what it can actually exercise.
+    deselected = _tests_wanting(tests, lost_fixtures)
+    for path, name in deselected:
+        print(
+            f"deselected (needs a fixture from the unimportable conftest): "
+            f"{path}::{name}",
             flush=True,
         )
 
@@ -124,6 +190,15 @@ def main() -> int:
         "--import-mode=importlib",
         f"--rootdir={REPO_ROOT}",
         *(["--noconftest"] if blocked else []),
+        # Selected by name rather than by node id: the community tree sits
+        # outside this repository's rootdir, so a node id built from a path is
+        # not the one pytest reports and --deselect would silently match
+        # nothing.
+        *(
+            ["-k", " and ".join(f"not {name}" for _path, name in deselected)]
+            if deselected
+            else []
+        ),
         *tests,
     ]
     print("+", " ".join(cmd), flush=True)
