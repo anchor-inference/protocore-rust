@@ -7,6 +7,7 @@
 use std::sync::LazyLock;
 
 use regex::Regex;
+use serde::Deserialize;
 use serde_json::Value;
 use thiserror::Error;
 
@@ -192,13 +193,28 @@ fn parse_python_literal(candidate: &str) -> Result<Value, OutputParserException>
             _ => jsonish.push(ch),
         }
     }
-    serde_json::from_str(&jsonish)
-        .map_err(|_| OutputParserException("invalid_json_output".into()))
+    read_json(&jsonish).map_err(|_| OutputParserException("invalid_json_output".into()))
+}
+
+/// Read one JSON document, without the library's own nesting cap.
+///
+/// The scanner it wraps refuses at a fixed depth of its own, well under the
+/// bound this module publishes, so a document the bound admits was being
+/// refused as invalid rather than parsed. The depth this module enforces is
+/// checked before the read reaches here, so lifting the library's cap does not
+/// widen what is accepted — it just stops a second, unpublished bound from
+/// deciding first.
+fn read_json(text: &str) -> Result<Value, serde_json::Error> {
+    let mut deserializer = serde_json::Deserializer::from_str(text);
+    deserializer.disable_recursion_limit();
+    let value = Value::deserialize(&mut deserializer)?;
+    deserializer.end()?;
+    Ok(value)
 }
 
 fn parse_any(candidate: &str, max_depth: usize) -> Result<Value, OutputParserException> {
     reject_deep_nesting(candidate, max_depth)?;
-    match serde_json::from_str::<Value>(candidate) {
+    match read_json(candidate) {
         Ok(value) => Ok(value),
         Err(_) => {
             let stripped = candidate.trim();
@@ -307,7 +323,7 @@ pub fn parse_complete_json(
     let cleaned = strip_thinking(text);
     let cleaned = cleaned.trim();
     reject_deep_nesting(cleaned, max_depth)?;
-    let result: Value = serde_json::from_str(cleaned).map_err(|e| {
+    let result: Value = read_json(cleaned).map_err(|e| {
         OutputParserException(format!("failed to parse JSON: {e}"))
     })?;
     match result {
@@ -339,7 +355,7 @@ pub fn is_strict_json_text(text: &str, max_depth: usize) -> bool {
     if exceeds_nesting_depth(stripped, max_depth) {
         return false;
     }
-    serde_json::from_str::<Value>(stripped).is_ok()
+    read_json(stripped).is_ok()
 }
 
 /// Extract candidate JSON objects embedded in larger text output.
@@ -388,7 +404,7 @@ pub fn structured_json_candidates(text: &str) -> Vec<serde_json::Map<String, Val
                 if let Some(s) = start {
                     let fragment = &cleaned[s..=i];
                     if !exceeds_nesting_depth(fragment, MAX_DATA_NESTING_DEPTH) {
-                        if let Ok(Value::Object(map)) = serde_json::from_str(fragment) {
+                        if let Ok(Value::Object(map)) = read_json(fragment) {
                             candidates.push(map);
                         }
                     }

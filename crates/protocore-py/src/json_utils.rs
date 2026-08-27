@@ -29,7 +29,18 @@ pyo3::create_exception!(
     "Raised when a payload nests deeper than the parser is willing to walk."
 );
 
+/// The prefix a refusal on depth carries.
+///
+/// The pure layer folds the depth refusal into its one parse error and keeps
+/// the distinction in the message — its own slice extractor reads it back the
+/// same way. This is where the class comes back, so a caller catching the
+/// narrower exception catches it.
+const NESTING_REFUSAL_PREFIX: &str = "json nesting exceeds";
+
 fn parse_err(err: NativeParse) -> PyErr {
+    if err.0.starts_with(NESTING_REFUSAL_PREFIX) {
+        return JSONNestingDepthExceeded::new_err(err.0);
+    }
     OutputParserException::new_err(err.0)
 }
 
@@ -161,7 +172,7 @@ impl PyPartialJSONParser {
     fn repair(&self, text: &str) -> PyResult<String> {
         self.inner
             .repair(text)
-            .map_err(|e| OutputParserException::new_err(e.0))
+            .map_err(|e| parse_err(e))
     }
 }
 
@@ -226,7 +237,7 @@ impl PyRobustStreamingJSONParser {
     fn finalize(&mut self, py: Python<'_>, raw_fallback: &str) -> PyResult<Py<PyAny>> {
         match self.inner.finalize(raw_fallback) {
             Ok(value) => to_py(py, &value),
-            Err(err) => Err(OutputParserException::new_err(err.0)),
+            Err(err) => Err(parse_err(err)),
         }
     }
 }
@@ -350,7 +361,7 @@ impl PyJsonOutputParser {
             Some(v) => v,
             None => parser
                 .finalize(&raw)
-                .map_err(|e| OutputParserException::new_err(e.0))?,
+                .map_err(|e| parse_err(e))?,
         };
         self.validate(py, data)
     }

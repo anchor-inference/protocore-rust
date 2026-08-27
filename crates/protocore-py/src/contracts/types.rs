@@ -781,9 +781,36 @@ pub(crate) fn block_to_py(py: Python<'_>, block: &protocore::contracts::types::C
 }
 
 #[pyclass(frozen, name = "Message", module = "protocore.contracts.types")]
-#[derive(Clone)]
 struct PyMessage {
     inner: Message,
+    /// The metadata as the live mapping a caller holds.
+    ///
+    /// A caller that reaches for a turn's metadata and edits it in place is
+    /// editing that turn — dropping a marker a prior run left on it, say — so
+    /// the mapping has to be the one the message actually carries rather than
+    /// a rendering of it that a write disappears into.
+    metadata: Py<PyDict>,
+}
+
+impl Clone for PyMessage {
+    fn clone(&self) -> Self {
+        Python::attach(|py| Self {
+            inner: self.inner.clone(),
+            metadata: self.metadata.clone_ref(py),
+        })
+    }
+}
+
+impl PyMessage {
+    /// This message with whatever its metadata now holds.
+    fn message(&self, py: Python<'_>) -> PyResult<Message> {
+        let mut out = self.inner.clone();
+        out.metadata = match py_to_value(self.metadata.bind(py).as_any())? {
+            Value::Object(map) => map.into_iter().collect(),
+            _ => Default::default(),
+        };
+        Ok(out)
+    }
 }
 
 #[pymethods]
@@ -836,7 +863,11 @@ impl PyMessage {
             metadata,
         };
         inner.validate().map_err(|e| ve(py, "Message", e))?;
-        Ok(Self { inner })
+        let held = json_to_py(py, &dump_value(&inner.metadata)?)?;
+        Ok(Self {
+            metadata: held.bind(py).cast::<PyDict>()?.clone().unbind(),
+            inner,
+        })
     }
 
     #[getter]
@@ -857,7 +888,7 @@ impl PyMessage {
     }
     #[getter]
     fn metadata(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        json_to_py(py, &dump_value(&self.inner.metadata)?)
+        Ok(self.metadata.bind(py).clone().into_any().unbind())
     }
     #[getter]
     fn created_at(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
@@ -876,19 +907,19 @@ impl PyMessage {
         _kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
         let _ = mode;
-        json_to_py(py, &dump_value(&self.inner)?)
+        json_to_py(py, &dump_value(&self.message(py)?)?)
     }
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    fn model_dump_json(&self, py: Python<'_>) -> PyResult<String> {
+        dump_json(&self.message(py)?)
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
         if let Ok(own) = obj.cast::<Self>() {
-            return Ok(own.clone().unbind());
+            return Ok(own.get().clone().into_pyobject(cls.py())?.unbind());
         }
         let value = json_from_py(&obj)?;
         let inner = Message::model_validate(value).map_err(|e| ve(cls.py(), "Message", e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        Ok(Py::new(cls.py(), message_holder(cls.py(), inner)?)?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
@@ -900,30 +931,33 @@ impl PyMessage {
             ));
         }
         let inner = Message::model_validate_json(text).map_err(|e| ve(cls.py(), "Message", e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        Ok(Py::new(cls.py(), message_holder(cls.py(), inner)?)?)
     }
-    fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
-        Ok(other.cast::<Self>().map(|o| {
-            self.inner.role == o.get().inner.role
-                && self.inner.content_blocks == o.get().inner.content_blocks
-                && self.inner.reasoning_content == o.get().inner.reasoning_content
-                && self.inner.metadata == o.get().inner.metadata
-        }).unwrap_or(false))
+    fn __eq__(&self, py: Python<'_>, other: Bound<'_, PyAny>) -> PyResult<bool> {
+        let Ok(other) = other.cast::<Self>() else {
+            return Ok(false);
+        };
+        let mine = self.message(py)?;
+        let theirs = other.get().message(py)?;
+        Ok(mine.role == theirs.role
+            && mine.content_blocks == theirs.content_blocks
+            && mine.reasoning_content == theirs.reasoning_content
+            && mine.metadata == theirs.metadata)
     }
 
-    /// Hand back an independent message carrying the same content.
+    /// Hand back a message carrying the same content.
     ///
-    /// A message owns its blocks and its metadata outright — the metadata is
-    /// data, not a bag of live objects — so one copy is as deep as a copy of
-    /// it can be, and the shallow and deep forms are the same object graph.
+    /// A shallow copy shares the metadata mapping, which is what a caller
+    /// asking for one expects: an edit through either reaches the other.
     fn __copy__(&self, py: Python<'_>) -> PyResult<Py<Self>> {
         Py::new(py, self.clone())
     }
 
+    /// Hand back a message that shares nothing with this one.
     #[pyo3(signature = (memo=None))]
     fn __deepcopy__(&self, py: Python<'_>, memo: Option<Bound<'_, PyAny>>) -> PyResult<Py<Self>> {
         let _ = memo;
-        Py::new(py, self.clone())
+        Py::new(py, message_holder(py, self.message(py)?)?)
     }
 }
 
@@ -3640,7 +3674,7 @@ pub(crate) fn wrap_tool_precondition(
 
 pub(crate) fn message_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Message> {
     if let Ok(own) = obj.cast::<PyMessage>() {
-        return Ok(own.get().inner.clone());
+        return own.get().message(obj.py());
     }
     // A transcript entry is read for the fields a message has, not for the
     // class it happens to be. A caller standing something else in a message's
@@ -3674,7 +3708,16 @@ pub(crate) fn message_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Message> {
 
 /// Hand a conversation message back as the native class.
 pub(crate) fn message_to_py(py: Python<'_>, message: Message) -> PyResult<Py<PyAny>> {
-    Ok(Py::new(py, PyMessage { inner: message })?.into_any())
+    Ok(Py::new(py, message_holder(py, message)?)?.into_any())
+}
+
+/// Build the holder, with the metadata as a mapping the caller can edit.
+fn message_holder(py: Python<'_>, message: Message) -> PyResult<PyMessage> {
+    let held = json_to_py(py, &dump_value(&message.metadata)?)?;
+    Ok(PyMessage {
+        metadata: held.bind(py).cast::<PyDict>()?.clone().unbind(),
+        inner: message,
+    })
 }
 
 /// Hand blob metadata back as the native class.
