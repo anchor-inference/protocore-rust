@@ -4,16 +4,24 @@
 
 //! Bindings for the pure-core runtime utilities.
 
+pub mod candidate_delivery;
 pub mod chain_parser;
 pub mod context;
+pub mod deadline_clock;
 pub mod events;
+pub mod execution_profile;
+pub mod intent;
+pub mod lanes;
 pub mod loop_state;
+pub mod runtime_constants;
 pub mod token_counting;
 pub mod tool_dispatch;
 pub mod tool_permission;
 pub mod tool_preconditions;
 pub mod tool_registry;
 pub mod tool_retrieval;
+pub mod usage;
+pub mod usage_ledger;
 pub mod wire_format;
 
 use pyo3::prelude::*;
@@ -21,16 +29,24 @@ use pyo3::types::PyModule;
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = crate::compat::register_submodule(parent, "runtime", "protocore._native.runtime")?;
+    candidate_delivery::register(&m)?;
     chain_parser::register(&m)?;
     context::register(&m)?;
+    deadline_clock::register(&m)?;
     events::register(&m)?;
+    execution_profile::register(&m)?;
+    intent::register(&m)?;
+    lanes::register(&m)?;
     loop_state::register(&m)?;
+    runtime_constants::register(&m)?;
     token_counting::register(&m)?;
     tool_dispatch::register(&m)?;
     tool_permission::register(&m)?;
     tool_preconditions::register(&m)?;
     tool_registry::register(&m)?;
     tool_retrieval::register(&m)?;
+    usage::register(&m)?;
+    usage_ledger::register(&m)?;
     wire_format::register(&m)?;
     Ok(())
 }
