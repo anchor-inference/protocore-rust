@@ -46,24 +46,37 @@ pub(crate) fn write_history_back(
     before: &[Message],
     after: &[Message],
 ) -> PyResult<()> {
-    let Ok(list) = history.cast::<PyList>() else {
-        return Ok(());
-    };
-    if before.len() == after.len() && list.len() == after.len() {
+    // Written through the sequence the caller actually handed over, whatever
+    // class it is. A run's transcript reaches this as its own live view rather
+    // than as a plain list, and requiring one meant a pass computed its rewrite
+    // and then dropped it: compaction ran, said what it had freed, and left the
+    // transcript exactly as long as it found it.
+    let length = history.len()?;
+    if before.len() == after.len() && length == after.len() {
         for (idx, message) in after.iter().enumerate() {
             if before[idx] != *message {
-                list.set_item(idx, message_to_py(py, message.clone())?)?;
+                history.set_item(idx, message_to_py(py, message.clone())?)?;
             }
         }
         return Ok(());
     }
-    let rebuilt: Vec<Py<PyAny>> = after
-        .iter()
-        .map(|m| message_to_py(py, m.clone()))
-        .collect::<PyResult<_>>()?;
-    list.call_method0("clear")?;
-    for item in rebuilt {
-        list.append(item)?;
+    let rebuilt = PyList::new(
+        py,
+        after
+            .iter()
+            .map(|m| message_to_py(py, m.clone()))
+            .collect::<PyResult<Vec<_>>>()?,
+    )?;
+    // One replacement of the whole contents, so a view that refuses a piecemeal
+    // edit still lands the rewrite; the clear-then-append path is what a
+    // sequence without slice assignment gets.
+    let whole = pyo3::types::PySlice::full(py);
+    if history.set_item(whole, &rebuilt).is_ok() {
+        return Ok(());
+    }
+    history.call_method0("clear")?;
+    for item in rebuilt.iter() {
+        history.call_method1("append", (item,))?;
     }
     Ok(())
 }

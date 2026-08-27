@@ -91,6 +91,21 @@ fn warn(py: Python<'_>, message: &str) -> PyResult<()> {
     Ok(())
 }
 
+/// Say something, and keep the failure that occasioned it.
+///
+/// A record of a crash that names no line of code answers nothing: the
+/// incident this exists for left a recursion failure in the run's row and one
+/// traceback-less line, and which of several recursive walks had blown the
+/// stack could not be recovered from anything that was kept.
+fn warn_with(py: Python<'_>, message: &str, exc: &Bound<'_, PyAny>) -> PyResult<()> {
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("exc_info", exc)?;
+    py.import("protocore.logging_utils")?
+        .call_method1("get_logger", (LOGGER_NAME,))?
+        .call_method("warning", (message,), Some(&kwargs))?;
+    Ok(())
+}
+
 /// Read a call's arguments as data, whichever way the caller carries them.
 fn arguments_of(tool_call: &Bound<'_, PyAny>) -> PyResult<IndexMap<String, Value>> {
     let Ok(arguments) = tool_call.getattr("arguments") else {
@@ -5609,7 +5624,7 @@ fn emit_llm_terminal(
             } else {
                 let name = exc.get_type().name()?.extract::<String>()?;
                 let detail = exc.str()?.extract::<String>()?;
-                warn(
+                warn_with(
                     py,
                     &format!(
                         "DIAG query.internal_error run={} tenant={} turn={} exception={name} message={detail}",
@@ -5617,6 +5632,7 @@ fn emit_llm_terminal(
                         cfg(engine)?.getattr("tenant_id")?.str()?,
                         turn_id_of(engine)?
                     ),
+                    &exc,
                 )?;
                 loop_decisions::INTERNAL_ERROR_KIND.to_string()
             };
@@ -8336,6 +8352,31 @@ impl StreamAttemptResult {
         }
     }
 
+    /// The fragments the text arrived in, before they are joined.
+    ///
+    /// A caller checking that a long stream did not turn into repeated
+    /// concatenation looks at the pieces rather than the result.
+    #[getter]
+    fn _text_fragments(&self) -> Vec<String> {
+        self.text_fragments.clone()
+    }
+
+    #[setter]
+    fn set__text_fragments(&mut self, fragments: Vec<String>) {
+        self.text_fragments = fragments;
+    }
+
+    /// The fragments the reasoning arrived in, before they are joined.
+    #[getter]
+    fn _reasoning_fragments(&self) -> Vec<String> {
+        self.reasoning_fragments.clone()
+    }
+
+    #[setter]
+    fn set__reasoning_fragments(&mut self, fragments: Vec<String>) {
+        self.reasoning_fragments = fragments;
+    }
+
     #[getter]
     fn text_buffer(&self) -> String {
         self.text_fragments.concat()
@@ -10716,7 +10757,7 @@ async fn handle_stream_failure(
             // raises in turn.
             Python::attach(|py| {
                 let engine = held.bind(py);
-                warn(
+                warn_with(
                     py,
                     &format!(
                         "DIAG query.stream_crashed run={} tenant={} turn={} assistant_message={assistant_message_idx} exception={} message={}",
@@ -10726,6 +10767,7 @@ async fn handle_stream_failure(
                         error.bind(py).get_type().name()?,
                         error.bind(py).str()?,
                     ),
+                    error.bind(py),
                 )
             })?;
             llm_terminal(shared, held, &error, INTERNAL_ERROR_KIND).await?;
