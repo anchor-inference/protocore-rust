@@ -26,3 +26,24 @@
   is generated from the 524-field catalog. Community unit tests for json
   utils, types serialization, run status, and `tests/unit/contracts/`
   pass on the isolated wheel.
+
+### The runtime a turn stands on
+
+- The collaborators the turn loop reaches for are native: the loop guard,
+  result eviction, the skill catalogue, cache-breakpoint placement, the
+  tree-wide delegation budget, the narration scan, the provider delta bridge,
+  the run-level obligations, the cumulative work ledger, the forced read-back
+  gate, the large-file convergence driver, the result split, spans, the
+  compaction checkpoint, instruction-file activation, typed hooks and the glue
+  that runs them inside a turn.
+- The turn loop's own decisions are native — block visibility, the
+  provider-advance verdict, retry backoff, the finalization hint, the four
+  outbound wire repairs, the run boundary and every question scoped to it —
+  while its orchestration is still the reference's, so there is no
+  `protocore.runtime.query` facade yet.
+- `json_utils` gained an encoder that writes the reference's own JSON bytes:
+  sorted keys, compact separators and the ASCII escape, which is what a tool
+  fingerprint is compared as.
+- Frozen models compare by content, hash to match, and survive a defensive
+  deep copy; a field typed as an enumeration reads back as that enumeration's
+  member rather than as the text it serialises to.
