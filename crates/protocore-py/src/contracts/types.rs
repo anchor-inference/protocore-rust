@@ -902,10 +902,41 @@ impl PyMessage {
     }
 }
 
+/// An LLM-emitted tool invocation.
+///
+/// `arguments` is kept as the live mapping the caller handed over rather than
+/// as data: a model's arguments are whatever the wire carried, and a host may
+/// hand a call arguments holding an object that is not serialisable at all. The
+/// dispatcher is the place that refuses one, and it can only refuse what
+/// reached it intact.
 #[pyclass(frozen, name = "ToolCall", module = "protocore.contracts.types")]
-#[derive(Clone)]
 struct PyToolCall {
     inner: ToolCall,
+    arguments: Py<PyDict>,
+}
+
+impl Clone for PyToolCall {
+    fn clone(&self) -> Self {
+        Python::attach(|py| Self {
+            inner: self.inner.clone(),
+            arguments: self.arguments.clone_ref(py),
+        })
+    }
+}
+
+impl PyToolCall {
+    /// The arguments as JSON, for a dump that has to be serialisable.
+    fn arguments_value(&self, py: Python<'_>) -> PyResult<Value> {
+        py_to_value(self.arguments.bind(py).as_any())
+    }
+
+    fn dumped(&self, py: Python<'_>) -> PyResult<Value> {
+        let mut value = dump_value(&self.inner)?;
+        if let Value::Object(map) = &mut value {
+            map.insert("arguments".to_string(), self.arguments_value(py)?);
+        }
+        Ok(value)
+    }
 }
 
 #[pymethods]
@@ -933,18 +964,24 @@ impl PyToolCall {
                 "args_partial_truncated",
             ],
         )?;
-        let arguments = match arguments {
-            Some(a) => load_value(json_from_py(&a)?).map_err(|e| ve_msg(py, "ToolCall", &e))?,
-            None => Default::default(),
-        };
+        let bag = PyDict::new(py);
+        if let Some(a) = arguments {
+            if !a.is_none() {
+                let mapping = a
+                    .cast::<PyDict>()
+                    .map_err(|_| ve_msg(py, "ToolCall", "arguments must be a mapping"))?;
+                bag.update(mapping.as_mapping())?;
+            }
+        }
         Ok(Self {
             inner: ToolCall {
                 id: id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
                 name,
-                arguments,
+                arguments: Default::default(),
                 truncated_by_output_cap,
                 args_partial_truncated,
             },
+            arguments: bag.unbind(),
         })
     }
     #[getter]
@@ -952,8 +989,8 @@ impl PyToolCall {
         self.inner.name.clone()
     }
     #[getter]
-    fn arguments(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        json_to_py(py, &dump_value(&self.inner.arguments)?)
+    fn arguments(&self, py: Python<'_>) -> Py<PyAny> {
+        self.arguments.clone_ref(py).into_any()
     }
     #[getter]
     fn id(&self) -> String {
@@ -967,8 +1004,9 @@ impl PyToolCall {
     fn args_partial_truncated(&self) -> bool {
         self.inner.args_partial_truncated
     }
-    fn model_dump_json(&self) -> PyResult<String> {
-        dump_json(&self.inner)
+    fn model_dump_json(&self, py: Python<'_>) -> PyResult<String> {
+        serde_json::to_string(&self.dumped(py)?)
+            .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))
     }
     #[pyo3(signature = (mode=None, **_kwargs))]
     fn model_dump(
@@ -978,24 +1016,77 @@ impl PyToolCall {
         _kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
         let _ = mode;
-        json_to_py(py, &dump_value(&self.inner)?)
+        json_to_py(py, &self.dumped(py)?)
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
+        let py = cls.py();
         if let Ok(own) = obj.cast::<Self>() {
-            return Ok(own.clone().unbind());
+            return Ok(own.get().clone().into_pyobject(py)?.unbind());
+        }
+        if let Ok(fields) = obj.cast::<PyDict>() {
+            let bag = PyDict::new(py);
+            if let Some(raw) = fields.get_item("arguments")? {
+                if !raw.is_none() {
+                    bag.update(
+                        raw.cast::<PyDict>()
+                            .map_err(|_| ve_msg(py, "ToolCall", "arguments must be a mapping"))?
+                            .as_mapping(),
+                    )?;
+                }
+            }
+            let mut scalars = json_from_py(fields.as_any()).or_else(|_| -> PyResult<Value> {
+                let plain = PyDict::new(py);
+                for (key, value) in fields.iter() {
+                    if key.extract::<String>().ok().as_deref() == Some("arguments") {
+                        continue;
+                    }
+                    plain.set_item(key, value)?;
+                }
+                json_from_py(plain.as_any())
+            })?;
+            if let Value::Object(map) = &mut scalars {
+                map.remove("arguments");
+            }
+            let inner: ToolCall = load_value(scalars).map_err(|e| ve_msg(py, "ToolCall", &e))?;
+            return Py::new(
+                py,
+                Self {
+                    inner,
+                    arguments: bag.unbind(),
+                },
+            );
         }
         let inner: ToolCall =
-            load_value(json_from_py(&obj)?).map_err(|e| ve_msg(cls.py(), "ToolCall", &e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+            load_value(json_from_py(&obj)?).map_err(|e| ve_msg(py, "ToolCall", &e))?;
+        Self::from_inner(py, inner)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let inner: ToolCall = load_json(text).map_err(|e| ve_msg(cls.py(), "ToolCall", &e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        Self::from_inner(cls.py(), inner)
     }
-    fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
-        Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
+    fn __eq__(&self, py: Python<'_>, other: Bound<'_, PyAny>) -> PyResult<bool> {
+        let Ok(other) = other.cast::<Self>() else {
+            return Ok(false);
+        };
+        if self.inner != other.get().inner {
+            return Ok(false);
+        }
+        self.arguments
+            .bind(py)
+            .eq(other.get().arguments.bind(py))
+    }
+}
+
+impl PyToolCall {
+    /// Rebuild from data, moving the arguments back into a live mapping.
+    fn from_inner(py: Python<'_>, inner: ToolCall) -> PyResult<Py<Self>> {
+        let arguments = json_to_py(py, &dump_value(&inner.arguments)?)?;
+        let arguments = arguments.bind(py).cast::<PyDict>()?.clone().unbind();
+        let mut inner = inner;
+        inner.arguments = Default::default();
+        Py::new(py, Self { inner, arguments })
     }
 }
 
