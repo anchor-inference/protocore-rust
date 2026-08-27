@@ -70,11 +70,45 @@ def _public_module_names(path: Path) -> dict[str, tuple[str, list[str]]]:
     }
 
 
+def _init_attributes(node: ast.ClassDef) -> list[str]:
+    """Attributes a class assigns to itself in ``__init__``.
+
+    Upstream states part of a class's surface there rather than in the body —
+    a registry's table, a lock — and a caller reads them off the instance. A
+    walk over the class body alone cannot see them.
+    """
+    found: list[str] = []
+    for stmt in node.body:
+        if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if stmt.name != "__init__":
+            continue
+        for inner in ast.walk(stmt):
+            targets = []
+            if isinstance(inner, ast.Assign):
+                targets = inner.targets
+            elif isinstance(inner, ast.AnnAssign):
+                targets = [inner.target]
+            for target in targets:
+                if (
+                    isinstance(target, ast.Attribute)
+                    and isinstance(target.value, ast.Name)
+                    and target.value.id == "self"
+                    and not target.attr.startswith("__")
+                    and target.attr not in found
+                ):
+                    found.append(target.attr)
+    return found
+
+
 def _class_members(node: ast.ClassDef) -> list[tuple[str, str]]:
     members: list[tuple[str, str]] = []
     for stmt in node.body:
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if stmt.name.startswith("_"):
+            # A leading underscore is a readability signal upstream, not an
+            # export boundary: a caller that reads one off the reference
+            # reads it off this wheel too.
+            if stmt.name.startswith("__"):
                 continue
             decorators = " ".join(ast.unparse(d) for d in stmt.decorator_list)
             if "field_validator" in decorators or "model_validator" in decorators:
@@ -418,6 +452,34 @@ def main() -> int:
                 if not hasattr(cls, member):
                     problems.append(f"{qual}.{member} missing; the drop-in promises it")
             problems.extend(_check_model_instance(qual, cls, node, wheel_mod))
+
+        # Classes upstream declares that are not models still publish a surface:
+        # methods, and the attributes their constructor assigns.
+        for node in tree.body:
+            if not isinstance(node, ast.ClassDef):
+                continue
+            cls = getattr(wheel_mod, node.name, None)
+            if cls is None:
+                continue
+            qual = f"{modname}.{node.name}"
+            for member, kind in _class_members(node):
+                if f"{qual}.{member}" in ALLOWED_ABSENT:
+                    continue
+                if not hasattr(cls, member):
+                    problems.append(f"{qual}.{member} ({kind}) missing from the wheel")
+            wanted = _init_attributes(node)
+            if wanted:
+                try:
+                    instance = cls()  # type: ignore[operator]
+                except Exception:
+                    continue  # a constructor we cannot satisfy; inconclusive
+                for attr in wanted:
+                    if f"{qual}.{attr}" in ALLOWED_ABSENT:
+                        continue
+                    if not hasattr(instance, attr):
+                        problems.append(
+                            f"{qual}.{attr} (set in __init__) not readable on an instance"
+                        )
 
     for line in skipped:
         print(f"skip  {line}")
