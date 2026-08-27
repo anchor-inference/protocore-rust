@@ -1318,8 +1318,30 @@ fn extract_envelope_kind(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<E
 
 #[pyclass(frozen, name = "AgentEnvelope", module = "protocore.contracts.types")]
 #[derive(Clone)]
-struct PyAgentEnvelope {
-    inner: AgentEnvelope,
+pub(crate) struct PyAgentEnvelope {
+    pub(crate) inner: AgentEnvelope,
+}
+
+/// Read an envelope back out of whatever a caller passed: the native class
+/// itself, or anything that dumps to the same field names.
+pub(crate) fn agent_envelope_from_py(obj: &Bound<'_, PyAny>) -> PyResult<AgentEnvelope> {
+    if let Ok(own) = obj.cast::<PyAgentEnvelope>() {
+        return Ok(own.get().inner.clone());
+    }
+    let value = if obj.hasattr("model_dump")? {
+        py_to_value(&obj.call_method0("model_dump")?)?
+    } else {
+        py_to_value(obj)?
+    };
+    let inner: AgentEnvelope =
+        load_value(value).map_err(|e| ve_msg(obj.py(), "AgentEnvelope", &e))?;
+    inner.validate().map_err(|e| ve(obj.py(), "AgentEnvelope", e))?;
+    Ok(inner)
+}
+
+/// Hand an envelope back to Python as the native class.
+pub(crate) fn agent_envelope_to_py(py: Python<'_>, inner: AgentEnvelope) -> PyResult<Py<PyAny>> {
+    Ok(Py::new(py, PyAgentEnvelope { inner })?.into_any())
 }
 
 const ENVELOPE_FIELDS: &[&str] = &["id", "kind", "payload", "created_at", "metadata"];

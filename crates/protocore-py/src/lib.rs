@@ -9,6 +9,8 @@ use pyo3::types::{PyDict, PyModule};
 
 mod compat;
 mod contracts;
+mod events;
+mod ingress;
 mod json_utils;
 mod runtime;
 mod safety;
@@ -20,6 +22,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     register_constants(m)?;
     json_utils::register(m)?;
     contracts::register(m)?;
+    events::register(m)?;
+    ingress::register(m)?;
     runtime::register(m)?;
     safety::register(m)?;
     Ok(())
