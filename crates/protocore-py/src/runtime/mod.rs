@@ -20,6 +20,7 @@ pub mod llm;
 pub mod longfile_convergence;
 pub mod loop_guard;
 pub mod loop_state;
+pub mod loop_strategies;
 pub mod pending_reads;
 pub mod prompt_caching;
 pub mod query;
@@ -66,6 +67,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     longfile_convergence::register(&m)?;
     loop_guard::register(&m)?;
     loop_state::register(&m)?;
+    loop_strategies::register(&m)?;
     pending_reads::register(&m)?;
     prompt_caching::register(&m)?;
     query::register(&m)?;

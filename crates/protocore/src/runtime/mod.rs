@@ -19,6 +19,7 @@ pub mod llm;
 pub mod longfile_convergence;
 pub mod loop_guard;
 pub mod loop_state;
+pub mod loop_strategies;
 pub mod pending_reads;
 pub mod prompt_caching;
 pub mod query;
