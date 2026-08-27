@@ -8795,12 +8795,13 @@ mod tests {
     #[test]
     fn field_specs_describe_exactly_the_declared_fields() {
         let dump = serde_json::to_value(RuntimeConstants::default()).unwrap();
-        let declared: Vec<&str> = dump
+        let mut declared: Vec<&str> = dump
             .as_object()
             .unwrap()
             .keys()
             .map(|k| k.as_str())
             .collect();
+        declared.sort_unstable();
         let mut described: Vec<&str> = FIELDS.iter().map(|f| f.name).collect();
         described.sort_unstable();
         assert_eq!(described, declared);

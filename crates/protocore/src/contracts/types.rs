@@ -271,7 +271,7 @@ pub struct Message {
     pub role: MessageRole,
     #[serde(default)]
     pub content_blocks: Vec<ContentBlock>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub reasoning_content: Option<String>,
     #[serde(default = "utc_now")]
     pub created_at: DateTime<Utc>,
@@ -542,7 +542,7 @@ pub struct Run {
     pub created_at: DateTime<Utc>,
     #[serde(default = "utc_now")]
     pub updated_at: DateTime<Utc>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub detail_blob_ref: Option<String>,
 }
 

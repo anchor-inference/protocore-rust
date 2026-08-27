@@ -87,16 +87,37 @@ impl serde_json::ser::Formatter for CanonicalFloats {
     }
 }
 
+/// Rebuild a value with every object key in sorted order.
+///
+/// The fingerprint has to agree across processes that built the same content
+/// in different orders, so the sort is done here rather than inherited from
+/// whichever map type the value happens to carry.
+fn key_sorted(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            let mut sorted = serde_json::Map::with_capacity(map.len());
+            for key in keys {
+                sorted.insert(key.clone(), key_sorted(&map[key]));
+            }
+            Value::Object(sorted)
+        }
+        Value::Array(items) => Value::Array(items.iter().map(key_sorted).collect()),
+        other => other.clone(),
+    }
+}
+
 /// Encode a JSON-compatible value in the one form every reader fingerprints.
 ///
-/// Compact separators, keys in order, non-ASCII left as UTF-8, and floats laid
+/// Compact separators, keys sorted, non-ASCII left as UTF-8, and floats laid
 /// out by [`canonical_float`] — the byte sequence the reference implementation
 /// produces with `sort_keys=True`, `separators=(",", ":")` and
 /// `ensure_ascii=False`.
 pub fn canonical_encoding(value: &Value) -> String {
     let mut buffer = Vec::new();
     let mut encoder = serde_json::Serializer::with_formatter(&mut buffer, CanonicalFloats);
-    if value.serialize(&mut encoder).is_err() {
+    if key_sorted(value).serialize(&mut encoder).is_err() {
         return String::from("null");
     }
     String::from_utf8(buffer).unwrap_or_else(|_| String::from("null"))
