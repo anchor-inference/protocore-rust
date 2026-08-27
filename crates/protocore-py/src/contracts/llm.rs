@@ -2,24 +2,277 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use pyo3::exceptions::PyAttributeError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyModule, PyType};
+use pyo3::types::{PyDict, PyList, PyModule, PyType};
 
 use protocore::contracts::llm::{
     CacheBreakpoint, LLMObservabilityContext, LLMRequest, LLMResponse, LLMResponseUsage,
     LLMStreamEvent, ProviderDelta,
 };
 
-use crate::compat::register_submodule;
+use crate::compat::{
+    dump_json, dump_value, frozen_error, json_to_py, kwargs_to_value, load_value,
+    pydantic_validation_error, py_to_value, register_submodule,
+};
+use crate::contracts::types::{message_from_py, message_to_py, tool_definition_from_py, wrap_tool_definition};
 use crate::frozen_py_model;
 
-frozen_py_model!(PyLLMObservabilityContext, "LLMObservabilityContext", "protocore.contracts.llm", LLMObservabilityContext);
-frozen_py_model!(PyLLMRequest, "LLMRequest", "protocore.contracts.llm", LLMRequest);
 frozen_py_model!(PyLLMResponseUsage, "LLMResponseUsage", "protocore.contracts.llm", LLMResponseUsage);
 frozen_py_model!(PyLLMStreamEvent, "LLMStreamEvent", "protocore.contracts.llm", LLMStreamEvent);
 frozen_py_model!(PyProviderDelta, "ProviderDelta", "protocore.contracts.llm", ProviderDelta);
 frozen_py_model!(PyLLMResponse, "LLMResponse", "protocore.contracts.llm", LLMResponse);
 frozen_py_model!(PyCacheBreakpoint, "CacheBreakpoint", "protocore.contracts.llm", CacheBreakpoint);
+
+/// Non-secret provider-call correlation metadata.
+///
+/// Written by hand rather than by the shared frozen-model helper because a
+/// caller compares one of these by value — a request's context is asserted
+/// against the context that was handed in — and because a request has to give
+/// this back as itself, not as a plain mapping.
+#[pyclass(frozen, name = "LLMObservabilityContext", module = "protocore.contracts.llm")]
+#[derive(Clone)]
+pub(crate) struct PyLLMObservabilityContext {
+    pub(crate) inner: LLMObservabilityContext,
+}
+
+#[pymethods]
+impl PyLLMObservabilityContext {
+    #[new]
+    #[pyo3(signature = (**kwargs))]
+    fn new(py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        let inner: LLMObservabilityContext = load_value(kwargs_to_value(kwargs)?)
+            .map_err(|e| pydantic_validation_error(py, "LLMObservabilityContext", &e))?;
+        Ok(Self { inner })
+    }
+
+    fn __setattr__(&self, py: Python<'_>, _name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
+        Err(frozen_error(py, "LLMObservabilityContext"))
+    }
+
+    fn __getattr__(&self, py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
+        let dump = dump_value(&self.inner)?;
+        match dump.get(name) {
+            Some(v) => json_to_py(py, v),
+            None => Err(PyAttributeError::new_err(name.to_string())),
+        }
+    }
+
+    #[pyo3(signature = (mode=None, **_kwargs))]
+    fn model_dump(
+        &self,
+        py: Python<'_>,
+        mode: Option<&str>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
+        let _ = mode;
+        json_to_py(py, &dump_value(&self.inner)?)
+    }
+
+    fn model_dump_json(&self) -> PyResult<String> {
+        dump_json(&self.inner)
+    }
+
+    #[classmethod]
+    fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
+        if let Ok(own) = obj.cast::<Self>() {
+            return Ok(own.clone().unbind());
+        }
+        let inner: LLMObservabilityContext = load_value(py_to_value(&obj)?)
+            .map_err(|e| pydantic_validation_error(cls.py(), "LLMObservabilityContext", &e))?;
+        Ok(Py::new(cls.py(), Self { inner })?)
+    }
+
+    fn __eq__(&self, other: Bound<'_, PyAny>) -> bool {
+        other
+            .cast::<Self>()
+            .map(|o| self.inner == o.get().inner)
+            .unwrap_or(false)
+    }
+
+    fn __hash__(&self) -> PyResult<isize> {
+        let payload = dump_json(&self.inner)?;
+        Ok(payload
+            .as_bytes()
+            .iter()
+            .fold(0isize, |acc, b| acc.wrapping_mul(31).wrapping_add(*b as isize)))
+    }
+}
+
+pub(crate) fn observability_from_py(
+    obj: &Bound<'_, PyAny>,
+) -> PyResult<LLMObservabilityContext> {
+    if let Ok(own) = obj.cast::<PyLLMObservabilityContext>() {
+        return Ok(own.get().inner.clone());
+    }
+    load_value(py_to_value(obj)?)
+        .map_err(|e| pydantic_validation_error(obj.py(), "LLMObservabilityContext", &e))
+}
+
+/// One inference request: a tool-using turn or a structured completion.
+///
+/// Hand-written for the same reason as the context above — the collections it
+/// carries are read back as the native conversation types, not as mappings, so
+/// a caller can estimate a prompt from a recorded request.
+#[pyclass(frozen, name = "LLMRequest", module = "protocore.contracts.llm")]
+#[derive(Clone)]
+pub(crate) struct PyLLMRequest {
+    pub(crate) inner: LLMRequest,
+}
+
+#[pymethods]
+impl PyLLMRequest {
+    #[new]
+    #[pyo3(signature = (**kwargs))]
+    fn new(py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        let inner: LLMRequest = load_value(kwargs_to_value(kwargs)?)
+            .map_err(|e| pydantic_validation_error(py, "LLMRequest", &e))?;
+        Ok(Self { inner })
+    }
+
+    #[getter]
+    fn model(&self) -> String {
+        self.inner.model.clone()
+    }
+
+    #[getter]
+    fn messages(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let items: Vec<Py<PyAny>> = self
+            .inner
+            .messages
+            .iter()
+            .map(|m| message_to_py(py, m.clone()))
+            .collect::<PyResult<_>>()?;
+        Ok(PyList::new(py, items)?.into_any().unbind())
+    }
+
+    #[getter]
+    fn tools(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let items: Vec<Py<PyAny>> = self
+            .inner
+            .tools
+            .iter()
+            .map(|t| Ok(wrap_tool_definition(py, t.clone())?.into_any()))
+            .collect::<PyResult<_>>()?;
+        Ok(PyList::new(py, items)?.into_any().unbind())
+    }
+
+    #[getter]
+    fn max_tokens(&self) -> i64 {
+        self.inner.max_tokens
+    }
+
+    #[getter]
+    fn temperature(&self) -> f64 {
+        self.inner.temperature
+    }
+
+    #[getter]
+    fn extra(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        json_to_py(py, &dump_value(&self.inner.extra)?)
+    }
+
+    #[getter]
+    fn observability(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        match self.inner.observability.as_ref() {
+            None => Ok(py.None()),
+            Some(inner) => Ok(Py::new(
+                py,
+                PyLLMObservabilityContext {
+                    inner: inner.clone(),
+                },
+            )?
+            .into_any()),
+        }
+    }
+
+    fn __setattr__(&self, py: Python<'_>, _name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
+        Err(frozen_error(py, "LLMRequest"))
+    }
+
+    #[pyo3(signature = (mode=None, **_kwargs))]
+    fn model_dump(
+        &self,
+        py: Python<'_>,
+        mode: Option<&str>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
+        let _ = mode;
+        json_to_py(py, &dump_value(&self.inner)?)
+    }
+
+    fn model_dump_json(&self) -> PyResult<String> {
+        dump_json(&self.inner)
+    }
+
+    #[classmethod]
+    fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
+        if let Ok(own) = obj.cast::<Self>() {
+            return Ok(own.clone().unbind());
+        }
+        let inner: LLMRequest = load_value(py_to_value(&obj)?)
+            .map_err(|e| pydantic_validation_error(cls.py(), "LLMRequest", &e))?;
+        Ok(Py::new(cls.py(), Self { inner })?)
+    }
+
+    fn __eq__(&self, other: Bound<'_, PyAny>) -> bool {
+        other
+            .cast::<Self>()
+            .map(|o| self.inner == o.get().inner)
+            .unwrap_or(false)
+    }
+}
+
+/// Read a request off whatever the caller passed.
+pub(crate) fn request_from_py(obj: &Bound<'_, PyAny>) -> PyResult<LLMRequest> {
+    if let Ok(own) = obj.cast::<PyLLMRequest>() {
+        return Ok(own.get().inner.clone());
+    }
+    let mut request: LLMRequest = load_value(py_to_value(obj)?)
+        .map_err(|e| pydantic_validation_error(obj.py(), "LLMRequest", &e))?;
+    // A host may hand over its own message and tool objects; take them through
+    // the same readers the native classes use rather than trusting the mapping
+    // walk to have kept their shape.
+    if let Ok(messages) = obj.getattr("messages") {
+        let mut read = Vec::new();
+        for item in messages.try_iter()? {
+            read.push(message_from_py(&item?)?);
+        }
+        request.messages = read;
+    }
+    if let Ok(tools) = obj.getattr("tools") {
+        let mut read = Vec::new();
+        for item in tools.try_iter()? {
+            read.push(tool_definition_from_py(&item?)?);
+        }
+        request.tools = read;
+    }
+    Ok(request)
+}
+
+/// Hand a request back as the native class.
+pub(crate) fn request_to_py(py: Python<'_>, request: LLMRequest) -> PyResult<Py<PyAny>> {
+    Ok(Py::new(py, PyLLMRequest { inner: request })?.into_any())
+}
+
+/// Hand a response back as the native class.
+pub(crate) fn response_to_py(py: Python<'_>, response: LLMResponse) -> PyResult<Py<PyAny>> {
+    Ok(Py::new(py, PyLLMResponse { inner: response })?.into_any())
+}
+
+/// Hand a stream event back as the native class.
+pub(crate) fn stream_event_to_py(py: Python<'_>, event: LLMStreamEvent) -> PyResult<Py<PyAny>> {
+    Ok(Py::new(py, PyLLMStreamEvent { inner: event })?.into_any())
+}
+
+/// Read a response off whatever a provider returned.
+pub(crate) fn response_from_py(obj: &Bound<'_, PyAny>) -> PyResult<LLMResponse> {
+    if let Ok(own) = obj.cast::<PyLLMResponse>() {
+        return Ok(own.get().inner.clone());
+    }
+    load_value(py_to_value(obj)?)
+        .map_err(|e| pydantic_validation_error(obj.py(), "LLMResponse", &e))
+}
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(parent, "llm", "protocore._native.contracts.llm")?;

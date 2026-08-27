@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 use crate::contracts::types::{BlockVisibility, ImageRefBlock, TextBlock};
 
 fn utc_now() -> DateTime<Utc> {
-    Utc::now()
+    crate::contracts::types::utc_now()
 }
 
 /// Render one float the way the reference encoding renders it.

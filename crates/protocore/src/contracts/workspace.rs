@@ -469,7 +469,7 @@ mod tests {
     use super::*;
 
     fn sample_unit(content: Option<Vec<u8>>) -> WorkspaceUnit {
-        let now = Utc::now();
+        let now = crate::contracts::types::utc_now();
         WorkspaceUnit {
             id: "u".into(),
             tenant_id: "t".into(),

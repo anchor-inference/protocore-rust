@@ -79,6 +79,11 @@ pub(crate) fn snapshot_from_py(obj: &Bound<'_, PyAny>) -> PyResult<RuntimeConsta
         .map_err(|e| pydantic_validation_error(obj.py(), "RuntimeConstants", &e.to_string()))
 }
 
+/// Hand a snapshot back as the native class.
+pub(crate) fn wrap_snapshot(py: Python<'_>, inner: RuntimeConstants) -> PyResult<Py<PyAny>> {
+    Ok(Py::new(py, PyRuntimeConstants { inner })?.into_any())
+}
+
 #[pymethods]
 impl PyRuntimeConstants {
     #[new]

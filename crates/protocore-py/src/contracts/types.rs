@@ -527,7 +527,7 @@ impl PyToolResultBlock {
             role: MessageRole::Assistant,
             content_blocks: vec![],
             reasoning_content: None,
-            created_at: chrono::Utc::now(),
+            created_at: protocore::contracts::types::utc_now(),
             metadata: inner.metadata.clone(),
         }
         .validate()
@@ -665,7 +665,7 @@ fn extract_role(v: &Bound<'_, PyAny>) -> PyResult<MessageRole> {
     })
 }
 
-fn block_from_py(obj: &Bound<'_, PyAny>) -> PyResult<protocore::contracts::types::ContentBlock> {
+pub(crate) fn block_from_py(obj: &Bound<'_, PyAny>) -> PyResult<protocore::contracts::types::ContentBlock> {
     use protocore::contracts::types::ContentBlock;
     if let Ok(b) = obj.cast::<PyTextBlock>() {
         return Ok(ContentBlock::Text {
@@ -814,8 +814,8 @@ impl PyMessage {
             None => Default::default(),
         };
         let created_at = match created_at {
-            Some(dt) => load_value(json_from_py(&dt)?).unwrap_or_else(|_| chrono::Utc::now()),
-            None => chrono::Utc::now(),
+            Some(dt) => load_value(json_from_py(&dt)?).unwrap_or_else(|_| protocore::contracts::types::utc_now()),
+            None => protocore::contracts::types::utc_now(),
         };
         let inner = Message {
             role,
@@ -1356,7 +1356,7 @@ impl PyAgentEnvelope {
         };
         let created_at = match fields.get_item("created_at")? {
             Some(v) if !v.is_none() => extract_datetime(&v)?,
-            _ => chrono::Utc::now(),
+            _ => protocore::contracts::types::utc_now(),
         };
         let metadata = match fields.get_item("metadata")? {
             Some(v) if !v.is_none() => {
@@ -1695,11 +1695,11 @@ impl PyRun {
                 status,
                 created_at: match created_at {
                     Some(dt) => extract_datetime(&dt)?,
-                    None => Utc::now(),
+                    None => protocore::contracts::types::utc_now(),
                 },
                 updated_at: match updated_at {
                     Some(dt) => extract_datetime(&dt)?,
-                    None => Utc::now(),
+                    None => protocore::contracts::types::utc_now(),
                 },
                 detail_blob_ref,
             },
@@ -1850,7 +1850,7 @@ impl PyRunState {
                 last_event_id,
                 started_at: match started_at {
                     Some(dt) => extract_datetime(&dt)?,
-                    None => Utc::now(),
+                    None => protocore::contracts::types::utc_now(),
                 },
             },
         })
@@ -1995,11 +1995,11 @@ impl PySession {
                 title: title.unwrap_or_default(),
                 created_at: match created_at {
                     Some(dt) => extract_datetime(&dt)?,
-                    None => Utc::now(),
+                    None => protocore::contracts::types::utc_now(),
                 },
                 last_message_at: match last_message_at {
                     Some(dt) => extract_datetime(&dt)?,
-                    None => Utc::now(),
+                    None => protocore::contracts::types::utc_now(),
                 },
                 metadata: match metadata {
                     Some(m) => extract_metadata(&m)?,
@@ -2092,7 +2092,7 @@ impl PyTodo {
                 },
                 created_at: match created_at {
                     Some(dt) => extract_datetime(&dt)?,
-                    None => Utc::now(),
+                    None => protocore::contracts::types::utc_now(),
                 },
             },
         })
@@ -2730,7 +2730,7 @@ impl PyBlobMetadata {
             Some(v) if !v.is_none() => extract_datetime(&v)?,
             _ => match arg(5)? {
                 Some(v) if !v.is_none() => extract_datetime(&v)?,
-                _ => Utc::now(),
+                _ => protocore::contracts::types::utc_now(),
             },
         };
         let metadata = match get_kw("metadata")? {
@@ -3500,6 +3500,40 @@ pub(crate) fn wrap_tool_definition(
     def: protocore::contracts::types::ToolDefinition,
 ) -> PyResult<Py<PyToolDefinition>> {
     Py::new(py, PyToolDefinition { inner: def })
+}
+
+/// Read a conversation message off whatever the caller passed.
+///
+/// The native class is taken as-is; anything else is validated the way
+/// `model_validate` would validate it, so a host mapping still works.
+pub(crate) fn message_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Message> {
+    if let Ok(own) = obj.cast::<PyMessage>() {
+        return Ok(own.get().inner.clone());
+    }
+    load_value(py_to_value(obj)?).map_err(|e| ve_msg(obj.py(), "Message", &e))
+}
+
+/// Hand a conversation message back as the native class.
+pub(crate) fn message_to_py(py: Python<'_>, message: Message) -> PyResult<Py<PyAny>> {
+    Ok(Py::new(py, PyMessage { inner: message })?.into_any())
+}
+
+/// Hand blob metadata back as the native class.
+pub(crate) fn wrap_blob_metadata(
+    py: Python<'_>,
+    inner: protocore::contracts::types::BlobMetadata,
+) -> PyResult<Py<PyAny>> {
+    Ok(Py::new(py, PyBlobMetadata { inner })?.into_any())
+}
+
+/// Read a tool definition off whatever the caller passed.
+pub(crate) fn tool_definition_from_py(
+    obj: &Bound<'_, PyAny>,
+) -> PyResult<protocore::contracts::types::ToolDefinition> {
+    if let Ok(own) = obj.cast::<PyToolDefinition>() {
+        return Ok(own.get().inner.clone());
+    }
+    load_value(py_to_value(obj)?).map_err(|e| ve_msg(obj.py(), "ToolDefinition", &e))
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {

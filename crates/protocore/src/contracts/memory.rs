@@ -419,7 +419,7 @@ mod tests {
 
     #[test]
     fn memory_record_rejects_salience_out_of_range() {
-        let now = Utc::now();
+        let now = crate::contracts::types::utc_now();
         let mut rec = MemoryRecord {
             id: "m1".into(),
             tenant_id: "t".into(),
@@ -451,7 +451,7 @@ mod tests {
 
     #[test]
     fn memory_record_json_round_trip() {
-        let now = Utc::now();
+        let now = crate::contracts::types::utc_now();
         let rec = MemoryRecord {
             id: "m1".into(),
             tenant_id: "t".into(),

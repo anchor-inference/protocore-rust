@@ -136,7 +136,7 @@ fn true_default() -> bool {
     true
 }
 fn utc_now() -> DateTime<Utc> {
-    Utc::now()
+    crate::contracts::types::utc_now()
 }
 
 /// The result of independently verifying a declared deliverable.

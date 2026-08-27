@@ -311,6 +311,14 @@ impl PySkillFileRef {
     }
 }
 
+/// Read a skill bundle off whatever the caller passed.
+pub(crate) fn skill_bundle_from_py(obj: &Bound<'_, PyAny>) -> PyResult<SkillBundle> {
+    if let Ok(own) = obj.cast::<PySkillBundle>() {
+        return Ok(own.borrow().inner.clone());
+    }
+    load_value(py_to_value(obj)?).map_err(|e| ve(obj.py(), "SkillBundle", e))
+}
+
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = crate::compat::register_submodule(parent, "skills", "protocore._native.contracts.skills")?;
     m.add("SKILL_ENTRY_PATH", SKILL_ENTRY_PATH)?;

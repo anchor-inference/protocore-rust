@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SubsecRound, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -37,6 +37,18 @@ pub enum MessageRole {
     User,
     Assistant,
     Tool,
+}
+
+impl MessageRole {
+    /// The value on the wire.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::User => "user",
+            Self::Assistant => "assistant",
+            Self::Tool => "tool",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -279,8 +291,16 @@ pub struct Message {
     pub metadata: HashMap<String, Value>,
 }
 
-fn utc_now() -> DateTime<Utc> {
-    Utc::now()
+/// Read the clock at the resolution a timestamp is written at.
+///
+/// The reference implementation stamps these fields from a clock whose
+/// resolution is a microsecond, and its dump prints exactly what it stamped. A
+/// finer reading here would put extra digits in the same field, so a host
+/// byte-comparing a dump — or hashing one — would see a difference that is not
+/// there. Truncating at the source also keeps a stamp equal to itself after it
+/// has been through a Python `datetime`, which carries the same resolution.
+pub fn utc_now() -> DateTime<Utc> {
+    Utc::now().trunc_subsecs(6)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -1071,7 +1091,7 @@ mod tests {
             run_id: "run-1".into(),
             name: "text_delta".into(),
             payload,
-            created_at: Utc::now(),
+            created_at: utc_now(),
         };
         let rebuilt = Event::model_validate_json(&event.model_dump_json().unwrap()).unwrap();
         assert_eq!(rebuilt.id, "ev-1");
