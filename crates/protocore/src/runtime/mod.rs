@@ -6,6 +6,7 @@
 
 pub mod adaptive_safety_band;
 pub mod answer_narration;
+pub mod background;
 pub mod candidate_delivery;
 pub mod chain_parser;
 pub mod compact_checkpoint;
@@ -29,6 +30,7 @@ pub mod permission_widen;
 pub mod prompt_caching;
 pub mod query;
 pub mod query_engine;
+pub mod read_dedup_cache;
 pub mod result_eviction;
 pub mod rules_activation;
 pub mod run_tool_preconditions;

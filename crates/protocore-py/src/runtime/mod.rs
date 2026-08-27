@@ -6,6 +6,7 @@
 
 pub mod adaptive_safety_band;
 pub mod answer_narration;
+pub mod background;
 pub mod candidate_delivery;
 pub mod chain_parser;
 pub mod compact_checkpoint;
@@ -30,6 +31,7 @@ pub mod permission_widen;
 pub mod prompt_caching;
 pub mod query;
 pub mod query_engine;
+pub mod read_dedup_cache;
 pub mod result_eviction;
 pub mod rules_activation;
 pub mod run_tool_preconditions;
@@ -61,6 +63,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = crate::compat::register_submodule(parent, "runtime", "protocore._native.runtime")?;
     adaptive_safety_band::register(&m)?;
     answer_narration::register(&m)?;
+    background::register(&m)?;
     candidate_delivery::register(&m)?;
     chain_parser::register(&m)?;
     compact_checkpoint::register(&m)?;
@@ -85,6 +88,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     prompt_caching::register(&m)?;
     query::register(&m)?;
     query_engine::register(&m)?;
+    read_dedup_cache::register(&m)?;
     result_eviction::register(&m)?;
     rules_activation::register(&m)?;
     run_tool_preconditions::register(&m)?;
