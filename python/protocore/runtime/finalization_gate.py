@@ -28,6 +28,7 @@ from protocore._native.runtime.finalization_gate import (
     decide_finalization,
     verify_declared_deliverables,
 )
+from protocore.contracts.attempt_ledger import LedgerOutcome
 
 logger = logging.getLogger(__name__)
 

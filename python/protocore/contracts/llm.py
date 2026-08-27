@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Sequence
 from enum import StrEnum
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, runtime_checkable
 
 from protocore._native.contracts.llm import (
     CacheBreakpoint,
@@ -17,6 +17,7 @@ from protocore._native.contracts.llm import (
     LLMStreamEvent,
     ProviderDelta,
 )
+from protocore.contracts.types import Message, StopReason, ToolDefinition
 
 
 class ProviderDeltaKind(StrEnum):

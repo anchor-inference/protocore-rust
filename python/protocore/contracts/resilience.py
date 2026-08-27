@@ -4,6 +4,7 @@
 """Resilience contract — native data types, Python Protocol + errors."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from enum import StrEnum
 from typing import Any, Protocol, runtime_checkable
 

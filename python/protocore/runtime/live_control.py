@@ -8,7 +8,7 @@ runtime objects an extension type can carry.
 """
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from protocore._native.runtime.live_control import (
     QueuedPrompt,

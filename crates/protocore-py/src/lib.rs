@@ -35,6 +35,9 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     safety::register(m)?;
     tests_support::register(m)?;
     tools::register(m)?;
+    // Last, so that every type the modules above published is standing when it
+    // is told what its class states about itself.
+    model_meta::declare_annotations(m)?;
     Ok(())
 }
 

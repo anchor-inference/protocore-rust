@@ -4,6 +4,8 @@
 """Terminal-answer validation — native."""
 from __future__ import annotations
 
+from typing import Any
+
 from protocore._native.contracts.terminal_answer_validation import (
     ALL_RULE_KINDS,
     RULE_KIND_NO_DIRECTORY_REFS,

@@ -286,3 +286,33 @@
   nothing about a selection stated over the whole model, is told nothing rather
   than `False` about a naming nobody asked for, and has a model it answers with
   written out as a mapping in python mode.
+
+### A type that states its shape
+
+- Every class the wheel publishes now carries the annotations its class body
+  states — 1,256 of them across 154 classes, `RuntimeConstants`'s 524 included —
+  spelled the way the declaring module spells them and in the order it writes
+  them. A caller can read a class rather than a value of one: `get_type_hints`
+  reads `__annotations__`, a framework deciding how to build a request body
+  reads it, and so does anything walking a declared shape. An extension type has
+  no class body for the interpreter to build them out of, so they are read off
+  the declarations by `export/scripts/gen_model_meta.py`, carried in the model
+  catalog beside the fields and the schemas, and written onto each type when the
+  extension is imported.
+- That generator gained a `--check` mode which fails when the catalog and the
+  tree disagree, so the declarations cannot quietly become a second, hand-held
+  copy of themselves.
+- Every module in the tree begins `from __future__ import annotations`, so an
+  annotation is text, and a reader resolves that text in the namespace of the
+  module that declares the class. The facade modules now bind the names their
+  annotations are written in, the way the modules the declarations were read
+  from bind them, and `typing.get_type_hints` answers on the wheel what it
+  answers on the reference — class for class, over every class in the tree.
+- `check_surface.py` asks all three questions: whether the annotation is
+  carried, whether it is carried as the class states it, and whether every name
+  it is written in is bound where a reader will look for it.
+- One reading still differs, and it is not about what is carried.
+  `BackgroundPool` annotates a field `list[BackgroundTask]` and also publishes a
+  member named `list`, which is what the name resolves to; both implementations
+  refuse to subscript it, and the refusal names a `function` on the reference
+  and a `method_descriptor` here, because that is what a compiled method is.

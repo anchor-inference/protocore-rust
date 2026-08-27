@@ -14,7 +14,7 @@ from protocore._native.contracts.tools import (
     ToolContext,
 )
 from protocore.contracts.types import ToolDefinition, ToolResult
-from protocore.contracts.verification import EvidenceProducerBinding
+from protocore.contracts.verification import EvidenceProducerBinding, RunTreeOrigin
 
 
 class ToolError(Exception):

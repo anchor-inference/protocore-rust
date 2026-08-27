@@ -20,12 +20,12 @@ use std::ffi::CString;
 use std::sync::OnceLock;
 
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyFrozenSet, PyList, PySet, PyTuple};
+use pyo3::types::{PyDict, PyFrozenSet, PyList, PyModule, PySet, PyTuple, PyType};
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::compat::{dump_value, json_from_py, json_to_py, pydantic_validation_error};
-use crate::model_catalog::{ENUMS, MODELS, MODULES};
+use crate::model_catalog::{ANNOTATIONS, ENUMS, MODELS, MODULES};
 
 /// One field a model declares.
 pub(crate) struct FieldSpec {
@@ -56,6 +56,73 @@ pub(crate) struct ModelSpec {
 pub(crate) struct EnumSpec {
     pub name: &'static str,
     pub definition: &'static str,
+}
+
+/// What one class states about itself, in the order its body states it.
+pub(crate) struct ClassAnnotations {
+    /// The module that declares the class, which is where a reader resolves
+    /// the annotations written in it.
+    pub module: &'static str,
+    pub name: &'static str,
+    /// Each name and the text it is annotated with, as the module wrote it.
+    pub entries: &'static [(&'static str, &'static str)],
+}
+
+/// Give every extension type the annotations its class states.
+///
+/// A class states its shape in its annotations, and a caller reads that back
+/// without holding an instance: `typing.get_type_hints` does, a framework
+/// deciding how to build a request body does, and so does anything walking a
+/// declared shape. A class written in Python carries them because the
+/// interpreter builds them out of the class body. An extension type has no
+/// class body to build them from, so they are carried in the catalog and
+/// written onto the type here, in the order and the spelling the declaring
+/// module wrote them.
+pub(crate) fn declare_annotations(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    let py = module.py();
+    declare_within(module)?;
+    let modules = py.import("sys")?.getattr("modules")?;
+    for (name, published) in modules.cast::<PyDict>()?.iter() {
+        let Ok(dotted) = name.extract::<String>() else {
+            continue;
+        };
+        if !dotted.starts_with("protocore._native") {
+            continue;
+        }
+        if let Ok(inner) = published.cast::<PyModule>() {
+            declare_within(inner)?;
+        }
+    }
+    Ok(())
+}
+
+/// Annotate every class one module publishes that the catalog declares.
+fn declare_within(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    let py = module.py();
+    let published = module.dict();
+    for (_, value) in published.iter() {
+        let Ok(class) = value.cast::<PyType>() else {
+            continue;
+        };
+        let Ok(owner) = class.getattr("__module__").and_then(|v| v.extract::<String>()) else {
+            continue;
+        };
+        let Ok(name) = class.getattr("__name__").and_then(|v| v.extract::<String>()) else {
+            continue;
+        };
+        let Some(stated) = ANNOTATIONS
+            .iter()
+            .find(|spec| spec.module == owner && spec.name == name)
+        else {
+            continue;
+        };
+        let annotations = PyDict::new(py);
+        for (field, annotation) in stated.entries {
+            annotations.set_item(field, annotation)?;
+        }
+        class.setattr("__annotations__", annotations)?;
+    }
+    Ok(())
 }
 
 fn model(name: &str) -> Option<&'static ModelSpec> {

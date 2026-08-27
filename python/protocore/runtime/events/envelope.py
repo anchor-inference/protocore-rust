@@ -9,6 +9,8 @@ converts to an :class:`~protocore.contracts.types.Event` before emitting it.
 """
 from __future__ import annotations
 
+from typing import Any
+
 from protocore._native.runtime.events.envelope import TurnEvent, _utcnow_ms
 from protocore.runtime.events.types import EventType
 

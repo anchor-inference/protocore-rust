@@ -4,7 +4,9 @@
 """Native conversation types (Rust via PyO3)."""
 from __future__ import annotations
 
+from datetime import datetime
 from enum import StrEnum
+from typing import Any, Literal
 
 from pydantic_core import core_schema
 

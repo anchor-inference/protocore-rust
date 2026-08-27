@@ -10,7 +10,9 @@ from protocore._native.runtime.context.manager import (
     detect_active_language,
     estimate_history_tokens,
 )
+from protocore.contracts.types import Message, ToolDefinition
 from protocore.logging_utils import get_logger
+from protocore.runtime.context.budgets import TokenBudgets
 
 # The module's own logger. Everything here logs natively; this is the same
 # logger under the same name, for a caller that reaches for it to raise or

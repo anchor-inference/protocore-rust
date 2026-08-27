@@ -31,6 +31,7 @@ from protocore._native.runtime.background import (
     refuse_notify_when_disabled,
     running_count,
 )
+from protocore.contracts.runtime_constants import RuntimeConstants
 
 BackgroundStatus = Literal[
     "queued",

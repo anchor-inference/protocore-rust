@@ -4,6 +4,8 @@
 """Persistent, structured cross-run session memory — native."""
 from __future__ import annotations
 
+from typing import Any
+
 from protocore._native.runtime.context.session_memory import (
     _arg_by_keys,
     _cap_running_summary,

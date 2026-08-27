@@ -87,6 +87,8 @@ from protocore._native.runtime.tool_dispatch import (
     clear_run_scoped_helpers,
     consume_sandbox_down_injection_signal,
 )
+from protocore.contracts.types import ToolCall
+from protocore.contracts.verification import EvidenceProducerBinding, EvidenceRecord
 from protocore.runtime.tool_permission import (
     ToolPermissionDecision,
     ToolPermissionOutcome,

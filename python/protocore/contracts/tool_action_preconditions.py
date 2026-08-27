@@ -4,6 +4,8 @@
 """Tool-action preconditions — native."""
 from __future__ import annotations
 
+from typing import Any
+
 from protocore._native.contracts.tool_action_preconditions import (
     ALL_PREDICATE_KINDS,
     PREDICATE_KIND_ARGS_MATCH,

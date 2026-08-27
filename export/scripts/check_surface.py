@@ -25,7 +25,12 @@ Checks, per upstream module:
 * every class upstream writes in Python can be subclassed on the wheel, and a
   subclass of a frozen model still refuses assignment the way its base does —
   an extension type is not a base and holds no ``__dict__`` unless it says so,
-  so neither follows from the class merely existing.
+  so neither follows from the class merely existing;
+* every class carries the annotations its class body states, spelled the way the
+  declaring module spells them, and every name one of them is written in is
+  bound in the module a reader resolves it in — ``typing.get_type_hints`` reads
+  an annotation in the namespace of the module that declares the class, so a
+  name missing there turns a readable declaration into a ``NameError``.
 
 Exit code is non-zero when anything is missing, so this can gate a build.
 """
@@ -33,6 +38,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import builtins
 import importlib
 import json
 import sys
@@ -41,6 +47,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_UPSTREAM = REPO_ROOT.parent / "protocore-community"
+
+BUILTIN_NAMES = set(dir(builtins))
 
 # Names deliberately absent from the wheel, with the reason. Keep this short and
 # specific: an entry here is a promise that the behaviour lives somewhere else.
@@ -123,6 +131,62 @@ def _class_members(node: ast.ClassDef) -> list[tuple[str, str]]:
                 kind = "method"
             members.append((stmt.name, kind))
     return members
+
+
+def _stated_annotations(node: ast.ClassDef) -> dict[str, str]:
+    """What the class body states about itself, name by annotation.
+
+    Every module in the tree begins ``from __future__ import annotations``, so
+    the annotation a caller reads back off the reference is the text of the
+    expression, rendered the way ``ast.unparse`` renders it.
+    """
+    return {
+        stmt.target.id: ast.unparse(stmt.annotation)
+        for stmt in node.body
+        if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name)
+    }
+
+
+def _annotation_names(node: ast.ClassDef) -> set[str]:
+    """Every name the class's annotations are written in."""
+    names: set[str] = set()
+    for stmt in node.body:
+        if not (isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name)):
+            continue
+        for inner in ast.walk(stmt.annotation):
+            if isinstance(inner, ast.Name):
+                names.add(inner.id)
+    return names - BUILTIN_NAMES
+
+
+def _bound_on_import(body: list[ast.stmt]) -> set[str]:
+    """Every name a module binds by being imported.
+
+    A name bound only under ``if TYPE_CHECKING`` is not one: the reference
+    cannot resolve an annotation written in it either, and a caller reading that
+    annotation is refused by both. So this is the set the wheel has to match,
+    rather than every name the source mentions.
+    """
+    bound: set[str] = set()
+    for stmt in body:
+        if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+            for alias in stmt.names:
+                bound.add(alias.asname or alias.name.split(".")[0])
+        elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bound.add(stmt.name)
+        elif isinstance(stmt, ast.Assign):
+            bound.update(t.id for t in stmt.targets if isinstance(t, ast.Name))
+        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+            bound.add(stmt.target.id)
+        elif isinstance(stmt, ast.If):
+            if ast.unparse(stmt.test).endswith("TYPE_CHECKING"):
+                continue
+            bound |= _bound_on_import(stmt.body)
+            bound |= _bound_on_import(stmt.orelse)
+        elif isinstance(stmt, ast.Try):
+            for branch in (stmt.body, stmt.orelse, stmt.finalbody):
+                bound |= _bound_on_import(branch)
+    return bound
 
 
 def _enum_member_names(node: ast.ClassDef) -> list[str]:
@@ -453,6 +517,10 @@ def main() -> int:
                     problems.append(f"{qual}.{member} missing; the drop-in promises it")
             problems.extend(_check_model_instance(qual, cls, node, wheel_mod))
 
+        # Every name the module binds by being imported, which is what a
+        # reader has to hand when it resolves an annotation written in it.
+        resolvable = _bound_on_import(tree.body) - BUILTIN_NAMES
+
         # Classes upstream declares that are not models still publish a surface:
         # methods, and the attributes their constructor assigns.
         for node in tree.body:
@@ -469,16 +537,30 @@ def main() -> int:
                     problems.append(f"{qual}.{member} ({kind}) missing from the wheel")
             # A class states its shape in its annotations, and callers read it
             # back with typing.get_type_hints or by walking __annotations__.
-            declared = {
-                stmt.target.id
-                for stmt in node.body
-                if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name)
-            }
-            carried = set(getattr(cls, "__annotations__", {}) or {})
-            for name in sorted(declared - carried):
+            stated = _stated_annotations(node)
+            carried = getattr(cls, "__annotations__", {}) or {}
+            for name, annotation in stated.items():
                 if f"{qual}.{name}" in ALLOWED_ABSENT:
                     continue
-                problems.append(f"{qual}.{name} missing from the type's __annotations__")
+                if name not in carried:
+                    problems.append(f"{qual}.{name} missing from the type's __annotations__")
+                elif carried[name] != annotation:
+                    problems.append(
+                        f"{qual}.{name} is carried as {carried[name]!r}, "
+                        f"the class states {annotation!r}"
+                    )
+            # An annotation is text, and a reader resolves it in the namespace
+            # of the module that declares the class. A name the reference binds
+            # there has to be bound here too, or the same read is a NameError.
+            for name in sorted(_annotation_names(node) & resolvable):
+                if f"{modname}.{name}" in ALLOWED_ABSENT:
+                    continue
+                if not hasattr(wheel_mod, name):
+                    problems.append(
+                        f"{qual} is annotated with {name!r}, which {modname} does "
+                        "not bind; an annotation is resolved in the module that "
+                        "declares the class"
+                    )
 
             wanted = _init_attributes(node)
             if wanted:

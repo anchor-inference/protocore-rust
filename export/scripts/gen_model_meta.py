@@ -17,11 +17,19 @@ optional written as a two-branch union, a constraint as its JSON-Schema bound.
 ``export/analysis/model_api_matrix.py`` run under both interpreters is what
 proves the derivation right.
 
-    python3 export/scripts/gen_model_meta.py --write
+A class answers a third question with no instance in hand and no field access
+at all: what it states about itself. ``typing.get_type_hints``, a framework
+deciding how to build a request body, and anything walking a declared shape all
+read ``__annotations__`` off the type. That, too, is settled by the class body,
+so every class in the tree — model or not, ``RuntimeConstants`` included — has
+its annotations read from there and carried through with the rest.
 
-``RuntimeConstants`` is left out: its 524 fields come from
-``export/generated/runtime_constants_catalog.json`` and are already generated
-into the crate, so it answers from there instead.
+    python3 export/scripts/gen_model_meta.py --write
+    python3 export/scripts/gen_model_meta.py --check
+
+``RuntimeConstants``'s fields are left out of the model catalog: its 524 of them
+come from ``export/generated/runtime_constants_catalog.json`` and are already
+generated into the crate, so it answers from there instead.
 """
 from __future__ import annotations
 
@@ -60,6 +68,13 @@ ENUMS: dict[str, dict] = {}
 ALIASES: dict[str, str] = {}
 CONSTANTS: dict[str, object] = {}
 
+# (module, class) -> the annotations the class body states, in the order it
+# states them. Every class is in here, model or not: a caller asking what a
+# class declares reads ``__annotations__`` off the type itself, and a type that
+# answers every attribute while carrying none of them is not the same class to
+# such a caller.
+ANNOTATIONS: dict[tuple[str, str], list[tuple[str, str]]] = {}
+
 CONSTRAINT_KEYS = ("gt", "ge", "lt", "le", "multiple_of", "min_length", "max_length", "pattern")
 
 
@@ -85,6 +100,9 @@ def collect() -> None:
         _collect_constants(tree)
         for node in tree.body:
             if isinstance(node, ast.ClassDef):
+                stated = class_annotations(node)
+                if stated:
+                    ANNOTATIONS[(modname, node.name)] = stated
                 bases = [ast.unparse(b) for b in node.bases]
                 if any(b.endswith("BaseModel") for b in bases):
                     MODELS[node.name] = model_decl(modname, node)
@@ -123,6 +141,22 @@ def _collect_constants(tree: ast.Module) -> None:
             for target in targets:
                 if isinstance(target, ast.Name):
                     record(target.id, node.value)
+
+
+def class_annotations(node: ast.ClassDef) -> list[tuple[str, str]]:
+    """What the class body states about itself, name by name, in order.
+
+    Every module in the tree begins ``from __future__ import annotations``, so
+    the reference's ``__annotations__`` holds the text of each annotation rather
+    than the type — and the text is the compiler's rendering of the very
+    expression read here, which is what ``ast.unparse`` produces. So this is the
+    same string a caller reads back off the reference, not a description of it.
+    """
+    return [
+        (stmt.target.id, ast.unparse(stmt.annotation))
+        for stmt in node.body
+        if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name)
+    ]
 
 
 def enum_decl(modname: str, node: ast.ClassDef) -> dict:
@@ -529,7 +563,12 @@ def rust_opt_str(text: str | None) -> str:
 def render() -> str:
     names = sorted(n for n in MODELS if n not in SKIP_MODELS)
     enum_names = sorted(ENUMS)
-    lines = [MPL_RS, "", "use crate::model_meta::{EnumSpec, FieldSpec, ModelSpec};", ""]
+    lines = [
+        MPL_RS,
+        "",
+        "use crate::model_meta::{ClassAnnotations, EnumSpec, FieldSpec, ModelSpec};",
+        "",
+    ]
     lines.append("/// What every contract model declares, read off the module that declares it.")
     lines.append(f"pub(crate) static MODELS: [ModelSpec; {len(names)}] = [")
     for name in names:
@@ -573,6 +612,22 @@ def render() -> str:
         lines.append(f"    {rust_str(module_name)},")
     lines.append("];")
     lines.append("")
+    lines.append("/// What every class states about itself, read off the class body that")
+    lines.append("/// states it: each name in the order it is written, annotated with the")
+    lines.append("/// text the declaring module wrote.")
+    lines.append(f"pub(crate) static ANNOTATIONS: [ClassAnnotations; {len(ANNOTATIONS)}] = [")
+    for key in sorted(ANNOTATIONS):
+        module_name, class_name = key
+        lines.append("    ClassAnnotations {")
+        lines.append(f"        module: {rust_str(module_name)},")
+        lines.append(f"        name: {rust_str(class_name)},")
+        lines.append("        entries: &[")
+        for field_name, annotation in ANNOTATIONS[key]:
+            lines.append(f"            ({rust_str(field_name)}, {rust_str(annotation)}),")
+        lines.append("        ],")
+        lines.append("    },")
+    lines.append("];")
+    lines.append("")
     lines.append("/// The enumerations those models name, as a schema states them.")
     lines.append(f"pub(crate) static ENUMS: [EnumSpec; {len(enum_names)}] = [")
     for name in enum_names:
@@ -588,16 +643,50 @@ def render() -> str:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--write", action="store_true")
+    parser.add_argument("--check", action="store_true",
+                        help="fail when the catalog in the crate and the tree "
+                             "it is read from no longer say the same thing")
     args = parser.parse_args(argv)
     collect()
     text = render()
+    if args.check:
+        return check(text)
     if args.write:
         RUST_OUT.write_text(text, encoding="utf-8")
         print(f"wrote {RUST_OUT} ({len(MODELS) - len(SKIP_MODELS)} models, "
-              f"{len(ENUMS)} enumerations)", file=sys.stderr)
+              f"{len(ENUMS)} enumerations, {len(ANNOTATIONS)} annotated classes)",
+              file=sys.stderr)
     else:
         sys.stdout.write(text)
     return 0
+
+
+def check(text: str) -> int:
+    """Whether the catalog in the crate still says what the tree says.
+
+    The catalog is the declarations of the upstream modules, carried where an
+    extension type can read them. A catalog that has drifted from the tree is a
+    second, hand-held copy of those declarations, which is the thing this export
+    exists to prevent — so a build stops on it.
+    """
+    current = RUST_OUT.read_text(encoding="utf-8") if RUST_OUT.exists() else ""
+    if current == text:
+        print(f"{RUST_OUT.name} says what the tree declares "
+              f"({len(MODELS) - len(SKIP_MODELS)} models, {len(ENUMS)} enumerations, "
+              f"{len(ANNOTATIONS)} annotated classes)", file=sys.stderr)
+        return 0
+    was = current.splitlines()
+    now = text.splitlines()
+    for index, (before, after) in enumerate(zip(was, now), start=1):
+        if before != after:
+            print(f"FAIL  {RUST_OUT.name}:{index} reads {before!r}, "
+                  f"the tree declares {after!r}", file=sys.stderr)
+            break
+    else:
+        print(f"FAIL  {RUST_OUT.name} has {len(was)} lines, "
+              f"the tree declares {len(now)}", file=sys.stderr)
+    print("run: python3 export/scripts/gen_model_meta.py --write", file=sys.stderr)
+    return 1
 
 
 if __name__ == "__main__":

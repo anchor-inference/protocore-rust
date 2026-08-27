@@ -34,6 +34,7 @@ from protocore._native.runtime.tool_permission import (
     WorkspacePathPolicy,
 )
 from protocore.contracts.tools import Tool, ToolContext
+from protocore.safety.shell import DefaultShellSafetyPolicy
 
 # Which side effect each tool the runtime ships has, read from the same table
 # the gate classifies with.

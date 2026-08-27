@@ -19,8 +19,8 @@ engine, so the native class keeps exactly one way of reaching them.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
-from typing import TYPE_CHECKING, Any
+from collections.abc import AsyncIterator, Callable
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from dataclasses import FrozenInstanceError
 
@@ -32,6 +32,11 @@ from protocore._native.runtime.query_engine import (
 from protocore._native.runtime.query_engine import (
     QueryEngineConfig as _NativeQueryEngineConfig,
 )
+from protocore.contracts.observability import CacheObserverProtocol
+from protocore.contracts.runtime_constants import RuntimeConstants
+from protocore.contracts.tool_registry import ToolVisibilityPolicy
+from protocore.contracts.types import ToolCall, ToolPrecondition
+from protocore.contracts.verification import VerificationDelivery
 
 
 class QueryEngineConfig(_NativeQueryEngineConfig):
@@ -51,6 +56,15 @@ class QueryEngineConfig(_NativeQueryEngineConfig):
     """
 
     __slots__ = ()
+
+    # The fields are the base's, and a caller asking what this class states
+    # gets the same answer either way — so the declaration is taken from where
+    # it already is rather than written out a second time here, where the two
+    # copies could drift apart. A class states its shape in its own
+    # ``__annotations__``: the interpreter builds one out of a class body and
+    # does not look past it to a base, so a subclass that states nothing is
+    # read as stating nothing.
+    __annotations__ = dict(_NativeQueryEngineConfig.__annotations__)
 
     def __setattr__(self, name: str, value: object) -> None:
         raise FrozenInstanceError(f"cannot assign to field {name!r}")

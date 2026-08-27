@@ -10,6 +10,7 @@ from protocore._native.runtime.candidate_delivery import (
     CandidateDeliveryGate,
     held_candidate_event_types as _held_candidate_event_types,
 )
+from protocore.contracts.verification import VerificationDelivery
 from protocore.runtime.events import EventType
 
 _HELD_CANDIDATE_EVENT_TYPES: Final[frozenset[EventType]] = _held_candidate_event_types()

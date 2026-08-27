@@ -4,6 +4,8 @@
 """Low-cardinality span names; high-cardinality ids stay attributes — native."""
 from __future__ import annotations
 
+from typing import Any
+
 from protocore._native.runtime.telemetry import (
     SPAN_NAMES,
     Span,
