@@ -360,10 +360,11 @@ several are reachable from a test.
   in Rust before the Python class body exists.
 - A copy of a model built as a class written in Python is a value of the class
   the reference declares, not of the class it was built as: `copy.copy`,
-  `model_copy` and `model_validate` all hand back the base. A subclass that
-  respells a field therefore serialises the way its base does once it has been
-  copied, and two models of the same content compare equal here where pydantic
-  compares the classes too and says they are not.
+  `model_copy` and `model_validate` of anything but the instance itself all hand
+  back the base. A subclass that respells a field therefore serialises the way
+  its base does once it has been copied, and two models of the same content
+  compare equal here where pydantic compares the classes too and says they are
+  not.
 - A module's `__all__` names every name the module declares, where the
   reference's own `__all__` names a subset of them. `from protocore.contracts.types
   import *` therefore binds names the reference's star-import leaves out; importing
