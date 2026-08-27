@@ -34,7 +34,7 @@ use crate::contracts::verification::{
     candidate_bundle_from_py, delivery_from_py, evidence_record_from_py, lifecycle_from_py,
     producer_binding_from_py, wrap_candidate_released_projection, wrap_delivery, wrap_lifecycle,
 };
-use crate::coroutine::Settled;
+use crate::coroutine::{NativeCoroutine, Settled};
 use crate::runtime::candidate_delivery::PyCandidateDeliveryGate;
 use crate::runtime::deadline_clock::field_from_py;
 use crate::runtime::events::envelope::{turn_event_from_py, turn_event_to_py};
@@ -2304,10 +2304,51 @@ impl PyQueryEngine {
     /// The call lives on the engine so a test double can intercept it through
     /// the in-memory stream. A real host writes the snapshot to its own hot
     /// store.
+    ///
+    /// The dump itself is handed to a worker thread. It serialises the WHOLE
+    /// conversation and it runs at many turn and tool boundaries; on one event
+    /// loop shared by several runs, that stretch of pure work starves a
+    /// neighbour run's pending socket read and shows up as a stall that is not
+    /// one. The wait blocks this run's own coroutine, so nothing can mutate the
+    /// state while it is being read.
     fn _persist_snapshot(slf: Bound<'_, Self>) -> PyResult<Py<PyAny>> {
         let py = slf.py();
-        let helper = py.import(FACADE)?.getattr("_persist_snapshot")?;
-        Ok(helper.call1((slf,))?.unbind())
+        let engine = slf.clone().unbind();
+        let shared = crate::coroutine::shared();
+        let driven_shared = shared.clone();
+        let driven = async move {
+            let offloaded = Python::attach(|py| -> PyResult<Py<PyAny>> {
+                let taking = engine.bind(py).getattr("snapshot")?;
+                Ok(py
+                    .import("asyncio")?
+                    .getattr("to_thread")?
+                    .call1((taking,))?
+                    .unbind())
+            })?;
+            let snapshot = crate::coroutine::await_py(&driven_shared, offloaded).await?;
+            let emitting = Python::attach(|py| -> PyResult<Py<PyAny>> {
+                let bound = engine.bind(py);
+                let config = bound.getattr("config")?;
+                let payload = PyDict::new(py);
+                payload.set_item("tenant_id", config.getattr("tenant_id")?)?;
+                payload.set_item("snapshot", snapshot)?;
+                let kwargs = PyDict::new(py);
+                kwargs.set_item("run_id", config.getattr("run_id")?)?;
+                kwargs.set_item("name", "state_snapshot")?;
+                kwargs.set_item("payload", payload)?;
+                let event = py
+                    .import("protocore.contracts.types")?
+                    .getattr("Event")?
+                    .call((), Some(&kwargs))?;
+                Ok(bound
+                    .getattr("events")?
+                    .call_method1("emit", (event,))?
+                    .unbind())
+            })?;
+            crate::coroutine::await_py(&driven_shared, emitting).await?;
+            Python::attach(|py| Ok(py.None()))
+        };
+        Ok(NativeCoroutine::spawn(py, shared, driven)?.into_any())
     }
 
     // ------------------------------------------------------------------

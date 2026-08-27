@@ -38,8 +38,9 @@ How export works, and why the map matters more than a transpiler:
 | Rust | 1.98.0, edition 2024 (`rust-toolchain.toml`) |
 | Mapped files | 116 |
 | RuntimeConstants fields | 524 (catalog already extracted) |
-| Native loop | not started |
-| Drop-in wheel | not ready, do not publish |
+| Native loop | in place: contracts, runtime and the turn itself |
+| Upstream suite | 2,960 passed, 16 source-shape exceptions |
+| Drop-in wheel | substitutes; local, not published |
 
 ## Layout
 

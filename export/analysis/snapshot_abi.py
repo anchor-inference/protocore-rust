@@ -223,5 +223,60 @@ def resume() -> None:
     print(json.dumps(normalised(engine), indent=2, sort_keys=True))
 
 
+def next_turn() -> None:
+    """Resume the other side's snapshot and state what the next turn asks for.
+
+    The state agreeing is necessary and not sufficient: what a resumed run
+    actually does is send a request, and the transcript it sends is built out
+    of the state it was rehydrated with. So the turn is driven one round
+    against the in-memory provider and the request it received is written out —
+    every message, in order, with its role and its blocks. Two implementations
+    that resume the same snapshot and then ask the model something different
+    have not resumed it the same way.
+    """
+    from protocore.contracts.types import StopReason
+    from protocore.runtime.query import query
+
+    snapshot = json.load(sys.stdin)
+    snapshot["run_deadline_elapsed_seconds"] = 0.0
+    engine = build_engine()
+    asyncio.run(engine.resume_from_snapshot(snapshot))
+    # A rehydrated engine is mid-run. The realistic re-drive closes that run
+    # and re-arms, which keeps the transcript — and the transcript is what the
+    # next request is built from.
+    engine.transition_to(LoopState.COMPLETED)
+    engine.rearm()
+
+    provider = engine.llm
+    provider.queue_response(text="continuing", stop_reason=StopReason.end_turn)
+    engine.history.append(
+        Message(
+            role=MessageRole.user,
+            content_blocks=[TextBlock(text="continue")],
+            created_at=STAMP,
+        )
+    )
+
+    async def drive() -> list[str]:
+        return [event.type.value async for event in query(engine)]
+
+    events = asyncio.run(drive())
+    asked = [
+        {
+            "role": message.role.value,
+            "blocks": [block.model_dump(mode="json") for block in message.content_blocks],
+        }
+        for call in provider.calls
+        for message in call.messages
+    ]
+    print(
+        json.dumps(
+            {"events": events, "asked": asked, "state": engine.state.value},
+            indent=2,
+            sort_keys=True,
+        )
+    )
+
+
 if __name__ == "__main__":
-    {"write": write, "resume": resume}[sys.argv[1]]()
+    {"write": write, "resume": resume, "next-turn": next_turn}[sys.argv[1]]()

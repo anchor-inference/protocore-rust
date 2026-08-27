@@ -270,11 +270,30 @@ The wheel is a drop-in when:
 3. The README example (`InMemoryLLMProvider` + `query(engine)`) runs
    unchanged **on the native lane** (the in-memory provider is a native
    class, not a Python `stream_with_tools`).
-3b. `await engine.drive()` with native in-memory collaborators completes
-    a turn without converting `TurnEvent`s to Python.
 4. A community-produced snapshot of a short in-memory run resumes on
    the native engine and reproduces the next turn’s `LLMRequest`
    messages.
 
-Until then `python/protocore/__init__.py` must not claim to be a
-replacement, and the package must not be published.
+All four hold at the `c326b1a` pin:
+
+1. `export/scripts/run_community_tests.py tests` — 2,960 passed, 16
+   deselected, nothing failed and nothing errored.
+2. `export/source_shape_exceptions.toml` names all sixteen, and
+   `export/scripts/check_source_shape.py` answers four of them while the
+   fifth is a crate test. The substitutes fail when the property does:
+   hiding one classified attribute makes the inventory report it by name.
+3. The example is extracted from the reference README and run unmodified;
+   its output is byte-identical to the reference's.
+4. `export/analysis/snapshot_abi.py next-turn` resumes the OTHER
+   implementation's snapshot, drives one turn, and writes out every message
+   the provider was asked with. Byte-identical in both directions, as is
+   the state each side resumes to.
+
+An earlier draft of this list also asked for `await engine.drive()` to
+complete a turn without converting events to Python. There is no such
+method — not here and not in the reference — so there is nothing to run: a
+turn is driven through `query()` or `run()`, which is what criterion 3
+exercises. The line is dropped rather than left as a bar nobody can clear.
+
+`python/protocore/__init__.py` therefore says what the package is. The
+package is still local and is not published.

@@ -124,41 +124,29 @@ class _LiveMetadata(dict):
         return held
 
 
-async def _persist_snapshot(engine: QueryEngine) -> None:
-    """Write the snapshot through the engine's event stream.
-
-    ``snapshot()`` serialises the FULL conversation, which is a pure-CPU
-    section that runs at many turn and tool boundaries. On one event loop
-    shared by several runs, that section can starve a neighbour run's pending
-    provider socket read and produce a false stall, so it is offloaded to a
-    worker thread. The offload blocks this run's own coroutine until the thread
-    completes, so no concurrent mutation can race the dump.
-    """
-    from protocore.contracts.types import Event as DurableEvent
-
-    snapshot = await asyncio.to_thread(engine.snapshot)
-    await engine.events.emit(
-        DurableEvent(
-            run_id=engine.config.run_id,
-            name="state_snapshot",
-            payload={
-                "tenant_id": engine.config.tenant_id,
-                "snapshot": snapshot,
-            },
-        )
-    )
-
-
 async def _drive_one_turn(
     engine: QueryEngine, initial_message: Any | None = None
 ) -> AsyncIterator[TurnEvent]:
     """Drive one turn end to end, yielding the events a reader may see.
 
-    Records the task driving this run so ``stop()`` can hard-cancel an
-    in-flight await instead of only setting the cooperative flag.
+    Everything inside is native — opening the turn, driving it, projecting each
+    event through the delivery boundary, writing the snapshot. What is stated
+    here is the shape around them, and the shape is the reason.
+
+    The final snapshot is written in a ``finally``, and a caller that stops
+    iterating part way through a turn must still get it: that snapshot is what
+    a resume reads. A real asynchronous generator is finalised by the
+    interpreter — abandoning one schedules its close, the close throws in at the
+    suspended yield, and the ``finally`` runs. An object that merely implements
+    the asynchronous-iterator protocol gets none of that: nothing finalises it,
+    and its close has no yield to throw into. Stating this shape as a generator
+    is what keeps the guarantee.
+
+    It also records the task driving this run, so a stop can hard-cancel an
+    in-flight await rather than only setting the cooperative flag.
     """
     engine._open_turn(initial_message)
-    await _persist_snapshot(engine)
+    await engine._persist_snapshot()
 
     from protocore.runtime.query import _query_raw
 
@@ -169,7 +157,7 @@ async def _drive_one_turn(
                 yield projected
     finally:
         engine._current_turn_task = None
-        await _persist_snapshot(engine)
+        await engine._persist_snapshot()
 
 
 __all__ = [
