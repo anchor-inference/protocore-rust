@@ -41,7 +41,8 @@ use protocore::contracts::tools::{
     SUBAGENT_TREE_PERMIT_METADATA_KEY,
 };
 use protocore::runtime::tool_dispatch::{
-    DISPATCH_STRUCTURED_ERROR_METADATA_KEY, HELPER_SUBAGENT_TREE_BUDGET_KEY,
+    DISPATCH_POST_TOOL_OUTPUT_MODIFIED_METADATA_KEY, DISPATCH_REPLAY_ERROR_KIND_METADATA_KEY,
+    DISPATCH_REPLAY_ERROR_MESSAGE_METADATA_KEY, DISPATCH_STRUCTURED_ERROR_METADATA_KEY, HELPER_SUBAGENT_TREE_BUDGET_KEY,
     HELPER_SUBAGENT_TREE_PERMIT_KEY, STRUCTURED_ERROR_FINALIZATION_RECOMMENDED_KEY,
     STRUCTURED_ERROR_REASON_KEY,
 };
@@ -8121,6 +8122,1193 @@ fn resume_approved_tool(
     Ok(NativeAsyncGenerator::spawn(py, shared, driven)?.into_any())
 }
 
+/// Re-apply one call's state transitions in transcript order.
+///
+/// A parallel round executes its calls in whatever order they finish, then
+/// puts the helper bag back where it was and walks the results again in the
+/// order the model asked for them. This is one step of that walk, and it
+/// delegates to the same dispatcher entry points the serial path runs, so the
+/// cap and satisfaction rules stay defined in one place.
+///
+/// Returns the transcript-correct outcome, which is not always the one the
+/// gather produced: when concurrent calls hit an error cap in completion
+/// order, the replay can surface a different error for this call. The caller
+/// has to use what comes back for both the envelope text and the transcript.
+#[pyfunction]
+#[pyo3(name = "_replay_dispatcher_helper_state")]
+fn replay_dispatcher_helper_state(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    tool_call: Bound<'_, PyAny>,
+    outcome: Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
+    if outcome.is_none() || outcome.getattr("approval_required")?.is_truthy()? {
+        return Ok(outcome.unbind());
+    }
+    // A gathered call defers admitting its evidence so the ledger follows the
+    // order the model asked in rather than the order the tools finished. This
+    // is the replay's first transition: a refused admission becomes an
+    // ordinary failure before any error streak, dependency, transcript,
+    // envelope or snapshot can read it as a success.
+    let outcome = ingest_tool_evidence(py, engine.clone(), outcome)?;
+    let outcome = outcome.bind(py).clone();
+    let helpers = engine.getattr("_helpers").ok();
+    let Some(helpers) = helpers else {
+        return Ok(outcome.unbind());
+    };
+    if !helpers.is_instance_of::<PyDict>() {
+        return Ok(outcome.unbind());
+    }
+    let dispatch = py.import("protocore.runtime.tool_dispatch")?;
+    let dispatcher = dispatch.getattr("ToolDispatcher")?;
+    let config = cfg(&engine)?;
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("tenant_id", config.getattr("tenant_id")?)?;
+    kwargs.set_item("account_id", config.getattr("account_id")?)?;
+    kwargs.set_item("run_id", config.getattr("run_id")?)?;
+    kwargs.set_item("session_id", config.getattr("session_id")?)?;
+    kwargs.set_item(
+        "evidence_origin",
+        engine.call_method0("_engine_evidence_origin")?,
+    )?;
+    kwargs.set_item("metadata", build_replay_metadata(py, engine.clone())?)?;
+    let ctx = py
+        .import("protocore.contracts.tools")?
+        .getattr("ToolContext")?
+        .call((), Some(&kwargs))?;
+
+    let tool_name: String = tool_call.getattr("name")?.extract()?;
+    let success = outcome.getattr("success")?.is_truthy()?;
+    // The gather that executed this call finished in tool order; the replay is
+    // where transcript order is re-established, so it is where the ordinal is
+    // taken. The cumulative soft cap counts the call here, once, for the same
+    // reason — the concurrent pass did not count it, because the counter was
+    // restored to its pre-gather value.
+    let recorded = PyDict::new(py);
+    recorded.set_item("ok", success)?;
+    engine.call_method("record_tool_call", (&tool_name,), Some(&recorded))?;
+
+    if success {
+        dispatcher.call_method1("_reset_consecutive_error_streak", (&ctx,))?;
+        let tool = engine.getattr("tools")?.call_method1("get", (&tool_name,))?;
+        if !tool.is_none() {
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("tool", tool)?;
+            kwargs.set_item("tool_name", &tool_name)?;
+            kwargs.set_item("arguments", tool_call.getattr("arguments")?)?;
+            kwargs.set_item("ctx", &ctx)?;
+            dispatcher.call_method("_record_precondition_satisfaction", (), Some(&kwargs))?;
+        }
+        return Ok(outcome.unbind());
+    }
+
+    // The failure replays the cap from the ORIGINAL pre-rewrite pair, so the
+    // restored helper state matches the serial path even when the gathered
+    // dispatch had already hit the cap on its own.
+    let metadata = outcome.getattr("metadata")?;
+    let read = |key: &str| -> PyResult<Py<PyAny>> {
+        if metadata.is_truthy()?
+            && let Ok(value) = metadata.call_method1("get", (key,))
+        {
+            return Ok(value.unbind());
+        }
+        Ok(py.None())
+    };
+    let raw_kind = read(DISPATCH_REPLAY_ERROR_KIND_METADATA_KEY)?;
+    let raw_message = read(DISPATCH_REPLAY_ERROR_MESSAGE_METADATA_KEY)?;
+    let kinds = dispatch.getattr("DispatchErrorKind")?;
+    let mut kind: Option<Py<PyAny>> = None;
+    if let Ok(named) = raw_kind.bind(py).extract::<String>()
+        && let Ok(resolved) = kinds.call1((named,))
+    {
+        kind = Some(resolved.unbind());
+    }
+    let kind = match kind {
+        Some(kind) => kind,
+        None => {
+            let declared = outcome.getattr("error_kind")?;
+            if declared.is_none() {
+                kinds.getattr("execution")?.unbind()
+            } else {
+                declared.unbind()
+            }
+        }
+    };
+    let message = if raw_message.bind(py).is_instance_of::<PyString>() {
+        raw_message.bind(py).clone()
+    } else {
+        outcome.getattr("content")?
+    };
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("emit_diagnostics", false)?;
+    let capped = dispatcher.call_method(
+        "_apply_consecutive_error_cap",
+        (&ctx, &tool_name, kind, message),
+        Some(&kwargs),
+    )?;
+    let final_kind = capped.get_item(0)?;
+    let final_message = capped.get_item(1)?;
+    // The dispatcher has already run its post-tool hook against the surfaced
+    // output. The replay owns transcript-order helper state, but it must not
+    // undo a redaction or any other change that hook made.
+    if read(DISPATCH_POST_TOOL_OUTPUT_MODIFIED_METADATA_KEY)?
+        .bind(py)
+        .is_truthy()?
+    {
+        return Ok(outcome.unbind());
+    }
+    if final_kind.eq(outcome.getattr("error_kind")?)? && final_message.eq(outcome.getattr("content")?)? {
+        return Ok(outcome.unbind());
+    }
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("content", final_message)?;
+    kwargs.set_item("is_error", true)?;
+    kwargs.set_item("error_kind", final_kind)?;
+    Ok(py
+        .import("dataclasses")?
+        .call_method("replace", (outcome,), Some(&kwargs))?
+        .unbind())
+}
+
+// ---------------------------------------------------------------------------
+// one provider stream
+// ---------------------------------------------------------------------------
+
+/// What one streaming attempt accumulated.
+///
+/// Owned by the assistant-message loop and mutated by the stream driver, so
+/// the loop can branch on the finish reason and the calls once the stream is
+/// over. Internal — never handed to a reader.
+///
+/// The text and the reasoning are kept as fragment lists and joined once on
+/// read. Appending to a string per delta is quadratic over the buffer, and a
+/// large generated file arrives as thousands of tiny deltas: that turned the
+/// consumer into a quadratic stretch of CPU on the one event loop, which
+/// starved a neighbouring run's socket read and reported a stall that was not
+/// one. Both buffers are write-only until the stream ends, so deferring the
+/// join changes nothing anybody can observe.
+#[pyclass(name = "_StreamAttemptResult", module = "protocore.runtime.query")]
+pub(crate) struct StreamAttemptResult {
+    #[pyo3(get, set)]
+    finish_reason: Option<String>,
+    #[pyo3(get)]
+    tool_calls: Py<PyList>,
+    /// Where the live stream cut this message's prose into a collapsed leading
+    /// narration and the answer behind it — an offset into the text, 0 when
+    /// nothing was split. Recorded by the stream so the durable blocks are
+    /// built from the SAME decision the reader already saw, never from a
+    /// second reading of the finished text.
+    #[pyo3(get, set)]
+    narration_prefix_chars: i64,
+    text_fragments: Vec<String>,
+    reasoning_fragments: Vec<String>,
+}
+
+#[pymethods]
+impl StreamAttemptResult {
+    #[new]
+    fn new(py: Python<'_>) -> PyResult<Self> {
+        Ok(Self {
+            finish_reason: None,
+            tool_calls: PyList::empty(py).unbind(),
+            narration_prefix_chars: 0,
+            text_fragments: Vec::new(),
+            reasoning_fragments: Vec::new(),
+        })
+    }
+
+    fn append_text(&mut self, fragment: &str) {
+        if !fragment.is_empty() {
+            self.text_fragments.push(fragment.to_string());
+        }
+    }
+
+    fn append_reasoning(&mut self, fragment: &str) {
+        if !fragment.is_empty() {
+            self.reasoning_fragments.push(fragment.to_string());
+        }
+    }
+
+    #[getter]
+    fn text_buffer(&self) -> String {
+        self.text_fragments.concat()
+    }
+
+    #[getter]
+    fn reasoning_buffer(&self) -> String {
+        self.reasoning_fragments.concat()
+    }
+}
+
+/// Release the buffered head, splitting it once the verdict is in.
+///
+/// With `complete` a verdict is always available, so this is what every
+/// block-closing path calls and no buffered text can be stranded. Mid-stream
+/// it returns nothing while the run of narration can still grow. It leaves the
+/// open block kind alone: on a split it closes the narration block and opens
+/// the answer block itself, so the caller's own stop still closes exactly one
+/// open text block.
+#[allow(clippy::too_many_arguments)]
+fn pending_head_events(
+    py: Python<'_>,
+    engine: &Bound<'_, PyAny>,
+    result: &Bound<'_, PyAny>,
+    head_buffer: &mut Option<String>,
+    block_idx: &mut i64,
+    tool_interleaved: bool,
+    complete: bool,
+) -> PyResult<Vec<Py<PyAny>>> {
+    let mut out: Vec<Py<PyAny>> = Vec::new();
+    let Some(held) = head_buffer.clone() else {
+        return Ok(out);
+    };
+    let rc = rc_snapshot(engine)?;
+    let Some((narration, answer)) =
+        loop_decisions::settled_narration_split(&rc, &held, complete)
+    else {
+        return Ok(out);
+    };
+    *head_buffer = None;
+    let run_id = run_id_of(engine)?;
+    let turn_id = turn_id_of(engine)?;
+    let deltas = |text: &str, idx: i64| -> PyResult<Vec<Py<PyAny>>> {
+        let delta = ProviderDelta {
+            kind: ProviderDeltaKind::Text,
+            content: Some(text.to_string()),
+            ..ProviderDelta::default()
+        };
+        delta_bridge::delta_to_turn_events(&delta, &run_id, &turn_id, idx)
+            .into_iter()
+            .map(|envelope| turn_event_to_py(py, envelope))
+            .collect()
+    };
+    if !narration.is_empty() {
+        out.extend(deltas(&narration, *block_idx)?);
+        out.push(block_boundary(
+            py,
+            engine,
+            EventType::ContentBlockStop,
+            *block_idx,
+            None,
+            ProviderDeltaKind::Text,
+            tool_interleaved,
+            true,
+        )?);
+        *block_idx = engine.call_method0("next_block_idx")?.extract()?;
+        out.push(block_boundary(
+            py,
+            engine,
+            EventType::ContentBlockStart,
+            *block_idx,
+            Some(ProviderDeltaKind::Text),
+            ProviderDeltaKind::Text,
+            tool_interleaved,
+            false,
+        )?);
+        // The durable blocks are built from this number, so the transcript and
+        // the wire carry one decision rather than two readings of the same text.
+        result.setattr(
+            "narration_prefix_chars",
+            i64::try_from(narration.chars().count()).unwrap_or(0),
+        )?;
+    }
+    if !answer.is_empty() {
+        out.extend(deltas(&answer, *block_idx)?);
+    }
+    Ok(out)
+}
+
+/// One end of a content block, carrying where it belongs in the reader's prose.
+#[allow(clippy::too_many_arguments)]
+fn block_boundary(
+    py: Python<'_>,
+    engine: &Bound<'_, PyAny>,
+    kind: EventType,
+    block_idx: i64,
+    opening: Option<ProviderDeltaKind>,
+    visible_as: ProviderDeltaKind,
+    tool_interleaved: bool,
+    narration_prefix: bool,
+) -> PyResult<Py<PyAny>> {
+    let visibility =
+        loop_decisions::content_block_visibility(visible_as, tool_interleaved, narration_prefix);
+    let mut fields = vec![
+        ("turn_id", Value::from(turn_id_of(engine)?)),
+        ("block_idx", Value::from(block_idx)),
+    ];
+    if let Some(opening) = opening {
+        fields.push(("kind", Value::from(delta_kind_name(opening))));
+    }
+    fields.push(("visibility", Value::from(visibility_name(visibility))));
+    event(py, kind, &run_id_of(engine)?, payload(fields))
+}
+
+/// The wire name of a delta kind.
+fn delta_kind_name(kind: ProviderDeltaKind) -> &'static str {
+    match kind {
+        ProviderDeltaKind::Text => "text",
+        ProviderDeltaKind::Thinking => "thinking",
+        ProviderDeltaKind::Progress => "progress",
+        ProviderDeltaKind::ToolUseStart => "tool_use_start",
+        ProviderDeltaKind::ToolUseInput => "tool_use_input",
+        ProviderDeltaKind::ToolUseStop => "tool_use_stop",
+        ProviderDeltaKind::Usage => "usage",
+        ProviderDeltaKind::Finish => "finish",
+    }
+}
+
+/// The wire name of a block's visibility.
+fn visibility_name(visibility: BlockVisibility) -> &'static str {
+    match visibility {
+        BlockVisibility::Collapsed => "collapsed",
+        BlockVisibility::Public => "public",
+        BlockVisibility::Hidden => "hidden",
+        BlockVisibility::Debug => "debug",
+    }
+}
+
+/// Read a usage figure the provider reported under any of its names.
+fn usage_int(usage: &IndexMap<String, Value>, keys: &[&str]) -> i64 {
+    for key in keys {
+        let read = match usage.get(*key) {
+            Some(Value::Number(number)) => number.as_f64().unwrap_or(0.0) as i64,
+            Some(Value::String(text)) => text.parse().unwrap_or(0),
+            _ => 0,
+        };
+        if read != 0 {
+            return read;
+        }
+    }
+    0
+}
+
+/// Decide which of the three mechanisms gets this request's forced tool.
+///
+/// A forced choice may only ever name a tool THIS request advertises: forcing
+/// an unadvertised tool refuses the whole request, and a clipped surface can
+/// drop a tool any of the three wanted.
+///
+/// A run-level precondition wins. The three are different concerns — the
+/// precondition is a promise to the caller that this tool runs before the
+/// agent answers, the convergence hint is an internal nudge toward finishing
+/// a file, the read-back gate is a debt the agent took on by delegating — and
+/// only the promise has a deadline. While a precondition is outstanding the
+/// other two are not even read, so whatever they decided is still pending, and
+/// still forced, once the promise is kept.
+///
+/// Convergence beats read-back for the same reason: its hint forces exactly
+/// the next stream, and a stream spent elsewhere is a stream a half-written
+/// file spends unfinished, while the pending-read set is durable and loses
+/// nothing by waiting a turn.
+fn resolve_forced_tool_choice(
+    py: Python<'_>,
+    engine: &Bound<'_, PyAny>,
+    context: &Bound<'_, PyAny>,
+    extra: &Bound<'_, PyDict>,
+) -> PyResult<Option<Py<PyAny>>> {
+    let advertises = |name: &str| -> PyResult<bool> {
+        for tool in context.getattr("tools")?.try_iter()? {
+            let tool = tool?;
+            if let Ok(declared) = tool.getattr("name")
+                && declared.extract::<String>().ok().as_deref() == Some(name)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    let preconditions = py.import("protocore.runtime.run_tool_preconditions")?;
+    let outstanding = preconditions.call_method1("outstanding_tool", (engine,))?;
+    if !outstanding.is_none() {
+        let name: String = outstanding.extract()?;
+        // Unlike the hint below, an unforceable precondition is charged as a
+        // SPENT attempt rather than deferred: the caller was promised this
+        // call, so a surface that never offers the tool has to end the run
+        // rather than let it answer anyway.
+        if advertises(&name)? {
+            extra.set_item("forced_tool_choice", &name)?;
+            preconditions.call_method1("charge_attempt", (engine,))?;
+        } else {
+            let kwargs = PyDict::new(py);
+            kwargs.set_item(
+                "error",
+                format!(
+                    "{name} was not advertised on this turn's tool surface, so it could not be forced"
+                ),
+            )?;
+            preconditions.call_method("charge_attempt", (engine,), Some(&kwargs))?;
+        }
+        return Ok(None);
+    }
+    // The convergence driver's hint is consumed here so it forces exactly the
+    // next stream, and degrades to a strong prose nudge — still bounded — on an
+    // adapter that ignores the key. PEEK first, and only pop when the surface
+    // includes the tool: an unconditional pop drops the hint on a clipped
+    // surface, with the continue message and the budget charge already
+    // settled, and the model never sees a forced choice at all. A later stream
+    // whose surface does include the tool picks the hint back up.
+    let longfile = py.import("protocore.runtime.longfile_convergence")?;
+    let peeked = longfile.call_method1("peek_force_next_tool", (engine,))?;
+    if !peeked.is_none()
+        && let Ok(name) = peeked.extract::<String>()
+        && advertises(&name)?
+    {
+        longfile.call_method1("take_force_next_tool", (engine,))?;
+        extra.set_item("forced_tool_choice", &name)?;
+        return Ok(None);
+    }
+    // Nothing else wants the slot. A convergence hint that could not be forced
+    // this turn has left it empty and kept its own state, so taking it here
+    // costs that driver nothing.
+    //
+    // The read-back gate: while a result's declared files are unread, force
+    // the read tool so the agent cannot answer out of the one-line pointer it
+    // was handed. Same peek-then-charge discipline as the hint above — the
+    // pending set is not touched when the read tool is missing from this
+    // turn's surface, and no attempt is charged for a stream the model was
+    // never offered it on.
+    let pending = py.import("protocore.runtime.pending_reads")?;
+    let released = pending.call_method1("release_exhausted", (engine,))?;
+    let mut announced: Option<Py<PyAny>> = None;
+    if released.is_truthy()? {
+        // The bound is spent: the files could not be opened. Say so on the
+        // run's stream and hand the surface back, rather than forcing a read
+        // that will never land.
+        announced = Some(same_state_change(py, engine, "pending_reads_released")?);
+    }
+    let readback = pending.call_method1("peek_forced_tool", (engine,))?;
+    if readback.is_none() {
+        return Ok(announced);
+    }
+    let name: String = readback.extract()?;
+    // The wind-down permits exactly one dispatch, the run's terminal tool; a
+    // forced read under it surfaces a refusal and burns the turn. The pending
+    // set survives, so a run that leaves the latch still owes its reads.
+    //
+    // Both bail-outs are RECORDED rather than merely taken: an uncharged,
+    // unforced turn is otherwise indistinguishable in a log from one where
+    // nothing ever declared a read-back.
+    let note = |reason: &str| -> PyResult<()> {
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("reason", reason)?;
+        pending.call_method("note_not_forced", (engine,), Some(&kwargs))?;
+        Ok(())
+    };
+    if terminal_only_enforced(py, engine.clone())? {
+        note("terminal_only_enforced")?;
+    } else if !advertises(&name)? {
+        note("tool_not_on_surface")?;
+    } else {
+        pending.call_method1("charge_forced_attempt", (engine,))?;
+        extra.set_item("forced_tool_choice", &name)?;
+    }
+    Ok(announced)
+}
+
+/// Drive one provider stream, and put every delta on the wire as it lands.
+///
+/// Mutates `result` in place so the caller can branch on the finish reason and
+/// the calls once the stream is over. The body is separate from the loop
+/// around it so that loop can wrap it in the recovery handlers.
+///
+/// The prompt-cache breakpoints ride on the request's extras. They come from a
+/// pure function, so the same input gives the same hints with no IO, and an
+/// adapter that does not recognise the key ignores them.
+#[pyfunction]
+#[pyo3(name = "_drive_one_stream")]
+#[pyo3(signature = (engine, context, result, *, previous_tool_results_ready_at=None))]
+fn drive_one_stream(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    context: Bound<'_, PyAny>,
+    result: Bound<'_, PyAny>,
+    previous_tool_results_ready_at: Option<f64>,
+) -> PyResult<Py<PyAny>> {
+    let held = engine.unbind();
+    let context = context.unbind();
+    let result = result.unbind();
+    let shared = shared();
+    let driven_shared = shared.clone();
+    let driven = async move {
+        drive_stream(
+            &driven_shared,
+            &held,
+            &context,
+            &result,
+            previous_tool_results_ready_at,
+        )
+        .await
+    };
+    Ok(NativeAsyncGenerator::spawn(py, shared, driven)?.into_any())
+}
+
+async fn drive_stream(
+    driven_shared: &Shared,
+    held: &Py<PyAny>,
+    context: &Py<PyAny>,
+    result: &Py<PyAny>,
+    previous_tool_results_ready_at: Option<f64>,
+) -> PyResult<()> {
+    let prepared = Python::attach(|py| -> PyResult<Py<PyAny>> {
+        let engine = held.bind(py);
+        let context = context.bind(py);
+        let rc = rc_snapshot(engine)?;
+        let max_context: f64 = context
+            .getattr("budgets")?
+            .getattr("max_context")?
+            .extract()?;
+        let mut max_output_tokens =
+            1.max((max_context * rc.llm_output_max_tokens_ratio) as i64);
+        // The global per-message output cap. Kept so the final-turn floor below
+        // can never exceed it — the reserve claws tokens back DOWN within this
+        // cap, it is not a raise of it.
+        let output_cap_before_band = max_output_tokens;
+        // The band subtracts a calibrated drift margin from the per-call output
+        // budget so the prompt plus the cap stay under the provider's window
+        // even when the local estimator misjudges how far an escape sequence
+        // inflates. With no band wired the helper returns zero and nothing
+        // changes.
+        let safety_band = resolve_safety_band_value(py, engine.clone())?;
+        if safety_band > 0 {
+            max_output_tokens = 1.max(max_output_tokens - safety_band);
+        }
+        // The final-turn reserve floors the post-band budget on the terminal
+        // turn so the model can emit its message, its refs and its outcome.
+        max_output_tokens = apply_terminal_synthesis_output_reserve(
+            py,
+            engine.clone(),
+            max_output_tokens,
+            output_cap_before_band,
+        )?;
+
+        let sections: Vec<String> = context.getattr("system_prompt_sections")?.extract()?;
+        let messages = messages_from_py(&context.getattr("messages")?)?;
+        let mut full_messages = loop_decisions::prepend_system_sections(&sections, &messages);
+        // The pairing repair runs on EVERY request, at the wire boundary: it
+        // fills a failed result in for an unanswered call, strips a result
+        // whose call is gone, and drops a duplicate id — so the wire survives
+        // orphaning from any source, not only the ones each producer was fixed
+        // for. Before the breakpoints, so those address the final list.
+        full_messages = loop_decisions::repair_outbound_tool_pairing(
+            &full_messages,
+            &rc.tool_result_pairing_repair_placeholder,
+        );
+        // A system message past the first position is normalised to a user one
+        // at the same boundary: a provider refuses the request outright over
+        // it, and a compaction summary persisted under the old shape still
+        // carries one. The genuine prefix at the front is untouched.
+        let (normalized, converted) =
+            loop_decisions::normalize_outbound_system_messages(&full_messages);
+        full_messages = normalized;
+        if converted > 0
+            && !engine
+                .getattr("_outbound_system_normalized_warned")
+                .map(|value| value.is_truthy().unwrap_or(false))
+                .unwrap_or(false)
+        {
+            engine.setattr("_outbound_system_normalized_warned", true)?;
+            warn(
+                py,
+                &format!(
+                    "normalized {converted} non-leading system message(s) to user role at the request boundary (vLLM-400 guard; likely a legacy compaction summary from a persisted snapshot)"
+                ),
+            )?;
+        }
+
+        let outbound = PyList::empty(py);
+        for message in &full_messages {
+            outbound.append(message_to_py(py, message.clone())?)?;
+        }
+        // Recomputed once per provider call rather than threaded through the
+        // engine: the function is cheap and linear in the messages. An adapter
+        // that does not recognise the key ignores the hints.
+        let breakpoints = py
+            .import("protocore.runtime.prompt_caching")?
+            .call_method1("apply_system_and_3", (&outbound,))?;
+        let extra = PyDict::new(py);
+        extra.set_item("cache_breakpoints", &breakpoints)?;
+        // The thinking axis rides on every stream so an adapter can translate
+        // it. The effort is ALWAYS sent alongside the switch, so the reasoning
+        // stays bounded even when thinking is on — the switch alone was
+        // measured to truncate the answer. With thinking off the effort is
+        // inert. An adapter that does not recognise the keys ignores them.
+        extra.set_item(
+            "enable_thinking",
+            engine.getattr("effective_thinking_enabled")?,
+        )?;
+        extra.set_item(
+            "reasoning_effort",
+            engine.getattr("effective_reasoning_effort")?,
+        )?;
+        let announced = resolve_forced_tool_choice(py, engine, context, &extra)?;
+
+        let observability = PyDict::new(py);
+        let config = cfg(engine)?;
+        observability.set_item("tenant_id", config.getattr("tenant_id")?)?;
+        observability.set_item("run_id", config.getattr("run_id")?)?;
+        observability.set_item("parent_run_id", config.getattr("parent_run_id")?)?;
+        observability.set_item("session_id", config.getattr("session_id")?)?;
+        observability.set_item("agent_id", config.getattr("subagent_id")?)?;
+        observability.set_item("call_purpose", "run")?;
+        observability.set_item("call_category", provider_call_category(engine.clone())?)?;
+        let llm = py.import("protocore.contracts.llm")?;
+        let request = PyDict::new(py);
+        request.set_item("model", engine.getattr("effective_model_name")?)?;
+        request.set_item("messages", &outbound)?;
+        request.set_item(
+            "tools",
+            PyList::new(
+                py,
+                context
+                    .getattr("tools")?
+                    .try_iter()?
+                    .collect::<PyResult<Vec<_>>>()?,
+            )?,
+        )?;
+        request.set_item("max_tokens", max_output_tokens)?;
+        request.set_item("extra", &extra)?;
+        request.set_item(
+            "observability",
+            llm.getattr("LLMObservabilityContext")?
+                .call((), Some(&observability))?,
+        )?;
+        let request = llm.getattr("LLMRequest")?.call((), Some(&request))?;
+
+        if let Some(ready_at) = previous_tool_results_ready_at {
+            let now: f64 = py.import("time")?.call_method0("perf_counter")?.extract()?;
+            warn(
+                py,
+                &format!(
+                    "DIAG query.internal_turn_gap run={} tenant={} turn={} gap_ms={:.1} context_messages={} context_tools={} history_messages={}",
+                    run_id_of(engine)?,
+                    config.getattr("tenant_id")?.str()?,
+                    turn_id_of(engine)?,
+                    (now - ready_at) * 1000.0,
+                    full_messages.len(),
+                    context.getattr("tools")?.len()?,
+                    history_messages(engine)?.len(),
+                ),
+            )?;
+        }
+
+        let prepared = PyDict::new(py);
+        prepared.set_item("surface", tool_surface_advertised_payload(py, engine.clone(), context.clone())?)?;
+        prepared.set_item("announced", announced)?;
+        prepared.set_item("request", &request)?;
+        prepared.set_item(
+            "upstream",
+            engine
+                .getattr("llm")?
+                .call_method1("stream_with_tools", (&request,))?,
+        )?;
+        Ok(prepared.into_any().unbind())
+    })?;
+
+    // The read-back release, when it happened, is announced before the surface
+    // this request was actually built from.
+    let announced =
+        Python::attach(|py| -> PyResult<Py<PyAny>> { Ok(prepared.bind(py).get_item("announced")?.unbind()) })?;
+    if !Python::attach(|py| announced.bind(py).is_none()) {
+        emit(driven_shared, announced).await?;
+    }
+    let surface = Python::attach(|py| -> PyResult<Py<PyAny>> {
+        let prepared = prepared.bind(py);
+        event(
+            py,
+            EventType::ToolSurfaceAdvertised,
+            &run_id_of(held.bind(py))?,
+            match py_to_value(&prepared.get_item("surface")?)? {
+                Value::Object(map) => map,
+                _ => Map::new(),
+            },
+        )
+    })?;
+    emit(driven_shared, surface).await?;
+
+    let mut block_idx: i64 =
+        Python::attach(|py| held.bind(py).call_method0("next_block_idx")?.extract())?;
+    // The KIND of the open content block, not a bare flag. Thinking and text
+    // deltas must land in separate typed blocks: a reader renders each block by
+    // the kind its start declared and silently drops deltas of another type, so
+    // a thinking-then-answer stream under one thinking block loses the visible
+    // answer live. `None` means no block is open.
+    let mut open_block_kind: Option<ProviderDeltaKind> = None;
+    // Whether the most recently allocated index belongs to a TOOL block. The
+    // wire permits content deltas while a call is still buffered open, so a
+    // reopen can land with no open block but the index pointing at the tool
+    // block. The reopen path advances the index first, so every emitted block
+    // carries an index of its own.
+    let mut last_block_was_tool = false;
+    // Whether a call that CONTINUES the run has already started inside this
+    // message — the whole signal behind the visibility on every block below.
+    // Deliberately not the flag above: that one is index bookkeeping and must
+    // keep counting the terminal gate call, which allocates an index like any
+    // other, whereas this one must not, because that call sits in the same
+    // message as the answer. Monotonic within the message — a run that has
+    // dispatched a tool cannot un-dispatch it — which is what lets the block's
+    // stop settle a value its start had to send conservatively.
+    let mut tool_interleaved = false;
+    // Decided ONCE, up front: whether this turn's visible text is the redundant
+    // post-nudge narration that must not reach the reader or the transcript.
+    // The decision is stable for the whole stream, so there is no per-delta
+    // cost and no buffering — a suppressed delta is dropped before it opens a
+    // block or reaches the text. Thinking and every tool call are untouched.
+    let suppress_meta_text =
+        Python::attach(|py| suppress_terminal_only_meta_text(held.bind(py).clone()))?;
+    // The head of this message's FIRST text block is held off the wire until it
+    // is known whether that block opens with process narration. The hold is
+    // bounded by the scan ceiling plus the answer floor, and its failure mode
+    // is mild: the durable text is appended on every delta as it arrives, so it
+    // is complete whatever happens to the buffer, and every path that closes
+    // the block flushes it. `None` means not buffering — the split is off, or
+    // this block's head is settled, or the prose started in an earlier block.
+    let mut head_buffer: Option<String> = None;
+    let mut head_scan_available =
+        Python::attach(|py| answer_narration_split_active(held.bind(py).clone()))?;
+
+    let iterator = Python::attach(|py| -> PyResult<Py<PyAny>> {
+        let engine = held.bind(py);
+        let rc = rc_snapshot(engine)?;
+        let upstream = prepared.bind(py).get_item("upstream")?;
+        let deltas = as_provider_deltas(py, upstream)?;
+        let watched = iter_with_idle_watchdog(
+            py,
+            deltas.bind(py).clone(),
+            rc.llm_stream_idle_timeout_seconds,
+            rc.llm_stream_stall_threshold_seconds,
+            Some(rc.llm_stream_reasoning_idle_timeout_seconds),
+        )?;
+        Ok(aiter_of(watched.bind(py)))
+    })?;
+
+    while let Some(item) = next_item(driven_shared, &iterator).await? {
+        if Python::attach(|py| held.bind(py).getattr("stop_requested")?.is_truthy())? {
+            break;
+        }
+        let delta: ProviderDelta =
+            Python::attach(|py| read_model(item.bind(py), "ProviderDelta"))?;
+
+        match delta.kind {
+            ProviderDeltaKind::Finish => {
+                if let Some(open) = open_block_kind {
+                    let closing = Python::attach(|py| -> PyResult<Vec<Py<PyAny>>> {
+                        let engine = held.bind(py);
+                        // Release anything the split is still holding first —
+                        // its verdict is final now, and the block cannot close
+                        // over text the reader never received.
+                        let mut out = pending_head_events(
+                            py,
+                            engine,
+                            result.bind(py),
+                            &mut head_buffer,
+                            &mut block_idx,
+                            tool_interleaved,
+                            true,
+                        )?;
+                        // Every stop carries the SETTLED visibility of the
+                        // block it closes, which is the value a reader should
+                        // keep. Recomputing rather than echoing what the start
+                        // sent is safe in one direction only, and that is the
+                        // one needed: the interleaving flag never goes back to
+                        // false inside a message, so the settled value can
+                        // tighten but can never relax an already-sent collapse.
+                        out.push(block_boundary(
+                            py,
+                            engine,
+                            EventType::ContentBlockStop,
+                            block_idx,
+                            None,
+                            open,
+                            tool_interleaved,
+                            false,
+                        )?);
+                        Ok(out)
+                    })?;
+                    for envelope in closing {
+                        emit(driven_shared, envelope).await?;
+                    }
+                    open_block_kind = None;
+                }
+                Python::attach(|py| {
+                    result
+                        .bind(py)
+                        .setattr("finish_reason", delta.finish_reason.clone())
+                })?;
+                break;
+            }
+            ProviderDeltaKind::Usage if delta.usage.is_some() => {
+                let usage = delta.usage.clone().unwrap_or_default();
+                let cache_read = usage_int(
+                    &usage,
+                    &[
+                        "cache_read_input_tokens",
+                        "cache_read_tokens",
+                        "cached_tokens",
+                    ],
+                );
+                let cache_creation = usage_int(&usage, &["cache_creation_input_tokens"]);
+                let input_tokens = usage_int(&usage, &["input_tokens"]);
+                let output_tokens = usage_int(&usage, &["output_tokens"]);
+                Python::attach(|py| -> PyResult<()> {
+                    let engine = held.bind(py);
+                    let kwargs = PyDict::new(py);
+                    kwargs.set_item("input_tokens", input_tokens)?;
+                    kwargs.set_item("output_tokens", output_tokens)?;
+                    kwargs.set_item("cache_read_tokens", cache_read)?;
+                    kwargs.set_item("cache_creation_tokens", cache_creation)?;
+                    engine
+                        .getattr("total_usage")?
+                        .call_method("add", (), Some(&kwargs))?;
+                    // The same envelope, charged a SECOND time against the
+                    // whole tree's cumulative ledger. This engine's own usage
+                    // belongs to it and every delegated child gets a fresh one,
+                    // so it can never answer "how much has this question cost
+                    // in total" — the ledger is shared by reference with every
+                    // descendant and does.
+                    charge_run_work_tokens(py, engine.clone(), input_tokens, output_tokens)?;
+                    // The prompt size the provider itself reported for this
+                    // call. Every adapter normalises the FULL prompt, the
+                    // cache-read portion included, into this figure, so it
+                    // already reflects what the window holds — adding the
+                    // cache-read on top would count that subset twice. It
+                    // floors the compaction gate against the character
+                    // heuristic, which undercounts adversarial content
+                    // severalfold.
+                    if input_tokens > 0 {
+                        engine.setattr("last_observed_prompt_tokens", input_tokens)?;
+                    }
+                    // The optional observer gets one observation per usage
+                    // envelope. The runtime cannot import the host's metrics,
+                    // so the host injects the observer; the breakpoints are the
+                    // hints assembled above, and an adapter that ignores the
+                    // key still surfaces the count.
+                    let observer = cfg(engine)?.getattr("cache_observer")?;
+                    if !observer.is_none() {
+                        let hints = prepared
+                            .bind(py)
+                            .get_item("request")?
+                            .getattr("extra")?
+                            .call_method1("get", ("cache_breakpoints", PyList::empty(py)))?;
+                        let kwargs = PyDict::new(py);
+                        kwargs.set_item("tenant_id", cfg(engine)?.getattr("tenant_id")?)?;
+                        kwargs.set_item("cache_read_tokens", cache_read)?;
+                        kwargs.set_item("prompt_tokens", input_tokens)?;
+                        kwargs.set_item("cache_breakpoint_count", hints.len()?)?;
+                        observer.call_method("record_run_cache_hit_rate", (), Some(&kwargs))?;
+                    }
+                    Ok(())
+                })?;
+                continue;
+            }
+            ProviderDeltaKind::Text | ProviderDeltaKind::Thinking => {
+                // The redundant post-nudge text is dropped entirely: nothing on
+                // the wire and nothing appended, so it reaches neither the
+                // transcript nor a preview. Text only; thinking still flows. An
+                // open block is left as it is and closed by the next transition,
+                // so the index bookkeeping stays valid, and this turn's own tool
+                // calls are unaffected.
+                if suppress_meta_text && delta.kind == ProviderDeltaKind::Text {
+                    continue;
+                }
+                if let Some(open) = open_block_kind
+                    && open != delta.kind
+                {
+                    // A kind transition closes the open block and starts a
+                    // fresh one, so every block stays single-kind end to end,
+                    // mirroring the per-kind buffers the transcript keeps.
+                    let closing = Python::attach(|py| -> PyResult<Vec<Py<PyAny>>> {
+                        let engine = held.bind(py);
+                        let mut out = pending_head_events(
+                            py,
+                            engine,
+                            result.bind(py),
+                            &mut head_buffer,
+                            &mut block_idx,
+                            tool_interleaved,
+                            true,
+                        )?;
+                        out.push(block_boundary(
+                            py,
+                            engine,
+                            EventType::ContentBlockStop,
+                            block_idx,
+                            None,
+                            open,
+                            tool_interleaved,
+                            false,
+                        )?);
+                        Ok(out)
+                    })?;
+                    for envelope in closing {
+                        emit(driven_shared, envelope).await?;
+                    }
+                    open_block_kind = None;
+                    block_idx = Python::attach(|py| {
+                        held.bind(py).call_method0("next_block_idx")?.extract()
+                    })?;
+                }
+                if open_block_kind.is_none() {
+                    let opening = Python::attach(|py| -> PyResult<Py<PyAny>> {
+                        let engine = held.bind(py);
+                        // When the most recently allocated block was a tool's,
+                        // the current index belongs to it. Allocate a fresh one
+                        // so this block's start does not collide with the tool
+                        // block on the wire.
+                        if last_block_was_tool {
+                            block_idx = engine.call_method0("next_block_idx")?.extract()?;
+                        }
+                        // Say where this block belongs the moment it opens, so a
+                        // live reader can place it without waiting for the run
+                        // to end and without inspecting its text. Public unless
+                        // the model has already committed to a call in this same
+                        // message; nothing stronger is knowable yet, which is
+                        // why the matching stop re-states it.
+                        block_boundary(
+                            py,
+                            engine,
+                            EventType::ContentBlockStart,
+                            block_idx,
+                            Some(delta.kind),
+                            delta.kind,
+                            tool_interleaved,
+                            false,
+                        )
+                    })?;
+                    emit(driven_shared, opening).await?;
+                    open_block_kind = Some(delta.kind);
+                    // Arm the narration buffer on the block that STARTS this
+                    // message's prose, and only that one: the cut is recorded as
+                    // an offset into the message's text, which is this block's
+                    // offset exactly while that text is still empty, and a later
+                    // text block in the same message shares a row with the call
+                    // between them and is already collapsed.
+                    if head_scan_available && delta.kind == ProviderDeltaKind::Text {
+                        head_buffer = Some(String::new());
+                        head_scan_available = false;
+                    }
+                }
+                if delta.kind == ProviderDeltaKind::Text {
+                    // Accumulated BEFORE anything is emitted, so the durable
+                    // text is whole no matter what the wire-side buffer does
+                    // with it.
+                    let content = delta.content.clone().unwrap_or_default();
+                    Python::attach(|py| -> PyResult<()> {
+                        result.bind(py).call_method1("append_text", (&content,))?;
+                        Ok(())
+                    })?;
+                    if let Some(buffered) = head_buffer.as_mut() {
+                        buffered.push_str(&content);
+                        let released = Python::attach(|py| {
+                            pending_head_events(
+                                py,
+                                held.bind(py),
+                                result.bind(py),
+                                &mut head_buffer,
+                                &mut block_idx,
+                                tool_interleaved,
+                                false,
+                            )
+                        })?;
+                        for envelope in released {
+                            emit(driven_shared, envelope).await?;
+                        }
+                        continue;
+                    }
+                } else {
+                    // A turn that emits only thinking, with no text and no
+                    // calls, is the trap the recovery branch answers by
+                    // injecting a continue and re-streaming.
+                    let content = delta.content.clone().unwrap_or_default();
+                    Python::attach(|py| -> PyResult<()> {
+                        result.bind(py).call_method1("append_reasoning", (&content,))?;
+                        Ok(())
+                    })?;
+                }
+                for envelope in translate_delta(held, &delta, block_idx)? {
+                    emit(driven_shared, envelope).await?;
+                }
+                continue;
+            }
+            ProviderDeltaKind::ToolUseStart => {
+                // The flag flips BEFORE the open block closes. This is the
+                // moment the ambiguity the stream started with resolves: text
+                // that had to open public because nothing yet proved otherwise
+                // is now proven to be narration, and its stop is the first
+                // frame able to say so. Doing this after the stop would publish
+                // the stale value and leave the live view disagreeing with the
+                // transcript for the rest of the run.
+                if !tool_interleaved {
+                    tool_interleaved = Python::attach(|py| {
+                        tool_call_continues_run(held.bind(py).clone(), delta.tool_name.clone())
+                    })?;
+                }
+                if let Some(open) = open_block_kind {
+                    let closing = Python::attach(|py| -> PyResult<Vec<Py<PyAny>>> {
+                        let engine = held.bind(py);
+                        let mut out = pending_head_events(
+                            py,
+                            engine,
+                            result.bind(py),
+                            &mut head_buffer,
+                            &mut block_idx,
+                            tool_interleaved,
+                            true,
+                        )?;
+                        out.push(block_boundary(
+                            py,
+                            engine,
+                            EventType::ContentBlockStop,
+                            block_idx,
+                            None,
+                            open,
+                            tool_interleaved,
+                            false,
+                        )?);
+                        Ok(out)
+                    })?;
+                    for envelope in closing {
+                        emit(driven_shared, envelope).await?;
+                    }
+                    open_block_kind = None;
+                }
+                block_idx = Python::attach(|py| -> PyResult<i64> {
+                    let engine = held.bind(py);
+                    let idx: i64 = engine.call_method0("next_block_idx")?.extract()?;
+                    if let (Some(call_id), Some(name)) = (&delta.tool_call_id, &delta.tool_name) {
+                        engine.call_method1("remember_tool_name", (call_id, name))?;
+                    }
+                    Ok(idx)
+                })?;
+                // Mark the freshly allocated block as a tool's, so a later
+                // reopen advances to a fresh index instead of reusing this one.
+                last_block_was_tool = true;
+                for envelope in translate_delta(held, &delta, block_idx)? {
+                    emit(driven_shared, envelope).await?;
+                }
+                continue;
+            }
+            ProviderDeltaKind::ToolUseInput => {
+                for envelope in translate_delta(held, &delta, block_idx)? {
+                    emit(driven_shared, envelope).await?;
+                }
+                continue;
+            }
+            ProviderDeltaKind::ToolUseStop => {
+                for envelope in translate_delta(held, &delta, block_idx)? {
+                    emit(driven_shared, envelope).await?;
+                }
+                if let Some(call_id) = &delta.tool_call_id {
+                    // The parser's truncation signal rides onto the call, so
+                    // the recovery branch can tell "the model emitted a whole
+                    // call then stopped" from "the model ran out of output
+                    // tokens mid-arguments". The second flag surfaces every
+                    // wire-level truncation signature whatever the finish
+                    // reason, which is what the detection keys on when a stop
+                    // arrives mid-call.
+                    Python::attach(|py| -> PyResult<()> {
+                        let engine = held.bind(py);
+                        let kwargs = PyDict::new(py);
+                        kwargs.set_item("id", call_id)?;
+                        kwargs.set_item(
+                            "name",
+                            engine.call_method1("tool_name_for", (call_id,))?,
+                        )?;
+                        kwargs.set_item(
+                            "arguments",
+                            match &delta.tool_input_final {
+                                Some(arguments) => pythonize::pythonize(
+                                    py,
+                                    &Value::Object(arguments.clone().into_iter().collect()),
+                                )?
+                                .unbind(),
+                                None => PyDict::new(py).into_any().unbind(),
+                            },
+                        )?;
+                        kwargs.set_item(
+                            "truncated_by_output_cap",
+                            delta.truncated_by_output_cap,
+                        )?;
+                        kwargs
+                            .set_item("args_partial_truncated", delta.args_partial_truncated)?;
+                        let call = py
+                            .import("protocore.contracts.types")?
+                            .getattr("ToolCall")?
+                            .call((), Some(&kwargs))?;
+                        result
+                            .bind(py)
+                            .getattr("tool_calls")?
+                            .call_method1("append", (call,))?;
+                        Ok(())
+                    })?;
+                }
+                // Clear the tool-block flag and allocate a fresh index for any
+                // block that follows. The common "tool then finish" path pays
+                // nothing on the wire, but a text delta after the stop would
+                // otherwise reopen on the tool's index.
+                last_block_was_tool = false;
+                block_idx =
+                    Python::attach(|py| held.bind(py).call_method0("next_block_idx")?.extract())?;
+                continue;
+            }
+            _ => continue,
+        }
+    }
+
+    // A still-open block is closed on EVERY exit that is not a finish delta.
+    // That branch closes its block inline before breaking; the two others do
+    // not — the stop-requested break at the top of the loop, and a clean
+    // exhaustion with no finish delta at all, which is the shape a truncated
+    // stream tail leaves behind. Without this the open start has no matching
+    // stop and a reader is left with a block that never ends. Idempotent: a
+    // no-op when the finish branch already closed it.
+    if let Some(open) = open_block_kind {
+        let closing = Python::attach(|py| -> PyResult<Vec<Py<PyAny>>> {
+            let engine = held.bind(py);
+            let mut out = pending_head_events(
+                py,
+                engine,
+                result.bind(py),
+                &mut head_buffer,
+                &mut block_idx,
+                tool_interleaved,
+                true,
+            )?;
+            out.push(block_boundary(
+                py,
+                engine,
+                EventType::ContentBlockStop,
+                block_idx,
+                None,
+                open,
+                tool_interleaved,
+                false,
+            )?);
+            Ok(out)
+        })?;
+        for envelope in closing {
+            emit(driven_shared, envelope).await?;
+        }
+    }
+    Ok(())
+}
+
+/// The envelopes one delta becomes on the wire, if any.
+fn translate_delta(
+    engine: &Py<PyAny>,
+    delta: &ProviderDelta,
+    block_idx: i64,
+) -> PyResult<Vec<Py<PyAny>>> {
+    Python::attach(|py| {
+        let engine = engine.bind(py);
+        let run_id = run_id_of(engine)?;
+        let turn_id = turn_id_of(engine)?;
+        delta_bridge::delta_to_turn_events(delta, &run_id, &turn_id, block_idx)
+            .into_iter()
+            .map(|envelope| turn_event_to_py(py, envelope))
+            .collect()
+    })
+}
+
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(parent, "query", "protocore._native.runtime.query")?;
     m.add("INTERNAL_ERROR_KIND", loop_decisions::INTERNAL_ERROR_KIND)?;
@@ -8317,6 +9505,9 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(maybe_seal_longfile_at_voluntary_finish, &m)?)?;
     m.add_function(wrap_pyfunction!(maybe_drive_longfile_convergence, &m)?)?;
     m.add_function(wrap_pyfunction!(resume_approved_tool, &m)?)?;
+    m.add_function(wrap_pyfunction!(replay_dispatcher_helper_state, &m)?)?;
+    m.add_class::<StreamAttemptResult>()?;
+    m.add_function(wrap_pyfunction!(drive_one_stream, &m)?)?;
     m.add_class::<HookMatchPredicate>()?;
     m.add_class::<AdmitEvidence>()?;
     m.add("HelperStateTooDeep", m.py().get_type::<HelperStateTooDeep>())?;
