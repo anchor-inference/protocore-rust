@@ -240,9 +240,10 @@ pass:
 5. **Dropped deltas (compatibility lane).** Batching provider events to
    save GIL trips changes SSE timing. Do not batch unless a test proves
    identity.
-6. **Snapshot key drift.** A serde rename that community JSON does not
-   use. Round-trip fixtures from community snapshots must sit in
-   `export/generated/` once phase 6 starts.
+6. **Snapshot key drift.** A serde rename the reference's JSON does not
+   use. `export/analysis/snapshot_abi.py` is what catches it: the same
+   file is run under both interpreters and the two dumps are diffed, in
+   both directions, and once more after driving the next turn.
 7. **False “no GIL” claim.** Advertising a GIL-free *Python process*
    because the crate is Rust. The yield-point GIL is real; document it.
 
