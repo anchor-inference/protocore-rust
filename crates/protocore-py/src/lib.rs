@@ -11,6 +11,7 @@ mod compat;
 mod contracts;
 mod json_utils;
 mod runtime;
+mod safety;
 
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -20,6 +21,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     json_utils::register(m)?;
     contracts::register(m)?;
     runtime::register(m)?;
+    safety::register(m)?;
     Ok(())
 }
 
