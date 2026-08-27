@@ -129,6 +129,21 @@ impl PyToolVisibilityPolicy {
     }
 }
 
+/// Read a visibility policy off whatever the caller passed.
+///
+/// The native class is taken as it is; a mapping is validated the way
+/// `model_validate` would validate it, so a host that keeps its policy as
+/// plain data still works.
+pub(crate) fn policy_from_py(obj: &Bound<'_, PyAny>) -> PyResult<ToolVisibilityPolicy> {
+    if obj.is_none() {
+        return Ok(ToolVisibilityPolicy::default());
+    }
+    if let Ok(own) = obj.cast::<PyToolVisibilityPolicy>() {
+        return Ok(own.get().inner.clone());
+    }
+    load_value(py_to_value(obj)?).map_err(|e| ve(obj.py(), e))
+}
+
 #[pyfunction]
 #[pyo3(signature = (policy, name))]
 fn py_policy_admits(policy: Option<Bound<'_, PyAny>>, name: &str) -> PyResult<bool> {

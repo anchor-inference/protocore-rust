@@ -10,6 +10,7 @@ pub mod events;
 pub mod loop_state;
 pub mod token_counting;
 pub mod tool_preconditions;
+pub mod tool_registry;
 pub mod tool_retrieval;
 pub mod wire_format;
 
@@ -24,6 +25,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     loop_state::register(&m)?;
     token_counting::register(&m)?;
     tool_preconditions::register(&m)?;
+    tool_registry::register(&m)?;
     tool_retrieval::register(&m)?;
     wire_format::register(&m)?;
     Ok(())

@@ -109,7 +109,9 @@ from protocore.contracts.workspace import (
 
 from protocore._native.tests_support.adapters import (  # noqa: E402
     InMemoryBlobStore,
+    InMemoryHookManager,
     InMemoryLLMProvider,
+    InMemoryToolRegistry,
 )
 
 
@@ -1422,53 +1424,6 @@ class InMemoryEventStream(IEventStream):
 
 
 # ---------------------------------------------------------------------------
-# In-memory HookManager (captures invocations)
-# ---------------------------------------------------------------------------
-
-
-class InMemoryHookManager(IHookManager):
-    """Captures every invocation; configurable per-event response."""
-
-    def __init__(self) -> None:
-        self._specs: dict[str, HookSpec] = {}
-        self._next_action: dict[HookEvent, HookResult] = {}
-        self.invocations: list[tuple[HookEvent, dict[str, Any], str]] = []
-
-    def queue_action(self, event: HookEvent, result: HookResult) -> None:
-        """Script the next :meth:`invoke` return value for an event."""
-        self._next_action[event] = result
-
-    async def invoke(
-        self,
-        event: HookEvent,
-        payload: dict[str, Any],
-        tenant_id: str,
-    ) -> HookResult:
-        self.invocations.append((event, payload, tenant_id))
-        result = self._next_action.pop(event, None)
-        return result or HookResult(action=HookActionKind.ALLOW)
-
-    async def register(self, spec: HookSpec) -> None:
-        self._specs[spec.id] = spec
-
-    async def unregister(self, hook_id: str, tenant_id: str) -> None:
-        spec = self._specs.get(hook_id)
-        if spec is not None and spec.tenant_id == tenant_id:
-            self._specs.pop(hook_id)
-
-    async def list(
-        self,
-        tenant_id: str,
-        *,
-        event: HookEvent | None = None,
-    ) -> Sequence[HookSpec]:
-        items = [s for s in self._specs.values() if s.tenant_id == tenant_id]
-        if event is not None:
-            items = [s for s in items if s.event is event]
-        return items
-
-
-# ---------------------------------------------------------------------------
 # In-memory TodoStorage
 # ---------------------------------------------------------------------------
 
@@ -1489,94 +1444,6 @@ class InMemoryTodoStorage(ITodoStorage):
         todos: Sequence[Todo],
     ) -> None:
         self._store[(tenant_id, session_id)] = list(todos)
-
-
-# ---------------------------------------------------------------------------
-# In-memory ToolRegistry
-# ---------------------------------------------------------------------------
-
-
-class InMemoryToolRegistry(IToolRegistry):
-    """Simple in-memory registry with name-keyed lookup.
-
- The 3-layer surface compute is intentionally minimal here — it returns
- the policy-filtered set ordered by registration. will ship the
- full retrieval-aware variant.
- """
-
-    def __init__(self) -> None:
-        self._tools: dict[str, Tool] = {}
-
-    def register(self, tool: Tool) -> None:
-        self._tools[tool.name] = tool
-
-    def unregister(self, name: str) -> None:
-        self._tools.pop(name, None)
-
-    def get(self, name: str) -> Tool | None:
-        return self._tools.get(name)
-
-    def list_all(self) -> Sequence[Tool]:
-        return sorted(self._tools.values(), key=lambda t: t.name)
-
-    def list_for_tenant(
-        self,
-        tenant_id: str,
-        policy: ToolVisibilityPolicy,
-    ) -> Sequence[Tool]:
-        del tenant_id
-        visible = (
-            self._tools.values()
-            if not policy.visible
-            else (t for t in self._tools.values() if t.name in policy.visible)
-        )
-        return [t for t in visible if t.name not in policy.blocked]
-
-    def filter_by_whitelist(self, names: Sequence[str]) -> Sequence[Tool]:
-        tools = [self._tools[n] for n in names if n in self._tools]
-        return sorted(tools, key=lambda t: t.name)
-
-    def search(
-        self,
-        query: str,
-        *,
-        top_k: int,
-        tenant_id: str = "",
-        whitelist: Sequence[str] | None = None,
-        policy: ToolVisibilityPolicy | None = None,
-    ) -> Sequence[Tool]:
-        del tenant_id
-        pool: list[Tool] = list(self._tools.values())
-        if whitelist is not None:
-            allow = frozenset(whitelist)
-            pool = [t for t in pool if t.name in allow]
-        if policy is not None:
-            pool = [t for t in pool if policy_admits(policy, t.name)]
-        # Trivial substring rank over description; ties broken by name.
-        q = query.lower().strip()
-        if not q:
-            return sorted(pool, key=lambda t: t.name)[:top_k]
-        scored = [
-            (1 if q in t.definition.description.lower() else 0, t.name, t)
-            for t in pool
-        ]
-        scored.sort(key=lambda triple: (-triple[0], triple[1]))
-        return [t for _, _, t in scored[:top_k]]
-
-    def compute_effective_surface(
-        self,
-        tenant_id: str,
-        policy: ToolVisibilityPolicy,
-        *,
-        query: str = "",
-        top_k: int | None = None,
-    ) -> Sequence[ToolDefinition]:
-        del query
-        tools = self.list_for_tenant(tenant_id, policy)
-        defs = [t.definition for t in tools]
-        if top_k is not None:
-            defs = defs[:top_k]
-        return defs
 
 
 __all__ = [

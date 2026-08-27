@@ -4,12 +4,15 @@
 
 use indexmap::IndexMap;
 
+use std::sync::Mutex;
+
 use pyo3::exceptions::PyKeyError;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyList, PyModule, PyTuple};
+use pyo3::types::{PyBytes, PyDict, PyList, PyModule, PyTuple};
 use serde_json::Value;
 
 use protocore::contracts::blob::IBlobStore;
+use protocore::contracts::tool_registry::ToolVisibilityPolicy;
 use protocore::contracts::llm::{ILLMProvider, LLMRequest};
 use protocore::contracts::types::StopReason;
 use protocore::tests_support::adapters::{
@@ -17,6 +20,8 @@ use protocore::tests_support::adapters::{
 };
 
 use crate::compat::{load_value, py_to_value, register_submodule};
+use crate::contracts::tool_registry::policy_from_py;
+use crate::runtime::tool_registry::{Catalogue, selected, string_sequence, tool_name};
 use crate::contracts::llm::{request_from_py, request_to_py, response_to_py, stream_event_to_py};
 use crate::contracts::types::wrap_blob_metadata;
 use crate::coroutine::{Settled, SettledStream};
@@ -304,6 +309,320 @@ impl PyInMemoryLLMProvider {
     }
 }
 
+
+/// A hook manager that records every call and can be scripted per event.
+///
+/// A queued result is consumed by the next invocation of that event, so a test
+/// scripts one verdict at a time; anything unscripted allows.
+#[pyclass(
+    frozen,
+    subclass,
+    name = "InMemoryHookManager",
+    module = "protocore.tests_support.adapters"
+)]
+pub(crate) struct PyInMemoryHookManager {
+    specs: Mutex<IndexMap<String, Py<PyAny>>>,
+    next_action: Mutex<IndexMap<String, Py<PyAny>>>,
+    invocations: Py<PyList>,
+}
+
+/// The wire value of a hook event, however the caller spelled it.
+fn hook_event_value(event: &Bound<'_, PyAny>) -> PyResult<String> {
+    match event.getattr("value").and_then(|v| v.extract::<String>()) {
+        Ok(value) => Ok(value),
+        Err(_) => event.extract::<String>(),
+    }
+}
+
+/// The default verdict: allow, with nothing modified.
+fn allow_result(py: Python<'_>) -> PyResult<Py<PyAny>> {
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("action", protocore::contracts::hooks::HOOK_ACTION_ALLOW)?;
+    Ok(py
+        .import("protocore.contracts.hooks")?
+        .getattr("HookResult")?
+        .call((), Some(&kwargs))?
+        .unbind())
+}
+
+#[pymethods]
+impl PyInMemoryHookManager {
+    #[new]
+    fn new(py: Python<'_>) -> PyResult<Self> {
+        Ok(Self {
+            specs: Mutex::new(IndexMap::new()),
+            next_action: Mutex::new(IndexMap::new()),
+            invocations: PyList::empty(py).unbind(),
+        })
+    }
+
+    /// Every invocation so far, as `(event, payload, tenant_id)`.
+    #[getter]
+    fn invocations(&self, py: Python<'_>) -> Py<PyList> {
+        self.invocations.clone_ref(py)
+    }
+
+    /// Script the verdict the next invocation of `event` returns.
+    fn queue_action(&self, event: Bound<'_, PyAny>, result: Bound<'_, PyAny>) -> PyResult<()> {
+        self.next_action
+            .lock()
+            .expect("scripted hook verdicts")
+            .insert(hook_event_value(&event)?, result.unbind());
+        Ok(())
+    }
+
+    fn invoke(
+        &self,
+        py: Python<'_>,
+        event: Bound<'_, PyAny>,
+        payload: Bound<'_, PyAny>,
+        tenant_id: String,
+    ) -> PyResult<Py<Settled>> {
+        let key = hook_event_value(&event)?;
+        let record = PyTuple::new(
+            py,
+            [
+                event.clone().unbind(),
+                payload.unbind(),
+                tenant_id.into_pyobject(py)?.into_any().unbind(),
+            ],
+        )?;
+        self.invocations.bind(py).append(record)?;
+        let scripted = self
+            .next_action
+            .lock()
+            .expect("scripted hook verdicts")
+            .shift_remove(&key);
+        let result = match scripted {
+            Some(result) => result,
+            None => allow_result(py)?,
+        };
+        Settled::value(py, result)
+    }
+
+    fn register(&self, py: Python<'_>, spec: Bound<'_, PyAny>) -> PyResult<Py<Settled>> {
+        let id: String = spec.getattr("id")?.extract()?;
+        self.specs
+            .lock()
+            .expect("registered hook specs")
+            .insert(id, spec.unbind());
+        Settled::value(py, py.None())
+    }
+
+    fn unregister(
+        &self,
+        py: Python<'_>,
+        hook_id: String,
+        tenant_id: String,
+    ) -> PyResult<Py<Settled>> {
+        let mut specs = self.specs.lock().expect("registered hook specs");
+        let matches = match specs.get(&hook_id) {
+            Some(spec) => spec.bind(py).getattr("tenant_id")?.extract::<String>()? == tenant_id,
+            None => false,
+        };
+        if matches {
+            specs.shift_remove(&hook_id);
+        }
+        drop(specs);
+        Settled::value(py, py.None())
+    }
+
+    #[pyo3(signature = (tenant_id, *, event=None))]
+    fn list(
+        &self,
+        py: Python<'_>,
+        tenant_id: String,
+        event: Option<Bound<'_, PyAny>>,
+    ) -> PyResult<Py<Settled>> {
+        let wanted = match event {
+            None => None,
+            Some(obj) if obj.is_none() => None,
+            Some(obj) => Some(hook_event_value(&obj)?),
+        };
+        let specs = self.specs.lock().expect("registered hook specs");
+        let mut items: Vec<Py<PyAny>> = Vec::new();
+        for spec in specs.values() {
+            let bound = spec.bind(py);
+            if bound.getattr("tenant_id")?.extract::<String>()? != tenant_id {
+                continue;
+            }
+            if let Some(wanted) = wanted.as_ref() {
+                if &hook_event_value(&bound.getattr("event")?)? != wanted {
+                    continue;
+                }
+            }
+            items.push(spec.clone_ref(py));
+        }
+        drop(specs);
+        Settled::value(py, PyList::new(py, items)?.into_any().unbind())
+    }
+}
+
+/// The in-memory registry a test wires up.
+///
+/// Its surface computation is deliberately the plain one: the policy-filtered
+/// set in registration order, with no retrieval. A test that wants ranking uses
+/// the real catalogue.
+#[pyclass(
+    frozen,
+    subclass,
+    name = "InMemoryToolRegistry",
+    module = "protocore.tests_support.adapters"
+)]
+pub(crate) struct PyInMemoryToolRegistry {
+    tools: Mutex<Catalogue>,
+}
+
+#[pymethods]
+impl PyInMemoryToolRegistry {
+    #[new]
+    fn new() -> Self {
+        Self {
+            tools: Mutex::new(IndexMap::new()),
+        }
+    }
+
+    fn register(&self, tool: Bound<'_, PyAny>) -> PyResult<()> {
+        let name = tool_name(&tool)?;
+        self.tools
+            .lock()
+            .expect("tool catalogue")
+            .insert(name, tool.unbind());
+        Ok(())
+    }
+
+    fn unregister(&self, name: &str) {
+        self.tools.lock().expect("tool catalogue").shift_remove(name);
+    }
+
+    fn get(&self, py: Python<'_>, name: &str) -> Option<Py<PyAny>> {
+        self.tools
+            .lock()
+            .expect("tool catalogue")
+            .get(name)
+            .map(|tool| tool.clone_ref(py))
+    }
+
+    fn list_all(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let tools = self.tools.lock().expect("tool catalogue");
+        let mut selection: Vec<usize> = (0..tools.len()).collect();
+        selection.sort_by_key(|index| tools.get_index(*index).expect("catalogue slot").0.clone());
+        selected(py, &tools, selection)
+    }
+
+    fn list_for_tenant(
+        &self,
+        py: Python<'_>,
+        tenant_id: &str,
+        policy: Bound<'_, PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let _ = tenant_id;
+        let policy = policy_from_py(&policy)?;
+        let tools = self.tools.lock().expect("tool catalogue");
+        let selection: Vec<usize> = (0..tools.len())
+            .filter(|index| {
+                let name = tools.get_index(*index).expect("catalogue slot").0;
+                if !policy.visible.is_empty() && !policy.visible.contains(name) {
+                    return false;
+                }
+                !policy.blocked.contains(name)
+            })
+            .collect();
+        selected(py, &tools, selection)
+    }
+
+    fn filter_by_whitelist(&self, py: Python<'_>, names: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        let names = string_sequence(Some(&names))?.unwrap_or_default();
+        let tools = self.tools.lock().expect("tool catalogue");
+        let mut selection: Vec<usize> = names
+            .iter()
+            .filter_map(|name| tools.get_index_of(name))
+            .collect();
+        selection.sort_by_key(|index| tools.get_index(*index).expect("catalogue slot").0.clone());
+        selected(py, &tools, selection)
+    }
+
+    /// Substring rank over the description; ties break by name.
+    #[pyo3(signature = (query, *, top_k, tenant_id="".to_string(), whitelist=None, policy=None))]
+    fn search(
+        &self,
+        py: Python<'_>,
+        query: &str,
+        top_k: i64,
+        tenant_id: String,
+        whitelist: Option<Bound<'_, PyAny>>,
+        policy: Option<Bound<'_, PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
+        let _ = tenant_id;
+        let whitelist = string_sequence(whitelist.as_ref())?;
+        let policy: Option<ToolVisibilityPolicy> = match policy {
+            None => None,
+            Some(obj) if obj.is_none() => None,
+            Some(obj) => Some(policy_from_py(&obj)?),
+        };
+        let tools = self.tools.lock().expect("tool catalogue");
+        let mut pool: Vec<usize> = (0..tools.len()).collect();
+        if let Some(whitelist) = whitelist.as_ref() {
+            pool.retain(|index| {
+                let name = tools.get_index(*index).expect("catalogue slot").0;
+                whitelist.iter().any(|allowed| allowed == name)
+            });
+        }
+        if let Some(policy) = policy.as_ref() {
+            pool.retain(|index| {
+                let name = tools.get_index(*index).expect("catalogue slot").0;
+                protocore::contracts::tool_registry::policy_admits(Some(policy), name)
+            });
+        }
+        let limit = if top_k <= 0 { 0 } else { top_k as usize };
+        let normalized = query.to_lowercase();
+        let normalized = normalized.trim();
+        if normalized.is_empty() {
+            pool.sort_by_key(|index| tools.get_index(*index).expect("catalogue slot").0.clone());
+            pool.truncate(limit);
+            return selected(py, &tools, pool);
+        }
+        let mut scored: Vec<(i64, String, usize)> = Vec::with_capacity(pool.len());
+        for index in pool {
+            let (name, tool) = tools.get_index(index).expect("catalogue slot");
+            let description = tool
+                .bind(py)
+                .getattr("definition")?
+                .getattr("description")?
+                .extract::<String>()
+                .unwrap_or_default();
+            let hit = i64::from(description.to_lowercase().contains(normalized));
+            scored.push((hit, name.clone(), index));
+        }
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        scored.truncate(limit);
+        selected(py, &tools, scored.into_iter().map(|s| s.2).collect())
+    }
+
+    #[pyo3(signature = (tenant_id, policy, *, query="".to_string(), top_k=None))]
+    fn compute_effective_surface(
+        &self,
+        py: Python<'_>,
+        tenant_id: &str,
+        policy: Bound<'_, PyAny>,
+        query: String,
+        top_k: Option<i64>,
+    ) -> PyResult<Py<PyAny>> {
+        let _ = query;
+        let listed = self.list_for_tenant(py, tenant_id, policy)?;
+        let listed = listed.bind(py);
+        let mut definitions: Vec<Py<PyAny>> = Vec::new();
+        for tool in listed.try_iter()? {
+            definitions.push(tool?.getattr("definition")?.unbind());
+        }
+        if let Some(top_k) = top_k {
+            let limit = if top_k <= 0 { 0 } else { top_k as usize };
+            definitions.truncate(limit);
+        }
+        Ok(PyList::new(py, definitions)?.into_any().unbind())
+    }
+}
+
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
@@ -311,6 +630,8 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
         "protocore._native.tests_support.adapters",
     )?;
     m.add_class::<PyInMemoryBlobStore>()?;
+    m.add_class::<PyInMemoryHookManager>()?;
     m.add_class::<PyInMemoryLLMProvider>()?;
+    m.add_class::<PyInMemoryToolRegistry>()?;
     Ok(())
 }
