@@ -52,8 +52,15 @@ pub(crate) fn arguments_from_py(obj: Option<&Bound<'_, PyAny>>) -> PyResult<Inde
 }
 
 /// Read a satisfied set off a Python set, list or tuple.
+///
+/// A string is iterable too, and iterating one would read a stored value as a
+/// set of its own characters, so anything that is not a real collection of
+/// entries reads as nothing stored.
 pub(crate) fn satisfied_from_py(obj: &Bound<'_, PyAny>) -> HashSet<String> {
     let mut out = HashSet::new();
+    if obj.is_instance_of::<PyString>() || obj.is_instance_of::<pyo3::types::PyBytes>() {
+        return out;
+    }
     let Ok(iterator) = obj.try_iter() else {
         return out;
     };

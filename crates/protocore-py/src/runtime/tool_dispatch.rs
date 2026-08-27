@@ -213,6 +213,42 @@ impl PyDispatchOutcome {
         Err(frozen_dataclass_error(py))
     }
 
+    fn __eq__(&self, py: Python<'_>, other: Bound<'_, PyAny>) -> PyResult<bool> {
+        let Ok(other) = other.cast::<Self>() else {
+            return Ok(false);
+        };
+        let other = other.get();
+        if (self.success, self.is_error, self.approval_required, self.ask_user_required)
+            != (
+                other.success,
+                other.is_error,
+                other.approval_required,
+                other.ask_user_required,
+            )
+            || self.content != other.content
+            || self.error_kind != other.error_kind
+            || self.approval_token != other.approval_token
+            || self.duration_ms != other.duration_ms
+        {
+            return Ok(false);
+        }
+        let same = |left: &Option<Py<PyAny>>, right: &Option<Py<PyAny>>| -> PyResult<bool> {
+            match (left, right) {
+                (None, None) => Ok(true),
+                (Some(left), Some(right)) => left.bind(py).eq(right.bind(py)),
+                _ => Ok(false),
+            }
+        };
+        Ok(self.tool_call.bind(py).eq(other.tool_call.bind(py))?
+            && same(&self.ask_user_payload, &other.ask_user_payload)?
+            && same(&self.metadata, &other.metadata)?
+            && same(&self.evidence_producer, &other.evidence_producer)?
+            && self
+                .evidence_records
+                .bind(py)
+                .eq(other.evidence_records.bind(py))?)
+    }
+
     fn __repr__(&self, py: Python<'_>) -> String {
         let kind = match self.error_kind {
             Some(kind) => kind.as_str(),
@@ -226,7 +262,7 @@ impl PyDispatchOutcome {
             .unwrap_or_default();
         format!(
             "DispatchOutcome(tool_call={name:?}, success={}, error_kind={kind})",
-            self.success
+            if self.success { "True" } else { "False" }
         )
     }
 }
@@ -643,10 +679,11 @@ impl DispatchRun {
                 let target = self.error_attribution_run_id(py);
                 warn(
                     py,
-                    &format!("tool_error_counter increment failed run_id={target}"),
+                    &format!(
+                        "tool_error_counter increment failed run_id={target}: {}",
+                        err.value(py)
+                    ),
                 );
-                err.restore(py);
-                PyErr::fetch(py);
             });
         }
     }
@@ -1841,12 +1878,11 @@ impl DispatchRun {
                     warn(
                         py,
                         &format!(
-                            "PostToolUse hook raised for tool={}; isolating",
-                            self.tool_name(py)
+                            "PostToolUse hook raised for tool={}; isolating: {}",
+                            self.tool_name(py),
+                            err.value(py)
                         ),
                     );
-                    err.restore(py);
-                    PyErr::fetch(py);
                 });
                 return Ok(false);
             }

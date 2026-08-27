@@ -101,14 +101,39 @@ pub fn normalize_path(value: &str) -> String {
     normed
 }
 
-/// Render a JSON value the way the reference implementation's `str` renders it.
+/// Render a value the way the reference implementation's `str` renders it.
+///
+/// A string is itself; everything else is rendered the way the reference
+/// language prints it, which for a container means its own quoting rather than
+/// the wire form's.
 fn as_text(value: &Value) -> String {
     match value {
-        Value::String(s) => s.clone(),
+        Value::String(text) => text.clone(),
+        other => as_repr(other),
+    }
+}
+
+/// Render a value the way the reference implementation's `repr` renders it.
+fn as_repr(value: &Value) -> String {
+    match value {
+        Value::Null => "None".to_string(),
         Value::Bool(true) => "True".to_string(),
         Value::Bool(false) => "False".to_string(),
-        Value::Null => "None".to_string(),
-        other => other.to_string(),
+        Value::Number(number) => number.to_string(),
+        Value::String(text) => format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'")),
+        Value::Array(items) => {
+            let rendered: Vec<String> = items.iter().map(as_repr).collect();
+            format!("[{}]", rendered.join(", "))
+        }
+        Value::Object(map) => {
+            let rendered: Vec<String> = map
+                .iter()
+                .map(|(key, value)| {
+                    format!("{}: {}", as_repr(&Value::String(key.clone())), as_repr(value))
+                })
+                .collect();
+            format!("{{{}}}", rendered.join(", "))
+        }
     }
 }
 
@@ -355,6 +380,20 @@ mod tests {
     fn unresolved_placeholder_stays_literal() {
         let resolved = resolve_precondition("AppendFile:{path}", &IndexMap::new());
         assert_eq!(resolved, "AppendFile:{path}");
+    }
+
+    #[test]
+    fn a_container_argument_prints_the_way_the_reference_prints_one() {
+        let resolved = resolve_precondition(
+            "Tool:{path}",
+            &args(&[("path", serde_json::json!(["a", 1, true]))]),
+        );
+        assert_eq!(resolved, "Tool:['a', 1, True]");
+        let mapped = resolve_precondition(
+            "Tool:{mode}",
+            &args(&[("mode", serde_json::json!({"k": "v"}))]),
+        );
+        assert_eq!(mapped, "Tool:{'k': 'v'}");
     }
 
     #[test]
