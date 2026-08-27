@@ -33,54 +33,142 @@ pub fn pydantic_validation_error(py: Python<'_>, title: &str, message: &str) -> 
     result.unwrap_or_else(|_| PyValueError::new_err(message.to_string()))
 }
 
-pub fn scan_non_finite_py(py: Python<'_>, title: &str, obj: &Bound<'_, PyAny>) -> PyResult<()> {
-    scan_non_finite_py_at(py, title, obj, "$", 0)
+/// One error the reference raises against a named field, so a caller catching
+/// it reads the field it was raised about rather than the whole model.
+pub fn pydantic_field_error(py: Python<'_>, title: &str, field: &str, message: &str) -> PyErr {
+    let result = (|| -> PyResult<PyErr> {
+        let pydantic = py.import("pydantic")?;
+        let ve = pydantic.getattr("ValidationError")?;
+        let line = PyDict::new(py);
+        line.set_item("type", "value_error")?;
+        line.set_item("loc", PyList::new(py, [field])?)?;
+        line.set_item("input", py.None())?;
+        let ctx = PyDict::new(py);
+        ctx.set_item("error", message)?;
+        line.set_item("ctx", ctx)?;
+        let lines = PyList::new(py, [line])?;
+        let exc = ve.call_method1("from_exception_data", (title, lines))?;
+        Ok(PyErr::from_value(exc))
+    })();
+    result.unwrap_or_else(|_| PyValueError::new_err(message.to_string()))
 }
 
-fn scan_non_finite_py_at(
+/// Refuse a non-finite float in a field the reference declares a validator for.
+///
+/// The three fields that carry a caller's own structure — a turn's metadata, a
+/// tool result's metadata and an event's payload — are documented to hold
+/// control flags and side-channels, never a sentinel non-finite float, and JSON
+/// writes one out as `null`. So they fail closed: a value that cannot survive
+/// the round trip is refused where it is supplied rather than being quietly
+/// nulled on the way out. Nowhere else does: a field the reference lets a
+/// non-finite float into keeps taking one.
+pub fn reject_non_finite(
     py: Python<'_>,
-    title: &str,
+    model: &str,
+    field: &str,
     obj: &Bound<'_, PyAny>,
+) -> PyResult<()> {
+    let qualified = format!("{model}.{field}");
+    match walk_non_finite(obj, &qualified, &qualified, 0)? {
+        Some(message) => Err(pydantic_field_error(py, model, field, &message)),
+        None => Ok(()),
+    }
+}
+
+/// The same refusal, reading the field off a document a validator was handed.
+pub fn reject_non_finite_in(
+    py: Python<'_>,
+    model: &str,
+    field: &str,
+    document: &Bound<'_, PyAny>,
+) -> PyResult<()> {
+    let held = match document.cast::<PyDict>() {
+        Ok(mapping) => mapping.get_item(field)?,
+        Err(_) => document.getattr(field).ok(),
+    };
+    match held {
+        Some(value) if !value.is_none() => reject_non_finite(py, model, field, &value),
+        _ => Ok(()),
+    }
+}
+
+/// The first thing wrong under a value, said the way the reference says it.
+fn walk_non_finite(
+    obj: &Bound<'_, PyAny>,
+    field: &str,
     path: &str,
     depth: usize,
-) -> PyResult<()> {
-    if depth >= MAX_DATA_NESTING_DEPTH {
-        return Err(pydantic_validation_error(
-            py,
-            title,
-            &format!("nested deeper than {MAX_DATA_NESTING_DEPTH} levels — gave up at {path}"),
-        ));
-    }
+) -> PyResult<Option<String>> {
     if obj.is_instance_of::<PyFloat>() {
-        let f: f64 = obj.extract()?;
-        if !f.is_finite() {
-            return Err(pydantic_validation_error(
-                py,
-                title,
-                &format!("may not contain non-finite floats (nan/inf/-inf) — found {f} at {path}"),
-            ));
+        let value: f64 = obj.extract()?;
+        if !value.is_finite() {
+            return Ok(Some(format!(
+                "{field} may not contain non-finite floats (nan/inf/-inf) — found {value} at \
+                 {path}; JSON has no lossless representation (it would silently become null/None)"
+            )));
         }
-        return Ok(());
+        return Ok(None);
+    }
+    if !(obj.is_instance_of::<PyDict>()
+        || obj.is_instance_of::<PyList>()
+        || obj.is_instance_of::<PyTuple>())
+    {
+        return Ok(None);
+    }
+    if depth >= MAX_DATA_NESTING_DEPTH {
+        return Ok(Some(format!(
+            "{field} is nested deeper than {MAX_DATA_NESTING_DEPTH} levels — gave up at {path}; \
+             a structure this deep is not a value this field carries and walking it would \
+             exhaust the interpreter stack"
+        )));
     }
     if let Ok(dict) = obj.cast::<PyDict>() {
         for (key, value) in dict.iter() {
-            let key_s: String = key.str()?.to_string_lossy().into_owned();
-            scan_non_finite_py_at(py, title, &value, &format!("{path}.{key_s}"), depth + 1)?;
+            let key = key.str()?.to_string_lossy().into_owned();
+            if let Some(found) =
+                walk_non_finite(&value, field, &format!("{path}.{key}"), depth + 1)?
+            {
+                return Ok(Some(found));
+            }
         }
-        return Ok(());
+        return Ok(None);
+    }
+    for (index, value) in obj.try_iter()?.enumerate() {
+        if let Some(found) =
+            walk_non_finite(&value?, field, &format!("{path}[{index}]"), depth + 1)?
+        {
+            return Ok(Some(found));
+        }
+    }
+    Ok(None)
+}
+
+/// A copy of a live bag, one container deep and then another.
+///
+/// A dump hands back the model's content, not the model's own containers: a
+/// caller that edits what a dump gave it has not edited the model. What is
+/// inside stays as it is, which is how a value JSON cannot state — a
+/// non-finite float, an object a host put in a bag — survives a dump that is
+/// not asked for the document form.
+pub fn copied_containers<'py>(
+    py: Python<'py>,
+    obj: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    if let Ok(dict) = obj.cast::<PyDict>() {
+        let out = PyDict::new(py);
+        for (key, value) in dict.iter() {
+            out.set_item(key, copied_containers(py, &value)?)?;
+        }
+        return Ok(out.into_any());
     }
     if let Ok(list) = obj.cast::<PyList>() {
-        for (i, value) in list.iter().enumerate() {
-            scan_non_finite_py_at(py, title, &value, &format!("{path}[{i}]"), depth + 1)?;
+        let mut items: Vec<Bound<'py, PyAny>> = Vec::with_capacity(list.len());
+        for item in list.iter() {
+            items.push(copied_containers(py, &item)?);
         }
-        return Ok(());
+        return Ok(PyList::new(py, items)?.into_any());
     }
-    if let Ok(tuple) = obj.cast::<PyTuple>() {
-        for (i, value) in tuple.iter().enumerate() {
-            scan_non_finite_py_at(py, title, &value, &format!("{path}[{i}]"), depth + 1)?;
-        }
-    }
-    Ok(())
+    Ok(obj.clone())
 }
 
 /// Convert a Python object to JSON.
@@ -90,7 +178,6 @@ fn scan_non_finite_py_at(
 /// converts itself, so a caller writing a model into a field that holds one is
 /// writing what it means rather than something the walk refuses.
 pub fn json_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
-    scan_non_finite_py(obj.py(), "Value", obj)?;
     match depythonize(obj) {
         Ok(value) => Ok(value),
         Err(_) => py_to_value(obj),
@@ -107,7 +194,6 @@ pub fn json_text_to_py(py: Python<'_>, title: &str, text: &str) -> PyResult<Py<P
 
 /// The same conversion for a value that has already been established as data.
 fn plain_json(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
-    scan_non_finite_py(obj.py(), "Value", obj)?;
     depythonize(obj).map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
@@ -435,6 +521,15 @@ fn py_to_value_at(obj: &Bound<'_, PyAny>, path: &str, depth: usize) -> PyResult<
     if let Ok(b) = obj.extract::<bool>() {
         if obj.is_instance_of::<pyo3::types::PyBool>() {
             return Ok(Value::Bool(b));
+        }
+    }
+    // JSON has one thing to say about a non-finite float and says it as
+    // `null`, which is what the reference writes out too. Carrying it that far
+    // is what lets a field that takes arbitrary data take one at all.
+    if obj.is_instance_of::<PyFloat>() {
+        let value: f64 = obj.extract()?;
+        if !value.is_finite() {
+            return Ok(Value::Null);
         }
     }
     if let Ok(s) = obj.extract::<String>() {

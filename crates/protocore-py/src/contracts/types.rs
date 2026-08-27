@@ -591,7 +591,10 @@ impl PyToolResultBlock {
         )?;
         let _ = kind;
         let metadata = match metadata {
-            Some(m) => load_value(json_from_py(&m)?).map_err(|e| ve_msg(py, "ToolResultBlock", &e))?,
+            Some(m) => {
+                crate::compat::reject_non_finite(py, "ToolResultBlock", "metadata", &m)?;
+                load_value(json_from_py(&m)?).map_err(|e| ve_msg(py, "ToolResultBlock", &e))?
+            }
             None => Default::default(),
         };
         let inner = ToolResultBlock {
@@ -654,6 +657,7 @@ impl PyToolResultBlock {
         if let Ok(own) = obj.cast::<Self>() {
             return Ok(own.clone().unbind());
         }
+        crate::compat::reject_non_finite_in(cls.py(), "ToolResultBlock", "metadata", &obj)?;
         let inner: ToolResultBlock =
             load_value(json_from_py(&obj)?).map_err(|e| ve_msg(cls.py(), "ToolResultBlock", &e))?;
         Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
@@ -951,7 +955,10 @@ impl PyMessage {
             }
         }
         let metadata = match metadata {
-            Some(m) => load_value(json_from_py(&m)?).map_err(|e| ve_msg(py, "Message", &e))?,
+            Some(m) => {
+                crate::compat::reject_non_finite(py, "Message", "metadata", &m)?;
+                load_value(json_from_py(&m)?).map_err(|e| ve_msg(py, "Message", &e))?
+            }
             None => Default::default(),
         };
         // A caller may stamp the turn itself, and it hands over a real
@@ -1012,8 +1019,19 @@ impl PyMessage {
     ) -> PyResult<Py<PyAny>> {
         let subject = self.message(py)?;
         crate::compat::model_dump_with(py, &subject, &self.given, args, kwargs, |py, mode| {
-            let _ = mode;
-            json_to_py(py, &dump_value(&subject)?)
+            let dumped = json_to_py(py, &dump_value(&subject)?)?;
+            if mode == Some("json") {
+                return Ok(dumped);
+            }
+            // Outside the document form the metadata is what the turn carries,
+            // copied rather than rendered — so a value JSON has no way to
+            // write comes back as itself.
+            let dumped = dumped.bind(py).cast::<PyDict>()?.clone();
+            dumped.set_item(
+                "metadata",
+                crate::compat::copied_containers(py, self.metadata.bind(py).as_any())?,
+            )?;
+            Ok(dumped.into_any().unbind())
         })
     }
     #[pyo3(signature = (*args, **kwargs))]
@@ -1034,6 +1052,7 @@ impl PyMessage {
             return Ok(own.get().clone().into_pyobject(cls.py())?.unbind());
         }
         let value = json_from_py(&obj)?;
+        crate::compat::reject_non_finite_in(cls.py(), "Message", "metadata", &obj)?;
         let inner = Message::model_validate(value).map_err(|e| ve(cls.py(), "Message", e))?;
         let mut holder = message_holder(cls.py(), inner)?;
         holder.given = GivenFields::from_py(&obj)?;
@@ -1705,7 +1724,10 @@ impl PyEvent {
 
         forbid_extra(py, "Event", kwargs, &["run_id", "name", "payload", "id", "created_at"])?;
         let payload = match payload {
-            Some(p) => load_value(json_from_py(&p)?).map_err(|e| ve_msg(py, "Event", &e))?,
+            Some(p) => {
+                crate::compat::reject_non_finite(py, "Event", "payload", &p)?;
+                load_value(json_from_py(&p)?).map_err(|e| ve_msg(py, "Event", &e))?
+            }
             None => Default::default(),
         };
         let inner = Event {
@@ -1770,6 +1792,7 @@ impl PyEvent {
         if let Ok(own) = obj.cast::<Self>() {
             return Ok(own.clone().unbind());
         }
+        crate::compat::reject_non_finite_in(cls.py(), "Event", "payload", &obj)?;
         let inner: Event =
             load_value(json_from_py(&obj)?).map_err(|e| ve_msg(cls.py(), "Event", &e))?;
         Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)

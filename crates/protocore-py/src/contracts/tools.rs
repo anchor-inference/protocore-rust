@@ -84,24 +84,6 @@ fn wrap_verification_model(
 /// The reference implementation's dump hands back fresh dictionaries and lists
 /// while leaving whatever they hold untouched, which is what lets a bag carry a
 /// live object and still be dumped.
-fn copied_containers<'py>(py: Python<'py>, obj: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    if let Ok(dict) = obj.cast::<PyDict>() {
-        let out = PyDict::new(py);
-        for (key, value) in dict.iter() {
-            out.set_item(key, copied_containers(py, &value)?)?;
-        }
-        return Ok(out.into_any());
-    }
-    if let Ok(list) = obj.cast::<PyList>() {
-        let mut items: Vec<Bound<'py, PyAny>> = Vec::with_capacity(list.len());
-        for item in list.iter() {
-            items.push(copied_containers(py, &item)?);
-        }
-        return Ok(PyList::new(py, items)?.into_any());
-    }
-    Ok(obj.clone())
-}
-
 /// Per-invocation context the loop injects. A tool treats it as read-only.
 ///
 /// `metadata` is the one field that carries whatever a host put in it — the
@@ -264,7 +246,7 @@ impl PyToolContext {
             } else {
                 dumped.set_item(
                     "metadata",
-                    copied_containers(py, self.metadata.bind(py).as_any())?,
+                    crate::compat::copied_containers(py, self.metadata.bind(py).as_any())?,
                 )?;
             }
             Ok(dumped.into_any().unbind())
