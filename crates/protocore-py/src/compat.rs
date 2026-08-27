@@ -2,10 +2,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 
 use chrono::{DateTime, Datelike, NaiveDateTime, TimeZone, Timelike, Utc};
 use pyo3::exceptions::PyValueError;
+use pyo3::PyClass;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFloat, PyList, PyModule, PyTuple};
 use pythonize::{depythonize, pythonize};
@@ -468,12 +470,52 @@ pub fn forbid_unknown_value_keys(py: Python<'_>, title: &str, value: &Value, all
 /// into data wants the document instead, so it asks for that form by name. A
 /// model that does not know the keyword is asked the only way it can be.
 pub fn dumped_document<'py>(obj: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    let kwargs = PyDict::new(obj.py());
-    kwargs.set_item("mode", "json")?;
-    match obj.call_method("model_dump", (), Some(&kwargs)) {
-        Ok(dumped) => Ok(dumped),
-        Err(_) => obj.call_method0("model_dump"),
+    while_reading_back(|| {
+        let kwargs = PyDict::new(obj.py());
+        kwargs.set_item("mode", "json")?;
+        match obj.call_method("model_dump", (), Some(&kwargs)) {
+            Ok(dumped) => Ok(dumped),
+            Err(_) => obj.call_method0("model_dump"),
+        }
+    })
+}
+
+thread_local! {
+    /// How deep this package is inside reading a model back out of an object.
+    static READING_BACK: Cell<usize> = const { Cell::new(0) };
+}
+
+struct ReadingBack;
+
+impl ReadingBack {
+    fn open() -> Self {
+        READING_BACK.with(|depth| depth.set(depth.get() + 1));
+        Self
     }
+}
+
+impl Drop for ReadingBack {
+    fn drop(&mut self) {
+        READING_BACK.with(|depth| depth.set(depth.get().saturating_sub(1)));
+    }
+}
+
+/// Take a dump this package reads a value back out of.
+///
+/// The reference never reads a model back through its own serialisation — it
+/// keeps the object it was handed. This package holds a native value instead,
+/// so it asks the object for a document and reads that; a serialiser declared
+/// on the object's class must not reach the ask, or a class that respells a
+/// field would be read back, and validated, as the respelling rather than as
+/// what it holds.
+pub fn while_reading_back<T>(read: impl FnOnce() -> PyResult<T>) -> PyResult<T> {
+    let _open = ReadingBack::open();
+    read()
+}
+
+/// Whether the dump being taken is one this package asked for itself.
+fn reading_back() -> bool {
+    READING_BACK.with(|depth| depth.get() > 0)
 }
 
 pub fn py_to_value(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
@@ -1197,6 +1239,8 @@ pub struct DumpOptions {
     exclude_unset: bool,
     exclude_defaults: bool,
     exclude_none: bool,
+    /// The keywords as the caller wrote them, for a serialiser that asks.
+    asked: Option<Py<PyDict>>,
 }
 
 fn unexpected_keyword(method: &str, name: &str) -> PyErr {
@@ -1233,6 +1277,7 @@ impl DumpOptions {
             exclude_unset: false,
             exclude_defaults: false,
             exclude_none: false,
+            asked: kwargs.map(|kwargs| kwargs.clone().unbind()),
         };
         let Some(kwargs) = kwargs else {
             return Ok(opts);
@@ -1385,10 +1430,10 @@ fn shape_of_py(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
     // left unset, which is the record itself.
     if obj.hasattr("model_dump")? {
         let kwargs = unset_only(obj.py())?;
-        return match obj.call_method("model_dump", (), Some(kwargs)) {
+        return while_reading_back(|| match obj.call_method("model_dump", (), Some(kwargs)) {
             Ok(dumped) => shape_of_py(&dumped),
             Err(_) => Ok(Value::Null),
-        };
+        });
     }
     Ok(Value::Bool(true))
 }
@@ -1919,6 +1964,372 @@ fn apply_plan_value(value: Value, plan: &DumpPlan) -> Value {
     }
 }
 
+// ---- what a class written in Python says about a field ------------------
+
+/// The instance a dump was asked of, where the class it was built as is not
+/// one of this package's own.
+///
+/// An extension type has no class body, so nothing can be declared over a
+/// model built as one of this package's classes and there is nothing here to
+/// read. A class written in Python around one is where a decorator can be
+/// written, and that is the instance a dump has to consult.
+pub fn written_in_python<'py, C: PyClass>(slf: &PyRef<'py, C>) -> Option<Bound<'py, PyAny>> {
+    let obj = slf
+        .into_pyobject(slf.py())
+        .unwrap_or_else(|never| match never {})
+        .to_owned();
+    match obj.as_any().is_exact_instance_of::<C>() {
+        true => None,
+        false => Some(obj.into_any()),
+    }
+}
+
+/// When a declared serialiser runs.
+#[derive(Clone, Copy)]
+enum WhenUsed {
+    Always,
+    UnlessNone,
+    Json,
+    JsonUnlessNone,
+}
+
+impl WhenUsed {
+    fn read(text: &str) -> Self {
+        match text {
+            "unless-none" => Self::UnlessNone,
+            "json" => Self::Json,
+            "json-unless-none" => Self::JsonUnlessNone,
+            _ => Self::Always,
+        }
+    }
+
+    fn runs(self, json: bool, nothing: bool) -> bool {
+        let in_this_mode = match self {
+            Self::Always | Self::UnlessNone => true,
+            Self::Json | Self::JsonUnlessNone => json,
+        };
+        let skips_nothing = matches!(self, Self::UnlessNone | Self::JsonUnlessNone);
+        in_this_mode && !(skips_nothing && nothing)
+    }
+}
+
+/// One serialiser a class written in Python declares over a model's fields.
+struct DeclaredSerializer {
+    /// The name that class holds the decorator under.
+    attr: String,
+    /// The fields it was named with; `*` stands for every one of them.
+    fields: Vec<String>,
+    /// A wrapping serialiser is also handed what the model would have written.
+    wrap: bool,
+    when_used: WhenUsed,
+}
+
+/// What a wrapping serialiser calls to have a value written the way the model
+/// writes it.
+///
+/// The field's own value is answered with the dump already made of it. Anything
+/// else is written the way data is written, which is the most that can be said
+/// about a value the model does not hold.
+#[pyclass(frozen)]
+struct WrittenBy {
+    value: Py<PyAny>,
+    written: Py<PyAny>,
+    json: bool,
+}
+
+#[pymethods]
+impl WrittenBy {
+    fn __call__(&self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        if value.is(self.value.bind(py)) {
+            return Ok(self.written.clone_ref(py));
+        }
+        if self.json {
+            return json_to_py(py, &py_to_value(value)?);
+        }
+        Ok(value.clone().unbind())
+    }
+}
+
+/// What a serialiser that asks is told about the dump it is running inside.
+///
+/// pydantic hands its serialisers an object of its own here, built by the
+/// machinery that drives them, and nothing outside pydantic can build one.
+/// This answers the same questions about the dump actually being made.
+#[pyclass(frozen)]
+struct AskedFor {
+    #[pyo3(get)]
+    field_name: String,
+    #[pyo3(get)]
+    mode: String,
+    #[pyo3(get)]
+    exclude_unset: bool,
+    #[pyo3(get)]
+    exclude_defaults: bool,
+    #[pyo3(get)]
+    exclude_none: bool,
+    asked: Option<Py<PyDict>>,
+}
+
+#[pymethods]
+impl AskedFor {
+    fn mode_is_json(&self) -> bool {
+        self.mode == "json"
+    }
+
+    #[getter]
+    fn by_alias(&self, py: Python<'_>) -> PyResult<bool> {
+        self.stated(py, "by_alias")
+    }
+
+    #[getter]
+    fn round_trip(&self, py: Python<'_>) -> PyResult<bool> {
+        self.stated(py, "round_trip")
+    }
+
+    #[getter]
+    fn serialize_as_any(&self, py: Python<'_>) -> PyResult<bool> {
+        self.stated(py, "serialize_as_any")
+    }
+
+    #[getter]
+    fn include(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        self.given(py, "include")
+    }
+
+    #[getter]
+    fn exclude(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        self.given(py, "exclude")
+    }
+
+    #[getter]
+    fn context(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        self.given(py, "context")
+    }
+}
+
+impl AskedFor {
+    /// One keyword as the caller wrote it, or nothing where it was not written.
+    fn given(&self, py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
+        let Some(asked) = &self.asked else {
+            return Ok(py.None());
+        };
+        Ok(match asked.bind(py).get_item(name)? {
+            Some(value) => value.unbind(),
+            None => py.None(),
+        })
+    }
+
+    fn stated(&self, py: Python<'_>, name: &str) -> PyResult<bool> {
+        let Some(asked) = &self.asked else {
+            return Ok(false);
+        };
+        match asked.bind(py).get_item(name)? {
+            Some(value) => value.is_truthy(),
+            None => Ok(false),
+        }
+    }
+}
+
+/// The field serialisers a class written in Python declares over a model.
+///
+/// pydantic's decorator leaves a proxy in the declaring class's own dictionary,
+/// carrying the fields it was named with and how it means to be called, and
+/// that is what is read here. Reading it there rather than out of
+/// `__pydantic_decorators__` is what makes it run at all: that record is
+/// assembled by pydantic's own metaclass, and a class deriving from an
+/// extension type never goes through one.
+fn declared_serializers(obj: &Bound<'_, PyAny>) -> PyResult<Vec<DeclaredSerializer>> {
+    let mut declared: Vec<DeclaredSerializer> = Vec::new();
+    let classes: Vec<Bound<'_, PyAny>> = obj
+        .get_type()
+        .getattr("__mro__")?
+        .try_iter()?
+        .collect::<PyResult<_>>()?;
+    // A class declares over what it derives from, so the bases are read first
+    // and a name written again further down replaces the one written above it.
+    for class in classes.iter().rev() {
+        let Ok(namespace) = class.getattr("__dict__") else {
+            continue;
+        };
+        let Ok(items) = namespace.call_method0("items") else {
+            continue;
+        };
+        for item in items.try_iter()? {
+            let (name, member): (String, Bound<'_, PyAny>) = item?.extract()?;
+            let Some(info) = field_serializer_info(&member)? else {
+                continue;
+            };
+            declared.retain(|other| other.attr != name);
+            declared.push(DeclaredSerializer {
+                attr: name,
+                fields: info.getattr("fields")?.extract()?,
+                wrap: info.getattr("mode")?.extract::<String>()? == "wrap",
+                when_used: WhenUsed::read(&info.getattr("when_used")?.extract::<String>()?),
+            });
+        }
+    }
+    Ok(declared)
+}
+
+/// What pydantic's decorator left behind, where the member carries one.
+fn field_serializer_info<'py>(member: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyAny>>> {
+    if !member.hasattr("wrapped")? {
+        return Ok(None);
+    }
+    let Ok(info) = member.getattr("decorator_info") else {
+        return Ok(None);
+    };
+    let named = info.get_type().name()?;
+    match named.to_str()? == "FieldSerializerDecoratorInfo" {
+        true => Ok(Some(info)),
+        false => Ok(None),
+    }
+}
+
+/// Every field a declared serialiser respells, and what it respells it as.
+///
+/// A field the dump no longer carries is not asked for: what a caller left out
+/// stays out, whatever a serialiser would have said about it.
+fn respelled(
+    obj: &Bound<'_, PyAny>,
+    declared: &[DeclaredSerializer],
+    carried: &[String],
+    written: &dyn Fn(&str) -> PyResult<Py<PyAny>>,
+    json: bool,
+    opts: &DumpOptions,
+) -> PyResult<Vec<(String, Py<PyAny>)>> {
+    let py = obj.py();
+    let mut out: Vec<(String, Py<PyAny>)> = Vec::new();
+    for entry in declared {
+        let every = entry.fields.iter().any(|field| field == "*");
+        for name in carried {
+            if !every && !entry.fields.iter().any(|field| field == name) {
+                continue;
+            }
+            let Ok(value) = obj.getattr(name.as_str()) else {
+                continue;
+            };
+            if !entry.when_used.runs(json, value.is_none()) {
+                continue;
+            }
+            let serializer = obj.getattr(entry.attr.as_str())?;
+            let mut call: Vec<Py<PyAny>> = vec![value.clone().unbind()];
+            if entry.wrap {
+                let handler = WrittenBy {
+                    value: value.clone().unbind(),
+                    written: written(name)?,
+                    json,
+                };
+                call.push(Py::new(py, handler)?.into_any());
+            }
+            if asks_what_for(&serializer, entry.wrap)? {
+                let asked = AskedFor {
+                    field_name: name.clone(),
+                    mode: match json {
+                        true => "json".to_string(),
+                        false => "python".to_string(),
+                    },
+                    exclude_unset: opts.exclude_unset,
+                    exclude_defaults: opts.exclude_defaults,
+                    exclude_none: opts.exclude_none,
+                    asked: opts.asked.as_ref().map(|asked| asked.clone_ref(py)),
+                };
+                call.push(Py::new(py, asked)?.into_any());
+            }
+            let answer = serializer.call1(PyTuple::new(py, call)?)?;
+            out.retain(|(already, _)| already != name);
+            out.push((name.clone(), answer.unbind()));
+        }
+    }
+    Ok(out)
+}
+
+/// Whether a serialiser asked to be told about the dump it runs inside.
+///
+/// pydantic decides that from how many arguments the function takes, and so
+/// does this: the value, the handler a wrapping one is also given, and then one
+/// more where it wants to be told.
+fn asks_what_for(serializer: &Bound<'_, PyAny>, wrap: bool) -> PyResult<bool> {
+    let taken = serializer
+        .py()
+        .import("inspect")?
+        .call_method1("signature", (serializer,))?
+        .getattr("parameters")?
+        .len()?;
+    Ok(taken > if wrap { 2 } else { 1 })
+}
+
+/// A dump that hands back a mapping, with every declared field respelled.
+fn respell_py(
+    py: Python<'_>,
+    derived: Option<Bound<'_, PyAny>>,
+    dumped: Py<PyAny>,
+    opts: &DumpOptions,
+    json: bool,
+) -> PyResult<Py<PyAny>> {
+    let Some(obj) = derived.filter(|_| !reading_back()) else {
+        return Ok(dumped);
+    };
+    let declared = declared_serializers(&obj)?;
+    if declared.is_empty() {
+        return Ok(dumped);
+    }
+    let Ok(mapping) = dumped.bind(py).cast::<PyDict>() else {
+        return Ok(dumped);
+    };
+    let mapping = mapping.clone();
+    let carried: Vec<String> = mapping
+        .keys()
+        .iter()
+        .filter_map(|key| key.extract::<String>().ok())
+        .collect();
+    let written = |name: &str| -> PyResult<Py<PyAny>> {
+        Ok(match mapping.get_item(name)? {
+            Some(value) => value.unbind(),
+            None => py.None(),
+        })
+    };
+    for (name, answer) in respelled(&obj, &declared, &carried, &written, json, opts)? {
+        let value = match json {
+            true => json_to_py(py, &py_to_value(answer.bind(py))?)?,
+            false => answer,
+        };
+        mapping.set_item(name, value)?;
+    }
+    Ok(dumped)
+}
+
+/// A dump that hands back a document, with every declared field respelled.
+fn respell_value(
+    derived: Option<Bound<'_, PyAny>>,
+    dumped: Value,
+    opts: &DumpOptions,
+) -> PyResult<Value> {
+    let Some(obj) = derived.filter(|_| !reading_back()) else {
+        return Ok(dumped);
+    };
+    let declared = declared_serializers(&obj)?;
+    if declared.is_empty() {
+        return Ok(dumped);
+    }
+    let Value::Object(mut map) = dumped else {
+        return Ok(dumped);
+    };
+    let py = obj.py();
+    let carried: Vec<String> = map.keys().cloned().collect();
+    let source = map.clone();
+    let written = |name: &str| -> PyResult<Py<PyAny>> {
+        match source.get(name) {
+            Some(value) => json_to_py(py, value),
+            None => Ok(py.None()),
+        }
+    };
+    for (name, answer) in respelled(&obj, &declared, &carried, &written, true, opts)? {
+        map.insert(name, py_to_value(answer.bind(py))?);
+    }
+    Ok(Value::Object(map))
+}
+
 // ---- the dump a model answers with --------------------------------------
 
 fn dump_plan<T: Serialize + DeserializeOwned>(
@@ -1968,6 +2379,7 @@ pub fn model_dump_with<T, F>(
     py: Python<'_>,
     inner: &T,
     given: &GivenFields,
+    derived: Option<Bound<'_, PyAny>>,
     args: &Bound<'_, PyTuple>,
     kwargs: Option<&Bound<'_, PyDict>>,
     dumped: F,
@@ -1985,7 +2397,8 @@ where
     )?;
     let plan = dump_plan(inner, None, given, &opts)?;
     let out = dumped(py, opts.mode.as_deref())?;
-    as_declared_unless_json::<T>(py, apply_plan_py(py, out, &plan)?, &opts)
+    let out = as_declared_unless_json::<T>(py, apply_plan_py(py, out, &plan)?, &opts)?;
+    respell_py(py, derived, out, &opts, opts.json_mode())
 }
 
 /// A dump in python mode hands back what the fields hold; the JSON mode hands
@@ -2016,6 +2429,7 @@ pub fn model_dump_stated<T: Serialize + DeserializeOwned>(
     inner: &T,
     stated: &T,
     given: &GivenFields,
+    derived: Option<Bound<'_, PyAny>>,
     args: &Bound<'_, PyTuple>,
     kwargs: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<Py<PyAny>> {
@@ -2028,7 +2442,8 @@ pub fn model_dump_stated<T: Serialize + DeserializeOwned>(
     )?;
     let plan = dump_plan(inner, Some(stated), given, &opts)?;
     let out = json_to_py(py, &dump_value(inner)?)?;
-    as_declared_unless_json::<T>(py, apply_plan_py(py, out, &plan)?, &opts)
+    let out = as_declared_unless_json::<T>(py, apply_plan_py(py, out, &plan)?, &opts)?;
+    respell_py(py, derived, out, &opts, opts.json_mode())
 }
 
 /// Answer a `model_dump_json` call for a model that states its own defaults.
@@ -2036,6 +2451,7 @@ pub fn model_dump_json_stated<T: Serialize + DeserializeOwned>(
     inner: &T,
     stated: &T,
     given: &GivenFields,
+    derived: Option<Bound<'_, PyAny>>,
     args: &Bound<'_, PyTuple>,
     kwargs: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<String> {
@@ -2047,7 +2463,8 @@ pub fn model_dump_json_stated<T: Serialize + DeserializeOwned>(
         wrapping_serializer::<T>(),
     )?;
     let plan = dump_plan(inner, Some(stated), given, &opts)?;
-    write_json(&apply_plan_value(dump_value(inner)?, &plan), &opts)
+    let out = apply_plan_value(dump_value(inner)?, &plan);
+    write_json(&respell_value(derived, out, &opts)?, &opts)
 }
 
 /// Answer a `model_dump` call for a model whose dump is its own serialisation.
@@ -2055,10 +2472,11 @@ pub fn model_dump<T: Serialize + DeserializeOwned>(
     py: Python<'_>,
     inner: &T,
     given: &GivenFields,
+    derived: Option<Bound<'_, PyAny>>,
     args: &Bound<'_, PyTuple>,
     kwargs: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<Py<PyAny>> {
-    model_dump_with(py, inner, given, args, kwargs, |py, _mode| {
+    model_dump_with(py, inner, given, derived, args, kwargs, |py, _mode| {
         json_to_py(py, &dump_value(inner)?)
     })
 }
@@ -2068,6 +2486,7 @@ pub fn model_dump<T: Serialize + DeserializeOwned>(
 pub fn model_dump_json_with<T, F>(
     inner: &T,
     given: &GivenFields,
+    derived: Option<Bound<'_, PyAny>>,
     args: &Bound<'_, PyTuple>,
     kwargs: Option<&Bound<'_, PyDict>>,
     dumped: F,
@@ -2085,7 +2504,7 @@ where
     )?;
     let plan = dump_plan(inner, None, given, &opts)?;
     let value = apply_plan_value(dumped()?, &plan);
-    write_json(&value, &opts)
+    write_json(&respell_value(derived, value, &opts)?, &opts)
 }
 
 /// Answer a `model_dump_json` call for a model whose document is its own
@@ -2093,10 +2512,11 @@ where
 pub fn model_dump_json<T: Serialize + DeserializeOwned>(
     inner: &T,
     given: &GivenFields,
+    derived: Option<Bound<'_, PyAny>>,
     args: &Bound<'_, PyTuple>,
     kwargs: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<String> {
-    model_dump_json_with(inner, given, args, kwargs, || dump_value(inner))
+    model_dump_json_with(inner, given, derived, args, kwargs, || dump_value(inner))
 }
 
 fn write_json(value: &Value, opts: &DumpOptions) -> PyResult<String> {

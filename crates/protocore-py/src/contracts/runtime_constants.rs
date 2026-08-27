@@ -131,6 +131,26 @@ pub(crate) fn wrap_snapshot(py: Python<'_>, inner: RuntimeConstants) -> PyResult
     Ok(Py::new(py, PyRuntimeConstants { inner, given: GivenFields::unrecorded() })?.into_any())
 }
 
+/// The snapshot object a holder reads back, given what it was handed.
+///
+/// A caller that hands over a snapshot reads that same object back, however
+/// many times it asks. Anything else was read into a value, and the value is
+/// answered with a snapshot built once and held, so two reads still agree.
+/// A snapshot is frozen, so holding one beside the value read out of it cannot
+/// let the two come apart.
+pub(crate) fn held_snapshot(
+    py: Python<'_>,
+    handed: Option<&Bound<'_, PyAny>>,
+    inner: &RuntimeConstants,
+) -> PyResult<Py<PyAny>> {
+    if let Some(obj) = handed
+        && obj.cast::<PyRuntimeConstants>().is_ok()
+    {
+        return Ok(obj.clone().unbind());
+    }
+    wrap_snapshot(py, inner.clone())
+}
+
 crate::model_class_text!(PyRuntimeConstants, "RuntimeConstants");
 
 #[pymethods]
@@ -324,16 +344,17 @@ impl PyRuntimeConstants {
 
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
-        &self,
-        py: Python<'_>,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
+        let py = slf.py();
         crate::compat::model_dump_stated(
             py,
-            &self.inner,
+            &slf.inner,
             &RuntimeConstants::default(),
-            &self.given,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
             args,
             kwargs,
         )
@@ -341,14 +362,15 @@ impl PyRuntimeConstants {
 
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump_json(
-        &self,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<String> {
         crate::compat::model_dump_json_stated(
-            &self.inner,
+            &slf.inner,
             &RuntimeConstants::default(),
-            &self.given,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
             args,
             kwargs,
         )

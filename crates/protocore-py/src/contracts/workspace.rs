@@ -479,30 +479,44 @@ impl PyWorkspaceScopeRef {
 
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
-        &self,
-        py: Python<'_>,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        crate::compat::model_dump_with(py, &self.inner, &self.given, args, kwargs, |py, mode| {
-            let d = PyDict::new(py);
-            if matches!(mode, Some("json")) {
-                d.set_item("scope", self.inner.scope.as_str())?;
-            } else {
-                d.set_item("scope", intern_scope(py, self.inner.scope)?)?;
-            }
-            d.set_item("scope_key", self.inner.scope_key.as_str())?;
-            Ok(d.unbind().into_any())
-        })
+        let py = slf.py();
+        crate::compat::model_dump_with(
+            py,
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+            |py, mode| {
+                let d = PyDict::new(py);
+                if matches!(mode, Some("json")) {
+                    d.set_item("scope", slf.inner.scope.as_str())?;
+                } else {
+                    d.set_item("scope", intern_scope(py, slf.inner.scope)?)?;
+                }
+                d.set_item("scope_key", slf.inner.scope_key.as_str())?;
+                Ok(d.unbind().into_any())
+            },
+        )
     }
 
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump_json(
-        &self,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<String> {
-        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
+        crate::compat::model_dump_json(
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
 
     #[classmethod]
@@ -741,23 +755,37 @@ impl PyWorkspaceUnit {
 
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
-        &self,
-        py: Python<'_>,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        crate::compat::model_dump_with(py, &self.inner, &self.given, args, kwargs, |py, mode| {
-            dump_unit(py, &self.inner, matches!(mode, Some("json")))
-        })
+        let py = slf.py();
+        crate::compat::model_dump_with(
+            py,
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+            |py, mode| {
+                dump_unit(py, &slf.inner, matches!(mode, Some("json")))
+            },
+        )
     }
 
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump_json(
-        &self,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<String> {
-        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
+        crate::compat::model_dump_json(
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
 
     #[classmethod]
@@ -992,32 +1020,46 @@ impl PyWorkspaceWriteOutcome {
 
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
-        &self,
-        py: Python<'_>,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        crate::compat::model_dump_with(py, &self.inner, &self.given, args, kwargs, |py, mode| {
-            let json_mode = matches!(mode, Some("json"));
-            let d = PyDict::new(py);
-            d.set_item("unit", dump_unit(py, &self.inner.unit, json_mode)?)?;
-            if json_mode {
-                d.set_item("decision", self.inner.decision.as_str())?;
-            } else {
-                d.set_item("decision", intern_decision(py, self.inner.decision)?)?;
-            }
-            d.set_item("evicted_paths", self.inner.evicted_paths.clone())?;
-            Ok(d.unbind().into_any())
-        })
+        let py = slf.py();
+        crate::compat::model_dump_with(
+            py,
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+            |py, mode| {
+                let json_mode = matches!(mode, Some("json"));
+                let d = PyDict::new(py);
+                d.set_item("unit", dump_unit(py, &slf.inner.unit, json_mode)?)?;
+                if json_mode {
+                    d.set_item("decision", slf.inner.decision.as_str())?;
+                } else {
+                    d.set_item("decision", intern_decision(py, slf.inner.decision)?)?;
+                }
+                d.set_item("evicted_paths", slf.inner.evicted_paths.clone())?;
+                Ok(d.unbind().into_any())
+            },
+        )
     }
 
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump_json(
-        &self,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<String> {
-        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
+        crate::compat::model_dump_json(
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
 
     #[classmethod]
@@ -1108,27 +1150,41 @@ impl PyWorkspaceHit {
 
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
-        &self,
-        py: Python<'_>,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        crate::compat::model_dump_with(py, &self.inner, &self.given, args, kwargs, |py, mode| {
-            let json_mode = matches!(mode, Some("json"));
-            let d = PyDict::new(py);
-            d.set_item("unit", dump_unit(py, &self.inner.unit, json_mode)?)?;
-            d.set_item("score", self.inner.score)?;
-            Ok(d.unbind().into_any())
-        })
+        let py = slf.py();
+        crate::compat::model_dump_with(
+            py,
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+            |py, mode| {
+                let json_mode = matches!(mode, Some("json"));
+                let d = PyDict::new(py);
+                d.set_item("unit", dump_unit(py, &slf.inner.unit, json_mode)?)?;
+                d.set_item("score", slf.inner.score)?;
+                Ok(d.unbind().into_any())
+            },
+        )
     }
 
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump_json(
-        &self,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<String> {
-        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
+        crate::compat::model_dump_json(
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
 
     #[classmethod]

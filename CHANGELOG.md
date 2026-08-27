@@ -234,3 +234,31 @@
   `failed` with no record of why it was stopped. The catch-all now hands back
   anything outside `Exception` untouched, the way the reference leaves it
   uncaught.
+
+### A serialiser a subclass declares, and a config that keeps what it was handed
+
+- A `@field_serializer` written on a class deriving from a model now runs. Every
+  dump already went through one helper; that helper reads pydantic's decorators
+  off the class the instance was actually built as — out of the declaring
+  class's own dictionary, since the record pydantic's metaclass assembles does
+  not exist on a class deriving from an extension type — and applies them to the
+  fields they name, after the include/exclude plan so a field a caller left out
+  stays out. Plain and wrapping serialisers, all four `when_used` values, `*`,
+  and the argument a serialiser asks about the call are all answered, in
+  `model_dump`, `model_dump(mode="json")` and `model_dump_json` alike. A model
+  built as one of this package's own classes is untouched: the class is compared
+  before anything is read, and the dump and model matrices are byte for byte
+  what they were.
+- A dump this package takes to read a model back out of an object does not run
+  those serialisers. The reference never reads a model back through its own
+  serialisation — it keeps the object it was handed — so a class that respells a
+  field would otherwise be validated against the respelling rather than against
+  what it holds, and `EvidenceRecord(origin=<a subclass that respells run_id>)`
+  would be refused.
+- `QueryEngineConfig` hands back the constants and the visibility policy it was
+  handed, and hands back the same object every time. The reference declares it
+  as a frozen dataclass, which keeps what it is given rather than validating it
+  into a value of its own; here each read built a fresh wrapper, so a caller
+  that put the same snapshot in the helper bag and in the config found the two
+  were not the same object. Both are frozen, so holding one beside the value
+  read out of it cannot let the two come apart.

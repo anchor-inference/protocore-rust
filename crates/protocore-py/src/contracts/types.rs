@@ -97,20 +97,33 @@ impl PyTextBlock {
 
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
-        &self,
-        py: Python<'_>,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
+        let py = slf.py();
+        crate::compat::model_dump(
+            py,
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump_json(
-        &self,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<String> {
-        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
+        crate::compat::model_dump_json(
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -413,20 +426,33 @@ impl PyThinkingBlock {
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
-        &self,
-        py: Python<'_>,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
+        let py = slf.py();
+        crate::compat::model_dump(
+            py,
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump_json(
-        &self,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<String> {
-        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
+        crate::compat::model_dump_json(
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -509,20 +535,33 @@ impl PyToolUseBlock {
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
-        &self,
-        py: Python<'_>,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
+        let py = slf.py();
+        crate::compat::model_dump(
+            py,
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump_json(
-        &self,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<String> {
-        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
+        crate::compat::model_dump_json(
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -637,20 +676,33 @@ impl PyToolResultBlock {
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
-        &self,
-        py: Python<'_>,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
+        let py = slf.py();
+        crate::compat::model_dump(
+            py,
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump_json(
-        &self,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<String> {
-        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
+        crate::compat::model_dump_json(
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -716,20 +768,33 @@ impl PyImageRefBlock {
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
-        &self,
-        py: Python<'_>,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
+        let py = slf.py();
+        crate::compat::model_dump(
+            py,
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump_json(
-        &self,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<String> {
-        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
+        crate::compat::model_dump_json(
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -1012,39 +1077,54 @@ impl PyMessage {
 
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
-        &self,
-        py: Python<'_>,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        let subject = self.message(py)?;
-        crate::compat::model_dump_with(py, &subject, &self.given, args, kwargs, |py, mode| {
-            let dumped = json_to_py(py, &dump_value(&subject)?)?;
-            if mode == Some("json") {
-                return Ok(dumped);
-            }
-            // Outside the document form the metadata is what the turn carries,
-            // copied rather than rendered — so a value JSON has no way to
-            // write comes back as itself.
-            let dumped = dumped.bind(py).cast::<PyDict>()?.clone();
-            dumped.set_item(
-                "metadata",
-                crate::compat::copied_containers(py, self.metadata.bind(py).as_any())?,
-            )?;
-            Ok(dumped.into_any().unbind())
-        })
+        let py = slf.py();
+        let subject = slf.message(py)?;
+        crate::compat::model_dump_with(
+            py,
+            &subject,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+            |py, mode| {
+                let dumped = json_to_py(py, &dump_value(&subject)?)?;
+                if mode == Some("json") {
+                    return Ok(dumped);
+                }
+                // Outside the document form the metadata is what the turn carries,
+                // copied rather than rendered — so a value JSON has no way to
+                // write comes back as itslf.
+                let dumped = dumped.bind(py).cast::<PyDict>()?.clone();
+                dumped.set_item(
+                    "metadata",
+                    crate::compat::copied_containers(py, slf.metadata.bind(py).as_any())?,
+                )?;
+                Ok(dumped.into_any().unbind())
+            },
+        )
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump_json(
-        &self,
-        py: Python<'_>,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<String> {
-        let subject = self.message(py)?;
-        crate::compat::model_dump_json_with(&subject, &self.given, args, kwargs, || {
-            dump_value(&subject)
-        })
+        let py = slf.py();
+        let subject = slf.message(py)?;
+        crate::compat::model_dump_json_with(
+            &subject,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+            || {
+                dump_value(&subject)
+            },
+        )
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -1272,28 +1352,43 @@ impl PyToolCall {
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump_json(
-        &self,
-        py: Python<'_>,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<String> {
-        let subject = self.subject(py);
-        crate::compat::model_dump_json_with(&subject, &self.given, args, kwargs, || {
-            self.dumped(py)
-        })
+        let py = slf.py();
+        let subject = slf.subject(py);
+        crate::compat::model_dump_json_with(
+            &subject,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+            || {
+                slf.dumped(py)
+            },
+        )
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
-        &self,
-        py: Python<'_>,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        let subject = self.subject(py);
-        crate::compat::model_dump_with(py, &subject, &self.given, args, kwargs, |py, mode| {
-            let _ = mode;
-            json_to_py(py, &self.dumped(py)?)
-        })
+        let py = slf.py();
+        let subject = slf.subject(py);
+        crate::compat::model_dump_with(
+            py,
+            &subject,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+            |py, mode| {
+                let _ = mode;
+                json_to_py(py, &slf.dumped(py)?)
+            },
+        )
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -1574,20 +1669,33 @@ impl PyToolResult {
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
-        &self,
-        py: Python<'_>,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
+        let py = slf.py();
+        crate::compat::model_dump(
+            py,
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump_json(
-        &self,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<String> {
-        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
+        crate::compat::model_dump_json(
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -1772,20 +1880,33 @@ impl PyEvent {
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
-        &self,
-        py: Python<'_>,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
+        let py = slf.py();
+        crate::compat::model_dump(
+            py,
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump_json(
-        &self,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<String> {
-        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
+        crate::compat::model_dump_json(
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -1915,20 +2036,33 @@ impl PyAgentEnvelope {
 
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
-        &self,
-        py: Python<'_>,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
+        let py = slf.py();
+        crate::compat::model_dump(
+            py,
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump_json(
-        &self,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<String> {
-        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
+        crate::compat::model_dump_json(
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -2038,20 +2172,33 @@ impl PyToolDefinition {
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
-        &self,
-        py: Python<'_>,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
+        let py = slf.py();
+        crate::compat::model_dump(
+            py,
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump_json(
-        &self,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<String> {
-        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
+        crate::compat::model_dump_json(
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -2155,20 +2302,33 @@ impl PyToolParameterSchema {
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
-        &self,
-        py: Python<'_>,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
+        let py = slf.py();
+        crate::compat::model_dump(
+            py,
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump_json(
-        &self,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<String> {
-        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
+        crate::compat::model_dump_json(
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -2330,20 +2490,33 @@ impl PyRun {
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
-        &self,
-        py: Python<'_>,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
+        let py = slf.py();
+        crate::compat::model_dump(
+            py,
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump_json(
-        &self,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<String> {
-        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
+        crate::compat::model_dump_json(
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -2503,20 +2676,33 @@ impl PyRunState {
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
-        &self,
-        py: Python<'_>,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
+        let py = slf.py();
+        crate::compat::model_dump(
+            py,
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump_json(
-        &self,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<String> {
-        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
+        crate::compat::model_dump_json(
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -2632,20 +2818,33 @@ impl PySession {
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
-        &self,
-        py: Python<'_>,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
+        let py = slf.py();
+        crate::compat::model_dump(
+            py,
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump_json(
-        &self,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<String> {
-        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
+        crate::compat::model_dump_json(
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -2729,20 +2928,33 @@ impl PyTodo {
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
-        &self,
-        py: Python<'_>,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
+        let py = slf.py();
+        crate::compat::model_dump(
+            py,
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump_json(
-        &self,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<String> {
-        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
+        crate::compat::model_dump_json(
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -2833,20 +3045,33 @@ impl PySkillManifest {
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
-        &self,
-        py: Python<'_>,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
+        let py = slf.py();
+        crate::compat::model_dump(
+            py,
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump_json(
-        &self,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<String> {
-        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
+        crate::compat::model_dump_json(
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -2999,20 +3224,33 @@ impl PySubagentDef {
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
-        &self,
-        py: Python<'_>,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
+        let py = slf.py();
+        crate::compat::model_dump(
+            py,
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump_json(
-        &self,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<String> {
-        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
+        crate::compat::model_dump_json(
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -3205,20 +3443,33 @@ impl PySubagentResult {
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
-        &self,
-        py: Python<'_>,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
+        let py = slf.py();
+        crate::compat::model_dump(
+            py,
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump_json(
-        &self,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<String> {
-        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
+        crate::compat::model_dump_json(
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -3294,20 +3545,33 @@ impl PySubagentTask {
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
-        &self,
-        py: Python<'_>,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
+        let py = slf.py();
+        crate::compat::model_dump(
+            py,
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump_json(
-        &self,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<String> {
-        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
+        crate::compat::model_dump_json(
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -3485,20 +3749,33 @@ impl PyBlobMetadata {
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
-        &self,
-        py: Python<'_>,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
+        let py = slf.py();
+        crate::compat::model_dump(
+            py,
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump_json(
-        &self,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<String> {
-        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
+        crate::compat::model_dump_json(
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -3566,20 +3843,33 @@ impl PyToolPrecondition {
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
-        &self,
-        py: Python<'_>,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
+        let py = slf.py();
+        crate::compat::model_dump(
+            py,
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump_json(
-        &self,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<String> {
-        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
+        crate::compat::model_dump_json(
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -3708,20 +3998,33 @@ impl PyCompactionSourceRef {
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
-        &self,
-        py: Python<'_>,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
+        let py = slf.py();
+        crate::compat::model_dump(
+            py,
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump_json(
-        &self,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<String> {
-        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
+        crate::compat::model_dump_json(
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -3845,20 +4148,33 @@ impl PyLLMCallRecord {
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
-        &self,
-        py: Python<'_>,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
+        let py = slf.py();
+        crate::compat::model_dump(
+            py,
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump_json(
-        &self,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<String> {
-        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
+        crate::compat::model_dump_json(
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -3974,20 +4290,33 @@ impl PyToolCallRecord {
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
-        &self,
-        py: Python<'_>,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
+        let py = slf.py();
+        crate::compat::model_dump(
+            py,
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump_json(
-        &self,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<String> {
-        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
+        crate::compat::model_dump_json(
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -4266,20 +4595,33 @@ impl PyExecutionReport {
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
-        &self,
-        py: Python<'_>,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
+        let py = slf.py();
+        crate::compat::model_dump(
+            py,
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump_json(
-        &self,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<String> {
-        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
+        crate::compat::model_dump_json(
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {

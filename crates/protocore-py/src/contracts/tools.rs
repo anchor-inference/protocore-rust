@@ -232,44 +232,59 @@ impl PyToolContext {
 
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
-        &self,
-        py: Python<'_>,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        let subject = self.subject(py);
-        crate::compat::model_dump_with(py, &subject, &self.given, args, kwargs, |py, mode| {
-            let dumped = json_to_py(py, &dump_value(&self.inner)?)?;
-            let dumped = dumped.bind(py).cast::<PyDict>()?.clone();
-            if mode == Some("json") {
-                dumped.set_item("metadata", self.metadata_as_json(py)?)?;
-            } else {
-                dumped.set_item(
-                    "metadata",
-                    crate::compat::copied_containers(py, self.metadata.bind(py).as_any())?,
-                )?;
-            }
-            Ok(dumped.into_any().unbind())
-        })
+        let py = slf.py();
+        let subject = slf.subject(py);
+        crate::compat::model_dump_with(
+            py,
+            &subject,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+            |py, mode| {
+                let dumped = json_to_py(py, &dump_value(&slf.inner)?)?;
+                let dumped = dumped.bind(py).cast::<PyDict>()?.clone();
+                if mode == Some("json") {
+                    dumped.set_item("metadata", slf.metadata_as_json(py)?)?;
+                } else {
+                    dumped.set_item(
+                        "metadata",
+                        crate::compat::copied_containers(py, slf.metadata.bind(py).as_any())?,
+                    )?;
+                }
+                Ok(dumped.into_any().unbind())
+            },
+        )
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump_json(
-        &self,
-        py: Python<'_>,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<String> {
-        let subject = self.subject(py);
-        crate::compat::model_dump_json_with(&subject, &self.given, args, kwargs, || {
-            let mut value = dump_value(&self.inner)?;
-            if let Value::Object(map) = &mut value {
-                map.insert(
-                    "metadata".to_string(),
-                    py_to_value(self.metadata.bind(py).as_any())?,
-                );
-            }
-            Ok(value)
-        })
+        let py = slf.py();
+        let subject = slf.subject(py);
+        crate::compat::model_dump_json_with(
+            &subject,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+            || {
+                let mut value = dump_value(&slf.inner)?;
+                if let Value::Object(map) = &mut value {
+                    map.insert(
+                        "metadata".to_string(),
+                        py_to_value(slf.metadata.bind(py).as_any())?,
+                    );
+                }
+                Ok(value)
+            },
+        )
     }
 
     /// Read a context back out of the text it was written as.

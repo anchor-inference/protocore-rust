@@ -333,17 +333,37 @@ several are reachable from a test.
   surrogate is not UTF-8. Reachable from a host that puts text a tool produced
   into a model's metadata without checking it; the refusal is at the boundary
   rather than later, which is the only place it can be.
-- A field holding a model hands back an equal value, not the same object:
-  `engine.config.rc is engine.config.rc` is false here and true on the reference,
-  which keeps the instance it was handed. The value compares equal, dumps
-  identically and reads the same; only the identity differs. Reachable from a
-  caller that compares with `is`.
-- A `@field_serializer` declared on a subclass of a model does not run. The
-  class can be derived from and the instance behaves as its base does, but the
-  dump is written from the native value and does not read pydantic's decorators,
-  so a subclass that respells a field serialises the way its base does. Making
-  it run would mean handing every model's `model_dump` the instance it is called
-  on and collecting pydantic's descriptors from the class.
+- A field a model holds hands back an equal value, not the same object:
+  `record.origin is record.origin` is false here and true on the reference. It
+  is not only a field holding a model — a tuple, a frozen set and a mapping are
+  rebuilt on every read too, so nothing but a scalar answers `is` the way the
+  reference does. The value compares equal, dumps identically and reads the
+  same; only the identity differs. Reachable from a caller that compares with
+  `is`, keys a dictionary by identity, or takes a weak reference.
+
+  `QueryEngineConfig` is the exception, because the reference declares it as a
+  frozen dataclass rather than a model: it keeps what it was handed instead of
+  validating it into a value of its own, so `rc` and `tool_visibility_policy`
+  hold the objects a caller passed and hand the same one back every time. The
+  models cannot follow, because their fields go through validation, which is
+  entitled to answer with something other than the object it was handed — a
+  mapping read into a model, a value coerced, a model of another class — and
+  telling the cases apart means keeping a second record of the caller's input
+  beside the one every construction already keeps.
+- A `@model_serializer` or a `@field_validator` declared on a subclass of a
+  model does not run. A `@field_serializer` does: a dump reads pydantic's
+  decorators off the class the instance was built as, applies them to the fields
+  they name, and answers `mode`, `when_used`, a wrapping serialiser's handler
+  and the argument one asks about the call with. The other two cannot follow —
+  a whole-model serialiser would have to replace a dump written from the native
+  value, and a validator would have to run inside a construction that is over
+  in Rust before the Python class body exists.
+- A copy of a model built as a class written in Python is a value of the class
+  the reference declares, not of the class it was built as: `copy.copy`,
+  `model_copy` and `model_validate` all hand back the base. A subclass that
+  respells a field therefore serialises the way its base does once it has been
+  copied, and two models of the same content compare equal here where pydantic
+  compares the classes too and says they are not.
 - A module's `__all__` names every name the module declares, where the
   reference's own `__all__` names a subset of them. `from protocore.contracts.types
   import *` therefore binds names the reference's star-import leaves out; importing

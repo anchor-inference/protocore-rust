@@ -24,8 +24,8 @@ use protocore::runtime::usage::TokenUsage;
 use crate::compat::{
     dump_value, json_to_py, py_to_value, pydantic_validation_error, register_submodule,
 };
-use crate::contracts::runtime_constants::{snapshot_from_py, wrap_snapshot};
-use crate::contracts::tool_registry::{policy_from_py, wrap_policy};
+use crate::contracts::runtime_constants::{held_snapshot, snapshot_from_py, wrap_snapshot};
+use crate::contracts::tool_registry::{held_policy, policy_from_py, wrap_policy};
 use crate::contracts::types::{
     message_from_py, message_to_py, message_to_py_with_metadata, tool_precondition_from_py,
     wrap_tool_precondition,
@@ -85,6 +85,15 @@ fn string_sequence(obj: Option<&Bound<'_, PyAny>>) -> PyResult<Vec<String>> {
 )]
 pub(crate) struct PyQueryEngineConfig {
     inner: QueryEngineConfigData,
+    /// The constants and the policy as the objects this config holds them as.
+    ///
+    /// The reference declares this config as a frozen dataclass, which keeps
+    /// what it was handed rather than building a value of its own — so a caller
+    /// reads back the object it passed in, and reads back the same one every
+    /// time. Both are frozen models, so holding one beside the value read out
+    /// of it cannot let the two come apart.
+    rc: Py<PyAny>,
+    tool_visibility_policy: Py<PyAny>,
     cache_observer: Py<PyAny>,
     pre_terminal_self_verify_trigger: Py<PyAny>,
     pre_dispatch_terminal_verify_trigger: Py<PyAny>,
@@ -141,8 +150,8 @@ impl PyQueryEngineConfig {
             .unbind())
     
     }
-    fn field_tool_visibility_policy(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        wrap_policy(py, self.inner.tool_visibility_policy.clone())
+    fn field_tool_visibility_policy(&self, py: Python<'_>) -> Py<PyAny> {
+        self.tool_visibility_policy.clone_ref(py)
     
     }
     fn field_pinned_skill_names(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
@@ -151,8 +160,8 @@ impl PyQueryEngineConfig {
             .unbind())
     
     }
-    fn field_rc(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        wrap_snapshot(py, self.inner.rc.clone())
+    fn field_rc(&self, py: Python<'_>) -> Py<PyAny> {
+        self.rc.clone_ref(py)
     
     }
     fn field_execution_profile(&self) -> String {
@@ -343,6 +352,12 @@ impl PyQueryEngineConfig {
         };
         inner.validate().map_err(PyValueError::new_err)?;
         Ok(Self {
+            rc: held_snapshot(py, rc.as_ref(), &inner.rc)?,
+            tool_visibility_policy: held_policy(
+                py,
+                tool_visibility_policy.as_ref(),
+                &inner.tool_visibility_policy,
+            )?,
             inner,
             cache_observer: cache_observer.unwrap_or_else(|| py.None()),
             pre_terminal_self_verify_trigger: pre_terminal_self_verify_trigger
@@ -377,9 +392,9 @@ impl PyQueryEngineConfig {
             "run_depth" => self.field_run_depth().into_py_any(py),
             "verification_delivery" => self.field_verification_delivery(py),
             "system_prompt_sections" => self.field_system_prompt_sections(py),
-            "tool_visibility_policy" => self.field_tool_visibility_policy(py),
+            "tool_visibility_policy" => Ok(self.field_tool_visibility_policy(py)),
             "pinned_skill_names" => self.field_pinned_skill_names(py),
-            "rc" => self.field_rc(py),
+            "rc" => Ok(self.field_rc(py)),
             "execution_profile" => self.field_execution_profile().into_py_any(py),
             "run_mode" => self.field_run_mode().into_py_any(py),
             "thinking_enabled" => self.field_thinking_enabled().into_py_any(py),
@@ -1245,6 +1260,11 @@ impl PyQueryEngine {
             None => Py::new(
                 py,
                 PyQueryEngineConfig {
+                    rc: wrap_snapshot(py, QueryEngineConfigData::default().rc)?,
+                    tool_visibility_policy: wrap_policy(
+                        py,
+                        QueryEngineConfigData::default().tool_visibility_policy,
+                    )?,
                     inner: QueryEngineConfigData::default(),
                     cache_observer: py.None(),
                     pre_terminal_self_verify_trigger: py.None(),
@@ -1300,7 +1320,7 @@ impl PyQueryEngine {
         );
         // Rebuilt on each turn for fresh constants.
         let manager_kwargs = PyDict::new(py);
-        manager_kwargs.set_item("rc", config.bind(py).get().field_rc(py)?)?;
+        manager_kwargs.set_item("rc", config.bind(py).get().field_rc(py))?;
         manager_kwargs.set_item("blob_store", blob_store)?;
         manager_kwargs.set_item("compaction_llm", compaction_llm)?;
         slots.insert(

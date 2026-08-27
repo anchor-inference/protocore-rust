@@ -805,7 +805,7 @@ pub(crate) fn model_repr(
 /// what it was read from.
 pub(crate) fn model_reduce(slf: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
     let py = slf.py();
-    let payload = slf.call_method0("model_dump")?;
+    let payload = crate::compat::while_reading_back(|| slf.call_method0("model_dump"))?;
     let builder = slf.get_type().getattr("model_validate")?;
     Ok((builder, (payload,)).into_pyobject(py)?.into_any().unbind())
 }

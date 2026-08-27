@@ -96,20 +96,33 @@ impl PyToolVisibilityPolicy {
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
-        &self,
-        py: Python<'_>,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
+        let py = slf.py();
+        crate::compat::model_dump(
+            py,
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump_json(
-        &self,
+        slf: PyRef<'_, Self>,
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<String> {
-        crate::compat::model_dump_json(&self.inner, &self.given, args, kwargs)
+        crate::compat::model_dump_json(
+            &slf.inner,
+            &slf.given,
+            crate::compat::written_in_python(&slf),
+            args,
+            kwargs,
+        )
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
@@ -167,6 +180,24 @@ pub(crate) fn policy_from_py(obj: &Bound<'_, PyAny>) -> PyResult<ToolVisibilityP
 /// Hand a visibility policy back as the native class.
 pub(crate) fn wrap_policy(py: Python<'_>, inner: ToolVisibilityPolicy) -> PyResult<Py<PyAny>> {
     Ok(Py::new(py, PyToolVisibilityPolicy { inner, given: GivenFields::unrecorded() })?.into_any())
+}
+
+/// The policy object a holder reads back, given what it was handed.
+///
+/// A caller that hands over a policy reads that same object back; anything else
+/// was read into a value, and the value is answered with a policy built once
+/// and held. A policy is frozen, so the two cannot come apart.
+pub(crate) fn held_policy(
+    py: Python<'_>,
+    handed: Option<&Bound<'_, PyAny>>,
+    inner: &ToolVisibilityPolicy,
+) -> PyResult<Py<PyAny>> {
+    if let Some(obj) = handed
+        && obj.cast::<PyToolVisibilityPolicy>().is_ok()
+    {
+        return Ok(obj.clone().unbind());
+    }
+    wrap_policy(py, inner.clone())
 }
 
 #[pyfunction]
