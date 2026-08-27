@@ -55,7 +55,13 @@ def _public_module_names(path: Path) -> dict[str, tuple[str, list[str]]]:
                     out[target.id] = ("const", [])
         elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
             out[node.target.id] = ("const", [])
-    return {k: v for k, v in out.items() if not k.startswith("_")}
+    # A leading underscore is not private here: the export preserves upstream
+    # identifiers as written, and a consumer that reads one off the reference
+    # reads it off this wheel too. Dunders are the interpreter's, not ours.
+    return {
+        k: v for k, v in out.items()
+        if not (k.startswith("__") and k.endswith("__"))
+    }
 
 
 def _class_members(node: ast.ClassDef) -> list[tuple[str, str]]:
