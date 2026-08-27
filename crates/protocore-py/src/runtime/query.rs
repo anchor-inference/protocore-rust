@@ -27,7 +27,11 @@ use protocore::contracts::types::utc_now;
 use protocore::runtime::events::{EventType, TurnEvent};
 use protocore::runtime::llm::delta_bridge;
 use protocore::runtime::query as loop_decisions;
-use protocore::runtime::{compact_checkpoint, loop_guard, result_eviction, tool_result_split};
+use protocore::contracts::skills::SkillIndexEntry;
+use protocore::runtime::context::{budgets, manager};
+use protocore::runtime::{
+    compact_checkpoint, loop_guard, result_eviction, skill_index, tool_result_split,
+};
 
 use crate::compat::{facade_member, py_to_value, read_model, register_submodule, wrap_model};
 use crate::coroutine::{NativeAsyncGenerator, NativeCoroutine, Settled, Shared, await_py, emit, shared};
@@ -2645,6 +2649,750 @@ fn iter_with_idle_watchdog(
     Ok(NativeAsyncGenerator::spawn(py, shared, driven)?.into_any())
 }
 
+// ---------------------------------------------------------------------------
+// the skills a run is offered
+// ---------------------------------------------------------------------------
+
+/// The catalogue block, built at most once per run.
+///
+/// A reminder listing the account's enabled skills, over budget degrading
+/// deterministically to call shapes only. Cached on the engine, so the store
+/// round-trip and the count are paid on the first turn and later turns reuse
+/// the byte-identical block — which is what preserves the cached prompt prefix.
+/// A set of skills that changes mid-run keeps the first turn's catalogue,
+/// which is the point of building it once.
+///
+/// A failure at any step is isolated and recorded; the run continues without a
+/// catalogue rather than failing for want of one.
+#[pyfunction]
+#[pyo3(name = "_ensure_run_skill_catalog")]
+fn ensure_run_skill_catalog(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let settled = |py: Python<'_>, block: &str| -> PyResult<Py<PyAny>> {
+        Ok(Settled::value(py, PyString::new(py, block).into_any().unbind())?.into_any())
+    };
+    let rc = rc_snapshot(&engine)?;
+    let cached = engine.getattr("_skill_catalog_block")?;
+    if !cached.is_none() && !rc.skills_hot_reload_enabled {
+        return settled(py, &cached.extract::<String>()?);
+    }
+    let store = engine.getattr("skills")?;
+    if store.is_none() {
+        engine.setattr("_skill_catalog_block", "")?;
+        return settled(py, "");
+    }
+
+    let held = engine.clone().unbind();
+    let store = store.unbind();
+    let account_id: Py<PyAny> = cfg(&engine)?.getattr("account_id")?.unbind();
+    let run_id = run_id_of(&engine)?;
+    let shared = shared();
+    let driven_shared = shared.clone();
+    let driven = async move {
+        let listed = Python::attach(|py| {
+            store
+                .bind(py)
+                .call_method1("list", (account_id.bind(py),))
+                .map(Bound::unbind)
+        });
+        let entries: Py<PyAny> = match listed {
+            Ok(awaitable) => match await_py(&driven_shared, awaitable).await {
+                Ok(entries) => entries,
+                Err(_) => Python::attach(|py| -> PyResult<Py<PyAny>> {
+                    warn(py, &format!("DIAG skill_catalog.list_failed run_id={run_id}"))?;
+                    Ok(PyList::empty(py).into_any().unbind())
+                })?,
+            },
+            Err(_) => Python::attach(|py| -> PyResult<Py<PyAny>> {
+                warn(py, &format!("DIAG skill_catalog.list_failed run_id={run_id}"))?;
+                Ok(PyList::empty(py).into_any().unbind())
+            })?,
+        };
+        let entries = Python::attach(|py| -> PyResult<Py<PyAny>> {
+            Ok(PyList::new(
+                py,
+                entries.bind(py).try_iter()?.collect::<PyResult<Vec<_>>>()?,
+            )?
+            .into_any()
+            .unbind())
+        })?;
+
+        // Project pins are surfaced by default, so any that the enabled list
+        // dropped are fetched and appended before the block is rendered.
+        let entries = merge_pinned(&driven_shared, &held, &store, entries).await?;
+
+        let block = Python::attach(|py| -> PyResult<String> {
+            let engine = held.bind(py);
+            let rc = rc_snapshot(engine)?;
+            let mut read: Vec<SkillIndexEntry> = Vec::new();
+            for item in entries.bind(py).try_iter()? {
+                read.push(read_model(&item?, "SkillIndexEntry")?);
+            }
+            let ordered = skill_index::ordered(&read);
+            if ordered.is_empty() {
+                return Ok(String::new());
+            }
+            let full = skill_index::render_full(&ordered);
+            let budget = skill_index::derive_skill_index_budget_tokens(
+                rc.model_context_window,
+                rc.skill_index_budget_ratio,
+            );
+            if budget <= 0 {
+                return Ok(full);
+            }
+            // The provider's own counter when it has one; otherwise the
+            // conservative four-characters-per-token baseline.
+            let counted: i64 = engine
+                .getattr("llm")
+                .and_then(|llm| llm.call_method1("count_tokens", (full.as_str(),)))
+                .and_then(|value| value.extract::<i64>())
+                .unwrap_or_else(|_| std::cmp::max(1, full.chars().count() as i64 / 4));
+            if counted <= budget {
+                return Ok(full);
+            }
+            Ok(skill_index::render_names_only(&ordered))
+        })?;
+
+        Python::attach(|py| {
+            held.bind(py).setattr("_skill_catalog_block", &block)?;
+            Ok(PyString::new(py, &block).into_any().unbind())
+        })
+    };
+    Ok(NativeCoroutine::spawn(py, shared, driven)?.into_any())
+}
+
+/// Force the project's pinned skills into the catalogue's entries.
+///
+/// The enabled list is the baseline and each pin missing from it is fetched
+/// and appended, in one round-trip for the missing names. A pin surfaces a
+/// skill; it does not restrict anything, so existing entries come back
+/// unchanged, and a pin naming a skill that no longer exists is skipped
+/// because surfacing is best-effort and never fails a run.
+///
+/// The fetch asks only for skills that are still enabled: one an operator
+/// switched off account-wide stays off the catalogue even where a project
+/// holds a stale pin for its name.
+async fn merge_pinned(
+    shared: &Shared,
+    engine: &Py<PyAny>,
+    store: &Py<PyAny>,
+    entries: Py<PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let (pinned_names, missing, account_id, run_id) =
+        Python::attach(|py| -> PyResult<(Vec<String>, Vec<String>, Py<PyAny>, String)> {
+            let engine = engine.bind(py);
+            // Declared as an unordered set, so the order the missing names are
+            // asked for is the set's own — the same one the reference walks.
+            let mut pinned_names: Vec<String> = Vec::new();
+            for item in cfg(engine)?.getattr("pinned_skill_names")?.try_iter()? {
+                pinned_names.push(item?.extract()?);
+            }
+            let mut present: HashSet<String> = HashSet::new();
+            for item in entries.bind(py).try_iter()? {
+                present.insert(item?.getattr("name")?.extract()?);
+            }
+            let missing: Vec<String> = pinned_names
+                .iter()
+                .filter(|name| !present.contains(*name))
+                .cloned()
+                .collect();
+            Ok((
+                pinned_names,
+                missing,
+                cfg(engine)?.getattr("account_id")?.unbind(),
+                run_id_of(engine)?,
+            ))
+        })?;
+    if pinned_names.is_empty() || missing.is_empty() {
+        return Ok(entries);
+    }
+    let started = Python::attach(|py| {
+        store
+            .bind(py)
+            .call_method1(
+                "list_enabled_subset",
+                (account_id.bind(py), PyList::new(py, &missing)?),
+            )
+            .map(Bound::unbind)
+    });
+    let fetched = match started {
+        Ok(awaitable) => await_py(shared, awaitable).await,
+        Err(err) => Err(err),
+    };
+    let Ok(fetched) = fetched else {
+        return Python::attach(|py| -> PyResult<Py<PyAny>> {
+            warn(
+                py,
+                &format!("DIAG skill_catalog.pinned_subset_failed run_id={run_id}"),
+            )?;
+            Ok(entries)
+        });
+    };
+    Python::attach(|py| {
+        let wanted: HashSet<&String> = pinned_names.iter().collect();
+        let mut seen: HashSet<String> = HashSet::new();
+        let out = PyList::new(
+            py,
+            entries.bind(py).try_iter()?.collect::<PyResult<Vec<_>>>()?,
+        )?;
+        for item in fetched.bind(py).try_iter()? {
+            let item = item?;
+            let name: String = item.getattr("name")?.extract()?;
+            if !wanted.contains(&name) || seen.contains(&name) {
+                continue;
+            }
+            seen.insert(name);
+            out.append(item)?;
+        }
+        Ok(out.into_any().unbind())
+    })
+}
+
+/// Force the project's pinned skills into a caller's own entry list.
+#[pyfunction]
+#[pyo3(name = "_merge_pinned_skills")]
+fn merge_pinned_skills(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    store: Bound<'_, PyAny>,
+    entries: Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let held = engine.unbind();
+    let store = store.unbind();
+    let entries = PyList::new(py, entries.try_iter()?.collect::<PyResult<Vec<_>>>()?)?
+        .into_any()
+        .unbind();
+    let shared = shared();
+    let driven_shared = shared.clone();
+    let driven = async move { merge_pinned(&driven_shared, &held, &store, entries).await };
+    Ok(NativeCoroutine::spawn(py, shared, driven)?.into_any())
+}
+
+/// Load the body of every skill this turn's message triggered.
+///
+/// Rebuilt every turn from this turn's own message rather than cached like the
+/// run-stable catalogue, so a trigger in a later turn still loads its body.
+/// Held to the same per-run cap as the manifest-driven skills; a missing or
+/// disabled one is skipped.
+#[pyfunction]
+#[pyo3(name = "_load_triggered_skill_bodies")]
+fn load_triggered_skill_bodies(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    store: Bound<'_, PyAny>,
+    user_text: &str,
+) -> PyResult<Py<PyAny>> {
+    let empty = |py: Python<'_>| -> PyResult<Py<PyAny>> {
+        Ok(Settled::value(py, PyList::empty(py).into_any().unbind())?.into_any())
+    };
+    if user_text.is_empty() {
+        return empty(py);
+    }
+    // Named once each, in the order the message names them.
+    let mut unique: Vec<String> = Vec::new();
+    for name in loop_decisions::triggered_command_names(user_text) {
+        let normalised = name.trim().to_string();
+        if normalised.is_empty() || unique.contains(&normalised) {
+            continue;
+        }
+        unique.push(normalised);
+    }
+    if unique.is_empty() {
+        return empty(py);
+    }
+    let cap = usize::try_from(rc_snapshot(&engine)?.max_skills_per_run).unwrap_or(0);
+    unique.truncate(cap);
+    let held = engine.unbind();
+    let store = store.unbind();
+    let shared = shared();
+    let driven_shared = shared.clone();
+    let driven = async move {
+        let out: Py<PyAny> =
+            Python::attach(|py| Ok::<Py<PyAny>, PyErr>(PyList::empty(py).into_any().unbind()))?;
+        for skill_name in unique {
+            let bundle = resolve_bundle(&driven_shared, &held, &store, &skill_name).await?;
+            Python::attach(|py| -> PyResult<()> {
+                if !bundle.bind(py).is_none() {
+                    out.bind(py).call_method1("append", (bundle.bind(py),))?;
+                }
+                Ok(())
+            })?;
+        }
+        Ok(out)
+    };
+    Ok(NativeCoroutine::spawn(py, shared, driven)?.into_any())
+}
+
+/// Resolve one trigger to the skill it names.
+///
+/// The direct load first, which serves a store that accepts a name or an
+/// identifier, then a lookup by name followed by a load by identifier for one
+/// that only accepts the latter. A failure is recorded and yields nothing, and
+/// the turn simply drops the trigger.
+///
+/// The skill bank is account-wide, so every lookup keys on the account rather
+/// than on the scope, which differ on a non-default deployment. This is the
+/// path one skill chains another through, and a scope-keyed lookup here would
+/// silently drop every chained body.
+async fn resolve_bundle(
+    shared: &Shared,
+    engine: &Py<PyAny>,
+    store: &Py<PyAny>,
+    skill_name: &str,
+) -> PyResult<Py<PyAny>> {
+    let account_id = Python::attach(|py| -> PyResult<Py<PyAny>> {
+        Ok(cfg(engine.bind(py))?.getattr("account_id")?.unbind())
+    })?;
+    let started = Python::attach(|py| {
+        store
+            .bind(py)
+            .call_method1("load", (account_id.bind(py), skill_name))
+            .map(Bound::unbind)
+    });
+    let loaded = match started {
+        Ok(awaitable) => await_py(shared, awaitable).await,
+        Err(err) => Err(err),
+    };
+    match loaded {
+        Ok(bundle) => return Ok(bundle),
+        Err(err) => {
+            let recoverable = Python::attach(|py| {
+                let not_found = py
+                    .import("protocore.contracts.skills")
+                    .and_then(|m| m.getattr("SkillNotFoundError"))
+                    .map(|cls| err.is_instance(py, &cls))
+                    .unwrap_or(false);
+                not_found || err.is_instance_of::<pyo3::exceptions::PyKeyError>(py)
+            });
+            if !recoverable {
+                return Python::attach(|py| -> PyResult<Py<PyAny>> {
+                    warn(
+                        py,
+                        &format!(
+                            "DIAG skill_index.trigger_load_failed name={skill_name} account_id={}",
+                            account_id.bind(py).str()?
+                        ),
+                    )?;
+                    Ok(py.None())
+                });
+            }
+        }
+    }
+
+    let started = Python::attach(|py| {
+        store
+            .bind(py)
+            .call_method1(
+                "list_subset",
+                (account_id.bind(py), PyList::new(py, [skill_name])?),
+            )
+            .map(Bound::unbind)
+    });
+    let entries = match started {
+        Ok(awaitable) => await_py(shared, awaitable).await,
+        Err(err) => Err(err),
+    };
+    let Ok(entries) = entries else {
+        return Python::attach(|py| -> PyResult<Py<PyAny>> {
+            warn(
+                py,
+                &format!(
+                    "DIAG skill_index.trigger_subset_failed name={skill_name} account_id={}",
+                    account_id.bind(py).str()?
+                ),
+            )?;
+            Ok(py.None())
+        });
+    };
+    let first = Python::attach(|py| -> PyResult<Option<Py<PyAny>>> {
+        Ok(entries
+            .bind(py)
+            .try_iter()?
+            .next()
+            .transpose()?
+            .map(Bound::unbind))
+    })?;
+    let Some(first) = first else {
+        return Python::attach(|py| -> PyResult<Py<PyAny>> {
+            warn(
+                py,
+                &format!(
+                    "DIAG skill_index.trigger_not_found name={skill_name} account_id={}",
+                    account_id.bind(py).str()?
+                ),
+            )?;
+            Ok(py.None())
+        });
+    };
+    let started = Python::attach(|py| {
+        store
+            .bind(py)
+            .call_method1(
+                "load",
+                (account_id.bind(py), first.bind(py).getattr("id")?),
+            )
+            .map(Bound::unbind)
+    });
+    let bundle = match started {
+        Ok(awaitable) => await_py(shared, awaitable).await,
+        Err(err) => Err(err),
+    };
+    match bundle {
+        Ok(bundle) => Ok(bundle),
+        Err(_) => Python::attach(|py| -> PyResult<Py<PyAny>> {
+            warn(
+                py,
+                &format!(
+                    "DIAG skill_index.trigger_load_by_id_failed name={skill_name} account_id={}",
+                    account_id.bind(py).str()?
+                ),
+            )?;
+            Ok(py.None())
+        }),
+    }
+}
+
+/// Resolve one trigger to the skill it names.
+#[pyfunction]
+#[pyo3(name = "_resolve_skill_bundle")]
+fn resolve_skill_bundle(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    store: Bound<'_, PyAny>,
+    skill_name: &str,
+) -> PyResult<Py<PyAny>> {
+    let held = engine.unbind();
+    let store = store.unbind();
+    let skill_name = skill_name.to_string();
+    let shared = shared();
+    let driven_shared = shared.clone();
+    let driven = async move { resolve_bundle(&driven_shared, &held, &store, &skill_name).await };
+    Ok(NativeCoroutine::spawn(py, shared, driven)?.into_any())
+}
+
+// ---------------------------------------------------------------------------
+// making room
+// ---------------------------------------------------------------------------
+
+/// Drive one compaction attempt, saying what it started and what it freed.
+///
+/// The forced pass runs both tiers unconditionally and is what the emergency
+/// branch and the per-iteration gate take; the routine one is gated. What
+/// started it rides both envelopes, so a reader can tell an emergency from a
+/// routine pass without inferring it.
+///
+/// A tail protected from this index down is the just-executed batch, whatever
+/// its size: it is exempt on top of the keep window, so a batch wider than
+/// that window does not have its fresh, unconsumed results summarised before
+/// the next stream can read them.
+#[pyfunction]
+#[pyo3(name = "_run_compaction")]
+#[pyo3(signature = (engine, *, force=false, reason="routine".to_string(), protect_tail_from_index=None))]
+fn run_compaction(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    force: bool,
+    reason: String,
+    protect_tail_from_index: Option<i64>,
+) -> PyResult<Py<PyAny>> {
+    let held = engine.clone().unbind();
+    let shared = shared();
+    let driven_shared = shared.clone();
+    let driven = async move {
+        let opening = Python::attach(|py| -> PyResult<Vec<Py<PyAny>>> {
+            let engine = held.bind(py);
+            let from_state = engine.getattr("state")?;
+            let compacting = loop_state(py, "COMPACTING")?;
+            engine.call_method1("transition_to", (compacting.bind(py),))?;
+            let change = emit_state_change(
+                py,
+                engine.clone(),
+                from_state,
+                compacting.bind(py).clone(),
+                &format!("compaction_triggered:{reason}"),
+            )?;
+            // What crossed the threshold is what the transcript holds now, and
+            // the threshold reported is the trigger boundary rather than the
+            // bare window — conflating the two made the record incoherent.
+            let rc = snapshot_from_py(&engine.getattr("context_manager")?.getattr("_rc")?)?;
+            let budgets = budgets::derive_budgets(&rc);
+            let history = history_messages(engine)?;
+            let tokens_before = manager::estimate_history_tokens(&history, &rc);
+            let started = event(
+                py,
+                EventType::CompactionStarted,
+                &run_id_of(engine)?,
+                payload(vec![
+                    ("reason", Value::from(reason.clone())),
+                    ("tokens_before", Value::from(tokens_before)),
+                    (
+                        "trigger_threshold",
+                        Value::from(budgets.compaction_trigger_tokens),
+                    ),
+                    (
+                        "emergency_threshold",
+                        Value::from(budgets.compaction_emergency_tokens),
+                    ),
+                    ("history_messages", Value::from(history.len() as i64)),
+                    (
+                        "holds_settled",
+                        Value::Bool(rc_snapshot(engine)?.run_settled_enabled),
+                    ),
+                ]),
+            )?;
+            Ok(vec![change, started])
+        })?;
+        for envelope in opening {
+            emit(&driven_shared, envelope).await?;
+        }
+
+        let before_compact = Python::attach(|py| {
+            let engine = held.bind(py);
+            let hooked = PyDict::new(py);
+            hooked.set_item("reason", &reason)?;
+            let fired = py
+                .import("protocore.runtime.correctness_bind")?
+                .call_method1("fire_typed_hook", (engine, "before_compact", hooked))?;
+            Ok::<Py<PyAny>, PyErr>(fired.get_item(1)?.unbind())
+        })?;
+        if !Python::attach(|py| before_compact.bind(py).is_none()) {
+            emit(&driven_shared, before_compact).await?;
+        }
+
+        let started = Python::attach(|py| {
+            let engine = held.bind(py);
+            let manager = engine.getattr("context_manager")?;
+            let call = manager.getattr(if force {
+                "force_compaction"
+            } else {
+                "run_compaction"
+            })?;
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("history", engine.getattr("history")?)?;
+            kwargs.set_item("compaction_state", engine.getattr("compaction_state")?)?;
+            kwargs.set_item("tenant_id", cfg(engine)?.getattr("tenant_id")?)?;
+            kwargs.set_item("model_name", cfg(engine)?.getattr("model_name")?)?;
+            kwargs.set_item(
+                "observability",
+                observability_context(py, engine.clone(), "structured", "compaction")?,
+            )?;
+            kwargs.set_item("protect_tail_from_index", protect_tail_from_index)?;
+            call.call((), Some(&kwargs)).map(Bound::unbind)
+        })?;
+        let attempt = match await_py(&driven_shared, started).await {
+            Ok(attempt) => attempt,
+            Err(err) => {
+                let exhausted = Python::attach(|py| {
+                    py.import("protocore.runtime.context.compaction")
+                        .and_then(|m| m.getattr("CompactionExhaustedError"))
+                        .map(|cls| err.is_instance(py, &cls))
+                        .unwrap_or(false)
+                });
+                if !exhausted {
+                    return Err(err);
+                }
+                let ending = Python::attach(|py| -> PyResult<Vec<Py<PyAny>>> {
+                    let engine = held.bind(py);
+                    let message: String = err.value(py).str()?.extract()?;
+                    let from_state = engine.getattr("state")?;
+                    let failed = loop_state(py, "FAILED")?;
+                    engine.call_method1("transition_to", (failed.bind(py),))?;
+                    let change = emit_state_change(
+                        py,
+                        engine.clone(),
+                        from_state,
+                        failed.bind(py).clone(),
+                        &message,
+                    )?;
+                    let error = event(
+                        py,
+                        EventType::Error,
+                        &run_id_of(engine)?,
+                        payload(vec![
+                            ("kind", Value::from("compaction_exhausted")),
+                            ("message", Value::from(message)),
+                        ]),
+                    )?;
+                    Ok(vec![change, error])
+                })?;
+                for envelope in ending {
+                    emit(&driven_shared, envelope).await?;
+                }
+                return Ok(());
+            }
+        };
+
+        let completed = Python::attach(|py| {
+            let engine = held.bind(py);
+            let attempt = attempt.bind(py);
+            let tier = |name: &str| -> PyResult<Option<Bound<'_, PyAny>>> {
+                let value = attempt.getattr(name)?;
+                Ok(if value.is_none() { None } else { Some(value) })
+            };
+            let tier1 = tier("tier1")?;
+            let tier2 = tier("tier2")?;
+            let freed = match &tier1 {
+                Some(tier) => tier.getattr("tokens_freed")?.extract::<i64>()?,
+                None => 0,
+            };
+            let summarised = match &tier2 {
+                Some(tier) => tier.getattr("turns_summarised")?.extract::<i64>()?,
+                None => 0,
+            };
+            let blobs = match &tier1 {
+                Some(tier) => Value::Array(
+                    tier.getattr("blob_refs_created")?
+                        .try_iter()?
+                        .map(|item| Ok(Value::from(item?.extract::<String>()?)))
+                        .collect::<PyResult<Vec<Value>>>()?,
+                ),
+                None => Value::Array(Vec::new()),
+            };
+            event(
+                py,
+                EventType::CompactionCompleted,
+                &run_id_of(engine)?,
+                payload(vec![
+                    ("reason", Value::from(reason.clone())),
+                    (
+                        "tokens_before",
+                        Value::from(attempt.getattr("tokens_before")?.extract::<i64>()?),
+                    ),
+                    (
+                        "tokens_after",
+                        Value::from(attempt.getattr("tokens_after")?.extract::<i64>()?),
+                    ),
+                    ("tier1_freed", Value::from(freed)),
+                    ("tier2_summarised", Value::from(summarised)),
+                    ("blob_refs_created", blobs),
+                ]),
+            )
+        })?;
+        emit(&driven_shared, completed).await?;
+
+        let after_compact = Python::attach(|py| {
+            let engine = held.bind(py);
+            let hooked = PyDict::new(py);
+            hooked.set_item("reason", &reason)?;
+            let fired = py
+                .import("protocore.runtime.correctness_bind")?
+                .call_method1("fire_typed_hook", (engine, "after_compact", hooked))?;
+            Ok::<Py<PyAny>, PyErr>(fired.get_item(1)?.unbind())
+        })?;
+        if !Python::attach(|py| after_compact.bind(py).is_none()) {
+            emit(&driven_shared, after_compact).await?;
+        }
+
+        let usage = Python::attach(|py| {
+            let engine = held.bind(py);
+            let attempt = attempt.bind(py);
+            let read = |name: &str| -> i64 {
+                attempt
+                    .getattr(name)
+                    .and_then(|value| value.extract::<i64>())
+                    .unwrap_or(0)
+            };
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("kind", "compaction")?;
+            kwargs.set_item("input_tokens", read("tokens_before"))?;
+            kwargs.set_item("output_tokens", read("tokens_after"))?;
+            kwargs.set_item("success", true)?;
+            py.import("protocore.runtime.correctness_bind")?
+                .call_method("commit_usage", (engine,), Some(&kwargs))
+                .map(Bound::unbind)
+        })?;
+        if !Python::attach(|py| usage.bind(py).is_none()) {
+            emit(&driven_shared, usage).await?;
+        }
+
+        // The last real prompt measurement now describes a transcript that no
+        // longer exists. Clearing it stops the gate re-firing on a stale high
+        // mark: the freshly shrunk transcript is re-measured by the cheap
+        // estimate until the next call reports a new one.
+        let persisting = Python::attach(|py| {
+            let engine = held.bind(py);
+            engine.setattr("last_observed_prompt_tokens", 0_i64)?;
+            engine.call_method0("_persist_snapshot").map(Bound::unbind)
+        })?;
+        await_py(&driven_shared, persisting).await?;
+
+        let resumed = Python::attach(|py| {
+            let engine = held.bind(py);
+            let from_state = engine.getattr("state")?;
+            let running = loop_state(py, "RUNNING")?;
+            engine.call_method1("transition_to", (running.bind(py),))?;
+            emit_state_change(
+                py,
+                engine.clone(),
+                from_state,
+                running.bind(py).clone(),
+                "compaction_completed",
+            )
+        })?;
+        emit(&driven_shared, resumed).await?;
+        Ok(())
+    };
+    Ok(NativeAsyncGenerator::spawn(py, shared, driven)?.into_any())
+}
+
+/// Rebuild the context bundle after a recovery step changed the transcript.
+///
+/// Taken by the path that just compacted and by the one that appended a
+/// synthetic resume prompt. The catalogue block is the run's once-built value
+/// rather than a fresh one, so a rebuild mid-run cannot bust the cached prompt
+/// prefix.
+#[pyfunction]
+#[pyo3(name = "_rebuild_context_for_recovery")]
+fn rebuild_context_for_recovery(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let held = engine.clone().unbind();
+    let shared = shared();
+    let driven_shared = shared.clone();
+    let driven = async move {
+        let catalog = Python::attach(|py| ensure_run_skill_catalog(py, held.bind(py).clone()))?;
+        let catalog = await_py(&driven_shared, catalog).await?;
+        Python::attach(|py| {
+            let engine = held.bind(py);
+            let tools = effective_surface(py, engine)?;
+            let view = llm_history(py, engine.clone())?;
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("history", view.bind(py).get_item(0)?)?;
+            kwargs.set_item("tools", tools)?;
+            kwargs.set_item(
+                "system_prompt_sections",
+                cfg(engine)?.getattr("system_prompt_sections")?,
+            )?;
+            kwargs.set_item("skill_index_block", catalog.bind(py))?;
+            kwargs.set_item("skills_loaded", engine.getattr("_skill_loaded_bundles")?)?;
+            engine
+                .getattr("context_manager")?
+                .call_method("build_context", (), Some(&kwargs))
+                .map(Bound::unbind)
+        })
+    };
+    Ok(NativeCoroutine::spawn(py, shared, driven)?.into_any())
+}
+
+/// The tool surface this turn advertises, with the floor already applied.
+fn effective_surface<'py>(
+    py: Python<'py>,
+    engine: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyList>> {
+    let latest = engine.getattr("latest_user_message")?;
+    let query = if latest.is_none() {
+        String::new()
+    } else {
+        latest.getattr("text")?.extract()?
+    };
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("tenant_id", cfg(engine)?.getattr("tenant_id")?)?;
+    kwargs.set_item("policy", engine.getattr("effective_tool_policy")?)?;
+    kwargs.set_item("query", query)?;
+    kwargs.set_item("top_k", rc_snapshot(engine)?.tool_retrieval_top_k)?;
+    let surface = engine
+        .getattr("tools")?
+        .call_method("compute_effective_surface", (), Some(&kwargs))?;
+    PyList::new(py, surface.try_iter()?.collect::<PyResult<Vec<_>>>()?)
+}
+
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(parent, "query", "protocore._native.runtime.query")?;
     m.add("INTERNAL_ERROR_KIND", loop_decisions::INTERNAL_ERROR_KIND)?;
@@ -2765,6 +3513,12 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(advance_provider_chain, &m)?)?;
     m.add_function(wrap_pyfunction!(as_provider_deltas, &m)?)?;
     m.add_function(wrap_pyfunction!(iter_with_idle_watchdog, &m)?)?;
+    m.add_function(wrap_pyfunction!(ensure_run_skill_catalog, &m)?)?;
+    m.add_function(wrap_pyfunction!(merge_pinned_skills, &m)?)?;
+    m.add_function(wrap_pyfunction!(load_triggered_skill_bodies, &m)?)?;
+    m.add_function(wrap_pyfunction!(resolve_skill_bundle, &m)?)?;
+    m.add_function(wrap_pyfunction!(run_compaction, &m)?)?;
+    m.add_function(wrap_pyfunction!(rebuild_context_for_recovery, &m)?)?;
     m.add(
         "_TERMINAL_ANSWER_REFS_KEY",
         loop_decisions::TERMINAL_ANSWER_REFS_KEY,
