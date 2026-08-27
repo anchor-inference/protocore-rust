@@ -224,3 +224,13 @@
   writes in Python is a base here and an enumeration is not, and that a subclass
   of a frozen model refuses an assignment the way its base does. Each was a class
   of divergence the walk could not see, and each was real when it was added.
+
+### A cancelled turn ends rather than crashing
+
+- A cancellation raised into a turn now travels out of it. The stream's
+  catch-all answered every failure the turn could raise, where the reference
+  writes `except Exception` and a cancellation is not one: a subagent stopped by
+  its own deadline was written down as an internal crash, and the run finished
+  `failed` with no record of why it was stopped. The catch-all now hands back
+  anything outside `Exception` untouched, the way the reference leaves it
+  uncaught.

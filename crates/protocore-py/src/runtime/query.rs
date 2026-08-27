@@ -10490,6 +10490,16 @@ async fn handle_stream_failure(
     current_context: &mut Py<PyAny>,
     stored_stream_error: &mut Option<(Py<PyAny>, String)>,
 ) -> PyResult<StreamFailure> {
+    // Every handler below answers an `except Exception`. A cancellation is not
+    // one: it is raised into the turn to end it, and treating it as a crash
+    // would report an internal error and wind the run up as failed where the
+    // reference lets the cancellation travel out to whoever asked for it.
+    if !Python::attach(|py| {
+        err.value(py)
+            .is_instance(&py.get_type::<pyo3::exceptions::PyException>())
+    })? {
+        return Err(err);
+    }
     let classified = Python::attach(|py| -> PyResult<(&'static str, Py<PyAny>)> {
         persist_partial_attempt_to_history(
             py,
