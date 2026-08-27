@@ -1206,6 +1206,99 @@ pub fn count_terminal_answer_cited_refs(args: &IndexMap<String, Value>) -> i64 {
     0
 }
 
+// ---------------------------------------------------------------------------
+// which calls may run beside each other
+// ---------------------------------------------------------------------------
+
+/// Whether these matchers could match a payload naming this tool.
+///
+/// Mirrors the subset a host's matcher applies to the tool-name field alone,
+/// and is deliberately conservative: where a matcher references any other
+/// field there is no way to know without running the dispatcher whether the
+/// payload would match, so it counts as "could". That keeps the set of calls
+/// allowed to run beside each other strictly smaller under ambiguity, which is
+/// the right side to err on — a call a hook could have marked as needing
+/// approval must stay on the path that honours the approval, or a batch of
+/// them leaks several pending approvals from one turn.
+///
+/// No matchers at all matches everything, so it could match too. An operator
+/// this does not know counts as "could" for the same reason.
+pub fn hook_matchers_could_match_tool(
+    matchers: &IndexMap<String, Value>,
+    tool_name: &str,
+) -> bool {
+    if matchers.is_empty() {
+        return true;
+    }
+    for (key, spec) in matchers {
+        if key != "tool_name" {
+            return true;
+        }
+        let Value::Object(operators) = spec else {
+            // The scalar shorthand for an equality test.
+            if !matches!(spec, Value::String(expected) if expected == tool_name) {
+                return false;
+            }
+            continue;
+        };
+        for (operator, expected) in operators {
+            match operator.as_str() {
+                "$eq" => {
+                    if !matches!(expected, Value::String(text) if text == tool_name) {
+                        return false;
+                    }
+                }
+                "$ne" => {
+                    if matches!(expected, Value::String(text) if text == tool_name) {
+                        return false;
+                    }
+                }
+                "$in" => {
+                    let Value::Array(items) = expected else {
+                        return false;
+                    };
+                    if !items
+                        .iter()
+                        .any(|item| matches!(item, Value::String(text) if text == tool_name))
+                    {
+                        return false;
+                    }
+                }
+                "$nin" => {
+                    if let Value::Array(items) = expected
+                        && items
+                            .iter()
+                            .any(|item| matches!(item, Value::String(text) if text == tool_name))
+                    {
+                        return false;
+                    }
+                }
+                "$exists" => {
+                    // A tool name is always present on the payload this asks
+                    // about, so only a demand for its absence can fail.
+                    if !truthy(Some(expected)) {
+                        return false;
+                    }
+                }
+                "$regex" => {
+                    let Value::String(pattern) = expected else {
+                        return false;
+                    };
+                    let Ok(compiled) = Regex::new(&format!("^(?:{pattern})$")) else {
+                        return false;
+                    };
+                    if !compiled.is_match(tool_name) {
+                        return false;
+                    }
+                }
+                // An operator this does not know — conservatively, it could.
+                _ => return true,
+            }
+        }
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1828,6 +1921,82 @@ mod tests {
             count_terminal_answer_cited_refs(&args(vec![("refs", Value::from("a"))])),
             0
         );
+    }
+
+    #[test]
+    fn no_matchers_match_everything() {
+        assert!(hook_matchers_could_match_tool(&IndexMap::new(), "Read"));
+    }
+
+    #[test]
+    fn a_matcher_on_another_field_could_always_match() {
+        let matchers = args(vec![("tool_input.path", Value::from("/etc"))]);
+        assert!(hook_matchers_could_match_tool(&matchers, "Read"));
+    }
+
+    #[test]
+    fn the_scalar_shorthand_is_an_equality_test() {
+        assert!(hook_matchers_could_match_tool(
+            &args(vec![("tool_name", Value::from("Read"))]),
+            "Read"
+        ));
+        assert!(!hook_matchers_could_match_tool(
+            &args(vec![("tool_name", Value::from("Read"))]),
+            "Bash"
+        ));
+    }
+
+    #[test]
+    fn the_membership_operators_read_the_list() {
+        let inside = args(vec![("tool_name", serde_json::json!({"$in": ["Read", "Grep"]}))]);
+        assert!(hook_matchers_could_match_tool(&inside, "Read"));
+        assert!(!hook_matchers_could_match_tool(&inside, "Bash"));
+        let outside = args(vec![("tool_name", serde_json::json!({"$nin": ["Read"]}))]);
+        assert!(!hook_matchers_could_match_tool(&outside, "Read"));
+        assert!(hook_matchers_could_match_tool(&outside, "Bash"));
+    }
+
+    #[test]
+    fn the_equality_operators_read_the_name() {
+        let equal = args(vec![("tool_name", serde_json::json!({"$eq": "Read"}))]);
+        assert!(hook_matchers_could_match_tool(&equal, "Read"));
+        assert!(!hook_matchers_could_match_tool(&equal, "Bash"));
+        let unequal = args(vec![("tool_name", serde_json::json!({"$ne": "Read"}))]);
+        assert!(!hook_matchers_could_match_tool(&unequal, "Read"));
+        assert!(hook_matchers_could_match_tool(&unequal, "Bash"));
+    }
+
+    #[test]
+    fn only_a_demand_for_absence_can_fail_the_existence_test() {
+        assert!(hook_matchers_could_match_tool(
+            &args(vec![("tool_name", serde_json::json!({"$exists": true}))]),
+            "Read"
+        ));
+        assert!(!hook_matchers_could_match_tool(
+            &args(vec![("tool_name", serde_json::json!({"$exists": false}))]),
+            "Read"
+        ));
+    }
+
+    #[test]
+    fn a_pattern_is_anchored_at_both_ends() {
+        let matchers = args(vec![("tool_name", serde_json::json!({"$regex": "Re.d"}))]);
+        assert!(hook_matchers_could_match_tool(&matchers, "Read"));
+        assert!(!hook_matchers_could_match_tool(&matchers, "ReadFile"));
+    }
+
+    #[test]
+    fn a_pattern_that_will_not_compile_matches_nothing() {
+        let matchers = args(vec![("tool_name", serde_json::json!({"$regex": "("}))]);
+        assert!(!hook_matchers_could_match_tool(&matchers, "Read"));
+        let wrong_type = args(vec![("tool_name", serde_json::json!({"$regex": 7}))]);
+        assert!(!hook_matchers_could_match_tool(&wrong_type, "Read"));
+    }
+
+    #[test]
+    fn an_unknown_operator_could_match() {
+        let matchers = args(vec![("tool_name", serde_json::json!({"$whatever": "Read"}))]);
+        assert!(hook_matchers_could_match_tool(&matchers, "Bash"));
     }
 
     #[test]

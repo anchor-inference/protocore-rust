@@ -514,6 +514,20 @@ fn count_terminal_answer_cited_refs_py(tool_call: Bound<'_, PyAny>) -> PyResult<
     ))
 }
 
+/// Whether these matchers could match a payload naming this tool.
+#[pyfunction]
+#[pyo3(name = "_hook_matchers_could_match_tool")]
+fn hook_matchers_could_match_tool_py(
+    matchers: Bound<'_, PyAny>,
+    tool_name: &str,
+) -> PyResult<bool> {
+    let read: IndexMap<String, Value> = match py_to_value(&matchers)? {
+        Value::Object(map) => map.into_iter().collect(),
+        _ => IndexMap::new(),
+    };
+    Ok(loop_decisions::hook_matchers_could_match_tool(&read, tool_name))
+}
+
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(parent, "query", "protocore._native.runtime.query")?;
     m.add("INTERNAL_ERROR_KIND", loop_decisions::INTERNAL_ERROR_KIND)?;
@@ -582,6 +596,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(history_tool_result_is_terminal_py, &m)?)?;
     m.add_function(wrap_pyfunction!(terminal_only_error_message_py, &m)?)?;
     m.add_function(wrap_pyfunction!(count_terminal_answer_cited_refs_py, &m)?)?;
+    m.add_function(wrap_pyfunction!(hook_matchers_could_match_tool_py, &m)?)?;
     m.add(
         "_TERMINAL_ANSWER_REFS_KEY",
         loop_decisions::TERMINAL_ANSWER_REFS_KEY,
