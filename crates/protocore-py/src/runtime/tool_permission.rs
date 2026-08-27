@@ -1,0 +1,670 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+use std::collections::HashSet;
+use std::sync::Mutex;
+
+use indexmap::IndexMap;
+use pyo3::exceptions::PyException;
+use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyFrozenSet, PyModule};
+use serde_json::Value;
+
+use protocore::contracts::hooks::HookResult;
+use protocore::contracts::tool_registry::ToolVisibilityPolicy;
+use protocore::runtime::tool_permission::{
+    HELPERS_METADATA_KEY, HttpDnsAllowlistPolicy, PermissionStage,
+    SIDE_EFFECT_HTTP, SIDE_EFFECT_SANDBOX, SIDE_EFFECT_STATE_ONLY, SIDE_EFFECT_WORKSPACE,
+    ShellSafetyPolicyAdapter, ToolPermissionDecision, ToolPermissionOutcome, WorkspacePathPolicy,
+    classify, default_side_effect_map, project_hook_result, whitelist_stage,
+};
+
+use crate::compat::{facade_member, json_to_py, load_value, py_to_value, register_submodule};
+use crate::contracts::tool_registry::policy_from_py;
+use crate::coroutine::{self, NativeCoroutine, await_py};
+use crate::runtime::tool_preconditions::arguments_from_py;
+use crate::runtime::tool_registry::string_sequence;
+
+const FACADE: &str = "protocore.runtime.tool_permission";
+
+/// The facade's interned outcome member, so a caller can compare by identity.
+fn intern_outcome(py: Python<'_>, outcome: ToolPermissionOutcome) -> PyResult<Py<PyAny>> {
+    facade_member(py, FACADE, "ToolPermissionOutcome", outcome.as_str())
+}
+
+/// The facade's interned stage member.
+fn intern_stage(py: Python<'_>, stage: PermissionStage) -> PyResult<Py<PyAny>> {
+    facade_member(py, FACADE, "PermissionStage", stage.as_str())
+}
+
+fn outcome_from_py(obj: &Bound<'_, PyAny>) -> PyResult<ToolPermissionOutcome> {
+    let text: String = match obj.getattr("value").and_then(|v| v.extract::<String>()) {
+        Ok(text) => text,
+        Err(_) => obj.extract()?,
+    };
+    ToolPermissionOutcome::parse(&text).ok_or_else(|| {
+        crate::compat::pydantic_validation_error(
+            obj.py(),
+            "ToolPermissionOutcome",
+            &format!("unknown outcome: {text}"),
+        )
+    })
+}
+
+fn stage_from_py(obj: Option<&Bound<'_, PyAny>>) -> PyResult<PermissionStage> {
+    let Some(obj) = obj else {
+        return Ok(PermissionStage::Default);
+    };
+    if obj.is_none() {
+        return Ok(PermissionStage::Default);
+    }
+    let text: String = match obj.getattr("value").and_then(|v| v.extract::<String>()) {
+        Ok(text) => text,
+        Err(_) => obj.extract()?,
+    };
+    PermissionStage::parse(&text).ok_or_else(|| {
+        crate::compat::pydantic_validation_error(
+            obj.py(),
+            "PermissionStage",
+            &format!("unknown stage: {text}"),
+        )
+    })
+}
+
+/// The outcome envelope one gate run produces.
+#[pyclass(frozen, name = "ToolPermissionDecision", module = "protocore.runtime.tool_permission")]
+#[derive(Clone)]
+pub(crate) struct PyToolPermissionDecision {
+    pub(crate) inner: ToolPermissionDecision,
+}
+
+/// Hand a decision back as the native class.
+pub(crate) fn decision_to_py(
+    py: Python<'_>,
+    decision: ToolPermissionDecision,
+) -> PyResult<Py<PyAny>> {
+    Ok(Py::new(py, PyToolPermissionDecision { inner: decision })?.into_any())
+}
+
+/// Read a decision off whatever a policy handed back.
+///
+/// A host may write its own policy and return anything with the same shape, so
+/// the fields are read by attribute when the object is not the native class.
+pub(crate) fn decision_from_py(obj: &Bound<'_, PyAny>) -> PyResult<ToolPermissionDecision> {
+    if let Ok(own) = obj.cast::<PyToolPermissionDecision>() {
+        return Ok(own.get().inner.clone());
+    }
+    let outcome = outcome_from_py(&obj.getattr("outcome")?)?;
+    let reason = obj
+        .getattr("reason")
+        .ok()
+        .and_then(|value| value.extract::<String>().ok())
+        .unwrap_or_default();
+    let stage = stage_from_py(obj.getattr("stage").ok().as_ref())?;
+    let modified_input = match obj.getattr("modified_input") {
+        Ok(value) if !value.is_none() => Some(arguments_from_py(Some(&value))?),
+        _ => None,
+    };
+    let approval_token = obj
+        .getattr("approval_token")
+        .ok()
+        .and_then(|value| value.extract::<String>().ok());
+    Ok(ToolPermissionDecision {
+        outcome,
+        reason,
+        stage,
+        modified_input,
+        approval_token,
+    })
+}
+
+#[pymethods]
+impl PyToolPermissionDecision {
+    #[new]
+    #[pyo3(signature = (outcome, reason="".to_string(), stage=None, modified_input=None, approval_token=None))]
+    fn new(
+        outcome: Bound<'_, PyAny>,
+        reason: String,
+        stage: Option<Bound<'_, PyAny>>,
+        modified_input: Option<Bound<'_, PyAny>>,
+        approval_token: Option<String>,
+    ) -> PyResult<Self> {
+        let modified_input = match modified_input {
+            Some(value) if !value.is_none() => Some(arguments_from_py(Some(&value))?),
+            _ => None,
+        };
+        Ok(Self {
+            inner: ToolPermissionDecision {
+                outcome: outcome_from_py(&outcome)?,
+                reason,
+                stage: stage_from_py(stage.as_ref())?,
+                modified_input,
+                approval_token,
+            },
+        })
+    }
+
+    #[getter]
+    fn outcome(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        intern_outcome(py, self.inner.outcome)
+    }
+    #[getter]
+    fn reason(&self) -> String {
+        self.inner.reason.clone()
+    }
+    #[getter]
+    fn stage(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        intern_stage(py, self.inner.stage)
+    }
+    #[getter]
+    fn modified_input(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        match &self.inner.modified_input {
+            Some(map) => json_to_py(py, &Value::Object(map.clone().into_iter().collect())),
+            None => Ok(py.None()),
+        }
+    }
+    #[getter]
+    fn approval_token(&self, py: Python<'_>) -> Py<PyAny> {
+        match &self.inner.approval_token {
+            Some(token) => token.into_pyobject(py).expect("a str").into_any().unbind(),
+            None => py.None(),
+        }
+    }
+
+    #[getter]
+    fn allowed(&self) -> bool {
+        self.inner.allowed()
+    }
+    #[getter]
+    fn denied(&self) -> bool {
+        self.inner.denied()
+    }
+    #[getter]
+    fn requires_approval(&self) -> bool {
+        self.inner.requires_approval()
+    }
+
+    fn __setattr__(&self, py: Python<'_>, _name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
+        Err(frozen_dataclass_error(py))
+    }
+
+    fn __eq__(&self, other: Bound<'_, PyAny>) -> bool {
+        other
+            .cast::<Self>()
+            .map(|o| self.inner == o.get().inner)
+            .unwrap_or(false)
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "ToolPermissionDecision(outcome={}, reason={:?}, stage={})",
+            self.inner.outcome.as_str(),
+            self.inner.reason,
+            self.inner.stage.as_str()
+        )
+    }
+}
+
+/// A frozen dataclass refuses an assignment with this class, not with the
+/// validation error a frozen model raises.
+fn frozen_dataclass_error(py: Python<'_>) -> PyErr {
+    let built = || -> PyResult<PyErr> {
+        let cls = py.import("dataclasses")?.getattr("FrozenInstanceError")?;
+        Ok(PyErr::from_value(cls.call1(("cannot assign to field",))?))
+    };
+    built().unwrap_or_else(|_| pyo3::exceptions::PyAttributeError::new_err("cannot assign to field"))
+}
+
+/// The shell deny list, wired to the sandbox class.
+#[pyclass(frozen, name = "ShellSafetyPolicyAdapter", module = "protocore.runtime.tool_permission")]
+pub(crate) struct PyShellSafetyPolicyAdapter {
+    inner: ShellSafetyPolicyAdapter,
+}
+
+#[pymethods]
+impl PyShellSafetyPolicyAdapter {
+    #[new]
+    #[pyo3(signature = (policy=None))]
+    fn new(policy: Option<Bound<'_, PyAny>>) -> Self {
+        let _ = policy;
+        Self {
+            inner: ShellSafetyPolicyAdapter,
+        }
+    }
+
+    /// The deny-pattern policy this adapter evaluates with.
+    #[getter]
+    fn policy(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(py
+            .import("protocore.safety.shell")?
+            .getattr("DefaultShellSafetyPolicy")?
+            .call0()?
+            .unbind())
+    }
+
+    fn applies_to(&self, side_effect_class: &str) -> bool {
+        ShellSafetyPolicyAdapter::applies_to(side_effect_class)
+    }
+
+    fn evaluate(
+        &self,
+        py: Python<'_>,
+        tool: Bound<'_, PyAny>,
+        arguments: Option<Bound<'_, PyAny>>,
+        ctx: Bound<'_, PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let _ = (tool, ctx);
+        let arguments = arguments_from_py(arguments.as_ref())?;
+        decision_to_py(py, self.inner.evaluate(&arguments))
+    }
+}
+
+/// A host allowlist for the http class.
+#[pyclass(frozen, name = "HttpDnsAllowlistPolicy", module = "protocore.runtime.tool_permission")]
+pub(crate) struct PyHttpDnsAllowlistPolicy {
+    inner: HttpDnsAllowlistPolicy,
+}
+
+fn host_set(obj: Option<&Bound<'_, PyAny>>) -> PyResult<HashSet<String>> {
+    Ok(string_sequence(obj)?.unwrap_or_default().into_iter().collect())
+}
+
+fn frozen_set(py: Python<'_>, entries: &HashSet<String>) -> PyResult<Py<PyAny>> {
+    let mut sorted: Vec<&String> = entries.iter().collect();
+    sorted.sort();
+    Ok(PyFrozenSet::new(py, sorted)?.into_any().unbind())
+}
+
+#[pymethods]
+impl PyHttpDnsAllowlistPolicy {
+    #[new]
+    #[pyo3(signature = (allowed_hosts=None, blocked_hosts=None))]
+    fn new(
+        allowed_hosts: Option<Bound<'_, PyAny>>,
+        blocked_hosts: Option<Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
+        Ok(Self {
+            inner: HttpDnsAllowlistPolicy::new(
+                host_set(allowed_hosts.as_ref())?,
+                host_set(blocked_hosts.as_ref())?,
+            ),
+        })
+    }
+
+    #[getter]
+    fn allowed_hosts(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        frozen_set(py, &self.inner.allowed_hosts)
+    }
+    #[getter]
+    fn blocked_hosts(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        frozen_set(py, &self.inner.blocked_hosts)
+    }
+
+    fn applies_to(&self, side_effect_class: &str) -> bool {
+        HttpDnsAllowlistPolicy::applies_to(side_effect_class)
+    }
+
+    fn evaluate(
+        &self,
+        py: Python<'_>,
+        tool: Bound<'_, PyAny>,
+        arguments: Option<Bound<'_, PyAny>>,
+        ctx: Bound<'_, PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let _ = (tool, ctx);
+        let arguments = arguments_from_py(arguments.as_ref())?;
+        decision_to_py(py, self.inner.evaluate(&arguments))
+    }
+}
+
+/// A denied-prefix policy for the workspace class.
+#[pyclass(frozen, name = "WorkspacePathPolicy", module = "protocore.runtime.tool_permission")]
+pub(crate) struct PyWorkspacePathPolicy {
+    inner: WorkspacePathPolicy,
+}
+
+#[pymethods]
+impl PyWorkspacePathPolicy {
+    #[new]
+    #[pyo3(signature = (denied_path_prefixes=None))]
+    fn new(denied_path_prefixes: Option<Bound<'_, PyAny>>) -> PyResult<Self> {
+        Ok(Self {
+            inner: WorkspacePathPolicy::new(host_set(denied_path_prefixes.as_ref())?),
+        })
+    }
+
+    #[getter]
+    fn denied_path_prefixes(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        frozen_set(py, &self.inner.denied_path_prefixes)
+    }
+
+    fn applies_to(&self, side_effect_class: &str) -> bool {
+        WorkspacePathPolicy::applies_to(side_effect_class)
+    }
+
+    fn evaluate(
+        &self,
+        py: Python<'_>,
+        tool: Bound<'_, PyAny>,
+        arguments: Option<Bound<'_, PyAny>>,
+        ctx: Bound<'_, PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let _ = (tool, ctx);
+        let arguments = arguments_from_py(arguments.as_ref())?;
+        decision_to_py(py, self.inner.evaluate(&arguments))
+    }
+}
+
+/// The class a tool declares for itself, when it declares one.
+fn declared_side_effect(tool: &Bound<'_, PyAny>) -> Option<String> {
+    tool.getattr("side_effect_class")
+        .ok()
+        .filter(|value| value.is_instance_of::<pyo3::types::PyString>())
+        .and_then(|value| value.extract::<String>().ok())
+}
+
+/// Whether a session grant already covers this command.
+///
+/// A grant skips the approval prompt; it never overrides a denial. The widening
+/// rules live in their own module and are asked for only once a grant is
+/// actually present, so a run without grants never reaches for them.
+fn session_grant_covers(ctx: &Bound<'_, PyAny>, arguments: &Bound<'_, PyAny>) -> PyResult<bool> {
+    let py = ctx.py();
+    let command = match arguments.cast::<PyDict>() {
+        Ok(dict) => match dict.get_item("command")? {
+            Some(value) if value.is_truthy()? => value.str()?.to_string(),
+            _ => String::new(),
+        },
+        Err(_) => String::new(),
+    };
+    if command.is_empty() {
+        return Ok(false);
+    }
+    let Ok(metadata) = ctx.getattr("metadata") else {
+        return Ok(false);
+    };
+    let Ok(metadata) = metadata.cast::<PyDict>() else {
+        return Ok(false);
+    };
+    let Some(bag) = metadata.get_item(HELPERS_METADATA_KEY)? else {
+        return Ok(false);
+    };
+    let Ok(bag) = bag.cast::<PyDict>() else {
+        return Ok(false);
+    };
+    let Some(raw_grants) = bag.get_item("session_grants")? else {
+        return Ok(false);
+    };
+    if !raw_grants.is_truthy()? {
+        return Ok(false);
+    }
+    let grant_covers = py
+        .import("protocore.runtime.permission_widen")?
+        .getattr("grant_covers")?;
+    for grant in raw_grants.try_iter()? {
+        if grant_covers.call1((grant?, command.as_str()))?.is_truthy()? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The four-stage permission pipeline.
+///
+/// A host stacks its own policies on top of the defaults with `register_policy`
+/// — including the rate limit, which core leaves as a seam and never enforces
+/// itself.
+#[pyclass(frozen, subclass, name = "ToolPermissionGate", module = "protocore.runtime.tool_permission")]
+pub(crate) struct PyToolPermissionGate {
+    policies: Mutex<Vec<Py<PyAny>>>,
+    side_effect_map: Mutex<IndexMap<String, String>>,
+}
+
+#[pymethods]
+impl PyToolPermissionGate {
+    #[new]
+    #[pyo3(signature = (*, policies=None, side_effect_map=None))]
+    fn new(
+        py: Python<'_>,
+        policies: Option<Bound<'_, PyAny>>,
+        side_effect_map: Option<Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
+        let stack: Vec<Py<PyAny>> = match policies {
+            Some(policies) if !policies.is_none() => {
+                let mut out = Vec::new();
+                for policy in policies.try_iter()? {
+                    out.push(policy?.unbind());
+                }
+                out
+            }
+            _ => vec![Py::new(py, PyShellSafetyPolicyAdapter::new(None))?.into_any()],
+        };
+        let map = match side_effect_map {
+            Some(map) if !map.is_none() => {
+                let mut out = IndexMap::new();
+                for (key, value) in map.cast::<PyDict>()?.iter() {
+                    out.insert(key.extract::<String>()?, value.extract::<String>()?);
+                }
+                out
+            }
+            _ => default_side_effect_map(),
+        };
+        Ok(Self {
+            policies: Mutex::new(stack),
+            side_effect_map: Mutex::new(map),
+        })
+    }
+
+    /// Stack an additional policy; it runs after the defaults.
+    fn register_policy(&self, policy: Bound<'_, PyAny>) {
+        self.policies
+            .lock()
+            .expect("policy stack")
+            .push(policy.unbind());
+    }
+
+    /// Declare the side-effect class for a tool name.
+    fn set_side_effect_class(&self, tool_name: String, side_effect_class: String) {
+        self.side_effect_map
+            .lock()
+            .expect("side-effect map")
+            .insert(tool_name, side_effect_class);
+    }
+
+    /// The side-effect class for a tool.
+    fn classify(&self, tool: Bound<'_, PyAny>) -> PyResult<String> {
+        let declared = declared_side_effect(&tool);
+        let name: String = tool.getattr("name")?.extract()?;
+        let map = self.side_effect_map.lock().expect("side-effect map");
+        Ok(classify(declared.as_deref(), &map, &name))
+    }
+
+    /// Run the pipeline and hand back the first decision that is not allow.
+    #[pyo3(signature = (*, tool, arguments, ctx, visibility_policy, subagent_whitelist=None, hook_manager=None, skip_pre_tool_approval=false))]
+    #[allow(clippy::too_many_arguments)]
+    fn check(
+        &self,
+        py: Python<'_>,
+        tool: Bound<'_, PyAny>,
+        arguments: Option<Bound<'_, PyAny>>,
+        ctx: Bound<'_, PyAny>,
+        visibility_policy: Bound<'_, PyAny>,
+        subagent_whitelist: Option<Bound<'_, PyAny>>,
+        hook_manager: Option<Bound<'_, PyAny>>,
+        skip_pre_tool_approval: bool,
+    ) -> PyResult<Py<NativeCoroutine>> {
+        let policy: ToolVisibilityPolicy = policy_from_py(&visibility_policy)?;
+        let subagent = string_sequence(subagent_whitelist.as_ref())?;
+        let policies: Vec<Py<PyAny>> = self
+            .policies
+            .lock()
+            .expect("policy stack")
+            .iter()
+            .map(|p| p.clone_ref(py))
+            .collect();
+        let declared = declared_side_effect(&tool);
+        let tool_name: String = tool.getattr("name")?.extract()?;
+        let side_effect = {
+            let map = self.side_effect_map.lock().expect("side-effect map");
+            classify(declared.as_deref(), &map, &tool_name)
+        };
+        let tool = tool.unbind();
+        let ctx = ctx.unbind();
+        let arguments: Py<PyAny> = match arguments {
+            Some(value) => value.unbind(),
+            None => PyDict::new(py).into_any().unbind(),
+        };
+        let hook_manager = hook_manager
+            .filter(|manager| !manager.is_none())
+            .map(|manager| manager.unbind());
+
+        let shared = coroutine::shared();
+        let inner_shared = shared.clone();
+        let driven = async move {
+            if let Some(decision) = whitelist_stage(&tool_name, &policy, subagent.as_deref()) {
+                return Python::attach(|py| decision_to_py(py, decision));
+            }
+
+            let refused = Python::attach(|py| -> PyResult<Option<ToolPermissionDecision>> {
+                for policy in &policies {
+                    let policy = policy.bind(py);
+                    if !policy
+                        .call_method1("applies_to", (side_effect.as_str(),))?
+                        .is_truthy()?
+                    {
+                        continue;
+                    }
+                    let decision = policy.call_method1(
+                        "evaluate",
+                        (tool.bind(py), arguments.bind(py), ctx.bind(py)),
+                    )?;
+                    let decision = decision_from_py(&decision)?;
+                    if !decision.allowed() {
+                        return Ok(Some(decision));
+                    }
+                }
+                Ok(None)
+            })?;
+            if let Some(decision) = refused {
+                return Python::attach(|py| decision_to_py(py, decision));
+            }
+
+            // The rate limit is a seam: a host composes one in as another
+            // policy, and core never enforces one of its own.
+
+            let Some(hook_manager) = hook_manager else {
+                return Python::attach(|py| decision_to_py(py, ToolPermissionDecision::allow()));
+            };
+
+            let started = Python::attach(|py| -> PyResult<Py<PyAny>> {
+                let payload = PyDict::new(py);
+                payload.set_item("run_id", ctx.bind(py).getattr("run_id")?)?;
+                payload.set_item("tenant_id", ctx.bind(py).getattr("tenant_id")?)?;
+                payload.set_item("tool_name", tool_name.as_str())?;
+                payload.set_item("tool_input", arguments.bind(py))?;
+                payload.set_item("side_effect_class", side_effect.as_str())?;
+                let event = facade_member(py, "protocore.contracts.types", "HookEvent", "pre_tool_use")?;
+                let tenant_id = ctx.bind(py).getattr("tenant_id")?;
+                Ok(hook_manager
+                    .bind(py)
+                    .call_method1("invoke", (event, payload, tenant_id))?
+                    .unbind())
+            });
+            let awaited = match started {
+                Ok(awaitable) => await_py(&inner_shared, awaitable).await,
+                Err(err) => Err(err),
+            };
+            let hook_result: HookResult = match awaited {
+                Ok(result) => {
+                    let parsed = Python::attach(|py| -> PyResult<HookResult> {
+                        load_value(py_to_value(result.bind(py))?).map_err(|e| {
+                            crate::compat::pydantic_validation_error(py, "HookResult", &e)
+                        })
+                    });
+                    match parsed {
+                        Ok(parsed) => parsed,
+                        Err(err) => return isolated_hook_failure(err),
+                    }
+                }
+                Err(err) => return isolated_hook_failure(err),
+            };
+
+            let decision = project_hook_result(&hook_result);
+            if skip_pre_tool_approval && decision.requires_approval() {
+                return Python::attach(|py| {
+                    decision_to_py(
+                        py,
+                        ToolPermissionDecision {
+                            outcome: ToolPermissionOutcome::Allow,
+                            reason: "pre-tool approval already satisfied".to_string(),
+                            stage: PermissionStage::Hook,
+                            modified_input: None,
+                            approval_token: None,
+                        },
+                    )
+                });
+            }
+            if decision.requires_approval() {
+                let covered = Python::attach(|py| {
+                    session_grant_covers(ctx.bind(py), arguments.bind(py)).unwrap_or(false)
+                });
+                if covered {
+                    return Python::attach(|py| {
+                        decision_to_py(
+                            py,
+                            ToolPermissionDecision {
+                                outcome: ToolPermissionOutcome::Allow,
+                                reason: "session_grant_covers".to_string(),
+                                stage: PermissionStage::Hook,
+                                modified_input: None,
+                                approval_token: None,
+                            },
+                        )
+                    });
+                }
+            }
+            Python::attach(|py| decision_to_py(py, decision))
+        };
+        NativeCoroutine::spawn(py, shared, driven)
+    }
+}
+
+/// A hook that raised must not take the loop down, so the call is allowed and
+/// the failure is recorded on the decision rather than propagated. A cancel is
+/// not an ordinary failure and is left to travel.
+fn isolated_hook_failure(err: PyErr) -> PyResult<Py<PyAny>> {
+    Python::attach(|py| {
+        if !err.is_instance_of::<PyException>(py) {
+            return Err(err);
+        }
+        decision_to_py(
+            py,
+            ToolPermissionDecision {
+                outcome: ToolPermissionOutcome::Allow,
+                reason: "hook dispatch failed; allowing".to_string(),
+                stage: PermissionStage::Hook,
+                modified_input: None,
+                approval_token: None,
+            },
+        )
+    })
+}
+
+pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
+    let m = register_submodule(
+        parent,
+        "tool_permission",
+        "protocore._native.runtime.tool_permission",
+    )?;
+    m.add("SIDE_EFFECT_SANDBOX", SIDE_EFFECT_SANDBOX)?;
+    m.add("SIDE_EFFECT_HTTP", SIDE_EFFECT_HTTP)?;
+    m.add("SIDE_EFFECT_WORKSPACE", SIDE_EFFECT_WORKSPACE)?;
+    m.add("SIDE_EFFECT_STATE_ONLY", SIDE_EFFECT_STATE_ONLY)?;
+    m.add_class::<PyToolPermissionDecision>()?;
+    m.add_class::<PyShellSafetyPolicyAdapter>()?;
+    m.add_class::<PyHttpDnsAllowlistPolicy>()?;
+    m.add_class::<PyWorkspacePathPolicy>()?;
+    m.add_class::<PyToolPermissionGate>()?;
+    Ok(())
+}
