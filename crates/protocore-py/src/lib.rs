@@ -16,6 +16,7 @@ mod ingress;
 mod json_utils;
 mod runtime;
 mod safety;
+mod tests_support;
 
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -29,6 +30,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ingress::register(m)?;
     runtime::register(m)?;
     safety::register(m)?;
+    tests_support::register(m)?;
     Ok(())
 }
 
