@@ -4,7 +4,7 @@
 
 //! IBlobStore trait.
 
-use std::collections::HashMap;
+use indexmap::IndexMap;
 
 use crate::contracts::types::BlobMetadata;
 
@@ -27,7 +27,7 @@ pub trait IBlobStore: Send + Sync {
         tenant_id: &str,
         content: Vec<u8>,
         content_type: &str,
-        metadata: Option<HashMap<String, serde_json::Value>>,
+        metadata: Option<IndexMap<String, serde_json::Value>>,
     ) -> Result<BlobMetadata, BlobStoreError>;
     async fn get(&self, tenant_id: &str, r#ref: &str) -> Result<Vec<u8>, BlobNotFoundError>;
     async fn head(&self, tenant_id: &str, r#ref: &str) -> Result<BlobMetadata, BlobNotFoundError>;

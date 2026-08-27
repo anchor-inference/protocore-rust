@@ -4,7 +4,7 @@
 
 //! LLM request/response types and provider trait.
 
-use std::collections::HashMap;
+use indexmap::IndexMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -49,7 +49,7 @@ pub struct LLMRequest {
     #[serde(default = "default_temperature")]
     pub temperature: f64,
     #[serde(default)]
-    pub extra: HashMap<String, Value>,
+    pub extra: IndexMap<String, Value>,
     #[serde(default)]
     pub observability: Option<LLMObservabilityContext>,
 }
@@ -83,7 +83,7 @@ pub struct LLMResponseUsage {
 pub struct LLMStreamEvent {
     pub name: String,
     #[serde(default)]
-    pub payload: HashMap<String, Value>,
+    pub payload: IndexMap<String, Value>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -143,11 +143,11 @@ pub struct ProviderDelta {
     #[serde(default)]
     pub tool_input_delta: Option<String>,
     #[serde(default)]
-    pub tool_input_final: Option<HashMap<String, Value>>,
+    pub tool_input_final: Option<IndexMap<String, Value>>,
     #[serde(default)]
     pub finish_reason: Option<String>,
     #[serde(default)]
-    pub usage: Option<HashMap<String, Value>>,
+    pub usage: Option<IndexMap<String, Value>>,
     #[serde(default)]
     pub is_block_end: bool,
     #[serde(default)]
@@ -220,7 +220,7 @@ mod tests {
 
     #[test]
     fn provider_delta_round_trip_keeps_every_field() {
-        let mut final_args = HashMap::new();
+        let mut final_args = IndexMap::new();
         final_args.insert("path".to_string(), Value::String("a.txt".into()));
         let delta = ProviderDelta {
             kind: ProviderDeltaKind::ToolUseStop,

@@ -14,7 +14,7 @@
 //! the original error is parked here and the entry point that returns to Python
 //! re-raises it unchanged.
 
-use std::collections::HashMap;
+use indexmap::IndexMap;
 use std::sync::{Arc, Mutex};
 
 use pyo3::prelude::*;
@@ -56,7 +56,7 @@ impl RaisedError {
 
 fn metadata_to_py<'py>(
     py: Python<'py>,
-    metadata: Option<HashMap<String, Value>>,
+    metadata: Option<IndexMap<String, Value>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     match metadata {
         None => Ok(py.None().into_bound(py)),
@@ -116,7 +116,7 @@ impl IBlobStore for PyBlobStore {
         tenant_id: &str,
         content: Vec<u8>,
         content_type: &str,
-        metadata: Option<HashMap<String, Value>>,
+        metadata: Option<IndexMap<String, Value>>,
     ) -> Result<BlobMetadata, BlobStoreError> {
         let tenant_id = tenant_id.to_string();
         let content_type = content_type.to_string();

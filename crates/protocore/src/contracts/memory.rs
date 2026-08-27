@@ -4,6 +4,7 @@
 
 //! Memory contract types and IMemory trait.
 
+use indexmap::IndexMap;
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
@@ -184,7 +185,7 @@ pub struct MemoryRecord {
     pub kind: String,
     pub text: String,
     #[serde(default)]
-    pub metadata: HashMap<String, Value>,
+    pub metadata: IndexMap<String, Value>,
     #[serde(default)]
     pub source_refs: Vec<String>,
     #[serde(default)]
@@ -256,7 +257,7 @@ impl MemoryHit {
 #[derive(Debug, Clone)]
 pub struct MemoryWriteOpts {
     pub kind: String,
-    pub metadata: Option<HashMap<String, Value>>,
+    pub metadata: Option<IndexMap<String, Value>>,
     pub source_refs: Option<Vec<String>>,
     pub salience: f64,
     pub similarity_threshold: Option<f64>,
@@ -427,7 +428,7 @@ mod tests {
             scope_key: "s".into(),
             kind: "fact".into(),
             text: "hello".into(),
-            metadata: HashMap::new(),
+            metadata: IndexMap::new(),
             source_refs: vec![],
             salience: 1.5,
             embedding: None,
@@ -459,7 +460,7 @@ mod tests {
             scope_key: String::new(),
             kind: "fact".into(),
             text: "tenant-wide fact".into(),
-            metadata: HashMap::new(),
+            metadata: IndexMap::new(),
             source_refs: vec!["/orders/1".into()],
             salience: 0.4,
             embedding: None,

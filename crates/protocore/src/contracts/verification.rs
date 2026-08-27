@@ -8,6 +8,7 @@
 //! infer those facts from generated text: adapters and trusted tools create
 //! evidence records, while higher layers choose profiles and perform checks.
 
+use indexmap::IndexMap;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
@@ -515,7 +516,7 @@ fn nonempty_id(value: &str, field: &str) -> Result<(), String> {
 pub struct RequirementsManifest {
     pub revision: String,
     #[serde(default)]
-    pub requirements: HashMap<String, Value>,
+    pub requirements: IndexMap<String, Value>,
 }
 
 impl RequirementsManifest {
@@ -633,7 +634,7 @@ pub struct EvidenceRecord {
     #[serde(default = "utc_now")]
     pub observed_at: DateTime<Utc>,
     #[serde(default)]
-    pub metadata: HashMap<String, Value>,
+    pub metadata: IndexMap<String, Value>,
 }
 
 impl EvidenceRecord {
@@ -1739,7 +1740,7 @@ mod tests {
             subject_reference: "ref-1".into(),
             digest: "content-digest".into(),
             observed_at: DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
-            metadata: HashMap::new(),
+            metadata: IndexMap::new(),
         }
     }
 
@@ -1767,7 +1768,7 @@ mod tests {
             artifacts: vec![],
             requirements: RequirementsManifest {
                 revision: "requirements-1".into(),
-                requirements: HashMap::new(),
+                requirements: IndexMap::new(),
             },
             evidence_ledger: EvidenceLedgerReference {
                 ledger_id: ledger.ledger_id.clone(),
@@ -2001,7 +2002,7 @@ mod tests {
             parent_run_id: None,
             subagent_id: None,
         };
-        let mut metadata = HashMap::new();
+        let mut metadata = IndexMap::new();
         metadata.insert(
             "k".to_string(),
             serde_json::json!([1, {"z": "\u{fc}"}]),

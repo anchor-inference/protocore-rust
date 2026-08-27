@@ -4,7 +4,7 @@
 
 //! Terminal-answer validation spec types.
 
-use std::collections::HashMap;
+use indexmap::IndexMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -58,7 +58,7 @@ pub struct TerminalAnswerValidationSpec {
     #[serde(default)]
     pub applies_to_outcomes: Vec<String>,
     #[serde(default)]
-    pub metadata: HashMap<String, Value>,
+    pub metadata: IndexMap<String, Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -116,7 +116,7 @@ mod tests {
                 ..Default::default()
             }],
             applies_to_outcomes: vec!["OUTCOME_OK".into()],
-            metadata: HashMap::from([("tenant".into(), Value::String("t".into()))]),
+            metadata: IndexMap::from([("tenant".into(), Value::String("t".into()))]),
         };
         let blob = serde_json::to_string(&spec).unwrap();
         let restored: TerminalAnswerValidationSpec = serde_json::from_str(&blob).unwrap();

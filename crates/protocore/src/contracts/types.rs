@@ -4,6 +4,7 @@
 
 //! Pure-core type system. Serde structs isomorphic to community Pydantic models.
 
+use indexmap::IndexMap;
 use std::collections::HashMap;
 
 use chrono::{DateTime, SubsecRound, Utc};
@@ -194,7 +195,7 @@ pub enum ContentBlock {
         #[serde(default)]
         is_error: bool,
         #[serde(default)]
-        metadata: HashMap<String, Value>,
+        metadata: IndexMap<String, Value>,
     },
 }
 
@@ -271,7 +272,7 @@ pub struct ToolResultBlock {
     #[serde(default)]
     pub is_error: bool,
     #[serde(default)]
-    pub metadata: HashMap<String, Value>,
+    pub metadata: IndexMap<String, Value>,
 }
 
 fn tool_result_kind() -> ContentBlockKind {
@@ -288,7 +289,7 @@ pub struct Message {
     #[serde(default = "utc_now")]
     pub created_at: DateTime<Utc>,
     #[serde(default)]
-    pub metadata: HashMap<String, Value>,
+    pub metadata: IndexMap<String, Value>,
 }
 
 /// Read the clock at the resolution a timestamp is written at.
@@ -347,7 +348,7 @@ impl Message {
             content_blocks,
             reasoning_content: None,
             created_at: utc_now(),
-            metadata: HashMap::new(),
+            metadata: IndexMap::new(),
         };
         msg.validate()?;
         Ok(msg)
@@ -412,7 +413,7 @@ pub struct ToolCall {
     pub id: String,
     pub name: String,
     #[serde(default)]
-    pub arguments: HashMap<String, Value>,
+    pub arguments: IndexMap<String, Value>,
     #[serde(default)]
     pub truncated_by_output_cap: bool,
     #[serde(default)]
@@ -439,7 +440,7 @@ pub struct ToolResult {
     #[serde(default)]
     pub is_error: bool,
     #[serde(default)]
-    pub metadata: HashMap<String, Value>,
+    pub metadata: IndexMap<String, Value>,
     #[serde(default)]
     pub evidence_records: Vec<Value>,
 }
@@ -494,7 +495,7 @@ pub struct Event {
     pub run_id: String,
     pub name: String,
     #[serde(default)]
-    pub payload: HashMap<String, Value>,
+    pub payload: IndexMap<String, Value>,
     #[serde(default = "utc_now")]
     pub created_at: DateTime<Utc>,
 }
@@ -517,7 +518,7 @@ pub struct AgentEnvelope {
     #[serde(default = "utc_now")]
     pub created_at: DateTime<Utc>,
     #[serde(default)]
-    pub metadata: HashMap<String, Value>,
+    pub metadata: IndexMap<String, Value>,
 }
 
 impl AgentEnvelope {
@@ -527,7 +528,7 @@ impl AgentEnvelope {
             kind,
             payload,
             created_at: utc_now(),
-            metadata: HashMap::new(),
+            metadata: IndexMap::new(),
         };
         envelope.validate()?;
         Ok(envelope)
@@ -598,7 +599,7 @@ pub struct Session {
     #[serde(default = "utc_now")]
     pub last_message_at: DateTime<Utc>,
     #[serde(default)]
-    pub metadata: HashMap<String, Value>,
+    pub metadata: IndexMap<String, Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -653,7 +654,7 @@ pub struct SubagentResult {
     pub output: String,
     pub success: bool,
     #[serde(default)]
-    pub metadata: HashMap<String, Value>,
+    pub metadata: IndexMap<String, Value>,
     #[serde(default)]
     pub declared_deliverables: Vec<DeliverableDeclaration>,
 }
@@ -669,7 +670,7 @@ pub struct BlobMetadata {
     #[serde(default = "utc_now")]
     pub created_at: DateTime<Utc>,
     #[serde(default)]
-    pub metadata: HashMap<String, Value>,
+    pub metadata: IndexMap<String, Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -688,7 +689,7 @@ pub struct ToolParameterSchema {
     #[serde(default = "object_type")]
     pub r#type: String,
     #[serde(default)]
-    pub properties: HashMap<String, Value>,
+    pub properties: IndexMap<String, Value>,
     #[serde(default)]
     pub required: Vec<String>,
     #[serde(default)]
@@ -865,7 +866,7 @@ mod tests {
 
     #[test]
     fn tool_call_round_trip() {
-        let mut arguments = HashMap::new();
+        let mut arguments = IndexMap::new();
         arguments.insert("command".into(), Value::String("ls".into()));
         let call = ToolCall {
             id: "fixed".into(),
@@ -917,7 +918,7 @@ mod tests {
 
     #[test]
     fn envelope_round_trip_keeps_every_field() {
-        let mut metadata = HashMap::new();
+        let mut metadata = IndexMap::new();
         metadata.insert("origin".into(), Value::String("chat".into()));
         let envelope = AgentEnvelope {
             id: "fixed-id".into(),
@@ -952,7 +953,7 @@ mod tests {
         let call = ToolCall {
             id: "call-1".into(),
             name: "Write".into(),
-            arguments: HashMap::new(),
+            arguments: IndexMap::new(),
             truncated_by_output_cap: true,
             args_partial_truncated: true,
         };
@@ -973,7 +974,7 @@ mod tests {
 
     #[test]
     fn tool_result_round_trip_keeps_every_field() {
-        let mut metadata = HashMap::new();
+        let mut metadata = IndexMap::new();
         metadata.insert("exit_code".into(), Value::from(0));
         let result = ToolResult {
             tool_call_id: "call-1".into(),
@@ -1015,7 +1016,7 @@ mod tests {
             tool_call_id: "call-1".into(),
             content: "out".into(),
             is_error: false,
-            metadata: HashMap::new(),
+            metadata: IndexMap::new(),
         };
         let dump = serde_json::to_value(&result_block).unwrap();
         assert_eq!(dump["kind"], "tool_result");
@@ -1028,7 +1029,7 @@ mod tests {
     fn tool_parameter_schema_dumps_its_optional_flags() {
         let schema = ToolParameterSchema {
             r#type: "object".into(),
-            properties: HashMap::new(),
+            properties: IndexMap::new(),
             required: vec![],
             additional_properties: None,
             chunkable_content_mutation: None,
@@ -1058,7 +1059,7 @@ mod tests {
             description: "write a file".into(),
             parameters: ToolParameterSchema {
                 r#type: "object".into(),
-                properties: HashMap::new(),
+                properties: IndexMap::new(),
                 required: vec!["path".into()],
                 additional_properties: Some(false),
                 chunkable_content_mutation: Some(true),
@@ -1084,7 +1085,7 @@ mod tests {
 
     #[test]
     fn event_round_trip_keeps_every_field() {
-        let mut payload = HashMap::new();
+        let mut payload = IndexMap::new();
         payload.insert("delta".into(), Value::String("hi".into()));
         let event = Event {
             id: "ev-1".into(),

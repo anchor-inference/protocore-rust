@@ -11,8 +11,6 @@
 //! persists: `TurnEvent` is the in-flight, in-loop primitive the executor
 //! converts to an `Event` before emitting it.
 
-use std::collections::HashMap;
-
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -82,7 +80,7 @@ impl TurnEvent {
             id: self.id.clone(),
             run_id: self.run_id.clone(),
             name: self.kind.as_str().to_string(),
-            payload: durable_payload.into_iter().collect::<HashMap<_, _>>(),
+            payload: durable_payload.into_iter().collect(),
             created_at: crate::contracts::types::utc_now(),
         }
     }

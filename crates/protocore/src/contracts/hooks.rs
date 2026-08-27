@@ -4,7 +4,7 @@
 
 //! Hook contracts.
 
-use std::collections::HashMap;
+use indexmap::IndexMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -20,9 +20,9 @@ pub struct HookResult {
     #[serde(default)]
     pub reason: String,
     #[serde(default)]
-    pub modifications: HashMap<String, Value>,
+    pub modifications: IndexMap<String, Value>,
     #[serde(default)]
-    pub raw_results: Vec<HashMap<String, Value>>,
+    pub raw_results: Vec<IndexMap<String, Value>>,
 }
 
 fn allow() -> String {
@@ -36,9 +36,9 @@ pub struct HookSpec {
     pub event: String,
     pub executor: String,
     #[serde(default)]
-    pub config: HashMap<String, Value>,
+    pub config: IndexMap<String, Value>,
     #[serde(default)]
-    pub matchers: HashMap<String, Value>,
+    pub matchers: IndexMap<String, Value>,
     #[serde(default = "priority_default")]
     pub priority: i64,
     #[serde(default = "continue_default")]

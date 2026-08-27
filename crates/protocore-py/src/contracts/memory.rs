@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use std::collections::HashMap;
+use indexmap::IndexMap;
 
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyModule, PyTuple, PyType};
@@ -113,7 +113,7 @@ fn extract_str_list(v: &Bound<'_, PyAny>) -> PyResult<Vec<String>> {
     v.extract()
 }
 
-fn extract_metadata(py: Python<'_>, title: &str, v: &Bound<'_, PyAny>) -> PyResult<HashMap<String, Value>> {
+fn extract_metadata(py: Python<'_>, title: &str, v: &Bound<'_, PyAny>) -> PyResult<IndexMap<String, Value>> {
     load_value(json_from_py(v)?).map_err(|e| ve(py, title, &e))
 }
 
@@ -380,7 +380,7 @@ impl PyMemoryRecord {
         let text: String = require_field(py, title, fields, "text")?.extract()?;
         let metadata = match optional_field(fields, "metadata")? {
             Some(v) => extract_metadata(py, title, &v)?,
-            None => HashMap::new(),
+            None => IndexMap::new(),
         };
         let source_refs = match optional_field(fields, "source_refs")? {
             Some(v) => extract_str_list(&v)?,

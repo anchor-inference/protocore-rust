@@ -54,7 +54,6 @@
 //! running summary would never be read: a short session does a ledger-only,
 //! zero-call update.
 
-use std::collections::HashMap;
 
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -770,7 +769,7 @@ pub fn bound_catchup_source(
         )],
         reasoning_content: None,
         created_at: crate::contracts::types::utc_now(),
-        metadata: HashMap::new(),
+        metadata: IndexMap::new(),
     };
     let mut out = head;
     out.push(gap);
@@ -855,7 +854,7 @@ fn text_message(text: String) -> Message {
         content_blocks: vec![ContentBlock::text_block(text)],
         reasoning_content: None,
         created_at: crate::contracts::types::utc_now(),
-        metadata: HashMap::new(),
+        metadata: IndexMap::new(),
     }
 }
 
@@ -972,7 +971,7 @@ mod tests {
             }],
             reasoning_content: None,
             created_at: crate::contracts::types::utc_now(),
-            metadata: HashMap::new(),
+            metadata: IndexMap::new(),
         }
     }
 
@@ -1121,7 +1120,7 @@ mod tests {
             tool_call_id: "t".into(),
             content: "body".into(),
             is_error: false,
-            metadata: HashMap::new(),
+            metadata: IndexMap::new(),
         }];
         let tail = _tail_by_budget(&[result, user("after")], 10_000, &rc);
         assert_eq!(tail.len(), 1);

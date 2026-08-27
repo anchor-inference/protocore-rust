@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use indexmap::IndexMap;
 use std::collections::HashMap;
 
 use chrono::{DateTime, Datelike, Timelike, Utc};
@@ -316,7 +317,7 @@ fn extract_datetime(v: &Bound<'_, PyAny>) -> PyResult<DateTime<Utc>> {
     load_value(json_from_py(v)?).map_err(|e| ve_msg(v.py(), "datetime", &e))
 }
 
-fn extract_metadata(v: &Bound<'_, PyAny>) -> PyResult<HashMap<String, Value>> {
+fn extract_metadata(v: &Bound<'_, PyAny>) -> PyResult<IndexMap<String, Value>> {
     load_value(json_from_py(v)?).map_err(|e| ve_msg(v.py(), "metadata", &e))
 }
 
@@ -2003,7 +2004,7 @@ impl PySession {
                 },
                 metadata: match metadata {
                     Some(m) => extract_metadata(&m)?,
-                    None => HashMap::new(),
+                    None => IndexMap::new(),
                 },
             },
         })
@@ -2497,7 +2498,7 @@ impl PySubagentResult {
                 success,
                 metadata: match metadata {
                     Some(m) => extract_metadata(&m)?,
-                    None => HashMap::new(),
+                    None => IndexMap::new(),
                 },
                 declared_deliverables: declared,
             },
@@ -2737,7 +2738,7 @@ impl PyBlobMetadata {
             Some(v) if !v.is_none() => extract_metadata(&v)?,
             _ => match arg(6)? {
                 Some(v) if !v.is_none() => extract_metadata(&v)?,
-                _ => HashMap::new(),
+                _ => IndexMap::new(),
             },
         };
         Ok(Self {

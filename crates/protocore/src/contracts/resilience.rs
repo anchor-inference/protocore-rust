@@ -4,7 +4,7 @@
 
 //! Universal resilience contracts (pure core, backend-agnostic).
 
-use std::collections::HashMap;
+use indexmap::IndexMap;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -231,7 +231,7 @@ pub struct TransportCallSpec {
     #[serde(default)]
     pub timeout_ms: i64,
     #[serde(default)]
-    pub extra: HashMap<String, Value>,
+    pub extra: IndexMap<String, Value>,
 }
 
 impl Default for TransportCallSpec {
@@ -243,7 +243,7 @@ impl Default for TransportCallSpec {
             method_class: default_method_class(),
             idempotent: true,
             timeout_ms: 0,
-            extra: HashMap::new(),
+            extra: IndexMap::new(),
         }
     }
 }

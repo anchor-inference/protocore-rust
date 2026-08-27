@@ -4,7 +4,7 @@
 
 //! In-memory implementations of the provider and blob-store contracts.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::io;
 use std::sync::Mutex;
 
@@ -66,7 +66,7 @@ fn assistant_text(text: &str) -> Message {
         },
         reasoning_content: None,
         created_at: crate::contracts::types::utc_now(),
-        metadata: HashMap::new(),
+        metadata: IndexMap::new(),
     }
 }
 
@@ -398,7 +398,7 @@ impl IBlobStore for InMemoryBlobStore {
         tenant_id: &str,
         content: Vec<u8>,
         content_type: &str,
-        metadata: Option<HashMap<String, Value>>,
+        metadata: Option<IndexMap<String, Value>>,
     ) -> Result<BlobMetadata, BlobStoreError> {
         let sha = format!("{:x}", Sha256::digest(&content));
         let blob_ref = format!("{tenant_id}/{sha}");
@@ -495,7 +495,7 @@ mod tests {
             tools: Vec::new(),
             max_tokens: 16,
             temperature: 0.0,
-            extra: HashMap::new(),
+            extra: IndexMap::new(),
             observability: None,
         };
         let events = provider.stream_with_tools(request);
@@ -529,7 +529,7 @@ mod tests {
             tools: Vec::new(),
             max_tokens: 16,
             temperature: 0.0,
-            extra: HashMap::new(),
+            extra: IndexMap::new(),
             observability: None,
         };
         let events = provider.stream_with_tools(request);

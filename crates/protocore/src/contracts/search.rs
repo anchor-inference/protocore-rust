@@ -4,7 +4,7 @@
 
 //! Search index types and trait.
 
-use std::collections::HashMap;
+use indexmap::IndexMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -20,7 +20,7 @@ pub struct IndexDoc {
     pub doc_id: String,
     pub tenant_id: String,
     #[serde(default)]
-    pub fields: HashMap<String, Value>,
+    pub fields: IndexMap<String, Value>,
     #[serde(default)]
     pub embeddings: Option<Vec<f64>>,
 }
@@ -30,7 +30,7 @@ pub struct Hit {
     pub doc_id: String,
     pub score: f64,
     #[serde(default)]
-    pub fields: HashMap<String, Value>,
+    pub fields: IndexMap<String, Value>,
 }
 
 #[async_trait::async_trait]

@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use std::collections::HashMap;
+use indexmap::IndexMap;
 
 use pyo3::exceptions::PyKeyError;
 use pyo3::prelude::*;
@@ -80,7 +80,7 @@ impl PyInMemoryBlobStore {
         content_type: String,
         metadata: Option<Bound<'_, PyAny>>,
     ) -> PyResult<Py<Settled>> {
-        let metadata: Option<HashMap<String, Value>> = match metadata {
+        let metadata: Option<IndexMap<String, Value>> = match metadata {
             None => None,
             Some(obj) if obj.is_none() => None,
             Some(obj) => match py_to_value(&obj)? {

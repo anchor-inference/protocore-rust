@@ -259,7 +259,7 @@ fn freeze_json(py: Python<'_>, value: &Value) -> PyResult<Py<PyAny>> {
 
 fn freeze_json_object(
     py: Python<'_>,
-    map: &std::collections::HashMap<String, Value>,
+    map: &indexmap::IndexMap<String, Value>,
 ) -> PyResult<Py<PyAny>> {
     let value = serde_json::to_value(map).map_err(|e| PyValueError::new_err(e.to_string()))?;
     freeze_json(py, &value)

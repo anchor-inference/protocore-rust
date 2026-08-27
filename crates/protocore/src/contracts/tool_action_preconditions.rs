@@ -4,7 +4,7 @@
 
 //! Tool-action precondition spec types.
 
-use std::collections::HashMap;
+use indexmap::IndexMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -55,7 +55,7 @@ pub struct ToolActionPreconditionSpec {
     #[serde(default)]
     pub rules: Vec<ToolActionPreconditionRule>,
     #[serde(default)]
-    pub metadata: HashMap<String, Value>,
+    pub metadata: IndexMap<String, Value>,
 }
 
 fn default_effective_mode() -> String {
@@ -104,7 +104,7 @@ mod tests {
                 repair_message: "Read both policy docs first.".into(),
                 ..Default::default()
             }],
-            metadata: HashMap::from([("owner".into(), Value::String("team-a".into()))]),
+            metadata: IndexMap::from([("owner".into(), Value::String("team-a".into()))]),
         };
         let payload = serde_json::to_value(&spec).unwrap();
         let restored: ToolActionPreconditionSpec = serde_json::from_value(payload).unwrap();

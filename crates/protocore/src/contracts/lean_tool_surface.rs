@@ -4,6 +4,7 @@
 
 //! Lean tool-surface names, schemas, and profile selection.
 
+use indexmap::IndexMap;
 use std::collections::{HashMap, HashSet};
 
 use serde_json::{json, Value};
@@ -37,7 +38,7 @@ pub fn grounding_tracked_tools() -> HashSet<&'static str> {
     HashSet::from([LEAN_TOOL_READ])
 }
 
-fn schema(properties: HashMap<String, Value>, required: Vec<String>) -> ToolParameterSchema {
+fn schema(properties: IndexMap<String, Value>, required: Vec<String>) -> ToolParameterSchema {
     ToolParameterSchema {
         r#type: "object".into(),
         properties,
@@ -56,7 +57,7 @@ fn schemas() -> HashMap<&'static str, ToolParameterSchema> {
     map.insert(
         LEAN_TOOL_EXEC,
         schema(
-            HashMap::from([
+            IndexMap::from([
                 (
                     "path".into(),
                     prop(
@@ -84,7 +85,7 @@ fn schemas() -> HashMap<&'static str, ToolParameterSchema> {
         ),
     );
     let read = schema(
-        HashMap::from([(
+        IndexMap::from([(
             "path".into(),
             prop("string", "Path of the file/record to read."),
         )]),
@@ -95,7 +96,7 @@ fn schemas() -> HashMap<&'static str, ToolParameterSchema> {
     map.insert(
         LEAN_TOOL_WRITE,
         schema(
-            HashMap::from([
+            IndexMap::from([
                 (
                     "path".into(),
                     prop("string", "Path of the file/record to create or modify."),
@@ -108,7 +109,7 @@ fn schemas() -> HashMap<&'static str, ToolParameterSchema> {
     map.insert(
         LEAN_TOOL_FIND,
         schema(
-            HashMap::from([(
+            IndexMap::from([(
                 "pattern".into(),
                 prop("string", "Name/path glob or pattern to locate."),
             )]),
@@ -118,7 +119,7 @@ fn schemas() -> HashMap<&'static str, ToolParameterSchema> {
     map.insert(
         LEAN_TOOL_SEARCH,
         schema(
-            HashMap::from([(
+            IndexMap::from([(
                 "query".into(),
                 prop("string", "Content query to search for across files/records."),
             )]),
@@ -128,7 +129,7 @@ fn schemas() -> HashMap<&'static str, ToolParameterSchema> {
     map.insert(
         LEAN_TOOL_ANSWER,
         schema(
-            HashMap::from([
+            IndexMap::from([
                 (
                     "message".into(),
                     prop("string", "The final answer text for the task."),

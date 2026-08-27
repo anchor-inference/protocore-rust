@@ -18,6 +18,7 @@
 //! Cyrillic-in-JSON-escape safety is preserved via
 //! [`crate::runtime::token_counting`].
 
+use indexmap::IndexMap;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
@@ -420,7 +421,7 @@ fn _tool_name_by_call_id(history: &[Message]) -> HashMap<String, String> {
     names
 }
 
-fn text_metadata(pairs: &[(&str, Value)]) -> HashMap<String, Value> {
+fn text_metadata(pairs: &[(&str, Value)]) -> IndexMap<String, Value> {
     pairs
         .iter()
         .map(|(k, v)| ((*k).to_string(), v.clone()))
@@ -1113,12 +1114,12 @@ pub async fn run_tier2_summarisation(
                 content_blocks: vec![ContentBlock::text_block(prompt)],
                 reasoning_content: None,
                 created_at: crate::contracts::types::utc_now(),
-                metadata: HashMap::new(),
+                metadata: IndexMap::new(),
             }],
             tools: Vec::new(),
             max_tokens: rc.compaction_summary_max_output_tokens,
             temperature: rc.compaction_summary_temperature,
-            extra: HashMap::new(),
+            extra: IndexMap::new(),
             observability: observability.clone(),
         };
 
@@ -1187,7 +1188,7 @@ pub async fn run_tier2_summarisation(
         // is USER-role. It stays recognisable as a summary via the durable flag
         // and the `<compacted-turn>` wrapper; legacy persisted system-role
         // summaries remain recognised too.
-        let mut summary_metadata: HashMap<String, Value> = HashMap::new();
+        let mut summary_metadata: IndexMap<String, Value> = IndexMap::new();
         summary_metadata.insert(
             COMPACTION_SUMMARY_METADATA_KEY.to_string(),
             Value::Bool(true),
@@ -1249,7 +1250,7 @@ mod tests {
             content_blocks: vec![ContentBlock::text_block(text)],
             reasoning_content: None,
             created_at: crate::contracts::types::utc_now(),
-            metadata: HashMap::new(),
+            metadata: IndexMap::new(),
         }
     }
 
@@ -1263,7 +1264,7 @@ mod tests {
             }],
             reasoning_content: None,
             created_at: crate::contracts::types::utc_now(),
-            metadata: HashMap::new(),
+            metadata: IndexMap::new(),
         }
     }
 
@@ -1274,11 +1275,11 @@ mod tests {
                 tool_call_id: call_id.to_string(),
                 content: body.to_string(),
                 is_error: false,
-                metadata: HashMap::new(),
+                metadata: IndexMap::new(),
             }],
             reasoning_content: None,
             created_at: crate::contracts::types::utc_now(),
-            metadata: HashMap::new(),
+            metadata: IndexMap::new(),
         }
     }
 
@@ -1293,7 +1294,7 @@ mod tests {
             tenant_id: &str,
             content: Vec<u8>,
             content_type: &str,
-            metadata: Option<HashMap<String, Value>>,
+            metadata: Option<IndexMap<String, Value>>,
         ) -> Result<BlobMetadata, BlobStoreError> {
             let sha = format!("{:x}", Sha256::digest(&content));
             let size = content.len() as i64;
@@ -1371,7 +1372,7 @@ mod tests {
                     },
                     reasoning_content: None,
                     created_at: crate::contracts::types::utc_now(),
-                    metadata: HashMap::new(),
+                    metadata: IndexMap::new(),
                 },
                 stop_reason: crate::contracts::types::StopReason::EndTurn,
                 usage: Default::default(),
@@ -1418,7 +1419,7 @@ mod tests {
             }],
             reasoning_content: None,
             created_at: crate::contracts::types::utc_now(),
-            metadata: HashMap::new(),
+            metadata: IndexMap::new(),
         };
         assert_eq!(
             estimate_message_tokens(&message, &rc),
@@ -1438,7 +1439,7 @@ mod tests {
             }],
             reasoning_content: None,
             created_at: crate::contracts::types::utc_now(),
-            metadata: HashMap::new(),
+            metadata: IndexMap::new(),
         };
         assert!(estimate_message_tokens(&message, &rc) > 1_000);
     }
@@ -1492,18 +1493,18 @@ mod tests {
                         tool_call_id: "x".into(),
                         content: "RX".into(),
                         is_error: false,
-                        metadata: HashMap::new(),
+                        metadata: IndexMap::new(),
                     },
                     ContentBlock::ToolResult {
                         tool_call_id: "y".into(),
                         content: "RY".into(),
                         is_error: false,
-                        metadata: HashMap::new(),
+                        metadata: IndexMap::new(),
                     },
                 ],
                 reasoning_content: None,
                 created_at: crate::contracts::types::utc_now(),
-                metadata: HashMap::new(),
+                metadata: IndexMap::new(),
             },
         ];
         let units = _build_summarisation_units(&history, 3, &HashSet::new());
@@ -1545,18 +1546,18 @@ mod tests {
                         tool_call_id: "small".into(),
                         content: "OK".into(),
                         is_error: false,
-                        metadata: HashMap::new(),
+                        metadata: IndexMap::new(),
                     },
                     ContentBlock::ToolResult {
                         tool_call_id: "big".into(),
                         content: "Z".repeat(6000),
                         is_error: false,
-                        metadata: HashMap::new(),
+                        metadata: IndexMap::new(),
                     },
                 ],
                 reasoning_content: None,
                 created_at: crate::contracts::types::utc_now(),
-                metadata: HashMap::new(),
+                metadata: IndexMap::new(),
             },
             user("next"),
         ];

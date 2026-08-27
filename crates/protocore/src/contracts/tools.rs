@@ -4,7 +4,7 @@
 
 //! Tool ABC as a trait plus per-invocation context.
 
-use std::collections::HashMap;
+use indexmap::IndexMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -46,7 +46,7 @@ pub struct ToolContext {
     #[serde(default)]
     pub evidence_admission_deferred: bool,
     #[serde(default)]
-    pub metadata: HashMap<String, Value>,
+    pub metadata: IndexMap<String, Value>,
 }
 
 #[async_trait::async_trait]

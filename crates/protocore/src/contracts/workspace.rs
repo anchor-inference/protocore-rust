@@ -4,6 +4,7 @@
 
 //! Workspace contract types and IWorkspace trait.
 
+use indexmap::IndexMap;
 use std::collections::HashMap;
 
 use base64::engine::general_purpose::STANDARD as B64;
@@ -297,7 +298,7 @@ pub struct WorkspaceUnit {
     #[serde(default)]
     pub summary: Option<String>,
     #[serde(default)]
-    pub metadata: HashMap<String, Value>,
+    pub metadata: IndexMap<String, Value>,
     #[serde(default)]
     pub source_refs: Vec<String>,
     #[serde(default)]
@@ -368,7 +369,7 @@ pub struct WorkspaceWriteOpts {
     pub lifecycle: WorkspaceLifecycle,
     pub content_type: Option<String>,
     pub summary: Option<String>,
-    pub metadata: Option<HashMap<String, Value>>,
+    pub metadata: Option<IndexMap<String, Value>>,
     pub source_refs: Option<Vec<String>>,
     pub max_bytes: Option<i64>,
     pub max_units_per_scope: Option<i64>,
@@ -482,7 +483,7 @@ mod tests {
             content_type: "application/octet-stream".into(),
             searchable_text: String::new(),
             summary: None,
-            metadata: HashMap::new(),
+            metadata: IndexMap::new(),
             source_refs: vec![],
             embedding: None,
             content,

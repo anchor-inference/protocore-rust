@@ -493,7 +493,7 @@ mod tests {
             content_blocks: vec![ContentBlock::text_block(text)],
             reasoning_content: None,
             created_at: crate::contracts::types::utc_now(),
-            metadata: HashMap::new(),
+            metadata: IndexMap::new(),
         }
     }
 
