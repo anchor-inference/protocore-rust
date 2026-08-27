@@ -260,7 +260,52 @@ Implementation types behind `_native` are not part of that surface.
 
 ---
 
-## 6. Declaring substitution ready
+## 6. Where this differs from the reference
+
+Everything below is a place the two implementations do not agree. Each is
+here because it was found and measured, not because it was expected; the
+list is what a host should read before assuming a behaviour carries over.
+None is reachable from the documented surface used the documented way, but
+several are reachable from a test.
+
+- `ToolContext.model_copy` drops an update key that is not a declared field and
+  ignores `deep=`. A pydantic model puts an unknown key straight into its
+  instance dictionary; a frozen extension type has nowhere to keep one.
+- `ToolPermissionGate.check` reads its arguments when it is called rather than
+  when it is awaited. Observable only to a caller that builds the awaitable and
+  never awaits it. `seal_candidate_and_persist` is the same shape.
+- `QueryEngine.run` validates the continuation before it reaches for the loop,
+  where the reference imports the loop first. Unobservable.
+- `InMemoryEventStream.subscribe` replays the backlog and ends, where the
+  reference then waits for the next write.
+- A pattern anchored with `$` matches at the end of the text here, where the
+  reference also matches just before a trailing newline. Reachable only through
+  a hook matcher whose `$regex` is tested against a tool name ending in one.
+- `protocore.__version__` states this distribution's version. The reference's
+  module-level version and its own distribution metadata do not agree; a host
+  reading either gets a number that is true of what it installed.
+- `QueryEngineConfig()` and `ToolDispatcher()` and `QueryEngine()` with no
+  arguments build a degenerate object where the reference raises a `TypeError`
+  from its initialiser. The reference's construction takes no arguments and its
+  initialiser asks; an extension type has only the one entry point, and a
+  subclass that writes its own initialiser must be constructible — which is
+  what a recording double is. The dispatcher refuses when it is asked to
+  dispatch; the engine reaches for a provider that is not there.
+- A model built from a mapping reports the FIRST problem it finds, where
+  pydantic reports every problem at once. A caller matching on a message that
+  names one of several errors may not find it.
+- `model_copy` on the native models validates the update, where pydantic writes
+  it into the instance without checking. A value of the right shape reads back
+  the same; one of the wrong shape is refused here and accepted there.
+- `FieldInfo.annotation` is the builtin itself where the annotation IS a
+  builtin, and the text it was written as otherwise. A caller comparing against
+  `str` gets the answer it is asking for; one that wants the parsed generic gets
+  a description of it.
+- A deeply nested JSON document that exceeds the interpreter's own recursion
+  limit raises there and reads as invalid here. Reachable only through a
+  deliverable's schema check on a pathological file.
+
+## 7. Declaring substitution ready
 
 The wheel is a drop-in when:
 
