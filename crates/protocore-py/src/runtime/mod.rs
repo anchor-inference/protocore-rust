@@ -4,6 +4,7 @@
 
 //! Bindings for the pure-core runtime utilities.
 
+pub mod adaptive_safety_band;
 pub mod answer_narration;
 pub mod candidate_delivery;
 pub mod chain_parser;
@@ -13,6 +14,7 @@ pub mod correctness_bind;
 pub mod deadline_clock;
 pub mod events;
 pub mod execution_profile;
+pub mod finalization_contract;
 pub mod intent;
 pub mod lanes;
 pub mod live_control;
@@ -41,6 +43,7 @@ pub mod terminal_payload_normalize;
 pub mod token_counting;
 pub mod tool_dispatch;
 pub mod tool_permission;
+pub mod tool_pool;
 pub mod tool_preconditions;
 pub mod tool_registry;
 pub mod tool_result_split;
@@ -55,6 +58,7 @@ use pyo3::types::PyModule;
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = crate::compat::register_submodule(parent, "runtime", "protocore._native.runtime")?;
+    adaptive_safety_band::register(&m)?;
     answer_narration::register(&m)?;
     candidate_delivery::register(&m)?;
     chain_parser::register(&m)?;
@@ -64,6 +68,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     deadline_clock::register(&m)?;
     events::register(&m)?;
     execution_profile::register(&m)?;
+    finalization_contract::register(&m)?;
     intent::register(&m)?;
     lanes::register(&m)?;
     live_control::register(&m)?;
@@ -92,6 +97,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     token_counting::register(&m)?;
     tool_dispatch::register(&m)?;
     tool_permission::register(&m)?;
+    tool_pool::register(&m)?;
     tool_preconditions::register(&m)?;
     tool_registry::register(&m)?;
     tool_result_split::register(&m)?;

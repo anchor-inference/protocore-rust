@@ -4,6 +4,7 @@
 
 //! Pure-core runtime utilities.
 
+pub mod adaptive_safety_band;
 pub mod answer_narration;
 pub mod candidate_delivery;
 pub mod chain_parser;
@@ -12,6 +13,7 @@ pub mod context;
 pub mod deadline_clock;
 pub mod events;
 pub mod execution_profile;
+pub mod finalization_contract;
 pub mod intent;
 pub mod lanes;
 pub mod live_control;
@@ -40,6 +42,7 @@ pub mod terminal_payload_normalize;
 pub mod token_counting;
 pub mod tool_dispatch;
 pub mod tool_permission;
+pub mod tool_pool;
 pub mod tool_preconditions;
 pub mod tool_registry;
 pub mod tool_result_split;

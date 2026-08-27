@@ -321,6 +321,22 @@ fn declaration_list(
     Ok(PyList::new(py, items)?.unbind().into_any())
 }
 
+/// Hand a list of declarations back as the class this module publishes.
+///
+/// A caller that reads a declaration out of a parsed contract gets the very
+/// class it would have constructed, not a mapping that merely dumps the same
+/// way.
+pub(crate) fn wrap_declarations(
+    py: Python<'_>,
+    declarations: Vec<DeliverableDeclaration>,
+) -> PyResult<Py<PyList>> {
+    let items: Vec<Py<PyDeliverableDeclaration>> = declarations
+        .into_iter()
+        .map(|inner| Py::new(py, PyDeliverableDeclaration { inner }))
+        .collect::<PyResult<_>>()?;
+    Ok(PyList::new(py, items)?.unbind())
+}
+
 /// Per-run ledger of declarations, attempts, and verifications.
 #[pyclass(name = "AttemptLedger", module = "protocore.contracts.attempt_ledger")]
 #[derive(Clone)]
