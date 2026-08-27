@@ -425,6 +425,85 @@ impl DeepStrategy {
         Self
     }
 
+    /// Validate and canonicalise parsed plan arguments against the schema.
+    #[staticmethod]
+    #[pyo3(name = "_validated_plan_args")]
+    #[pyo3(signature = (raw_args, surface_names, include_summary))]
+    fn validated_plan_args(
+        py: Python<'_>,
+        raw_args: Bound<'_, PyAny>,
+        surface_names: Vec<String>,
+        include_summary: bool,
+    ) -> PyResult<Py<PyAny>> {
+        validated_plan_args_py(py, raw_args, surface_names, include_summary)
+    }
+
+    /// Fold the plan call's usage into the run's own and the tree's.
+    #[staticmethod]
+    #[pyo3(name = "_record_plan_usage")]
+    fn record_plan_usage_py(
+        py: Python<'_>,
+        engine: Bound<'_, PyAny>,
+        usage: Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        let read: IndexMap<String, Value> = match py_to_value(&usage)? {
+            Value::Object(map) => map.into_iter().collect(),
+            _ => IndexMap::new(),
+        };
+        record_plan_usage(py, &engine, &read)
+    }
+
+    /// The reasoning envelope one plan produces.
+    #[pyo3(name = "_reasoning_step_payload")]
+    fn reasoning_step_payload(
+        &self,
+        py: Python<'_>,
+        engine: Bound<'_, PyAny>,
+        plan_args: Bound<'_, PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let turn_id: String = engine.call_method0("turn_id")?.extract()?;
+        let read = match py_to_value(&plan_args)? {
+            Value::Object(map) => map,
+            _ => Map::new(),
+        };
+        json_to_py(
+            py,
+            &Value::Object(strategies::reasoning_step_payload(&turn_id, &read)),
+        )
+    }
+
+    /// Record the plan as a paired call and acknowledgement.
+    #[pyo3(name = "_append_plan_turn")]
+    fn append_plan_turn_py(
+        &self,
+        py: Python<'_>,
+        engine: Bound<'_, PyAny>,
+        plan_args: Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        append_plan_turn(py, &engine, &plan_args)
+    }
+
+    /// The non-empty reasoning the recorded planning turn carries.
+    #[staticmethod]
+    #[pyo3(name = "_plan_turn_reasoning")]
+    fn plan_turn_reasoning_of(
+        engine: Bound<'_, PyAny>,
+        plan_args: Bound<'_, PyAny>,
+    ) -> PyResult<String> {
+        let captured: String = engine
+            .getattr(strategies::DEEP_PLAN_REASONING_ATTR)
+            .ok()
+            .and_then(|value| value.extract().ok())
+            .unwrap_or_default();
+        // Consumed and cleared, so a later turn cannot inherit a stale one.
+        let _ = engine.delattr(strategies::DEEP_PLAN_REASONING_ATTR);
+        let read = match py_to_value(&plan_args)? {
+            Value::Object(map) => map,
+            _ => Map::new(),
+        };
+        Ok(strategies::plan_turn_reasoning(&captured, &read))
+    }
+
     fn prepare_turn(
         &self,
         py: Python<'_>,
@@ -949,6 +1028,41 @@ fn select_strategy(py: Python<'_>, run_mode: &str) -> PyResult<Py<PyAny>> {
     Ok(Py::new(py, DirectStrategy)?.into_any())
 }
 
+/// The plan tool as the request's own declaration carries it.
+#[pyfunction]
+#[pyo3(name = "_plan_tool_definition")]
+fn plan_tool_definition_py(
+    py: Python<'_>,
+    surface_names: Vec<String>,
+    include_summary: bool,
+) -> PyResult<Py<PyAny>> {
+    plan_tool_definition(py, &surface_names, include_summary)
+}
+
+/// Whether the adapter classified this failure as worth trying differently.
+#[pyfunction]
+#[pyo3(name = "_is_fallback_worthy")]
+fn is_fallback_worthy_py(exc: Bound<'_, PyAny>) -> bool {
+    is_fallback_worthy(&exc)
+}
+
+/// The per-call output cap for the plan step.
+#[pyfunction]
+#[pyo3(name = "_plan_max_tokens")]
+fn plan_max_tokens_of(engine: Bound<'_, PyAny>, context: Bound<'_, PyAny>) -> PyResult<i64> {
+    plan_max_tokens(&engine, &context)
+}
+
+/// Read either stream shape as the deltas the loop consumes.
+///
+/// The same normalisation the turn's own stream does, kept local to the
+/// strategy so the two modules do not have to import each other.
+#[pyfunction]
+#[pyo3(name = "_normalised_deltas")]
+fn normalised_deltas_py(py: Python<'_>, upstream: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    as_provider_deltas(py, upstream)
+}
+
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
@@ -988,5 +1102,15 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<DirectStrategy>()?;
     m.add_class::<DeepStrategy>()?;
     m.add_function(wrap_pyfunction!(select_strategy, &m)?)?;
+    m.add_function(wrap_pyfunction!(plan_tool_definition_py, &m)?)?;
+    m.add_function(wrap_pyfunction!(is_fallback_worthy_py, &m)?)?;
+    m.add_function(wrap_pyfunction!(plan_max_tokens_of, &m)?)?;
+    m.add_function(wrap_pyfunction!(normalised_deltas_py, &m)?)?;
+    m.add(
+        "_logger",
+        m.py()
+            .import("protocore.logging_utils")?
+            .call_method1("get_logger", ("protocore.runtime.loop_strategies",))?,
+    )?;
     Ok(())
 }

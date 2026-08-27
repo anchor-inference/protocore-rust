@@ -56,6 +56,18 @@ impl PySubagentTreeBudget {
         self.semaphore.is_none()
     }
 
+    /// The slot counter itself, or nothing under the unlimited sentinel.
+    ///
+    /// A caller that wants to know whether the tree is currently at its cap
+    /// asks the counter, so it is readable rather than sealed inside.
+    #[getter]
+    fn _semaphore(&self, py: Python<'_>) -> Py<PyAny> {
+        match self.semaphore.as_ref() {
+            Some(semaphore) => semaphore.clone_ref(py),
+            None => py.None(),
+        }
+    }
+
     /// Take one tree slot and hand back the owning child's permit.
     ///
     /// Blocks until a slot frees while the tree is at the cap; under the

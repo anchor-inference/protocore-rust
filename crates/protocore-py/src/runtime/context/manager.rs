@@ -151,6 +151,7 @@ fn estimate_history_tokens_py(history: Bound<'_, PyAny>, rc: Bound<'_, PyAny>) -
 
 /// Builds the per-turn context bundle and drives compaction.
 #[pyclass(
+    dict,
     frozen,
     name = "ContextManager",
     module = "protocore.runtime.context.manager"

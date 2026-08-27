@@ -75,6 +75,7 @@ fn string_sequence(obj: Option<&Bound<'_, PyAny>>) -> PyResult<Vec<String>> {
 
 /// The immutable per-conversation config bound at engine construction.
 #[pyclass(
+    dict,
     frozen,
     name = "QueryEngineConfig",
     module = "protocore.runtime.query_engine"

@@ -3642,7 +3642,34 @@ pub(crate) fn message_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Message> {
     if let Ok(own) = obj.cast::<PyMessage>() {
         return Ok(own.get().inner.clone());
     }
-    load_value(py_to_value(obj)?).map_err(|e| ve_msg(obj.py(), "Message", &e))
+    // A transcript entry is read for the fields a message has, not for the
+    // class it happens to be. A caller standing something else in a message's
+    // place — a focused fixture, a host wrapper — is answering the same
+    // questions, so the fields are read by name when the object itself cannot
+    // be serialised whole.
+    match py_to_value(obj) {
+        Ok(value) => load_value(value).map_err(|e| ve_msg(obj.py(), "Message", &e)),
+        Err(refused) => {
+            let py = obj.py();
+            let mut fields = serde_json::Map::new();
+            for name in [
+                "role",
+                "content_blocks",
+                "reasoning_content",
+                "created_at",
+                "metadata",
+            ] {
+                let Ok(value) = obj.getattr(name) else {
+                    continue;
+                };
+                fields.insert(name.to_string(), py_to_value(&value)?);
+            }
+            if !fields.contains_key("role") || !fields.contains_key("content_blocks") {
+                return Err(refused);
+            }
+            load_value(serde_json::Value::Object(fields)).map_err(|e| ve_msg(py, "Message", &e))
+        }
+    }
 }
 
 /// Hand a conversation message back as the native class.

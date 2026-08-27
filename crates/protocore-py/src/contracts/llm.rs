@@ -186,6 +186,14 @@ pub(crate) fn observability_from_py(
 #[derive(Clone)]
 pub(crate) struct PyLLMRequest {
     pub(crate) inner: LLMRequest,
+    /// The extras exactly as the caller passed them.
+    ///
+    /// The field is untyped at the wire, and an adapter forwards a key it does
+    /// not recognise verbatim, so a value in it may be any object at all — a
+    /// list of cache placements, say. Reconstructing it from the stored JSON
+    /// would hand a reader plain mappings where it put models, so the caller's
+    /// own mapping is kept and returned as it was.
+    raw_extra: Option<std::sync::Arc<Py<PyAny>>>,
 }
 
 #[pymethods]
@@ -195,7 +203,11 @@ impl PyLLMRequest {
     fn new(py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
         let inner: LLMRequest = load_value(kwargs_to_value(kwargs)?)
             .map_err(|e| pydantic_validation_error(py, "LLMRequest", &e))?;
-        Ok(Self { inner })
+        let raw_extra = kwargs
+            .and_then(|kwargs| kwargs.get_item("extra").ok().flatten())
+            .filter(|value| !value.is_none())
+            .map(|value| std::sync::Arc::new(value.unbind()));
+        Ok(Self { inner, raw_extra })
     }
 
     #[getter]
@@ -237,7 +249,10 @@ impl PyLLMRequest {
 
     #[getter]
     fn extra(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        json_to_py(py, &dump_value(&self.inner.extra)?)
+        match self.raw_extra.as_ref() {
+            Some(raw) => Ok(raw.bind(py).clone().unbind()),
+            None => json_to_py(py, &dump_value(&self.inner.extra)?),
+        }
     }
 
     #[getter]
@@ -280,7 +295,12 @@ impl PyLLMRequest {
         }
         let inner: LLMRequest = load_value(py_to_value(&obj)?)
             .map_err(|e| pydantic_validation_error(cls.py(), "LLMRequest", &e))?;
-        Ok(Py::new(cls.py(), Self { inner })?)
+        let raw_extra = obj
+            .get_item("extra")
+            .ok()
+            .filter(|value| !value.is_none())
+            .map(|value| std::sync::Arc::new(value.unbind()));
+        Ok(Py::new(cls.py(), Self { inner, raw_extra })?)
     }
 
     fn __eq__(&self, other: Bound<'_, PyAny>) -> bool {
@@ -320,7 +340,14 @@ pub(crate) fn request_from_py(obj: &Bound<'_, PyAny>) -> PyResult<LLMRequest> {
 
 /// Hand a request back as the native class.
 pub(crate) fn request_to_py(py: Python<'_>, request: LLMRequest) -> PyResult<Py<PyAny>> {
-    Ok(Py::new(py, PyLLMRequest { inner: request })?.into_any())
+    Ok(Py::new(
+        py,
+        PyLLMRequest {
+            inner: request,
+            raw_extra: None,
+        },
+    )?
+    .into_any())
 }
 
 /// Hand a response back as the native class.

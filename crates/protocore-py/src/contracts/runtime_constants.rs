@@ -271,6 +271,35 @@ impl PyRuntimeConstants {
         dump_json(&self.inner)
     }
 
+    /// A copy of this configuration with some values replaced.
+    ///
+    /// The whole set is validated again on the way back, so a replacement that
+    /// contradicts one of the relationships between the values is refused here
+    /// rather than at the seam that later reads it.
+    #[pyo3(signature = (*, update=None, deep=false))]
+    fn model_copy(
+        &self,
+        py: Python<'_>,
+        update: Option<&Bound<'_, PyDict>>,
+        deep: bool,
+    ) -> PyResult<Py<PyAny>> {
+        // Every value is a scalar or a tuple of them, so a deep copy and a
+        // shallow one are the same copy.
+        let _ = deep;
+        let mut fields = match dump_value(&self.inner)? {
+            Value::Object(map) => map,
+            _ => serde_json::Map::new(),
+        };
+        if let Some(update) = update {
+            for (key, value) in update.iter() {
+                fields.insert(key.extract()?, py_to_value(&value)?);
+            }
+        }
+        let inner: RuntimeConstants = serde_json::from_value(Value::Object(fields))
+            .map_err(|e| pydantic_validation_error(py, "RuntimeConstants", &e.to_string()))?;
+        Ok(Py::new(py, Self { inner })?.into_any())
+    }
+
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
         if let Ok(own) = obj.cast::<Self>() {
