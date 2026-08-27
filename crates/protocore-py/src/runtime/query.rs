@@ -28,14 +28,22 @@ use protocore::contracts::types::utc_now;
 use protocore::runtime::events::{EventType, TurnEvent};
 use protocore::runtime::llm::delta_bridge;
 use protocore::runtime::query as loop_decisions;
+use protocore::contracts::tool_chunking::CHUNKABLE_CONTENT_MUTATION_ALLOWLIST;
 use protocore::runtime::query::TERMINAL_TOOL_ANSWER_ARG_NAMES;
+use protocore::runtime::tool_dispatch::{
+    DISPATCH_STRUCTURED_ERROR_METADATA_KEY, HELPER_SUBAGENT_TREE_BUDGET_KEY,
+    HELPER_SUBAGENT_TREE_PERMIT_KEY, STRUCTURED_ERROR_FINALIZATION_RECOMMENDED_KEY,
+    STRUCTURED_ERROR_REASON_KEY,
+};
 use protocore::contracts::skills::SkillIndexEntry;
 use protocore::runtime::context::{budgets, manager};
 use protocore::runtime::{
     compact_checkpoint, loop_guard, result_eviction, skill_index, tool_result_split,
 };
 
-use crate::compat::{facade_member, py_to_value, read_model, register_submodule, wrap_model};
+use crate::compat::{
+    facade_member, json_to_py, py_to_value, read_model, register_submodule, wrap_model,
+};
 use crate::coroutine::{NativeAsyncGenerator, NativeCoroutine, Settled, Shared, await_py, emit, shared};
 use crate::contracts::runtime_constants::snapshot_from_py;
 use crate::contracts::types::{message_from_py, message_to_py};
@@ -45,6 +53,17 @@ use crate::runtime::compact_checkpoint::PyCompactCheckpoint;
 
 /// The logger name the reference's own diagnostics carry.
 const LOGGER_NAME: &str = "protocore.runtime.query";
+
+pyo3::create_exception!(
+    query,
+    HelperStateTooDeep,
+    PyRuntimeError,
+    "Raised when a helper-bag value nests deeper than the copier will walk.\n\n\
+     The bag holds tool-supplied state — a tool decides what it writes there \
+     and the model decides what the tool is called with — so its depth is not \
+     a property this module controls. Naming the condition keeps it out of the \
+     generic recursion failure, which reaches the loop with no attribution."
+);
 
 /// Write one already-formatted diagnostic through the host's own logging.
 fn warn(py: Python<'_>, message: &str) -> PyResult<()> {
@@ -4021,6 +4040,730 @@ fn observed_ref_ledger_size(engine: Bound<'_, PyAny>) -> PyResult<i64> {
     }
 }
 
+// ---------------------------------------------------------------------------
+// the same questions, asked of an engine
+// ---------------------------------------------------------------------------
+
+/// Whether THIS run has already produced a substantive visible answer.
+#[pyfunction]
+#[pyo3(name = "run_has_final_answer")]
+fn run_has_final_answer(engine: Bound<'_, PyAny>) -> PyResult<bool> {
+    let history = history_messages(&engine)?;
+    Ok(loop_decisions::run_has_final_answer(
+        history
+            .iter()
+            .filter(|m| loop_decisions::is_this_run_model_turn(m)),
+    ))
+}
+
+/// The messages that belong to THIS run, in transcript order.
+#[pyfunction]
+#[pyo3(name = "_this_run_messages")]
+fn this_run_messages(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let out = PyList::empty(py);
+    for item in engine.getattr("history")?.try_iter()? {
+        let item = item?;
+        if loop_decisions::is_this_run_message(&message_from_py(&item)?) {
+            out.append(item)?;
+        }
+    }
+    Ok(out.into_any().unbind())
+}
+
+/// The assistant turns carrying THIS run's model's own words.
+#[pyfunction]
+#[pyo3(name = "_this_run_model_turns")]
+fn this_run_model_turns(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let out = PyList::empty(py);
+    for item in engine.getattr("history")?.try_iter()? {
+        let item = item?;
+        if loop_decisions::is_this_run_model_turn(&message_from_py(&item)?) {
+            out.append(item)?;
+        }
+    }
+    Ok(out.into_any().unbind())
+}
+
+/// Whether the run already has substantive prose AFTER its latest real work.
+#[pyfunction]
+#[pyo3(name = "_has_visible_assistant_prose_after_work")]
+fn has_visible_assistant_prose_after_work(
+    engine: Bound<'_, PyAny>,
+    terminal_tool: &str,
+    min_chars: i64,
+) -> PyResult<bool> {
+    Ok(loop_decisions::has_visible_assistant_prose_after_work(
+        &history_messages(&engine)?,
+        terminal_tool,
+        min_chars,
+    ))
+}
+
+/// The visible prose this run delivered as its answer, joined.
+#[pyfunction]
+#[pyo3(name = "_visible_answer_after_work")]
+fn visible_answer_after_work(engine: Bound<'_, PyAny>, terminal_tool: &str) -> PyResult<String> {
+    Ok(loop_decisions::visible_answer_after_work(
+        &history_messages(&engine)?,
+        terminal_tool,
+    ))
+}
+
+/// The tool whose call carries `tool_call_id`.
+#[pyfunction]
+#[pyo3(name = "_tool_name_for_call_id")]
+fn tool_name_for_call_id(
+    engine: Bound<'_, PyAny>,
+    tool_call_id: &str,
+) -> PyResult<Option<String>> {
+    Ok(loop_decisions::tool_name_for_call_id(
+        &history_messages(&engine)?,
+        tool_call_id,
+    ))
+}
+
+/// Whether the transcript already carries a result for this call.
+#[pyfunction]
+#[pyo3(name = "_history_has_tool_result")]
+fn history_has_tool_result(engine: Bound<'_, PyAny>, tool_call_id: &str) -> PyResult<bool> {
+    Ok(loop_decisions::history_has_tool_result(
+        &history_messages(&engine)?,
+        tool_call_id,
+    ))
+}
+
+/// What the model reads when the wind-down refuses a non-terminal call.
+#[pyfunction]
+#[pyo3(name = "_terminal_only_error_message")]
+fn terminal_only_error_message(
+    engine: Bound<'_, PyAny>,
+    blocked_tool_name: &str,
+) -> PyResult<String> {
+    Ok(loop_decisions::terminal_only_error_message(
+        expected_terminal_tool(&engine)?.as_deref(),
+        blocked_tool_name,
+    ))
+}
+
+/// Whether this run's assistant text may be split at its leading narration.
+#[pyfunction]
+#[pyo3(name = "_answer_narration_split_active")]
+fn answer_narration_split_active(engine: Bound<'_, PyAny>) -> PyResult<bool> {
+    Ok(loop_decisions::answer_narration_split_active(
+        &rc_snapshot(&engine)?,
+        engine.getattr("_run_delegated")?.is_truthy()?,
+    ))
+}
+
+/// Split text into leading narration and answer, once that is knowable.
+#[pyfunction]
+#[pyo3(name = "_settled_narration_split")]
+#[pyo3(signature = (engine, text, *, complete))]
+fn settled_narration_split(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    text: &str,
+    complete: bool,
+) -> PyResult<Py<PyAny>> {
+    match loop_decisions::settled_narration_split(&rc_snapshot(&engine)?, text, complete) {
+        None => Ok(py.None()),
+        Some(split) => Ok(split.into_pyobject(py)?.unbind().into_any()),
+    }
+}
+
+/// Whether this call guarantees the run has another turn to come.
+#[pyfunction]
+#[pyo3(name = "_tool_call_continues_run")]
+fn tool_call_continues_run(
+    engine: Bound<'_, PyAny>,
+    tool_name: Option<String>,
+) -> PyResult<bool> {
+    Ok(loop_decisions::tool_call_continues_run(
+        expected_terminal_tool(&engine)?.as_deref(),
+        tool_name.as_deref(),
+    ))
+}
+
+/// How long to wait before the `attempt`-th retry of a transient failure.
+#[pyfunction]
+#[pyo3(name = "_transient_retry_backoff_seconds")]
+fn transient_retry_backoff_seconds(
+    rc: Bound<'_, PyAny>,
+    attempt: i64,
+    exc: Bound<'_, PyAny>,
+) -> PyResult<f64> {
+    let stated = exc
+        .getattr("classified")
+        .ok()
+        .filter(|value| !value.is_none())
+        .and_then(|classified| classified.getattr("retry_after_seconds").ok())
+        .and_then(|value| value.extract::<f64>().ok());
+    Ok(loop_decisions::transient_retry_backoff_seconds(
+        &snapshot_from_py(&rc)?,
+        attempt,
+        stated,
+    ))
+}
+
+/// The tool-result content, with a finalize hint when the tool gave up.
+#[pyfunction]
+#[pyo3(name = "_tool_result_content_with_finalization_hint")]
+fn tool_result_content_with_finalization_hint(outcome: Bound<'_, PyAny>) -> PyResult<String> {
+    let content: String = outcome.getattr("content")?.extract()?;
+    let metadata = outcome.getattr("metadata")?;
+    let carried: IndexMap<String, Value> = match py_to_value(&metadata)? {
+        Value::Object(map) => map.into_iter().collect(),
+        _ => IndexMap::new(),
+    };
+    Ok(loop_decisions::tool_result_content_with_finalization_hint(
+        &content, &carried,
+    ))
+}
+
+/// A copy of the terminal call's arguments that a record can hold.
+///
+/// Stored on the run's preserved draft so it survives a resume elsewhere.
+#[pyfunction]
+#[pyo3(name = "_terminal_candidate_snapshot_args")]
+fn terminal_candidate_snapshot_args(
+    py: Python<'_>,
+    tool_call: Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let out = PyDict::new(py);
+    let Ok(arguments) = tool_call.getattr("arguments") else {
+        return Ok(out.into_any().unbind());
+    };
+    let Ok(mapping) = arguments.cast::<PyDict>() else {
+        return Ok(out.into_any().unbind());
+    };
+    for (key, value) in mapping.iter() {
+        out.set_item(key, value)?;
+    }
+    Ok(out.into_any().unbind())
+}
+
+/// Merge the run's own metadata envelope onto `metadata`, in place.
+#[pyfunction]
+#[pyo3(name = "_merge_run_metadata_into")]
+fn merge_run_metadata_into(
+    metadata: Bound<'_, PyDict>,
+    helpers: Bound<'_, PyAny>,
+) -> PyResult<()> {
+    let Ok(bag) = helpers.cast::<PyDict>() else {
+        return Ok(());
+    };
+    let Some(envelope) = bag.get_item("run_metadata")? else {
+        return Ok(());
+    };
+    let Ok(envelope) = envelope.cast::<PyDict>() else {
+        return Ok(());
+    };
+    for (key, value) in envelope.iter() {
+        let name: String = key.extract()?;
+        if loop_decisions::is_runtime_internal_metadata_key(&name) {
+            continue;
+        }
+        metadata.set_item(key, value)?;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// what a delegation may still spend
+// ---------------------------------------------------------------------------
+
+/// The concurrency budget this fan-out subtree shares, minting it if absent.
+///
+/// Minted at the first parallel fan-out and shared by reference from there
+/// down. A bag that is not a mutable mapping gets one that bounds only this
+/// caller, which is better than no bound and cannot be mistaken for a
+/// tree-wide one because nothing else can reach it.
+#[pyfunction]
+#[pyo3(name = "_resolve_subagent_tree_budget")]
+fn resolve_subagent_tree_budget(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let cap = rc_snapshot(&engine)?.max_concurrent_subagents_per_tree;
+    let budget_cls = py
+        .import("protocore.runtime.subagent_budget")?
+        .getattr("SubagentTreeBudget")?;
+    let Some(bag) = helper_bag(&engine) else {
+        return Ok(budget_cls.call1((cap,))?.unbind());
+    };
+    if let Some(existing) = bag.get_item(HELPER_SUBAGENT_TREE_BUDGET_KEY)?
+        && existing.is_instance(&budget_cls)?
+    {
+        return Ok(existing.unbind());
+    }
+    let budget = budget_cls.call1((cap,))?;
+    bag.set_item(HELPER_SUBAGENT_TREE_BUDGET_KEY, &budget)?;
+    Ok(budget.unbind())
+}
+
+/// The tree's cumulative work ledger, minting it in the bag if absent.
+#[pyfunction]
+#[pyo3(name = "_resolve_run_work_ledger")]
+fn resolve_run_work_ledger(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let helpers = engine
+        .getattr("_helpers")
+        .map(Bound::unbind)
+        .unwrap_or_else(|_| py.None());
+    Ok(py
+        .import("protocore.runtime.run_work_budget")?
+        .call_method1(
+            "resolve_run_work_ledger",
+            (helpers.bind(py), rc_of(&engine)?),
+        )?
+        .unbind())
+}
+
+/// Charge one call's tokens against the whole tree's total.
+#[pyfunction]
+#[pyo3(name = "_charge_run_work_tokens")]
+#[pyo3(signature = (engine, *, input_tokens, output_tokens))]
+fn charge_run_work_tokens(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    input_tokens: i64,
+    output_tokens: i64,
+) -> PyResult<()> {
+    let ledger = resolve_run_work_ledger(py, engine)?;
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("input_tokens", input_tokens)?;
+    kwargs.set_item("output_tokens", output_tokens)?;
+    ledger
+        .bind(py)
+        .call_method("charge_tokens", (), Some(&kwargs))?;
+    Ok(())
+}
+
+/// The tree slot this child is holding, if it holds one.
+#[pyfunction]
+#[pyo3(name = "_resolve_subagent_tree_permit")]
+fn resolve_subagent_tree_permit(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let Some(bag) = helper_bag(&engine) else {
+        return Ok(py.None());
+    };
+    let Some(permit) = bag.get_item(HELPER_SUBAGENT_TREE_PERMIT_KEY)? else {
+        return Ok(py.None());
+    };
+    let permit_cls = py
+        .import("protocore.runtime.subagent_budget")?
+        .getattr("SubagentTreePermit")?;
+    if !permit.is_instance(&permit_cls)? {
+        return Ok(py.None());
+    }
+    Ok(permit.unbind())
+}
+
+/// What the model is told when the tree's work budget refuses a delegation.
+///
+/// Says the budget is cumulative and does not refill, because a model told
+/// only that a call failed retries it. Nothing when the call is not a
+/// delegation or the budget still has room.
+#[pyfunction]
+#[pyo3(name = "_run_work_delegation_refusal")]
+fn run_work_delegation_refusal(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    tool_call: Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let nothing = || -> PyResult<Py<PyAny>> {
+        Ok(("".to_string(), "".to_string())
+            .into_pyobject(py)?
+            .unbind()
+            .into_any())
+    };
+    if !tool_is_delegation(engine.clone(), tool_call)? {
+        return nothing();
+    }
+    let ledger = resolve_run_work_ledger(py, engine)?;
+    let ledger = ledger.bind(py);
+    let reason: String = ledger
+        .call_method0("delegation_refusal_reason")?
+        .extract()?;
+    if reason.is_empty() {
+        return nothing();
+    }
+    let spent: String = ledger.call_method0("spent_summary")?.extract()?;
+    let message = format!(
+        "Delegation budget exhausted ({reason}: {spent}). This budget is cumulative over the whole run and does NOT refill — no further delegation will be accepted, now or on any later turn, and retrying this call will fail identically. Any subagents already running will still return. Finalize your answer now from the results you already have; if something is missing, say what is missing rather than delegating again."
+    );
+    Ok((message, reason).into_pyobject(py)?.unbind().into_any())
+}
+
+/// Build a failed result and its envelope, without dispatching anything.
+fn refusal_dispatch(
+    py: Python<'_>,
+    engine: &Bound<'_, PyAny>,
+    tool_call: &Bound<'_, PyAny>,
+    message: &str,
+    metadata: Bound<'_, PyDict>,
+) -> PyResult<Py<PyAny>> {
+    let call_id: String = tool_call.getattr("id")?.extract()?;
+    let mut error = Map::new();
+    error.insert("kind".to_string(), Value::from("execution"));
+    error.insert("message".to_string(), Value::from(message));
+    let mut block = Map::new();
+    block.insert("type".to_string(), Value::from("text"));
+    block.insert("text".to_string(), Value::from(message));
+    let envelope = event(
+        py,
+        EventType::ToolResult,
+        &run_id_of(engine)?,
+        payload(vec![
+            ("tool_call_id", Value::from(call_id)),
+            ("success", Value::Bool(false)),
+            ("error", Value::Object(error)),
+            ("content_blocks", Value::Array(vec![Value::Object(block)])),
+        ]),
+    )?;
+    let dispatch = py.import("protocore.runtime.tool_dispatch")?;
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("tool_call", tool_call)?;
+    kwargs.set_item("success", false)?;
+    kwargs.set_item("content", message)?;
+    kwargs.set_item("is_error", true)?;
+    kwargs.set_item(
+        "error_kind",
+        dispatch.getattr("DispatchErrorKind")?.getattr("execution")?,
+    )?;
+    kwargs.set_item("metadata", metadata)?;
+    let outcome = dispatch
+        .getattr("DispatchOutcome")?
+        .call((), Some(&kwargs))?;
+    Ok((PyList::new(py, [envelope])?, outcome)
+        .into_pyobject(py)?
+        .unbind()
+        .into_any())
+}
+
+/// The refusal a spent work budget answers a delegation with.
+#[pyfunction]
+#[pyo3(name = "_run_work_refusal_dispatch")]
+fn run_work_refusal_dispatch(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    tool_call: Bound<'_, PyAny>,
+    message: &str,
+    reason: &str,
+) -> PyResult<Py<PyAny>> {
+    let structured = PyDict::new(py);
+    structured.set_item(STRUCTURED_ERROR_FINALIZATION_RECOMMENDED_KEY, true)?;
+    structured.set_item(STRUCTURED_ERROR_REASON_KEY, reason)?;
+    let metadata = PyDict::new(py);
+    metadata.set_item(DISPATCH_STRUCTURED_ERROR_METADATA_KEY, structured)?;
+    refusal_dispatch(py, &engine, &tool_call, message, metadata)
+}
+
+/// The failed result a delegation that raised is answered with.
+#[pyfunction]
+#[pyo3(name = "_synthesize_delegation_error_result")]
+fn synthesize_delegation_error_result(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    tool_call: Bound<'_, PyAny>,
+    exc: Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let kind: String = exc.get_type().name()?.extract()?;
+    let detail: String = exc.str()?.extract::<String>()?.trim().to_string();
+    let mut message = format!("subagent dispatch failed: {kind}");
+    if !detail.is_empty() {
+        let clipped: String = detail.chars().take(500).collect();
+        message = format!("{message}: {clipped}");
+    }
+    refusal_dispatch(py, &engine, &tool_call, &message, PyDict::new(py))
+}
+
+// ---------------------------------------------------------------------------
+// the state a parallel batch has to replay in transcript order
+// ---------------------------------------------------------------------------
+
+/// The helper-bag keys whose meaning is "in transcript order".
+///
+/// A parallel batch runs its calls together and reports them in the order the
+/// model asked for, so the state these keys hold has to be taken before the
+/// batch and replayed against it afterwards. A new key with that meaning
+/// belongs here; kept as its own list so a change to the dispatcher's keys is
+/// caught by the replay tests rather than quietly producing wrong streaks.
+const DISPATCHER_HELPER_KEYS_TO_SNAPSHOT: [&str; 5] = [
+    "tool_dispatch.consecutive_error_state",
+    "tool_dispatch.sandbox_down_streak",
+    "tool_dispatch.sandbox_down_injection_pending",
+    "tool_dispatch.string_type_streak",
+    "tool_preconditions.satisfied",
+];
+
+/// Copy one helper-bag value, refusing to walk past the depth bound.
+///
+/// The bag holds tool-supplied state — a tool decides what it writes there and
+/// the model decides what the tool is called with — so its depth is not a
+/// property this module controls. Naming the condition keeps it out of the
+/// generic recursion failure, which reaches the loop with nothing said about
+/// where it came from.
+fn deep_copy_helper_value(
+    py: Python<'_>,
+    value: &Bound<'_, PyAny>,
+    max_depth: i64,
+    depth: i64,
+) -> PyResult<Py<PyAny>> {
+    if depth > max_depth {
+        return Err(helper_state_too_deep(py, max_depth));
+    }
+    if let Ok(mapping) = value.cast::<PyDict>() {
+        let out = PyDict::new(py);
+        for (key, item) in mapping.iter() {
+            out.set_item(key, deep_copy_helper_value(py, &item, max_depth, depth + 1)?)?;
+        }
+        return Ok(out.into_any().unbind());
+    }
+    if let Ok(items) = value.cast::<PyList>() {
+        let out = PyList::empty(py);
+        for item in items.iter() {
+            out.append(deep_copy_helper_value(py, &item, max_depth, depth + 1)?)?;
+        }
+        return Ok(out.into_any().unbind());
+    }
+    if value.is_instance_of::<pyo3::types::PySet>() {
+        return Ok(pyo3::types::PySet::new(py, value.try_iter()?.collect::<PyResult<Vec<_>>>()?)?
+            .into_any()
+            .unbind());
+    }
+    if let Ok(items) = value.cast::<PyTuple>() {
+        let mut copied: Vec<Py<PyAny>> = Vec::new();
+        for item in items.iter() {
+            copied.push(deep_copy_helper_value(py, &item, max_depth, depth + 1)?);
+        }
+        return Ok(PyTuple::new(py, copied)?.into_any().unbind());
+    }
+    Ok(value.clone().unbind())
+}
+
+/// The refusal a bag value nested too deep to copy is answered with.
+///
+/// Named rather than left as the generic recursion failure, which reaches the
+/// loop with nothing said about where it came from and is then reported as a
+/// provider failure.
+fn helper_state_too_deep(py: Python<'_>, max_depth: i64) -> PyErr {
+    let message = format!(
+        "helper-bag value nests deeper than {max_depth} levels — refusing to copy it for the parallel-dispatch snapshot"
+    );
+    let _ = py;
+    HelperStateTooDeep::new_err(message)
+}
+
+/// Copy one helper-bag value, refusing to walk past the depth bound.
+#[pyfunction]
+#[pyo3(name = "_deep_copy_helper_value")]
+#[pyo3(signature = (value, *, max_depth=None))]
+fn deep_copy_helper_value_py(
+    py: Python<'_>,
+    value: Bound<'_, PyAny>,
+    max_depth: Option<i64>,
+) -> PyResult<Py<PyAny>> {
+    let bound = max_depth.unwrap_or(protocore::constants::MAX_DATA_NESTING_DEPTH as i64);
+    deep_copy_helper_value(py, &value, bound, 0)
+}
+
+/// Take the transcript-order state before a batch runs.
+///
+/// Deep-copied, because the values are mutable: a shallow copy would alias the
+/// same nested object and a parallel mutation would leak into what was meant
+/// to be a record of the state before it.
+#[pyfunction]
+#[pyo3(name = "_snapshot_dispatcher_helper_state")]
+fn snapshot_dispatcher_helper_state(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let out = PyDict::new(py);
+    let Some(bag) = helper_bag(&engine) else {
+        return Ok(out.into_any().unbind());
+    };
+    let max_depth = rc_snapshot(&engine)?.max_data_nesting_depth;
+    for key in DISPATCHER_HELPER_KEYS_TO_SNAPSHOT {
+        if let Some(value) = bag.get_item(key)? {
+            out.set_item(key, deep_copy_helper_value(py, &value, max_depth, 0)?)?;
+        }
+    }
+    Ok(out.into_any().unbind())
+}
+
+/// Put the transcript-order state back as it was before the batch.
+#[pyfunction]
+#[pyo3(name = "_restore_dispatcher_helper_state")]
+fn restore_dispatcher_helper_state(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    snapshot: Bound<'_, PyAny>,
+) -> PyResult<()> {
+    let Some(bag) = helper_bag(&engine) else {
+        return Ok(());
+    };
+    let max_depth = rc_snapshot(&engine)?.max_data_nesting_depth;
+    for key in DISPATCHER_HELPER_KEYS_TO_SNAPSHOT {
+        match snapshot.get_item(key) {
+            Ok(value) => {
+                bag.set_item(key, deep_copy_helper_value(py, &value, max_depth, 0)?)?;
+            }
+            Err(_) => {
+                let _ = bag.del_item(key);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Seed the satisfied set from the transcript when the bag has none.
+///
+/// The bag is built per host and is not carried in the snapshot, so a run
+/// re-driven elsewhere starts with an empty set even where the transcript
+/// already records the calls that satisfied an obligation. Without this, a
+/// dependent call is refused for a prerequisite that is right there in what
+/// was stored.
+///
+/// A populated set always wins, because an in-process dispatch has already
+/// recorded the live entries.
+///
+/// Rebuilt from THIS run's messages rather than the whole transcript: an
+/// obligation is a statement about what this run has done, and an earlier
+/// run's call would otherwise authorise this run's dependent one without this
+/// run having done anything — the same class of error as a failed call
+/// authorising a dependent one.
+///
+/// A call block alone records only that the model asked. Pairing it with a
+/// durable non-error result is what stops a failed tool authorising what
+/// depends on it.
+#[pyfunction]
+#[pyo3(name = "_rehydrate_satisfied_from_history")]
+fn rehydrate_satisfied_from_history(
+    py: Python<'_>,
+    helpers: Bound<'_, PyAny>,
+    engine: Bound<'_, PyAny>,
+) -> PyResult<()> {
+    if helpers.is_none() {
+        return Ok(());
+    }
+    let Ok(bag) = helpers.cast::<PyDict>() else {
+        return Ok(());
+    };
+    if let Some(existing) = bag.get_item("tool_preconditions.satisfied")?
+        && existing.len().unwrap_or(0) > 0
+    {
+        return Ok(());
+    }
+    let history = history_messages(&engine)?;
+    let run_messages: Vec<&Message> = history
+        .iter()
+        .filter(|m| loop_decisions::is_this_run_message(m))
+        .collect();
+    if run_messages.is_empty() {
+        return Ok(());
+    }
+    let preconditions = py.import("protocore.runtime.tool_preconditions")?;
+    let satisfied = pyo3::types::PySet::empty(py)?;
+    let mut pending: IndexMap<String, (String, Value)> = IndexMap::new();
+    for message in run_messages {
+        for block in &message.content_blocks {
+            match block {
+                ContentBlock::ToolUse {
+                    tool_call_id,
+                    name,
+                    arguments_json,
+                } => {
+                    let arguments = match serde_json::from_str::<Value>(arguments_json) {
+                        Ok(Value::Object(map)) => Value::Object(map),
+                        _ => Value::Object(Map::new()),
+                    };
+                    pending.insert(tool_call_id.clone(), (name.clone(), arguments));
+                }
+                ContentBlock::ToolResult {
+                    tool_call_id,
+                    is_error,
+                    ..
+                } => {
+                    if *is_error {
+                        continue;
+                    }
+                    let Some((tool_name, arguments)) = pending.shift_remove(tool_call_id) else {
+                        continue;
+                    };
+                    let kwargs = PyDict::new(py);
+                    kwargs.set_item("tool_name", tool_name)?;
+                    kwargs.set_item("arguments", json_to_py(py, &arguments)?)?;
+                    kwargs.set_item("satisfied", &satisfied)?;
+                    preconditions.call_method("record_satisfaction", (), Some(&kwargs))?;
+                }
+                _ => {}
+            }
+        }
+    }
+    if satisfied.is_empty() {
+        return Ok(());
+    }
+    let mut names: Vec<String> = Vec::new();
+    for item in satisfied.iter() {
+        names.push(item.extract()?);
+    }
+    names.sort();
+    let key: String = preconditions
+        .getattr("SATISFIED_PRECONDITIONS_KEY")?
+        .extract()?;
+    bag.set_item(key, PyList::new(py, names)?)?;
+    Ok(())
+}
+
+/// The metadata a replayed dispatch hands its tool.
+///
+/// Mirrors what the dispatcher itself composes, so a replay's context carries
+/// the same helper namespace and the same sanitised run envelope the live
+/// dispatch would have seen.
+#[pyfunction]
+#[pyo3(name = "_build_replay_metadata")]
+fn build_replay_metadata(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let metadata = PyDict::new(py);
+    let Ok(helpers) = engine.getattr("_helpers") else {
+        return Ok(metadata.into_any().unbind());
+    };
+    if !helpers.is_truthy().unwrap_or(false) {
+        return Ok(metadata.into_any().unbind());
+    }
+    // Seed the re-drive from the transcript, so an obligation checked on the
+    // replay path sees the same set the live recording produced.
+    rehydrate_satisfied_from_history(py, helpers.clone(), engine)?;
+    metadata.set_item(loop_decisions::HELPERS_METADATA_KEY, &helpers)?;
+    merge_run_metadata_into(metadata.clone(), helpers)?;
+    Ok(metadata.into_any().unbind())
+}
+
+/// Mark a path as chunking-started after a successful chunkable write.
+///
+/// Only the runtime's own chunk tools advance this: a per-tenant flagged tool
+/// drives the recovery wording, but its append-resume semantics are its own.
+#[pyfunction]
+#[pyo3(name = "_record_chunk_write_success")]
+fn record_chunk_write_success(
+    engine: Bound<'_, PyAny>,
+    tool_call: Bound<'_, PyAny>,
+) -> PyResult<()> {
+    let name: String = tool_call.getattr("name")?.extract()?;
+    if !CHUNKABLE_CONTENT_MUTATION_ALLOWLIST.contains(&name.as_str()) {
+        return Ok(());
+    }
+    let args = arguments_of(&tool_call)?;
+    if !args.contains_key("content") {
+        return Ok(());
+    }
+    let path = loop_decisions::truncated_call_path(&args);
+    if path == loop_decisions::TRUNCATED_CALL_DISPLAY_PLACEHOLDER {
+        return Ok(());
+    }
+    engine
+        .getattr("_mid_chunked_write_paths")?
+        .call_method1("add", (&path,))?;
+    let counts = engine.getattr("_truncation_recovery_prompt_counts")?;
+    let _ = counts.call_method1("pop", (&path, counts.py().None()));
+    Ok(())
+}
+
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(parent, "query", "protocore._native.runtime.query")?;
     m.add("INTERNAL_ERROR_KIND", loop_decisions::INTERNAL_ERROR_KIND)?;
@@ -4167,6 +4910,39 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(emit_tool_precondition_terminal, &m)?)?;
     m.add_function(wrap_pyfunction!(observed_ref_ledger_refs, &m)?)?;
     m.add_function(wrap_pyfunction!(observed_ref_ledger_size, &m)?)?;
+    m.add_function(wrap_pyfunction!(run_has_final_answer, &m)?)?;
+    m.add_function(wrap_pyfunction!(this_run_messages, &m)?)?;
+    m.add_function(wrap_pyfunction!(this_run_model_turns, &m)?)?;
+    m.add_function(wrap_pyfunction!(has_visible_assistant_prose_after_work, &m)?)?;
+    m.add_function(wrap_pyfunction!(visible_answer_after_work, &m)?)?;
+    m.add_function(wrap_pyfunction!(tool_name_for_call_id, &m)?)?;
+    m.add_function(wrap_pyfunction!(history_has_tool_result, &m)?)?;
+    m.add_function(wrap_pyfunction!(terminal_only_error_message, &m)?)?;
+    m.add_function(wrap_pyfunction!(answer_narration_split_active, &m)?)?;
+    m.add_function(wrap_pyfunction!(settled_narration_split, &m)?)?;
+    m.add_function(wrap_pyfunction!(tool_call_continues_run, &m)?)?;
+    m.add_function(wrap_pyfunction!(transient_retry_backoff_seconds, &m)?)?;
+    m.add_function(wrap_pyfunction!(tool_result_content_with_finalization_hint, &m)?)?;
+    m.add_function(wrap_pyfunction!(terminal_candidate_snapshot_args, &m)?)?;
+    m.add_function(wrap_pyfunction!(merge_run_metadata_into, &m)?)?;
+    m.add_function(wrap_pyfunction!(resolve_subagent_tree_budget, &m)?)?;
+    m.add_function(wrap_pyfunction!(resolve_run_work_ledger, &m)?)?;
+    m.add_function(wrap_pyfunction!(charge_run_work_tokens, &m)?)?;
+    m.add_function(wrap_pyfunction!(resolve_subagent_tree_permit, &m)?)?;
+    m.add_function(wrap_pyfunction!(run_work_delegation_refusal, &m)?)?;
+    m.add_function(wrap_pyfunction!(run_work_refusal_dispatch, &m)?)?;
+    m.add_function(wrap_pyfunction!(synthesize_delegation_error_result, &m)?)?;
+    m.add_function(wrap_pyfunction!(deep_copy_helper_value_py, &m)?)?;
+    m.add_function(wrap_pyfunction!(snapshot_dispatcher_helper_state, &m)?)?;
+    m.add_function(wrap_pyfunction!(restore_dispatcher_helper_state, &m)?)?;
+    m.add_function(wrap_pyfunction!(rehydrate_satisfied_from_history, &m)?)?;
+    m.add_function(wrap_pyfunction!(build_replay_metadata, &m)?)?;
+    m.add_function(wrap_pyfunction!(record_chunk_write_success, &m)?)?;
+    m.add("HelperStateTooDeep", m.py().get_type::<HelperStateTooDeep>())?;
+    m.add(
+        "_DISPATCHER_HELPER_KEYS_TO_SNAPSHOT",
+        PyTuple::new(m.py(), DISPATCHER_HELPER_KEYS_TO_SNAPSHOT)?,
+    )?;
     m.add("_OBSERVED_REF_LEDGER_HELPER_KEY", loop_decisions::OBSERVED_REF_LEDGER_HELPER_KEY)?;
     m.add("_CONTENT_READ_LEDGER_HELPER_KEY", loop_decisions::CONTENT_READ_LEDGER_HELPER_KEY)?;
     m.add("_HEARTBEAT_OBSERVED_UNAVAILABLE", loop_decisions::HEARTBEAT_OBSERVED_UNAVAILABLE)?;
