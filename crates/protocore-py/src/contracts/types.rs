@@ -174,7 +174,7 @@ fn intern_run_status(py: Python<'_>, status: RunStatus) -> PyResult<Py<PyAny>> {
     facade_enum_member(py, "RunStatus", name)
 }
 
-fn intern_stop_reason(py: Python<'_>, reason: StopReason) -> PyResult<Py<PyAny>> {
+pub(crate) fn intern_stop_reason(py: Python<'_>, reason: StopReason) -> PyResult<Py<PyAny>> {
     let name = match reason {
         StopReason::EndTurn => "end_turn",
         StopReason::ToolUse => "tool_use",

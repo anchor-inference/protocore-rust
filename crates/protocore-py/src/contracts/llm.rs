@@ -21,7 +21,69 @@ use crate::frozen_py_model;
 frozen_py_model!(PyLLMResponseUsage, "LLMResponseUsage", "protocore.contracts.llm", LLMResponseUsage);
 frozen_py_model!(PyLLMStreamEvent, "LLMStreamEvent", "protocore.contracts.llm", LLMStreamEvent);
 frozen_py_model!(PyProviderDelta, "ProviderDelta", "protocore.contracts.llm", ProviderDelta);
-frozen_py_model!(PyLLMResponse, "LLMResponse", "protocore.contracts.llm", LLMResponse);
+// Hand-written rather than macro-generated: the generic wrapper answers every
+// attribute out of the dumped form, which would hand `message` back as a plain
+// mapping instead of the model a caller is entitled to reach through.
+#[pyclass(frozen, name = "LLMResponse", module = "protocore.contracts.llm")]
+#[derive(Clone)]
+pub(crate) struct PyLLMResponse {
+    pub(crate) inner: LLMResponse,
+}
+
+#[pymethods]
+impl PyLLMResponse {
+    #[new]
+    #[pyo3(signature = (**kwargs))]
+    fn new(py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        let inner: LLMResponse = load_value(kwargs_to_value(kwargs)?)
+            .map_err(|e| pydantic_validation_error(py, "LLMResponse", &e))?;
+        Ok(Self { inner })
+    }
+
+    fn __setattr__(&self, py: Python<'_>, _name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
+        Err(crate::compat::frozen_error(py, "LLMResponse"))
+    }
+
+    #[getter]
+    fn message(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        crate::contracts::types::message_to_py(py, self.inner.message.clone())
+    }
+
+    #[getter]
+    fn stop_reason(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        crate::contracts::types::intern_stop_reason(py, self.inner.stop_reason)
+    }
+
+    #[getter]
+    fn usage(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(Py::new(py, PyLLMResponseUsage { inner: self.inner.usage.clone() })?.into_any())
+    }
+
+    #[pyo3(signature = (mode=None, **_kwargs))]
+    fn model_dump(
+        &self,
+        py: Python<'_>,
+        mode: Option<&str>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
+        let _ = mode;
+        crate::compat::json_to_py(py, &crate::compat::dump_value(&self.inner)?)
+    }
+
+    fn model_dump_json(&self) -> PyResult<String> {
+        crate::compat::dump_json(&self.inner)
+    }
+
+    #[classmethod]
+    fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
+        if let Ok(own) = obj.cast::<Self>() {
+            return Ok(own.clone().unbind());
+        }
+        let inner: LLMResponse = load_value(crate::compat::py_to_value(&obj)?)
+            .map_err(|e| pydantic_validation_error(cls.py(), "LLMResponse", &e))?;
+        Ok(Py::new(cls.py(), Self { inner })?)
+    }
+}
 frozen_py_model!(PyCacheBreakpoint, "CacheBreakpoint", "protocore.contracts.llm", CacheBreakpoint);
 
 /// Non-secret provider-call correlation metadata.

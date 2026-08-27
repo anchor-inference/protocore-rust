@@ -17,7 +17,9 @@ Checks, per upstream module:
 * every model class carries ``model_dump`` / ``model_dump_json`` /
   ``model_validate``, which the drop-in promises in place of ``BaseModel``;
 * every model field is readable off a constructed instance, whenever the class
-  can be built from synthesised values for its required fields.
+  can be built from synthesised values for its required fields;
+* a field holding another model reads back as that model, not as a plain
+  mapping — a host that reaches through one would otherwise get a ``dict``.
 
 Exit code is non-zero when anything is missing, so this can gate a build.
 """
@@ -134,7 +136,7 @@ def _model_fields(node: ast.ClassDef) -> list[tuple[str, str, bool]]:
     return fields
 
 
-def _synthesise(annotation: str, module: object) -> object:
+def _synthesise(annotation: str, module: object, depth: int = 0) -> object:
     """Build a plausible value for an annotation, so a model can be constructed."""
     a = annotation.strip()
     if a.startswith("Annotated["):
@@ -142,7 +144,7 @@ def _synthesise(annotation: str, module: object) -> object:
     if "|" in a:
         head = a.split("|")[0].strip()
         if head != a:
-            return _synthesise(head, module)
+            return _synthesise(head, module, depth)
     if a.startswith("Literal["):
         first = a[len("Literal["):-1].split(",")[0].strip()
         return ast.literal_eval(first)
@@ -162,9 +164,43 @@ def _synthesise(annotation: str, module: object) -> object:
         from datetime import UTC, datetime
         return datetime.now(UTC)
     referenced = getattr(module, a, None)
-    if referenced is not None and isinstance(referenced, type) and issubclass(referenced, StrEnum):
-        return list(referenced)[0]
+    if referenced is None:
+        referenced = NAME_INDEX.get(a)
+    if referenced is not None and isinstance(referenced, type):
+        if issubclass(referenced, StrEnum):
+            return list(referenced)[0]
+        if all(hasattr(referenced, m) for m in MODEL_API):
+            return _build_nested(referenced, depth)
     raise LookupError(a)
+
+
+# class name -> (ClassDef, defining module) for every model upstream declares,
+# so a nested field can be synthesised from its own declaration rather than
+# guessed at.
+MODEL_DECLS: dict[str, tuple[ast.ClassDef, object]] = {}
+
+# Every public type upstream exposes anywhere, so a field annotated with a name
+# its own module merely imports can still be synthesised.
+NAME_INDEX: dict[str, object] = {}
+
+
+def _build_nested(cls: type, depth: int = 0) -> object:
+    """Construct a nested model from its upstream declaration."""
+    if depth > 3:
+        raise LookupError(cls.__name__)
+    entry = MODEL_DECLS.get(cls.__name__)
+    if entry is None:
+        raise LookupError(cls.__name__)
+    node, module = entry
+    kwargs = {}
+    for name, annotation, has_default in _model_fields(node):
+        if has_default:
+            continue
+        kwargs[name] = _synthesise(annotation, module, depth + 1)
+    try:
+        return cls(**kwargs)
+    except Exception as exc:  # a value we could not fabricate; inconclusive
+        raise LookupError(cls.__name__) from exc
 
 
 def _check_model_instance(qual: str, cls: object, node: ast.ClassDef, module: object) -> list[str]:
@@ -183,6 +219,16 @@ def _check_model_instance(qual: str, cls: object, node: ast.ClassDef, module: ob
     for name, _annotation, _has_default in fields:
         if not hasattr(instance, name):
             problems.append(f"{qual}.{name} (field) not readable on an instance")
+            continue
+        expected = kwargs.get(name)
+        if expected is None or isinstance(expected, (str, int, float, bool, list, tuple, dict, set, frozenset)):
+            continue
+        got = getattr(instance, name)
+        if not isinstance(got, type(expected)):
+            problems.append(
+                f"{qual}.{name} reads back as {type(got).__name__}, "
+                f"not {type(expected).__name__}"
+            )
     return problems
 
 
@@ -213,6 +259,20 @@ def main() -> int:
     problems: list[str] = []
     skipped: list[str] = []
     checked = 0
+
+    for modname, path in _iter_upstream_modules(args.upstream, args.subtree):
+        try:
+            declaring = importlib.import_module(modname)
+        except Exception:
+            continue
+        for name in dir(declaring):
+            if not name.startswith("_"):
+                NAME_INDEX.setdefault(name, getattr(declaring, name))
+        for node in ast.parse(path.read_text()).body:
+            if isinstance(node, ast.ClassDef) and any(
+                ast.unparse(b).endswith("BaseModel") for b in node.bases
+            ):
+                MODEL_DECLS.setdefault(node.name, (node, declaring))
 
     for modname, path in _iter_upstream_modules(args.upstream, args.subtree):
         try:
