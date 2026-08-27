@@ -516,5 +516,22 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(schema_check_payload_py, &m)?)?;
     m.add_function(wrap_pyfunction!(format_paths_for_prompt_py, &m)?)?;
     m.add_function(wrap_pyfunction!(decide_finalization_py, &m)?)?;
+    use protocore::runtime::finalization_gate as gate;
+    m.add(
+        "_FINALIZATION_PROMPT_SUCCESS_HEADER",
+        gate::FINALIZATION_PROMPT_SUCCESS_HEADER,
+    )?;
+    m.add(
+        "_FINALIZATION_PROMPT_PARTIAL_HEADER",
+        gate::FINALIZATION_PROMPT_PARTIAL_HEADER,
+    )?;
+    m.add(
+        "_FINALIZATION_PROMPT_FAILED_HEADER",
+        gate::FINALIZATION_PROMPT_FAILED_HEADER,
+    )?;
+    m.add(
+        "_FINALIZATION_PROMPT_UNKNOWN",
+        gate::FINALIZATION_PROMPT_UNKNOWN,
+    )?;
     Ok(())
 }

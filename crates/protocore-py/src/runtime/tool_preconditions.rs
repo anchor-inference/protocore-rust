@@ -11,6 +11,7 @@ use pyo3::types::{PyDict, PyList, PyModule, PySet, PyString, PyTuple};
 use serde_json::Value;
 
 use protocore::contracts::types::{ToolDefinition, ToolParameterSchema};
+use protocore::runtime::tool_preconditions as preconditions;
 use protocore::runtime::tool_preconditions::{
     SATISFIED_PRECONDITIONS_KEY, check_preconditions, compute_masked_tools, rebuild_satisfied_set,
     record_satisfaction, resolve_precondition, sorted_satisfied,
@@ -310,6 +311,33 @@ fn py_derive_satisfied_from_messages(
     satisfied_to_py(py, &rebuild_satisfied_set(&replay))
 }
 
+/// Collapse a workspace-relative path the way a comparison needs it.
+#[pyfunction]
+#[pyo3(name = "_normalize_path")]
+fn py_normalize_path(value: &str) -> String {
+    preconditions::normalize_path(value)
+}
+
+/// Whether a resolved precondition is already satisfied.
+#[pyfunction]
+#[pyo3(name = "_is_precondition_satisfied", signature = (*, resolved, satisfied))]
+fn py_is_precondition_satisfied(
+    resolved: &str,
+    satisfied: std::collections::HashSet<String>,
+) -> bool {
+    preconditions::is_precondition_satisfied(resolved, &satisfied)
+}
+
+/// The path fields whose writes prove a later precondition.
+#[pyfunction]
+#[pyo3(name = "_satisfaction_path_fields", signature = (*, tool_name, path_fields))]
+fn py_satisfaction_path_fields(
+    tool_name: &str,
+    path_fields: Option<Vec<String>>,
+) -> Vec<String> {
+    preconditions::satisfaction_path_fields(tool_name, path_fields.as_deref())
+}
+
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
@@ -324,5 +352,18 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_load_satisfied_set, &m)?)?;
     m.add_function(wrap_pyfunction!(py_store_satisfied_set, &m)?)?;
     m.add_function(wrap_pyfunction!(py_derive_satisfied_from_messages, &m)?)?;
+    m.add_function(wrap_pyfunction!(py_normalize_path, &m)?)?;
+    m.add_function(wrap_pyfunction!(py_is_precondition_satisfied, &m)?)?;
+    m.add_function(wrap_pyfunction!(py_satisfaction_path_fields, &m)?)?;
+    m.add("PARAM_PATTERN", preconditions::PARAM_PATTERN)?;
+    m.add(
+        "_DEFAULT_PATH_FIELDS",
+        preconditions::DEFAULT_PATH_FIELDS.to_vec(),
+    )?;
+    let by_suffix: Vec<(&str, Bound<'_, PyTuple>)> = preconditions::PATH_FIELDS_BY_TOOL_SUFFIX
+        .iter()
+        .map(|(suffix, fields)| Ok((*suffix, PyTuple::new(m.py(), *fields)?)))
+        .collect::<PyResult<_>>()?;
+    m.add("_PRECONDITION_PATH_FIELDS_BY_TOOL_SUFFIX", by_suffix)?;
     Ok(())
 }

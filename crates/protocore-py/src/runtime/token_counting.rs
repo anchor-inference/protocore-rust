@@ -67,5 +67,13 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(detect_profile_py, &m)?)?;
     m.add_function(wrap_pyfunction!(chars_per_token_py, &m)?)?;
     m.add_function(wrap_pyfunction!(estimate_tokens_py, &m)?)?;
+    use protocore::runtime::token_counting as counting;
+    m.add(
+        "CYRILLIC_JSON_ESCAPE_PATTERN",
+        counting::CYRILLIC_JSON_ESCAPE_PATTERN,
+    )?;
+    m.add("CYRILLIC_PATTERN", counting::CYRILLIC_PATTERN)?;
+    m.add("CJK_PATTERN", counting::CJK_PATTERN)?;
+    m.add("JSON_STRUCT_CHARS", counting::JSON_STRUCT_CHARS)?;
     Ok(())
 }

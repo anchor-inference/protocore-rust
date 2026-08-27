@@ -15,6 +15,10 @@ from typing import Protocol
 
 from protocore._native.runtime.finalization_gate import (
     DEFAULT_FINALIZATION_CONTENT_VERIFY_MAX_BYTES,
+    _FINALIZATION_PROMPT_FAILED_HEADER,
+    _FINALIZATION_PROMPT_PARTIAL_HEADER,
+    _FINALIZATION_PROMPT_SUCCESS_HEADER,
+    _FINALIZATION_PROMPT_UNKNOWN,
     FinalizationDecision,
     WorkspaceStatResult,
     _format_paths_for_prompt,

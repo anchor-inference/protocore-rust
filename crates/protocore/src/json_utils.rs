@@ -13,14 +13,19 @@ use thiserror::Error;
 
 use crate::constants::{MAX_DATA_NESTING_DEPTH, MAX_STRUCTURED_JSON_CHARS};
 
-static THINK_TAG_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?is)<think(?:ing)?>.*?</think(?:ing)?>").expect("think tag"));
-static THINK_TAG_UNCLOSED_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?is)<think(?:ing)?>.*$").expect("unclosed think"));
+/// The spans a model's own thinking arrives in, and the fence it wraps a
+/// document in. Each is stated once so both sides compile the same text.
+pub const THINK_TAG_PATTERN: &str = r"<think(?:ing)?>[\s\S]*?</think(?:ing)?>";
+pub const THINK_TAG_UNCLOSED_PATTERN: &str = r"<think(?:ing)?>[\s\S]*$";
+pub const JSON_FENCE_PATTERN: &str = r"```(?:json|javascript|js)?\s*([\s\S]*?)```";
 
-static JSON_FENCE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?is)```(?:json|javascript|js)?\s*(.*?)```").expect("json fence")
-});
+static THINK_TAG_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!("(?i){THINK_TAG_PATTERN}")).expect("think tag"));
+static THINK_TAG_UNCLOSED_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!("(?i){THINK_TAG_UNCLOSED_PATTERN}")).expect("unclosed think"));
+
+static JSON_FENCE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!("(?i){JSON_FENCE_PATTERN}")).expect("json fence"));
 static DANGLING_KEY_BEFORE_CLOSER_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(,\s*)?"[^"\\]*(?:\\.[^"\\]*)*"\s*:\s*([}\]])"#).expect("dangling closer")
 });
@@ -46,7 +51,7 @@ impl From<JSONNestingDepthExceeded> for OutputParserException {
     }
 }
 
-fn exceeds_nesting_depth(text: &str, max_depth: usize) -> bool {
+pub fn exceeds_nesting_depth(text: &str, max_depth: usize) -> bool {
     let mut depth = 0usize;
     let mut in_string = false;
     let mut escape = false;
@@ -75,7 +80,7 @@ fn exceeds_nesting_depth(text: &str, max_depth: usize) -> bool {
     false
 }
 
-fn reject_deep_nesting(text: &str, max_depth: usize) -> Result<(), JSONNestingDepthExceeded> {
+pub fn reject_deep_nesting(text: &str, max_depth: usize) -> Result<(), JSONNestingDepthExceeded> {
     if exceeds_nesting_depth(text, max_depth) {
         return Err(JSONNestingDepthExceeded(format!(
             "json nesting exceeds {max_depth} levels — refusing to parse; \
@@ -212,7 +217,7 @@ fn read_json(text: &str) -> Result<Value, serde_json::Error> {
     Ok(value)
 }
 
-fn parse_any(candidate: &str, max_depth: usize) -> Result<Value, OutputParserException> {
+pub fn parse_any(candidate: &str, max_depth: usize) -> Result<Value, OutputParserException> {
     reject_deep_nesting(candidate, max_depth)?;
     match read_json(candidate) {
         Ok(value) => Ok(value),
@@ -232,7 +237,7 @@ fn parse_any(candidate: &str, max_depth: usize) -> Result<Value, OutputParserExc
     }
 }
 
-fn extract_json_slice(text: &str, max_depth: usize) -> Result<String, OutputParserException> {
+pub fn extract_json_slice(text: &str, max_depth: usize) -> Result<String, OutputParserException> {
     let stripped = text.trim();
     if stripped.is_empty() {
         return Err(OutputParserException("empty_output".into()));
@@ -799,7 +804,7 @@ fn canonical_fingerprint(value: &Value) -> Value {
     }
 }
 
-fn escape_json_pointer_token(token: &str) -> String {
+pub fn escape_json_pointer_token(token: &str) -> String {
     token.replace('~', "~0").replace('/', "~1")
 }
 

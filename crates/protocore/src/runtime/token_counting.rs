@@ -56,8 +56,20 @@ impl LanguageProfile {
 }
 
 /// Cyrillic-in-JSON-escape detector: `\uNNNN` where `NNNN` is in `[0400, 04FF]`.
-static CYRILLIC_JSON_ESCAPE_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\\u04[0-9a-fA-F]{2}").expect("escape detector compiles"));
+pub const CYRILLIC_JSON_ESCAPE_PATTERN: &str = r"\\u04[0-9a-fA-F]{2}";
+
+/// The Cyrillic block and the CJK span, as the character classes that name
+/// them. The counting reads a character at a time; these are the same two
+/// ranges written as patterns.
+pub const CYRILLIC_PATTERN: &str = "[\u{0400}-\u{04FF}]";
+pub const CJK_PATTERN: &str = "[\u{3000}-\u{9FFF}]";
+
+/// Structural JSON punctuation, costed at its own ratio.
+pub const JSON_STRUCT_CHARS: &str = "{}[]\",:";
+
+static CYRILLIC_JSON_ESCAPE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(CYRILLIC_JSON_ESCAPE_PATTERN).expect("escape detector compiles")
+});
 
 /// Whether `ch` is in the Cyrillic block the heuristic costs separately.
 fn is_cyrillic(ch: char) -> bool {

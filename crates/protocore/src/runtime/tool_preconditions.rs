@@ -29,8 +29,10 @@ use crate::contracts::types::{ContentBlock, Message, MessageRole, ToolDefinition
 pub const SATISFIED_PRECONDITIONS_KEY: &str = "tool_preconditions.satisfied";
 
 /// Matches a `{param_name}` placeholder in a precondition pattern.
+pub const PARAM_PATTERN: &str = r"\{(\w+)\}";
+
 static PARAM_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\{(\w+)\}").expect("placeholder pattern compiles"));
+    LazyLock::new(|| Regex::new(PARAM_PATTERN).expect("placeholder pattern compiles"));
 
 /// Argument names that carry a filesystem path and are normalised.
 pub const DEFAULT_PATH_FIELDS: &[&str] = &[
@@ -45,7 +47,7 @@ pub const DEFAULT_PATH_FIELDS: &[&str] = &[
 ///
 /// A copy or a move may read from anywhere; only where it wrote proves an
 /// artifact was persisted in the place a later precondition asks for.
-const PATH_FIELDS_BY_TOOL_SUFFIX: &[(&str, &[&str])] = &[
+pub const PATH_FIELDS_BY_TOOL_SUFFIX: &[(&str, &[&str])] = &[
     ("copy_path", &["destination_path"]),
     ("move_path", &["destination_path"]),
 ];

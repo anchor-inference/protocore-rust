@@ -93,7 +93,7 @@ pub fn reject_non_finite_in(
 }
 
 /// The first thing wrong under a value, said the way the reference says it.
-fn walk_non_finite(
+pub fn walk_non_finite(
     obj: &Bound<'_, PyAny>,
     field: &str,
     path: &str,

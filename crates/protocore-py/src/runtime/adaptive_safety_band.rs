@@ -450,5 +450,13 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyAdaptiveBandSnapshot>()?;
     m.add_class::<PyNullAdaptiveBandStore>()?;
     m.add_class::<PyAdaptiveSafetyBand>()?;
+    use protocore::runtime::adaptive_safety_band as band;
+    m.add("_DEFAULT_INITIAL", band::DEFAULT_INITIAL)?;
+    m.add("_DEFAULT_MIN_BAND", band::DEFAULT_MIN_BAND)?;
+    m.add("_DEFAULT_MAX_BAND", band::DEFAULT_MAX_BAND)?;
+    m.add("_DEFAULT_HISTORY", band::DEFAULT_HISTORY)?;
+    m.add("_DEFAULT_SAFETY_OVERHEAD", band::DEFAULT_SAFETY_OVERHEAD)?;
+    m.add("_EMA_WEIGHT_PRIOR", band::EMA_WEIGHT_PRIOR)?;
+    m.add("_EMA_WEIGHT_NEW", band::EMA_WEIGHT_NEW)?;
     Ok(())
 }

@@ -50,6 +50,21 @@ fn is_compacted_placeholder_py(text: &str) -> bool {
     wire_format::is_compacted_placeholder(text)
 }
 
+/// URL-safe base64 of a text, whose alphabet holds no separator the frame uses.
+#[pyfunction]
+#[pyo3(name = "_b64")]
+fn b64_py(text: &str) -> String {
+    protocore::runtime::wire_format::b64(text)
+}
+
+/// The inverse. An empty token is an empty string.
+#[pyfunction]
+#[pyo3(name = "_unb64")]
+fn unb64_py(token: &str) -> PyResult<String> {
+    protocore::runtime::wire_format::unb64(token)
+        .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))
+}
+
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = crate::compat::register_submodule(
         parent,
@@ -59,5 +74,12 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(render_compacted_placeholder_py, &m)?)?;
     m.add_function(wrap_pyfunction!(parse_compacted_placeholder_py, &m)?)?;
     m.add_function(wrap_pyfunction!(is_compacted_placeholder_py, &m)?)?;
+    m.add("_MARKER", protocore::runtime::wire_format::MARKER)?;
+    m.add(
+        "PARSE_PATTERN",
+        protocore::runtime::wire_format::parse_pattern(),
+    )?;
+    m.add_function(wrap_pyfunction!(b64_py, &m)?)?;
+    m.add_function(wrap_pyfunction!(unb64_py, &m)?)?;
     Ok(())
 }

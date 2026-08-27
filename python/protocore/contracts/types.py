@@ -10,6 +10,9 @@ from pydantic_core import core_schema
 
 from protocore._native.contracts.types import (
     PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY,
+    _reject_non_finite_floats,
+    _scan_for_non_finite,
+    _utcnow,
     AgentEnvelope,
     BlobMetadata,
     CompactionSourceRef,

@@ -40,10 +40,10 @@ impl std::fmt::Display for PlaceholderFieldError {
 
 impl std::error::Error for PlaceholderFieldError {}
 
-const MARKER: &str = PROTOCOL_COMPACTED_TOOL_RESULT_V1;
+pub const MARKER: &str = PROTOCOL_COMPACTED_TOOL_RESULT_V1;
 
 /// URL-safe base64 of `text`, whose alphabet holds neither a pipe nor a newline.
-fn b64(text: &str) -> String {
+pub fn b64(text: &str) -> String {
     if text.is_empty() {
         return String::new();
     }
@@ -51,7 +51,7 @@ fn b64(text: &str) -> String {
 }
 
 /// Inverse of [`b64`]. An empty token decodes to an empty string.
-fn unb64(token: &str) -> Result<String, PlaceholderFieldError> {
+pub fn unb64(token: &str) -> Result<String, PlaceholderFieldError> {
     if token.is_empty() {
         return Ok(String::new());
     }
@@ -84,8 +84,10 @@ pub fn render_compacted_placeholder(source_ref: &CompactionSourceRef, variant: &
 /// The label is always a pipe-free token, so it is matched as `[^|]*` and the
 /// two optional trailing base64 fields follow it. Both are optional together,
 /// so a five-field frame with no trailing pipes still parses.
-static PARSE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(
+/// The frame a placeholder is read back out of, stated once so both sides
+/// compile the same text.
+pub fn parse_pattern() -> String {
+    format!(
         concat!(
             r"^{}:(?P<variant>SNAPSHOT|RERUN)\|",
             r"(?P<blob_ref>[^|]+)\|",
@@ -95,9 +97,11 @@ static PARSE_RE: LazyLock<Regex> = LazyLock::new(|| {
             r"(?:\|(?P<tool_name>[^|]*)\|(?P<preview>[^|]*))?$"
         ),
         regex::escape(MARKER)
-    ))
-    .expect("placeholder frame compiles")
-});
+    )
+}
+
+static PARSE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&parse_pattern()).expect("placeholder frame compiles"));
 
 /// Parse a placeholder back to a reference plus its variant.
 ///

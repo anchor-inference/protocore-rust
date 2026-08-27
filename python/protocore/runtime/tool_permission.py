@@ -15,9 +15,14 @@ from __future__ import annotations
 
 import logging
 from enum import StrEnum
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Final, Protocol, runtime_checkable
 
 from protocore._native.runtime.tool_permission import (
+    _DEFAULT_SIDE_EFFECT_MAP as _DEFAULT_SIDE_EFFECT_PAIRS,
+    _HELPERS_METADATA_KEY,
+    _SHELL_COMMAND_ARG_ALIASES,
+    _WORKSPACE_PATH_ARG_ALIASES,
+    _session_grant_covers,
     SIDE_EFFECT_HTTP,
     SIDE_EFFECT_SANDBOX,
     SIDE_EFFECT_STATE_ONLY,
@@ -29,6 +34,10 @@ from protocore._native.runtime.tool_permission import (
     WorkspacePathPolicy,
 )
 from protocore.contracts.tools import Tool, ToolContext
+
+# Which side effect each tool the runtime ships has, read from the same table
+# the gate classifies with.
+_DEFAULT_SIDE_EFFECT_MAP: Final[dict[str, str]] = dict(_DEFAULT_SIDE_EFFECT_PAIRS)
 
 _logger = logging.getLogger(__name__)
 

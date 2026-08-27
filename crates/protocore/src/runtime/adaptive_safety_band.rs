@@ -43,8 +43,8 @@ pub const DEFAULT_HISTORY: i64 = 64;
 /// a band without one.
 pub const DEFAULT_SAFETY_OVERHEAD: i64 = 512;
 
-const EMA_WEIGHT_PRIOR: f64 = 0.7;
-const EMA_WEIGHT_NEW: f64 = 0.3;
+pub const EMA_WEIGHT_PRIOR: f64 = 0.7;
+pub const EMA_WEIGHT_NEW: f64 = 0.3;
 
 /// A band's state as it is written down and read back.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -16,6 +16,8 @@ from __future__ import annotations
 import logging
 
 from protocore._native.runtime.resilience import (
+    LLM_REASON_TO_CLASS as _LLM_REASON_TO_CLASS_PAIRS,
+    RETRY_ACTION_FOR_CLASS as _RETRY_ACTION_FOR_CLASS_PAIRS,
     _MAX_HONOURED_RATE_LIMIT_RESET_SECONDS,
     _RATE_LIMIT_MARKERS,
     _STALE_CONNECTION_MARKERS,
@@ -36,7 +38,20 @@ from protocore._native.runtime.resilience import (
     transport_retry_after_seconds,
 )
 
+from protocore.contracts.resilience import ResilienceAction, ResilienceErrorClass
+
 logger = logging.getLogger(__name__)
+
+# What a provider's own stop reason means here, and what each class a retry is
+# worth attempting for asks the caller to do first. Both are read from the
+# pairs the policy decides with, so the tables and the decisions cannot drift.
+_LLM_REASON_TO_CLASS: dict[str, ResilienceErrorClass] = {
+    reason: ResilienceErrorClass(value) for reason, value in _LLM_REASON_TO_CLASS_PAIRS
+}
+_RETRY_ACTION_FOR_CLASS: dict[ResilienceErrorClass, ResilienceAction] = {
+    ResilienceErrorClass(error_class): ResilienceAction(action)
+    for error_class, action in _RETRY_ACTION_FOR_CLASS_PAIRS
+}
 
 __all__ = [
     "ResiliencePolicy",

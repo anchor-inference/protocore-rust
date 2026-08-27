@@ -1133,6 +1133,16 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
         "_MAX_HONOURED_RATE_LIMIT_RESET_SECONDS",
         MAX_HONOURED_RATE_LIMIT_RESET_SECONDS,
     )?;
+    let reasons: Vec<(&str, &str)> = protocore::runtime::resilience::LLM_REASON_TO_CLASS
+        .iter()
+        .map(|(reason, class)| (*reason, class.as_str()))
+        .collect();
+    m.add("LLM_REASON_TO_CLASS", PyTuple::new(m.py(), reasons)?)?;
+    let actions: Vec<(&str, &str)> = protocore::runtime::resilience::RETRY_ACTION_FOR_CLASS
+        .iter()
+        .map(|(class, action)| (class.as_str(), action.as_str()))
+        .collect();
+    m.add("RETRY_ACTION_FOR_CLASS", PyTuple::new(m.py(), actions)?)?;
     m.add_class::<PyPolicyParams>()?;
     m.add_class::<PyResiliencePolicy>()?;
     m.add_class::<PyTokenBucketRetryBudget>()?;

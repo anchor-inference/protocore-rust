@@ -238,15 +238,42 @@ pub fn deadline_finalization_reserve_ok(
 
 /// The action taken when a retry IS permitted — idempotent, within budget and
 /// inside the reserve. What happens when it is not is decided separately.
+/// What each class a retry is worth attempting for asks the caller to do
+/// before attempting it. A class absent from here is not retried on its own
+/// terms; asking anyway falls back to backing off.
+pub const RETRY_ACTION_FOR_CLASS: [(ResilienceErrorClass, ResilienceAction); 6] = [
+    (
+        ResilienceErrorClass::TransientRetryable,
+        ResilienceAction::BackoffAndRetry,
+    ),
+    (
+        ResilienceErrorClass::RateLimited,
+        ResilienceAction::BackoffAndRetry,
+    ),
+    (
+        ResilienceErrorClass::TimeoutRebuild,
+        ResilienceAction::RebuildAndRetry,
+    ),
+    (
+        ResilienceErrorClass::ContextOverflow,
+        ResilienceAction::CompressAndRetry,
+    ),
+    (
+        ResilienceErrorClass::PayloadTooLarge,
+        ResilienceAction::ShrinkAndRetry,
+    ),
+    (
+        ResilienceErrorClass::Unknown,
+        ResilienceAction::BackoffAndRetry,
+    ),
+];
+
 pub fn retry_action_for_class(error_class: ResilienceErrorClass) -> ResilienceAction {
-    match error_class {
-        ResilienceErrorClass::TransientRetryable => ResilienceAction::BackoffAndRetry,
-        ResilienceErrorClass::RateLimited => ResilienceAction::BackoffAndRetry,
-        ResilienceErrorClass::TimeoutRebuild => ResilienceAction::RebuildAndRetry,
-        ResilienceErrorClass::ContextOverflow => ResilienceAction::CompressAndRetry,
-        ResilienceErrorClass::PayloadTooLarge => ResilienceAction::ShrinkAndRetry,
-        _ => ResilienceAction::BackoffAndRetry,
-    }
+    RETRY_ACTION_FOR_CLASS
+        .iter()
+        .find(|(class, _)| *class == error_class)
+        .map(|(_, action)| *action)
+        .unwrap_or(ResilienceAction::BackoffAndRetry)
 }
 
 /// The resolved knobs a policy decides with.

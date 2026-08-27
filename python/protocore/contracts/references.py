@@ -4,6 +4,24 @@
 """Evidence-ref canonicalization — native RFC-3986 projection."""
 from __future__ import annotations
 
-from protocore._native.contracts.references import SUBLOCATOR_RE, normalize_ref
+from typing import Final
+
+import re
+
+from protocore._native.contracts.references import (
+    PERCENT_ESCAPE_PATTERN as _PERCENT_ESCAPE_PATTERN_SOURCE,
+    SUBLOCATOR_RE,
+    _decode_unreserved_escape,
+    _percent_decode_unreserved,
+    _QUOTE_CHARS,
+    _remove_dot_segments,
+    _strip_enclosing_quotes,
+    _strip_final_extension,
+    _UNRESERVED,
+    normalize_ref,
+)
+
+# A percent escape, compiled on both sides from the same text.
+_PERCENT_ESCAPE_RE: Final[re.Pattern[str]] = re.compile(_PERCENT_ESCAPE_PATTERN_SOURCE)
 
 __all__ = ["SUBLOCATOR_RE", "normalize_ref"]

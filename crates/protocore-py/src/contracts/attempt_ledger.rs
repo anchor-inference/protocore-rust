@@ -641,6 +641,13 @@ impl PyAttemptLedger {
     }
 }
 
+/// The moment an entry is stamped with when nobody states one.
+#[pyfunction]
+#[pyo3(name = "_utc_now")]
+fn utc_now_py(py: Python<'_>) -> PyResult<Py<PyAny>> {
+    datetime_to_py(py, protocore::contracts::types::utc_now())
+}
+
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = crate::compat::register_submodule(
         parent,
@@ -651,6 +658,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyVerificationRecord>()?;
     m.add_class::<PyAttemptRecord>()?;
     m.add_class::<PyAttemptLedger>()?;
+    m.add_function(wrap_pyfunction!(utc_now_py, &m)?)?;
     Ok(())
 }
 

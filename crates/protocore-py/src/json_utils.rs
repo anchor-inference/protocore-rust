@@ -392,6 +392,41 @@ impl PyJsonOutputParser {
     }
 }
 
+/// Whether a text opens more containers than the bound allows.
+#[pyfunction(name = "_exceeds_nesting_depth")]
+fn py_exceeds_nesting_depth(text: &str, max_depth: usize) -> bool {
+    protocore::json_utils::exceeds_nesting_depth(text, max_depth)
+}
+
+/// Refuse a document nested deeper than the bound, before any parser sees it.
+#[pyfunction(name = "_reject_deep_nesting")]
+fn py_reject_deep_nesting(text: &str, max_depth: usize) -> PyResult<()> {
+    protocore::json_utils::reject_deep_nesting(text, max_depth).map_err(depth_err)
+}
+
+/// Parse one JSON value, falling back to the literal form some models emit.
+#[pyfunction(name = "_parse_any")]
+#[pyo3(signature = (candidate, *, max_depth=MAX_DATA_NESTING_DEPTH))]
+fn py_parse_any(py: Python<'_>, candidate: &str, max_depth: usize) -> PyResult<Py<PyAny>> {
+    match protocore::json_utils::parse_any(candidate, max_depth) {
+        Ok(value) => to_py(py, &value),
+        Err(err) => Err(parse_err(err)),
+    }
+}
+
+/// The first balanced document inside mixed text.
+#[pyfunction(name = "_extract_json_slice")]
+#[pyo3(signature = (text, *, max_depth=MAX_DATA_NESTING_DEPTH))]
+fn py_extract_json_slice(text: &str, max_depth: usize) -> PyResult<String> {
+    protocore::json_utils::extract_json_slice(text, max_depth).map_err(parse_err)
+}
+
+/// One JSON Pointer token with its two reserved characters escaped.
+#[pyfunction(name = "_escape_json_pointer_token")]
+fn py_escape_json_pointer_token(token: &str) -> String {
+    protocore::json_utils::escape_json_pointer_token(token)
+}
+
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = parent.py();
     let m = PyModule::new(py, "json_utils")?;
@@ -411,6 +446,17 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_structured_json_strings, &m)?)?;
     m.add_function(wrap_pyfunction!(py_json_diff, &m)?)?;
     m.add_function(wrap_pyfunction!(py_coerce_generation_text, &m)?)?;
+    m.add_function(wrap_pyfunction!(py_exceeds_nesting_depth, &m)?)?;
+    m.add_function(wrap_pyfunction!(py_reject_deep_nesting, &m)?)?;
+    m.add_function(wrap_pyfunction!(py_parse_any, &m)?)?;
+    m.add_function(wrap_pyfunction!(py_extract_json_slice, &m)?)?;
+    m.add_function(wrap_pyfunction!(py_escape_json_pointer_token, &m)?)?;
+    m.add("THINK_TAG_PATTERN", protocore::json_utils::THINK_TAG_PATTERN)?;
+    m.add(
+        "THINK_TAG_UNCLOSED_PATTERN",
+        protocore::json_utils::THINK_TAG_UNCLOSED_PATTERN,
+    )?;
+    m.add("JSON_FENCE_PATTERN", protocore::json_utils::JSON_FENCE_PATTERN)?;
     m.add_class::<PyPartialJSONParser>()?;
     m.add_class::<PyStreamingJSONParser>()?;
     m.add_class::<PyRobustStreamingJSONParser>()?;

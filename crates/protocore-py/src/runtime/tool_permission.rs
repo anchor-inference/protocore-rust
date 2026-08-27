@@ -409,6 +409,11 @@ fn declared_side_effect(tool: &Bound<'_, PyAny>) -> Option<String> {
 /// A grant skips the approval prompt; it never overrides a denial. The widening
 /// rules live in their own module and are asked for only once a grant is
 /// actually present, so a run without grants never reaches for them.
+/// Whether a session-wide grant already covers this call's command.
+///
+/// A grant skips the approval step only; a denial still stands.
+#[pyfunction]
+#[pyo3(name = "_session_grant_covers")]
 fn session_grant_covers(ctx: &Bound<'_, PyAny>, arguments: &Bound<'_, PyAny>) -> PyResult<bool> {
     let py = ctx.py();
     let command = match arguments.cast::<PyDict>() {
@@ -728,6 +733,21 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
         "tool_permission",
         "protocore._native.runtime.tool_permission",
     )?;
+    use protocore::runtime::tool_permission as permission;
+    m.add("_HELPERS_METADATA_KEY", permission::HELPERS_METADATA_KEY)?;
+    m.add(
+        "_DEFAULT_SIDE_EFFECT_MAP",
+        permission::DEFAULT_SIDE_EFFECT_MAP.iter().copied().collect::<Vec<_>>(),
+    )?;
+    m.add(
+        "_SHELL_COMMAND_ARG_ALIASES",
+        pyo3::types::PyTuple::new(m.py(), permission::SHELL_COMMAND_ARG_ALIASES)?,
+    )?;
+    m.add(
+        "_WORKSPACE_PATH_ARG_ALIASES",
+        pyo3::types::PyTuple::new(m.py(), permission::WORKSPACE_PATH_ARG_ALIASES)?,
+    )?;
+    m.add_function(wrap_pyfunction!(session_grant_covers, &m)?)?;
     m.add("SIDE_EFFECT_SANDBOX", SIDE_EFFECT_SANDBOX)?;
     m.add("SIDE_EFFECT_HTTP", SIDE_EFFECT_HTTP)?;
     m.add("SIDE_EFFECT_WORKSPACE", SIDE_EFFECT_WORKSPACE)?;

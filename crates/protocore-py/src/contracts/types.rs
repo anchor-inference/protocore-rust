@@ -4419,6 +4419,43 @@ pub(crate) fn tool_definition_from_py(
     load_value(py_to_value(obj)?).map_err(|e| ve_msg(obj.py(), "ToolDefinition", &e))
 }
 
+/// The moment a stamp defaults to.
+#[pyfunction]
+#[pyo3(name = "_utcnow")]
+fn utcnow_py(py: Python<'_>) -> PyResult<Py<PyAny>> {
+    crate::compat::datetime_to_py(py, protocore::contracts::types::utc_now())
+}
+
+/// Walk a value depth-first, refusing a non-finite float or runaway nesting.
+///
+/// Walked on an explicit stack and bounded by depth: this runs over a
+/// structure a model supplied, on every streamed event, and a recursive walk
+/// over a pathological one would exhaust the interpreter rather than say what
+/// was wrong with it.
+#[pyfunction]
+#[pyo3(name = "_scan_for_non_finite", signature = (value, *, field, path))]
+fn scan_for_non_finite_py(value: &Bound<'_, PyAny>, field: &str, path: &str) -> PyResult<()> {
+    match crate::compat::walk_non_finite(value, field, path, 0)? {
+        Some(message) => Err(pyo3::exceptions::PyValueError::new_err(message)),
+        None => Ok(()),
+    }
+}
+
+/// Refuse a non-finite float anywhere inside a field's own structure.
+///
+/// JSON writes one out as `null`, so a value that cannot survive the round
+/// trip is refused where it is supplied rather than being quietly nulled on
+/// the way out.
+#[pyfunction]
+#[pyo3(name = "_reject_non_finite_floats", signature = (value, *, field))]
+fn reject_non_finite_floats_py(
+    value: Bound<'_, PyAny>,
+    field: &str,
+) -> PyResult<Py<PyAny>> {
+    scan_for_non_finite_py(&value, field, field)?;
+    Ok(value.unbind())
+}
+
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = crate::compat::register_submodule(parent, "types", "protocore._native.contracts.types")?;
     // The recovery names a message's metadata carries. Declared on the crate,
@@ -4474,6 +4511,9 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
         "PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY",
         PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY,
     )?;
+    m.add_function(wrap_pyfunction!(utcnow_py, &m)?)?;
+    m.add_function(wrap_pyfunction!(scan_for_non_finite_py, &m)?)?;
+    m.add_function(wrap_pyfunction!(reject_non_finite_floats_py, &m)?)?;
     Ok(())
 }
 

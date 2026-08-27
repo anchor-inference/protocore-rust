@@ -57,7 +57,7 @@ pub struct FinalizationDecision {
 pub const DEFAULT_FINALIZATION_CONTENT_VERIFY_MAX_BYTES: i64 = 2_000_000;
 
 /// The leader's framing when everything declared is on disk.
-const FINALIZATION_PROMPT_SUCCESS_HEADER: &str = concat!(
+pub const FINALIZATION_PROMPT_SUCCESS_HEADER: &str = concat!(
     "Финализация: задача завершена успешно. В workspace уже есть готовые артефакты:\n",
     "{artifacts_present}\n",
     "Перечисли их пользователю коротко: имя, размер, что внутри по существу. НЕ копируй содержимое файлов в ответ; пользователь видит их через workspace-браузер. Не извиняйся — артефакт существует.\n",
@@ -67,7 +67,7 @@ const FINALIZATION_PROMPT_SUCCESS_HEADER: &str = concat!(
 );
 
 /// The leader's framing when some of what was declared is on disk.
-const FINALIZATION_PROMPT_PARTIAL_HEADER: &str = concat!(
+pub const FINALIZATION_PROMPT_PARTIAL_HEADER: &str = concat!(
     "Финализация: задача завершена частично.\n",
     "Создано: {artifacts_present}\n",
     "Не создано: {artifacts_missing}\n",
@@ -79,7 +79,7 @@ const FINALIZATION_PROMPT_PARTIAL_HEADER: &str = concat!(
 );
 
 /// The leader's framing when what was declared is not there.
-const FINALIZATION_PROMPT_FAILED_HEADER: &str = concat!(
+pub const FINALIZATION_PROMPT_FAILED_HEADER: &str = concat!(
     "Финализация: задача не выполнена.\n",
     "Ожидались, но отсутствуют: {artifacts_missing}\n",
     "Назови конкретный блокер в одно предложение и сошлись на конкретный недостающий путь. НЕ предлагай пользователю inline workaround для артефакта, который должен был быть в workspace.\n",
@@ -89,7 +89,7 @@ const FINALIZATION_PROMPT_FAILED_HEADER: &str = concat!(
 );
 
 /// The leader's framing when nothing was declared at all.
-const FINALIZATION_PROMPT_UNKNOWN: &str = concat!(
+pub const FINALIZATION_PROMPT_UNKNOWN: &str = concat!(
     "Финализация: артефакты не объявлены (analytic task). Дай короткий ответ по существу задачи.\n",
     "Finalization: no artifacts were declared (analytic task). Give a short substantive answer to the user's question.",
 );

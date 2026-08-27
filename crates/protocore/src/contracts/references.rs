@@ -8,16 +8,25 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+/// A percent escape, stated once so both sides compile the same text.
+pub const PERCENT_ESCAPE_PATTERN: &str = r"%([0-9A-Fa-f]{2})";
+
 static PERCENT_ESCAPE_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"%([0-9A-Fa-f]{2})").expect("percent escape"));
+    LazyLock::new(|| Regex::new(PERCENT_ESCAPE_PATTERN).expect("percent escape"));
 
-const QUOTE_CHARS: &[char] = &['"', '\'', '`'];
+/// The quote characters a ref may be wrapped in, one layer deep.
+pub const QUOTE_CHARS: &[char] = &['"', '\'', '`'];
 
-fn is_unreserved(ch: char) -> bool {
-    ch.is_ascii_alphanumeric() || matches!(ch, '-' | '.' | '_' | '~')
+/// The octets RFC 3986 calls unreserved, which are the only ones a percent
+/// escape is decoded back to.
+pub const UNRESERVED: &str =
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~";
+
+pub fn is_unreserved(ch: char) -> bool {
+    UNRESERVED.contains(ch)
 }
 
-fn strip_enclosing_quotes(s: &str) -> &str {
+pub fn strip_enclosing_quotes(s: &str) -> &str {
     let mut chars = s.chars();
     let Some(first) = chars.next() else {
         return s;
@@ -31,7 +40,7 @@ fn strip_enclosing_quotes(s: &str) -> &str {
     s
 }
 
-fn decode_unreserved_escape(hex: &str, whole: &str) -> String {
+pub fn decode_unreserved_escape(hex: &str, whole: &str) -> String {
     let Ok(byte) = u8::from_str_radix(hex, 16) else {
         return whole.to_string();
     };
@@ -43,7 +52,7 @@ fn decode_unreserved_escape(hex: &str, whole: &str) -> String {
     }
 }
 
-fn percent_decode_unreserved(s: &str) -> String {
+pub fn percent_decode_unreserved(s: &str) -> String {
     PERCENT_ESCAPE_RE
         .replace_all(s, |caps: &regex::Captures| {
             decode_unreserved_escape(&caps[1], &caps[0])
@@ -51,7 +60,7 @@ fn percent_decode_unreserved(s: &str) -> String {
         .into_owned()
 }
 
-fn remove_dot_segments(path: &str) -> String {
+pub fn remove_dot_segments(path: &str) -> String {
     if path.is_empty() {
         return path.to_string();
     }
@@ -78,7 +87,7 @@ fn remove_dot_segments(path: &str) -> String {
     rebuilt
 }
 
-fn strip_final_extension(path: &str) -> String {
+pub fn strip_final_extension(path: &str) -> String {
     if path.is_empty() || path.ends_with('/') {
         return path.to_string();
     }
