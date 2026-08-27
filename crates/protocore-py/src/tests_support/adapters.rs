@@ -56,6 +56,7 @@ fn stop_reason_from_py(obj: Option<Bound<'_, PyAny>>) -> PyResult<StopReason> {
 #[pyclass(
     frozen,
     subclass,
+    dict,
     name = "InMemoryBlobStore",
     module = "protocore.tests_support.adapters"
 )]
@@ -191,6 +192,7 @@ fn blob_not_found(py: Python<'_>, r#ref: &str) -> PyErr {
 #[pyclass(
     frozen,
     subclass,
+    dict,
     name = "InMemoryLLMProvider",
     module = "protocore.tests_support.adapters"
 )]
@@ -573,6 +575,7 @@ impl PyInMemoryHookManager {
 #[pyclass(
     frozen,
     subclass,
+    dict,
     name = "InMemoryToolRegistry",
     module = "protocore.tests_support.adapters"
 )]
@@ -762,6 +765,7 @@ fn not_found(py: Python<'_>, module: &str, class_name: &str, detail: &str) -> Py
 #[pyclass(
     frozen,
     subclass,
+    dict,
     name = "InMemorySearchIndex",
     module = "protocore.tests_support.adapters"
 )]
@@ -816,6 +820,7 @@ impl PyInMemorySearchIndex {
 #[pyclass(
     frozen,
     subclass,
+    dict,
     name = "InMemorySkillStore",
     module = "protocore.tests_support.adapters"
 )]
@@ -976,6 +981,7 @@ impl PyInMemorySkillStore {
 #[pyclass(
     frozen,
     subclass,
+    dict,
     name = "InMemoryAgentDispatch",
     module = "protocore.tests_support.adapters"
 )]
@@ -1039,6 +1045,7 @@ impl PyInMemoryAgentDispatch {
 #[pyclass(
     frozen,
     subclass,
+    dict,
     name = "InMemorySessionStore",
     module = "protocore.tests_support.adapters"
 )]
@@ -1123,6 +1130,7 @@ impl PyInMemorySessionStore {
 #[pyclass(
     frozen,
     subclass,
+    dict,
     name = "InMemoryRunStore",
     module = "protocore.tests_support.adapters"
 )]
@@ -1230,6 +1238,7 @@ impl PyInMemoryRunStore {
 #[pyclass(
     frozen,
     subclass,
+    dict,
     name = "InMemoryEventStream",
     module = "protocore.tests_support.adapters"
 )]
@@ -1297,6 +1306,7 @@ impl PyInMemoryEventStream {
 #[pyclass(
     frozen,
     subclass,
+    dict,
     name = "InMemoryTodoStorage",
     module = "protocore.tests_support.adapters"
 )]

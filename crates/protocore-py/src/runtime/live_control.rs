@@ -255,7 +255,7 @@ fn lease_key_py(scope_id: &str, session_id: &str, lane: &str) -> String {
 /// The shipped cancel helper: an HTTP cancel, a stop on the loop and the
 /// composer restore path all call this rather than copying the lists.
 #[pyfunction]
-fn restore_queued_prompts(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+pub(crate) fn restore_queued_prompts(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
     let out = PyList::empty(py);
     for name in ["_steer_queue", "_follow_up_queue"] {
         let held = match engine.getattr(name) {

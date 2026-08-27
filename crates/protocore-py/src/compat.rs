@@ -406,6 +406,25 @@ fn py_to_value_at(obj: &Bound<'_, PyAny>, path: &str, depth: usize) -> PyResult<
     if let Ok(s) = obj.extract::<String>() {
         return Ok(Value::String(s));
     }
+    // A frozen dataclass carries no dump method, so its declared fields are
+    // what a value of one is: read them by name rather than refusing the
+    // object outright.
+    if let Ok(fields) = obj.getattr("__dataclass_fields__")
+        && let Ok(names) = fields.try_iter()
+    {
+        let mut map = serde_json::Map::new();
+        for name in names {
+            let name: String = name?.extract()?;
+            let child = format!("{path}.{name}");
+            map.insert(
+                name.clone(),
+                py_to_value_at(&obj.getattr(name.as_str())?, &child, depth + 1)?,
+            );
+        }
+        if !map.is_empty() {
+            return Ok(Value::Object(map));
+        }
+    }
     json_from_py(obj)
 }
 

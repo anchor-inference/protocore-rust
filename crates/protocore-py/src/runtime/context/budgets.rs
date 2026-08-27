@@ -49,6 +49,20 @@ pub(crate) struct PyTokenBudgets {
 
 #[pymethods]
 impl PyTokenBudgets {
+    /// The fields a frozen dataclass publishes.
+    ///
+    /// The reference declares this as one, so a caller reads the field names
+    /// off the class rather than guessing them, and a generic reader of a
+    /// dataclass finds what to read.
+    #[classattr]
+    fn __dataclass_fields__(py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let out = PyDict::new(py);
+        for name in FIELDS {
+            out.set_item(name, py.None())?;
+        }
+        Ok(out.into_any().unbind())
+    }
+
     #[new]
     #[pyo3(signature = (*args, **kwargs))]
     fn new(
