@@ -6,6 +6,15 @@ from __future__ import annotations
 
 from protocore._native.runtime.pending_reads import (
     FORCED_TOOL_NAME,
+    _abandoned,
+    _already_read,
+    _attempts_exhausted,
+    _declared_paths,
+    _normalise,
+    _record_declarations,
+    _record_read,
+    _resolve_path_from_args,
+    _same_file,
     charge_forced_attempt,
     is_enabled,
     note_not_forced,

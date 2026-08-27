@@ -278,6 +278,92 @@ fn release_exhausted_py(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py
     Ok(PyTuple::new(py, pending)?.into_any().unbind())
 }
 
+/// Resolve a file path out of a tool call's arguments.
+///
+/// Both spellings are accepted: the read tool's canonical field is
+/// `file_path`, `path` is its alias, and the model reaches for either.
+#[pyfunction]
+#[pyo3(name = "_resolve_path_from_args")]
+fn resolve_path_from_args_py(args: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
+    let stated: indexmap::IndexMap<String, serde_json::Value> =
+        crate::compat::load_value(crate::compat::py_to_value(args)?)
+            .map_err(pyo3::exceptions::PyValueError::new_err)?;
+    Ok(gate::resolve_path_from_args(&stated))
+}
+
+/// Normalise a path for comparison: POSIX separators, no leading `./`.
+#[pyfunction]
+#[pyo3(name = "_normalise")]
+fn normalise_py(path: &str) -> String {
+    gate::normalise(path)
+}
+
+/// Whether reading one path satisfies a declaration of the other.
+#[pyfunction]
+#[pyo3(name = "_same_file")]
+fn same_file_py(declared: &str, read: &str) -> bool {
+    gate::same_file(declared, read)
+}
+
+/// Whether this run has already read a path, or an equivalent form of it.
+#[pyfunction]
+#[pyo3(name = "_already_read")]
+fn already_read_py(engine: &Bound<'_, PyAny>, path: &str) -> PyResult<bool> {
+    Ok(gate::matches_any(
+        &set_members(engine, "_pending_reads_satisfied")?,
+        path,
+    ))
+}
+
+/// Whether the gate has already given up on a path this run.
+#[pyfunction]
+#[pyo3(name = "_abandoned")]
+fn abandoned_py(engine: &Bound<'_, PyAny>, path: &str) -> PyResult<bool> {
+    Ok(gate::matches_any(
+        &set_members(engine, "_pending_reads_abandoned")?,
+        path,
+    ))
+}
+
+/// The declared read-back paths a tool result carries.
+///
+/// Tolerant by construction: the value crosses a tool boundary, so anything
+/// that is not a list of non-empty strings is ignored rather than raised on.
+#[pyfunction]
+#[pyo3(name = "_declared_paths")]
+fn declared_paths_py(metadata: Option<&Bound<'_, PyAny>>) -> PyResult<Vec<String>> {
+    let Some(metadata) = metadata.filter(|value| !value.is_none()) else {
+        return Ok(Vec::new());
+    };
+    let stated: indexmap::IndexMap<String, serde_json::Value> =
+        match crate::compat::load_value(crate::compat::py_to_value(metadata)?) {
+            Ok(stated) => stated,
+            Err(_) => return Ok(Vec::new()),
+        };
+    Ok(gate::declared_paths(Some(&stated)))
+}
+
+/// Remember a successful read and clear whatever it satisfies.
+#[pyfunction]
+#[pyo3(name = "_record_read")]
+fn record_read_py(engine: &Bound<'_, PyAny>, read_path: &str) -> PyResult<()> {
+    record_read(engine, read_path)
+}
+
+/// Add newly declared paths to the pending set, subject to the cap.
+#[pyfunction]
+#[pyo3(name = "_record_declarations")]
+fn record_declarations_py(engine: &Bound<'_, PyAny>, declared: Vec<String>) -> PyResult<()> {
+    record_declarations(engine, &declared)
+}
+
+/// Whether the forced-read budget is spent.
+#[pyfunction]
+#[pyo3(name = "_attempts_exhausted")]
+fn attempts_exhausted_py(forced_attempts: i64, max_forced_attempts: i64) -> bool {
+    gate::attempts_exhausted(forced_attempts, max_forced_attempts)
+}
+
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
@@ -292,5 +378,18 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(charge_forced_attempt_py, &m)?)?;
     m.add_function(wrap_pyfunction!(note_not_forced_py, &m)?)?;
     m.add_function(wrap_pyfunction!(release_exhausted_py, &m)?)?;
+    for function in [
+        wrap_pyfunction!(resolve_path_from_args_py, &m)?,
+        wrap_pyfunction!(normalise_py, &m)?,
+        wrap_pyfunction!(same_file_py, &m)?,
+        wrap_pyfunction!(already_read_py, &m)?,
+        wrap_pyfunction!(abandoned_py, &m)?,
+        wrap_pyfunction!(declared_paths_py, &m)?,
+        wrap_pyfunction!(record_read_py, &m)?,
+        wrap_pyfunction!(record_declarations_py, &m)?,
+        wrap_pyfunction!(attempts_exhausted_py, &m)?,
+    ] {
+        m.add_function(function)?;
+    }
     Ok(())
 }

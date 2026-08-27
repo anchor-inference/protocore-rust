@@ -52,7 +52,7 @@ fn prop(type_name: &str, description: &str) -> Value {
     json!({"type": type_name, "description": description})
 }
 
-fn schemas() -> HashMap<&'static str, ToolParameterSchema> {
+pub fn schemas() -> HashMap<&'static str, ToolParameterSchema> {
     let mut map = HashMap::new();
     map.insert(
         LEAN_TOOL_EXEC,
@@ -156,7 +156,7 @@ fn schemas() -> HashMap<&'static str, ToolParameterSchema> {
     map
 }
 
-fn descriptions() -> HashMap<&'static str, &'static str> {
+pub fn descriptions() -> HashMap<&'static str, &'static str> {
     HashMap::from([
         (
             LEAN_TOOL_EXEC,

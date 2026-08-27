@@ -5,6 +5,8 @@
 from __future__ import annotations
 
 from protocore._native.contracts.lean_tool_surface import (
+    SCHEMA_DOCUMENTS as _SCHEMA_DOCUMENTS,
+    _DESCRIPTIONS,
     GROUNDING_TRACKED_TOOLS,
     LEAN_TOOL_ANSWER,
     LEAN_TOOL_EXEC,
@@ -22,6 +24,24 @@ from protocore._native.contracts.lean_tool_surface import (
     lean_tool_surface,
     select_tool_surface_profile,
 )
+
+from protocore.contracts.types import ToolParameterSchema
+
+# Each lean tool's parameter schema, read back as the model class from the same
+# documents the surface itself is built from — so the schema a caller reads off
+# this module and the one the tool is published with cannot differ.
+_SCHEMAS: dict[str, ToolParameterSchema] = {
+    name: ToolParameterSchema.model_validate(document)
+    for name, document in _SCHEMA_DOCUMENTS.items()
+}
+
+_EXEC_SCHEMA = _SCHEMAS[LEAN_TOOL_EXEC]
+_READ_SCHEMA = _SCHEMAS[LEAN_TOOL_READ]
+_READ_SILENT_SCHEMA = _SCHEMAS[LEAN_TOOL_READ_SILENT]
+_WRITE_SCHEMA = _SCHEMAS[LEAN_TOOL_WRITE]
+_FIND_SCHEMA = _SCHEMAS[LEAN_TOOL_FIND]
+_SEARCH_SCHEMA = _SCHEMAS[LEAN_TOOL_SEARCH]
+_ANSWER_SCHEMA = _SCHEMAS[LEAN_TOOL_ANSWER]
 
 __all__ = [
     "GROUNDING_TRACKED_TOOLS",
