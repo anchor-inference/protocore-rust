@@ -193,6 +193,50 @@ def _tests_wanting(tests: list[str], fixtures: set[str]) -> list[tuple[str, str]
     return wanting
 
 
+def _named_source_shape_exceptions() -> list[tuple[str, str, str]]:
+    """The upstream tests named in the exceptions file, with their substitutes.
+
+    A test that reads the OTHER checkout's source proves nothing about what is
+    installed here — it either passes by reading that tree or fails because a
+    native class has no source. Each is named there, left out here, and
+    answered by a substitute that asserts the same property about the exported
+    surface. Nothing is left out that is not named.
+    """
+    import tomllib
+
+    if not EXCEPTIONS.exists():
+        return []
+    declared = tomllib.loads(EXCEPTIONS.read_text(encoding="utf-8"))
+    out: list[tuple[str, str, str]] = []
+    for entry in declared.get("exceptions", []):
+        community_test = entry.get("community_test", "")
+        substitute = entry.get("native_substitute", "")
+        named = entry.get("tests")
+        if named:
+            for name in named:
+                out.append((community_test, name, substitute))
+        else:
+            for name in _test_names(COMMUNITY / community_test):
+                out.append((community_test, name, substitute))
+    return out
+
+
+def _test_names(path: Path) -> list[str]:
+    """Every test function one upstream file declares."""
+    if not path.exists():
+        return []
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except (SyntaxError, UnicodeDecodeError):
+        return []
+    return [
+        node.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+        and node.name.startswith("test_")
+    ]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("tests", nargs="+", help="community test files or dirs")
@@ -265,6 +309,24 @@ def main() -> int:
             flush=True,
         )
         deselected.append((path, name))
+
+    # A test that reads source shape rather than behaviour. Every one is named
+    # in the exceptions file with the substitute that asserts the same property
+    # here, and both are printed so a reader can go and check.
+    selected = {str(Path(item).resolve()) for item in tests}
+    for community_test, name, substitute in _named_source_shape_exceptions():
+        target = (COMMUNITY / community_test).resolve()
+        if not any(
+            str(target) == item or str(target).startswith(item.rstrip("/") + "/")
+            for item in selected
+        ):
+            continue
+        print(
+            f"deselected (reads source shape; answered by {substitute}): "
+            f"{community_test}::{name}",
+            flush=True,
+        )
+        deselected.append((community_test, name))
 
     cmd = [
         str(py),

@@ -1,19 +1,62 @@
-# Tests that inspect community *source shape* (AST / inspect.getsource) rather
-# than runtime behaviour. They must not be collected from the community checkout
-# against the native wheel: they walk that tree and false-pass. Each entry has a
-# native substitute that asserts the exported surface instead.
+# Upstream tests that read source shape — an import graph, a constructor's
+# assignments, a function's body — rather than behaviour. Against this wheel
+# they read the OTHER checkout: they pass without proving anything about what
+# is installed, or they fail because a native class has no source to read.
+# Either way the result says nothing, which is worse than no result.
+#
+# So each is NAMED here, left out of a run against this wheel, and answered by
+# a substitute that asserts the same property about the exported surface. The
+# substitutes are real and they fail: `export/scripts/check_source_shape.py`
+# runs four of them, and the fifth is a crate test.
+#
+# `tests` names individual test functions; omit it to name the whole file.
 
 [[exceptions]]
 community_test = "tests/test_core_import_boundary.py"
-reason = "AST-walks the community package tree; a native crate cannot satisfy an import-graph lint of a different repo."
-native_substitute = "crates/protocore/src/lib.rs::runtime_crate_does_not_depend_on_pyo3"
+reason = """AST-walks the community package tree. A native crate cannot satisfy an
+import-graph lint of a different repository, and running it here only re-checks
+that repository."""
+native_substitute = "crates/protocore/src/lib.rs::runtime_crate_does_not_depend_on_bindings"
 
 [[exceptions]]
 community_test = "tests/unit/runtime/test_rearm_state_inventory.py"
-reason = "Uses inspect.getsource / constructor attribute inventory of QueryEngine. Native substitute lands with QueryEngine."
-native_substitute = "pending QueryEngine inventory test"
+tests = [
+    "test_every_constructor_attribute_is_classified",
+    "test_every_attached_attribute_is_classified",
+    "test_rearm_rebuilds_every_attribute_it_does_not_preserve",
+    "test_rearm_keeps_every_attribute_it_preserves",
+]
+reason = """Walks the constructor's own assignments and poisons each attribute by
+name. A native engine has neither a constructor body to read nor a slot that
+will hold a poison object of the wrong type. The property — every attribute the
+engine constructs belongs to exactly one lifetime, and a re-arm rebuilds all of
+one and keeps all of the other — is asserted against the built engine instead,
+from the tables the constructor actually builds from."""
+native_substitute = "export/scripts/check_source_shape.py::check_rearm_inventory + ::check_rearm_resets_and_preserves"
+
+[[exceptions]]
+community_test = "tests/unit/runtime/test_query_parallel_subagents.py"
+tests = ["test_delegation_slot_release_is_centralized_in_dispatch_tool"]
+reason = """Reads the dispatch step's body for the release and the reacquire, and
+the module for the name of a per-call-site wrapper that was removed. A native
+function has no source. The property — the tree-slot release lives at the one
+choke point every delegation await passes through — is asserted over this
+repository's own source instead."""
+native_substitute = "export/scripts/check_source_shape.py::check_delegation_choke_point"
 
 [[exceptions]]
 community_test = "tests/unit/runtime/test_history_run_boundary.py"
-reason = "Source-text guard over query.py readers of SESSION_HISTORY_SEED_METADATA_KEY."
-native_substitute = "pending query() translation"
+tests = [
+    "test_the_real_sweeps_clear_their_floors",
+    "test_every_direct_history_reader_is_declared",
+    "test_the_registry_has_no_stale_entries",
+    "test_the_run_boundary_is_derived_only_where_declared",
+    "test_every_run_scoped_claim_names_a_test_that_pins_it",
+    "test_every_pinning_test_still_pins_what_it_claims",
+]
+reason = """These six sweep the community package's own text for readers of the
+seeded-turn key; the rest of the file exercises the guard against synthetic
+source and is collected as usual. The property — a run tells its own turns from
+a previous run's by that key — is asserted against the exported readers
+instead."""
+native_substitute = "export/scripts/check_source_shape.py::check_history_run_boundary"

@@ -837,6 +837,110 @@ const REARM_PRESERVED_ATTRS: [&str; 33] = [
     "_live_reasoning_effort",
 ];
 
+/// Everything a re-arm rebuilds.
+///
+/// The counterpart to the preserved set, and the two together are the whole
+/// classification: an attribute the engine constructs that neither list names
+/// is an attribute nobody decided the lifetime of. That decision failing loudly
+/// is the point — the alternative is a field that accumulates across turns and
+/// strands an agent hundreds of turns later, looking for all the world like a
+/// model problem.
+const REARM_RESET_ATTRS: [&str; 72] = [
+    "_block_idx",
+    "_candidate_delivery_gate",
+    "_circuit_breaker_notified_tools",
+    "_circuit_breaker_streak",
+    "_circuit_broken_tools",
+    "_compaction_attempted_for_current_turn",
+    "_consecutive_empty_responses",
+    "_current_turn_task",
+    "_empty_completion_redrive_count",
+    "_finalize_prose_gate_used",
+    "_holding_reader_message",
+    "_identical_tool_counts",
+    "_longfile_active_file_bytes",
+    "_longfile_active_file_lines",
+    "_longfile_active_path",
+    "_longfile_appends_per_path",
+    "_longfile_finalized",
+    "_longfile_forced_appends",
+    "_longfile_forced_finalizes",
+    "_longfile_last_mutation_truncated",
+    "_longfile_mutation_deltas",
+    "_longfile_salvage_seq",
+    "_longfile_truncated_paths",
+    "_longfile_voluntary_seal_used",
+    "_loop_guard_nudge_count",
+    "_max_output_recovery_count",
+    "_mid_chunked_write_paths",
+    "_pending_approval_tool_call_id",
+    "_pending_public_message_start",
+    "_pending_public_reader_turn_events",
+    "_pending_read_paths",
+    "_pending_reads_abandoned",
+    "_pending_reads_forced_attempts",
+    "_pending_reads_satisfied",
+    "_pending_rules_activated",
+    "_pending_tool_call_names",
+    "_pointer_answer_repair_attempts",
+    "_pointer_answer_repair_released",
+    "_post_tool_empty_nudge_count",
+    "_pre_dispatch_terminal_verify_used",
+    "_pre_terminal_self_verify_used",
+    "_provider_chain_advances",
+    "_run_delegated",
+    "_run_settled_emitted",
+    "_run_started_epoch",
+    "_run_started_monotonic",
+    "_self_verify_extra_turns_used",
+    "_skill_loaded_bundles",
+    "_soft_stop_cause",
+    "_soft_stop_stage",
+    "_stop_requested",
+    "_terminal_backstop_turn_active",
+    "_terminal_candidate",
+    "_terminal_candidate_reveto_used",
+    "_terminal_only_active",
+    "_tool_call_ledger",
+    "_tool_call_ledger_seq",
+    "_tool_call_ledger_truncated",
+    "_tool_call_truncated_recovery_count",
+    "_tool_precondition_attempts",
+    "_tool_precondition_calls",
+    "_tool_precondition_index",
+    "_tool_precondition_last_error",
+    "_transient_stream_retry_count",
+    "_truncation_recovery_prompt_counts",
+    "_turns_since_last_byte_adding_mutation",
+    "_verification_lifecycle",
+    "_wire_round_seq",
+    "skip_terminal_hooks",
+    "state",
+    "total_usage",
+    "turn_count",
+];
+
+/// The readers that compute rather than hold.
+///
+/// Named so the inventory can tell them from state: each answers from the
+/// configuration and from state that IS classified, so none has a lifetime of
+/// its own to decide. A new one has to be named here, which is the same
+/// deliberate decision the classification asks for everywhere else.
+const REARM_DERIVED_READERS: [&str; 12] = [
+    "effective_model_name",
+    "effective_reasoning_effort",
+    "effective_subagent_tool_allowlist",
+    "effective_thinking_enabled",
+    "effective_tool_policy",
+    "has_final_answer",
+    "is_terminal",
+    "latest_user_message",
+    "stop_requested",
+    "tool_call_ledger",
+    "tool_call_ledger_truncated",
+    "verification_lifecycle",
+];
+
 /// Attributes attached to an engine AFTER construction, dropped on a re-arm.
 const REARM_ATTACHED_DROPPED: [&str; 2] =
     ["_tool_dispatcher", "_outbound_system_normalized_warned"];
@@ -1218,6 +1322,37 @@ impl PyQueryEngine {
     fn _REARM_PRESERVED_ATTRS(py: Python<'_>) -> PyResult<Py<PyAny>> {
         Ok(PyFrozenSet::new(py, REARM_PRESERVED_ATTRS)?.into_any().unbind())
     }
+
+    /// Everything a re-arm rebuilds.
+    #[classattr]
+    fn _REARM_RESET_ATTRS(py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(PyFrozenSet::new(py, REARM_RESET_ATTRS)?.into_any().unbind())
+    }
+
+    /// The readers that compute rather than hold, and so classify nothing.
+    #[classattr]
+    fn _REARM_DERIVED_READERS(py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(PyFrozenSet::new(py, REARM_DERIVED_READERS)?.into_any().unbind())
+    }
+
+    /// The per-run collections the engine builds for itself.
+    ///
+    /// Read from the tables the constructor actually builds from, so a slot
+    /// added without a lifetime shows up here and fails the classification
+    /// rather than accumulating quietly.
+    #[classattr]
+    fn _REARM_SLOT_ATTRS(py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let mut names: Vec<&str> = Vec::new();
+        names.extend(EMPTY_LISTS);
+        names.extend(EMPTY_LIST_QUEUES);
+        names.extend(EMPTY_SETS);
+        names.extend(EMPTY_SETS_LONGFILE);
+        names.extend(EMPTY_DICTS);
+        names.extend(NONE_SLOTS);
+        names.extend(["_stop_requested", "_tool_shared_state_lock", "_current_turn_task"]);
+        Ok(PyFrozenSet::new(py, names)?.into_any().unbind())
+    }
+
 
     /// Attached after construction and rebuilt on next use, so a re-arm drops it.
     #[classattr]
