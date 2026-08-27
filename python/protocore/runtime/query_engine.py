@@ -1,0 +1,89 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+"""``QueryEngine`` — the per-conversation engine instance — native.
+
+One engine per active run; it owns the mutable per-conversation state (the
+conversation, the phase machine, the compaction state, the token totals). The
+turn itself is executed by :func:`protocore.runtime.query.query`, an async
+iterator over this engine.
+
+Persistence is a snapshot and a resume. The snapshot fires after every tool
+result appended, every compaction completion, and every ``message_stop``.
+
+The two coroutines below are the seam where a turn meets the host's own
+awaitables: the run loop is an async iterator the host drives, and a snapshot
+is written through the host's event stream. Both are stated here, next to the
+engine, so the native class keeps exactly one way of reaching them.
+"""
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator
+from typing import TYPE_CHECKING, Any
+
+from protocore._native.runtime.query_engine import (
+    REASONING_EFFORTS,
+    RUN_MODES,
+    QueryEngine,
+    QueryEngineConfig,
+)
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from protocore.runtime.events import TurnEvent
+
+
+async def _persist_snapshot(engine: QueryEngine) -> None:
+    """Write the snapshot through the engine's event stream.
+
+    ``snapshot()`` serialises the FULL conversation, which is a pure-CPU
+    section that runs at many turn and tool boundaries. On one event loop
+    shared by several runs, that section can starve a neighbour run's pending
+    provider socket read and produce a false stall, so it is offloaded to a
+    worker thread. The offload blocks this run's own coroutine until the thread
+    completes, so no concurrent mutation can race the dump.
+    """
+    from protocore.contracts.types import Event as DurableEvent
+
+    snapshot = await asyncio.to_thread(engine.snapshot)
+    await engine.events.emit(
+        DurableEvent(
+            run_id=engine.config.run_id,
+            name="state_snapshot",
+            payload={
+                "tenant_id": engine.config.tenant_id,
+                "snapshot": snapshot,
+            },
+        )
+    )
+
+
+async def _drive_one_turn(
+    engine: QueryEngine, initial_message: Any | None = None
+) -> AsyncIterator[TurnEvent]:
+    """Drive one turn end to end, yielding the events a reader may see.
+
+    Records the task driving this run so ``stop()`` can hard-cancel an
+    in-flight await instead of only setting the cooperative flag.
+    """
+    engine._open_turn(initial_message)
+    await _persist_snapshot(engine)
+
+    from protocore.runtime.query import _query_raw
+
+    engine._current_turn_task = asyncio.current_task()
+    try:
+        async for event in _query_raw(engine):
+            for projected in engine._project_public_turn_event(event):
+                yield projected
+    finally:
+        engine._current_turn_task = None
+        await _persist_snapshot(engine)
+
+
+__all__ = [
+    "REASONING_EFFORTS",
+    "RUN_MODES",
+    "QueryEngine",
+    "QueryEngineConfig",
+]

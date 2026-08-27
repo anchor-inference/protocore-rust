@@ -13,6 +13,7 @@ pub mod execution_profile;
 pub mod intent;
 pub mod lanes;
 pub mod loop_state;
+pub mod query_engine;
 pub mod runtime_constants;
 pub mod token_counting;
 pub mod tool_dispatch;
@@ -38,6 +39,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     intent::register(&m)?;
     lanes::register(&m)?;
     loop_state::register(&m)?;
+    query_engine::register(&m)?;
     runtime_constants::register(&m)?;
     token_counting::register(&m)?;
     tool_dispatch::register(&m)?;

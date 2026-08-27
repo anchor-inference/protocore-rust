@@ -13,6 +13,7 @@ pub mod execution_profile;
 pub mod intent;
 pub mod lanes;
 pub mod loop_state;
+pub mod query_engine;
 pub mod runtime_constants;
 pub mod token_counting;
 pub mod tool_dispatch;
