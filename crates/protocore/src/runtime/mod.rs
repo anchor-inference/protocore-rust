@@ -9,5 +9,6 @@ pub mod context;
 pub mod events;
 pub mod loop_state;
 pub mod token_counting;
+pub mod tool_preconditions;
 pub mod tool_retrieval;
 pub mod wire_format;
