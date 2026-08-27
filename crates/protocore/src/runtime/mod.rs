@@ -4,6 +4,7 @@
 
 //! Pure-core runtime utilities.
 
+pub mod answer_narration;
 pub mod candidate_delivery;
 pub mod chain_parser;
 pub mod context;
@@ -13,6 +14,7 @@ pub mod execution_profile;
 pub mod intent;
 pub mod lanes;
 pub mod live_control;
+pub mod llm;
 pub mod loop_guard;
 pub mod loop_state;
 pub mod prompt_caching;

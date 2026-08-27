@@ -7,6 +7,15 @@
 #[macro_export]
 macro_rules! frozen_py_model {
     ($pystruct:ident, $pyname:literal, $module:literal, $ty:ty) => {
+        $crate::frozen_py_model!($pystruct, $pyname, $module, $ty, interned = []);
+    };
+    (
+        $pystruct:ident,
+        $pyname:literal,
+        $module:literal,
+        $ty:ty,
+        interned = [$(($field:literal, $enum_module:literal, $enum_class:literal)),* $(,)?]
+    ) => {
         #[pyclass(frozen, name = $pyname, module = $module)]
         #[derive(Clone)]
         struct $pystruct {
@@ -34,10 +43,26 @@ macro_rules! frozen_py_model {
 
             fn __getattr__(&self, py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
                 let dump = $crate::compat::dump_value(&self.inner)?;
-                match dump.get(name) {
-                    Some(v) => $crate::compat::json_to_py(py, v),
-                    None => Err(pyo3::exceptions::PyAttributeError::new_err(name.to_string())),
-                }
+                let Some(v) = dump.get(name) else {
+                    return Err(pyo3::exceptions::PyAttributeError::new_err(name.to_string()));
+                };
+                // A field the reference types as an enumeration reads back as
+                // that enumeration's interned member, not as the text it
+                // serialises to: a caller comparing with `is` against a member
+                // would otherwise never match.
+                $(
+                    if name == $field
+                        && let Some(member) = v.as_str()
+                    {
+                        return $crate::compat::facade_member(
+                            py,
+                            $enum_module,
+                            $enum_class,
+                            member,
+                        );
+                    }
+                )*
+                $crate::compat::json_to_py(py, v)
             }
 
             #[pyo3(signature = (mode=None, **_kwargs))]

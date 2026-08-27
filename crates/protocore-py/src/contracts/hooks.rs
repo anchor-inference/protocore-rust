@@ -13,8 +13,23 @@ use crate::compat::register_submodule;
 use crate::frozen_py_model;
 
 frozen_py_model!(PyHookResult, "HookResult", "protocore.contracts.hooks", HookResult);
-frozen_py_model!(PyHookSpec, "HookSpec", "protocore.contracts.hooks", HookSpec);
-frozen_py_model!(PyHookInvocation, "HookInvocation", "protocore.contracts.hooks", HookInvocation);
+frozen_py_model!(
+    PyHookSpec,
+    "HookSpec",
+    "protocore.contracts.hooks",
+    HookSpec,
+    interned = [
+        ("event", "protocore.contracts.types", "HookEvent"),
+        ("executor", "protocore.contracts.hooks", "HookExecutorKind"),
+    ]
+);
+frozen_py_model!(
+    PyHookInvocation,
+    "HookInvocation",
+    "protocore.contracts.hooks",
+    HookInvocation,
+    interned = [("hook_event", "protocore.contracts.types", "HookEvent")]
+);
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(parent, "hooks", "protocore._native.contracts.hooks")?;

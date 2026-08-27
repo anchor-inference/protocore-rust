@@ -156,6 +156,29 @@ pub struct ProviderDelta {
     pub args_partial_truncated: bool,
 }
 
+impl Default for ProviderDelta {
+    /// A delta carrying nothing but its kind.
+    ///
+    /// Every field beyond the kind is optional at the wire, so a translation
+    /// that only sets the two or three a given event carries reads as what it
+    /// is rather than as a list of nulls.
+    fn default() -> Self {
+        Self {
+            kind: ProviderDeltaKind::Text,
+            content: None,
+            tool_call_id: None,
+            tool_name: None,
+            tool_input_delta: None,
+            tool_input_final: None,
+            finish_reason: None,
+            usage: None,
+            is_block_end: false,
+            truncated_by_output_cap: false,
+            args_partial_truncated: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LLMResponse {
     pub message: Message,

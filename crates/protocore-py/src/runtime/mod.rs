@@ -4,6 +4,7 @@
 
 //! Bindings for the pure-core runtime utilities.
 
+pub mod answer_narration;
 pub mod candidate_delivery;
 pub mod chain_parser;
 pub mod context;
@@ -13,6 +14,7 @@ pub mod execution_profile;
 pub mod intent;
 pub mod lanes;
 pub mod live_control;
+pub mod llm;
 pub mod loop_guard;
 pub mod loop_state;
 pub mod prompt_caching;
@@ -37,6 +39,7 @@ use pyo3::types::PyModule;
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = crate::compat::register_submodule(parent, "runtime", "protocore._native.runtime")?;
+    answer_narration::register(&m)?;
     candidate_delivery::register(&m)?;
     chain_parser::register(&m)?;
     context::register(&m)?;
@@ -46,6 +49,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     intent::register(&m)?;
     lanes::register(&m)?;
     live_control::register(&m)?;
+    llm::register(&m)?;
     loop_guard::register(&m)?;
     loop_state::register(&m)?;
     prompt_caching::register(&m)?;

@@ -20,7 +20,13 @@ use crate::frozen_py_model;
 
 frozen_py_model!(PyLLMResponseUsage, "LLMResponseUsage", "protocore.contracts.llm", LLMResponseUsage);
 frozen_py_model!(PyLLMStreamEvent, "LLMStreamEvent", "protocore.contracts.llm", LLMStreamEvent);
-frozen_py_model!(PyProviderDelta, "ProviderDelta", "protocore.contracts.llm", ProviderDelta);
+frozen_py_model!(
+    PyProviderDelta,
+    "ProviderDelta",
+    "protocore.contracts.llm",
+    ProviderDelta,
+    interned = [("kind", "protocore.contracts.llm", "ProviderDeltaKind")]
+);
 // Hand-written rather than macro-generated: the generic wrapper answers every
 // attribute out of the dumped form, which would hand `message` back as a plain
 // mapping instead of the model a caller is entitled to reach through.
