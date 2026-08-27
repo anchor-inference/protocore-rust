@@ -311,7 +311,7 @@ status = "todo"
 
 [[files]]
 src = "protocore/prompts/jinja_provider.py"
-kind = "native"
+kind = "python-shim"
 rust = "crates/protocore/src/prompts/jinja_provider.rs"
 py = "python/protocore/prompts/jinja_provider.py"
 bind = "crates/protocore-py/src/prompts/jinja_provider.rs"

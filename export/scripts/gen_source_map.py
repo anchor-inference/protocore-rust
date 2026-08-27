@@ -29,6 +29,10 @@ PYTHON_SHIM = {
     "protocore/hooks/specs.py",
     "protocore/hooks/manager.py",
     "protocore/logging_utils.py",
+    # The template engine is the point of this one: it renders sandboxed Jinja
+    # with a strict undefined and an include allowlist, and it is off the
+    # inner loop. Translating it would mean reimplementing that engine.
+    "protocore/prompts/jinja_provider.py",
 }
 
 # Wide, regularly-edited surfaces that must be generated from a catalog

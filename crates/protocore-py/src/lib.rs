@@ -17,6 +17,7 @@ mod json_utils;
 mod runtime;
 mod safety;
 mod tests_support;
+mod tools;
 
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -31,6 +32,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     runtime::register(m)?;
     safety::register(m)?;
     tests_support::register(m)?;
+    tools::register(m)?;
     Ok(())
 }
 

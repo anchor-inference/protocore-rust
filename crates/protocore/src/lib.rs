@@ -22,6 +22,7 @@ pub mod json_utils;
 pub mod runtime;
 pub mod safety;
 pub mod tests_support;
+pub mod tools;
 
 /// Package version, lockstep with community `pyproject.toml`.
 pub const VERSION: &str = "2.0.0a3";
