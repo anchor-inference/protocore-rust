@@ -36,17 +36,21 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 /// The speaker referring to itself.
+pub const SELF_PATTERN: &str = r"(?:^|\W)(?:у\s+меня|я\s|мне\s|мною|i\s|i'll|i'm|i've|let\s+me|let's|we\s)";
+
 static SELF_REF: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:^|\W)(?:у\s+меня|я\s|мне\s|мною|i\s|i'll|i'm|i've|let\s+me|let's|we\s)")
+    Regex::new(&format!("(?i){SELF_PATTERN}"))
         .expect("self reference")
 });
 
 /// The claim that the gathering is finished.
 ///
 /// Narration says the work is complete; an answer says what is true.
+pub const ENOUGH_PATTERN: &str = r"(?:достаточно|хватает|\bвс(?:е|ё|ю|я|ем|ех|еми|его|ей)\b|\bвесь\b|полн|целиком|enough|sufficient|all\s|good\s|comprehensive|rich\s|complete|full\s)";
+
 static ENOUGH: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)(?:достаточно|хватает|\bвс(?:е|ё|ю|я|ем|ех|еми|его|ей)\b|\bвесь\b|полн|целиком|enough|sufficient|all\s|good\s|comprehensive|rich\s|complete|full\s)",
+        &format!("(?i){ENOUGH_PATTERN}"),
     )
     .expect("completion claim")
 });
@@ -54,17 +58,21 @@ static ENOUGH: LazyLock<Regex> = LazyLock::new(|| {
 /// What was gathered — raw work material, never the deliverable itself.
 ///
 /// The Russian stems stop short of the fill vowel so they survive inflection.
+pub const MATERIAL_PATTERN: &str = r"(?:материал|источник|данны|информаци|файл|подбор|сниппет|наход|выдерж|картин|аспект|раздел|source|material|data|file|finding|snippet|excerpt|reference|collection|set\s+of)";
+
 static MATERIAL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)(?:материал|источник|данны|информаци|файл|подбор|сниппет|наход|выдерж|картин|аспект|раздел|source|material|data|file|finding|snippet|excerpt|reference|collection|set\s+of)",
+        &format!("(?i){MATERIAL_PATTERN}"),
     )
     .expect("work material")
 });
 
 /// The same completion claim made without a pronoun.
+pub const DONE_PATTERN: &str = r"(?:прочитан|собран|получен|найден|проверен|изучен|просмотрен|gathered|collected|retrieved|reviewed)";
+
 static DONE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)(?:прочитан|собран|получен|найден|проверен|изучен|просмотрен|gathered|collected|retrieved|reviewed)",
+        &format!("(?i){DONE_PATTERN}"),
     )
     .expect("done claim")
 });
@@ -73,30 +81,38 @@ static DONE: LazyLock<Regex> = LazyLock::new(|| {
 ///
 /// Anchored at the start because these forms are also ordinary narrative prose
 /// in the middle of a sentence about somebody else.
+pub const ACT_1SG_PATTERN: &str = r"^\W*(?:получил|прочитал|собрал|наш[её]л|изучил|просмотрел|проверил|сверил)";
+
 static ACT_1SG: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^\W*(?:получил|прочитал|собрал|наш[её]л|изучил|просмотрел|проверил|сверил)")
+    Regex::new(&format!("(?i){ACT_1SG_PATTERN}"))
         .expect("first person act")
 });
 
 /// The announcement half of the shape.
+pub const INTENT_VERB_PATTERN: &str = r"(?:^|\W)(?:соста[вб][а-яё]*|напиш[уy][а-яё]*|сформулиру[юe][а-яё]*|подготовл[юe][а-яё]*|собер[уy][а-яё]*|сформиру[юe][а-яё]*|формиру[юe][а-яё]*|приступа[юe][а-яё]*|начина[юe][а-яё]*|начну|перейд[уy][а-яё]*|изложу|оформл[юe][а-яё]*|свед[уy]|представл[юe][а-яё]*|отвечу|прочита[юe][а-яё]*|проверю|сверю|использую|перенесу|напишем|составим|let\s+me\s+\w+|let's\s+\w+|i(?:'ll|\s+will|\s+am\s+going\s+to)\s+\w+)";
+
 static INTENT_VERB: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)(?:^|\W)(?:соста[вб][а-яё]*|напиш[уy][а-яё]*|сформулиру[юe][а-яё]*|подготовл[юe][а-яё]*|собер[уy][а-яё]*|сформиру[юe][а-яё]*|формиру[юe][а-яё]*|приступа[юe][а-яё]*|начина[юe][а-яё]*|начну|перейд[уy][а-яё]*|изложу|оформл[юe][а-яё]*|свед[уy]|представл[юe][а-яё]*|отвечу|прочита[юe][а-яё]*|проверю|сверю|использую|перенесу|напишем|составим|let\s+me\s+\w+|let's\s+\w+|i(?:'ll|\s+will|\s+am\s+going\s+to)\s+\w+)",
+        &format!("(?i){INTENT_VERB_PATTERN}"),
     )
     .expect("intent verb")
 });
 
 /// The same announcement carried by a purpose phrase instead of a verb.
+pub const PURPOSE_PATTERN: &str = r"(?:для\s+\w+|чтобы\s+\w+|to\s+(?:write|compile|compose|produce|deliver|synthesi[sz]e|summari[sz]e|assemble|answer))";
+
 static PURPOSE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)(?:для\s+\w+|чтобы\s+\w+|to\s+(?:write|compile|compose|produce|deliver|synthesi[sz]e|summari[sz]e|assemble|answer))",
+        &format!("(?i){PURPOSE_PATTERN}"),
     )
     .expect("purpose phrase")
 });
 
 /// The thing being produced, as the narration names it.
+pub const DELIVERABLE_PATTERN: &str = r"(?:обзор|стать|ответ|текст|подбор|резюме|article|review|answer|text|response|summary)";
+
 static DELIVERABLE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:обзор|стать|ответ|текст|подбор|резюме|article|review|answer|text|response|summary)")
+    Regex::new(&format!("(?i){DELIVERABLE_PATTERN}"))
         .expect("deliverable")
 });
 
@@ -104,18 +120,20 @@ static DELIVERABLE: LazyLock<Regex> = LazyLock::new(|| {
 ///
 /// It is part of the answer however much it resembles an announcement, so it
 /// ends the scan rather than being consumed by it.
+pub const PRESENTATIVE_PATTERN: &str = r"^\W*(?:вот|ниже|здесь|итак|here|below)\b";
+
 static PRESENTATIVE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)^\W*(?:вот|ниже|здесь|итак|here|below)\b").expect("presentative"));
+    LazyLock::new(|| Regex::new(&format!("(?i){PRESENTATIVE_PATTERN}")).expect("presentative"));
 
 /// A digit anywhere in the sentence.
 static DIGIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d").expect("digit"));
 
 /// A sentence longer than this cannot be the bare completion claim; at that
 /// length it is carrying content.
-const MAX_STATE_SENTENCE_CHARS: usize = 90;
+pub const MAX_STATE_SENTENCE_CHARS: usize = 90;
 
 /// …and the bare announcement is shorter still.
-const MAX_INTENT_SENTENCE_CHARS: usize = 60;
+pub const MAX_INTENT_SENTENCE_CHARS: usize = 60;
 
 /// How much leading narration the text has, and whether that can still grow.
 ///
@@ -197,7 +215,7 @@ fn sentences(window: &str) -> Vec<&str> {
 }
 
 /// The run claiming its own gathering is complete.
-fn is_state(sentence: &str) -> bool {
+pub fn is_state(sentence: &str) -> bool {
     if !MATERIAL.is_match(sentence) {
         return false;
     }
@@ -213,7 +231,7 @@ fn is_state(sentence: &str) -> bool {
 }
 
 /// The run announcing that it is about to write the deliverable.
-fn is_intent(sentence: &str, after_state: bool) -> bool {
+pub fn is_intent(sentence: &str, after_state: bool) -> bool {
     if PRESENTATIVE.is_match(sentence) {
         return false;
     }

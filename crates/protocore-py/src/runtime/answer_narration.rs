@@ -4,6 +4,8 @@
 
 use pyo3::exceptions::PyAttributeError;
 use pyo3::prelude::*;
+
+use protocore::runtime::answer_narration as narration;
 use pyo3::types::PyModule;
 
 use protocore::runtime::answer_narration::{self, NarrationSpan};
@@ -102,6 +104,20 @@ fn leading_narration_span_py(
     Py::new(py, PyNarrationSpan { inner: span })
 }
 
+/// Whether one sentence is the run claiming its own gathering is complete.
+#[pyfunction]
+#[pyo3(name = "_is_state")]
+fn is_state_py(sentence: &str) -> bool {
+    narration::is_state(sentence)
+}
+
+/// Whether one sentence is the run announcing what it is about to write.
+#[pyfunction]
+#[pyo3(name = "_is_intent", signature = (sentence, *, after_state))]
+fn is_intent_py(sentence: &str, after_state: bool) -> bool {
+    narration::is_intent(sentence, after_state)
+}
+
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
@@ -110,5 +126,28 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     m.add_class::<PyNarrationSpan>()?;
     m.add_function(wrap_pyfunction!(leading_narration_span_py, &m)?)?;
+    m.add_function(wrap_pyfunction!(is_state_py, &m)?)?;
+    m.add_function(wrap_pyfunction!(is_intent_py, &m)?)?;
+    for (name, pattern) in [
+        ("SELF_PATTERN", narration::SELF_PATTERN),
+        ("ENOUGH_PATTERN", narration::ENOUGH_PATTERN),
+        ("MATERIAL_PATTERN", narration::MATERIAL_PATTERN),
+        ("DONE_PATTERN", narration::DONE_PATTERN),
+        ("ACT_1SG_PATTERN", narration::ACT_1SG_PATTERN),
+        ("INTENT_VERB_PATTERN", narration::INTENT_VERB_PATTERN),
+        ("PURPOSE_PATTERN", narration::PURPOSE_PATTERN),
+        ("DELIVERABLE_PATTERN", narration::DELIVERABLE_PATTERN),
+        ("PRESENTATIVE_PATTERN", narration::PRESENTATIVE_PATTERN),
+    ] {
+        m.add(name, pattern)?;
+    }
+    m.add(
+        "_MAX_STATE_SENTENCE_CHARS",
+        narration::MAX_STATE_SENTENCE_CHARS,
+    )?;
+    m.add(
+        "_MAX_INTENT_SENTENCE_CHARS",
+        narration::MAX_INTENT_SENTENCE_CHARS,
+    )?;
     Ok(())
 }

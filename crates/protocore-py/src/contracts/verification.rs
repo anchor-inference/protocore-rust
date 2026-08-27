@@ -8,6 +8,7 @@ use pyo3::types::{PyDict, PyFrozenSet, PyList, PyModule, PyString, PyTuple, PyTy
 use serde_json::Value;
 
 use protocore::constants::MAX_DATA_NESTING_DEPTH;
+use protocore::contracts::verification as verification;
 use protocore::contracts::verification::{
     canonical_encoding,
     ArtifactDeclaration, CandidateBundle, CandidateContentBlock, CandidateReleasedProjection,
@@ -941,12 +942,179 @@ pub(crate) fn producer_binding_from_py(
     load_value(value).map_err(|e| ve(obj.py(), "EvidenceProducerBinding", &e))
 }
 
+/// The moment a lifecycle entry defaults its stamp to.
+#[pyfunction]
+#[pyo3(name = "_utcnow")]
+fn utcnow_py(py: Python<'_>) -> PyResult<Py<PyAny>> {
+    crate::compat::datetime_to_py(py, protocore::contracts::types::utc_now())
+}
+
+/// A recursively immutable reading of JSON-compatible data.
+#[pyfunction]
+#[pyo3(name = "_freeze_json")]
+fn freeze_json_py(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    if let Ok(mapping) = value.cast::<PyDict>() {
+        let out = PyDict::new(py);
+        for (key, item) in mapping.iter() {
+            out.set_item(key, freeze_json_py(py, &item)?)?;
+        }
+        return Ok(py
+            .import("types")?
+            .getattr("MappingProxyType")?
+            .call1((out,))?
+            .unbind());
+    }
+    if let Ok(items) = value.cast::<PyList>() {
+        let mut frozen: Vec<Py<PyAny>> = Vec::with_capacity(items.len());
+        for item in items.iter() {
+            frozen.push(freeze_json_py(py, &item)?);
+        }
+        return Ok(PyTuple::new(py, frozen)?.into_any().unbind());
+    }
+    Ok(value.clone().unbind())
+}
+
+/// Ordinary JSON containers back out of a frozen reading.
+#[pyfunction]
+#[pyo3(name = "_thaw_json")]
+fn thaw_json_py(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let mapping = py.import("collections.abc")?.getattr("Mapping")?;
+    if value.is_instance(&mapping)? {
+        let out = PyDict::new(py);
+        for key in value.call_method0("keys")?.try_iter()? {
+            let key = key?;
+            let item = value.get_item(&key)?;
+            out.set_item(key, thaw_json_py(py, &item)?)?;
+        }
+        return Ok(out.into_any().unbind());
+    }
+    if let Ok(items) = value.cast::<PyTuple>() {
+        let mut thawed: Vec<Py<PyAny>> = Vec::with_capacity(items.len());
+        for item in items.iter() {
+            thawed.push(thaw_json_py(py, &item)?);
+        }
+        return Ok(PyList::new(py, thawed)?.into_any().unbind());
+    }
+    Ok(value.clone().unbind())
+}
+
+/// Freeze a JSON object, leaving what is inside it polymorphic.
+#[pyfunction]
+#[pyo3(name = "_freeze_json_object")]
+fn freeze_json_object_py(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    freeze_json_py(py, value)
+}
+
+/// Thaw a JSON object, leaving what is inside it polymorphic.
+#[pyfunction]
+#[pyo3(name = "_thaw_json_object")]
+fn thaw_json_object_py(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    thaw_json_py(py, value)
+}
+
+/// Validate, canonicalise and deep-freeze a trusted JSON object.
+#[pyfunction]
+#[pyo3(name = "_canonical_frozen_object", signature = (value, *, field_name))]
+fn canonical_frozen_object_py(
+    py: Python<'_>,
+    value: &Bound<'_, PyAny>,
+    field_name: &str,
+) -> PyResult<Py<PyAny>> {
+    let thawed = thaw_json_py(py, value)?;
+    let stated = crate::compat::py_to_value(thawed.bind(py)).map_err(|_| {
+        pyo3::exceptions::PyValueError::new_err(format!("{field_name} must be JSON-compatible"))
+    })?;
+    if crate::compat::walk_non_finite(thawed.bind(py), field_name, field_name, 0)?.is_some() {
+        return Err(pyo3::exceptions::PyValueError::new_err(format!(
+            "{field_name} must be JSON-compatible"
+        )));
+    }
+    if !stated.is_object() {
+        return Err(pyo3::exceptions::PyValueError::new_err(format!(
+            "{field_name} must be a JSON object"
+        )));
+    }
+    // Through the canonical encoding and back, so what is frozen is the one
+    // spelling every reader agrees on rather than the order it arrived in.
+    let canonical: Value = serde_json::from_str(&verification::canonical_encoding(&stated))
+        .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+    let restored = crate::compat::json_to_py(py, &canonical)?;
+    freeze_json_object_py(py, restored.bind(py))
+}
+
+/// Reject a blank opaque identifier without giving it domain meaning.
+#[pyfunction]
+#[pyo3(name = "_require_nonempty_identifier", signature = (value, *, field_name))]
+fn require_nonempty_identifier_py(value: String, field_name: &str) -> PyResult<String> {
+    verification::require_identifier(&value, field_name)
+        .map_err(pyo3::exceptions::PyValueError::new_err)?;
+    Ok(value)
+}
+
+/// Accept an identifier whose subject may have nothing to identify.
+#[pyfunction]
+#[pyo3(name = "_allow_absent_identifier", signature = (value, *, field_name))]
+fn allow_absent_identifier_py(value: String, field_name: &str) -> PyResult<String> {
+    verification::allow_absent_identifier(&value, field_name)
+        .map_err(pyo3::exceptions::PyValueError::new_err)?;
+    Ok(value)
+}
+
+/// Hash a JSON-compatible value with the one encoding both sides agree on.
+#[pyfunction]
+#[pyo3(name = "_canonical_digest")]
+fn canonical_digest_py(value: &Bound<'_, PyAny>) -> PyResult<String> {
+    Ok(verification::canonical_digest(&crate::compat::py_to_value(value)?))
+}
+
+/// Reject references that do not belong to the attached ledger.
+#[pyfunction]
+#[pyo3(name = "_require_known_evidence_record_ids", signature = (referenced_ids, record_ids, *, context))]
+fn require_known_evidence_record_ids_py(
+    referenced_ids: Vec<String>,
+    record_ids: std::collections::HashSet<String>,
+    context: &str,
+) -> PyResult<()> {
+    verification::require_known_evidence_record_ids(
+        referenced_ids.iter().map(String::as_str),
+        &record_ids,
+        context,
+    )
+    .map_err(pyo3::exceptions::PyValueError::new_err)
+}
+
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
         "verification",
         "protocore._native.contracts.verification",
     )?;
+    for function in [
+        wrap_pyfunction!(utcnow_py, &m)?,
+        wrap_pyfunction!(freeze_json_py, &m)?,
+        wrap_pyfunction!(thaw_json_py, &m)?,
+        wrap_pyfunction!(freeze_json_object_py, &m)?,
+        wrap_pyfunction!(thaw_json_object_py, &m)?,
+        wrap_pyfunction!(canonical_frozen_object_py, &m)?,
+        wrap_pyfunction!(require_nonempty_identifier_py, &m)?,
+        wrap_pyfunction!(allow_absent_identifier_py, &m)?,
+        wrap_pyfunction!(canonical_digest_py, &m)?,
+        wrap_pyfunction!(require_known_evidence_record_ids_py, &m)?,
+    ] {
+        m.add_function(function)?;
+    }
+    let transitions: Vec<(&str, Vec<&str>)> = VerificationState::ALL
+        .iter()
+        .map(|state| {
+            let mut allowed: Vec<&str> = verification::allowed_transitions(*state)
+                .into_iter()
+                .map(|next| next.as_str())
+                .collect();
+            allowed.sort_unstable();
+            (state.as_str(), allowed)
+        })
+        .collect();
+    m.add("VERIFICATION_TRANSITIONS", transitions)?;
     m.add_class::<PyRunTreeOrigin>()?;
     m.add_class::<PyEvidenceProducerBinding>()?;
     m.add_class::<PyRequirementsManifest>()?;

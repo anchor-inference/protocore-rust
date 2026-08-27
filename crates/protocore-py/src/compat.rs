@@ -102,8 +102,14 @@ pub fn walk_non_finite(
     if obj.is_instance_of::<PyFloat>() {
         let value: f64 = obj.extract()?;
         if !value.is_finite() {
+            // Named the way the reference names it: `nan` rather than `NaN`.
+            let named = if value.is_nan() {
+                "nan".to_string()
+            } else {
+                format!("{value}")
+            };
             return Ok(Some(format!(
-                "{field} may not contain non-finite floats (nan/inf/-inf) — found {value} at \
+                "{field} may not contain non-finite floats (nan/inf/-inf) — found {named} at \
                  {path}; JSON has no lossless representation (it would silently become null/None)"
             )));
         }

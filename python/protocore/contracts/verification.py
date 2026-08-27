@@ -12,6 +12,17 @@ from __future__ import annotations
 from enum import StrEnum
 
 from protocore._native.contracts.verification import (
+    VERIFICATION_TRANSITIONS as _VERIFICATION_TRANSITION_PAIRS,
+    _allow_absent_identifier,
+    _canonical_digest,
+    _canonical_frozen_object,
+    _freeze_json,
+    _freeze_json_object,
+    _require_known_evidence_record_ids,
+    _require_nonempty_identifier,
+    _thaw_json,
+    _thaw_json_object,
+    _utcnow,
     ArtifactDeclaration,
     CandidateBundle,
     CandidateReleasedProjection,
@@ -106,6 +117,14 @@ class VerificationState(StrEnum):
     cancelled = "cancelled"
     budget_exhausted = "budget_exhausted"
 
+
+# The phases each phase may move to. The lifecycle asserts a move natively;
+# this states the same table as a value, read from the same edges, for a caller
+# that reads it to decide whether a move is possible before making it.
+_VERIFICATION_TRANSITIONS: dict[VerificationState, frozenset[VerificationState]] = {
+    VerificationState(state): frozenset(VerificationState(next) for next in allowed)
+    for state, allowed in _VERIFICATION_TRANSITION_PAIRS
+}
 
 TERMINAL_VERIFICATION_STATES = frozenset(
     {

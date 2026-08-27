@@ -141,7 +141,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// Reject a blank opaque identifier without assigning it domain meaning.
-fn require_identifier(value: &str, field: &str) -> Result<(), String> {
+pub fn require_identifier(value: &str, field: &str) -> Result<(), String> {
     if value.is_empty() || value.trim() != value {
         return Err(format!("{field} must not be empty or padded"));
     }
@@ -153,7 +153,7 @@ fn require_identifier(value: &str, field: &str) -> Result<(), String> {
 /// The empty string is the single spelling of "there is nothing here"; anything
 /// else must be a well-formed identifier, so a padded or whitespace-only value
 /// is malformed rather than a second way of writing absence.
-fn allow_absent_identifier(value: &str, field: &str) -> Result<(), String> {
+pub fn allow_absent_identifier(value: &str, field: &str) -> Result<(), String> {
     if value.is_empty() {
         return Ok(());
     }
@@ -442,7 +442,7 @@ pub fn is_terminal_verification_state(state: VerificationState) -> bool {
     terminal_verification_states().contains(&state)
 }
 
-fn allowed_transitions(from: VerificationState) -> HashSet<VerificationState> {
+pub fn allowed_transitions(from: VerificationState) -> HashSet<VerificationState> {
     use VerificationState::*;
     match from {
         NotRequested => HashSet::from([Executing, Cancelled]),
@@ -1445,7 +1445,7 @@ impl Default for VerificationLifecycle {
 }
 
 /// Reject references that do not belong to the attached immutable ledger.
-fn require_known_evidence_record_ids<'a>(
+pub fn require_known_evidence_record_ids<'a>(
     referenced_ids: impl Iterator<Item = &'a str>,
     record_ids: &HashSet<String>,
     context: &str,
