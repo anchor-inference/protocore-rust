@@ -67,7 +67,7 @@ pub const SANDBOX_DOWN_STREAK_STATE_KEY: &str = "tool_dispatch.sandbox_down_stre
 pub const SANDBOX_DOWN_INJECTION_PENDING_KEY: &str = "tool_dispatch.sandbox_down_injection_pending";
 pub const STRING_TYPE_STREAK_STATE_KEY: &str = "tool_dispatch.string_type_streak";
 
-const SANDBOX_DOWN_CANONICAL_SUFFIX: &str = ":SANDBOX_DOWN";
+pub const SANDBOX_DOWN_CANONICAL_SUFFIX: &str = ":SANDBOX_DOWN";
 
 /// Fallbacks for a bag with no constants snapshot in it.
 pub const DEFAULT_CONSECUTIVE_ERROR_CAP: i64 = 4;
@@ -135,21 +135,28 @@ impl DispatchErrorKind {
 // to the same signature, so everything that varies between two attempts of one
 // call — a fresh id, an absolute path, a quoted needle, a rotating address, a
 // number — is replaced before the text is hashed.
-static UUID_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")
-        .expect("identifier pattern compiles")
-});
+/// The patterns the normaliser replaces with, each stated once so both sides
+/// compile the same text.
+pub const UUID_PATTERN: &str =
+    r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b";
+pub const HEX_TOKEN_PATTERN: &str = r"\b[0-9a-fA-F]{16,}\b";
+pub const NUMBER_PATTERN: &str = r"\b\d+\b";
+pub const TIMEOUT_DURATION_PATTERN: &str = r"timed out after \d+s";
+pub const QUOTED_PATTERN: &str = r#"'[^']*'|\"[^\"]*\"|`[^`]*`"#;
+pub const FILE_PATH_PATTERN: &str = r"(?:/[a-zA-Z0-9_.-]+)+";
+
+static UUID_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(UUID_PATTERN).expect("identifier pattern compiles"));
 static HEX_TOKEN_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\b[0-9a-fA-F]{16,}\b").expect("hex pattern compiles"));
+    LazyLock::new(|| Regex::new(HEX_TOKEN_PATTERN).expect("hex pattern compiles"));
 static NUMBER_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\b\d+\b").expect("number pattern compiles"));
+    LazyLock::new(|| Regex::new(NUMBER_PATTERN).expect("number pattern compiles"));
 static TIMEOUT_DURATION_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"timed out after \d+s").expect("timeout pattern compiles"));
-static QUOTED_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new("'[^']*'|\"[^\"]*\"|`[^`]*`").expect("quoted pattern compiles")
-});
+    LazyLock::new(|| Regex::new(TIMEOUT_DURATION_PATTERN).expect("timeout pattern compiles"));
+static QUOTED_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(QUOTED_PATTERN).expect("quoted pattern compiles"));
 static FILE_PATH_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:/[a-zA-Z0-9_.-]+)+").expect("path pattern compiles"));
+    LazyLock::new(|| Regex::new(FILE_PATH_PATTERN).expect("path pattern compiles"));
 /// The rotating supervisor address, as one pattern both sides compile.
 ///
 /// Deliberately narrow: only a private address with a port, so a public
@@ -169,9 +176,8 @@ static WHITESPACE_RE: LazyLock<Regex> =
 /// A canonical match takes precedence over hashing, because a leader varies its
 /// command text on every retry against a dead sandbox and the streak would
 /// never build if each variation hashed differently.
-static SANDBOX_DOWN_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
-        r"(?i)\b(",
+pub const SANDBOX_DOWN_PATTERN: &str = concat!(
+        r"\b(",
         r"SandboxUnreachable",
         r"|supervisor\s+(?:/\w+\s+)?returned\s+5\d\d",
         r"|supervisor\s+(?:/\w+\s+)?unexpected\s+\d{3}",
@@ -187,24 +193,37 @@ static SANDBOX_DOWN_RE: LazyLock<Regex> = LazyLock::new(|| {
         r"|capacity\s+exhausted",
         r"|sandbox\s+(?:temporarily\s+)?unavailable",
         r")\b",
-    ))
-    .expect("sandbox-down pattern compiles")
+);
+
+static SANDBOX_DOWN_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!("(?i){SANDBOX_DOWN_PATTERN}")).expect("sandbox-down pattern compiles")
 });
 
-static BASH_CMD_MISSING_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)command not found").expect("missing-command pattern compiles"));
+pub const BASH_CMD_MISSING_PATTERN: &str = r"command not found";
+
+static BASH_CMD_MISSING_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!("(?i){BASH_CMD_MISSING_PATTERN}")).expect("missing-command pattern compiles")
+});
+
+/// The shape-error family, by the name the validator reports it under.
+pub const STRING_TYPE_CANONICAL_MARKER: &str = "string_type";
 
 /// An argument that is the wrong shape, or a required one that is absent.
 ///
 /// Both are "retrying this call will not succeed" failures, so they share one
 /// streak and one terminal message.
+pub const STRING_TYPE_VALIDATION_PATTERN: &str = r"'type'\s*:\s*'(?:string_type|missing)'";
+
 static STRING_TYPE_VALIDATION_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"'type'\s*:\s*'(?:string_type|missing)'").expect("schema-error pattern compiles")
+    Regex::new(STRING_TYPE_VALIDATION_PATTERN).expect("schema-error pattern compiles")
 });
 
 /// A tool name the model made up out of an XML contract block.
-static CONTRACT_HALLUCINATION_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\A[a-z_]+_contract\z").expect("contract-name pattern compiles"));
+pub const CONTRACT_HALLUCINATION_PATTERN: &str = r"^[a-z_]+_contract$";
+
+static CONTRACT_HALLUCINATION_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(CONTRACT_HALLUCINATION_PATTERN).expect("contract-name pattern compiles")
+});
 
 /// Whether a name is an XML contract block the model misemitted as a tool.
 pub fn is_contract_hallucination(tool_name: &str) -> bool {

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from protocore._native.runtime.rules_activation import (
     HIDDEN_PREFIX,
+    _as_path_body,
     RuleFile,
     activate_on_filesystem_touch,
     ancestor_rule_paths,

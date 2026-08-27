@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable
 
 from protocore._native.runtime.skill_index import (
     SYSTEM_REMINDER_HEADER,
+    _wrap,
     derive_skill_index_budget_tokens,
     render_skills_catalog,
 )

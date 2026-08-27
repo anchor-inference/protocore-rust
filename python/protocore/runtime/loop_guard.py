@@ -8,6 +8,7 @@ from typing import Literal
 
 from protocore._native.runtime.loop_guard import (
     LoopGuardHit,
+    _normalize_passage,
     canonical_tool_fingerprint,
     identical_tool_should_block,
     inspect_stream_repeat,

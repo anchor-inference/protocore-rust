@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from protocore._native.runtime.run_work_budget import (
     RUN_TREE_TOKEN_BUDGET_EXHAUSTED,
+    _UNLIMITED,
+    _mint,
     RUN_WORK_LEDGER_HELPER_KEY,
     SUBAGENT_RUN_BUDGET_EXHAUSTED,
     ChildRunGrant,

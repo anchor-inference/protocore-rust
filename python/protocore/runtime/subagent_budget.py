@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from protocore._native.runtime.subagent_budget import (
+    _UNLIMITED_TREE_CAP,
     SubagentTreeBudget,
     SubagentTreePermit,
 )

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from protocore._native.runtime.soft_stop import (
     CAUSE_DEADLINE,
+    _state_event,
     CAUSE_MAX_TURNS,
     CAUSE_OUTPUT_TOKEN_BUDGET,
     CAUSE_PROVIDER_ERROR,

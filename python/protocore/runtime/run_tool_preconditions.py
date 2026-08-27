@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from protocore._native.runtime.run_tool_preconditions import (
+    _clip_error,
     charge_attempt,
     current_entry,
     failure_message,

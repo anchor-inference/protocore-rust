@@ -2634,6 +2634,138 @@ fn py_annotate_tool_result_event(
     Ok(event.call_method("model_copy", (), Some(&kwargs))?.unbind())
 }
 
+/// Read a strict-boolean flag out of a tool result's metadata bag.
+///
+/// Only an actual boolean overrides the default: the bag is a place a hook can
+/// write, and a truthy value of some other type is not a classification.
+#[pyfunction]
+#[pyo3(name = "_metadata_flag", signature = (metadata, key, *, default))]
+fn py_metadata_flag(
+    metadata: Option<&Bound<'_, PyAny>>,
+    key: &str,
+    default: bool,
+) -> PyResult<bool> {
+    let Some(metadata) = metadata else {
+        return Ok(default);
+    };
+    let Ok(mapping) = metadata.cast::<PyDict>() else {
+        return Ok(default);
+    };
+    if mapping.is_empty() {
+        return Ok(default);
+    }
+    let Some(value) = mapping.get_item(key)? else {
+        return Ok(default);
+    };
+    if value.is_instance_of::<pyo3::types::PyBool>() {
+        return value.extract();
+    }
+    Ok(default)
+}
+
+/// The per-run helper bag a context carries, when it carries one.
+#[pyfunction]
+#[pyo3(name = "_helpers_of")]
+fn py_helpers_of(py: Python<'_>, ctx: Py<PyAny>) -> Option<Py<PyAny>> {
+    helpers_of(py, &ctx).map(|bag| bag.into_any().unbind())
+}
+
+/// One value as a whole number that is not negative, or nothing.
+#[pyfunction]
+#[pyo3(name = "_coerce_non_negative_int")]
+fn py_coerce_non_negative_int(value: &Bound<'_, PyAny>) -> PyResult<Option<i64>> {
+    if value.is_instance_of::<pyo3::types::PyBool>() {
+        return Ok(None);
+    }
+    let stated = match crate::compat::py_to_value(value) {
+        Ok(stated) => stated,
+        Err(_) => return Ok(None),
+    };
+    Ok(dispatch::coerce_non_negative_int(&stated))
+}
+
+/// The wall-clock budget one tool invocation gets.
+///
+/// A tool that runs its own long-lived unit with a clock of its own declares
+/// so, and gets the budget it declares; every other tool gets the flat one.
+#[pyfunction]
+#[pyo3(name = "_resolve_tool_timeout_seconds", signature = (tool, *, flat_timeout_seconds))]
+fn py_resolve_tool_timeout_seconds(
+    tool: &Bound<'_, PyAny>,
+    flat_timeout_seconds: i64,
+) -> PyResult<f64> {
+    let should_defer = tool
+        .getattr("should_defer")
+        .ok()
+        .filter(|value| value.is_instance_of::<pyo3::types::PyBool>())
+        .and_then(|value| value.extract::<bool>().ok())
+        .unwrap_or(false);
+    let declared = match tool.getattr("default_timeout_ms") {
+        Ok(value) => py_coerce_non_negative_int(&value)?,
+        Err(_) => None,
+    };
+    Ok(dispatch::resolve_tool_timeout_seconds(
+        should_defer,
+        declared,
+        flat_timeout_seconds,
+    ))
+}
+
+/// The per-run cancel event out of the helper bag, when there is a real one.
+#[pyfunction]
+#[pyo3(name = "_run_cancel_event")]
+fn py_run_cancel_event(py: Python<'_>, ctx: Py<PyAny>) -> Option<Py<PyAny>> {
+    cancel_event_of(py, &ctx)
+}
+
+/// The bounded drain a cancelled in-flight tool task gets.
+#[pyfunction]
+#[pyo3(name = "_tool_cancel_drain_seconds")]
+fn py_tool_cancel_drain_seconds(py: Python<'_>, ctx: Py<PyAny>) -> f64 {
+    cancel_drain_seconds(py, &ctx)
+}
+
+/// The nudge for a name that is a contract block rather than a tool.
+#[pyfunction]
+#[pyo3(name = "_contract_hallucination_hint", signature = (tool_name, *, finalize_terminal=false))]
+fn py_contract_hallucination_hint(tool_name: &str, finalize_terminal: bool) -> String {
+    dispatch::contract_hallucination_hint(tool_name, finalize_terminal)
+}
+
+/// The metadata a replayable dispatch failure carries.
+#[pyfunction]
+#[pyo3(name = "_dispatch_replay_metadata", signature = (kind, message, extra=None))]
+fn py_dispatch_replay_metadata(
+    py: Python<'_>,
+    kind: &Bound<'_, PyAny>,
+    message: &str,
+    extra: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Py<PyAny>> {
+    let Some(kind) = error_kind_from_py(kind)? else {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "kind is not a dispatch error kind",
+        ));
+    };
+    let carried = match extra {
+        Some(extra) if !extra.is_none() => {
+            crate::compat::load_value(crate::compat::py_to_value(extra)?)
+                .map_err(pyo3::exceptions::PyValueError::new_err)?
+        }
+        _ => IndexMap::new(),
+    };
+    metadata_to_py(
+        py,
+        &dispatch::dispatch_replay_metadata(kind, message, Some(carried)),
+    )
+}
+
+/// Whether a value nests containers deeper than the bound.
+#[pyfunction]
+#[pyo3(name = "_nesting_exceeds")]
+fn py_nesting_exceeds_named(value: &Bound<'_, PyAny>, max_depth: usize) -> PyResult<bool> {
+    py_nesting_exceeds(value, max_depth)
+}
+
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
@@ -2687,6 +2819,75 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let keys = PyFrozenSet::new(m.py(), RUN_SCOPED_HELPER_KEYS.iter())?;
     m.add("RUN_SCOPED_HELPER_KEYS", keys)?;
     m.add("SUPERVISOR_URL_PATTERN", dispatch::SUPERVISOR_URL_PATTERN)?;
+    m.add("_CONSECUTIVE_ERROR_STATE_KEY", dispatch::CONSECUTIVE_ERROR_STATE_KEY)?;
+    m.add(
+        "_DEFAULT_CONSECUTIVE_ERROR_CAP",
+        dispatch::DEFAULT_CONSECUTIVE_ERROR_CAP,
+    )?;
+    m.add(
+        "_TOOL_SHARED_STATE_LOCK_HELPER_KEY",
+        dispatch::TOOL_SHARED_STATE_LOCK_HELPER_KEY,
+    )?;
+    m.add(
+        "_TOOL_CALL_SOFT_CAP_COUNTS_KEY",
+        dispatch::TOOL_CALL_SOFT_CAP_COUNTS_KEY,
+    )?;
+    m.add(
+        "_TOOL_CALL_SOFT_CAP_WARNINGS_KEY",
+        dispatch::TOOL_CALL_SOFT_CAP_WARNINGS_KEY,
+    )?;
+    m.add(
+        "_TOOL_CALL_SOFT_CAP_LOCK_KEY",
+        dispatch::TOOL_CALL_SOFT_CAP_LOCK_KEY,
+    )?;
+    m.add(
+        "_SANDBOX_DOWN_STREAK_STATE_KEY",
+        dispatch::SANDBOX_DOWN_STREAK_STATE_KEY,
+    )?;
+    m.add(
+        "_SANDBOX_DOWN_INJECTION_PENDING_KEY",
+        dispatch::SANDBOX_DOWN_INJECTION_PENDING_KEY,
+    )?;
+    m.add(
+        "_SANDBOX_DOWN_CANONICAL_SUFFIX",
+        dispatch::SANDBOX_DOWN_CANONICAL_SUFFIX,
+    )?;
+    m.add(
+        "_DEFAULT_SANDBOX_DOWN_THRESHOLD",
+        dispatch::DEFAULT_SANDBOX_DOWN_THRESHOLD,
+    )?;
+    m.add(
+        "_STRING_TYPE_STREAK_STATE_KEY",
+        dispatch::STRING_TYPE_STREAK_STATE_KEY,
+    )?;
+    m.add(
+        "_STRING_TYPE_CANONICAL_MARKER",
+        dispatch::STRING_TYPE_CANONICAL_MARKER,
+    )?;
+    m.add(
+        "_DEFAULT_STRING_TYPE_TERMINAL_CAP",
+        dispatch::DEFAULT_STRING_TYPE_TERMINAL_CAP,
+    )?;
+    m.add(
+        "_TOOL_CANCEL_DRAIN_FALLBACK_SECONDS",
+        dispatch::TOOL_CANCEL_DRAIN_FALLBACK_SECONDS,
+    )?;
+    m.add("UUID_PATTERN", dispatch::UUID_PATTERN)?;
+    m.add("HEX_TOKEN_PATTERN", dispatch::HEX_TOKEN_PATTERN)?;
+    m.add("NUMBER_PATTERN", dispatch::NUMBER_PATTERN)?;
+    m.add("TIMEOUT_DURATION_PATTERN", dispatch::TIMEOUT_DURATION_PATTERN)?;
+    m.add("QUOTED_PATTERN", dispatch::QUOTED_PATTERN)?;
+    m.add("FILE_PATH_PATTERN", dispatch::FILE_PATH_PATTERN)?;
+    m.add("SANDBOX_DOWN_PATTERN", dispatch::SANDBOX_DOWN_PATTERN)?;
+    m.add("BASH_CMD_MISSING_PATTERN", dispatch::BASH_CMD_MISSING_PATTERN)?;
+    m.add(
+        "STRING_TYPE_VALIDATION_PATTERN",
+        dispatch::STRING_TYPE_VALIDATION_PATTERN,
+    )?;
+    m.add(
+        "CONTRACT_HALLUCINATION_PATTERN",
+        dispatch::CONTRACT_HALLUCINATION_PATTERN,
+    )?;
     m.add_class::<PyDispatchOutcome>()?;
     m.add_class::<PyToolDispatcher>()?;
     m.add_function(wrap_pyfunction!(py_consume_sandbox_down_injection_signal, &m)?)?;
@@ -2695,5 +2896,14 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_append_soft_cap_warning_to_content, &m)?)?;
     m.add_function(wrap_pyfunction!(py_merge_soft_cap_warning_metadata, &m)?)?;
     m.add_function(wrap_pyfunction!(py_annotate_tool_result_event, &m)?)?;
+    m.add_function(wrap_pyfunction!(py_metadata_flag, &m)?)?;
+    m.add_function(wrap_pyfunction!(py_helpers_of, &m)?)?;
+    m.add_function(wrap_pyfunction!(py_coerce_non_negative_int, &m)?)?;
+    m.add_function(wrap_pyfunction!(py_resolve_tool_timeout_seconds, &m)?)?;
+    m.add_function(wrap_pyfunction!(py_run_cancel_event, &m)?)?;
+    m.add_function(wrap_pyfunction!(py_tool_cancel_drain_seconds, &m)?)?;
+    m.add_function(wrap_pyfunction!(py_contract_hallucination_hint, &m)?)?;
+    m.add_function(wrap_pyfunction!(py_dispatch_replay_metadata, &m)?)?;
+    m.add_function(wrap_pyfunction!(py_nesting_exceeds_named, &m)?)?;
     Ok(())
 }
