@@ -24,8 +24,10 @@ pub mod safety;
 pub mod tests_support;
 pub mod tools;
 
-/// Package version, lockstep with community `pyproject.toml`.
-pub const VERSION: &str = "2.0.0a3";
+/// The version the package reports as `protocore.__version__`, character for
+/// character as the reference states it. A host that reads a version off the
+/// package reads the same string here, whichever of the two it installed.
+pub const VERSION: &str = "2.0.0-alpha.1";
 
 /// Pinned `protocore-community` commit this crate is translating.
 pub const UPSTREAM_COMMIT: &str = "c326b1a7ad6eab880a37e98d4d48a8ba9fba52d4";
@@ -33,8 +35,8 @@ pub const UPSTREAM_COMMIT: &str = "c326b1a7ad6eab880a37e98d4d48a8ba9fba52d4";
 #[cfg(test)]
 mod tests {
     #[test]
-    fn version_matches_community_pyproject() {
-        assert_eq!(crate::VERSION, "2.0.0a3");
+    fn version_matches_the_reference_package() {
+        assert_eq!(crate::VERSION, "2.0.0-alpha.1");
     }
 
     #[test]

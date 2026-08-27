@@ -241,15 +241,6 @@ impl PyTurnEvent {
             .map(|o| self.inner == o.get().inner)
             .unwrap_or(false)
     }
-
-    fn __repr__(&self) -> String {
-        format!(
-            "TurnEvent(id={:?}, type={:?}, run_id={:?})",
-            self.inner.id,
-            self.inner.kind.as_str(),
-            self.inner.run_id
-        )
-    }
 }
 
 /// Hand a turn event back as the native class.

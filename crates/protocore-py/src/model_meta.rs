@@ -20,7 +20,7 @@ use std::ffi::CString;
 use std::sync::OnceLock;
 
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyDict, PyFrozenSet, PyList, PySet, PyTuple};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -465,6 +465,351 @@ impl PyFieldInfo {
     }
 }
 
+// ---- a field's declared type, and what it makes of a dumped value --------
+
+/// What one field declares, and the module its annotation is written in.
+///
+/// The runtime-constants snapshot declares its fields in the crate rather than
+/// in the model catalog — it is generated from the reference's own field table
+/// — so its declarations are read from there and everything else from the
+/// catalog. Both carry the annotation as the text it was written as.
+pub(crate) fn declared(name: &str) -> Vec<(&'static str, &'static str, &'static str)> {
+    if let Some(spec) = model(name) {
+        return spec
+            .fields
+            .iter()
+            .map(|field| (field.name, field.annotation, spec.module))
+            .collect();
+    }
+    if name == RUNTIME_CONSTANTS {
+        return protocore::contracts::runtime_constants::FIELDS
+            .iter()
+            .map(|field| (field.name, field.annotation, RUNTIME_CONSTANTS_MODULE))
+            .collect();
+    }
+    Vec::new()
+}
+
+const RUNTIME_CONSTANTS: &str = "RuntimeConstants";
+const RUNTIME_CONSTANTS_MODULE: &str = "protocore.contracts.runtime_constants";
+
+/// The model a value being dumped belongs to, read off the Rust type holding it.
+///
+/// A type says both what it is called and where it was declared, and the
+/// catalog says the same two things about every model, so the two are matched
+/// on both. A name that matches on its own is not enough: two contracts may
+/// each declare a `ScopeRef`, and reading one field's declaration off the other
+/// contract's model would hand back a member of the wrong enumeration.
+pub(crate) fn model_for<T: ?Sized>() -> Option<&'static str> {
+    let path = std::any::type_name::<T>();
+    let (module, name) = path.rsplit_once("::")?;
+    let module = module.replace("::", ".");
+    if name == RUNTIME_CONSTANTS && module == RUNTIME_CONSTANTS_MODULE {
+        return Some(RUNTIME_CONSTANTS);
+    }
+    MODELS
+        .iter()
+        .find(|spec| spec.name == name && spec.module == module)
+        .map(|spec| spec.name)
+}
+
+/// Read a dump back as the values the fields declare.
+///
+/// A dump in the reference's python mode hands back what each field holds
+/// rather than what it serialises to: a stamp is a `datetime`, a member of an
+/// enumeration is that member, and a sequence is the container the declaration
+/// names. Only the JSON mode flattens those, and it is a wire contract that it
+/// keeps doing so.
+pub(crate) fn as_declared(py: Python<'_>, dumped: Py<PyAny>, model: &str) -> PyResult<Py<PyAny>> {
+    let fields = declared(model);
+    if fields.is_empty() {
+        return Ok(dumped);
+    }
+    let bound = dumped.bind(py);
+    let Ok(mapping) = bound.cast::<PyDict>() else {
+        return Ok(dumped);
+    };
+    for (name, annotation, module) in fields {
+        let Some(value) = mapping.get_item(name)? else {
+            continue;
+        };
+        if let Some(read) = as_annotated(py, &value, annotation, module)? {
+            mapping.set_item(name, read)?;
+        }
+    }
+    Ok(dumped)
+}
+
+/// One field of a dump read back as the type that field declares.
+pub(crate) fn as_declared_field(
+    py: Python<'_>,
+    value: Py<PyAny>,
+    model: &str,
+    field: &str,
+) -> PyResult<Py<PyAny>> {
+    let Some((_, annotation, module)) = declared(model)
+        .into_iter()
+        .find(|(name, _, _)| *name == field)
+    else {
+        return Ok(value);
+    };
+    match as_annotated(py, value.bind(py), annotation, module)? {
+        Some(read) => Ok(read),
+        None => Ok(value),
+    }
+}
+
+/// One dumped value as its annotation declares it, or nothing where the dump
+/// already holds what the declaration asks for.
+fn as_annotated(
+    py: Python<'_>,
+    value: &Bound<'_, PyAny>,
+    annotation: &str,
+    module: &str,
+) -> PyResult<Option<Py<PyAny>>> {
+    let text = annotation.trim();
+    if let Some(("Annotated", args)) = subscript(text)
+        && let Some(first) = args.first()
+    {
+        return as_annotated(py, value, first, module);
+    }
+    let arms = split_top(text, '|');
+    if arms.len() > 1 {
+        // Nothing is the one value every arm of an optional accepts as it is;
+        // otherwise the first arm that has something to say about the value
+        // wins, which is the arm whose type it actually holds.
+        if value.is_none() {
+            return Ok(None);
+        }
+        for arm in arms {
+            if arm.trim() == "None" {
+                continue;
+            }
+            if let Some(read) = as_annotated(py, value, arm, module)? {
+                return Ok(Some(read));
+            }
+        }
+        return Ok(None);
+    }
+    if let Some((head, args)) = subscript(text) {
+        return match head {
+            "list" | "Sequence" | "MutableSequence" | "Iterable" => {
+                as_sequence(py, value, &args, module, Container::List)
+            }
+            "tuple" => as_sequence(py, value, &args, module, Container::Tuple),
+            "set" | "MutableSet" | "AbstractSet" => {
+                as_sequence(py, value, &args, module, Container::Set)
+            }
+            "frozenset" => as_sequence(py, value, &args, module, Container::Frozen),
+            "dict" | "Mapping" | "MutableMapping" => as_mapping(py, value, &args, module),
+            // A literal pinned to one member of an enumeration is still that
+            // enumeration's member, and reads back as one.
+            "Literal" => match args.first().and_then(|first| first.split_once('.')) {
+                Some((owner, _)) => as_annotated(py, value, owner, module),
+                None => Ok(None),
+            },
+            _ => Ok(None),
+        };
+    }
+    if text == "datetime" {
+        let Ok(iso) = value.extract::<String>() else {
+            return Ok(None);
+        };
+        let moment = crate::compat::parse_datetime(&iso)
+            .map_err(pyo3::exceptions::PyValueError::new_err)?;
+        return Ok(Some(crate::compat::datetime_to_py(py, moment)?));
+    }
+    if MODELS.iter().any(|spec| spec.name == text) {
+        if value.cast::<PyDict>().is_err() {
+            return Ok(None);
+        }
+        return Ok(Some(as_declared(py, value.clone().unbind(), text)?));
+    }
+    if ENUMS.iter().any(|spec| spec.name == text) {
+        let Ok(member) = value.extract::<String>() else {
+            return Ok(None);
+        };
+        return Ok(Some(enumeration(py, text, module)?.call1((member,))?.unbind()));
+    }
+    Ok(None)
+}
+
+/// The container a sequence annotation names.
+enum Container {
+    List,
+    Tuple,
+    Set,
+    Frozen,
+}
+
+fn as_sequence(
+    py: Python<'_>,
+    value: &Bound<'_, PyAny>,
+    args: &[&str],
+    module: &str,
+    container: Container,
+) -> PyResult<Option<Py<PyAny>>> {
+    let Ok(items) = value.cast::<PyList>() else {
+        return Ok(None);
+    };
+    // `tuple[X, ...]` holds any number of one type; `tuple[A, B]` holds one of
+    // each, in the order it names them.
+    let repeated = args.len() != 2 || args.get(1).map(|a| a.trim()) == Some("...");
+    let mut read: Vec<Py<PyAny>> = Vec::with_capacity(items.len());
+    let mut changed = false;
+    for (index, item) in items.iter().enumerate() {
+        let annotation = match repeated {
+            true => args.first().copied(),
+            false => args.get(index).copied(),
+        };
+        match annotation.and_then(|a| as_annotated(py, &item, a, module).transpose()) {
+            Some(read_item) => {
+                read.push(read_item?);
+                changed = true;
+            }
+            None => read.push(item.unbind()),
+        }
+    }
+    Ok(match container {
+        Container::List if !changed => None,
+        Container::List => Some(PyList::new(py, read)?.into_any().unbind()),
+        Container::Tuple => Some(PyTuple::new(py, read)?.into_any().unbind()),
+        Container::Set => Some(PySet::new(py, read)?.into_any().unbind()),
+        Container::Frozen => Some(PyFrozenSet::new(py, read)?.into_any().unbind()),
+    })
+}
+
+fn as_mapping(
+    py: Python<'_>,
+    value: &Bound<'_, PyAny>,
+    args: &[&str],
+    module: &str,
+) -> PyResult<Option<Py<PyAny>>> {
+    let Ok(entries) = value.cast::<PyDict>() else {
+        return Ok(None);
+    };
+    let Some(annotation) = args.get(1) else {
+        return Ok(None);
+    };
+    let mut changed = false;
+    let out = PyDict::new(py);
+    for (key, item) in entries.iter() {
+        match as_annotated(py, &item, annotation, module)? {
+            Some(read) => {
+                out.set_item(&key, read)?;
+                changed = true;
+            }
+            None => out.set_item(&key, &item)?,
+        }
+    }
+    Ok(match changed {
+        true => Some(out.into_any().unbind()),
+        false => None,
+    })
+}
+
+/// One enumeration by name, out of the module whose annotation named it.
+///
+/// A name in an annotation means what it meant where it was written, so the
+/// declaring module is asked first; a module that merely uses a name another
+/// contract declares is answered by looking through the contracts.
+fn enumeration<'py>(
+    py: Python<'py>,
+    name: &str,
+    module: &str,
+) -> PyResult<Bound<'py, PyAny>> {
+    if let Ok(imported) = py.import(module)
+        && let Ok(cls) = imported.getattr(name)
+    {
+        return Ok(cls);
+    }
+    for candidate in MODULES.iter() {
+        if let Ok(imported) = py.import(*candidate)
+            && let Ok(cls) = imported.getattr(name)
+        {
+            return Ok(cls);
+        }
+    }
+    Err(pyo3::exceptions::PyKeyError::new_err(name.to_string()))
+}
+
+/// The head of a subscripted annotation and the arguments it subscripts it
+/// with, split where the annotation itself is, not inside a nested subscript.
+fn subscript(text: &str) -> Option<(&str, Vec<&str>)> {
+    let text = text.trim();
+    let open = text.find('[')?;
+    if !text.ends_with(']') {
+        return None;
+    }
+    let head = text[..open].trim();
+    let inner = &text[open + 1..text.len() - 1];
+    Some((head, split_top(inner, ',')))
+}
+
+/// Split on a separator at the outermost level of an annotation.
+fn split_top(text: &str, separator: char) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (index, ch) in text.char_indices() {
+        match ch {
+            '[' | '(' => depth += 1,
+            ']' | ')' => depth = depth.saturating_sub(1),
+            _ if ch == separator && depth == 0 => {
+                parts.push(text[start..index].trim());
+                start = index + ch.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    parts.push(text[start..].trim());
+    parts.retain(|part| !part.is_empty());
+    parts
+}
+
+// ---- printing one, and putting one away ---------------------------------
+
+/// A model written out the way the reference writes one.
+///
+/// Every declared field, in the order it was declared, as the value the field
+/// now holds. A log line carrying a model carries its content on the reference,
+/// and a line reading `<... object at 0x…>` instead has lost the thing it was
+/// written to record.
+pub(crate) fn model_repr(
+    slf: &Bound<'_, PyAny>,
+    name: &str,
+    joiner: &str,
+    titled: bool,
+) -> PyResult<String> {
+    let mut parts: Vec<String> = Vec::new();
+    for (field, _annotation, _module) in declared(name) {
+        let Ok(value) = slf.getattr(field) else {
+            continue;
+        };
+        parts.push(format!("{field}={}", value.repr()?.to_str()?));
+    }
+    let body = parts.join(joiner);
+    Ok(match titled {
+        true => format!("{name}({body})"),
+        false => body,
+    })
+}
+
+/// How a model is put away and read back.
+///
+/// The whole of what the model holds travels, and reading it back is
+/// validating it — so a stamp or an identifier the model minted for itself
+/// comes back as the one that was put away rather than as a fresh one. What
+/// does not travel is the record of which fields a caller supplied: a model
+/// read back reports every field as supplied, because every field is there in
+/// what it was read from.
+pub(crate) fn model_reduce(slf: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let py = slf.py();
+    let payload = slf.call_method0("model_dump")?;
+    let builder = slf.get_type().getattr("model_validate")?;
+    Ok((builder, (payload,)).into_pyobject(py)?.into_any().unbind())
+}
+
 /// Publish the declared fields on a model class.
 ///
 /// A model class answers this without an instance, so it is a second block of
@@ -515,6 +860,36 @@ macro_rules! model_class_schema {
     };
 }
 
+/// Publish the three things a caller does with a model that are not reading a
+/// field off it: print it, log it, and put it away.
+#[macro_export]
+macro_rules! model_class_text {
+    ($pystruct:ident, $pyname:literal) => {
+        #[pyo3::pymethods]
+        impl $pystruct {
+            /// Every field and what it holds, the way the reference writes a
+            /// model out — so a log line carrying one carries its content.
+            fn __repr__(slf: &pyo3::Bound<'_, Self>) -> pyo3::PyResult<String> {
+                $crate::model_meta::model_repr(slf.as_any(), $pyname, ", ", true)
+            }
+
+            /// The same content without the class name in front of it, which
+            /// is what the reference reads as text rather than as a record.
+            fn __str__(slf: &pyo3::Bound<'_, Self>) -> pyo3::PyResult<String> {
+                $crate::model_meta::model_repr(slf.as_any(), $pyname, " ", false)
+            }
+
+            /// Put one away as what a caller supplied, and read it back by
+            /// validating that — so a model survives a queue or a cache.
+            fn __reduce__(
+                slf: &pyo3::Bound<'_, Self>,
+            ) -> pyo3::PyResult<pyo3::Py<pyo3::PyAny>> {
+                $crate::model_meta::model_reduce(slf.as_any())
+            }
+        }
+    };
+}
+
 /// Publish both, which is what a model class carries unless it states its own
 /// schema for a reason.
 #[macro_export]
@@ -522,6 +897,7 @@ macro_rules! model_class_meta {
     ($pystruct:ident, $pyname:literal) => {
         $crate::model_class_fields!($pystruct, $pyname);
         $crate::model_class_schema!($pystruct, $pyname);
+        $crate::model_class_text!($pystruct, $pyname);
     };
 }
 

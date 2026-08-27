@@ -143,6 +143,16 @@ struct PyRetryBudgetState {
 
 #[pymethods]
 impl PyRetryBudgetState {
+    /// Two of these are equal when their content is, the way the reference
+    /// compares a record rather than an address.
+    fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
+        let Ok(own) = other.cast::<Self>() else {
+            return Ok(false);
+        };
+        Ok(crate::compat::dump_value(&self.inner)?
+            == crate::compat::dump_value(&own.borrow().inner)?)
+    }
+
     #[new]
     #[pyo3(signature = (**kwargs))]
     fn new(py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {

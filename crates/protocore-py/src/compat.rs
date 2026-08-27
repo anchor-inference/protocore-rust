@@ -368,6 +368,22 @@ pub fn forbid_unknown_value_keys(py: Python<'_>, title: &str, value: &Value, all
 /// otherwise exhaust the native stack and take the interpreter down with it.
 /// A caller's input is never allowed to do that, so an over-deep value is
 /// refused the way any other invalid input is.
+/// The document a model makes of itself, whatever else it holds.
+///
+/// A dump asked for without naming a form hands back what the fields hold — a
+/// stamp as a `datetime`, a member of an enumeration as that member, a
+/// sequence in the container its declaration names. A reader turning a value
+/// into data wants the document instead, so it asks for that form by name. A
+/// model that does not know the keyword is asked the only way it can be.
+pub fn dumped_document<'py>(obj: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let kwargs = PyDict::new(obj.py());
+    kwargs.set_item("mode", "json")?;
+    match obj.call_method("model_dump", (), Some(&kwargs)) {
+        Ok(dumped) => Ok(dumped),
+        Err(_) => obj.call_method0("model_dump"),
+    }
+}
+
 pub fn py_to_value(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
     py_to_value_at(obj, "$", 0)
 }
@@ -406,6 +422,16 @@ fn py_to_value_at(obj: &Bound<'_, PyAny>, path: &str, depth: usize) -> PyResult<
         }
         return Ok(Value::Array(arr));
     }
+    // A field declared as a set holds one, and a dump of it hands one back, so
+    // the same value goes round again through a validator.
+    if obj.is_instance_of::<pyo3::types::PySet>() || obj.is_instance_of::<pyo3::types::PyFrozenSet>()
+    {
+        let mut arr = Vec::new();
+        for (i, item) in obj.try_iter()?.enumerate() {
+            arr.push(py_to_value_at(&item?, &format!("{path}[{i}]"), depth + 1)?);
+        }
+        return Ok(Value::Array(arr));
+    }
     if let Ok(b) = obj.extract::<bool>() {
         if obj.is_instance_of::<pyo3::types::PyBool>() {
             return Ok(Value::Bool(b));
@@ -416,8 +442,16 @@ fn py_to_value_at(obj: &Bound<'_, PyAny>, path: &str, depth: usize) -> PyResult<
             return Ok(Value::String(s));
         }
     }
+    // A stamp goes back the way it came out: a moment is data as the text that
+    // states it, and a dump in python mode hands back the moment itself.
+    if let Ok(stated) = obj.call_method0("isoformat")
+        && let Ok(iso) = stated.extract::<String>()
+        && let Ok(moment) = parse_datetime(&iso)
+    {
+        return dump_value(&moment);
+    }
     if obj.hasattr("model_dump")? {
-        if let Ok(dumped) = obj.call_method0("model_dump") {
+        if let Ok(dumped) = dumped_document(obj) {
             return py_to_value_at(&dumped, path, depth + 1);
         }
     }
@@ -1170,6 +1204,7 @@ fn unset_only(py: Python<'_>) -> PyResult<&Bound<'_, PyDict>> {
         .get_or_try_init(py, || -> PyResult<Py<PyDict>> {
             let kwargs = PyDict::new(py);
             kwargs.set_item("exclude_unset", true)?;
+            kwargs.set_item("mode", "json")?;
             Ok(kwargs.unbind())
         })?
         .bind(py))
@@ -1799,7 +1834,23 @@ where
     let opts = DumpOptions::parse("model_dump", &DUMP_KEYWORDS, args, kwargs)?;
     let plan = dump_plan(inner, None, given, &opts)?;
     let out = dumped(py, opts.mode.as_deref())?;
-    apply_plan_py(py, out, &plan)
+    as_declared_unless_json::<T>(py, apply_plan_py(py, out, &plan)?, &opts)
+}
+
+/// A dump in python mode hands back what the fields hold; the JSON mode hands
+/// back the document, and a caller reads that byte for byte.
+fn as_declared_unless_json<T: ?Sized>(
+    py: Python<'_>,
+    dumped: Py<PyAny>,
+    opts: &DumpOptions,
+) -> PyResult<Py<PyAny>> {
+    if opts.json_mode() {
+        return Ok(dumped);
+    }
+    match crate::model_meta::model_for::<T>() {
+        Some(model) => crate::model_meta::as_declared(py, dumped, model),
+        None => Ok(dumped),
+    }
 }
 
 /// Answer a `model_dump` call for a model that states its own defaults.
@@ -1820,7 +1871,7 @@ pub fn model_dump_stated<T: Serialize + DeserializeOwned>(
     let opts = DumpOptions::parse("model_dump", &DUMP_KEYWORDS, args, kwargs)?;
     let plan = dump_plan(inner, Some(stated), given, &opts)?;
     let out = json_to_py(py, &dump_value(inner)?)?;
-    apply_plan_py(py, out, &plan)
+    as_declared_unless_json::<T>(py, apply_plan_py(py, out, &plan)?, &opts)
 }
 
 /// Answer a `model_dump_json` call for a model that states its own defaults.

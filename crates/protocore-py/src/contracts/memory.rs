@@ -323,9 +323,7 @@ impl PyScopeRef {
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        crate::compat::model_dump_with(py, &self.inner, &self.given, args, kwargs, |py, mode| {
-            dump_scope_ref(py, &self.inner, matches!(mode, Some("json")))
-        })
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
 
     #[pyo3(signature = (*args, **kwargs))]
@@ -353,17 +351,6 @@ impl PyScopeRef {
             .map(|o| self.inner == o.get().inner)
             .unwrap_or(false))
     }
-}
-
-fn dump_scope_ref(py: Python<'_>, inner: &ScopeRef, json_mode: bool) -> PyResult<Py<PyAny>> {
-    let d = PyDict::new(py);
-    if json_mode {
-        d.set_item("scope", inner.scope.as_str())?;
-    } else {
-        d.set_item("scope", intern_scope(py, inner.scope)?)?;
-    }
-    d.set_item("scope_key", inner.scope_key.as_str())?;
-    Ok(d.unbind().into_any())
 }
 
 #[pyclass(frozen, name = "MemoryRecord", module = "protocore.contracts.memory")]
@@ -526,9 +513,7 @@ impl PyMemoryRecord {
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        crate::compat::model_dump_with(py, &self.inner, &self.given, args, kwargs, |py, mode| {
-            dump_record(py, &self.inner, matches!(mode, Some("json")))
-        })
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
 
     #[pyo3(signature = (*args, **kwargs))]
@@ -645,39 +630,6 @@ fn apply_record_update(
     Ok(())
 }
 
-fn dump_record(py: Python<'_>, inner: &MemoryRecord, json_mode: bool) -> PyResult<Py<PyAny>> {
-    let d = PyDict::new(py);
-    d.set_item("id", inner.id.as_str())?;
-    d.set_item("tenant_id", inner.tenant_id.as_str())?;
-    if json_mode {
-        d.set_item("scope", inner.scope.as_str())?;
-        d.set_item("created_at", inner.created_at.to_rfc3339())?;
-        d.set_item("updated_at", inner.updated_at.to_rfc3339())?;
-        match inner.last_accessed_at {
-            Some(dt) => d.set_item("last_accessed_at", dt.to_rfc3339())?,
-            None => d.set_item("last_accessed_at", py.None())?,
-        }
-    } else {
-        d.set_item("scope", intern_scope(py, inner.scope)?)?;
-        d.set_item("created_at", datetime_to_py(py, inner.created_at)?)?;
-        d.set_item("updated_at", datetime_to_py(py, inner.updated_at)?)?;
-        match inner.last_accessed_at {
-            Some(dt) => d.set_item("last_accessed_at", datetime_to_py(py, dt)?)?,
-            None => d.set_item("last_accessed_at", py.None())?,
-        }
-    }
-    d.set_item("scope_key", inner.scope_key.as_str())?;
-    d.set_item("kind", inner.kind.as_str())?;
-    d.set_item("text", inner.text.as_str())?;
-    d.set_item("metadata", json_to_py(py, &dump_value(&inner.metadata)?)?)?;
-    d.set_item("source_refs", inner.source_refs.clone())?;
-    d.set_item("salience", inner.salience)?;
-    d.set_item("embedding", inner.embedding.clone())?;
-    d.set_item("version", inner.version)?;
-    d.set_item("access_count", inner.access_count)?;
-    Ok(d.unbind().into_any())
-}
-
 fn extract_record(py: Python<'_>, title: &str, v: &Bound<'_, PyAny>) -> PyResult<MemoryRecord> {
     if let Ok(own) = v.cast::<PyMemoryRecord>() {
         return Ok(own.get().inner.clone());
@@ -746,18 +698,7 @@ impl PyMemoryWriteResult {
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        crate::compat::model_dump_with(py, &self.inner, &self.given, args, kwargs, |py, mode| {
-            let json_mode = matches!(mode, Some("json"));
-            let d = PyDict::new(py);
-            d.set_item("record", dump_record(py, &self.inner.record, json_mode)?)?;
-            if json_mode {
-                d.set_item("decision", self.inner.decision.as_str())?;
-            } else {
-                d.set_item("decision", intern_decision(py, self.inner.decision)?)?;
-            }
-            d.set_item("similarity", self.inner.similarity)?;
-            Ok(d.unbind().into_any())
-        })
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
 
     #[pyo3(signature = (*args, **kwargs))]
@@ -832,13 +773,7 @@ impl PyMemoryHit {
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
-        crate::compat::model_dump_with(py, &self.inner, &self.given, args, kwargs, |py, mode| {
-            let json_mode = matches!(mode, Some("json"));
-            let d = PyDict::new(py);
-            d.set_item("record", dump_record(py, &self.inner.record, json_mode)?)?;
-            d.set_item("score", self.inner.score)?;
-            Ok(d.unbind().into_any())
-        })
+        crate::compat::model_dump(py, &self.inner, &self.given, args, kwargs)
     }
 
     #[pyo3(signature = (*args, **kwargs))]

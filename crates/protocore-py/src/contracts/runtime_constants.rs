@@ -118,7 +118,7 @@ pub(crate) fn snapshot_from_py(obj: &Bound<'_, PyAny>) -> PyResult<RuntimeConsta
         return Ok(own.get().inner.clone());
     }
     let value = if obj.hasattr("model_dump")? {
-        py_to_value(&obj.call_method0("model_dump")?)?
+        py_to_value(&crate::compat::dumped_document(obj)?)?
     } else {
         py_to_value(obj)?
     };
@@ -130,6 +130,8 @@ pub(crate) fn snapshot_from_py(obj: &Bound<'_, PyAny>) -> PyResult<RuntimeConsta
 pub(crate) fn wrap_snapshot(py: Python<'_>, inner: RuntimeConstants) -> PyResult<Py<PyAny>> {
     Ok(Py::new(py, PyRuntimeConstants { inner, given: GivenFields::unrecorded() })?.into_any())
 }
+
+crate::model_class_text!(PyRuntimeConstants, "RuntimeConstants");
 
 #[pymethods]
 impl PyRuntimeConstants {
@@ -160,12 +162,19 @@ impl PyRuntimeConstants {
         Ok(Self { inner, given: GivenFields::from_kwargs(kwargs)? })
     }
 
+    /// One field's value, as the type the field declares.
+    ///
+    /// A snapshot is read field by field and a field's declaration is what
+    /// says what comes back, so a setting the reference types as a tuple of
+    /// names comes back as a tuple here too — which is what lets a caller use
+    /// one as a key or hand it on unchanged.
     fn __getattr__(&self, py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
         let dump = dump_value(&self.inner)?;
-        match dump.get(name) {
-            Some(v) => json_to_py(py, v),
-            None => Err(pyo3::exceptions::PyAttributeError::new_err(name.to_string())),
-        }
+        let Some(value) = dump.get(name) else {
+            return Err(pyo3::exceptions::PyAttributeError::new_err(name.to_string()));
+        };
+        let read = json_to_py(py, value)?;
+        crate::model_meta::as_declared_field(py, read, "RuntimeConstants", name)
     }
 
     fn __setattr__(&self, py: Python<'_>, _name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {

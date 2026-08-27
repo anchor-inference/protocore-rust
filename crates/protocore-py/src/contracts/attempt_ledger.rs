@@ -13,7 +13,7 @@ use protocore::contracts::attempt_ledger::{
 use serde_json::Value;
 
 use crate::compat::{
-    GivenFields, datetime_to_py, dump_json, dump_value, json_to_py, load_json, load_value,
+    GivenFields, datetime_to_py, dump_value, json_to_py, load_json, load_value,
     py_to_value, pydantic_validation_error,
 };
 
@@ -243,10 +243,6 @@ macro_rules! ledger_model {
                     .map(|o| self.inner == o.borrow().inner)
                     .unwrap_or(false)
             }
-
-            fn __repr__(&self) -> PyResult<String> {
-                Ok(format!("{}({})", $pyname, dump_json(&self.inner)?))
-            }
         }
 
         $crate::model_class_meta!($pystruct, $pyname);
@@ -397,9 +393,9 @@ impl PyAttemptLedger {
 
     /// The declarations recorded so far, keyed by path.
     ///
-    /// This reads the ledger rather than lending it out: the mapping is a
-    /// view, so a write aimed at it is refused instead of being dropped. Add a
-    /// declaration through `declare`.
+    /// This reads the ledger rather than lending it out: the mapping is the
+    /// field's declared type holding the field's current content, and a write
+    /// into it does not reach the ledger. Add a declaration through `declare`.
     #[getter]
     fn declared_deliverables(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let dict = PyDict::new(py);
@@ -414,14 +410,13 @@ impl PyAttemptLedger {
                 )?,
             )?;
         }
-        let types = py.import("types")?;
-        Ok(types.getattr("MappingProxyType")?.call1((dict,))?.unbind())
+        Ok(dict.unbind().into_any())
     }
 
     /// The attempts recorded so far, in the order they were recorded.
     ///
-    /// A view, for the reason given on `declared_deliverables`; add one
-    /// through `record_attempt`.
+    /// Read rather than lent out, for the reason given on
+    /// `declared_deliverables`; add one through `record_attempt`.
     #[getter]
     fn attempts(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let items: Vec<Py<PyAttemptRecord>> = self
@@ -437,13 +432,13 @@ impl PyAttemptLedger {
                 )
             })
             .collect::<PyResult<_>>()?;
-        Ok(PyTuple::new(py, items)?.unbind().into_any())
+        Ok(PyList::new(py, items)?.unbind().into_any())
     }
 
     /// The verifications recorded so far, in the order they were recorded.
     ///
-    /// A view, for the reason given on `declared_deliverables`; add one
-    /// through `record_verification`.
+    /// Read rather than lent out, for the reason given on
+    /// `declared_deliverables`; add one through `record_verification`.
     #[getter]
     fn verifications(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let items: Vec<Py<PyVerificationRecord>> = self
@@ -459,7 +454,7 @@ impl PyAttemptLedger {
                 )
             })
             .collect::<PyResult<_>>()?;
-        Ok(PyTuple::new(py, items)?.unbind().into_any())
+        Ok(PyList::new(py, items)?.unbind().into_any())
     }
 
     /// Record a declared deliverable.
@@ -643,10 +638,6 @@ impl PyAttemptLedger {
             .cast::<Self>()
             .map(|o| self.inner == o.borrow().inner)
             .unwrap_or(false)
-    }
-
-    fn __repr__(&self) -> PyResult<String> {
-        Ok(format!("AttemptLedger({})", dump_json(&self.inner)?))
     }
 }
 

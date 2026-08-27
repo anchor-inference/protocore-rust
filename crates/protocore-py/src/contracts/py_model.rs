@@ -66,7 +66,8 @@ macro_rules! frozen_py_model {
                         );
                     }
                 )*
-                $crate::compat::json_to_py(py, v)
+                let read = $crate::compat::json_to_py(py, v)?;
+                $crate::model_meta::as_declared_field(py, read, $pyname, name)
             }
 
             #[pyo3(signature = (*args, **kwargs))]

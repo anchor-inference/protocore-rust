@@ -29,7 +29,7 @@ fn opt_origin(py: Python<'_>, obj: Option<Bound<'_, PyAny>>) -> PyResult<Option<
         return Ok(None);
     }
     if obj.hasattr("model_dump")? {
-        if let Ok(dumped) = obj.call_method0("model_dump") {
+        if let Ok(dumped) = crate::compat::dumped_document(&obj) {
             return Ok(Some(
                 load_value(py_to_value(&dumped)?).map_err(|e| ve(py, e))?,
             ));
@@ -49,7 +49,7 @@ fn opt_binding(
         return Ok(None);
     }
     if obj.hasattr("model_dump")? {
-        if let Ok(dumped) = obj.call_method0("model_dump") {
+        if let Ok(dumped) = crate::compat::dumped_document(&obj) {
             let inner: EvidenceProducerBinding =
                 load_value(py_to_value(&dumped)?).map_err(|e| ve(py, e))?;
             inner.validate().map_err(|e| ve(py, e))?;
@@ -127,6 +127,24 @@ impl Clone for PyToolContext {
 
 #[pymethods]
 impl PyToolContext {
+    /// Two of these are equal when their content is, the way the reference
+    /// compares a record rather than an address.
+    fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
+        let Ok(own) = other.cast::<Self>() else {
+            return Ok(false);
+        };
+        Ok(crate::compat::dump_value(&self.inner)? == crate::compat::dump_value(&own.get().inner)?)
+    }
+
+    /// Hash the same content the comparison reads, so an equal one lands
+    /// where its equal does.
+    fn __hash__(&self) -> PyResult<isize> {
+        Ok(crate::compat::dump_json(&self.inner)?
+            .as_bytes()
+            .iter()
+            .fold(0isize, |acc, b| acc.wrapping_mul(31).wrapping_add(*b as isize)))
+    }
+
     #[new]
     #[pyo3(signature = (tenant_id, run_id, session_id, account_id=None, workspace_id=None, evidence_origin=None, evidence_producer_binding=None, evidence_admission_deferred=None, metadata=None, **_kwargs))]
     fn new(

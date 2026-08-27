@@ -331,6 +331,15 @@ fn extract_datetime(v: &Bound<'_, PyAny>) -> PyResult<DateTime<Utc>> {
             })
             .map_err(|e| ve_msg(v.py(), "datetime", &e.to_string()));
     }
+    // A real moment states itself exactly; a number of seconds cannot, so the
+    // text form is read first and the float path is left for a caller that
+    // hands over a bare timestamp.
+    if let Ok(stated) = v.call_method0("isoformat")
+        && let Ok(iso) = stated.extract::<String>()
+        && let Ok(moment) = crate::compat::parse_datetime(&iso)
+    {
+        return Ok(moment);
+    }
     if let Ok(ts) = v.call_method0("timestamp") {
         let ts: f64 = ts.extract()?;
         let secs = ts.trunc() as i64;
@@ -1662,6 +1671,16 @@ struct PyEvent {
 
 #[pymethods]
 impl PyEvent {
+    /// Two events are equal when their content is, the way the reference
+    /// compares a record rather than an address — which is what lets a caller
+    /// recognise the event it already handled.
+    fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
+        let Ok(own) = other.cast::<Self>() else {
+            return Ok(false);
+        };
+        Ok(dump_value(&self.inner)? == dump_value(&own.get().inner)?)
+    }
+
     #[new]
     #[pyo3(signature = (run_id, name, payload=None, id=None, created_at=None, **kwargs))]
     fn new(
@@ -1696,7 +1715,7 @@ impl PyEvent {
             payload,
             created_at: created_at
                 .and_then(|d| load_value(json_from_py(&d).ok()?).ok())
-                .unwrap_or_else(chrono::Utc::now),
+                .unwrap_or_else(protocore::contracts::types::utc_now),
         };
         Message {
             role: MessageRole::Assistant,
@@ -1788,7 +1807,7 @@ pub(crate) fn agent_envelope_from_py(obj: &Bound<'_, PyAny>) -> PyResult<AgentEn
         return Ok(own.get().inner.clone());
     }
     let value = if obj.hasattr("model_dump")? {
-        py_to_value(&obj.call_method0("model_dump")?)?
+        py_to_value(&crate::compat::dumped_document(obj)?)?
     } else {
         py_to_value(obj)?
     };
@@ -3032,7 +3051,7 @@ fn extract_deliverable(obj: &Bound<'_, PyAny>) -> PyResult<DeliverableDeclaratio
             .getattr("declared_at")
             .ok()
             .and_then(|v| extract_datetime(&v).ok())
-            .unwrap_or_else(Utc::now),
+            .unwrap_or_else(protocore::contracts::types::utc_now),
         summary: obj.getattr("summary").ok().and_then(|v| v.extract().ok()),
     })
 }
@@ -3577,7 +3596,7 @@ pub(crate) fn compaction_source_ref_from_py(
         return Ok(own.get().inner.clone());
     }
     let value = if obj.hasattr("model_dump")? {
-        py_to_value(&obj.call_method0("model_dump")?)?
+        py_to_value(&crate::compat::dumped_document(obj)?)?
     } else {
         py_to_value(obj)?
     };

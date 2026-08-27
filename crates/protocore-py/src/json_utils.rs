@@ -385,7 +385,7 @@ impl PyJsonOutputParser {
     }
 
     fn to_json_value(&self, py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<Value> {
-        if let Ok(dumped) = obj.call_method1("model_dump", ()) {
+        if let Ok(dumped) = crate::compat::dumped_document(obj) {
             return from_py(&dumped);
         }
         from_py(obj)

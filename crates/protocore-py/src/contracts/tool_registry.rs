@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyModule, PySet, PyType};
+use pyo3::types::{PyDict, PyFrozenSet, PyModule, PySet, PyType};
 
 use protocore::contracts::tool_registry::{
     policy_admits, ToolVisibilityPolicy, TOOL_VISIBILITY_POLICY_METADATA_KEY,
@@ -85,9 +85,12 @@ impl PyToolVisibilityPolicy {
     fn pinned(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         Ok(PySet::new(py, self.inner.pinned.iter().cloned())?.unbind().into_any())
     }
+    /// The pins nothing can lift, in the container the field declares: a
+    /// frozen set, which is what makes them the ones a caller cannot edit
+    /// away.
     #[getter]
     fn forced_pinned(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        Ok(PySet::new(py, self.inner.forced_pinned.iter().cloned())?
+        Ok(PyFrozenSet::new(py, self.inner.forced_pinned.iter())?
             .unbind()
             .into_any())
     }

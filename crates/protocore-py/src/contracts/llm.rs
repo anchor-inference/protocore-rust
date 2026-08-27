@@ -39,6 +39,24 @@ pub(crate) struct PyLLMResponse {
 
 #[pymethods]
 impl PyLLMResponse {
+    /// Two of these are equal when their content is, the way the reference
+    /// compares a record rather than an address.
+    fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
+        let Ok(own) = other.cast::<Self>() else {
+            return Ok(false);
+        };
+        Ok(crate::compat::dump_value(&self.inner)? == crate::compat::dump_value(&own.get().inner)?)
+    }
+
+    /// Hash the same content the comparison reads, so an equal one lands
+    /// where its equal does.
+    fn __hash__(&self) -> PyResult<isize> {
+        Ok(crate::compat::dump_json(&self.inner)?
+            .as_bytes()
+            .iter()
+            .fold(0isize, |acc, b| acc.wrapping_mul(31).wrapping_add(*b as isize)))
+    }
+
     #[new]
     #[pyo3(signature = (**kwargs))]
     fn new(py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {

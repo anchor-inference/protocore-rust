@@ -134,11 +134,16 @@ from protocore.runtime.token_counting import (
 from protocore.safety import DefaultShellSafetyPolicy, ShellPolicyDecision
 from protocore.tools import tool
 
-__version__ = "2.0.0a3"
-"""The version of THIS distribution.
+__version__ = "2.0.0-alpha.1"
+"""The version the package reports, character for character as the reference
+states it.
 
-The reference's own module-level version and its distribution metadata do not
-agree; this one states what is installed, which is the number a host can act on.
+The reference's module-level version and its distribution metadata do not
+agree, and a host that reads one of them off ``import protocore`` reads this
+one — so this is the string that has to match. What is installed is a separate
+question, asked of the installer: ``importlib.metadata.version`` answers for
+the distribution that supplied the package, and ``packages_distributions()``
+says which distribution that is.
 """
 
 __upstream_commit__ = "c326b1a7ad6eab880a37e98d4d48a8ba9fba52d4"

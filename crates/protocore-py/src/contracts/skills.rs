@@ -22,7 +22,7 @@ fn ve(py: Python<'_>, title: &str, msg: impl ToString) -> PyErr {
 
 fn skill_manifest_from_obj(obj: &Bound<'_, PyAny>) -> PyResult<SkillManifest> {
     if obj.hasattr("model_dump")? {
-        if let Ok(dumped) = obj.call_method0("model_dump") {
+        if let Ok(dumped) = crate::compat::dumped_document(obj) {
             return load_value(py_to_value(&dumped)?).map_err(|e| ve(obj.py(), "SkillManifest", e));
         }
     }
@@ -143,6 +143,25 @@ struct PySkillBundle {
 
 #[pymethods]
 impl PySkillBundle {
+    /// Two of these are equal when their content is, the way the reference
+    /// compares a record rather than an address.
+    fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
+        let Ok(own) = other.cast::<Self>() else {
+            return Ok(false);
+        };
+        Ok(crate::compat::dump_value(&self.inner)?
+            == crate::compat::dump_value(&own.borrow().inner)?)
+    }
+
+    /// Hash the same content the comparison reads, so an equal one lands
+    /// where its equal does.
+    fn __hash__(&self) -> PyResult<isize> {
+        Ok(crate::compat::dump_json(&self.inner)?
+            .as_bytes()
+            .iter()
+            .fold(0isize, |acc, b| acc.wrapping_mul(31).wrapping_add(*b as isize)))
+    }
+
     #[new]
     #[pyo3(signature = (**kwargs))]
     fn new(py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
@@ -211,6 +230,25 @@ struct PySkillUpsertInput {
 
 #[pymethods]
 impl PySkillUpsertInput {
+    /// Two of these are equal when their content is, the way the reference
+    /// compares a record rather than an address.
+    fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
+        let Ok(own) = other.cast::<Self>() else {
+            return Ok(false);
+        };
+        Ok(crate::compat::dump_value(&self.inner)?
+            == crate::compat::dump_value(&own.borrow().inner)?)
+    }
+
+    /// Hash the same content the comparison reads, so an equal one lands
+    /// where its equal does.
+    fn __hash__(&self) -> PyResult<isize> {
+        Ok(crate::compat::dump_json(&self.inner)?
+            .as_bytes()
+            .iter()
+            .fold(0isize, |acc, b| acc.wrapping_mul(31).wrapping_add(*b as isize)))
+    }
+
     #[new]
     #[pyo3(signature = (**kwargs))]
     fn new(py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
@@ -274,6 +312,25 @@ struct PySkillFileRef {
 
 #[pymethods]
 impl PySkillFileRef {
+    /// Two of these are equal when their content is, the way the reference
+    /// compares a record rather than an address.
+    fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
+        let Ok(own) = other.cast::<Self>() else {
+            return Ok(false);
+        };
+        Ok(crate::compat::dump_value(&self.inner)?
+            == crate::compat::dump_value(&own.borrow().inner)?)
+    }
+
+    /// Hash the same content the comparison reads, so an equal one lands
+    /// where its equal does.
+    fn __hash__(&self) -> PyResult<isize> {
+        Ok(crate::compat::dump_json(&self.inner)?
+            .as_bytes()
+            .iter()
+            .fold(0isize, |acc, b| acc.wrapping_mul(31).wrapping_add(*b as isize)))
+    }
+
     #[new]
     #[pyo3(signature = (**kwargs))]
     fn new(py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {

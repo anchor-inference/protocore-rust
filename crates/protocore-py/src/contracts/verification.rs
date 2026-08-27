@@ -474,14 +474,6 @@ macro_rules! vmodel {
                     .fold(0isize, |acc, b| acc.wrapping_mul(31).wrapping_add(*b as isize)))
             }
 
-            fn __repr__(&self) -> PyResult<String> {
-                Ok(format!(
-                    "{}({})",
-                    $pyname,
-                    canonical_encoding(&dump_value(&self.inner)?)
-                ))
-            }
-
             $($($extra)*)?
         }
 

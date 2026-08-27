@@ -120,10 +120,6 @@ macro_rules! memory_input {
                     .map(|o| self.inner == o.get().inner)
                     .unwrap_or(false)
             }
-
-            fn __repr__(&self) -> PyResult<String> {
-                Ok(format!("{}({})", $pyname, dump_json(&self.inner)?))
-            }
         }
     };
 }
@@ -583,11 +579,14 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
 // Every model here answers what it declares and what a document of it looks
 // like, from the declarations generated into `crate::model_catalog`.
 crate::model_class_fields!(PyForgetInput, "ForgetInput");
+crate::model_class_text!(PyForgetInput, "ForgetInput");
 crate::model_class_copy!(PyForgetInput, "ForgetInput", memory::ForgetInput);
 crate::model_class_validate_json!(PyForgetInput, "ForgetInput", memory::ForgetInput);
 crate::model_class_fields!(PyRecallInput, "RecallInput");
+crate::model_class_text!(PyRecallInput, "RecallInput");
 crate::model_class_copy!(PyRecallInput, "RecallInput", memory::RecallInput);
 crate::model_class_validate_json!(PyRecallInput, "RecallInput", memory::RecallInput);
 crate::model_class_fields!(PyRememberInput, "RememberInput");
+crate::model_class_text!(PyRememberInput, "RememberInput");
 crate::model_class_copy!(PyRememberInput, "RememberInput", memory::RememberInput);
 crate::model_class_validate_json!(PyRememberInput, "RememberInput", memory::RememberInput);

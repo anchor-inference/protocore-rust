@@ -1008,7 +1008,7 @@ fn classify_invoke_error(py: Python<'_>, err: PyErr, tool_name: &str) -> InvokeF
         if value.is_instance(&cls).unwrap_or(false) {
             match value
                 .getattr("payload")
-                .and_then(|payload| payload.call_method0("model_dump"))
+                .and_then(|payload| crate::compat::dumped_document(&payload))
             {
                 Ok(dumped) => return InvokeFailure::AskUser(dumped.unbind()),
                 Err(err) => return InvokeFailure::Propagate(err),

@@ -877,8 +877,18 @@ fn dump_unit(py: Python<'_>, inner: &WorkspaceUnit, json_mode: bool) -> PyResult
     let d = PyDict::new(py);
     d.set_item("id", inner.id.as_str())?;
     d.set_item("tenant_id", inner.tenant_id.as_str())?;
+    if json_mode {
+        d.set_item("scope", inner.scope.as_str())?;
+    } else {
+        d.set_item("scope", intern_scope(py, inner.scope)?)?;
+    }
     d.set_item("scope_key", inner.scope_key.as_str())?;
     d.set_item("path", inner.path.as_str())?;
+    if json_mode {
+        d.set_item("lifecycle", inner.lifecycle.as_str())?;
+    } else {
+        d.set_item("lifecycle", intern_lifecycle(py, inner.lifecycle)?)?;
+    }
     d.set_item("size_bytes", inner.size_bytes)?;
     d.set_item("sha256", inner.sha256.as_str())?;
     d.set_item("content_type", inner.content_type.as_str())?;
@@ -887,35 +897,30 @@ fn dump_unit(py: Python<'_>, inner: &WorkspaceUnit, json_mode: bool) -> PyResult
     d.set_item("metadata", json_to_py(py, &dump_value(&inner.metadata)?)?)?;
     d.set_item("source_refs", inner.source_refs.clone())?;
     d.set_item("embedding", inner.embedding.clone())?;
+    // The body is the one field a document cannot carry as it is: bytes travel
+    // as text in JSON and as themselves everywhere else.
+    match (&inner.content, json_mode) {
+        (None, _) => d.set_item("content", py.None())?,
+        (Some(body), true) => d.set_item("content", encode_content_json(body))?,
+        (Some(body), false) => d.set_item("content", PyBytes::new(py, body))?,
+    }
     d.set_item("version", inner.version)?;
-    d.set_item("access_count", inner.access_count)?;
     if json_mode {
-        d.set_item("scope", inner.scope.as_str())?;
-        d.set_item("lifecycle", inner.lifecycle.as_str())?;
         d.set_item("created_at", inner.created_at.to_rfc3339())?;
         d.set_item("updated_at", inner.updated_at.to_rfc3339())?;
         match inner.last_accessed_at {
-            Some(dt) => d.set_item("last_accessed_at", dt.to_rfc3339())?,
+            Some(moment) => d.set_item("last_accessed_at", moment.to_rfc3339())?,
             None => d.set_item("last_accessed_at", py.None())?,
         }
-        match &inner.content {
-            None => d.set_item("content", py.None())?,
-            Some(b) => d.set_item("content", encode_content_json(b))?,
-        }
     } else {
-        d.set_item("scope", intern_scope(py, inner.scope)?)?;
-        d.set_item("lifecycle", intern_lifecycle(py, inner.lifecycle)?)?;
         d.set_item("created_at", datetime_to_py(py, inner.created_at)?)?;
         d.set_item("updated_at", datetime_to_py(py, inner.updated_at)?)?;
         match inner.last_accessed_at {
-            Some(dt) => d.set_item("last_accessed_at", datetime_to_py(py, dt)?)?,
+            Some(moment) => d.set_item("last_accessed_at", datetime_to_py(py, moment)?)?,
             None => d.set_item("last_accessed_at", py.None())?,
         }
-        match &inner.content {
-            None => d.set_item("content", py.None())?,
-            Some(b) => d.set_item("content", PyBytes::new(py, b))?,
-        }
     }
+    d.set_item("access_count", inner.access_count)?;
     Ok(d.unbind().into_any())
 }
 
