@@ -5,12 +5,13 @@
 
 Exported so far: token counting, budget derivation, wire-format placeholders,
 the chain parser, tool retrieval, the loop state machine, the context bundle
-with two-tier compaction, the per-turn streaming envelope, and the tool
-surface — the catalogue, the permission pipeline, the precondition graph and
-the dispatcher.
+with two-tier compaction, the per-turn streaming envelope, the tool surface —
+the catalogue, the permission pipeline, the precondition graph and the
+dispatcher — and the per-conversation engine with the records it holds.
 """
 from __future__ import annotations
 
+from protocore.runtime.candidate_delivery import CandidateDeliveryGate
 from protocore.runtime.context import (
     CompactionAttempt,
     CompactionExhaustedError,
@@ -29,6 +30,7 @@ from protocore.runtime.loop_state import (
     assert_transition,
     is_terminal,
 )
+from protocore.runtime.query_engine import QueryEngine, QueryEngineConfig
 from protocore.runtime.tool_dispatch import (
     DispatchErrorKind,
     DispatchOutcome,
@@ -45,8 +47,10 @@ from protocore.runtime.tool_permission import (
     WorkspacePathPolicy,
 )
 from protocore.runtime.tool_registry import ToolRegistry
+from protocore.runtime.usage import TokenUsage
 
 __all__ = [
+    "CandidateDeliveryGate",
     "CompactionAttempt",
     "CompactionExhaustedError",
     "CompactionState",
@@ -60,10 +64,13 @@ __all__ = [
     "InvalidStateTransitionError",
     "LoopState",
     "PermissionStage",
+    "QueryEngine",
+    "QueryEngineConfig",
     "ShellSafetyPolicyAdapter",
     "Tier1Result",
     "Tier2Result",
     "TokenBudgets",
+    "TokenUsage",
     "ToolDispatcher",
     "ToolPermissionDecision",
     "ToolPermissionGate",
