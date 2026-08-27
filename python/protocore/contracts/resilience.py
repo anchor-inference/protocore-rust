@@ -97,11 +97,17 @@ class ResilienceError(Exception):
 
 
 class ToolTransportError(ResilienceError):
-    """Neutral transport failure."""
+    """A tool/VM transport call failed, structurally or transiently.
+
+    ``retry_after_seconds`` carries an optional server-stated reset window in
+    seconds from now. An adapter that learned when a rate limit reopens sets it
+    here, so the policy can prefer that over a generic jittered backoff for the
+    rate-limited class. ``None`` when no reset is known.
+    """
 
     def __init__(
         self,
-        message: str = "transport error",
+        message: str = "tool transport error",
         *,
         retry_after_seconds: float | None = None,
     ) -> None:
@@ -114,7 +120,12 @@ class ToolTransportTimeout(ToolTransportError):
 
 
 class ToolTransportRetryBudgetExhausted(ToolTransportError):
-    """The failure-rate retry budget for this host suppressed a retry."""
+    """The failure-rate retry budget for this host suppressed a retry.
+
+    The structured give-up raised when the per-host budget runs dry. It carries
+    ``finalization_recommended`` so the loop finalises on best evidence rather
+    than choosing one more read against a host that is already failing.
+    """
 
     finalization_recommended: bool = True
 
@@ -124,9 +135,8 @@ class ToolTransportRetryBudgetExhausted(ToolTransportError):
         *,
         host_key: str = "",
         method_class: str = "",
-        retry_after_seconds: float | None = None,
     ) -> None:
-        super().__init__(message, retry_after_seconds=retry_after_seconds)
+        super().__init__(message)
         self.host_key = host_key
         self.method_class = method_class
 

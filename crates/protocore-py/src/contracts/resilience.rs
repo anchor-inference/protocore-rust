@@ -9,6 +9,8 @@ use protocore::contracts::resilience::{
     ResilienceAction, ResilienceDecision, ResilienceErrorClass, RetryBudgetState, TransportCallSpec,
 };
 
+use serde_json::Value;
+
 use crate::compat::{
     dump_json, dump_value, frozen_error, json_to_py, kwargs_to_value, load_json, load_value,
     py_to_value, pydantic_validation_error,
@@ -227,6 +229,35 @@ impl PyRetryBudgetState {
     fn model_dump_json(&self) -> PyResult<String> {
         dump_json(&self.inner)
     }
+
+    /// An independent bucket carrying the same counts.
+    ///
+    /// This one is not frozen — a bucket is spent and refilled in place — so a
+    /// caller that wants to look at it without racing the loop that owns it
+    /// takes a copy first.
+    #[pyo3(signature = (*, update=None, deep=false))]
+    fn model_copy(
+        &self,
+        py: Python<'_>,
+        update: Option<&Bound<'_, PyDict>>,
+        deep: bool,
+    ) -> PyResult<Py<Self>> {
+        let _ = deep;
+        let mut inner = self.inner.clone();
+        if let Some(update) = update {
+            let mut value = dump_value(&inner)?;
+            if let (Value::Object(base), Value::Object(over)) =
+                (&mut value, py_to_value(update.as_any())?)
+            {
+                for (key, held) in over {
+                    base.insert(key, held);
+                }
+            }
+            inner = load_value(value).map_err(|e| ve(py, "RetryBudgetState", e))?;
+        }
+        Ok(Py::new(py, Self { inner })?)
+    }
+
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
         if let Ok(own) = obj.cast::<Self>() {
@@ -239,6 +270,14 @@ impl PyRetryBudgetState {
             .map_err(|e| ve(cls.py(), "RetryBudgetState", e))?;
         Ok(Py::new(cls.py(), Self { inner })?)
     }
+}
+
+/// Hand a decision back as the class this module publishes.
+pub(crate) fn wrap_decision(
+    py: Python<'_>,
+    inner: ResilienceDecision,
+) -> PyResult<Py<PyAny>> {
+    Ok(Py::new(py, PyResilienceDecision { inner })?.into_any())
 }
 
 #[pyclass(name = "TransportCallSpec", module = "protocore.contracts.resilience")]

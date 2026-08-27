@@ -32,6 +32,7 @@ pub mod prompt_caching;
 pub mod query;
 pub mod query_engine;
 pub mod read_dedup_cache;
+pub mod resilience;
 pub mod result_eviction;
 pub mod rules_activation;
 pub mod run_tool_preconditions;
@@ -89,6 +90,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     query::register(&m)?;
     query_engine::register(&m)?;
     read_dedup_cache::register(&m)?;
+    resilience::register(&m)?;
     result_eviction::register(&m)?;
     rules_activation::register(&m)?;
     run_tool_preconditions::register(&m)?;
