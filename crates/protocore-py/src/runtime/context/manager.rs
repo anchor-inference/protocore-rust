@@ -158,12 +158,26 @@ fn estimate_history_tokens_py(history: Bound<'_, PyAny>, rc: Bound<'_, PyAny>) -
 pub(crate) struct PyContextManager {
     inner: Mutex<ContextManager>,
     blob_store: Py<PyAny>,
-    compaction_llm: Py<PyAny>,
+    compaction_llm: Mutex<Py<PyAny>>,
 }
 
 impl PyContextManager {
     fn snapshot(&self) -> ContextManager {
         self.inner.lock().expect("context manager").clone()
+    }
+
+    /// The provider a compaction pass summarises through.
+    ///
+    /// Held behind a lock rather than bound once, because a caller replaces it
+    /// — a test swapping in a provider that fails is how the recovery path is
+    /// exercised at all, and the reference lets it write the attribute.
+    fn compaction_llm(&self) -> Py<PyAny> {
+        Python::attach(|py| {
+            self.compaction_llm
+                .lock()
+                .expect("compaction provider")
+                .clone_ref(py)
+        })
     }
 
     /// Take the collaborators a compaction pass needs.
@@ -182,11 +196,12 @@ impl PyContextManager {
             shared.clone(),
             raised.clone(),
         );
-        let provider = if self.compaction_llm.bind(py).is_none() {
+        let compaction_llm = self.compaction_llm();
+        let provider = if compaction_llm.bind(py).is_none() {
             None
         } else {
             Some(PyLLMProvider::new(
-                self.compaction_llm.clone_ref(py),
+                compaction_llm.clone_ref(py),
                 shared.clone(),
                 raised.clone(),
             ))
@@ -204,8 +219,20 @@ impl PyContextManager {
         Ok(Self {
             inner: Mutex::new(ContextManager::new(snapshot)),
             blob_store,
-            compaction_llm,
+            compaction_llm: Mutex::new(compaction_llm),
         })
+    }
+
+    /// The provider a compaction pass summarises through.
+    #[getter(_compaction_llm)]
+    fn get_compaction_llm(&self, py: Python<'_>) -> Py<PyAny> {
+        let _ = py;
+        self.compaction_llm()
+    }
+
+    #[setter(_compaction_llm)]
+    fn put_compaction_llm(&self, value: Py<PyAny>) {
+        *self.compaction_llm.lock().expect("compaction provider") = value;
     }
 
     #[getter]

@@ -130,6 +130,57 @@ impl InMemoryLLMProvider {
         self.state.lock().expect("provider state").calls.clone()
     }
 
+    /// Enqueue a stream of events to emit verbatim on the next call.
+    ///
+    /// The reference keeps this queue as a plain attribute a test appends to,
+    /// so a caller reaching for it by name is reaching for the same thing the
+    /// scripting helpers write into.
+    pub fn push_scripted_stream(&self, events: Vec<LLMStreamEvent>) {
+        self.state
+            .lock()
+            .expect("provider state")
+            .scripted_streams
+            .push_back(events);
+    }
+
+    /// How many scripted streams are still waiting to be emitted.
+    pub fn scripted_stream_count(&self) -> usize {
+        self.state
+            .lock()
+            .expect("provider state")
+            .scripted_streams
+            .len()
+    }
+
+    /// The scripted streams still waiting, in the order they will be emitted.
+    pub fn scripted_streams(&self) -> Vec<Vec<LLMStreamEvent>> {
+        self.state
+            .lock()
+            .expect("provider state")
+            .scripted_streams
+            .iter()
+            .cloned()
+            .collect()
+    }
+
+    /// Drop every scripted stream still waiting.
+    pub fn clear_scripted_streams(&self) {
+        self.state
+            .lock()
+            .expect("provider state")
+            .scripted_streams
+            .clear();
+    }
+
+    /// Take the next scripted stream, if there is one.
+    pub fn pop_scripted_stream(&self) -> Option<Vec<LLMStreamEvent>> {
+        self.state
+            .lock()
+            .expect("provider state")
+            .scripted_streams
+            .pop_front()
+    }
+
     pub fn call_count(&self) -> usize {
         self.state.lock().expect("provider state").calls.len()
     }

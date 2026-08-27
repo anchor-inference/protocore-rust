@@ -213,6 +213,75 @@ impl PyInMemoryLLMProvider {
     }
 }
 
+/// The queue of scripted streams, as the thing a test appends to.
+///
+/// The reference keeps this as a plain attribute holding a deque, and a test
+/// reaches for it by name and appends the stream it built. Handing back a
+/// proxy rather than a copy is what keeps that working: an append here lands
+/// in the provider that will emit it.
+#[pyclass(
+    frozen,
+    name = "_ScriptedStreams",
+    module = "protocore.tests_support.adapters"
+)]
+pub(crate) struct PyScriptedStreams {
+    provider: Py<PyInMemoryLLMProvider>,
+}
+
+#[pymethods]
+impl PyScriptedStreams {
+    /// Enqueue one stream of events to emit verbatim on the next call.
+    fn append(&self, py: Python<'_>, stream: Bound<'_, PyAny>) -> PyResult<()> {
+        let mut events: Vec<protocore::contracts::llm::LLMStreamEvent> = Vec::new();
+        for item in stream.try_iter()? {
+            events.push(crate::compat::read_model(&item?, "LLMStreamEvent")?);
+        }
+        self.provider.bind(py).get().inner.push_scripted_stream(events);
+        Ok(())
+    }
+
+    fn __len__(&self, py: Python<'_>) -> usize {
+        self.provider.bind(py).get().inner.scripted_stream_count()
+    }
+
+    fn __bool__(&self, py: Python<'_>) -> bool {
+        self.__len__(py) > 0
+    }
+
+    fn clear(&self, py: Python<'_>) {
+        self.provider.bind(py).get().inner.clear_scripted_streams();
+    }
+
+    fn popleft(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let Some(events) = self.provider.bind(py).get().inner.pop_scripted_stream() else {
+            return Err(pyo3::exceptions::PyIndexError::new_err(
+                "pop from an empty deque",
+            ));
+        };
+        let out = pyo3::types::PyList::empty(py);
+        for event in events {
+            out.append(stream_event_to_py(py, event)?)?;
+        }
+        Ok(out.into_any().unbind())
+    }
+
+    fn __iter__(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let out = pyo3::types::PyList::empty(py);
+        for events in self.provider.bind(py).get().inner.scripted_streams() {
+            let stream = pyo3::types::PyList::empty(py);
+            for event in events {
+                stream.append(stream_event_to_py(py, event)?)?;
+            }
+            out.append(stream)?;
+        }
+        Ok(out.into_any().call_method0("__iter__")?.unbind())
+    }
+
+    fn __repr__(&self, py: Python<'_>) -> String {
+        format!("_ScriptedStreams({})", self.__len__(py))
+    }
+}
+
 #[pymethods]
 impl PyInMemoryLLMProvider {
     #[new]
@@ -221,6 +290,17 @@ impl PyInMemoryLLMProvider {
             inner: InMemoryLLMProvider::new(),
             seen: Mutex::new(Vec::new()),
         }
+    }
+
+    /// The queue of scripted streams a test appends to.
+    #[getter(_scripted_streams)]
+    fn scripted_streams_attr(slf: Bound<'_, Self>) -> PyResult<Py<PyScriptedStreams>> {
+        Py::new(
+            slf.py(),
+            PyScriptedStreams {
+                provider: slf.clone().unbind(),
+            },
+        )
     }
 
     /// A read-only view of every request received, for assertions.
@@ -342,6 +422,7 @@ impl PyInMemoryLLMProvider {
 /// scripts one verdict at a time; anything unscripted allows.
 #[pyclass(
     frozen,
+    dict,
     subclass,
     name = "InMemoryHookManager",
     module = "protocore.tests_support.adapters"
@@ -1268,6 +1349,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyInMemoryEventStream>()?;
     m.add_class::<PyInMemoryHookManager>()?;
     m.add_class::<PyInMemoryLLMProvider>()?;
+    m.add_class::<PyScriptedStreams>()?;
     m.add_class::<PyInMemoryRunStore>()?;
     m.add_class::<PyInMemorySearchIndex>()?;
     m.add_class::<PyInMemorySessionStore>()?;
