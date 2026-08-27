@@ -15,6 +15,7 @@ pub mod deadline_clock;
 pub mod events;
 pub mod execution_profile;
 pub mod finalization_contract;
+pub mod finalization_gate;
 pub mod intent;
 pub mod lanes;
 pub mod live_control;
@@ -69,6 +70,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     events::register(&m)?;
     execution_profile::register(&m)?;
     finalization_contract::register(&m)?;
+    finalization_gate::register(&m)?;
     intent::register(&m)?;
     lanes::register(&m)?;
     live_control::register(&m)?;

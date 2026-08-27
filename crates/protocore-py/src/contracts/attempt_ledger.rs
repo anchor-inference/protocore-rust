@@ -321,6 +321,25 @@ fn declaration_list(
     Ok(PyList::new(py, items)?.unbind().into_any())
 }
 
+/// Read a declaration off whatever the caller passed.
+///
+/// The native class itself, or anything that validates into one — a host that
+/// keeps its own record still reaches every reader here.
+pub(crate) fn read_declaration(
+    py: Python<'_>,
+    obj: &Bound<'_, PyAny>,
+) -> PyResult<DeliverableDeclaration> {
+    declaration_of(py, obj)
+}
+
+/// Hand a verification back as the class this module publishes.
+pub(crate) fn wrap_verification(
+    py: Python<'_>,
+    inner: VerificationRecord,
+) -> PyResult<Py<PyAny>> {
+    Ok(Py::new(py, PyVerificationRecord { inner })?.into_any())
+}
+
 /// Hand a list of declarations back as the class this module publishes.
 ///
 /// A caller that reads a declaration out of a parsed contract gets the very
