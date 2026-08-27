@@ -406,6 +406,114 @@ fn triggered_command_names_py(py: Python<'_>, text: &str) -> PyResult<Py<PyAny>>
         .unbind())
 }
 
+/// Whether THIS run has already produced a substantive visible answer.
+#[pyfunction]
+#[pyo3(name = "_run_has_final_answer_from")]
+fn run_has_final_answer_py(history: Bound<'_, PyAny>) -> PyResult<bool> {
+    let read = messages_from_py(&history)?;
+    Ok(loop_decisions::run_has_final_answer(
+        read.iter().filter(|m| loop_decisions::is_this_run_model_turn(m)),
+    ))
+}
+
+/// Whether the run already has substantive prose AFTER its latest real work.
+#[pyfunction]
+#[pyo3(name = "_has_visible_assistant_prose_after_work_from")]
+fn has_visible_assistant_prose_after_work_py(
+    history: Bound<'_, PyAny>,
+    terminal_tool: &str,
+    min_chars: i64,
+) -> PyResult<bool> {
+    let read = messages_from_py(&history)?;
+    Ok(loop_decisions::has_visible_assistant_prose_after_work(
+        &read,
+        terminal_tool,
+        min_chars,
+    ))
+}
+
+/// The visible prose this run delivered as its answer, joined.
+#[pyfunction]
+#[pyo3(name = "_visible_answer_after_work_from")]
+fn visible_answer_after_work_py(
+    history: Bound<'_, PyAny>,
+    terminal_tool: &str,
+) -> PyResult<String> {
+    let read = messages_from_py(&history)?;
+    Ok(loop_decisions::visible_answer_after_work(&read, terminal_tool))
+}
+
+/// The tool whose call carries `tool_call_id`.
+#[pyfunction]
+#[pyo3(name = "_tool_name_for_call_id_from")]
+fn tool_name_for_call_id_py(
+    history: Bound<'_, PyAny>,
+    tool_call_id: &str,
+) -> PyResult<Option<String>> {
+    let read = messages_from_py(&history)?;
+    Ok(loop_decisions::tool_name_for_call_id(&read, tool_call_id))
+}
+
+/// Whether the transcript already carries a result for this call.
+#[pyfunction]
+#[pyo3(name = "_history_has_tool_result_from")]
+fn history_has_tool_result_py(history: Bound<'_, PyAny>, tool_call_id: &str) -> PyResult<bool> {
+    let read = messages_from_py(&history)?;
+    Ok(loop_decisions::history_has_tool_result(&read, tool_call_id))
+}
+
+/// Whether THIS run has a successful terminal tool result.
+#[pyfunction]
+#[pyo3(name = "_history_has_terminal_tool_result_from")]
+#[pyo3(signature = (history, expected_terminal=None))]
+fn history_has_terminal_tool_result_py(
+    history: Bound<'_, PyAny>,
+    expected_terminal: Option<String>,
+) -> PyResult<bool> {
+    let read = messages_from_py(&history)?;
+    Ok(loop_decisions::history_has_terminal_tool_result(
+        &read,
+        expected_terminal.as_deref(),
+    ))
+}
+
+/// Whether the result just appended for this call is a terminal one.
+#[pyfunction]
+#[pyo3(name = "_history_tool_result_is_terminal_from")]
+#[pyo3(signature = (history, tool_call_id, expected_terminal=None))]
+fn history_tool_result_is_terminal_py(
+    history: Bound<'_, PyAny>,
+    tool_call_id: &str,
+    expected_terminal: Option<String>,
+) -> PyResult<bool> {
+    let read = messages_from_py(&history)?;
+    Ok(loop_decisions::history_tool_result_is_terminal(
+        &read,
+        tool_call_id,
+        expected_terminal.as_deref(),
+    ))
+}
+
+/// What the model reads when the wind-down refuses a non-terminal call.
+#[pyfunction]
+#[pyo3(name = "_terminal_only_error_message_from")]
+#[pyo3(signature = (terminal_tool, blocked_tool_name))]
+fn terminal_only_error_message_py(
+    terminal_tool: Option<String>,
+    blocked_tool_name: &str,
+) -> String {
+    loop_decisions::terminal_only_error_message(terminal_tool.as_deref(), blocked_tool_name)
+}
+
+/// How many references an un-submitted terminal call cites.
+#[pyfunction]
+#[pyo3(name = "_count_terminal_answer_cited_refs")]
+fn count_terminal_answer_cited_refs_py(tool_call: Bound<'_, PyAny>) -> PyResult<i64> {
+    Ok(loop_decisions::count_terminal_answer_cited_refs(
+        &arguments_of(&tool_call)?,
+    ))
+}
+
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(parent, "query", "protocore._native.runtime.query")?;
     m.add("INTERNAL_ERROR_KIND", loop_decisions::INTERNAL_ERROR_KIND)?;
@@ -465,5 +573,22 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(normalize_outbound_system_messages_py, &m)?)?;
     m.add_function(wrap_pyfunction!(synthesize_missing_tool_results_py, &m)?)?;
     m.add_function(wrap_pyfunction!(triggered_command_names_py, &m)?)?;
+    m.add_function(wrap_pyfunction!(run_has_final_answer_py, &m)?)?;
+    m.add_function(wrap_pyfunction!(has_visible_assistant_prose_after_work_py, &m)?)?;
+    m.add_function(wrap_pyfunction!(visible_answer_after_work_py, &m)?)?;
+    m.add_function(wrap_pyfunction!(tool_name_for_call_id_py, &m)?)?;
+    m.add_function(wrap_pyfunction!(history_has_tool_result_py, &m)?)?;
+    m.add_function(wrap_pyfunction!(history_has_terminal_tool_result_py, &m)?)?;
+    m.add_function(wrap_pyfunction!(history_tool_result_is_terminal_py, &m)?)?;
+    m.add_function(wrap_pyfunction!(terminal_only_error_message_py, &m)?)?;
+    m.add_function(wrap_pyfunction!(count_terminal_answer_cited_refs_py, &m)?)?;
+    m.add(
+        "_TERMINAL_ANSWER_REFS_KEY",
+        loop_decisions::TERMINAL_ANSWER_REFS_KEY,
+    )?;
+    m.add(
+        "_TERMINAL_ANSWER_REFS_LEGACY_ALIAS",
+        loop_decisions::TERMINAL_ANSWER_REFS_LEGACY_ALIAS,
+    )?;
     Ok(())
 }

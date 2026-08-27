@@ -29,7 +29,9 @@ use crate::contracts::llm::ProviderDeltaKind;
 use crate::contracts::runtime_constants::RuntimeConstants;
 use crate::contracts::tool_chunking::{CHUNKABLE_CONTENT_FIELD, is_chunkable_content_mutation};
 use crate::contracts::types::{
-    BlockVisibility, ContentBlock, Message, MessageRole, TERMINAL_TOOL_METADATA_KEY, utc_now,
+    BlockVisibility, ContentBlock, Message, MessageRole,
+    PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY, SESSION_HISTORY_SEED_METADATA_KEY,
+    SYNTHETIC_RECOVERY_METADATA_KEY, TERMINAL_TOOL_METADATA_KEY, utc_now,
 };
 use crate::runtime::answer_narration::leading_narration_span;
 use crate::runtime::tool_dispatch::{
@@ -901,6 +903,309 @@ pub fn triggered_command_names(text: &str) -> Vec<String> {
         .collect()
 }
 
+// ---------------------------------------------------------------------------
+// which turns belong to this run
+// ---------------------------------------------------------------------------
+
+/// Whether this message belongs to THIS run.
+///
+/// The transcript also holds prior-run turns the host seeded into it: earlier
+/// runs of the same session, prepended verbatim — their prose, their calls and
+/// their results alike. Nothing else distinguishes them, because a message
+/// carries no run id, so the seed tag IS the run boundary.
+///
+/// A question scoped to the run — did this run answer, did it write its
+/// deliverable, did it satisfy this obligation — draws its messages through
+/// here rather than from the whole transcript. The ordering is the point: a
+/// foreign turn is not in the sequence such a helper walks, so it is not
+/// something the helper can reach and then have to rule out. Testing where a
+/// turn came from after the fact fails open on whatever the test forgot;
+/// drawing from a scoped sequence fails closed.
+///
+/// A whole-transcript question does NOT belong here. Wire pairing, prompt
+/// assembly, token accounting and compaction are all about what goes to the
+/// provider, which is the whole of the transcript by definition.
+pub fn is_this_run_message(message: &Message) -> bool {
+    message.metadata.get(SESSION_HISTORY_SEED_METADATA_KEY) != Some(&Value::Bool(true))
+}
+
+/// Whether this turn carries THIS run's model's own words.
+///
+/// Two kinds of assistant turn sit in a transcript that the model did not say
+/// here, and both are indistinguishable from a real answer once their text has
+/// been read out: a turn seeded from an earlier run of the session, and the
+/// runtime's own recovery scaffolding. The run half of the exclusion is
+/// [`is_this_run_message`]; this narrows it to the model's own words rather
+/// than restating it, so exactly one place knows where a run begins.
+pub fn is_this_run_model_turn(message: &Message) -> bool {
+    is_this_run_message(message)
+        && message.role == MessageRole::Assistant
+        && !truthy(message.metadata.get(SYNTHETIC_RECOVERY_METADATA_KEY))
+        && message.metadata.get(PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY) != Some(&Value::Bool(true))
+}
+
+/// Whether a metadata flag reads as set the way the reference reads it.
+fn truthy(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(flag)) => *flag,
+        Some(Value::Number(number)) => number.as_f64().map(|f| f != 0.0).unwrap_or(true),
+        Some(Value::String(text)) => !text.is_empty(),
+        Some(Value::Array(items)) => !items.is_empty(),
+        Some(Value::Object(map)) => !map.is_empty(),
+    }
+}
+
+/// Whether THIS run has already produced a substantive visible answer.
+///
+/// Any assistant text with something in it, among the run's own model turns —
+/// so neither a seeded earlier answer nor the runtime's own placeholder can
+/// make an unanswered run look answered. Distinct from the prose-after-work
+/// question, which additionally requires the prose to follow the latest real
+/// work and to clear a length floor: this asks only whether there is ANY real
+/// visible answer in the run yet.
+pub fn run_has_final_answer<'a>(model_turns: impl Iterator<Item = &'a Message>) -> bool {
+    for message in model_turns {
+        for block in &message.content_blocks {
+            if let ContentBlock::Text { text, .. } = block
+                && !text.trim().is_empty()
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Whether the run already has substantive prose AFTER its latest real work.
+///
+/// A typed-terminal run often looks like a call, its result, the prose answer,
+/// then the terminal gate and its result. In that shape the prose IS the
+/// answer and the terminal payload is only the gate. A run whose visible prose
+/// all came BEFORE the latest real work — or which has no substantive prose at
+/// all — answers false, because that prose was progress narration rather than
+/// the report on it, and the prose gate should fire.
+///
+/// A floor of zero means any non-empty visible prose counts, so at least one
+/// character is always required.
+pub fn has_visible_assistant_prose_after_work(
+    history: &[Message],
+    terminal_tool: &str,
+    min_chars: i64,
+) -> bool {
+    let mut last_work_pos: i64 = -1;
+    let mut latest_prose_pos: i64 = -1;
+    let mut pos: i64 = 0;
+    let floor = std::cmp::max(1, min_chars) as usize;
+    for message in history.iter().filter(|m| is_this_run_message(m)) {
+        let partial =
+            message.metadata.get(PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY) == Some(&Value::Bool(true));
+        for block in &message.content_blocks {
+            if is_non_terminal_tool_activity(block, terminal_tool) {
+                last_work_pos = pos;
+            }
+            if message.role == MessageRole::Assistant
+                && !partial
+                && let ContentBlock::Text { text, .. } = block
+                && text.trim().chars().count() >= floor
+            {
+                latest_prose_pos = pos;
+            }
+            pos += 1;
+        }
+    }
+    latest_prose_pos > last_work_pos
+}
+
+/// The visible prose this run delivered as its answer, joined.
+///
+/// The same window the prose-after-work question uses — every visible
+/// assistant text block after the run's latest real work — read for its
+/// content rather than tested against a floor. Sharing the definition matters:
+/// prose emitted BEFORE the last real work has already been ruled progress
+/// narration, and a second, wider reading of "what the reader got" would let
+/// that narration pay for a reply that says nothing.
+///
+/// The runtime's own synthesised turns are its words rather than delivered
+/// content and are left out, but their tool activity is still work: a
+/// synthetic write moves the window forward like any other.
+pub fn visible_answer_after_work(history: &[Message], terminal_tool: &str) -> String {
+    let mut answer_parts: Vec<String> = Vec::new();
+    for message in history.iter().filter(|m| is_this_run_message(m)) {
+        let scaffolding = truthy(message.metadata.get(SYNTHETIC_RECOVERY_METADATA_KEY));
+        let partial =
+            message.metadata.get(PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY) == Some(&Value::Bool(true));
+        for block in &message.content_blocks {
+            if is_non_terminal_tool_activity(block, terminal_tool) {
+                // Work landed — everything said before it was narration about
+                // work in progress, not the report on it.
+                answer_parts.clear();
+                continue;
+            }
+            if message.role == MessageRole::Assistant
+                && !scaffolding
+                && !partial
+                && let ContentBlock::Text { text, .. } = block
+                && !text.trim().is_empty()
+            {
+                answer_parts.push(text.trim().to_string());
+            }
+        }
+    }
+    answer_parts.join("\n")
+}
+
+/// The tool whose call carries `tool_call_id`, searching from the newest turn.
+pub fn tool_name_for_call_id(history: &[Message], tool_call_id: &str) -> Option<String> {
+    for message in history.iter().rev() {
+        for block in message.content_blocks.iter().rev() {
+            if let ContentBlock::ToolUse {
+                tool_call_id: id,
+                name,
+                ..
+            } = block
+                && id == tool_call_id
+            {
+                return Some(name.clone());
+            }
+        }
+    }
+    None
+}
+
+/// Whether the transcript already carries a result for this call.
+pub fn history_has_tool_result(history: &[Message], tool_call_id: &str) -> bool {
+    history.iter().any(|message| {
+        message.content_blocks.iter().any(|block| {
+            matches!(block, ContentBlock::ToolResult { tool_call_id: id, .. } if id == tool_call_id)
+        })
+    })
+}
+
+/// Whether THIS run has a successful terminal tool result.
+///
+/// A result flagged terminal satisfies every tenant, because a
+/// message-carrying terminal backend sets that flag on success. Where a
+/// terminal tool is declared, the originating call's name must match it too,
+/// so a tenant cannot mistake a foreign tool's flag for its own finalisation:
+/// the run is only answered through the tool it declared.
+///
+/// The scoping to this run is load-bearing rather than tidy. This is the "the
+/// run is already answered" arm of every gate that exists to stop a run ending
+/// unanswered. Read over the whole session transcript it answers true for a
+/// run that has done nothing, because an EARLIER run answered through the
+/// terminal tool and that turn was seeded into this one. Every one of those
+/// gates then declines to fire and the run ends with no answer at all,
+/// silently, in a state that says it completed.
+pub fn history_has_terminal_tool_result(
+    history: &[Message],
+    expected_terminal: Option<&str>,
+) -> bool {
+    for message in history.iter().filter(|m| is_this_run_message(m)).rev() {
+        for block in message.content_blocks.iter().rev() {
+            let ContentBlock::ToolResult {
+                tool_call_id,
+                is_error,
+                metadata,
+                ..
+            } = block
+            else {
+                continue;
+            };
+            if *is_error || metadata.get(TERMINAL_TOOL_METADATA_KEY) != Some(&Value::Bool(true)) {
+                continue;
+            }
+            let Some(expected) = expected_terminal else {
+                return true;
+            };
+            if tool_name_for_call_id(history, tool_call_id).as_deref() == Some(expected) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Whether the result just appended for this call is a terminal one.
+///
+/// Where a terminal tool is declared, a flagged successful result counts only
+/// if the originating call's name matches it — the same guard the run-scoped
+/// question applies, so the two stay consistent and a non-declared tool
+/// returning terminal metadata can never end a run as answered. With no
+/// terminal tool declared, any flagged successful result counts.
+pub fn history_tool_result_is_terminal(
+    history: &[Message],
+    tool_call_id: &str,
+    expected_terminal: Option<&str>,
+) -> bool {
+    for message in history.iter().rev() {
+        for block in message.content_blocks.iter().rev() {
+            let ContentBlock::ToolResult {
+                tool_call_id: id,
+                is_error,
+                metadata,
+                ..
+            } = block
+            else {
+                continue;
+            };
+            if id != tool_call_id {
+                continue;
+            }
+            if *is_error || metadata.get(TERMINAL_TOOL_METADATA_KEY) != Some(&Value::Bool(true)) {
+                return false;
+            }
+            let Some(expected) = expected_terminal else {
+                return true;
+            };
+            return tool_name_for_call_id(history, tool_call_id).as_deref() == Some(expected);
+        }
+    }
+    false
+}
+
+/// What the model reads when the wind-down refuses a non-terminal call.
+///
+/// Names BOTH the blocked tool and the tool it should be calling, so the model
+/// gets an instruction rather than a silent drop. The guard only fires once a
+/// terminal tool resolves, so the name is normally present; the fallback keeps
+/// the sentence well-formed if it is not.
+pub fn terminal_only_error_message(
+    terminal_tool: Option<&str>,
+    blocked_tool_name: &str,
+) -> String {
+    let named = terminal_tool.unwrap_or("the configured terminal tool");
+    format!(
+        "tool '{blocked_tool_name}' execution blocked: [terminal-only mode: deadline reached — call {named} now with your best-evidence answer]"
+    )
+}
+
+/// The canonical slot a terminal answer cites its references in.
+pub const TERMINAL_ANSWER_REFS_KEY: &str = "refs";
+/// The spelling an older caller used for the same slot.
+pub const TERMINAL_ANSWER_REFS_LEGACY_ALIAS: &str = "sources";
+
+/// How many references an un-submitted terminal call cites.
+///
+/// Reads the canonical slot, falling back to the older spelling only when the
+/// canonical one is absent or empty, and counts the entries that are actually
+/// text. Any other shape counts as none. Used for the record only.
+pub fn count_terminal_answer_cited_refs(args: &IndexMap<String, Value>) -> i64 {
+    for key in [TERMINAL_ANSWER_REFS_KEY, TERMINAL_ANSWER_REFS_LEGACY_ALIAS] {
+        let Some(Value::Array(items)) = args.get(key) else {
+            continue;
+        };
+        let count = items
+            .iter()
+            .filter(|item| matches!(item, Value::String(text) if !text.trim().is_empty()))
+            .count() as i64;
+        if count > 0 {
+            return count;
+        }
+    }
+    0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1295,6 +1600,234 @@ mod tests {
         );
         assert!(triggered_command_names("<command-name> leading space</command-name>").is_empty());
         assert!(triggered_command_names("nothing here").is_empty());
+    }
+
+    fn tagged(mut message: Message, key: &str, value: Value) -> Message {
+        message.metadata.insert(key.to_string(), value);
+        message
+    }
+
+    fn prose(text: &str) -> Message {
+        message(MessageRole::Assistant, vec![ContentBlock::text_block(text)])
+    }
+
+    #[test]
+    fn a_seeded_turn_is_not_this_run() {
+        let seeded = tagged(prose("earlier"), SESSION_HISTORY_SEED_METADATA_KEY, Value::Bool(true));
+        assert!(!is_this_run_message(&seeded));
+        assert!(is_this_run_message(&prose("now")));
+    }
+
+    #[test]
+    fn scaffolding_and_a_partial_are_not_the_models_own_words() {
+        assert!(is_this_run_model_turn(&prose("now")));
+        assert!(!is_this_run_model_turn(&tagged(
+            prose("(empty)"),
+            SYNTHETIC_RECOVERY_METADATA_KEY,
+            Value::from("post_tool_empty_nudge")
+        )));
+        assert!(!is_this_run_model_turn(&tagged(
+            prose("half"),
+            PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY,
+            Value::Bool(true)
+        )));
+        assert!(!is_this_run_model_turn(&message(MessageRole::User, vec![])));
+    }
+
+    #[test]
+    fn a_seeded_answer_does_not_answer_this_run() {
+        let history = vec![tagged(
+            prose("the earlier reply"),
+            SESSION_HISTORY_SEED_METADATA_KEY,
+            Value::Bool(true),
+        )];
+        assert!(!run_has_final_answer(
+            history.iter().filter(|m| is_this_run_model_turn(m))
+        ));
+    }
+
+    #[test]
+    fn any_real_visible_prose_answers_the_run() {
+        let history = vec![prose("   "), prose("here it is")];
+        assert!(run_has_final_answer(
+            history.iter().filter(|m| is_this_run_model_turn(m))
+        ));
+    }
+
+    #[test]
+    fn prose_before_the_last_work_is_narration() {
+        let history = vec![
+            prose("working on it"),
+            message(MessageRole::Assistant, vec![call("a")]),
+            message(MessageRole::Tool, vec![result("a", "done")]),
+        ];
+        assert!(!has_visible_assistant_prose_after_work(&history, "Finalize", 0));
+        assert_eq!(visible_answer_after_work(&history, "Finalize"), "");
+    }
+
+    #[test]
+    fn prose_after_the_last_work_is_the_answer() {
+        let history = vec![
+            message(MessageRole::Assistant, vec![call("a")]),
+            message(MessageRole::Tool, vec![result("a", "done")]),
+            prose("here is the report"),
+        ];
+        assert!(has_visible_assistant_prose_after_work(&history, "Finalize", 0));
+        assert_eq!(
+            visible_answer_after_work(&history, "Finalize"),
+            "here is the report"
+        );
+    }
+
+    #[test]
+    fn the_terminal_gate_does_not_move_the_window() {
+        let terminal = ContentBlock::ToolUse {
+            tool_call_id: "f".to_string(),
+            name: "Finalize".to_string(),
+            arguments_json: "{}".to_string(),
+        };
+        let history = vec![prose("the answer"), message(MessageRole::Assistant, vec![terminal])];
+        assert!(has_visible_assistant_prose_after_work(&history, "Finalize", 0));
+        assert_eq!(visible_answer_after_work(&history, "Finalize"), "the answer");
+    }
+
+    #[test]
+    fn a_floor_rules_out_prose_that_says_too_little() {
+        let history = vec![prose("ok")];
+        assert!(has_visible_assistant_prose_after_work(&history, "Finalize", 0));
+        assert!(!has_visible_assistant_prose_after_work(&history, "Finalize", 10));
+    }
+
+    #[test]
+    fn scaffolding_is_not_the_answer_but_its_work_still_counts() {
+        let synthetic = tagged(
+            message(MessageRole::Assistant, vec![call("a")]),
+            SYNTHETIC_RECOVERY_METADATA_KEY,
+            Value::from("longfile_salvage"),
+        );
+        let history = vec![prose("earlier prose"), synthetic];
+        assert_eq!(visible_answer_after_work(&history, "Finalize"), "");
+    }
+
+    #[test]
+    fn the_call_behind_a_result_is_found_from_the_newest_turn() {
+        let history = vec![
+            message(MessageRole::Assistant, vec![call("a")]),
+            message(MessageRole::Tool, vec![result("a", "x")]),
+        ];
+        assert_eq!(tool_name_for_call_id(&history, "a").as_deref(), Some("Read"));
+        assert!(tool_name_for_call_id(&history, "ghost").is_none());
+        assert!(history_has_tool_result(&history, "a"));
+        assert!(!history_has_tool_result(&history, "ghost"));
+    }
+
+    fn terminal_result(id: &str, is_error: bool, flagged: bool) -> ContentBlock {
+        let mut metadata: IndexMap<String, Value> = IndexMap::new();
+        if flagged {
+            metadata.insert(TERMINAL_TOOL_METADATA_KEY.to_string(), Value::Bool(true));
+        }
+        ContentBlock::ToolResult {
+            tool_call_id: id.to_string(),
+            content: "the answer".to_string(),
+            is_error,
+            metadata,
+        }
+    }
+
+    fn terminal_call(id: &str, name: &str) -> ContentBlock {
+        ContentBlock::ToolUse {
+            tool_call_id: id.to_string(),
+            name: name.to_string(),
+            arguments_json: "{}".to_string(),
+        }
+    }
+
+    #[test]
+    fn a_flagged_success_answers_a_tenant_with_no_declared_tool() {
+        let history = vec![
+            message(MessageRole::Assistant, vec![terminal_call("f", "Anything")]),
+            message(MessageRole::Tool, vec![terminal_result("f", false, true)]),
+        ];
+        assert!(history_has_terminal_tool_result(&history, None));
+        assert!(history_tool_result_is_terminal(&history, "f", None));
+    }
+
+    #[test]
+    fn a_declared_tenant_is_only_answered_through_its_own_tool() {
+        let history = vec![
+            message(MessageRole::Assistant, vec![terminal_call("f", "Foreign")]),
+            message(MessageRole::Tool, vec![terminal_result("f", false, true)]),
+        ];
+        assert!(!history_has_terminal_tool_result(&history, Some("Finalize")));
+        assert!(!history_tool_result_is_terminal(&history, "f", Some("Finalize")));
+    }
+
+    #[test]
+    fn a_failed_or_unflagged_result_never_answers() {
+        let failed = vec![
+            message(MessageRole::Assistant, vec![terminal_call("f", "Finalize")]),
+            message(MessageRole::Tool, vec![terminal_result("f", true, true)]),
+        ];
+        assert!(!history_has_terminal_tool_result(&failed, Some("Finalize")));
+        assert!(!history_tool_result_is_terminal(&failed, "f", Some("Finalize")));
+        let unflagged = vec![
+            message(MessageRole::Assistant, vec![terminal_call("f", "Finalize")]),
+            message(MessageRole::Tool, vec![terminal_result("f", false, false)]),
+        ];
+        assert!(!history_has_terminal_tool_result(&unflagged, Some("Finalize")));
+        assert!(!history_tool_result_is_terminal(&unflagged, "f", Some("Finalize")));
+    }
+
+    #[test]
+    fn an_earlier_runs_answer_does_not_disarm_this_one() {
+        let history = vec![
+            tagged(
+                message(MessageRole::Assistant, vec![terminal_call("f", "Finalize")]),
+                SESSION_HISTORY_SEED_METADATA_KEY,
+                Value::Bool(true),
+            ),
+            tagged(
+                message(MessageRole::Tool, vec![terminal_result("f", false, true)]),
+                SESSION_HISTORY_SEED_METADATA_KEY,
+                Value::Bool(true),
+            ),
+        ];
+        assert!(!history_has_terminal_tool_result(&history, Some("Finalize")));
+    }
+
+    #[test]
+    fn the_refusal_names_both_tools() {
+        let refusal = terminal_only_error_message(Some("Finalize"), "Bash");
+        assert!(refusal.contains("'Bash'"));
+        assert!(refusal.contains("call Finalize now"));
+        assert!(terminal_only_error_message(None, "Bash").contains("the configured terminal tool"));
+    }
+
+    #[test]
+    fn the_canonical_slot_is_counted_before_the_older_one() {
+        assert_eq!(
+            count_terminal_answer_cited_refs(&args(vec![
+                ("refs", serde_json::json!(["a", " ", "b"])),
+                ("sources", serde_json::json!(["c", "d", "e"])),
+            ])),
+            2
+        );
+    }
+
+    #[test]
+    fn the_older_slot_answers_when_the_canonical_one_is_empty() {
+        assert_eq!(
+            count_terminal_answer_cited_refs(&args(vec![
+                ("refs", serde_json::json!([])),
+                ("sources", serde_json::json!(["c"])),
+            ])),
+            1
+        );
+        assert_eq!(count_terminal_answer_cited_refs(&args(vec![])), 0);
+        assert_eq!(
+            count_terminal_answer_cited_refs(&args(vec![("refs", Value::from("a"))])),
+            0
+        );
     }
 
     #[test]

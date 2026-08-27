@@ -18,10 +18,7 @@ use serde_json::{Map, Value};
 
 use crate::contracts::runtime_constants::RuntimeConstants;
 use crate::contracts::tool_registry::ToolVisibilityPolicy;
-use crate::contracts::types::{
-    ContentBlock, Message, MessageRole, PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY,
-    SESSION_HISTORY_SEED_METADATA_KEY, SYNTHETIC_RECOVERY_METADATA_KEY, ToolPrecondition,
-};
+use crate::contracts::types::{Message, ToolPrecondition};
 use crate::contracts::verification::{
     CandidateBundle, EvidenceLedger, EvidenceProducerBinding, EvidenceRecord, RunTreeOrigin,
     VerificationDelivery, VerificationLifecycle, VerificationState,
@@ -741,29 +738,19 @@ impl EngineState {
 
     /// The messages that belong to this run, in history order.
     ///
-    /// The conversation also holds prior-run turns the host seeded into it.
-    /// Nothing else distinguishes them — a message carries no run id, so the
-    /// seed tag IS the run boundary. A run-scoped question draws from here so
-    /// a foreign turn is not in the sequence at all, rather than something the
-    /// caller reaches and then has to rule out.
+    /// The run boundary itself is stated once, beside the loop's other
+    /// run-scoped questions; this only walks the conversation through it.
     pub fn this_run_messages(&self) -> impl Iterator<Item = &Message> {
-        self.history.iter().filter(|message| {
-            message.metadata.get(SESSION_HISTORY_SEED_METADATA_KEY) != Some(&Value::Bool(true))
-        })
+        self.history
+            .iter()
+            .filter(|message| crate::runtime::query::is_this_run_message(message))
     }
 
     /// The assistant turns carrying this run's model's own words.
-    ///
-    /// Two kinds of assistant turn are excluded and both are indistinguishable
-    /// from a real answer once the text has been read out of the message: a
-    /// seeded prior-run turn, and the runtime's own recovery scaffolding.
     pub fn this_run_model_turns(&self) -> impl Iterator<Item = &Message> {
-        self.this_run_messages().filter(|message| {
-            message.role == MessageRole::Assistant
-                && !truthy(message.metadata.get(SYNTHETIC_RECOVERY_METADATA_KEY))
-                && message.metadata.get(PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY)
-                    != Some(&Value::Bool(true))
-        })
+        self.history
+            .iter()
+            .filter(|message| crate::runtime::query::is_this_run_model_turn(message))
     }
 
     /// Whether this run has produced a visible assistant answer in prose.
@@ -776,22 +763,11 @@ impl EngineState {
     /// scaffolding, are excluded: an earlier run's fluent reply is the exact
     /// thing that would make an unanswered run look answered.
     ///
-    /// The reference states this rule next to the loop's other run-scoped
-    /// predicates and the engine reaches it through a deferred import. It is
-    /// restated here while that module is untranslated, because the snapshot
-    /// carries the answer on every write; fold it back into one statement of
-    /// the rule once the loop lands.
+    /// The rule itself is stated beside the loop's other run-scoped
+    /// questions; the engine reads it because the snapshot carries the answer
+    /// on every write.
     pub fn run_has_final_answer(&self) -> bool {
-        for message in self.this_run_model_turns() {
-            for block in &message.content_blocks {
-                if let ContentBlock::Text { text, .. } = block {
-                    if !text.trim().is_empty() {
-                        return true;
-                    }
-                }
-            }
-        }
-        false
+        crate::runtime::query::run_has_final_answer(self.this_run_model_turns())
     }
 
     /// Apply the authoritative public delivery boundary to one turn event.
