@@ -21,12 +21,14 @@ use protocore::contracts::llm::{ProviderDelta, ProviderDeltaKind};
 use protocore::contracts::runtime_constants::RuntimeConstants;
 use protocore::contracts::types::{
     BlockVisibility, ContentBlock, Message, MessageRole, SYNTHETIC_RECOVERY_METADATA_KEY,
-    SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR, TERMINAL_TOOL_METADATA_KEY,
+    SYNTHETIC_RECOVERY_POST_TOOL_EMPTY_NUDGE, SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR,
+    SYNTHETIC_RECOVERY_TERMINAL_TOOL_NUDGE, TERMINAL_TOOL_METADATA_KEY,
 };
 use protocore::contracts::types::utc_now;
 use protocore::runtime::events::{EventType, TurnEvent};
 use protocore::runtime::llm::delta_bridge;
 use protocore::runtime::query as loop_decisions;
+use protocore::runtime::query::TERMINAL_TOOL_ANSWER_ARG_NAMES;
 use protocore::contracts::skills::SkillIndexEntry;
 use protocore::runtime::context::{budgets, manager};
 use protocore::runtime::{
@@ -3393,6 +3395,632 @@ fn effective_surface<'py>(
     PyList::new(py, surface.try_iter()?.collect::<PyResult<Vec<_>>>()?)
 }
 
+// ---------------------------------------------------------------------------
+// whether the reader got an answer
+// ---------------------------------------------------------------------------
+
+/// The characters of content THIS run wrote, gathered per target file.
+#[pyfunction]
+#[pyo3(name = "_run_written_content_by_path")]
+fn run_written_content_by_path(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let rc = rc_snapshot(&engine)?;
+    let written = loop_decisions::run_written_content_by_path(
+        &history_messages(&engine)?,
+        &rc.terminal_tool_nudge_file_write_tool_names,
+    );
+    let out = PyDict::new(py);
+    for (path, chars) in written {
+        out.set_item(path, chars)?;
+    }
+    Ok(out.into_any().unbind())
+}
+
+/// The file this run's answer merely points at, and by how much.
+#[pyfunction]
+#[pyo3(name = "_pointer_answer_evidence")]
+fn pointer_answer_evidence(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let terminal = expected_terminal_tool(&engine)?.unwrap_or_default();
+    match loop_decisions::pointer_answer_evidence(
+        &history_messages(&engine)?,
+        &rc_snapshot(&engine)?,
+        &terminal,
+    ) {
+        None => Ok(py.None()),
+        Some(evidence) => Ok(evidence.into_pyobject(py)?.unbind().into_any()),
+    }
+}
+
+/// Whether this run may not spend another turn on the pointer refusal.
+///
+/// The bound is on the run and never resets. Its neighbour, the read-back
+/// gate, resets on a productive read because there "productive" is a fact: the
+/// file was opened or it was not. Here there is no such fact — the pointer
+/// test IS the definition of progress, and while it still says "pointer" the
+/// mechanism has by its own reading achieved nothing. A counter that reset on
+/// partial progress would let a model growing its filing notice by fifty
+/// characters a turn hold the budget open indefinitely: an unbounded loop
+/// reached by a strictly improving sequence, which is worse than the failure
+/// being repaired.
+///
+/// A budget of zero makes this true from the start, switching the refusal off
+/// while leaving the plain length floor untouched.
+#[pyfunction]
+#[pyo3(name = "_pointer_answer_repair_budget_spent")]
+fn pointer_answer_repair_budget_spent(engine: Bound<'_, PyAny>) -> PyResult<bool> {
+    let attempts: i64 = engine.getattr("_pointer_answer_repair_attempts")?.extract()?;
+    Ok(attempts >= rc_snapshot(&engine)?.finalize_prose_gate_pointer_max_repair_attempts)
+}
+
+/// Spend one of the pointer refusal's attempts, and say how many are gone.
+///
+/// Charged when a repair turn is actually injected and never otherwise, so a
+/// turn the refusal wanted and could not take costs nothing.
+///
+/// A repair that partly works consumes an attempt like any other. What is
+/// bounded is the number of times the runtime asks, not the number of times it
+/// is refused, and the cost being bounded is paid on asking: a whole answer
+/// regenerated on to the context the next one is written from. Nothing is lost
+/// by that, because partial progress is banked where it counts — the answer
+/// window covers everything since the last real work, so a second reply
+/// accumulates on to the first and a model adding real substance each turn
+/// climbs out of the refusal on its own, budget unspent. The run that burns
+/// every attempt is the run that added nothing.
+#[pyfunction]
+#[pyo3(name = "_charge_pointer_answer_repair")]
+fn charge_pointer_answer_repair(engine: Bound<'_, PyAny>) -> PyResult<i64> {
+    let charged: i64 = engine
+        .getattr("_pointer_answer_repair_attempts")?
+        .extract::<i64>()?
+        + 1;
+    engine.setattr("_pointer_answer_repair_attempts", charged)?;
+    Ok(charged)
+}
+
+/// Say, once, that a run is finishing on an answer the refusal rejected.
+///
+/// Called where the gate declined to fire, so it reports the outcome rather
+/// than predicting it: arriving here with the budget spent AND the evidence
+/// still standing means the last repair did not work either and the reader is
+/// about to receive a filing notice. That is what an operator needs in order
+/// to decide whether the budget is too small or the mechanism is not worth its
+/// turns, and it is exactly what a line written at charge time could not carry
+/// — at that moment the last attempt has not been answered yet.
+///
+/// A run that spent every attempt and then succeeded ends silent here, because
+/// the evidence is gone; only the failure speaks. The latch keeps it to one
+/// line per run.
+#[pyfunction]
+#[pyo3(name = "_release_pointer_answer_repair")]
+fn release_pointer_answer_repair(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<()> {
+    let attempts: i64 = engine.getattr("_pointer_answer_repair_attempts")?.extract()?;
+    if attempts == 0 {
+        return Ok(());
+    }
+    if engine.getattr("_pointer_answer_repair_released")?.is_truthy()? {
+        return Ok(());
+    }
+    if !pointer_answer_repair_budget_spent(engine.clone())? {
+        return Ok(());
+    }
+    let evidence = pointer_answer_evidence(py, engine.clone())?;
+    let evidence = evidence.bind(py);
+    if evidence.is_none() {
+        return Ok(());
+    }
+    let path: String = evidence.get_item(0)?.extract()?;
+    let answer_chars: i64 = evidence.get_item(1)?.extract()?;
+    let written_chars: i64 = evidence.get_item(2)?.extract()?;
+    engine.setattr("_pointer_answer_repair_released", true)?;
+    let rc = rc_snapshot(&engine)?;
+    warn(
+        py,
+        &format!(
+            "DIAG query.finalize_prose_gate.pointer_answer_budget_spent run={} tenant={} turn={} attempts={attempts}/{} answer_chars={answer_chars} written_chars={written_chars} path={path}",
+            run_id_of(&engine)?,
+            cfg(&engine)?.getattr("tenant_id")?.str()?,
+            turn_id_of(&engine)?,
+            rc.finalize_prose_gate_pointer_max_repair_attempts,
+        ),
+    )
+}
+
+/// Whether the terminal tool carries the reader's answer in its own arguments.
+///
+/// The prose gate must fire only for a BACKGROUND terminal — one that does not
+/// carry the answer, so the answer can only be the model's prose. A
+/// message-carrying terminal legitimately answers through its arguments and
+/// emits no prose, and refusing it would withhold a valid answer.
+///
+/// Fails safe: a schema this runtime cannot read is exempt, whether because
+/// there is no registry, the tool belongs to a backend above, or the
+/// parameters cannot be reached. Only a tool that resolves AND declares none
+/// of the answer-carrying names is treated as a background gate.
+#[pyfunction]
+#[pyo3(name = "_terminal_tool_carries_answer_field")]
+fn terminal_tool_carries_answer_field(
+    engine: Bound<'_, PyAny>,
+    terminal_tool: &str,
+) -> PyResult<bool> {
+    let Ok(registry) = engine.getattr("tools") else {
+        return Ok(true);
+    };
+    let Ok(getter) = registry.getattr("get") else {
+        return Ok(true);
+    };
+    let Ok(tool) = getter.call1((terminal_tool,)) else {
+        return Ok(true);
+    };
+    if tool.is_none() {
+        return Ok(true);
+    }
+    let properties = tool
+        .getattr("definition")
+        .and_then(|definition| definition.getattr("parameters"))
+        .and_then(|params| params.getattr("properties"));
+    let Ok(properties) = properties else {
+        return Ok(true);
+    };
+    for name in TERMINAL_TOOL_ANSWER_ARG_NAMES {
+        if properties.contains(name).unwrap_or(false) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether this run's visible text on the terminal-only turn is narration.
+///
+/// The nudge always fires, because the write-first recovery depends on it: a
+/// run that said it created a file and called nothing must still be pushed
+/// into the write and the seal. The cost is that a weak model, on that turn,
+/// narrates what it is about to do beside the terminal call, and that
+/// narration streams to the reader and is stored.
+///
+/// So the text of that ONE turn is suppressed and its calls are not: the write
+/// still happens and the terminal call still carries its payload. Suppressed
+/// only when the terminal tool is a background gate — a message-carrying one
+/// answers through its arguments and its visible text IS the answer — and only
+/// when a substantive answer already exists after the latest real work. Where
+/// no prior answer exists this turn's text IS the answer and must stay.
+#[pyfunction]
+#[pyo3(name = "_suppress_terminal_only_meta_text")]
+fn suppress_terminal_only_meta_text(engine: Bound<'_, PyAny>) -> PyResult<bool> {
+    if !engine
+        .getattr("_terminal_only_active")
+        .map(|value| value.is_truthy().unwrap_or(false))
+        .unwrap_or(false)
+    {
+        return Ok(false);
+    }
+    let Some(terminal_tool) = expected_terminal_tool(&engine)? else {
+        return Ok(false);
+    };
+    if terminal_tool_carries_answer_field(engine.clone(), &terminal_tool)? {
+        return Ok(false);
+    }
+    let rc = rc_snapshot(&engine)?;
+    Ok(loop_decisions::has_visible_assistant_prose_after_work(
+        &history_messages(&engine)?,
+        &terminal_tool,
+        rc.finalize_prose_gate_min_chars,
+    ))
+}
+
+/// The output budget the final turn is guaranteed.
+#[pyfunction]
+#[pyo3(name = "_apply_terminal_synthesis_output_reserve")]
+fn apply_terminal_synthesis_output_reserve(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    max_output_tokens: i64,
+    output_cap: i64,
+) -> PyResult<i64> {
+    let latched = engine
+        .getattr("_terminal_only_active")
+        .map(|value| value.is_truthy().unwrap_or(false))
+        .unwrap_or(false);
+    let final_turn = latched || terminal_deadline_reached(py, engine.clone())?;
+    Ok(loop_decisions::apply_terminal_synthesis_output_reserve(
+        &rc_snapshot(&engine)?,
+        max_output_tokens,
+        output_cap,
+        final_turn,
+    ))
+}
+
+/// The body of the nudge toward the run's terminal tool.
+#[pyfunction]
+#[pyo3(name = "_resolved_terminal_tool_nudge_text")]
+fn resolved_terminal_tool_nudge_text(engine: Bound<'_, PyAny>) -> PyResult<String> {
+    Ok(loop_decisions::resolved_terminal_tool_nudge_text(
+        &rc_snapshot(&engine)?,
+        expected_terminal_tool(&engine)?.as_deref(),
+        history_has_file_write_result(engine.clone())?,
+    ))
+}
+
+/// Append the contract-repair nudge and arm the terminal-only latch.
+///
+/// The latch stands for the rest of the run and is implicitly lifted when a
+/// terminal result appears, which is the predicate the dispatch consults.
+#[pyfunction]
+#[pyo3(name = "_append_terminal_tool_nudge")]
+fn append_terminal_tool_nudge(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<()> {
+    let text = resolved_terminal_tool_nudge_text(engine.clone())?;
+    append_synthetic_turn(
+        py,
+        &engine,
+        MessageRole::User,
+        &text,
+        SYNTHETIC_RECOVERY_TERMINAL_TOOL_NUDGE,
+    )?;
+    engine.setattr("_terminal_only_active", true)?;
+    Ok(())
+}
+
+/// Append one of the runtime's own turns, marked as its own words.
+fn append_synthetic_turn(
+    py: Python<'_>,
+    engine: &Bound<'_, PyAny>,
+    role: MessageRole,
+    text: &str,
+    recovery: &str,
+) -> PyResult<()> {
+    let mut metadata: IndexMap<String, Value> = IndexMap::new();
+    metadata.insert(
+        SYNTHETIC_RECOVERY_METADATA_KEY.to_string(),
+        Value::from(recovery),
+    );
+    let turn = Message {
+        role,
+        content_blocks: vec![ContentBlock::text_block(text)],
+        reasoning_content: None,
+        created_at: utc_now(),
+        metadata,
+    };
+    engine
+        .getattr("history")?
+        .call_method1("append", (message_to_py(py, turn)?,))?;
+    Ok(())
+}
+
+/// Append the one bounded repair turn the plain-stop answer floor grants.
+///
+/// The same synthetic turn the dispatch refusal appends, carrying the same
+/// mark, so every reader that already strips the runtime's own scaffolding
+/// keeps doing so unchanged. No failed result precedes it here: the terminal
+/// path has a refused dispatch to answer for, and this path has nothing to
+/// refuse — the model stopped of its own accord.
+#[pyfunction]
+#[pyo3(name = "_append_answer_floor_repair_turn")]
+fn append_answer_floor_repair_turn(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<()> {
+    let text = rc_snapshot(&engine)?.finalize_prose_gate_repair_text;
+    append_synthetic_turn(
+        py,
+        &engine,
+        MessageRole::User,
+        &text,
+        SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR,
+    )
+}
+
+/// Whether the prose gate should refuse this terminal dispatch.
+///
+/// Only when the gate is on, the call IS the declared terminal tool, whichever
+/// of the two tests it answers to still has budget, the terminal tool is a
+/// background gate, and either the run has no substantive prose after its
+/// latest real work — a payload-only terminal — or that prose is principally a
+/// pointer to a file the reader cannot open.
+///
+/// Two bounds and not one, because the two failures differ: a model shown a
+/// payload-only terminal and told to write prose either does or does not, and
+/// a second refusal has nothing new to say, while the pointer refusal was
+/// measured against a model that answers the correction with a second filing
+/// notice, where one attempt detects the failure without repairing it.
+#[pyfunction]
+#[pyo3(name = "_finalize_prose_gate_applies")]
+fn finalize_prose_gate_applies(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    tool_call: Bound<'_, PyAny>,
+) -> PyResult<bool> {
+    let rc = rc_snapshot(&engine)?;
+    if !rc.finalize_prose_gate_enabled {
+        return Ok(false);
+    }
+    let Some(terminal_tool) = expected_terminal_tool(&engine)? else {
+        return Ok(false);
+    };
+    let name: String = tool_call.getattr("name")?.extract()?;
+    if name != terminal_tool {
+        return Ok(false);
+    }
+    if terminal_tool_carries_answer_field(engine.clone(), &terminal_tool)? {
+        return Ok(false);
+    }
+    let history = history_messages(&engine)?;
+    if loop_decisions::has_visible_assistant_prose_after_work(
+        &history,
+        &terminal_tool,
+        rc.finalize_prose_gate_min_chars,
+    ) {
+        if pointer_answer_repair_budget_spent(engine.clone())? {
+            return Ok(false);
+        }
+        return Ok(!pointer_answer_evidence(py, engine)?.bind(py).is_none());
+    }
+    Ok(!engine
+        .getattr("_finalize_prose_gate_used")
+        .map(|value| value.is_truthy().unwrap_or(false))
+        .unwrap_or(false))
+}
+
+/// Whether a run that stopped on its own still owes the reader an answer.
+#[pyfunction]
+#[pyo3(name = "_plain_stop_answer_floor_applies")]
+fn plain_stop_answer_floor_applies(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<bool> {
+    let rc = rc_snapshot(&engine)?;
+    if !rc.finalize_prose_gate_enabled {
+        return Ok(false);
+    }
+    let history = history_messages(&engine)?;
+    if !loop_decisions::run_has_final_answer(
+        history.iter().filter(|m| loop_decisions::is_this_run_model_turn(m)),
+    ) {
+        return Ok(false);
+    }
+    let terminal_tool = expected_terminal_tool(&engine)?;
+    if let Some(terminal_tool) = terminal_tool.as_deref()
+        && loop_decisions::history_has_terminal_tool_result(&history, Some(terminal_tool))
+        && terminal_tool_carries_answer_field(engine.clone(), terminal_tool)?
+    {
+        return Ok(false);
+    }
+    let named = terminal_tool.clone().unwrap_or_default();
+    if !run_did_non_terminal_work(engine.clone(), &named)? {
+        return Ok(false);
+    }
+    if loop_decisions::has_visible_assistant_prose_after_work(
+        &history,
+        &named,
+        rc.finalize_prose_gate_min_chars,
+    ) {
+        if pointer_answer_repair_budget_spent(engine.clone())? {
+            return Ok(false);
+        }
+        return Ok(!pointer_answer_evidence(py, engine)?.bind(py).is_none());
+    }
+    Ok(!engine
+        .getattr("_finalize_prose_gate_used")
+        .map(|value| value.is_truthy().unwrap_or(false))
+        .unwrap_or(false))
+}
+
+/// Whether a transient stream failure must not fail a run that already answered.
+#[pyfunction]
+#[pyo3(name = "_preserve_completed_answer_on_stream_error")]
+fn preserve_completed_answer_on_stream_error(engine: Bound<'_, PyAny>) -> PyResult<bool> {
+    let rc = rc_snapshot(&engine)?;
+    if !rc.preserve_completed_answer_on_stream_error {
+        return Ok(false);
+    }
+    Ok(loop_decisions::has_visible_assistant_prose_after_work(
+        &history_messages(&engine)?,
+        &expected_terminal_tool(&engine)?.unwrap_or_default(),
+        rc.finalize_prose_gate_min_chars,
+    ))
+}
+
+/// End a run on the answer it already delivered.
+#[pyfunction]
+#[pyo3(name = "_complete_run_on_preserved_answer")]
+#[pyo3(signature = (engine, *, reason))]
+fn complete_run_on_preserved_answer(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    reason: &str,
+) -> PyResult<Py<PyAny>> {
+    let held = engine.unbind();
+    let reason = reason.to_string();
+    let shared = shared();
+    let driven_shared = shared.clone();
+    let driven = async move {
+        let (change, stop) = Python::attach(|py| -> PyResult<(Py<PyAny>, Py<PyAny>)> {
+            let engine = held.bind(py);
+            let from_state = engine.getattr("state")?;
+            let change = emit_state_change(
+                py,
+                engine.clone(),
+                from_state.clone(),
+                from_state,
+                &reason,
+            )?;
+            let tokens = py_to_value(tokens_used_payload(py, engine.clone())?.bind(py))?;
+            let hit_rate: f64 = engine
+                .getattr("total_usage")?
+                .call_method0("this_turn_cache_hit_rate")?
+                .extract()?;
+            let stop = event(
+                py,
+                EventType::MessageStop,
+                &run_id_of(engine)?,
+                payload(vec![
+                    ("turn_id", Value::from(turn_id_of(engine)?)),
+                    ("stop_reason", Value::from("end_turn")),
+                    ("tokens_used", tokens),
+                    (
+                        "cache_hit_rate",
+                        serde_json::Number::from_f64(hit_rate)
+                            .map(Value::Number)
+                            .unwrap_or(Value::Null),
+                    ),
+                ]),
+            )?;
+            Ok((change, stop))
+        })?;
+        emit(&driven_shared, change).await?;
+        emit(&driven_shared, stop).await?;
+        Python::attach(|py| {
+            let completed = loop_state(py, "COMPLETED")?;
+            held.bind(py)
+                .call_method1("transition_to", (completed.bind(py),))?;
+            Ok(())
+        })
+    };
+    Ok(NativeAsyncGenerator::spawn(py, shared, driven)?.into_any())
+}
+
+/// Append a valid pair to re-drive a turn that ended on nothing at all.
+#[pyfunction]
+#[pyo3(name = "_append_empty_completion_redrive_nudge")]
+fn append_empty_completion_redrive_nudge(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<()> {
+    let rc = rc_snapshot(&engine)?;
+    append_synthetic_turn(
+        py,
+        &engine,
+        MessageRole::Assistant,
+        &rc.post_tool_empty_nudge_assistant_text,
+        SYNTHETIC_RECOVERY_POST_TOOL_EMPTY_NUDGE,
+    )?;
+    append_synthetic_turn(
+        py,
+        &engine,
+        MessageRole::User,
+        &rc.continue_prompt_text,
+        SYNTHETIC_RECOVERY_POST_TOOL_EMPTY_NUDGE,
+    )
+}
+
+/// End a run whose turn produced nothing at all and which never answered.
+fn emit_failed_terminal(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    reason: &'static str,
+    message: String,
+) -> PyResult<Py<PyAny>> {
+    let held = engine.unbind();
+    let shared = shared();
+    let driven_shared = shared.clone();
+    let driven = async move {
+        let envelopes = Python::attach(|py| -> PyResult<Vec<Py<PyAny>>> {
+            let engine = held.bind(py);
+            // Pair any orphaned call before the failed transition, so a
+            // resumed record never carries a dangling one.
+            pair_dangling_calls(py, engine)?;
+            let from_state = engine.getattr("state")?;
+            let failed = loop_state(py, "FAILED")?;
+            engine.call_method1("transition_to", (failed.bind(py),))?;
+            let change =
+                emit_state_change(py, engine.clone(), from_state, failed.bind(py).clone(), reason)?;
+            let error = event(
+                py,
+                EventType::Error,
+                &run_id_of(engine)?,
+                payload(vec![
+                    ("kind", Value::from(reason)),
+                    ("message", Value::from(message.clone())),
+                ]),
+            )?;
+            let stop = event(
+                py,
+                EventType::MessageStop,
+                &run_id_of(engine)?,
+                payload(vec![
+                    ("turn_id", Value::from(turn_id_of(engine)?)),
+                    ("stop_reason", Value::from("error")),
+                ]),
+            )?;
+            Ok(vec![change, error, stop])
+        })?;
+        for envelope in envelopes {
+            emit(&driven_shared, envelope).await?;
+        }
+        Ok(())
+    };
+    Ok(NativeAsyncGenerator::spawn(py, shared, driven)?.into_any())
+}
+
+/// End a run whose turn produced nothing at all and which never answered.
+#[pyfunction]
+#[pyo3(name = "_emit_empty_completion_terminal")]
+fn emit_empty_completion_terminal(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    emit_failed_terminal(
+        py,
+        engine,
+        "no_answer_empty_completion",
+        "assistant ended the turn with no visible answer, no tool call and no reasoning, and the run produced no answer"
+            .to_string(),
+    )
+}
+
+/// End a run that never satisfied an obligation it was given.
+#[pyfunction]
+#[pyo3(name = "_emit_tool_precondition_terminal")]
+fn emit_tool_precondition_terminal(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let message: String = py
+        .import("protocore.runtime.run_tool_preconditions")?
+        .call_method1("failure_message", (&engine,))?
+        .extract()?;
+    emit_failed_terminal(py, engine, "tool_precondition_unsatisfied", message)
+}
+
+/// The real paths a run banked, for a backstop answer to cite.
+#[pyfunction]
+#[pyo3(name = "_observed_ref_ledger_refs")]
+fn observed_ref_ledger_refs(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let empty = PyList::empty(py);
+    let Some(bag) = helper_bag(&engine) else {
+        return Ok(empty.into_any().unbind());
+    };
+    let read_names = |key: &str| -> PyResult<Vec<String>> {
+        let Some(bucket) = bag.get_item(key)? else {
+            return Ok(Vec::new());
+        };
+        // Only a collection of text counts; anything else is no ledger at all.
+        if !(bucket.is_instance_of::<pyo3::types::PySet>()
+            || bucket.is_instance_of::<pyo3::types::PyFrozenSet>()
+            || bucket.is_instance_of::<PyList>()
+            || bucket.is_instance_of::<PyTuple>())
+        {
+            return Ok(Vec::new());
+        }
+        let mut out: Vec<String> = Vec::new();
+        for item in bucket.try_iter()? {
+            if let Ok(text) = item?.extract::<String>() {
+                out.push(text);
+            }
+        }
+        Ok(out)
+    };
+    let content_read = read_names(loop_decisions::CONTENT_READ_LEDGER_HELPER_KEY)?;
+    let path_observed = read_names(loop_decisions::OBSERVED_REF_LEDGER_HELPER_KEY)?;
+    Ok(
+        PyList::new(py, loop_decisions::observed_ref_refs(&content_read, &path_observed))?
+            .into_any()
+            .unbind(),
+    )
+}
+
+/// How much the per-run observed-reference ledger holds, if it can be seen.
+///
+/// Reports that it cannot be seen rather than reporting nothing, so a record
+/// does not read as "the run observed none" when the truth is "this cannot be
+/// answered cheaply from here".
+#[pyfunction]
+#[pyo3(name = "_observed_ref_ledger_size")]
+fn observed_ref_ledger_size(engine: Bound<'_, PyAny>) -> PyResult<i64> {
+    let Some(bag) = helper_bag(&engine) else {
+        return Ok(loop_decisions::HEARTBEAT_OBSERVED_UNAVAILABLE);
+    };
+    let Some(bucket) = bag.get_item(loop_decisions::OBSERVED_REF_LEDGER_HELPER_KEY)? else {
+        return Ok(loop_decisions::HEARTBEAT_OBSERVED_UNAVAILABLE);
+    };
+    match bucket.len() {
+        Ok(size) => Ok(size as i64),
+        Err(_) => Ok(loop_decisions::HEARTBEAT_OBSERVED_UNAVAILABLE),
+    }
+}
+
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(parent, "query", "protocore._native.runtime.query")?;
     m.add("INTERNAL_ERROR_KIND", loop_decisions::INTERNAL_ERROR_KIND)?;
@@ -3519,6 +4147,30 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(resolve_skill_bundle, &m)?)?;
     m.add_function(wrap_pyfunction!(run_compaction, &m)?)?;
     m.add_function(wrap_pyfunction!(rebuild_context_for_recovery, &m)?)?;
+    m.add_function(wrap_pyfunction!(run_written_content_by_path, &m)?)?;
+    m.add_function(wrap_pyfunction!(pointer_answer_evidence, &m)?)?;
+    m.add_function(wrap_pyfunction!(pointer_answer_repair_budget_spent, &m)?)?;
+    m.add_function(wrap_pyfunction!(charge_pointer_answer_repair, &m)?)?;
+    m.add_function(wrap_pyfunction!(release_pointer_answer_repair, &m)?)?;
+    m.add_function(wrap_pyfunction!(terminal_tool_carries_answer_field, &m)?)?;
+    m.add_function(wrap_pyfunction!(suppress_terminal_only_meta_text, &m)?)?;
+    m.add_function(wrap_pyfunction!(apply_terminal_synthesis_output_reserve, &m)?)?;
+    m.add_function(wrap_pyfunction!(resolved_terminal_tool_nudge_text, &m)?)?;
+    m.add_function(wrap_pyfunction!(append_terminal_tool_nudge, &m)?)?;
+    m.add_function(wrap_pyfunction!(append_answer_floor_repair_turn, &m)?)?;
+    m.add_function(wrap_pyfunction!(finalize_prose_gate_applies, &m)?)?;
+    m.add_function(wrap_pyfunction!(plain_stop_answer_floor_applies, &m)?)?;
+    m.add_function(wrap_pyfunction!(preserve_completed_answer_on_stream_error, &m)?)?;
+    m.add_function(wrap_pyfunction!(complete_run_on_preserved_answer, &m)?)?;
+    m.add_function(wrap_pyfunction!(append_empty_completion_redrive_nudge, &m)?)?;
+    m.add_function(wrap_pyfunction!(emit_empty_completion_terminal, &m)?)?;
+    m.add_function(wrap_pyfunction!(emit_tool_precondition_terminal, &m)?)?;
+    m.add_function(wrap_pyfunction!(observed_ref_ledger_refs, &m)?)?;
+    m.add_function(wrap_pyfunction!(observed_ref_ledger_size, &m)?)?;
+    m.add("_OBSERVED_REF_LEDGER_HELPER_KEY", loop_decisions::OBSERVED_REF_LEDGER_HELPER_KEY)?;
+    m.add("_CONTENT_READ_LEDGER_HELPER_KEY", loop_decisions::CONTENT_READ_LEDGER_HELPER_KEY)?;
+    m.add("_HEARTBEAT_OBSERVED_UNAVAILABLE", loop_decisions::HEARTBEAT_OBSERVED_UNAVAILABLE)?;
+    m.add("_TERMINAL_TOOL_ANSWER_ARG_NAMES", PyTuple::new(m.py(), TERMINAL_TOOL_ANSWER_ARG_NAMES)?)?;
     m.add(
         "_TERMINAL_ANSWER_REFS_KEY",
         loop_decisions::TERMINAL_ANSWER_REFS_KEY,

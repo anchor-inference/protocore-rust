@@ -1180,6 +1180,16 @@ pub fn terminal_only_error_message(
     )
 }
 
+/// The names a terminal tool may carry the reader's answer under.
+pub const TERMINAL_TOOL_ANSWER_ARG_NAMES: [&str; 3] = ["message", "answer", "text"];
+
+/// The per-run ledger of references a run has actually observed.
+pub const OBSERVED_REF_LEDGER_HELPER_KEY: &str = "terminal_answer_observed_refs";
+/// The per-run ledger of paths whose bodies a run actually read.
+pub const CONTENT_READ_LEDGER_HELPER_KEY: &str = "terminal_answer_content_read_refs";
+/// What the record says when the observed ledger cannot be seen from here.
+pub const HEARTBEAT_OBSERVED_UNAVAILABLE: i64 = -1;
+
 /// The canonical slot a terminal answer cites its references in.
 pub const TERMINAL_ANSWER_REFS_KEY: &str = "refs";
 /// The spelling an older caller used for the same slot.
@@ -1297,6 +1307,224 @@ pub fn hook_matchers_could_match_tool(
         }
     }
     true
+}
+
+// ---------------------------------------------------------------------------
+// the answer against what the run produced
+// ---------------------------------------------------------------------------
+
+/// The characters of content THIS run wrote, gathered per target file.
+///
+/// A write counts only once its result landed without error: a rejected one
+/// produced nothing, and treating it as a deliverable would let a failed run
+/// demand a longer answer about a file that does not exist.
+///
+/// Per PATH rather than per call, because a chunked deliverable arrives as one
+/// write followed by several appends and what the run produced is their sum.
+/// Two different files stay two entries — a run that wrote a long report and a
+/// short scratch note produced one document, not one slightly longer one, and
+/// the question is asked of each separately.
+///
+/// The runtime's own synthesised writes are NOT excluded: a salvage write puts
+/// real content in the file whoever emitted the call.
+pub fn run_written_content_by_path(
+    history: &[Message],
+    write_names: &[String],
+) -> IndexMap<String, i64> {
+    let mut written: IndexMap<String, i64> = IndexMap::new();
+    if write_names.is_empty() {
+        return written;
+    }
+    let mut attempted: IndexMap<String, (String, usize)> = IndexMap::new();
+    let mut landed: HashSet<String> = HashSet::new();
+    for message in history.iter().filter(|m| is_this_run_message(m)) {
+        for block in &message.content_blocks {
+            match block {
+                ContentBlock::ToolUse {
+                    tool_call_id,
+                    name,
+                    arguments_json,
+                } => {
+                    if !write_names
+                        .iter()
+                        .any(|wanted| wanted == strip_tool_name_prefix(name))
+                    {
+                        continue;
+                    }
+                    if let Some(parsed) = parse_write_call(arguments_json) {
+                        attempted.insert(tool_call_id.clone(), parsed);
+                    }
+                }
+                ContentBlock::ToolResult {
+                    tool_call_id,
+                    is_error,
+                    ..
+                } => {
+                    if !is_error {
+                        landed.insert(tool_call_id.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    for (call_id, (path, content_chars)) in attempted {
+        if !landed.contains(&call_id) {
+            continue;
+        }
+        *written.entry(path).or_insert(0) += content_chars as i64;
+    }
+    written
+}
+
+/// The file this run's answer merely points at, and by how much.
+///
+/// The failure a length floor cannot see. A run asked for an article writes it
+/// into a file and reports back where it went, with a paragraph about its
+/// structure. That reply clears any floor an operator would set, so the
+/// substantive-answer machinery never fires and the run scores as a success —
+/// and for a reader who can open the workspace it IS one. For a reader who
+/// cannot, it is an empty reply about a file they will never see.
+///
+/// So the question is not how long the answer is but how it compares to what
+/// the run produced: a reply that names a file this run wrote and carries a
+/// small fraction of what went into it is a filing notice, whatever its
+/// absolute length. Both quantities are already in the transcript — the write
+/// call's arguments hold the content and the assistant text holds the answer.
+///
+/// Nothing fires unless the deployment says the workspace is hidden — where a
+/// reader can open it a path IS an answer, and that is the default, so no
+/// deployment inherits this by upgrading — both bounds are live, some single
+/// file received enough content to be a deliverable, the answer names that
+/// file, and the answer is smaller than the allowed fraction of it. The
+/// largest qualifying file is reported, so what is named is the deliverable
+/// rather than whichever entry came first.
+///
+/// What this deliberately lets through: a real summary that also says where
+/// the file lives, an answer that carries the content and wrote it too, and a
+/// run that wrote nothing substantial however terse its reply. The reader who
+/// asked for a file still gets the file — nothing here touches the write, only
+/// the claim that mentioning it was an answer.
+pub fn pointer_answer_evidence(
+    history: &[Message],
+    rc: &RuntimeConstants,
+    terminal_tool: &str,
+) -> Option<(String, i64, i64)> {
+    if rc.workspace_visible_to_user {
+        return None;
+    }
+    let max_fraction = rc.finalize_prose_gate_pointer_max_answer_fraction;
+    let min_written = rc.finalize_prose_gate_pointer_min_written_chars;
+    if max_fraction <= 0.0 || min_written <= 0 {
+        return None;
+    }
+    let written = run_written_content_by_path(
+        history,
+        &rc.terminal_tool_nudge_file_write_tool_names,
+    );
+    if written.is_empty() {
+        return None;
+    }
+    let answer = visible_answer_after_work(history, terminal_tool);
+    if answer.is_empty() {
+        return None;
+    }
+    let answer_chars = answer.chars().count() as i64;
+    let mut evidence: Option<(String, i64, i64)> = None;
+    for (path, written_chars) in &written {
+        if *written_chars < min_written {
+            continue;
+        }
+        if answer_chars as f64 >= max_fraction * *written_chars as f64 {
+            continue;
+        }
+        if !answer_names_file(&answer, path) {
+            continue;
+        }
+        if evidence.as_ref().map(|held| *written_chars > held.2).unwrap_or(true) {
+            evidence = Some((path.clone(), answer_chars, *written_chars));
+        }
+    }
+    evidence
+}
+
+/// The body of the nudge toward the run's terminal tool.
+///
+/// The configured text when there is one, with the tool's live name
+/// substituted so a tenant never hard-codes it, and otherwise a generic one.
+///
+/// The generic wording is framed as an internal control note on purpose. A
+/// weak model in a confused state used to paraphrase a second-person
+/// imperative straight into its visible answer; a note that is self-evidently
+/// not answer prose is harmless when echoed, and describing the run's state in
+/// the third person removes the imperative that attracted the echo — while
+/// keeping the same trigger, which is to finish by calling the tool.
+///
+/// Where the run owes a written deliverable it has not produced, the body is
+/// prefixed with the write-first steer, so a model that narrated writing a
+/// file and called nothing is pointed at the write tool rather than only at
+/// the terminal one.
+pub fn resolved_terminal_tool_nudge_text(
+    rc: &RuntimeConstants,
+    terminal_tool: Option<&str>,
+    has_file_write_result: bool,
+) -> String {
+    let tool_name = terminal_tool.unwrap_or("the configured terminal tool");
+    let body = if rc.terminal_tool_nudge_text.is_empty() {
+        format!(
+            "[internal control — not part of the reply] The run is ending and the {tool_name} tool has not been called yet. Finish now by calling {tool_name} with the best supported answer already prepared; the answer text belongs in the reply itself, not in this note."
+        )
+    } else {
+        rc.terminal_tool_nudge_text
+            .replace("{terminal_tool}", tool_name)
+    };
+    if rc.terminal_tool_nudge_write_first_enabled
+        && !rc.terminal_tool_nudge_write_first_text.is_empty()
+        && !has_file_write_result
+    {
+        return format!("{}\n\n{body}", rc.terminal_tool_nudge_write_first_text);
+    }
+    body
+}
+
+/// The output budget the final turn is guaranteed.
+///
+/// On the genuine final turn — the nudge has fired, or the deadline backstop
+/// has — the per-message budget is floored at the configured reserve, so the
+/// model has room to write its answer instead of being starved by whatever the
+/// safety band subtracted. The floor is bounded by the pre-band cap, so it can
+/// only reclaim tokens the band removed and can never raise the global cap. A
+/// reserve of zero makes it a no-op.
+pub fn apply_terminal_synthesis_output_reserve(
+    rc: &RuntimeConstants,
+    max_output_tokens: i64,
+    output_cap: i64,
+    final_turn: bool,
+) -> i64 {
+    let reserve = rc.terminal_synthesis_output_reserve_tokens;
+    if reserve <= 0 || !final_turn {
+        return max_output_tokens;
+    }
+    std::cmp::max(max_output_tokens, std::cmp::min(reserve, output_cap))
+}
+
+/// The real paths a run banked, for a backstop answer to cite.
+///
+/// The files whose bodies the run actually read come first, and paths it only
+/// observed are added as a fallback so a run that listed but never opened
+/// anything still cites something real. Sorted, so a transcript is stable.
+/// Nothing is ever invented here: an absent ledger yields nothing and the
+/// backstop answers without references.
+pub fn observed_ref_refs(content_read: &[String], path_observed: &[String]) -> Vec<String> {
+    let mut out: HashSet<&str> = HashSet::new();
+    for name in content_read.iter().chain(path_observed.iter()) {
+        if !name.trim().is_empty() {
+            out.insert(name.as_str());
+        }
+    }
+    let mut sorted: Vec<String> = out.into_iter().map(str::to_string).collect();
+    sorted.sort();
+    sorted
 }
 
 #[cfg(test)]
@@ -1997,6 +2225,207 @@ mod tests {
     fn an_unknown_operator_could_match() {
         let matchers = args(vec![("tool_name", serde_json::json!({"$whatever": "Read"}))]);
         assert!(hook_matchers_could_match_tool(&matchers, "Bash"));
+    }
+
+    fn writer(id: &str, path: &str, content: &str) -> ContentBlock {
+        ContentBlock::ToolUse {
+            tool_call_id: id.to_string(),
+            name: "Write".to_string(),
+            arguments_json: serde_json::json!({"path": path, "content": content}).to_string(),
+        }
+    }
+
+    fn landed(id: &str, is_error: bool) -> ContentBlock {
+        ContentBlock::ToolResult {
+            tool_call_id: id.to_string(),
+            content: "ok".to_string(),
+            is_error,
+            metadata: IndexMap::new(),
+        }
+    }
+
+    fn write_names() -> Vec<String> {
+        vec!["Write".to_string(), "AppendFile".to_string()]
+    }
+
+    #[test]
+    fn a_chunked_deliverable_sums_per_path() {
+        let history = vec![
+            message(MessageRole::Assistant, vec![writer("a", "r.md", "12345")]),
+            message(MessageRole::Tool, vec![landed("a", false)]),
+            message(MessageRole::Assistant, vec![writer("b", "r.md", "678")]),
+            message(MessageRole::Tool, vec![landed("b", false)]),
+            message(MessageRole::Assistant, vec![writer("c", "note.md", "x")]),
+            message(MessageRole::Tool, vec![landed("c", false)]),
+        ];
+        let written = run_written_content_by_path(&history, &write_names());
+        assert_eq!(written.get("r.md"), Some(&8));
+        assert_eq!(written.get("note.md"), Some(&1));
+    }
+
+    #[test]
+    fn a_write_that_failed_produced_nothing() {
+        let history = vec![
+            message(MessageRole::Assistant, vec![writer("a", "r.md", "12345")]),
+            message(MessageRole::Tool, vec![landed("a", true)]),
+        ];
+        assert!(run_written_content_by_path(&history, &write_names()).is_empty());
+    }
+
+    #[test]
+    fn a_write_nobody_answered_produced_nothing() {
+        let history = vec![message(MessageRole::Assistant, vec![writer("a", "r.md", "12345")])];
+        assert!(run_written_content_by_path(&history, &write_names()).is_empty());
+    }
+
+    #[test]
+    fn no_named_write_tools_counts_nothing() {
+        let history = vec![
+            message(MessageRole::Assistant, vec![writer("a", "r.md", "12345")]),
+            message(MessageRole::Tool, vec![landed("a", false)]),
+        ];
+        assert!(run_written_content_by_path(&history, &[]).is_empty());
+    }
+
+    fn pointer_rc() -> RuntimeConstants {
+        let mut rc = RuntimeConstants::default();
+        rc.workspace_visible_to_user = false;
+        rc.finalize_prose_gate_pointer_max_answer_fraction = 0.2;
+        rc.finalize_prose_gate_pointer_min_written_chars = 100;
+        rc.terminal_tool_nudge_file_write_tool_names = write_names();
+        rc
+    }
+
+    fn wrote_and_said(path: &str, content_len: usize, answer: &str) -> Vec<Message> {
+        vec![
+            message(
+                MessageRole::Assistant,
+                vec![writer("a", path, &"x".repeat(content_len))],
+            ),
+            message(MessageRole::Tool, vec![landed("a", false)]),
+            prose(answer),
+        ]
+    }
+
+    #[test]
+    fn an_answer_that_only_names_the_file_is_a_filing_notice() {
+        let history = wrote_and_said("report.md", 1000, "Done. Saved to report.md.");
+        let evidence = pointer_answer_evidence(&history, &pointer_rc(), "Finalize")
+            .expect("a filing notice");
+        assert_eq!(evidence.0, "report.md");
+        assert_eq!(evidence.2, 1000);
+    }
+
+    #[test]
+    fn an_answer_carrying_the_substance_passes() {
+        let history = wrote_and_said("report.md", 1000, &format!("report.md: {}", "y".repeat(400)));
+        assert!(pointer_answer_evidence(&history, &pointer_rc(), "Finalize").is_none());
+    }
+
+    #[test]
+    fn an_answer_naming_no_file_passes() {
+        let history = wrote_and_said("report.md", 1000, "Here is the short answer.");
+        assert!(pointer_answer_evidence(&history, &pointer_rc(), "Finalize").is_none());
+    }
+
+    #[test]
+    fn a_visible_workspace_makes_the_whole_test_inert() {
+        let mut rc = pointer_rc();
+        rc.workspace_visible_to_user = true;
+        let history = wrote_and_said("report.md", 1000, "Done. Saved to report.md.");
+        assert!(pointer_answer_evidence(&history, &rc, "Finalize").is_none());
+    }
+
+    #[test]
+    fn either_bound_at_zero_switches_it_off() {
+        let history = wrote_and_said("report.md", 1000, "Done. Saved to report.md.");
+        let mut rc = pointer_rc();
+        rc.finalize_prose_gate_pointer_max_answer_fraction = 0.0;
+        assert!(pointer_answer_evidence(&history, &rc, "Finalize").is_none());
+        let mut rc = pointer_rc();
+        rc.finalize_prose_gate_pointer_min_written_chars = 0;
+        assert!(pointer_answer_evidence(&history, &rc, "Finalize").is_none());
+    }
+
+    #[test]
+    fn a_small_file_may_be_pointed_at_freely() {
+        let history = wrote_and_said("scratch.md", 50, "Done. Saved to scratch.md.");
+        assert!(pointer_answer_evidence(&history, &pointer_rc(), "Finalize").is_none());
+    }
+
+    #[test]
+    fn the_largest_qualifying_file_is_the_one_named() {
+        let mut history = wrote_and_said("small.md", 200, "");
+        history.pop();
+        history.push(message(
+            MessageRole::Assistant,
+            vec![writer("b", "big.md", &"x".repeat(2000))],
+        ));
+        history.push(message(MessageRole::Tool, vec![landed("b", false)]));
+        history.push(prose("Done. small.md and big.md are saved."));
+        let evidence = pointer_answer_evidence(&history, &pointer_rc(), "Finalize")
+            .expect("a filing notice");
+        assert_eq!(evidence.0, "big.md");
+    }
+
+    #[test]
+    fn the_nudge_names_the_tool_and_states_the_run_in_the_third_person() {
+        let rc = RuntimeConstants::default();
+        let text = resolved_terminal_tool_nudge_text(&rc, Some("Finalize"), true);
+        assert!(text.contains("Finish now by calling Finalize"));
+        assert!(text.starts_with("[internal control"));
+        assert!(!text.contains("You have not"));
+    }
+
+    #[test]
+    fn a_configured_nudge_takes_the_live_tool_name() {
+        let mut rc = RuntimeConstants::default();
+        rc.terminal_tool_nudge_text = "call {terminal_tool} now".to_string();
+        assert_eq!(
+            resolved_terminal_tool_nudge_text(&rc, Some("Answer"), true),
+            "call Answer now"
+        );
+        assert_eq!(
+            resolved_terminal_tool_nudge_text(&rc, None, true),
+            "call the configured terminal tool now"
+        );
+    }
+
+    #[test]
+    fn a_run_owing_a_written_deliverable_is_steered_to_write_first() {
+        let mut rc = RuntimeConstants::default();
+        rc.terminal_tool_nudge_text = "call it".to_string();
+        rc.terminal_tool_nudge_write_first_enabled = true;
+        rc.terminal_tool_nudge_write_first_text = "write the file first".to_string();
+        assert_eq!(
+            resolved_terminal_tool_nudge_text(&rc, Some("Finalize"), false),
+            "write the file first\n\ncall it"
+        );
+        assert_eq!(
+            resolved_terminal_tool_nudge_text(&rc, Some("Finalize"), true),
+            "call it"
+        );
+    }
+
+    #[test]
+    fn the_final_turn_reserve_only_reclaims_what_the_band_took() {
+        let mut rc = RuntimeConstants::default();
+        rc.terminal_synthesis_output_reserve_tokens = 500;
+        assert_eq!(apply_terminal_synthesis_output_reserve(&rc, 100, 4000, true), 500);
+        assert_eq!(apply_terminal_synthesis_output_reserve(&rc, 100, 300, true), 300);
+        assert_eq!(apply_terminal_synthesis_output_reserve(&rc, 900, 4000, true), 900);
+        assert_eq!(apply_terminal_synthesis_output_reserve(&rc, 100, 4000, false), 100);
+        rc.terminal_synthesis_output_reserve_tokens = 0;
+        assert_eq!(apply_terminal_synthesis_output_reserve(&rc, 100, 4000, true), 100);
+    }
+
+    #[test]
+    fn the_banked_paths_are_the_union_sorted_and_never_invented() {
+        assert_eq!(
+            observed_ref_refs(&["b.md".to_string(), " ".to_string()], &["a.md".to_string(), "b.md".to_string()]),
+            vec!["a.md".to_string(), "b.md".to_string()]
+        );
+        assert!(observed_ref_refs(&[], &[]).is_empty());
     }
 
     #[test]
