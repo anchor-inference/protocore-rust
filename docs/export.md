@@ -246,6 +246,17 @@ it from the community tree while the wheel is installed would give a
 false pass. The compat harness must either skip it or point it at
 `python/protocore/` plus a Rust-side “no `protocore_*` crate deps” check.
 
+A third class shows up only while the export is partial: a community
+`conftest.py` whose module-level imports reach a module the wheel does not
+export yet. `tests/unit/runtime/conftest.py` builds engine fixtures, so it
+imports `QueryEngine` — and pytest refuses the whole run over it, including
+the tests in that directory that never touch those fixtures.
+`run_community_tests.py` probes each conftest it is about to load, prints the
+one it cannot import and why, and falls back to `--noconftest` for that run.
+That trades away every conftest fixture, so it says so on stdout rather than
+doing it quietly, and it stops happening for a directory as soon as the
+module its conftest imports is exported.
+
 ---
 
 ## 8. Replay playbook (later community commits)

@@ -28,6 +28,45 @@ def _refuse_community_on_path(env: dict[str, str]) -> None:
             )
 
 
+def _conftests_for(tests: list[str]) -> list[Path]:
+    """Every conftest.py pytest will load for the selected paths."""
+    found: list[Path] = []
+    for item in tests:
+        path = Path(item)
+        directory = path if path.is_dir() else path.parent
+        while True:
+            candidate = directory / "conftest.py"
+            if candidate.exists() and candidate not in found:
+                found.append(candidate)
+            if directory == COMMUNITY or directory == directory.parent:
+                break
+            directory = directory.parent
+    return found
+
+
+def _unimportable(py: Path, conftests: list[Path], env: dict[str, str]) -> list[str]:
+    """Report the conftests this wheel cannot import, with the reason."""
+    if not conftests:
+        return []
+    probe = (
+        "import importlib.util, sys\n"
+        "for index, path in enumerate(sys.argv[1:]):\n"
+        "    spec = importlib.util.spec_from_file_location(f'_conftest_probe_{index}', path)\n"
+        "    module = importlib.util.module_from_spec(spec)\n"
+        "    try:\n"
+        "        spec.loader.exec_module(module)\n"
+        "    except Exception as exc:\n"
+        "        print(f'{path}\\t{type(exc).__name__}: {exc}')\n"
+    )
+    result = subprocess.run(
+        [str(py), "-c", probe, *(str(c) for c in conftests)],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    return [line for line in result.stdout.splitlines() if line.strip()]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("tests", nargs="+", help="community test files or dirs")
@@ -61,6 +100,22 @@ def main() -> int:
         if "protocore" in path.parts and path.parts[path.parts.index("protocore") : path.parts.index("protocore") + 1] == ("protocore",) and "tests" not in path.parts:
             raise SystemExit(f"refusing community package path {path}")
 
+    # A community conftest may import runtime the wheel has not exported yet.
+    # pytest cannot skip one conftest, so the choice is to fail the whole run
+    # or to run without any of them. Running without them is the useful
+    # answer while the export is partial, but it costs every conftest fixture,
+    # so it is announced rather than done quietly.
+    blocked = _unimportable(py, _conftests_for(tests), env)
+    for line in blocked:
+        path, _, reason = line.partition("\t")
+        print(f"conftest not importable from the wheel: {path} ({reason})", flush=True)
+    if blocked:
+        print(
+            "running with --noconftest: no conftest fixture is available to any "
+            "selected test",
+            flush=True,
+        )
+
     cmd = [
         str(py),
         "-m",
@@ -68,6 +123,7 @@ def main() -> int:
         "-q",
         "--import-mode=importlib",
         f"--rootdir={REPO_ROOT}",
+        *(["--noconftest"] if blocked else []),
         *tests,
     ]
     print("+", " ".join(cmd), flush=True)
