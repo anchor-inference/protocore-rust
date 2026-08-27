@@ -1035,20 +1035,17 @@ impl PyToolCall {
                     )?;
                 }
             }
-            let mut scalars = json_from_py(fields.as_any()).or_else(|_| -> PyResult<Value> {
-                let plain = PyDict::new(py);
-                for (key, value) in fields.iter() {
-                    if key.extract::<String>().ok().as_deref() == Some("arguments") {
-                        continue;
-                    }
-                    plain.set_item(key, value)?;
+            // The arguments are taken as they are, so they never have to
+            // survive being read as data; only the scalars are validated.
+            let scalars = PyDict::new(py);
+            for (key, value) in fields.iter() {
+                if key.extract::<String>().ok().as_deref() == Some("arguments") {
+                    continue;
                 }
-                json_from_py(plain.as_any())
-            })?;
-            if let Value::Object(map) = &mut scalars {
-                map.remove("arguments");
+                scalars.set_item(key, value)?;
             }
-            let inner: ToolCall = load_value(scalars).map_err(|e| ve_msg(py, "ToolCall", &e))?;
+            let inner: ToolCall =
+                load_value(json_from_py(scalars.as_any())?).map_err(|e| ve_msg(py, "ToolCall", &e))?;
             return Py::new(
                 py,
                 Self {

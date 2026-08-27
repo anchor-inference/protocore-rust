@@ -284,11 +284,17 @@ impl PyToolContext {
                     bag.update(raw.cast::<PyDict>()?.as_mapping())?;
                 }
             }
-            let mut scalars = py_to_value(fields.as_any())?;
-            if let Value::Object(map) = &mut scalars {
-                map.remove("metadata");
+            // The bag is taken as it is, so it never has to survive being
+            // read as data; only the scalars are validated.
+            let scalars = PyDict::new(py);
+            for (key, value) in fields.iter() {
+                if key.extract::<String>().ok().as_deref() == Some("metadata") {
+                    continue;
+                }
+                scalars.set_item(key, value)?;
             }
-            let inner: ToolContext = load_value(scalars).map_err(|e| ve(py, e))?;
+            let inner: ToolContext =
+                load_value(py_to_value(scalars.as_any())?).map_err(|e| ve(py, e))?;
             return Py::new(py, Self { inner, metadata: bag.unbind() });
         }
         let inner: ToolContext = load_value(py_to_value(&obj)?).map_err(|e| ve(py, e))?;
