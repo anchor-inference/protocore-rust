@@ -99,3 +99,43 @@
 - `export/analysis/dump_matrix.py` is the two-sided check: every model against
   every keyword, printed in one stable form, run under both implementations and
   diffed.
+
+### Everything a model says about itself
+
+- Every model carries all seven of the methods the reference's base class gives
+  it. `model_fields`, `model_json_schema`, `model_copy` and
+  `model_validate_json` were on some classes and not others — 263 gaps across
+  97 of them — and a host that reached for one on a class that had not needed
+  it yet got an `AttributeError`.
+- What each model declares is read off the module that declares it and spliced
+  into the binding that answers for it: the fields in declaration order, what
+  each is annotated as, whether a caller must supply it, the description it
+  states and the default it falls back to. `model_fields` answers out of that,
+  and `FieldInfo.annotation` is the type itself, read in the namespace of the
+  module that wrote the annotation, rather than a description of it.
+  `rebuild_annotation()` puts the field's bounds back on that type, which is the
+  whole of what the field accepts and the one thing a caller checking an
+  override has to check against.
+- `model_json_schema` is derived the same way, key for key: titles from field
+  names, `$defs` for every model and enumeration a schema names, an optional as
+  a two-branch union, a constraint as its JSON-Schema bound. All 98 models,
+  `RuntimeConstants` included, produce the document the reference produces.
+- A native type declared on a pydantic model or on an HTTP endpoint is now
+  described as well as checked. Before, generating a schema for one raised
+  outright, which took an HTTP service's whole OpenAPI document down with it;
+  the consumer's 268 paths and 407 component schemas now render identically
+  against either implementation.
+- `model_copy` takes a native model instance in its update. It converted the
+  update through a walk that only knew plain data, so replacing a message's
+  content blocks with the block models a caller had just built was refused.
+- `model_validate_json` on four classes handed the text on unparsed and so
+  refused every document it was given. On a call, and on a copied memory
+  record, the record of what was supplied was dropped, so a later
+  `exclude_unset` had nothing to answer out of.
+- `export/analysis/model_api_matrix.py` is the two-sided check for the
+  declaration side, the way `dump_matrix.py` is for the dump keywords: every
+  model's schema and every field's annotation, requiredness, description,
+  default and rebuilt annotation, printed in one stable form, run under both
+  implementations and diffed. `dump_matrix.py` now also copies each model and
+  reads one back out of its own text.
+

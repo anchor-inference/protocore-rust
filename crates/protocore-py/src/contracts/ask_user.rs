@@ -6,15 +6,15 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyModule, PyType};
 
 use protocore::contracts::ask_user::{
-    ask_user_input_json_schema, AskUserAnswer, AskUserInput, AskUserOption, AskUserOutput,
+    AskUserAnswer, AskUserInput, AskUserOption, AskUserOutput,
     AskUserQuestion, ASK_USER_HEADER_MAX_LENGTH, ASK_USER_MAX_OPTIONS, ASK_USER_MAX_QUESTIONS,
     ASK_USER_OPTION_DESCRIPTION_MAX_LENGTH, ASK_USER_OPTION_LABEL_MAX_LENGTH,
     ASK_USER_PREVIEW_MAX_LENGTH, ASK_USER_QUESTION_MAX_LENGTH, ASK_USER_TOOL_NAME,
 };
 
 use crate::compat::{
-    GivenFields, forbid_extra, forbid_unknown_value_keys, frozen_error, json_to_py,
-    kwargs_to_value, load_json, load_value, py_to_value, pydantic_validation_error,
+    GivenFields, forbid_extra, forbid_unknown_value_keys, frozen_error, kwargs_to_value,
+    load_json, load_value, py_to_value, pydantic_validation_error,
 };
 
 const OPTION_KEYS: &[&str] = &["label", "description", "preview"];
@@ -260,10 +260,6 @@ impl PyAskUserInput {
         );
         Ok(Py::new(cls.py(), Self { inner, given })?)
     }
-    #[classmethod]
-    fn model_json_schema(_cls: &Bound<'_, PyType>, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        json_to_py(py, &ask_user_input_json_schema())
-    }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other
             .cast::<Self>()
@@ -435,3 +431,20 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyAskUserOutput>()?;
     Ok(())
 }
+
+// Every model here answers what it declares and what a document of it looks
+// like, from the declarations generated into `crate::model_catalog`.
+crate::model_class_meta!(PyAskUserAnswer, "AskUserAnswer");
+crate::model_class_copy!(PyAskUserAnswer, "AskUserAnswer", AskUserAnswer);
+crate::model_class_validate_json!(PyAskUserAnswer, "AskUserAnswer", AskUserAnswer);
+crate::model_class_meta!(PyAskUserInput, "AskUserInput");
+crate::model_class_copy!(PyAskUserInput, "AskUserInput", AskUserInput);
+crate::model_class_meta!(PyAskUserOption, "AskUserOption");
+crate::model_class_copy!(PyAskUserOption, "AskUserOption", AskUserOption);
+crate::model_class_validate_json!(PyAskUserOption, "AskUserOption", AskUserOption);
+crate::model_class_meta!(PyAskUserOutput, "AskUserOutput");
+crate::model_class_copy!(PyAskUserOutput, "AskUserOutput", AskUserOutput);
+crate::model_class_validate_json!(PyAskUserOutput, "AskUserOutput", AskUserOutput);
+crate::model_class_meta!(PyAskUserQuestion, "AskUserQuestion");
+crate::model_class_copy!(PyAskUserQuestion, "AskUserQuestion", AskUserQuestion);
+crate::model_class_validate_json!(PyAskUserQuestion, "AskUserQuestion", AskUserQuestion);

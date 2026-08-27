@@ -83,7 +83,30 @@ fn scan_non_finite_py_at(
     Ok(())
 }
 
+/// Convert a Python object to JSON.
+///
+/// Plain data goes straight across. A value that is a model rather than data —
+/// one of these classes, or a sequence of them — is converted the way the model
+/// converts itself, so a caller writing a model into a field that holds one is
+/// writing what it means rather than something the walk refuses.
 pub fn json_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
+    scan_non_finite_py(obj.py(), "Value", obj)?;
+    match depythonize(obj) {
+        Ok(value) => Ok(value),
+        Err(_) => py_to_value(obj),
+    }
+}
+
+/// Read a JSON document into Python, so a text can go through the same reader
+/// a mapping does and be measured by the same checks.
+pub fn json_text_to_py(py: Python<'_>, title: &str, text: &str) -> PyResult<Py<PyAny>> {
+    let value: Value = serde_json::from_str(text)
+        .map_err(|e| pydantic_validation_error(py, title, &e.to_string()))?;
+    json_to_py(py, &value)
+}
+
+/// The same conversion for a value that has already been established as data.
+fn plain_json(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
     scan_non_finite_py(obj.py(), "Value", obj)?;
     depythonize(obj).map_err(|e| PyValueError::new_err(e.to_string()))
 }
@@ -427,7 +450,7 @@ fn py_to_value_at(obj: &Bound<'_, PyAny>, path: &str, depth: usize) -> PyResult<
             return Ok(Value::Object(map));
         }
     }
-    json_from_py(obj)
+    plain_json(obj)
 }
 
 /// A mapping as data, with anything that will not go through JSON standing in
@@ -1894,92 +1917,4 @@ fn escape_non_ascii(text: &str) -> String {
         }
     }
     out
-}
-
-// ---- declared fields ----------------------------------------------------
-
-/// One field a model declares: what it is called, what it is annotated as, and
-/// whether a caller has to supply it.
-pub(crate) struct ModelFieldSpec {
-    pub owner: &'static str,
-    pub name: &'static str,
-    pub annotation: &'static str,
-    pub required: bool,
-}
-
-/// What a model says about one of its fields.
-///
-/// A caller asks a model what it declares in order to decide how to treat a
-/// field it did not write itself — which of them are opaque identifiers, say.
-/// An extension type has no declaration to read that out of, so the module's
-/// own declarations are carried here.
-#[pyclass(frozen, name = "FieldInfo", module = "protocore._native.compat")]
-pub(crate) struct PyModelFieldInfo {
-    annotation: &'static str,
-    required: bool,
-}
-
-#[pymethods]
-impl PyModelFieldInfo {
-    /// The annotation, as the type itself where that type is a builtin.
-    ///
-    /// A caller comparing against `str` is asking whether the field is opaque
-    /// text, and the comparison it writes is an identity one, so the builtin
-    /// itself is what comes back. An annotation with more shape than a builtin
-    /// has — a mapping of one thing to another, a union — comes back as the
-    /// text it was written as: it is not that builtin, which is the answer such
-    /// a caller needs, and it still says what the field is.
-    #[getter]
-    fn annotation(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let builtins = py.import("builtins")?;
-        let name = match self.annotation {
-            "str" => "str",
-            "int" => "int",
-            "float" => "float",
-            "bool" | "StrictBool" => "bool",
-            "bytes" => "bytes",
-            _ => return Ok(self.annotation.into_pyobject(py)?.into_any().unbind()),
-        };
-        Ok(builtins.getattr(name)?.unbind())
-    }
-
-    /// The annotation exactly as the module wrote it.
-    #[getter]
-    fn annotation_text(&self) -> &'static str {
-        self.annotation
-    }
-
-    fn is_required(&self) -> bool {
-        self.required
-    }
-
-    fn __repr__(&self) -> String {
-        format!(
-            "FieldInfo(annotation={}, required={})",
-            self.annotation,
-            if self.required { "True" } else { "False" }
-        )
-    }
-}
-
-/// What one model declares, in the order it declared it.
-pub(crate) fn declared_fields(
-    py: Python<'_>,
-    specs: &'static [ModelFieldSpec],
-    owner: &str,
-) -> PyResult<Py<PyDict>> {
-    let out = PyDict::new(py);
-    for spec in specs.iter().filter(|spec| spec.owner == owner) {
-        out.set_item(
-            spec.name,
-            Py::new(
-                py,
-                PyModelFieldInfo {
-                    annotation: spec.annotation,
-                    required: spec.required,
-                },
-            )?,
-        )?;
-    }
-    Ok(out.unbind())
 }

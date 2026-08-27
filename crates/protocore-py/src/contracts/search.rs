@@ -19,3 +19,12 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyHit>()?;
     Ok(())
 }
+
+// Every model here answers what it declares and what a document of it looks
+// like, from the declarations generated into `crate::model_catalog`.
+crate::model_class_meta!(PyHit, "Hit");
+crate::model_class_copy!(PyHit, "Hit", Hit);
+crate::model_class_validate_json!(PyHit, "Hit", Hit);
+crate::model_class_meta!(PyIndexDoc, "IndexDoc");
+crate::model_class_copy!(PyIndexDoc, "IndexDoc", IndexDoc);
+crate::model_class_validate_json!(PyIndexDoc, "IndexDoc", IndexDoc);

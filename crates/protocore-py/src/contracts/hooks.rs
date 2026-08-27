@@ -40,3 +40,15 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyHookInvocation>()?;
     Ok(())
 }
+
+// Every model here answers what it declares and what a document of it looks
+// like, from the declarations generated into `crate::model_catalog`.
+crate::model_class_meta!(PyHookInvocation, "HookInvocation");
+crate::model_class_copy!(PyHookInvocation, "HookInvocation", HookInvocation);
+crate::model_class_validate_json!(PyHookInvocation, "HookInvocation", HookInvocation);
+crate::model_class_meta!(PyHookResult, "HookResult");
+crate::model_class_copy!(PyHookResult, "HookResult", HookResult);
+crate::model_class_validate_json!(PyHookResult, "HookResult", HookResult);
+crate::model_class_meta!(PyHookSpec, "HookSpec");
+crate::model_class_copy!(PyHookSpec, "HookSpec", HookSpec);
+crate::model_class_validate_json!(PyHookSpec, "HookSpec", HookSpec);

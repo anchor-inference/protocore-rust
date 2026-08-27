@@ -197,16 +197,27 @@ NESTED = [
 def rebuilds(model):
     """The other ways a caller gets one of these, beyond its constructor.
 
-    `model_copy` and `model_validate_json` are absent from most of the wheel's
-    classes, which is its own gap and not one a dump keyword decides; they are
-    left out here so that what this file reports is the keywords.
+    A copy and a document read back are the other two, and what a dump then
+    reports of them is what says whether the record of who supplied what
+    survived the rebuild.
     """
     cls = type(model)
     dumped = model.model_dump()
-    return [
+    # A scalar field, so what the update probe reports is the copy and not the
+    # reference's habit of writing an unvalidated mapping where a model was.
+    scalar = next(
+        (k for k, v in dumped.items() if isinstance(v, (str, int, float, bool))),
+        None,
+    )
+    out = [
         ("validate", lambda: cls.model_validate(dumped)),
         ("validate_instance", lambda: cls.model_validate(model)),
+        ("validate_json", lambda: cls.model_validate_json(model.model_dump_json())),
+        ("copy", lambda: model.model_copy()),
     ]
+    if scalar is not None:
+        out.append(("copy_update", lambda: model.model_copy(update={scalar: dumped[scalar]})))
+    return out
 
 
 def run():

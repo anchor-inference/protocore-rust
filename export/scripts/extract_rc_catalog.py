@@ -103,6 +103,7 @@ def extract(src: Path) -> dict[str, object]:
         name = stmt.target.id
         annotation = _ann(stmt.annotation)
         default: object = None
+        states_default = stmt.value is not None
         constraints: dict[str, object] = {}
         description: object = None
         if isinstance(stmt.value, ast.Call):
@@ -114,8 +115,10 @@ def extract(src: Path) -> dict[str, object]:
                 func_name = func.attr
             if func_name == "Field":
                 kwargs = _field_kwargs(stmt.value)
+                states_default = "default" in kwargs
                 default = kwargs.pop("default", None)
                 description = kwargs.pop("description", None)
+                kwargs.pop("default_factory", None)
                 constraints = kwargs
             else:
                 default = _const(stmt.value)
@@ -125,6 +128,9 @@ def extract(src: Path) -> dict[str, object]:
             {
                 "name": name,
                 "annotation": annotation,
+                # A field that states no default of its own builds one per
+                # snapshot, and has none to report to a caller reading the model.
+                "states_default": states_default,
                 "default": default,
                 "description": description,
                 "constraints": constraints,
@@ -133,6 +139,7 @@ def extract(src: Path) -> dict[str, object]:
     return {
         "source": "protocore/contracts/runtime_constants.py",
         "class": "RuntimeConstants",
+        "description": ast.get_docstring(cls, clean=True),
         "field_count": len(fields),
         "fields": fields,
     }

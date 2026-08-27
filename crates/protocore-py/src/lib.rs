@@ -14,6 +14,8 @@ mod coroutine;
 mod events;
 mod ingress;
 mod json_utils;
+mod model_catalog;
+mod model_meta;
 mod runtime;
 mod safety;
 mod tests_support;

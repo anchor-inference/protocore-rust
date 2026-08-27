@@ -350,3 +350,18 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PySkillFileRef>()?;
     Ok(())
 }
+
+// Every model here answers what it declares and what a document of it looks
+// like, from the declarations generated into `crate::model_catalog`.
+crate::model_class_meta!(PySkillBundle, "SkillBundle");
+crate::model_class_copy!(PySkillBundle, "SkillBundle", SkillBundle);
+crate::model_class_validate_json!(PySkillBundle, "SkillBundle", SkillBundle);
+crate::model_class_meta!(PySkillFileRef, "SkillFileRef");
+crate::model_class_copy!(PySkillFileRef, "SkillFileRef", SkillFileRef);
+crate::model_class_validate_json!(PySkillFileRef, "SkillFileRef", SkillFileRef);
+crate::model_class_meta!(PySkillIndexEntry, "SkillIndexEntry");
+crate::model_class_copy!(PySkillIndexEntry, "SkillIndexEntry", SkillIndexEntry);
+crate::model_class_validate_json!(PySkillIndexEntry, "SkillIndexEntry", SkillIndexEntry);
+crate::model_class_meta!(PySkillUpsertInput, "SkillUpsertInput");
+crate::model_class_copy!(PySkillUpsertInput, "SkillUpsertInput", SkillUpsertInput);
+crate::model_class_validate_json!(PySkillUpsertInput, "SkillUpsertInput", SkillUpsertInput);

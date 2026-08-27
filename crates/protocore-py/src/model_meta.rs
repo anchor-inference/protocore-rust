@@ -1,0 +1,579 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! What a model class answers about itself, without an instance in hand.
+//!
+//! A caller reads a model rather than a value of one when it wants to know what
+//! the type declares: which fields there are, which of them it must supply, what
+//! each is annotated as, and what a document of the whole thing looks like. A
+//! class written in Python carries that in its own declaration; an extension
+//! type has none to read, so the declarations are carried here, generated from
+//! the modules that make them into [`crate::model_catalog`].
+//!
+//! The annotation is stored as the text it was written as and resolved to the
+//! type itself on demand, in the namespace of the module that declared it — so a
+//! caller comparing against `str`, or handing the annotation to a validator,
+//! gets the same object the reference would hand it.
+
+use std::ffi::CString;
+use std::sync::OnceLock;
+
+use pyo3::prelude::*;
+use pyo3::types::PyDict;
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::compat::{dump_value, json_from_py, json_to_py, pydantic_validation_error};
+use crate::model_catalog::{ENUMS, MODELS, MODULES};
+
+/// One field a model declares.
+pub(crate) struct FieldSpec {
+    pub name: &'static str,
+    pub annotation: &'static str,
+    pub required: bool,
+    pub description: Option<&'static str>,
+    /// The default as the expression the field states it with; absent where the
+    /// field states none and builds one per value instead.
+    pub default: Option<&'static str>,
+    /// The constraint objects the annotation carries, as expressions.
+    pub metadata: &'static [&'static str],
+}
+
+/// One model, its fields and the schema of a document of it.
+pub(crate) struct ModelSpec {
+    pub name: &'static str,
+    /// The module that declares it, whose namespace resolves its annotations.
+    pub module: &'static str,
+    /// The class's own schema, without the definitions it refers to.
+    pub definition: &'static str,
+    /// Every model and enumeration the schema names, transitively, sorted.
+    pub deps: &'static [&'static str],
+    pub fields: &'static [FieldSpec],
+}
+
+/// One enumeration a schema refers to.
+pub(crate) struct EnumSpec {
+    pub name: &'static str,
+    pub definition: &'static str,
+}
+
+fn model(name: &str) -> Option<&'static ModelSpec> {
+    MODELS.iter().find(|spec| spec.name == name)
+}
+
+fn definition_of(name: &str) -> Option<&'static str> {
+    if let Some(spec) = model(name) {
+        return Some(spec.definition);
+    }
+    ENUMS
+        .iter()
+        .find(|spec| spec.name == name)
+        .map(|spec| spec.definition)
+}
+
+fn parse(text: &str) -> PyResult<Value> {
+    serde_json::from_str(text)
+        .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))
+}
+
+/// The schema of a document of one model, definitions and all.
+pub(crate) fn json_schema(py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
+    let Some(spec) = model(name) else {
+        return Err(pyo3::exceptions::PyKeyError::new_err(name.to_string()));
+    };
+    let body = parse(spec.definition)?;
+    if spec.deps.is_empty() {
+        return json_to_py(py, &body);
+    }
+    // The definitions come first, the way the reference writes them out.
+    let mut out = serde_json::Map::new();
+    let mut defs = serde_json::Map::new();
+    for dep in spec.deps {
+        let Some(text) = definition_of(dep) else {
+            return Err(pyo3::exceptions::PyKeyError::new_err((*dep).to_string()));
+        };
+        defs.insert((*dep).to_string(), parse(text)?);
+    }
+    out.insert("$defs".into(), Value::Object(defs));
+    if let Value::Object(map) = body {
+        for (key, value) in map {
+            out.insert(key, value);
+        }
+    }
+    json_to_py(py, &Value::Object(out))
+}
+
+/// The definitions a set of named models pulls in, themselves included.
+///
+/// A schema built somewhere other than from a catalog entry still refers to
+/// these by name, and a reference only resolves beside the thing it names.
+pub(crate) fn definitions_for(roots: &[&str]) -> PyResult<serde_json::Map<String, Value>> {
+    let mut wanted: Vec<String> = Vec::new();
+    let mut queue: Vec<String> = roots.iter().map(|name| (*name).to_string()).collect();
+    while let Some(name) = queue.pop() {
+        if wanted.contains(&name) {
+            continue;
+        }
+        wanted.push(name.clone());
+        if let Some(spec) = model(&name) {
+            queue.extend(spec.deps.iter().map(|dep| (*dep).to_string()));
+        }
+    }
+    wanted.sort();
+    let mut out = serde_json::Map::new();
+    for name in wanted {
+        let Some(text) = definition_of(&name) else {
+            return Err(pyo3::exceptions::PyKeyError::new_err(name));
+        };
+        out.insert(name, parse(text)?);
+    }
+    Ok(out)
+}
+
+/// The catalog's own spelling of a name, when the name is one of its models.
+pub(crate) fn model_name(name: &str) -> Option<&'static str> {
+    model(name).map(|spec| spec.name)
+}
+
+/// One value as the Python literal that states it.
+///
+/// A caller reading a field's default is reading a value, not a document, so a
+/// sequence the field types as a tuple comes back as a tuple and the three
+/// spellings JSON and Python disagree on come back in Python's.
+pub(crate) fn python_literal(value: &Value, as_tuple: bool) -> String {
+    match value {
+        Value::Null => "None".to_string(),
+        Value::Bool(true) => "True".to_string(),
+        Value::Bool(false) => "False".to_string(),
+        Value::Number(number) => number.to_string(),
+        Value::String(_) => value.to_string(),
+        Value::Array(items) => {
+            let inner: Vec<String> = items.iter().map(|i| python_literal(i, false)).collect();
+            if as_tuple {
+                match inner.len() {
+                    0 => "()".to_string(),
+                    1 => format!("({},)", inner[0]),
+                    _ => format!("({})", inner.join(", ")),
+                }
+            } else {
+                format!("[{}]", inner.join(", "))
+            }
+        }
+        Value::Object(entries) => {
+            let inner: Vec<String> = entries
+                .iter()
+                .map(|(key, item)| {
+                    format!(
+                        "{}: {}",
+                        python_literal(&Value::String(key.clone()), false),
+                        python_literal(item, false)
+                    )
+                })
+                .collect();
+            format!("{{{}}}", inner.join(", "))
+        }
+    }
+}
+
+/// The schema of a model with every reference written out where it is used.
+///
+/// A schema that names its definitions is only readable beside them, and a host
+/// that embeds one model's schema inside a larger document — an HTTP service
+/// describing a response body — puts it somewhere those names do not resolve.
+/// Written out, it says the same thing wherever it lands.
+pub(crate) fn inlined_json_schema(py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
+    let Some(spec) = model(name) else {
+        return Err(pyo3::exceptions::PyKeyError::new_err(name.to_string()));
+    };
+    let mut body = parse(spec.definition)?;
+    inline_refs(&mut body, 0)?;
+    json_to_py(py, &body)
+}
+
+fn inline_refs(value: &mut Value, depth: usize) -> PyResult<()> {
+    if depth > 32 {
+        return Ok(());
+    }
+    match value {
+        Value::Object(map) => {
+            if let Some(Value::String(reference)) = map.get("$ref") {
+                let name = reference.rsplit('/').next().unwrap_or_default().to_string();
+                let Some(text) = definition_of(&name) else {
+                    return Err(pyo3::exceptions::PyKeyError::new_err(name));
+                };
+                let mut resolved = parse(text)?;
+                inline_refs(&mut resolved, depth + 1)?;
+                map.remove("$ref");
+                if let Value::Object(fields) = resolved {
+                    for (key, item) in fields {
+                        map.entry(key).or_insert(item);
+                    }
+                }
+                return Ok(());
+            }
+            for (_, item) in map.iter_mut() {
+                inline_refs(item, depth + 1)?;
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                inline_refs(item, depth + 1)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// What one model declares, in the order it declared it.
+pub(crate) fn declared_fields(py: Python<'_>, name: &str) -> PyResult<Py<PyDict>> {
+    let Some(spec) = model(name) else {
+        return Err(pyo3::exceptions::PyKeyError::new_err(name.to_string()));
+    };
+    let out = PyDict::new(py);
+    for field in spec.fields {
+        out.set_item(
+            field.name,
+            Py::new(
+                py,
+                PyFieldInfo {
+                    annotation: field.annotation.to_string(),
+                    module: spec.module.to_string(),
+                    required: field.required,
+                    description: field.description.map(str::to_string),
+                    default: field.default.map(str::to_string),
+                    metadata: field.metadata.iter().map(|m| (*m).to_string()).collect(),
+                    resolved: OnceLock::new(),
+                    rebuilt: OnceLock::new(),
+                    fallback: OnceLock::new(),
+                },
+            )?,
+        )?;
+    }
+    Ok(out.unbind())
+}
+
+/// A model's own content with the named fields replaced.
+///
+/// The update is written into the document the model dumps to and read back as
+/// the model. The reference writes an update straight into the instance without
+/// checking it; a native model has typed storage and nowhere to keep a value
+/// that is not of the field's type, so a value of the wrong shape is refused
+/// here where the reference would keep it. A value of the right shape — a model
+/// instance included — reads back the same on both.
+pub(crate) fn rewritten<T: Serialize>(
+    py: Python<'_>,
+    title: &str,
+    inner: &T,
+    update: Option<&Bound<'_, PyDict>>,
+) -> PyResult<Value> {
+    let mut payload = dump_value(inner)?;
+    let Some(update) = update else {
+        return Ok(payload);
+    };
+    let Some(map) = payload.as_object_mut() else {
+        return Err(pydantic_validation_error(py, title, "model is not an object"));
+    };
+    for (key, value) in update.iter() {
+        map.insert(key.extract::<String>()?, json_from_py(&value)?);
+    }
+    Ok(payload)
+}
+
+/// What a model says about one of its fields.
+#[pyclass(frozen, name = "FieldInfo", module = "protocore._native.model_meta")]
+pub(crate) struct PyFieldInfo {
+    annotation: String,
+    module: String,
+    required: bool,
+    description: Option<String>,
+    default: Option<String>,
+    metadata: Vec<String>,
+    resolved: OnceLock<Py<PyAny>>,
+    rebuilt: OnceLock<Py<PyAny>>,
+    fallback: OnceLock<Py<PyAny>>,
+}
+
+impl PyFieldInfo {
+    /// A field of the runtime-constants snapshot, whose declarations are
+    /// generated into the crate rather than into the model catalog.
+    pub(crate) fn stated(
+        module: &str,
+        annotation: &str,
+        description: Option<&str>,
+        default: Option<String>,
+        metadata: Vec<String>,
+        required: bool,
+    ) -> Self {
+        Self {
+            annotation: annotation.to_string(),
+            module: module.to_string(),
+            required,
+            description: description.map(str::to_string),
+            default,
+            metadata,
+            resolved: OnceLock::new(),
+            rebuilt: OnceLock::new(),
+            fallback: OnceLock::new(),
+        }
+    }
+}
+
+/// The namespace an annotation is read in: the vocabulary every contract shares,
+/// then the names the declaring module adds, then the spellings a typing
+/// expression uses whatever a module happens to bind them to.
+fn namespace<'py>(py: Python<'py>, module: &str) -> PyResult<Bound<'py, PyDict>> {
+    let ns = PyDict::new(py);
+    ns.set_item("__builtins__", py.import("builtins")?)?;
+    // Every contract module, then the declaring one last, so a name it binds
+    // for itself wins over the same name anywhere else.
+    for name in MODULES.iter().copied().chain(std::iter::once(module)) {
+        let Ok(imported) = py.import(name) else {
+            continue;
+        };
+        for (key, value) in imported.dict().iter() {
+            let key: String = key.extract()?;
+            if key.starts_with('_') {
+                continue;
+            }
+            ns.set_item(key, value)?;
+        }
+    }
+    let typing = py.import("typing")?;
+    for name in ["Annotated", "Any", "Literal", "Optional", "Union"] {
+        ns.set_item(name, typing.getattr(name)?)?;
+    }
+    let abc = py.import("collections.abc")?;
+    for name in ["Sequence", "Mapping", "Iterable"] {
+        ns.set_item(name, abc.getattr(name)?)?;
+    }
+    ns.set_item("datetime", py.import("datetime")?.getattr("datetime")?)?;
+    Ok(ns)
+}
+
+/// The namespace a rebuilt annotation is read in: the above, plus the names for
+/// the constraint objects an annotation carries.
+fn constrained_namespace<'py>(py: Python<'py>, module: &str) -> PyResult<Bound<'py, PyDict>> {
+    let ns = namespace(py, module)?;
+    let annotated_types = py.import("annotated_types")?;
+    for name in ["Ge", "Gt", "Le", "Lt", "MinLen", "MaxLen", "MultipleOf"] {
+        ns.set_item(name, annotated_types.getattr(name)?)?;
+    }
+    let pydantic = py.import("pydantic")?;
+    ns.set_item("Strict", pydantic.getattr("Strict")?)?;
+    // The general-metadata carrier a text pattern travels on; the public
+    // constraint type takes the same keyword and enforces the same thing.
+    let general = py
+        .import("pydantic._internal._fields")
+        .and_then(|m| m.getattr("pydantic_general_metadata"))
+        .or_else(|_| pydantic.getattr("StringConstraints"))?;
+    ns.set_item("_general", general)?;
+    Ok(ns)
+}
+
+fn evaluate(py: Python<'_>, ns: &Bound<'_, PyDict>, expression: &str) -> PyResult<Py<PyAny>> {
+    let code = CString::new(expression)
+        .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+    Ok(py.eval(code.as_c_str(), Some(ns), None)?.unbind())
+}
+
+#[pymethods]
+impl PyFieldInfo {
+    /// The annotation as the type itself.
+    ///
+    /// A caller asks a field what it holds in order to check a value against it
+    /// or to compare it with a type it knows, so the answer is the type — read
+    /// in the namespace of the module that wrote the annotation, which is what
+    /// makes a name in it mean what it meant there.
+    #[getter]
+    fn annotation(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        if let Some(cached) = self.resolved.get() {
+            return Ok(cached.clone_ref(py));
+        }
+        let ns = namespace(py, &self.module)?;
+        let value = evaluate(py, &ns, &self.annotation)?;
+        let _ = self.resolved.set(value.clone_ref(py));
+        Ok(value)
+    }
+
+    /// The annotation exactly as the module wrote it.
+    #[getter]
+    fn annotation_text(&self) -> &str {
+        &self.annotation
+    }
+
+    /// The annotation with the constraints it carries put back on it.
+    ///
+    /// This is the whole of what the field accepts, so a caller checking a
+    /// value it was handed — an override for one of these fields, say — has one
+    /// thing to check against rather than a type and a list of bounds beside it.
+    fn rebuild_annotation(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        if self.metadata.is_empty() {
+            return self.annotation(py);
+        }
+        if let Some(cached) = self.rebuilt.get() {
+            return Ok(cached.clone_ref(py));
+        }
+        let ns = constrained_namespace(py, &self.module)?;
+        let expression = format!("Annotated[{}, {}]", self.annotation, self.metadata.join(", "));
+        let value = evaluate(py, &ns, &expression)?;
+        let _ = self.rebuilt.set(value.clone_ref(py));
+        Ok(value)
+    }
+
+    /// The operator-facing description the field states, if it states one.
+    #[getter]
+    fn description(&self) -> Option<&str> {
+        self.description.as_deref()
+    }
+
+    /// The value a caller gets by leaving the field out.
+    ///
+    /// Read in the same namespace the annotation is, so a default written as a
+    /// member of an enumeration comes back as that member and one written as a
+    /// tuple comes back as a tuple, rather than as whatever JSON would flatten
+    /// each to. A field that states no default has none to report, and says so
+    /// with the same sentinel the reference reports.
+    #[getter]
+    fn default(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let Some(expression) = &self.default else {
+            return Ok(py
+                .import("pydantic_core")?
+                .getattr("PydanticUndefined")?
+                .unbind());
+        };
+        if let Some(cached) = self.fallback.get() {
+            return Ok(cached.clone_ref(py));
+        }
+        let ns = namespace(py, &self.module)?;
+        let value = evaluate(py, &ns, expression)?;
+        let _ = self.fallback.set(value.clone_ref(py));
+        Ok(value)
+    }
+
+    fn is_required(&self) -> bool {
+        self.required
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "FieldInfo(annotation={}, required={})",
+            self.annotation,
+            if self.required { "True" } else { "False" }
+        )
+    }
+}
+
+/// Publish the declared fields on a model class.
+///
+/// A model class answers this without an instance, so it is a second block of
+/// methods on the same type rather than a wrapper around one.
+#[macro_export]
+macro_rules! model_class_fields {
+    ($pystruct:ident, $pyname:literal) => {
+        #[pyo3::pymethods]
+        impl $pystruct {
+            /// What this model declares: every field, and what each one is.
+            #[classattr]
+            fn model_fields(
+                py: pyo3::Python<'_>,
+            ) -> pyo3::PyResult<pyo3::Py<pyo3::types::PyDict>> {
+                $crate::model_meta::declared_fields(py, $pyname)
+            }
+        }
+    };
+}
+
+/// Publish the JSON schema on a model class.
+#[macro_export]
+macro_rules! model_class_schema {
+    ($pystruct:ident, $pyname:literal) => {
+        #[pyo3::pymethods]
+        impl $pystruct {
+            /// The JSON schema of a document of this model.
+            #[classmethod]
+            #[pyo3(signature = (**kwargs))]
+            fn model_json_schema(
+                cls: &pyo3::Bound<'_, pyo3::types::PyType>,
+                kwargs: Option<&pyo3::Bound<'_, pyo3::types::PyDict>>,
+            ) -> pyo3::PyResult<pyo3::Py<pyo3::PyAny>> {
+                let _ = kwargs;
+                $crate::model_meta::json_schema(cls.py(), $pyname)
+            }
+
+            /// The same schema with every reference written out, for a host
+            /// that embeds it in a document of its own.
+            #[classmethod]
+            #[pyo3(name = "_inline_json_schema")]
+            fn inline_json_schema(
+                cls: &pyo3::Bound<'_, pyo3::types::PyType>,
+            ) -> pyo3::PyResult<pyo3::Py<pyo3::PyAny>> {
+                $crate::model_meta::inlined_json_schema(cls.py(), $pyname)
+            }
+        }
+    };
+}
+
+/// Publish both, which is what a model class carries unless it states its own
+/// schema for a reason.
+#[macro_export]
+macro_rules! model_class_meta {
+    ($pystruct:ident, $pyname:literal) => {
+        $crate::model_class_fields!($pystruct, $pyname);
+        $crate::model_class_schema!($pystruct, $pyname);
+    };
+}
+
+/// Publish `model_copy` on a model class that keeps its content in `inner`.
+#[macro_export]
+macro_rules! model_class_copy {
+    ($pystruct:ident, $pyname:literal, $ty:ty) => {
+        #[pyo3::pymethods]
+        impl $pystruct {
+            /// A copy of this model with named fields replaced.
+            #[pyo3(signature = (*, update=None, deep=false))]
+            fn model_copy(
+                &self,
+                py: pyo3::Python<'_>,
+                update: Option<&pyo3::Bound<'_, pyo3::types::PyDict>>,
+                deep: bool,
+            ) -> pyo3::PyResult<Self> {
+                // Every field is content rather than a shared container, so a
+                // deep copy and a shallow one are the same copy.
+                let _ = deep;
+                let payload = $crate::model_meta::rewritten(py, $pyname, &self.inner, update)?;
+                let inner: $ty = $crate::compat::load_value(payload).map_err(|e| {
+                    $crate::compat::pydantic_validation_error(py, $pyname, &e)
+                })?;
+                Ok(Self { inner, given: self.given.with(update)? })
+            }
+        }
+    };
+}
+
+/// Publish `model_validate_json` on a model class that keeps its content in
+/// `inner`.
+#[macro_export]
+macro_rules! model_class_validate_json {
+    ($pystruct:ident, $pyname:literal, $ty:ty) => {
+        #[pyo3::pymethods]
+        impl $pystruct {
+            /// Read one of these back out of the text it was written as.
+            #[classmethod]
+            fn model_validate_json(
+                cls: &pyo3::Bound<'_, pyo3::types::PyType>,
+                text: &str,
+            ) -> pyo3::PyResult<pyo3::Py<Self>> {
+                let py = cls.py();
+                let inner: $ty = $crate::compat::load_json(text).map_err(|e| {
+                    $crate::compat::pydantic_validation_error(py, $pyname, &e)
+                })?;
+                let given = $crate::compat::GivenFields::from_value(
+                    &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
+                );
+                pyo3::Py::new(py, Self { inner, given })
+            }
+        }
+    };
+}

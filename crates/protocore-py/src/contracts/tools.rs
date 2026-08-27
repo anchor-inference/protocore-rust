@@ -13,7 +13,7 @@ use protocore::contracts::tools::{
 use protocore::contracts::verification::{EvidenceProducerBinding, RunTreeOrigin};
 
 use crate::compat::{
-    GivenFields, dump_value, frozen_error, json_to_py, load_value, py_to_value,
+    GivenFields, dump_value, frozen_error, json_to_py, load_json, load_value, py_to_value,
     pydantic_validation_error, register_submodule,
 };
 
@@ -272,6 +272,25 @@ impl PyToolContext {
         })
     }
 
+    /// Read a context back out of the text it was written as.
+    ///
+    /// The helper bag comes back as a live mapping, so a reader that reaches
+    /// into it holds a mapping it can write to, as it would on one the
+    /// dispatcher built.
+    #[classmethod]
+    fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
+        let py = cls.py();
+        let mut inner: ToolContext =
+            load_json(text).map_err(|e| pydantic_validation_error(py, "ToolContext", &e))?;
+        let bag = json_to_py(py, &dump_value(&inner.metadata)?)?;
+        let bag = bag.bind(py).cast::<PyDict>()?.clone().unbind();
+        inner.metadata = Default::default();
+        let given = GivenFields::from_value(
+            &serde_json::from_str(text).unwrap_or(Value::Null),
+        );
+        Py::new(py, Self { inner, metadata: bag, given })
+    }
+
     /// A copy of this context with some fields replaced.
     #[pyo3(signature = (*, update=None, deep=false))]
     fn model_copy(
@@ -393,3 +412,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyToolContext>()?;
     Ok(())
 }
+
+// Every model here answers what it declares and what a document of it looks
+// like, from the declarations generated into `crate::model_catalog`.
+crate::model_class_meta!(PyToolContext, "ToolContext");

@@ -244,6 +244,16 @@ def rust_field_spec(field: dict) -> str:
             return "None"
         return f"Some({float(value):.10g}_f64)"
 
+    bounds = []
+    for key, keyword in (("gt", "exclusiveMinimum"), ("ge", "minimum"), ("le", "maximum")):
+        value = cons.get(key)
+        if value is None or isinstance(value, dict):
+            continue
+        # Written out the way the field wrote it: an integer limit stays an
+        # integer, so a bound reads as the kind of limit it was stated as.
+        bounds.append(f"({rust_str_lit(keyword)}, {rust_str_lit(repr(value))})")
+    bounds_lit = "&[" + ", ".join(bounds) + "]"
+
     min_length = cons.get("min_length")
     min_length_lit = (
         f"Some({int(min_length)})"
@@ -263,11 +273,13 @@ def rust_field_spec(field: dict) -> str:
             f"        name: {rust_str_lit(field['name'])},",
             f"        annotation: {rust_str_lit(field['annotation'])},",
             f"        description: {rust_str_lit(field.get('description') or '')},",
+            f"        states_default: {'true' if field.get('states_default') else 'false'},",
             f"        json_type: {rust_str_lit(json_type)},",
             f"        item_type: {item_lit},",
             f"        exclusive_minimum: {bound('gt')},",
             f"        minimum: {bound('ge')},",
             f"        maximum: {bound('le')},",
+            f"        bounds: {bounds_lit},",
             f"        min_length: {min_length_lit},",
             f"        allowed_values: {allowed_lit},",
             "    },",
@@ -277,6 +289,7 @@ def rust_field_spec(field: dict) -> str:
 
 def emit_rust(catalog: dict) -> str:
     fields = catalog["fields"]
+    description = rust_str_lit(catalog.get("description") or "")
     struct_fields = []
     defaults = []
     checks: list[str] = []
@@ -293,6 +306,9 @@ def emit_rust(catalog: dict) -> str:
 
 use serde::{{Deserialize, Serialize}};
 
+/// What the snapshot as a whole is, in the words of the module that declares it.
+pub const DESCRIPTION: &str = {description};
+
 /// What one field of the snapshot declares: the annotation it was written
 /// with, the operator-facing description a dashboard row shows, and the
 /// bounds `RuntimeConstants::validate` enforces on it.
@@ -301,6 +317,9 @@ pub struct FieldSpec {{
     pub name: &'static str,
     pub annotation: &'static str,
     pub description: &'static str,
+    /// Whether the field names a default of its own. A field that does not
+    /// builds one per snapshot, and has none to report on its own.
+    pub states_default: bool,
     /// JSON Schema type: `integer`, `number`, `boolean`, `string` or `array`.
     pub json_type: &'static str,
     /// Element type of an array field, absent for every other field.
@@ -308,6 +327,9 @@ pub struct FieldSpec {{
     pub exclusive_minimum: Option<f64>,
     pub minimum: Option<f64>,
     pub maximum: Option<f64>,
+    /// Each bound as the JSON Schema keyword and the number the field wrote it
+    /// with, so a whole-number limit stays whole where the field stated it so.
+    pub bounds: &'static [(&'static str, &'static str)],
     pub min_length: Option<u64>,
     /// The values a string field is restricted to, empty when it is free-form.
     pub allowed_values: &'static [&'static str],

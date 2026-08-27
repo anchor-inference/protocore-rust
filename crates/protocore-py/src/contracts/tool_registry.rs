@@ -198,3 +198,8 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.setattr("policy_admits", m.getattr("py_policy_admits")?)?;
     Ok(())
 }
+
+// Every model here answers what it declares and what a document of it looks
+// like, from the declarations generated into `crate::model_catalog`.
+crate::model_class_meta!(PyToolVisibilityPolicy, "ToolVisibilityPolicy");
+crate::model_class_copy!(PyToolVisibilityPolicy, "ToolVisibilityPolicy", ToolVisibilityPolicy);

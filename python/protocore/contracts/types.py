@@ -188,6 +188,22 @@ SESSION_HISTORY_SEED_METADATA_KEY = "protocore.session_history_seed"
 
 
 def _install_pydantic_schema(cls: type) -> None:
+    """Let pydantic both check and describe one of these where a model belongs.
+
+    A host declares one of these types on a pydantic model or on an HTTP
+    endpoint and needs two answers: the value checked, and the type described.
+    Both are hung on the class here, because a native type is not a pydantic
+    model and there is no declaration for pydantic to read either answer out of.
+
+    The check is a plain function, which pydantic cannot describe on its own.
+    Naming it — giving the schema a reference — puts the description in the
+    surrounding document's definitions under the class's own name rather than
+    inline at every use. What goes there is the class's own schema with every
+    nested type written out, because the document it lands in is not the one
+    those names were resolved against, and a citation nothing answers is worse
+    than a type written out in full.
+    """
+
     @classmethod
     def __get_pydantic_core_schema__(cls_, source, handler):  # noqa: ARG001
         def validate(value):
@@ -197,9 +213,17 @@ def _install_pydantic_schema(cls: type) -> None:
                 return source.model_validate(value)
             return source(value)
 
-        return core_schema.no_info_plain_validator_function(validate)
+        return core_schema.no_info_plain_validator_function(
+            validate,
+            ref=f"{source.__module__}.{source.__name__}:{id(source)}",
+        )
+
+    @classmethod
+    def __get_pydantic_json_schema__(cls_, schema, handler):  # noqa: ARG001
+        return cls_._inline_json_schema()
 
     cls.__get_pydantic_core_schema__ = __get_pydantic_core_schema__
+    cls.__get_pydantic_json_schema__ = __get_pydantic_json_schema__
 
 
 for _cls in (

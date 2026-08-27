@@ -579,3 +579,15 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(forget_result_content_py, &m)?)?;
     Ok(())
 }
+
+// Every model here answers what it declares and what a document of it looks
+// like, from the declarations generated into `crate::model_catalog`.
+crate::model_class_fields!(PyForgetInput, "ForgetInput");
+crate::model_class_copy!(PyForgetInput, "ForgetInput", memory::ForgetInput);
+crate::model_class_validate_json!(PyForgetInput, "ForgetInput", memory::ForgetInput);
+crate::model_class_fields!(PyRecallInput, "RecallInput");
+crate::model_class_copy!(PyRecallInput, "RecallInput", memory::RecallInput);
+crate::model_class_validate_json!(PyRecallInput, "RecallInput", memory::RecallInput);
+crate::model_class_fields!(PyRememberInput, "RememberInput");
+crate::model_class_copy!(PyRememberInput, "RememberInput", memory::RememberInput);
+crate::model_class_validate_json!(PyRememberInput, "RememberInput", memory::RememberInput);

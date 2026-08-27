@@ -269,8 +269,8 @@ This is the whole point of the map.
 2. Apply commits **in order**, one community commit per replay commit
    here, so `git log` stays comparable.
 3. Per kind:
-   - `generated` — re-run `extract_rc_catalog.py --write`, regenerate
-     Rust/PyO3/Python, compile.
+   - `generated` — re-run `extract_rc_catalog.py --write` and
+     `gen_model_meta.py --write`, regenerate Rust/PyO3/Python, compile.
    - `python-shim` / `asset` — copy the file, keep native identifiers
      if a twin exists.
    - `barrel` — update `__all__` / `mod.rs` / facade together.
@@ -358,6 +358,10 @@ python3 export/scripts/gen_source_map.py --write
 
 # regenerate the 524-field catalog
 python3 export/scripts/extract_rc_catalog.py --write
+python3 export/scripts/gen_runtime_constants.py --write
+
+# regenerate what every other model declares, and the schema of each
+python3 export/scripts/gen_model_meta.py --write
 
 # show unabsorbed community commits, classified
 python3 export/scripts/upstream_status.py

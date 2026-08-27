@@ -586,7 +586,7 @@ impl PyMemoryRecord {
         inner
             .validate()
             .map_err(|e| ve(py, "MemoryRecord", &e.0))?;
-        wrap_record(py, inner)
+        Py::new(py, Self { inner, given: self.given.with(update)? })
     }
 
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
@@ -907,3 +907,16 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("MEMORY_BLOCKED_PLACEHOLDER", MEMORY_BLOCKED_PLACEHOLDER)?;
     Ok(())
 }
+
+// Every model here answers what it declares and what a document of it looks
+// like, from the declarations generated into `crate::model_catalog`.
+crate::model_class_meta!(PyMemoryHit, "MemoryHit");
+crate::model_class_copy!(PyMemoryHit, "MemoryHit", MemoryHit);
+crate::model_class_validate_json!(PyMemoryHit, "MemoryHit", MemoryHit);
+crate::model_class_meta!(PyMemoryRecord, "MemoryRecord");
+crate::model_class_meta!(PyMemoryWriteResult, "MemoryWriteResult");
+crate::model_class_copy!(PyMemoryWriteResult, "MemoryWriteResult", MemoryWriteResult);
+crate::model_class_validate_json!(PyMemoryWriteResult, "MemoryWriteResult", MemoryWriteResult);
+crate::model_class_meta!(PyScopeRef, "ScopeRef");
+crate::model_class_copy!(PyScopeRef, "ScopeRef", ScopeRef);
+crate::model_class_validate_json!(PyScopeRef, "ScopeRef", ScopeRef);

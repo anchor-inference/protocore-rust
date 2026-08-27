@@ -23,7 +23,7 @@ use protocore::contracts::verification::{
 };
 
 use crate::compat::{
-    GivenFields, ModelFieldSpec, datetime_to_py, declared_fields, dump_json, dump_value,
+    GivenFields, datetime_to_py, dump_value,
     json_to_py, load_json, load_value, py_to_value, pydantic_validation_error,
     register_submodule,
 };
@@ -347,137 +347,6 @@ macro_rules! vread {
     };
 }
 
-// ---- generated: declared fields ----
-//
-// Emitted by export/scripts/gen_field_annotations.py from the module that
-// declares them. Do not edit by hand.
-
-/// Every field each model in this module declares: the class, the field,
-/// what it is annotated as, and whether a caller must supply it.
-static DECLARED_FIELDS: [ModelFieldSpec; 119] = [
-    ModelFieldSpec { owner: "RequirementsManifest", name: "revision", annotation: "str", required: true },
-    ModelFieldSpec { owner: "RequirementsManifest", name: "requirements", annotation: "Mapping[str, Any]", required: false },
-    ModelFieldSpec { owner: "ArtifactDeclaration", name: "artifact_id", annotation: "str", required: true },
-    ModelFieldSpec { owner: "ArtifactDeclaration", name: "reference", annotation: "str", required: true },
-    ModelFieldSpec { owner: "ArtifactDeclaration", name: "media_type", annotation: "str", required: true },
-    ModelFieldSpec { owner: "ArtifactDeclaration", name: "size_bytes", annotation: "int", required: true },
-    ModelFieldSpec { owner: "ArtifactDeclaration", name: "digest", annotation: "str", required: true },
-    ModelFieldSpec { owner: "CitationSpan", name: "claim_id", annotation: "str", required: true },
-    ModelFieldSpec { owner: "CitationSpan", name: "evidence_record_id", annotation: "str", required: true },
-    ModelFieldSpec { owner: "CitationSpan", name: "start_offset", annotation: "int", required: true },
-    ModelFieldSpec { owner: "CitationSpan", name: "end_offset", annotation: "int", required: true },
-    ModelFieldSpec { owner: "RunTreeOrigin", name: "run_id", annotation: "str", required: true },
-    ModelFieldSpec { owner: "RunTreeOrigin", name: "root_run_id", annotation: "str", required: true },
-    ModelFieldSpec { owner: "RunTreeOrigin", name: "depth", annotation: "int", required: true },
-    ModelFieldSpec { owner: "RunTreeOrigin", name: "parent_run_id", annotation: "str | None", required: false },
-    ModelFieldSpec { owner: "RunTreeOrigin", name: "subagent_id", annotation: "str | None", required: false },
-    ModelFieldSpec { owner: "EvidenceRecord", name: "record_id", annotation: "str", required: true },
-    ModelFieldSpec { owner: "EvidenceRecord", name: "origin", annotation: "RunTreeOrigin", required: true },
-    ModelFieldSpec { owner: "EvidenceRecord", name: "producer_id", annotation: "str", required: true },
-    ModelFieldSpec { owner: "EvidenceRecord", name: "producer_revision", annotation: "str", required: true },
-    ModelFieldSpec { owner: "EvidenceRecord", name: "subject_id", annotation: "str", required: true },
-    ModelFieldSpec { owner: "EvidenceRecord", name: "subject_reference", annotation: "str", required: true },
-    ModelFieldSpec { owner: "EvidenceRecord", name: "digest", annotation: "str", required: true },
-    ModelFieldSpec { owner: "EvidenceRecord", name: "observed_at", annotation: "datetime", required: false },
-    ModelFieldSpec { owner: "EvidenceRecord", name: "metadata", annotation: "Mapping[str, Any]", required: false },
-    ModelFieldSpec { owner: "EvidenceProducerBinding", name: "producer_id", annotation: "str", required: true },
-    ModelFieldSpec { owner: "EvidenceProducerBinding", name: "producer_revision", annotation: "str", required: true },
-    ModelFieldSpec { owner: "InheritedEvidencePrefix", name: "source_id", annotation: "str", required: true },
-    ModelFieldSpec { owner: "InheritedEvidencePrefix", name: "record_ids", annotation: "tuple[str, ...]", required: true },
-    ModelFieldSpec { owner: "InheritedEvidencePrefix", name: "digest", annotation: "str", required: true },
-    ModelFieldSpec { owner: "EvidenceLedger", name: "ledger_id", annotation: "str", required: true },
-    ModelFieldSpec { owner: "EvidenceLedger", name: "attempt_owner", annotation: "RunTreeOrigin", required: true },
-    ModelFieldSpec { owner: "EvidenceLedger", name: "records", annotation: "tuple[EvidenceRecord, ...]", required: false },
-    ModelFieldSpec { owner: "EvidenceLedger", name: "inherited", annotation: "InheritedEvidencePrefix | None", required: false },
-    ModelFieldSpec { owner: "EvidenceLedgerReference", name: "ledger_id", annotation: "str", required: true },
-    ModelFieldSpec { owner: "EvidenceLedgerReference", name: "digest", annotation: "str", required: true },
-    ModelFieldSpec { owner: "CandidateBundle", name: "candidate_id", annotation: "str", required: true },
-    ModelFieldSpec { owner: "CandidateBundle", name: "run_id", annotation: "str", required: true },
-    ModelFieldSpec { owner: "CandidateBundle", name: "generation_attempt", annotation: "int", required: true },
-    ModelFieldSpec { owner: "CandidateBundle", name: "content_reference", annotation: "str | None", required: false },
-    ModelFieldSpec { owner: "CandidateBundle", name: "content_blocks", annotation: "tuple[TextBlock | ImageRefBlock, ...]", required: false },
-    ModelFieldSpec { owner: "CandidateBundle", name: "artifacts", annotation: "tuple[ArtifactDeclaration, ...]", required: false },
-    ModelFieldSpec { owner: "CandidateBundle", name: "requirements", annotation: "RequirementsManifest", required: true },
-    ModelFieldSpec { owner: "CandidateBundle", name: "evidence_ledger", annotation: "EvidenceLedgerReference", required: true },
-    ModelFieldSpec { owner: "CandidateBundle", name: "citations", annotation: "tuple[CitationSpan, ...]", required: false },
-    ModelFieldSpec { owner: "CandidateBundle", name: "delivery_mode", annotation: "DeliveryMode", required: true },
-    ModelFieldSpec { owner: "CandidateBundle", name: "reader_capabilities", annotation: "frozenset[str]", required: false },
-    ModelFieldSpec { owner: "VerificationCheckSelector", name: "check_id", annotation: "str", required: true },
-    ModelFieldSpec { owner: "VerificationCheckSelector", name: "revision", annotation: "str", required: true },
-    ModelFieldSpec { owner: "VerificationCheckSelector", name: "accepted_artifact_types", annotation: "tuple[str, ...]", required: false },
-    ModelFieldSpec { owner: "VerificationExecutionBindingReference", name: "binding_id", annotation: "str", required: true },
-    ModelFieldSpec { owner: "VerificationExecutionBindingReference", name: "binding_digest", annotation: "str", required: true },
-    ModelFieldSpec { owner: "VerificationExecutionBindingReference", name: "provider_id", annotation: "str", required: true },
-    ModelFieldSpec { owner: "VerificationExecutionBindingReference", name: "provider_contract_revision", annotation: "str", required: true },
-    ModelFieldSpec { owner: "ResolvedVerificationCheck", name: "check_id", annotation: "str", required: true },
-    ModelFieldSpec { owner: "ResolvedVerificationCheck", name: "selector_revision", annotation: "str", required: true },
-    ModelFieldSpec { owner: "ResolvedVerificationCheck", name: "accepted_artifact_types", annotation: "tuple[str, ...]", required: false },
-    ModelFieldSpec { owner: "ResolvedVerificationCheck", name: "tool_id", annotation: "str", required: true },
-    ModelFieldSpec { owner: "ResolvedVerificationCheck", name: "tool_revision", annotation: "str", required: true },
-    ModelFieldSpec { owner: "ResolvedVerificationCheck", name: "tool_schema_digest", annotation: "str", required: true },
-    ModelFieldSpec { owner: "ResolvedVerificationCheck", name: "settings_digest", annotation: "str", required: true },
-    ModelFieldSpec { owner: "ResolvedVerificationCheck", name: "capability_contract_revision", annotation: "str", required: true },
-    ModelFieldSpec { owner: "ResolvedVerificationCheck", name: "execution_binding", annotation: "VerificationExecutionBindingReference", required: true },
-    ModelFieldSpec { owner: "ResolvedVerificationCheck", name: "deterministic", annotation: "StrictBool", required: true },
-    ModelFieldSpec { owner: "ResolvedVerificationCheck", name: "idempotent", annotation: "StrictBool", required: true },
-    ModelFieldSpec { owner: "VerificationExecutionPlan", name: "checks", annotation: "tuple[ResolvedVerificationCheck, ...]", required: true },
-    ModelFieldSpec { owner: "ResolvedVerificationBinding", name: "profile_id", annotation: "str", required: true },
-    ModelFieldSpec { owner: "ResolvedVerificationBinding", name: "profile_revision", annotation: "str", required: true },
-    ModelFieldSpec { owner: "ResolvedVerificationBinding", name: "profile_checks", annotation: "tuple[VerificationCheckSelector, ...]", required: true },
-    ModelFieldSpec { owner: "ResolvedVerificationBinding", name: "execution_plan", annotation: "VerificationExecutionPlan", required: true },
-    ModelFieldSpec { owner: "VerificationBudget", name: "max_repair_cycles", annotation: "int", required: true },
-    ModelFieldSpec { owner: "VerificationBudget", name: "max_tokens", annotation: "int", required: true },
-    ModelFieldSpec { owner: "VerificationBudget", name: "max_duration_ms", annotation: "int", required: true },
-    ModelFieldSpec { owner: "VerificationBudget", name: "max_cost_microunits", annotation: "int", required: true },
-    ModelFieldSpec { owner: "VerificationBudget", name: "max_concurrency", annotation: "int", required: true },
-    ModelFieldSpec { owner: "VerificationProfile", name: "profile_id", annotation: "str", required: true },
-    ModelFieldSpec { owner: "VerificationProfile", name: "revision", annotation: "str", required: true },
-    ModelFieldSpec { owner: "VerificationProfile", name: "enabled", annotation: "StrictBool", required: true },
-    ModelFieldSpec { owner: "VerificationProfile", name: "mode", annotation: "VerificationMode", required: true },
-    ModelFieldSpec { owner: "VerificationProfile", name: "delivery", annotation: "VerificationDelivery", required: true },
-    ModelFieldSpec { owner: "VerificationProfile", name: "checks", annotation: "tuple[VerificationCheckSelector, ...]", required: false },
-    ModelFieldSpec { owner: "VerificationProfile", name: "budget", annotation: "VerificationBudget", required: true },
-    ModelFieldSpec { owner: "VerificationFinding", name: "code", annotation: "str", required: true },
-    ModelFieldSpec { owner: "VerificationFinding", name: "severity", annotation: "VerificationSeverity", required: true },
-    ModelFieldSpec { owner: "VerificationFinding", name: "evidence_record_ids", annotation: "tuple[str, ...]", required: false },
-    ModelFieldSpec { owner: "VerificationFinding", name: "citation_spans", annotation: "tuple[CitationSpan, ...]", required: false },
-    ModelFieldSpec { owner: "VerificationFinding", name: "repair_hint", annotation: "str | None", required: false },
-    ModelFieldSpec { owner: "VerificationResourceUse", name: "tokens", annotation: "int", required: true },
-    ModelFieldSpec { owner: "VerificationResourceUse", name: "duration_ms", annotation: "int", required: true },
-    ModelFieldSpec { owner: "VerificationResourceUse", name: "cost_microunits", annotation: "int", required: true },
-    ModelFieldSpec { owner: "VerificationCheckResult", name: "check_id", annotation: "str", required: true },
-    ModelFieldSpec { owner: "VerificationCheckResult", name: "revision", annotation: "str", required: true },
-    ModelFieldSpec { owner: "VerificationCheckResult", name: "status", annotation: "VerificationCheckStatus", required: true },
-    ModelFieldSpec { owner: "VerificationCheckResult", name: "severity", annotation: "VerificationSeverity", required: true },
-    ModelFieldSpec { owner: "VerificationCheckResult", name: "findings", annotation: "tuple[VerificationFinding, ...]", required: false },
-    ModelFieldSpec { owner: "VerificationCheckResult", name: "deterministic", annotation: "StrictBool", required: true },
-    ModelFieldSpec { owner: "VerificationCheckResult", name: "idempotent", annotation: "StrictBool", required: true },
-    ModelFieldSpec { owner: "VerificationCheckResult", name: "resource_use", annotation: "VerificationResourceUse", required: true },
-    ModelFieldSpec { owner: "VerificationReport", name: "report_id", annotation: "str", required: true },
-    ModelFieldSpec { owner: "VerificationReport", name: "candidate_id", annotation: "str", required: true },
-    ModelFieldSpec { owner: "VerificationReport", name: "profile_id", annotation: "str", required: true },
-    ModelFieldSpec { owner: "VerificationReport", name: "profile_revision", annotation: "str", required: true },
-    ModelFieldSpec { owner: "VerificationReport", name: "results", annotation: "tuple[VerificationCheckResult, ...]", required: true },
-    ModelFieldSpec { owner: "VerificationReport", name: "decision", annotation: "ReleaseDecision", required: true },
-    ModelFieldSpec { owner: "CandidateReleasedProjection", name: "candidate_id", annotation: "str", required: true },
-    ModelFieldSpec { owner: "CandidateReleasedProjection", name: "report_id", annotation: "str", required: true },
-    ModelFieldSpec { owner: "CandidateReleasedProjection", name: "decision", annotation: "ReleaseDecision", required: true },
-    ModelFieldSpec { owner: "CandidateReleasedProjection", name: "content_reference", annotation: "str | None", required: false },
-    ModelFieldSpec { owner: "CandidateReleasedProjection", name: "content_blocks", annotation: "tuple[TextBlock | ImageRefBlock, ...]", required: false },
-    ModelFieldSpec { owner: "CandidateReleasedProjection", name: "artifacts", annotation: "tuple[ArtifactDeclaration, ...]", required: false },
-    ModelFieldSpec { owner: "CandidateReleasedProjection", name: "citations", annotation: "tuple[CitationSpan, ...]", required: false },
-    ModelFieldSpec { owner: "CandidateReleasedProjection", name: "evidence_ledger", annotation: "EvidenceLedgerReference", required: true },
-    ModelFieldSpec { owner: "CandidateReleasedProjection", name: "delivery_mode", annotation: "DeliveryMode", required: true },
-    ModelFieldSpec { owner: "VerificationLifecycle", name: "state", annotation: "VerificationState", required: false },
-    ModelFieldSpec { owner: "VerificationLifecycle", name: "ledger", annotation: "EvidenceLedger | None", required: false },
-    ModelFieldSpec { owner: "VerificationLifecycle", name: "candidate", annotation: "CandidateBundle | None", required: false },
-    ModelFieldSpec { owner: "VerificationLifecycle", name: "report", annotation: "VerificationReport | None", required: false },
-    ModelFieldSpec { owner: "VerificationLifecycle", name: "repair_cycles", annotation: "int", required: false },
-    ModelFieldSpec { owner: "VerificationLifecycle", name: "restore_error", annotation: "str | None", required: false },
-];
-
-// ---- end generated ----
-
 macro_rules! vmodel {
     (
         $pystruct:ident, $pyname:literal, $ty:ty,
@@ -563,16 +432,6 @@ macro_rules! vmodel {
                 Ok(Py::new(py, Self { inner, given })?)
             }
 
-            /// What this model declares: every field, and what each one is.
-            ///
-            /// Resolved once when the class is built. An extension type refuses
-            /// an assignment after it is registered, so this cannot be hung on
-            /// the class afterwards.
-            #[classattr]
-            fn model_fields(py: Python<'_>) -> PyResult<Py<pyo3::types::PyDict>> {
-                declared_fields(py, &DECLARED_FIELDS, $pyname)
-            }
-
             /// Copy the model, replacing named fields without revalidating.
             #[pyo3(signature = (*, update=None, deep=false))]
             fn model_copy(
@@ -625,6 +484,8 @@ macro_rules! vmodel {
 
             $($($extra)*)?
         }
+
+        $crate::model_class_meta!($pystruct, $pyname);
     };
 }
 

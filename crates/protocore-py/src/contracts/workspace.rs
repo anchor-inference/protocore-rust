@@ -1195,3 +1195,13 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     Ok(())
 }
+
+// Every model here answers what it declares and what a document of it looks
+// like, from the declarations generated into `crate::model_catalog`.
+crate::model_class_meta!(PyWorkspaceHit, "WorkspaceHit");
+crate::model_class_copy!(PyWorkspaceHit, "WorkspaceHit", WorkspaceHit);
+crate::model_class_meta!(PyWorkspaceScopeRef, "WorkspaceScopeRef");
+crate::model_class_copy!(PyWorkspaceScopeRef, "WorkspaceScopeRef", WorkspaceScopeRef);
+crate::model_class_meta!(PyWorkspaceUnit, "WorkspaceUnit");
+crate::model_class_meta!(PyWorkspaceWriteOutcome, "WorkspaceWriteOutcome");
+crate::model_class_copy!(PyWorkspaceWriteOutcome, "WorkspaceWriteOutcome", WorkspaceWriteOutcome);

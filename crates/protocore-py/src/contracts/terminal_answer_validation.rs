@@ -329,3 +329,13 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyTerminalAnswerValidationResult>()?;
     Ok(())
 }
+
+// Every model here answers what it declares and what a document of it looks
+// like, from the declarations generated into `crate::model_catalog`.
+crate::model_class_meta!(PyTerminalAnswerRefRule, "TerminalAnswerRefRule");
+crate::model_class_copy!(PyTerminalAnswerRefRule, "TerminalAnswerRefRule", TerminalAnswerRefRule);
+crate::model_class_meta!(PyTerminalAnswerValidationResult, "TerminalAnswerValidationResult");
+crate::model_class_copy!(PyTerminalAnswerValidationResult, "TerminalAnswerValidationResult", TerminalAnswerValidationResult);
+crate::model_class_validate_json!(PyTerminalAnswerValidationResult, "TerminalAnswerValidationResult", TerminalAnswerValidationResult);
+crate::model_class_meta!(PyTerminalAnswerValidationSpec, "TerminalAnswerValidationSpec");
+crate::model_class_copy!(PyTerminalAnswerValidationSpec, "TerminalAnswerValidationSpec", TerminalAnswerValidationSpec);

@@ -7,55 +7,101 @@ use pyo3::types::{PyDict, PyList, PyModule, PyType};
 use serde_json::Value;
 
 use protocore::contracts::RuntimeConstants;
-use protocore::contracts::runtime_constants::{FIELDS, FieldSpec};
+use protocore::contracts::runtime_constants::{DESCRIPTION, FIELDS, FieldSpec};
 
 use crate::compat::{
     GivenFields, dump_json, dump_value, frozen_error, json_to_py, load_json, py_to_value,
     pydantic_validation_error,
 };
+use crate::model_meta::PyFieldInfo;
 
-/// What one declared field says about itself, for a caller reading the model
-/// rather than an instance. Carries the description a dashboard row shows and
-/// the default it falls back to — the part of pydantic's field object the
-/// snapshot's own callers read.
-#[pyclass(frozen, name = "FieldInfo", module = "protocore.contracts.runtime_constants")]
-struct PyFieldInfo {
-    spec: &'static FieldSpec,
-    default: Value,
+/// The model a sequence field holds, when it holds models rather than scalars.
+fn element_model(annotation: &str) -> Option<&'static str> {
+    let inner = annotation
+        .strip_prefix("list[")
+        .or_else(|| annotation.strip_prefix("tuple["))?
+        .trim_end_matches(']')
+        .trim_end_matches(", ...")
+        .trim();
+    crate::model_meta::model_name(inner)
 }
 
-#[pymethods]
-impl PyFieldInfo {
-    #[getter]
-    fn description(&self) -> Option<&'static str> {
-        if self.spec.description.is_empty() {
-            None
-        } else {
-            Some(self.spec.description)
+/// A field's title, as a schema states it when the field states none.
+///
+/// The first letter of every run of letters is capitalised and the separators
+/// become spaces — so a digit starts a new run, and `k8s` titles as `K8S`.
+fn titled(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut after_letter = false;
+    for ch in name.chars() {
+        if ch.is_alphabetic() {
+            if after_letter {
+                out.extend(ch.to_lowercase());
+            } else {
+                out.extend(ch.to_uppercase());
+            }
+            after_letter = true;
+            continue;
         }
+        after_letter = false;
+        out.push(if ch == '_' { ' ' } else { ch });
     }
+    out
+}
 
-    #[getter]
-    fn annotation(&self) -> &'static str {
-        self.spec.annotation
+/// The same mapping with its keys in the order a schema states them.
+fn sorted(value: Value) -> Value {
+    let Value::Object(map) = value else {
+        return value;
+    };
+    let mut keys: Vec<&String> = map.keys().collect();
+    keys.sort();
+    let mut out = serde_json::Map::new();
+    for key in keys {
+        out.insert(key.clone(), map[key].clone());
     }
+    Value::Object(out)
+}
 
-    #[getter]
-    fn default(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        json_to_py(py, &self.default)
+/// What one declared field of the snapshot says about itself.
+///
+/// The bounds `RuntimeConstants::validate` enforces are put back onto the
+/// annotation, so a caller checking an override has the whole of what the field
+/// accepts in one object rather than a type and a list of limits beside it.
+fn field_info(spec: &'static FieldSpec, default: Value) -> PyFieldInfo {
+    let number = |value: f64| -> String {
+        if spec.json_type == "integer" && value.fract() == 0.0 {
+            format!("{}", value as i64)
+        } else {
+            format!("{value:?}")
+        }
+    };
+    let mut metadata = Vec::new();
+    if let Some(bound) = spec.exclusive_minimum {
+        metadata.push(format!("Gt({})", number(bound)));
     }
-
-    /// Every field of the snapshot carries a default, so none is ever required.
-    fn is_required(&self) -> bool {
-        false
+    if let Some(bound) = spec.minimum {
+        metadata.push(format!("Ge({})", number(bound)));
     }
-
-    fn __repr__(&self) -> String {
-        format!(
-            "FieldInfo(annotation={}, required=False)",
-            self.spec.annotation
-        )
+    if let Some(bound) = spec.maximum {
+        metadata.push(format!("Le({})", number(bound)));
     }
+    if let Some(length) = spec.min_length {
+        metadata.push(format!("MinLen({length})"));
+    }
+    let stated = spec.states_default.then(|| {
+        crate::model_meta::python_literal(&default, spec.annotation.starts_with("tuple["))
+    });
+    PyFieldInfo::stated(
+        "protocore.contracts.runtime_constants",
+        spec.annotation,
+        (!spec.description.is_empty()).then_some(spec.description),
+        stated,
+        metadata,
+        // Every field of the snapshot has a value without a caller naming one,
+        // so none is ever required.
+        false,
+    )
 }
 
 #[pyclass(frozen, name = "RuntimeConstants", module = "protocore.contracts.runtime_constants")]
@@ -153,7 +199,7 @@ impl PyRuntimeConstants {
         let out = PyDict::new(py);
         for spec in FIELDS.iter() {
             let default = defaults.get(spec.name).cloned().unwrap_or(Value::Null);
-            out.set_item(spec.name, Py::new(py, PyFieldInfo { spec, default })?)?;
+            out.set_item(spec.name, Py::new(py, field_info(spec, default))?)?;
         }
         Ok(out.unbind())
     }
@@ -167,12 +213,24 @@ impl PyRuntimeConstants {
         let py = cls.py();
         let defaults = dump_value(&RuntimeConstants::default())?;
         let mut properties = serde_json::Map::new();
+        let mut referenced: Vec<&str> = Vec::new();
         for spec in FIELDS.iter() {
             let mut property = serde_json::Map::new();
             property.insert("type".into(), Value::String(spec.json_type.to_string()));
-            if let Some(item) = spec.item_type {
+            if spec.item_type.is_some() {
                 let mut items = serde_json::Map::new();
-                items.insert("type".into(), Value::String(item.to_string()));
+                match element_model(spec.annotation) {
+                    // A field holding other models names them; a reference is
+                    // what a schema says instead of writing them out again.
+                    Some(name) => {
+                        referenced.push(name);
+                        items.insert("$ref".into(), Value::String(format!("#/$defs/{name}")));
+                    }
+                    None => {
+                        let item = spec.item_type.unwrap_or("string");
+                        items.insert("type".into(), Value::String(item.to_string()));
+                    }
+                }
                 property.insert("items".into(), Value::Object(items));
             }
             if !spec.allowed_values.is_empty() {
@@ -186,22 +244,12 @@ impl PyRuntimeConstants {
                     ),
                 );
             }
-            for (key, bound) in [
-                ("exclusiveMinimum", spec.exclusive_minimum),
-                ("minimum", spec.minimum),
-                ("maximum", spec.maximum),
-            ] {
-                let Some(value) = bound else { continue };
-                // The bound of an integer field is an integer, the way the
-                // field it bounds is: a whole number written as a fraction
-                // reads as a different kind of limit.
-                let number = if spec.json_type == "integer" && value.fract() == 0.0 {
-                    Some(serde_json::Number::from(value as i64))
-                } else {
-                    serde_json::Number::from_f64(value)
-                };
-                if let Some(number) = number {
-                    property.insert(key.into(), Value::Number(number));
+            // A bound is written out as the kind of number the field stated
+            // it with: a whole number written as a fraction reads as a
+            // different kind of limit.
+            for (keyword, written) in spec.bounds.iter() {
+                if let Ok(number) = serde_json::from_str::<Value>(written) {
+                    property.insert((*keyword).into(), number);
                 }
             }
             if let Some(min_length) = spec.min_length {
@@ -213,19 +261,27 @@ impl PyRuntimeConstants {
                     Value::String(spec.description.to_string()),
                 );
             }
-            if let Some(default) = defaults.get(spec.name) {
+            if spec.states_default
+                && let Some(default) = defaults.get(spec.name)
+            {
                 property.insert("default".into(), default.clone());
             }
-            properties.insert(spec.name.to_string(), Value::Object(property));
+            property.insert("title".into(), Value::String(titled(spec.name)));
+            properties.insert(spec.name.to_string(), sorted(Value::Object(property)));
         }
         let mut schema = serde_json::Map::new();
+        if !referenced.is_empty() {
+            let defs = crate::model_meta::definitions_for(&referenced)?;
+            schema.insert("$defs".into(), Value::Object(defs));
+        }
+        schema.insert("additionalProperties".into(), Value::Bool(false));
+        schema.insert("description".into(), Value::String(DESCRIPTION.to_string()));
+        schema.insert("properties".into(), Value::Object(properties));
         schema.insert(
             "title".into(),
             Value::String("RuntimeConstants".to_string()),
         );
         schema.insert("type".into(), Value::String("object".to_string()));
-        schema.insert("additionalProperties".into(), Value::Bool(false));
-        schema.insert("properties".into(), Value::Object(properties));
         json_to_py(py, &Value::Object(schema))
     }
 

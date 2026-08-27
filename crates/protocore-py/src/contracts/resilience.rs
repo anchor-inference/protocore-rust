@@ -393,3 +393,13 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
 
     Ok(())
 }
+
+// Every model here answers what it declares and what a document of it looks
+// like, from the declarations generated into `crate::model_catalog`.
+crate::model_class_meta!(PyResilienceDecision, "ResilienceDecision");
+crate::model_class_copy!(PyResilienceDecision, "ResilienceDecision", ResilienceDecision);
+crate::model_class_meta!(PyRetryBudgetState, "RetryBudgetState");
+crate::model_class_validate_json!(PyRetryBudgetState, "RetryBudgetState", RetryBudgetState);
+crate::model_class_meta!(PyTransportCallSpec, "TransportCallSpec");
+crate::model_class_copy!(PyTransportCallSpec, "TransportCallSpec", TransportCallSpec);
+crate::model_class_validate_json!(PyTransportCallSpec, "TransportCallSpec", TransportCallSpec);

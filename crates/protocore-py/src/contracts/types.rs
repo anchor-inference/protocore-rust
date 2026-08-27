@@ -533,7 +533,9 @@ impl PyToolUseBlock {
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
-        Self::model_validate(cls, pyo3::types::PyString::new(cls.py(), text).into_any())
+        let py = cls.py();
+        let document = crate::compat::json_text_to_py(py, "ToolUseBlock", text)?;
+        Self::model_validate(cls, document.into_bound(py))
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
@@ -1304,10 +1306,53 @@ impl PyToolCall {
             load_value(json_from_py(&obj)?).map_err(|e| ve_msg(py, "ToolCall", &e))?;
         Self::from_inner(py, inner)
     }
+    /// A call with named fields replaced.
+    ///
+    /// The arguments an update supplies become the call's own live mapping
+    /// rather than a rendering of it, so the caller that built the mapping and
+    /// the call that now carries it are looking at the same object — which is
+    /// what a caller reaching back into the arguments is relying on.
+    #[pyo3(signature = (*, update=None, deep=false))]
+    fn model_copy(
+        &self,
+        py: Python<'_>,
+        update: Option<&Bound<'_, PyDict>>,
+        deep: bool,
+    ) -> PyResult<Py<Self>> {
+        let _ = deep;
+        let mut payload = self.dumped(py)?;
+        let mut supplied: Option<Py<PyDict>> = None;
+        if let Some(update) = update {
+            let map = payload
+                .as_object_mut()
+                .ok_or_else(|| ve_msg(py, "ToolCall", "model is not an object"))?;
+            for (key, value) in update.iter() {
+                let name: String = key.extract()?;
+                if name == "arguments"
+                    && let Ok(mapping) = value.cast::<PyDict>()
+                {
+                    supplied = Some(mapping.clone().unbind());
+                }
+                map.insert(name, json_from_py(&value)?);
+            }
+        }
+        let mut inner: ToolCall =
+            load_value(payload).map_err(|e| ve_msg(py, "ToolCall", &e))?;
+        let arguments = match supplied {
+            Some(mapping) => mapping,
+            None => {
+                let rendered = json_to_py(py, &dump_value(&inner.arguments)?)?;
+                rendered.bind(py).cast::<PyDict>()?.clone().unbind()
+            }
+        };
+        inner.arguments = Default::default();
+        Py::new(py, Self { inner, arguments, given: self.given.with(update)? })
+    }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
-        let inner: ToolCall = load_json(text).map_err(|e| ve_msg(cls.py(), "ToolCall", &e))?;
-        Self::from_inner(cls.py(), inner)
+        let py = cls.py();
+        let document = crate::compat::json_text_to_py(py, "ToolCall", text)?;
+        Self::model_validate(cls, document.into_bound(py))
     }
     fn __eq__(&self, py: Python<'_>, other: Bound<'_, PyAny>) -> PyResult<bool> {
         let Ok(other) = other.cast::<Self>() else {
@@ -1559,6 +1604,40 @@ impl PyToolResult {
         let mut built = Self::from_inner(py, inner)?;
         built.given = GivenFields::from_py(&obj)?;
         Ok(Py::new(py, built)?)
+    }
+    /// A result with named fields replaced.
+    ///
+    /// Evidence goes through the same reader the constructor uses, so what a
+    /// caller reads back is the typed record it attached rather than a
+    /// rendering of it.
+    #[pyo3(signature = (*, update=None, deep=false))]
+    fn model_copy(
+        &self,
+        py: Python<'_>,
+        update: Option<&Bound<'_, PyDict>>,
+        deep: bool,
+    ) -> PyResult<Py<Self>> {
+        let _ = deep;
+        let mut payload = dump_value(&self.inner)?;
+        let mut records: Vec<Py<PyAny>> = self.records.iter().map(|r| r.clone_ref(py)).collect();
+        if let Some(update) = update {
+            let map = payload
+                .as_object_mut()
+                .ok_or_else(|| ve_msg(py, "ToolResult", "model is not an object"))?;
+            for (key, value) in update.iter() {
+                let name: String = key.extract()?;
+                if name == "evidence_records" {
+                    let (held, dumped) = extract_evidence_records(py, &value)?;
+                    records = held;
+                    map.insert(name, Value::Array(dumped));
+                    continue;
+                }
+                map.insert(name, json_from_py(&value)?);
+            }
+        }
+        let inner: ToolResult =
+            load_value(payload).map_err(|e| ve_msg(py, "ToolResult", &e))?;
+        Py::new(py, Self { inner, records, given: self.given.with(update)? })
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
@@ -3206,7 +3285,9 @@ impl PySubagentTask {
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
-        Self::model_validate(cls, pyo3::types::PyString::new(cls.py(), text).into_any())
+        let py = cls.py();
+        let document = crate::compat::json_text_to_py(py, "SubagentTask", text)?;
+        Self::model_validate(cls, document.into_bound(py))
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
@@ -3472,7 +3553,9 @@ impl PyToolPrecondition {
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
-        Self::model_validate(cls, pyo3::types::PyString::new(cls.py(), text).into_any())
+        let py = cls.py();
+        let document = crate::compat::json_text_to_py(py, "ToolPrecondition", text)?;
+        Self::model_validate(cls, document.into_bound(py))
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
@@ -3884,7 +3967,9 @@ impl PyToolCallRecord {
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
-        Self::model_validate(cls, pyo3::types::PyString::new(cls.py(), text).into_any())
+        let py = cls.py();
+        let document = crate::compat::json_text_to_py(py, "ToolCallRecord", text)?;
+        Self::model_validate(cls, document.into_bound(py))
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
@@ -4349,3 +4434,55 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     Ok(())
 }
+
+// Every model here answers what it declares and what a document of it looks
+// like, from the declarations generated into `crate::model_catalog`.
+crate::model_class_meta!(PyAgentEnvelope, "AgentEnvelope");
+crate::model_class_copy!(PyAgentEnvelope, "AgentEnvelope", AgentEnvelope);
+crate::model_class_meta!(PyBlobMetadata, "BlobMetadata");
+crate::model_class_copy!(PyBlobMetadata, "BlobMetadata", BlobMetadata);
+crate::model_class_meta!(PyCompactionSourceRef, "CompactionSourceRef");
+crate::model_class_copy!(PyCompactionSourceRef, "CompactionSourceRef", CompactionSourceRef);
+crate::model_class_meta!(PyEvent, "Event");
+crate::model_class_copy!(PyEvent, "Event", Event);
+crate::model_class_meta!(PyExecutionReport, "ExecutionReport");
+crate::model_class_copy!(PyExecutionReport, "ExecutionReport", ExecutionReport);
+crate::model_class_meta!(PyImageRefBlock, "ImageRefBlock");
+crate::model_class_copy!(PyImageRefBlock, "ImageRefBlock", ImageRefBlock);
+crate::model_class_meta!(PyLLMCallRecord, "LLMCallRecord");
+crate::model_class_copy!(PyLLMCallRecord, "LLMCallRecord", LLMCallRecord);
+crate::model_class_meta!(PyMessage, "Message");
+crate::model_class_meta!(PyRun, "Run");
+crate::model_class_meta!(PyRunState, "RunState");
+crate::model_class_copy!(PyRunState, "RunState", RunState);
+crate::model_class_meta!(PySession, "Session");
+crate::model_class_copy!(PySession, "Session", Session);
+crate::model_class_meta!(PySkillManifest, "SkillManifest");
+crate::model_class_copy!(PySkillManifest, "SkillManifest", SkillManifest);
+crate::model_class_meta!(PySubagentDef, "SubagentDef");
+crate::model_class_copy!(PySubagentDef, "SubagentDef", SubagentDef);
+crate::model_class_meta!(PySubagentResult, "SubagentResult");
+crate::model_class_copy!(PySubagentResult, "SubagentResult", SubagentResult);
+crate::model_class_meta!(PySubagentTask, "SubagentTask");
+crate::model_class_copy!(PySubagentTask, "SubagentTask", SubagentTask);
+crate::model_class_meta!(PyTextBlock, "TextBlock");
+crate::model_class_copy!(PyTextBlock, "TextBlock", TextBlock);
+crate::model_class_meta!(PyThinkingBlock, "ThinkingBlock");
+crate::model_class_copy!(PyThinkingBlock, "ThinkingBlock", ThinkingBlock);
+crate::model_class_meta!(PyTodo, "Todo");
+crate::model_class_copy!(PyTodo, "Todo", Todo);
+crate::model_class_meta!(PyToolCall, "ToolCall");
+crate::model_class_meta!(PyToolCallRecord, "ToolCallRecord");
+crate::model_class_copy!(PyToolCallRecord, "ToolCallRecord", ToolCallRecord);
+crate::model_class_meta!(PyToolDefinition, "ToolDefinition");
+crate::model_class_copy!(PyToolDefinition, "ToolDefinition", protocore::contracts::types::ToolDefinition);
+crate::model_class_meta!(PyToolParameterSchema, "ToolParameterSchema");
+crate::model_class_copy!(PyToolParameterSchema, "ToolParameterSchema", protocore::contracts::types::ToolParameterSchema);
+crate::model_class_meta!(PyToolPrecondition, "ToolPrecondition");
+crate::model_class_copy!(PyToolPrecondition, "ToolPrecondition", ToolPrecondition);
+crate::model_class_meta!(PyToolResult, "ToolResult");
+crate::model_class_meta!(PyToolResultBlock, "ToolResultBlock");
+crate::model_class_copy!(PyToolResultBlock, "ToolResultBlock", ToolResultBlock);
+crate::model_class_validate_json!(PyToolResultBlock, "ToolResultBlock", ToolResultBlock);
+crate::model_class_meta!(PyToolUseBlock, "ToolUseBlock");
+crate::model_class_copy!(PyToolUseBlock, "ToolUseBlock", ToolUseBlock);

@@ -389,3 +389,17 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyToolActionPreconditionResult>()?;
     Ok(())
 }
+
+// Every model here answers what it declares and what a document of it looks
+// like, from the declarations generated into `crate::model_catalog`.
+crate::model_class_meta!(PyToolActionPreconditionPredicate, "ToolActionPreconditionPredicate");
+crate::model_class_copy!(PyToolActionPreconditionPredicate, "ToolActionPreconditionPredicate", ToolActionPreconditionPredicate);
+crate::model_class_validate_json!(PyToolActionPreconditionPredicate, "ToolActionPreconditionPredicate", ToolActionPreconditionPredicate);
+crate::model_class_meta!(PyToolActionPreconditionResult, "ToolActionPreconditionResult");
+crate::model_class_copy!(PyToolActionPreconditionResult, "ToolActionPreconditionResult", ToolActionPreconditionResult);
+crate::model_class_validate_json!(PyToolActionPreconditionResult, "ToolActionPreconditionResult", ToolActionPreconditionResult);
+crate::model_class_meta!(PyToolActionPreconditionRule, "ToolActionPreconditionRule");
+crate::model_class_copy!(PyToolActionPreconditionRule, "ToolActionPreconditionRule", ToolActionPreconditionRule);
+crate::model_class_validate_json!(PyToolActionPreconditionRule, "ToolActionPreconditionRule", ToolActionPreconditionRule);
+crate::model_class_meta!(PyToolActionPreconditionSpec, "ToolActionPreconditionSpec");
+crate::model_class_copy!(PyToolActionPreconditionSpec, "ToolActionPreconditionSpec", ToolActionPreconditionSpec);

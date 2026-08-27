@@ -14,7 +14,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 protocore = { workspace = true }
-pyo3 = { workspace = true, features = ["extension-module", "abi3-py312"] }
+pyo3 = { workspace = true, features = ["extension-module", "abi3-py312", "multiple-pymethods"] }
 pythonize = { workspace = true }
 serde_json = { workspace = true }
 serde = { workspace = true }

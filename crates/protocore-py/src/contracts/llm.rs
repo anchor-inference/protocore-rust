@@ -12,8 +12,8 @@ use protocore::contracts::llm::{
 };
 
 use crate::compat::{
-    GivenFields, dump_json, dump_value, frozen_error, json_to_py, kwargs_to_value, load_value,
-    py_to_value, pydantic_validation_error, register_submodule,
+    GivenFields, dump_json, dump_value, frozen_error, json_to_py, kwargs_to_value, load_json,
+    load_value, py_to_value, pydantic_validation_error, register_submodule,
 };
 use crate::contracts::types::{message_from_py, message_to_py, tool_definition_from_py, wrap_tool_definition};
 use crate::frozen_py_model;
@@ -318,6 +318,53 @@ impl PyLLMRequest {
         Ok(Py::new(cls.py(), Self { inner, raw_extra, given: GivenFields::from_py(&obj)? })?)
     }
 
+    #[classmethod]
+    fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
+        let py = cls.py();
+        let inner: LLMRequest =
+            load_json(text).map_err(|e| pydantic_validation_error(py, "LLMRequest", &e))?;
+        let given = GivenFields::from_value(
+            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
+        );
+        Py::new(py, Self { inner, raw_extra: None, given })
+    }
+
+    /// A request with named fields replaced.
+    ///
+    /// An update that supplies extras keeps them as the objects the caller
+    /// passed, the way the constructor does: the field is untyped at the wire
+    /// and an adapter forwards what it does not recognise verbatim.
+    #[pyo3(signature = (*, update=None, deep=false))]
+    fn model_copy(
+        &self,
+        py: Python<'_>,
+        update: Option<&Bound<'_, PyDict>>,
+        deep: bool,
+    ) -> PyResult<Py<Self>> {
+        let _ = deep;
+        let mut payload = dump_value(&self.inner)?;
+        let mut raw_extra = self.raw_extra.clone();
+        if let Some(update) = update {
+            let map = payload.as_object_mut().ok_or_else(|| {
+                pydantic_validation_error(py, "LLMRequest", "model is not an object")
+            })?;
+            for (key, value) in update.iter() {
+                let name: String = key.extract()?;
+                if name == "extra" {
+                    raw_extra = if value.is_none() {
+                        None
+                    } else {
+                        Some(std::sync::Arc::new(value.clone().unbind()))
+                    };
+                }
+                map.insert(name, py_to_value(&value)?);
+            }
+        }
+        let inner: LLMRequest =
+            load_value(payload).map_err(|e| pydantic_validation_error(py, "LLMRequest", &e))?;
+        Py::new(py, Self { inner, raw_extra, given: self.given.with(update)? })
+    }
+
     fn __eq__(&self, other: Bound<'_, PyAny>) -> bool {
         other
             .cast::<Self>()
@@ -395,3 +442,22 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyCacheBreakpoint>()?;
     Ok(())
 }
+
+// Every model here answers what it declares and what a document of it looks
+// like, from the declarations generated into `crate::model_catalog`.
+crate::model_class_meta!(PyLLMObservabilityContext, "LLMObservabilityContext");
+crate::model_class_copy!(PyLLMObservabilityContext, "LLMObservabilityContext", LLMObservabilityContext);
+crate::model_class_validate_json!(PyLLMObservabilityContext, "LLMObservabilityContext", LLMObservabilityContext);
+crate::model_class_meta!(PyLLMRequest, "LLMRequest");
+crate::model_class_meta!(PyLLMResponse, "LLMResponse");
+crate::model_class_copy!(PyLLMResponse, "LLMResponse", LLMResponse);
+crate::model_class_validate_json!(PyLLMResponse, "LLMResponse", LLMResponse);
+crate::model_class_meta!(PyLLMResponseUsage, "LLMResponseUsage");
+crate::model_class_copy!(PyLLMResponseUsage, "LLMResponseUsage", LLMResponseUsage);
+crate::model_class_validate_json!(PyLLMResponseUsage, "LLMResponseUsage", LLMResponseUsage);
+crate::model_class_meta!(PyLLMStreamEvent, "LLMStreamEvent");
+crate::model_class_copy!(PyLLMStreamEvent, "LLMStreamEvent", LLMStreamEvent);
+crate::model_class_validate_json!(PyLLMStreamEvent, "LLMStreamEvent", LLMStreamEvent);
+crate::model_class_meta!(PyProviderDelta, "ProviderDelta");
+crate::model_class_copy!(PyProviderDelta, "ProviderDelta", ProviderDelta);
+crate::model_class_validate_json!(PyProviderDelta, "ProviderDelta", ProviderDelta);

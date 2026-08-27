@@ -135,19 +135,35 @@ pays the GIL per event.
 rest of the community type system must be constructible with the same
 keyword arguments. Frozen / `extra="forbid"` behaviour is preserved.
 
-Hosts and tests call Pydantic methods. The native types implement, at
-minimum:
+Hosts and tests call Pydantic methods. Every native model implements all
+seven of them:
 
 - `model_dump(mode="json" | "python")`
 - `model_dump_json()`
 - `model_validate(...)` / `model_validate_json(...)`
-- `model_copy(update=...)` where community tests use it
+- `model_copy(update=...)`
+- `model_fields`
+- `model_json_schema()`
 
-Where community tests read the *model* rather than an instance, the class
-carries that too. `RuntimeConstants` exposes `model_fields` — a mapping of
-declared name to a field object with `description`, `default` and
-`annotation` — and `model_json_schema()`. Both are built from the field
-catalog, so a name absent from the snapshot is absent from both.
+Reading the *model* rather than an instance works the same way. `model_fields`
+is a mapping of declared name to a field object with `annotation` (the type
+itself, read in the namespace of the module that wrote the annotation),
+`rebuild_annotation()` (that type with the field's bounds put back on it),
+`description`, `default` and `is_required()`. `model_json_schema()` is the same
+document pydantic produces for the same declaration — titles, `$defs`, bounds
+and all. Both are generated from the modules that declare the models, so a
+field a model does not declare is absent from both.
+
+A native type declared on a pydantic model or on an HTTP endpoint is both
+checked and described: the 26 conversation types in
+`protocore.contracts.types` carry `__get_pydantic_core_schema__` and
+`__get_pydantic_json_schema__`, so `FastAPI.openapi()` renders a response model
+that names one of them.
+
+`export/analysis/model_api_matrix.py` is what holds this: run under both
+interpreters it prints every model's schema and every field's annotation,
+requiredness, description, default and rebuilt annotation, and the two outputs
+are diffed.
 
 `isinstance(obj, Message)` works. `isinstance(obj, pydantic.BaseModel)`
 is **not** promised: native types are not Pydantic models. Hosts that
@@ -295,12 +311,22 @@ several are reachable from a test.
   pydantic reports every problem at once. A caller matching on a message that
   names one of several errors may not find it.
 - `model_copy` on the native models validates the update, where pydantic writes
-  it into the instance without checking. A value of the right shape reads back
-  the same; one of the wrong shape is refused here and accepted there.
-- `FieldInfo.annotation` is the builtin itself where the annotation IS a
-  builtin, and the text it was written as otherwise. A caller comparing against
-  `str` gets the answer it is asking for; one that wants the parsed generic gets
-  a description of it.
+  it into the instance without checking. A native model has typed storage and
+  nowhere to keep a value that is not of the field's type. A value of the right
+  shape — a model instance included — reads back the same; one of the wrong
+  shape is refused here and accepted there. It is visible on a copy whose update
+  restates a model-valued field as its own dump: pydantic keeps the mapping, and
+  a later `model_dump(exclude_defaults=True)` cannot then reach into it.
+- `model_copy(deep=True)` on a model with a free-form mapping field succeeds
+  here and raises `TypeError: cannot pickle 'mappingproxy' object` on the
+  reference, which deep-copies the mapping it froze. Reachable on
+  `RequirementsManifest` and `EvidenceRecord`.
+- A native type embedded in a host's own schema writes the types it names out
+  where they are used, where the reference gives each one a name in the
+  surrounding document. The class itself is still named, so a response model
+  declaring `list[ToolPrecondition]` renders identically; a response model
+  declaring `Message` renders its block types inline rather than as five more
+  components.
 - A deeply nested JSON document that exceeds the interpreter's own recursion
   limit raises there and reads as invalid here. Reachable only through a
   deliverable's schema check on a pathological file.
@@ -324,11 +350,6 @@ several are reachable from a test.
   a key holding nothing. Whether the field is there, and which keys are under
   it, is what the keyword decides on, and both of those are read; what is under
   a key the dump then hands back is the live object either way.
-- Two of the methods a model inherits from `BaseModel` are on some of these
-  classes and not others: 66 of the 105 model classes have no `model_copy`, and
-  29 have no `model_validate_json`. Each is present where something reached for
-  it and absent where nothing has yet. A host that calls one on a class that
-  does not carry it gets an `AttributeError`.
 
 ## 7. Declaring substitution ready
 
