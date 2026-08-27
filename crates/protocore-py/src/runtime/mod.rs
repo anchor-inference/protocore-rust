@@ -22,6 +22,7 @@ pub mod loop_guard;
 pub mod loop_state;
 pub mod pending_reads;
 pub mod prompt_caching;
+pub mod query;
 pub mod query_engine;
 pub mod result_eviction;
 pub mod rules_activation;
@@ -67,6 +68,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     loop_state::register(&m)?;
     pending_reads::register(&m)?;
     prompt_caching::register(&m)?;
+    query::register(&m)?;
     query_engine::register(&m)?;
     result_eviction::register(&m)?;
     rules_activation::register(&m)?;

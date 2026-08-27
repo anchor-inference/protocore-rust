@@ -1,0 +1,1597 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The turn loop's own decisions.
+//!
+//! One invocation of the loop is one turn: stop-check and phase change,
+//! compaction if the prompt has outgrown its room, the context bundle, the
+//! stream of provider deltas translated into the envelopes a reader sees, the
+//! tool calls collected and dispatched, and round after round until the model
+//! stops calling tools — then the stop event and the terminal phase.
+//!
+//! This module holds the parts of that which are decisions rather than
+//! orchestration: what a block's visibility is, whether a failure may be
+//! answered by moving to another provider, how long to wait before a retry,
+//! what a tool result says to the model when the tool gave up. Each is a pure
+//! function of what it is handed, so each can be read, tested and argued about
+//! without a provider, an event loop or a run.
+
+use std::collections::HashSet;
+use std::sync::LazyLock;
+
+use indexmap::IndexMap;
+use regex::Regex;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+use crate::contracts::llm::ProviderDeltaKind;
+use crate::contracts::runtime_constants::RuntimeConstants;
+use crate::contracts::tool_chunking::{CHUNKABLE_CONTENT_FIELD, is_chunkable_content_mutation};
+use crate::contracts::types::{
+    BlockVisibility, ContentBlock, Message, MessageRole, TERMINAL_TOOL_METADATA_KEY, utc_now,
+};
+use crate::runtime::answer_narration::leading_narration_span;
+use crate::runtime::tool_dispatch::{
+    DISPATCH_STRUCTURED_ERROR_METADATA_KEY, STRUCTURED_ERROR_FINALIZATION_RECOMMENDED_KEY,
+    STRUCTURED_ERROR_REASON_KEY,
+};
+
+/// The terminal `kind` for a failure that is this process, not the upstream.
+///
+/// Every failure outside the provider family lands here — a parser bug, a
+/// runaway recursion, a missing attribute in the loop. Kept distinct from a
+/// provider failure because the two demand opposite responses: one is a reason
+/// to try a different endpoint, and this is a reason to read a traceback.
+/// Conflating them made the provider-failure metric count our own bugs, and
+/// made the one record of a real crash say the upstream had failed.
+pub const INTERNAL_ERROR_KIND: &str = "internal_error";
+
+// ---------------------------------------------------------------------------
+// moving to another provider
+// ---------------------------------------------------------------------------
+
+/// The classifier verdicts a run may answer by moving down the provider chain.
+///
+/// Every one of them is a statement about the endpoint rather than about the
+/// request: a quota, a credential, a model the endpoint does not serve, an
+/// overloaded box. A verdict about the request itself would fail identically
+/// on the next rung, so it is not here.
+pub const PROVIDER_ADVANCE_REASONS: [&str; 8] = [
+    "auth",
+    "auth_permanent",
+    "billing",
+    "model_not_found",
+    "overloaded",
+    "rate_limit",
+    "server_error",
+    "timeout",
+];
+
+/// May this failure be answered by moving to the next provider?
+///
+/// A rate limit and a timeout are their own answer: an adapter raises those
+/// two only for a quota it hit or a stream that stopped producing, both of
+/// which belong to the endpoint and not to the request. They also arrive
+/// unclassified from a caller that raised them directly, and treating the type
+/// as the verdict keeps that working.
+///
+/// Everything else is the adapters' catch-all, where a temporary refusal and a
+/// policy refusal arrive as the same type. Only the attached verdict separates
+/// them, so an unclassified one does not advance.
+pub fn reason_permits_provider_advance(
+    is_rate_limit_or_timeout: bool,
+    classified_reason: &str,
+) -> bool {
+    if is_rate_limit_or_timeout {
+        return true;
+    }
+    PROVIDER_ADVANCE_REASONS.contains(&classified_reason)
+}
+
+/// How long to wait before the `attempt`-th retry of a transient failure.
+///
+/// One-based. The delay doubles per attempt from the configured base and is
+/// bounded by the configured ceiling. A server-stated wait takes precedence
+/// where one was given — some endpoints pace their own refusals — but is
+/// clamped by the same ceiling, so the worst case stays bounded. A zero base
+/// with nothing stated retries at once.
+pub fn transient_retry_backoff_seconds(
+    rc: &RuntimeConstants,
+    attempt: i64,
+    retry_after_seconds: Option<f64>,
+) -> f64 {
+    let base = rc.llm_transient_error_retry_backoff_base_seconds;
+    let ceiling = rc.llm_transient_error_retry_backoff_max_seconds;
+    let mut delay = if base > 0.0 {
+        base * 2.0_f64.powi((attempt - 1) as i32)
+    } else {
+        0.0
+    };
+    if let Some(stated) = retry_after_seconds
+        && stated > 0.0
+    {
+        delay = delay.max(stated);
+    }
+    if ceiling > 0.0 {
+        delay = delay.min(ceiling);
+    }
+    delay.max(0.0)
+}
+
+// ---------------------------------------------------------------------------
+// what a reader sees
+// ---------------------------------------------------------------------------
+
+/// Where this content block belongs in the reader's prose stream.
+///
+/// A forward-only stream cannot see its own future. At the moment a text block
+/// OPENS we genuinely do not know whether it will turn out to be the answer or
+/// narration, because that is decided by whether a tool call follows — and no
+/// signal available at open time predicts it. Shape does not: a person asking
+/// about a config format gets an answer that looks exactly like a model
+/// thinking aloud about one, so any content heuristic eats real answers.
+///
+/// So this does not guess. It reports facts that are already settled, and the
+/// caller evaluates them twice — once when the block opens, once when it
+/// closes.
+///
+/// `tool_interleaved` means a tool call that CONTINUES the run has already
+/// started inside this same assistant message. That is proof by construction:
+/// a non-terminal call must have its result fed back, so this message is
+/// followed by at least one more, and no text sharing a message with such a
+/// call can be the run's final prose.
+///
+/// `narration_prefix` means this block holds a leading run of process
+/// narration that was cut off the answer following it — the one place the
+/// runtime does read text. It is settled by the time it arrives: the caller
+/// has measured the run, proved a substantial answer follows, and put that
+/// answer in a block of its own. Nothing was removed; the two blocks
+/// concatenate to the text the model wrote.
+///
+/// Reasoning is always collapsed: it is the model's thinking by definition and
+/// never the reply, which is how the stored transcript projects it too.
+///
+/// Where the signal is absent or ambiguous the answer is public. The two
+/// errors are not symmetric — a missed collapse shows one bubble too many,
+/// while a false collapse takes the reply away entirely — so ambiguity
+/// resolves to the visible side every time.
+pub fn content_block_visibility(
+    kind: ProviderDeltaKind,
+    tool_interleaved: bool,
+    narration_prefix: bool,
+) -> BlockVisibility {
+    if kind == ProviderDeltaKind::Thinking || tool_interleaved || narration_prefix {
+        return BlockVisibility::Collapsed;
+    }
+    BlockVisibility::Public
+}
+
+/// Whether this run's assistant text may be split at its leading narration.
+///
+/// Two facts, both about the RUN rather than the text: the tenant switch, and
+/// whether the run actually handed work to a subagent. The narration is a
+/// delegating leader's habit, so a run that dispatched no subtask is left
+/// exactly as it was.
+pub fn answer_narration_split_active(rc: &RuntimeConstants, run_delegated: bool) -> bool {
+    rc.delegated_answer_narration_split_enabled
+        && rc.delegated_answer_narration_scan_chars > 0
+        && run_delegated
+}
+
+/// Split `text` into leading narration and answer, once that is knowable.
+///
+/// `None` means "not yet" and can only come back for a block still being
+/// streamed: either the run of narration may still grow, or it has settled but
+/// not enough answer has arrived. The caller keeps buffering. Both waits are
+/// bounded by the scan ceiling plus the answer floor, so the wire is never held
+/// for more than a fixed number of characters.
+///
+/// An empty first half is the ordinary result: no narration, or not enough
+/// answer behind it to be worth splitting. Nothing about the text changes.
+pub fn settled_narration_split(
+    rc: &RuntimeConstants,
+    text: &str,
+    complete: bool,
+) -> Option<(String, String)> {
+    let scan = usize::try_from(rc.delegated_answer_narration_scan_chars).unwrap_or(0);
+    let span = leading_narration_span(text, scan, complete);
+    if !span.settled {
+        return None;
+    }
+    let whole = || Some((String::new(), text.to_string()));
+    if !span.found() {
+        return whole();
+    }
+    let length = text.chars().count();
+    let floor = usize::try_from(rc.delegated_answer_narration_min_answer_chars).unwrap_or(0);
+    if length.saturating_sub(span.length) < floor {
+        // An answer that is narration and little else stays whole and visible.
+        // Collapsing it would hand the reader an empty bubble, which is a
+        // worse failure than the narration this exists to hide.
+        return if complete { whole() } else { None };
+    }
+    let head: String = text.chars().take(span.length).collect();
+    let tail: String = text.chars().skip(span.length).collect();
+    Some((head, tail))
+}
+
+/// Build the stored text block or blocks for one assistant message's prose.
+///
+/// Mirrors exactly the split the live stream already made — it is handed the
+/// stream's own cut point rather than re-deciding from the finished text, so a
+/// message cannot render one way live and another way after a reload. The two
+/// blocks concatenate to `text`, so the model's view of its own turn is
+/// unchanged.
+pub fn split_answer_text_blocks(text: &str, narration_prefix_chars: usize) -> Vec<ContentBlock> {
+    let length = text.chars().count();
+    if narration_prefix_chars > 0 && narration_prefix_chars < length {
+        let head: String = text.chars().take(narration_prefix_chars).collect();
+        let tail: String = text.chars().skip(narration_prefix_chars).collect();
+        return vec![
+            ContentBlock::Text {
+                text: head,
+                visibility: BlockVisibility::Collapsed,
+            },
+            ContentBlock::Text {
+                text: tail,
+                visibility: BlockVisibility::Public,
+            },
+        ];
+    }
+    vec![ContentBlock::Text {
+        text: text.to_string(),
+        visibility: BlockVisibility::Public,
+    }]
+}
+
+/// Whether this tool call guarantees the run has another turn to come.
+///
+/// Read by the block-visibility signal, which needs "a tool call happened" to
+/// mean "this message cannot hold the final prose". That holds for every
+/// ordinary tool, whose result must go back to the model, but NOT for the
+/// run's terminal tool: under the background terminal gate the model writes
+/// its answer and calls the gate in the SAME message, and the gate call is
+/// stripped from every reader-facing view, so treating it like any other tool
+/// would collapse exactly the text the reader came for.
+///
+/// An unnamed call is treated as terminal — that is, as no proof — whenever
+/// the run HAS a terminal tool: some providers withhold the name until the
+/// arguments finish streaming, and by then the text block is long closed.
+/// Losing a collapse on those providers is the cheap error. With no terminal
+/// tool configured no call can be the terminal one, so an unnamed call is
+/// proof like any other.
+pub fn tool_call_continues_run(expected_terminal: Option<&str>, tool_name: Option<&str>) -> bool {
+    let Some(expected) = expected_terminal else {
+        return true;
+    };
+    matches!(tool_name, Some(name) if name != expected)
+}
+
+// ---------------------------------------------------------------------------
+// naming the terminal tool
+// ---------------------------------------------------------------------------
+
+/// Strip the legacy namespace prefix from a tool name.
+///
+/// Mirrors the stripping the surfaces above do, so a terminal tool advertised
+/// with the prefix still matches the configured name.
+pub fn strip_tool_name_prefix(name: &str) -> &str {
+    name.strip_prefix("tool:").unwrap_or(name)
+}
+
+/// Whether `name` is the configured terminal tool.
+///
+/// Matched against the per-tenant name, never a hardcoded one, and exactly
+/// after the prefix is stripped — never as a prefix or a substring, so a tool
+/// whose name merely begins with the terminal one is not mistaken for it.
+pub fn is_terminal_tool_name(name: &str, terminal_tool: &str) -> bool {
+    strip_tool_name_prefix(name) == terminal_tool
+}
+
+/// Whether this block is tool activity that is real work rather than the gate.
+///
+/// A call is real work unless it is the terminal tool. A result is real work
+/// unless its named tool is the terminal one, or — where it carries no name —
+/// unless it is flagged terminal: an unnamed successful terminal result is
+/// still the gate, and an unnamed non-terminal one is visible work.
+pub fn is_non_terminal_tool_activity(block: &ContentBlock, terminal_tool: &str) -> bool {
+    match block {
+        ContentBlock::ToolUse { name, .. } => !is_terminal_tool_name(name, terminal_tool),
+        ContentBlock::ToolResult { metadata, .. } => {
+            if let Some(Value::String(name)) = metadata.get("tool_name") {
+                return !is_terminal_tool_name(name, terminal_tool);
+            }
+            metadata.get(TERMINAL_TOOL_METADATA_KEY) != Some(&Value::Bool(true))
+        }
+        _ => false,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// telling the model a tool gave up
+// ---------------------------------------------------------------------------
+
+const FINALIZATION_REASON_MAX_LEN: usize = 64;
+
+static FINALIZATION_REASON_TOKEN_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9 _.\-]*$").expect("reason token"));
+
+/// A bounded reason suffix, or nothing when the reason is not safe to echo.
+///
+/// Only a non-empty string within the length bound that matches the
+/// machine-token shape — letters, digits, and a few separators, with no
+/// control characters, newlines or structural punctuation — is echoed into a
+/// line the provider will see. Anything else is dropped from the visible line;
+/// the unsanitised reason is still on the outcome and in the log.
+pub fn safe_finalization_reason_suffix(reason: Option<&Value>) -> String {
+    let Some(Value::String(reason)) = reason else {
+        return String::new();
+    };
+    if reason.is_empty() || reason.chars().count() > FINALIZATION_REASON_MAX_LEN {
+        return String::new();
+    }
+    if !FINALIZATION_REASON_TOKEN_RE.is_match(reason) {
+        return String::new();
+    }
+    format!(" (reason: {reason})")
+}
+
+/// The tool-result content, with a finalize hint when the tool gave up.
+///
+/// A tool that exhausts its own retry budget says so in a structured error,
+/// which the dispatcher forwards on the result's metadata — but the wire
+/// serialiser carries only the role, the call id and the content, so that
+/// signal never reaches the model. Rather than change the serialiser per
+/// provider, the hint is put in the content itself, where it survives for
+/// every one of them.
+///
+/// The wording deliberately says nothing about WHICH budget ran out. Two
+/// producers reach this line — a transport retry giving up on a failing
+/// dependency, and a delegation refused because the tree's work budget is
+/// spent — and a sentence naming either one is a false statement about the
+/// other. The reason token disambiguates, and the tool's own error text above
+/// it carries the specifics.
+///
+/// Without that signal the content comes back exactly as it arrived.
+pub fn tool_result_content_with_finalization_hint(
+    content: &str,
+    metadata: &IndexMap<String, Value>,
+) -> String {
+    let Some(Value::Object(structured_error)) =
+        metadata.get(DISPATCH_STRUCTURED_ERROR_METADATA_KEY)
+    else {
+        return content.to_string();
+    };
+    if structured_error.get(STRUCTURED_ERROR_FINALIZATION_RECOMMENDED_KEY)
+        != Some(&Value::Bool(true))
+    {
+        return content.to_string();
+    }
+    let suffix = safe_finalization_reason_suffix(structured_error.get(STRUCTURED_ERROR_REASON_KEY));
+    let hint = format!(
+        "[finalization-recommended] This tool gave up: a budget it depends on is exhausted{suffix}. Do NOT keep retrying the same call — finalize your answer now on the best evidence already gathered."
+    );
+    if content.is_empty() {
+        return hint;
+    }
+    format!("{content}\n\n{hint}")
+}
+
+// ---------------------------------------------------------------------------
+// what a run wrote, and whether the answer points at it
+// ---------------------------------------------------------------------------
+
+/// The two spellings a write call may name its target with.
+pub const WRITE_PATH_ARG_NAMES: [&str; 2] = ["file_path", "path"];
+
+/// The path and content length a write call carries, or nothing.
+///
+/// Reads the call's OWN arguments, which is where the content the run produced
+/// actually is: a result reports bytes and outcomes, the arguments hold the
+/// text. Nothing here goes looking on disk for it — there is no workspace and
+/// no filesystem contract, and the transcript already answers the question.
+///
+/// Nothing comes back for anything that is not a write of textual content to a
+/// named path: arguments that will not parse — they crossed a provider
+/// boundary — a missing or empty body, or no resolvable path. A write whose
+/// path cannot be read is dropped rather than guessed at, because the other
+/// half of the test is "the answer names THIS file" and there is nothing to
+/// name.
+pub fn parse_write_call(arguments_json: &str) -> Option<(String, usize)> {
+    let Ok(Value::Object(arguments)) = serde_json::from_str::<Value>(arguments_json) else {
+        return None;
+    };
+    let Some(Value::String(content)) = arguments.get(CHUNKABLE_CONTENT_FIELD) else {
+        return None;
+    };
+    if content.is_empty() {
+        return None;
+    }
+    for key in WRITE_PATH_ARG_NAMES {
+        if let Some(Value::String(value)) = arguments.get(key)
+            && !value.trim().is_empty()
+        {
+            return Some((value.trim().to_string(), content.chars().count()));
+        }
+    }
+    None
+}
+
+/// Whether `answer` refers the reader to `path`.
+///
+/// A plain containment test on the full path or on the bare filename, over
+/// case-folded text with the separators normalised — the model writes the path
+/// back in whatever form it likes, and every one of those forms contains one
+/// of the two.
+///
+/// Deliberately permissive, because it is not the discriminating half of the
+/// test: an answer that happens to contain a word that is also a filename
+/// still has to be a small fraction of that file's content before anything
+/// fires. What this rules out is the run that wrote a document and then
+/// answered about something else entirely, where refusing the answer would be
+/// refusing it for a file it never claimed to be reporting on.
+pub fn answer_names_file(answer: &str, path: &str) -> bool {
+    let haystack = answer.replace('\\', "/").to_lowercase();
+    let mut needle = path.trim().replace('\\', "/");
+    while needle.ends_with('/') {
+        needle.pop();
+    }
+    while needle.starts_with("./") {
+        needle = needle[2..].to_string();
+    }
+    let needle = needle.to_lowercase();
+    if needle.is_empty() {
+        return false;
+    }
+    if haystack.contains(&needle) {
+        return true;
+    }
+    let basename = needle.rsplit('/').next().unwrap_or("");
+    !basename.is_empty() && haystack.contains(basename)
+}
+
+// ---------------------------------------------------------------------------
+// a call the output cap cut in half
+// ---------------------------------------------------------------------------
+
+/// The file-target arg names the write family accepts.
+pub const WRITE_PATH_KEYS: [&str; 2] = ["path", "file_path"];
+
+/// The placeholder a recovery message uses when the target cannot be read.
+pub const TRUNCATED_CALL_DISPLAY_PLACEHOLDER: &str = "the target file";
+
+/// The REAL file-target of a truncated mutation call, or nothing.
+///
+/// Never the display placeholder. Only a resolved path may be fed into the
+/// convergence state: latching the placeholder would poison the active path so
+/// a later real write to the actual file is ignored as off-path.
+pub fn truncated_call_state_path(args: &IndexMap<String, Value>) -> Option<String> {
+    for key in WRITE_PATH_KEYS {
+        if let Some(Value::String(value)) = args.get(key)
+            && !value.is_empty()
+        {
+            return Some(value.clone());
+        }
+    }
+    None
+}
+
+/// The file-target to show the model, with a placeholder as the last resort.
+///
+/// The recovery message names the path so the model resumes the SAME file.
+/// Even a truncated call usually keeps its target: the path is the first,
+/// small field, and the cap cut the large body after it. The placeholder
+/// covers the cut that landed before it.
+pub fn truncated_call_path(args: &IndexMap<String, Value>) -> String {
+    truncated_call_state_path(args)
+        .unwrap_or_else(|| TRUNCATED_CALL_DISPLAY_PLACEHOLDER.to_string())
+}
+
+/// The ordered, de-duplicated paths of a batch of truncated calls.
+pub fn truncated_call_paths(calls: &[IndexMap<String, Value>]) -> Vec<String> {
+    let mut seen: Vec<String> = Vec::new();
+    for args in calls {
+        let path = truncated_call_path(args);
+        if !seen.contains(&path) {
+            seen.push(path);
+        }
+    }
+    seen
+}
+
+/// The recoverable partial body of a truncated chunkable write.
+///
+/// By the time a call reaches here its arguments have been balanced and
+/// parsed, so a body cut mid-string arrives as an already-valid, merely
+/// early-terminated string. Empty when there is no body — the shape where the
+/// cut landed before any of it — and the caller then steers a smaller first
+/// chunk instead of writing an empty file. Only a valid partial is ever
+/// returned; no corrupt content is dispatched.
+pub fn salvage_truncated_content(args: &IndexMap<String, Value>) -> String {
+    match args.get(CHUNKABLE_CONTENT_FIELD) {
+        Some(Value::String(content)) if !content.is_empty() => content.clone(),
+        _ => String::new(),
+    }
+}
+
+/// Whether a truncated call is a chunkable file-content mutation.
+///
+/// The write-then-append-then-seal recovery only makes sense for a tool that
+/// REQUIRES a body — the thing the cap cut — and either opts in or is one of
+/// the two built-in writers. The call must also be missing that body, which is
+/// the cut shape. This excludes a tool with no body at all, and a tenant tool
+/// that merely declares a body field without opting in; such a call gets the
+/// generic "re-issue with complete arguments" resume instead. An unknown tool
+/// is treated as not content, which is the safe default.
+pub fn is_content_mutation_truncation(
+    tool_name: &str,
+    args: &IndexMap<String, Value>,
+    required: &[String],
+    chunkable_flag: Option<bool>,
+) -> bool {
+    if args.contains_key(CHUNKABLE_CONTENT_FIELD) {
+        return false;
+    }
+    is_chunkable_content_mutation(Some(tool_name), required, chunkable_flag)
+}
+
+/// The header budget for a repeat truncation before any chunk was written.
+///
+/// Divided by the configured step once per prior unproductive recovery prompt
+/// for the path, floored at the configured minimum, which is itself clamped to
+/// the base. No prior prompts means the full base — the first truncation. A
+/// step of one, or a minimum equal to the base, yields a constant budget.
+pub fn lowered_header_budget(rc: &RuntimeConstants, prior_prompts: i64) -> i64 {
+    let base = rc.write_chunk_token_budget;
+    let floor = std::cmp::min(rc.truncation_chunk_recovery_min_chunk_token_budget, base);
+    let divisor = rc.truncation_chunk_recovery_repeat_budget_divisor;
+    let mut budget = base;
+    for _ in 0..std::cmp::max(0, prior_prompts) {
+        if divisor > 1 {
+            budget /= divisor;
+        }
+        if budget <= floor {
+            return floor;
+        }
+    }
+    std::cmp::max(budget, floor)
+}
+
+// ---------------------------------------------------------------------------
+// the answer a terminal call carries
+// ---------------------------------------------------------------------------
+
+/// The free-text body every terminal tool carries.
+pub const TERMINAL_ANSWER_MESSAGE_FIELD: &str = "message";
+
+/// What a run says when a replacement answer is shorter than the one it had.
+pub const TERMINAL_CANDIDATE_REVETO_FALLBACK: &str = "Your previous answer was withheld and this replacement is empty or much shorter than the answer you had already drafted. Do not shorten or drop your answer — re-send your full answer.";
+
+/// The stripped terminal-answer body a call carries.
+///
+/// Universal over the terminal-answer contract: the required free-text body of
+/// every terminal tool is the same generic field, whatever the tool is called.
+/// Nothing here inspects a tenant-specific payload. Empty when the field is
+/// absent or is not text.
+pub fn terminal_candidate_message(args: &IndexMap<String, Value>) -> String {
+    match args.get(TERMINAL_ANSWER_MESSAGE_FIELD) {
+        Some(Value::String(message)) => message.trim().to_string(),
+        _ => String::new(),
+    }
+}
+
+/// A stable content hash of a preserved draft, for the record only.
+pub fn terminal_candidate_hash(message: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(message.as_bytes());
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// metadata an operator may not forge
+// ---------------------------------------------------------------------------
+
+/// The namespace under which the run's helper bag reaches a tool.
+pub const HELPERS_METADATA_KEY: &str = "protocore.helpers";
+/// The authoritative call id a tool reads its own identity from.
+pub const TOOL_CALL_ID_METADATA_KEY: &str = "tool_call_id";
+/// Every runtime-internal control key begins with this.
+pub const RUNTIME_INTERNAL_METADATA_PREFIX: &str = "protocore.";
+
+/// Whether operator-supplied metadata may not set or shadow this key.
+///
+/// Covers the authoritative call id and every runtime-internal control key,
+/// which includes the helper bag itself.
+pub fn is_runtime_internal_metadata_key(key: &str) -> bool {
+    key == TOOL_CALL_ID_METADATA_KEY || key.starts_with(RUNTIME_INTERNAL_METADATA_PREFIX)
+}
+
+/// Merge the run's own metadata envelope onto `metadata`, in place.
+///
+/// A runtime-internal key is skipped, so an envelope an operator can write
+/// cannot shadow state the runtime is trusted on.
+pub fn merge_run_metadata_into(
+    metadata: &mut IndexMap<String, Value>,
+    run_metadata: &IndexMap<String, Value>,
+) {
+    for (key, value) in run_metadata {
+        if is_runtime_internal_metadata_key(key) {
+            continue;
+        }
+        metadata.insert(key.clone(), value.clone());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// telling the model a tool is gone
+// ---------------------------------------------------------------------------
+
+/// The corrective turn for a tool the breaker took away.
+///
+/// Frames the removal as a fact rather than a suggestion, and asks for an
+/// answer from the conversation instead of another attempt, which is what
+/// makes it converge.
+pub fn circuit_breaker_corrective_text(tool_name: &str) -> String {
+    format!(
+        "The '{tool_name}' tool repeatedly failed with the same error and has been disabled for the rest of this run — do NOT call it again. Answer the user's request now using what you already know from this conversation; if you cannot, say so plainly and finish. | Инструмент '{tool_name}' многократно завершался одной и той же ошибкой и отключён до конца этого запуска — больше не вызывайте его. Ответьте на запрос пользователя сейчас, используя то, что уже известно из этого диалога; если это невозможно, прямо сообщите об этом и завершите работу."
+    )
+}
+
+// ---------------------------------------------------------------------------
+// the message list a provider is actually sent
+// ---------------------------------------------------------------------------
+
+/// Concatenate the system sections into one leading message.
+///
+/// Returns the messages unchanged when there are no sections, so no system
+/// block appears unless there is something to put in it. The sections are
+/// joined with a blank line so the prefix stays readable across the several
+/// producers that contribute to it.
+pub fn prepend_system_sections(sections: &[String], messages: &[Message]) -> Vec<Message> {
+    if sections.is_empty() {
+        return messages.to_vec();
+    }
+    let body = sections
+        .iter()
+        .filter(|section| !section.is_empty())
+        .cloned()
+        .collect::<Vec<String>>()
+        .join("\n\n");
+    if body.is_empty() {
+        return messages.to_vec();
+    }
+    let mut out = Vec::with_capacity(messages.len() + 1);
+    out.push(Message {
+        role: MessageRole::System,
+        content_blocks: vec![ContentBlock::text_block(body)],
+        reasoning_content: None,
+        created_at: utc_now(),
+        metadata: IndexMap::new(),
+    });
+    out.extend_from_slice(messages);
+    out
+}
+
+/// Return a pairing-valid, correctly ordered copy of `messages`.
+///
+/// The backstop at the wire boundary, run on the outbound list right before
+/// the request is assembled and regardless of what else happened this turn. A
+/// provider refuses the whole request when a call has no result, when a result
+/// has no call, or when an id appears twice, and orphaning arrives from
+/// several directions: a compaction that dropped one side, a resume from a
+/// partial batch, an output cap, a teardown that appended a result out of
+/// position.
+///
+/// Four repairs. A call with no result anywhere gets a synthetic failed one
+/// immediately after the turn that made it. Every real result is emitted
+/// directly after the turn carrying its call, in call order, because one wire
+/// requires the result to be the immediately following turn and the other
+/// tolerates either. A result with no call is dropped, along with any message
+/// left empty by the repositioning. And only the first occurrence of each id
+/// survives on both sides.
+///
+/// Pure: the input is not mutated, and an unchanged message is reused rather
+/// than rebuilt.
+pub fn repair_outbound_tool_pairing(messages: &[Message], placeholder: &str) -> Vec<Message> {
+    // First pass: every call id, and the first real result seen for each one
+    // wherever it currently sits, so the second pass can put it where it
+    // belongs. A later duplicate result is dropped.
+    let mut tool_use_ids: HashSet<String> = HashSet::new();
+    let mut result_block_by_id: IndexMap<String, ContentBlock> = IndexMap::new();
+    for message in messages {
+        for block in &message.content_blocks {
+            match block {
+                ContentBlock::ToolUse { tool_call_id, .. } => {
+                    tool_use_ids.insert(tool_call_id.clone());
+                }
+                ContentBlock::ToolResult { tool_call_id, .. } => {
+                    if !result_block_by_id.contains_key(tool_call_id) {
+                        result_block_by_id.insert(tool_call_id.clone(), block.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut out: Vec<Message> = Vec::with_capacity(messages.len());
+    let mut seen_tool_use_ids: HashSet<String> = HashSet::new();
+    let mut emitted_result_ids: HashSet<String> = HashSet::new();
+
+    for message in messages {
+        if message.role == MessageRole::Assistant {
+            let mut new_blocks: Vec<ContentBlock> = Vec::new();
+            let mut kept_tool_use_ids: Vec<String> = Vec::new();
+            let mut changed = false;
+            for block in &message.content_blocks {
+                if let ContentBlock::ToolUse { tool_call_id, .. } = block {
+                    if seen_tool_use_ids.contains(tool_call_id) {
+                        changed = true;
+                        continue;
+                    }
+                    seen_tool_use_ids.insert(tool_call_id.clone());
+                    kept_tool_use_ids.push(tool_call_id.clone());
+                }
+                new_blocks.push(block.clone());
+            }
+            if changed {
+                // A turn that was all duplicate calls is now empty — drop it,
+                // because the surviving sibling already carries the id.
+                if new_blocks.is_empty() {
+                    continue;
+                }
+                let mut copy = message.clone();
+                copy.content_blocks = new_blocks;
+                out.push(copy);
+            } else {
+                out.push(message.clone());
+            }
+            for call_id in kept_tool_use_ids {
+                if emitted_result_ids.contains(&call_id) {
+                    continue;
+                }
+                let block = result_block_by_id.get(&call_id).cloned().unwrap_or(
+                    ContentBlock::ToolResult {
+                        tool_call_id: call_id.clone(),
+                        content: placeholder.to_string(),
+                        is_error: true,
+                        metadata: IndexMap::new(),
+                    },
+                );
+                out.push(Message {
+                    role: MessageRole::Tool,
+                    content_blocks: vec![block],
+                    reasoning_content: None,
+                    created_at: utc_now(),
+                    metadata: IndexMap::new(),
+                });
+                emitted_result_ids.insert(call_id);
+            }
+            continue;
+        }
+
+        // Anything else: strip every result block. A real one was re-emitted
+        // in position above, and an orphaned or duplicate one is dropped.
+        let mut stripped: Vec<ContentBlock> = Vec::new();
+        let mut changed = false;
+        for block in &message.content_blocks {
+            if matches!(block, ContentBlock::ToolResult { .. }) {
+                changed = true;
+                continue;
+            }
+            stripped.push(block.clone());
+        }
+        if !changed {
+            out.push(message.clone());
+            continue;
+        }
+        if stripped.is_empty() {
+            continue;
+        }
+        let mut copy = message.clone();
+        copy.content_blocks = stripped;
+        out.push(copy);
+    }
+    out
+}
+
+/// Move every non-leading system message to the user role.
+///
+/// Several servers refuse a request whose message list carries a system
+/// message anywhere but first. The genuine prefix always sits first and is
+/// left alone; anything after it — historically a summary written by a
+/// compaction, fixed at source since, though an older stored snapshot may
+/// still bring one back — becomes a user-role copy with the same blocks and
+/// metadata, so the flags a downstream reader recognises survive.
+///
+/// Pure, and an unchanged message is reused. Reports how many were converted,
+/// so the caller can say so once per run.
+pub fn normalize_outbound_system_messages(messages: &[Message]) -> (Vec<Message>, i64) {
+    let mut converted = 0_i64;
+    let mut out: Vec<Message> = Vec::with_capacity(messages.len());
+    for (index, message) in messages.iter().enumerate() {
+        if index != 0 && message.role == MessageRole::System {
+            let mut copy = message.clone();
+            copy.role = MessageRole::User;
+            out.push(copy);
+            converted += 1;
+        } else {
+            out.push(message.clone());
+        }
+    }
+    (out, converted)
+}
+
+/// Insert a synthetic failed result for every call that has none.
+///
+/// Leaves a stored transcript that is pairing-valid AND ordered: the result
+/// goes immediately after the turn carrying the orphan rather than at the end,
+/// because a message already following the orphan would otherwise leave a pair
+/// out of order that one wire refuses. So an interrupted run brought back on
+/// another host does not replay a dangling call into a refusal.
+///
+/// Idempotent: a call already paired, by a real result or by an earlier
+/// synthetic one anywhere in the transcript, is skipped, so running this on
+/// every teardown path never inserts twice. Returns the rebuilt transcript and
+/// how many were inserted; nothing was rebuilt when the count is zero.
+pub fn synthesize_missing_tool_results(
+    history: &[Message],
+    error_content: &str,
+) -> (Vec<Message>, i64) {
+    let mut resolved_ids: HashSet<String> = HashSet::new();
+    for message in history {
+        for block in &message.content_blocks {
+            if let ContentBlock::ToolResult { tool_call_id, .. } = block {
+                resolved_ids.insert(tool_call_id.clone());
+            }
+        }
+    }
+    let mut rebuilt: Vec<Message> = Vec::with_capacity(history.len());
+    let mut inserted = 0_i64;
+    for message in history {
+        rebuilt.push(message.clone());
+        if message.role != MessageRole::Assistant {
+            continue;
+        }
+        for block in &message.content_blocks {
+            let ContentBlock::ToolUse { tool_call_id, .. } = block else {
+                continue;
+            };
+            if resolved_ids.contains(tool_call_id) {
+                continue;
+            }
+            resolved_ids.insert(tool_call_id.clone());
+            rebuilt.push(Message {
+                role: MessageRole::Tool,
+                content_blocks: vec![ContentBlock::ToolResult {
+                    tool_call_id: tool_call_id.clone(),
+                    content: error_content.to_string(),
+                    is_error: true,
+                    metadata: IndexMap::new(),
+                }],
+                reasoning_content: None,
+                created_at: utc_now(),
+                metadata: IndexMap::new(),
+            });
+            inserted += 1;
+        }
+    }
+    if inserted == 0 {
+        return (history.to_vec(), 0);
+    }
+    (rebuilt, inserted)
+}
+
+/// The skill trigger a user-authored message may carry.
+pub static COMMAND_NAME_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)<command-name>([^<\s][^<]*?)</command-name>").expect("command name")
+});
+
+/// Every skill name a text triggers, in the order it names them.
+pub fn triggered_command_names(text: &str) -> Vec<String> {
+    COMMAND_NAME_PATTERN
+        .captures_iter(text)
+        .filter_map(|caps| caps.get(1).map(|m| m.as_str().to_string()))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rc() -> RuntimeConstants {
+        RuntimeConstants::default()
+    }
+
+    fn args(pairs: Vec<(&str, Value)>) -> IndexMap<String, Value> {
+        pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect()
+    }
+
+    fn message(role: MessageRole, blocks: Vec<ContentBlock>) -> Message {
+        Message {
+            role,
+            content_blocks: blocks,
+            reasoning_content: None,
+            created_at: utc_now(),
+            metadata: IndexMap::new(),
+        }
+    }
+
+    fn call(id: &str) -> ContentBlock {
+        ContentBlock::ToolUse {
+            tool_call_id: id.to_string(),
+            name: "Read".to_string(),
+            arguments_json: "{}".to_string(),
+        }
+    }
+
+    fn result(id: &str, content: &str) -> ContentBlock {
+        ContentBlock::ToolResult {
+            tool_call_id: id.to_string(),
+            content: content.to_string(),
+            is_error: false,
+            metadata: IndexMap::new(),
+        }
+    }
+
+    fn ids(messages: &[Message]) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for message in messages {
+            for block in &message.content_blocks {
+                match block {
+                    ContentBlock::ToolUse { tool_call_id, .. } => {
+                        out.push(format!("use:{tool_call_id}"))
+                    }
+                    ContentBlock::ToolResult { tool_call_id, .. } => {
+                        out.push(format!("res:{tool_call_id}"))
+                    }
+                    ContentBlock::Text { text, .. } => out.push(format!("text:{text}")),
+                    _ => {}
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_write_call_reports_its_path_and_its_length() {
+        let parsed = parse_write_call(r#"{"path": "  a.md  ", "content": "привет"}"#);
+        assert_eq!(parsed, Some(("a.md".to_string(), 6)));
+    }
+
+    #[test]
+    fn a_call_without_a_body_or_a_path_reports_nothing() {
+        assert!(parse_write_call(r#"{"path": "a.md"}"#).is_none());
+        assert!(parse_write_call(r#"{"path": "a.md", "content": ""}"#).is_none());
+        assert!(parse_write_call(r#"{"content": "body"}"#).is_none());
+        assert!(parse_write_call("not json").is_none());
+        assert!(parse_write_call("[1,2]").is_none());
+    }
+
+    #[test]
+    fn the_alias_is_read_before_the_canonical_name() {
+        let parsed = parse_write_call(r#"{"path": "b.md", "file_path": "a.md", "content": "x"}"#);
+        assert_eq!(parsed, Some(("a.md".to_string(), 1)));
+    }
+
+    #[test]
+    fn an_answer_naming_the_path_or_the_filename_matches() {
+        assert!(answer_names_file("saved to `docs/Report.MD`", "docs/report.md"));
+        assert!(answer_names_file("see report.md for the rest", "docs/report.md"));
+        assert!(answer_names_file(r"written to docs\report.md", "./docs/report.md/"));
+        assert!(!answer_names_file("all done", "docs/report.md"));
+        assert!(!answer_names_file("anything", "  "));
+    }
+
+    #[test]
+    fn a_truncated_call_keeps_its_target_when_it_has_one() {
+        let with_path = args(vec![("path", Value::from("a.md"))]);
+        assert_eq!(truncated_call_state_path(&with_path).as_deref(), Some("a.md"));
+        assert_eq!(truncated_call_path(&with_path), "a.md");
+        let without = args(vec![("content", Value::from("x"))]);
+        assert!(truncated_call_state_path(&without).is_none());
+        assert_eq!(truncated_call_path(&without), TRUNCATED_CALL_DISPLAY_PLACEHOLDER);
+    }
+
+    #[test]
+    fn the_paths_of_a_batch_are_ordered_and_unique() {
+        let batch = vec![
+            args(vec![("path", Value::from("a.md"))]),
+            args(vec![("file_path", Value::from("b.md"))]),
+            args(vec![("path", Value::from("a.md"))]),
+            args(vec![]),
+        ];
+        assert_eq!(
+            truncated_call_paths(&batch),
+            vec![
+                "a.md".to_string(),
+                "b.md".to_string(),
+                TRUNCATED_CALL_DISPLAY_PLACEHOLDER.to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn only_a_valid_partial_body_is_salvaged() {
+        assert_eq!(
+            salvage_truncated_content(&args(vec![("content", Value::from("half"))])),
+            "half"
+        );
+        assert_eq!(salvage_truncated_content(&args(vec![("content", Value::from(""))])), "");
+        assert_eq!(salvage_truncated_content(&args(vec![("content", Value::from(7))])), "");
+        assert_eq!(salvage_truncated_content(&args(vec![])), "");
+    }
+
+    #[test]
+    fn a_cut_body_on_a_built_in_writer_is_the_chunkable_shape() {
+        let cut = args(vec![("path", Value::from("a.md"))]);
+        let required = vec!["content".to_string()];
+        assert!(is_content_mutation_truncation("Write", &cut, &required, None));
+        let uncut = args(vec![("path", Value::from("a.md")), ("content", Value::from("x"))]);
+        assert!(!is_content_mutation_truncation("Write", &uncut, &required, None));
+    }
+
+    #[test]
+    fn a_body_that_is_merely_optional_is_not_the_cut_shape() {
+        let cut = args(vec![("path", Value::from("a.md"))]);
+        assert!(!is_content_mutation_truncation("Write", &cut, &[], None));
+        assert!(!is_content_mutation_truncation("Unknown", &cut, &[], None));
+    }
+
+    #[test]
+    fn a_tenant_tool_must_opt_in_to_the_chunk_protocol() {
+        let cut = args(vec![("path", Value::from("a.md"))]);
+        let required = vec!["content".to_string()];
+        assert!(!is_content_mutation_truncation("Publish", &cut, &required, None));
+        assert!(is_content_mutation_truncation("Publish", &cut, &required, Some(true)));
+        assert!(!is_content_mutation_truncation("Read", &cut, &[], Some(true)));
+    }
+
+    #[test]
+    fn the_header_budget_falls_a_step_per_unproductive_prompt() {
+        let mut constants = rc();
+        constants.write_chunk_token_budget = 800;
+        constants.truncation_chunk_recovery_repeat_budget_divisor = 2;
+        constants.truncation_chunk_recovery_min_chunk_token_budget = 100;
+        assert_eq!(lowered_header_budget(&constants, 0), 800);
+        assert_eq!(lowered_header_budget(&constants, 1), 400);
+        assert_eq!(lowered_header_budget(&constants, 2), 200);
+        assert_eq!(lowered_header_budget(&constants, 3), 100);
+        assert_eq!(lowered_header_budget(&constants, 99), 100);
+    }
+
+    #[test]
+    fn a_step_of_one_holds_the_budget_still() {
+        let mut constants = rc();
+        constants.write_chunk_token_budget = 800;
+        constants.truncation_chunk_recovery_repeat_budget_divisor = 1;
+        constants.truncation_chunk_recovery_min_chunk_token_budget = 100;
+        assert_eq!(lowered_header_budget(&constants, 5), 800);
+    }
+
+    #[test]
+    fn a_floor_above_the_base_is_clamped_to_it() {
+        let mut constants = rc();
+        constants.write_chunk_token_budget = 100;
+        constants.truncation_chunk_recovery_repeat_budget_divisor = 2;
+        constants.truncation_chunk_recovery_min_chunk_token_budget = 900;
+        assert_eq!(lowered_header_budget(&constants, 0), 100);
+        assert_eq!(lowered_header_budget(&constants, 1), 100);
+    }
+
+    #[test]
+    fn the_terminal_body_is_read_from_the_one_generic_field() {
+        assert_eq!(
+            terminal_candidate_message(&args(vec![("message", Value::from("  the answer  "))])),
+            "the answer"
+        );
+        assert_eq!(terminal_candidate_message(&args(vec![("answer", Value::from("x"))])), "");
+        assert_eq!(terminal_candidate_message(&args(vec![("message", Value::from(7))])), "");
+    }
+
+    #[test]
+    fn the_draft_hash_is_stable_and_content_addressed() {
+        let first = terminal_candidate_hash("the answer");
+        assert_eq!(first, terminal_candidate_hash("the answer"));
+        assert_ne!(first, terminal_candidate_hash("another answer"));
+        assert_eq!(first.len(), 64);
+    }
+
+    #[test]
+    fn an_operator_cannot_forge_a_runtime_key() {
+        assert!(is_runtime_internal_metadata_key("tool_call_id"));
+        assert!(is_runtime_internal_metadata_key(HELPERS_METADATA_KEY));
+        assert!(is_runtime_internal_metadata_key("protocore.anything"));
+        assert!(!is_runtime_internal_metadata_key("tenant_note"));
+    }
+
+    #[test]
+    fn the_run_envelope_lands_except_where_it_would_shadow() {
+        let mut metadata = args(vec![("tool_call_id", Value::from("real"))]);
+        let envelope = args(vec![
+            ("tenant_note", Value::from("keep")),
+            ("tool_call_id", Value::from("forged")),
+            (HELPERS_METADATA_KEY, Value::from("forged")),
+        ]);
+        merge_run_metadata_into(&mut metadata, &envelope);
+        assert_eq!(metadata["tenant_note"], Value::from("keep"));
+        assert_eq!(metadata["tool_call_id"], Value::from("real"));
+        assert!(!metadata.contains_key(HELPERS_METADATA_KEY));
+    }
+
+    #[test]
+    fn the_breaker_text_names_the_tool_in_both_halves() {
+        let text = circuit_breaker_corrective_text("Search");
+        assert_eq!(text.matches("'Search'").count(), 2);
+        assert!(text.contains("disabled for the rest of this run"));
+    }
+
+    #[test]
+    fn no_sections_add_no_system_message() {
+        let messages = vec![message(MessageRole::User, vec![])];
+        assert_eq!(prepend_system_sections(&[], &messages), messages);
+        assert_eq!(
+            prepend_system_sections(&[String::new(), String::new()], &messages),
+            messages
+        );
+    }
+
+    #[test]
+    fn the_sections_join_into_one_leading_message() {
+        let messages = vec![message(MessageRole::User, vec![])];
+        let out = prepend_system_sections(
+            &["first".to_string(), String::new(), "second".to_string()],
+            &messages,
+        );
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].role, MessageRole::System);
+        let ContentBlock::Text { text, .. } = &out[0].content_blocks[0] else {
+            panic!("a text block");
+        };
+        assert_eq!(text, "first\n\nsecond");
+    }
+
+    #[test]
+    fn a_call_with_no_result_gets_a_synthetic_one_right_after_it() {
+        let history = vec![
+            message(MessageRole::Assistant, vec![call("a")]),
+            message(MessageRole::User, vec![ContentBlock::text_block("next")]),
+        ];
+        let repaired = repair_outbound_tool_pairing(&history, "gone");
+        assert_eq!(ids(&repaired), vec!["use:a", "res:a", "text:next"]);
+        let ContentBlock::ToolResult { content, is_error, .. } = &repaired[1].content_blocks[0]
+        else {
+            panic!("a tool result");
+        };
+        assert_eq!(content, "gone");
+        assert!(is_error);
+    }
+
+    #[test]
+    fn a_result_that_drifted_is_put_back_beside_its_call() {
+        let history = vec![
+            message(MessageRole::Assistant, vec![call("a")]),
+            message(MessageRole::User, vec![ContentBlock::text_block("interrupt")]),
+            message(MessageRole::Tool, vec![result("a", "real")]),
+        ];
+        let repaired = repair_outbound_tool_pairing(&history, "gone");
+        assert_eq!(ids(&repaired), vec!["use:a", "res:a", "text:interrupt"]);
+        let ContentBlock::ToolResult { content, .. } = &repaired[1].content_blocks[0] else {
+            panic!("a tool result");
+        };
+        assert_eq!(content, "real");
+    }
+
+    #[test]
+    fn a_result_with_no_call_is_dropped() {
+        let history = vec![message(MessageRole::Tool, vec![result("ghost", "x")])];
+        assert!(repair_outbound_tool_pairing(&history, "gone").is_empty());
+    }
+
+    #[test]
+    fn a_duplicate_call_id_survives_exactly_once() {
+        let history = vec![
+            message(MessageRole::Assistant, vec![call("a")]),
+            message(MessageRole::Tool, vec![result("a", "real")]),
+            message(MessageRole::Assistant, vec![call("a")]),
+            message(MessageRole::Tool, vec![result("a", "again")]),
+        ];
+        let repaired = repair_outbound_tool_pairing(&history, "gone");
+        assert_eq!(ids(&repaired), vec!["use:a", "res:a"]);
+    }
+
+    #[test]
+    fn several_calls_in_one_turn_keep_their_order() {
+        let history = vec![
+            message(MessageRole::Assistant, vec![call("a"), call("b")]),
+            message(MessageRole::Tool, vec![result("b", "second")]),
+        ];
+        let repaired = repair_outbound_tool_pairing(&history, "gone");
+        assert_eq!(ids(&repaired), vec!["use:a", "use:b", "res:a", "res:b"]);
+    }
+
+    #[test]
+    fn a_turn_of_nothing_but_duplicates_goes_away() {
+        let history = vec![
+            message(MessageRole::Assistant, vec![call("a")]),
+            message(MessageRole::Tool, vec![result("a", "real")]),
+            message(MessageRole::Assistant, vec![call("a")]),
+        ];
+        let repaired = repair_outbound_tool_pairing(&history, "gone");
+        assert_eq!(repaired.len(), 2);
+    }
+
+    #[test]
+    fn the_leading_system_message_is_left_where_it_is() {
+        let history = vec![
+            message(MessageRole::System, vec![ContentBlock::text_block("prefix")]),
+            message(MessageRole::User, vec![]),
+        ];
+        let (out, converted) = normalize_outbound_system_messages(&history);
+        assert_eq!(converted, 0);
+        assert_eq!(out[0].role, MessageRole::System);
+    }
+
+    #[test]
+    fn a_later_system_message_becomes_a_user_one_with_its_content_intact() {
+        let mut summary = message(MessageRole::System, vec![ContentBlock::text_block("summary")]);
+        summary
+            .metadata
+            .insert("flag".to_string(), Value::Bool(true));
+        let history = vec![
+            message(MessageRole::System, vec![ContentBlock::text_block("prefix")]),
+            summary,
+        ];
+        let (out, converted) = normalize_outbound_system_messages(&history);
+        assert_eq!(converted, 1);
+        assert_eq!(out[1].role, MessageRole::User);
+        assert_eq!(out[1].metadata["flag"], Value::Bool(true));
+        assert_eq!(out[1].content_blocks.len(), 1);
+    }
+
+    #[test]
+    fn nothing_to_pair_rebuilds_nothing() {
+        let history = vec![
+            message(MessageRole::Assistant, vec![call("a")]),
+            message(MessageRole::Tool, vec![result("a", "real")]),
+        ];
+        let (out, inserted) = synthesize_missing_tool_results(&history, "gone");
+        assert_eq!(inserted, 0);
+        assert_eq!(out, history);
+    }
+
+    #[test]
+    fn an_orphan_is_paired_where_it_stands_not_at_the_end() {
+        let history = vec![
+            message(MessageRole::Assistant, vec![call("a")]),
+            message(MessageRole::User, vec![ContentBlock::text_block("recovery")]),
+        ];
+        let (out, inserted) = synthesize_missing_tool_results(&history, "cancelled");
+        assert_eq!(inserted, 1);
+        assert_eq!(ids(&out), vec!["use:a", "res:a", "text:recovery"]);
+    }
+
+    #[test]
+    fn pairing_the_same_transcript_twice_inserts_once() {
+        let history = vec![message(MessageRole::Assistant, vec![call("a")])];
+        let (once, first) = synthesize_missing_tool_results(&history, "cancelled");
+        let (twice, second) = synthesize_missing_tool_results(&once, "cancelled");
+        assert_eq!(first, 1);
+        assert_eq!(second, 0);
+        assert_eq!(twice, once);
+    }
+
+    #[test]
+    fn a_trigger_names_every_skill_it_asks_for() {
+        assert_eq!(
+            triggered_command_names("run <command-name>Deploy</command-name> then <COMMAND-NAME>Test</COMMAND-NAME>"),
+            vec!["Deploy".to_string(), "Test".to_string()]
+        );
+        assert!(triggered_command_names("<command-name> leading space</command-name>").is_empty());
+        assert!(triggered_command_names("nothing here").is_empty());
+    }
+
+    #[test]
+    fn a_rate_limit_advances_without_a_verdict() {
+        assert!(reason_permits_provider_advance(true, ""));
+    }
+
+    #[test]
+    fn an_unclassified_provider_failure_does_not_advance() {
+        assert!(!reason_permits_provider_advance(false, ""));
+        assert!(!reason_permits_provider_advance(false, "content_policy"));
+    }
+
+    #[test]
+    fn a_verdict_about_the_endpoint_advances() {
+        for reason in PROVIDER_ADVANCE_REASONS {
+            assert!(reason_permits_provider_advance(false, reason), "{reason}");
+        }
+    }
+
+    #[test]
+    fn the_backoff_doubles_and_is_capped() {
+        let mut constants = rc();
+        constants.llm_transient_error_retry_backoff_base_seconds = 1.0;
+        constants.llm_transient_error_retry_backoff_max_seconds = 4.0;
+        assert_eq!(transient_retry_backoff_seconds(&constants, 1, None), 1.0);
+        assert_eq!(transient_retry_backoff_seconds(&constants, 2, None), 2.0);
+        assert_eq!(transient_retry_backoff_seconds(&constants, 5, None), 4.0);
+    }
+
+    #[test]
+    fn a_zero_base_with_nothing_stated_retries_at_once() {
+        let mut constants = rc();
+        constants.llm_transient_error_retry_backoff_base_seconds = 0.0;
+        assert_eq!(transient_retry_backoff_seconds(&constants, 3, None), 0.0);
+    }
+
+    #[test]
+    fn a_stated_wait_wins_but_is_still_capped() {
+        let mut constants = rc();
+        constants.llm_transient_error_retry_backoff_base_seconds = 1.0;
+        constants.llm_transient_error_retry_backoff_max_seconds = 4.0;
+        assert_eq!(transient_retry_backoff_seconds(&constants, 1, Some(3.0)), 3.0);
+        assert_eq!(transient_retry_backoff_seconds(&constants, 1, Some(99.0)), 4.0);
+        assert_eq!(transient_retry_backoff_seconds(&constants, 1, Some(-1.0)), 1.0);
+    }
+
+    #[test]
+    fn reasoning_is_always_collapsed() {
+        assert_eq!(
+            content_block_visibility(ProviderDeltaKind::Thinking, false, false),
+            BlockVisibility::Collapsed
+        );
+    }
+
+    #[test]
+    fn ambiguity_resolves_to_the_visible_side() {
+        assert_eq!(
+            content_block_visibility(ProviderDeltaKind::Text, false, false),
+            BlockVisibility::Public
+        );
+    }
+
+    #[test]
+    fn either_settled_fact_collapses_the_block() {
+        assert_eq!(
+            content_block_visibility(ProviderDeltaKind::Text, true, false),
+            BlockVisibility::Collapsed
+        );
+        assert_eq!(
+            content_block_visibility(ProviderDeltaKind::Text, false, true),
+            BlockVisibility::Collapsed
+        );
+    }
+
+    #[test]
+    fn the_split_needs_the_switch_the_room_and_a_delegation() {
+        let mut constants = rc();
+        constants.delegated_answer_narration_split_enabled = true;
+        constants.delegated_answer_narration_scan_chars = 400;
+        assert!(answer_narration_split_active(&constants, true));
+        assert!(!answer_narration_split_active(&constants, false));
+        constants.delegated_answer_narration_scan_chars = 0;
+        assert!(!answer_narration_split_active(&constants, true));
+    }
+
+    fn narration_rc() -> RuntimeConstants {
+        let mut constants = rc();
+        constants.delegated_answer_narration_split_enabled = true;
+        constants.delegated_answer_narration_scan_chars = 400;
+        constants.delegated_answer_narration_min_answer_chars = 20;
+        constants
+    }
+
+    #[test]
+    fn text_without_narration_is_handed_back_whole() {
+        let split = settled_narration_split(&narration_rc(), "Just the answer.", true);
+        assert_eq!(split, Some((String::new(), "Just the answer.".to_string())));
+    }
+
+    #[test]
+    fn a_streaming_block_that_has_not_settled_waits() {
+        let split = settled_narration_split(
+            &narration_rc(),
+            "Теперь у меня есть все материалы. Составлю итоговый",
+            false,
+        );
+        assert!(split.is_none());
+    }
+
+    #[test]
+    fn narration_with_a_substantial_answer_behind_it_splits() {
+        let text = "Теперь у меня есть все материалы. Составлю итоговый обзор. Вот подробный ответ на ваш вопрос.";
+        let (head, tail) = settled_narration_split(&narration_rc(), text, true).expect("a split");
+        assert!(head.ends_with("обзор."));
+        assert!(tail.starts_with(" Вот"));
+        assert_eq!(format!("{head}{tail}"), text);
+    }
+
+    #[test]
+    fn narration_and_little_else_stays_whole() {
+        let text = "Теперь у меня есть все материалы. Составлю итоговый обзор. Готово.";
+        let split = settled_narration_split(&narration_rc(), text, true);
+        assert_eq!(split, Some((String::new(), text.to_string())));
+    }
+
+    #[test]
+    fn the_stored_blocks_concatenate_to_the_text() {
+        let blocks = split_answer_text_blocks("narrationANSWER", 9);
+        assert_eq!(blocks.len(), 2);
+        let ContentBlock::Text { text: head, visibility } = &blocks[0] else {
+            panic!("a text block");
+        };
+        assert_eq!(head, "narration");
+        assert_eq!(*visibility, BlockVisibility::Collapsed);
+        let ContentBlock::Text { text: tail, .. } = &blocks[1] else {
+            panic!("a text block");
+        };
+        assert_eq!(tail, "ANSWER");
+    }
+
+    #[test]
+    fn a_cut_point_outside_the_text_leaves_one_block() {
+        assert_eq!(split_answer_text_blocks("body", 0).len(), 1);
+        assert_eq!(split_answer_text_blocks("body", 4).len(), 1);
+        assert_eq!(split_answer_text_blocks("body", 99).len(), 1);
+    }
+
+    #[test]
+    fn the_cut_point_counts_characters() {
+        let blocks = split_answer_text_blocks("привет мир", 6);
+        let ContentBlock::Text { text: head, .. } = &blocks[0] else {
+            panic!("a text block");
+        };
+        assert_eq!(head, "привет");
+    }
+
+    #[test]
+    fn without_a_terminal_tool_every_call_proves_another_turn() {
+        assert!(tool_call_continues_run(None, None));
+        assert!(tool_call_continues_run(None, Some("Read")));
+    }
+
+    #[test]
+    fn the_terminal_tool_and_an_unnamed_call_prove_nothing() {
+        assert!(!tool_call_continues_run(Some("Finalize"), Some("Finalize")));
+        assert!(!tool_call_continues_run(Some("Finalize"), None));
+        assert!(tool_call_continues_run(Some("Finalize"), Some("Read")));
+    }
+
+    #[test]
+    fn the_prefix_is_stripped_before_the_name_is_compared() {
+        assert_eq!(strip_tool_name_prefix("tool:Finalize"), "Finalize");
+        assert_eq!(strip_tool_name_prefix("Finalize"), "Finalize");
+        assert!(is_terminal_tool_name("tool:Finalize", "Finalize"));
+        assert!(!is_terminal_tool_name("FinalizeFile", "Finalize"));
+    }
+
+    fn result_block(metadata: Vec<(&str, Value)>) -> ContentBlock {
+        ContentBlock::ToolResult {
+            tool_call_id: "c1".to_string(),
+            content: "ok".to_string(),
+            is_error: false,
+            metadata: metadata
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_call_to_the_terminal_tool_is_not_work() {
+        let block = ContentBlock::ToolUse {
+            tool_call_id: "c1".to_string(),
+            name: "Finalize".to_string(),
+            arguments_json: "{}".to_string(),
+        };
+        assert!(!is_non_terminal_tool_activity(&block, "Finalize"));
+    }
+
+    #[test]
+    fn a_named_result_is_judged_by_its_name() {
+        assert!(!is_non_terminal_tool_activity(
+            &result_block(vec![("tool_name", Value::from("Finalize"))]),
+            "Finalize"
+        ));
+        assert!(is_non_terminal_tool_activity(
+            &result_block(vec![("tool_name", Value::from("Read"))]),
+            "Finalize"
+        ));
+    }
+
+    #[test]
+    fn an_unnamed_result_is_judged_by_the_terminal_flag() {
+        assert!(!is_non_terminal_tool_activity(
+            &result_block(vec![(TERMINAL_TOOL_METADATA_KEY, Value::Bool(true))]),
+            "Finalize"
+        ));
+        assert!(is_non_terminal_tool_activity(&result_block(vec![]), "Finalize"));
+    }
+
+    #[test]
+    fn prose_is_not_tool_activity() {
+        assert!(!is_non_terminal_tool_activity(
+            &ContentBlock::text_block("hello"),
+            "Finalize"
+        ));
+    }
+
+    #[test]
+    fn a_token_shaped_reason_is_echoed() {
+        assert_eq!(
+            safe_finalization_reason_suffix(Some(&Value::from("run_work_budget"))),
+            " (reason: run_work_budget)"
+        );
+        assert_eq!(
+            safe_finalization_reason_suffix(Some(&Value::from("retry budget 2.0"))),
+            " (reason: retry budget 2.0)"
+        );
+    }
+
+    #[test]
+    fn anything_else_is_dropped_from_the_visible_line() {
+        for reason in [
+            Value::from(""),
+            Value::from(7),
+            Value::from("has\nnewline"),
+            Value::from("<b>markup</b>"),
+            Value::from("_leading_underscore"),
+            Value::from("x".repeat(65)),
+        ] {
+            assert_eq!(safe_finalization_reason_suffix(Some(&reason)), "", "{reason}");
+        }
+        assert_eq!(safe_finalization_reason_suffix(None), "");
+    }
+
+    fn structured(recommended: bool, reason: Option<&str>) -> IndexMap<String, Value> {
+        let mut inner = serde_json::Map::new();
+        inner.insert(
+            STRUCTURED_ERROR_FINALIZATION_RECOMMENDED_KEY.to_string(),
+            Value::Bool(recommended),
+        );
+        if let Some(reason) = reason {
+            inner.insert(STRUCTURED_ERROR_REASON_KEY.to_string(), Value::from(reason));
+        }
+        let mut metadata: IndexMap<String, Value> = IndexMap::new();
+        metadata.insert(
+            DISPATCH_STRUCTURED_ERROR_METADATA_KEY.to_string(),
+            Value::Object(inner),
+        );
+        metadata
+    }
+
+    #[test]
+    fn a_plain_outcome_keeps_its_content_exactly() {
+        assert_eq!(
+            tool_result_content_with_finalization_hint("boom", &IndexMap::new()),
+            "boom"
+        );
+        assert_eq!(
+            tool_result_content_with_finalization_hint("boom", &structured(false, None)),
+            "boom"
+        );
+    }
+
+    #[test]
+    fn a_give_up_appends_one_hint_after_the_error_text() {
+        let hinted = tool_result_content_with_finalization_hint("boom", &structured(true, Some("quota")));
+        assert!(hinted.starts_with("boom\n\n[finalization-recommended]"));
+        assert!(hinted.contains("(reason: quota)"));
+        assert_eq!(hinted.matches("[finalization-recommended]").count(), 1);
+    }
+
+    #[test]
+    fn a_give_up_with_no_error_text_is_the_hint_alone() {
+        let hinted = tool_result_content_with_finalization_hint("", &structured(true, None));
+        assert!(hinted.starts_with("[finalization-recommended]"));
+        assert!(!hinted.contains("(reason:"));
+    }
+}

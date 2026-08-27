@@ -704,7 +704,7 @@ pub(crate) fn block_from_py(obj: &Bound<'_, PyAny>) -> PyResult<protocore::contr
     load_value(value).map_err(|e| ve_msg(obj.py(), "ContentBlock", &e))
 }
 
-fn block_to_py(py: Python<'_>, block: &protocore::contracts::types::ContentBlock) -> PyResult<Py<PyAny>> {
+pub(crate) fn block_to_py(py: Python<'_>, block: &protocore::contracts::types::ContentBlock) -> PyResult<Py<PyAny>> {
     use protocore::contracts::types::ContentBlock;
     match block {
         ContentBlock::Text { text, visibility } => Ok(Py::new(

@@ -21,6 +21,7 @@ pub mod loop_guard;
 pub mod loop_state;
 pub mod pending_reads;
 pub mod prompt_caching;
+pub mod query;
 pub mod query_engine;
 pub mod result_eviction;
 pub mod rules_activation;
