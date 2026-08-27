@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import Literal
 
 from protocore._native.runtime.longfile_convergence import (
+    _active_file_tail,
     FINALIZE_FILE_TOOL_NAME,
     FORCE_NEXT_TOOL_ATTR,
     active_file_bytes,

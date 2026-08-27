@@ -382,6 +382,20 @@ fn history_calls(engine: &Bound<'_, PyAny>) -> PyResult<Vec<(String, IndexMap<St
 /// never says the work is safe on disk. The floor is kept among the fields it
 /// will substitute purely so an existing override that still names it keeps
 /// formatting.
+/// The tail of the active file: the last characters the model wrote to it.
+///
+/// Core has no workspace read, so the anchor comes from the model's OWN most
+/// recent content-mutating call to the active path — that call's body is
+/// exactly what was just appended, and its tail is where to continue from. A
+/// history whose bodies have been compacted away yields nothing, which is
+/// acceptable: the byte count and the directive still stand. Never raises.
+#[pyfunction]
+#[pyo3(name = "_active_file_tail")]
+fn active_file_tail_py(engine: Bound<'_, PyAny>, chars: i64) -> PyResult<String> {
+    let state = read_state(&engine)?;
+    Ok(lfc::active_file_tail(&state, chars, &history_calls(&engine)?))
+}
+
 #[pyfunction]
 #[pyo3(name = "build_continue_message")]
 fn build_continue_message_py(engine: Bound<'_, PyAny>) -> PyResult<String> {
@@ -433,6 +447,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(set_force_next_tool_py, &m)?)?;
     m.add_function(wrap_pyfunction!(peek_force_next_tool_py, &m)?)?;
     m.add_function(wrap_pyfunction!(take_force_next_tool_py, &m)?)?;
+    m.add_function(wrap_pyfunction!(active_file_tail_py, &m)?)?;
     m.add_function(wrap_pyfunction!(build_continue_message_py, &m)?)?;
     Ok(())
 }

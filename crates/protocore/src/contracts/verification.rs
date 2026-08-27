@@ -1075,6 +1075,16 @@ impl VerificationExecutionPlan {
 pub struct ResolvedVerificationBinding {
     pub profile_id: String,
     pub profile_revision: String,
+    /// Read as absent rather than refused outright, so a binding that is wrong
+    /// in more than one way says so about more than one of them.
+    ///
+    /// Nothing is admitted by this: a binding with no checks is refused by the
+    /// correspondence rule below, which says what is actually wrong with it —
+    /// that it retains no profile check. Refusing at the structural read
+    /// instead would stop before the identifiers were looked at, and a caller
+    /// that got both an empty identifier and a missing list would be told
+    /// about only the list.
+    #[serde(default)]
     pub profile_checks: Vec<VerificationCheckSelector>,
     pub execution_plan: VerificationExecutionPlan,
 }

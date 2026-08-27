@@ -9,6 +9,9 @@ class stays Python so a caller can catch it in the usual hierarchy.
 from __future__ import annotations
 
 from protocore._native.runtime.context.compaction import (
+    _compaction_reference_indices,
+    _session_history_seed_indices,
+    _tool_name_by_call_id,
     CompactionAttempt,
     CompactionState,
     Tier1Result,

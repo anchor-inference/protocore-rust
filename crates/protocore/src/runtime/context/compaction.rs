@@ -402,7 +402,7 @@ pub fn _content_preview(text: &str, max_chars: i64) -> String {
 /// Used by Tier-1 to enrich a compacted tool-result placeholder with the name
 /// of the tool behind it, so the model knows what was shed and can re-fetch
 /// it. A result whose originator has already left history maps to `""`.
-fn _tool_name_by_call_id(history: &[Message]) -> HashMap<String, String> {
+pub fn _tool_name_by_call_id(history: &[Message]) -> HashMap<String, String> {
     let mut names: HashMap<String, String> = HashMap::new();
     for message in history {
         if message.role != MessageRole::Assistant {
@@ -733,7 +733,7 @@ pub fn _first_user_turn_index(history: &[Message]) -> Option<usize> {
 /// exceed the truncation threshold. Without the reference dual-tag those large
 /// text blocks had NO shed path and were permanently immovable. Only the lossy
 /// Tier-2 collapse is withheld from every seed-tagged turn.
-fn _session_history_seed_indices(history: &[Message]) -> HashSet<usize> {
+pub fn _session_history_seed_indices(history: &[Message]) -> HashSet<usize> {
     history
         .iter()
         .enumerate()
@@ -755,7 +755,7 @@ fn _session_history_seed_indices(history: &[Message]) -> HashSet<usize> {
 ///
 /// The tag survives the blob shed, so this single check covers the placeholder
 /// state too.
-fn _compaction_reference_indices(history: &[Message]) -> HashSet<usize> {
+pub fn _compaction_reference_indices(history: &[Message]) -> HashSet<usize> {
     history
         .iter()
         .enumerate()

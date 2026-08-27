@@ -525,6 +525,66 @@ fn build_summarisation_units_py(
     Ok(PyList::new(py, wrapped)?.into_any().unbind())
 }
 
+/// Map each tool-call id to the name of the tool that produced it.
+///
+/// Read by the truncation pass so a shed tool result names the tool it came
+/// from — the model can then re-fetch it. A result whose originating call is no
+/// longer in history maps to nothing, which is honest: there is nothing left to
+/// name.
+#[pyfunction]
+#[pyo3(name = "_tool_name_by_call_id")]
+fn tool_name_by_call_id_py(
+    py: Python<'_>,
+    history: Bound<'_, PyAny>,
+) -> PyResult<Py<pyo3::types::PyDict>> {
+    let history = messages_from_py(&history)?;
+    let out = pyo3::types::PyDict::new(py);
+    for (call_id, name) in compaction::_tool_name_by_call_id(&history) {
+        out.set_item(call_id, name)?;
+    }
+    Ok(out.unbind())
+}
+
+/// The history positions of turns seeded from a previous run.
+///
+/// Withheld from the lossy summarisation pass, so a summary never collapses
+/// seeded prior-run content into an untagged compacted turn — which would both
+/// defeat the filter that keeps prior-run content from being persisted again
+/// and rewrite that conversation under the new run's id.
+#[pyfunction]
+#[pyo3(name = "_session_history_seed_indices")]
+fn session_history_seed_indices_py(
+    py: Python<'_>,
+    history: Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let history = messages_from_py(&history)?;
+    let mut indices: Vec<usize> = compaction::_session_history_seed_indices(&history)
+        .into_iter()
+        .collect();
+    indices.sort_unstable();
+    Ok(pyo3::types::PyFrozenSet::new(py, indices)?.into_any().unbind())
+}
+
+/// The history positions of the frozen reference blocks.
+///
+/// A truncation-only shed surface: over budget they become a recoverable
+/// placeholder that still points at the blob. The summarisation pass must never
+/// collapse them — un-blobbed that loses frozen bootstrap context, and blobbed
+/// the placeholder is the only pointer left to the blob.
+#[pyfunction]
+#[pyo3(name = "_compaction_reference_indices")]
+fn compaction_reference_indices_py(
+    py: Python<'_>,
+    history: Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let history = messages_from_py(&history)?;
+    let mut indices: Vec<usize> = compaction::_compaction_reference_indices(&history)
+        .into_iter()
+        .collect();
+    indices.sort_unstable();
+    Ok(pyo3::types::PyFrozenSet::new(py, indices)?.into_any().unbind())
+}
+
 // ---------------------------------------------------------------------------
 // asynchronous entry points
 // ---------------------------------------------------------------------------
@@ -736,6 +796,9 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(content_preview_py, &m)?)?;
     m.add_function(wrap_pyfunction!(first_user_turn_index_py, &m)?)?;
     m.add_function(wrap_pyfunction!(build_summarisation_units_py, &m)?)?;
+    m.add_function(wrap_pyfunction!(tool_name_by_call_id_py, &m)?)?;
+    m.add_function(wrap_pyfunction!(session_history_seed_indices_py, &m)?)?;
+    m.add_function(wrap_pyfunction!(compaction_reference_indices_py, &m)?)?;
     m.add_function(wrap_pyfunction!(run_tier1_truncation_py, &m)?)?;
     m.add_function(wrap_pyfunction!(run_tier2_summarisation_py, &m)?)?;
     Ok(())

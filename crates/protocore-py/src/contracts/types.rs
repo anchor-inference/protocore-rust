@@ -945,6 +945,48 @@ impl PyMessage {
             && mine.metadata == theirs.metadata)
     }
 
+    /// A message with named fields replaced.
+    ///
+    /// The metadata an update supplies becomes the message's own live mapping
+    /// rather than a rendering of it, so the caller that built the mapping and
+    /// the message that now carries it are looking at the same object — which
+    /// is what makes tagging a turn and then reading the tag back work.
+    ///
+    /// The update is validated on the way in, where the reference writes it
+    /// straight into the instance. A value of the wrong shape is refused here
+    /// and accepted there; a value of the right shape reads back the same.
+    #[pyo3(signature = (*, update=None, deep=false))]
+    fn model_copy(
+        &self,
+        py: Python<'_>,
+        update: Option<&Bound<'_, PyDict>>,
+        deep: bool,
+    ) -> PyResult<Py<Self>> {
+        let _ = deep;
+        let mut payload = dump_value(&self.message(py)?)?;
+        let mut metadata: Option<Py<PyDict>> = None;
+        if let Some(update) = update {
+            let map = payload
+                .as_object_mut()
+                .ok_or_else(|| ve_msg(py, "Message", "message is not an object"))?;
+            for (key, value) in update.iter() {
+                let name: String = key.extract()?;
+                if name == "metadata"
+                    && let Ok(mapping) = value.cast::<PyDict>()
+                {
+                    metadata = Some(mapping.clone().unbind());
+                }
+                map.insert(name, json_from_py(&value)?);
+            }
+        }
+        let inner = Message::model_validate(payload).map_err(|e| ve(py, "Message", e))?;
+        let mut holder = message_holder(py, inner)?;
+        if let Some(metadata) = metadata {
+            holder.metadata = metadata;
+        }
+        Py::new(py, holder)
+    }
+
     /// Hand back a message carrying the same content.
     ///
     /// A shallow copy shares the metadata mapping, which is what a caller
