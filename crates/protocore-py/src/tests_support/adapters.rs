@@ -21,7 +21,8 @@ use protocore::tests_support::adapters::{
 
 use crate::compat::{load_value, py_to_value, register_submodule};
 use crate::contracts::tool_registry::policy_from_py;
-use crate::runtime::tool_registry::{Catalogue, selected, string_sequence, tool_name};
+use crate::runtime::tool_registry::{Catalogue, Snapshot, selected, string_sequence, tool_name};
+use protocore::runtime::tool_dispatch::slice_end;
 use crate::contracts::llm::{request_from_py, request_to_py, response_to_py, stream_event_to_py};
 use crate::contracts::types::wrap_blob_metadata;
 use crate::coroutine::{Settled, SettledStream};
@@ -473,6 +474,33 @@ pub(crate) struct PyInMemoryToolRegistry {
     tools: Mutex<Catalogue>,
 }
 
+impl PyInMemoryToolRegistry {
+    /// A copy of the catalogue, taken under the lock and used without it, so
+    /// nothing a tool's own property does can reach back into the lock.
+    fn snapshot(&self, py: Python<'_>) -> Snapshot {
+        self.tools
+            .lock()
+            .expect("tool catalogue")
+            .iter()
+            .map(|(name, tool)| (name.clone(), tool.clone_ref(py)))
+            .collect()
+    }
+
+    fn visible(&self, py: Python<'_>, policy: &ToolVisibilityPolicy) -> (Snapshot, Vec<usize>) {
+        let tools = self.snapshot(py);
+        let selection = (0..tools.len())
+            .filter(|index| {
+                let name = &tools[*index].0;
+                if !policy.visible.is_empty() && !policy.visible.contains(name) {
+                    return false;
+                }
+                !policy.blocked.contains(name)
+            })
+            .collect();
+        (tools, selection)
+    }
+}
+
 #[pymethods]
 impl PyInMemoryToolRegistry {
     #[new]
@@ -504,9 +532,9 @@ impl PyInMemoryToolRegistry {
     }
 
     fn list_all(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let tools = self.tools.lock().expect("tool catalogue");
+        let tools = self.snapshot(py);
         let mut selection: Vec<usize> = (0..tools.len()).collect();
-        selection.sort_by_key(|index| tools.get_index(*index).expect("catalogue slot").0.clone());
+        selection.sort_by(|a, b| tools[*a].0.cmp(&tools[*b].0));
         selected(py, &tools, selection)
     }
 
@@ -518,27 +546,18 @@ impl PyInMemoryToolRegistry {
     ) -> PyResult<Py<PyAny>> {
         let _ = tenant_id;
         let policy = policy_from_py(&policy)?;
-        let tools = self.tools.lock().expect("tool catalogue");
-        let selection: Vec<usize> = (0..tools.len())
-            .filter(|index| {
-                let name = tools.get_index(*index).expect("catalogue slot").0;
-                if !policy.visible.is_empty() && !policy.visible.contains(name) {
-                    return false;
-                }
-                !policy.blocked.contains(name)
-            })
-            .collect();
+        let (tools, selection) = self.visible(py, &policy);
         selected(py, &tools, selection)
     }
 
     fn filter_by_whitelist(&self, py: Python<'_>, names: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         let names = string_sequence(Some(&names))?.unwrap_or_default();
-        let tools = self.tools.lock().expect("tool catalogue");
+        let tools = self.snapshot(py);
         let mut selection: Vec<usize> = names
             .iter()
-            .filter_map(|name| tools.get_index_of(name))
+            .filter_map(|name| tools.iter().position(|(known, _)| known == name))
             .collect();
-        selection.sort_by_key(|index| tools.get_index(*index).expect("catalogue slot").0.clone());
+        selection.sort_by(|a, b| tools[*a].0.cmp(&tools[*b].0));
         selected(py, &tools, selection)
     }
 
@@ -560,31 +579,26 @@ impl PyInMemoryToolRegistry {
             Some(obj) if obj.is_none() => None,
             Some(obj) => Some(policy_from_py(&obj)?),
         };
-        let tools = self.tools.lock().expect("tool catalogue");
+        let tools = self.snapshot(py);
         let mut pool: Vec<usize> = (0..tools.len()).collect();
         if let Some(whitelist) = whitelist.as_ref() {
-            pool.retain(|index| {
-                let name = tools.get_index(*index).expect("catalogue slot").0;
-                whitelist.iter().any(|allowed| allowed == name)
-            });
+            pool.retain(|index| whitelist.iter().any(|allowed| *allowed == tools[*index].0));
         }
         if let Some(policy) = policy.as_ref() {
             pool.retain(|index| {
-                let name = tools.get_index(*index).expect("catalogue slot").0;
-                protocore::contracts::tool_registry::policy_admits(Some(policy), name)
+                protocore::contracts::tool_registry::policy_admits(Some(policy), &tools[*index].0)
             });
         }
-        let limit = if top_k <= 0 { 0 } else { top_k as usize };
         let normalized = query.to_lowercase();
         let normalized = normalized.trim();
         if normalized.is_empty() {
-            pool.sort_by_key(|index| tools.get_index(*index).expect("catalogue slot").0.clone());
-            pool.truncate(limit);
+            pool.sort_by(|a, b| tools[*a].0.cmp(&tools[*b].0));
+            pool.truncate(slice_end(pool.len(), top_k));
             return selected(py, &tools, pool);
         }
         let mut scored: Vec<(i64, String, usize)> = Vec::with_capacity(pool.len());
         for index in pool {
-            let (name, tool) = tools.get_index(index).expect("catalogue slot");
+            let (name, tool) = &tools[index];
             let description = tool
                 .bind(py)
                 .getattr("definition")?
@@ -595,7 +609,7 @@ impl PyInMemoryToolRegistry {
             scored.push((hit, name.clone(), index));
         }
         scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-        scored.truncate(limit);
+        scored.truncate(slice_end(scored.len(), top_k));
         selected(py, &tools, scored.into_iter().map(|s| s.2).collect())
     }
 
@@ -608,16 +622,15 @@ impl PyInMemoryToolRegistry {
         query: String,
         top_k: Option<i64>,
     ) -> PyResult<Py<PyAny>> {
-        let _ = query;
-        let listed = self.list_for_tenant(py, tenant_id, policy)?;
-        let listed = listed.bind(py);
-        let mut definitions: Vec<Py<PyAny>> = Vec::new();
-        for tool in listed.try_iter()? {
-            definitions.push(tool?.getattr("definition")?.unbind());
+        let _ = (tenant_id, query);
+        let policy = policy_from_py(&policy)?;
+        let (tools, selection) = self.visible(py, &policy);
+        let mut definitions: Vec<Py<PyAny>> = Vec::with_capacity(selection.len());
+        for index in selection {
+            definitions.push(tools[index].1.bind(py).getattr("definition")?.unbind());
         }
         if let Some(top_k) = top_k {
-            let limit = if top_k <= 0 { 0 } else { top_k as usize };
-            definitions.truncate(limit);
+            definitions.truncate(slice_end(definitions.len(), top_k));
         }
         Ok(PyList::new(py, definitions)?.into_any().unbind())
     }

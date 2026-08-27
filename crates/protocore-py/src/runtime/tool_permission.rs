@@ -20,7 +20,7 @@ use protocore::runtime::tool_permission::{
     classify, default_side_effect_map, project_hook_result, whitelist_stage,
 };
 
-use crate::compat::{facade_member, json_to_py, load_value, py_to_value, register_submodule};
+use crate::compat::{facade_member, json_to_py, py_to_value, register_submodule};
 use crate::contracts::tool_registry::policy_from_py;
 use crate::coroutine::{self, NativeCoroutine, await_py};
 use crate::runtime::tool_preconditions::arguments_from_py;
@@ -121,6 +121,20 @@ pub(crate) fn decision_from_py(obj: &Bound<'_, PyAny>) -> PyResult<ToolPermissio
 
 #[pymethods]
 impl PyToolPermissionDecision {
+    #[classattr]
+    fn __dataclass_fields__(py: Python<'_>) -> PyResult<Py<PyAny>> {
+        crate::runtime::tool_dispatch::dataclass_fields(
+            py,
+            &[
+                "outcome",
+                "reason",
+                "stage",
+                "modified_input",
+                "approval_token",
+            ],
+        )
+    }
+
     #[new]
     #[pyo3(signature = (outcome, reason="".to_string(), stage=None, modified_input=None, approval_token=None))]
     fn new(
@@ -217,30 +231,36 @@ fn frozen_dataclass_error(py: Python<'_>) -> PyErr {
 }
 
 /// The shell deny list, wired to the sandbox class.
+///
+/// The policy is a field, and it is the one the caller passed: a host that
+/// stacks its own deny patterns hands one in, and evaluating through the stock
+/// one instead would quietly ignore the configuration it was given.
 #[pyclass(frozen, name = "ShellSafetyPolicyAdapter", module = "protocore.runtime.tool_permission")]
 pub(crate) struct PyShellSafetyPolicyAdapter {
-    inner: ShellSafetyPolicyAdapter,
+    policy: Py<PyAny>,
 }
 
 #[pymethods]
 impl PyShellSafetyPolicyAdapter {
     #[new]
     #[pyo3(signature = (policy=None))]
-    fn new(policy: Option<Bound<'_, PyAny>>) -> Self {
-        let _ = policy;
-        Self {
-            inner: ShellSafetyPolicyAdapter,
-        }
+    fn new(py: Python<'_>, policy: Option<Bound<'_, PyAny>>) -> PyResult<Self> {
+        let policy = match policy {
+            Some(policy) if !policy.is_none() => policy,
+            _ => py
+                .import("protocore.safety.shell")?
+                .getattr("DefaultShellSafetyPolicy")?
+                .call0()?,
+        };
+        Ok(Self {
+            policy: policy.unbind(),
+        })
     }
 
     /// The deny-pattern policy this adapter evaluates with.
     #[getter]
-    fn policy(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        Ok(py
-            .import("protocore.safety.shell")?
-            .getattr("DefaultShellSafetyPolicy")?
-            .call0()?
-            .unbind())
+    fn policy(&self, py: Python<'_>) -> Py<PyAny> {
+        self.policy.clone_ref(py)
     }
 
     fn applies_to(&self, side_effect_class: &str) -> bool {
@@ -256,7 +276,23 @@ impl PyShellSafetyPolicyAdapter {
     ) -> PyResult<Py<PyAny>> {
         let _ = (tool, ctx);
         let arguments = arguments_from_py(arguments.as_ref())?;
-        decision_to_py(py, self.inner.evaluate(&arguments))
+        let Some(command) = ShellSafetyPolicyAdapter::resolve_command(&arguments) else {
+            return decision_to_py(py, ToolPermissionDecision::allow());
+        };
+        let verdict = self.policy.bind(py).call_method1("evaluate", (command,))?;
+        // The verdict is compared to the member itself, not to its text: the
+        // reference asks whether this is that verdict, and a policy that hands
+        // back something merely equal to it has not said so.
+        let deny = facade_member(py, "protocore.safety.shell", "ShellPolicyVerdict", "deny")?;
+        let denied = verdict.getattr("verdict")?.is(deny.bind(py));
+        if !denied {
+            return decision_to_py(py, ToolPermissionDecision::allow());
+        }
+        let reason: String = verdict.getattr("reason")?.extract().unwrap_or_default();
+        decision_to_py(
+            py,
+            ToolPermissionDecision::deny(reason, PermissionStage::SafetyPolicy),
+        )
     }
 }
 
@@ -314,7 +350,11 @@ impl PyHttpDnsAllowlistPolicy {
     ) -> PyResult<Py<PyAny>> {
         let _ = (tool, ctx);
         let arguments = arguments_from_py(arguments.as_ref())?;
-        decision_to_py(py, self.inner.evaluate(&arguments))
+        let decision = self
+            .inner
+            .evaluate(&arguments)
+            .map_err(|err| pyo3::exceptions::PyValueError::new_err(err.0))?;
+        decision_to_py(py, decision)
     }
 }
 
@@ -438,7 +478,7 @@ impl PyToolPermissionGate {
                 }
                 out
             }
-            _ => vec![Py::new(py, PyShellSafetyPolicyAdapter::new(None))?.into_any()],
+            _ => vec![Py::new(py, PyShellSafetyPolicyAdapter::new(py, None)?)?.into_any()],
         };
         let map = match side_effect_map {
             Some(map) if !map.is_none() => {
@@ -576,18 +616,12 @@ impl PyToolPermissionGate {
                 Err(err) => Err(err),
             };
             let hook_result: HookResult = match awaited {
-                Ok(result) => {
-                    let parsed = Python::attach(|py| -> PyResult<HookResult> {
-                        load_value(py_to_value(result.bind(py))?).map_err(|e| {
-                            crate::compat::pydantic_validation_error(py, "HookResult", &e)
-                        })
-                    });
-                    match parsed {
-                        Ok(parsed) => parsed,
-                        Err(err) => return isolated_hook_failure(err),
-                    }
-                }
-                Err(err) => return isolated_hook_failure(err),
+                // The verdict is read by attribute, the way the reference reads
+                // it: a host's hook manager satisfies a Protocol, so what comes
+                // back need only have the shape — validating it into this
+                // schema would turn a deny it could not express into an allow.
+                Ok(result) => Python::attach(|py| hook_result_from_py(result.bind(py)))?,
+                Err(err) => return isolated_hook_failure(err, "PreToolUse"),
             };
 
             let decision = project_hook_result(&hook_result);
@@ -630,14 +664,51 @@ impl PyToolPermissionGate {
     }
 }
 
+/// Read a hook verdict off whatever the manager returned.
+fn hook_result_from_py(result: &Bound<'_, PyAny>) -> PyResult<HookResult> {
+    let action = result
+        .getattr("action")?
+        .extract::<String>()
+        .unwrap_or_default();
+    let reason = result
+        .getattr("reason")
+        .ok()
+        .and_then(|value| value.extract::<String>().ok())
+        .unwrap_or_default();
+    let modifications = match result.getattr("modifications") {
+        Ok(value) if !value.is_none() => match py_to_value(&value)? {
+            Value::Object(map) => map.into_iter().collect(),
+            _ => Default::default(),
+        },
+        _ => Default::default(),
+    };
+    Ok(HookResult {
+        action,
+        reason,
+        modifications,
+        raw_results: Vec::new(),
+    })
+}
+
 /// A hook that raised must not take the loop down, so the call is allowed and
 /// the failure is recorded on the decision rather than propagated. A cancel is
 /// not an ordinary failure and is left to travel.
-fn isolated_hook_failure(err: PyErr) -> PyResult<Py<PyAny>> {
+fn isolated_hook_failure(err: PyErr, stage: &str) -> PyResult<Py<PyAny>> {
     Python::attach(|py| {
         if !err.is_instance_of::<PyException>(py) {
             return Err(err);
         }
+        let _ = (|| -> PyResult<()> {
+            py.import(FACADE)?.getattr("_logger")?.call_method1(
+                "warning",
+                (
+                    "%s hook raised; isolating: %s",
+                    stage,
+                    err.value(py).str()?,
+                ),
+            )?;
+            Ok(())
+        })();
         decision_to_py(
             py,
             ToolPermissionDecision {

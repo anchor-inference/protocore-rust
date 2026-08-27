@@ -21,6 +21,7 @@ use serde_json::Value;
 
 use crate::contracts::hooks::{HOOK_ACTION_DENY, HOOK_ACTION_MODIFY, HookResult};
 use crate::contracts::tool_registry::ToolVisibilityPolicy;
+use crate::runtime::tool_dispatch::quoted;
 use crate::safety::shell::{DefaultShellSafetyPolicy, ShellPolicyVerdict};
 
 /// Helper-bag key the session grants live under.
@@ -207,45 +208,107 @@ impl ShellSafetyPolicyAdapter {
     }
 }
 
-/// The host of a URL, the way the reference implementation's URL parser reads it.
-///
-/// Everything before `//` is the scheme; the authority runs to the next `/`,
-/// `?` or `#`; any user info before the last `@` is dropped, a bracketed IPv6
-/// literal keeps its inside, and a port is cut at the last colon. The result is
-/// lowercased, which is what makes host matching case-insensitive without
-/// case-folding that would over-widen a non-ASCII name.
-pub fn url_hostname(url: &str) -> String {
-    let rest = match url.find("//") {
-        Some(index) => {
-            let before = &url[..index];
-            if before.is_empty() || before.ends_with(':') {
-                &url[index + 2..]
-            } else {
-                return String::new();
-            }
+/// A URL the reference implementation's parser refuses outright.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct InvalidUrl(pub String);
+
+/// A character a scheme may be spelled with.
+fn scheme_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '+' || c == '-' || c == '.'
+}
+
+/// Refuse a bracketed host that is not an address, the way the parser does.
+fn check_bracketed_host(host: &str) -> Result<(), InvalidUrl> {
+    if let Some(rest) = host.strip_prefix('v') {
+        let (version, remainder) = match rest.split_once('.') {
+            Some(split) => split,
+            None => return Err(InvalidUrl("IPvFuture address is invalid".to_string())),
+        };
+        if version.is_empty()
+            || !version.chars().all(|c| c.is_ascii_hexdigit())
+            || remainder.is_empty()
+        {
+            return Err(InvalidUrl("IPvFuture address is invalid".to_string()));
         }
-        None => return String::new(),
+        return Ok(());
+    }
+    match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(_)) => {
+            Err(InvalidUrl("An IPv4 address cannot be in brackets".to_string()))
+        }
+        Ok(std::net::IpAddr::V6(_)) => Ok(()),
+        Err(_) => Err(InvalidUrl(format!(
+            "'{host}' does not appear to be an IPv4 or IPv6 address"
+        ))),
+    }
+}
+
+/// The host of a URL, the way the reference implementation's parser reads it.
+///
+/// A scheme is taken only when what precedes the first colon really spells one;
+/// the authority runs from `//` to the next `/`, `?` or `#`; any user info
+/// before the last `@` is dropped; a bracketed literal keeps what is inside the
+/// first pair of brackets and everything before them goes; otherwise a port is
+/// cut at the first colon. The result is lowercased, which is what makes host
+/// matching case-insensitive without the case-folding that would quietly widen
+/// an allowlist to a different name.
+///
+/// Brackets that do not pair, and a bracketed host that is not an address, are
+/// refused rather than read — the reference parser raises on both, and a caller
+/// that sees a decision where the reference saw an exception has been told the
+/// call was checked when it was not.
+pub fn url_hostname(url: &str) -> Result<String, InvalidUrl> {
+    let invalid = || InvalidUrl("Invalid IPv6 URL".to_string());
+    let mut rest = url;
+    if let Some(colon) = url.find(':') {
+        let head = &url[..colon];
+        if !head.is_empty()
+            && head.starts_with(|c: char| c.is_ascii_alphabetic())
+            && head.chars().all(scheme_char)
+        {
+            rest = &url[colon + 1..];
+        }
+    }
+    let Some(after) = rest.strip_prefix("//") else {
+        return Ok(String::new());
     };
-    let end = rest
-        .find(['/', '?', '#'])
-        .unwrap_or(rest.len());
-    let authority = &rest[..end];
+    let end = after.find(['/', '?', '#']).unwrap_or(after.len());
+    let authority = &after[..end];
+    let opens = authority.contains('[');
+    let closes = authority.contains(']');
+    if opens != closes {
+        return Err(invalid());
+    }
     let host_and_port = match authority.rfind('@') {
         Some(at) => &authority[at + 1..],
         None => authority,
     };
-    let host = if let Some(stripped) = host_and_port.strip_prefix('[') {
-        match stripped.find(']') {
-            Some(close) => &stripped[..close],
-            None => stripped,
+    let host = match host_and_port.split_once('[') {
+        Some((before, bracketed)) => {
+            // Nothing may precede the bracket, and nothing may follow the
+            // closing one except the port.
+            if !before.is_empty() {
+                return Err(invalid());
+            }
+            let (host, port) = bracketed.split_once(']').unwrap_or((bracketed, ""));
+            if !port.is_empty() && !port.starts_with(':') {
+                return Err(invalid());
+            }
+            host
         }
-    } else {
-        match host_and_port.find(':') {
-            Some(colon) => &host_and_port[..colon],
-            None => host_and_port,
-        }
+        None => host_and_port
+            .split_once(':')
+            .map(|(host, _)| host)
+            .unwrap_or(host_and_port),
     };
-    host.to_lowercase()
+    // A pair of brackets anywhere in the authority means the host is asserted
+    // to be an address, even when the brackets turned out to be in the user
+    // info and the host is an ordinary name.
+    if opens {
+        check_bracketed_host(host)?;
+    }
+    Ok(host.to_lowercase())
 }
 
 /// A host allowlist for the http class.
@@ -273,30 +336,34 @@ impl HttpDnsAllowlistPolicy {
         side_effect_class == SIDE_EFFECT_HTTP
     }
 
-    pub fn evaluate(&self, arguments: &IndexMap<String, Value>) -> ToolPermissionDecision {
+    /// Decide on one call, or refuse a URL the parser cannot read.
+    pub fn evaluate(
+        &self,
+        arguments: &IndexMap<String, Value>,
+    ) -> Result<ToolPermissionDecision, InvalidUrl> {
         let Some(Value::String(url)) = arguments.get("url") else {
-            return ToolPermissionDecision::allow();
+            return Ok(ToolPermissionDecision::allow());
         };
-        let host = url_hostname(url);
+        let host = url_hostname(url)?;
         if host.is_empty() {
-            return ToolPermissionDecision::deny(
+            return Ok(ToolPermissionDecision::deny(
                 "url missing host component",
                 PermissionStage::SafetyPolicy,
-            );
+            ));
         }
         if self.blocked_hosts.contains(&host) {
-            return ToolPermissionDecision::deny(
-                format!("host '{host}' is on the blocklist"),
+            return Ok(ToolPermissionDecision::deny(
+                format!("host {} is on the blocklist", quoted(&host)),
                 PermissionStage::SafetyPolicy,
-            );
+            ));
         }
         if !self.allowed_hosts.is_empty() && !self.allowed_hosts.contains(&host) {
-            return ToolPermissionDecision::deny(
-                format!("host '{host}' not in DNS allowlist"),
+            return Ok(ToolPermissionDecision::deny(
+                format!("host {} not in DNS allowlist", quoted(&host)),
                 PermissionStage::SafetyPolicy,
-            );
+            ));
         }
-        ToolPermissionDecision::allow()
+        Ok(ToolPermissionDecision::allow())
     }
 }
 
@@ -330,7 +397,7 @@ impl WorkspacePathPolicy {
             let under = format!("{}/", prefix.trim_end_matches('/'));
             if path == prefix || path.starts_with(&under) {
                 return ToolPermissionDecision::deny(
-                    format!("path '{path}' is denied by tenant policy"),
+                    format!("path {} is denied by tenant policy", quoted(path)),
                     PermissionStage::SafetyPolicy,
                 );
             }
@@ -378,7 +445,7 @@ pub fn whitelist_stage(
 ) -> Option<ToolPermissionDecision> {
     if !visibility_policy.blocked.is_empty() && visibility_policy.blocked.contains(tool_name) {
         return Some(ToolPermissionDecision::deny(
-            format!("tool '{tool_name}' is on the tenant blocked list"),
+            format!("tool {} is on the tenant blocked list", quoted(tool_name)),
             PermissionStage::Whitelist,
         ));
     }
@@ -388,7 +455,7 @@ pub fn whitelist_stage(
             || visibility_policy.forced_pinned.contains(tool_name);
         if !allowed {
             return Some(ToolPermissionDecision::deny(
-                format!("tool '{tool_name}' is not in the tenant visible set"),
+                format!("tool {} is not in the tenant visible set", quoted(tool_name)),
                 PermissionStage::Whitelist,
             ));
         }
@@ -396,7 +463,7 @@ pub fn whitelist_stage(
     if let Some(allow) = subagent_whitelist {
         if !allow.is_empty() && !allow.iter().any(|name| name == tool_name) {
             return Some(ToolPermissionDecision::deny(
-                format!("tool '{tool_name}' not in subagent whitelist"),
+                format!("tool {} not in subagent whitelist", quoted(tool_name)),
                 PermissionStage::Whitelist,
             ));
         }
@@ -576,14 +643,34 @@ mod tests {
         assert!(adapter.evaluate(&arguments).allowed());
     }
 
+    fn host(url: &str) -> String {
+        url_hostname(url).expect("a readable url")
+    }
+
     #[test]
     fn a_url_gives_up_its_host_the_way_the_reference_parser_does() {
-        assert_eq!(url_hostname("https://api.openai.com/v1/models"), "api.openai.com");
-        assert_eq!(url_hostname("https://EVIL.example.com/"), "evil.example.com");
-        assert_eq!(url_hostname("https://user:pw@host.example:8443/x"), "host.example");
-        assert_eq!(url_hostname("http://[::1]:8080/x"), "::1");
-        assert_eq!(url_hostname("file:///etc/passwd"), "");
-        assert_eq!(url_hostname("/just/a/path"), "");
+        assert_eq!(host("https://api.openai.com/v1/models"), "api.openai.com");
+        assert_eq!(host("https://EVIL.example.com/"), "evil.example.com");
+        assert_eq!(host("https://user:pw@host.example:8443/x"), "host.example");
+        assert_eq!(host("http://[::1]:8080/x"), "::1");
+        assert_eq!(host("file:///etc/passwd"), "");
+        assert_eq!(host("/just/a/path"), "");
+        assert_eq!(host("://x"), "");
+        assert_eq!(host("1a://x"), "");
+        assert_eq!(host("a:b//c"), "");
+        assert_eq!(host("//bare.host/x"), "bare.host");
+        assert_eq!(host("https://host.example?q=1"), "host.example");
+        assert_eq!(host("https://host.example#f"), "host.example");
+    }
+
+    #[test]
+    fn an_unreadable_url_is_refused_rather_than_read() {
+        assert!(url_hostname("https://[abc").is_err());
+        assert!(url_hostname("https://abc]").is_err());
+        assert!(url_hostname("https://[notanaddress]/x").is_err());
+        assert!(url_hostname("https://[127.0.0.1]/x").is_err());
+        assert!(url_hostname("https://[v7.what]/x").is_ok());
+        assert!(url_hostname("https://[v.what]/x").is_err());
     }
 
     #[test]
@@ -592,6 +679,7 @@ mod tests {
         assert!(
             policy
                 .evaluate(&args(&[("url", "https://random.example.com/")]))
+                .expect("a readable url")
                 .allowed()
         );
     }
@@ -602,12 +690,17 @@ mod tests {
         assert!(
             allow
                 .evaluate(&args(&[("url", "https://api.openai.com/v1")]))
+                .expect("a readable url")
                 .allowed()
         );
-        let deny = allow.evaluate(&args(&[("url", "https://EVIL.example.com/")]));
+        let deny = allow
+            .evaluate(&args(&[("url", "https://EVIL.example.com/")]))
+            .expect("a readable url");
         assert!(deny.reason.contains("allowlist"));
         let blocked = HttpDnsAllowlistPolicy::new(HashSet::new(), hosts(&["Evil.COM"]));
-        let decision = blocked.evaluate(&args(&[("url", "https://evil.com/x")]));
+        let decision = blocked
+            .evaluate(&args(&[("url", "https://evil.com/x")]))
+            .expect("a readable url");
         assert!(decision.reason.contains("blocklist"));
     }
 
@@ -615,7 +708,9 @@ mod tests {
     fn a_blocklist_entry_wins_over_the_allowlist() {
         let policy =
             HttpDnsAllowlistPolicy::new(hosts(&["evil.example.com"]), hosts(&["evil.example.com"]));
-        let decision = policy.evaluate(&args(&[("url", "https://evil.example.com/")]));
+        let decision = policy
+            .evaluate(&args(&[("url", "https://evil.example.com/")]))
+            .expect("a readable url");
         assert!(decision.denied());
         assert!(decision.reason.contains("blocklist"));
     }
@@ -623,8 +718,20 @@ mod tests {
     #[test]
     fn a_url_with_no_host_is_refused() {
         let policy = HttpDnsAllowlistPolicy::default();
-        let decision = policy.evaluate(&args(&[("url", "file:///etc/passwd")]));
+        let decision = policy
+            .evaluate(&args(&[("url", "file:///etc/passwd")]))
+            .expect("a readable url");
         assert!(decision.reason.contains("missing host"));
+    }
+
+    #[test]
+    fn a_name_is_quoted_the_way_the_reference_quotes_one() {
+        assert_eq!(quoted("Bash"), "'Bash'");
+        assert_eq!(quoted("it's"), "\"it's\"");
+        assert_eq!(quoted("say \"hi\""), "'say \"hi\"'");
+        assert_eq!(quoted("both ' and \""), "'both \\' and \"'");
+        assert_eq!(quoted("a\nb"), "'a\\nb'");
+        assert_eq!(quoted("a\\b"), "'a\\\\b'");
     }
 
     #[test]

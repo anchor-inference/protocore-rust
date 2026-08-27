@@ -13,6 +13,7 @@ Core ships the default safety policies; a host stacks its own on top with
 """
 from __future__ import annotations
 
+import logging
 from enum import StrEnum
 from typing import Any, Protocol, runtime_checkable
 
@@ -28,6 +29,8 @@ from protocore._native.runtime.tool_permission import (
     WorkspacePathPolicy,
 )
 from protocore.contracts.tools import Tool, ToolContext
+
+_logger = logging.getLogger(__name__)
 
 
 class ToolPermissionOutcome(StrEnum):

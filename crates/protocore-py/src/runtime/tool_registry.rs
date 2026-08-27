@@ -20,6 +20,16 @@ use crate::contracts::tool_registry::policy_from_py;
 /// is the object that was registered rather than a copy of it.
 pub(crate) type Catalogue = IndexMap<String, Py<PyAny>>;
 
+/// A copy of the catalogue taken under the lock.
+///
+/// Every attribute a tool answers is read off this copy with the lock already
+/// released. A tool's `definition` is a property the host wrote: it may reach
+/// back into the registry, and it may release the interpreter to do I/O. Either
+/// one, under a lock that does not recurse, is a deadlock — so the lock covers
+/// the map and nothing else, which is what the reference implementation does
+/// with its own.
+pub(crate) type Snapshot = Vec<(String, Py<PyAny>)>;
+
 /// Read the optional multilingual retrieval hint off a tool.
 ///
 /// A plain tool that never declares one stays supported, and a hint that is not
@@ -43,7 +53,10 @@ pub(crate) fn tool_name(tool: &Bound<'_, PyAny>) -> PyResult<String> {
 }
 
 /// Build the catalogue's view of every registered tool, in registration order.
-pub(crate) fn views(py: Python<'_>, tools: &Catalogue) -> PyResult<Vec<ToolView>> {
+///
+/// Only the paths that rank tools ask for this, because only they need what a
+/// tool advertises; a plain listing reads nothing off the tool at all.
+pub(crate) fn views(py: Python<'_>, tools: &Snapshot) -> PyResult<Vec<ToolView>> {
     let mut out = Vec::with_capacity(tools.len());
     for (name, tool) in tools {
         let tool = tool.bind(py);
@@ -62,11 +75,24 @@ pub(crate) fn views(py: Python<'_>, tools: &Catalogue) -> PyResult<Vec<ToolView>
     Ok(out)
 }
 
+/// The names alone, for a listing that never reads a tool.
+pub(crate) fn name_views(tools: &Snapshot) -> Vec<ToolView> {
+    tools
+        .iter()
+        .map(|(name, _)| ToolView {
+            name: name.clone(),
+            description: String::new(),
+            search_hint: String::new(),
+            always_load: false,
+        })
+        .collect()
+}
+
 /// Hand a selection of catalogue positions back as the registered objects.
-pub(crate) fn selected(py: Python<'_>, tools: &Catalogue, selection: Vec<usize>) -> PyResult<Py<PyAny>> {
+pub(crate) fn selected(py: Python<'_>, tools: &Snapshot, selection: Vec<usize>) -> PyResult<Py<PyAny>> {
     let items: Vec<Py<PyAny>> = selection
         .into_iter()
-        .filter_map(|index| tools.get_index(index).map(|(_, tool)| tool.clone_ref(py)))
+        .filter_map(|index| tools.get(index).map(|(_, tool)| tool.clone_ref(py)))
         .collect();
     Ok(PyList::new(py, items)?.into_any().unbind())
 }
@@ -97,9 +123,14 @@ pub(crate) struct PyToolRegistry {
 }
 
 impl PyToolRegistry {
-    fn with_tools<R>(&self, f: impl FnOnce(&Catalogue) -> PyResult<R>) -> PyResult<R> {
-        let guard = self.tools.lock().expect("tool catalogue");
-        f(&guard)
+    /// A copy of the catalogue, taken under the lock and used without it.
+    fn snapshot(&self, py: Python<'_>) -> Snapshot {
+        self.tools
+            .lock()
+            .expect("tool catalogue")
+            .iter()
+            .map(|(name, tool)| (name.clone(), tool.clone_ref(py)))
+            .collect()
     }
 }
 
@@ -147,10 +178,9 @@ impl PyToolRegistry {
 
     /// Every registered tool, by name.
     fn list_all(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        self.with_tools(|tools| {
-            let selection = list_all(&views(py, tools)?);
-            selected(py, tools, selection)
-        })
+        let tools = self.snapshot(py);
+        let selection = list_all(&name_views(&tools));
+        selected(py, &tools, selection)
     }
 
     /// The tools visible to a tenant once the visibility policy has run.
@@ -165,19 +195,17 @@ impl PyToolRegistry {
     ) -> PyResult<Py<PyAny>> {
         let _ = tenant_id;
         let policy = policy_from_py(&policy)?;
-        self.with_tools(|tools| {
-            let selection = list_for_tenant(&views(py, tools)?, &policy);
-            selected(py, tools, selection)
-        })
+        let tools = self.snapshot(py);
+        let selection = list_for_tenant(&name_views(&tools), &policy);
+        selected(py, &tools, selection)
     }
 
     /// Resolve a flat name list against the catalogue, dropping the unknown.
     fn filter_by_whitelist(&self, py: Python<'_>, names: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         let names = string_sequence(Some(&names))?.unwrap_or_default();
-        self.with_tools(|tools| {
-            let selection = filter_by_whitelist(&views(py, tools)?, &names);
-            selected(py, tools, selection)
-        })
+        let tools = self.snapshot(py);
+        let selection = filter_by_whitelist(&name_views(&tools), &names);
+        selected(py, &tools, selection)
     }
 
     /// BM25 search across the policy-filtered pool.
@@ -198,16 +226,15 @@ impl PyToolRegistry {
             Some(obj) if obj.is_none() => None,
             Some(obj) => Some(policy_from_py(&obj)?),
         };
-        self.with_tools(|tools| {
-            let selection = search(
-                &views(py, tools)?,
-                query,
-                top_k,
-                whitelist.as_deref(),
-                policy.as_ref(),
-            );
-            selected(py, tools, selection)
-        })
+        let tools = self.snapshot(py);
+        let selection = search(
+            &views(py, &tools)?,
+            query,
+            top_k,
+            whitelist.as_deref(),
+            policy.as_ref(),
+        );
+        selected(py, &tools, selection)
     }
 
     /// The advertised surface for one turn: policy, then clip, then discovery.
@@ -222,17 +249,16 @@ impl PyToolRegistry {
     ) -> PyResult<Py<PyAny>> {
         let _ = tenant_id;
         let policy = policy_from_py(&policy)?;
-        self.with_tools(|tools| {
-            let selection = compute_effective_surface(&views(py, tools)?, &policy, &query, top_k);
-            let mut definitions: Vec<Py<PyAny>> = Vec::with_capacity(selection.len());
-            for index in selection {
-                let Some((_, tool)) = tools.get_index(index) else {
-                    continue;
-                };
-                definitions.push(tool.bind(py).getattr("definition")?.unbind());
-            }
-            Ok(PyList::new(py, definitions)?.into_any().unbind())
-        })
+        let tools = self.snapshot(py);
+        let selection = compute_effective_surface(&views(py, &tools)?, &policy, &query, top_k);
+        let mut definitions: Vec<Py<PyAny>> = Vec::with_capacity(selection.len());
+        for index in selection {
+            let Some((_, tool)) = tools.get(index) else {
+                continue;
+            };
+            definitions.push(tool.bind(py).getattr("definition")?.unbind());
+        }
+        Ok(PyList::new(py, definitions)?.into_any().unbind())
     }
 
     fn __len__(&self) -> usize {

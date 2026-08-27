@@ -149,6 +149,41 @@ impl PyTurnEvent {
         Err(frozen_error(py, "TurnEvent"))
     }
 
+    /// A copy of this envelope with some fields replaced.
+    ///
+    /// A caller rewriting a payload keeps everything else the envelope already
+    /// carried, including the id and the moment it was stamped.
+    #[pyo3(signature = (*, update=None, deep=false))]
+    fn model_copy(
+        &self,
+        py: Python<'_>,
+        update: Option<&Bound<'_, PyDict>>,
+        deep: bool,
+    ) -> PyResult<Py<Self>> {
+        let _ = deep;
+        let mut inner = self.inner.clone();
+        if let Some(update) = update {
+            for (key, value) in update.iter() {
+                let name: String = key.extract()?;
+                match name.as_str() {
+                    "id" => inner.id = value.extract()?,
+                    "type" => inner.kind = extract_event_type(&value)?,
+                    "run_id" => inner.run_id = value.extract()?,
+                    "payload" => {
+                        inner.payload = match py_to_value(&value)? {
+                            serde_json::Value::Object(map) => map,
+                            _ => return Err(ve(py, "payload must be a mapping")),
+                        }
+                    }
+                    "schema_version" => inner.schema_version = value.extract()?,
+                    "server_ts_ms" => inner.server_ts_ms = value.extract()?,
+                    _ => {}
+                }
+            }
+        }
+        Py::new(py, Self { inner })
+    }
+
     #[pyo3(signature = (mode=None, **_kwargs))]
     fn model_dump(
         &self,

@@ -23,10 +23,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from enum import StrEnum
 
 from protocore._native.runtime.tool_dispatch import (
-    _SUPERVISOR_URL_PATTERN,
     DISPATCH_POST_TOOL_OUTPUT_MODIFIED_METADATA_KEY,
     DISPATCH_REPLAY_ERROR_KIND_METADATA_KEY,
     DISPATCH_REPLAY_ERROR_MESSAGE_METADATA_KEY,
@@ -38,6 +38,7 @@ from protocore._native.runtime.tool_dispatch import (
     RUN_SCOPED_HELPER_KEYS,
     STRUCTURED_ERROR_FINALIZATION_RECOMMENDED_KEY,
     STRUCTURED_ERROR_REASON_KEY,
+    SUPERVISOR_URL_PATTERN as _SUPERVISOR_URL_PATTERN_SOURCE,
     TOOL_CALL_SOFT_CAP_METADATA_KEY,
     TOOL_CALL_SOFT_CAP_STATE_HELPER_KEY,
     TOOL_CALL_SOFT_CAP_WARNINGS_METADATA_KEY,
@@ -57,6 +58,11 @@ from protocore.runtime.tool_permission import (
 )
 
 _logger = logging.getLogger(__name__)
+
+# One pattern, compiled on both sides from the same source: a rotating
+# supervisor address is stripped before an error message is hashed, and a
+# caller that wants to ask the pattern directly gets a real compiled one.
+_SUPERVISOR_URL_PATTERN = re.compile(_SUPERVISOR_URL_PATTERN_SOURCE, re.IGNORECASE)
 
 
 class DispatchErrorKind(StrEnum):

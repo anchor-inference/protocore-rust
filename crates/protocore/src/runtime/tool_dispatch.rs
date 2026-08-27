@@ -147,8 +147,16 @@ static QUOTED_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static FILE_PATH_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:/[a-zA-Z0-9_.-]+)+").expect("path pattern compiles"));
+/// The rotating supervisor address, as one pattern both sides compile.
+///
+/// Deliberately narrow: only a private address with a port, so a public
+/// hostname is never mistaken for one and collapsed with it. Matched case
+/// insensitively.
+pub const SUPERVISOR_URL_PATTERN: &str = r"https?://10\.\d+\.\d+\.\d+:\d+";
+
 static SUPERVISOR_URL_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)https?://10\.\d+\.\d+\.\d+:\d+").expect("supervisor address pattern compiles")
+    Regex::new(&format!("(?i){SUPERVISOR_URL_PATTERN}"))
+        .expect("supervisor address pattern compiles")
 });
 static WHITESPACE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\s+").expect("whitespace pattern compiles"));
@@ -241,6 +249,50 @@ pub fn resolve_tool_timeout_seconds(
     }
 }
 
+/// Quote a string the way the reference language's `repr` quotes one.
+///
+/// Single quotes unless the text contains one and no double quote, which is
+/// the rule the reference follows. These strings reach the model and, through
+/// the signature, the streaks, so a difference of one byte is a difference in
+/// which errors count as the same error.
+pub fn quoted(text: &str) -> String {
+    let quote = if text.contains('\'') && !text.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push(quote);
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c == quote => {
+                out.push('\\');
+                out.push(c);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push(quote);
+    out
+}
+
+/// Where a slice of `len` items ends, given the reference language's rules.
+///
+/// A negative bound counts from the end, which is why a caller asking for a
+/// negative count gets everything but the last few rather than nothing.
+pub fn slice_end(len: usize, bound: i64) -> usize {
+    if bound < 0 {
+        let from_end = len as i64 + bound;
+        if from_end < 0 { 0 } else { from_end as usize }
+    } else {
+        (bound as usize).min(len)
+    }
+}
+
 /// A non-negative integer, or nothing — a bool is not an integer here.
 pub fn coerce_non_negative_int(value: &Value) -> Option<i64> {
     match value {
@@ -295,16 +347,6 @@ pub fn nesting_refusal() -> String {
     format!(
         "tool arguments nest deeper than {MAX_DATA_NESTING_DEPTH} levels — re-issue the call with a flatter payload"
     )
-}
-
-/// The rotating supervisor address in a message, if it carries one.
-///
-/// Deliberately narrow: only a private address with a port, so a public
-/// hostname is never mistaken for one and collapsed with it.
-pub fn supervisor_url_match(message: &str) -> Option<String> {
-    SUPERVISOR_URL_RE
-        .find(message)
-        .map(|found| found.as_str().to_string())
 }
 
 /// Collapse everything that varies between two attempts at the same call.
@@ -422,6 +464,33 @@ pub struct CapUpdate {
     pub message: String,
     /// True when the surfaced error was rewritten because a cap fired.
     pub capped: bool,
+    /// The streak length the cap fired on, which is not always the consecutive
+    /// one: the shape-error cap counts its own.
+    pub capped_count: i64,
+}
+
+/// Advance the sandbox-down streak alone, from a signature already in hand.
+///
+/// `None` clears the cell: any failure that is not a sandbox that is down
+/// breaks that streak outright. The second value is true exactly once per
+/// streak, at the threshold crossing, so the nudge it arms is sent once rather
+/// than on every failure after it.
+pub fn advance_sandbox_down_streak(
+    prior: &StreakSnapshot,
+    signature: &str,
+    threshold: i64,
+) -> (Option<SandboxDownState>, bool) {
+    if !signature.ends_with(SANDBOX_DOWN_CANONICAL_SUFFIX) {
+        return (None, false);
+    }
+    let count = prior.sandbox_down.as_ref().map(|s| s.count).unwrap_or(0) + 1;
+    (
+        Some(SandboxDownState {
+            signature: signature.to_string(),
+            count,
+        }),
+        count == threshold,
+    )
 }
 
 /// Advance every streak this error touches and decide what the model is told.
@@ -452,20 +521,8 @@ pub fn apply_consecutive_error_cap(
         count,
     };
 
-    let mut arm_sandbox_injection = false;
-    let sandbox_down = if signature.ends_with(SANDBOX_DOWN_CANONICAL_SUFFIX) {
-        let prior_count = prior.sandbox_down.as_ref().map(|s| s.count).unwrap_or(0);
-        let new_count = prior_count + 1;
-        if new_count == caps.sandbox_down_threshold {
-            arm_sandbox_injection = true;
-        }
-        Some(SandboxDownState {
-            signature: signature.clone(),
-            count: new_count,
-        })
-    } else {
-        None
-    };
+    let (sandbox_down, arm_sandbox_injection) =
+        advance_sandbox_down_streak(prior, &signature, caps.sandbox_down_threshold);
 
     let is_shape_error = is_string_type_error(message);
     let string_type = if is_shape_error {
@@ -494,6 +551,7 @@ pub fn apply_consecutive_error_cap(
                 string_type: string_type.clone(),
                 kind: DispatchErrorKind::ConsecutiveErrorCap,
                 capped: true,
+                capped_count: state.count,
             };
         }
     }
@@ -508,6 +566,7 @@ pub fn apply_consecutive_error_cap(
             string_type,
             kind: DispatchErrorKind::ConsecutiveErrorCap,
             capped: true,
+            capped_count: count,
         };
     }
 
@@ -520,6 +579,7 @@ pub fn apply_consecutive_error_cap(
         kind,
         message: message.to_string(),
         capped: false,
+        capped_count: 0,
     }
 }
 
@@ -533,8 +593,9 @@ times. Try a different tool or argument shape. {message}"
 
 /// What the model is told once one call keeps arriving the wrong shape.
 pub fn string_type_terminal_message(tool_name: &str, count: i64, message: &str) -> String {
+    let name = quoted(tool_name);
     format!(
-        "TERMINAL: '{tool_name}' rejected {count} consecutive \
+        "TERMINAL: {name} rejected {count} consecutive \
 calls with the same schema error (wrong-shape or \
 missing-required-field). The argument is the wrong shape or a \
 required field is absent — retrying the same call will not \
@@ -714,12 +775,9 @@ mod tests {
 
     #[test]
     fn only_a_private_address_reads_as_a_supervisor() {
-        assert_eq!(
-            supervisor_url_match("supervisor at http://10.0.0.1:9292 is slow"),
-            Some("http://10.0.0.1:9292".to_string())
-        );
-        assert!(supervisor_url_match("fetch http://example.com:80/x failed").is_none());
-        assert!(supervisor_url_match("fetch http://api.local:443/y failed").is_none());
+        assert!(SUPERVISOR_URL_RE.is_match("supervisor at http://10.0.0.1:9292 is slow"));
+        assert!(!SUPERVISOR_URL_RE.is_match("fetch http://example.com:80/x failed"));
+        assert!(!SUPERVISOR_URL_RE.is_match("fetch http://api.local:443/y failed"));
     }
 
     #[test]

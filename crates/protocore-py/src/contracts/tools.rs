@@ -13,8 +13,8 @@ use protocore::contracts::tools::{
 use protocore::contracts::verification::{EvidenceProducerBinding, RunTreeOrigin};
 
 use crate::compat::{
-    dump_json, dump_value, frozen_error, json_from_py, json_to_py, kwargs_to_value, load_value,
-    py_to_value, pydantic_validation_error, register_submodule,
+    dump_value, frozen_error, json_to_py, load_value, py_to_value, pydantic_validation_error,
+    register_submodule,
 };
 
 fn ve(py: Python<'_>, msg: impl ToString) -> PyErr {

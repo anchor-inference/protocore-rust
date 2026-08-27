@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use indexmap::IndexMap;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyModule, PySet, PyString, PyTuple};
+
 use serde_json::Value;
 
 use protocore::contracts::types::{ToolDefinition, ToolParameterSchema};
@@ -51,11 +52,11 @@ pub(crate) fn arguments_from_py(obj: Option<&Bound<'_, PyAny>>) -> PyResult<Inde
     Ok(out)
 }
 
-/// Read a satisfied set off a Python set, list or tuple.
+/// Read a satisfied set off a collection of entries.
 ///
 /// A string is iterable too, and iterating one would read a stored value as a
 /// set of its own characters, so anything that is not a real collection of
-/// entries reads as nothing stored.
+/// entries reads as nothing.
 pub(crate) fn satisfied_from_py(obj: &Bound<'_, PyAny>) -> HashSet<String> {
     let mut out = HashSet::new();
     if obj.is_instance_of::<PyString>() || obj.is_instance_of::<pyo3::types::PyBytes>() {
@@ -73,6 +74,21 @@ pub(crate) fn satisfied_from_py(obj: &Bound<'_, PyAny>) -> HashSet<String> {
         }
     }
     out
+}
+
+/// Read a satisfied set out of the one cell the helper bag keeps it in.
+///
+/// Only the three shapes the set is ever stored as are read back — a set, a
+/// list or a tuple. Anything else in that cell is something a host put there,
+/// and reading it as a satisfied set would admit entries nothing recorded.
+pub(crate) fn stored_satisfied_from_py(obj: &Bound<'_, PyAny>) -> HashSet<String> {
+    let known = obj.is_instance_of::<PySet>()
+        || obj.is_instance_of::<PyList>()
+        || obj.is_instance_of::<PyTuple>();
+    if !known {
+        return HashSet::new();
+    }
+    satisfied_from_py(obj)
 }
 
 fn satisfied_to_py(py: Python<'_>, satisfied: &HashSet<String>) -> PyResult<Py<PyAny>> {
@@ -124,13 +140,16 @@ fn py_record_satisfaction(
     path_fields: Option<Bound<'_, PyAny>>,
 ) -> PyResult<()> {
     let arguments = arguments_from_py(arguments.as_ref())?;
-    let mut entries = satisfied_from_py(&satisfied);
+    let before = satisfied_from_py(&satisfied);
+    let mut entries = before.clone();
     let fields = string_list(path_fields.as_ref());
     record_satisfaction(tool_name, &arguments, &mut entries, fields.as_deref());
-    // The caller owns the set and expects the new entries in it.
-    if let Ok(set) = satisfied.cast::<PySet>() {
-        for entry in sorted_satisfied(&entries) {
-            set.add(entry)?;
+    // The caller owns the set and expects the new entries in it. A container
+    // that cannot take them says so, the way it would if it were being added to
+    // directly.
+    for entry in sorted_satisfied(&entries) {
+        if !before.contains(&entry) {
+            satisfied.call_method1("add", (entry,))?;
         }
     }
     Ok(())
@@ -190,7 +209,7 @@ fn py_load_satisfied_set(
         if !helpers.is_none() {
             if let Ok(dict) = helpers.cast::<PyDict>() {
                 if let Some(raw) = dict.get_item(SATISFIED_PRECONDITIONS_KEY)? {
-                    stored = satisfied_from_py(&raw);
+                    stored = stored_satisfied_from_py(&raw);
                 }
             }
         }
@@ -206,17 +225,11 @@ fn py_load_satisfied_set(
     }
     let mut replay: Vec<(String, IndexMap<String, Value>)> = Vec::new();
     for entry in history.try_iter()? {
+        // Each entry is a pair; a caller replaying a transcript may hold it as
+        // a tuple or as a list, and the reference unpacks either.
         let entry = entry?;
-        let Ok(pair) = entry.cast::<PyTuple>() else {
-            continue;
-        };
-        let Ok(tool_name) = pair.get_item(0).and_then(|v| v.extract::<String>()) else {
-            continue;
-        };
-        let arguments = match pair.get_item(1) {
-            Ok(value) => arguments_from_py(Some(&value))?,
-            Err(_) => IndexMap::new(),
-        };
+        let tool_name: String = entry.get_item(0)?.extract()?;
+        let arguments = arguments_from_py(Some(&entry.get_item(1)?))?;
         replay.push((tool_name, arguments));
     }
     satisfied_to_py(py, &rebuild_satisfied_set(&replay))
@@ -234,14 +247,9 @@ fn py_store_satisfied_set(
     if helpers.is_none() {
         return Ok(());
     }
-    let Ok(dict) = helpers.cast::<PyDict>() else {
-        return Ok(());
-    };
     let entries = satisfied_from_py(&satisfied);
-    dict.set_item(
-        SATISFIED_PRECONDITIONS_KEY,
-        PyList::new(dict.py(), sorted_satisfied(&entries))?,
-    )
+    let stored = PyList::new(helpers.py(), sorted_satisfied(&entries))?;
+    helpers.set_item(SATISFIED_PRECONDITIONS_KEY, stored)
 }
 
 #[pyfunction]

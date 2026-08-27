@@ -19,6 +19,7 @@
 use std::collections::HashSet;
 
 use crate::contracts::tool_registry::{ToolVisibilityPolicy, policy_admits};
+use crate::runtime::tool_dispatch::slice_end;
 use crate::runtime::tool_retrieval::{
     DEFAULT_MAX_QUERY_TERMS, build_candidate, normalized_fallback_match, retrieve_tools,
 };
@@ -121,6 +122,7 @@ pub fn search(
         })
         .collect();
 
+    let mut pool = pool;
     let mut retrieved = retrieve_tools(
         query,
         &candidates,
@@ -129,8 +131,9 @@ pub fn search(
         DEFAULT_MAX_QUERY_TERMS,
     );
     if retrieved.is_empty() && query.trim().is_empty() {
-        let limit = if top_k <= 0 { 0 } else { top_k as usize };
-        return pool.into_iter().take(limit).collect();
+        let end = slice_end(pool.len(), top_k);
+        pool.truncate(end);
+        return pool;
     }
     if retrieved.is_empty() {
         retrieved = normalized_fallback_match(query, &candidates, top_k);

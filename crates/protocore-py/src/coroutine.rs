@@ -133,7 +133,9 @@ impl Future for AwaitPy {
 ///
 /// The item is parked in the shared slot and the future suspends once, so the
 /// step of `async for` that is running ends with that item. The next step
-/// resumes here and the generator body carries on.
+/// resumes here and the generator body carries on — unless the caller threw
+/// something in at that point, in which case it unwinds from here, which is
+/// where a caller who threw at a yield expects it to unwind from.
 pub(crate) fn emit(shared: &Shared, item: Py<PyAny>) -> Emit {
     Emit {
         shared: shared.clone(),
@@ -148,16 +150,20 @@ pub(crate) struct Emit {
 }
 
 impl Future for Emit {
-    type Output = ();
+    type Output = PyResult<()>;
 
     fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
-        match this.item.take() {
-            Some(item) => {
-                this.shared.lock().expect("item slot").item = Some(item);
-                Poll::Pending
+        if let Some(item) = this.item.take() {
+            this.shared.lock().expect("item slot").item = Some(item);
+            return Poll::Pending;
+        }
+        let resume = this.shared.lock().expect("resume slot").resume.take();
+        match resume {
+            Some(Resume::Throw(args)) => {
+                Poll::Ready(Err(Python::attach(|py| thrown(args.bind(py)))))
             }
-            None => Poll::Ready(()),
+            _ => Poll::Ready(Ok(())),
         }
     }
 }
@@ -296,39 +302,40 @@ impl NativeAsyncGenerator {
 
     /// One step: an item ends it, a suspension is passed through, and the end
     /// of the generator raises `StopAsyncIteration`.
+    ///
+    /// The future is taken out of the cell for the duration of the poll, so
+    /// nothing this step reaches back into can block on the lock that guards it.
     fn step(&self, py: Python<'_>, resume: Resume) -> PyResult<Py<PyAny>> {
-        let mut state = self.state.lock().expect("generator state");
-        if state.future.is_none() {
-            return Err(match resume {
-                Resume::Throw(args) => thrown(args.bind(py)),
-                Resume::Send(_) => PyStopAsyncIteration::new_err(()),
-            });
-        }
-        state.shared.lock().expect("resume slot").resume = Some(resume);
+        let (mut future, shared) = {
+            let mut state = self.state.lock().expect("generator state");
+            match state.future.take() {
+                Some(future) => (future, state.shared.clone()),
+                None => {
+                    return Err(match resume {
+                        Resume::Throw(args) => thrown(args.bind(py)),
+                        Resume::Send(_) => PyStopAsyncIteration::new_err(()),
+                    });
+                }
+            }
+        };
+        shared.lock().expect("resume slot").resume = Some(resume);
         let waker = Waker::noop().clone();
         let mut context = Context::from_waker(&waker);
-        let polled = state
-            .future
-            .as_mut()
-            .expect("a live future")
-            .as_mut()
-            .poll(&mut context);
+        let polled = future.as_mut().poll(&mut context);
         match polled {
             Poll::Pending => {
-                let mut channel = state.shared.lock().expect("yield slot");
+                self.state.lock().expect("generator state").future = Some(future);
+                let mut channel = shared.lock().expect("yield slot");
                 if let Some(item) = channel.item.take() {
                     channel.yielded = None;
                     return Err(PyStopIteration::new_err(item));
                 }
                 Ok(channel.yielded.take().unwrap_or_else(|| py.None()))
             }
-            Poll::Ready(outcome) => {
-                state.future = None;
-                match outcome {
-                    Ok(()) => Err(PyStopAsyncIteration::new_err(())),
-                    Err(err) => Err(err),
-                }
-            }
+            Poll::Ready(outcome) => match outcome {
+                Ok(()) => Err(PyStopAsyncIteration::new_err(())),
+                Err(err) => Err(err),
+            },
         }
     }
 }

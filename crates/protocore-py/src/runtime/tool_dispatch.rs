@@ -56,6 +56,28 @@ fn error_kind_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Option<DispatchErrorKi
     Ok(DispatchErrorKind::parse(&text))
 }
 
+
+/// The field table a frozen dataclass carries.
+///
+/// The reference declares both of these envelopes as frozen dataclasses, and a
+/// caller rebuilds one with a field replaced rather than by naming every field
+/// again. That only works on something the dataclass machinery recognises, so
+/// the table it reads is published here — built once, when the class is
+/// created.
+pub(crate) fn dataclass_fields(py: Python<'_>, names: &[&str]) -> PyResult<Py<PyAny>> {
+    let dataclasses = py.import("dataclasses")?;
+    let kind = dataclasses.getattr("_FIELD")?;
+    let table = PyDict::new(py);
+    for name in names {
+        let field = dataclasses.call_method0("field")?;
+        field.setattr("name", name)?;
+        field.setattr("type", py.None())?;
+        field.setattr("_field_type", &kind)?;
+        table.set_item(name, field)?;
+    }
+    Ok(table.into_any().unbind())
+}
+
 /// A frozen dataclass refuses an assignment with this class.
 fn frozen_dataclass_error(py: Python<'_>) -> PyErr {
     let built = || -> PyResult<PyErr> {
@@ -90,6 +112,28 @@ pub(crate) struct PyDispatchOutcome {
 
 #[pymethods]
 impl PyDispatchOutcome {
+    #[classattr]
+    fn __dataclass_fields__(py: Python<'_>) -> PyResult<Py<PyAny>> {
+        dataclass_fields(
+            py,
+            &[
+                "tool_call",
+                "success",
+                "content",
+                "is_error",
+                "error_kind",
+                "approval_required",
+                "approval_token",
+                "ask_user_required",
+                "ask_user_payload",
+                "duration_ms",
+                "metadata",
+                "evidence_records",
+                "evidence_producer",
+            ],
+        )
+    }
+
     #[new]
     #[pyo3(signature = (tool_call, success, content, is_error, error_kind=None, approval_required=false, approval_token=None, ask_user_required=false, ask_user_payload=None, duration_ms=0, metadata=None, evidence_records=None, evidence_producer=None))]
     #[allow(clippy::too_many_arguments)]
@@ -284,12 +328,176 @@ fn optional_str(py: Python<'_>, value: Option<&str>) -> Py<PyAny> {
 /// that unwinds on one treats it identically while the distinct class keeps the
 /// origin readable.
 fn dispatch_cancelled(py: Python<'_>, run_id: &str) -> PyErr {
-    let message = format!("tool dispatch cancelled for run '{run_id}'");
+    let message = format!("tool dispatch cancelled for run {}", dispatch::quoted(run_id));
     let built = || -> PyResult<PyErr> {
         let cls = py.import(FACADE)?.getattr("ToolDispatchCancelled")?;
         Ok(PyErr::from_value(cls.call1((message.as_str(),))?))
     };
     built().unwrap_or_else(|_| pyo3::exceptions::PyRuntimeError::new_err(message))
+}
+
+/// Advance the streaks on a context's bag and hand back what the model is told.
+///
+/// Without a bag there is nowhere to keep a streak, so the error is surfaced as
+/// it stands.
+fn apply_cap(
+    py: Python<'_>,
+    ctx: &Py<PyAny>,
+    tool_name: &str,
+    kind: DispatchErrorKind,
+    message: &str,
+    emit_diagnostics: bool,
+) -> (DispatchErrorKind, String) {
+    let Some(helpers) = helpers_of(py, ctx) else {
+        return (kind, message.to_string());
+    };
+    let snapshot = read_streaks(&helpers);
+    let update = dispatch::apply_consecutive_error_cap(
+        &snapshot,
+        tool_name,
+        kind,
+        message,
+        &cap_config(py, ctx),
+    );
+    let _ = write_streaks(py, &helpers, &update);
+    if update.capped && emit_diagnostics {
+        let run_id = ctx
+            .bind(py)
+            .getattr("run_id")
+            .and_then(|value| value.extract::<String>())
+            .unwrap_or_default();
+        warn(
+            py,
+            &format!(
+                "DIAG tool_dispatch.error_cap run={run_id} tool={tool_name} count={}",
+                update.capped_count
+            ),
+        );
+    }
+    (update.kind, update.message)
+}
+
+/// Drop every streak this module keeps on a context's bag.
+fn reset_streaks(py: Python<'_>, ctx: &Py<PyAny>) {
+    let Some(helpers) = helpers_of(py, ctx) else {
+        return;
+    };
+    for key in [
+        CONSECUTIVE_ERROR_STATE_KEY,
+        SANDBOX_DOWN_STREAK_STATE_KEY,
+        SANDBOX_DOWN_INJECTION_PENDING_KEY,
+        STRING_TYPE_STREAK_STATE_KEY,
+    ] {
+        let _ = helpers.del_item(key);
+    }
+}
+
+/// The run a tool error is counted against.
+///
+/// A subagent's own id is internal and has no row to update, so the error is
+/// attributed to the root run whose id the bag carries.
+fn error_attribution_run_id(py: Python<'_>, ctx: &Py<PyAny>) -> String {
+    if let Some(helpers) = helpers_of(py, ctx) {
+        if let Ok(Some(root)) = helpers.get_item("root_run_id") {
+            if let Ok(root) = root.extract::<String>() {
+                if !root.is_empty() {
+                    return root;
+                }
+            }
+        }
+    }
+    ctx.bind(py)
+        .getattr("run_id")
+        .and_then(|value| value.extract::<String>())
+        .unwrap_or_default()
+}
+
+/// The denial for the first precondition a call has not satisfied.
+fn check_preconditions_for(
+    py: Python<'_>,
+    ctx: &Py<PyAny>,
+    tool: &Py<PyAny>,
+    arguments: &Py<PyAny>,
+) -> Option<String> {
+    if !preconditions_enabled(py, ctx) {
+        return None;
+    }
+    let definition = tool.bind(py).getattr("definition").ok()?;
+    let declared = definition.getattr("preconditions").ok()?;
+    if declared.is_none() {
+        return None;
+    }
+    let mut patterns: Vec<String> = Vec::new();
+    for pattern in declared.try_iter().ok()? {
+        if let Ok(pattern) = pattern.and_then(|p| p.extract::<String>()) {
+            patterns.push(pattern);
+        }
+    }
+    if patterns.is_empty() {
+        return None;
+    }
+    let satisfied = satisfied_set(py, ctx);
+    let arguments = arguments_from_py(Some(arguments.bind(py))).ok()?;
+    protocore::runtime::tool_preconditions::check_preconditions(&patterns, &arguments, &satisfied)
+}
+
+/// The run's satisfied-precondition set as the bag holds it.
+fn satisfied_set(py: Python<'_>, ctx: &Py<PyAny>) -> std::collections::HashSet<String> {
+    let Some(helpers) = helpers_of(py, ctx) else {
+        return Default::default();
+    };
+    match helpers.get_item(protocore::runtime::tool_preconditions::SATISFIED_PRECONDITIONS_KEY) {
+        Ok(Some(raw)) => crate::runtime::tool_preconditions::stored_satisfied_from_py(&raw),
+        _ => Default::default(),
+    }
+}
+
+/// Persist that a call satisfied whatever it satisfies.
+fn record_satisfaction_for(
+    py: Python<'_>,
+    ctx: &Py<PyAny>,
+    tool: &Py<PyAny>,
+    tool_name: &str,
+    arguments: &Py<PyAny>,
+) {
+    if !preconditions_enabled(py, ctx) {
+        return;
+    }
+    let Some(helpers) = helpers_of(py, ctx) else {
+        return;
+    };
+    let path_fields: Option<Vec<String>> = tool
+        .bind(py)
+        .getattr("definition")
+        .ok()
+        .and_then(|definition| definition.getattr("path_fields").ok())
+        .filter(|fields| !fields.is_none())
+        .and_then(|fields| {
+            let mut out = Vec::new();
+            for field in fields.try_iter().ok()? {
+                if let Ok(field) = field.and_then(|f| f.extract::<String>()) {
+                    out.push(field);
+                }
+            }
+            Some(out)
+        });
+    let Ok(arguments) = arguments_from_py(Some(arguments.bind(py))) else {
+        return;
+    };
+    let mut satisfied = satisfied_set(py, ctx);
+    protocore::runtime::tool_preconditions::record_satisfaction(
+        tool_name,
+        &arguments,
+        &mut satisfied,
+        path_fields.as_deref(),
+    );
+    let stored = protocore::runtime::tool_preconditions::sorted_satisfied(&satisfied);
+    let _ = PyList::new(py, stored).and_then(|list| {
+        helpers.set_item(
+            protocore::runtime::tool_preconditions::SATISFIED_PRECONDITIONS_KEY,
+            list,
+        )
+    });
 }
 
 /// The per-run helper bag, when the context carries one.
@@ -320,10 +528,24 @@ fn resolve_cap(
     let Ok(raw) = rc.getattr(attribute) else {
         return default;
     };
-    let Ok(value) = raw.extract::<i64>() else {
+    let Some(value) = as_int(&raw) else {
         return default;
     };
     if value >= minimum { value } else { default }
+}
+
+/// Read a whole number the way the reference language's `int` reads one: a
+/// float truncates and a numeric string parses, and anything else is refused.
+fn as_int(raw: &Bound<'_, PyAny>) -> Option<i64> {
+    if let Ok(value) = raw.extract::<i64>() {
+        return Some(value);
+    }
+    if let Ok(value) = raw.extract::<f64>() {
+        return Some(value as i64);
+    }
+    raw.extract::<String>()
+        .ok()
+        .and_then(|text| text.trim().parse::<i64>().ok())
 }
 
 /// Whether the run's constants snapshot leaves preconditions enforced.
@@ -376,15 +598,10 @@ fn cell_str(cell: &Bound<'_, PyDict>, key: &str) -> Option<String> {
 
 fn cell_count(cell: &Bound<'_, PyDict>) -> i64 {
     match cell.get_item("count") {
-        Ok(Some(raw)) => {
-            if raw.is_instance_of::<pyo3::types::PyBool>() {
-                return 0;
-            }
-            match raw.extract::<i64>() {
-                Ok(count) if count >= 0 => count,
-                _ => 0,
-            }
-        }
+        Ok(Some(raw)) => match raw.extract::<i64>() {
+            Ok(count) if count >= 0 => count,
+            _ => 0,
+        },
         _ => 0,
     }
 }
@@ -601,67 +818,27 @@ impl DispatchRun {
         kind: DispatchErrorKind,
         message: &str,
     ) -> (DispatchErrorKind, String) {
-        let Some(helpers) = helpers_of(py, &self.ctx) else {
-            return (kind, message.to_string());
-        };
-        let snapshot = read_streaks(&helpers);
-        let update = dispatch::apply_consecutive_error_cap(
-            &snapshot,
-            tool_name,
-            kind,
-            message,
-            &cap_config(py, &self.ctx),
-        );
-        let _ = write_streaks(py, &helpers, &update);
-        if update.capped {
-            warn(
-                py,
-                &format!(
-                    "DIAG tool_dispatch.error_cap run={} tool={tool_name} count={}",
-                    self.run_id(py),
-                    update.consecutive.count
-                ),
-            );
-        }
-        (update.kind, update.message)
+        apply_cap(py, &self.ctx, tool_name, kind, message, true)
     }
 
     /// A successful call ends every streak this module keeps.
     fn reset_streaks(&self, py: Python<'_>) {
-        let Some(helpers) = helpers_of(py, &self.ctx) else {
-            return;
-        };
-        for key in [
-            CONSECUTIVE_ERROR_STATE_KEY,
-            SANDBOX_DOWN_STREAK_STATE_KEY,
-            SANDBOX_DOWN_INJECTION_PENDING_KEY,
-            STRING_TYPE_STREAK_STATE_KEY,
-        ] {
-            let _ = helpers.del_item(key);
-        }
+        reset_streaks(py, &self.ctx);
     }
 
     /// The run a tool error is counted against.
-    ///
-    /// A subagent's own id is internal and has no row to update, so the error
-    /// is attributed to the root run whose id the bag carries.
     fn error_attribution_run_id(&self, py: Python<'_>) -> String {
-        if let Some(helpers) = helpers_of(py, &self.ctx) {
-            if let Ok(Some(root)) = helpers.get_item("root_run_id") {
-                if let Ok(root) = root.extract::<String>() {
-                    if !root.is_empty() {
-                        return root;
-                    }
-                }
-            }
-        }
-        self.run_id(py)
+        error_attribution_run_id(py, &self.ctx)
     }
 
     /// Count one tool error, best effort: telemetry must never fail a call.
-    async fn record_tool_error(&self) {
+    ///
+    /// Best effort covers an ordinary failure of the host's counter. A
+    /// cancellation is not one of those and travels, or a run cancelled while
+    /// the counter was in flight would carry on emitting events.
+    async fn record_tool_error(&self) -> PyResult<()> {
         let Some(counter) = self.counter.as_ref() else {
-            return;
+            return Ok(());
         };
         let started = Python::attach(|py| -> PyResult<Py<PyAny>> {
             let target = self.error_attribution_run_id(py);
@@ -675,7 +852,10 @@ impl DispatchRun {
             Err(err) => Err(err),
         };
         if let Err(err) = outcome {
-            Python::attach(|py| {
+            return Python::attach(|py| {
+                if !err.is_instance_of::<PyException>(py) {
+                    return Err(err);
+                }
                 let target = self.error_attribution_run_id(py);
                 warn(
                     py,
@@ -684,17 +864,19 @@ impl DispatchRun {
                         err.value(py)
                     ),
                 );
+                Ok(())
             });
         }
+        Ok(())
     }
 
-    async fn emit(&self, item: Py<PyAny>) {
-        emit(&self.shared, item).await;
+    async fn emit(&self, item: Py<PyAny>) -> PyResult<()> {
+        emit(&self.shared, item).await
     }
 
     /// The terminal error envelope, after counting the error.
     async fn emit_failure(&self, kind: DispatchErrorKind, message: &str) -> PyResult<()> {
-        self.record_tool_error().await;
+        self.record_tool_error().await?;
         let event = Python::attach(|py| -> PyResult<Py<PyAny>> {
             let mut error = IndexMap::new();
             error.insert("kind".to_string(), Value::from(kind.as_str()));
@@ -712,7 +894,7 @@ impl DispatchRun {
             );
             turn_event(py, EventType::ToolResult, &self.run_id(py), payload)
         })?;
-        self.emit(event).await;
+        self.emit(event).await?;
         Ok(())
     }
 
@@ -727,10 +909,41 @@ impl DispatchRun {
         extra: Option<IndexMap<String, Value>>,
         duration_ms: i64,
     ) -> PyResult<()> {
+        self.emit_failure_outcome_with(
+            surfaced_kind,
+            surfaced_message,
+            original_kind,
+            original_message,
+            extra,
+            None,
+            duration_ms,
+        )
+        .await
+    }
+
+    /// The same, with one entry that travels as the object it already is.
+    #[allow(clippy::too_many_arguments)]
+    async fn emit_failure_outcome_with(
+        &self,
+        surfaced_kind: DispatchErrorKind,
+        surfaced_message: &str,
+        original_kind: DispatchErrorKind,
+        original_message: &str,
+        extra: Option<IndexMap<String, Value>>,
+        live: Option<(&str, Py<PyAny>)>,
+        duration_ms: i64,
+    ) -> PyResult<()> {
         self.emit_failure(surfaced_kind, surfaced_message).await?;
         let outcome = Python::attach(|py| -> PyResult<Py<PyAny>> {
             let metadata =
                 dispatch::dispatch_replay_metadata(original_kind, original_message, extra);
+            let rendered = metadata_to_py(py, &metadata)?;
+            if let Some((key, value)) = live.as_ref() {
+                rendered
+                    .bind(py)
+                    .cast::<PyDict>()?
+                    .set_item(*key, value.bind(py))?;
+            }
             Py::new(
                 py,
                 PyDispatchOutcome {
@@ -744,14 +957,14 @@ impl DispatchRun {
                     ask_user_required: false,
                     ask_user_payload: None,
                     duration_ms,
-                    metadata: Some(metadata_to_py(py, &metadata)?),
+                    metadata: Some(rendered),
                     evidence_records: PyTuple::empty(py).into_any().unbind(),
                     evidence_producer: None,
                 },
             )
             .map(|outcome| outcome.into_any())
         })?;
-        self.emit(outcome).await;
+        self.emit(outcome).await?;
         Ok(())
     }
 }
@@ -761,7 +974,7 @@ enum InvokeFailure {
     Timeout,
     PolicyDenied(String),
     AskUser(Py<PyAny>),
-    Execution(String, Option<Value>),
+    Execution(String, Option<Py<PyAny>>),
     Propagate(PyErr),
 }
 
@@ -804,12 +1017,15 @@ fn classify_invoke_error(py: Python<'_>, err: PyErr, tool_name: &str) -> InvokeF
     }
     if err.is_instance_of::<PyException>(py) {
         let text = value.str().map(|s| s.to_string()).unwrap_or_default();
-        let message = format!("tool '{tool_name}' execution failed: {text}");
+        let message = format!("tool {} execution failed: {text}", dispatch::quoted(tool_name));
+        // The signal a tool attached travels as it stands: a host reads it back
+        // off the outcome, and reading it as data first would drop whatever in
+        // it is not data.
         let structured = value
             .getattr("structured_error")
             .ok()
             .filter(|value| value.cast::<PyDict>().is_ok())
-            .and_then(|value| py_to_value(&value).ok());
+            .map(Bound::unbind);
         return InvokeFailure::Execution(message, structured);
     }
     InvokeFailure::Propagate(err)
@@ -1031,7 +1247,7 @@ impl DispatchRun {
                         .unwrap_or(false);
                     dispatch::contract_hallucination_hint(&tool_name, finalize_terminal)
                 } else {
-                    format!("unknown tool: '{tool_name}'")
+                    format!("unknown tool: {}", dispatch::quoted(&tool_name))
                 }
             });
             let (kind, surfaced) = Python::attach(|py| {
@@ -1093,15 +1309,24 @@ impl DispatchRun {
                 .await;
         }
 
-        let unserialisable = Python::attach(|py| -> Option<String> {
-            let json = py.import("json").ok()?;
+        // A serialiser signals exhaustion with an error the reference's own
+        // handler does not catch, and that error is meant to leave the
+        // dispatcher rather than be reported to the model as bad input.
+        let unserialisable = Python::attach(|py| -> PyResult<Option<String>> {
+            let json = py.import("json")?;
             let kwargs = PyDict::new(py);
-            kwargs.set_item("ensure_ascii", false).ok()?;
+            kwargs.set_item("ensure_ascii", false)?;
             match json.call_method("dumps", (arguments.bind(py),), Some(&kwargs)) {
-                Ok(_) => None,
-                Err(err) => Some(err.value(py).str().ok()?.to_string()),
+                Ok(_) => Ok(None),
+                Err(err)
+                    if err.is_instance_of::<pyo3::exceptions::PyTypeError>(py)
+                        || err.is_instance_of::<pyo3::exceptions::PyValueError>(py) =>
+                {
+                    Ok(Some(err.value(py).str()?.to_string()))
+                }
+                Err(err) => Err(err),
             }
-        });
+        })?;
         if let Some(detail) = unserialisable {
             let message = format!("tool arguments not JSON-serialisable: {detail}");
             let (kind, surfaced) = Python::attach(|py| {
@@ -1166,7 +1391,7 @@ impl DispatchRun {
                 payload.insert("tool_call_id".to_string(), Value::from(self.call_id(py)));
                 turn_event(py, EventType::HookFired, &self.run_id(py), payload)
             })?;
-            self.emit(event).await;
+            self.emit(event).await?;
         }
 
         if decision.requires_approval() {
@@ -1186,7 +1411,7 @@ impl DispatchRun {
                 payload.insert("reason".to_string(), Value::from(decision.reason.as_str()));
                 turn_event(py, EventType::ToolCallPending, &self.run_id(py), payload)
             })?;
-            self.emit(event).await;
+            self.emit(event).await?;
             // No result yet: the call is paused and the pending state owns its
             // lifetime until the user resumes.
             let outcome = Python::attach(|py| -> PyResult<Py<PyAny>> {
@@ -1210,7 +1435,7 @@ impl DispatchRun {
                 )?
                 .into_any())
             })?;
-            self.emit(outcome).await;
+            self.emit(outcome).await?;
             return Ok(());
         }
 
@@ -1281,85 +1506,12 @@ impl DispatchRun {
         tool: &Py<PyAny>,
         final_args: &Py<PyAny>,
     ) -> Option<String> {
-        if !preconditions_enabled(py, &self.ctx) {
-            return None;
-        }
-        let definition = tool.bind(py).getattr("definition").ok()?;
-        let declared = definition.getattr("preconditions").ok()?;
-        if declared.is_none() {
-            return None;
-        }
-        let mut patterns: Vec<String> = Vec::new();
-        for pattern in declared.try_iter().ok()? {
-            if let Ok(pattern) = pattern.and_then(|p| p.extract::<String>()) {
-                patterns.push(pattern);
-            }
-        }
-        if patterns.is_empty() {
-            return None;
-        }
-        let satisfied = self.satisfied_set(py);
-        let arguments = arguments_from_py(Some(final_args.bind(py))).ok()?;
-        protocore::runtime::tool_preconditions::check_preconditions(
-            &patterns,
-            &arguments,
-            &satisfied,
-        )
-    }
-
-    /// The run's satisfied-precondition set as the bag holds it.
-    fn satisfied_set(&self, py: Python<'_>) -> std::collections::HashSet<String> {
-        let Some(helpers) = helpers_of(py, &self.ctx) else {
-            return Default::default();
-        };
-        match helpers.get_item(
-            protocore::runtime::tool_preconditions::SATISFIED_PRECONDITIONS_KEY,
-        ) {
-            Ok(Some(raw)) => crate::runtime::tool_preconditions::satisfied_from_py(&raw),
-            _ => Default::default(),
-        }
+        check_preconditions_for(py, &self.ctx, tool, final_args)
     }
 
     /// Persist that this call satisfied whatever it satisfies.
     fn record_satisfaction(&self, py: Python<'_>, tool: &Py<PyAny>, final_args: &Py<PyAny>) {
-        if !preconditions_enabled(py, &self.ctx) {
-            return;
-        }
-        let Some(helpers) = helpers_of(py, &self.ctx) else {
-            return;
-        };
-        let path_fields: Option<Vec<String>> = tool
-            .bind(py)
-            .getattr("definition")
-            .ok()
-            .and_then(|definition| definition.getattr("path_fields").ok())
-            .filter(|fields| !fields.is_none())
-            .and_then(|fields| {
-                let mut out = Vec::new();
-                for field in fields.try_iter().ok()? {
-                    if let Ok(field) = field.and_then(|f| f.extract::<String>()) {
-                        out.push(field);
-                    }
-                }
-                Some(out)
-            });
-        let Ok(arguments) = arguments_from_py(Some(final_args.bind(py))) else {
-            return;
-        };
-        let mut satisfied = self.satisfied_set(py);
-        protocore::runtime::tool_preconditions::record_satisfaction(
-            &self.tool_name(py),
-            &arguments,
-            &mut satisfied,
-            path_fields.as_deref(),
-        );
-        let stored = protocore::runtime::tool_preconditions::sorted_satisfied(&satisfied);
-        let _ = PyList::new(py, stored).and_then(|list| {
-            helpers.set_item(
-                protocore::runtime::tool_preconditions::SATISFIED_PRECONDITIONS_KEY,
-                list,
-            )
-        });
+        record_satisfaction_for(py, &self.ctx, tool, &self.tool_name(py), final_args);
     }
 
     /// Invoke the tool, then turn whatever came back into events and an outcome.
@@ -1433,7 +1585,10 @@ impl DispatchRun {
                         } else {
                             format!("{effective_timeout}")
                         };
-                        let message = format!("tool '{tool_name}' timed out after {label}s");
+                        let message = format!(
+                            "tool {} timed out after {label}s",
+                            dispatch::quoted(&tool_name)
+                        );
                         let (kind, surfaced) = Python::attach(|py| {
                             self.apply_cap(py, &tool_name, DispatchErrorKind::Timeout, &message)
                         });
@@ -1480,20 +1635,14 @@ impl DispatchRun {
                         // A tool may attach a machine-readable give-up signal
                         // to what it raised; forward it verbatim so the loop
                         // can act on it instead of reading an opaque failure.
-                        let extra = structured.map(|structured| {
-                            let mut extra = IndexMap::new();
-                            extra.insert(
-                                DISPATCH_STRUCTURED_ERROR_METADATA_KEY.to_string(),
-                                structured,
-                            );
-                            extra
-                        });
-                        self.emit_failure_outcome(
+                        self.emit_failure_outcome_with(
                             kind,
                             &surfaced,
                             DispatchErrorKind::Execution,
                             &message,
-                            extra,
+                            None,
+                            structured
+                                .map(|value| (DISPATCH_STRUCTURED_ERROR_METADATA_KEY, value)),
                             duration_ms,
                         )
                         .await
@@ -1517,7 +1666,10 @@ impl DispatchRun {
                     .name()
                     .map(|name| name.to_string())
                     .unwrap_or_else(|_| "object".to_string());
-                format!("tool '{tool_name}' returned non-ToolResult shape: {type_name}")
+                format!(
+                    "tool {} returned non-ToolResult shape: {type_name}",
+                    dispatch::quoted(&tool_name)
+                )
             });
             let (kind, surfaced) = Python::attach(|py| {
                 self.apply_cap(py, &tool_name, DispatchErrorKind::Execution, &message)
@@ -1557,7 +1709,7 @@ impl DispatchRun {
             );
             turn_event(py, EventType::ToolCallPending, &self.run_id(py), envelope)
         })?;
-        self.emit(event).await;
+        self.emit(event).await?;
         let outcome = Python::attach(|py| -> PyResult<Py<PyAny>> {
             Ok(Py::new(
                 py,
@@ -1579,7 +1731,7 @@ impl DispatchRun {
             )?
             .into_any())
         })?;
-        self.emit(outcome).await;
+        self.emit(outcome).await?;
         Ok(())
     }
 }
@@ -1628,7 +1780,7 @@ impl DispatchRun {
                 ),
             );
             if count_as_error {
-                self.record_tool_error().await;
+                self.record_tool_error().await?;
             }
             if cap_eligible {
                 let (kind, surfaced) = Python::attach(|py| {
@@ -1708,7 +1860,7 @@ impl DispatchRun {
             }
             turn_event(py, EventType::ToolResult, &self.run_id(py), payload)
         })?;
-        self.emit(event).await;
+        self.emit(event).await?;
 
         let outcome = Python::attach(|py| -> PyResult<Py<PyAny>> {
             let metadata = match outcome_metadata.as_ref() {
@@ -1735,7 +1887,7 @@ impl DispatchRun {
             )?
             .into_any())
         })?;
-        self.emit(outcome).await;
+        self.emit(outcome).await?;
         Ok(())
     }
 
@@ -1908,7 +2060,7 @@ impl DispatchRun {
             payload.insert("tool_call_id".to_string(), Value::from(self.call_id(py)));
             turn_event(py, EventType::HookFired, &self.run_id(py), payload)
         })?;
-        self.emit(event).await;
+        self.emit(event).await?;
         if !modifies {
             return Ok(false);
         }
@@ -1928,26 +2080,6 @@ impl DispatchRun {
             }
             None => Ok(false),
         }
-    }
-}
-
-/// The rotating-supervisor-address pattern, exposed so a caller can ask it
-/// directly whether a message names one.
-#[pyclass(frozen, name = "_SupervisorUrlPattern", module = "protocore.runtime.tool_dispatch")]
-struct PySupervisorUrlPattern;
-
-#[pymethods]
-impl PySupervisorUrlPattern {
-    /// The address the message carries, or `None`.
-    fn search(&self, py: Python<'_>, text: &str) -> Py<PyAny> {
-        match dispatch::supervisor_url_match(text) {
-            Some(found) => found.into_pyobject(py).expect("a str").into_any().unbind(),
-            None => py.None(),
-        }
-    }
-
-    fn __repr__(&self) -> &'static str {
-        "_SupervisorUrlPattern()"
     }
 }
 
@@ -2027,6 +2159,140 @@ impl PyToolDispatcher {
         py_consume_sandbox_down_injection_signal(Some(helpers.into_any()))
     }
 
+    /// The per-run helper bag, when the context carries one.
+    #[staticmethod]
+    fn _helpers_bag(py: Python<'_>, ctx: Py<PyAny>) -> Py<PyAny> {
+        match helpers_of(py, &ctx) {
+            Some(helpers) => helpers.into_any().unbind(),
+            None => py.None(),
+        }
+    }
+
+    /// The cap in force for the generic streak.
+    #[staticmethod]
+    fn _resolve_consecutive_error_cap(py: Python<'_>, ctx: Py<PyAny>) -> i64 {
+        cap_config(py, &ctx).consecutive_error_cap
+    }
+
+    /// The count at which a sandbox-down streak arms its one-shot nudge.
+    #[staticmethod]
+    fn _resolve_sandbox_down_threshold(py: Python<'_>, ctx: Py<PyAny>) -> i64 {
+        cap_config(py, &ctx).sandbox_down_threshold
+    }
+
+    /// The cap in force for the argument-shape streak.
+    #[staticmethod]
+    fn _resolve_string_type_terminal_cap(py: Python<'_>, ctx: Py<PyAny>) -> i64 {
+        cap_config(py, &ctx).string_type_terminal_cap
+    }
+
+    /// Whether this run enforces declared preconditions.
+    #[staticmethod]
+    fn _resolve_preconditions_enabled(py: Python<'_>, ctx: Py<PyAny>) -> bool {
+        preconditions_enabled(py, &ctx)
+    }
+
+    /// The run a tool error is counted against.
+    #[staticmethod]
+    fn _resolve_error_attribution_run_id(py: Python<'_>, ctx: Py<PyAny>) -> String {
+        error_attribution_run_id(py, &ctx)
+    }
+
+    /// Advance every streak this error touches; hand back what to surface.
+    ///
+    /// A caller replaying a gathered dispatch has already reported the failure
+    /// once and asks for the streak without the diagnostic.
+    #[staticmethod]
+    #[pyo3(signature = (ctx, tool_name, kind, message, *, emit_diagnostics=true))]
+    fn _apply_consecutive_error_cap(
+        py: Python<'_>,
+        ctx: Py<PyAny>,
+        tool_name: &str,
+        kind: Bound<'_, PyAny>,
+        message: &str,
+        emit_diagnostics: bool,
+    ) -> PyResult<Py<PyAny>> {
+        let kind = error_kind_from_py(&kind)?.unwrap_or(DispatchErrorKind::Execution);
+        let (kind, surfaced) = apply_cap(py, &ctx, tool_name, kind, message, emit_diagnostics);
+        Ok(PyTuple::new(py, [intern_error_kind(py, kind)?, surfaced.into_pyobject(py)?.into_any().unbind()])?
+            .into_any()
+            .unbind())
+    }
+
+    /// Update only the sandbox-down streak, from an already-built signature.
+    #[staticmethod]
+    #[pyo3(signature = (ctx, helpers, signature, *, emit_diagnostics=true))]
+    fn _track_sandbox_down_streak(
+        py: Python<'_>,
+        ctx: Py<PyAny>,
+        helpers: Bound<'_, PyAny>,
+        signature: &str,
+        emit_diagnostics: bool,
+    ) -> PyResult<()> {
+        let _ = emit_diagnostics;
+        let Ok(helpers) = helpers.cast::<PyDict>() else {
+            return Ok(());
+        };
+        let prior = read_streaks(helpers);
+        let threshold = cap_config(py, &ctx).sandbox_down_threshold;
+        let (next, arm) = dispatch::advance_sandbox_down_streak(&prior, signature, threshold);
+        match next {
+            Some(state) => {
+                let cell = PyDict::new(py);
+                cell.set_item("signature", state.signature)?;
+                cell.set_item("count", state.count)?;
+                helpers.set_item(SANDBOX_DOWN_STREAK_STATE_KEY, cell)?;
+            }
+            None => {
+                let _ = helpers.del_item(SANDBOX_DOWN_STREAK_STATE_KEY);
+            }
+        }
+        if arm {
+            helpers.set_item(SANDBOX_DOWN_INJECTION_PENDING_KEY, true)?;
+        }
+        Ok(())
+    }
+
+    /// A successful call ends every streak this module keeps.
+    #[staticmethod]
+    fn _reset_consecutive_error_streak(py: Python<'_>, ctx: Py<PyAny>) {
+        reset_streaks(py, &ctx);
+    }
+
+    /// The denial for the first precondition a call has not satisfied.
+    #[staticmethod]
+    #[pyo3(signature = (*, tool, arguments, ctx))]
+    fn _check_tool_preconditions(
+        py: Python<'_>,
+        tool: Py<PyAny>,
+        arguments: Option<Bound<'_, PyAny>>,
+        ctx: Py<PyAny>,
+    ) -> PyResult<Option<String>> {
+        let arguments = match arguments {
+            Some(value) => value.unbind(),
+            None => PyDict::new(py).into_any().unbind(),
+        };
+        Ok(check_preconditions_for(py, &ctx, &tool, &arguments))
+    }
+
+    /// Persist that a call satisfied whatever it satisfies.
+    #[staticmethod]
+    #[pyo3(signature = (*, tool, tool_name, arguments, ctx))]
+    fn _record_precondition_satisfaction(
+        py: Python<'_>,
+        tool: Py<PyAny>,
+        tool_name: &str,
+        arguments: Option<Bound<'_, PyAny>>,
+        ctx: Py<PyAny>,
+    ) -> PyResult<()> {
+        let arguments = match arguments {
+            Some(value) => value.unbind(),
+            None => PyDict::new(py).into_any().unbind(),
+        };
+        record_satisfaction_for(py, &ctx, &tool, tool_name, &arguments);
+        Ok(())
+    }
+
     /// Drive one dispatch, producing envelopes and then the outcome.
     ///
     /// The stream ends with a `DispatchOutcome` on every path that produces
@@ -2079,12 +2345,12 @@ fn py_consume_sandbox_down_injection_signal(helpers: Option<Bound<'_, PyAny>>) -
     let Some(helpers) = helpers else {
         return Ok(false);
     };
-    let Ok(helpers) = helpers.cast::<PyDict>() else {
+    if helpers.is_none() {
         return Ok(false);
-    };
-    let armed = match helpers.get_item(SANDBOX_DOWN_INJECTION_PENDING_KEY)? {
-        Some(value) => value.is_truthy()?,
-        None => false,
+    }
+    let armed = match helpers.get_item(SANDBOX_DOWN_INJECTION_PENDING_KEY) {
+        Ok(value) => value.is_truthy()?,
+        Err(_) => false,
     };
     let _ = helpers.del_item(SANDBOX_DOWN_INJECTION_PENDING_KEY);
     Ok(armed)
@@ -2097,12 +2363,15 @@ fn py_consume_sandbox_down_injection_signal(helpers: Option<Bound<'_, PyAny>>) -
 #[pyfunction]
 #[pyo3(name = "clear_run_scoped_helpers", signature = (helpers))]
 fn py_clear_run_scoped_helpers(helpers: Bound<'_, PyAny>) -> PyResult<usize> {
-    let Ok(helpers) = helpers.cast::<PyDict>() else {
+    // Anything a key can be deleted from will do: a host may keep the bag as
+    // something other than a plain mapping, and a bag this cannot clear carries
+    // the previous run's streaks into the next one.
+    if !helpers.hasattr("__delitem__").unwrap_or(false) {
         return Ok(0);
-    };
+    }
     let mut removed = 0;
     for key in RUN_SCOPED_HELPER_KEYS {
-        if helpers.contains(key)? {
+        if helpers.contains(key).unwrap_or(false) {
             helpers.del_item(key)?;
             removed += 1;
         }
@@ -2216,8 +2485,10 @@ fn py_record_tool_call_soft_cap_warning(
                 .bind(py)
                 .call_method1("__aexit__", (py.None(), py.None(), py.None()))?
                 .unbind())
-        })?;
-        let _ = await_py(&inner, leaving).await;
+        });
+        if let Ok(leaving) = leaving {
+            let _ = await_py(&inner, leaving).await;
+        }
         warning
     };
     crate::coroutine::NativeCoroutine::spawn(py, shared, driven)
@@ -2231,7 +2502,7 @@ fn py_append_soft_cap_warning_to_content(
     warning: Bound<'_, PyAny>,
 ) -> PyResult<String> {
     let message = match warning.get_item("message") {
-        Ok(value) if !value.is_none() => value.str()?.to_string(),
+        Ok(value) if value.is_truthy()? => value.str()?.to_string(),
         _ => String::new(),
     };
     Ok(dispatch::append_soft_cap_warning_to_content(
@@ -2249,9 +2520,10 @@ fn py_merge_soft_cap_warning_metadata(
 ) -> PyResult<Py<PyAny>> {
     let merged = PyDict::new(py);
     if let Some(metadata) = metadata.filter(|m| !m.is_none()) {
-        merged.update(metadata.cast::<PyDict>()?.as_mapping())?;
+        merged.update(metadata.cast::<pyo3::types::PyMapping>()?)?;
     }
-    let entry = warning.cast::<PyDict>()?.copy()?;
+    let entry = PyDict::new(py);
+    entry.update(warning.cast::<pyo3::types::PyMapping>()?)?;
     merged.set_item(TOOL_CALL_SOFT_CAP_METADATA_KEY, &entry)?;
     let history = match merged.get_item(TOOL_CALL_SOFT_CAP_WARNINGS_METADATA_KEY)? {
         Some(existing) if existing.cast::<PyList>().is_ok() => {
@@ -2319,21 +2591,19 @@ fn py_annotate_tool_result_event(
     if let Some(error) = payload.get_item("error")? {
         if let Ok(error) = error.cast::<PyDict>() {
             let next = error.copy()?;
-            next.set_item("soft_cap_warning", warning.cast::<PyDict>()?.copy()?)?;
+            let carried = PyDict::new(py);
+            carried.update(warning.cast::<pyo3::types::PyMapping>()?)?;
+            next.set_item("soft_cap_warning", carried)?;
             payload.set_item("error", next)?;
         }
     }
-    let cls = py
-        .import("protocore.runtime.events")?
-        .getattr("TurnEvent")?;
+    // A copy, not a rebuild: the envelope keeps its id, the moment it was
+    // stamped, and anything else it carries that this does not know about.
+    let update = PyDict::new(py);
+    update.set_item("payload", payload)?;
     let kwargs = PyDict::new(py);
-    kwargs.set_item("type", event.getattr("type")?)?;
-    kwargs.set_item("run_id", event.getattr("run_id")?)?;
-    kwargs.set_item("payload", payload)?;
-    kwargs.set_item("id", event.getattr("id")?)?;
-    kwargs.set_item("schema_version", event.getattr("schema_version")?)?;
-    kwargs.set_item("server_ts_ms", event.getattr("server_ts_ms")?)?;
-    Ok(cls.call((), Some(&kwargs))?.unbind())
+    kwargs.set_item("update", update)?;
+    Ok(event.call_method("model_copy", (), Some(&kwargs))?.unbind())
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -2388,7 +2658,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     let keys = PyFrozenSet::new(m.py(), RUN_SCOPED_HELPER_KEYS.iter())?;
     m.add("RUN_SCOPED_HELPER_KEYS", keys)?;
-    m.add("_SUPERVISOR_URL_PATTERN", Py::new(m.py(), PySupervisorUrlPattern)?)?;
+    m.add("SUPERVISOR_URL_PATTERN", dispatch::SUPERVISOR_URL_PATTERN)?;
     m.add_class::<PyDispatchOutcome>()?;
     m.add_class::<PyToolDispatcher>()?;
     m.add_function(wrap_pyfunction!(py_consume_sandbox_down_injection_signal, &m)?)?;
