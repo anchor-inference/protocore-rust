@@ -23,7 +23,8 @@ use protocore::contracts::types::{
     BlockVisibility, ContentBlock, Message, MessageRole, SYNTHETIC_RECOVERY_METADATA_KEY,
     SYNTHETIC_RECOVERY_POST_TOOL_EMPTY_NUDGE, SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR,
     PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY, SYNTHETIC_RECOVERY_CIRCUIT_BREAKER,
-    SYNTHETIC_RECOVERY_TERMINAL_TOOL_NUDGE, TERMINAL_TOOL_METADATA_KEY,
+    SYNTHETIC_RECOVERY_PRE_TERMINAL_SELF_VERIFY, SYNTHETIC_RECOVERY_TERMINAL_TOOL_NUDGE,
+    TERMINAL_TOOL_METADATA_KEY,
     TOOL_RESULT_CONSECUTIVE_CAP_ELIGIBLE_METADATA_KEY,
 };
 use protocore::contracts::types::utc_now;
@@ -32,6 +33,10 @@ use protocore::runtime::llm::delta_bridge;
 use protocore::runtime::query as loop_decisions;
 use protocore::contracts::tool_chunking::CHUNKABLE_CONTENT_MUTATION_ALLOWLIST;
 use protocore::runtime::query::TERMINAL_TOOL_ANSWER_ARG_NAMES;
+use protocore::contracts::tools::{
+    SUBAGENT_DISPATCH_GROUP_METADATA_KEY, SUBAGENT_DISPATCH_ORDER_METADATA_KEY,
+    SUBAGENT_TREE_PERMIT_METADATA_KEY,
+};
 use protocore::runtime::tool_dispatch::{
     DISPATCH_STRUCTURED_ERROR_METADATA_KEY, HELPER_SUBAGENT_TREE_BUDGET_KEY,
     HELPER_SUBAGENT_TREE_PERMIT_KEY, STRUCTURED_ERROR_FINALIZATION_RECOMMENDED_KEY,
@@ -5546,6 +5551,895 @@ fn assert_history_has_matching_pending_tool_use(
     )))
 }
 
+// ---------------------------------------------------------------------------
+// how a turn ends when the provider fails
+// ---------------------------------------------------------------------------
+
+/// Route a failed turn to the terminal, saying what kind of failure it was.
+///
+/// A typed provider failure keeps the caller's kind, which is the taxonomy the
+/// recovery routes on; anything else is this process crashing, and says so.
+/// The two are kept apart because they demand opposite responses — one is a
+/// reason to try a different endpoint and the other a reason to read a
+/// traceback — and conflating them made the provider metric count our own bugs.
+///
+/// Any call the transcript left dangling is paired before the transition: a
+/// failure can be raised after the call turn was stored but before its
+/// dispatch ran, and a resume must not replay a dangling one.
+///
+/// The wind-down guard on the terminal hooks is engaged before the transition,
+/// and only for a provider failure. It exists to stop a broken-endpoint run
+/// cascading through error-only teardown hooks; an internal crash is not that,
+/// and suppressing the hooks there would hide exactly the failure class a
+/// deployment most wants to see.
+#[pyfunction]
+#[pyo3(name = "_emit_llm_terminal")]
+#[pyo3(signature = (engine, exc, *, kind))]
+fn emit_llm_terminal(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    exc: Bound<'_, PyAny>,
+    kind: &str,
+) -> PyResult<Py<PyAny>> {
+    let held = engine.unbind();
+    let exc = exc.unbind();
+    let kind = kind.to_string();
+    let shared = shared();
+    let driven_shared = shared.clone();
+    let driven = async move {
+        let envelopes = Python::attach(|py| -> PyResult<Vec<Py<PyAny>>> {
+            let engine = held.bind(py);
+            let exc = exc.bind(py);
+            let typed = exc.is_instance(
+                &py.import("protocore.contracts.llm")?.getattr("LLMError")?,
+            )?;
+            let kind = if typed {
+                kind.clone()
+            } else {
+                let name = exc.get_type().name()?.extract::<String>()?;
+                let detail = exc.str()?.extract::<String>()?;
+                warn(
+                    py,
+                    &format!(
+                        "DIAG query.internal_error run={} tenant={} turn={} exception={name} message={detail}",
+                        run_id_of(engine)?,
+                        cfg(engine)?.getattr("tenant_id")?.str()?,
+                        turn_id_of(engine)?
+                    ),
+                )?;
+                loop_decisions::INTERNAL_ERROR_KIND.to_string()
+            };
+            pair_dangling_calls(py, engine)?;
+            let from_state = engine.getattr("state")?;
+            let guard = kind != loop_decisions::INTERNAL_ERROR_KIND
+                && rc_snapshot(engine)?.skip_terminal_hooks_on_llm_error;
+            engine.setattr("skip_terminal_hooks", guard)?;
+            let failed = loop_state(py, "FAILED")?;
+            engine.call_method1("transition_to", (failed.bind(py),))?;
+            let change =
+                emit_state_change(py, engine.clone(), from_state, failed.bind(py).clone(), &kind)?;
+
+            // The classifier's verdict travels with the failure, so a reader
+            // downstream can route on it without re-deriving it.
+            let mut error_payload = payload(vec![
+                ("kind", Value::from(kind)),
+                ("message", Value::from(exc.str()?.extract::<String>()?)),
+            ]);
+            if let Ok(classified) = exc.getattr("classified")
+                && !classified.is_none()
+            {
+                if let Ok(reason) = classified.getattr("reason")
+                    && !reason.is_none()
+                {
+                    let named: String = match reason.getattr("value") {
+                        Ok(value) => value.str()?.extract()?,
+                        Err(_) => reason.str()?.extract()?,
+                    };
+                    error_payload.insert("classified_reason".to_string(), Value::from(named));
+                }
+                for (attr, key) in [
+                    ("retryable", "retryable"),
+                    ("should_compress", "should_compress"),
+                    ("should_fallback", "should_fallback"),
+                ] {
+                    if let Ok(value) = classified.getattr(attr)
+                        && !value.is_none()
+                    {
+                        error_payload
+                            .insert(key.to_string(), Value::Bool(value.is_truthy()?));
+                    }
+                }
+            }
+            let error = event(py, EventType::Error, &run_id_of(engine)?, error_payload)?;
+            let stop = event(
+                py,
+                EventType::MessageStop,
+                &run_id_of(engine)?,
+                payload(vec![
+                    ("turn_id", Value::from(turn_id_of(engine)?)),
+                    ("stop_reason", Value::from("error")),
+                ]),
+            )?;
+            Ok(vec![change, error, stop])
+        })?;
+        for envelope in envelopes {
+            emit(&driven_shared, envelope).await?;
+        }
+        Ok(())
+    };
+    Ok(NativeAsyncGenerator::spawn(py, shared, driven)?.into_any())
+}
+
+/// Answer a prompt the endpoint refused as too large by compacting once.
+///
+/// The turn gets one attempt: a second refusal after a compaction means the
+/// transcript is not the problem, and the run goes terminal rather than
+/// compacting forever. A compaction that finds nothing left to free ends the
+/// run naming both failures, so what the endpoint said and what the compaction
+/// said are both on the record.
+#[pyfunction]
+#[pyo3(name = "_handle_context_window_exceeded")]
+fn handle_context_window_exceeded(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    exc: Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let held = engine.unbind();
+    let exc = exc.unbind();
+    let shared = shared();
+    let driven_shared = shared.clone();
+    let driven = async move {
+        let already = Python::attach(|py| {
+            held.bind(py)
+                .getattr("_compaction_attempted_for_current_turn")?
+                .is_truthy()
+        })?;
+        if already {
+            // Already retried — this is the endpoint's answer, not the
+            // transcript's size.
+            let stream = Python::attach(|py| {
+                emit_llm_terminal(
+                    py,
+                    held.bind(py).clone(),
+                    exc.bind(py).clone(),
+                    "llm_context_window_exceeded",
+                )
+            })?;
+            let iterator = Python::attach(|py| aiter_of(stream.bind(py)));
+            while let Some(item) = next_item(&driven_shared, &iterator).await? {
+                emit(&driven_shared, item).await?;
+            }
+            return Ok(());
+        }
+
+        let opening = Python::attach(|py| -> PyResult<Vec<Py<PyAny>>> {
+            let engine = held.bind(py);
+            engine.setattr("_compaction_attempted_for_current_turn", true)?;
+            let from_state = engine.getattr("state")?;
+            let compacting = loop_state(py, "COMPACTING")?;
+            engine.call_method1("transition_to", (compacting.bind(py),))?;
+            let change = emit_state_change(
+                py,
+                engine.clone(),
+                from_state,
+                compacting.bind(py).clone(),
+                "reactive_413",
+            )?;
+            let rc = snapshot_from_py(&engine.getattr("context_manager")?.getattr("_rc")?)?;
+            let budgets = budgets::derive_budgets(&rc);
+            let history = history_messages(engine)?;
+            let started = event(
+                py,
+                EventType::CompactionStarted,
+                &run_id_of(engine)?,
+                payload(vec![
+                    ("reason", Value::from("reactive_413")),
+                    (
+                        "tokens_before",
+                        Value::from(manager::estimate_history_tokens(&history, &rc)),
+                    ),
+                    (
+                        "trigger_threshold",
+                        Value::from(budgets.compaction_trigger_tokens),
+                    ),
+                    ("history_messages", Value::from(history.len() as i64)),
+                    (
+                        "holds_settled",
+                        Value::Bool(rc_snapshot(engine)?.run_settled_enabled),
+                    ),
+                ]),
+            )?;
+            Ok(vec![change, started])
+        })?;
+        for envelope in opening {
+            emit(&driven_shared, envelope).await?;
+        }
+
+        let started = Python::attach(|py| {
+            let engine = held.bind(py);
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("history", engine.getattr("history")?)?;
+            kwargs.set_item("compaction_state", engine.getattr("compaction_state")?)?;
+            kwargs.set_item("tenant_id", cfg(engine)?.getattr("tenant_id")?)?;
+            kwargs.set_item("model_name", cfg(engine)?.getattr("model_name")?)?;
+            kwargs.set_item(
+                "observability",
+                observability_context(py, engine.clone(), "structured", "compaction")?,
+            )?;
+            engine
+                .getattr("context_manager")?
+                .call_method("force_compaction", (), Some(&kwargs))
+                .map(Bound::unbind)
+        })?;
+        let attempt = match await_py(&driven_shared, started).await {
+            Ok(attempt) => attempt,
+            Err(err) => {
+                let exhausted = Python::attach(|py| {
+                    py.import("protocore.runtime.context.compaction")
+                        .and_then(|m| m.getattr("CompactionExhaustedError"))
+                        .map(|cls| err.is_instance(py, &cls))
+                        .unwrap_or(false)
+                });
+                if !exhausted {
+                    return Err(err);
+                }
+                let ending = Python::attach(|py| -> PyResult<Vec<Py<PyAny>>> {
+                    let engine = held.bind(py);
+                    // The wind-down guard is engaged BEFORE the transition.
+                    engine.setattr(
+                        "skip_terminal_hooks",
+                        rc_snapshot(engine)?.skip_terminal_hooks_on_llm_error,
+                    )?;
+                    let from_state = engine.getattr("state")?;
+                    let failed = loop_state(py, "FAILED")?;
+                    engine.call_method1("transition_to", (failed.bind(py),))?;
+                    let change = emit_state_change(
+                        py,
+                        engine.clone(),
+                        from_state,
+                        failed.bind(py).clone(),
+                        "reactive_413_compaction_exhausted",
+                    )?;
+                    let error = event(
+                        py,
+                        EventType::Error,
+                        &run_id_of(engine)?,
+                        payload(vec![
+                            ("kind", Value::from("llm_context_window_exceeded")),
+                            (
+                                "message",
+                                Value::from(err.value(py).str()?.extract::<String>()?),
+                            ),
+                            (
+                                "primary_error",
+                                Value::from(exc.bind(py).str()?.extract::<String>()?),
+                            ),
+                        ]),
+                    )?;
+                    let stop = event(
+                        py,
+                        EventType::MessageStop,
+                        &run_id_of(engine)?,
+                        payload(vec![
+                            ("turn_id", Value::from(turn_id_of(engine)?)),
+                            ("stop_reason", Value::from("error")),
+                        ]),
+                    )?;
+                    Ok(vec![change, error, stop])
+                })?;
+                for envelope in ending {
+                    emit(&driven_shared, envelope).await?;
+                }
+                return Ok(());
+            }
+        };
+
+        let completed = Python::attach(|py| {
+            let engine = held.bind(py);
+            compaction_completed_event(py, engine, attempt.bind(py), "reactive_413")
+        })?;
+        emit(&driven_shared, completed).await?;
+
+        // This path compacts directly rather than through the routine pass, so
+        // the stale prompt floor is cleared here too: what it described no
+        // longer exists, and leaving it would drive one spurious compaction at
+        // the next turn before the next call self-heals it.
+        let persisting = Python::attach(|py| {
+            let engine = held.bind(py);
+            engine.setattr("last_observed_prompt_tokens", 0_i64)?;
+            engine.call_method0("_persist_snapshot").map(Bound::unbind)
+        })?;
+        await_py(&driven_shared, persisting).await?;
+
+        let resumed = Python::attach(|py| {
+            let engine = held.bind(py);
+            let from_state = engine.getattr("state")?;
+            let running = loop_state(py, "RUNNING")?;
+            engine.call_method1("transition_to", (running.bind(py),))?;
+            emit_state_change(
+                py,
+                engine.clone(),
+                from_state,
+                running.bind(py).clone(),
+                "reactive_413_compaction_completed",
+            )
+        })?;
+        emit(&driven_shared, resumed).await?;
+        Ok(())
+    };
+    Ok(NativeAsyncGenerator::spawn(py, shared, driven)?.into_any())
+}
+
+/// What one finished compaction pass freed.
+fn compaction_completed_event(
+    py: Python<'_>,
+    engine: &Bound<'_, PyAny>,
+    attempt: &Bound<'_, PyAny>,
+    reason: &str,
+) -> PyResult<Py<PyAny>> {
+    let tier = |name: &str| -> PyResult<Option<Bound<'_, PyAny>>> {
+        let value = attempt.getattr(name)?;
+        Ok(if value.is_none() { None } else { Some(value) })
+    };
+    let tier1 = tier("tier1")?;
+    let tier2 = tier("tier2")?;
+    let freed = match &tier1 {
+        Some(tier) => tier.getattr("tokens_freed")?.extract::<i64>()?,
+        None => 0,
+    };
+    let summarised = match &tier2 {
+        Some(tier) => tier.getattr("turns_summarised")?.extract::<i64>()?,
+        None => 0,
+    };
+    let blobs = match &tier1 {
+        Some(tier) => Value::Array(
+            tier.getattr("blob_refs_created")?
+                .try_iter()?
+                .map(|item| Ok(Value::from(item?.extract::<String>()?)))
+                .collect::<PyResult<Vec<Value>>>()?,
+        ),
+        None => Value::Array(Vec::new()),
+    };
+    event(
+        py,
+        EventType::CompactionCompleted,
+        &run_id_of(engine)?,
+        payload(vec![
+            ("reason", Value::from(reason)),
+            (
+                "tokens_before",
+                Value::from(attempt.getattr("tokens_before")?.extract::<i64>()?),
+            ),
+            (
+                "tokens_after",
+                Value::from(attempt.getattr("tokens_after")?.extract::<i64>()?),
+            ),
+            ("tier1_freed", Value::from(freed)),
+            ("tier2_summarised", Value::from(summarised)),
+            ("blob_refs_created", blobs),
+        ]),
+    )
+}
+
+/// The per-turn answer to "could a hook match this tool name?".
+///
+/// Built once and asked many times. A registry that cannot be listed is
+/// answered conservatively — every tool could be gated — which puts the turn
+/// back on the serial path rather than risking a batch that leaks approvals.
+/// No enabled hooks means no tool can be gated, and the predicate says so for
+/// every name.
+#[pyfunction]
+#[pyo3(name = "_pre_tool_use_match_predicate")]
+fn pre_tool_use_match_predicate(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let hooks = engine.getattr("hooks").ok().filter(|value| !value.is_none());
+    let Some(hooks) = hooks else {
+        return Ok(Settled::value(py, py.None())?.into_any());
+    };
+    let held = engine.unbind();
+    let hooks = hooks.unbind();
+    let shared = shared();
+    let driven_shared = shared.clone();
+    let driven = async move {
+        let started = Python::attach(|py| {
+            let engine = held.bind(py);
+            let kwargs = PyDict::new(py);
+            kwargs.set_item(
+                "event",
+                facade_member(py, "protocore.contracts.types", "HookEvent", "pre_tool_use")?,
+            )?;
+            hooks
+                .bind(py)
+                .call_method(
+                    "list",
+                    (cfg(engine)?.getattr("tenant_id")?,),
+                    Some(&kwargs),
+                )
+                .map(Bound::unbind)
+        });
+        let listed = match started {
+            Ok(awaitable) => await_py(&driven_shared, awaitable).await,
+            Err(err) => Err(err),
+        };
+        let Ok(listed) = listed else {
+            return Python::attach(|py| -> PyResult<Py<PyAny>> {
+                warn(
+                    py,
+                    &format!(
+                        "DIAG query.pre_tool_use_predicate.list_failed tenant={} — falling back to serial dispatch for the turn",
+                        cfg(held.bind(py))?.getattr("tenant_id")?.str()?
+                    ),
+                )?;
+                Ok(Py::new(py, HookMatchPredicate { matchers: None })?.into_any())
+            });
+        };
+        Python::attach(|py| {
+            let mut matchers: Vec<IndexMap<String, Value>> = Vec::new();
+            for hook in listed.bind(py).try_iter()? {
+                let hook = hook?;
+                let enabled = hook
+                    .getattr("enabled")
+                    .map(|value| value.is_truthy().unwrap_or(true))
+                    .unwrap_or(true);
+                if !enabled {
+                    continue;
+                }
+                let declared = hook
+                    .getattr("matchers")
+                    .ok()
+                    .filter(|value| value.is_truthy().unwrap_or(false));
+                let read = match declared {
+                    None => IndexMap::new(),
+                    Some(value) => match py_to_value(&value)? {
+                        Value::Object(map) => map.into_iter().collect(),
+                        _ => IndexMap::new(),
+                    },
+                };
+                matchers.push(read);
+            }
+            Ok(Py::new(
+                py,
+                HookMatchPredicate {
+                    matchers: Some(matchers),
+                },
+            )?
+            .into_any())
+        })
+    };
+    Ok(NativeCoroutine::spawn(py, shared, driven)?.into_any())
+}
+
+/// The per-turn answer to "could a hook match this tool name?".
+///
+/// Holding nothing means the registry could not be listed, and every name is
+/// answered yes.
+#[pyclass(frozen, name = "_HookMatchPredicate", module = "protocore.runtime.query")]
+pub(crate) struct HookMatchPredicate {
+    matchers: Option<Vec<IndexMap<String, Value>>>,
+}
+
+#[pymethods]
+impl HookMatchPredicate {
+    fn __call__(&self, tool_name: &str) -> bool {
+        let Some(matchers) = &self.matchers else {
+            return true;
+        };
+        matchers
+            .iter()
+            .any(|declared| loop_decisions::hook_matchers_could_match_tool(declared, tool_name))
+    }
+}
+
+/// Dispatch one delegation under both the group width and the tree budget.
+///
+/// The slot is taken for the child's whole run and given back in a finally, so
+/// a child that raised does not keep one.
+#[pyfunction]
+#[pyo3(name = "_dispatch_subagent_under_semaphore")]
+#[pyo3(signature = (engine, tool_call, semaphore, budget, *, dispatch_order=None, dispatch_group=None))]
+fn dispatch_subagent_under_semaphore(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    tool_call: Bound<'_, PyAny>,
+    semaphore: Bound<'_, PyAny>,
+    budget: Bound<'_, PyAny>,
+    dispatch_order: Option<i64>,
+    dispatch_group: Option<String>,
+) -> PyResult<Py<PyAny>> {
+    let held = engine.unbind();
+    let tool_call = tool_call.unbind();
+    let semaphore = semaphore.unbind();
+    let budget = budget.unbind();
+    let shared = shared();
+    let driven_shared = shared.clone();
+    let driven = async move {
+        let taking = Python::attach(|py| {
+            semaphore.bind(py).call_method0("acquire").map(Bound::unbind)
+        })?;
+        await_py(&driven_shared, taking).await?;
+        let outcome = async {
+            let taking = Python::attach(|py| {
+                budget.bind(py).call_method0("acquire").map(Bound::unbind)
+            })?;
+            let permit = await_py(&driven_shared, taking).await?;
+            let drained = drain_deferred(
+                &driven_shared,
+                &held,
+                &tool_call,
+                dispatch_order,
+                dispatch_group.as_deref(),
+                Some(&permit),
+            )
+            .await;
+            let releasing = Python::attach(|py| {
+                permit.bind(py).call_method0("release").map(Bound::unbind)
+            })?;
+            await_py(&driven_shared, releasing).await?;
+            drained
+        }
+        .await;
+        Python::attach(|py| -> PyResult<()> {
+            semaphore.bind(py).call_method0("release")?;
+            Ok(())
+        })?;
+        outcome
+    };
+    Ok(NativeCoroutine::spawn(py, shared, driven)?.into_any())
+}
+
+/// Inject one self-check turn before the run finalises, at most once.
+///
+/// Persisted immediately, before the next call opens: a crash between the
+/// injection and the next persistence boundary would otherwise lose both the
+/// correction and the latch, and the resumed run would either re-ask or
+/// finalise without it.
+#[pyfunction]
+#[pyo3(name = "_maybe_inject_pre_terminal_self_verify")]
+fn maybe_inject_pre_terminal_self_verify(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let refused = |py: Python<'_>| -> PyResult<Py<PyAny>> {
+        Ok(Settled::value(py, false.into_pyobject(py)?.to_owned().into_any().unbind())?.into_any())
+    };
+    let rc = rc_snapshot(&engine)?;
+    if !rc.pre_terminal_self_verify_enabled {
+        return refused(py);
+    }
+    if engine
+        .getattr("_pre_terminal_self_verify_used")
+        .map(|value| value.is_truthy().unwrap_or(false))
+        .unwrap_or(false)
+    {
+        return refused(py);
+    }
+    let used: i64 = engine
+        .getattr("_self_verify_extra_turns_used")
+        .ok()
+        .and_then(|value| value.extract().ok())
+        .unwrap_or(0);
+    if used >= rc.pre_terminal_self_verify_max_extra_turns {
+        return refused(py);
+    }
+    let trigger = cfg(&engine)?.getattr("pre_terminal_self_verify_trigger")?;
+    if trigger.is_none() {
+        return refused(py);
+    }
+    let corrective = match trigger.call1((&engine,)) {
+        Ok(value) => value,
+        Err(err) => {
+            let detail = err.value(py).str()?.extract::<String>()?;
+            warn(
+                py,
+                &format!(
+                    "DIAG query.pre_terminal_self_verify.trigger_failed run={} error={detail}",
+                    run_id_of(&engine)?
+                ),
+            )?;
+            return refused(py);
+        }
+    };
+    if !corrective.is_truthy()? {
+        return refused(py);
+    }
+    let text: String = corrective.extract()?;
+    engine.setattr("_pre_terminal_self_verify_used", true)?;
+    engine.setattr("_self_verify_extra_turns_used", used + 1)?;
+    append_synthetic_turn(
+        py,
+        &engine,
+        MessageRole::User,
+        &text,
+        SYNTHETIC_RECOVERY_PRE_TERMINAL_SELF_VERIFY,
+    )?;
+    let held = engine.clone().unbind();
+    let run_id = run_id_of(&engine)?;
+    let tenant_id: String = cfg(&engine)?.getattr("tenant_id")?.str()?.extract()?;
+    let turn_id = turn_id_of(&engine)?;
+    let shared = shared();
+    let driven_shared = shared.clone();
+    let driven = async move {
+        let persisting = Python::attach(|py| {
+            held.bind(py)
+                .call_method0("_persist_snapshot")
+                .map(Bound::unbind)
+        })?;
+        await_py(&driven_shared, persisting).await?;
+        Python::attach(|py| {
+            warn(
+                py,
+                &format!(
+                    "DIAG query.pre_terminal_self_verify.injected run={run_id} tenant={tenant_id} turn={turn_id}"
+                ),
+            )?;
+            Ok(true.into_pyobject(py)?.to_owned().into_any().unbind())
+        })
+    };
+    Ok(NativeCoroutine::spawn(py, shared, driven)?.into_any())
+}
+
+// ---------------------------------------------------------------------------
+// dispatching without touching the transcript yet
+// ---------------------------------------------------------------------------
+
+/// Run one dispatch into a buffer, leaving the transcript alone.
+///
+/// The ordinary dispatch appends the result and persists as its last act.
+/// Under a batch that runs together the order of those appends is whatever
+/// finishes first, which would break the one thing the model relies on: that
+/// results appear in the order it asked for them. So this drains the
+/// dispatcher into a buffer and hands back the envelopes and the outcome, and
+/// the caller walks the batch in the original order afterwards.
+///
+/// Two refusals are answered here without invoking the dispatcher at all — the
+/// wind-down's terminal-only guard and the tree's spent work budget — so a
+/// batch that cannot run pays nothing to be told so, and the caller's append
+/// still emits the structured refusal.
+async fn drain_deferred(
+    shared: &Shared,
+    engine: &Py<PyAny>,
+    tool_call: &Py<PyAny>,
+    dispatch_order: Option<i64>,
+    dispatch_group: Option<&str>,
+    tree_permit: Option<&Py<PyAny>>,
+) -> PyResult<Py<PyAny>> {
+    let refused = Python::attach(|py| -> PyResult<Option<Py<PyAny>>> {
+        let engine = engine.bind(py);
+        let tool_call = tool_call.bind(py);
+        if terminal_only_blocks(py, engine.clone(), tool_call.clone())? {
+            let name: String = tool_call.getattr("name")?.extract()?;
+            let message = terminal_only_error_message(engine.clone(), &name)?;
+            let call_id: String = tool_call.getattr("id")?.extract()?;
+            let mut error = Map::new();
+            error.insert("kind".to_string(), Value::from("terminal_only"));
+            error.insert("message".to_string(), Value::from(message.clone()));
+            let mut block = Map::new();
+            block.insert("type".to_string(), Value::from("text"));
+            block.insert("text".to_string(), Value::from(message.clone()));
+            let envelope = event(
+                py,
+                EventType::ToolResult,
+                &run_id_of(engine)?,
+                payload(vec![
+                    ("tool_call_id", Value::from(call_id)),
+                    ("success", Value::Bool(false)),
+                    ("error", Value::Object(error)),
+                    ("content_blocks", Value::Array(vec![Value::Object(block)])),
+                ]),
+            )?;
+            let dispatch = py.import("protocore.runtime.tool_dispatch")?;
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("tool_call", tool_call)?;
+            kwargs.set_item("success", false)?;
+            kwargs.set_item("content", &message)?;
+            kwargs.set_item("is_error", true)?;
+            kwargs.set_item(
+                "error_kind",
+                dispatch.getattr("DispatchErrorKind")?.getattr("execution")?,
+            )?;
+            kwargs.set_item("metadata", PyDict::new(py))?;
+            let outcome = dispatch
+                .getattr("DispatchOutcome")?
+                .call((), Some(&kwargs))?;
+            return Ok(Some(
+                (PyList::new(py, [envelope])?, outcome)
+                    .into_pyobject(py)?
+                    .unbind()
+                    .into_any(),
+            ));
+        }
+        let refusal = run_work_delegation_refusal(py, engine.clone(), tool_call.clone())?;
+        let refusal = refusal.bind(py);
+        let message: String = refusal.get_item(0)?.extract()?;
+        let reason: String = refusal.get_item(1)?.extract()?;
+        if message.is_empty() {
+            return Ok(None);
+        }
+        let ledger = resolve_run_work_ledger(py, engine.clone())?;
+        let spent: String = ledger.bind(py).call_method0("spent_summary")?.extract()?;
+        warn(
+            py,
+            &format!(
+                "DIAG query.run_work_budget.delegation_refused run={} tenant={} tool={} reason={reason} {spent}",
+                run_id_of(engine)?,
+                cfg(engine)?.getattr("tenant_id")?.str()?,
+                tool_call.getattr("name")?.str()?
+            ),
+        )?;
+        Ok(Some(run_work_refusal_dispatch(
+            py,
+            engine.clone(),
+            tool_call.clone(),
+            &message,
+            &reason,
+        )?))
+    })?;
+    if let Some(refused) = refused {
+        return Ok(refused);
+    }
+
+    let stream = Python::attach(|py| -> PyResult<Py<PyAny>> {
+        let engine = engine.bind(py);
+        let tool_call = tool_call.bind(py);
+        let metadata = PyDict::new(py);
+        if let Ok(helpers) = engine.getattr("_helpers")
+            && helpers.is_truthy().unwrap_or(false)
+        {
+            // Seed the satisfied set from what was stored before the
+            // dispatcher reads it, so a run re-driven elsewhere is not refused
+            // for a prerequisite the transcript already holds.
+            rehydrate_satisfied_from_history(py, helpers.clone(), engine.clone())?;
+            metadata.set_item(loop_decisions::HELPERS_METADATA_KEY, &helpers)?;
+            merge_run_metadata_into(metadata.clone(), helpers)?;
+        }
+        // The child's position in the batch and its fan-out group, so a runner
+        // above can declare deliverables in the order the model asked rather
+        // than the order they finished, scoped per group so a later group is
+        // never frozen out by an earlier one. Set AFTER the merge, so a forged
+        // envelope cannot shadow them.
+        if let Some(order) = dispatch_order {
+            metadata.set_item(SUBAGENT_DISPATCH_ORDER_METADATA_KEY, order)?;
+        }
+        if let Some(group) = dispatch_group {
+            metadata.set_item(SUBAGENT_DISPATCH_GROUP_METADATA_KEY, group)?;
+        }
+        // This child's own tree slot — an object rather than data, like the
+        // cancel signal — so the child can give it back while awaiting its own
+        // descendants. Absent means the child holds no slot.
+        if let Some(permit) = tree_permit {
+            metadata.set_item(SUBAGENT_TREE_PERMIT_METADATA_KEY, permit.bind(py))?;
+        }
+        let ctx_kwargs = PyDict::new(py);
+        let config = cfg(engine)?;
+        ctx_kwargs.set_item("tenant_id", config.getattr("tenant_id")?)?;
+        ctx_kwargs.set_item("account_id", config.getattr("account_id")?)?;
+        ctx_kwargs.set_item("run_id", config.getattr("run_id")?)?;
+        ctx_kwargs.set_item("session_id", config.getattr("session_id")?)?;
+        ctx_kwargs.set_item(
+            "evidence_origin",
+            engine.call_method0("_engine_evidence_origin")?,
+        )?;
+        ctx_kwargs.set_item("evidence_admission_deferred", true)?;
+        ctx_kwargs.set_item("metadata", metadata)?;
+        let ctx = py
+            .import("protocore.contracts.tools")?
+            .getattr("ToolContext")?
+            .call((), Some(&ctx_kwargs))?;
+
+        let dispatcher = ensure_tool_dispatcher(py, engine.clone())?;
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("tool_call", tool_call)?;
+        kwargs.set_item("ctx", ctx)?;
+        // The effective policy carries the surface floor, so the gate permits
+        // exactly what was advertised. Without it the batch would recompute
+        // the allowed set from the raw policy and deny a tool the turn had
+        // already offered.
+        kwargs.set_item("visibility_policy", engine.getattr("effective_tool_policy")?)?;
+        kwargs.set_item(
+            "subagent_whitelist",
+            engine.getattr("effective_subagent_tool_allowlist")?,
+        )?;
+        kwargs.set_item("timeout_seconds", rc_snapshot(engine)?.tool_timeout_seconds)?;
+        kwargs.set_item("preapproved_tool_call_id", py.None())?;
+        kwargs.set_item(
+            "admit_evidence",
+            Py::new(
+                py,
+                AdmitEvidence {
+                    engine: engine.clone().unbind(),
+                },
+            )?,
+        )?;
+        dispatcher
+            .bind(py)
+            .call_method("dispatch", (), Some(&kwargs))
+            .map(Bound::unbind)
+    })?;
+
+    let iterator = Python::attach(|py| aiter_of(stream.bind(py)));
+    let events: Py<PyAny> =
+        Python::attach(|py| Ok::<Py<PyAny>, PyErr>(PyList::empty(py).into_any().unbind()))?;
+    let mut outcome: Option<Py<PyAny>> = None;
+    while let Some(item) = next_item(shared, &iterator).await? {
+        let is_outcome = Python::attach(|py| {
+            item.bind(py).is_instance(
+                &py.import("protocore.runtime.tool_dispatch")?
+                    .getattr("DispatchOutcome")?,
+            )
+        })?;
+        if is_outcome {
+            outcome = Some(item);
+            break;
+        }
+        Python::attach(|py| -> PyResult<()> {
+            events.bind(py).call_method1("append", (item.bind(py),))?;
+            Ok(())
+        })?;
+    }
+    Python::attach(|py| {
+        let outcome = outcome.unwrap_or_else(|| py.None());
+        Ok(PyTuple::new(py, [events.bind(py).clone(), outcome.bind(py).clone()])?
+            .into_any()
+            .unbind())
+    })
+}
+
+/// The callback a dispatch admits its evidence through.
+#[pyclass(frozen, name = "_AdmitEvidence", module = "protocore.runtime.query")]
+pub(crate) struct AdmitEvidence {
+    engine: Py<PyAny>,
+}
+
+#[pymethods]
+impl AdmitEvidence {
+    fn __call__(
+        &self,
+        py: Python<'_>,
+        records: Bound<'_, PyAny>,
+        producer: Bound<'_, PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("producer", producer)?;
+        Ok(self
+            .engine
+            .bind(py)
+            .call_method("append_tool_evidence", (records,), Some(&kwargs))?
+            .unbind())
+    }
+}
+
+/// Run one dispatch into a buffer, leaving the transcript alone.
+#[pyfunction]
+#[pyo3(name = "_drain_dispatch_tool_deferred")]
+#[pyo3(signature = (engine, tool_call, *, dispatch_order=None, dispatch_group=None, tree_permit=None))]
+fn drain_dispatch_tool_deferred(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    tool_call: Bound<'_, PyAny>,
+    dispatch_order: Option<i64>,
+    dispatch_group: Option<String>,
+    tree_permit: Option<Bound<'_, PyAny>>,
+) -> PyResult<Py<PyAny>> {
+    let held = engine.unbind();
+    let tool_call = tool_call.unbind();
+    let permit = tree_permit
+        .filter(|value| !value.is_none())
+        .map(Bound::unbind);
+    let shared = shared();
+    let driven_shared = shared.clone();
+    let driven = async move {
+        drain_deferred(
+            &driven_shared,
+            &held,
+            &tool_call,
+            dispatch_order,
+            dispatch_group.as_deref(),
+            permit.as_ref(),
+        )
+        .await
+    };
+    Ok(NativeCoroutine::spawn(py, shared, driven)?.into_any())
+}
+
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(parent, "query", "protocore._native.runtime.query")?;
     m.add("INTERNAL_ERROR_KIND", loop_decisions::INTERNAL_ERROR_KIND)?;
@@ -5731,6 +6625,14 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(persist_partial_attempt_to_history, &m)?)?;
     m.add_function(wrap_pyfunction!(build_truncation_chunk_recovery_text, &m)?)?;
     m.add_function(wrap_pyfunction!(assert_history_has_matching_pending_tool_use, &m)?)?;
+    m.add_function(wrap_pyfunction!(emit_llm_terminal, &m)?)?;
+    m.add_function(wrap_pyfunction!(handle_context_window_exceeded, &m)?)?;
+    m.add_function(wrap_pyfunction!(pre_tool_use_match_predicate, &m)?)?;
+    m.add_function(wrap_pyfunction!(dispatch_subagent_under_semaphore, &m)?)?;
+    m.add_function(wrap_pyfunction!(maybe_inject_pre_terminal_self_verify, &m)?)?;
+    m.add_function(wrap_pyfunction!(drain_dispatch_tool_deferred, &m)?)?;
+    m.add_class::<HookMatchPredicate>()?;
+    m.add_class::<AdmitEvidence>()?;
     m.add("HelperStateTooDeep", m.py().get_type::<HelperStateTooDeep>())?;
     m.add(
         "_DISPATCHER_HELPER_KEYS_TO_SNAPSHOT",

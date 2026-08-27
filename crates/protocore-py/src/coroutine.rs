@@ -50,6 +50,16 @@ pub(crate) fn shared() -> Shared {
     Arc::new(Mutex::new(Channel::default()))
 }
 
+/// End one step with the value it produced.
+///
+/// The value is carried as a single argument on purpose. Handing the object
+/// straight to the exception lets the interpreter read a value that happens to
+/// be a tuple as the exception's own argument list, so a coroutine returning a
+/// pair would hand its caller only the first half of it.
+fn finished(value: Py<PyAny>) -> PyErr {
+    PyStopIteration::new_err((value,))
+}
+
 /// Rebuild the exception a caller threw into the driver.
 fn thrown(args: &Bound<'_, PyTuple>) -> PyErr {
     let build = || -> PyResult<PyErr> {
@@ -224,7 +234,7 @@ impl NativeCoroutine {
                 Ok(Some(yielded.unwrap_or_else(|| py.None())))
             }
             Poll::Ready(outcome) => match outcome {
-                Ok(value) => Err(PyStopIteration::new_err(value)),
+                Ok(value) => Err(finished(value)),
                 Err(err) => Err(err),
             },
         }
@@ -248,7 +258,7 @@ impl NativeCoroutine {
     fn send(&self, py: Python<'_>, value: Py<PyAny>) -> PyResult<Py<PyAny>> {
         match self.step(py, Resume::Send(value))? {
             Some(yielded) => Ok(yielded),
-            None => Err(PyStopIteration::new_err(py.None())),
+            None => Err(finished(py.None())),
         }
     }
 
@@ -256,7 +266,7 @@ impl NativeCoroutine {
     fn throw(&self, py: Python<'_>, args: Py<PyTuple>) -> PyResult<Py<PyAny>> {
         match self.step(py, Resume::Throw(args))? {
             Some(yielded) => Ok(yielded),
-            None => Err(PyStopIteration::new_err(py.None())),
+            None => Err(finished(py.None())),
         }
     }
 
@@ -328,7 +338,7 @@ impl NativeAsyncGenerator {
                 let mut channel = shared.lock().expect("yield slot");
                 if let Some(item) = channel.item.take() {
                     channel.yielded = None;
-                    return Err(PyStopIteration::new_err(item));
+                    return Err(finished(item));
                 }
                 Ok(channel.yielded.take().unwrap_or_else(|| py.None()))
             }
@@ -425,9 +435,9 @@ impl Settled {
 
     fn take(&self, py: Python<'_>) -> PyErr {
         match self.outcome.lock().expect("settled outcome").take() {
-            Some(Ok(value)) => PyStopIteration::new_err(value),
+            Some(Ok(value)) => finished(value),
             Some(Err(err)) => err,
-            None => PyStopIteration::new_err(py.None()),
+            None => finished(py.None()),
         }
     }
 }
