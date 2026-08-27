@@ -1,3 +1,6 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
 """In-memory fixtures for testing pure-core wire-up.
 
 This module ships with the core package (NOT under ``tests/``) so that
@@ -20,8 +23,8 @@ from protocore.tests_support.adapters import (
     InMemorySkillStore,
     InMemoryTodoStorage,
     InMemoryToolRegistry,
-    InMemoryWorkspace,
 )
+from protocore.tests_support.runtime import InMemoryRuntime, build_in_memory_runtime
 
 __all__ = [
     "InMemoryAgentDispatch",
@@ -31,10 +34,11 @@ __all__ = [
     "InMemoryLLMProvider",
     "InMemoryMemory",
     "InMemoryRunStore",
+    "InMemoryRuntime",
     "InMemorySearchIndex",
     "InMemorySessionStore",
     "InMemorySkillStore",
     "InMemoryTodoStorage",
     "InMemoryToolRegistry",
-    "InMemoryWorkspace",
+    "build_in_memory_runtime",
 ]

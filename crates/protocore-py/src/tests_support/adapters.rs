@@ -15,11 +15,21 @@ use protocore::contracts::blob::IBlobStore;
 use protocore::contracts::tool_registry::ToolVisibilityPolicy;
 use protocore::contracts::llm::{ILLMProvider, LLMRequest};
 use protocore::contracts::types::StopReason;
+use protocore::contracts::agent_dispatch::IAgentDispatch;
+use protocore::contracts::events::IEventStream;
+use protocore::contracts::run::IRunStore;
+use protocore::contracts::search::ISearchIndex;
+use protocore::contracts::session::ISessionStore;
+use protocore::contracts::skills::{ISkillStore, SkillIndexEntry};
+use protocore::contracts::todo::ITodoStorage;
+use protocore::contracts::types::{RunStatus, Todo};
 use protocore::tests_support::adapters::{
-    BLOB_STREAM_CHUNK_SIZE, InMemoryBlobStore, InMemoryLLMProvider,
+    BLOB_STREAM_CHUNK_SIZE, InMemoryAgentDispatch, InMemoryBlobStore, InMemoryEventStream,
+    InMemoryLLMProvider, InMemoryRunStore, InMemorySearchIndex, InMemorySessionStore,
+    InMemorySkillStore, InMemoryTodoStorage,
 };
 
-use crate::compat::{load_value, py_to_value, register_submodule};
+use crate::compat::{load_value, py_to_value, read_model, register_submodule, wrap_model};
 use crate::contracts::tool_registry::policy_from_py;
 use crate::runtime::tool_registry::{Catalogue, Snapshot, selected, string_sequence, tool_name};
 use protocore::runtime::tool_dispatch::slice_end;
@@ -186,6 +196,21 @@ fn blob_not_found(py: Python<'_>, r#ref: &str) -> PyErr {
 )]
 pub(crate) struct PyInMemoryLLMProvider {
     inner: InMemoryLLMProvider,
+    /// The request objects the caller handed over, kept as they were.
+    ///
+    /// A test asserts on the request it built, by identity, so the log has to
+    /// hold that object rather than a faithful copy of its fields.
+    seen: Mutex<Vec<Py<PyAny>>>,
+}
+
+impl PyInMemoryLLMProvider {
+    /// Keep the caller's own request object in the call log.
+    fn record(&self, request: &Bound<'_, PyAny>) {
+        self.seen
+            .lock()
+            .expect("provider calls")
+            .push(request.clone().unbind());
+    }
 }
 
 #[pymethods]
@@ -194,18 +219,15 @@ impl PyInMemoryLLMProvider {
     fn new() -> Self {
         Self {
             inner: InMemoryLLMProvider::new(),
+            seen: Mutex::new(Vec::new()),
         }
     }
 
     /// A read-only view of every request received, for assertions.
     #[getter]
     fn calls(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let recorded: Vec<Py<PyAny>> = self
-            .inner
-            .calls()
-            .into_iter()
-            .map(|request| request_to_py(py, request))
-            .collect::<PyResult<_>>()?;
+        let held = self.seen.lock().expect("provider calls");
+        let recorded: Vec<Py<PyAny>> = held.iter().map(|item| item.clone_ref(py)).collect();
         Ok(PyTuple::new(py, recorded)?.into_any().unbind())
     }
 
@@ -272,6 +294,7 @@ impl PyInMemoryLLMProvider {
         py: Python<'_>,
         request: Bound<'_, PyAny>,
     ) -> PyResult<Py<SettledStream>> {
+        self.record(&request);
         let request: LLMRequest = request_from_py(&request)?;
         let events = self.inner.stream_with_tools(request);
         SettledStream::new(
@@ -291,6 +314,7 @@ impl PyInMemoryLLMProvider {
         response_schema: Option<Bound<'_, PyAny>>,
     ) -> PyResult<Py<Settled>> {
         let _ = response_schema;
+        self.record(&request);
         let request: LLMRequest = request_from_py(&request)?;
         let response = settled(self.inner.complete_structured(request, Value::Null))
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
@@ -298,6 +322,7 @@ impl PyInMemoryLLMProvider {
     }
 
     fn complete_text(&self, py: Python<'_>, request: Bound<'_, PyAny>) -> PyResult<Py<Settled>> {
+        self.record(&request);
         let request: LLMRequest = request_from_py(&request)?;
         let response = settled(self.inner.complete_text(request))
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
@@ -636,15 +661,618 @@ impl PyInMemoryToolRegistry {
     }
 }
 
+// ---------------------------------------------------------------------------
+// the stores a test wires around the engine
+// ---------------------------------------------------------------------------
+
+const TYPES: &str = "protocore.contracts.types";
+const SEARCH: &str = "protocore.contracts.search";
+const SKILLS: &str = "protocore.contracts.skills";
+
+fn not_found(py: Python<'_>, module: &str, class_name: &str, detail: &str) -> PyErr {
+    let built = || -> PyResult<PyErr> {
+        let cls = py.import(module)?.getattr(class_name)?;
+        Ok(PyErr::from_value(cls.call1((detail,))?))
+    };
+    built().unwrap_or_else(|_| PyKeyError::new_err(detail.to_string()))
+}
+
+/// A substring and field-equality matcher, for tests.
+#[pyclass(
+    frozen,
+    subclass,
+    name = "InMemorySearchIndex",
+    module = "protocore.tests_support.adapters"
+)]
+pub(crate) struct PyInMemorySearchIndex {
+    inner: InMemorySearchIndex,
+}
+
+#[pymethods]
+impl PyInMemorySearchIndex {
+    #[new]
+    fn new() -> Self {
+        Self {
+            inner: InMemorySearchIndex::new(),
+        }
+    }
+
+    fn index(&self, py: Python<'_>, doc: Bound<'_, PyAny>) -> PyResult<Py<Settled>> {
+        settled(self.inner.index(read_model(&doc, "IndexDoc")?))
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
+        Settled::value(py, py.None())
+    }
+
+    #[pyo3(signature = (query, tenant_id, *, filters=None, limit=20))]
+    fn search(
+        &self,
+        py: Python<'_>,
+        query: &str,
+        tenant_id: &str,
+        filters: Option<Bound<'_, PyAny>>,
+        limit: i64,
+    ) -> PyResult<Py<Settled>> {
+        let predicates = match filters {
+            Some(obj) if !obj.is_none() => Some(py_to_value(&obj)?),
+            _ => None,
+        };
+        let hits = settled(self.inner.search(query, tenant_id, predicates, limit))
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
+        let items: Vec<Py<PyAny>> = hits
+            .iter()
+            .map(|hit| wrap_model(py, SEARCH, "Hit", hit))
+            .collect::<PyResult<_>>()?;
+        Settled::value(py, PyList::new(py, items)?.into_any().unbind())
+    }
+
+    fn delete(&self, py: Python<'_>, doc_id: &str, tenant_id: &str) -> PyResult<Py<Settled>> {
+        let removed = settled(self.inner.delete(doc_id, tenant_id)).unwrap_or(false);
+        Settled::value(py, removed.into_pyobject(py)?.to_owned().into_any().unbind())
+    }
+}
+
+/// A flat account-scoped skill catalogue with a multi-file overlay.
+#[pyclass(
+    frozen,
+    subclass,
+    name = "InMemorySkillStore",
+    module = "protocore.tests_support.adapters"
+)]
+pub(crate) struct PyInMemorySkillStore {
+    inner: InMemorySkillStore,
+}
+
+fn skill_entries(py: Python<'_>, entries: &[SkillIndexEntry]) -> PyResult<Py<PyAny>> {
+    let items: Vec<Py<PyAny>> = entries
+        .iter()
+        .map(|entry| wrap_model(py, SKILLS, "SkillIndexEntry", entry))
+        .collect::<PyResult<_>>()?;
+    Ok(PyList::new(py, items)?.into_any().unbind())
+}
+
+fn skill_not_found(py: Python<'_>, skill_id: &str) -> PyErr {
+    not_found(
+        py,
+        "protocore.contracts.skills",
+        "SkillNotFoundError",
+        &format!("skill {skill_id} not found"),
+    )
+}
+
+#[pymethods]
+impl PyInMemorySkillStore {
+    #[new]
+    fn new() -> Self {
+        Self {
+            inner: InMemorySkillStore::new(),
+        }
+    }
+
+    fn list(&self, py: Python<'_>, tenant_id: &str) -> PyResult<Py<Settled>> {
+        let entries = settled(self.inner.list(tenant_id)).unwrap_or_default();
+        Settled::value(py, skill_entries(py, &entries)?)
+    }
+
+    fn load(&self, py: Python<'_>, tenant_id: &str, skill_id: &str) -> PyResult<Py<Settled>> {
+        match settled(self.inner.load(tenant_id, skill_id)) {
+            Ok(bundle) => Settled::value(py, wrap_model(py, SKILLS, "SkillBundle", &bundle)?),
+            Err(_) => Settled::error(py, PyKeyError::new_err(skill_id.to_string())),
+        }
+    }
+
+    fn upsert(
+        &self,
+        py: Python<'_>,
+        tenant_id: &str,
+        manifest: Bound<'_, PyAny>,
+        body: String,
+    ) -> PyResult<Py<Settled>> {
+        settled(
+            self.inner
+                .upsert(tenant_id, read_model(&manifest, "SkillManifest")?, body),
+        )
+        .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
+        Settled::value(py, py.None())
+    }
+
+    fn create(
+        &self,
+        py: Python<'_>,
+        tenant_id: &str,
+        payload: Bound<'_, PyAny>,
+    ) -> PyResult<Py<Settled>> {
+        let entry = settled(
+            self.inner
+                .create(tenant_id, read_model(&payload, "SkillUpsertInput")?),
+        )
+        .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
+        Settled::value(py, wrap_model(py, SKILLS, "SkillIndexEntry", &entry)?)
+    }
+
+    fn update(
+        &self,
+        py: Python<'_>,
+        tenant_id: &str,
+        skill_id: &str,
+        payload: Bound<'_, PyAny>,
+    ) -> PyResult<Py<Settled>> {
+        match settled(
+            self.inner
+                .update(tenant_id, skill_id, read_model(&payload, "SkillUpsertInput")?),
+        ) {
+            Ok(entry) => Settled::value(py, wrap_model(py, SKILLS, "SkillIndexEntry", &entry)?),
+            Err(_) => Settled::error(py, skill_not_found(py, skill_id)),
+        }
+    }
+
+    fn delete(&self, py: Python<'_>, tenant_id: &str, skill_id: &str) -> PyResult<Py<Settled>> {
+        let _ = settled(self.inner.delete(tenant_id, skill_id));
+        Settled::value(py, py.None())
+    }
+
+    #[pyo3(signature = (tenant_id, skill_id, *, enabled))]
+    fn set_enabled(
+        &self,
+        py: Python<'_>,
+        tenant_id: &str,
+        skill_id: &str,
+        enabled: bool,
+    ) -> PyResult<Py<Settled>> {
+        let _ = settled(self.inner.set_enabled(tenant_id, skill_id, enabled));
+        Settled::value(py, py.None())
+    }
+
+    fn list_subset(
+        &self,
+        py: Python<'_>,
+        tenant_id: &str,
+        names: Vec<String>,
+    ) -> PyResult<Py<Settled>> {
+        let entries = settled(self.inner.list_subset(tenant_id, &names)).unwrap_or_default();
+        Settled::value(py, skill_entries(py, &entries)?)
+    }
+
+    fn list_enabled_subset(
+        &self,
+        py: Python<'_>,
+        tenant_id: &str,
+        names: Vec<String>,
+    ) -> PyResult<Py<Settled>> {
+        let entries =
+            settled(self.inner.list_enabled_subset(tenant_id, &names)).unwrap_or_default();
+        Settled::value(py, skill_entries(py, &entries)?)
+    }
+
+    /// Add one file to the bundle overlay.
+    fn put_file(&self, tenant_id: &str, skill_id: &str, path: &str, body: Vec<u8>) {
+        self.inner.put_file(tenant_id, skill_id, path, body);
+    }
+
+    fn list_files(&self, py: Python<'_>, tenant_id: &str, skill_id: &str) -> PyResult<Py<Settled>> {
+        let refs = settled(self.inner.list_files(tenant_id, skill_id)).unwrap_or_default();
+        let items: Vec<Py<PyAny>> = refs
+            .iter()
+            .map(|entry| wrap_model(py, SKILLS, "SkillFileRef", entry))
+            .collect::<PyResult<_>>()?;
+        Settled::value(py, PyList::new(py, items)?.into_any().unbind())
+    }
+
+    fn load_file(
+        &self,
+        py: Python<'_>,
+        tenant_id: &str,
+        skill_id: &str,
+        path: &str,
+    ) -> PyResult<Py<Settled>> {
+        match settled(self.inner.load_file(tenant_id, skill_id, path)).unwrap_or(None) {
+            Some(body) => Settled::value(py, PyBytes::new(py, &body).into_any().unbind()),
+            None => Settled::value(py, py.None()),
+        }
+    }
+}
+
+/// A subagent registry with a scripted dispatch result.
+#[pyclass(
+    frozen,
+    subclass,
+    name = "InMemoryAgentDispatch",
+    module = "protocore.tests_support.adapters"
+)]
+pub(crate) struct PyInMemoryAgentDispatch {
+    inner: InMemoryAgentDispatch,
+}
+
+#[pymethods]
+impl PyInMemoryAgentDispatch {
+    #[new]
+    fn new() -> Self {
+        Self {
+            inner: InMemoryAgentDispatch::new(),
+        }
+    }
+
+    fn register(&self, definition: Bound<'_, PyAny>) -> PyResult<()> {
+        self.inner.register(read_model(&definition, "SubagentDef")?);
+        Ok(())
+    }
+
+    /// Script the next dispatch return value.
+    fn queue_result(&self, result: Bound<'_, PyAny>) -> PyResult<()> {
+        self.inner
+            .queue_result(read_model(&result, "SubagentResult")?);
+        Ok(())
+    }
+
+    fn list_subagents(&self, py: Python<'_>, tenant_id: &str) -> PyResult<Py<Settled>> {
+        let defs = settled(self.inner.list_subagents(tenant_id)).unwrap_or_default();
+        let items: Vec<Py<PyAny>> = defs
+            .iter()
+            .map(|definition| wrap_model(py, TYPES, "SubagentDef", definition))
+            .collect::<PyResult<_>>()?;
+        Settled::value(py, PyList::new(py, items)?.into_any().unbind())
+    }
+
+    fn get(&self, py: Python<'_>, tenant_id: &str, subagent_id: &str) -> PyResult<Py<Settled>> {
+        match settled(self.inner.get(tenant_id, subagent_id)) {
+            Ok(definition) => Settled::value(py, wrap_model(py, TYPES, "SubagentDef", &definition)?),
+            Err(err) => Settled::error(
+                py,
+                not_found(
+                    py,
+                    "protocore.contracts.agent_dispatch",
+                    "SubagentNotFoundError",
+                    &err.0,
+                ),
+            ),
+        }
+    }
+
+    fn dispatch(&self, py: Python<'_>, task: Bound<'_, PyAny>) -> PyResult<Py<Settled>> {
+        let result = settled(self.inner.dispatch(read_model(&task, "SubagentTask")?))
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
+        Settled::value(py, wrap_model(py, TYPES, "SubagentResult", &result)?)
+    }
+}
+
+/// Sessions and their per-session message log.
+#[pyclass(
+    frozen,
+    subclass,
+    name = "InMemorySessionStore",
+    module = "protocore.tests_support.adapters"
+)]
+pub(crate) struct PyInMemorySessionStore {
+    inner: InMemorySessionStore,
+}
+
+fn session_not_found(py: Python<'_>, session_id: &str) -> PyErr {
+    not_found(
+        py,
+        "protocore.contracts.session",
+        "SessionNotFoundError",
+        session_id,
+    )
+}
+
+#[pymethods]
+impl PyInMemorySessionStore {
+    #[new]
+    fn new() -> Self {
+        Self {
+            inner: InMemorySessionStore::new(),
+        }
+    }
+
+    fn create(&self, py: Python<'_>, session: Bound<'_, PyAny>) -> PyResult<Py<Settled>> {
+        settled(self.inner.create(read_model(&session, "Session")?))
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
+        Settled::value(py, py.None())
+    }
+
+    fn get(&self, py: Python<'_>, session_id: &str, tenant_id: &str) -> PyResult<Py<Settled>> {
+        match settled(self.inner.get(session_id, tenant_id)) {
+            Ok(session) => Settled::value(py, wrap_model(py, TYPES, "Session", &session)?),
+            Err(err) => Settled::error(py, session_not_found(py, &err.0)),
+        }
+    }
+
+    fn append_message(
+        &self,
+        py: Python<'_>,
+        session_id: &str,
+        tenant_id: &str,
+        message: Bound<'_, PyAny>,
+    ) -> PyResult<Py<Settled>> {
+        let message = crate::contracts::types::message_from_py(&message)?;
+        match settled(self.inner.append_message(session_id, tenant_id, message)) {
+            Ok(()) => Settled::value(py, py.None()),
+            Err(_) => Settled::error(py, session_not_found(py, session_id)),
+        }
+    }
+
+    #[pyo3(signature = (session_id, tenant_id, *, since=None, limit=200))]
+    fn list_messages(
+        &self,
+        py: Python<'_>,
+        session_id: &str,
+        tenant_id: &str,
+        since: Option<Bound<'_, PyAny>>,
+        limit: i64,
+    ) -> PyResult<Py<Settled>> {
+        let cutoff = match since {
+            Some(obj) if !obj.is_none() => {
+                Some(crate::compat::extract_datetime(py, "Message", &obj)?)
+            }
+            _ => None,
+        };
+        match settled(self.inner.list_messages(session_id, tenant_id, cutoff, limit)) {
+            Ok(messages) => {
+                let items: Vec<Py<PyAny>> = messages
+                    .into_iter()
+                    .map(|m| crate::contracts::types::message_to_py(py, m))
+                    .collect::<PyResult<_>>()?;
+                Settled::value(py, PyList::new(py, items)?.into_any().unbind())
+            }
+            Err(_) => Settled::error(py, session_not_found(py, session_id)),
+        }
+    }
+}
+
+/// Runs, keyed by scope and id.
+#[pyclass(
+    frozen,
+    subclass,
+    name = "InMemoryRunStore",
+    module = "protocore.tests_support.adapters"
+)]
+pub(crate) struct PyInMemoryRunStore {
+    inner: InMemoryRunStore,
+}
+
+fn run_not_found(py: Python<'_>, run_id: &str) -> PyErr {
+    not_found(py, "protocore.contracts.run", "RunNotFoundError", run_id)
+}
+
+#[pymethods]
+impl PyInMemoryRunStore {
+    #[new]
+    fn new() -> Self {
+        Self {
+            inner: InMemoryRunStore::new(),
+        }
+    }
+
+    fn create(&self, py: Python<'_>, run: Bound<'_, PyAny>) -> PyResult<Py<Settled>> {
+        settled(self.inner.create(read_model(&run, "Run")?))
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
+        Settled::value(py, py.None())
+    }
+
+    fn get(&self, py: Python<'_>, run_id: &str, tenant_id: &str) -> PyResult<Py<Settled>> {
+        match settled(self.inner.get(run_id, tenant_id)) {
+            Ok(run) => Settled::value(py, wrap_model(py, TYPES, "Run", &run)?),
+            Err(err) => Settled::error(py, run_not_found(py, &err.0)),
+        }
+    }
+
+    fn update_status(
+        &self,
+        py: Python<'_>,
+        run_id: &str,
+        tenant_id: &str,
+        status: Bound<'_, PyAny>,
+    ) -> PyResult<Py<Settled>> {
+        let status: RunStatus = read_model(&status, "RunStatus")?;
+        match settled(self.inner.update_status(run_id, tenant_id, status)) {
+            Ok(()) => Settled::value(py, py.None()),
+            Err(_) => Settled::error(py, run_not_found(py, run_id)),
+        }
+    }
+
+    #[pyo3(signature = (tenant_id, *, filters=None, limit=100))]
+    fn list(
+        &self,
+        py: Python<'_>,
+        tenant_id: &str,
+        filters: Option<Bound<'_, PyAny>>,
+        limit: i64,
+    ) -> PyResult<Py<Settled>> {
+        // The predicates read attributes off the record, so they are applied
+        // over the wrapped rows rather than over the stored value.
+        let runs = self.inner.all_for(tenant_id, i64::MAX);
+        let items = PyList::empty(py);
+        for run in runs {
+            let wrapped = wrap_model(py, TYPES, "Run", &run)?;
+            if let Some(predicates) = &filters {
+                if let Ok(mapping) = predicates.cast::<PyDict>() {
+                    let mut keep = true;
+                    for (key, wanted) in mapping.iter() {
+                        let name: String = key.extract()?;
+                        let held = wrapped.bind(py).getattr(name.as_str()).ok();
+                        let matched = match held {
+                            Some(value) => value.eq(&wanted)?,
+                            None => wanted.is_none(),
+                        };
+                        if !matched {
+                            keep = false;
+                            break;
+                        }
+                    }
+                    if !keep {
+                        continue;
+                    }
+                }
+            }
+            if items.len() as i64 >= limit.max(0) {
+                break;
+            }
+            items.append(wrapped)?;
+        }
+        Settled::value(py, items.into_any().unbind())
+    }
+
+    fn flush_terminal(
+        &self,
+        py: Python<'_>,
+        run_id: &str,
+        tenant_id: &str,
+        detail_blob_ref: &str,
+    ) -> PyResult<Py<Settled>> {
+        match settled(self.inner.flush_terminal(run_id, tenant_id, detail_blob_ref)) {
+            Ok(()) => Settled::value(py, py.None()),
+            Err(_) => Settled::error(py, run_not_found(py, run_id)),
+        }
+    }
+}
+
+/// A per-run event log with a replayable backlog.
+#[pyclass(
+    frozen,
+    subclass,
+    name = "InMemoryEventStream",
+    module = "protocore.tests_support.adapters"
+)]
+pub(crate) struct PyInMemoryEventStream {
+    inner: InMemoryEventStream,
+}
+
+#[pymethods]
+impl PyInMemoryEventStream {
+    #[new]
+    fn new() -> Self {
+        Self {
+            inner: InMemoryEventStream::new(),
+        }
+    }
+
+    fn emit(&self, py: Python<'_>, event: Bound<'_, PyAny>) -> PyResult<Py<Settled>> {
+        settled(self.inner.emit(read_model(&event, "Event")?))
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
+        Settled::value(py, py.None())
+    }
+
+    #[pyo3(signature = (run_id, tenant_id, *, from_event_id=None))]
+    fn subscribe(
+        &self,
+        py: Python<'_>,
+        run_id: &str,
+        tenant_id: &str,
+        from_event_id: Option<String>,
+    ) -> PyResult<Py<SettledStream>> {
+        let events = settled(self.inner.subscribe(run_id, tenant_id, from_event_id.as_deref()))
+            .unwrap_or_default();
+        let items: Vec<Py<PyAny>> = events
+            .iter()
+            .map(|event| wrap_model(py, TYPES, "Event", event))
+            .collect::<PyResult<_>>()?;
+        SettledStream::new(py, items)
+    }
+
+    #[pyo3(signature = (run_id, tenant_id, *, max_len))]
+    fn trim(
+        &self,
+        py: Python<'_>,
+        run_id: &str,
+        tenant_id: &str,
+        max_len: i64,
+    ) -> PyResult<Py<Settled>> {
+        let _ = settled(self.inner.trim(run_id, tenant_id, max_len));
+        Settled::value(py, py.None())
+    }
+
+    /// Read the backlog directly, without a subscription.
+    fn stream_for(&self, py: Python<'_>, tenant_id: &str, run_id: &str) -> PyResult<Py<PyAny>> {
+        let items: Vec<Py<PyAny>> = self
+            .inner
+            .stream_for(tenant_id, run_id)
+            .iter()
+            .map(|event| wrap_model(py, TYPES, "Event", event))
+            .collect::<PyResult<_>>()?;
+        Ok(PyList::new(py, items)?.into_any().unbind())
+    }
+}
+
+/// A per-session todo list.
+#[pyclass(
+    frozen,
+    subclass,
+    name = "InMemoryTodoStorage",
+    module = "protocore.tests_support.adapters"
+)]
+pub(crate) struct PyInMemoryTodoStorage {
+    inner: InMemoryTodoStorage,
+}
+
+#[pymethods]
+impl PyInMemoryTodoStorage {
+    #[new]
+    fn new() -> Self {
+        Self {
+            inner: InMemoryTodoStorage::new(),
+        }
+    }
+
+    fn read(&self, py: Python<'_>, session_id: &str, tenant_id: &str) -> PyResult<Py<Settled>> {
+        let todos = settled(self.inner.read(session_id, tenant_id)).unwrap_or_default();
+        let items: Vec<Py<PyAny>> = todos
+            .iter()
+            .map(|todo| wrap_model(py, TYPES, "Todo", todo))
+            .collect::<PyResult<_>>()?;
+        Settled::value(py, PyList::new(py, items)?.into_any().unbind())
+    }
+
+    fn write(
+        &self,
+        py: Python<'_>,
+        session_id: &str,
+        tenant_id: &str,
+        todos: Bound<'_, PyAny>,
+    ) -> PyResult<Py<Settled>> {
+        let mut read: Vec<Todo> = Vec::new();
+        for item in todos.try_iter()? {
+            read.push(read_model(&item?, "Todo")?);
+        }
+        let _ = settled(self.inner.write(session_id, tenant_id, read));
+        Settled::value(py, py.None())
+    }
+}
+
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
         "adapters",
         "protocore._native.tests_support.adapters",
     )?;
+    m.add_class::<PyInMemoryAgentDispatch>()?;
     m.add_class::<PyInMemoryBlobStore>()?;
+    m.add_class::<PyInMemoryEventStream>()?;
     m.add_class::<PyInMemoryHookManager>()?;
     m.add_class::<PyInMemoryLLMProvider>()?;
+    m.add_class::<PyInMemoryRunStore>()?;
+    m.add_class::<PyInMemorySearchIndex>()?;
+    m.add_class::<PyInMemorySessionStore>()?;
+    m.add_class::<PyInMemorySkillStore>()?;
+    m.add_class::<PyInMemoryTodoStorage>()?;
     m.add_class::<PyInMemoryToolRegistry>()?;
     Ok(())
 }

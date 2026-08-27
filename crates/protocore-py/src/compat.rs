@@ -106,6 +106,30 @@ pub fn load_value<T: DeserializeOwned>(value: Value) -> Result<T, String> {
     serde_json::from_value(value).map_err(|e| e.to_string())
 }
 
+/// Hand a contract value back as the facade's own class.
+///
+/// The facade class is resolved at call time and validates the dump, so a
+/// caller reads back the native class rather than a mapping, whichever module
+/// the value came from.
+pub fn wrap_model<T: Serialize>(
+    py: Python<'_>,
+    module: &str,
+    class_name: &str,
+    value: &T,
+) -> PyResult<Py<PyAny>> {
+    let dumped = json_to_py(py, &dump_value(value)?)?;
+    Ok(py
+        .import(module)?
+        .getattr(class_name)?
+        .call_method1("model_validate", (dumped,))?
+        .unbind())
+}
+
+/// Read a contract value off whatever the caller passed.
+pub fn read_model<T: DeserializeOwned>(obj: &Bound<'_, PyAny>, title: &str) -> PyResult<T> {
+    load_value(py_to_value(obj)?).map_err(|e| pydantic_validation_error(obj.py(), title, &e))
+}
+
 pub fn register_submodule<'py>(
     parent: &Bound<'py, PyModule>,
     name: &str,

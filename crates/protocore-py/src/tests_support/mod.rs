@@ -5,6 +5,7 @@
 //! Bindings for the in-memory adapters.
 
 pub mod adapters;
+pub mod runtime;
 
 use pyo3::prelude::*;
 use pyo3::types::PyModule;
@@ -16,5 +17,6 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
         "protocore._native.tests_support",
     )?;
     adapters::register(&m)?;
+    runtime::register(&m)?;
     Ok(())
 }
