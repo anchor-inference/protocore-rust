@@ -55,6 +55,40 @@ macro_rules! frozen_py_model {
                 $crate::compat::dump_json(&self.inner)
             }
 
+            /// Two of these are equal when their content is, the way the
+            /// reference compares a frozen record rather than an address.
+            fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
+                let Ok(own) = other.cast::<Self>() else {
+                    return Ok(false);
+                };
+                Ok($crate::compat::dump_value(&self.inner)?
+                    == $crate::compat::dump_value(&own.get().inner)?)
+            }
+
+            /// Hash the same content the comparison reads, so a value used as
+            /// a key lands where an equal one does.
+            fn __hash__(&self) -> PyResult<u64> {
+                use std::hash::{DefaultHasher, Hash, Hasher};
+                let mut hasher = DefaultHasher::new();
+                $crate::compat::dump_json(&self.inner)?.hash(&mut hasher);
+                Ok(hasher.finish())
+            }
+
+            /// Hand back an independent record carrying the same content.
+            fn __copy__(&self, py: Python<'_>) -> PyResult<Py<Self>> {
+                Py::new(py, self.clone())
+            }
+
+            #[pyo3(signature = (memo=None))]
+            fn __deepcopy__(
+                &self,
+                py: Python<'_>,
+                memo: Option<Bound<'_, PyAny>>,
+            ) -> PyResult<Py<Self>> {
+                let _ = memo;
+                Py::new(py, self.clone())
+            }
+
             #[classmethod]
             fn model_validate(
                 cls: &Bound<'_, PyType>,

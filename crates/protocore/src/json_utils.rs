@@ -865,6 +865,161 @@ where
     }
 }
 
+// ---------------------------------------------------------------------------
+// writing a value back out
+// ---------------------------------------------------------------------------
+
+/// How a value is laid out on the way back to text.
+///
+/// The reference encoder takes these four as keyword arguments and every
+/// caller in the runtime picks a different combination, so they are stated
+/// together rather than baked into one function per combination. Two of them
+/// are load bearing wherever the result is compared or hashed: sorted keys
+/// make two processes that built the same content in different orders agree,
+/// and the ASCII escape decides whether a Cyrillic argument is bytes or
+/// `\uXXXX` escapes in the text that gets fingerprinted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DumpStyle {
+    pub sort_keys: bool,
+    pub ensure_ascii: bool,
+    pub item_separator: &'static str,
+    pub key_separator: &'static str,
+}
+
+impl Default for DumpStyle {
+    /// The reference default: spaced separators, ASCII escapes, source order.
+    fn default() -> Self {
+        Self {
+            sort_keys: false,
+            ensure_ascii: true,
+            item_separator: ", ",
+            key_separator: ": ",
+        }
+    }
+}
+
+impl DumpStyle {
+    /// No padding between items — the form a fingerprint is built from.
+    pub const fn compact() -> Self {
+        Self {
+            sort_keys: false,
+            ensure_ascii: true,
+            item_separator: ",",
+            key_separator: ":",
+        }
+    }
+
+    pub const fn sorted(mut self) -> Self {
+        self.sort_keys = true;
+        self
+    }
+
+    /// Leave non-ASCII as the characters it already is.
+    pub const fn utf8(mut self) -> Self {
+        self.ensure_ascii = false;
+        self
+    }
+}
+
+/// Render a number the way the reference renders it.
+///
+/// An integral float keeps its `.0`, a non-finite one is spelled out, and
+/// everything else takes the shortest form that reads back to the same value.
+fn write_number(out: &mut String, number: &serde_json::Number) {
+    if let Some(int) = number.as_i64() {
+        out.push_str(&int.to_string());
+        return;
+    }
+    if let Some(uint) = number.as_u64() {
+        out.push_str(&uint.to_string());
+        return;
+    }
+    let float = number.as_f64().unwrap_or(f64::NAN);
+    if float.is_nan() {
+        out.push_str("NaN");
+    } else if float.is_infinite() {
+        out.push_str(if float > 0.0 { "Infinity" } else { "-Infinity" });
+    } else if float == float.trunc() && float.abs() < 1e16 {
+        out.push_str(&format!("{float:.1}"));
+    } else {
+        out.push_str(&format!("{float}"));
+    }
+}
+
+/// Escape one string the way the reference escapes it.
+fn write_string(out: &mut String, text: &str, ensure_ascii: bool) {
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c if ensure_ascii && (c as u32) > 0x7e => {
+                let code = c as u32;
+                if code > 0xFFFF {
+                    // Outside the basic plane the reference writes the pair.
+                    let adjusted = code - 0x1_0000;
+                    let high = 0xD800 + (adjusted >> 10);
+                    let low = 0xDC00 + (adjusted & 0x3FF);
+                    out.push_str(&format!("\\u{high:04x}\\u{low:04x}"));
+                } else {
+                    out.push_str(&format!("\\u{code:04x}"));
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+fn write_value(out: &mut String, value: &Value, style: &DumpStyle) {
+    match value {
+        Value::Null => out.push_str("null"),
+        Value::Bool(true) => out.push_str("true"),
+        Value::Bool(false) => out.push_str("false"),
+        Value::Number(number) => write_number(out, number),
+        Value::String(text) => write_string(out, text, style.ensure_ascii),
+        Value::Array(items) => {
+            out.push('[');
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    out.push_str(style.item_separator);
+                }
+                write_value(out, item, style);
+            }
+            out.push(']');
+        }
+        Value::Object(map) => {
+            out.push('{');
+            let mut keys: Vec<&String> = map.keys().collect();
+            if style.sort_keys {
+                keys.sort();
+            }
+            for (index, key) in keys.into_iter().enumerate() {
+                if index > 0 {
+                    out.push_str(style.item_separator);
+                }
+                write_string(out, key, style.ensure_ascii);
+                out.push_str(style.key_separator);
+                write_value(out, &map[key], style);
+            }
+            out.push('}');
+        }
+    }
+}
+
+/// Encode a value as text, laid out by `style`.
+pub fn dumps(value: &Value, style: &DumpStyle) -> String {
+    let mut out = String::new();
+    write_value(&mut out, value, style);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -926,6 +1081,38 @@ mod tests {
         let done = parser.consume("}").unwrap().unwrap();
         assert_eq!(done["a"], 1);
         assert_eq!(done["b"], serde_json::json!([1, 2]));
+    }
+
+    #[test]
+    fn dumps_sorts_keys_and_escapes_non_ascii() {
+        let value = serde_json::json!({"b": 1, "a": "\u{43f}\u{440}\u{438}"});
+        let text = dumps(&value, &DumpStyle::compact().sorted());
+        assert_eq!(text, r#"{"a":"\u043f\u0440\u0438","b":1}"#);
+    }
+
+    #[test]
+    fn dumps_keeps_utf8_when_asked() {
+        let value = serde_json::json!({"a": "\u{43f}"});
+        let text = dumps(&value, &DumpStyle::compact().utf8());
+        assert_eq!(text, "{\"a\":\"\u{43f}\"}");
+    }
+
+    #[test]
+    fn dumps_uses_the_spaced_separators_by_default() {
+        let value = serde_json::json!({"a": [1, 2]});
+        assert_eq!(dumps(&value, &DumpStyle::default()), r#"{"a": [1, 2]}"#);
+    }
+
+    #[test]
+    fn dumps_writes_an_integral_float_with_its_point() {
+        let value = serde_json::json!({"a": 1.0_f64});
+        assert_eq!(dumps(&value, &DumpStyle::compact()), r#"{"a":1.0}"#);
+    }
+
+    #[test]
+    fn dumps_writes_a_surrogate_pair_outside_the_basic_plane() {
+        let value = Value::String("\u{1F600}".to_string());
+        assert_eq!(dumps(&value, &DumpStyle::compact()), r#""\ud83d\ude00""#);
     }
 
     #[test]

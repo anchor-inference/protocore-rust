@@ -902,6 +902,21 @@ impl PyMessage {
                 && self.inner.metadata == o.get().inner.metadata
         }).unwrap_or(false))
     }
+
+    /// Hand back an independent message carrying the same content.
+    ///
+    /// A message owns its blocks and its metadata outright — the metadata is
+    /// data, not a bag of live objects — so one copy is as deep as a copy of
+    /// it can be, and the shallow and deep forms are the same object graph.
+    fn __copy__(&self, py: Python<'_>) -> PyResult<Py<Self>> {
+        Py::new(py, self.clone())
+    }
+
+    #[pyo3(signature = (memo=None))]
+    fn __deepcopy__(&self, py: Python<'_>, memo: Option<Bound<'_, PyAny>>) -> PyResult<Py<Self>> {
+        let _ = memo;
+        Py::new(py, self.clone())
+    }
 }
 
 /// An LLM-emitted tool invocation.
