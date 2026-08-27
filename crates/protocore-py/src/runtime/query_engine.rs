@@ -22,12 +22,13 @@ use protocore::runtime::query_engine::{
 use protocore::runtime::usage::TokenUsage;
 
 use crate::compat::{
-    json_to_py, py_to_value, pydantic_validation_error, register_submodule,
+    dump_value, json_to_py, py_to_value, pydantic_validation_error, register_submodule,
 };
 use crate::contracts::runtime_constants::{snapshot_from_py, wrap_snapshot};
 use crate::contracts::tool_registry::{policy_from_py, wrap_policy};
 use crate::contracts::types::{
-    message_from_py, message_to_py, tool_precondition_from_py, wrap_tool_precondition,
+    message_from_py, message_to_py, message_to_py_with_metadata, tool_precondition_from_py,
+    wrap_tool_precondition,
 };
 use crate::contracts::verification::{
     candidate_bundle_from_py, delivery_from_py, evidence_record_from_py, lifecycle_from_py,
@@ -453,6 +454,30 @@ impl PyHistory {
         }
         Ok(out)
     }
+
+    /// One message from the transcript, whose metadata writes back into it.
+    ///
+    /// The conversation is held as one contiguous run of typed values, which is
+    /// what lets a turn walk it without the interpreter — so a message read out
+    /// of it is a fresh object each time and an edit through it would land
+    /// nowhere. The reference's transcript is a list of the very messages the
+    /// engine holds, and callers edit a turn's metadata in place through it: a
+    /// prior run's marker is stripped off every turn that way. The mapping
+    /// handed over here is a live view that writes each change back to the
+    /// position it came from, so that edit reaches the transcript.
+    fn message_at(
+        slf: &Bound<'_, Self>,
+        py: Python<'_>,
+        position: usize,
+        message: Message,
+    ) -> PyResult<Py<PyAny>> {
+        let plain = json_to_py(py, &dump_value(&message.metadata)?)?;
+        let live = py
+            .import("protocore.runtime.query_engine")?
+            .getattr("_LiveMetadata")?
+            .call1((plain, slf, position))?;
+        message_to_py_with_metadata(py, message, live.cast::<PyDict>()?.clone().unbind())
+    }
 }
 
 #[pymethods]
@@ -465,23 +490,37 @@ impl PyHistory {
         !self.held().history.is_empty()
     }
 
-    fn __getitem__(&self, py: Python<'_>, key: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    fn __getitem__(
+        slf: &Bound<'_, Self>,
+        py: Python<'_>,
+        key: Bound<'_, PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let own = slf.get();
         if let Ok(slice) = key.cast::<PySlice>() {
-            let held = self.held();
-            let indices = slice.indices(held.history.len() as isize)?;
+            let picked: Vec<(usize, Message)> = {
+                let held = own.held();
+                let indices = slice.indices(held.history.len() as isize)?;
+                let mut picked = Vec::new();
+                let mut position = indices.start;
+                for _ in 0..indices.slicelength {
+                    picked.push((position as usize, held.history[position as usize].clone()));
+                    position += indices.step;
+                }
+                picked
+            };
             let mut items: Vec<Py<PyAny>> = Vec::new();
-            let mut position = indices.start;
-            let step = indices.step;
-            for _ in 0..indices.slicelength {
-                items.push(message_to_py(py, held.history[position as usize].clone())?);
-                position += step;
+            for (position, message) in picked {
+                items.push(Self::message_at(slf, py, position, message)?);
             }
             return Ok(PyList::new(py, items)?.into_any().unbind());
         }
         let index: isize = key.extract()?;
-        let held = self.held();
-        let position = self.resolve(index, held.history.len(), false)?;
-        message_to_py(py, held.history[position].clone())
+        let (position, message) = {
+            let held = own.held();
+            let position = own.resolve(index, held.history.len(), false)?;
+            (position, held.history[position].clone())
+        };
+        Self::message_at(slf, py, position, message)
     }
 
     fn __setitem__(&self, key: Bound<'_, PyAny>, value: Bound<'_, PyAny>) -> PyResult<()> {
@@ -530,25 +569,41 @@ impl PyHistory {
         Ok(())
     }
 
-    fn __iter__(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let items: Vec<Py<PyAny>> = self
-            .held()
-            .history
-            .iter()
-            .map(|m| message_to_py(py, m.clone()))
-            .collect::<PyResult<_>>()?;
+    fn __iter__(slf: &Bound<'_, Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let picked: Vec<Message> = slf.get().held().history.clone();
+        let mut items: Vec<Py<PyAny>> = Vec::new();
+        for (position, message) in picked.into_iter().enumerate() {
+            items.push(Self::message_at(slf, py, position, message)?);
+        }
         Ok(PyList::new(py, items)?.into_any().call_method0("__iter__")?.unbind())
     }
 
-    fn __reversed__(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let items: Vec<Py<PyAny>> = self
-            .held()
-            .history
-            .iter()
-            .rev()
-            .map(|m| message_to_py(py, m.clone()))
-            .collect::<PyResult<_>>()?;
+    fn __reversed__(slf: &Bound<'_, Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let picked: Vec<Message> = slf.get().held().history.clone();
+        let mut items: Vec<Py<PyAny>> = Vec::new();
+        for (position, message) in picked.into_iter().enumerate().rev() {
+            items.push(Self::message_at(slf, py, position, message)?);
+        }
         Ok(PyList::new(py, items)?.into_any().call_method0("__iter__")?.unbind())
+    }
+
+    /// Write a live metadata view back onto the message it came from.
+    ///
+    /// Called by that view whenever it is changed. A position that no longer
+    /// names a message — the transcript was rewritten while the view was held —
+    /// is a write with nowhere to go, and is dropped rather than moved onto
+    /// whatever now sits at that index.
+    fn _write_metadata(&self, position: usize, mapping: Bound<'_, PyAny>) -> PyResult<()> {
+        let value = py_to_value(&mapping)?;
+        let mut held = self.held();
+        let Some(message) = held.history.get_mut(position) else {
+            return Ok(());
+        };
+        message.metadata = match value {
+            Value::Object(map) => map.into_iter().collect(),
+            _ => Default::default(),
+        };
+        Ok(())
     }
 
     fn __contains__(&self, value: Bound<'_, PyAny>) -> PyResult<bool> {
@@ -1042,32 +1097,62 @@ impl PyQueryEngine {
 
 #[pymethods]
 impl PyQueryEngine {
+    /// Build an engine over its collaborators.
+    ///
+    /// Every one of them is stated as optional so that an engine can be built
+    /// without any. The reference is a plain class: constructing one takes no
+    /// arguments and its initialiser is what asks for the collaborators, so a
+    /// caller may ask for an uninitialised engine and put state on it by hand —
+    /// which is what a caller does to exercise one of the lists an engine keeps
+    /// without standing up a provider, a registry and a store to reach it.
+    ///
+    /// Such an engine carries the state a fresh engine carries and a
+    /// placeholder configuration; asking it to run a turn reaches for a
+    /// provider that is not there.
     #[new]
     #[pyo3(signature = (
         *,
-        config,
-        llm_provider,
-        tool_registry,
-        event_stream,
-        hook_manager,
-        skill_store,
-        blob_store,
+        config=None,
+        llm_provider=None,
+        tool_registry=None,
+        event_stream=None,
+        hook_manager=None,
+        skill_store=None,
+        blob_store=None,
         compaction_provider=None,
         provider_chain=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
-        config: Py<PyQueryEngineConfig>,
-        llm_provider: Py<PyAny>,
-        tool_registry: Py<PyAny>,
-        event_stream: Py<PyAny>,
-        hook_manager: Py<PyAny>,
-        skill_store: Py<PyAny>,
-        blob_store: Py<PyAny>,
+        config: Option<Py<PyQueryEngineConfig>>,
+        llm_provider: Option<Py<PyAny>>,
+        tool_registry: Option<Py<PyAny>>,
+        event_stream: Option<Py<PyAny>>,
+        hook_manager: Option<Py<PyAny>>,
+        skill_store: Option<Py<PyAny>>,
+        blob_store: Option<Py<PyAny>>,
         compaction_provider: Option<Py<PyAny>>,
         provider_chain: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
+        let config = match config {
+            Some(config) => config,
+            None => Py::new(
+                py,
+                PyQueryEngineConfig {
+                    inner: QueryEngineConfigData::default(),
+                    cache_observer: py.None(),
+                    pre_terminal_self_verify_trigger: py.None(),
+                    pre_dispatch_terminal_verify_trigger: py.None(),
+                },
+            )?,
+        };
+        let llm_provider = llm_provider.unwrap_or_else(|| py.None());
+        let tool_registry = tool_registry.unwrap_or_else(|| py.None());
+        let event_stream = event_stream.unwrap_or_else(|| py.None());
+        let hook_manager = hook_manager.unwrap_or_else(|| py.None());
+        let skill_store = skill_store.unwrap_or_else(|| py.None());
+        let blob_store = blob_store.unwrap_or_else(|| py.None());
         let data = config.bind(py).get().data().clone();
         let state = EngineState::new(&data).map_err(PyValueError::new_err)?;
         let shared = Arc::new(Mutex::new(state));

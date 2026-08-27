@@ -3754,6 +3754,26 @@ pub(crate) fn message_to_py(py: Python<'_>, message: Message) -> PyResult<Py<PyA
 }
 
 /// Build the holder, with the metadata as a mapping the caller can edit.
+/// Hand a message back carrying a metadata mapping the caller supplied.
+///
+/// The mapping IS the message's metadata rather than a copy of it, so a caller
+/// that hands over a live view gets a message whose metadata edits reach
+/// wherever that view writes.
+pub(crate) fn message_to_py_with_metadata(
+    py: Python<'_>,
+    message: Message,
+    metadata: Py<PyDict>,
+) -> PyResult<Py<PyAny>> {
+    Ok(Py::new(
+        py,
+        PyMessage {
+            metadata,
+            inner: message,
+        },
+    )?
+    .into_any())
+}
+
 fn message_holder(py: Python<'_>, message: Message) -> PyResult<PyMessage> {
     let held = json_to_py(py, &dump_value(&message.metadata)?)?;
     Ok(PyMessage {

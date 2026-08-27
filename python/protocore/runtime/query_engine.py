@@ -62,6 +62,68 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from protocore.runtime.events import TurnEvent
 
 
+class _LiveMetadata(dict):
+    """A turn's metadata, read out of the transcript and writing back into it.
+
+    The conversation is held natively as one contiguous run of typed values,
+    which is what lets a turn walk it without the interpreter. A message read
+    out of it is therefore a fresh object, and an edit through that object
+    would land nowhere.
+
+    The reference's transcript is a list of the very messages the engine holds,
+    and callers edit a turn's metadata in place through it — stripping a prior
+    run's marker off every turn is exactly that. So the mapping handed back is
+    this one: an ordinary dictionary in every reading, and every change to it
+    written straight back to the position it was read from.
+    """
+
+    __slots__ = ("_history", "_position")
+
+    def __init__(self, mapping: dict, history: object, position: int) -> None:
+        super().__init__(mapping)
+        self._history = history
+        self._position = position
+
+    def _write_back(self) -> None:
+        self._history._write_metadata(self._position, dict(self))
+
+    def __setitem__(self, key: object, value: object) -> None:
+        super().__setitem__(key, value)
+        self._write_back()
+
+    def __delitem__(self, key: object) -> None:
+        super().__delitem__(key)
+        self._write_back()
+
+    def __ior__(self, other: object) -> "_LiveMetadata":
+        super().__ior__(other)  # type: ignore[misc]
+        self._write_back()
+        return self
+
+    def pop(self, *args: object) -> object:
+        removed = super().pop(*args)  # type: ignore[arg-type]
+        self._write_back()
+        return removed
+
+    def popitem(self) -> tuple:
+        removed = super().popitem()
+        self._write_back()
+        return removed
+
+    def clear(self) -> None:
+        super().clear()
+        self._write_back()
+
+    def update(self, *args: object, **kwargs: object) -> None:
+        super().update(*args, **kwargs)  # type: ignore[arg-type]
+        self._write_back()
+
+    def setdefault(self, key: object, default: object = None) -> object:
+        held = super().setdefault(key, default)  # type: ignore[arg-type]
+        self._write_back()
+        return held
+
+
 async def _persist_snapshot(engine: QueryEngine) -> None:
     """Write the snapshot through the engine's event stream.
 

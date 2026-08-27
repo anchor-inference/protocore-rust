@@ -2097,17 +2097,32 @@ pub(crate) struct PyToolDispatcher {
 
 #[pymethods]
 impl PyToolDispatcher {
+    /// Build a dispatcher over a registry and a permission gate.
+    ///
+    /// Both are stated as optional so that a subclass may be built without
+    /// them. The reference is a plain class: its construction takes no
+    /// arguments and its initialiser is what asks for the two, so a subclass
+    /// that writes its own initialiser and never calls up is constructed
+    /// perfectly happily — and the reference's own recording double does
+    /// exactly that, because a registry and a gate are precisely what such a
+    /// double has no use for. A dispatcher that has neither refuses when it is
+    /// asked to dispatch, which is the moment it would need them.
     #[new]
-    #[pyo3(signature = (*, registry, permission_gate, hook_manager=None, tool_error_counter=None))]
+    #[pyo3(signature = (*, registry=None, permission_gate=None, hook_manager=None, tool_error_counter=None))]
     fn new(
-        registry: Bound<'_, PyAny>,
-        permission_gate: Bound<'_, PyAny>,
+        py: Python<'_>,
+        registry: Option<Bound<'_, PyAny>>,
+        permission_gate: Option<Bound<'_, PyAny>>,
         hook_manager: Option<Bound<'_, PyAny>>,
         tool_error_counter: Option<Bound<'_, PyAny>>,
     ) -> Self {
         Self {
-            registry: registry.unbind(),
-            gate: permission_gate.unbind(),
+            registry: registry
+                .map(Bound::unbind)
+                .unwrap_or_else(|| py.None()),
+            gate: permission_gate
+                .map(Bound::unbind)
+                .unwrap_or_else(|| py.None()),
             hooks: hook_manager
                 .filter(|hooks| !hooks.is_none())
                 .map(Bound::unbind),
@@ -2312,6 +2327,19 @@ impl PyToolDispatcher {
         preapproved_tool_call_id: Option<String>,
         admit_evidence: Option<Bound<'_, PyAny>>,
     ) -> PyResult<Py<NativeAsyncGenerator>> {
+        // The two a dispatch cannot proceed without. A dispatcher built
+        // without them is refused HERE, where it would need them, rather than
+        // at construction — where the reference does not refuse either.
+        if self.registry.bind(py).is_none() {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "ToolDispatcher was built without a registry",
+            ));
+        }
+        if self.gate.bind(py).is_none() {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "ToolDispatcher was built without a permission gate",
+            ));
+        }
         let shared = coroutine::shared();
         let run = DispatchRun {
             shared: shared.clone(),
