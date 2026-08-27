@@ -4,7 +4,7 @@
 """LLM contracts — native models, Python Protocol + errors."""
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from enum import StrEnum
 from typing import Any, Protocol, runtime_checkable
 
@@ -84,7 +84,13 @@ class ILLMProvider(Protocol):
 
 @runtime_checkable
 class IProviderChain(Protocol):
-    def remaining(self) -> int: ...
+    def current(self) -> ILLMProvider: ...
+
+    def current_model_name(self) -> str: ...
+
+    async def advance(self, *, reason: str) -> bool: ...
+
+    def attempted(self) -> Sequence[tuple[str, str]]: ...
 
 
 __all__ = [

@@ -8,7 +8,6 @@ use pyo3::exceptions::{PyBaseException, PyException, PyStopIteration, PyTypeErro
 use pyo3::prelude::*;
 use pyo3::types::{PyModule, PyTuple};
 
-use protocore::events::Subscriptions;
 
 /// Read an event name off whatever the caller passed; the facade's members
 /// are strings, so anything that reads as one is accepted.
@@ -97,6 +96,7 @@ enum Resume {
 
 struct FanoutState {
     name: String,
+    key: Py<PyAny>,
     payload: Py<PyAny>,
     bus: Py<PyEventBus>,
     handlers: Option<Vec<Py<PyAny>>>,
@@ -122,14 +122,23 @@ impl EventFanout {
         if state.handlers.is_some() {
             return;
         }
-        let bus = state.bus.get();
-        let subs = bus.subs.lock().expect("subscription table");
-        state.handlers = Some(
-            subs.handlers(&state.name)
-                .iter()
-                .map(|h| h.clone_ref(py))
-                .collect(),
-        );
+        let read = || -> PyResult<Vec<Py<PyAny>>> {
+            let mut out = Vec::new();
+            let registered = state
+                .bus
+                .get()
+                .subs
+                .bind(py)
+                .call_method1("get", (state.key.bind(py),))?;
+            if registered.is_none() {
+                return Ok(out);
+            }
+            for handler in registered.try_iter()? {
+                out.push(handler?.unbind());
+            }
+            Ok(out)
+        };
+        state.handlers = Some(read().unwrap_or_default());
     }
 
     fn drive(&self, py: Python<'_>, resume: Resume) -> PyResult<Option<Py<PyAny>>> {
@@ -291,25 +300,56 @@ impl EventFanout {
 /// Cross-pod fan-out is not this class; that is `IEventStream`.
 #[pyclass(frozen, subclass, name = "EventBus", module = "protocore.events")]
 pub(crate) struct PyEventBus {
-    subs: Mutex<Subscriptions<Py<PyAny>>>,
+    /// The subscription table, as the mapping the reference keeps it in.
+    ///
+    /// Name to the handlers registered for it, defaulting an unseen name to an
+    /// empty list. A caller reads it to see who is listening and seeds it to
+    /// wire a bus up in one step, so this is that mapping rather than a
+    /// reading of it: a handler appended here is called by the next publish.
+    subs: Py<PyAny>,
+    /// The lock the reference holds while it copies the subscriber list.
+    ///
+    /// The copy is what the lock is for: the handlers run after it is released,
+    /// so one slow subscriber never blocks a second publisher. Held here for a
+    /// caller that wants to make several changes to the table look like one.
+    lock: Py<PyAny>,
 }
 
 #[pymethods]
 impl PyEventBus {
     #[new]
-    fn new() -> Self {
-        Self {
-            subs: Mutex::new(Subscriptions::new()),
-        }
+    fn new(py: Python<'_>) -> PyResult<Self> {
+        let collections = py.import("collections")?;
+        let list = py.get_type::<pyo3::types::PyList>();
+        Ok(Self {
+            subs: collections
+                .getattr("defaultdict")?
+                .call1((list,))?
+                .unbind(),
+            lock: py.import("asyncio")?.call_method0("Lock")?.unbind(),
+        })
+    }
+
+    /// The subscription table itself, event name to its handlers.
+    #[getter]
+    #[pyo3(name = "_subs")]
+    fn subscriptions(&self, py: Python<'_>) -> Py<PyAny> {
+        self.subs.clone_ref(py)
+    }
+
+    /// The lock the subscriber list is copied under.
+    #[getter]
+    #[pyo3(name = "_lock")]
+    fn lock(&self, py: Python<'_>) -> Py<PyAny> {
+        self.lock.clone_ref(py)
     }
 
     /// Register a handler. Synchronous, so it is safe before the loop starts.
-    fn subscribe(&self, name: Bound<'_, PyAny>, handler: Py<PyAny>) -> PyResult<()> {
-        let name = event_name(&name)?;
+    fn subscribe(&self, py: Python<'_>, name: Bound<'_, PyAny>, handler: Py<PyAny>) -> PyResult<()> {
         self.subs
-            .lock()
-            .expect("subscription table")
-            .subscribe(&name, handler);
+            .bind(py)
+            .get_item(&name)?
+            .call_method1("append", (handler,))?;
         Ok(())
     }
 
@@ -320,31 +360,12 @@ impl PyEventBus {
         name: Bound<'_, PyAny>,
         handler: Py<PyAny>,
     ) -> PyResult<bool> {
-        let name = event_name(&name)?;
-        let target = handler.bind(py);
-        let mut comparison: PyResult<()> = Ok(());
-        let removed = self
-            .subs
-            .lock()
-            .expect("subscription table")
-            .unsubscribe(&name, |registered| {
-                if comparison.is_err() {
-                    return false;
-                }
-                let registered = registered.bind(py);
-                if registered.is(target) {
-                    return true;
-                }
-                match registered.eq(target) {
-                    Ok(equal) => equal,
-                    Err(err) => {
-                        comparison = Err(err);
-                        false
-                    }
-                }
-            });
-        comparison?;
-        Ok(removed)
+        let registered = self.subs.bind(py).get_item(&name)?;
+        match registered.call_method1("remove", (handler,)) {
+            Ok(_) => Ok(true),
+            Err(err) if err.is_instance_of::<pyo3::exceptions::PyValueError>(py) => Ok(false),
+            Err(err) => Err(err),
+        }
     }
 
     /// Fan out to every registered handler; a handler's error is isolated.
@@ -354,12 +375,14 @@ impl PyEventBus {
         name: Bound<'_, PyAny>,
         payload: Py<PyAny>,
     ) -> PyResult<Py<EventFanout>> {
+        let key = name.clone().unbind();
         let name = event_name(&name)?;
         Py::new(
             py,
             EventFanout {
                 state: Mutex::new(FanoutState {
                     name,
+                    key,
                     payload,
                     bus: slf,
                     handlers: None,
@@ -372,13 +395,15 @@ impl PyEventBus {
     }
 
     /// Return the number of subscribers for an event name.
-    fn subscriber_count(&self, name: Bound<'_, PyAny>) -> PyResult<usize> {
-        let name = event_name(&name)?;
-        Ok(self
-            .subs
-            .lock()
-            .expect("subscription table")
-            .subscriber_count(&name))
+    ///
+    /// Asked of the table rather than taken from it, so a name nobody has
+    /// subscribed to answers nothing rather than being added to it.
+    fn subscriber_count(&self, py: Python<'_>, name: Bound<'_, PyAny>) -> PyResult<usize> {
+        let registered = self.subs.bind(py).call_method1("get", (name,))?;
+        if registered.is_none() {
+            return Ok(0);
+        }
+        registered.len()
     }
 }
 

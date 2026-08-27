@@ -589,7 +589,7 @@ impl PartialJSONParser {
         Ok(self.cleanup_dangling_tokens(&repaired))
     }
 
-    fn cleanup_dangling_tokens(&self, candidate: &str) -> String {
+    pub fn cleanup_dangling_tokens(&self, candidate: &str) -> String {
         let mut cleaned = candidate.to_string();
         let mut previous = String::new();
         while previous != cleaned {
@@ -615,11 +615,11 @@ impl Default for PartialJSONParser {
 #[derive(Debug, Clone)]
 pub struct StreamingJSONParser {
     pub max_depth: usize,
-    buffer: String,
-    depth: i32,
-    in_string: bool,
-    escape: bool,
-    started: bool,
+    pub buffer: String,
+    pub depth: i32,
+    pub in_string: bool,
+    pub escape: bool,
+    pub started: bool,
 }
 
 impl StreamingJSONParser {
@@ -655,7 +655,7 @@ impl StreamingJSONParser {
         Ok(None)
     }
 
-    fn consume_char(
+    pub fn consume_char(
         &mut self,
         char: char,
     ) -> Result<Option<Value>, JSONNestingDepthExceeded> {
@@ -723,8 +723,8 @@ impl Default for StreamingJSONParser {
 pub struct RobustStreamingJSONParser {
     pub streaming: StreamingJSONParser,
     pub partial: PartialJSONParser,
-    last_partial_fingerprint: Option<String>,
-    last_complete: Option<Value>,
+    pub last_partial_fingerprint: Option<String>,
+    pub last_complete: Option<Value>,
 }
 
 impl RobustStreamingJSONParser {

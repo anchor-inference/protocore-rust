@@ -7,7 +7,7 @@ use std::time::Instant;
 use indexmap::IndexMap;
 use pyo3::exceptions::{PyException, PyTimeoutError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyFrozenSet, PyList, PyModule, PySet, PyTuple};
+use pyo3::types::{PyDict, PyFrozenSet, PyList, PyModule, PySet, PyTuple, PyType};
 use serde_json::Value;
 
 use protocore::constants::MAX_DATA_NESTING_DEPTH;
@@ -33,7 +33,7 @@ use protocore::contracts::types::{
 };
 
 use crate::compat::{facade_member, json_to_py, py_to_value, register_submodule};
-use crate::coroutine::{self, NativeAsyncGenerator, Shared, await_py, emit};
+use crate::coroutine::{self, NativeAsyncGenerator, NativeCoroutine, Settled, Shared, await_py, emit, shared};
 use crate::runtime::events::envelope::turn_event_to_py;
 use crate::runtime::tool_preconditions::arguments_from_py;
 
@@ -2130,6 +2130,224 @@ impl PyToolDispatcher {
                 .filter(|counter| !counter.is_none())
                 .map(Bound::unbind),
         }
+    }
+
+    /// The catalogue this dispatcher resolves a call's tool against.
+    #[getter]
+    #[pyo3(name = "_registry")]
+    fn registry(&self, py: Python<'_>) -> Py<PyAny> {
+        self.registry.clone_ref(py)
+    }
+
+    /// The permission gate every call is put through before it runs.
+    #[getter]
+    #[pyo3(name = "_gate")]
+    fn gate(&self, py: Python<'_>) -> Py<PyAny> {
+        self.gate.clone_ref(py)
+    }
+
+    /// The hook manager, when the installation wired one.
+    #[getter]
+    #[pyo3(name = "_hooks")]
+    fn hooks(&self, py: Python<'_>) -> Py<PyAny> {
+        match self.hooks.as_ref() {
+            Some(hooks) => hooks.clone_ref(py),
+            None => py.None(),
+        }
+    }
+
+    /// The counter a tool error is recorded against, when there is one.
+    #[getter]
+    #[pyo3(name = "_tool_error_counter")]
+    fn tool_error_counter(&self, py: Python<'_>) -> Py<PyAny> {
+        match self.counter.as_ref() {
+            Some(counter) => counter.clone_ref(py),
+            None => py.None(),
+        }
+    }
+
+    /// Count one tool error against the run, best effort.
+    ///
+    /// The error is attributed to the root run rather than to the per-subagent
+    /// one: a subagent's identifier is internal and names no durable row, so
+    /// counting against it would both lose the count and raise on a column
+    /// that expects the root's identifier. Telemetry must never turn into a
+    /// tool error of its own, so a counter that fails is logged and not
+    /// raised; a cancellation is not an ordinary failure and travels.
+    #[pyo3(name = "_record_tool_error")]
+    fn record_tool_error_py(&self, py: Python<'_>, ctx: Py<PyAny>) -> PyResult<Py<PyAny>> {
+        let Some(counter) = self.counter.as_ref().map(|counter| counter.clone_ref(py)) else {
+            return Ok(Settled::value(py, py.None())?.into_any());
+        };
+        let shared = shared();
+        let driven_shared = shared.clone();
+        let driven = async move {
+            let started = Python::attach(|py| -> PyResult<Py<PyAny>> {
+                let target = error_attribution_run_id(py, &ctx);
+                Ok(counter
+                    .bind(py)
+                    .call_method1("increment_tool_errors_count", (target, 1))?
+                    .unbind())
+            });
+            let outcome = match started {
+                Ok(awaitable) => await_py(&driven_shared, awaitable).await,
+                Err(err) => Err(err),
+            };
+            if let Err(err) = outcome {
+                Python::attach(|py| -> PyResult<()> {
+                    if !err.is_instance_of::<PyException>(py) {
+                        return Err(err);
+                    }
+                    let target = error_attribution_run_id(py, &ctx);
+                    warn(
+                        py,
+                        &format!(
+                            "tool_error_counter increment failed run_id={target}: {}",
+                            err.value(py)
+                        ),
+                    );
+                    Ok(())
+                })?;
+            }
+            Python::attach(|py| Ok(py.None()))
+        };
+        Ok(NativeCoroutine::spawn(py, shared, driven)?.into_any())
+    }
+
+    /// Emit the one terminal error envelope a failed call produces.
+    ///
+    /// The call's own start and stop were emitted upstream and are not
+    /// synthesised here. The run's error count is raised before the envelope
+    /// is yielded, so a classifier that reads the count while the stream is
+    /// still open already sees this failure.
+    #[pyo3(name = "_emit_failure")]
+    #[pyo3(signature = (tool_call, ctx, kind, message))]
+    fn emit_failure_py(
+        slf: Bound<'_, Self>,
+        tool_call: Py<PyAny>,
+        ctx: Py<PyAny>,
+        kind: Bound<'_, PyAny>,
+        message: String,
+    ) -> PyResult<Py<PyAny>> {
+        let py = slf.py();
+        let kind = error_kind_from_py(&kind)?.unwrap_or(DispatchErrorKind::Execution);
+        let dispatcher: Py<Self> = slf.unbind();
+        let shared = shared();
+        let driven_shared = shared.clone();
+        let driven = async move {
+            let recording = Python::attach(|py| {
+                dispatcher
+                    .bind(py)
+                    .call_method1("_record_tool_error", (ctx.bind(py),))
+                    .map(Bound::unbind)
+            })?;
+            await_py(&driven_shared, recording).await?;
+            let event = Python::attach(|py| -> PyResult<Py<PyAny>> {
+                let mut error = IndexMap::new();
+                error.insert("kind".to_string(), Value::from(kind.as_str()));
+                error.insert("message".to_string(), Value::from(message.as_str()));
+                let mut payload = IndexMap::new();
+                payload.insert(
+                    "tool_call_id".to_string(),
+                    Value::from(
+                        tool_call
+                            .bind(py)
+                            .getattr("id")
+                            .and_then(|value| value.extract::<String>())
+                            .unwrap_or_default(),
+                    ),
+                );
+                payload.insert("success".to_string(), Value::Bool(false));
+                payload.insert(
+                    "error".to_string(),
+                    Value::Object(error.into_iter().collect()),
+                );
+                payload.insert(
+                    "content_blocks".to_string(),
+                    serde_json::json!([{"type": "text", "text": message}]),
+                );
+                let run_id = ctx
+                    .bind(py)
+                    .getattr("run_id")
+                    .and_then(|value| value.extract::<String>())
+                    .unwrap_or_default();
+                turn_event(py, EventType::ToolResult, &run_id, payload)
+            })?;
+            emit(&driven_shared, event).await?;
+            Ok(())
+        };
+        Ok(NativeAsyncGenerator::spawn(py, shared, driven)?.into_any())
+    }
+
+    /// Advance the wrong-shape streak, and say when it has become terminal.
+    ///
+    /// A model can spend minutes retrying one call with the wrong argument
+    /// shape; the coercing validators absorb the common spellings and this is
+    /// the net under the rest. The streak is keyed on the tool, so moving to a
+    /// different tool restarts it at one while still reporting the same
+    /// failure, and any error of another kind breaks it. Nothing is returned
+    /// while the streak is under the cap.
+    #[classmethod]
+    #[pyo3(name = "_track_string_type_streak")]
+    #[pyo3(signature = (ctx, helpers, tool_name, kind, message, *, emit_diagnostics=true))]
+    fn track_string_type_streak(
+        cls: &Bound<'_, PyType>,
+        ctx: Py<PyAny>,
+        helpers: Bound<'_, PyAny>,
+        tool_name: &str,
+        kind: Bound<'_, PyAny>,
+        message: &str,
+        emit_diagnostics: bool,
+    ) -> PyResult<Py<PyAny>> {
+        let py = cls.py();
+        let _ = kind;
+        let Ok(helpers) = helpers.cast::<PyDict>() else {
+            return Ok(py.None());
+        };
+        if !dispatch::is_string_type_error(message) {
+            // An error of any other kind breaks the streak. A successful call
+            // clears it too, but that is the reset path and not this one.
+            let _ = helpers.del_item(STRING_TYPE_STREAK_STATE_KEY);
+            return Ok(py.None());
+        }
+        let prior = read_streaks(helpers).string_type.unwrap_or_default();
+        let count = if prior.tool_name.as_deref() == Some(tool_name) {
+            prior.count + 1
+        } else {
+            1
+        };
+        let cell = PyDict::new(py);
+        cell.set_item("tool_name", tool_name)?;
+        cell.set_item("count", count)?;
+        helpers.set_item(STRING_TYPE_STREAK_STATE_KEY, cell)?;
+        let cap = cap_config(py, &ctx).string_type_terminal_cap;
+        if count < cap {
+            return Ok(py.None());
+        }
+        if emit_diagnostics {
+            let run_id = ctx
+                .bind(py)
+                .getattr("run_id")
+                .and_then(|value| value.extract::<String>())
+                .unwrap_or_default();
+            warn(
+                py,
+                &format!(
+                    "DIAG tool_dispatch.string_type_terminal_cap \
+run={run_id} tool={tool_name} count={count} cap={cap}"
+                ),
+            );
+        }
+        let wrapped = dispatch::string_type_terminal_message(tool_name, count, message);
+        Ok(PyTuple::new(
+            py,
+            [
+                intern_error_kind(py, DispatchErrorKind::ConsecutiveErrorCap)?,
+                wrapped.into_pyobject(py)?.into_any().unbind(),
+            ],
+        )?
+        .into_any()
+        .unbind())
     }
 
     /// Whether the message carries an argument-shape validation error.

@@ -2,7 +2,6 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyModule, PyTuple};
 
@@ -10,15 +9,12 @@ use protocore::runtime::loop_state::{self, LoopState, TERMINAL_STATES};
 
 const FACADE: &str = "protocore.runtime.loop_state";
 
-pyo3::create_exception!(
-    loop_state,
-    InvalidStateTransitionError,
-    PyValueError,
-    "Raised when a transition not in the legal table is attempted."
-);
-
 /// Build the error, carrying the offending pair the caller handed us so a
 /// reader of `from_state` / `to_state` sees exactly what it passed.
+///
+/// The class is the facade's, because its constructor takes the pair and
+/// builds the message from it; a caller that raises one itself gets the same
+/// message this does.
 fn invalid_transition(
     py: Python<'_>,
     from_state: &Bound<'_, PyAny>,
@@ -27,13 +23,22 @@ fn invalid_transition(
     to_value: &str,
 ) -> PyErr {
     let build = || -> PyResult<PyErr> {
-        let message = format!("invalid LoopState transition: {from_value} \u{2192} {to_value}");
-        let instance = py
-            .get_type::<InvalidStateTransitionError>()
-            .call1((message,))?;
-        instance.setattr("from_state", from_state)?;
-        instance.setattr("to_state", to_state)?;
-        Ok(PyErr::from_value(instance))
+        let cls = py.import(FACADE)?.getattr("InvalidStateTransitionError")?;
+        match cls.call1((from_state, to_state)) {
+            Ok(instance) => Ok(PyErr::from_value(instance)),
+            // A phase that is not one of the facade's members has no value to
+            // read, and the pair still has to reach the caller, so the message
+            // is written from what was read off it and the pair attached.
+            Err(_) => {
+                let message =
+                    format!("invalid LoopState transition: {from_value} \u{2192} {to_value}");
+                let instance = cls.call_method1("__new__", (&cls,))?;
+                instance.setattr("args", (message,))?;
+                instance.setattr("from_state", from_state)?;
+                instance.setattr("to_state", to_state)?;
+                Ok(PyErr::from_value(instance))
+            }
+        }
     };
     build().unwrap_or_else(|err| err)
 }
@@ -116,9 +121,6 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
         "loop_state",
         "protocore._native.runtime.loop_state",
     )?;
-    let exception = m.py().get_type::<InvalidStateTransitionError>();
-    exception.setattr("__module__", FACADE)?;
-    m.add("InvalidStateTransitionError", exception)?;
     m.add_function(wrap_pyfunction!(assert_transition_py, &m)?)?;
     m.add_function(wrap_pyfunction!(is_terminal_py, &m)?)?;
     m.add_function(wrap_pyfunction!(terminal_state_values, &m)?)?;

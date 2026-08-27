@@ -148,6 +148,31 @@ impl PyTextBlock {
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
     }
+
+    /// Leave ``visibility`` out of the dump when it is the default.
+    ///
+    /// The blocks with something to say about where they belong are the rare
+    /// ones; every ordinary text block ever written carries ``PUBLIC``, which
+    /// is what a reader assumes when the key is absent. This block's own dump
+    /// already leaves it out natively — stated here as the same rule over
+    /// whatever mapping the handler produced, so a caller that wraps its own
+    /// serialisation around a block gets the same omission.
+    #[pyo3(name = "_omit_default_visibility")]
+    fn omit_default_visibility(
+        slf: PyRef<'_, Self>,
+        handler: &Bound<'_, PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let py = slf.py();
+        let data = handler.call1((slf,))?;
+        let public = intern_vis(py, BlockVisibility::Public)?;
+        if let Ok(mapping) = data.cast::<PyDict>()
+            && let Some(current) = mapping.get_item("visibility")?
+            && current.eq(public.bind(py))?
+        {
+            mapping.del_item("visibility")?;
+        }
+        Ok(data.unbind())
+    }
 }
 
 fn extract_visibility(v: &Bound<'_, PyAny>) -> PyResult<BlockVisibility> {

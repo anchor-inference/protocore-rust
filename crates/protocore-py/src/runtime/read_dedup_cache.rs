@@ -490,6 +490,28 @@ impl PyReadDedupCache {
         dropped
     }
 
+    /// Remove one key from the store and both indexes; the caller holds the
+    /// lock.
+    ///
+    /// The reverse index says which value-set holds the key, so exactly one is
+    /// touched rather than all of them, and an index entry whose set has
+    /// emptied is pruned — otherwise the secondary index would accumulate
+    /// empty sets for the life of the process.
+    #[pyo3(name = "_pop_unlocked")]
+    fn pop_unlocked(&self, py: Python<'_>, key: &str) -> PyResult<()> {
+        self.pop_locked(py, key)
+    }
+
+    /// Drop the oldest tenth of the entries; the caller holds the lock.
+    ///
+    /// A tenth at a time rather than one at a time, so the cost of eviction is
+    /// amortised over the writes that follow it instead of being paid on every
+    /// write once the cache is full.
+    #[pyo3(name = "_evict_oldest_unlocked")]
+    fn evict_oldest_unlocked(&self, py: Python<'_>) -> PyResult<()> {
+        self.evict_oldest_locked(py)
+    }
+
     fn clear(&self, py: Python<'_>) -> PyResult<()> {
         self.acquire(py)?;
         let cleared = (|| -> PyResult<()> {

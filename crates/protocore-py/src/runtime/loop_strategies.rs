@@ -23,7 +23,7 @@ use protocore::runtime::query as loop_decisions;
 use crate::compat::{json_to_py, py_to_value, read_model, register_submodule};
 use crate::contracts::types::message_to_py;
 use crate::runtime::context::compaction::messages_from_py;
-use crate::coroutine::{NativeAsyncGenerator, Shared, emit, shared};
+use crate::coroutine::{NativeAsyncGenerator, NativeCoroutine, Shared, emit, shared};
 use crate::runtime::query::{
     aiter_of, as_provider_deltas, cfg, event, iter_with_idle_watchdog, next_item, rc_of,
     rc_snapshot, run_id_of, turn_id_of, usage_int,
@@ -502,6 +502,69 @@ impl DeepStrategy {
             _ => Map::new(),
         };
         Ok(strategies::plan_turn_reasoning(&captured, &read))
+    }
+
+    /// Run the forced plan call and hand back the arguments it decided.
+    ///
+    /// The one tool the model may call is the plan, and its enumeration of
+    /// next tools is the live surface, so a plan can only name something the
+    /// turn could actually dispatch. A provider that refuses the strict shape
+    /// is answered by the prompted fallback rather than by degrading the turn;
+    /// anything else unreadable gives nothing, and the shared loop still acts.
+    #[pyo3(name = "_fetch_plan")]
+    fn fetch_plan_py(
+        &self,
+        py: Python<'_>,
+        engine: Bound<'_, PyAny>,
+        context: Bound<'_, PyAny>,
+        surface_names: Vec<String>,
+    ) -> PyResult<Py<NativeCoroutine>> {
+        let held = engine.unbind();
+        let context = context.unbind();
+        let shared = shared();
+        let driven_shared = shared.clone();
+        let driven = async move {
+            let plan = fetch_plan(&driven_shared, &held, &context, &surface_names).await?;
+            Ok(Python::attach(|py| plan.unwrap_or_else(|| py.None())))
+        };
+        NativeCoroutine::spawn(py, shared, driven)
+    }
+
+    /// Ask for the same plan object as prompted JSON, for a provider that
+    /// refused the forced tool.
+    ///
+    /// The rungs are tried most-constrained first and the first one the
+    /// provider accepts wins. The model's own reasoning is deliberately not
+    /// requested: this path ships only what every provider accepts, and
+    /// anything emitted anyway is stripped before the parse.
+    #[pyo3(name = "_fetch_plan_fallback")]
+    #[pyo3(signature = (engine, full_messages, surface_names, include_summary, *, max_tokens))]
+    fn fetch_plan_fallback_py(
+        &self,
+        py: Python<'_>,
+        engine: Bound<'_, PyAny>,
+        full_messages: Bound<'_, PyAny>,
+        surface_names: Vec<String>,
+        include_summary: bool,
+        max_tokens: i64,
+    ) -> PyResult<Py<NativeCoroutine>> {
+        let held = engine.unbind();
+        let outbound = full_messages.unbind();
+        let shared = shared();
+        let driven_shared = shared.clone();
+        let driven = async move {
+            let plan = fetch_plan_fallback(
+                &driven_shared,
+                &held,
+                &outbound,
+                &surface_names,
+                include_summary,
+                max_tokens,
+            )
+            .await?;
+            Ok(Python::attach(|py| plan.unwrap_or_else(|| py.None())))
+        };
+        NativeCoroutine::spawn(py, shared, driven)
     }
 
     fn prepare_turn(

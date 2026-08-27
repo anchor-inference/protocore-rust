@@ -32,6 +32,39 @@ use crate::contracts::types::{
     SkillManifest, StopReason, SubagentDef, SubagentResult, SubagentTask, Todo,
 };
 
+/// Read, write and drop one entry of an adapter's own table.
+///
+/// The reference keeps each of these tables as a plain dictionary a test may
+/// reach into and seed directly, rather than as state sealed behind the
+/// adapter's methods. These are what the binding layer reaches through so a
+/// caller can do the same: what is written here is what the adapter next
+/// answers with.
+macro_rules! table_access {
+    ($owner:ty, $field:ident, $value:ty, $entries:ident, $put:ident, $drop:ident, $guard:literal) => {
+        impl $owner {
+            /// Every entry, in the order they were first written.
+            pub fn $entries(&self) -> Vec<((String, String), $value)> {
+                self.$field
+                    .lock()
+                    .expect($guard)
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect()
+            }
+
+            /// Write one entry, replacing whatever was at that key.
+            pub fn $put(&self, key: (String, String), value: $value) {
+                self.$field.lock().expect($guard).insert(key, value);
+            }
+
+            /// Remove one entry; reports whether there was one.
+            pub fn $drop(&self, key: &(String, String)) -> bool {
+                self.$field.lock().expect($guard).shift_remove(key).is_some()
+            }
+        }
+    };
+}
+
 /// The separators the reference implementation's JSON encoder writes by
 /// default, so a scripted tool call carries the same argument bytes here.
 struct DefaultSeparators;
@@ -1009,7 +1042,7 @@ impl InMemorySkillStore {
             .unwrap_or(true)
     }
 
-    fn subset_entries(
+    pub fn subset_entries(
         &self,
         tenant_id: &str,
         names: &[String],
@@ -1628,5 +1661,106 @@ impl ITodoStorage for InMemoryTodoStorage {
             .expect("todo storage")
             .insert((tenant_id.to_string(), session_id.to_string()), todos);
         Ok(())
+    }
+}
+
+table_access!(
+    InMemoryBlobStore, store, (Vec<u8>, BlobMetadata),
+    store_entries, store_put, store_drop, "blob store"
+);
+table_access!(
+    InMemorySearchIndex, docs, IndexDoc,
+    docs_entries, docs_put, docs_drop, "search index"
+);
+table_access!(
+    InMemorySkillStore, store, (SkillManifest, String),
+    store_entries, store_put, store_drop, "skill store"
+);
+table_access!(
+    InMemorySkillStore, files, IndexMap<String, Vec<u8>>,
+    files_entries, files_put, files_drop, "skill files"
+);
+table_access!(
+    InMemorySkillStore, enabled, bool,
+    enabled_entries, enabled_put, enabled_drop, "skill enabled flags"
+);
+table_access!(
+    InMemoryAgentDispatch, defs, SubagentDef,
+    defs_entries, defs_put, defs_drop, "agent dispatch"
+);
+table_access!(
+    InMemorySessionStore, sessions, Session,
+    sessions_entries, sessions_put, sessions_drop, "session store"
+);
+table_access!(
+    InMemorySessionStore, messages, Vec<Message>,
+    messages_entries, messages_put, messages_drop, "session messages"
+);
+table_access!(
+    InMemoryRunStore, runs, Run,
+    runs_entries, runs_put, runs_drop, "run store"
+);
+table_access!(
+    InMemoryEventStream, streams, Vec<Event>,
+    streams_entries, streams_put, streams_drop, "event streams"
+);
+table_access!(
+    InMemoryTodoStorage, store, Vec<Todo>,
+    store_entries, store_put, store_drop, "todo storage"
+);
+
+impl InMemoryAgentDispatch {
+    /// The result the next dispatch will hand back, when one is scripted.
+    pub fn next_result(&self) -> Option<SubagentResult> {
+        self.next_result.lock().expect("agent dispatch").clone()
+    }
+
+    /// Script the result the next dispatch hands back, or clear it.
+    pub fn set_next_result(&self, result: Option<SubagentResult>) {
+        *self.next_result.lock().expect("agent dispatch") = result;
+    }
+}
+
+impl InMemoryLLMProvider {
+    /// The responses still queued, in the order they will be handed out.
+    pub fn queued_responses(&self) -> Vec<LLMResponse> {
+        self.state.lock().expect("provider state").queue.iter().cloned().collect()
+    }
+
+    /// Replace the queue with the responses given.
+    pub fn set_queued_responses(&self, responses: Vec<LLMResponse>) {
+        self.state.lock().expect("provider state").queue = responses.into();
+    }
+
+    /// The marker that says the endless default tool-use stream is armed.
+    ///
+    /// The reference keeps a one-event list here rather than the stream
+    /// itself, because each call's stream carries its own identifier and is
+    /// built when the call arrives; the list is read for whether it is empty
+    /// and never for what is in it.
+    pub fn default_tool_call_stream(&self) -> Option<Vec<LLMStreamEvent>> {
+        let state = self.state.lock().expect("provider state");
+        state.default_tool_call.as_ref()?;
+        Some(vec![stream_event("message_start", vec![])])
+    }
+
+    /// Arm or disarm the endless default tool-use stream.
+    ///
+    /// Disarming drops the declaration, so the next call falls through to the
+    /// queued responses. Arming with nothing declared arms an unnamed one,
+    /// which is what setting the marker on its own means.
+    pub fn arm_default_tool_call(&self, armed: bool) {
+        let mut state = self.state.lock().expect("provider state");
+        if !armed {
+            state.default_tool_call = None;
+            return;
+        }
+        if state.default_tool_call.is_none() {
+            state.default_tool_call = Some(DefaultToolCall {
+                tool_name: String::new(),
+                tool_input: Value::Object(Default::default()),
+                tool_call_id_prefix: String::new(),
+            });
+        }
     }
 }

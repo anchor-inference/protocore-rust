@@ -69,6 +69,37 @@ impl PySubagentTreeBudget {
         }
     }
 
+    /// Take one tree slot, waiting while the tree is at its cap.
+    ///
+    /// Under the unlimited sentinel there is no counter to wait on and this
+    /// returns at once.
+    #[pyo3(name = "_acquire_slot")]
+    fn acquire_slot(slf: Bound<'_, Self>) -> PyResult<Py<PyAny>> {
+        let py = slf.py();
+        let Some(semaphore) = slf.get().slot().map(|s| s.clone_ref(py)) else {
+            return Ok(Settled::value(py, py.None())?.into_any());
+        };
+        let shared = shared();
+        let driven_shared = shared.clone();
+        let driven = async move {
+            let awaitable = Python::attach(|py| {
+                semaphore.bind(py).call_method0("acquire").map(Bound::unbind)
+            })?;
+            await_py(&driven_shared, awaitable).await?;
+            Python::attach(|py| Ok(py.None()))
+        };
+        Ok(NativeCoroutine::spawn(py, shared, driven)?.into_any())
+    }
+
+    /// Give one tree slot back, so a waiting descendant can take it.
+    #[pyo3(name = "_release_slot")]
+    fn release_slot(&self, py: Python<'_>) -> PyResult<()> {
+        if let Some(semaphore) = self.slot() {
+            semaphore.bind(py).call_method0("release")?;
+        }
+        Ok(())
+    }
+
     /// Take one tree slot and hand back the owning child's permit.
     ///
     /// Blocks until a slot frees while the tree is at the cap; under the
@@ -184,6 +215,16 @@ impl PySubagentTreePermit {
             Python::attach(|py| Ok(py.None()))
         };
         Ok(NativeCoroutine::spawn(py, shared, driven)?.into_any())
+    }
+
+    /// Give the slot back when this permit holds one, and not twice.
+    ///
+    /// Both the release before a join and the final release go through here,
+    /// which is what makes each of them idempotent: one permit returns at most
+    /// one slot to the budget however many times it is asked to.
+    #[pyo3(name = "_release_if_held")]
+    fn release_if_held(&self, py: Python<'_>) -> PyResult<()> {
+        self.hand_back(py)
     }
 
     /// Final release once the owning child run has completed.

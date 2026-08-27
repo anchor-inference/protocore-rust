@@ -2,32 +2,129 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use std::sync::Mutex;
-
-use indexmap::IndexMap;
 use pyo3::prelude::*;
-use pyo3::types::{PyList, PyModule};
+use pyo3::types::{PyDict, PyList, PyModule};
 
 use protocore::contracts::tool_registry::ToolVisibilityPolicy;
 use protocore::runtime::tool_registry::{
-    ToolView, compute_effective_surface, filter_by_whitelist, list_all, list_for_tenant, search,
+    ToolView, compute_effective_surface, filter_by_whitelist, floored_visible_tools, list_all,
+    list_for_tenant, search,
 };
 
 use crate::compat::register_submodule;
 use crate::contracts::tool_registry::policy_from_py;
 
-/// The registry keeps the host's own tool objects, so what a lookup hands back
-/// is the object that was registered rather than a copy of it.
-pub(crate) type Catalogue = IndexMap<String, Py<PyAny>>;
-
-/// A copy of the catalogue taken under the lock.
+/// The catalogue a registry decides from, held the way the reference holds it.
 ///
-/// Every attribute a tool answers is read off this copy with the lock already
-/// released. A tool's `definition` is a property the host wrote: it may reach
-/// back into the registry, and it may release the interpreter to do I/O. Either
-/// one, under a lock that does not recurse, is a deadlock — so the lock covers
-/// the map and nothing else, which is what the reference implementation does
-/// with its own.
+/// The reference keeps a plain dictionary of name to tool, and a caller that
+/// has already resolved a tool writes it straight in rather than going back
+/// through registration. So this is that dictionary and not a copy of it:
+/// every read the registry makes goes through it, and a write from outside is
+/// seen by the next read. The tools in it are the host's own objects, so what
+/// a lookup hands back is the object that was put there.
+///
+/// The re-entrant lock beside it is the reference's own, for the same reason:
+/// the catalogue is written from a background task and read from the per-turn
+/// generator, and a caller that wants both to see one consistent change holds
+/// the same lock the registry holds.
+pub(crate) struct Catalogue {
+    tools: Py<PyDict>,
+    lock: Option<Py<PyAny>>,
+}
+
+impl Catalogue {
+    /// A catalogue with the re-entrant lock the registry guards it with.
+    pub(crate) fn locked(py: Python<'_>) -> PyResult<Self> {
+        Ok(Self {
+            tools: PyDict::new(py).unbind(),
+            lock: Some(py.import("threading")?.call_method0("RLock")?.unbind()),
+        })
+    }
+
+    /// A catalogue with no lock, for a double that is never shared.
+    pub(crate) fn plain(py: Python<'_>) -> Self {
+        Self {
+            tools: PyDict::new(py).unbind(),
+            lock: None,
+        }
+    }
+
+    /// The mapping itself, for a caller that reaches into it.
+    pub(crate) fn tools(&self, py: Python<'_>) -> Py<PyDict> {
+        self.tools.clone_ref(py)
+    }
+
+    /// The lock the registry guards the mapping with.
+    pub(crate) fn lock(&self, py: Python<'_>) -> Option<Py<PyAny>> {
+        self.lock.as_ref().map(|lock| lock.clone_ref(py))
+    }
+
+    /// Run one step with the lock held, the way `with self._lock:` does.
+    fn holding<T>(
+        &self,
+        py: Python<'_>,
+        step: impl FnOnce(&Bound<'_, PyDict>) -> PyResult<T>,
+    ) -> PyResult<T> {
+        let Some(lock) = self.lock.as_ref() else {
+            return step(self.tools.bind(py));
+        };
+        let lock = lock.bind(py);
+        lock.call_method0("acquire")?;
+        let outcome = step(self.tools.bind(py));
+        lock.call_method0("release")?;
+        outcome
+    }
+
+    /// A copy of the catalogue, taken under the lock and used without it.
+    ///
+    /// Every attribute a tool answers is read off this copy with the lock
+    /// already released. A tool's `definition` is a property the host wrote:
+    /// it may reach back into the registry, and it may release the interpreter
+    /// to do I/O. Either one, under a lock that a second holder is waiting on,
+    /// is a stall — so the lock covers the map and nothing else, which is what
+    /// the reference does with its own.
+    pub(crate) fn snapshot(&self, py: Python<'_>) -> PyResult<Snapshot> {
+        self.holding(py, |tools| {
+            let mut out = Snapshot::with_capacity(tools.len());
+            for (key, value) in tools.iter() {
+                let Ok(name) = key.extract::<String>() else {
+                    continue;
+                };
+                out.push((name, value.unbind()));
+            }
+            Ok(out)
+        })
+    }
+
+    pub(crate) fn insert(&self, py: Python<'_>, name: &str, tool: Bound<'_, PyAny>) -> PyResult<()> {
+        self.holding(py, |tools| tools.set_item(name, tool))
+    }
+
+    pub(crate) fn remove(&self, py: Python<'_>, name: &str) -> PyResult<()> {
+        self.holding(py, |tools| {
+            if tools.contains(name)? {
+                tools.del_item(name)?;
+            }
+            Ok(())
+        })
+    }
+
+    pub(crate) fn get(&self, py: Python<'_>, name: &str) -> PyResult<Option<Py<PyAny>>> {
+        self.holding(py, |tools| {
+            Ok(tools.get_item(name)?.map(|tool| tool.unbind()))
+        })
+    }
+
+    pub(crate) fn len(&self, py: Python<'_>) -> PyResult<usize> {
+        self.holding(py, |tools| Ok(tools.len()))
+    }
+
+    pub(crate) fn contains(&self, py: Python<'_>, name: &str) -> PyResult<bool> {
+        self.holding(py, |tools| tools.contains(name))
+    }
+}
+
+/// The catalogue's contents as a list, read once and used without the lock.
 pub(crate) type Snapshot = Vec<(String, Py<PyAny>)>;
 
 /// Read the optional multilingual retrieval hint off a tool.
@@ -119,66 +216,69 @@ pub(crate) fn string_sequence(obj: Option<&Bound<'_, PyAny>>) -> PyResult<Option
 /// is listed in.
 #[pyclass(frozen, subclass, name = "ToolRegistry", module = "protocore.runtime.tool_registry")]
 pub(crate) struct PyToolRegistry {
-    tools: Mutex<Catalogue>,
-}
-
-impl PyToolRegistry {
-    /// A copy of the catalogue, taken under the lock and used without it.
-    fn snapshot(&self, py: Python<'_>) -> Snapshot {
-        self.tools
-            .lock()
-            .expect("tool catalogue")
-            .iter()
-            .map(|(name, tool)| (name.clone(), tool.clone_ref(py)))
-            .collect()
-    }
+    tools: Catalogue,
 }
 
 #[pymethods]
 impl PyToolRegistry {
     #[new]
     #[pyo3(signature = (tools=None))]
-    fn new(tools: Option<Bound<'_, PyAny>>) -> PyResult<Self> {
+    fn new(py: Python<'_>, tools: Option<Bound<'_, PyAny>>) -> PyResult<Self> {
         let registry = Self {
-            tools: Mutex::new(IndexMap::new()),
+            tools: Catalogue::locked(py)?,
         };
         if let Some(tools) = tools {
             if !tools.is_none() {
                 for tool in tools.try_iter()? {
-                    registry.register(tool?)?;
+                    registry.register(py, tool?)?;
                 }
             }
         }
         Ok(registry)
     }
 
+    /// The catalogue itself, name to tool.
+    ///
+    /// This is the mapping the registry decides from, not a reading of it: a
+    /// caller that has already resolved a tool writes it in here and the very
+    /// next lookup finds it, which is how the reference is used.
+    #[getter]
+    #[pyo3(name = "_tools")]
+    fn tools_map(&self, py: Python<'_>) -> Py<PyDict> {
+        self.tools.tools(py)
+    }
+
+    /// The re-entrant lock the catalogue is guarded by.
+    ///
+    /// The catalogue is written from a background task and read from the
+    /// per-turn generator. A caller that needs several of its own reads and
+    /// writes to see one consistent catalogue holds this, the same object the
+    /// registry holds while it reads.
+    #[getter]
+    #[pyo3(name = "_lock")]
+    fn lock(&self, py: Python<'_>) -> Option<Py<PyAny>> {
+        self.tools.lock(py)
+    }
+
     /// Register a tool; idempotent on its name.
-    fn register(&self, tool: Bound<'_, PyAny>) -> PyResult<()> {
+    fn register(&self, py: Python<'_>, tool: Bound<'_, PyAny>) -> PyResult<()> {
         let name = tool_name(&tool)?;
-        self.tools
-            .lock()
-            .expect("tool catalogue")
-            .insert(name, tool.unbind());
-        Ok(())
+        self.tools.insert(py, &name, tool)
     }
 
     /// Remove a tool by name; absent is not an error.
-    fn unregister(&self, name: &str) {
-        self.tools.lock().expect("tool catalogue").shift_remove(name);
+    fn unregister(&self, py: Python<'_>, name: &str) -> PyResult<()> {
+        self.tools.remove(py, name)
     }
 
     /// The registered tool, or `None`.
-    fn get(&self, py: Python<'_>, name: &str) -> Option<Py<PyAny>> {
-        self.tools
-            .lock()
-            .expect("tool catalogue")
-            .get(name)
-            .map(|tool| tool.clone_ref(py))
+    fn get(&self, py: Python<'_>, name: &str) -> PyResult<Option<Py<PyAny>>> {
+        self.tools.get(py, name)
     }
 
     /// Every registered tool, by name.
     fn list_all(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let tools = self.snapshot(py);
+        let tools = self.tools.snapshot(py)?;
         let selection = list_all(&name_views(&tools));
         selected(py, &tools, selection)
     }
@@ -195,7 +295,7 @@ impl PyToolRegistry {
     ) -> PyResult<Py<PyAny>> {
         let _ = tenant_id;
         let policy = policy_from_py(&policy)?;
-        let tools = self.snapshot(py);
+        let tools = self.tools.snapshot(py)?;
         let selection = list_for_tenant(&name_views(&tools), &policy);
         selected(py, &tools, selection)
     }
@@ -203,7 +303,7 @@ impl PyToolRegistry {
     /// Resolve a flat name list against the catalogue, dropping the unknown.
     fn filter_by_whitelist(&self, py: Python<'_>, names: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         let names = string_sequence(Some(&names))?.unwrap_or_default();
-        let tools = self.snapshot(py);
+        let tools = self.tools.snapshot(py)?;
         let selection = filter_by_whitelist(&name_views(&tools), &names);
         selected(py, &tools, selection)
     }
@@ -226,7 +326,7 @@ impl PyToolRegistry {
             Some(obj) if obj.is_none() => None,
             Some(obj) => Some(policy_from_py(&obj)?),
         };
-        let tools = self.snapshot(py);
+        let tools = self.tools.snapshot(py)?;
         let selection = search(
             &views(py, &tools)?,
             query,
@@ -249,7 +349,7 @@ impl PyToolRegistry {
     ) -> PyResult<Py<PyAny>> {
         let _ = tenant_id;
         let policy = policy_from_py(&policy)?;
-        let tools = self.snapshot(py);
+        let tools = self.tools.snapshot(py)?;
         let selection = compute_effective_surface(&views(py, &tools)?, &policy, &query, top_k);
         let mut definitions: Vec<Py<PyAny>> = Vec::with_capacity(selection.len());
         for index in selection {
@@ -261,18 +361,37 @@ impl PyToolRegistry {
         Ok(PyList::new(py, definitions)?.into_any().unbind())
     }
 
-    fn __len__(&self) -> usize {
-        self.tools.lock().expect("tool catalogue").len()
+    /// The policy-visible tools with the pinned floor re-admitted.
+    ///
+    /// A tenant whitelist that omits a forced-pinned tool would otherwise take
+    /// the core surface floor away from that tenant, which is the collapse the
+    /// floor exists to prevent; a tool the model has just pinned would be
+    /// dispatch-callable and yet absent from the next turn's schema. So both
+    /// are put back, and `blocked` still wins — an operator can hard-deny a
+    /// tool against the floor.
+    #[pyo3(name = "_floored_visible_tools")]
+    fn floored_visible(
+        &self,
+        py: Python<'_>,
+        tenant_id: &str,
+        policy: Bound<'_, PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let _ = tenant_id;
+        let policy = policy_from_py(&policy)?;
+        let tools = self.tools.snapshot(py)?;
+        let selection = floored_visible_tools(&name_views(&tools), &policy);
+        selected(py, &tools, selection)
     }
 
-    fn __contains__(&self, name: Bound<'_, PyAny>) -> bool {
+    fn __len__(&self, py: Python<'_>) -> PyResult<usize> {
+        self.tools.len(py)
+    }
+
+    fn __contains__(&self, py: Python<'_>, name: Bound<'_, PyAny>) -> PyResult<bool> {
         let Ok(name) = name.extract::<String>() else {
-            return false;
+            return Ok(false);
         };
-        self.tools
-            .lock()
-            .expect("tool catalogue")
-            .contains_key(&name)
+        self.tools.contains(py, &name)
     }
 }
 

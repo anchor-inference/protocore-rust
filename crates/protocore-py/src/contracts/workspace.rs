@@ -847,6 +847,31 @@ impl PyWorkspaceUnit {
             .map(|o| self.inner == o.get().inner)
             .unwrap_or(false))
     }
+
+    /// Render a body as the base64 string JSON carries it as.
+    ///
+    /// A unit documents a binary body as supported, and decoding one as UTF-8
+    /// to put it in a JSON string fails on exactly the bytes that are not
+    /// text. So the body is encoded, behind the prefix the decode side is
+    /// anchored on, and a manifest-only unit with no body stays empty. The
+    /// unit's own JSON dump already writes it this way; this is the same
+    /// rendering under the name the reference gives it.
+    #[pyo3(name = "_serialize_content")]
+    fn serialize_content(
+        &self,
+        py: Python<'_>,
+        value: &Bound<'_, PyAny>,
+        _info: &Bound<'_, PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        if value.is_none() {
+            return Ok(py.None());
+        }
+        let body: Vec<u8> = value.extract()?;
+        Ok(encode_content_json(&body)
+            .into_pyobject(py)?
+            .into_any()
+            .unbind())
+    }
 }
 
 fn apply_unit_update(

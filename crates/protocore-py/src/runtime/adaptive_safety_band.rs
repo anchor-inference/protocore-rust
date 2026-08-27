@@ -285,6 +285,27 @@ impl PyAdaptiveSafetyBand {
         Ok(self.locked()?.max_band())
     }
 
+    /// Hold a band inside its configured floor and ceiling.
+    ///
+    /// Every value the band arrives at goes through this, so neither an
+    /// observation nor a provider's refusal can drive it outside what the
+    /// installation declared.
+    #[pyo3(name = "_clamp")]
+    fn clamp(&self, value: i64) -> PyResult<i64> {
+        Ok(self.locked()?.clamp(value))
+    }
+
+    /// The band the observations so far argue for.
+    ///
+    /// The 95th percentile of what has been seen rather than the average, so
+    /// the band tracks the worst under-count and not the typical one, and the
+    /// move towards it is smoothed so a single odd call cannot swing it. With
+    /// nothing observed the current band stands.
+    #[pyo3(name = "_compute_target")]
+    fn compute_target(&self) -> PyResult<i64> {
+        Ok(self.locked()?.compute_target())
+    }
+
     #[getter]
     fn safety_overhead(&self) -> PyResult<i64> {
         Ok(self.locked()?.safety_overhead())

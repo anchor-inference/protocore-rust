@@ -2,15 +2,11 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use std::sync::Mutex;
-
 use pyo3::prelude::*;
-use pyo3::types::{PyModule, PyTuple};
-
-use protocore::runtime::events::memory::InMemoryTurnEventBuffer;
+use pyo3::types::{PyList, PyModule, PyTuple};
 
 use crate::compat::register_submodule;
-use crate::runtime::events::envelope::{turn_event_from_py, turn_event_to_py};
+use crate::runtime::events::envelope::turn_event_from_py;
 
 /// Capture every yielded turn event for later assertions.
 #[pyclass(
@@ -20,44 +16,59 @@ use crate::runtime::events::envelope::{turn_event_from_py, turn_event_to_py};
     module = "protocore.runtime.events.memory"
 )]
 pub(crate) struct PyInMemoryTurnEventBuffer {
-    inner: Mutex<InMemoryTurnEventBuffer>,
+    /// What has been captured, as the list the reference captures into.
+    ///
+    /// A test reads it, and seeds it to stand a run part-way through, so this
+    /// is that list rather than a reading of it. Each entry is the very event
+    /// that was appended, so an assertion about identity holds.
+    events: Py<PyList>,
 }
 
 #[pymethods]
 impl PyInMemoryTurnEventBuffer {
     #[new]
-    fn new() -> Self {
+    fn new(py: Python<'_>) -> Self {
         Self {
-            inner: Mutex::new(InMemoryTurnEventBuffer::new()),
+            events: PyList::empty(py).unbind(),
         }
     }
 
-    fn append(&self, event: Bound<'_, PyAny>) -> PyResult<()> {
-        let event = turn_event_from_py(&event)?;
-        self.inner.lock().expect("event buffer").append(event);
-        Ok(())
+    /// The captured events themselves.
+    #[getter]
+    #[pyo3(name = "_events")]
+    fn captured(&self, py: Python<'_>) -> Py<PyList> {
+        self.events.clone_ref(py)
+    }
+
+    /// Capture one event.
+    ///
+    /// It is read as a turn event before it is kept, so something that is not
+    /// one is refused here rather than at the assertion that later walks the
+    /// buffer; what is kept is the object that was handed over.
+    fn append(&self, py: Python<'_>, event: Bound<'_, PyAny>) -> PyResult<()> {
+        turn_event_from_py(&event)?;
+        self.events.bind(py).append(event)
     }
 
     #[getter]
     fn events(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let captured: Vec<Py<PyAny>> = self
-            .inner
-            .lock()
-            .expect("event buffer")
-            .events()
-            .iter()
-            .map(|e| turn_event_to_py(py, e.clone()))
-            .collect::<PyResult<_>>()?;
-        Ok(PyTuple::new(py, captured)?.into_any().unbind())
+        Ok(PyTuple::new(py, self.events.bind(py).iter())?
+            .into_any()
+            .unbind())
     }
 
     /// The ordered event values, for an ergonomic assertion.
-    fn types(&self) -> Vec<String> {
-        self.inner.lock().expect("event buffer").types()
+    fn types(&self, py: Python<'_>) -> PyResult<Vec<String>> {
+        let mut out = Vec::new();
+        for event in self.events.bind(py).iter() {
+            out.push(event.getattr("type")?.getattr("value")?.extract()?);
+        }
+        Ok(out)
     }
 
-    fn clear(&self) {
-        self.inner.lock().expect("event buffer").clear();
+    fn clear(&self, py: Python<'_>) -> PyResult<()> {
+        self.events.bind(py).call_method0("clear")?;
+        Ok(())
     }
 }
 

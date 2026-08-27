@@ -501,6 +501,20 @@ macro_rules! vmodel {
 vmodel!(PyRequirementsManifest, "RequirementsManifest", RequirementsManifest, {
     revision: [json],
     requirements: [frozenjson],
+}, extra {
+    /// Hand the requirements out as an ordinary mutable object.
+    ///
+    /// The field is held frozen so nothing can edit a manifest through the
+    /// value it was validated from; a dump has to hand back something a
+    /// consumer can write to, which is what thawing produces.
+    #[pyo3(name = "_serialize_requirements")]
+    fn serialize_requirements(
+        &self,
+        py: Python<'_>,
+        value: &Bound<'_, PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        thaw_json_py(py, value)
+    }
 });
 
 vmodel!(PyArtifactDeclaration, "ArtifactDeclaration", ArtifactDeclaration, {
@@ -541,6 +555,20 @@ vmodel!(PyEvidenceRecord, "EvidenceRecord", EvidenceRecord, {
     digest: [json],
     observed_at: [dt],
     metadata: [frozenjson],
+}, extra {
+    /// Hand the metadata out as an ordinary mutable object.
+    ///
+    /// The field is held frozen so a record cannot be edited through the
+    /// value it was validated from; a dump has to hand back something a
+    /// consumer can write to, which is what thawing produces.
+    #[pyo3(name = "_serialize_metadata")]
+    fn serialize_metadata(
+        &self,
+        py: Python<'_>,
+        value: &Bound<'_, PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        thaw_json_py(py, value)
+    }
 });
 
 vmodel!(PyEvidenceProducerBinding, "EvidenceProducerBinding", EvidenceProducerBinding, {

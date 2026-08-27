@@ -30,12 +30,158 @@ use protocore::tests_support::adapters::{
 };
 
 use crate::compat::{load_value, py_to_value, read_model, register_submodule, wrap_model};
+use crate::tests_support::tables::{AdapterSequence, AdapterTable, Missing};
 use crate::contracts::tool_registry::policy_from_py;
 use crate::runtime::tool_registry::{Catalogue, Snapshot, selected, string_sequence, tool_name};
 use protocore::runtime::tool_dispatch::slice_end;
 use crate::contracts::llm::{request_from_py, request_to_py, response_to_py, stream_event_to_py};
 use crate::contracts::types::wrap_blob_metadata;
 use crate::coroutine::{Settled, SettledStream};
+
+/// The `(tenant, id)` pair every adapter table is keyed on.
+fn table_key(key: &Bound<'_, PyAny>) -> PyResult<(String, String)> {
+    key.extract()
+}
+
+/// The same pair, as the tuple a caller reads back.
+fn table_key_py(py: Python<'_>, key: &(String, String)) -> PyResult<Py<PyAny>> {
+    Ok(PyTuple::new(py, [key.0.as_str(), key.1.as_str()])?
+        .into_any()
+        .unbind())
+}
+
+/// A table whose entries are one model each.
+///
+/// The reference keeps these as plain dictionaries and a test seeds one
+/// directly, so what is handed back reads and writes the adapter's own table
+/// rather than a copy of it.
+macro_rules! model_table {
+    (
+        $builder:ident, $owner:ty, $entries:ident, $put:ident, $drop:ident,
+        $module:expr, $class:expr, $value:ty, $label:expr
+    ) => {
+        fn $builder(py: Python<'_>, owner: Py<$owner>) -> PyResult<Py<AdapterTable>> {
+            let reading = owner.clone_ref(py);
+            let writing = owner.clone_ref(py);
+            let removing = owner;
+            AdapterTable::new(
+                py,
+                $label,
+                Box::new(move |py| {
+                    let mut out = Vec::new();
+                    for (key, value) in reading.bind(py).get().inner.$entries() {
+                        out.push((
+                            table_key_py(py, &key)?,
+                            wrap_model(py, $module, $class, &value)?,
+                        ));
+                    }
+                    Ok(out)
+                }),
+                Box::new(move |py, key, value| {
+                    let parsed: $value = read_model(value, $class)?;
+                    writing.bind(py).get().inner.$put(table_key(key)?, parsed);
+                    let _ = py;
+                    Ok(())
+                }),
+                Box::new(move |py, key| {
+                    Ok(removing.bind(py).get().inner.$drop(&table_key(key)?))
+                }),
+                None,
+            )
+        }
+    };
+}
+
+/// A table whose entries are one list of models each.
+///
+/// The list handed back writes its whole entry when it changes, so appending
+/// to what the table answered is seen by the adapter — which is how the
+/// reference's own lists are used. `$defaulted` says whether a key with no
+/// entry reads as an empty list, the way the reference's defaulting mapping
+/// does, or is an error, the way its plain one does.
+macro_rules! sequence_table {
+    (
+        $builder:ident, $owner:ty, $entries:ident, $put:ident, $drop:ident,
+        $module:expr, $class:expr, $value:ty, $label:expr, $defaulted:expr
+    ) => {
+        fn $builder(py: Python<'_>, owner: Py<$owner>) -> PyResult<Py<AdapterTable>> {
+            fn one(
+                py: Python<'_>,
+                owner: Py<$owner>,
+                key: (String, String),
+            ) -> PyResult<Py<PyAny>> {
+                let reading = owner.clone_ref(py);
+                let read_key = key.clone();
+                let writing = owner;
+                Ok(AdapterSequence::new(
+                    py,
+                    $label,
+                    Box::new(move |py| {
+                        let mut out = Vec::new();
+                        for (held, values) in reading.bind(py).get().inner.$entries() {
+                            if held != read_key {
+                                continue;
+                            }
+                            for value in values {
+                                out.push(wrap_model(py, $module, $class, &value)?);
+                            }
+                        }
+                        Ok(out)
+                    }),
+                    Box::new(move |py, held| {
+                        let mut parsed: Vec<$value> = Vec::new();
+                        for value in held.iter() {
+                            parsed.push(read_model(&value, $class)?);
+                        }
+                        writing.bind(py).get().inner.$put(key.clone(), parsed);
+                        let _ = py;
+                        Ok(())
+                    }),
+                )?
+                .into_any())
+            }
+
+            let reading = owner.clone_ref(py);
+            let writing = owner.clone_ref(py);
+            let removing = owner.clone_ref(py);
+            let defaulting = owner;
+            let missing: Option<Missing> = if $defaulted {
+                Some(Box::new(move |py, key| {
+                    one(py, defaulting.clone_ref(py), table_key(key)?)
+                }))
+            } else {
+                None
+            };
+            AdapterTable::new(
+                py,
+                $label,
+                Box::new(move |py| {
+                    let mut out = Vec::new();
+                    for (key, _) in reading.bind(py).get().inner.$entries() {
+                        out.push((
+                            table_key_py(py, &key)?,
+                            one(py, reading.clone_ref(py), key)?,
+                        ));
+                    }
+                    Ok(out)
+                }),
+                Box::new(move |py, key, value| {
+                    let mut parsed: Vec<$value> = Vec::new();
+                    for entry in value.try_iter()? {
+                        parsed.push(read_model(&entry?, $class)?);
+                    }
+                    writing.bind(py).get().inner.$put(table_key(key)?, parsed);
+                    let _ = py;
+                    Ok(())
+                }),
+                Box::new(move |py, key| {
+                    Ok(removing.bind(py).get().inner.$drop(&table_key(key)?))
+                }),
+                missing,
+            )
+        }
+    };
+}
 
 fn stop_reason_from_py(obj: Option<Bound<'_, PyAny>>) -> PyResult<StopReason> {
     let Some(obj) = obj else {
@@ -62,6 +208,11 @@ fn stop_reason_from_py(obj: Option<Bound<'_, PyAny>>) -> PyResult<StopReason> {
 )]
 pub(crate) struct PyInMemoryBlobStore {
     inner: InMemoryBlobStore,
+    /// The lock the reference holds around a write.
+    ///
+    /// Held so a caller that wants two of its own writes to look like one
+    /// takes the same lock the store takes.
+    lock: Py<PyAny>,
 }
 
 /// Run a future that is known not to suspend.
@@ -82,10 +233,25 @@ fn settled<F: Future>(future: F) -> F::Output {
 #[pymethods]
 impl PyInMemoryBlobStore {
     #[new]
-    fn new() -> Self {
-        Self {
+    fn new(py: Python<'_>) -> PyResult<Self> {
+        Ok(Self {
             inner: InMemoryBlobStore::new(),
-        }
+            lock: py.import("asyncio")?.call_method0("Lock")?.unbind(),
+        })
+    }
+
+    /// The stored blobs themselves, each a body beside its metadata.
+    #[getter]
+    #[pyo3(name = "_store")]
+    fn store(slf: Bound<'_, Self>) -> PyResult<Py<AdapterTable>> {
+        blob_store_table(slf.py(), slf.clone().unbind())
+    }
+
+    /// The lock a write is taken under.
+    #[getter]
+    #[pyo3(name = "_lock")]
+    fn lock(&self, py: Python<'_>) -> Py<PyAny> {
+        self.lock.clone_ref(py)
     }
 
     #[pyo3(signature = (tenant_id, content, *, content_type="application/octet-stream".to_string(), metadata=None))]
@@ -201,17 +367,81 @@ pub(crate) struct PyInMemoryLLMProvider {
     /// The request objects the caller handed over, kept as they were.
     ///
     /// A test asserts on the request it built, by identity, so the log has to
-    /// hold that object rather than a faithful copy of its fields.
-    seen: Mutex<Vec<Py<PyAny>>>,
+    /// hold that object rather than a faithful copy of its fields. It is the
+    /// list itself, so a test may clear it between the parts of one run.
+    seen: Py<PyList>,
 }
 
 impl PyInMemoryLLMProvider {
     /// Keep the caller's own request object in the call log.
     fn record(&self, request: &Bound<'_, PyAny>) {
-        self.seen
-            .lock()
-            .expect("provider calls")
-            .push(request.clone().unbind());
+        let _ = self.seen.bind(request.py()).append(request);
+    }
+}
+
+/// The queued responses, as the deque a test appends to.
+///
+/// The reference keeps this as a plain attribute holding a deque, and a test
+/// reaches for it by name. Handing back a view rather than a copy is what
+/// keeps that working: what is appended here is what the next call answers
+/// with.
+#[pyclass(
+    frozen,
+    subclass,
+    name = "_QueuedResponses",
+    module = "protocore.tests_support.adapters"
+)]
+pub(crate) struct PyQueuedResponses {
+    provider: Py<PyInMemoryLLMProvider>,
+}
+
+#[pymethods]
+impl PyQueuedResponses {
+    /// Enqueue one response, behind whatever is already waiting.
+    fn append(&self, py: Python<'_>, response: &Bound<'_, PyAny>) -> PyResult<()> {
+        let held = self.provider.bind(py).get();
+        let mut queued = held.inner.queued_responses();
+        queued.push(read_model(response, "LLMResponse")?);
+        held.inner.set_queued_responses(queued);
+        Ok(())
+    }
+
+    /// Take the response the next call would have been answered with.
+    fn popleft(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let held = self.provider.bind(py).get();
+        let mut queued = held.inner.queued_responses();
+        if queued.is_empty() {
+            return Err(pyo3::exceptions::PyIndexError::new_err(
+                "pop from an empty deque",
+            ));
+        }
+        let taken = queued.remove(0);
+        held.inner.set_queued_responses(queued);
+        response_to_py(py, taken)
+    }
+
+    fn clear(&self, py: Python<'_>) {
+        self.provider.bind(py).get().inner.set_queued_responses(Vec::new());
+    }
+
+    fn __len__(&self, py: Python<'_>) -> usize {
+        self.provider.bind(py).get().inner.queued_responses().len()
+    }
+
+    fn __bool__(&self, py: Python<'_>) -> bool {
+        self.__len__(py) > 0
+    }
+
+    fn __iter__(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let out = PyList::empty(py);
+        for response in self.provider.bind(py).get().inner.queued_responses() {
+            out.append(response_to_py(py, response)?)?;
+        }
+        Ok(out.into_any().call_method0("__iter__")?.unbind())
+    }
+
+    fn __repr__(&self, py: Python<'_>) -> String {
+        format!("_QueuedResponses({})", self.__len__(py))
     }
 }
 
@@ -288,11 +518,56 @@ impl PyScriptedStreams {
 #[pymethods]
 impl PyInMemoryLLMProvider {
     #[new]
-    fn new() -> Self {
+    fn new(py: Python<'_>) -> Self {
         Self {
             inner: InMemoryLLMProvider::new(),
-            seen: Mutex::new(Vec::new()),
+            seen: PyList::empty(py).unbind(),
         }
+    }
+
+    /// The queue of scripted responses a test appends to.
+    #[getter]
+    #[pyo3(name = "_queue")]
+    fn queue(slf: Bound<'_, Self>) -> PyResult<Py<PyQueuedResponses>> {
+        Py::new(
+            slf.py(),
+            PyQueuedResponses {
+                provider: slf.clone().unbind(),
+            },
+        )
+    }
+
+    /// Every request received, as the list they were recorded into.
+    #[getter]
+    #[pyo3(name = "_calls")]
+    fn recorded(&self, py: Python<'_>) -> Py<PyList> {
+        self.seen.clone_ref(py)
+    }
+
+    /// The marker that says the endless default tool-use stream is armed.
+    ///
+    /// The reference keeps a one-event list here rather than the stream
+    /// itself, because each call's stream carries its own identifier and is
+    /// built when the call arrives; the list is read for whether it is empty
+    /// and never for what is in it. Clearing it turns the default off.
+    #[getter]
+    #[pyo3(name = "_default_tool_call_stream")]
+    fn default_tool_call_stream(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let Some(events) = self.inner.default_tool_call_stream() else {
+            return Ok(py.None());
+        };
+        let out = PyList::empty(py);
+        for event in events {
+            out.append(stream_event_to_py(py, event)?)?;
+        }
+        Ok(out.into_any().unbind())
+    }
+
+    #[setter]
+    #[pyo3(name = "_default_tool_call_stream")]
+    fn set_default_tool_call_stream(&self, marker: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.inner.arm_default_tool_call(marker.is_truthy()?);
+        Ok(())
     }
 
     /// The queue of scripted streams a test appends to.
@@ -309,9 +584,9 @@ impl PyInMemoryLLMProvider {
     /// A read-only view of every request received, for assertions.
     #[getter]
     fn calls(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let held = self.seen.lock().expect("provider calls");
-        let recorded: Vec<Py<PyAny>> = held.iter().map(|item| item.clone_ref(py)).collect();
-        Ok(PyTuple::new(py, recorded)?.into_any().unbind())
+        Ok(PyTuple::new(py, self.seen.bind(py).iter())?
+            .into_any()
+            .unbind())
     }
 
     /// Enqueue a scripted response.
@@ -431,8 +706,10 @@ impl PyInMemoryLLMProvider {
     module = "protocore.tests_support.adapters"
 )]
 pub(crate) struct PyInMemoryHookManager {
-    specs: Mutex<IndexMap<String, Py<PyAny>>>,
-    next_action: Mutex<IndexMap<String, Py<PyAny>>>,
+    /// The registered specifications, as the mapping the reference keeps.
+    specs: Py<PyDict>,
+    /// The verdict scripted for the next invocation of each event, likewise.
+    next_action: Py<PyDict>,
     invocations: Py<PyList>,
 }
 
@@ -460,8 +737,8 @@ impl PyInMemoryHookManager {
     #[new]
     fn new(py: Python<'_>) -> PyResult<Self> {
         Ok(Self {
-            specs: Mutex::new(IndexMap::new()),
-            next_action: Mutex::new(IndexMap::new()),
+            specs: PyDict::new(py).unbind(),
+            next_action: PyDict::new(py).unbind(),
             invocations: PyList::empty(py).unbind(),
         })
     }
@@ -472,13 +749,28 @@ impl PyInMemoryHookManager {
         self.invocations.clone_ref(py)
     }
 
+    /// The registered specifications themselves, by identifier.
+    #[getter]
+    #[pyo3(name = "_specs")]
+    fn registered(&self, py: Python<'_>) -> Py<PyDict> {
+        self.specs.clone_ref(py)
+    }
+
+    /// The scripted verdicts themselves, by event.
+    #[getter]
+    #[pyo3(name = "_next_action")]
+    fn scripted(&self, py: Python<'_>) -> Py<PyDict> {
+        self.next_action.clone_ref(py)
+    }
+
     /// Script the verdict the next invocation of `event` returns.
-    fn queue_action(&self, event: Bound<'_, PyAny>, result: Bound<'_, PyAny>) -> PyResult<()> {
-        self.next_action
-            .lock()
-            .expect("scripted hook verdicts")
-            .insert(hook_event_value(&event)?, result.unbind());
-        Ok(())
+    fn queue_action(
+        &self,
+        py: Python<'_>,
+        event: Bound<'_, PyAny>,
+        result: Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        self.next_action.bind(py).set_item(event, result)
     }
 
     fn invoke(
@@ -488,7 +780,6 @@ impl PyInMemoryHookManager {
         payload: Bound<'_, PyAny>,
         tenant_id: String,
     ) -> PyResult<Py<Settled>> {
-        let key = hook_event_value(&event)?;
         let record = PyTuple::new(
             py,
             [
@@ -500,22 +791,19 @@ impl PyInMemoryHookManager {
         self.invocations.bind(py).append(record)?;
         let scripted = self
             .next_action
-            .lock()
-            .expect("scripted hook verdicts")
-            .shift_remove(&key);
-        let result = match scripted {
-            Some(result) => result,
-            None => allow_result(py)?,
+            .bind(py)
+            .call_method1("pop", (event, py.None()))?;
+        let result = if scripted.is_none() {
+            allow_result(py)?
+        } else {
+            scripted.unbind()
         };
         Settled::value(py, result)
     }
 
     fn register(&self, py: Python<'_>, spec: Bound<'_, PyAny>) -> PyResult<Py<Settled>> {
-        let id: String = spec.getattr("id")?.extract()?;
-        self.specs
-            .lock()
-            .expect("registered hook specs")
-            .insert(id, spec.unbind());
+        let id = spec.getattr("id")?;
+        self.specs.bind(py).set_item(id, spec)?;
         Settled::value(py, py.None())
     }
 
@@ -525,15 +813,14 @@ impl PyInMemoryHookManager {
         hook_id: String,
         tenant_id: String,
     ) -> PyResult<Py<Settled>> {
-        let mut specs = self.specs.lock().expect("registered hook specs");
-        let matches = match specs.get(&hook_id) {
-            Some(spec) => spec.bind(py).getattr("tenant_id")?.extract::<String>()? == tenant_id,
+        let specs = self.specs.bind(py);
+        let matches = match specs.get_item(&hook_id)? {
+            Some(spec) => spec.getattr("tenant_id")?.extract::<String>()? == tenant_id,
             None => false,
         };
         if matches {
-            specs.shift_remove(&hook_id);
+            specs.del_item(&hook_id)?;
         }
-        drop(specs);
         Settled::value(py, py.None())
     }
 
@@ -549,21 +836,18 @@ impl PyInMemoryHookManager {
             Some(obj) if obj.is_none() => None,
             Some(obj) => Some(hook_event_value(&obj)?),
         };
-        let specs = self.specs.lock().expect("registered hook specs");
         let mut items: Vec<Py<PyAny>> = Vec::new();
-        for spec in specs.values() {
-            let bound = spec.bind(py);
-            if bound.getattr("tenant_id")?.extract::<String>()? != tenant_id {
+        for spec in self.specs.bind(py).values() {
+            if spec.getattr("tenant_id")?.extract::<String>()? != tenant_id {
                 continue;
             }
             if let Some(wanted) = wanted.as_ref() {
-                if &hook_event_value(&bound.getattr("event")?)? != wanted {
+                if &hook_event_value(&spec.getattr("event")?)? != wanted {
                     continue;
                 }
             }
-            items.push(spec.clone_ref(py));
+            items.push(spec.unbind());
         }
-        drop(specs);
         Settled::value(py, PyList::new(py, items)?.into_any().unbind())
     }
 }
@@ -581,23 +865,16 @@ impl PyInMemoryHookManager {
     module = "protocore.tests_support.adapters"
 )]
 pub(crate) struct PyInMemoryToolRegistry {
-    tools: Mutex<Catalogue>,
+    tools: Catalogue,
 }
 
 impl PyInMemoryToolRegistry {
-    /// A copy of the catalogue, taken under the lock and used without it, so
-    /// nothing a tool's own property does can reach back into the lock.
-    fn snapshot(&self, py: Python<'_>) -> Snapshot {
-        self.tools
-            .lock()
-            .expect("tool catalogue")
-            .iter()
-            .map(|(name, tool)| (name.clone(), tool.clone_ref(py)))
-            .collect()
-    }
-
-    fn visible(&self, py: Python<'_>, policy: &ToolVisibilityPolicy) -> (Snapshot, Vec<usize>) {
-        let tools = self.snapshot(py);
+    fn visible(
+        &self,
+        py: Python<'_>,
+        policy: &ToolVisibilityPolicy,
+    ) -> PyResult<(Snapshot, Vec<usize>)> {
+        let tools = self.tools.snapshot(py)?;
         let selection = (0..tools.len())
             .filter(|index| {
                 let name = &tools[*index].0;
@@ -607,42 +884,44 @@ impl PyInMemoryToolRegistry {
                 !policy.blocked.contains(name)
             })
             .collect();
-        (tools, selection)
+        Ok((tools, selection))
     }
 }
 
 #[pymethods]
 impl PyInMemoryToolRegistry {
     #[new]
-    fn new() -> Self {
+    fn new(py: Python<'_>) -> Self {
         Self {
-            tools: Mutex::new(IndexMap::new()),
+            tools: Catalogue::plain(py),
         }
     }
 
-    fn register(&self, tool: Bound<'_, PyAny>) -> PyResult<()> {
+    /// The catalogue itself, name to tool.
+    ///
+    /// The same mapping this double decides from, so a test that seeds it
+    /// directly is seen by the very next lookup.
+    #[getter]
+    #[pyo3(name = "_tools")]
+    fn tools_map(&self, py: Python<'_>) -> Py<PyDict> {
+        self.tools.tools(py)
+    }
+
+    fn register(&self, py: Python<'_>, tool: Bound<'_, PyAny>) -> PyResult<()> {
         let name = tool_name(&tool)?;
-        self.tools
-            .lock()
-            .expect("tool catalogue")
-            .insert(name, tool.unbind());
-        Ok(())
+        self.tools.insert(py, &name, tool)
     }
 
-    fn unregister(&self, name: &str) {
-        self.tools.lock().expect("tool catalogue").shift_remove(name);
+    fn unregister(&self, py: Python<'_>, name: &str) -> PyResult<()> {
+        self.tools.remove(py, name)
     }
 
-    fn get(&self, py: Python<'_>, name: &str) -> Option<Py<PyAny>> {
-        self.tools
-            .lock()
-            .expect("tool catalogue")
-            .get(name)
-            .map(|tool| tool.clone_ref(py))
+    fn get(&self, py: Python<'_>, name: &str) -> PyResult<Option<Py<PyAny>>> {
+        self.tools.get(py, name)
     }
 
     fn list_all(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let tools = self.snapshot(py);
+        let tools = self.tools.snapshot(py)?;
         let mut selection: Vec<usize> = (0..tools.len()).collect();
         selection.sort_by(|a, b| tools[*a].0.cmp(&tools[*b].0));
         selected(py, &tools, selection)
@@ -656,13 +935,13 @@ impl PyInMemoryToolRegistry {
     ) -> PyResult<Py<PyAny>> {
         let _ = tenant_id;
         let policy = policy_from_py(&policy)?;
-        let (tools, selection) = self.visible(py, &policy);
+        let (tools, selection) = self.visible(py, &policy)?;
         selected(py, &tools, selection)
     }
 
     fn filter_by_whitelist(&self, py: Python<'_>, names: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         let names = string_sequence(Some(&names))?.unwrap_or_default();
-        let tools = self.snapshot(py);
+        let tools = self.tools.snapshot(py)?;
         let mut selection: Vec<usize> = names
             .iter()
             .filter_map(|name| tools.iter().position(|(known, _)| known == name))
@@ -689,7 +968,7 @@ impl PyInMemoryToolRegistry {
             Some(obj) if obj.is_none() => None,
             Some(obj) => Some(policy_from_py(&obj)?),
         };
-        let tools = self.snapshot(py);
+        let tools = self.tools.snapshot(py)?;
         let mut pool: Vec<usize> = (0..tools.len()).collect();
         if let Some(whitelist) = whitelist.as_ref() {
             pool.retain(|index| whitelist.iter().any(|allowed| *allowed == tools[*index].0));
@@ -734,7 +1013,7 @@ impl PyInMemoryToolRegistry {
     ) -> PyResult<Py<PyAny>> {
         let _ = (tenant_id, query);
         let policy = policy_from_py(&policy)?;
-        let (tools, selection) = self.visible(py, &policy);
+        let (tools, selection) = self.visible(py, &policy)?;
         let mut definitions: Vec<Py<PyAny>> = Vec::with_capacity(selection.len());
         for index in selection {
             definitions.push(tools[index].1.bind(py).getattr("definition")?.unbind());
@@ -781,6 +1060,13 @@ impl PyInMemorySearchIndex {
         Self {
             inner: InMemorySearchIndex::new(),
         }
+    }
+
+    /// The indexed documents themselves.
+    #[getter]
+    #[pyo3(name = "_docs")]
+    fn docs(slf: Bound<'_, Self>) -> PyResult<Py<AdapterTable>> {
+        search_docs_table(slf.py(), slf.clone().unbind())
     }
 
     fn index(&self, py: Python<'_>, doc: Bound<'_, PyAny>) -> PyResult<Py<Settled>> {
@@ -853,6 +1139,27 @@ impl PyInMemorySkillStore {
         Self {
             inner: InMemorySkillStore::new(),
         }
+    }
+
+    /// The skills themselves, each a manifest beside its body.
+    #[getter]
+    #[pyo3(name = "_store")]
+    fn store(slf: Bound<'_, Self>) -> PyResult<Py<AdapterTable>> {
+        skill_store_table(slf.py(), slf.clone().unbind())
+    }
+
+    /// The bundle files, one table of paths per skill.
+    #[getter]
+    #[pyo3(name = "_files")]
+    fn files(slf: Bound<'_, Self>) -> PyResult<Py<AdapterTable>> {
+        skill_files_table(slf.py(), slf.clone().unbind())
+    }
+
+    /// Which skills are switched on. A skill with no flag is on.
+    #[getter]
+    #[pyo3(name = "_enabled")]
+    fn enabled(slf: Bound<'_, Self>) -> PyResult<Py<AdapterTable>> {
+        skill_enabled_table(slf.py(), slf.clone().unbind())
     }
 
     fn list(&self, py: Python<'_>, tenant_id: &str) -> PyResult<Py<Settled>> {
@@ -929,6 +1236,23 @@ impl PyInMemorySkillStore {
         Settled::value(py, py.None())
     }
 
+    /// The index entries for the named skills of one scope.
+    ///
+    /// Matched on the bare name the caller asked for, so a whitelist resolves
+    /// however the skill is identified underneath. `enabled_only` is the whole
+    /// difference between the two callers: whitelist resolution admits a
+    /// switched-off skill, and prompt surfacing does not.
+    #[pyo3(name = "_subset_entries", signature = (tenant_id, names, *, enabled_only))]
+    fn subset_entries(
+        &self,
+        py: Python<'_>,
+        tenant_id: &str,
+        names: Vec<String>,
+        enabled_only: bool,
+    ) -> PyResult<Py<PyAny>> {
+        skill_entries(py, &self.inner.subset_entries(tenant_id, &names, enabled_only))
+    }
+
     fn list_subset(
         &self,
         py: Python<'_>,
@@ -997,6 +1321,35 @@ impl PyInMemoryAgentDispatch {
         Self {
             inner: InMemoryAgentDispatch::new(),
         }
+    }
+
+    /// The registered definitions themselves.
+    #[getter]
+    #[pyo3(name = "_defs")]
+    fn defs(slf: Bound<'_, Self>) -> PyResult<Py<AdapterTable>> {
+        agent_defs_table(slf.py(), slf.clone().unbind())
+    }
+
+    /// The result the next dispatch hands back, when one is scripted.
+    #[getter]
+    #[pyo3(name = "_next_result")]
+    fn next_result(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        match self.inner.next_result() {
+            Some(result) => wrap_model(py, TYPES, "SubagentResult", &result),
+            None => Ok(py.None()),
+        }
+    }
+
+    #[setter]
+    #[pyo3(name = "_next_result")]
+    fn set_next_result(&self, result: &Bound<'_, PyAny>) -> PyResult<()> {
+        let scripted = if result.is_none() {
+            None
+        } else {
+            Some(read_model(result, "SubagentResult")?)
+        };
+        self.inner.set_next_result(scripted);
+        Ok(())
     }
 
     fn register(&self, definition: Bound<'_, PyAny>) -> PyResult<()> {
@@ -1070,6 +1423,20 @@ impl PyInMemorySessionStore {
         Self {
             inner: InMemorySessionStore::new(),
         }
+    }
+
+    /// The sessions themselves.
+    #[getter]
+    #[pyo3(name = "_sessions")]
+    fn sessions(slf: Bound<'_, Self>) -> PyResult<Py<AdapterTable>> {
+        sessions_table(slf.py(), slf.clone().unbind())
+    }
+
+    /// The transcript of each session; a session with none reads as empty.
+    #[getter]
+    #[pyo3(name = "_messages")]
+    fn messages(slf: Bound<'_, Self>) -> PyResult<Py<AdapterTable>> {
+        session_messages_table(slf.py(), slf.clone().unbind())
     }
 
     fn create(&self, py: Python<'_>, session: Bound<'_, PyAny>) -> PyResult<Py<Settled>> {
@@ -1150,6 +1517,13 @@ impl PyInMemoryRunStore {
         Self {
             inner: InMemoryRunStore::new(),
         }
+    }
+
+    /// The runs themselves.
+    #[getter]
+    #[pyo3(name = "_runs")]
+    fn runs(slf: Bound<'_, Self>) -> PyResult<Py<AdapterTable>> {
+        runs_table(slf.py(), slf.clone().unbind())
     }
 
     fn create(&self, py: Python<'_>, run: Bound<'_, PyAny>) -> PyResult<Py<Settled>> {
@@ -1245,20 +1619,50 @@ impl PyInMemoryRunStore {
 )]
 pub(crate) struct PyInMemoryEventStream {
     inner: InMemoryEventStream,
+    /// The waiters a live tail is woken through, one per subscribed run.
+    ///
+    /// A subscription puts its own in, and an emission sets the one for the
+    /// run it belongs to; a run nobody is following has none.
+    waiters: Py<PyDict>,
 }
 
 #[pymethods]
 impl PyInMemoryEventStream {
     #[new]
-    fn new() -> Self {
+    fn new(py: Python<'_>) -> Self {
         Self {
             inner: InMemoryEventStream::new(),
+            waiters: PyDict::new(py).unbind(),
         }
     }
 
+    /// The backlog of each run; a run with none reads as empty.
+    #[getter]
+    #[pyo3(name = "_streams")]
+    fn streams(slf: Bound<'_, Self>) -> PyResult<Py<AdapterTable>> {
+        event_streams_table(slf.py(), slf.clone().unbind())
+    }
+
+    /// The waiters a live tail is woken through.
+    #[getter]
+    #[pyo3(name = "_new_event")]
+    fn new_event(&self, py: Python<'_>) -> Py<PyDict> {
+        self.waiters.clone_ref(py)
+    }
+
     fn emit(&self, py: Python<'_>, event: Bound<'_, PyAny>) -> PyResult<Py<Settled>> {
-        settled(self.inner.emit(read_model(&event, "Event")?))
+        let read: protocore::contracts::types::Event = read_model(&event, "Event")?;
+        let key = (
+            InMemoryEventStream::tenant_of(&read),
+            read.run_id.clone(),
+        );
+        settled(self.inner.emit(read))
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
+        // Wake whoever is following this run. A run nobody follows has no
+        // waiter, and nothing is created for it here.
+        if let Some(waiter) = self.waiters.bind(py).get_item(table_key_py(py, &key)?)? {
+            waiter.call_method0("set")?;
+        }
         Settled::value(py, py.None())
     }
 
@@ -1270,6 +1674,11 @@ impl PyInMemoryEventStream {
         tenant_id: &str,
         from_event_id: Option<String>,
     ) -> PyResult<Py<SettledStream>> {
+        let key = table_key_py(py, &(tenant_id.to_string(), run_id.to_string()))?;
+        let waiters = self.waiters.bind(py);
+        if waiters.get_item(&key)?.is_none() {
+            waiters.set_item(key, py.import("asyncio")?.call_method0("Event")?)?;
+        }
         let events = settled(self.inner.subscribe(run_id, tenant_id, from_event_id.as_deref()))
             .unwrap_or_default();
         let items: Vec<Py<PyAny>> = events
@@ -1324,6 +1733,13 @@ impl PyInMemoryTodoStorage {
         }
     }
 
+    /// The todo list of each session.
+    #[getter]
+    #[pyo3(name = "_store")]
+    fn store(slf: Bound<'_, Self>) -> PyResult<Py<AdapterTable>> {
+        todo_store_table(slf.py(), slf.clone().unbind())
+    }
+
     fn read(&self, py: Python<'_>, session_id: &str, tenant_id: &str) -> PyResult<Py<Settled>> {
         let todos = settled(self.inner.read(session_id, tenant_id)).unwrap_or_default();
         let items: Vec<Py<PyAny>> = todos
@@ -1349,18 +1765,250 @@ impl PyInMemoryTodoStorage {
     }
 }
 
+model_table!(
+    search_docs_table, PyInMemorySearchIndex, docs_entries, docs_put, docs_drop,
+    SEARCH, "IndexDoc", protocore::contracts::search::IndexDoc, "_docs"
+);
+model_table!(
+    agent_defs_table, PyInMemoryAgentDispatch, defs_entries, defs_put, defs_drop,
+    TYPES, "SubagentDef", protocore::contracts::types::SubagentDef, "_defs"
+);
+model_table!(
+    sessions_table, PyInMemorySessionStore, sessions_entries, sessions_put, sessions_drop,
+    TYPES, "Session", protocore::contracts::types::Session, "_sessions"
+);
+model_table!(
+    runs_table, PyInMemoryRunStore, runs_entries, runs_put, runs_drop,
+    TYPES, "Run", protocore::contracts::types::Run, "_runs"
+);
+
+sequence_table!(
+    session_messages_table, PyInMemorySessionStore, messages_entries, messages_put, messages_drop,
+    TYPES, "Message", protocore::contracts::types::Message, "_messages", true
+);
+sequence_table!(
+    event_streams_table, PyInMemoryEventStream, streams_entries, streams_put, streams_drop,
+    TYPES, "Event", protocore::contracts::types::Event, "_streams", true
+);
+sequence_table!(
+    todo_store_table, PyInMemoryTodoStorage, store_entries, store_put, store_drop,
+    TYPES, "Todo", protocore::contracts::types::Todo, "_store", false
+);
+
+/// The blob table: each entry is the stored body beside its metadata.
+fn blob_store_table(py: Python<'_>, owner: Py<PyInMemoryBlobStore>) -> PyResult<Py<AdapterTable>> {
+    let reading = owner.clone_ref(py);
+    let writing = owner.clone_ref(py);
+    let removing = owner;
+    AdapterTable::new(
+        py,
+        "_store",
+        Box::new(move |py| {
+            let mut out = Vec::new();
+            for (key, (body, metadata)) in reading.bind(py).get().inner.store_entries() {
+                let pair = PyTuple::new(
+                    py,
+                    [
+                        PyBytes::new(py, &body).into_any().unbind(),
+                        wrap_blob_metadata(py, metadata)?,
+                    ],
+                )?;
+                out.push((table_key_py(py, &key)?, pair.into_any().unbind()));
+            }
+            Ok(out)
+        }),
+        Box::new(move |py, key, value| {
+            let body: Vec<u8> = value.get_item(0)?.extract()?;
+            let metadata = read_model(&value.get_item(1)?, "BlobMetadata")?;
+            writing
+                .bind(py)
+                .get()
+                .inner
+                .store_put(table_key(key)?, (body, metadata));
+            Ok(())
+        }),
+        Box::new(move |py, key| Ok(removing.bind(py).get().inner.store_drop(&table_key(key)?))),
+        None,
+    )
+}
+
+/// The skill table: each entry is a manifest beside its body markdown.
+fn skill_store_table(py: Python<'_>, owner: Py<PyInMemorySkillStore>) -> PyResult<Py<AdapterTable>> {
+    let reading = owner.clone_ref(py);
+    let writing = owner.clone_ref(py);
+    let removing = owner;
+    AdapterTable::new(
+        py,
+        "_store",
+        Box::new(move |py| {
+            let mut out = Vec::new();
+            for (key, (manifest, body)) in reading.bind(py).get().inner.store_entries() {
+                let pair = PyTuple::new(
+                    py,
+                    [
+                        wrap_model(py, TYPES, "SkillManifest", &manifest)?,
+                        body.into_pyobject(py)?.into_any().unbind(),
+                    ],
+                )?;
+                out.push((table_key_py(py, &key)?, pair.into_any().unbind()));
+            }
+            Ok(out)
+        }),
+        Box::new(move |py, key, value| {
+            let manifest = read_model(&value.get_item(0)?, "SkillManifest")?;
+            let body: String = value.get_item(1)?.extract()?;
+            writing
+                .bind(py)
+                .get()
+                .inner
+                .store_put(table_key(key)?, (manifest, body));
+            Ok(())
+        }),
+        Box::new(move |py, key| Ok(removing.bind(py).get().inner.store_drop(&table_key(key)?))),
+        None,
+    )
+}
+
+/// The files one skill bundle holds, or nothing when it holds none.
+fn bundle_of(
+    py: Python<'_>,
+    owner: &Py<PyInMemorySkillStore>,
+    key: &(String, String),
+) -> IndexMap<String, Vec<u8>> {
+    owner
+        .bind(py)
+        .get()
+        .inner
+        .files_entries()
+        .into_iter()
+        .find(|(at, _)| at == key)
+        .map(|(_, files)| files)
+        .unwrap_or_default()
+}
+
+/// The bundle files of one skill, keyed by the path inside the bundle.
+fn skill_files_of(
+    py: Python<'_>,
+    owner: Py<PyInMemorySkillStore>,
+    key: (String, String),
+) -> PyResult<Py<PyAny>> {
+    let reading = owner.clone_ref(py);
+    let read_key = key.clone();
+    let writing = owner.clone_ref(py);
+    let write_key = key.clone();
+    let removing = owner;
+    Ok(AdapterTable::new(
+        py,
+        "_files",
+        Box::new(move |py| {
+            let mut out = Vec::new();
+            for (path, body) in bundle_of(py, &reading, &read_key) {
+                out.push((
+                    path.into_pyobject(py)?.into_any().unbind(),
+                    PyBytes::new(py, &body).into_any().unbind(),
+                ));
+            }
+            Ok(out)
+        }),
+        Box::new(move |py, path, body| {
+            let mut files = bundle_of(py, &writing, &write_key);
+            files.insert(path.extract()?, body.extract()?);
+            writing.bind(py).get().inner.files_put(write_key.clone(), files);
+            Ok(())
+        }),
+        Box::new(move |py, path| {
+            let mut files = bundle_of(py, &removing, &key);
+            let removed = files.shift_remove(&path.extract::<String>()?).is_some();
+            if removed {
+                removing.bind(py).get().inner.files_put(key.clone(), files);
+            }
+            Ok(removed)
+        }),
+        None,
+    )?
+    .into_any())
+}
+
+/// The skill bundles, each one its own table of files.
+fn skill_files_table(py: Python<'_>, owner: Py<PyInMemorySkillStore>) -> PyResult<Py<AdapterTable>> {
+    let reading = owner.clone_ref(py);
+    let writing = owner.clone_ref(py);
+    let removing = owner;
+    AdapterTable::new(
+        py,
+        "_files",
+        Box::new(move |py| {
+            let mut out = Vec::new();
+            for (key, _) in reading.bind(py).get().inner.files_entries() {
+                out.push((
+                    table_key_py(py, &key)?,
+                    skill_files_of(py, reading.clone_ref(py), key)?,
+                ));
+            }
+            Ok(out)
+        }),
+        Box::new(move |py, key, value| {
+            let mut files: IndexMap<String, Vec<u8>> = IndexMap::new();
+            for pair in value.call_method0("items")?.try_iter()? {
+                let pair = pair?;
+                files.insert(pair.get_item(0)?.extract()?, pair.get_item(1)?.extract()?);
+            }
+            writing.bind(py).get().inner.files_put(table_key(key)?, files);
+            Ok(())
+        }),
+        Box::new(move |py, key| Ok(removing.bind(py).get().inner.files_drop(&table_key(key)?))),
+        None,
+    )
+}
+
+/// Which skills are switched on, one flag each.
+fn skill_enabled_table(
+    py: Python<'_>,
+    owner: Py<PyInMemorySkillStore>,
+) -> PyResult<Py<AdapterTable>> {
+    let reading = owner.clone_ref(py);
+    let writing = owner.clone_ref(py);
+    let removing = owner;
+    AdapterTable::new(
+        py,
+        "_enabled",
+        Box::new(move |py| {
+            let mut out = Vec::new();
+            for (key, flag) in reading.bind(py).get().inner.enabled_entries() {
+                out.push((
+                    table_key_py(py, &key)?,
+                    flag.into_pyobject(py)?.to_owned().into_any().unbind(),
+                ));
+            }
+            Ok(out)
+        }),
+        Box::new(move |py, key, value| {
+            writing
+                .bind(py)
+                .get()
+                .inner
+                .enabled_put(table_key(key)?, value.is_truthy()?);
+            Ok(())
+        }),
+        Box::new(move |py, key| Ok(removing.bind(py).get().inner.enabled_drop(&table_key(key)?))),
+        None,
+    )
+}
+
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
         "adapters",
         "protocore._native.tests_support.adapters",
     )?;
+    crate::tests_support::tables::register(&m)?;
     m.add_class::<PyInMemoryAgentDispatch>()?;
     m.add_class::<PyInMemoryBlobStore>()?;
     m.add_class::<PyInMemoryEventStream>()?;
     m.add_class::<PyInMemoryHookManager>()?;
     m.add_class::<PyInMemoryLLMProvider>()?;
     m.add_class::<PyScriptedStreams>()?;
+    m.add_class::<PyQueuedResponses>()?;
     m.add_class::<PyInMemoryRunStore>()?;
     m.add_class::<PyInMemorySearchIndex>()?;
     m.add_class::<PyInMemorySessionStore>()?;

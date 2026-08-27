@@ -308,14 +308,21 @@ impl PyPolicyParams {
             .unwrap_or(false)
     }
 
-    fn __repr__(&self) -> String {
-        format!(
+    /// The knobs written the way the interpreter writes them.
+    ///
+    /// Each number goes through the interpreter's own rendering rather than
+    /// this language's, so a whole number of seconds reads as one.
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        let seconds = |value: f64| -> PyResult<String> {
+            Ok(value.into_pyobject(py)?.repr()?.to_string())
+        };
+        Ok(format!(
             "_PolicyParams(enabled={}, backoff_base_seconds={}, backoff_max_seconds={}, deadline_reserve_seconds={})",
             if self.inner.enabled { "True" } else { "False" },
-            self.inner.backoff_base_seconds,
-            self.inner.backoff_max_seconds,
-            self.inner.deadline_reserve_seconds
-        )
+            seconds(self.inner.backoff_base_seconds)?,
+            seconds(self.inner.backoff_max_seconds)?,
+            seconds(self.inner.deadline_reserve_seconds)?
+        ))
     }
 }
 
@@ -354,22 +361,52 @@ fn resolve_policy_params(rc: Option<Bound<'_, PyAny>>) -> PyResult<PyPolicyParam
     dict
 )]
 pub(crate) struct PyResiliencePolicy {
-    params: PolicyParams,
+    /// The knobs this policy decides with, as the object the reference keeps.
+    ///
+    /// Resolved once at construction and read on every decision, so replacing
+    /// it changes what the policy decides — which is how a caller stands a
+    /// policy up with knobs it did not have a constants snapshot for.
+    params: Py<PyPolicyParams>,
+}
+
+impl PyResiliencePolicy {
+    /// The knobs as the decision functions read them.
+    fn knobs(&self) -> PolicyParams {
+        self.params.get().inner
+    }
 }
 
 #[pymethods]
 impl PyResiliencePolicy {
     #[new]
     #[pyo3(signature = (*, rc = None))]
-    fn new(rc: Option<Bound<'_, PyAny>>) -> PyResult<Self> {
+    fn new(py: Python<'_>, rc: Option<Bound<'_, PyAny>>) -> PyResult<Self> {
         Ok(Self {
-            params: params_of(rc.as_ref())?,
+            params: Py::new(
+                py,
+                PyPolicyParams {
+                    inner: params_of(rc.as_ref())?,
+                },
+            )?,
         })
+    }
+
+    /// The resolved knobs themselves.
+    #[getter]
+    #[pyo3(name = "_params")]
+    fn resolved(&self, py: Python<'_>) -> Py<PyPolicyParams> {
+        self.params.clone_ref(py)
+    }
+
+    #[setter]
+    #[pyo3(name = "_params")]
+    fn set_resolved(&mut self, params: Py<PyPolicyParams>) {
+        self.params = params;
     }
 
     #[getter]
     fn enabled(&self) -> bool {
-        self.params.enabled
+        self.knobs().enabled
     }
 
     /// The classify-then-act verdict for one failed attempt.
@@ -415,8 +452,9 @@ impl PyResiliencePolicy {
         rng: Option<Bound<'_, PyAny>>,
     ) -> PyResult<Py<PyAny>> {
         let error_class = error_class_from_py(&error_class)?;
+        let knobs = self.knobs();
         let step = resilience::decide_before_backoff(
-            &self.params,
+            &knobs,
             error_class,
             idempotent,
             attempt,
@@ -440,15 +478,15 @@ impl PyResiliencePolicy {
         let backoff = decorrelated_jitter_backoff(
             py,
             attempt,
-            self.params.backoff_base_seconds,
-            self.params.backoff_max_seconds,
+            knobs.backoff_base_seconds,
+            knobs.backoff_max_seconds,
             previous_backoff_seconds,
             rng,
         )?;
         wrap_decision(
             py,
             resilience::decide_with_backoff(
-                &self.params,
+                &knobs,
                 error_class,
                 retry_action,
                 backoff,

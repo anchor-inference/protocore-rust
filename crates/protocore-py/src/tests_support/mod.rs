@@ -6,6 +6,7 @@
 
 pub mod adapters;
 pub mod runtime;
+pub mod tables;
 
 use pyo3::prelude::*;
 use pyo3::types::PyModule;

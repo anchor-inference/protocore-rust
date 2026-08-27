@@ -234,7 +234,7 @@ impl AdaptiveBand {
         self.observations.push_back(value);
     }
 
-    fn clamp(&self, value: i64) -> i64 {
+    pub fn clamp(&self, value: i64) -> i64 {
         value.clamp(self.min_band, self.max_band)
     }
 
@@ -243,7 +243,7 @@ impl AdaptiveBand {
     ///
     /// The percentile rather than the mean, because the band has to cover the
     /// worst case and an average one hides it.
-    fn compute_target(&self) -> i64 {
+    pub fn compute_target(&self) -> i64 {
         if self.observations.is_empty() {
             return self.ema;
         }

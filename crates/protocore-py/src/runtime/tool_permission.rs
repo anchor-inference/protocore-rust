@@ -3,12 +3,11 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use std::collections::HashSet;
-use std::sync::Mutex;
 
 use indexmap::IndexMap;
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyFrozenSet, PyModule};
+use pyo3::types::{PyDict, PyFrozenSet, PyList, PyModule};
 use serde_json::Value;
 
 use protocore::contracts::hooks::HookResult;
@@ -267,6 +266,19 @@ impl PyShellSafetyPolicyAdapter {
         ShellSafetyPolicyAdapter::applies_to(side_effect_class)
     }
 
+    /// The shell command, read from the first alias that carries a string.
+    ///
+    /// The one logical `command` field arrives under any of its validation
+    /// aliases, because the gate sees the raw arguments before the tool's own
+    /// input model has resolved them. A value that is not a string is nothing
+    /// to evaluate, and so is an absent one.
+    #[staticmethod]
+    #[pyo3(name = "_resolve_command")]
+    fn resolve_command(arguments: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
+        let arguments = arguments_from_py(Some(arguments))?;
+        Ok(ShellSafetyPolicyAdapter::resolve_command(&arguments).map(str::to_string))
+    }
+
     fn evaluate(
         &self,
         py: Python<'_>,
@@ -383,6 +395,19 @@ impl PyWorkspacePathPolicy {
         WorkspacePathPolicy::applies_to(side_effect_class)
     }
 
+    /// The workspace path, read from the first alias that carries a string.
+    ///
+    /// The one logical `path` field arrives under either of its validation
+    /// aliases, because the gate sees the raw arguments before the tool's own
+    /// input model has resolved them. A value that is not a string is nothing
+    /// to evaluate, and so is an absent one.
+    #[staticmethod]
+    #[pyo3(name = "_resolve_path")]
+    fn resolve_path(arguments: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
+        let arguments = arguments_from_py(Some(arguments))?;
+        Ok(WorkspacePathPolicy::resolve_path(&arguments).map(str::to_string))
+    }
+
     fn evaluate(
         &self,
         py: Python<'_>,
@@ -462,8 +487,43 @@ fn session_grant_covers(ctx: &Bound<'_, PyAny>, arguments: &Bound<'_, PyAny>) ->
 /// itself.
 #[pyclass(frozen, subclass, name = "ToolPermissionGate", module = "protocore.runtime.tool_permission")]
 pub(crate) struct PyToolPermissionGate {
-    policies: Mutex<Vec<Py<PyAny>>>,
-    side_effect_map: Mutex<IndexMap<String, String>>,
+    /// The policy stack, as the list the reference keeps it in.
+    ///
+    /// A host stacks its own onto it, and reads it back to see what a run will
+    /// be judged by, so this is that list rather than a reading of it: an
+    /// append from outside runs in the very next check.
+    policies: Py<PyList>,
+    /// The side-effect classification, as the mapping the reference keeps.
+    ///
+    /// A host declares a class for a tool name it registered, and reads the
+    /// table back; a write into it is honoured by the next classification.
+    side_effect_map: Py<PyDict>,
+}
+
+impl PyToolPermissionGate {
+    /// The classification table, as the pairs of strings it is read for.
+    ///
+    /// An entry a caller wrote that is not a name and a class is passed over
+    /// rather than refused: the reference reads this table with `get`, which
+    /// says nothing about what else is in it.
+    fn classification(&self, py: Python<'_>) -> IndexMap<String, String> {
+        let mut out = IndexMap::new();
+        for (key, value) in self.side_effect_map.bind(py).iter() {
+            if let (Ok(name), Ok(class)) = (key.extract::<String>(), value.extract::<String>()) {
+                out.insert(name, class);
+            }
+        }
+        out
+    }
+
+    /// The policies to run, read off the stack in the order they were added.
+    fn stack(&self, py: Python<'_>) -> Vec<Py<PyAny>> {
+        self.policies
+            .bind(py)
+            .iter()
+            .map(|policy| policy.unbind())
+            .collect()
+    }
 }
 
 #[pymethods]
@@ -475,54 +535,102 @@ impl PyToolPermissionGate {
         policies: Option<Bound<'_, PyAny>>,
         side_effect_map: Option<Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
-        let stack: Vec<Py<PyAny>> = match policies {
+        let stack = match policies {
             Some(policies) if !policies.is_none() => {
-                let mut out = Vec::new();
+                let list = PyList::empty(py);
                 for policy in policies.try_iter()? {
-                    out.push(policy?.unbind());
+                    list.append(policy?)?;
                 }
-                out
+                list
             }
-            _ => vec![Py::new(py, PyShellSafetyPolicyAdapter::new(py, None)?)?.into_any()],
+            _ => Self::default_policies(py)?.bind(py).clone(),
         };
-        let map = match side_effect_map {
-            Some(map) if !map.is_none() => {
-                let mut out = IndexMap::new();
-                for (key, value) in map.cast::<PyDict>()?.iter() {
-                    out.insert(key.extract::<String>()?, value.extract::<String>()?);
+        let map = PyDict::new(py);
+        match side_effect_map {
+            Some(given) if !given.is_none() => {
+                for (key, value) in given.cast::<PyDict>()?.iter() {
+                    map.set_item(key, value)?;
                 }
-                out
             }
-            _ => default_side_effect_map(),
-        };
+            _ => {
+                for (name, class) in default_side_effect_map() {
+                    map.set_item(name, class)?;
+                }
+            }
+        }
         Ok(Self {
-            policies: Mutex::new(stack),
-            side_effect_map: Mutex::new(map),
+            policies: stack.unbind(),
+            side_effect_map: map.unbind(),
         })
     }
 
+    /// The policy stack itself, in the order the policies run.
+    #[getter]
+    #[pyo3(name = "_policies")]
+    fn policy_stack(&self, py: Python<'_>) -> Py<PyList> {
+        self.policies.clone_ref(py)
+    }
+
+    /// The side-effect classification table itself, tool name to class.
+    #[getter]
+    #[pyo3(name = "_side_effect_map")]
+    fn side_effect_table(&self, py: Python<'_>) -> Py<PyDict> {
+        self.side_effect_map.clone_ref(py)
+    }
+
+    /// The stack a gate starts with when the caller names none.
+    ///
+    /// The shell deny patterns and nothing else: core configures no allowlist
+    /// and no denied path prefix of its own, and a host stacks the ones its
+    /// tenants need on top.
+    #[staticmethod]
+    #[pyo3(name = "_default_policies")]
+    fn default_policies(py: Python<'_>) -> PyResult<Py<PyList>> {
+        let shell = Py::new(py, PyShellSafetyPolicyAdapter::new(py, None)?)?.into_any();
+        Ok(PyList::new(py, [shell])?.unbind())
+    }
+
     /// Stack an additional policy; it runs after the defaults.
-    fn register_policy(&self, policy: Bound<'_, PyAny>) {
-        self.policies
-            .lock()
-            .expect("policy stack")
-            .push(policy.unbind());
+    fn register_policy(&self, py: Python<'_>, policy: Bound<'_, PyAny>) -> PyResult<()> {
+        self.policies.bind(py).append(policy)
     }
 
     /// Declare the side-effect class for a tool name.
-    fn set_side_effect_class(&self, tool_name: String, side_effect_class: String) {
+    fn set_side_effect_class(
+        &self,
+        py: Python<'_>,
+        tool_name: String,
+        side_effect_class: String,
+    ) -> PyResult<()> {
         self.side_effect_map
-            .lock()
-            .expect("side-effect map")
-            .insert(tool_name, side_effect_class);
+            .bind(py)
+            .set_item(tool_name, side_effect_class)
     }
 
     /// The side-effect class for a tool.
-    fn classify(&self, tool: Bound<'_, PyAny>) -> PyResult<String> {
+    fn classify(&self, py: Python<'_>, tool: Bound<'_, PyAny>) -> PyResult<String> {
         let declared = declared_side_effect(&tool);
         let name: String = tool.getattr("name")?.extract()?;
-        let map = self.side_effect_map.lock().expect("side-effect map");
-        Ok(classify(declared.as_deref(), &map, &name))
+        Ok(classify(declared.as_deref(), &self.classification(py), &name))
+    }
+
+    /// Read a hook's verdict as a permission decision.
+    ///
+    /// An approval asked for in the modifications outranks the action, because
+    /// a hook that allows the call and asks for a person to confirm it is
+    /// asking for the pause and not for the call. A modification without a new
+    /// input is an allow with the hook's reason attached: there is nothing to
+    /// replace the arguments with, so they stand as they were.
+    #[staticmethod]
+    #[pyo3(name = "_project_hook_result")]
+    fn project_hook_result_py(
+        py: Python<'_>,
+        hook_result: &Bound<'_, PyAny>,
+        original_args: &Bound<'_, PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let _ = original_args;
+        let result = hook_result_from_py(hook_result)?;
+        decision_to_py(py, project_hook_result(&result))
     }
 
     /// Run the pipeline and hand back the first decision that is not allow.
@@ -541,19 +649,10 @@ impl PyToolPermissionGate {
     ) -> PyResult<Py<NativeCoroutine>> {
         let policy: ToolVisibilityPolicy = policy_from_py(&visibility_policy)?;
         let subagent = string_sequence(subagent_whitelist.as_ref())?;
-        let policies: Vec<Py<PyAny>> = self
-            .policies
-            .lock()
-            .expect("policy stack")
-            .iter()
-            .map(|p| p.clone_ref(py))
-            .collect();
+        let policies: Vec<Py<PyAny>> = self.stack(py);
         let declared = declared_side_effect(&tool);
         let tool_name: String = tool.getattr("name")?.extract()?;
-        let side_effect = {
-            let map = self.side_effect_map.lock().expect("side-effect map");
-            classify(declared.as_deref(), &map, &tool_name)
-        };
+        let side_effect = classify(declared.as_deref(), &self.classification(py), &tool_name);
         let tool = tool.unbind();
         let ctx = ctx.unbind();
         let arguments: Py<PyAny> = match arguments {
