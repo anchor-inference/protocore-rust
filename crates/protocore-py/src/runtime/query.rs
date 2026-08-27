@@ -12,8 +12,9 @@
 use std::collections::HashSet;
 
 use indexmap::IndexMap;
+use pyo3::exceptions::{PyRuntimeError, PyStopAsyncIteration};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyFrozenSet, PyList, PyModule, PyTuple};
+use pyo3::types::{PyDict, PyFrozenSet, PyList, PyModule, PyString, PyTuple};
 use serde_json::{Map, Value};
 
 use protocore::contracts::llm::{ProviderDelta, ProviderDeltaKind};
@@ -28,7 +29,8 @@ use protocore::runtime::llm::delta_bridge;
 use protocore::runtime::query as loop_decisions;
 use protocore::runtime::{compact_checkpoint, loop_guard, result_eviction, tool_result_split};
 
-use crate::compat::{facade_member, py_to_value, register_submodule};
+use crate::compat::{facade_member, py_to_value, read_model, register_submodule, wrap_model};
+use crate::coroutine::{NativeAsyncGenerator, NativeCoroutine, Settled, Shared, await_py, emit, shared};
 use crate::contracts::runtime_constants::snapshot_from_py;
 use crate::contracts::types::{message_from_py, message_to_py};
 use crate::runtime::context::compaction::messages_from_py;
@@ -1873,6 +1875,776 @@ fn ensure_tool_dispatcher(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<
     Ok(dispatcher.unbind())
 }
 
+// ---------------------------------------------------------------------------
+// awaiting what the host owns
+// ---------------------------------------------------------------------------
+
+/// One step of a caller's own asynchronous iterator, or the end of it.
+async fn next_item(shared: &Shared, iterator: &Py<PyAny>) -> PyResult<Option<Py<PyAny>>> {
+    let step = Python::attach(|py| {
+        iterator
+            .bind(py)
+            .call_method0("__anext__")
+            .map(Bound::unbind)
+    })?;
+    match await_py(shared, step).await {
+        Ok(item) => Ok(Some(item)),
+        Err(err) => {
+            let done = Python::attach(|py| err.is_instance_of::<PyStopAsyncIteration>(py));
+            if done { Ok(None) } else { Err(err) }
+        }
+    }
+}
+
+/// The asynchronous iterator behind whatever the caller handed over.
+fn aiter_of(source: &Bound<'_, PyAny>) -> Py<PyAny> {
+    match source.call_method0("__aiter__") {
+        Ok(iterator) => iterator.unbind(),
+        Err(_) => source.clone().unbind(),
+    }
+}
+
+/// Pull the run's live controls in from wherever the host keeps them.
+#[pyfunction]
+#[pyo3(name = "_reload_live_control")]
+fn reload_live_control(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let reloader = engine.getattr("reload_live_control").ok().filter(|r| !r.is_none());
+    let Some(reloader) = reloader else {
+        return Ok(Settled::value(py, py.None())?.into_any());
+    };
+    let held = engine.clone().unbind();
+    let reloader = reloader.unbind();
+    let shared = shared();
+    let driven_shared = shared.clone();
+    let driven = async move {
+        let awaitable = Python::attach(|py| {
+            reloader.bind(py).call1((held.bind(py),)).map(Bound::unbind)
+        })?;
+        await_py(&driven_shared, awaitable).await?;
+        Python::attach(|py| Ok(py.None()))
+    };
+    Ok(NativeCoroutine::spawn(py, shared, driven)?.into_any())
+}
+
+/// Write the run's live controls back to wherever the host keeps them.
+#[pyfunction]
+#[pyo3(name = "_persist_live_control")]
+fn persist_live_control(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let persister = engine.getattr("persist_live_control").ok().filter(|p| !p.is_none());
+    let Some(persister) = persister else {
+        return Ok(Settled::value(py, py.None())?.into_any());
+    };
+    let held = engine.clone().unbind();
+    let persister = persister.unbind();
+    let shared = shared();
+    let driven_shared = shared.clone();
+    let driven = async move {
+        let awaitable = Python::attach(|py| {
+            persister.bind(py).call1((held.bind(py),)).map(Bound::unbind)
+        })?;
+        await_py(&driven_shared, awaitable).await?;
+        Python::attach(|py| Ok(py.None()))
+    };
+    Ok(NativeCoroutine::spawn(py, shared, driven)?.into_any())
+}
+
+/// Find the instruction files this run may activate, once.
+#[pyfunction]
+#[pyo3(name = "_populate_discovered_rules")]
+fn populate_discovered_rules(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let done = |py: Python<'_>| -> PyResult<Py<PyAny>> {
+        Ok(Settled::value(py, py.None())?.into_any())
+    };
+    if !rc_snapshot(&engine)?.rules_discovery_enabled {
+        return done(py);
+    }
+    if engine.getattr("discovered_rules")?.is_truthy()? {
+        return done(py);
+    }
+    let declared = rule_file_tuples(py, engine.clone())?;
+    if declared.bind(py).is_truthy()? {
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("project_roots", rule_project_roots(py, engine.clone())?)?;
+        let found = py
+            .import("protocore.runtime.rules_activation")?
+            .call_method(
+                "discover_agents_md",
+                (declared, rc_of(&engine)?),
+                Some(&kwargs),
+            )?;
+        engine.setattr("discovered_rules", found)?;
+        return done(py);
+    }
+    let loader = engine
+        .getattr("list_rule_files")
+        .ok()
+        .filter(|value| value.is_callable());
+    let Some(loader) = loader else {
+        return done(py);
+    };
+    let held = engine.clone().unbind();
+    let loader = loader.unbind();
+    let shared = shared();
+    let driven_shared = shared.clone();
+    let driven = async move {
+        let loaded = Python::attach(|py| loader.bind(py).call0().map(Bound::unbind))?;
+        let awaitable = Python::attach(|py| {
+            let value = loaded.bind(py);
+            Ok::<bool, PyErr>(
+                py.import("inspect")?
+                    .call_method1("isawaitable", (value,))?
+                    .is_truthy()?,
+            )
+        })?;
+        let loaded = if awaitable {
+            await_py(&driven_shared, loaded).await?
+        } else {
+            loaded
+        };
+        Python::attach(|py| {
+            let engine = held.bind(py);
+            let files = PyList::empty(py);
+            if !loaded.bind(py).is_none() {
+                for item in loaded.bind(py).try_iter()? {
+                    let item = item?;
+                    let path: String = item.get_item(0)?.str()?.extract()?;
+                    let body: String = item.get_item(1)?.str()?.extract()?;
+                    files.append(PyTuple::new(py, [path, body])?)?;
+                }
+            }
+            if files.is_empty() {
+                return Ok(py.None());
+            }
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("project_roots", rule_project_roots(py, engine.clone())?)?;
+            let found = py
+                .import("protocore.runtime.rules_activation")?
+                .call_method("discover_agents_md", (files, rc_of(engine)?), Some(&kwargs))?;
+            engine.setattr("discovered_rules", found)?;
+            Ok(py.None())
+        })
+    };
+    Ok(NativeCoroutine::spawn(py, shared, driven)?.into_any())
+}
+
+/// Fire the hooks for one event, and let none of them fail the run.
+///
+/// A hook that raises is isolated and recorded; the turn continues as though
+/// it had allowed, because a hook is advice and a run that cannot survive bad
+/// advice is worse than one that ignores it.
+#[pyfunction]
+#[pyo3(name = "_safe_hook_invoke")]
+fn safe_hook_invoke(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    event: Bound<'_, PyAny>,
+    payload: Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let hooks = engine.getattr("hooks")?.unbind();
+    let tenant_id: Py<PyAny> = cfg(&engine)?.getattr("tenant_id")?.unbind();
+    let event_name: String = event
+        .getattr("value")
+        .and_then(|value| value.extract())
+        .unwrap_or_else(|_| event.str().and_then(|s| s.extract()).unwrap_or_default());
+    let event = event.unbind();
+    let payload = payload.unbind();
+    let shared = shared();
+    let driven_shared = shared.clone();
+    let driven = async move {
+        let started = Python::attach(|py| {
+            hooks
+                .bind(py)
+                .call_method1("invoke", (event.bind(py), payload.bind(py), tenant_id.bind(py)))
+                .map(Bound::unbind)
+        });
+        let outcome = match started {
+            Ok(awaitable) => await_py(&driven_shared, awaitable).await,
+            Err(err) => Err(err),
+        };
+        Python::attach(|py| match outcome {
+            Ok(result) => Ok(result),
+            Err(_) => {
+                warn(
+                    py,
+                    &format!("hook invoke raised for event={event_name}; isolating"),
+                )?;
+                let kwargs = PyDict::new(py);
+                let allow = facade_member(
+                    py,
+                    "protocore.contracts.hooks",
+                    "HookActionKind",
+                    "ALLOW",
+                )?;
+                kwargs.set_item("action", allow)?;
+                kwargs.set_item("reason", "hook dispatch failed")?;
+                Ok(py
+                    .import("protocore.contracts.hooks")?
+                    .getattr("HookResult")?
+                    .call((), Some(&kwargs))?
+                    .unbind())
+            }
+        })
+    };
+    Ok(NativeCoroutine::spawn(py, shared, driven)?.into_any())
+}
+
+/// Refresh the session's background tasks and wake the run for what finished.
+///
+/// One batched turn naming everything that completed, rather than one per
+/// task: the model reads a list, and a run that slept through five of them
+/// should not owe five turns to find that out.
+#[pyfunction]
+#[pyo3(name = "_maybe_place_background_wakes")]
+fn maybe_place_background_wakes(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let empty = |py: Python<'_>| -> PyResult<Py<PyAny>> {
+        Ok(Settled::value(py, PyList::empty(py).into_any().unbind())?.into_any())
+    };
+    let pool = engine.getattr("background_pool").ok().filter(|p| !p.is_none());
+    let Some(pool) = pool else {
+        return empty(py);
+    };
+    if !rc_snapshot(&engine)?.background_tasks_enabled {
+        return empty(py);
+    }
+    let held = engine.clone().unbind();
+    let pool = pool.unbind();
+    let session_id: Py<PyAny> = cfg(&engine)?.getattr("session_id")?.unbind();
+    let shared = shared();
+    let driven_shared = shared.clone();
+    let driven = async move {
+        let tasks: Vec<Py<PyAny>> = Python::attach(|py| {
+            pool.bind(py)
+                .call_method1("list", (session_id.bind(py),))?
+                .try_iter()?
+                .map(|item| item.map(Bound::unbind))
+                .collect::<PyResult<Vec<_>>>()
+        })?;
+        for task in tasks {
+            let awaitable = Python::attach(|py| {
+                pool.bind(py)
+                    .call_method1("refresh", (task.bind(py).getattr("id")?,))
+                    .map(Bound::unbind)
+            })?;
+            await_py(&driven_shared, awaitable).await?;
+        }
+        Python::attach(|py| {
+            let engine = held.bind(py);
+            let pool = pool.bind(py);
+            let ids = PyList::new(
+                py,
+                pool.call_method1("drain_wakes", (session_id.bind(py),))?
+                    .try_iter()?
+                    .collect::<PyResult<Vec<_>>>()?,
+            )?;
+            if ids.is_empty() {
+                return Ok(ids.into_any().unbind());
+            }
+            let mut statuses: Vec<String> = Vec::new();
+            for task_id in ids.iter() {
+                let item = pool.call_method1("get", (&task_id,))?;
+                if item.is_none() {
+                    continue;
+                }
+                statuses.push(format!(
+                    "{} {}",
+                    item.getattr("id")?.str()?,
+                    item.getattr("status")?.str()?
+                ));
+            }
+            let text = format!("background tasks finished: {}", statuses.join(", "));
+            let wake = Message {
+                role: MessageRole::User,
+                content_blocks: vec![ContentBlock::text_block(text)],
+                reasoning_content: None,
+                created_at: utc_now(),
+                metadata: IndexMap::new(),
+            };
+            engine
+                .getattr("history")?
+                .call_method1("append", (message_to_py(py, wake)?,))?;
+            if let Ok(persister) = engine.getattr("persist_session_history")
+                && persister.is_callable()
+            {
+                persister.call1((engine,))?;
+            }
+            Ok(ids.into_any().unbind())
+        })
+    };
+    Ok(NativeCoroutine::spawn(py, shared, driven)?.into_any())
+}
+
+// ---------------------------------------------------------------------------
+// closing a turn
+// ---------------------------------------------------------------------------
+
+/// Close a run the model finished of its own accord.
+///
+/// Names the wind-down when one is running: the stop reason says so rather
+/// than saying the turn simply ended, preceded by the phase change. The two
+/// are different facts and a reader needs both — the run DID finish, with an
+/// answer, and it finished because it was made to.
+#[pyfunction]
+#[pyo3(name = "_emit_voluntary_completion")]
+fn emit_voluntary_completion(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let held = engine.clone().unbind();
+    let shared = shared();
+    let driven_shared = shared.clone();
+    let driven = async move {
+        let finalized = Python::attach(|py| {
+            py.import("protocore.runtime.soft_stop")?
+                .call_method1("finalize", (held.bind(py),))
+                .map(Bound::unbind)
+        })?;
+        if !Python::attach(|py| finalized.bind(py).is_none()) {
+            emit(&driven_shared, finalized).await?;
+        }
+        let stop = Python::attach(|py| {
+            let engine = held.bind(py);
+            let soft_stop = py.import("protocore.runtime.soft_stop")?;
+            let armed = soft_stop.call_method1("is_armed", (engine,))?.is_truthy()?;
+            let stop_reason: String = if armed {
+                soft_stop.getattr("STOP_REASON")?.extract()?
+            } else {
+                "end_turn".to_string()
+            };
+            let tokens = py_to_value(tokens_used_payload(py, engine.clone())?.bind(py))?;
+            let hit_rate: f64 = engine
+                .getattr("total_usage")?
+                .call_method0("this_turn_cache_hit_rate")?
+                .extract()?;
+            event(
+                py,
+                EventType::MessageStop,
+                &run_id_of(engine)?,
+                payload(vec![
+                    ("turn_id", Value::from(turn_id_of(engine)?)),
+                    ("stop_reason", Value::from(stop_reason)),
+                    ("tokens_used", tokens),
+                    (
+                        "cache_hit_rate",
+                        serde_json::Number::from_f64(hit_rate)
+                            .map(Value::Number)
+                            .unwrap_or(Value::Null),
+                    ),
+                ]),
+            )
+        })?;
+        emit(&driven_shared, stop).await?;
+        Ok(())
+    };
+    Ok(NativeAsyncGenerator::spawn(py, shared, driven)?.into_any())
+}
+
+/// Route a dispatch turn that was stopped to the cancelled terminal.
+///
+/// The shared teardown for every stop checkpoint in the dispatch prelude and
+/// loop. The guarantee is that no NEW dispatch happens once a stop is seen:
+/// tools already dispatched keep their real results, and any call whose block
+/// was emitted but never dispatched is paired here, so what is stored stays
+/// valid for a resume elsewhere. The caller must return immediately after
+/// draining this.
+#[pyfunction]
+#[pyo3(name = "_emit_dispatch_cancel_teardown")]
+fn emit_dispatch_cancel_teardown(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let held = engine.clone().unbind();
+    let shared = shared();
+    let driven_shared = shared.clone();
+    let driven = async move {
+        let (change, stop) = Python::attach(|py| -> PyResult<(Py<PyAny>, Py<PyAny>)> {
+            let engine = held.bind(py);
+            pair_dangling_calls(py, engine)?;
+            let from_state = engine.getattr("state")?;
+            let cancelled = loop_state(py, "CANCELLED")?;
+            engine.call_method1("transition_to", (cancelled.bind(py),))?;
+            let change = emit_state_change(
+                py,
+                engine.clone(),
+                from_state,
+                cancelled.bind(py).clone(),
+                "stop_requested",
+            )?;
+            let stop = event(
+                py,
+                EventType::MessageStop,
+                &run_id_of(engine)?,
+                payload(vec![
+                    ("turn_id", Value::from(turn_id_of(engine)?)),
+                    ("stop_reason", Value::from("cancelled")),
+                ]),
+            )?;
+            Ok((change, stop))
+        })?;
+        emit(&driven_shared, change).await?;
+        emit(&driven_shared, stop).await?;
+        Ok(())
+    };
+    Ok(NativeAsyncGenerator::spawn(py, shared, driven)?.into_any())
+}
+
+/// Pair every call the transcript left dangling, in place.
+fn pair_dangling_calls(py: Python<'_>, engine: &Bound<'_, PyAny>) -> PyResult<i64> {
+    let placeholder: String = rc_of(engine)?
+        .getattr("tool_result_interrupted_placeholder")?
+        .extract()?;
+    let history = engine.getattr("history")?;
+    synthesize_missing_tool_results_py(py, history, &placeholder)
+}
+
+// ---------------------------------------------------------------------------
+// moving to another provider
+// ---------------------------------------------------------------------------
+
+/// The adapter's verdict on this failure, or nothing when it carries none.
+///
+/// Read through attributes. The adapters pin their classification onto the
+/// error they raise, and reading it without naming the type is what lets the
+/// decision live beside the loop that acts on it while the taxonomy stays
+/// where the vendors are.
+#[pyfunction]
+#[pyo3(name = "_classified_failure_reason")]
+fn classified_failure_reason(exc: Bound<'_, PyAny>) -> PyResult<String> {
+    let Ok(classified) = exc.getattr("classified") else {
+        return Ok(String::new());
+    };
+    if classified.is_none() {
+        return Ok(String::new());
+    }
+    let Ok(reason) = classified.getattr("reason") else {
+        return Ok(String::new());
+    };
+    if reason.is_none() {
+        return Ok(String::new());
+    }
+    match reason.getattr("value") {
+        Ok(value) => value.str()?.extract(),
+        Err(_) => reason.str()?.extract(),
+    }
+}
+
+/// May this failure be answered by moving to the next provider?
+#[pyfunction]
+#[pyo3(name = "_reason_permits_provider_advance")]
+fn reason_permits_provider_advance(py: Python<'_>, exc: Bound<'_, PyAny>) -> PyResult<bool> {
+    let llm = py.import("protocore.contracts.llm")?;
+    let own_answer = exc.is_instance(&llm.getattr("LLMRateLimitError")?)?
+        || exc.is_instance(&llm.getattr("LLMTimeoutError")?)?;
+    Ok(loop_decisions::reason_permits_provider_advance(
+        own_answer,
+        &classified_failure_reason(exc)?,
+    ))
+}
+
+/// Move this run onto the next provider, and name it.
+///
+/// An empty name — the run stays where it is and the caller falls through to
+/// the recovery it already has — covers every way the step is unavailable: no
+/// chain configured, a failure class this list must not answer, the advance
+/// budget spent, or no rung left. Collapsing them is deliberate: the caller's
+/// next branch is the same in all four, and why each happened is already on
+/// the record through the chain's own accounting.
+///
+/// The whole provider moves. Rebinding only the model name would leave the
+/// previous vendor's endpoint and key in place, holding a name that endpoint
+/// does not serve.
+#[pyfunction]
+#[pyo3(name = "_advance_provider_chain")]
+#[pyo3(signature = (engine, exc, *, kind))]
+fn advance_provider_chain(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    exc: Bound<'_, PyAny>,
+    kind: &str,
+) -> PyResult<Py<PyAny>> {
+    let nowhere = |py: Python<'_>| -> PyResult<Py<PyAny>> {
+        Ok(Settled::value(py, PyString::new(py, "").into_any().unbind())?.into_any())
+    };
+    let chain = engine.getattr("provider_chain")?;
+    if chain.is_none() {
+        return nowhere(py);
+    }
+    if !reason_permits_provider_advance(py, exc)? {
+        return nowhere(py);
+    }
+    let advances: i64 = engine.getattr("_provider_chain_advances")?.extract()?;
+    if advances >= rc_snapshot(&engine)?.llm_provider_chain_max_advances {
+        return nowhere(py);
+    }
+    let held = engine.clone().unbind();
+    let chain = chain.unbind();
+    let kind = kind.to_string();
+    let shared = shared();
+    let driven_shared = shared.clone();
+    let driven = async move {
+        let awaitable = Python::attach(|py| {
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("reason", &kind)?;
+            chain
+                .bind(py)
+                .call_method("advance", (), Some(&kwargs))
+                .map(Bound::unbind)
+        })?;
+        let moved = await_py(&driven_shared, awaitable).await?;
+        Python::attach(|py| {
+            if !moved.bind(py).is_truthy()? {
+                return Ok(PyString::new(py, "").into_any().unbind());
+            }
+            let engine = held.bind(py);
+            let chain = chain.bind(py);
+            engine.setattr("_provider_chain_advances", advances + 1)?;
+            engine.setattr("llm", chain.call_method0("current")?)?;
+            let name = chain.call_method0("current_model_name")?;
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("model_name", &name)?;
+            let rebuilt = py
+                .import("dataclasses")?
+                .call_method("replace", (engine.getattr("config")?,), Some(&kwargs))?;
+            engine.setattr("config", rebuilt)?;
+            Ok(name.unbind())
+        })
+    };
+    Ok(NativeCoroutine::spawn(py, shared, driven)?.into_any())
+}
+
+// ---------------------------------------------------------------------------
+// the stream a turn reads
+// ---------------------------------------------------------------------------
+
+/// Adapt either shape of provider stream to the deltas the loop reads.
+///
+/// One adapter emits deltas natively; another emits stream events. The first
+/// item decides which, and everything after it is read the same way.
+#[pyfunction]
+#[pyo3(name = "_as_provider_deltas")]
+fn as_provider_deltas(py: Python<'_>, upstream: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let source = upstream.unbind();
+    let shared = shared();
+    let driven_shared = shared.clone();
+    let driven = async move {
+        // The caller may hand over the iterator itself or something that has
+        // to be awaited for one.
+        let awaited = Python::attach(|py| {
+            Ok::<bool, PyErr>(
+                py.import("inspect")?
+                    .call_method1("iscoroutine", (source.bind(py),))?
+                    .is_truthy()?,
+            )
+        })?;
+        let source = if awaited {
+            await_py(&driven_shared, source).await?
+        } else {
+            source
+        };
+        let iterator = Python::attach(|py| aiter_of(source.bind(py)));
+        let Some(first) = next_item(&driven_shared, &iterator).await? else {
+            return Ok(());
+        };
+        let shape = Python::attach(|py| -> PyResult<u8> {
+            let llm = py.import("protocore.contracts.llm")?;
+            if first.bind(py).is_instance(&llm.getattr("ProviderDelta")?)? {
+                return Ok(0);
+            }
+            if first.bind(py).is_instance(&llm.getattr("LLMStreamEvent")?)? {
+                return Ok(1);
+            }
+            Ok(2)
+        })?;
+        match shape {
+            0 => {
+                emit(&driven_shared, first).await?;
+                while let Some(item) = next_item(&driven_shared, &iterator).await? {
+                    let is_delta = Python::attach(|py| {
+                        item.bind(py)
+                            .is_instance(&py.import("protocore.contracts.llm")?.getattr("ProviderDelta")?)
+                    })?;
+                    if is_delta {
+                        emit(&driven_shared, item).await?;
+                    }
+                }
+            }
+            1 => {
+                let mut pending = Some(first);
+                loop {
+                    let item = match pending.take() {
+                        Some(item) => item,
+                        None => match next_item(&driven_shared, &iterator).await? {
+                            Some(item) => item,
+                            None => break,
+                        },
+                    };
+                    let translated = Python::attach(|py| -> PyResult<Option<Py<PyAny>>> {
+                        let llm = py.import("protocore.contracts.llm")?;
+                        if !item.bind(py).is_instance(&llm.getattr("LLMStreamEvent")?)? {
+                            return Ok(None);
+                        }
+                        let read: protocore::contracts::llm::LLMStreamEvent =
+                            read_model(item.bind(py), "LLMStreamEvent")?;
+                        let Some(delta) = delta_bridge::event_to_provider_delta(&read) else {
+                            return Ok(None);
+                        };
+                        Ok(Some(wrap_model(
+                            py,
+                            "protocore.contracts.llm",
+                            "ProviderDelta",
+                            &delta,
+                        )?))
+                    })?;
+                    if let Some(delta) = translated {
+                        emit(&driven_shared, delta).await?;
+                    }
+                }
+            }
+            _ => {
+                Python::attach(|py| {
+                    let name = first.bind(py).get_type().name()?;
+                    warn(py, &format!("unknown LLM stream item type: {name}"))
+                })?;
+            }
+        }
+        Ok(())
+    };
+    Ok(NativeAsyncGenerator::spawn(py, shared, driven)?.into_any())
+}
+
+/// Wrap a stream with a per-step idle and stall watchdog.
+///
+/// Every step is given a budget; when it runs out the upstream is presumed
+/// hung and the stream ends in the idle failure the caller maps to the
+/// terminal path. A gap that crosses the softer threshold is recorded without
+/// aborting, so a stream that recovers stays alive and is still visible.
+///
+/// The budget is reasoning-aware: once the upstream has produced a thinking
+/// delta every later step waits the longer budget instead, and the first
+/// non-reasoning delta puts it back. A model that sits silent for a minute and
+/// a half while thinking is not a hang, and the earlier flat cap ended those
+/// streams before the model could finish; a transport heartbeat is deliberately
+/// transparent, resetting the clock without collapsing the longer window while
+/// the provider is still thinking. The failure names which budget was active,
+/// so a true hang and a long thought are told apart when one does fire.
+#[pyfunction]
+#[pyo3(name = "_iter_with_idle_watchdog")]
+#[pyo3(signature = (source, *, idle_timeout, stall_threshold, reasoning_idle_timeout=None))]
+fn iter_with_idle_watchdog(
+    py: Python<'_>,
+    source: Bound<'_, PyAny>,
+    idle_timeout: f64,
+    stall_threshold: f64,
+    reasoning_idle_timeout: Option<f64>,
+) -> PyResult<Py<PyAny>> {
+    let iterator = aiter_of(&source);
+    let shared = shared();
+    let driven_shared = shared.clone();
+    let driven = async move {
+        let mut last_delta_at: Option<f64> = None;
+        let mut in_reasoning_window = false;
+        loop {
+            // Reasoning-extended only after a thinking delta has been seen, and
+            // only until the next non-reasoning one lands, so the baseline
+            // stays tight for an ordinary stream.
+            let active_timeout = match reasoning_idle_timeout {
+                Some(extended) if in_reasoning_window => extended,
+                _ => idle_timeout,
+            };
+            let waited = Python::attach(|py| {
+                let asyncio = py.import("asyncio")?;
+                let step = iterator.bind(py).call_method0("__anext__")?;
+                let kwargs = PyDict::new(py);
+                kwargs.set_item("timeout", active_timeout)?;
+                asyncio
+                    .call_method("wait_for", (step,), Some(&kwargs))
+                    .map(Bound::unbind)
+            })?;
+            let delta = match await_py(&driven_shared, waited).await {
+                Ok(delta) => delta,
+                Err(err) => {
+                    let (done, timed_out) = Python::attach(|py| {
+                        (
+                            err.is_instance_of::<PyStopAsyncIteration>(py),
+                            err.is_instance_of::<pyo3::exceptions::PyTimeoutError>(py),
+                        )
+                    });
+                    if done {
+                        return Ok(());
+                    }
+                    if !timed_out {
+                        return Err(err);
+                    }
+                    return Err(Python::attach(|py| {
+                        let hint = if in_reasoning_window { "reasoning" } else { "baseline" };
+                        let message = format!(
+                            "LLM stream idle for >{active_timeout:.1}s (window={hint}, last_delta_seen=thinking={}) — terminating",
+                            if in_reasoning_window { "True" } else { "False" }
+                        );
+                        py.import("protocore.contracts.llm")
+                            .and_then(|llm| llm.getattr("LLMStreamIdleError"))
+                            .and_then(|cls| cls.call1((message.clone(),)))
+                            .map(PyErr::from_value)
+                            .unwrap_or_else(|_| PyRuntimeError::new_err(message))
+                    }));
+                }
+            };
+            let now: f64 = Python::attach(|py| {
+                py.import("asyncio")?
+                    .call_method0("get_event_loop")?
+                    .call_method0("time")?
+                    .extract()
+            })?;
+            if let Some(previous) = last_delta_at {
+                let gap = now - previous;
+                if gap > stall_threshold {
+                    Python::attach(|py| {
+                        let window = if in_reasoning_window { "reasoning" } else { "baseline" };
+                        warn(
+                            py,
+                            &format!(
+                                "DIAG llm_stream.stall gap_s={gap:.1} stall_threshold_s={stall_threshold:.1} active_timeout_s={active_timeout:.1} window={window}"
+                            ),
+                        )
+                    })?;
+                }
+            }
+            // The window is updated AFTER the delta is seen, so the next wait
+            // honours the new state.
+            let kind = Python::attach(|py| -> PyResult<String> {
+                let kind = delta.bind(py).getattr("kind")?;
+                match kind.getattr("value") {
+                    Ok(value) => value.str()?.extract(),
+                    Err(_) => kind.str()?.extract(),
+                }
+            })?;
+            if kind == "thinking" {
+                if !in_reasoning_window {
+                    Python::attach(|py| {
+                        warn(
+                            py,
+                            &format!(
+                                "DIAG llm_stream.reasoning_window_open idle_timeout_s={idle_timeout:.1} reasoning_idle_timeout_s={}",
+                                match reasoning_idle_timeout {
+                                    Some(value) => value.to_string(),
+                                    None => "None".to_string(),
+                                }
+                            ),
+                        )
+                    })?;
+                }
+                in_reasoning_window = true;
+            } else if kind == "progress" {
+                // A transport heartbeat resets the clock and nothing else.
+            } else if in_reasoning_window {
+                Python::attach(|py| {
+                    warn(
+                        py,
+                        &format!("DIAG llm_stream.reasoning_window_close delta_kind={kind}"),
+                    )
+                })?;
+                in_reasoning_window = false;
+            }
+            last_delta_at = Some(now);
+            emit(&driven_shared, delta).await?;
+        }
+    };
+    Ok(NativeAsyncGenerator::spawn(py, shared, driven)?.into_any())
+}
+
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(parent, "query", "protocore._native.runtime.query")?;
     m.add("INTERNAL_ERROR_KIND", loop_decisions::INTERNAL_ERROR_KIND)?;
@@ -1981,6 +2753,18 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tool_is_delegation, &m)?)?;
     m.add_function(wrap_pyfunction!(is_delegation_parallel_safe, &m)?)?;
     m.add_function(wrap_pyfunction!(ensure_tool_dispatcher, &m)?)?;
+    m.add_function(wrap_pyfunction!(reload_live_control, &m)?)?;
+    m.add_function(wrap_pyfunction!(persist_live_control, &m)?)?;
+    m.add_function(wrap_pyfunction!(populate_discovered_rules, &m)?)?;
+    m.add_function(wrap_pyfunction!(safe_hook_invoke, &m)?)?;
+    m.add_function(wrap_pyfunction!(maybe_place_background_wakes, &m)?)?;
+    m.add_function(wrap_pyfunction!(emit_voluntary_completion, &m)?)?;
+    m.add_function(wrap_pyfunction!(emit_dispatch_cancel_teardown, &m)?)?;
+    m.add_function(wrap_pyfunction!(classified_failure_reason, &m)?)?;
+    m.add_function(wrap_pyfunction!(reason_permits_provider_advance, &m)?)?;
+    m.add_function(wrap_pyfunction!(advance_provider_chain, &m)?)?;
+    m.add_function(wrap_pyfunction!(as_provider_deltas, &m)?)?;
+    m.add_function(wrap_pyfunction!(iter_with_idle_watchdog, &m)?)?;
     m.add(
         "_TERMINAL_ANSWER_REFS_KEY",
         loop_decisions::TERMINAL_ANSWER_REFS_KEY,

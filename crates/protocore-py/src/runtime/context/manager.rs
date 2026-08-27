@@ -235,6 +235,15 @@ impl PyContextManager {
         *self.compaction_llm.lock().expect("compaction provider") = value;
     }
 
+    /// The constants this manager was built against.
+    ///
+    /// The reference names this one with a leading underscore and reads it
+    /// from the turn loop; both spellings answer with the same snapshot.
+    #[getter(_rc)]
+    fn rc_private(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        self.rc(py)
+    }
+
     #[getter]
     fn rc(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let snapshot = self.inner.lock().expect("context manager").rc().clone();

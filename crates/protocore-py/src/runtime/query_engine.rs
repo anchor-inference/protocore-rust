@@ -94,6 +94,46 @@ impl PyQueryEngineConfig {
 
 #[pymethods]
 impl PyQueryEngineConfig {
+    /// The fields a caller may rebuild this config from.
+    ///
+    /// The reference declares the config as a frozen dataclass, and the turn
+    /// loop rebuilds one when a run moves to another provider — the endpoint,
+    /// the key and the capability flags travel with the provider, so the name
+    /// has to move with them. Naming the fields is what lets the standard
+    /// replacement do that against an extension type.
+    #[classattr]
+    fn __dataclass_fields__(py: Python<'_>) -> PyResult<Py<PyAny>> {
+        crate::runtime::tool_dispatch::dataclass_fields(
+            py,
+            &[
+                "run_id",
+                "tenant_id",
+                "session_id",
+                "model_name",
+                "account_id",
+                "subagent_id",
+                "parent_run_id",
+                "root_run_id",
+                "run_depth",
+                "verification_delivery",
+                "system_prompt_sections",
+                "tool_visibility_policy",
+                "pinned_skill_names",
+                "rc",
+                "execution_profile",
+                "run_mode",
+                "thinking_enabled",
+                "reasoning_effort",
+                "expected_terminal_tool",
+                "cache_observer",
+                "pre_terminal_self_verify_trigger",
+                "pre_dispatch_terminal_verify_trigger",
+                "subagent_tool_allowlist",
+                "tool_preconditions",
+            ],
+        )
+    }
+
     #[new]
     #[pyo3(signature = (
         run_id,
