@@ -325,6 +325,14 @@ several are reachable from a test.
 - A pattern anchored with `$` matches at the end of the text here, where the
   reference also matches just before a trailing newline. Reachable only through
   a hook matcher whose `$regex` is tested against a tool name ending in one.
+- A `str` holding an unpaired surrogate is refused at construction, where the
+  reference stores it and hands it back unchanged:
+  `Message(role=..., metadata={"text": "bad\ud800"})` raises
+  `ValueError: UnicodeEncodeError`. Python allows such a string and Rust's does
+  not exist — every text a model holds is kept as UTF-8, and an unpaired
+  surrogate is not UTF-8. Reachable from a host that puts text a tool produced
+  into a model's metadata without checking it; the refusal is at the boundary
+  rather than later, which is the only place it can be.
 - A field holding a model hands back an equal value, not the same object:
   `engine.config.rc is engine.config.rc` is false here and true on the reference,
   which keeps the instance it was handed. The value compares equal, dumps
