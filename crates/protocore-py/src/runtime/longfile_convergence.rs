@@ -422,6 +422,140 @@ fn build_continue_message_py(engine: Bound<'_, PyAny>) -> PyResult<String> {
     Ok(format!("{english}\n\n{russian}"))
 }
 
+/// Read a strictly positive whole number out of a result payload.
+#[pyfunction]
+#[pyo3(name = "_int_field")]
+fn int_field_py(payload: &Bound<'_, PyAny>, key: &str) -> PyResult<Option<i64>> {
+    let Ok(stated) = crate::compat::py_to_value(payload) else {
+        return Ok(None);
+    };
+    let serde_json::Value::Object(map) = stated else {
+        return Ok(None);
+    };
+    Ok(lfc::int_field(&map, key))
+}
+
+/// Parse a write result into the bytes it added, the file's size and its lines.
+///
+/// Never raises: a parse failure is "no bytes", which advances the stall
+/// counter, and that is the safe direction — drive more production, never a
+/// premature seal.
+#[pyfunction]
+#[pyo3(name = "_parse_byte_result")]
+fn parse_byte_result_py(
+    tool_call: &Bound<'_, PyAny>,
+    content: &str,
+) -> PyResult<Option<(i64, Option<i64>, Option<i64>)>> {
+    let name: String = tool_call.getattr("name")?.extract()?;
+    Ok(lfc::parse_byte_result(&name, content))
+}
+
+/// The file a write call targets, or nothing when it names none.
+#[pyfunction]
+#[pyo3(name = "_resolve_write_path")]
+fn resolve_write_path_py(tool_call: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
+    let arguments = tool_call.getattr("arguments")?;
+    if arguments.cast::<PyDict>().is_err() {
+        return Ok(None);
+    }
+    resolve_path_from_args_py(&arguments)
+}
+
+/// Resolve a file path out of a call's arguments.
+#[pyfunction]
+#[pyo3(name = "_resolve_path_from_args")]
+fn resolve_path_from_args_py(args: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
+    let stated: indexmap::IndexMap<String, serde_json::Value> =
+        match crate::compat::load_value(crate::compat::py_to_value(args)?) {
+            Ok(stated) => stated,
+            Err(_) => return Ok(None),
+        };
+    Ok(lfc::resolve_path_from_args(&stated))
+}
+
+/// The full-file line count after a byte-adding mutation.
+#[pyfunction]
+#[pyo3(name = "_resolve_file_lines", signature = (tool_call, reported_lines, *, fallback))]
+fn resolve_file_lines_py(
+    tool_call: &Bound<'_, PyAny>,
+    reported_lines: Option<i64>,
+    fallback: i64,
+) -> PyResult<i64> {
+    let name: String = tool_call.getattr("name")?.extract()?;
+    let arguments = tool_call.getattr("arguments")?;
+    let stated: indexmap::IndexMap<String, serde_json::Value> =
+        crate::compat::load_value(crate::compat::py_to_value(&arguments)?).unwrap_or_default();
+    Ok(lfc::resolve_file_lines(&name, &stated, reported_lines, fallback))
+}
+
+/// The smallest a file may be before a forced seal is permitted.
+#[pyfunction]
+#[pyo3(name = "_finalize_floor")]
+fn finalize_floor_py(rc: &Bound<'_, PyAny>) -> PyResult<i64> {
+    Ok(lfc::finalize_floor(&snapshot_from_py(rc)?))
+}
+
+/// Whether the active file is below its expected-complete floor.
+#[pyfunction]
+#[pyo3(name = "_below_expected_floor")]
+fn below_expected_floor_py(engine: Bound<'_, PyAny>) -> PyResult<bool> {
+    Ok(lfc::below_expected_floor(
+        &read_state(&engine)?,
+        &rc_of(&engine)?,
+    ))
+}
+
+/// Whether the body has stopped growing across the recent mutations.
+#[pyfunction]
+#[pyo3(name = "_plateau_reached")]
+fn plateau_reached_py(engine: Bound<'_, PyAny>) -> PyResult<bool> {
+    Ok(lfc::plateau_reached(&read_state(&engine)?, &rc_of(&engine)?))
+}
+
+/// Whether the run has stalled on a file it tried to produce large.
+#[pyfunction]
+#[pyo3(name = "_stall_detected")]
+fn stall_detected_py(engine: Bound<'_, PyAny>) -> PyResult<bool> {
+    Ok(lfc::stall_detected(&read_state(&engine)?, &rc_of(&engine)?))
+}
+
+/// A tool-use block as the name it calls and the arguments it calls with.
+///
+/// Tolerant of the block's shape: the arguments arrive as a mapping or as the
+/// text of one.
+#[pyfunction]
+#[pyo3(name = "_tool_use_block")]
+fn tool_use_block_py(
+    py: Python<'_>,
+    block: &Bound<'_, PyAny>,
+) -> PyResult<Option<(String, Py<PyAny>)>> {
+    let Ok(name) = block.getattr("name") else {
+        return Ok(None);
+    };
+    let Ok(name) = name.extract::<String>() else {
+        return Ok(None);
+    };
+    if let Ok(arguments) = block.getattr("arguments")
+        && let Ok(mapping) = arguments.cast::<PyDict>()
+    {
+        return Ok(Some((name, mapping.clone().into_any().unbind())));
+    }
+    let Ok(stated) = block.getattr("arguments_json") else {
+        return Ok(None);
+    };
+    let Ok(text) = stated.extract::<String>() else {
+        return Ok(None);
+    };
+    let Ok(serde_json::Value::Object(parsed)) = serde_json::from_str::<serde_json::Value>(&text)
+    else {
+        return Ok(None);
+    };
+    Ok(Some((
+        name,
+        crate::compat::json_to_py(py, &serde_json::Value::Object(parsed))?,
+    )))
+}
+
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
@@ -448,6 +582,25 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(peek_force_next_tool_py, &m)?)?;
     m.add_function(wrap_pyfunction!(take_force_next_tool_py, &m)?)?;
     m.add_function(wrap_pyfunction!(active_file_tail_py, &m)?)?;
+    for function in [
+        wrap_pyfunction!(int_field_py, &m)?,
+        wrap_pyfunction!(parse_byte_result_py, &m)?,
+        wrap_pyfunction!(resolve_write_path_py, &m)?,
+        wrap_pyfunction!(resolve_path_from_args_py, &m)?,
+        wrap_pyfunction!(resolve_file_lines_py, &m)?,
+        wrap_pyfunction!(finalize_floor_py, &m)?,
+        wrap_pyfunction!(below_expected_floor_py, &m)?,
+        wrap_pyfunction!(plateau_reached_py, &m)?,
+        wrap_pyfunction!(stall_detected_py, &m)?,
+        wrap_pyfunction!(tool_use_block_py, &m)?,
+    ] {
+        m.add_function(function)?;
+    }
+    m.add(
+        "_BYTE_MUTATION_TOOLS",
+        pyo3::types::PyFrozenSet::new(m.py(), lfc::BYTE_MUTATION_TOOLS)?,
+    )?;
+    m.add("_TURN_ADDED_BYTES_ATTR", lfc::TURN_ADDED_BYTES_ATTR)?;
     m.add_function(wrap_pyfunction!(build_continue_message_py, &m)?)?;
     Ok(())
 }

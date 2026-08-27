@@ -41,6 +41,13 @@ fn parse_finalization_contract_py(
     )
 }
 
+/// Whether a declared path is an unfilled template placeholder.
+#[pyfunction]
+#[pyo3(name = "_is_placeholder_path")]
+fn is_placeholder_path_py(path: &str) -> bool {
+    contract::is_placeholder_path(path)
+}
+
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
@@ -51,5 +58,18 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("CONTRACT_CLOSE_TAG", CONTRACT_CLOSE_TAG)?;
     m.add_function(wrap_pyfunction!(build_finalization_contract_block_py, &m)?)?;
     m.add_function(wrap_pyfunction!(parse_finalization_contract_py, &m)?)?;
+    m.add_function(wrap_pyfunction!(is_placeholder_path_py, &m)?)?;
+    m.add(
+        "_PLACEHOLDER_PATHS",
+        pyo3::types::PyFrozenSet::new(m.py(), contract::PLACEHOLDER_PATHS)?,
+    )?;
+    m.add("_RECEIPT_VISIBLE_RU", contract::RECEIPT_VISIBLE_RU)?;
+    m.add("_RECEIPT_VISIBLE_EN", contract::RECEIPT_VISIBLE_EN)?;
+    m.add("_RECEIPT_CHAT_ONLY_RU", contract::RECEIPT_CHAT_ONLY_RU)?;
+    m.add("_RECEIPT_CHAT_ONLY_EN", contract::RECEIPT_CHAT_ONLY_EN)?;
+    m.add(
+        "_LEADER_FINALIZATION_CONTRACT_PROMPT",
+        contract::LEADER_FINALIZATION_CONTRACT_PROMPT,
+    )?;
     Ok(())
 }

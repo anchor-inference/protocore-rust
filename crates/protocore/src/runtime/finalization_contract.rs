@@ -39,9 +39,9 @@ pub const CONTRACT_CLOSE_TAG: &str = "</finalization_contract>";
 /// phantom required deliverable that can never verify on disk. The
 /// single-character ellipsis is treated the same way, for a model that renders
 /// the template with it.
-const PLACEHOLDER_PATHS: [&str; 2] = ["...", "…"];
+pub const PLACEHOLDER_PATHS: [&str; 2] = ["...", "…"];
 
-fn is_placeholder_path(path: &str) -> bool {
+pub fn is_placeholder_path(path: &str) -> bool {
     PLACEHOLDER_PATHS.contains(&path.trim())
 }
 
@@ -55,15 +55,15 @@ fn is_placeholder_path(path: &str) -> bool {
 // made conditional; this site was missed, and it is the one rendered LAST,
 // after the persona, so it is also the one a persona demanding the opposite
 // loses to.
-const RECEIPT_VISIBLE_RU: &str = "  - НЕ копируй содержимое файлов в финальный ответ — упоминай артефакты по имени и сошлись на workspace.\n";
+pub const RECEIPT_VISIBLE_RU: &str = "  - НЕ копируй содержимое файлов в финальный ответ — упоминай артефакты по имени и сошлись на workspace.\n";
 
-const RECEIPT_VISIBLE_EN: &str = "  - do NOT inline file contents in the final reply — reference artifacts by name and point at the workspace.\n";
+pub const RECEIPT_VISIBLE_EN: &str = "  - do NOT inline file contents in the final reply — reference artifacts by name and point at the workspace.\n";
 
-const RECEIPT_CHAT_ONLY_RU: &str = "  - пользователь читает ТОЛЬКО финальный ответ и не может открыть объявленные артефакты: суть излагай в самом ответе целиком. Артефакт упомяни одной строкой и не отсылай к workspace — путь с перечнем разделов для этого читателя пустой ответ.\n";
+pub const RECEIPT_CHAT_ONLY_RU: &str = "  - пользователь читает ТОЛЬКО финальный ответ и не может открыть объявленные артефакты: суть излагай в самом ответе целиком. Артефакт упомяни одной строкой и не отсылай к workspace — путь с перечнем разделов для этого читателя пустой ответ.\n";
 
-const RECEIPT_CHAT_ONLY_EN: &str = "  - the user reads ONLY the final reply and cannot open the artifacts you declare: put the substance in the reply itself, in full. Name an artifact in one line at most and do NOT point at the workspace — a path with a list of sections is an empty answer to this reader.\n";
+pub const RECEIPT_CHAT_ONLY_EN: &str = "  - the user reads ONLY the final reply and cannot open the artifacts you declare: put the substance in the reply itself, in full. Name an artifact in one line at most and do NOT point at the workspace — a path with a list of sections is an empty answer to this reader.\n";
 
-const LEADER_FINALIZATION_CONTRACT_PROMPT: &str = concat!(
+pub const LEADER_FINALIZATION_CONTRACT_PROMPT: &str = concat!(
     "Контракт финализации (/ A4).\n",
     "Перед выполнением задачи объяви ожидаемые рабочие артефакты в JSON-блоке ниже. Используется orchestrator для финальной проверки: если требуемый артефакт отсутствует — статус run = partial.\n",
     "`finalization_contract` — это НЕ имя инструмента. Когда вы видите его в шаблоне system-prompt, это формат JSON-блока, который вы пишете В КОНЦЕ финального сообщения ассистента, ПОСЛЕ выполнения всех Write / Edit / Bash действий. Если хочется «вызвать» его как инструмент — это знак, что нужно использовать Write или Edit.\n",

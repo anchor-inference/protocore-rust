@@ -81,7 +81,7 @@ pub const END_OF_SUMMARY_MARKER: &str = "--- END OF CONTEXT SUMMARY — the mess
 /// normalised set membership on the structured tool-call name (not a text scan
 /// of message content): a file-writing tool, in any language, is identified by
 /// its registered name, which is a fixed runtime identifier.
-const FILE_WRITE_TOOLS: &[&str] = &[
+pub const FILE_WRITE_TOOLS: &[&str] = &[
     "write",
     "edit",
     "appendfile",
@@ -92,17 +92,17 @@ const FILE_WRITE_TOOLS: &[&str] = &[
 ];
 
 /// Argument keys (by NAME) that carry a written or edited file path.
-const PATH_ARG_KEYS: &[&str] = &["path", "file_path", "filename", "file", "target_path"];
+pub const PATH_ARG_KEYS: &[&str] = &["path", "file_path", "filename", "file", "target_path"];
 
 /// Argument keys (by NAME) that carry written file CONTENT.
-const CONTENT_ARG_KEYS: &[&str] = &["content", "new_str", "new_string", "text", "body"];
+pub const CONTENT_ARG_KEYS: &[&str] = &["content", "new_str", "new_string", "text", "body"];
 
 /// Cap on how many files are pinned and how many characters of each content
 /// snapshot are kept, so the registry block stays compact even on a huge
 /// session. These shape the render, not a behavioural threshold an operator
 /// tunes per tenant, so they are module constants.
-const MAX_FILES: usize = 60;
-const CONTENT_SNAPSHOT_MAX_CHARS: usize = 4000;
+pub const MAX_FILES: usize = 60;
+pub const CONTENT_SNAPSHOT_MAX_CHARS: usize = 4000;
 
 /// Per-block truncation caps applied ONLY when rendering a run's transcript as
 /// TEXT INPUT for the summary fold. They bound how much of one tool call's
@@ -110,8 +110,8 @@ const CONTENT_SNAPSHOT_MAX_CHARS: usize = 4000;
 /// so a single huge block cannot dominate the fold input. Like the two caps
 /// above, they shape the serialized input string rather than a behavioural
 /// threshold, so they are named module constants.
-const SERIALIZE_TOOL_ARGS_MAX_CHARS: usize = 240;
-const SERIALIZE_TOOL_RESULT_MAX_CHARS: usize = 600;
+pub const SERIALIZE_TOOL_ARGS_MAX_CHARS: usize = 240;
+pub const SERIALIZE_TOOL_RESULT_MAX_CHARS: usize = 600;
 
 /// Verbatim-preservation, multilingual, section-structured summary system
 /// prompt.
@@ -319,7 +319,7 @@ impl SessionMemory {
 /// Estimate the token cost of one message: text, tool blocks, reasoning.
 ///
 /// Uses only the tokenizer — no content matching.
-fn _message_tokens(message: &Message, rc: &RuntimeConstants) -> i64 {
+pub fn _message_tokens(message: &Message, rc: &RuntimeConstants) -> i64 {
     let mut parts: Vec<String> = Vec::new();
     for block in &message.content_blocks {
         match block {
@@ -351,7 +351,7 @@ fn truncate_chars(text: &str, max_chars: usize) -> Option<String> {
 /// summary INPUT, so the model treats it as source material rather than a chat
 /// to continue. Tool results and arguments are length-capped by slicing, not by
 /// matching.
-fn _serialize_message(message: &Message) -> String {
+pub fn _serialize_message(message: &Message) -> String {
     let role = message.role.as_str().to_uppercase();
     let mut pieces: Vec<String> = Vec::new();
     for block in &message.content_blocks {
@@ -390,7 +390,7 @@ fn _serialize_message(message: &Message) -> String {
     format!("[{role}] {body}").trim_end().to_string()
 }
 
-fn _serialize_turns(messages: &[Message]) -> String {
+pub fn _serialize_turns(messages: &[Message]) -> String {
     messages
         .iter()
         .map(_serialize_message)
@@ -438,7 +438,7 @@ pub fn build_summary_user_message(prev_summary: &str, run_messages: &[Message]) 
 ///
 /// JSON parsing is structured decoding, not text matching. A malformed payload
 /// yields an empty map, so the call contributes nothing to the registry.
-fn _parse_args(arguments_json: &str) -> serde_json::Map<String, Value> {
+pub fn _parse_args(arguments_json: &str) -> serde_json::Map<String, Value> {
     match serde_json::from_str::<Value>(arguments_json) {
         Ok(Value::Object(map)) => map,
         _ => serde_json::Map::new(),
@@ -448,7 +448,7 @@ fn _parse_args(arguments_json: &str) -> serde_json::Map<String, Value> {
 /// The first named-key value present as a non-empty string.
 ///
 /// A pure lookup by key, NOT a substring scan of any text.
-fn _arg_by_keys(args: &serde_json::Map<String, Value>, keys: &[&str]) -> String {
+pub fn _arg_by_keys(args: &serde_json::Map<String, Value>, keys: &[&str]) -> String {
     for key in keys {
         if let Some(Value::String(text)) = args.get(*key)
             && !text.is_empty()
@@ -461,7 +461,7 @@ fn _arg_by_keys(args: &serde_json::Map<String, Value>, keys: &[&str]) -> String 
 
 /// Identify a file-writing tool by its registered NAME — a fixed runtime
 /// identifier — via normalised set membership, not a content scan.
-fn _is_file_write_tool(name: &str) -> bool {
+pub fn _is_file_write_tool(name: &str) -> bool {
     let normalised: String = name
         .chars()
         .filter(|c| *c != '-' && *c != '_')
@@ -570,7 +570,7 @@ pub struct FoldResult {
 /// summary) — a recompute from raw would reintroduce quadratic cost and
 /// non-monotonic fidelity. Only the carried artifact is capped, so it cannot
 /// itself overflow.
-fn _cap_running_summary(summary: &str, rc: &RuntimeConstants) -> String {
+pub fn _cap_running_summary(summary: &str, rc: &RuntimeConstants) -> String {
     let cap = rc.session_memory_running_summary_token_cap;
     if cap <= 0 {
         return summary.to_string();
@@ -785,7 +785,7 @@ pub fn bound_catchup_source(
 /// tool-pair boundary so the tail never opens on an orphan tool result, which
 /// a provider would reject. Token budgeting plus a role check on the boundary
 /// message — no content text matching.
-fn _tail_by_budget(messages: &[Message], budget_tokens: i64, rc: &RuntimeConstants) -> Vec<Message> {
+pub fn _tail_by_budget(messages: &[Message], budget_tokens: i64, rc: &RuntimeConstants) -> Vec<Message> {
     let mut tail: Vec<Message> = Vec::new();
     let mut used = 0i64;
     for message in messages.iter().rev() {
@@ -807,7 +807,7 @@ fn _tail_by_budget(messages: &[Message], budget_tokens: i64, rc: &RuntimeConstan
 /// Tag a message as a seeded prior-run turn, so finalization and compaction
 /// treat it as a seed: excluded from re-persistence, protected from the Tier-2
 /// collapse, skipped by the first-user-turn guard.
-fn _tag_seeded(message: &Message) -> Message {
+pub fn _tag_seeded(message: &Message) -> Message {
     let mut tagged = message.clone();
     tagged.metadata.insert(
         SESSION_HISTORY_SEED_METADATA_KEY.to_string(),
@@ -835,7 +835,7 @@ fn _tag_seeded(message: &Message) -> Message {
 ///
 /// Only the synthetic summary and ledger blocks are dual-tagged — never the
 /// protected head, whose original task must stay verbatim.
-fn _tag_seeded_reference(message: &Message) -> Message {
+pub fn _tag_seeded_reference(message: &Message) -> Message {
     let mut tagged = message.clone();
     tagged.metadata.insert(
         SESSION_HISTORY_SEED_METADATA_KEY.to_string(),
@@ -858,7 +858,7 @@ fn text_message(text: String) -> Message {
     }
 }
 
-fn _summary_message(running_summary: &str) -> Message {
+pub fn _summary_message(running_summary: &str) -> Message {
     let body = format!(
         "[Running session summary — built incrementally across prior runs]\n{running_summary}\n\n{END_OF_SUMMARY_MARKER}"
     );
@@ -867,7 +867,7 @@ fn _summary_message(running_summary: &str) -> Message {
     _tag_seeded_reference(&text_message(body))
 }
 
-fn _ledger_message(ledger_text: &str) -> Message {
+pub fn _ledger_message(ledger_text: &str) -> Message {
     // Dual-tag (seed + reference): on a file-heavy session the registry block
     // can grow large, and Tier-1 must be able to blob-shed it rather than
     // leaving it permanently immovable in the window.

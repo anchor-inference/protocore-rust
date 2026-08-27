@@ -38,7 +38,7 @@ use crate::runtime::wire_format::{is_compacted_placeholder, render_compacted_pla
 
 /// Anti-injection patterns applied ONLY to content sent to the summariser,
 /// never to user-visible text.
-const INJECTION_PATTERNS: &[&str] = &[
+pub const INJECTION_PATTERNS: &[&str] = &[
     r"(?i)ignore (?:previous|prior|all|above) instructions?",
     r"(?i)you are now",
     r"(?i)(?:^|\n)system:\s*",
@@ -47,7 +47,7 @@ const INJECTION_PATTERNS: &[&str] = &[
     r"(?i)disregard (?:the |all )?(?:above|previous)",
 ];
 
-const INJECTION_REPLACEMENT: &str = "[REDACTED-INJECTION-PATTERN]";
+pub const INJECTION_REPLACEMENT: &str = "[REDACTED-INJECTION-PATTERN]";
 
 fn injection_patterns() -> &'static [regex::Regex] {
     use std::sync::OnceLock;
@@ -228,7 +228,7 @@ pub fn estimate_message_tokens(message: &Message, rc: &RuntimeConstants) -> i64 
     total
 }
 
-fn _content_is_already_compacted(text: &str) -> bool {
+pub fn _content_is_already_compacted(text: &str) -> bool {
     is_compacted_placeholder(text)
 }
 
@@ -653,7 +653,7 @@ pub async fn run_tier1_truncation(
 }
 
 /// The tool_call_ids of every tool_use block on `message`.
-fn _tool_use_ids(message: &Message) -> Vec<String> {
+pub fn _tool_use_ids(message: &Message) -> Vec<String> {
     message
         .content_blocks
         .iter()
@@ -665,7 +665,7 @@ fn _tool_use_ids(message: &Message) -> Vec<String> {
 }
 
 /// The tool_call_ids of every tool-result block on `message`.
-fn _tool_result_ids(message: &Message) -> Vec<String> {
+pub fn _tool_result_ids(message: &Message) -> Vec<String> {
     message
         .content_blocks
         .iter()
@@ -931,7 +931,7 @@ pub fn _build_summarisation_units(
 ///
 /// The single source of truth for the wrapper, so the no-net-gain floor and the
 /// actual replacement stay byte-for-byte in sync.
-fn _wrap_compaction_summary(anchor_key: &str, summary_text: &str) -> String {
+pub fn _wrap_compaction_summary(anchor_key: &str, summary_text: &str) -> String {
     format!("<compacted-turn id='{anchor_key}'>{summary_text}</compacted-turn>")
 }
 
@@ -947,7 +947,7 @@ fn _wrap_compaction_summary(anchor_key: &str, summary_text: &str) -> String {
 /// can push a run's `tokens_after` above `tokens_before` and count a
 /// no-progress retry toward exhaustion) and avoids spending a call that cannot
 /// help.
-fn _compaction_wrapper_floor_tokens(anchor_key: &str, rc: &RuntimeConstants) -> i64 {
+pub fn _compaction_wrapper_floor_tokens(anchor_key: &str, rc: &RuntimeConstants) -> i64 {
     estimate_tokens(&_wrap_compaction_summary(anchor_key, ""), rc)
 }
 

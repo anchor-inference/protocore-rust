@@ -98,7 +98,7 @@ pub struct ConvergenceState {
 /// A boolean is not a count, however willing the language is to treat it as
 /// one, and a non-positive reading is the absence of production rather than a
 /// small amount of it.
-fn int_field(payload: &serde_json::Map<String, Value>, key: &str) -> Option<i64> {
+pub fn int_field(payload: &serde_json::Map<String, Value>, key: &str) -> Option<i64> {
     match payload.get(key) {
         Some(Value::Number(number)) if number.is_i64() || number.is_u64() => {
             let value = number.as_i64()?;
@@ -160,7 +160,7 @@ pub fn resolve_path_from_args(args: &IndexMap<String, Value>) -> Option<String> 
 /// An append reports the cumulative count directly. A write overwrites, so its
 /// count is the line count of the content it was handed. With neither
 /// available the prior count is kept rather than a wrong one reported.
-fn resolve_file_lines(
+pub fn resolve_file_lines(
     tool_name: &str,
     args: &IndexMap<String, Value>,
     reported_lines: Option<i64>,
@@ -328,7 +328,7 @@ pub fn active_file_bytes(state: &ConvergenceState) -> i64 {
 /// The fewest bytes a file may have and still be sealed by force.
 ///
 /// Never below one, so an empty file can never be force-sealed.
-fn finalize_floor(rc: &RuntimeConstants) -> i64 {
+pub fn finalize_floor(rc: &RuntimeConstants) -> i64 {
     let floor = rc.longfile_expected_floor_bytes as f64 * rc.longfile_min_finalize_fraction;
     std::cmp::max(1, floor as i64)
 }
@@ -338,7 +338,7 @@ pub fn finalize_permitted(state: &ConvergenceState, rc: &RuntimeConstants) -> bo
     active_file_bytes(state) >= finalize_floor(rc)
 }
 
-fn below_expected_floor(state: &ConvergenceState, rc: &RuntimeConstants) -> bool {
+pub fn below_expected_floor(state: &ConvergenceState, rc: &RuntimeConstants) -> bool {
     active_file_bytes(state) < rc.longfile_expected_floor_bytes
 }
 
@@ -356,7 +356,7 @@ pub fn plausibly_complete(state: &ConvergenceState, rc: &RuntimeConstants) -> bo
 /// Needs enough mutations to have a mean at all, and the most recent delta
 /// below a fraction of that mean. Only meaningful once the file is plausibly
 /// complete, which the caller checks.
-fn plateau_reached(state: &ConvergenceState, rc: &RuntimeConstants) -> bool {
+pub fn plateau_reached(state: &ConvergenceState, rc: &RuntimeConstants) -> bool {
     let deltas = &state.mutation_deltas;
     if (deltas.len() as i64) < rc.longfile_plateau_min_mutations {
         return false;
@@ -400,7 +400,7 @@ pub fn append_breaker_tripped(state: &ConvergenceState, rc: &RuntimeConstants) -
 /// truncated. Below-floor and idle alone is never a stall: the driver only
 /// engages on a file the model actually tried to produce large and got cut
 /// off.
-fn stall_detected(state: &ConvergenceState, rc: &RuntimeConstants) -> bool {
+pub fn stall_detected(state: &ConvergenceState, rc: &RuntimeConstants) -> bool {
     if state.active_path.is_none() || active_file_bytes(state) <= 0 {
         return false;
     }

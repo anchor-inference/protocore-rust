@@ -773,6 +773,59 @@ pub(crate) fn state_merge(
     state.borrow_mut(py).merge(py, pure)
 }
 
+/// Whether a tool result's content is already a compacted placeholder.
+#[pyfunction]
+#[pyo3(name = "_content_is_already_compacted")]
+fn content_is_already_compacted_py(text: &str) -> bool {
+    compaction::_content_is_already_compacted(text)
+}
+
+/// The call ids of every tool-use block on a turn.
+#[pyfunction]
+#[pyo3(name = "_tool_use_ids")]
+fn tool_use_ids_py(py: Python<'_>, message: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let message = message_from_py(&message)?;
+    Ok(pyo3::types::PyTuple::new(py, compaction::_tool_use_ids(&message))?
+        .into_any()
+        .unbind())
+}
+
+/// The call ids of every tool-result block on a turn.
+#[pyfunction]
+#[pyo3(name = "_tool_result_ids")]
+fn tool_result_ids_py(py: Python<'_>, message: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let message = message_from_py(&message)?;
+    Ok(
+        pyo3::types::PyTuple::new(py, compaction::_tool_result_ids(&message))?
+            .into_any()
+            .unbind(),
+    )
+}
+
+/// The replacement body a summarised unit is written into.
+///
+/// One statement of the wrapper, so the floor below and the replacement itself
+/// stay byte for byte in step.
+#[pyfunction]
+#[pyo3(name = "_wrap_compaction_summary")]
+fn wrap_compaction_summary_py(anchor_key: &str, summary_text: &str) -> String {
+    compaction::_wrap_compaction_summary(anchor_key, summary_text)
+}
+
+/// What an empty wrapper weighs, which is the smallest a replacement can be.
+///
+/// A unit at or below this cannot be made smaller by summarising it, so it is
+/// skipped before any call is spent on it.
+#[pyfunction]
+#[pyo3(name = "_compaction_wrapper_floor_tokens")]
+fn compaction_wrapper_floor_tokens_py(
+    anchor_key: &str,
+    rc: &Bound<'_, PyAny>,
+) -> PyResult<i64> {
+    let rc = crate::contracts::runtime_constants::snapshot_from_py(rc)?;
+    Ok(compaction::_compaction_wrapper_floor_tokens(anchor_key, &rc))
+}
+
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
@@ -801,5 +854,19 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(compaction_reference_indices_py, &m)?)?;
     m.add_function(wrap_pyfunction!(run_tier1_truncation_py, &m)?)?;
     m.add_function(wrap_pyfunction!(run_tier2_summarisation_py, &m)?)?;
+    for function in [
+        wrap_pyfunction!(content_is_already_compacted_py, &m)?,
+        wrap_pyfunction!(tool_use_ids_py, &m)?,
+        wrap_pyfunction!(tool_result_ids_py, &m)?,
+        wrap_pyfunction!(wrap_compaction_summary_py, &m)?,
+        wrap_pyfunction!(compaction_wrapper_floor_tokens_py, &m)?,
+    ] {
+        m.add_function(function)?;
+    }
+    m.add(
+        "INJECTION_PATTERNS",
+        pyo3::types::PyTuple::new(m.py(), compaction::INJECTION_PATTERNS)?,
+    )?;
+    m.add("_INJECTION_REPLACEMENT", compaction::INJECTION_REPLACEMENT)?;
     Ok(())
 }

@@ -13,7 +13,7 @@ use protocore::runtime::context::session_memory::{
 
 use crate::compat::{json_to_py, py_to_value, register_submodule};
 use crate::contracts::runtime_constants::snapshot_from_py;
-use crate::contracts::types::message_to_py;
+use crate::contracts::types::{message_from_py, message_to_py};
 use crate::runtime::context::compaction::messages_from_py;
 
 /// Read a path-to-snapshot mapping, keeping the order the caller wrote it in.
@@ -455,6 +455,128 @@ fn build_seed_py(
     Ok(PyList::new(py, items)?.into_any().unbind())
 }
 
+/// What one turn costs, by the tokenizer alone.
+#[pyfunction]
+#[pyo3(name = "_message_tokens")]
+fn message_tokens_py(message: Bound<'_, PyAny>, rc: &Bound<'_, PyAny>) -> PyResult<i64> {
+    Ok(session_memory::_message_tokens(
+        &message_from_py(&message)?,
+        &snapshot_from_py(rc)?,
+    ))
+}
+
+/// One turn rendered as source material for a summary, not as a chat to
+/// continue. Tool arguments and results are cut to length.
+#[pyfunction]
+#[pyo3(name = "_serialize_message")]
+fn serialize_message_py(message: Bound<'_, PyAny>) -> PyResult<String> {
+    Ok(session_memory::_serialize_message(&message_from_py(&message)?))
+}
+
+/// The same, over a run of turns.
+#[pyfunction]
+#[pyo3(name = "_serialize_turns")]
+fn serialize_turns_py(messages: Bound<'_, PyAny>) -> PyResult<String> {
+    Ok(session_memory::_serialize_turns(&messages_from_py(&messages)?))
+}
+
+/// A tool call's arguments as the mapping they decode to.
+///
+/// A payload that is not one contributes nothing, rather than raising: the
+/// call still happened, and the registry simply learns nothing from it.
+#[pyfunction]
+#[pyo3(name = "_parse_args")]
+fn parse_args_py(py: Python<'_>, block: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let arguments_json: String = block
+        .getattr("arguments_json")
+        .and_then(|value| value.extract())
+        .unwrap_or_default();
+    crate::compat::json_to_py(
+        py,
+        &serde_json::Value::Object(session_memory::_parse_args(&arguments_json)),
+    )
+}
+
+/// The first named key present as a non-empty string.
+#[pyfunction]
+#[pyo3(name = "_arg_by_keys")]
+fn arg_by_keys_py(args: &Bound<'_, PyAny>, keys: Vec<String>) -> PyResult<String> {
+    let serde_json::Value::Object(map) = crate::compat::py_to_value(args)? else {
+        return Ok(String::new());
+    };
+    let borrowed: Vec<&str> = keys.iter().map(String::as_str).collect();
+    Ok(session_memory::_arg_by_keys(&map, &borrowed))
+}
+
+/// Whether a registered tool name is one that writes a file.
+#[pyfunction]
+#[pyo3(name = "_is_file_write_tool")]
+fn is_file_write_tool_py(name: &str) -> bool {
+    session_memory::_is_file_write_tool(name)
+}
+
+/// Cut the carried summary back to the cap when it has grown past it.
+#[pyfunction]
+#[pyo3(name = "_cap_running_summary")]
+fn cap_running_summary_py(summary: &str, rc: &Bound<'_, PyAny>) -> PyResult<String> {
+    Ok(session_memory::_cap_running_summary(
+        summary,
+        &snapshot_from_py(rc)?,
+    ))
+}
+
+/// The newest turns that fit the budget, opened at a whole tool pair.
+#[pyfunction]
+#[pyo3(name = "_tail_by_budget")]
+fn tail_by_budget_py(
+    py: Python<'_>,
+    messages: Bound<'_, PyAny>,
+    budget_tokens: i64,
+    rc: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let kept = session_memory::_tail_by_budget(
+        &messages_from_py(&messages)?,
+        budget_tokens,
+        &snapshot_from_py(rc)?,
+    );
+    let mut out: Vec<Py<PyAny>> = Vec::with_capacity(kept.len());
+    for message in kept {
+        out.push(message_to_py(py, message)?);
+    }
+    Ok(pyo3::types::PyList::new(py, out)?.into_any().unbind())
+}
+
+/// One turn tagged as carried in from a previous run.
+#[pyfunction]
+#[pyo3(name = "_tag_seeded")]
+fn tag_seeded_py(py: Python<'_>, message: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    message_to_py(py, session_memory::_tag_seeded(&message_from_py(&message)?))
+}
+
+/// One synthetic seed block tagged as both a carried turn and a reference.
+#[pyfunction]
+#[pyo3(name = "_tag_seeded_reference")]
+fn tag_seeded_reference_py(py: Python<'_>, message: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    message_to_py(
+        py,
+        session_memory::_tag_seeded_reference(&message_from_py(&message)?),
+    )
+}
+
+/// The running summary as the turn that carries it into the next run.
+#[pyfunction]
+#[pyo3(name = "_summary_message")]
+fn summary_message_py(py: Python<'_>, running_summary: &str) -> PyResult<Py<PyAny>> {
+    message_to_py(py, session_memory::_summary_message(running_summary))
+}
+
+/// The artifact ledger as the turn that carries it into the next run.
+#[pyfunction]
+#[pyo3(name = "_ledger_message")]
+fn ledger_message_py(py: Python<'_>, ledger_text: &str) -> PyResult<Py<PyAny>> {
+    message_to_py(py, session_memory::_ledger_message(ledger_text))
+}
+
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
@@ -475,5 +597,46 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(estimate_messages_tokens_py, &m)?)?;
     m.add_function(wrap_pyfunction!(bound_catchup_source_py, &m)?)?;
     m.add_function(wrap_pyfunction!(build_seed_py, &m)?)?;
+    for function in [
+        wrap_pyfunction!(message_tokens_py, &m)?,
+        wrap_pyfunction!(serialize_message_py, &m)?,
+        wrap_pyfunction!(serialize_turns_py, &m)?,
+        wrap_pyfunction!(parse_args_py, &m)?,
+        wrap_pyfunction!(arg_by_keys_py, &m)?,
+        wrap_pyfunction!(is_file_write_tool_py, &m)?,
+        wrap_pyfunction!(cap_running_summary_py, &m)?,
+        wrap_pyfunction!(tail_by_budget_py, &m)?,
+        wrap_pyfunction!(tag_seeded_py, &m)?,
+        wrap_pyfunction!(tag_seeded_reference_py, &m)?,
+        wrap_pyfunction!(summary_message_py, &m)?,
+        wrap_pyfunction!(ledger_message_py, &m)?,
+    ] {
+        m.add_function(function)?;
+    }
+    m.add(
+        "_FILE_WRITE_TOOLS",
+        pyo3::types::PyFrozenSet::new(m.py(), session_memory::FILE_WRITE_TOOLS)?,
+    )?;
+    m.add(
+        "_PATH_ARG_KEYS",
+        pyo3::types::PyTuple::new(m.py(), session_memory::PATH_ARG_KEYS)?,
+    )?;
+    m.add(
+        "_CONTENT_ARG_KEYS",
+        pyo3::types::PyTuple::new(m.py(), session_memory::CONTENT_ARG_KEYS)?,
+    )?;
+    m.add("_MAX_FILES", session_memory::MAX_FILES)?;
+    m.add(
+        "_CONTENT_SNAPSHOT_MAX_CHARS",
+        session_memory::CONTENT_SNAPSHOT_MAX_CHARS,
+    )?;
+    m.add(
+        "_SERIALIZE_TOOL_ARGS_MAX_CHARS",
+        session_memory::SERIALIZE_TOOL_ARGS_MAX_CHARS,
+    )?;
+    m.add(
+        "_SERIALIZE_TOOL_RESULT_MAX_CHARS",
+        session_memory::SERIALIZE_TOOL_RESULT_MAX_CHARS,
+    )?;
     Ok(())
 }
