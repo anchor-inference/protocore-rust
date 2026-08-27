@@ -26,9 +26,24 @@ const FIELDS: &[&str] = &[
     "history_budget_tokens",
 ];
 
+/// Refuse an assignment the way a frozen dataclass refuses one.
+///
+/// The reference implementation declares this as a frozen dataclass, so a
+/// caller catches `dataclasses.FrozenInstanceError`. That class derives from
+/// `AttributeError`, but catching the parent is not the same as catching it, so
+/// the real class is raised rather than its base.
+fn frozen_instance_error(py: Python<'_>, name: &str) -> PyErr {
+    let message = format!("cannot assign to field '{name}'");
+    let built = || -> PyResult<PyErr> {
+        let cls = py.import("dataclasses")?.getattr("FrozenInstanceError")?;
+        Ok(PyErr::from_value(cls.call1((message.clone(),))?))
+    };
+    built().unwrap_or_else(|_| PyAttributeError::new_err(message))
+}
+
 #[pyclass(frozen, name = "TokenBudgets", module = "protocore.runtime.context.budgets")]
 #[derive(Clone)]
-struct PyTokenBudgets {
+pub(crate) struct PyTokenBudgets {
     inner: TokenBudgets,
 }
 
@@ -103,10 +118,8 @@ impl PyTokenBudgets {
         self.inner.fixed_overhead_tokens()
     }
 
-    fn __setattr__(&self, name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
-        Err(PyAttributeError::new_err(format!(
-            "cannot assign to field '{name}'"
-        )))
+    fn __setattr__(&self, py: Python<'_>, name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
+        Err(frozen_instance_error(py, name))
     }
 
     fn __eq__(&self, other: Bound<'_, PyAny>) -> bool {
@@ -144,6 +157,14 @@ impl PyTokenBudgets {
             .collect();
         format!("TokenBudgets({})", body.join(", "))
     }
+}
+
+/// Hand a derived budget set back as the native class.
+pub(crate) fn wrap_token_budgets(
+    py: Python<'_>,
+    inner: TokenBudgets,
+) -> PyResult<Py<PyTokenBudgets>> {
+    Py::new(py, PyTokenBudgets { inner })
 }
 
 /// Compute the per-layer token budgets a snapshot implies.

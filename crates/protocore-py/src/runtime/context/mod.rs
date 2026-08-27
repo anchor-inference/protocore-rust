@@ -5,6 +5,9 @@
 //! Bindings for context assembly.
 
 pub mod budgets;
+pub mod compaction;
+pub mod manager;
+pub mod session_memory;
 
 use pyo3::prelude::*;
 use pyo3::types::PyModule;
@@ -16,5 +19,8 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
         "protocore._native.runtime.context",
     )?;
     budgets::register(&m)?;
+    compaction::register(&m)?;
+    manager::register(&m)?;
+    session_memory::register(&m)?;
     Ok(())
 }
