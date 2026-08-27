@@ -77,14 +77,15 @@ macro_rules! frozen_py_model {
                 kwargs: Option<&Bound<'_, PyDict>>,
             ) -> PyResult<Py<PyAny>> {
                 let py = slf.py();
-                $crate::compat::model_dump(
+                let dumped = $crate::compat::model_dump(
                     py,
                     &slf.inner,
                     &slf.given,
-                    crate::compat::written_in_python(&slf),
+                    $crate::compat::written_in_python(&slf),
                     args,
                     kwargs,
-                )
+                )?;
+                $crate::compat::respelled_dump(py, slf, dumped)
             }
 
             #[pyo3(signature = (*args, **kwargs))]
@@ -93,13 +94,15 @@ macro_rules! frozen_py_model {
                 args: &Bound<'_, pyo3::types::PyTuple>,
                 kwargs: Option<&Bound<'_, PyDict>>,
             ) -> PyResult<String> {
-                $crate::compat::model_dump_json(
+                let py = slf.py();
+                let dumped = $crate::compat::model_dump_json(
                     &slf.inner,
                     &slf.given,
-                    crate::compat::written_in_python(&slf),
+                    $crate::compat::written_in_python(&slf),
                     args,
                     kwargs,
-                )
+                )?;
+                $crate::compat::respelled_document(py, slf, dumped)
             }
 
             /// Two of these are equal when their content is, the way the

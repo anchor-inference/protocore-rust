@@ -29,7 +29,7 @@ fn opt_origin(py: Python<'_>, obj: Option<Bound<'_, PyAny>>) -> PyResult<Option<
         return Ok(None);
     }
     if obj.hasattr("model_dump")? {
-        if let Ok(dumped) = crate::compat::dumped_document(&obj) {
+        if let Ok(dumped) = crate::compat::read_document(&obj) {
             return Ok(Some(
                 load_value(py_to_value(&dumped)?).map_err(|e| ve(py, e))?,
             ));
@@ -49,7 +49,7 @@ fn opt_binding(
         return Ok(None);
     }
     if obj.hasattr("model_dump")? {
-        if let Ok(dumped) = crate::compat::dumped_document(&obj) {
+        if let Ok(dumped) = crate::compat::read_document(&obj) {
             let inner: EvidenceProducerBinding =
                 load_value(py_to_value(&dumped)?).map_err(|e| ve(py, e))?;
             inner.validate().map_err(|e| ve(py, e))?;
@@ -238,7 +238,7 @@ impl PyToolContext {
     ) -> PyResult<Py<PyAny>> {
         let py = slf.py();
         let subject = slf.subject(py);
-        crate::compat::model_dump_with(
+        let dumped = crate::compat::model_dump_with(
             py,
             &subject,
             &slf.given,
@@ -258,7 +258,8 @@ impl PyToolContext {
                 }
                 Ok(dumped.into_any().unbind())
             },
-        )
+        )?;
+        crate::compat::respelled_dump(py, slf, dumped)
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump_json(
@@ -268,7 +269,7 @@ impl PyToolContext {
     ) -> PyResult<String> {
         let py = slf.py();
         let subject = slf.subject(py);
-        crate::compat::model_dump_json_with(
+        let dumped = crate::compat::model_dump_json_with(
             &subject,
             &slf.given,
             crate::compat::written_in_python(&slf),
@@ -284,7 +285,8 @@ impl PyToolContext {
                 }
                 Ok(value)
             },
-        )
+        )?;
+        crate::compat::respelled_document(py, slf, dumped)
     }
 
     /// Read a context back out of the text it was written as.

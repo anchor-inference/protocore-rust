@@ -262,3 +262,27 @@
   that put the same snapshot in the helper bag and in the config found the two
   were not the same object. Both are frozen, so holding one beside the value
   read out of it cannot let the two come apart.
+
+### The serialiser answers what pydantic's answers
+
+- A serialiser is Python, and Python written against a model that is not frozen
+  may write to the very instance being dumped. The borrow of the model is now
+  given up before one runs: everything that reads the model is done by then, and
+  a serialiser that assigns to a field of its own model answers instead of
+  raising `RuntimeError: Already borrowed`.
+- Reading a ledger back out of a report asked it for its document without saying
+  the ask was a read-back, so a class that respells a field was validated as the
+  respelling. The two asks are now named apart — a document asked for to answer
+  a caller, and one asked for to read a value back — and a value a serialiser
+  itself hands back is neither, so a model among its answers is written out with
+  its own serialisers rather than without them.
+- Four more of pydantic's answers are now this package's. A serialiser that
+  states a default for the argument it is told about, or that gathers what it is
+  given, is no longer read as asking to be told. A failure raised inside one
+  reaches a caller as `PydanticSerializationError`, naming the function and the
+  failure inside it, rather than raw. `exclude_defaults` keeps a field a
+  serialiser respells, because what a default is measured against is the model's
+  value and the serialiser is what decides the answer. And a serialiser is told
+  nothing about a selection stated over the whole model, is told nothing rather
+  than `False` about a naming nobody asked for, and has a model it answers with
+  written out as a mapping in python mode.

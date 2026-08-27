@@ -484,7 +484,7 @@ impl PyWorkspaceScopeRef {
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
         let py = slf.py();
-        crate::compat::model_dump_with(
+        let dumped = crate::compat::model_dump_with(
             py,
             &slf.inner,
             &slf.given,
@@ -501,7 +501,8 @@ impl PyWorkspaceScopeRef {
                 d.set_item("scope_key", slf.inner.scope_key.as_str())?;
                 Ok(d.unbind().into_any())
             },
-        )
+        )?;
+        crate::compat::respelled_dump(py, slf, dumped)
     }
 
     #[pyo3(signature = (*args, **kwargs))]
@@ -510,13 +511,15 @@ impl PyWorkspaceScopeRef {
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<String> {
-        crate::compat::model_dump_json(
+        let py = slf.py();
+        let dumped = crate::compat::model_dump_json(
             &slf.inner,
             &slf.given,
             crate::compat::written_in_python(&slf),
             args,
             kwargs,
-        )
+        )?;
+        crate::compat::respelled_document(py, slf, dumped)
     }
 
     #[classmethod]
@@ -760,7 +763,7 @@ impl PyWorkspaceUnit {
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
         let py = slf.py();
-        crate::compat::model_dump_with(
+        let dumped = crate::compat::model_dump_with(
             py,
             &slf.inner,
             &slf.given,
@@ -770,7 +773,8 @@ impl PyWorkspaceUnit {
             |py, mode| {
                 dump_unit(py, &slf.inner, matches!(mode, Some("json")))
             },
-        )
+        )?;
+        crate::compat::respelled_dump(py, slf, dumped)
     }
 
     #[pyo3(signature = (*args, **kwargs))]
@@ -779,13 +783,15 @@ impl PyWorkspaceUnit {
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<String> {
-        crate::compat::model_dump_json(
+        let py = slf.py();
+        let dumped = crate::compat::model_dump_json(
             &slf.inner,
             &slf.given,
             crate::compat::written_in_python(&slf),
             args,
             kwargs,
-        )
+        )?;
+        crate::compat::respelled_document(py, slf, dumped)
     }
 
     #[classmethod]
@@ -1025,7 +1031,7 @@ impl PyWorkspaceWriteOutcome {
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
         let py = slf.py();
-        crate::compat::model_dump_with(
+        let dumped = crate::compat::model_dump_with(
             py,
             &slf.inner,
             &slf.given,
@@ -1044,7 +1050,8 @@ impl PyWorkspaceWriteOutcome {
                 d.set_item("evicted_paths", slf.inner.evicted_paths.clone())?;
                 Ok(d.unbind().into_any())
             },
-        )
+        )?;
+        crate::compat::respelled_dump(py, slf, dumped)
     }
 
     #[pyo3(signature = (*args, **kwargs))]
@@ -1053,13 +1060,15 @@ impl PyWorkspaceWriteOutcome {
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<String> {
-        crate::compat::model_dump_json(
+        let py = slf.py();
+        let dumped = crate::compat::model_dump_json(
             &slf.inner,
             &slf.given,
             crate::compat::written_in_python(&slf),
             args,
             kwargs,
-        )
+        )?;
+        crate::compat::respelled_document(py, slf, dumped)
     }
 
     #[classmethod]
@@ -1155,7 +1164,7 @@ impl PyWorkspaceHit {
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
         let py = slf.py();
-        crate::compat::model_dump_with(
+        let dumped = crate::compat::model_dump_with(
             py,
             &slf.inner,
             &slf.given,
@@ -1169,7 +1178,8 @@ impl PyWorkspaceHit {
                 d.set_item("score", slf.inner.score)?;
                 Ok(d.unbind().into_any())
             },
-        )
+        )?;
+        crate::compat::respelled_dump(py, slf, dumped)
     }
 
     #[pyo3(signature = (*args, **kwargs))]
@@ -1178,13 +1188,15 @@ impl PyWorkspaceHit {
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<String> {
-        crate::compat::model_dump_json(
+        let py = slf.py();
+        let dumped = crate::compat::model_dump_json(
             &slf.inner,
             &slf.given,
             crate::compat::written_in_python(&slf),
             args,
             kwargs,
-        )
+        )?;
+        crate::compat::respelled_document(py, slf, dumped)
     }
 
     #[classmethod]

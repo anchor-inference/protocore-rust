@@ -344,8 +344,12 @@ several are reachable from a test.
   `QueryEngineConfig` is the exception, because the reference declares it as a
   frozen dataclass rather than a model: it keeps what it was handed instead of
   validating it into a value of its own, so `rc` and `tool_visibility_policy`
-  hold the objects a caller passed and hand the same one back every time. The
-  models cannot follow, because their fields go through validation, which is
+  hold the objects a caller passed and hand the same one back every time. It
+  goes only that far — a mapping handed for `rc` is still read into a snapshot
+  here, and refused where it does not state one, where the dataclass keeps the
+  mapping and fails later at the first read of a field.
+
+  The models cannot follow, because their fields go through validation, which is
   entitled to answer with something other than the object it was handed — a
   mapping read into a model, a value coerced, a model of another class — and
   telling the cases apart means keeping a second record of the caller's input
@@ -360,11 +364,18 @@ several are reachable from a test.
   in Rust before the Python class body exists.
 - A copy of a model built as a class written in Python is a value of the class
   the reference declares, not of the class it was built as: `copy.copy`,
-  `model_copy` and `model_validate` of anything but the instance itself all hand
-  back the base. A subclass that respells a field therefore serialises the way
-  its base does once it has been copied, and two models of the same content
-  compare equal here where pydantic compares the classes too and says they are
-  not.
+  `copy.deepcopy`, `model_copy`, `pickle` and `model_validate` of anything but
+  the instance itself all hand back the base. So does a field of another model
+  that was handed one. A subclass that respells a field therefore serialises the
+  way its base does once it has been copied or put inside another model, and two
+  models of the same content compare equal here where pydantic compares the
+  classes too and says they are not.
+- Two serialisers declared over the same field are accepted, and the one
+  declared last answers. pydantic refuses the class outright with
+  `PydanticUserError: Multiple field serializer functions were defined`, which
+  it can do because it builds the class; a class deriving from an extension type
+  is built by `type`, and there is nowhere to stand between the decorator and
+  the first dump.
 - A module's `__all__` names every name the module declares, where the
   reference's own `__all__` names a subset of them. `from protocore.contracts.types
   import *` therefore binds names the reference's star-import leaves out; importing

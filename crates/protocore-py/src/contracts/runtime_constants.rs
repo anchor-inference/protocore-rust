@@ -118,7 +118,7 @@ pub(crate) fn snapshot_from_py(obj: &Bound<'_, PyAny>) -> PyResult<RuntimeConsta
         return Ok(own.get().inner.clone());
     }
     let value = if obj.hasattr("model_dump")? {
-        py_to_value(&crate::compat::dumped_document(obj)?)?
+        py_to_value(&crate::compat::read_document(obj)?)?
     } else {
         py_to_value(obj)?
     };
@@ -349,7 +349,7 @@ impl PyRuntimeConstants {
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
         let py = slf.py();
-        crate::compat::model_dump_stated(
+        let dumped = crate::compat::model_dump_stated(
             py,
             &slf.inner,
             &RuntimeConstants::default(),
@@ -357,7 +357,8 @@ impl PyRuntimeConstants {
             crate::compat::written_in_python(&slf),
             args,
             kwargs,
-        )
+        )?;
+        crate::compat::respelled_dump(py, slf, dumped)
     }
 
     #[pyo3(signature = (*args, **kwargs))]
@@ -366,14 +367,16 @@ impl PyRuntimeConstants {
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<String> {
-        crate::compat::model_dump_json_stated(
+        let py = slf.py();
+        let dumped = crate::compat::model_dump_json_stated(
             &slf.inner,
             &RuntimeConstants::default(),
             &slf.given,
             crate::compat::written_in_python(&slf),
             args,
             kwargs,
-        )
+        )?;
+        crate::compat::respelled_document(py, slf, dumped)
     }
 
     /// A copy of this configuration with some values replaced.

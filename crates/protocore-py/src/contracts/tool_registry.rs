@@ -101,14 +101,15 @@ impl PyToolVisibilityPolicy {
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
         let py = slf.py();
-        crate::compat::model_dump(
+        let dumped = crate::compat::model_dump(
             py,
             &slf.inner,
             &slf.given,
             crate::compat::written_in_python(&slf),
             args,
             kwargs,
-        )
+        )?;
+        crate::compat::respelled_dump(py, slf, dumped)
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump_json(
@@ -116,13 +117,15 @@ impl PyToolVisibilityPolicy {
         args: &Bound<'_, pyo3::types::PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<String> {
-        crate::compat::model_dump_json(
+        let py = slf.py();
+        let dumped = crate::compat::model_dump_json(
             &slf.inner,
             &slf.given,
             crate::compat::written_in_python(&slf),
             args,
             kwargs,
-        )
+        )?;
+        crate::compat::respelled_document(py, slf, dumped)
     }
     #[classmethod]
     fn model_validate(cls: &Bound<'_, PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
