@@ -333,7 +333,13 @@ pub fn normalize_error_text(message: &str) -> String {
 /// distinct across different ones.
 pub fn error_signature(kind: DispatchErrorKind, message: &str, tool_name: Option<&str>) -> String {
     if SANDBOX_DOWN_RE.is_match(message) {
-        return format!("{}{SANDBOX_DOWN_CANONICAL_SUFFIX}", tool_name.unwrap_or("unknown"));
+        // A tool with no name and a tool named nothing land in the same
+        // namespace, the way the reference reads an empty name as absent.
+        let namespace = match tool_name {
+            Some(name) if !name.is_empty() => name,
+            _ => "unknown",
+        };
+        return format!("{namespace}{SANDBOX_DOWN_CANONICAL_SUFFIX}");
     }
     if tool_name == Some("Bash") && BASH_CMD_MISSING_RE.is_match(message) {
         return "Bash:BASH_CMD_MISSING".to_string();
@@ -764,6 +770,10 @@ mod tests {
     fn a_signature_without_a_tool_falls_back_to_one_namespace() {
         assert_eq!(
             error_signature(DispatchErrorKind::Execution, "SandboxUnreachable", None),
+            "unknown:SANDBOX_DOWN"
+        );
+        assert_eq!(
+            error_signature(DispatchErrorKind::Execution, "SandboxUnreachable", Some("")),
             "unknown:SANDBOX_DOWN"
         );
     }
