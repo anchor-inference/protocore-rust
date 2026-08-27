@@ -61,6 +61,24 @@ fn opt_binding(
     Ok(Some(inner))
 }
 
+/// Hand a nested verification model back as that model, not as a mapping.
+///
+/// A caller that reaches through one of these fields — the dispatcher stamping
+/// a producer onto an observation, a host handing it to a ledger — reads its
+/// attributes, and a mapping has none.
+fn wrap_verification_model(
+    py: Python<'_>,
+    class_name: &str,
+    value: &Value,
+) -> PyResult<Py<PyAny>> {
+    let cls = py
+        .import("protocore.contracts.verification")?
+        .getattr(class_name)?;
+    let fields = json_to_py(py, value)?;
+    let fields = fields.bind(py).cast::<PyDict>()?;
+    Ok(cls.call((), Some(fields))?.unbind())
+}
+
 /// Rebuild the containers of a value, keeping every leaf as it is.
 ///
 /// The reference implementation's dump hands back fresh dictionaries and lists
@@ -172,14 +190,16 @@ impl PyToolContext {
     #[getter]
     fn evidence_origin(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         match &self.inner.evidence_origin {
-            Some(o) => json_to_py(py, &dump_value(o)?),
+            Some(origin) => wrap_verification_model(py, "RunTreeOrigin", &dump_value(origin)?),
             None => Ok(py.None()),
         }
     }
     #[getter]
     fn evidence_producer_binding(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         match &self.inner.evidence_producer_binding {
-            Some(b) => json_to_py(py, &dump_value(b)?),
+            Some(binding) => {
+                wrap_verification_model(py, "EvidenceProducerBinding", &dump_value(binding)?)
+            }
             None => Ok(py.None()),
         }
     }
