@@ -45,7 +45,10 @@ pub const HELPER_SUBAGENT_TREE_BUDGET_KEY: &str = "subagent_tree_budget";
 /// Helper-bag key for the tree slot one child holds.
 pub const HELPER_SUBAGENT_TREE_PERMIT_KEY: &str = "subagent_tree_permit";
 /// Helper-bag key for the cumulative work ledger the whole tree counts into.
-pub const HELPER_RUN_WORK_LEDGER_KEY: &str = "run_work_ledger";
+///
+/// Re-exported from the module that owns the ledger, so there is one
+/// declaration of the name the bag is keyed by.
+pub use crate::runtime::run_work_budget::RUN_WORK_LEDGER_HELPER_KEY as HELPER_RUN_WORK_LEDGER_KEY;
 
 /// Optional per-tool call soft caps a host injects for a child run.
 pub const TOOL_CALL_SOFT_CAPS_HELPER_KEY: &str = "subagent_tool_call_soft_caps";
