@@ -297,9 +297,22 @@ several are reachable from a test.
 - A pattern anchored with `$` matches at the end of the text here, where the
   reference also matches just before a trailing newline. Reachable only through
   a hook matcher whose `$regex` is tested against a tool name ending in one.
-- `protocore.__version__` states this distribution's version. The reference's
-  module-level version and its own distribution metadata do not agree; a host
-  reading either gets a number that is true of what it installed.
+- `protocore.__version__` is the reference's own string, character for
+  character. The reference's module-level version and its distribution metadata
+  do not agree with each other, and a host reading a version off `import
+  protocore` reads the module-level one, so that is the one that has to match.
+- `importlib.metadata.version("protocore")` raises `PackageNotFoundError`. That
+  question is asked of the installer, not of the package: it means "which
+  version of the distribution named `protocore` is installed", and the answer
+  here is that none is — this is `protocore-rust`. Claiming the name would make
+  the installer report a distribution that is not there, which is worse than
+  saying so. A host that wants the version behind `import protocore` reads
+  `protocore.__version__`; a host that wants the distribution that supplied it
+  reads `importlib.metadata.packages_distributions()["protocore"]`, which is the
+  mechanism for exactly this question, and then asks that name for its version.
+  (An editable install answers nothing there, as it does for any package: the
+  mapping is read out of the installed file list, which an editable install
+  does not have.)
 - `QueryEngineConfig()` and `ToolDispatcher()` and `QueryEngine()` with no
   arguments build a degenerate object where the reference raises a `TypeError`
   from its initialiser. The reference's construction takes no arguments and its
@@ -320,7 +333,30 @@ several are reachable from a test.
 - `model_copy(deep=True)` on a model with a free-form mapping field succeeds
   here and raises `TypeError: cannot pickle 'mappingproxy' object` on the
   reference, which deep-copies the mapping it froze. Reachable on
-  `RequirementsManifest` and `EvidenceRecord`.
+  `RequirementsManifest` and `EvidenceRecord`. `pickle` of one of those models
+  is the same story: it round-trips here and raises there.
+- A model read back out of a pickle reports every field as supplied, where the
+  reference reports the ones the caller supplied. What travels is the whole of
+  what the model holds — so a stamp or an identifier the model minted for
+  itself comes back as the one that was put away — and reading it back is
+  validating it, which is what makes every field supplied. Observable only
+  through `model_dump(exclude_unset=True)` on a model that has been through a
+  pickle.
+- Two messages carrying the same content are equal here whatever their stamps;
+  on the reference a difference of stamp is a difference. A message's stamp is
+  minted per instance, so comparing two built from the same content compares
+  the moment each was built as well.
+- A non-finite float in a field the reference declares as a number is refused
+  at construction, where the reference stores it and writes `null` when it
+  serialises. A native model is built from the document form, and a document has
+  no way to carry a non-finite float as far as a number field. Everywhere the
+  field takes arbitrary data — a metadata bag, a payload, a schema's properties
+  — one is accepted and serialises to the same `null` the reference writes.
+- `AttemptLedger.attempts`, `.verifications` and `.declared_deliverables` hand
+  back the container the field declares, holding what the ledger currently
+  holds. A write into one does not reach the ledger: the ledger is recorded
+  through `declare`, `record_attempt` and `record_verification`, which is how
+  the runtime itself writes to it.
 - A native type embedded in a host's own schema writes the types it names out
   where they are used, where the reference gives each one a name in the
   surrounding document. The class itself is still named, so a response model
@@ -342,9 +378,6 @@ several are reachable from a test.
   constructor reads its arguments already typed and cannot tell an omitted one
   from one written out; the arguments that name a literal default take `None`
   as their absent value here so the two stay apart wherever they can.
-- A malformed `include` / `exclude` raises the `TypeError` plainly here. On the
-  reference it arrives wrapped in a `PydanticSerializationError` for the block
-  classes, whose declared serialiser is where the argument is first read.
 - A dump keyword that reaches into the free-form bag on `ToolContext` — or the
   arguments on `ToolCall` — sees a key whose value will not go through JSON as
   a key holding nothing. Whether the field is there, and which keys are under

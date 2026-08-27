@@ -139,3 +139,60 @@
   implementations and diffed. `dump_matrix.py` now also copies each model and
   reads one back out of its own text.
 
+### What a model holds, and what a caller may reach for
+
+- A dump asked for without naming a form hands back what the fields hold: a
+  stamp as a `datetime`, a member of an enumeration as that member, a sequence
+  in the container its declaration names. The JSON form goes on flattening those
+  exactly as before — a caller reads that byte for byte — and the declarations
+  that decide it are the ones already carried for the model catalog, so a
+  field's type answers this rather than a list kept beside it.
+- A model can now be printed, read as text, and put away. Every declared field
+  in declaration order, as the reference writes one, so a log line carrying a
+  model carries its content instead of an address; and `pickle` round-trips a
+  model, which it could not before, so one survives a queue or a cache.
+- A non-finite float is refused where the reference declares it refused — a
+  turn's metadata, a tool result's metadata, an event's payload — with the
+  reference's own wording against the field it belongs to. Everywhere else it is
+  accepted and written out as the same `null` the reference writes. It was
+  refused everywhere, at construction, so a field the reference lets one into
+  raised instead.
+- A selector of the wrong shape is reported the way the model reports it: the
+  one model that wraps its own serialisation reads the selectors from inside
+  that function, so the error names the function and carries the type error,
+  where a keyword the method does not take is refused before the serialiser is
+  reached and stays plain. `export/analysis/dump_matrix.py` is now byte-identical
+  in both directions, which it was not before.
+- Six models and one event compared by address where the reference compares
+  content; a moment handed over as itself was read through a float and came back
+  a few nanoseconds out; and a stamp minted for an event carried more precision
+  than the reference can state. `protocore.__version__` is the reference's own
+  string, character for character.
+
+### Every name the reference writes with a leading underscore
+
+- The export keeps upstream identifiers as they are written, so a consumer that
+  reads one off the reference has to be able to read it off this package. All
+  219 of the underscored ones were unreachable; every one of them now reads back
+  exactly what the reference reads back, value for value across 109 modules.
+- They are published where the behaviour is. A helper the runtime carries is
+  exposed under the name it has upstream, and the constants beside it come from
+  the same place the runtime reads them from — so the tokenizer, the deny list,
+  the dispatcher's streak keys, the resilience tables, the verification
+  lifecycle's transitions and the session memory's serialisation cannot drift
+  from the code that decides with them.
+- Every pattern among them is stated once, in the crate, next to what matches
+  with it, and compiled on both sides from that one text. Two are not: the
+  prefix a model writes before its answer and the sentence split are written
+  with a look-around, which the engine the runtime matches with does not have —
+  the runtime recognises each by scanning, and the facade states the pattern and
+  says so. The contract block is compiled in the facade too, but out of the two
+  tags the native parse is anchored on.
+- Four kinds of value have no native counterpart at all and are written out in
+  the facade: a module logger, a typing literal, the tolerant mapping a
+  tenant-overridable message is formatted through, and the cancel race a host
+  driving its own tool invocation needs. Each says in its comment what the
+  runtime does instead.
+- `export/scripts/check_surface.py` walks the underscored names too, and its
+  `ALLOWED_ABSENT` map is empty: nothing the reference publishes is missing.
+

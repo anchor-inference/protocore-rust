@@ -1026,6 +1026,48 @@ impl Sel {
     }
 }
 
+/// The models that declare a serialiser of their own.
+///
+/// A model that wraps its own serialisation reads the dump's selectors from
+/// inside that function, so a selector of the wrong shape is reported as a
+/// failure of the serialiser rather than as a plain type error. A keyword the
+/// method does not take is refused before the serialiser is reached, and stays
+/// the plain error it is. Only one model here declares such a function.
+const WRAPPING_SERIALIZERS: [(&str, &str); 1] = [("TextBlock", "_omit_default_visibility")];
+
+/// The serialiser the model being dumped declares, if it declares one.
+fn wrapping_serializer<T: ?Sized>() -> Option<&'static str> {
+    let model = crate::model_meta::model_for::<T>()?;
+    WRAPPING_SERIALIZERS
+        .iter()
+        .find(|(owner, _)| *owner == model)
+        .map(|(_, function)| *function)
+}
+
+/// One selector error as the model's own serialiser reports it.
+fn as_reported_by(err: PyErr, function: Option<&str>, json_mode: bool) -> PyErr {
+    let Some(function) = function else {
+        return err;
+    };
+    Python::attach(|py| {
+        let message = format!(
+            "Error calling function `{function}`: TypeError: {}",
+            err.value(py)
+        );
+        let message = match json_mode {
+            true => format!("Error serializing to JSON: PydanticSerializationError: {message}"),
+            false => message,
+        };
+        let built = (|| -> PyResult<PyErr> {
+            let cls = py
+                .import("pydantic_core")?
+                .getattr("PydanticSerializationError")?;
+            Ok(PyErr::from_value(cls.call1((message.clone(),))?))
+        })();
+        built.unwrap_or_else(|_| PyValueError::new_err(message))
+    })
+}
+
 fn selector_type_error(label: &str) -> PyErr {
     pyo3::exceptions::PyTypeError::new_err(format!("`{label}` argument must be a set or dict."))
 }
@@ -1176,7 +1218,9 @@ impl DumpOptions {
         accepted: &[&str],
         args: &Bound<'_, PyTuple>,
         kwargs: Option<&Bound<'_, PyDict>>,
+        serializer: Option<&str>,
     ) -> PyResult<Self> {
+        let reported = |err: PyErr| as_reported_by(err, serializer, method.ends_with("json"));
         if !args.is_empty() {
             return Err(no_positional(method, args.len()));
         }
@@ -1202,8 +1246,8 @@ impl DumpOptions {
                 "mode" => opts.mode = value.extract::<Option<String>>()?,
                 "indent" => opts.indent = value.extract::<Option<usize>>()?,
                 "ensure_ascii" => opts.ensure_ascii = value.is_truthy()?,
-                "include" => opts.include = parse_selector("include", &value)?,
-                "exclude" => opts.exclude = parse_selector("exclude", &value)?,
+                "include" => opts.include = parse_selector("include", &value).map_err(reported)?,
+                "exclude" => opts.exclude = parse_selector("exclude", &value).map_err(reported)?,
                 "exclude_unset" => opts.exclude_unset = value.is_truthy()?,
                 "exclude_defaults" => opts.exclude_defaults = value.is_truthy()?,
                 "exclude_none" => opts.exclude_none = value.is_truthy()?,
@@ -1932,7 +1976,13 @@ where
     T: Serialize + DeserializeOwned,
     F: FnOnce(Python<'_>, Option<&str>) -> PyResult<Py<PyAny>>,
 {
-    let opts = DumpOptions::parse("model_dump", &DUMP_KEYWORDS, args, kwargs)?;
+    let opts = DumpOptions::parse(
+        "model_dump",
+        &DUMP_KEYWORDS,
+        args,
+        kwargs,
+        wrapping_serializer::<T>(),
+    )?;
     let plan = dump_plan(inner, None, given, &opts)?;
     let out = dumped(py, opts.mode.as_deref())?;
     as_declared_unless_json::<T>(py, apply_plan_py(py, out, &plan)?, &opts)
@@ -1969,7 +2019,13 @@ pub fn model_dump_stated<T: Serialize + DeserializeOwned>(
     args: &Bound<'_, PyTuple>,
     kwargs: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<Py<PyAny>> {
-    let opts = DumpOptions::parse("model_dump", &DUMP_KEYWORDS, args, kwargs)?;
+    let opts = DumpOptions::parse(
+        "model_dump",
+        &DUMP_KEYWORDS,
+        args,
+        kwargs,
+        wrapping_serializer::<T>(),
+    )?;
     let plan = dump_plan(inner, Some(stated), given, &opts)?;
     let out = json_to_py(py, &dump_value(inner)?)?;
     as_declared_unless_json::<T>(py, apply_plan_py(py, out, &plan)?, &opts)
@@ -1983,7 +2039,13 @@ pub fn model_dump_json_stated<T: Serialize + DeserializeOwned>(
     args: &Bound<'_, PyTuple>,
     kwargs: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<String> {
-    let opts = DumpOptions::parse("model_dump_json", &DUMP_JSON_KEYWORDS, args, kwargs)?;
+    let opts = DumpOptions::parse(
+        "model_dump_json",
+        &DUMP_JSON_KEYWORDS,
+        args,
+        kwargs,
+        wrapping_serializer::<T>(),
+    )?;
     let plan = dump_plan(inner, Some(stated), given, &opts)?;
     write_json(&apply_plan_value(dump_value(inner)?, &plan), &opts)
 }
@@ -2014,7 +2076,13 @@ where
     T: Serialize + DeserializeOwned,
     F: FnOnce() -> PyResult<Value>,
 {
-    let opts = DumpOptions::parse("model_dump_json", &DUMP_JSON_KEYWORDS, args, kwargs)?;
+    let opts = DumpOptions::parse(
+        "model_dump_json",
+        &DUMP_JSON_KEYWORDS,
+        args,
+        kwargs,
+        wrapping_serializer::<T>(),
+    )?;
     let plan = dump_plan(inner, None, given, &opts)?;
     let value = apply_plan_value(dumped()?, &plan);
     write_json(&value, &opts)
