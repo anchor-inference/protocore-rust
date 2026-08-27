@@ -16,20 +16,24 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFrozenSet, PyList, PyModule, PyTuple};
 use serde_json::{Map, Value};
 
-use protocore::contracts::llm::ProviderDeltaKind;
+use protocore::contracts::llm::{ProviderDelta, ProviderDeltaKind};
 use protocore::contracts::runtime_constants::RuntimeConstants;
 use protocore::contracts::types::{
     BlockVisibility, ContentBlock, Message, MessageRole, SYNTHETIC_RECOVERY_METADATA_KEY,
     SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR, TERMINAL_TOOL_METADATA_KEY,
 };
+use protocore::contracts::types::utc_now;
 use protocore::runtime::events::{EventType, TurnEvent};
+use protocore::runtime::llm::delta_bridge;
 use protocore::runtime::query as loop_decisions;
+use protocore::runtime::{compact_checkpoint, loop_guard, result_eviction, tool_result_split};
 
 use crate::compat::{facade_member, py_to_value, register_submodule};
 use crate::contracts::runtime_constants::snapshot_from_py;
 use crate::contracts::types::{message_from_py, message_to_py};
 use crate::runtime::context::compaction::messages_from_py;
 use crate::runtime::events::envelope::turn_event_to_py;
+use crate::runtime::compact_checkpoint::PyCompactCheckpoint;
 
 /// The logger name the reference's own diagnostics carry.
 const LOGGER_NAME: &str = "protocore.runtime.query";
@@ -1149,6 +1153,726 @@ fn resolve_safety_band_value(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResu
     }
 }
 
+// ---------------------------------------------------------------------------
+// the history the next request is built from
+// ---------------------------------------------------------------------------
+
+/// The view of the transcript the next request sees.
+///
+/// Eviction never touches what is stored: the read-shaped results are replaced
+/// only here, a compaction checkpoint clips the view to its retained tail, and
+/// a result too large for the model is split so the body it reads is bounded
+/// while the whole of it travels beside it. Returns the view and the ids whose
+/// content went.
+#[pyfunction]
+#[pyo3(name = "_llm_history")]
+fn llm_history(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let originals: Vec<Py<PyAny>> = engine
+        .getattr("history")?
+        .try_iter()?
+        .map(|item| item.map(Bound::unbind))
+        .collect::<PyResult<Vec<_>>>()?;
+    let read: Vec<Message> = originals
+        .iter()
+        .map(|item| message_from_py(item.bind(py)))
+        .collect::<PyResult<Vec<_>>>()?;
+    let rc = rc_snapshot(&engine)?;
+
+    let mut pinned: HashSet<String> = HashSet::new();
+    for item in engine.getattr("_pinned_tool_result_ids")?.try_iter()? {
+        pinned.insert(item?.extract()?);
+    }
+    let (mut view, evicted) = result_eviction::evict_history_for_llm(&read, &rc, &pinned);
+
+    let checkpoint = engine
+        .getattr("compact_checkpoint")
+        .ok()
+        .and_then(|held| held.cast_into::<PyCompactCheckpoint>().ok())
+        .map(|held| held.get().read());
+    view = compact_checkpoint::apply_checkpoint(&view, checkpoint.as_ref());
+
+    if rc.tool_result_split_enabled {
+        for message in view.iter_mut() {
+            let mut changed = false;
+            let mut blocks: Vec<ContentBlock> = Vec::with_capacity(message.content_blocks.len());
+            for block in &message.content_blocks {
+                let ContentBlock::ToolResult {
+                    tool_call_id,
+                    content,
+                    is_error,
+                    metadata,
+                } = block
+                else {
+                    blocks.push(block.clone());
+                    continue;
+                };
+                let (body, details) = tool_result_split::split_result(content, &rc, None);
+                if &body == content {
+                    blocks.push(block.clone());
+                    continue;
+                }
+                let mut carried = metadata.clone();
+                if let Some(details) = details {
+                    carried.insert(
+                        "ui_details".to_string(),
+                        Value::Object(details.into_iter().collect()),
+                    );
+                }
+                blocks.push(ContentBlock::ToolResult {
+                    tool_call_id: tool_call_id.clone(),
+                    content: body,
+                    is_error: *is_error,
+                    metadata: carried,
+                });
+                changed = true;
+            }
+            if changed {
+                message.content_blocks = blocks;
+            }
+        }
+    }
+
+    // A message no pass touched is handed back as the caller's own object, so
+    // a prompt built twice from an unchanged transcript is byte-identical.
+    let out = PyList::empty(py);
+    let mut spent: Vec<bool> = vec![false; read.len()];
+    for message in view {
+        let mut reused = false;
+        for (index, original) in read.iter().enumerate() {
+            if !spent[index] && original == &message {
+                out.append(originals[index].bind(py))?;
+                spent[index] = true;
+                reused = true;
+                break;
+            }
+        }
+        if !reused {
+            out.append(message_to_py(py, message)?)?;
+        }
+    }
+    let ids = PyList::new(py, evicted)?;
+    Ok((out, ids).into_pyobject(py)?.unbind().into_any())
+}
+
+/// Put held-back text on the wire, through the ordinary delta mapping.
+///
+/// The buffered head is released as one delta rather than replayed as the many
+/// the provider sent. A reader appends deltas in order, so the rendered block
+/// is identical; the only visible difference is that the first characters of a
+/// split block arrive together instead of one token at a time.
+#[pyfunction]
+#[pyo3(name = "_text_delta_events")]
+#[pyo3(signature = (engine, text, *, block_idx))]
+fn text_delta_events(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    text: &str,
+    block_idx: i64,
+) -> PyResult<Py<PyAny>> {
+    let delta = ProviderDelta {
+        kind: ProviderDeltaKind::Text,
+        content: Some(text.to_string()),
+        ..ProviderDelta::default()
+    };
+    let out = PyList::empty(py);
+    for envelope in delta_bridge::delta_to_turn_events(
+        &delta,
+        &run_id_of(&engine)?,
+        &turn_id_of(&engine)?,
+        block_idx,
+    ) {
+        out.append(turn_event_to_py(py, envelope)?)?;
+    }
+    Ok(out.into_any().call_method0("__iter__")?.unbind())
+}
+
+/// Cut a repeating tail out of a stream attempt, and say so.
+#[pyfunction]
+#[pyo3(name = "_apply_stream_loop_guard")]
+fn apply_stream_loop_guard(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    stream_result: Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let text_buffer: String = stream_result.getattr("text_buffer")?.extract()?;
+    let reasoning_buffer: String = stream_result.getattr("reasoning_buffer")?.extract()?;
+    let rc = rc_snapshot(&engine)?;
+    let (new_text, new_reason, hit) =
+        loop_guard::inspect_stream_repeat(&text_buffer, &reasoning_buffer, &rc);
+    let Some(hit) = hit else {
+        return Ok(py.None());
+    };
+    let fragments = |value: &str| -> PyResult<Bound<'_, PyList>> {
+        if value.is_empty() {
+            return Ok(PyList::empty(py));
+        }
+        PyList::new(py, [value])
+    };
+    stream_result.setattr("_text_fragments", fragments(&new_text)?)?;
+    stream_result.setattr("_reasoning_fragments", fragments(&new_reason)?)?;
+    let nudge: i64 = engine.getattr("_loop_guard_nudge_count")?.extract::<i64>()? + 1;
+    engine.setattr("_loop_guard_nudge_count", nudge)?;
+    event(
+        py,
+        EventType::LoopGuardFired,
+        &run_id_of(&engine)?,
+        payload(vec![
+            ("kind", Value::from(hit.kind)),
+            ("nudge_index", Value::from(nudge)),
+            ("stripped_chars", Value::from(hit.stripped_chars)),
+        ]),
+    )
+}
+
+/// Split a batch into the calls that may run and the ones the guard refused.
+///
+/// A call whose fingerprint has already been executed as often as it may be is
+/// answered with a failed result rather than run again, and the count advances
+/// for every call either way — a refusal is still an attempt.
+#[pyfunction]
+#[pyo3(name = "_block_identical_tools")]
+fn block_identical_tools(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    tool_calls: Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let rc = rc_snapshot(&engine)?;
+    let run_id = run_id_of(&engine)?;
+    let counts_obj = engine.getattr("_identical_tool_counts")?;
+    let executable = PyList::empty(py);
+    let events = PyList::empty(py);
+    for call in tool_calls.try_iter()? {
+        let call = call?;
+        let name: String = call.getattr("name")?.extract()?;
+        let arguments = py_to_value(&call.getattr("arguments")?)?;
+        let fingerprint = loop_guard::canonical_tool_fingerprint(&name, &arguments);
+        let mut counts: IndexMap<String, i64> = IndexMap::new();
+        for (key, value) in counts_obj.cast::<PyDict>()?.iter() {
+            counts.insert(key.extract()?, value.extract()?);
+        }
+        let blocked = loop_guard::identical_tool_should_block(&fingerprint, &counts, &rc);
+        let seen = counts.get(&fingerprint).copied().unwrap_or(0);
+        counts_obj.set_item(&fingerprint, seen + 1)?;
+        if !blocked {
+            executable.append(&call)?;
+            continue;
+        }
+        let call_id: String = call.getattr("id")?.extract()?;
+        let mut metadata: IndexMap<String, Value> = IndexMap::new();
+        metadata.insert("loop_guard".to_string(), Value::from("identical_tool"));
+        let refusal = Message {
+            role: MessageRole::Tool,
+            content_blocks: vec![ContentBlock::ToolResult {
+                tool_call_id: call_id.clone(),
+                content: "identical tool call blocked by loop guard; change arguments or stop repeating this call".to_string(),
+                is_error: true,
+                metadata,
+            }],
+            reasoning_content: None,
+            created_at: utc_now(),
+            metadata: IndexMap::new(),
+        };
+        engine
+            .getattr("history")?
+            .call_method1("append", (message_to_py(py, refusal)?,))?;
+        events.append(event(
+            py,
+            EventType::ToolResult,
+            &run_id,
+            payload(vec![
+                ("tool_call_id", Value::from(call_id.clone())),
+                (
+                    "content",
+                    Value::from("identical tool call blocked by loop guard"),
+                ),
+                ("is_error", Value::Bool(true)),
+            ]),
+        )?)?;
+        let nudge: i64 = engine.getattr("_loop_guard_nudge_count")?.extract()?;
+        events.append(event(
+            py,
+            EventType::LoopGuardFired,
+            &run_id,
+            payload(vec![
+                ("kind", Value::from("identical_tool")),
+                ("nudge_index", Value::from(nudge)),
+                ("tool_call_id", Value::from(call_id)),
+                ("tool_name", Value::from(name)),
+            ]),
+        )?)?;
+    }
+    Ok((executable, events).into_pyobject(py)?.unbind().into_any())
+}
+
+/// The record of exactly which tools the provider was offered.
+#[pyfunction]
+#[pyo3(name = "_tool_surface_advertised_payload")]
+fn tool_surface_advertised_payload(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    context: Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let policy = engine.getattr("effective_tool_policy")?;
+    let names_of = |value: Bound<'_, PyAny>| -> PyResult<Vec<String>> {
+        let mut out: Vec<String> = Vec::new();
+        for item in value.try_iter()? {
+            out.push(item?.extract()?);
+        }
+        Ok(out)
+    };
+    let toolsearch_pins: HashSet<String> = names_of(
+        engine
+            .getattr("context_manager")?
+            .call_method0("pinned_tool_names")?,
+    )?
+    .into_iter()
+    .collect();
+    let forced_pins: HashSet<String> = names_of(policy.getattr("forced_pinned")?)?
+        .into_iter()
+        .collect();
+    let configured_pins: HashSet<String> = names_of(policy.getattr("pinned")?)?
+        .into_iter()
+        .filter(|name| !toolsearch_pins.contains(name))
+        .collect();
+
+    let mut tool_names: Vec<String> = Vec::new();
+    let tools = PyList::empty(py);
+    for tool in context.getattr("tools")?.try_iter()? {
+        let tool = tool?;
+        let name: String = tool.getattr("name")?.extract()?;
+        let mut sources: Vec<&str> = Vec::new();
+        if toolsearch_pins.contains(&name) {
+            sources.push("toolsearch_pin");
+        }
+        if configured_pins.contains(&name) {
+            sources.push("configured_pin");
+        }
+        if forced_pins.contains(&name) {
+            sources.push("forced_pin");
+        }
+        if sources.is_empty() {
+            sources.push("retrieved_or_visible");
+        }
+        let entry = PyDict::new(py);
+        entry.set_item("name", &name)?;
+        entry.set_item("description", tool.getattr("description")?)?;
+        entry.set_item("sources", PyList::new(py, sources)?)?;
+        tools.append(entry)?;
+        tool_names.push(name);
+    }
+    let sorted = |set: HashSet<String>| -> Vec<String> {
+        let mut names: Vec<String> = set.into_iter().collect();
+        names.sort();
+        names
+    };
+    let out = PyDict::new(py);
+    out.set_item("turn_id", turn_id_of(&engine)?)?;
+    out.set_item("tool_count", tool_names.len())?;
+    out.set_item("tool_names", PyList::new(py, &tool_names)?)?;
+    out.set_item(
+        "toolsearch_pinned_tool_names",
+        PyList::new(py, sorted(toolsearch_pins))?,
+    )?;
+    out.set_item(
+        "configured_pinned_tool_names",
+        PyList::new(py, sorted(configured_pins))?,
+    )?;
+    out.set_item(
+        "forced_pinned_tool_names",
+        PyList::new(py, sorted(forced_pins))?,
+    )?;
+    out.set_item("retrieval_top_k", rc_snapshot(&engine)?.tool_retrieval_top_k)?;
+    out.set_item("tools", tools)?;
+    Ok(out.into_any().unbind())
+}
+
+// ---------------------------------------------------------------------------
+// the instruction files a run activates
+// ---------------------------------------------------------------------------
+
+/// The project roots the host bound to this run, if it bound any.
+#[pyfunction]
+#[pyo3(name = "_rule_project_roots")]
+fn rule_project_roots(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let mut out: Vec<String> = Vec::new();
+    if let Ok(raw) = engine.getattr("rule_project_roots")
+        && raw.is_truthy().unwrap_or(false)
+    {
+        for item in raw.try_iter()? {
+            out.push(item?.str()?.extract()?);
+        }
+    }
+    Ok(PyTuple::new(py, out)?.into_any().unbind())
+}
+
+/// The paths and bodies the host offered this run, if it offered any.
+#[pyfunction]
+#[pyo3(name = "_rule_file_tuples")]
+fn rule_file_tuples(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let out = PyList::empty(py);
+    let Ok(files) = engine.getattr("rule_files") else {
+        return Ok(out.into_any().unbind());
+    };
+    if !files.is_truthy().unwrap_or(false) {
+        return Ok(out.into_any().unbind());
+    }
+    for item in files.try_iter()? {
+        let item = item?;
+        let path: String = item.get_item(0)?.str()?.extract()?;
+        let body: String = item.get_item(1)?.str()?.extract()?;
+        out.append(PyTuple::new(py, [path, body])?)?;
+    }
+    Ok(out.into_any().unbind())
+}
+
+/// Activate the instruction files governing a path this call just touched.
+#[pyfunction]
+#[pyo3(name = "_activate_rules_from_tool")]
+fn activate_rules_from_tool(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    tool_call: Bound<'_, PyAny>,
+) -> PyResult<()> {
+    let name: String = tool_call.getattr("name")?.extract()?;
+    if !matches!(name.as_str(), "Read" | "Write" | "Edit" | "Glob" | "Grep") {
+        return Ok(());
+    }
+    let arguments = py_to_value(&tool_call.getattr("arguments")?)?;
+    let Value::Object(args) = arguments else {
+        return Ok(());
+    };
+    let path = ["path", "file_path", "pattern"]
+        .iter()
+        .find_map(|key| match args.get(*key) {
+            Some(Value::String(text)) if !text.is_empty() => Some(text.clone()),
+            _ => None,
+        })
+        .unwrap_or_default();
+    if path.is_empty() {
+        return Ok(());
+    }
+    let rules = py.import("protocore.runtime.rules_activation")?;
+    let discovered = engine.getattr("discovered_rules")?;
+    if rc_snapshot(&engine)?.rules_discovery_enabled && !discovered.is_truthy()? {
+        let files = rule_file_tuples(py, engine.clone())?;
+        if files.bind(py).is_truthy()? {
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("project_roots", rule_project_roots(py, engine.clone())?)?;
+            let found = rules.call_method(
+                "discover_agents_md",
+                (files, rc_of(&engine)?),
+                Some(&kwargs),
+            )?;
+            engine.setattr("discovered_rules", found)?;
+        }
+    }
+    let before: Vec<String> = engine.getattr("active_rule_paths")?.extract()?;
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("touched_path", &path)?;
+    kwargs.set_item("tool_name", &name)?;
+    kwargs.set_item(
+        "discovered",
+        PyList::new(
+            py,
+            engine
+                .getattr("discovered_rules")?
+                .try_iter()?
+                .collect::<PyResult<Vec<_>>>()?,
+        )?,
+    )?;
+    kwargs.set_item("already_active", PyList::new(py, &before)?)?;
+    kwargs.set_item("rc", rc_of(&engine)?)?;
+    let active = rules.call_method("activate_on_filesystem_touch", (), Some(&kwargs))?;
+    engine.setattr("active_rule_paths", &active)?;
+    let after: Vec<String> = active.extract()?;
+    if after != before {
+        let fresh: Vec<&String> = after.iter().filter(|path| !before.contains(path)).collect();
+        engine.setattr("_pending_rules_activated", PyList::new(py, fresh)?)?;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// the live controls a run reads mid-flight
+// ---------------------------------------------------------------------------
+
+/// Place one queue's prompts into the transcript, and say what is left.
+#[pyfunction]
+#[pyo3(name = "_inject_queue_into_history")]
+#[pyo3(signature = (engine, *, kind, raw_queue, mode))]
+fn inject_queue_into_history(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    kind: &str,
+    raw_queue: Bound<'_, PyAny>,
+    mode: &str,
+) -> PyResult<Py<PyAny>> {
+    if !rc_snapshot(&engine)?.steer_follow_up_enabled || !raw_queue.is_truthy()? {
+        return Ok(py.None());
+    }
+    let live = py.import("protocore.runtime.live_control")?;
+    let queued = live.getattr("QueuedPrompt")?;
+    let items = PyList::empty(py);
+    for raw in raw_queue.try_iter()? {
+        items.append(queued.call_method1("from_dict", (raw?,))?)?;
+    }
+    let placed_and_rest = live.call_method1("place_items", (&items, mode))?;
+    let placed = placed_and_rest.get_item(0)?;
+    let remaining = placed_and_rest.get_item(1)?;
+    let message = live.call_method1("placed_as_user_message", (&placed,))?;
+    if message.is_none() {
+        return Ok(py.None());
+    }
+    engine.getattr("history")?.call_method1("append", (&message,))?;
+    let remaining_dicts = PyList::empty(py);
+    for item in remaining.try_iter()? {
+        remaining_dicts.append(item?.call_method0("to_dict")?)?;
+    }
+    engine.setattr(
+        if kind == "steer" {
+            "_steer_queue"
+        } else {
+            "_follow_up_queue"
+        },
+        &remaining_dicts,
+    )?;
+    let mut ids: Vec<Value> = Vec::new();
+    for item in placed.try_iter()? {
+        ids.push(Value::from(item?.getattr("id")?.extract::<String>()?));
+    }
+    let left = remaining_dicts.len() as i64;
+    event(
+        py,
+        EventType::QueueUpdate,
+        &run_id_of(&engine)?,
+        payload(vec![
+            ("placed", Value::Array(ids)),
+            ("kind", Value::from(kind)),
+            ("remaining", Value::from(left)),
+        ]),
+    )
+}
+
+/// Place the steering prompts a caller queued mid-run.
+#[pyfunction]
+#[pyo3(name = "_inject_steer_into_history")]
+fn inject_steer_into_history(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let queue = engine.getattr("_steer_queue")?;
+    let mode = rc_snapshot(&engine)?.steer_default_mode;
+    inject_queue_into_history(py, engine, "steer", queue, &mode)
+}
+
+/// Place the follow-up prompts a caller queued mid-run.
+#[pyfunction]
+#[pyo3(name = "_inject_follow_up_into_history")]
+fn inject_follow_up_into_history(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let queue = engine.getattr("_follow_up_queue")?;
+    let mode = rc_snapshot(&engine)?.follow_up_default_mode;
+    inject_queue_into_history(py, engine, "follow_up", queue, &mode)
+}
+
+// ---------------------------------------------------------------------------
+// which calls may run beside each other
+// ---------------------------------------------------------------------------
+
+/// The required fields and opt-in flag a registered tool declares.
+///
+/// Nothing when the tool is unknown or its schema cannot be read, which the
+/// shared predicate then treats as not-content and the caller answers with the
+/// generic resume.
+#[pyfunction]
+#[pyo3(name = "_tool_content_schema")]
+fn tool_content_schema(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    tool_name: &str,
+) -> PyResult<Py<PyAny>> {
+    let empty = |py: Python<'_>| -> PyResult<Py<PyAny>> {
+        Ok((PyList::empty(py), py.None())
+            .into_pyobject(py)?
+            .unbind()
+            .into_any())
+    };
+    if tool_name.is_empty() {
+        return empty(py);
+    }
+    let tool = engine.getattr("tools")?.call_method1("get", (tool_name,))?;
+    if tool.is_none() {
+        return empty(py);
+    }
+    let Ok(params) = tool
+        .getattr("definition")
+        .and_then(|definition| definition.getattr("parameters"))
+    else {
+        return empty(py);
+    };
+    let required = match params.getattr("required") {
+        Ok(value) if value.is_truthy().unwrap_or(false) => {
+            PyList::new(py, value.try_iter()?.collect::<PyResult<Vec<_>>>()?)?
+        }
+        _ => PyList::empty(py),
+    };
+    let flag = params
+        .getattr("chunkable_content_mutation")
+        .ok()
+        .and_then(|value| value.extract::<Option<bool>>().ok().flatten());
+    Ok((required, flag).into_pyobject(py)?.unbind().into_any())
+}
+
+/// Whether a truncated call is a chunkable file-content mutation.
+#[pyfunction]
+#[pyo3(name = "_is_content_mutation_truncation")]
+fn is_content_mutation_truncation(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+    tool_call: Bound<'_, PyAny>,
+) -> PyResult<bool> {
+    let args = arguments_of(&tool_call)?;
+    if args.contains_key("content") {
+        return Ok(false);
+    }
+    let name: String = tool_call.getattr("name")?.extract()?;
+    let schema = tool_content_schema(py, engine, &name)?;
+    let schema = schema.bind(py);
+    let required: Vec<String> = schema.get_item(0)?.extract()?;
+    let flag: Option<bool> = schema.get_item(1)?.extract()?;
+    Ok(loop_decisions::is_content_mutation_truncation(
+        &name, &args, &required, flag,
+    ))
+}
+
+/// Whether this call may run concurrently with its siblings.
+///
+/// Only when the registry knows the tool — a missing one falls through to the
+/// serial path, which produces the canonical refusal — the tool opts in, the
+/// tool is not destructive, and no hook could match its name. A destructive
+/// call must serialise so the model sees a stable order between reading and
+/// mutating; a hook-matchable one must stay serial so its approval surface is
+/// honoured and a batch cannot leak several pending approvals from one turn.
+#[pyfunction]
+#[pyo3(name = "_is_parallel_safe_tool")]
+#[pyo3(signature = (engine, tool_call, hook_match_predicate=None))]
+fn is_parallel_safe_tool(
+    engine: Bound<'_, PyAny>,
+    tool_call: Bound<'_, PyAny>,
+    hook_match_predicate: Option<Bound<'_, PyAny>>,
+) -> PyResult<bool> {
+    let name: String = tool_call.getattr("name")?.extract()?;
+    let tool = engine.getattr("tools")?.call_method1("get", (&name,))?;
+    if tool.is_none() {
+        return Ok(false);
+    }
+    let flag = |attr: &str| -> bool {
+        tool.getattr(attr)
+            .map(|value| value.is_truthy().unwrap_or(false))
+            .unwrap_or(false)
+    };
+    if !flag("is_concurrent_safe") {
+        return Ok(false);
+    }
+    if flag("is_destructive") {
+        return Ok(false);
+    }
+    if let Some(predicate) = hook_match_predicate
+        && !predicate.is_none()
+        && predicate.call1((&name,))?.is_truthy()?
+    {
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+/// Whether this call targets a delegation tool.
+///
+/// The structural check alone, without the switch or the hook steering the
+/// fan-out question layers on top. Those decide whether adjacent delegations
+/// run together; they do not change the fact that a delegation blocks its
+/// caller on a whole nested run, and a run holding a tree slot must release it
+/// around any such join or the tree can wedge at its cap.
+#[pyfunction]
+#[pyo3(name = "_tool_is_delegation")]
+fn tool_is_delegation(engine: Bound<'_, PyAny>, tool_call: Bound<'_, PyAny>) -> PyResult<bool> {
+    let name: String = tool_call.getattr("name")?.extract()?;
+    let tool = engine.getattr("tools")?.call_method1("get", (&name,))?;
+    if tool.is_none() {
+        return Ok(false);
+    }
+    Ok(tool
+        .getattr("is_parallel_delegation")
+        .map(|value| value.is_truthy().unwrap_or(false))
+        .unwrap_or(false))
+}
+
+/// Whether adjacent delegation calls may fan out together.
+///
+/// Distinct from the read fan-out: a delegation is deliberately not marked
+/// concurrent-safe, because each child spawns a whole nested run, so it is
+/// identified by the flag its own tool carries rather than by a name this
+/// runtime knows. The width cap is applied by the caller — a cap below two
+/// puts a single delegation back on the exact serial path.
+#[pyfunction]
+#[pyo3(name = "_is_delegation_parallel_safe")]
+#[pyo3(signature = (engine, tool_call, hook_match_predicate=None))]
+fn is_delegation_parallel_safe(
+    engine: Bound<'_, PyAny>,
+    tool_call: Bound<'_, PyAny>,
+    hook_match_predicate: Option<Bound<'_, PyAny>>,
+) -> PyResult<bool> {
+    if !rc_snapshot(&engine)?.parallel_subagents_enabled {
+        return Ok(false);
+    }
+    if !tool_is_delegation(engine.clone(), tool_call.clone())? {
+        return Ok(false);
+    }
+    if let Some(predicate) = hook_match_predicate
+        && !predicate.is_none()
+    {
+        let name: String = tool_call.getattr("name")?.extract()?;
+        if predicate.call1((name,))?.is_truthy()? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Build this engine's dispatcher, once.
+///
+/// An engine made before the dispatcher existed, or by a fixture that bypasses
+/// the factories, carries none; one is built here against the engine's own
+/// registry and hooks. Where the host's bag carries an error counter it is
+/// passed through, so every failed dispatch is counted for the run; a bag
+/// without one gets a dispatcher that counts nothing and behaves the same.
+#[pyfunction]
+#[pyo3(name = "_ensure_tool_dispatcher")]
+fn ensure_tool_dispatcher(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let dispatch = py.import("protocore.runtime.tool_dispatch")?;
+    let dispatcher_cls = dispatch.getattr("ToolDispatcher")?;
+    if let Ok(existing) = engine.getattr("_tool_dispatcher")
+        && existing.is_instance(&dispatcher_cls)?
+    {
+        return Ok(existing.unbind());
+    }
+    let counter = match helper_bag(&engine) {
+        Some(bag) => bag
+            .get_item("tool_error_counter")?
+            .map(Bound::unbind)
+            .unwrap_or_else(|| py.None()),
+        None => py.None(),
+    };
+    let gate = py
+        .import("protocore.runtime.tool_permission")?
+        .getattr("ToolPermissionGate")?
+        .call0()?;
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("registry", engine.getattr("tools")?)?;
+    kwargs.set_item("permission_gate", gate)?;
+    kwargs.set_item("hook_manager", engine.getattr("hooks")?)?;
+    kwargs.set_item("tool_error_counter", counter)?;
+    let dispatcher = dispatcher_cls.call((), Some(&kwargs))?;
+    engine.setattr("_tool_dispatcher", &dispatcher)?;
+    Ok(dispatcher.unbind())
+}
+
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(parent, "query", "protocore._native.runtime.query")?;
     m.add("INTERNAL_ERROR_KIND", loop_decisions::INTERNAL_ERROR_KIND)?;
@@ -1240,6 +1964,23 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(terminal_deadline_reached, &m)?)?;
     m.add_function(wrap_pyfunction!(resolve_max_consecutive_tool_errors, &m)?)?;
     m.add_function(wrap_pyfunction!(resolve_safety_band_value, &m)?)?;
+    m.add_function(wrap_pyfunction!(llm_history, &m)?)?;
+    m.add_function(wrap_pyfunction!(text_delta_events, &m)?)?;
+    m.add_function(wrap_pyfunction!(apply_stream_loop_guard, &m)?)?;
+    m.add_function(wrap_pyfunction!(block_identical_tools, &m)?)?;
+    m.add_function(wrap_pyfunction!(tool_surface_advertised_payload, &m)?)?;
+    m.add_function(wrap_pyfunction!(rule_project_roots, &m)?)?;
+    m.add_function(wrap_pyfunction!(rule_file_tuples, &m)?)?;
+    m.add_function(wrap_pyfunction!(activate_rules_from_tool, &m)?)?;
+    m.add_function(wrap_pyfunction!(inject_queue_into_history, &m)?)?;
+    m.add_function(wrap_pyfunction!(inject_steer_into_history, &m)?)?;
+    m.add_function(wrap_pyfunction!(inject_follow_up_into_history, &m)?)?;
+    m.add_function(wrap_pyfunction!(tool_content_schema, &m)?)?;
+    m.add_function(wrap_pyfunction!(is_content_mutation_truncation, &m)?)?;
+    m.add_function(wrap_pyfunction!(is_parallel_safe_tool, &m)?)?;
+    m.add_function(wrap_pyfunction!(tool_is_delegation, &m)?)?;
+    m.add_function(wrap_pyfunction!(is_delegation_parallel_safe, &m)?)?;
+    m.add_function(wrap_pyfunction!(ensure_tool_dispatcher, &m)?)?;
     m.add(
         "_TERMINAL_ANSWER_REFS_KEY",
         loop_decisions::TERMINAL_ANSWER_REFS_KEY,
