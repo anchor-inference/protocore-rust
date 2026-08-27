@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use indexmap::IndexMap;
 use pyo3::exceptions::{PyIndexError, PyTypeError, PyValueError};
+use pyo3::IntoPyObjectExt;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFrozenSet, PyList, PyModule, PySlice, PyTuple, PyType};
 use serde_json::Value;
@@ -77,6 +78,7 @@ fn string_sequence(obj: Option<&Bound<'_, PyAny>>) -> PyResult<Vec<String>> {
 #[pyclass(
     dict,
     frozen,
+    subclass,
     name = "QueryEngineConfig",
     module = "protocore.runtime.query_engine"
 )]
@@ -90,6 +92,115 @@ pub(crate) struct PyQueryEngineConfig {
 impl PyQueryEngineConfig {
     pub(crate) fn data(&self) -> &QueryEngineConfigData {
         &self.inner
+    }
+
+    fn field_run_id(&self) -> String {
+        self.inner.run_id.clone()
+    
+    }
+    fn field_tenant_id(&self) -> String {
+        self.inner.tenant_id.clone()
+    
+    }
+    fn field_session_id(&self) -> String {
+        self.inner.session_id.clone()
+    
+    }
+    fn field_model_name(&self) -> String {
+        self.inner.model_name.clone()
+    
+    }
+    fn field_account_id(&self) -> String {
+        self.inner.account_id.clone()
+    
+    }
+    fn field_subagent_id(&self) -> Option<String> {
+        self.inner.subagent_id.clone()
+    
+    }
+    fn field_parent_run_id(&self) -> Option<String> {
+        self.inner.parent_run_id.clone()
+    
+    }
+    fn field_root_run_id(&self) -> String {
+        self.inner.root_run_id.clone()
+    
+    }
+    fn field_run_depth(&self) -> i64 {
+        self.inner.run_depth
+    
+    }
+    fn field_verification_delivery(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        wrap_delivery(py, self.inner.verification_delivery)
+    
+    }
+    fn field_system_prompt_sections(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(PyTuple::new(py, &self.inner.system_prompt_sections)?
+            .into_any()
+            .unbind())
+    
+    }
+    fn field_tool_visibility_policy(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        wrap_policy(py, self.inner.tool_visibility_policy.clone())
+    
+    }
+    fn field_pinned_skill_names(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(PyFrozenSet::new(py, &self.inner.pinned_skill_names)?
+            .into_any()
+            .unbind())
+    
+    }
+    fn field_rc(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        wrap_snapshot(py, self.inner.rc.clone())
+    
+    }
+    fn field_execution_profile(&self) -> String {
+        self.inner.execution_profile.clone()
+    
+    }
+    fn field_run_mode(&self) -> String {
+        self.inner.run_mode.clone()
+    
+    }
+    fn field_thinking_enabled(&self) -> bool {
+        self.inner.thinking_enabled
+    
+    }
+    fn field_reasoning_effort(&self) -> String {
+        self.inner.reasoning_effort.clone()
+    
+    }
+    fn field_expected_terminal_tool(&self) -> Option<String> {
+        self.inner.expected_terminal_tool.clone()
+    
+    }
+    fn field_cache_observer(&self, py: Python<'_>) -> Py<PyAny> {
+        self.cache_observer.clone_ref(py)
+    
+    }
+    fn field_pre_terminal_self_verify_trigger(&self, py: Python<'_>) -> Py<PyAny> {
+        self.pre_terminal_self_verify_trigger.clone_ref(py)
+    
+    }
+    fn field_pre_dispatch_terminal_verify_trigger(&self, py: Python<'_>) -> Py<PyAny> {
+        self.pre_dispatch_terminal_verify_trigger.clone_ref(py)
+    
+    }
+    fn field_subagent_tool_allowlist(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(PyFrozenSet::new(py, &self.inner.subagent_tool_allowlist)?
+            .into_any()
+            .unbind())
+    
+    }
+    fn field_tool_preconditions(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let items: Vec<Py<PyAny>> = self
+            .inner
+            .tool_preconditions
+            .iter()
+            .map(|entry| wrap_tool_precondition(py, entry.clone()))
+            .collect::<PyResult<_>>()?;
+        Ok(PyTuple::new(py, items)?.into_any().unbind())
+    
     }
 }
 
@@ -240,121 +351,46 @@ impl PyQueryEngineConfig {
         })
     }
 
-    #[getter]
-    fn run_id(&self) -> String {
-        self.inner.run_id.clone()
-    }
-    #[getter]
-    fn tenant_id(&self) -> String {
-        self.inner.tenant_id.clone()
-    }
-    #[getter]
-    fn session_id(&self) -> String {
-        self.inner.session_id.clone()
-    }
-    #[getter]
-    fn model_name(&self) -> String {
-        self.inner.model_name.clone()
-    }
-    #[getter]
-    fn account_id(&self) -> String {
-        self.inner.account_id.clone()
-    }
-    #[getter]
-    fn subagent_id(&self) -> Option<String> {
-        self.inner.subagent_id.clone()
-    }
-    #[getter]
-    fn parent_run_id(&self) -> Option<String> {
-        self.inner.parent_run_id.clone()
-    }
-    #[getter]
-    fn root_run_id(&self) -> String {
-        self.inner.root_run_id.clone()
-    }
-    #[getter]
-    fn run_depth(&self) -> i64 {
-        self.inner.run_depth
-    }
-    #[getter]
-    fn verification_delivery(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        wrap_delivery(py, self.inner.verification_delivery)
-    }
-    #[getter]
-    fn system_prompt_sections(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        Ok(PyTuple::new(py, &self.inner.system_prompt_sections)?
-            .into_any()
-            .unbind())
-    }
-    #[getter]
-    fn tool_visibility_policy(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        wrap_policy(py, self.inner.tool_visibility_policy.clone())
-    }
-    #[getter]
-    fn pinned_skill_names(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        Ok(PyFrozenSet::new(py, &self.inner.pinned_skill_names)?
-            .into_any()
-            .unbind())
-    }
-    #[getter]
-    fn rc(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        wrap_snapshot(py, self.inner.rc.clone())
-    }
-    #[getter]
-    fn execution_profile(&self) -> String {
-        self.inner.execution_profile.clone()
-    }
-    #[getter]
-    fn run_mode(&self) -> String {
-        self.inner.run_mode.clone()
-    }
-    #[getter]
-    fn thinking_enabled(&self) -> bool {
-        self.inner.thinking_enabled
-    }
-    #[getter]
-    fn reasoning_effort(&self) -> String {
-        self.inner.reasoning_effort.clone()
-    }
-    #[getter]
-    fn expected_terminal_tool(&self) -> Option<String> {
-        self.inner.expected_terminal_tool.clone()
-    }
-    #[getter]
-    fn cache_observer(&self, py: Python<'_>) -> Py<PyAny> {
-        self.cache_observer.clone_ref(py)
-    }
-    #[getter]
-    fn pre_terminal_self_verify_trigger(&self, py: Python<'_>) -> Py<PyAny> {
-        self.pre_terminal_self_verify_trigger.clone_ref(py)
-    }
-    #[getter]
-    fn pre_dispatch_terminal_verify_trigger(&self, py: Python<'_>) -> Py<PyAny> {
-        self.pre_dispatch_terminal_verify_trigger.clone_ref(py)
-    }
-    #[getter]
-    fn subagent_tool_allowlist(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        Ok(PyFrozenSet::new(py, &self.inner.subagent_tool_allowlist)?
-            .into_any()
-            .unbind())
-    }
-    #[getter]
-    fn tool_preconditions(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let items: Vec<Py<PyAny>> = self
-            .inner
-            .tool_preconditions
-            .iter()
-            .map(|entry| wrap_tool_precondition(py, entry.clone()))
-            .collect::<PyResult<_>>()?;
-        Ok(PyTuple::new(py, items)?.into_any().unbind())
-    }
-
-    fn __setattr__(&self, py: Python<'_>, name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
-        Err(frozen_instance_error(py, name))
-    }
-
-    fn __delattr__(&self, py: Python<'_>, name: &str) -> PyResult<()> {
-        Err(frozen_instance_error(py, name))
+    /// Read one declared field.
+    ///
+    /// Served through the fallback rather than as a property on purpose. The
+    /// reference declares this config as a frozen dataclass, whose fields are
+    /// ordinary instance attributes and whose freezing is a Python-level
+    /// refusal — so a caller may reach past it with the standard escape hatch,
+    /// and three of the reference's own tests do exactly that to rebind a
+    /// running engine's constants. A property is a data descriptor: it would
+    /// win the read back from an instance dictionary the hatch had written to,
+    /// and the type would refuse the write in the first place. The fallback is
+    /// consulted only when the instance holds nothing of that name, so what a
+    /// caller wrote is what a caller reads.
+    fn __getattr__(&self, py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
+        match name {
+            "run_id" => self.field_run_id().into_py_any(py),
+            "tenant_id" => self.field_tenant_id().into_py_any(py),
+            "session_id" => self.field_session_id().into_py_any(py),
+            "model_name" => self.field_model_name().into_py_any(py),
+            "account_id" => self.field_account_id().into_py_any(py),
+            "subagent_id" => self.field_subagent_id().into_py_any(py),
+            "parent_run_id" => self.field_parent_run_id().into_py_any(py),
+            "root_run_id" => self.field_root_run_id().into_py_any(py),
+            "run_depth" => self.field_run_depth().into_py_any(py),
+            "verification_delivery" => self.field_verification_delivery(py),
+            "system_prompt_sections" => self.field_system_prompt_sections(py),
+            "tool_visibility_policy" => self.field_tool_visibility_policy(py),
+            "pinned_skill_names" => self.field_pinned_skill_names(py),
+            "rc" => self.field_rc(py),
+            "execution_profile" => self.field_execution_profile().into_py_any(py),
+            "run_mode" => self.field_run_mode().into_py_any(py),
+            "thinking_enabled" => self.field_thinking_enabled().into_py_any(py),
+            "reasoning_effort" => self.field_reasoning_effort().into_py_any(py),
+            "expected_terminal_tool" => self.field_expected_terminal_tool().into_py_any(py),
+            "cache_observer" => Ok(self.field_cache_observer(py)),
+            "pre_terminal_self_verify_trigger" => Ok(self.field_pre_terminal_self_verify_trigger(py)),
+            "pre_dispatch_terminal_verify_trigger" => Ok(self.field_pre_dispatch_terminal_verify_trigger(py)),
+            "subagent_tool_allowlist" => self.field_subagent_tool_allowlist(py),
+            "tool_preconditions" => self.field_tool_preconditions(py),
+            _ => Err(pyo3::exceptions::PyAttributeError::new_err(name.to_string())),
+        }
     }
 
     fn __eq__(&self, other: Bound<'_, PyAny>) -> bool {
@@ -789,14 +825,46 @@ impl PyQueryEngine {
         self.slots.lock().expect("engine slots").insert(key, value);
     }
 
+    /// The configuration this run reads, with anything written past the
+    /// freezing applied on top.
+    ///
+    /// The reference's config is a frozen dataclass, so the standard escape
+    /// hatch writes straight into the instance dictionary and every later read
+    /// sees it — which is how a caller rebinds a running engine's constants or
+    /// its execution profile. A native record would not notice, so the
+    /// dictionary is consulted here: empty on every ordinary turn, which costs
+    /// one length check, and applied field by field when it is not.
     fn config_data(&self, py: Python<'_>) -> QueryEngineConfigData {
-        self.config
-            .lock()
-            .expect("engine config")
-            .bind(py)
-            .get()
-            .data()
-            .clone()
+        let held = self.config.lock().expect("engine config");
+        let bound = held.bind(py);
+        let base = bound.get().data().clone();
+        let Ok(overrides) = bound.as_any().getattr("__dict__") else {
+            return base;
+        };
+        let Ok(overrides) = overrides.cast::<PyDict>() else {
+            return base;
+        };
+        if overrides.is_empty() {
+            return base;
+        }
+        // Rebuilt through the class's own constructor rather than patched
+        // field by field: what the hatch wrote is read back by ordinary
+        // attribute access, and the constructor is the one place that knows
+        // how to turn each of those values into the record.
+        let rebuilt = (|| -> PyResult<QueryEngineConfigData> {
+            let cls = bound.as_any().get_type();
+            let kwargs = PyDict::new(py);
+            for name in cls.getattr("__dataclass_fields__")?.try_iter()? {
+                let name: String = name?.extract()?;
+                kwargs.set_item(&name, bound.as_any().getattr(name.as_str())?)?;
+            }
+            let fresh = cls.call((), Some(&kwargs))?;
+            Ok(fresh.cast::<PyQueryEngineConfig>()?.get().data().clone())
+        })();
+        // A stray attribute nobody declared, or one holding something the
+        // record cannot be built from, leaves the run on the configuration it
+        // already had rather than failing the turn.
+        rebuilt.unwrap_or(base)
     }
 
     /// Build the per-run collections a fresh engine starts with.
@@ -1042,7 +1110,7 @@ impl PyQueryEngine {
         );
         // Rebuilt on each turn for fresh constants.
         let manager_kwargs = PyDict::new(py);
-        manager_kwargs.set_item("rc", config.bind(py).get().rc(py)?)?;
+        manager_kwargs.set_item("rc", config.bind(py).get().field_rc(py)?)?;
         manager_kwargs.set_item("blob_store", blob_store)?;
         manager_kwargs.set_item("compaction_llm", compaction_llm)?;
         slots.insert(

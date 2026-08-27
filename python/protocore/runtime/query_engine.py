@@ -22,12 +22,41 @@ import asyncio
 from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING, Any
 
+from dataclasses import FrozenInstanceError
+
 from protocore._native.runtime.query_engine import (
     REASONING_EFFORTS,
     RUN_MODES,
     QueryEngine,
-    QueryEngineConfig,
 )
+from protocore._native.runtime.query_engine import (
+    QueryEngineConfig as _NativeQueryEngineConfig,
+)
+
+
+class QueryEngineConfig(_NativeQueryEngineConfig):
+    """Immutable per-conversation config bound at engine construction.
+
+    Every field, every default and every check is native; the two refusals
+    below are stated here because of how the interpreter decides whether an
+    attribute write is allowed at all.
+
+    The reference declares this as a frozen dataclass. Freezing a dataclass is
+    a Python-level refusal, which means the standard escape hatch —
+    ``object.__setattr__`` — reaches past it, and callers use that deliberately
+    to rebind a running engine's constants or its execution profile. The
+    interpreter permits the hatch only when the refusal comes from a Python
+    class; a type that states it natively is refused outright, hatch and all.
+    So the refusal is stated here, and the engine reads what the hatch wrote.
+    """
+
+    __slots__ = ()
+
+    def __setattr__(self, name: str, value: object) -> None:
+        raise FrozenInstanceError(f"cannot assign to field {name!r}")
+
+    def __delattr__(self, name: str) -> None:
+        raise FrozenInstanceError(f"cannot delete field {name!r}")
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from protocore.runtime.events import TurnEvent
