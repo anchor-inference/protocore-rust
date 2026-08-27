@@ -144,6 +144,11 @@ pub(crate) fn policy_from_py(obj: &Bound<'_, PyAny>) -> PyResult<ToolVisibilityP
     load_value(py_to_value(obj)?).map_err(|e| ve(obj.py(), e))
 }
 
+/// Hand a visibility policy back as the native class.
+pub(crate) fn wrap_policy(py: Python<'_>, inner: ToolVisibilityPolicy) -> PyResult<Py<PyAny>> {
+    Ok(Py::new(py, PyToolVisibilityPolicy { inner })?.into_any())
+}
+
 #[pyfunction]
 #[pyo3(signature = (policy, name))]
 fn py_policy_admits(policy: Option<Bound<'_, PyAny>>, name: &str) -> PyResult<bool> {

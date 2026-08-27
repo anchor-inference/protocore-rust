@@ -47,6 +47,28 @@ fn phase_value(obj: &Bound<'_, PyAny>) -> PyResult<String> {
     obj.extract::<String>()
 }
 
+/// Build the refusal for one illegal transition, for a caller outside this
+/// module that already knows both phases.
+pub(crate) fn invalid_transition_error(
+    py: Python<'_>,
+    from_state: LoopState,
+    to_state: LoopState,
+) -> PyErr {
+    let build = || -> PyResult<PyErr> {
+        let facade = py.import(FACADE)?.getattr("LoopState")?;
+        let from_member = facade.call1((from_state.as_str(),))?;
+        let to_member = facade.call1((to_state.as_str(),))?;
+        Ok(invalid_transition(
+            py,
+            &from_member,
+            &to_member,
+            from_state.as_str(),
+            to_state.as_str(),
+        ))
+    };
+    build().unwrap_or_else(|err| err)
+}
+
 /// Raise `InvalidStateTransitionError` if the transition is illegal.
 #[pyfunction]
 #[pyo3(name = "assert_transition")]

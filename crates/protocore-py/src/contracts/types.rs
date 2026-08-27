@@ -814,9 +814,11 @@ impl PyMessage {
             Some(m) => load_value(json_from_py(&m)?).map_err(|e| ve_msg(py, "Message", &e))?,
             None => Default::default(),
         };
+        // A caller may stamp the turn itself, and it hands over a real
+        // datetime as often as it hands over a string.
         let created_at = match created_at {
-            Some(dt) => load_value(json_from_py(&dt)?).unwrap_or_else(|_| protocore::contracts::types::utc_now()),
-            None => protocore::contracts::types::utc_now(),
+            Some(dt) if !dt.is_none() => crate::compat::extract_datetime(py, "Message", &dt)?,
+            _ => protocore::contracts::types::utc_now(),
         };
         let inner = Message {
             role,
@@ -3595,6 +3597,24 @@ pub(crate) fn wrap_tool_definition(
 ///
 /// The native class is taken as-is; anything else is validated the way
 /// `model_validate` would validate it, so a host mapping still works.
+/// Read a tool precondition off the native class or off plain data.
+pub(crate) fn tool_precondition_from_py(
+    obj: &Bound<'_, PyAny>,
+) -> PyResult<protocore::contracts::types::ToolPrecondition> {
+    if let Ok(own) = obj.cast::<PyToolPrecondition>() {
+        return Ok(own.get().inner.clone());
+    }
+    load_value(py_to_value(obj)?).map_err(|e| ve_msg(obj.py(), "ToolPrecondition", &e))
+}
+
+/// Hand a tool precondition back as the native class.
+pub(crate) fn wrap_tool_precondition(
+    py: Python<'_>,
+    inner: protocore::contracts::types::ToolPrecondition,
+) -> PyResult<Py<PyAny>> {
+    Ok(Py::new(py, PyToolPrecondition { inner })?.into_any())
+}
+
 pub(crate) fn message_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Message> {
     if let Ok(own) = obj.cast::<PyMessage>() {
         return Ok(own.get().inner.clone());

@@ -848,6 +848,97 @@ fn py_assert_transition(
     assert_verification_transition(from, to).map_err(|e| transition_error(py, &e))
 }
 
+// ---------------------------------------------------------------------------
+// conversion seams for callers outside this module
+// ---------------------------------------------------------------------------
+
+/// Read a delivery binding off whatever a caller passed.
+///
+/// `None` is the historical public stream; anything else must name one of the
+/// two admitted postures.
+pub(crate) fn delivery_from_py(
+    obj: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Option<VerificationDelivery>> {
+    let Some(obj) = obj else {
+        return Ok(None);
+    };
+    if obj.is_none() {
+        return Ok(None);
+    }
+    let text: String = match obj.getattr("value").and_then(|v| v.extract::<String>()) {
+        Ok(text) => text,
+        Err(_) => obj.extract()?,
+    };
+    VerificationDelivery::parse(&text)
+        .map(Some)
+        .map_err(|e| ve(obj.py(), "VerificationDelivery", &e))
+}
+
+/// Hand a delivery binding back as the facade's interned member.
+pub(crate) fn wrap_delivery(
+    py: Python<'_>,
+    value: Option<VerificationDelivery>,
+) -> PyResult<Py<PyAny>> {
+    match value {
+        None => Ok(py.None()),
+        Some(delivery) => intern_verification_delivery(py, delivery),
+    }
+}
+
+/// Read a lifecycle off the native class or off plain data.
+pub(crate) fn lifecycle_from_py(obj: &Bound<'_, PyAny>) -> PyResult<VerificationLifecycle> {
+    if let Ok(own) = obj.cast::<PyVerificationLifecycle>() {
+        return Ok(own.get().inner.clone());
+    }
+    let value = model_input(obj.py(), "VerificationLifecycle", obj)?;
+    load_value(value).map_err(|e| ve(obj.py(), "VerificationLifecycle", &e))
+}
+
+/// Hand a lifecycle back as the native class.
+pub(crate) fn wrap_lifecycle(
+    py: Python<'_>,
+    inner: VerificationLifecycle,
+) -> PyResult<Py<PyAny>> {
+    Ok(Py::new(py, PyVerificationLifecycle { inner })?.into_any())
+}
+
+/// Hand a terminal candidate projection back as the native class.
+pub(crate) fn wrap_candidate_released_projection(
+    py: Python<'_>,
+    inner: CandidateReleasedProjection,
+) -> PyResult<Py<PyAny>> {
+    Ok(Py::new(py, PyCandidateReleasedProjection { inner })?.into_any())
+}
+
+/// Read a sealed candidate off the native class or off plain data.
+pub(crate) fn candidate_bundle_from_py(obj: &Bound<'_, PyAny>) -> PyResult<CandidateBundle> {
+    if let Ok(own) = obj.cast::<PyCandidateBundle>() {
+        return Ok(own.get().inner.clone());
+    }
+    let value = model_input(obj.py(), "CandidateBundle", obj)?;
+    load_value(value).map_err(|e| ve(obj.py(), "CandidateBundle", &e))
+}
+
+/// Read one typed observation off the native class or off plain data.
+pub(crate) fn evidence_record_from_py(obj: &Bound<'_, PyAny>) -> PyResult<EvidenceRecord> {
+    if let Ok(own) = obj.cast::<PyEvidenceRecord>() {
+        return Ok(own.get().inner.clone());
+    }
+    let value = model_input(obj.py(), "EvidenceRecord", obj)?;
+    load_value(value).map_err(|e| ve(obj.py(), "EvidenceRecord", &e))
+}
+
+/// Read a registered producer binding off the native class or off plain data.
+pub(crate) fn producer_binding_from_py(
+    obj: &Bound<'_, PyAny>,
+) -> PyResult<EvidenceProducerBinding> {
+    if let Ok(own) = obj.cast::<PyEvidenceProducerBinding>() {
+        return Ok(own.get().inner.clone());
+    }
+    let value = model_input(obj.py(), "EvidenceProducerBinding", obj)?;
+    load_value(value).map_err(|e| ve(obj.py(), "EvidenceProducerBinding", &e))
+}
+
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
