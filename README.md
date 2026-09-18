@@ -1,6 +1,6 @@
 # Protocore (Rust)
 
-Зеркало [`protocore-community`](https://github.com/ascorblack-labs/protocore-community)
+Зеркало [`protocore`](https://github.com/anchor-inference/protocore)
 на Rust: тот же агентный цикл, те же контракты, тот же импорт
 `import protocore` для Python-хоста.
 

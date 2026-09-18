@@ -1,7 +1,7 @@
 # Protocore (Rust)
 
 A Rust mirror of
-[`protocore-community`](https://github.com/ascorblack-labs/protocore-community):
+[`protocore`](https://github.com/anchor-inference/protocore):
 the same agent loop, the same contracts, and the same `import protocore`
 for a Python host.
 
