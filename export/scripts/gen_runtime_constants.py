@@ -141,8 +141,12 @@ def rust_checks(field: dict) -> list[str]:
     return out
 
 
+# Integer arithmetic is done in i128: the reference compares Python ints, which
+# do not overflow, and an operator may set any value the field bounds allow.
 RUST_RELATIONSHIPS = r'''
-        if self.resume_stream_heartbeat_ms * 3 > self.resume_stream_reclaim_idle_ms {
+        if i128::from(self.resume_stream_heartbeat_ms) * 3
+            > i128::from(self.resume_stream_reclaim_idle_ms)
+        {
             return Err("resume_stream_heartbeat_ms * 3 must be <= resume_stream_reclaim_idle_ms".into());
         }
         if self.cli_audit_default_lookback_days > self.cli_audit_max_lookback_days {
@@ -457,6 +461,23 @@ mod tests {{
             let err = RuntimeConstants::model_validate_json(&text).unwrap_err();
             assert!(err.contains(field.name), "{{}}: {{err}}", field.name);
         }}
+    }}
+
+    #[test]
+    fn relationships_hold_at_the_edges_of_the_integer_range() {{
+        let check = |heartbeat: i64, reclaim: i64| {{
+            let mut one = serde_json::Map::new();
+            one.insert("resume_stream_heartbeat_ms".to_string(), heartbeat.into());
+            one.insert("resume_stream_reclaim_idle_ms".to_string(), reclaim.into());
+            RuntimeConstants::model_validate_json(&serde_json::Value::Object(one).to_string())
+        }};
+        let refused = "resume_stream_heartbeat_ms * 3 must be <= resume_stream_reclaim_idle_ms";
+        let default_reclaim = RuntimeConstants::default().resume_stream_reclaim_idle_ms;
+        assert!(check(1 << 62, default_reclaim).unwrap_err().contains(refused));
+        assert!(check(i64::MAX, i64::MAX).unwrap_err().contains(refused));
+        assert!(check(i64::MAX / 3 + 1, i64::MAX).unwrap_err().contains(refused));
+        check(i64::MAX / 3, i64::MAX).expect("heartbeat * 3 fits under reclaim");
+        check(1 << 61, i64::MAX).expect("heartbeat * 3 fits under reclaim");
     }}
 
     #[test]
