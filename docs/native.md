@@ -1,10 +1,45 @@
 # GIL-free native loop
 
-This is a **feature of the rust mirror**, not a later optimisation of the
-Python bindings.
+## Current state
 
-The agent turn runs in `crates/protocore` without the Python interpreter.
-No GIL, no CPython GC, no Pydantic, no asyncio inside the loop. A Python
+The turn does not run in `crates/protocore` today. It is executed by the
+PyO3 layer, `crates/protocore-py` (`src/runtime/query.rs`,
+`src/runtime/tool_dispatch.rs`, `src/runtime/query_engine.rs`): the stream
+loop, the dispatch rounds, recovery, wind-down and the terminal answer are
+written there over Python objects and run with the GIL held.
+
+- The engine is a Python object to that code: history, the stop flag and the
+  latches are read and written through `getattr` / `setattr`, and history is
+  read back from its Python proxy rather than borrowed as a `Vec`.
+- The provider stream is always a Python async iterator (`stream_with_tools`
+  is called on the Python object, also for the native in-memory provider).
+- Waiting is asyncio: the binding's own coroutine bridge
+  (`src/coroutine.rs`) polls the Rust futures inside `__next__` / `send` on
+  the event-loop thread. There is no tokio runtime in either crate.
+- Loop logging goes through the Python `protocore.logging_utils`.
+- `engine.drive()` does not exist.
+
+`crates/protocore` holds the types, the contracts and the pure decisions the
+turn calls (block visibility, retry backoff, tool-pair repair, the
+compaction tiers, …). It has no `query` or `run`, and `ILLMProvider` has no
+streaming method, so a Rust program that depends on it alone cannot run a
+turn. What does hold today: `crates/protocore` does not depend on `pyo3`
+(`cargo tree -p protocore`), and the in-memory adapters are native classes.
+
+A GIL-free turn is the goal this document describes, not a property of the
+current code. Everything below is written as the design to reach; read
+"the crate does not take the GIL" and the rules of §7 as targets.
+
+---
+
+## The design
+
+This is meant as a **feature of the rust mirror**, not a later optimisation
+of the Python bindings.
+
+In the target design the agent turn runs in `crates/protocore` without the
+Python interpreter: no GIL, no CPython GC, no Pydantic, no asyncio inside
+the loop. A Python
 host may still construct the engine and consume events; that is a boundary,
 not the architecture of a turn.
 
@@ -13,7 +48,7 @@ owes `import protocore`: [`substitution.md`](substitution.md).
 
 ---
 
-## 1. The claim
+## 1. The claim (target)
 
 With default collaborators (native in-memory adapters, and any other
 native trait impl), during `query()` / `run()`:
@@ -181,7 +216,10 @@ hosts that want in-process events.
 
 ## 7. Eliminations we take now
 
-Hard rules, not a later pass.
+Hard rules for the native turn. None of them holds yet for the turn that
+runs today in `crates/protocore-py` (see "Current state" at the top): history
+is read through the Python proxy, the stop flag through `getattr`, logging
+through Python, and there is no `drive()`.
 
 1. **History is a native `Vec`.** The Python sequence API is a proxy
    (`append` / index / iterate take the GIL only in the calling

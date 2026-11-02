@@ -9,10 +9,11 @@ owes Python. The translation mechanics live in [`export.md`](export.md).
 observable commitments, checked by running the upstream test suite
 against the wheel.
 
-The turn behind those imports is GIL-free when collaborators are the
-native classes this wheel exports. Passing a plain Python Protocol
-object is allowed and is a **compatibility lane** that voids that
-guarantee. See [`native.md`](native.md).
+The turn behind those imports is meant to be GIL-free when collaborators
+are the native classes this wheel exports; today it is not — it runs in
+`crates/protocore-py` under the GIL (see "Current state" in §7 and in
+[`native.md`](native.md)). Passing a plain Python Protocol object is
+allowed and is a **compatibility lane**.
 
 ---
 
@@ -475,6 +476,18 @@ several are reachable from a test.
   a key the dump then hands back is the live object either way.
 
 ## 7. Declaring substitution ready
+
+### Current state
+
+What is declared below is behavioural substitution: the same imports, the
+same results, the upstream suite green. It says nothing about where the turn
+runs. Today the turn is executed in `crates/protocore-py`, over Python
+objects and with the GIL held; `crates/protocore` contains the types,
+contracts and pure decisions the turn calls, and cannot run a turn on its
+own. A GIL-free turn is a goal, not a fact of this wheel
+([`native.md`](native.md), "Current state").
+
+### Criteria
 
 The wheel is a drop-in when:
 
