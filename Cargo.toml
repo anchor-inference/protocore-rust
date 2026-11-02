@@ -12,21 +12,45 @@ description = "Protocol-first pure core for LLM agent orchestration (Rust transl
 publish = false
 
 [workspace.dependencies]
+# Every dependency of the program is declared here once; a crate names the
+# ones it uses with `workspace = true` and adds features only where it needs
+# more than these.
 protocore = { path = "crates/protocore" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.151", features = ["preserve_order", "unbounded_depth"] }
 sha2 = "0.10.9"
 thiserror = "2.0.20"
-tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros", "sync", "time"] }
-async-trait = "0.1.92"
 indexmap = { version = "2.14.0", features = ["serde"] }
 regex = "1.13.1"
 fancy-regex = "0.20.0"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std", "serde"] }
 uuid = { version = "1.25.0", features = ["v4", "serde"] }
 base64 = "0.22"
+
+# The turn: async over ports on tokio, without a multi-threaded runtime of
+# its own; the binding decides how the runtime is built.
+tokio = { version = "1.53.1", default-features = false, features = ["rt", "sync", "time", "macros"] }
+futures = "0.3.34"
+async-trait = "0.1.92"
+tracing = "0.1.44"
+parking_lot = "0.13.0"
+arc-swap = "1.9.3"
+minijinja = "3.0.5"
+crossbeam-queue = "0.3.14"
+
+# The binding.
 pyo3 = { version = "0.29.2", default-features = false, features = ["macros"] }
 pythonize = "0.29.0"
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["registry", "std"] }
+
+# The native provider.
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "http2", "stream", "json"] }
+eventsource-stream = "0.2.3"
+
+# Tests and benchmarks.
+wiremock = "0.6.5"
+criterion = "0.8.2"
+syn = { version = "3.0.9", features = ["full", "visit"] }
 
 # The shipped artefact is the extension module, so the release profile is
 # tuned for it. Fat LTO costs no more build time than thin LTO once codegen

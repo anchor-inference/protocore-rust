@@ -1,0 +1,12 @@
+# Lock discipline of the turn: no call into Python and no port call while a
+# native state lock is held. The GIL is taken through rt::gil::py_enter()
+# only, which refuses while a lock is held; the engine state is reached
+# through EngineCore::with_state only, whose closure cannot await or call a
+# port. The one place each primitive is used directly carries an #[allow].
+disallowed-methods = [
+    { path = "pyo3::marker::Python::attach", reason = "take the GIL through rt::gil::py_enter(), which refuses while a native lock is held" },
+    { path = "pyo3::marker::Python::try_attach", reason = "take the GIL through rt::gil::py_enter(), which refuses while a native lock is held" },
+    { path = "pyo3::marker::Python::attach_unchecked", reason = "take the GIL through rt::gil::py_enter(), which refuses while a native lock is held" },
+    { path = "pyo3::marker::Python::assume_attached", reason = "take the GIL through rt::gil::py_enter(), which refuses while a native lock is held" },
+    { path = "lock_api::mutex::Mutex::lock", reason = "engine state is reached through EngineCore::with_state; any other parking_lot lock states why it cannot order against the GIL" },
+]
