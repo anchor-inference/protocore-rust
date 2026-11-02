@@ -1220,58 +1220,187 @@ pub fn count_terminal_answer_cited_refs(args: &IndexMap<String, Value>) -> i64 {
 // which calls may run beside each other
 // ---------------------------------------------------------------------------
 
-/// How many compiled `$regex` patterns are kept before the cache starts over.
-const HOOK_PATTERN_CACHE_LIMIT: usize = 512;
+/// How a hook's `$regex` on the tool name is answered.
+///
+/// The reference answers `re.compile(f"^(?:{pattern})$").match(name)`, and a
+/// pattern that `re.compile` refuses with `re.error` matches nothing. Only
+/// Python's `re` gives that answer exactly, so a host that has it hands it in
+/// (the PyO3 layer does, through [`hook_matchers_could_match_tool_with`]); a
+/// Rust host without Python uses [`EngineToolNamePatterns`], which can only
+/// approximate it.
+pub trait ToolNamePatterns {
+    /// What stops an answer: the reference raises it out of the predicate.
+    type Error;
 
-/// What a hook's `$regex` is once read.
-#[derive(Clone)]
-enum HookPattern {
-    /// Python's `re` refuses it, and the reference answers "no match".
-    Refused,
-    /// Compiled with the reference's semantics.
-    Compiled(Arc<fancy_regex::Regex>),
-    /// `re` reads it, but it has no rewriting `fancy_regex` reads the same
-    /// way — a scoped `(?a:…)`, or a construct the engine does not compile.
-    /// The reference may well match, so the answer is "could match", the side
-    /// that keeps an approval honoured.
-    Unreadable,
+    /// Whether `name` matches `pattern` the way the reference matches it, with
+    /// `Ok(false)` for a pattern the reference refuses to compile.
+    fn tool_name_matches(&self, pattern: &str, name: &str) -> Result<bool, Self::Error>;
 }
 
-use crate::runtime::python_re::Translated;
+/// How many compiled `$regex` patterns are kept before the cache starts over.
+const HOOK_PATTERN_CACHE_LIMIT: usize = 512;
+/// The longest `$regex`, in bytes, the engine here is asked to compile. A
+/// tool-name pattern is a short line; anything longer answers "could match"
+/// rather than spend compile time and memory on it.
+const HOOK_PATTERN_MAX_LEN: usize = 4096;
+/// How many backtracking steps one match may take before the engine gives up
+/// (and the answer is "could match").
+const HOOK_PATTERN_BACKTRACK_LIMIT: usize = 100_000;
+/// The compiled size, in bytes, each part the engine hands to the `regex`
+/// crate may reach, and the lazy DFA cache each may use.
+const HOOK_PATTERN_DELEGATE_SIZE_LIMIT: usize = 1 << 20;
+const HOOK_PATTERN_DFA_SIZE_LIMIT: usize = 1 << 20;
+/// The most instructions the backtracking program may hold.
+const HOOK_PATTERN_MAX_PROG_SIZE: usize = 100_000;
 
-static HOOK_PATTERN_CACHE: LazyLock<Mutex<HashMap<String, HookPattern>>> =
+/// The answer without Python: `fancy_regex`, conservative where it cannot
+/// stand in for `re`.
+///
+/// `fancy_regex` does not read every pattern the way `re` does — it compiles
+/// some that `re` refuses and refuses some that `re` compiles, and a few
+/// constructs mean something else in each. So this is not the reference's
+/// answer, only the closest one available without Python:
+///
+/// - a pattern the engine compiles is matched with the reference's wrapper,
+///   `^(?:pattern)$` anchored at the start of the name, `$` passing one
+///   trailing newline as `re`'s does;
+/// - a pattern that uses a construct the two read differently (see
+///   [`could_read_differently`]), one the engine does not compile, one longer
+///   than [`HOOK_PATTERN_MAX_LEN`], or a match the engine abandons at its
+///   limits answers "could match", which keeps the call on the path that
+///   honours an approval.
+///
+/// Compiling never panics and is bounded: the engine's own nesting limit, the
+/// size limits of the parts it delegates and of its program, and the length
+/// limit here.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EngineToolNamePatterns;
+
+static HOOK_PATTERN_CACHE: LazyLock<Mutex<HashMap<String, Option<Arc<fancy_regex::Regex>>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// A hook's `$regex` on the tool name, compiled once, with the reference's
-/// semantics: `re.compile(f"^(?:{pattern})$").match(name)`.
-///
-/// The pattern is read the way `re` reads it (see
-/// [`crate::runtime::python_re`]): what `re` refuses is refused, and what it
-/// accepts is rewritten for `fancy_regex`, which reads lookaround,
-/// backreferences and atomic groups as `re` does. The rewritten pattern is
-/// anchored at the start, as `re.match` is.
-fn hook_tool_name_pattern(pattern: &str) -> HookPattern {
-    let mut cache = HOOK_PATTERN_CACHE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(found) = cache.get(pattern) {
-        return found.clone();
-    }
-    if cache.len() >= HOOK_PATTERN_CACHE_LIMIT {
-        cache.clear();
-    }
-    let read = match crate::runtime::python_re::translate(pattern) {
-        Translated::Refused => HookPattern::Refused,
-        Translated::Unsupported => HookPattern::Unreadable,
-        Translated::Pattern(translated) => {
-            match fancy_regex::Regex::new(&format!(r"\A(?:{translated})")) {
-                Ok(compiled) => HookPattern::Compiled(Arc::new(compiled)),
-                Err(_) => HookPattern::Unreadable,
-            }
+impl EngineToolNamePatterns {
+    /// The compiled pattern, once per pattern; `None` when the engine does
+    /// not compile it.
+    fn compiled(pattern: &str) -> Option<Arc<fancy_regex::Regex>> {
+        let mut cache = HOOK_PATTERN_CACHE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(found) = cache.get(pattern) {
+            return found.clone();
         }
-    };
-    cache.insert(pattern.to_string(), read.clone());
-    read
+        if cache.len() >= HOOK_PATTERN_CACHE_LIMIT {
+            cache.clear();
+        }
+        let compiled = fancy_regex::RegexBuilder::new(&format!(r"\A(?:{pattern})(?=\n?\z)"))
+            .backtrack_limit(HOOK_PATTERN_BACKTRACK_LIMIT)
+            .delegate_size_limit(HOOK_PATTERN_DELEGATE_SIZE_LIMIT)
+            .delegate_dfa_size_limit(HOOK_PATTERN_DFA_SIZE_LIMIT)
+            .max_prog_size(HOOK_PATTERN_MAX_PROG_SIZE)
+            .build()
+            .ok()
+            .map(Arc::new);
+        cache.insert(pattern.to_string(), compiled.clone());
+        compiled
+    }
+}
+
+/// Whether a pattern uses a construct that `re` and `fancy_regex` both
+/// compile but read differently, so the engine's "no match" would not be the
+/// reference's.
+///
+/// A single pass over the text, no parsing: an escape for a character class
+/// or boundary whose tables differ (`\s`, `\w`, `\d`, `\b` and their
+/// negations) or a named character (`\N{…}`); a `$` outside a class, which
+/// `re` lets match before a trailing newline; inline flags (`(?i`, `(?a`,
+/// …), which change case folding and class tables; a conditional group
+/// (`(?(`); and inside a class a nested `[` or a doubled `&`, `~` or `-`,
+/// which the engine reads as set operations and `re` as plain characters.
+/// It errs towards "differs": a false alarm only costs a call its place in a
+/// parallel batch.
+fn could_read_differently(pattern: &str) -> bool {
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut in_class = false;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\\' {
+            if matches!(
+                chars.get(i + 1),
+                Some('N' | 's' | 'S' | 'w' | 'W' | 'd' | 'D' | 'b' | 'B')
+            ) {
+                return true;
+            }
+            i += 2;
+            continue;
+        }
+        if in_class {
+            match c {
+                ']' => in_class = false,
+                '[' => return true,
+                '&' | '~' | '-' if chars.get(i + 1) == Some(&c) => return true,
+                _ => {}
+            }
+            i += 1;
+            continue;
+        }
+        match c {
+            '[' => {
+                in_class = true;
+                // `re` reads `]` straight after `[` or `[^` as a character.
+                if chars.get(i + 1) == Some(&'^') {
+                    i += 1;
+                }
+                if chars.get(i + 1) == Some(&']') {
+                    i += 1;
+                }
+            }
+            '$' => return true,
+            '(' if chars.get(i + 1) == Some(&'?') => {
+                if matches!(
+                    chars.get(i + 2),
+                    Some('(' | 'a' | 'i' | 'L' | 'm' | 's' | 'u' | 'x' | 't' | '-')
+                ) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    false
+}
+
+impl ToolNamePatterns for EngineToolNamePatterns {
+    type Error = std::convert::Infallible;
+
+    fn tool_name_matches(&self, pattern: &str, name: &str) -> Result<bool, Self::Error> {
+        if pattern.len() > HOOK_PATTERN_MAX_LEN || could_read_differently(pattern) {
+            return Ok(true);
+        }
+        let Some(compiled) = Self::compiled(pattern) else {
+            return Ok(true);
+        };
+        // A pattern may close the wrapper's group (`a)|(b`), which leaves the
+        // later branches unanchored; `re.match` still matches only at the
+        // start, so a match counts only where it starts there.
+        Ok(match compiled.find(name) {
+            Ok(found) => found.is_some_and(|found| found.start() == 0),
+            Err(_) => true,
+        })
+    }
+}
+
+/// Whether these matchers could match a payload naming this tool, with
+/// `$regex` answered by the engine here ([`EngineToolNamePatterns`]).
+pub fn hook_matchers_could_match_tool(
+    matchers: &IndexMap<String, Value>,
+    tool_name: &str,
+) -> bool {
+    match hook_matchers_could_match_tool_with(matchers, tool_name, &EngineToolNamePatterns) {
+        Ok(answer) => answer,
+        Err(never) => match never {},
+    }
 }
 
 /// Whether these matchers could match a payload naming this tool.
@@ -1286,22 +1415,24 @@ fn hook_tool_name_pattern(pattern: &str) -> HookPattern {
 /// them leaks several pending approvals from one turn.
 ///
 /// No matchers at all matches everything, so it could match too. An operator
-/// this does not know counts as "could" for the same reason.
-pub fn hook_matchers_could_match_tool(
+/// this does not know counts as "could" for the same reason. `$regex` is
+/// answered by `patterns`, and what it raises is raised from here.
+pub fn hook_matchers_could_match_tool_with<P: ToolNamePatterns + ?Sized>(
     matchers: &IndexMap<String, Value>,
     tool_name: &str,
-) -> bool {
+    patterns: &P,
+) -> Result<bool, P::Error> {
     if matchers.is_empty() {
-        return true;
+        return Ok(true);
     }
     for (key, spec) in matchers {
         if key != "tool_name" {
-            return true;
+            return Ok(true);
         }
         let Value::Object(operators) = spec else {
             // The scalar shorthand for an equality test.
             if !matches!(spec, Value::String(expected) if expected == tool_name) {
-                return false;
+                return Ok(false);
             }
             continue;
         };
@@ -1309,23 +1440,23 @@ pub fn hook_matchers_could_match_tool(
             match operator.as_str() {
                 "$eq" => {
                     if !matches!(expected, Value::String(text) if text == tool_name) {
-                        return false;
+                        return Ok(false);
                     }
                 }
                 "$ne" => {
                     if matches!(expected, Value::String(text) if text == tool_name) {
-                        return false;
+                        return Ok(false);
                     }
                 }
                 "$in" => {
                     let Value::Array(items) = expected else {
-                        return false;
+                        return Ok(false);
                     };
                     if !items
                         .iter()
                         .any(|item| matches!(item, Value::String(text) if text == tool_name))
                     {
-                        return false;
+                        return Ok(false);
                     }
                 }
                 "$nin" => {
@@ -1334,42 +1465,30 @@ pub fn hook_matchers_could_match_tool(
                             .iter()
                             .any(|item| matches!(item, Value::String(text) if text == tool_name))
                     {
-                        return false;
+                        return Ok(false);
                     }
                 }
                 "$exists" => {
                     // A tool name is always present on the payload this asks
                     // about, so only a demand for its absence can fail.
                     if !truthy(Some(expected)) {
-                        return false;
+                        return Ok(false);
                     }
                 }
                 "$regex" => {
                     let Value::String(pattern) = expected else {
-                        return false;
+                        return Ok(false);
                     };
-                    let compiled = match hook_tool_name_pattern(pattern) {
-                        // A pattern the reference cannot compile matches
-                        // nothing there, so it matches nothing here.
-                        HookPattern::Refused => return false,
-                        HookPattern::Unreadable => return true,
-                        HookPattern::Compiled(compiled) => compiled,
-                    };
-                    match compiled.is_match(tool_name) {
-                        Ok(true) => {}
-                        Ok(false) => return false,
-                        // The engine gave up (backtracking limit) where the
-                        // reference would still answer: "could match" keeps
-                        // the call on the path that honours an approval.
-                        Err(_) => return true,
+                    if !patterns.tool_name_matches(pattern, tool_name)? {
+                        return Ok(false);
                     }
                 }
                 // An operator this does not know — conservatively, it could.
-                _ => return true,
+                _ => return Ok(true),
             }
         }
     }
-    true
+    Ok(true)
 }
 
 // ---------------------------------------------------------------------------
@@ -2269,116 +2388,149 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn a_pattern_is_anchored_at_both_ends() {
-        let matchers = args(vec![("tool_name", serde_json::json!({"$regex": "Re.d"}))]);
-        assert!(hook_matchers_could_match_tool(&matchers, "Read"));
-        assert!(!hook_matchers_could_match_tool(&matchers, "ReadFile"));
+    fn regex(pattern: &str) -> IndexMap<String, Value> {
+        args(vec![("tool_name", serde_json::json!({"$regex": pattern}))])
     }
 
     #[test]
-    fn a_pattern_that_will_not_compile_matches_nothing() {
-        let matchers = args(vec![("tool_name", serde_json::json!({"$regex": "("}))]);
-        assert!(!hook_matchers_could_match_tool(&matchers, "Read"));
+    fn a_pattern_is_anchored_at_both_ends() {
+        assert!(hook_matchers_could_match_tool(&regex("Re.d"), "Read"));
+        assert!(!hook_matchers_could_match_tool(&regex("Re.d"), "ReadFile"));
+        assert!(!hook_matchers_could_match_tool(&regex("ead"), "Read"));
+        // The wrapper's `$` passes one trailing newline, as Python's does.
+        assert!(hook_matchers_could_match_tool(&regex("Read"), "Read\n"));
+        assert!(!hook_matchers_could_match_tool(&regex("Read"), "Read\n\n"));
+        // A pattern may close the wrapper's group; every branch still has to
+        // match at the start of the name.
+        assert!(hook_matchers_could_match_tool(&regex("Read)|(Write"), "Write"));
+        assert!(!hook_matchers_could_match_tool(&regex("Read)|(Write"), "xWrite"));
+        assert!(hook_matchers_could_match_tool(&regex("Read)|(Write"), "ReadFile"));
+    }
+
+    #[test]
+    fn a_pattern_reads_lookaround_and_backreferences() {
+        assert!(hook_matchers_could_match_tool(&regex("(?!Read).*"), "Bash"));
+        assert!(!hook_matchers_could_match_tool(&regex("(?!Read).*"), "Read"));
+        assert!(hook_matchers_could_match_tool(&regex("(ab)\\1"), "abab"));
+        assert!(!hook_matchers_could_match_tool(&regex("(ab)\\1"), "abba"));
+        assert!(hook_matchers_could_match_tool(&regex("(?i:read)"), "READ"));
+    }
+
+    #[test]
+    fn a_pattern_the_engine_cannot_compile_could_match() {
+        // Python's `re` refuses these and the reference answers "no match";
+        // the engine here cannot tell that refusal from a pattern it merely
+        // reads differently, so it keeps the call where a hook can see it.
+        for unread in ["(", "[a", "a)", "\\", "(?P<n>a)(?P=m)"] {
+            assert!(hook_matchers_could_match_tool(&regex(unread), "Read"), "{unread}");
+        }
+        // Not a pattern at all matches nothing, as in the reference.
         let wrong_type = args(vec![("tool_name", serde_json::json!({"$regex": 7}))]);
         assert!(!hook_matchers_could_match_tool(&wrong_type, "Read"));
     }
 
     #[test]
-    fn a_pattern_has_the_reference_regex_semantics() {
-        // Lookahead: `re` compiles it, and "Bash" is not "Read".
-        let not_read = args(vec![("tool_name", serde_json::json!({"$regex": "(?!Read).*"}))]);
-        assert!(hook_matchers_could_match_tool(&not_read, "Bash"));
-        assert!(!hook_matchers_could_match_tool(&not_read, "Read"));
-        // A backreference.
-        let doubled = args(vec![("tool_name", serde_json::json!({"$regex": "(ab)\\1"}))]);
-        assert!(hook_matchers_could_match_tool(&doubled, "abab"));
-        assert!(!hook_matchers_could_match_tool(&doubled, "abba"));
-        // `re` refuses a global flag that is not at the start and an escape it
-        // does not know; so does this, where `fancy_regex` would not.
-        for refused in ["(?i)read", "\\p{L}+", "[\\p]", "\\h", "\\Ka"] {
-            let matchers = args(vec![("tool_name", serde_json::json!({"$regex": refused}))]);
-            assert!(!hook_matchers_could_match_tool(&matchers, "Read"), "{refused}");
+    fn a_construct_the_engine_reads_differently_could_match() {
+        // Each is compiled by both, and `re` matches the name here while the
+        // engine would not.
+        for (pattern, name) in [
+            ("\\N{LATIN CAPITAL LETTER R}ead", "Read"),
+            ("Read$|Write", "Read\n"),
+            ("[[:alpha:]]+", "a]]"),
+            ("[a&&b]+", "ab"),
+            ("[~~a]+", "~a"),
+            ("[a--b]+", "-"),
+            ("[\\s]", "\u{1c}"),
+            ("\\w", "\u{b2}"),
+            ("(?P<x>a)(?(x)b)", "ab"),
+            ("(?i:\u{130})", "i"),
+            ("(?a:\\w+)", "Read"),
+        ] {
+            assert!(could_read_differently(pattern), "{pattern}");
+            assert!(hook_matchers_could_match_tool(&regex(pattern), name), "{pattern}");
         }
-        let scoped = args(vec![("tool_name", serde_json::json!({"$regex": "(?i:read)"}))]);
-        assert!(hook_matchers_could_match_tool(&scoped, "READ"));
-        // Where the two read the same text differently, `re` is followed: `\Z`
-        // is the very end, and `[` inside a class is a plain character.
-        let strict_end = args(vec![("tool_name", serde_json::json!({"$regex": "Read\\Z"}))]);
-        assert!(hook_matchers_could_match_tool(&strict_end, "Read"));
-        assert!(!hook_matchers_could_match_tool(&strict_end, "Read\n"));
-        let nested = args(vec![("tool_name", serde_json::json!({"$regex": "[[:alpha:]]+"}))]);
-        assert!(!hook_matchers_could_match_tool(&nested, "Read"));
-        assert!(hook_matchers_could_match_tool(&nested, "a]]"));
-        // Python's `$` also matches before one trailing newline.
-        let exact = args(vec![("tool_name", serde_json::json!({"$regex": "Read"}))]);
-        assert!(hook_matchers_could_match_tool(&exact, "Read\n"));
-        assert!(!hook_matchers_could_match_tool(&exact, "Read\n\n"));
+        // What the two read alike is still answered by the engine.
+        for pattern in ["Read|Write", "[]a]+", "[^]a]", "[a-c-e]", "\\$", "[$]", "(?:R)ead", "(?=R)Read", "(?P<n>R)"] {
+            assert!(!could_read_differently(pattern), "{pattern}");
+        }
+        assert!(!hook_matchers_could_match_tool(&regex("Read|Write"), "Bash"));
     }
 
     #[test]
-    fn a_regex_is_read_the_way_python_re_reads_it() {
-        let could = |pattern: &str, name: &str| {
-            let matchers = args(vec![("tool_name", serde_json::json!({"$regex": pattern}))]);
-            hook_matchers_could_match_tool(&matchers, name)
-        };
-        // `$` anywhere outside a class passes one trailing newline.
-        assert!(could("Read$|Write", "Read\n"));
-        assert!(!could("Read$|Write", "Read\n\n"));
-        assert!(could("[$]", "$"));
-        // `\0` and up to two more octal digits are a character code, and
-        // `\N{name}` the character of that name.
-        assert!(could("\\0", "\0"));
-        assert!(could("\\012", "\n"));
-        assert!(could("\\N{LATIN CAPITAL LETTER R}ead", "Read"));
-        assert!(!could("\\N{LATIN CAPITAL LETTER R}ead", "Write"));
-        // What `re` refuses matches nothing, as in the reference — including
-        // what the engine here would not compile either.
-        for refused in [
-            "(", "a)", "[a", "\\", "\\x{52}ead", "\\u{52}ead", "\\x5", "(?<n>R)ead",
-            "[\\d-z]+", "[a-\\d]", "[z-a]", "(?aiR)", "(?L:\\w)", "(?-a:x)", "(?au:x)",
-            "*a", "a**", "(a)\\2", "(?<=a+)b", "\\N{NO SUCH NAME}", "a{4294967295}",
-        ] {
-            assert!(!could(refused, "Read"), "{refused}");
-            assert!(
-                matches!(hook_tool_name_pattern(refused), HookPattern::Refused),
-                "{refused}"
-            );
-        }
-        assert!(could("[a-c-e]+", "a-e"));
-        assert!(could("[\\w-]+", "a-b"));
-        assert!(could("(?u:Read)", "Read"));
-        assert!(!could("(?-i:read)", "Read"));
-        // A pattern may close the wrapper's group, and `re.match` still
-        // anchors every branch at the start of the name.
-        assert!(could("Read)|(Write", "Write"));
-        assert!(!could("Read)|(Write", "xWrite"));
-        // What `re` reads and nothing here can say the same about could match.
-        assert!(could("(?ai:k)", "K"));
-        assert!(could("(?ai:k)", "x"));
-        assert!(matches!(hook_tool_name_pattern("(?ai:k)"), HookPattern::Unreadable));
-        // `re`'s word characters, white space, boundaries and case folding.
-        assert!(could("\\w", "\u{b2}"));
-        assert!(!could("\\w", "\u{300}"));
-        assert!(could("\\s", "\u{1c}"));
-        assert!(!could("\\B", ""));
-        assert!(!could("a\\B", "a"));
-        assert!(could("(?i:i)", "\u{131}"));
-        assert!(could("(?i:[a-z])", "\u{130}"));
-        // ASCII classes under `a` are read as `re` reads them.
-        assert!(could("(?a:\\w+)", "Read"));
-        assert!(!could("(?a:\\w+)", "été"));
+    fn a_pattern_past_the_length_limit_could_match() {
+        let long = "x".repeat(HOOK_PATTERN_MAX_LEN + 1);
+        assert!(hook_matchers_could_match_tool(&regex(&long), "Read"));
+        let at_limit = "x".repeat(HOOK_PATTERN_MAX_LEN);
+        assert!(!hook_matchers_could_match_tool(&regex(&at_limit), "Read"));
+    }
+
+    #[test]
+    fn a_hostile_pattern_neither_panics_nor_overflows_a_small_stack() {
+        // A tokio worker's default stack. Deep nesting, a wide repeat of a
+        // Unicode class and catastrophic backtracking are each answered.
+        let hostile = [
+            format!("{}a{}", "(".repeat(2000), ")".repeat(2000)),
+            format!("{}a{}", "(?:".repeat(1000), ")".repeat(1000)),
+            "\\b".repeat(2000),
+            "[^a]{1000}{1000}".to_string(),
+            "(a*)*b".to_string(),
+            "(a|aa)+$".to_string(),
+            format!("a{{{}}}", "9".repeat(3000)),
+        ];
+        let answered = std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(move || {
+                hostile
+                    .iter()
+                    .map(|pattern| {
+                        hook_matchers_could_match_tool(&regex(pattern), &"a".repeat(40))
+                    })
+                    .count()
+            })
+            .expect("spawn")
+            .join()
+            .expect("no panic, no overflow");
+        assert_eq!(answered, 7);
     }
 
     #[test]
     fn a_pattern_is_compiled_once() {
         let pattern = "Cache(?=d)d";
-        let (HookPattern::Compiled(first), HookPattern::Compiled(second)) =
-            (hook_tool_name_pattern(pattern), hook_tool_name_pattern(pattern))
-        else {
-            panic!("{pattern} compiles");
-        };
+        let first = EngineToolNamePatterns::compiled(pattern).expect("compiles");
+        let second = EngineToolNamePatterns::compiled(pattern).expect("compiles");
         assert!(Arc::ptr_eq(&first, &second));
+    }
+
+    /// A host's own answer, recording what it was asked.
+    struct Recorded {
+        asked: std::cell::RefCell<Vec<(String, String)>>,
+        answer: Result<bool, &'static str>,
+    }
+
+    impl ToolNamePatterns for Recorded {
+        type Error = &'static str;
+
+        fn tool_name_matches(&self, pattern: &str, name: &str) -> Result<bool, Self::Error> {
+            self.asked.borrow_mut().push((pattern.to_string(), name.to_string()));
+            self.answer
+        }
+    }
+
+    #[test]
+    fn a_host_answers_the_pattern_and_what_it_raises_is_raised() {
+        for (answer, expected) in [(Ok(true), Ok(true)), (Ok(false), Ok(false)), (Err("boom"), Err("boom"))] {
+            let host = Recorded { asked: Default::default(), answer };
+            assert_eq!(
+                hook_matchers_could_match_tool_with(&regex("R.*"), "Read", &host),
+                expected
+            );
+            assert_eq!(*host.asked.borrow(), vec![("R.*".to_string(), "Read".to_string())]);
+        }
+        // Nothing but `$regex` reaches the host.
+        let host = Recorded { asked: Default::default(), answer: Err("asked") };
+        let equal = args(vec![("tool_name", serde_json::json!({"$eq": "Read"}))]);
+        assert_eq!(hook_matchers_could_match_tool_with(&equal, "Read", &host), Ok(true));
+        assert!(host.asked.borrow().is_empty());
     }
 
     #[test]

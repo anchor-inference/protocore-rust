@@ -20,8 +20,6 @@ chrono = { workspace = true }
 uuid = { workspace = true }
 base64 = { workspace = true }
 fancy-regex = { workspace = true }
-unicode_names2 = { workspace = true }
-unicode-ident = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true }

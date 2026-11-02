@@ -28,7 +28,6 @@ pub mod path_policy;
 pub mod pending_reads;
 pub mod permission_widen;
 pub mod prompt_caching;
-pub(crate) mod python_re;
 pub mod query;
 pub mod query_engine;
 pub mod read_dedup_cache;
