@@ -52,6 +52,11 @@ wiremock = "0.6.5"
 criterion = "0.8.2"
 syn = { version = "3.0.9", features = ["full", "visit"] }
 
+# Lint levels every crate takes ([lints] workspace = true). Breaking the lock
+# discipline of the turn (clippy.toml) is an error, not a warning.
+[workspace.lints.clippy]
+disallowed_methods = "deny"
+
 # The shipped artefact is the extension module, so the release profile is
 # tuned for it. Fat LTO costs no more build time than thin LTO once codegen
 # is a single unit, and gives the smaller library. Overflow checks stay on:

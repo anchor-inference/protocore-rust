@@ -1,12 +1,42 @@
-# Lock discipline of the turn: no call into Python and no port call while a
-# native state lock is held. The GIL is taken through rt::gil::py_enter()
-# only, which refuses while a lock is held; the engine state is reached
-# through EngineCore::with_state only, whose closure cannot await or call a
-# port. The one place each primitive is used directly carries an #[allow].
+# Lock discipline of the turn: while a thread holds a native state lock it
+# calls no port and does not take the GIL. The GIL is taken through
+# rt::gil::py_enter() only, which refuses while a native lock is held; a
+# native lock is taken through protocore::exec::lock::LevelLock only, which
+# keeps the order of levels, counts the locks a thread holds and hands the
+# value to a synchronous closure, so nothing under the lock can await.
+#
+# The workspace denies these methods (Cargo.toml, [workspace.lints.clippy]);
+# the one #[allow] is on LevelLock, and py_enter() will carry the other.
+# parking_lot's types are lock_api's, so the lock_api paths cover them.
 disallowed-methods = [
     { path = "pyo3::marker::Python::attach", reason = "take the GIL through rt::gil::py_enter(), which refuses while a native lock is held" },
     { path = "pyo3::marker::Python::try_attach", reason = "take the GIL through rt::gil::py_enter(), which refuses while a native lock is held" },
     { path = "pyo3::marker::Python::attach_unchecked", reason = "take the GIL through rt::gil::py_enter(), which refuses while a native lock is held" },
     { path = "pyo3::marker::Python::assume_attached", reason = "take the GIL through rt::gil::py_enter(), which refuses while a native lock is held" },
-    { path = "lock_api::mutex::Mutex::lock", reason = "engine state is reached through EngineCore::with_state; any other parking_lot lock states why it cannot order against the GIL" },
+    { path = "lock_api::mutex::Mutex::lock", reason = "a native lock is taken through protocore::exec::lock::LevelLock only, which keeps the lock order and lets nothing under the lock await, call a port or take the GIL" },
+    { path = "lock_api::mutex::Mutex::try_lock", reason = "a native lock is taken through protocore::exec::lock::LevelLock only, which keeps the lock order and lets nothing under the lock await, call a port or take the GIL" },
+    { path = "lock_api::mutex::Mutex::try_lock_for", reason = "a native lock is taken through protocore::exec::lock::LevelLock only, which keeps the lock order and lets nothing under the lock await, call a port or take the GIL" },
+    { path = "lock_api::mutex::Mutex::try_lock_until", reason = "a native lock is taken through protocore::exec::lock::LevelLock only, which keeps the lock order and lets nothing under the lock await, call a port or take the GIL" },
+    { path = "lock_api::rwlock::RwLock::read", reason = "a native lock is taken through protocore::exec::lock::LevelLock only, which keeps the lock order and lets nothing under the lock await, call a port or take the GIL" },
+    { path = "lock_api::rwlock::RwLock::write", reason = "a native lock is taken through protocore::exec::lock::LevelLock only, which keeps the lock order and lets nothing under the lock await, call a port or take the GIL" },
+    { path = "lock_api::rwlock::RwLock::try_read", reason = "a native lock is taken through protocore::exec::lock::LevelLock only, which keeps the lock order and lets nothing under the lock await, call a port or take the GIL" },
+    { path = "lock_api::rwlock::RwLock::try_write", reason = "a native lock is taken through protocore::exec::lock::LevelLock only, which keeps the lock order and lets nothing under the lock await, call a port or take the GIL" },
+    { path = "lock_api::rwlock::RwLock::try_read_for", reason = "a native lock is taken through protocore::exec::lock::LevelLock only, which keeps the lock order and lets nothing under the lock await, call a port or take the GIL" },
+    { path = "lock_api::rwlock::RwLock::try_read_until", reason = "a native lock is taken through protocore::exec::lock::LevelLock only, which keeps the lock order and lets nothing under the lock await, call a port or take the GIL" },
+    { path = "lock_api::rwlock::RwLock::try_write_for", reason = "a native lock is taken through protocore::exec::lock::LevelLock only, which keeps the lock order and lets nothing under the lock await, call a port or take the GIL" },
+    { path = "lock_api::rwlock::RwLock::try_write_until", reason = "a native lock is taken through protocore::exec::lock::LevelLock only, which keeps the lock order and lets nothing under the lock await, call a port or take the GIL" },
+    { path = "lock_api::rwlock::RwLock::upgradable_read", reason = "a native lock is taken through protocore::exec::lock::LevelLock only, which keeps the lock order and lets nothing under the lock await, call a port or take the GIL" },
+    { path = "lock_api::rwlock::RwLock::try_upgradable_read", reason = "a native lock is taken through protocore::exec::lock::LevelLock only, which keeps the lock order and lets nothing under the lock await, call a port or take the GIL" },
+    { path = "lock_api::rwlock::RwLock::try_upgradable_read_for", reason = "a native lock is taken through protocore::exec::lock::LevelLock only, which keeps the lock order and lets nothing under the lock await, call a port or take the GIL" },
+    { path = "lock_api::rwlock::RwLock::try_upgradable_read_until", reason = "a native lock is taken through protocore::exec::lock::LevelLock only, which keeps the lock order and lets nothing under the lock await, call a port or take the GIL" },
+    { path = "lock_api::remutex::ReentrantMutex::lock", reason = "a native lock is taken through protocore::exec::lock::LevelLock only, which keeps the lock order and lets nothing under the lock await, call a port or take the GIL" },
+    { path = "lock_api::remutex::ReentrantMutex::try_lock", reason = "a native lock is taken through protocore::exec::lock::LevelLock only, which keeps the lock order and lets nothing under the lock await, call a port or take the GIL" },
+    { path = "lock_api::remutex::ReentrantMutex::try_lock_for", reason = "a native lock is taken through protocore::exec::lock::LevelLock only, which keeps the lock order and lets nothing under the lock await, call a port or take the GIL" },
+    { path = "lock_api::remutex::ReentrantMutex::try_lock_until", reason = "a native lock is taken through protocore::exec::lock::LevelLock only, which keeps the lock order and lets nothing under the lock await, call a port or take the GIL" },
+    { path = "std::sync::Mutex::lock", reason = "a native lock is taken through protocore::exec::lock::LevelLock only, which keeps the lock order and lets nothing under the lock await, call a port or take the GIL" },
+    { path = "std::sync::Mutex::try_lock", reason = "a native lock is taken through protocore::exec::lock::LevelLock only, which keeps the lock order and lets nothing under the lock await, call a port or take the GIL" },
+    { path = "std::sync::RwLock::read", reason = "a native lock is taken through protocore::exec::lock::LevelLock only, which keeps the lock order and lets nothing under the lock await, call a port or take the GIL" },
+    { path = "std::sync::RwLock::write", reason = "a native lock is taken through protocore::exec::lock::LevelLock only, which keeps the lock order and lets nothing under the lock await, call a port or take the GIL" },
+    { path = "std::sync::RwLock::try_read", reason = "a native lock is taken through protocore::exec::lock::LevelLock only, which keeps the lock order and lets nothing under the lock await, call a port or take the GIL" },
+    { path = "std::sync::RwLock::try_write", reason = "a native lock is taken through protocore::exec::lock::LevelLock only, which keeps the lock order and lets nothing under the lock await, call a port or take the GIL" },
 ]

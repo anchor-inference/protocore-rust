@@ -8,6 +8,9 @@ authors.workspace = true
 description = "Native OpenAI-compatible LLM provider for the Protocore runtime crate"
 publish.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 protocore = { workspace = true }
 serde = { workspace = true }

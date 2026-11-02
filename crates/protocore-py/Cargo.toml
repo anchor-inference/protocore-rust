@@ -8,6 +8,9 @@ authors.workspace = true
 description = "PyO3 bindings that expose the native Protocore crate as import protocore"
 publish.workspace = true
 
+[lints]
+workspace = true
+
 [lib]
 name = "_rs"
 crate-type = ["cdylib"]

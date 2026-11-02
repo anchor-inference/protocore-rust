@@ -17,12 +17,13 @@
 //! `NotImplementedError`, so a gate can tell "not built yet" from "built and
 //! wrong" by the exception type alone.
 
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
 
 use pyo3::exceptions::{PyAttributeError, PyNotImplementedError};
 use pyo3::prelude::*;
 use pyo3::pyclass::CompareOp;
+use pyo3::sync::PyOnceLock;
 use pyo3::types::{
     PyBool, PyBytes, PyDict, PyFloat, PyFrozenSet, PyInt, PyList, PySet, PyString, PyTuple, PyType,
 };
@@ -34,8 +35,15 @@ pyo3::create_exception!(
     "A name of the package whose native translation is not in this build."
 );
 
-/// Every stand-in the facade made, in the order it made them.
-static NAMES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Every stand-in the facade made, in the order it made them. A Python list
+/// written with the GIL held, so no native lock is involved.
+static NAMES: PyOnceLock<Py<PyList>> = PyOnceLock::new();
+
+fn names(py: Python<'_>) -> &Bound<'_, PyList> {
+    NAMES
+        .get_or_init(py, || PyList::empty(py).unbind())
+        .bind(py)
+}
 /// How many times any stand-in refused to be used.
 static HITS: AtomicU64 = AtomicU64::new(0);
 
@@ -70,15 +78,12 @@ pub struct Unbuilt {
 #[pymethods]
 impl Unbuilt {
     #[new]
-    fn new(qualname: String) -> Self {
-        NAMES
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push(qualname.clone());
-        Self {
+    fn new(py: Python<'_>, qualname: String) -> PyResult<Self> {
+        names(py).append(&qualname)?;
+        Ok(Self {
             qualname,
             base: OnceLock::new(),
-        }
+        })
     }
 
     #[getter(__name__)]
@@ -365,11 +370,8 @@ fn union(left: &Bound<'_, PyAny>, right: &Bound<'_, PyAny>) -> PyResult<Py<PyAny
 
 /// Every name the facade bound to a stand-in, in the order it did so.
 #[pyfunction]
-fn unbuilt_names() -> Vec<String> {
-    NAMES
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone()
+fn unbuilt_names(py: Python<'_>) -> PyResult<Vec<String>> {
+    names(py).extract()
 }
 
 /// How many times a stand-in refused to be used in this process.
