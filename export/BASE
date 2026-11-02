@@ -1,0 +1,6 @@
+# The commit of this repository the native turn is built on: the frozen state
+# of the tooling (export scripts, gate, generators) before the module tree was
+# laid out again for the pinned upstream revision in export/UPSTREAM.
+tooling_sha=f53fe94de068d0c4da13e875e301a2346931b352
+short=f53fe94
+date=2026-11-03
