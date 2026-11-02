@@ -1,0 +1,12 @@
+[package]
+name = "protocore-openai"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Native OpenAI-compatible LLM provider for the Protocore runtime crate"
+publish.workspace = true
+
+[dependencies]
+protocore = { workspace = true }

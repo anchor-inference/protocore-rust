@@ -357,6 +357,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "protocore-openai"
+version = "2.0.0-alpha.26"
+dependencies = [
+ "protocore",
+]
+
+[[package]]
 name = "protocore-py"
 version = "2.0.0-alpha.26"
 dependencies = [
