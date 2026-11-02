@@ -8,6 +8,13 @@
 # The workspace denies these methods (Cargo.toml, [workspace.lints.clippy]);
 # the one #[allow] is on LevelLock, and py_enter() will carry the other.
 # parking_lot's types are lock_api's, so the lock_api paths cover them.
+# Async locks (tokio, futures) are denied too: their guard lives across an
+# await, which is exactly a port call under a lock. A Condvar needs a guard
+# from one of the denied methods, so it needs no entry of its own.
+#
+# crates/protocore-py/clippy.toml is this list and the binding's own entries
+# (a std OnceLock or LazyLock initialised under the GIL deadlocks against a
+# thread waiting for the GIL); the gate checks that it carries every entry here.
 disallowed-methods = [
     { path = "pyo3::marker::Python::attach", reason = "take the GIL through rt::gil::py_enter(), which refuses while a native lock is held" },
     { path = "pyo3::marker::Python::try_attach", reason = "take the GIL through rt::gil::py_enter(), which refuses while a native lock is held" },
@@ -39,4 +46,33 @@ disallowed-methods = [
     { path = "std::sync::RwLock::write", reason = "a native lock is taken through protocore::exec::lock::LevelLock only, which keeps the lock order and lets nothing under the lock await, call a port or take the GIL" },
     { path = "std::sync::RwLock::try_read", reason = "a native lock is taken through protocore::exec::lock::LevelLock only, which keeps the lock order and lets nothing under the lock await, call a port or take the GIL" },
     { path = "std::sync::RwLock::try_write", reason = "a native lock is taken through protocore::exec::lock::LevelLock only, which keeps the lock order and lets nothing under the lock await, call a port or take the GIL" },
+    { path = "tokio::sync::Mutex::lock", reason = "an async lock can be held across an await, and so across a port call; the turn's state is a LevelLock read and written in a synchronous closure" },
+    { path = "tokio::sync::Mutex::lock_owned", reason = "an async lock can be held across an await, and so across a port call; the turn's state is a LevelLock read and written in a synchronous closure" },
+    { path = "tokio::sync::Mutex::blocking_lock", reason = "an async lock can be held across an await, and so across a port call; the turn's state is a LevelLock read and written in a synchronous closure" },
+    { path = "tokio::sync::Mutex::blocking_lock_owned", reason = "an async lock can be held across an await, and so across a port call; the turn's state is a LevelLock read and written in a synchronous closure" },
+    { path = "tokio::sync::Mutex::try_lock", reason = "an async lock can be held across an await, and so across a port call; the turn's state is a LevelLock read and written in a synchronous closure" },
+    { path = "tokio::sync::Mutex::try_lock_owned", reason = "an async lock can be held across an await, and so across a port call; the turn's state is a LevelLock read and written in a synchronous closure" },
+    { path = "tokio::sync::RwLock::read", reason = "an async lock can be held across an await, and so across a port call; the turn's state is a LevelLock read and written in a synchronous closure" },
+    { path = "tokio::sync::RwLock::write", reason = "an async lock can be held across an await, and so across a port call; the turn's state is a LevelLock read and written in a synchronous closure" },
+    { path = "tokio::sync::RwLock::read_owned", reason = "an async lock can be held across an await, and so across a port call; the turn's state is a LevelLock read and written in a synchronous closure" },
+    { path = "tokio::sync::RwLock::write_owned", reason = "an async lock can be held across an await, and so across a port call; the turn's state is a LevelLock read and written in a synchronous closure" },
+    { path = "tokio::sync::RwLock::try_read", reason = "an async lock can be held across an await, and so across a port call; the turn's state is a LevelLock read and written in a synchronous closure" },
+    { path = "tokio::sync::RwLock::try_write", reason = "an async lock can be held across an await, and so across a port call; the turn's state is a LevelLock read and written in a synchronous closure" },
+    { path = "tokio::sync::RwLock::try_read_owned", reason = "an async lock can be held across an await, and so across a port call; the turn's state is a LevelLock read and written in a synchronous closure" },
+    { path = "tokio::sync::RwLock::try_write_owned", reason = "an async lock can be held across an await, and so across a port call; the turn's state is a LevelLock read and written in a synchronous closure" },
+    { path = "tokio::sync::RwLock::blocking_read", reason = "an async lock can be held across an await, and so across a port call; the turn's state is a LevelLock read and written in a synchronous closure" },
+    { path = "tokio::sync::RwLock::blocking_write", reason = "an async lock can be held across an await, and so across a port call; the turn's state is a LevelLock read and written in a synchronous closure" },
+    { path = "tokio::sync::watch::Receiver::borrow", reason = "borrow() holds the channel's read lock while the reference lives; copy the value out with borrow().clone() through a LevelLock-guarded state, or use changed()/a value channel" },
+    { path = "tokio::sync::watch::Receiver::borrow_and_update", reason = "borrow() holds the channel's read lock while the reference lives; copy the value out with borrow().clone() through a LevelLock-guarded state, or use changed()/a value channel" },
+    { path = "tokio::sync::watch::Sender::borrow", reason = "borrow() holds the channel's read lock while the reference lives; copy the value out with borrow().clone() through a LevelLock-guarded state, or use changed()/a value channel" },
+    { path = "futures::lock::Mutex::lock", reason = "an async lock can be held across an await, and so across a port call; the turn's state is a LevelLock read and written in a synchronous closure" },
+    { path = "futures::lock::Mutex::try_lock", reason = "an async lock can be held across an await, and so across a port call; the turn's state is a LevelLock read and written in a synchronous closure" },
+    { path = "futures::lock::Mutex::lock_owned", reason = "an async lock can be held across an await, and so across a port call; the turn's state is a LevelLock read and written in a synchronous closure" },
+    { path = "futures::lock::Mutex::try_lock_owned", reason = "an async lock can be held across an await, and so across a port call; the turn's state is a LevelLock read and written in a synchronous closure" },
+    { path = "lock_api::RawMutex::lock", reason = "the raw lock of lock_api is a lock all the same; it is taken through LevelLock only" },
+    { path = "lock_api::RawMutex::try_lock", reason = "the raw lock of lock_api is a lock all the same; it is taken through LevelLock only" },
+    { path = "lock_api::RawRwLock::lock_shared", reason = "the raw lock of lock_api is a lock all the same; it is taken through LevelLock only" },
+    { path = "lock_api::RawRwLock::lock_exclusive", reason = "the raw lock of lock_api is a lock all the same; it is taken through LevelLock only" },
+    { path = "lock_api::RawRwLock::try_lock_shared", reason = "the raw lock of lock_api is a lock all the same; it is taken through LevelLock only" },
+    { path = "lock_api::RawRwLock::try_lock_exclusive", reason = "the raw lock of lock_api is a lock all the same; it is taken through LevelLock only" },
 ]
