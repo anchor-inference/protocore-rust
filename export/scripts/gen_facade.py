@@ -42,6 +42,16 @@ them from the installed package.
 The kind of each module (see :func:`module_kind`) is what
 ``gen_source_map.py`` freezes in ``export/SOURCE_MAP.toml``.
 
+The generator itself is frozen: a module is a function of the pin and of the
+names of its own area's fragment only (:func:`render` reads nothing else that
+an area edits), so two areas that regenerate their own modules never touch
+the same file, and the merge of their branches is clean and passes
+``--check``. A change to this script or to ``overrides.toml`` re-renders
+modules of every area, so it does not travel on an area's branch: ``--check``
+compares the sha256 of both with ``export/facade/FROZEN`` (owned by the integration
+area), and the integrator lands such a change together with a full
+``--write`` and the new stamp.
+
     gen_facade.py --write   # regenerate python/protocore
     gen_facade.py --check   # fail when python/protocore is not what the pin gives
     gen_facade.py --stubs   # stand-ins per module, for the gate's block
@@ -61,10 +71,12 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _owners import load as load_owners  # noqa: E402
 from _upstream import pin, pinned_tree  # noqa: E402
 
 FACADE = REPO_ROOT / "python" / "protocore"
 OVERRIDES = REPO_ROOT / "export" / "facade" / "overrides.toml"
+FROZEN = REPO_ROOT / "export" / "facade" / "FROZEN"
 NATIVE_FRAGMENTS = REPO_ROOT / "export" / "facade" / "native.d"
 # Paths of the package (relative to python/protocore) that are written by
 # hand: neither generated nor compared by this script.
@@ -431,12 +443,15 @@ def load_native_names(modules: dict[str, Module]) -> dict[str, set[str]]:
     Each fragment is ``export/facade/native.d/<area>.toml`` with
     ``area = "<area>"`` and ``names = ["protocore.<module>.<Name>", ...]``.
     Merging refuses a fragment whose ``area`` is not its file name, a name
-    listed twice, a name whose module the pin does not have, and a name the
-    module does not bind at top level. Two modules may bind one short name:
-    each module has its own namespace in the extension.
+    listed twice, a name whose module the pin does not have, a name the module
+    does not bind at top level, and a name of a module whose facade file
+    another area owns (``export/OWNERS.toml``): the generated module is a
+    function of its own names only, so it belongs to the area whose fragment
+    names them, and two areas never regenerate one file.
     """
     built: dict[str, set[str]] = {}
     owner: dict[str, str] = {}
+    owners = load_owners()
     problems: list[str] = []
     for fragment in sorted(NATIVE_FRAGMENTS.glob("*.toml")) if NATIVE_FRAGMENTS.is_dir() else []:
         rel = fragment.relative_to(REPO_ROOT)
@@ -460,6 +475,12 @@ def load_native_names(modules: dict[str, Module]) -> dict[str, set[str]]:
             } | {n for node in mod.tree.body if isinstance(node, (ast.Assign, ast.AnnAssign)) for n in _targets(node)}
             if name not in bound:
                 problems.append(f"{rel}: {qualname}: {module} binds no {name} at top level")
+                continue
+            facade_file = f"python/protocore/{mod.path}.py"
+            file_owner = owners.owner_of(facade_file)
+            if file_owner != fragment.stem:
+                problems.append(f"{rel}: {qualname}: {facade_file} belongs to area {file_owner}, not {fragment.stem} "
+                                "(export/OWNERS.toml)")
                 continue
             built.setdefault(mod.path, set()).add(name)
     if problems:
@@ -530,13 +551,43 @@ def hand_written() -> list[str]:
     )
 
 
+def generator_stamp() -> dict[str, str]:
+    """sha256 of what decides how a module renders besides the pin and the fragments."""
+    import hashlib
+
+    return {
+        path.relative_to(REPO_ROOT).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in (Path(__file__).resolve(), OVERRIDES)
+    }
+
+
+def frozen_problems() -> list[str]:
+    want: dict[str, str] = {}
+    if FROZEN.exists():
+        for line in FROZEN.read_text(encoding="utf-8").splitlines():
+            if line.strip() and not line.startswith("#"):
+                digest, _, path = line.partition("  ")
+                want[path.strip()] = digest.strip()
+    have = generator_stamp()
+    return [f"{path} is not the frozen generator (sha256 {have[path][:12]}, {FROZEN.relative_to(REPO_ROOT)} "
+            f"says {want.get(path, 'nothing')[:12]}); a generator change lands with a full --write and a new stamp"
+            for path in have if want.get(path) != have[path]]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--write", action="store_true")
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--stubs", action="store_true", help="print stand-ins per module as JSON")
+    mode.add_argument("--stamp", action="store_true", help="print the stamp of the generator for export/facade/FROZEN")
     args = parser.parse_args()
+    if args.stamp:
+        print("# sha256 of the facade generator and its overrides; written by gen_facade.py --stamp.\n"
+              "# Changing either re-renders modules of every area: the integrator lands it with a full --write.")
+        for path, digest in generator_stamp().items():
+            print(f"{digest}  {path}")
+        return 0
     root = pinned_tree()
     files, rendered = build(root)
     total = sum(len(r.stubs) for r in rendered.values())
@@ -565,6 +616,11 @@ def main() -> int:
     problems += [f"differs {rel}" for rel in sorted(set(files) & set(have)) if files[rel] != have[rel]]
     for line in problems[:40]:
         print(f"FAIL  python/protocore/{line.split(' ', 1)[1]}: {line.split(' ', 1)[0]}")
+    frozen = frozen_problems()
+    for line in frozen:
+        print(f"FAIL  {line}")
+    if frozen and not problems:
+        return 1
     if problems:
         print("run: python3 export/scripts/gen_facade.py --write")
         return 1
