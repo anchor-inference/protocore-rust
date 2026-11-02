@@ -47,7 +47,7 @@ if [ -n "${PROTOCORE_UPSTREAM_REV:-}" ]; then
 fi
 
 # Clippy warnings may go down, not up. Lower this when a change removes some.
-CLIPPY_WARNING_CEILING=367
+CLIPPY_WARNING_CEILING=7
 
 failed=0
 declare -a summary

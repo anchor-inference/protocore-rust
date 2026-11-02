@@ -15,14 +15,10 @@
 //! `export/SOURCE_MAP.toml`.
 
 pub mod constants;
-pub mod contracts;
 pub mod events;
-pub mod ingress;
 pub mod json_utils;
 pub mod runtime;
 pub mod safety;
-pub mod tests_support;
-pub mod tools;
 
 /// The version the package reports as `protocore.__version__`, character for
 /// character as the reference states it. A host that reads a version off the
