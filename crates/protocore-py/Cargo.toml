@@ -11,6 +11,11 @@ publish.workspace = true
 [lib]
 name = "_native"
 crate-type = ["cdylib"]
+# An extension module does not link libpython, so a test harness built from it
+# cannot link either; the bindings are exercised by the upstream suite against
+# the installed wheel (export/scripts/run_upstream_tests.py).
+test = false
+doctest = false
 
 [dependencies]
 protocore = { workspace = true }

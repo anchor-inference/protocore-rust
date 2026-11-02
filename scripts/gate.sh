@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# Local gate: formatting, clippy, the Rust tests, the runtime crate's
+# dependency boundary and the upstream test suite at the pinned commit.
+# Every step writes its full output to $GATE_LOG_DIR/<step>.log (default
+# target/gate) and the run ends with one block of results; the exit code is
+# non-zero when any enforced step failed.
+#
+#   scripts/gate.sh                  # everything, building the wheel
+#   GATE_SKIP_BUILD=1 scripts/gate.sh  # reuse the installed extension
+#   GATE_FMT=strict scripts/gate.sh  # fail on any rustfmt difference
+#
+# Formatting is reported, not enforced, by default: the tree has never been
+# run through rustfmt, and reformatting it wholesale would bury every replayed
+# upstream hunk under layout changes.
+set -u
+
+cd "$(dirname "$0")/.."
+export PATH="$HOME/.cargo/bin:$PATH"
+LOG_DIR=${GATE_LOG_DIR:-target/gate}
+mkdir -p "$LOG_DIR"
+
+# Clippy warnings may go down, not up. Lower this when a change removes some.
+CLIPPY_WARNING_CEILING=367
+
+failed=0
+declare -a summary
+
+note() { summary+=("$(printf '%-16s %s' "$1" "$2")"); }
+
+run() {
+    local name=$1
+    shift
+    "$@" > "$LOG_DIR/$name.log" 2>&1
+}
+
+# --- rustfmt --------------------------------------------------------------
+run fmt cargo fmt --all --check
+fmt_rc=$?
+fmt_files=$(grep '^Diff in ' "$LOG_DIR/fmt.log" | sed -E 's/^Diff in (.*):[0-9]+:$/\1/' | sort -u | wc -l)
+if [ "$fmt_rc" -eq 0 ]; then
+    note "fmt" "PASS"
+elif [ "${GATE_FMT:-report}" = "strict" ]; then
+    note "fmt" "FAIL ($fmt_files files differ)"
+    failed=1
+else
+    note "fmt" "not enforced ($fmt_files files differ from rustfmt)"
+fi
+
+# --- clippy ---------------------------------------------------------------
+run clippy cargo clippy --workspace --all-targets --message-format=short
+clippy_rc=$?
+clippy_errors=$(grep -E '^[^ ]+: error' "$LOG_DIR/clippy.log" | sort -u | wc -l)
+clippy_warnings=$(grep -E '^[^ ]+: warning' "$LOG_DIR/clippy.log" | sort -u | wc -l)
+if [ "$clippy_rc" -ne 0 ]; then
+    note "clippy" "FAIL (exit $clippy_rc, $clippy_errors errors, $clippy_warnings warnings)"
+    failed=1
+elif [ "$clippy_warnings" -gt "$CLIPPY_WARNING_CEILING" ]; then
+    note "clippy" "FAIL ($clippy_warnings warnings, ceiling $CLIPPY_WARNING_CEILING)"
+    failed=1
+else
+    note "clippy" "PASS (0 errors, $clippy_warnings warnings, ceiling $CLIPPY_WARNING_CEILING)"
+fi
+
+# --- cargo test -----------------------------------------------------------
+run test cargo test --workspace
+test_rc=$?
+read -r test_passed test_failed < <(
+    awk '/^test result:/ { for (i = 1; i <= NF; i++) { if ($(i+1) ~ /^passed/) p += $i; if ($(i+1) ~ /^failed/) f += $i } }
+         END { print p + 0, f + 0 }' "$LOG_DIR/test.log"
+)
+if [ "$test_rc" -eq 0 ]; then
+    note "cargo test" "PASS ($test_passed passed, $test_failed failed)"
+else
+    note "cargo test" "FAIL (exit $test_rc, $test_passed passed, $test_failed failed)"
+    failed=1
+fi
+
+# --- the runtime crate has no Python in it --------------------------------
+run tree cargo tree -p protocore
+tree_rc=$?
+pyo3_lines=$(grep -c 'pyo3' "$LOG_DIR/tree.log")
+if [ "$tree_rc" -ne 0 ]; then
+    note "pyo3 boundary" "FAIL (cargo tree exit $tree_rc)"
+    failed=1
+elif [ "$pyo3_lines" -ne 0 ]; then
+    note "pyo3 boundary" "FAIL (cargo tree -p protocore names pyo3 $pyo3_lines times)"
+    failed=1
+else
+    note "pyo3 boundary" "PASS (no pyo3 in cargo tree -p protocore)"
+fi
+
+# --- the upstream suite at the pin ----------------------------------------
+upstream_args=()
+if [ -n "${GATE_SKIP_BUILD:-}" ]; then
+    upstream_args+=(--skip-build)
+fi
+run upstream env -u VIRTUAL_ENV python3 export/scripts/run_upstream_tests.py "${upstream_args[@]}"
+upstream_rc=$?
+upstream_block=$(sed -n '/^== upstream gate ==$/,$p' "$LOG_DIR/upstream.log")
+if [ "$upstream_rc" -eq 0 ]; then
+    note "upstream tests" "PASS"
+else
+    note "upstream tests" "FAIL (exit $upstream_rc)"
+    failed=1
+fi
+
+echo "== gate =="
+echo "head             $(git rev-parse --short HEAD)$(git diff --quiet HEAD -- || echo ' (with uncommitted changes)')"
+echo "pin              $(sed -n 's/^commit=//p' export/UPSTREAM)"
+printf '%s\n' "${summary[@]}"
+echo "logs             $LOG_DIR/"
+if [ -n "$upstream_block" ]; then
+    echo
+    echo "$upstream_block"
+fi
+echo
+if [ "$failed" -eq 0 ]; then
+    echo "gate             PASS"
+else
+    echo "gate             FAIL"
+fi
+exit "$failed"
