@@ -345,13 +345,17 @@ several are reachable from a test.
   There `hook_matchers_could_match_tool` answers with `fancy_regex`, which is
   not the reference's answer: it says "could match" for any pattern it does
   not compile, any pattern over 4096 bytes, a match it abandons at its limits,
-  and any pattern that uses a construct the two engines read differently
-  (`\N{…}`, `\s` `\w` `\d` `\b` and their negations, `$` inside the
-  pattern, inline flags, conditional groups, nested classes and doubled `&`,
-  `~` or `-` in a class). Measured against `re` on about 300,000
-  pattern–name pairs, it never answered "no match" where `re` matches; it
-  answers "could match" for many patterns `re` refuses or would not match,
-  which costs a call its place in a parallel batch, not an approval. A host
+  and any pattern that uses a construct the two engines may read
+  differently: any escape other than the few both read alike (escaped ASCII
+  punctuation and space except `\<` and `\>`, which `fancy_regex` reads as
+  word boundaries; `\a` `\f` `\n` `\r` `\t` `\v`; `\x00`–`\x7f`, `\uHHHH`,
+  `\UHHHHHHHH`; and outside a class a one-digit backreference), `$` inside
+  the pattern, inline flags, conditional groups, nested classes and doubled
+  `&`, `~` or `-` in a class. The escapes are an allowlist, so an escape a
+  later engine release gives a meaning stays on the "could match" side.
+  Measured against `re` on about 480,000 pattern–name pairs, it never
+  answered "no match" where `re` matches; it answers "could match" for many
+  patterns `re` refuses or would not match, which costs a call its place in a parallel batch, not an approval. A host
   with Python passes its own matcher through
   `hook_matchers_could_match_tool_with`.
 - A `str` holding an unpaired surrogate is refused at construction, where the

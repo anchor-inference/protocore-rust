@@ -1309,9 +1309,11 @@ impl EngineToolNamePatterns {
 /// compile but read differently, so the engine's "no match" would not be the
 /// reference's.
 ///
-/// A single pass over the text, no parsing: an escape for a character class
-/// or boundary whose tables differ (`\s`, `\w`, `\d`, `\b` and their
-/// negations) or a named character (`\N{…}`); a `$` outside a class, which
+/// A single pass over the text, no parsing: any escape outside the short
+/// list both engines read alike (see [`escape_reads_alike`]), so that an
+/// escape the engine gives a meaning `re` does not (`\<` and `\>` are word
+/// boundaries there and plain characters in `re`) — or a meaning a later
+/// engine release adds — counts as differing; a `$` outside a class, which
 /// `re` lets match before a trailing newline; inline flags (`(?i`, `(?a`,
 /// …), which change case folding and class tables; a conditional group
 /// (`(?(`); and inside a class a nested `[` or a doubled `&`, `~` or `-`,
@@ -1325,14 +1327,13 @@ fn could_read_differently(pattern: &str) -> bool {
     while i < chars.len() {
         let c = chars[i];
         if c == '\\' {
-            if matches!(
-                chars.get(i + 1),
-                Some('N' | 's' | 'S' | 'w' | 'W' | 'd' | 'D' | 'b' | 'B')
-            ) {
-                return true;
+            match escape_reads_alike(&chars[i + 1..], in_class) {
+                Some(len) => {
+                    i += 1 + len;
+                    continue;
+                }
+                None => return true,
             }
-            i += 2;
-            continue;
         }
         if in_class {
             match c {
@@ -1369,6 +1370,43 @@ fn could_read_differently(pattern: &str) -> bool {
         i += 1;
     }
     false
+}
+
+/// The length of the escape that starts with `rest` (the text after a
+/// backslash) when `re` and `fancy_regex` read it as the same character,
+/// inside a class and out; `None` for any other escape.
+///
+/// The list is closed on purpose: an escape not on it is taken to differ.
+/// - ASCII punctuation and a space are the character itself in both, except
+///   `<` and `>`, which the engine reads as word boundaries;
+/// - `\a` `\f` `\n` `\r` `\t` `\v` are the same control characters in both;
+/// - outside a class, `\1` to `\9` not followed by another digit refer back
+///   to the same group in both (a reference `re` refuses leaves its answer
+///   "no match", which any answer here is safe beside);
+/// - `\xHH` below `\x80`, `\uHHHH` and `\UHHHHHHHH` name the same code point
+///   in both (above `\x7f` the engine may read `\xHH` as a byte, and a code
+///   point the engine refuses leaves the pattern uncompiled, which answers
+///   "could match" anyway).
+///
+/// Everything else — letters with a class, boundary, backreference or
+/// meaning in only one engine, `\0`, two or more digits and any digit in a
+/// class (octal escapes and long references are read by different rules),
+/// anything outside ASCII — is not on the list.
+fn escape_reads_alike(rest: &[char], in_class: bool) -> Option<usize> {
+    let hex = |count: usize| {
+        rest.get(1..=count)
+            .is_some_and(|digits| digits.iter().all(char::is_ascii_hexdigit))
+    };
+    match *rest.first()? {
+        '<' | '>' => None,
+        c if c.is_ascii_punctuation() || c == ' ' => Some(1),
+        'a' | 'f' | 'n' | 'r' | 't' | 'v' => Some(1),
+        'x' if hex(2) && matches!(rest[1], '0'..='7') => Some(3),
+        'u' if hex(4) => Some(5),
+        'U' if hex(8) => Some(9),
+        '1'..='9' if !in_class && !rest.get(1).is_some_and(char::is_ascii_digit) => Some(1),
+        _ => None,
+    }
 }
 
 impl ToolNamePatterns for EngineToolNamePatterns {
@@ -2445,6 +2483,9 @@ mod tests {
             ("(?P<x>a)(?(x)b)", "ab"),
             ("(?i:\u{130})", "i"),
             ("(?a:\\w+)", "Read"),
+            ("\\<Read\\>", "<Read>"),
+            ("a\\<b", "a<b"),
+            ("Read\\>", "Read>"),
         ] {
             assert!(could_read_differently(pattern), "{pattern}");
             assert!(hook_matchers_could_match_tool(&regex(pattern), name), "{pattern}");
@@ -2454,6 +2495,43 @@ mod tests {
             assert!(!could_read_differently(pattern), "{pattern}");
         }
         assert!(!hook_matchers_could_match_tool(&regex("Read|Write"), "Bash"));
+    }
+
+    #[test]
+    fn an_escaped_punctuation_character_matches_itself_as_in_re() {
+        // `re` reads a backslash before any ASCII punctuation or a space as
+        // that character, inside a class and out, so each of these matches
+        // its name there; the answer here must not be "no match".
+        let punctuation = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~ ";
+        for c in punctuation.chars() {
+            for (pattern, name) in [
+                (format!("\\{c}"), format!("{c}")),
+                (format!("x\\{c}"), format!("x{c}")),
+                (format!("\\{c}x"), format!("{c}x")),
+                (format!("[\\{c}]"), format!("{c}")),
+                (format!("Read\\{c}"), format!("Read{c}")),
+                (format!("\\{c}Read"), format!("{c}Read")),
+            ] {
+                assert!(hook_matchers_could_match_tool(&regex(&pattern), &name), "{pattern}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_escapes_both_engines_read_alike_are_answered_by_the_engine() {
+        for alike in [
+            "\\.", "\\-", "\\\\", "\\*", "\\ ", "\\t", "\\n", "\\x41", "\\x7f", "\\u0041", "\\U00000041",
+            "[\\]]", "(a)\\1",
+        ] {
+            assert!(!could_read_differently(alike), "{alike}");
+        }
+        for differs in [
+            "\\<", "\\>", "[\\<]", "\\A", "\\Z", "\\z", "\\G", "\\K", "\\R", "\\O", "\\e", "\\h",
+            "\\p{L}", "\\k<n>", "\\g<1>", "\\0", "(a)\\10", "[\\1]", "\\x80", "\\x{41}", "\\x4",
+            "\\u004", "\\é", "\\",
+        ] {
+            assert!(could_read_differently(differs), "{differs}");
+        }
     }
 
     #[test]
