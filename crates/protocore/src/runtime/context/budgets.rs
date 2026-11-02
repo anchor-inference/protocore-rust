@@ -126,6 +126,7 @@ mod tests {
             ..RuntimeConstants::default()
         });
         assert!(budgets.history_budget_tokens >= 0);
-        assert!(budgets.fixed_overhead_tokens() <= i64::MAX);
+        assert!(budgets.fixed_overhead_tokens() > 0);
+        assert!(budgets.fixed_overhead_tokens() < budgets.max_context);
     }
 }
