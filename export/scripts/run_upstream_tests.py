@@ -23,6 +23,10 @@ the export: every one is listed, counted, and fails the gate unless
 ``--allow-missing`` says the gap is known. A named exception that matches no
 test also fails the gate, because it no longer names what it claims to.
 
+A test that skips itself is a gap of the same kind unless the reference takes
+the same skip: every skip must be named, with that reason, in
+``export/allowed_skips.toml``, and any other fails the gate.
+
 The run ends with a compact block: the pin, then passed / failed / errors /
 deselected / skipped, and the missing tests and unimportable files.
 """
@@ -44,6 +48,7 @@ from _upstream import pin, pinned_tree, tree_commit, upstream_checkout  # noqa: 
 
 UPSTREAM_ROOT = pinned_tree()
 EXCEPTIONS = REPO_ROOT / "export" / "source_shape_exceptions.toml"
+ALLOWED_SKIPS = REPO_ROOT / "export" / "allowed_skips.toml"
 GATE_DIR = REPO_ROOT / "target" / "upstream-gate"
 
 
@@ -251,6 +256,40 @@ def _named_source_shape_exceptions() -> list[tuple[str, str | None, str]]:
     return out
 
 
+def _allowed_skips() -> dict[tuple[str, str], str]:
+    """The skips the reference takes too: (file, qualified name) -> reason."""
+    import tomllib
+
+    if not ALLOWED_SKIPS.exists():
+        return {}
+    declared = tomllib.loads(ALLOWED_SKIPS.read_text(encoding="utf-8"))
+    allowed: dict[tuple[str, str], str] = {}
+    for entry in declared.get("skips", []):
+        reason = " ".join(entry.get("reason", "").split())
+        if not reason:
+            raise SystemExit(f"{ALLOWED_SKIPS}: {entry} gives no reason")
+        for name in entry.get("tests", []):
+            allowed[(entry["upstream_test"], name)] = reason
+    return allowed
+
+
+def _unexpected_skips(skipped: list[str]) -> list[str]:
+    """The skipped node ids that ``export/allowed_skips.toml`` does not name."""
+    allowed = _allowed_skips()
+    unexpected: list[str] = []
+    for nodeid in skipped:
+        path, _, rest = nodeid.partition("::")
+        name = rest.split("[", 1)[0]
+        resolved = Path(path) if Path(path).is_absolute() else REPO_ROOT / path
+        try:
+            rel = resolved.resolve().relative_to(UPSTREAM_ROOT.resolve()).as_posix()
+        except ValueError:
+            rel = path
+        if (rel, name) not in allowed:
+            unexpected.append(nodeid)
+    return unexpected
+
+
 def _venv_env(venv: Path) -> dict[str, str]:
     """The environment a tool of the gate venv expects: maturin needs VIRTUAL_ENV."""
     env = os.environ.copy()
@@ -454,9 +493,20 @@ def _report(
     for entry in unmatched:
         where = f"{entry['path']}::{entry['name']}" if entry["name"] else entry["path"]
         print(f"deselection matched no test ({entry['reason']}): {where}")
+    skipped = summary.get("skipped", [])
+    unexpected_skips = _unexpected_skips(skipped)
+    for nodeid in skipped:
+        verdict = "not allowed" if nodeid in unexpected_skips else "allowed"
+        print(f"skipped ({verdict} by export/allowed_skips.toml): {nodeid}")
 
     gap = len(missing) + len(unimportable)
-    broken = counts["failed"] or counts["errors"] or unmatched or status not in (0, 1)
+    broken = (
+        counts["failed"]
+        or counts["errors"]
+        or unmatched
+        or unexpected_skips
+        or status not in (0, 1)
+    )
     ok = not broken and (allow_missing or gap == 0)
     print()
     print("== upstream gate ==")
@@ -467,7 +517,7 @@ def _report(
     print(f"failed             {counts['failed']}")
     print(f"errors             {counts['errors']}")
     print(f"deselected         {counts['deselected']}  (named source-shape entries: {named})")
-    print(f"skipped            {counts['skipped']}")
+    print(f"skipped            {counts['skipped']}  (not allowed: {len(unexpected_skips)})")
     print(f"xfailed / xpassed  {counts['xfailed']} / {counts['xpassed']}")
     print(f"missing tests      {len(missing)}")
     print(f"unimportable files {len(unimportable)}")

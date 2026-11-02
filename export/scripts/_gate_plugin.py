@@ -11,8 +11,8 @@ The runner writes a JSON spec and names it in ``PROTOCORE_GATE_SPEC``:
   file. An item is left out only when both match exactly, so a test of the same
   name in another file, or a name that merely contains the deselected one,
   still runs.
-* ``summary`` — where to write the outcome counts, the failing node ids and
-  the deselection entries that matched nothing.
+* ``summary`` — where to write the outcome counts, the failing and skipped
+  node ids and the deselection entries that matched nothing.
 """
 from __future__ import annotations
 
@@ -95,6 +95,7 @@ def pytest_terminal_summary(terminalreporter, exitstatus: int, config: pytest.Co
         "exitstatus": int(exitstatus),
         "counts": counts,
         "failed": [report.nodeid for report in stats.get("failed", [])],
+        "skipped": [report.nodeid for report in stats.get("skipped", [])],
         "errors": test_errors,
         "collection_errors": collection_errors,
         "unmatched_deselections": unmatched,
