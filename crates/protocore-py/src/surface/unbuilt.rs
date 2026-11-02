@@ -19,7 +19,10 @@ use std::sync::{Mutex, OnceLock};
 
 use pyo3::exceptions::{PyAttributeError, PyNotImplementedError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyTuple, PyType};
+use pyo3::pyclass::CompareOp;
+use pyo3::types::{
+    PyBool, PyBytes, PyDict, PyFloat, PyFrozenSet, PyInt, PyList, PySet, PyString, PyTuple, PyType,
+};
 
 pyo3::create_exception!(
     protocore._rs,
@@ -131,6 +134,56 @@ impl Unbuilt {
         Err(unbuilt(&self.qualname))
     }
 
+    fn __len__(&self) -> PyResult<usize> {
+        Err(unbuilt(&self.qualname))
+    }
+
+    fn __contains__(&self, _item: &Bound<'_, PyAny>) -> PyResult<bool> {
+        Err(unbuilt(&self.qualname))
+    }
+
+    fn __int__(&self) -> PyResult<i64> {
+        Err(unbuilt(&self.qualname))
+    }
+
+    fn __float__(&self) -> PyResult<f64> {
+        Err(unbuilt(&self.qualname))
+    }
+
+    fn __index__(&self) -> PyResult<i64> {
+        Err(unbuilt(&self.qualname))
+    }
+
+    /// Text of the stand-in, counted as a use: a value printed into a
+    /// message is a value the program read.
+    fn __str__(&self) -> String {
+        HITS.fetch_add(1, Ordering::Relaxed);
+        self.__repr__()
+    }
+
+    /// Equality by identity against anything but a plain value (a number,
+    /// text, bytes or a built-in container), which is what `typing` needs to
+    /// build a union; comparing with a plain value, or ordering, is a use of
+    /// the stand-in.
+    fn __richcmp__(
+        slf: &Bound<'_, Self>,
+        other: &Bound<'_, PyAny>,
+        op: CompareOp,
+    ) -> PyResult<Py<PyAny>> {
+        let py = slf.py();
+        let identity = slf.as_any().is(other);
+        let answer = match op {
+            CompareOp::Eq if identity || !is_plain_value(other) => identity,
+            CompareOp::Ne if identity || !is_plain_value(other) => !identity,
+            _ => return Err(unbuilt(&slf.get().qualname)),
+        };
+        Ok(answer.into_pyobject(py)?.to_owned().into_any().unbind())
+    }
+
+    fn __hash__(slf: &Bound<'_, Self>) -> isize {
+        slf.as_ptr() as isize
+    }
+
     fn __bool__(&self) -> PyResult<bool> {
         Err(unbuilt(&self.qualname))
     }
@@ -178,6 +231,19 @@ impl Unbuilt {
         };
         PyTuple::new(py, [base])
     }
+}
+
+fn is_plain_value(value: &Bound<'_, PyAny>) -> bool {
+    value.is_instance_of::<PyBool>()
+        || value.is_instance_of::<PyInt>()
+        || value.is_instance_of::<PyFloat>()
+        || value.is_instance_of::<PyString>()
+        || value.is_instance_of::<PyBytes>()
+        || value.is_instance_of::<PyList>()
+        || value.is_instance_of::<PyTuple>()
+        || value.is_instance_of::<PyDict>()
+        || value.is_instance_of::<PySet>()
+        || value.is_instance_of::<PyFrozenSet>()
 }
 
 fn union(left: &Bound<'_, PyAny>, right: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {

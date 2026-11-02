@@ -1,15 +1,9 @@
-# This Source Code Form is subject to the terms of the Mozilla Public
-# License, v. 2.0. If a copy of the MPL was not distributed with this
-# file, You can obtain one at https://mozilla.org/MPL/2.0/.
-"""Logger factory.
+"""Logger factory — WARNING default per .
 
-Returns a module-scoped logger configured to inherit the root level. A test
-overrides it through the ``caplog`` fixture; a host sets the root level at its
-own entry point — the core never configures a handler, it only obtains loggers.
-
-Stays Python because the level it defaults to, the handler chain it inherits
-and the record a caller captures are all the host interpreter's own logging
-machinery; a native logger would be a second, parallel one.
+Returns a module-scoped logger configured to inherit root level. Tests
+override via ``caplog`` fixture; production sets root level via env var
+``LOG_LEVEL`` interpreted at the host pod entry point — core never
+configures handlers, only obtains loggers.
 """
 from __future__ import annotations
 
@@ -20,11 +14,11 @@ _DEFAULT_LEVEL: Final[int] = logging.WARNING
 
 
 def get_logger(name: str) -> logging.Logger:
-    """Return a module-scoped logger defaulting to WARNING.
+    """Return a module-scoped logger with WARNING default.
 
-    Core modules MUST call this rather than ``logging.getLogger`` directly, so
-    one default applies everywhere and a host overrides it through standard
-    logging configuration.
+    Core modules MUST call this; never ``logging.getLogger`` directly.
+    Default level is :data:`logging.WARNING`; a host overrides
+    via standard logging configuration.
     """
     logger = logging.getLogger(name)
     if logger.level == logging.NOTSET:
@@ -32,7 +26,4 @@ def get_logger(name: str) -> logging.Logger:
     return logger
 
 
-__all__ = [
-    "_DEFAULT_LEVEL",
-    "get_logger",
-]
+__all__ = ["get_logger"]

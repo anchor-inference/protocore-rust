@@ -1,0 +1,10 @@
+# Declarations of the pin the facade generator would copy verbatim (a
+# Protocol, ABC, exception or Enum class, or a typing alias) but must bind to
+# a stand-in instead, because copying it would run code of the package at
+# import time. Each entry names the declaration and why:
+#
+#   [[stub]]
+#   name = "protocore.<module>.<Name>"
+#   reason = "..."
+#
+# The generator refuses an entry that names nothing the pin declares.
