@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Laid out for 2.0.0a26
+
+- Pinned to the upstream core at `5e0f073` (package `2.0.0a26`), read from a
+  git checkout of that commit; the crate reports that version.
+- The 2.0.0a3 translation moved out of the build into `crates/*/legacy-a3/`,
+  with an inventory of every file and the area that ports it. The crate has
+  one (mostly empty) module per upstream module it translates, plus `ports`
+  and `exec`; the binding is laid out as `rt`, `compat`, `types`, `bind`,
+  `engine` and `surface`; `crates/protocore-openai` joins the workspace.
+- The Python facade is generated from the pin (`gen_facade.py`): every module
+  and `__all__`, with stand-ins raising `protocore._rs.UnbuiltError` for what
+  is not built yet. `SOURCE_MAP.toml` freezes the kind of every module.
+- The gate runs the suite on the pinned package and on the wheel and compares
+  them node by node, per area (`export/gate/subsets.d`).
+- `cargo fmt` is enforced; `clippy.toml` refuses taking the GIL or locking a
+  `parking_lot` mutex outside their one place.
+
 ### Extension module renamed
 
 - The extension is `protocore._rs`. The stub package `python/protocore/_native/`
