@@ -273,10 +273,29 @@ def pytest_runtest_makereport(item: pytest.Item, call):
 
 
 _COLLECTED: list[str] = []
+# Nodes whose parameters hold a stand-in: pytest names such a parameter by the
+# stand-in's __name__, not by the value the reference gives it, so the node id
+# is not the reference's.
+_PARAMETRIZED_BY_STAND_IN: list[str] = []
+
+
+def _holds_stand_in(value: object, depth: int = 0) -> bool:
+    if _rs is None or depth > 4:
+        return False
+    if isinstance(value, _rs._Unbuilt):
+        return True
+    if isinstance(value, (tuple, list)):
+        return any(_holds_stand_in(v, depth + 1) for v in value)
+    return False
 
 
 def pytest_collection_modifyitems(session: pytest.Session, config: pytest.Config, items: list[pytest.Item]) -> None:
     _COLLECTED[:] = [item.nodeid for item in items]
+    _PARAMETRIZED_BY_STAND_IN[:] = [
+        item.nodeid for item in items
+        if getattr(item, "callspec", None) is not None
+        and any(_holds_stand_in(v) for v in item.callspec.params.values())
+    ]
 
 
 def _mark_source_shape() -> None:
@@ -305,6 +324,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         "touched_stub": sorted(_TOUCHED),
         "passed_touching_stub": sorted(_PASSED_TOUCHING),
         "source_reads": _SOURCE_SHAPE,
+        "parametrized_by_stand_in": _PARAMETRIZED_BY_STAND_IN,
         "collection_errors": _COLLECT_ERRORS,
         "problems": _PROBLEMS,
         "unbuilt_hits": _rs.unbuilt_hits() if _rs is not None else 0,

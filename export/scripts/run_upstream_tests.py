@@ -169,7 +169,7 @@ def _pytest(py: Path, env: dict[str, str], root: Path, mode: str, tests: list[st
             where = conftest.parent.relative_to(root).as_posix()
             unbuilt = "protocore._rs.UnbuiltError" in proc.stdout
             return {"mode": mode, "status": status, "collected": [], "outcomes": {}, "touched_stub": [],
-                    "passed_touching_stub": [], "source_reads": {},
+                    "passed_touching_stub": [], "source_reads": {}, "parametrized_by_stand_in": [],
                     "problems": [], "unbuilt_hits": 0,
                     "collection_errors": {where: {"unbuilt": unbuilt, "error": f"conftest {conftest.name} does not import"}}}
         raise SystemExit(f"pytest exited {status} on the {mode} without a summary")
@@ -187,7 +187,7 @@ def _pytest_all(py: Path, env: dict[str, str], root: Path, mode: str, tests: lis
         if merged is None:
             merged = data
         else:
-            for key in ("collected", "touched_stub", "passed_touching_stub", "problems"):
+            for key in ("collected", "touched_stub", "passed_touching_stub", "parametrized_by_stand_in", "problems"):
                 merged[key] = merged[key] + data[key]
             for key in ("outcomes", "collection_errors", "source_reads"):
                 merged[key] = {**merged[key], **data[key]}
@@ -309,6 +309,28 @@ def _classify(reference: dict, wheel: dict) -> tuple[dict[str, str], list[str]]:
         else:
             result[nodeid] = "missing"
     extra = sorted(collected - set(reference["collected"]))
+    # A parameter that is a stand-in gives its node another id than the
+    # reference's (pytest names it by the stand-in's __name__). Within one
+    # test function, as many reference nodes as there are such wheel nodes
+    # are accounted for by them: those cases are stand-ins, so stub, and the
+    # wheel nodes are not extra. Anything left over stays missing or extra.
+    by_stand_in = set(wheel.get("parametrized_by_stand_in", ()))
+    renamed: dict[str, list[str]] = {}
+    for nodeid in extra:
+        if nodeid in by_stand_in:
+            renamed.setdefault(nodeid.split("[", 1)[0], []).append(nodeid)
+    missing_by_function: dict[str, list[str]] = {}
+    for nodeid, outcome in result.items():
+        if outcome == "missing" and "[" in nodeid:
+            missing_by_function.setdefault(nodeid.split("[", 1)[0], []).append(nodeid)
+    accounted: set[str] = set()
+    for function, missing in missing_by_function.items():
+        stand_ins = renamed.get(function, [])
+        if stand_ins and len(missing) == len(stand_ins):
+            for nodeid in missing:
+                result[nodeid] = "stub"
+            accounted.update(stand_ins)
+    extra = [nodeid for nodeid in extra if nodeid not in accounted]
     return result, extra
 
 
@@ -426,8 +448,12 @@ def main() -> int:
 
     # 3. wheel run -----------------------------------------------------------
     t0 = time.monotonic()
-    wheel = _pytest_all(wheel_py, wheel_env, root, "wheel", tests,
-                    {"site_packages": str(site), "pinned_root": str(root)})
+    # The suite runs from the pinned checkout, so a test that starts a child
+    # interpreter (`python -c "import protocore..."`) would import the pin's
+    # package from the working directory instead of the wheel's. Children of
+    # the wheel run do not put the working directory on sys.path.
+    wheel = _pytest_all(wheel_py, {**wheel_env, "PYTHONSAFEPATH": "1"}, root, "wheel", tests,
+                        {"site_packages": str(site), "pinned_root": str(root)})
     wheel_seconds = round(time.monotonic() - t0, 1)
     changed = tree_differences(root, sha)
 
