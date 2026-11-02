@@ -336,10 +336,28 @@ several are reachable from a test.
   pattern that raises `re.error` matching nothing, and anything else `re`
   raises (`RecursionError` on deep nesting, `OverflowError` on a repeat count
   past its limit, `ValueError` on a count with too many digits) raised out of
-  the predicate, as on the reference. The one difference is where `re` runs:
-  the binding calls it with a different number of Python frames on the stack
-  than the reference's turn has, so the nesting depth at which
-  `RecursionError` starts may differ by those frames.
+  the predicate, as on the reference. Where the wheel's answer still differs:
+
+  - `re` runs with a different number of Python frames on the stack than in
+    the reference's turn, so the nesting depth at which `RecursionError`
+    starts may differ by those frames;
+  - the matchers are converted to JSON values before they are read, and
+    three inputs the reference answers are refused there with an exception
+    out of the predicate: a matcher key that is not a `str` (`TypeError`;
+    the reference answers "could match", as for any field other than
+    `tool_name`), a `$regex` given as
+    `bytes` (`ValueError`; the reference answers "no match"), and a `$regex`
+    holding an unpaired surrogate (`ValueError`; the reference compiles and
+    matches it — see the surrogate entry below);
+  - the same conversion turns a `tuple`, `set` or `frozenset` into a list and
+    a float NaN into `null`, so `$nin` and `$exists` read a different value
+    than the reference does. `{"$nin": ("Read",)}` and the same with a set
+    answer "no match" for `Read` where the reference, which takes only a
+    `list` there, answers "could match"; `{"$exists": float("nan")}` answers
+    "no match" where the reference's `bool(nan)` is true. `{"$in": ("Read",)}`
+    errs the other way ("could match" where the reference answers "no
+    match"). Matchers loaded from JSON cannot carry these values; a host that
+    builds a `HookSpec` in Python can.
 
   A Rust host that uses `crates/protocore` without Python has no `re`.
   There `hook_matchers_could_match_tool` answers with `fancy_regex`, which is
