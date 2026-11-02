@@ -502,13 +502,24 @@ mod tests {{
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--catalog", type=Path, default=CATALOG)
-    parser.add_argument("--write", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--write", action="store_true")
+    mode.add_argument(
+        "--check", action="store_true",
+        help="fail when the crate's file is not what the catalog renders",
+    )
     args = parser.parse_args()
     catalog = json.loads(args.catalog.read_text())
     if catalog.get("field_count") != len(catalog["fields"]):
         print("catalog field_count mismatch", file=sys.stderr)
         return 1
     rust = emit_rust(catalog)
+    if args.check:
+        from _generated import check_generated
+
+        return check_generated(
+            RUST_OUT, rust, "python3 export/scripts/gen_runtime_constants.py --write"
+        )
     print(f"fields={catalog['field_count']} rust={len(rust)}")
     if args.write:
         RUST_OUT.parent.mkdir(parents=True, exist_ok=True)

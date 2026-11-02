@@ -4,7 +4,9 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 #
 # Local gate: formatting, clippy, the Rust tests, the runtime crate's
-# dependency boundary and the upstream test suite at the pinned commit.
+# dependency boundary, the upstream test suite at the pinned commit, every
+# generated file against its generator and the wheel's surface against the
+# upstream declarations.
 # Every step writes its full output to $GATE_LOG_DIR/<step>.log (default
 # target/gate) and the run ends with one block of results; the exit code is
 # non-zero when any enforced step failed.
@@ -107,6 +109,39 @@ else
     note "upstream tests" "FAIL (exit $upstream_rc)"
     failed=1
 fi
+
+# --- generated files and the exported surface ----------------------------
+# Run with the gate venv's interpreter: the stub and surface checks import the
+# wheel the upstream step installed there, and the character tables come from
+# the standard library of the Python the wheel is built for.
+gate_py=.venv-isolated/bin/python
+check() {
+    local name=$1
+    shift
+    if [ ! -x "$gate_py" ]; then
+        note "$name" "FAIL (no $gate_py; the upstream step creates it)"
+        failed=1
+        return
+    fi
+    run "$name" env -u VIRTUAL_ENV "$gate_py" "$@"
+    local rc=$?
+    local last
+    last=$(grep -v '^[[:space:]]*$' "$LOG_DIR/$name.log" | tail -n 1 | cut -c1-90)
+    if [ "$rc" -eq 0 ]; then
+        note "$name" "PASS ($last)"
+    else
+        note "$name" "FAIL (exit $rc, see $LOG_DIR/$name.log)"
+        failed=1
+    fi
+}
+check rc_catalog export/scripts/extract_rc_catalog.py --check
+check runtime_consts export/scripts/gen_runtime_constants.py --check
+check html_entities export/scripts/gen_html_entities.py --check
+check source_map export/scripts/gen_source_map.py --check
+check model_meta export/scripts/gen_model_meta.py --check
+check native_stubs export/scripts/gen_native_stubs.py --check
+check surface export/scripts/check_surface.py ''
+check source_shape export/scripts/check_source_shape.py
 
 echo "== gate =="
 echo "head             $(git rev-parse --short HEAD)$(git diff --quiet HEAD -- || echo ' (with uncommitted changes)')"

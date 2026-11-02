@@ -147,10 +147,16 @@ def main(argv: list[str]) -> int:
         "--src", type=Path, default=None,
         help="runtime_constants.py to read (default: the pinned upstream tree)",
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--write",
         action="store_true",
         help="Write export/generated/runtime_constants_catalog.json",
+    )
+    mode.add_argument(
+        "--check",
+        action="store_true",
+        help="fail when the committed catalog is not what the pin declares",
     )
     args = parser.parse_args(argv)
     src = (args.src or pinned_tree() / RC_MODULE).resolve()
@@ -159,8 +165,12 @@ def main(argv: list[str]) -> int:
         return 2
     catalog = extract(src)
     text = json.dumps(catalog, indent=2, ensure_ascii=False) + "\n"
+    dest = REPO_ROOT / "export" / "generated" / "runtime_constants_catalog.json"
+    if args.check:
+        from _generated import check_generated
+
+        return check_generated(dest, text, "python3 export/scripts/extract_rc_catalog.py --write")
     if args.write:
-        dest = REPO_ROOT / "export" / "generated" / "runtime_constants_catalog.json"
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(text, encoding="utf-8")
         print(f"wrote {dest} ({catalog['field_count']} fields)", file=sys.stderr)

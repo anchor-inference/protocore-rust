@@ -162,10 +162,16 @@ def main(argv: list[str]) -> int:
         help="Upstream tree to read (default: the pinned commit, exported from "
         "the checkout named in export/UPSTREAM); a checkout must be at the pin",
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--write",
         action="store_true",
         help="Write export/SOURCE_MAP.toml (default: print)",
+    )
+    mode.add_argument(
+        "--check",
+        action="store_true",
+        help="fail when export/SOURCE_MAP.toml is not what the pin renders",
     )
     args = parser.parse_args(argv)
     upstream = (args.upstream or pinned_tree()).resolve()
@@ -173,8 +179,12 @@ def main(argv: list[str]) -> int:
         print(f"error: no protocore/ under {upstream}", file=sys.stderr)
         return 2
     text = render(upstream)
+    dest = REPO_ROOT / "export" / "SOURCE_MAP.toml"
+    if args.check:
+        from _generated import check_generated
+
+        return check_generated(dest, text, "python3 export/scripts/gen_source_map.py --write")
     if args.write:
-        dest = REPO_ROOT / "export" / "SOURCE_MAP.toml"
         dest.write_text(text, encoding="utf-8")
         print(f"wrote {dest} ({text.count('[[files]]')} files)", file=sys.stderr)
     else:
