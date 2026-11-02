@@ -14,11 +14,10 @@
 #   scripts/gate.sh                  # everything, building the wheel
 #   GATE_SKIP_BUILD=1 scripts/gate.sh  # reuse the installed extension, if it
 #                                      # was built from this tree as it is now
-#   GATE_FMT=strict scripts/gate.sh  # fail on any rustfmt difference
+#   GATE_FMT=report scripts/gate.sh  # report rustfmt differences, do not fail
 #
-# Formatting is reported, not enforced, by default: the tree has never been
-# run through rustfmt, and reformatting it wholesale would bury every replayed
-# upstream hunk under layout changes.
+# Formatting is enforced: the whole tree is laid out by rustfmt, so any
+# difference is a change that skipped it.
 set -u
 
 cd "$(dirname "$0")/.."
@@ -67,7 +66,7 @@ fmt_rc=$?
 fmt_files=$(grep '^Diff in ' "$LOG_DIR/fmt.log" | sed -E 's/^Diff in (.*):[0-9]+:$/\1/' | sort -u | wc -l)
 if [ "$fmt_rc" -eq 0 ]; then
     note "fmt" "PASS"
-elif [ "${GATE_FMT:-report}" = "strict" ]; then
+elif [ "${GATE_FMT:-strict}" = "strict" ]; then
     note "fmt" "FAIL ($fmt_files files differ)"
     failed=1
 else
