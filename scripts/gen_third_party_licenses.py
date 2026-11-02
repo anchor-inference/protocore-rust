@@ -20,6 +20,17 @@ files are read from the local registry sources. A crate that ships no
 license file is listed with the text of the license its expression offers,
 from the copy kept in this script, under the crate's authors.
 
+The extension module is a Rust ``cdylib``, so the part of the Rust standard
+library it uses is linked into it as well, with the crates.io crates the
+standard library depends on (gimli, addr2line, miniz_oxide, ...). Cargo.lock
+does not name them; ``RUST_STD`` below does, for the toolchain pinned in
+rust-toolchain.toml, from ``library/Cargo.lock`` of that release, and their
+license files are kept beside this script in ``third_party/``. When the
+toolchain's sysroot is installed, the list is checked against it: every
+standard-library crate built for the target that a program links must be
+listed, at the version its debug paths name. A toolchain other than the one
+the list was written for is refused until the list is redone.
+
     scripts/gen_third_party_licenses.py --write   # regenerate
     scripts/gen_third_party_licenses.py --check   # fail if the file is stale
 """
@@ -35,6 +46,52 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = REPO_ROOT / "THIRD_PARTY_LICENSES"
+
+# The standard library linked into the extension, for this toolchain only.
+RUST_TOOLCHAIN = "1.98.0"
+RUST_STD_FILES = Path(__file__).resolve().parent / "third_party" / f"rust-std-{RUST_TOOLCHAIN}"
+RUST_PROJECT = "rust"  # the Rust project's own license files, in RUST_STD_FILES
+RUST_LICENSE = "MIT OR Apache-2.0"
+# (crate, version, license expression, directory of its license files under
+# RUST_STD_FILES). The crates of the Rust project itself carry its files.
+RUST_STD: list[tuple[str, str, str, str]] = [
+    ("addr2line", "0.25.1", "Apache-2.0 OR MIT", "addr2line-0.25.1"),
+    ("adler2", "2.0.1", "0BSD OR MIT OR Apache-2.0", "adler2-2.0.1"),
+    ("alloc", RUST_TOOLCHAIN, RUST_LICENSE, RUST_PROJECT),
+    ("cfg-if", "1.0.4", "MIT OR Apache-2.0", "cfg-if-1.0.4"),
+    (
+        "compiler_builtins",
+        "0.1.160",
+        "MIT AND Apache-2.0 WITH LLVM-exception AND (MIT OR Apache-2.0)",
+        RUST_PROJECT,
+    ),
+    ("core", RUST_TOOLCHAIN, RUST_LICENSE, RUST_PROJECT),
+    ("gimli", "0.32.3", "MIT OR Apache-2.0", "gimli-0.32.3"),
+    ("hashbrown", "0.17.1", "MIT OR Apache-2.0", "hashbrown-0.17.1"),
+    ("libc", "0.2.185", "MIT OR Apache-2.0", "libc-0.2.185"),
+    ("memchr", "2.7.6", "Unlicense OR MIT", "memchr-2.7.6"),
+    ("miniz_oxide", "0.8.9", "MIT OR Zlib OR Apache-2.0", "miniz_oxide-0.8.9"),
+    ("object", "0.37.3", "Apache-2.0 OR MIT", "object-0.37.3"),
+    ("panic_abort", RUST_TOOLCHAIN, RUST_LICENSE, RUST_PROJECT),
+    ("panic_unwind", RUST_TOOLCHAIN, RUST_LICENSE, RUST_PROJECT),
+    ("rustc-demangle", "0.1.27", "MIT/Apache-2.0", "rustc-demangle-0.1.27"),
+    ("rustc-std-workspace-alloc", "1.99.0", RUST_LICENSE, RUST_PROJECT),
+    ("rustc-std-workspace-core", "1.99.0", RUST_LICENSE, RUST_PROJECT),
+    ("std", RUST_TOOLCHAIN, RUST_LICENSE, RUST_PROJECT),
+    ("std_detect", "0.1.5", RUST_LICENSE, RUST_PROJECT),
+    ("unwind", RUST_TOOLCHAIN, RUST_LICENSE, RUST_PROJECT),
+]
+# Standard-library crates the sysroot builds that a program does not link:
+# the test harness, procedural-macro support, the profiler runtime.
+RUST_SYSROOT_NOT_LINKED = {
+    "getopts",
+    "proc_macro",
+    "profiler_builtins",
+    "rustc_literal_escaper",
+    "rustc_std_workspace_std",
+    "sysroot",
+    "test",
+}
 ROOT_PACKAGE = "protocore-py"
 LICENSE_FILE = re.compile(r"^(LICEN[CS]E|COPYING|NOTICE|UNLICENSE|COPYRIGHT)", re.IGNORECASE)
 
@@ -131,7 +188,71 @@ def _fallback(package: dict) -> tuple[str, str]:
     )
 
 
+def _rust_std_files(directory: str, license: str) -> list[tuple[str, str]]:
+    """(file name, text) of a standard-library crate's license files."""
+    root = RUST_STD_FILES / directory
+    names = sorted(path.name for path in root.iterdir() if path.is_file())
+    if directory == RUST_PROJECT and "LLVM-exception" not in license:
+        names = [name for name in names if name != "LLVM-exception.txt"]
+    files = []
+    for name in names:
+        text = (root / name).read_text(encoding="utf-8").replace("\r\n", "\n")
+        files.append((name, text.rstrip() + "\n"))
+    if not files:
+        raise SystemExit(f"no license files in {root}")
+    return files
+
+
+def _check_rust_std() -> None:
+    """Refuse a toolchain the list was not written for, or a sysroot it misses."""
+    pinned = re.search(
+        r'^channel\s*=\s*"([^"]+)"',
+        (REPO_ROOT / "rust-toolchain.toml").read_text(encoding="utf-8"),
+        re.MULTILINE,
+    )
+    if not pinned or pinned.group(1) != RUST_TOOLCHAIN:
+        raise SystemExit(
+            f"rust-toolchain.toml pins {pinned.group(1) if pinned else 'no channel'}, "
+            f"the standard-library list is for {RUST_TOOLCHAIN}: redo RUST_STD from "
+            "that release's library/Cargo.lock and its crates' license files"
+        )
+    try:
+        sysroot = subprocess.check_output(
+            ["rustc", "--print", "sysroot"], cwd=REPO_ROOT, text=True
+        ).strip()
+        host = subprocess.check_output(
+            ["rustc", "--print", "host-tuple"], cwd=REPO_ROOT, text=True
+        ).strip()
+    except (OSError, subprocess.CalledProcessError):
+        return  # no toolchain to compare with; the list stands as written
+    libdir = Path(sysroot) / "lib" / "rustlib" / host / "lib"
+    rlibs = sorted(libdir.glob("lib*.rlib"))
+    if not rlibs:
+        return
+    listed = {name.replace("-", "_"): version for name, version, _, _ in RUST_STD}
+    built = {path.name[3:].rsplit("-", 1)[0] for path in rlibs}
+    missing = sorted(built - set(listed) - RUST_SYSROOT_NOT_LINKED)
+    gone = sorted(set(listed) - built)
+    if missing or gone:
+        raise SystemExit(
+            f"the standard library in {libdir} does not match RUST_STD: "
+            f"not listed {missing}, listed but not built {gone}"
+        )
+    # A debug path names the crate's source directory, `/rust/deps/name-1.2.3`,
+    # and the bytes after it may run straight on into a hash.
+    deps = re.compile(rb"/rust/deps/([A-Za-z0-9_-]+?)-(\d[0-9A-Za-z.]*)")
+    for path in rlibs:
+        for name, version in set(deps.findall(path.read_bytes())):
+            key = name.decode().replace("-", "_")
+            if key in listed and not version.decode().startswith(listed[key]):
+                raise SystemExit(
+                    f"{path.name} was built from {name.decode()} {version.decode()}, "
+                    f"RUST_STD lists {listed[key]}"
+                )
+
+
 def render() -> str:
+    _check_rust_std()
     packages = _linked_packages(_metadata())
     out: list[str] = [
         "Third-party software linked into the protocore-rust extension module",
@@ -145,7 +266,8 @@ def render() -> str:
         "",
         "Generated by scripts/gen_third_party_licenses.py from Cargo.lock",
         "(every target platform; procedural macros and build-only crates are",
-        "not linked and not listed).",
+        "not linked and not listed). The Rust standard library, which is",
+        "linked too, follows the crates.",
         "",
     ]
     width = max(len(f"{p['name']} {p['version']}") for p in packages)
@@ -170,6 +292,43 @@ def render() -> str:
                 continue
             printed[digest] = f"{name} of {label}"
             out.append(f"{name}:")
+            out.append("")
+            out.append(text.rstrip("\n"))
+
+    out += [
+        "",
+        "",
+        "Rust standard library",
+        "=" * 70,
+        "",
+        f"The extension module is built with Rust {RUST_TOOLCHAIN} and links, statically,",
+        "the part of the Rust standard library it uses and the crates the",
+        "standard library depends on, as that release builds them for the",
+        f"target (library/Cargo.lock of Rust {RUST_TOOLCHAIN}). The crates of the Rust",
+        "project are Copyright (c) The Rust Project Contributors",
+        "(https://github.com/rust-lang/rust, COPYRIGHT); compiler_builtins",
+        "includes code from LLVM's compiler-rt, under Apache-2.0 WITH",
+        "LLVM-exception.",
+        "",
+    ]
+    width = max(len(f"{name} {version}") for name, version, _, _ in RUST_STD)
+    for name, version, license, _ in RUST_STD:
+        out.append(f"  {f'{name} {version}':<{width}}  {license}")
+    out.append("")
+    for name, version, license, directory in RUST_STD:
+        label = f"{name} {version}"
+        out += ["", "-" * 70, label, "-" * 70]
+        out.append(f"License: {license}")
+        if directory == RUST_PROJECT:
+            out.append("Repository: https://github.com/rust-lang/rust")
+        for file_name, text in _rust_std_files(directory, license):
+            digest = hashlib.sha256(text.encode()).hexdigest()
+            out.append("")
+            if digest in printed:
+                out.append(f"{file_name}: the same text as {printed[digest]} above.")
+                continue
+            printed[digest] = f"{file_name} of {label}"
+            out.append(f"{file_name}:")
             out.append("")
             out.append(text.rstrip("\n"))
     return "\n".join(out) + "\n"
