@@ -2,7 +2,7 @@
 # This Source Code Form is subject to the terms of the Mozilla Public
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
-"""Build the native wheel and run community tests without community on sys.path."""
+"""Build the native wheel and run upstream tests without upstream on sys.path."""
 from __future__ import annotations
 
 import argparse
@@ -13,19 +13,21 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-COMMUNITY = REPO_ROOT.parent / "protocore-community"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _upstream import upstream_checkout  # noqa: E402
+UPSTREAM_ROOT = upstream_checkout()
 EXCEPTIONS = REPO_ROOT / "export" / "source_shape_exceptions.toml"
 
 
-def _refuse_community_on_path(env: dict[str, str]) -> None:
+def _refuse_upstream_on_path(env: dict[str, str]) -> None:
     pythonpath = env.get("PYTHONPATH", "")
     parts = [Path(p).resolve() for p in pythonpath.split(os.pathsep) if p]
-    community_pkg = (COMMUNITY / "protocore").resolve()
-    community_root = COMMUNITY.resolve()
+    upstream_pkg = (UPSTREAM_ROOT / "protocore").resolve()
+    upstream_root = UPSTREAM_ROOT.resolve()
     for part in parts:
-        if part == community_pkg or part == community_root:
+        if part == upstream_pkg or part == upstream_root:
             raise SystemExit(
-                f"refusing to put community protocore on sys.path: {part}"
+                f"refusing to put upstream protocore on sys.path: {part}"
             )
 
 
@@ -39,7 +41,7 @@ def _conftests_for(tests: list[str]) -> list[Path]:
             candidate = directory / "conftest.py"
             if candidate.exists() and candidate not in found:
                 found.append(candidate)
-            if directory == COMMUNITY or directory == directory.parent:
+            if directory == UPSTREAM_ROOT or directory == directory.parent:
                 break
             directory = directory.parent
     return found
@@ -209,15 +211,15 @@ def _named_source_shape_exceptions() -> list[tuple[str, str, str]]:
     declared = tomllib.loads(EXCEPTIONS.read_text(encoding="utf-8"))
     out: list[tuple[str, str, str]] = []
     for entry in declared.get("exceptions", []):
-        community_test = entry.get("community_test", "")
+        upstream_test = entry.get("upstream_test", "")
         substitute = entry.get("native_substitute", "")
         named = entry.get("tests")
         if named:
             for name in named:
-                out.append((community_test, name, substitute))
+                out.append((upstream_test, name, substitute))
         else:
-            for name in _test_names(COMMUNITY / community_test):
-                out.append((community_test, name, substitute))
+            for name in _test_names(UPSTREAM_ROOT / upstream_test):
+                out.append((upstream_test, name, substitute))
     return out
 
 
@@ -239,7 +241,7 @@ def _test_names(path: Path) -> list[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("tests", nargs="+", help="community test files or dirs")
+    parser.add_argument("tests", nargs="+", help="upstream test files or dirs")
     parser.add_argument("--venv", type=Path, default=REPO_ROOT / ".venv-isolated")
     parser.add_argument("--skip-build", action="store_true")
     args = parser.parse_args()
@@ -259,18 +261,18 @@ def main() -> int:
 
     env = os.environ.copy()
     env.pop("PYTHONPATH", None)
-    _refuse_community_on_path(env)
+    _refuse_upstream_on_path(env)
 
     tests: list[str] = []
     for item in args.tests:
         path = Path(item)
         if not path.is_absolute():
-            path = (COMMUNITY / item).resolve()
+            path = (UPSTREAM_ROOT / item).resolve()
         tests.append(str(path))
         if "protocore" in path.parts and path.parts[path.parts.index("protocore") : path.parts.index("protocore") + 1] == ("protocore",) and "tests" not in path.parts:
-            raise SystemExit(f"refusing community package path {path}")
+            raise SystemExit(f"refusing upstream package path {path}")
 
-    # A community conftest may import runtime the wheel has not exported yet.
+    # An upstream conftest may import runtime the wheel has not exported yet.
     # pytest cannot skip one conftest, so the choice is to fail the whole run
     # or to run without any of them. Running without them is the useful
     # answer while the export is partial, but it costs every conftest fixture,
@@ -314,8 +316,8 @@ def main() -> int:
     # in the exceptions file with the substitute that asserts the same property
     # here, and both are printed so a reader can go and check.
     selected = {str(Path(item).resolve()) for item in tests}
-    for community_test, name, substitute in _named_source_shape_exceptions():
-        target = (COMMUNITY / community_test).resolve()
+    for upstream_test, name, substitute in _named_source_shape_exceptions():
+        target = (UPSTREAM_ROOT / upstream_test).resolve()
         if not any(
             str(target) == item or str(target).startswith(item.rstrip("/") + "/")
             for item in selected
@@ -323,10 +325,10 @@ def main() -> int:
             continue
         print(
             f"deselected (reads source shape; answered by {substitute}): "
-            f"{community_test}::{name}",
+            f"{upstream_test}::{name}",
             flush=True,
         )
-        deselected.append((community_test, name))
+        deselected.append((upstream_test, name))
 
     cmd = [
         str(py),
@@ -336,7 +338,7 @@ def main() -> int:
         "--import-mode=importlib",
         f"--rootdir={REPO_ROOT}",
         *(["--noconftest"] if blocked else []),
-        # Selected by name rather than by node id: the community tree sits
+        # Selected by name rather than by node id: the upstream tree sits
         # outside this repository's rootdir, so a node id built from a path is
         # not the one pytest reports and --deselect would silently match
         # nothing.

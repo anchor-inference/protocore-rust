@@ -4,7 +4,7 @@
 
 //! Pure-Rust Protocore runtime.
 //!
-//! This crate is the native translation of `protocore-community`. A turn
+//! This crate is the native translation of the upstream core (`anchor-inference/protocore`). A turn
 //! runs here without the Python interpreter: no GIL, no CPython GC, no
 //! Pydantic, no asyncio. That is a feature of the crate, not a property of
 //! the bindings.
@@ -29,7 +29,7 @@ pub mod tools;
 /// package reads the same string here, whichever of the two it installed.
 pub const VERSION: &str = "2.0.0-alpha.1";
 
-/// Pinned `protocore-community` commit this crate is translating.
+/// Pinned upstream core commit (`anchor-inference/protocore`) this crate is translating.
 pub const UPSTREAM_COMMIT: &str = "c326b1a7ad6eab880a37e98d4d48a8ba9fba52d4";
 
 #[cfg(test)]

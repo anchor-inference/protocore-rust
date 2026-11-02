@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Pure-core type system. Serde structs isomorphic to community Pydantic models.
+//! Pure-core type system. Serde structs isomorphic to upstream Pydantic models.
 
 use indexmap::IndexMap;
 use std::collections::HashMap;

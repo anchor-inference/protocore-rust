@@ -344,7 +344,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn memory_kinds_match_community() {
+    fn memory_kinds_match_upstream() {
         assert_eq!(
             MEMORY_KINDS,
             [

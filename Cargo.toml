@@ -8,7 +8,7 @@ edition = "2024"
 rust-version = "1.98"
 license = "MPL-2.0"
 authors = ["Aleksandr Tikhonov"]
-description = "Protocol-first pure core for LLM agent orchestration (Rust translation of protocore-community)"
+description = "Protocol-first pure core for LLM agent orchestration (Rust translation of the protocore core, github.com/anchor-inference/protocore)"
 publish = false
 
 [workspace.dependencies]

@@ -51,7 +51,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn caps_match_community_invariants() {
+    fn caps_match_upstream_invariants() {
         assert_eq!(MAX_TOOL_CALL_ARGUMENT_BYTES, 128 * 1024);
         assert_eq!(MAX_ENVELOPE_PAYLOAD_CHARS, 25_000);
         assert_eq!(MAX_DELEGATE_TASK_CHARS, 12_000);

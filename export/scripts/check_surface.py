@@ -46,7 +46,9 @@ from enum import StrEnum
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_UPSTREAM = REPO_ROOT.parent / "protocore-community"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _upstream import upstream_checkout  # noqa: E402
+DEFAULT_UPSTREAM = upstream_checkout()
 
 BUILTIN_NAMES = set(dir(builtins))
 

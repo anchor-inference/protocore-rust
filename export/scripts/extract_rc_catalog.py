@@ -2,10 +2,10 @@
 # This Source Code Form is subject to the terms of the Mozilla Public
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
-"""Extract RuntimeConstants fields from community into a JSON catalog.
+"""Extract RuntimeConstants fields from upstream into a JSON catalog.
 
 The catalog is the single input for generating the Rust struct, the PyO3
-getters, and the Python constructor kwargs. Community edits that add, rename,
+getters, and the Python constructor kwargs. Upstream edits that add, rename,
 or retune a field are replayed by re-running this script and regenerating —
 not by hand-editing 524 struct fields.
 """
@@ -18,13 +18,9 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_SRC = (
-    REPO_ROOT.parent
-    / "protocore-community"
-    / "protocore"
-    / "contracts"
-    / "runtime_constants.py"
-)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _upstream import upstream_checkout  # noqa: E402
+DEFAULT_SRC = upstream_checkout() / "protocore" / "contracts" / "runtime_constants.py"
 
 
 def _const(node: ast.AST | None) -> object:

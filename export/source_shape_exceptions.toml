@@ -12,14 +12,14 @@
 # `tests` names individual test functions; omit it to name the whole file.
 
 [[exceptions]]
-community_test = "tests/test_core_import_boundary.py"
-reason = """AST-walks the community package tree. A native crate cannot satisfy an
+upstream_test = "tests/test_core_import_boundary.py"
+reason = """AST-walks the upstream package tree. A native crate cannot satisfy an
 import-graph lint of a different repository, and running it here only re-checks
 that repository."""
 native_substitute = "crates/protocore/src/lib.rs::runtime_crate_does_not_depend_on_bindings"
 
 [[exceptions]]
-community_test = "tests/unit/runtime/test_rearm_state_inventory.py"
+upstream_test = "tests/unit/runtime/test_rearm_state_inventory.py"
 tests = [
     "test_every_constructor_attribute_is_classified",
     "test_every_attached_attribute_is_classified",
@@ -35,7 +35,7 @@ from the tables the constructor actually builds from."""
 native_substitute = "export/scripts/check_source_shape.py::check_rearm_inventory + ::check_rearm_resets_and_preserves"
 
 [[exceptions]]
-community_test = "tests/unit/runtime/test_query_parallel_subagents.py"
+upstream_test = "tests/unit/runtime/test_query_parallel_subagents.py"
 tests = ["test_delegation_slot_release_is_centralized_in_dispatch_tool"]
 reason = """Reads the dispatch step's body for the release and the reacquire, and
 the module for the name of a per-call-site wrapper that was removed. A native
@@ -45,7 +45,7 @@ repository's own source instead."""
 native_substitute = "export/scripts/check_source_shape.py::check_delegation_choke_point"
 
 [[exceptions]]
-community_test = "tests/unit/runtime/test_history_run_boundary.py"
+upstream_test = "tests/unit/runtime/test_history_run_boundary.py"
 tests = [
     "test_the_real_sweeps_clear_their_floors",
     "test_every_direct_history_reader_is_declared",
@@ -54,7 +54,7 @@ tests = [
     "test_every_run_scoped_claim_names_a_test_that_pins_it",
     "test_every_pinning_test_still_pins_what_it_claims",
 ]
-reason = """These six sweep the community package's own text for readers of the
+reason = """These six sweep the upstream package's own text for readers of the
 seeded-turn key; the rest of the file exercises the guard against synthetic
 source and is collected as usual. The property — a run tells its own turns from
 a previous run's by that key — is asserted against the exported readers

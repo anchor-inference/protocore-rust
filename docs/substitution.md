@@ -2,11 +2,11 @@
 
 A host that today does `from protocore.runtime.query_engine import QueryEngine`
 must be able to install this project’s wheel instead of
-`protocore-community` and keep that line. This file is the ABI the wheel
+the upstream core (`anchor-inference/protocore`) and keep that line. This file is the ABI the wheel
 owes Python. The translation mechanics live in [`export.md`](export.md).
 
 “Seamless” is not a marketing word here. It is a finite list of
-observable commitments, checked by running the community test suite
+observable commitments, checked by running the upstream test suite
 against the wheel.
 
 The turn behind those imports is GIL-free when collaborators are the
@@ -18,7 +18,7 @@ guarantee. See [`native.md`](native.md).
 
 ## 1. Install and import
 
-| | community | this project |
+| | upstream | this project |
 |---|---|---|
 | Distribution name | `protocore` | `protocore-rust` |
 | Import name | `protocore` | `protocore` |
@@ -32,7 +32,7 @@ both.
 
 The extension module is `protocore._native` (maturin `cdylib`). Public
 imports do not mention `_native`. The facade under `python/protocore/`
-re-exports the community graph:
+re-exports the upstream graph:
 
 ```text
 from protocore import Message, RuntimeConstants, tool
@@ -69,12 +69,12 @@ QueryEngine(
 
 Default collaborators are the **native classes** this wheel exports
 (`InMemoryLLMProvider`, `InMemoryToolRegistry`, …). They satisfy the
-community method names (`queue_response`, `stream_with_tools`, …) so
+upstream method names (`queue_response`, `stream_with_tools`, …) so
 existing construction code keeps working, and the turn does not take
 the GIL.
 
 A host may still pass a plain Python object that duck-types the
-community Protocol. Missing methods fail at the call, as today. That
+upstream Protocol. Missing methods fail at the call, as today. That
 object is wrapped only in `protocore-py`; each method takes the GIL.
 That is the compatibility lane, not the README default.
 
@@ -105,7 +105,7 @@ Required to remain true:
   their signatures.
 - Host-attached attributes used in production (`engine._helpers`)
   survive a turn. Rearm classification (what is preserved vs reset)
-  matches community; the inventory is generated from the constructor,
+  matches upstream; the inventory is generated from the constructor,
   not maintained as a second handwritten list.
 
 ### 2.3 `query(engine)` calling convention
@@ -124,7 +124,7 @@ turn: same admission as `run()`, events go to the native
 `IEventStream` (projected public events and snapshots), nothing is
 yielded to Python. `query()` / `run()` stay the drop-in iterators and
 do not also emit live events onto the stream (the host forwards, as in
-community), so a test that iterates does not double-publish. A host
+upstream), so a test that iterates does not double-publish. A host
 that keeps `async for event in query(engine)` still works and still
 pays the GIL per event.
 
@@ -132,7 +132,7 @@ pays the GIL per event.
 
 `Message`, `TextBlock`, `ThinkingBlock`, `ToolCall`, `ToolResult`,
 `ToolDefinition`, `RuntimeConstants`, `TurnEvent`, `LLMRequest`, and the
-rest of the community type system must be constructible with the same
+rest of the upstream type system must be constructible with the same
 keyword arguments. Frozen / `extra="forbid"` behaviour is preserved.
 
 Hosts and tests call Pydantic methods. Every native model implements all
@@ -175,7 +175,7 @@ types) must use the type itself.
 `ILLMProvider` and the other `I*` names still import from
 `protocore.contracts`. For typing they remain `typing.Protocol` (Python
 stubs / shim modules). At runtime they need not be the objects the host
-subclasses — community hosts already duck-type.
+subclasses — upstream hosts already duck-type.
 
 `@tool` remains a Python decorator. It keeps using `inspect` and
 Pydantic `TypeAdapter` on the host’s coroutine. The `Tool` ABC it
@@ -184,11 +184,11 @@ produces is acceptable to the native registry.
 ### 2.6 Snapshot JSON
 
 `snapshot()` returns a `dict` whose keys and value shapes match
-community at the pinned revision (`history` is a list of
+upstream at the pinned revision (`history` is a list of
 `Message.model_dump(mode="json")`, `state` is the loop-state value,
 latches, usage, compaction, verification, deadline clock, …).
 
-A snapshot produced by community `c326b1a` must resume on the native
+A snapshot produced by upstream `c326b1a` must resume on the native
 engine, and the reverse. This is the cross-process story the core
 already advertises; substituting the implementation must not introduce a
 second snapshot dialect.
@@ -227,7 +227,7 @@ Rules for that lane, so it does not deadlock:
 - Convert errors by **type name and constructor kwargs** so
   `except LLMRateLimitError` still distinguishes rate-limit from
   timeout from context-window.
-- `count_tokens` is sync in community. Call it as sync, under the GIL.
+- `count_tokens` is sync in upstream. Call it as sync, under the GIL.
 - Do not batch provider events unless a stream-segmentation test proves
   identity.
 
@@ -267,7 +267,7 @@ pass:
 
 ## 5. mypy and `py.typed`
 
-Community is `py.typed` and mypy-strict for the package. The facade
+Upstream is `py.typed` and mypy-strict for the package. The facade
 ships `py.typed`, and beside every extension module a stub written from
 the declaration the reference makes for the same name: the same bases,
 the same fields, the same signatures, the same defaults.
@@ -478,20 +478,20 @@ several are reachable from a test.
 
 The wheel is a drop-in when:
 
-1. The isolated community pytest run (behavioural tests) is green at
+1. The isolated upstream pytest run (behavioural tests) is green at
    the current `export/UPSTREAM` pin.
 2. The named source-shape exceptions are listed, each with a native
    replacement check.
 3. The README example (`InMemoryLLMProvider` + `query(engine)`) runs
    unchanged **on the native lane** (the in-memory provider is a native
    class, not a Python `stream_with_tools`).
-4. A community-produced snapshot of a short in-memory run resumes on
+4. An upstream-produced snapshot of a short in-memory run resumes on
    the native engine and reproduces the next turn’s `LLMRequest`
    messages.
 
 All four hold at the `c326b1a` pin:
 
-1. `export/scripts/run_community_tests.py tests` — 2,960 passed, 16
+1. `export/scripts/run_upstream_tests.py tests` — 2,960 passed, 16
    deselected, nothing failed and nothing errored.
 2. `export/source_shape_exceptions.toml` names all sixteen, and
    `export/scripts/check_source_shape.py` answers four of them while the

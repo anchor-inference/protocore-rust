@@ -15,16 +15,16 @@ substitution contract.
 
 ## Why two languages
 
-`protocore-community` stays the behavioural source of truth. This tree
+The upstream core (`anchor-inference/protocore`) stays the behavioural source of truth. This tree
 is a translation that:
 
 1. Runs a turn **without CPython**: no GIL, no GC pauses, no Pydantic,
    no asyncio inside the loop ([`docs/native.md`](docs/native.md)).
-2. Installs, via PyO3, *in place of* the community wheel: `import
+2. Installs, via PyO3, *in place of* the upstream wheel: `import
    protocore` stays, in-memory adapters are native classes with the
    same API. A plain Python `ILLMProvider` is a compatibility lane that
    voids the GIL-free guarantee for those calls.
-3. Replays later community commits from a file map, not from memory.
+3. Replays later upstream commits from a file map, not from memory.
 
 How export works, and why the map matters more than a transpiler:
 [`docs/export.md`](docs/export.md). What the wheel owes a Python host:
@@ -34,7 +34,7 @@ How export works, and why the map matters more than a transpiler:
 
 | | |
 |---|---|
-| Upstream pin | `c326b1a` (`protocore-community`, `2.0.0a3`) |
+| Upstream pin | `c326b1a` (`anchor-inference/protocore`, `2.0.0a3`) |
 | Rust | 1.98.0, edition 2024 (`rust-toolchain.toml`) |
 | Mapped files | 116 |
 | RuntimeConstants fields | 524 (catalog already extracted) |
@@ -48,7 +48,7 @@ How export works, and why the map matters more than a transpiler:
 crates/protocore/       pure library, no PyO3
 crates/protocore-py/    cdylib `protocore._native`
 python/protocore/       import facade (same package name)
-export/SOURCE_MAP.toml  community → native correspondence
+export/SOURCE_MAP.toml  upstream → native correspondence
 export/UPSTREAM         pinned SHA
 ```
 
@@ -67,7 +67,7 @@ from protocore.runtime.query import query
 ```
 
 `InMemoryLLMProvider` and the other in-memory adapters are native
-classes with the community API (`queue_response`, …). The turn stays
+classes with the upstream API (`queue_response`, …). The turn stays
 GIL-free. A Python host that must not pay the GIL per event calls
 `await engine.drive()` (events go to the native `IEventStream`);
 `async for` over `query()` remains the drop-in and takes the GIL at

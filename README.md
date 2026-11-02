@@ -13,16 +13,16 @@
 
 ## Зачем два языка
 
-Python-community остаётся каноном поведения. Этот репозиторий —
+Python-ядро [`anchor-inference/protocore`](https://github.com/anchor-inference/protocore) остаётся каноном поведения. Этот репозиторий —
 перевод, который:
 
 1. Ведёт ход **без CPython**: нет GIL, нет GC-пауз, нет Pydantic,
    нет asyncio внутри цикла ([`docs/native.md`](docs/native.md)).
-2. Через PyO3 ставится *вместо* community-колеса: `import protocore`
+2. Через PyO3 ставится *вместо* колеса upstream-ядра: `import protocore`
    остаётся, in-memory адаптеры — нативные классы с тем же API.
    Произвольный Python-`ILLMProvider` — отдельная compatibility-полоса,
    она снимает гарантию «без GIL» на свои вызовы.
-3. Умеет переносить последующие коммиты community по карте файлов,
+3. Умеет переносить последующие коммиты upstream-ядра по карте файлов,
    а не «на глаз».
 
 Как устроен экспорт и почему карта важнее транспайлера —
@@ -33,7 +33,7 @@ Python-community остаётся каноном поведения. Этот р
 
 | | |
 |---|---|
-| Upstream pin | `c326b1a` (`protocore-community`, `2.0.0a3`) |
+| Upstream pin | `c326b1a` (`anchor-inference/protocore`, `2.0.0a3`) |
 | Rust | 1.98.0, edition 2024 (`rust-toolchain.toml`) |
 | Файлов в карте | 116 |
 | Полей RuntimeConstants | 524 (каталог уже извлечён) |
@@ -47,7 +47,7 @@ Python-community остаётся каноном поведения. Этот р
 crates/protocore/       чистая библиотека, без PyO3
 crates/protocore-py/    cdylib `protocore._native`
 python/protocore/       фасад импортов (то же имя пакета)
-export/SOURCE_MAP.toml  соответствие community → native
+export/SOURCE_MAP.toml  соответствие upstream → native
 export/UPSTREAM         закреплённый SHA
 ```
 
@@ -66,7 +66,7 @@ from protocore.runtime.query import query
 ```
 
 `InMemoryLLMProvider` и остальные in-memory адаптеры — нативные классы
-с community-API (`queue_response`, …). Ход остаётся без GIL. Чтобы
+с API upstream-ядра (`queue_response`, …). Ход остаётся без GIL. Чтобы
 Python-хост не платил GIL на каждом событии, вызывайте
 `await engine.drive()` (события уходят в native `IEventStream`);
 `async for` по `query()` остаётся drop-in и берёт GIL на yield.

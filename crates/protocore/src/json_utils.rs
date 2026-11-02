@@ -125,7 +125,7 @@ pub fn strip_thinking(text: &str) -> String {
     strip_thinking_process_prefix(&text)
 }
 
-/// Backward-compat alias matching the community name.
+/// Backward-compat alias matching the upstream name.
 pub fn strip_thinking_tokens(text: &str) -> String {
     strip_thinking(text)
 }
@@ -503,9 +503,9 @@ impl PartialJSONParser {
             return (None, false);
         }
         if let Err(_) = reject_deep_nesting(prepared, self.max_depth) {
-            // Community raises JSONNestingDepthExceeded; callers of parse()
+            // Upstream raises JSONNestingDepthExceeded; callers of parse()
             // that don't catch it will see the error. parse() used from
-            // structured_json_strings swallows via Option. Match community
+            // structured_json_strings swallows via Option. Match upstream
             // parse_with_flag which calls _reject_deep_nesting (raises).
             // For native Option API we treat it as unparseable here and
             // expose try_parse_with_flag for raising.

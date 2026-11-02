@@ -157,7 +157,7 @@ class EnvelopeKind(StrEnum):
     error = "error"
 
 
-# Remaining metadata keys match the community wire values.
+# Remaining metadata keys match the upstream wire values.
 TERMINAL_TOOL_METADATA_KEY = "protocore.terminal_tool"
 TERMINAL_TOOL_STATUS_COMPLETED = "completed"
 TERMINAL_TOOL_STATUS_METADATA_KEY = "protocore.terminal_status"

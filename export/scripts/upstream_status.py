@@ -2,9 +2,9 @@
 # This Source Code Form is subject to the terms of the Mozilla Public
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
-"""Show community commits not yet absorbed into this checkout's pin.
+"""Show upstream commits not yet absorbed into this checkout's pin.
 
-Prints the pin, HEAD of the sibling community checkout, and `git log`
+Prints the pin, HEAD of the sibling upstream checkout, and `git log`
 between them. Classify each commit by the SOURCE_MAP kinds of the files
 it touches so a replay knows whether it is a catalog regeneration, a
 Python-shim copy, or a native translation.
@@ -17,18 +17,10 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-UPSTREAM_FILE = REPO_ROOT / "export" / "UPSTREAM"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _upstream import pin as read_pin, upstream_checkout  # noqa: E402
 SOURCE_MAP = REPO_ROOT / "export" / "SOURCE_MAP.toml"
-DEFAULT_COMMUNITY = REPO_ROOT.parent / "protocore-community"
-
-
-def read_pin() -> str:
-    text = UPSTREAM_FILE.read_text(encoding="utf-8")
-    for line in text.splitlines():
-        line = line.strip()
-        if line.startswith("commit="):
-            return line.split("=", 1)[1].strip()
-    raise SystemExit(f"no commit= in {UPSTREAM_FILE}")
+DEFAULT_UPSTREAM_ROOT = upstream_checkout()
 
 
 def load_kinds() -> dict[str, str]:
@@ -56,7 +48,7 @@ def classify(paths: list[str], kinds: dict[str, str]) -> set[str]:
             continue
         # docs / tests / repo meta are not in the native map
         if path.startswith("tests/"):
-            found.add("community-test")
+            found.add("upstream-test")
         elif path.startswith("docs/") or path.endswith(".md"):
             found.add("docs")
         else:
@@ -66,11 +58,11 @@ def classify(paths: list[str], kinds: dict[str, str]) -> set[str]:
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--community", type=Path, default=DEFAULT_COMMUNITY)
+    parser.add_argument("--upstream", type=Path, default=DEFAULT_UPSTREAM_ROOT)
     args = parser.parse_args(argv)
-    community = args.community.resolve()
+    upstream = args.upstream.resolve()
     pin = read_pin()
-    head = git(community, "rev-parse", "HEAD")
+    head = git(upstream, "rev-parse", "HEAD")
     print(f"pin     {pin}")
     print(f"head    {head}")
     if pin == head:
@@ -80,7 +72,7 @@ def main(argv: list[str]) -> int:
     print()
     kinds = load_kinds() if SOURCE_MAP.is_file() else {}
     log = git(
-        community,
+        upstream,
         "log",
         "--reverse",
         "--name-only",

@@ -38,7 +38,9 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-UPSTREAM = REPO_ROOT.parent / "protocore-community"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _upstream import upstream_checkout  # noqa: E402
+UPSTREAM = upstream_checkout()
 FACADE = REPO_ROOT / "python" / "protocore"
 STUB_ROOT = FACADE / "_native"
 

@@ -1,62 +1,62 @@
-protocore-community/protocore/runtime/query.py _stream_one_assistant_message 952
-protocore-community/protocore/runtime/query.py _drive_one_stream 135
-protocore-community/protocore/runtime/tool_dispatch.py ToolDispatcher::dispatch 
+protocore/protocore/runtime/query.py _stream_one_assistant_message 952
+protocore/protocore/runtime/query.py _drive_one_stream 135
+protocore/protocore/runtime/tool_dispatch.py ToolDispatcher::dispatch 
 102
-protocore-community/protocore/runtime/query.py _dispatch_tool 98
-protocore-community/protocore/runtime/query_engine.py 
+protocore/protocore/runtime/query.py _dispatch_tool 98
+protocore/protocore/runtime/query_engine.py 
 QueryEngine::resume_from_snapshot 93
-protocore-community/protocore/runtime/query.py _hook_matchers_could_match_tool 
+protocore/protocore/runtime/query.py _hook_matchers_could_match_tool 
 65
-protocore-community/protocore/runtime/resilience.py resilient_transport_call 58
-protocore-community/protocore/runtime/context/compaction.py 
+protocore/protocore/runtime/resilience.py resilient_transport_call 58
+protocore/protocore/runtime/context/compaction.py 
 _build_summarisation_units 53
-protocore-community/protocore/runtime/query.py _query_raw 53
-protocore-community/protocore/runtime/query.py _repair_outbound_tool_pairing 53
-protocore-community/protocore/runtime/context/compaction.py 
+protocore/protocore/runtime/query.py _query_raw 53
+protocore/protocore/runtime/query.py _repair_outbound_tool_pairing 53
+protocore/protocore/runtime/context/compaction.py 
 run_tier2_summarisation 51
-protocore-community/protocore/runtime/chain_parser.py parse_chain 47
-protocore-community/protocore/contracts/verification.py 
+protocore/protocore/runtime/chain_parser.py parse_chain 47
+protocore/protocore/contracts/verification.py 
 VerificationLifecycle::_validate_semantic_invariants 46
-protocore-community/protocore/tests_support/adapters.py InMemoryWorkspace::write
+protocore/protocore/tests_support/adapters.py InMemoryWorkspace::write
 35
-protocore-community/protocore/runtime/path_policy.py deny_reason 33
-protocore-community/protocore/tools/ask_user.py _inline_json_schema 33
-protocore-community/protocore/json_utils.py structured_json_candidates 32
-protocore-community/protocore/runtime/context/compaction.py run_tier1_truncation
+protocore/protocore/runtime/path_policy.py deny_reason 33
+protocore/protocore/tools/ask_user.py _inline_json_schema 33
+protocore/protocore/json_utils.py structured_json_candidates 32
+protocore/protocore/runtime/context/compaction.py run_tier1_truncation
 32
-protocore-community/protocore/json_utils.py _extract_json_slice 31
-protocore-community/protocore/runtime/query.py 
+protocore/protocore/json_utils.py _extract_json_slice 31
+protocore/protocore/runtime/query.py 
 _rewrite_deferred_tool_result_events 31
-protocore-community/protocore/runtime/query_engine.py 
+protocore/protocore/runtime/query_engine.py 
 QueryEngineConfig::__post_init__ 29
-protocore-community/protocore/json_utils.py PartialJSONParser::repair 28
-protocore-community/protocore/runtime/loop_strategies.py 
+protocore/protocore/json_utils.py PartialJSONParser::repair 28
+protocore/protocore/runtime/loop_strategies.py 
 DeepStrategy::_fetch_plan_fallback 28
-protocore-community/protocore/runtime/query.py _iter_with_idle_watchdog 26
-protocore-community/protocore/runtime/query.py _rehydrate_satisfied_from_history
+protocore/protocore/runtime/query.py _iter_with_idle_watchdog 26
+protocore/protocore/runtime/query.py _rehydrate_satisfied_from_history
 25
-protocore-community/protocore/tests_support/adapters.py InMemoryMemory::_rank 25
-protocore-community/protocore/runtime/llm/delta_bridge.py 
+protocore/protocore/tests_support/adapters.py InMemoryMemory::_rank 25
+protocore/protocore/runtime/llm/delta_bridge.py 
 stream_events_to_provider_deltas 24
-protocore-community/protocore/runtime/query.py _llm_history 24
-protocore-community/protocore/runtime/query_engine.py 
+protocore/protocore/runtime/query.py _llm_history 24
+protocore/protocore/runtime/query_engine.py 
 QueryEngine::append_tool_evidence 24
-protocore-community/protocore/runtime/tool_preconditions.py 
+protocore/protocore/runtime/tool_preconditions.py 
 derive_satisfied_from_messages 24
-protocore-community/protocore/json_utils.py structured_json_strings 23
-protocore-community/protocore/runtime/context/session_memory.py 
+protocore/protocore/json_utils.py structured_json_strings 23
+protocore/protocore/runtime/context/session_memory.py 
 extract_artifacts 23
-protocore-community/protocore/tests_support/adapters.py InMemoryWorkspace::_gc 
+protocore/protocore/tests_support/adapters.py InMemoryWorkspace::_gc 
 23
-protocore-community/protocore/tests_support/adapters.py 
+protocore/protocore/tests_support/adapters.py 
 InMemoryWorkspace::search 22
-protocore-community/protocore/runtime/finalization_gate.py _verify_one 21
-protocore-community/protocore/runtime/loop_strategies.py 
+protocore/protocore/runtime/finalization_gate.py _verify_one 21
+protocore/protocore/runtime/loop_strategies.py 
 DeepStrategy::_fetch_plan 21
-protocore-community/protocore/json_utils.py StreamingJSONParser::_consume_char 
+protocore/protocore/json_utils.py StreamingJSONParser::_consume_char 
 20
-protocore-community/protocore/runtime/query.py _run_written_content_by_path 20
-protocore-community/protocore/runtime/result_eviction.py evict_history_for_llm 
+protocore/protocore/runtime/query.py _run_written_content_by_path 20
+protocore/protocore/runtime/result_eviction.py evict_history_for_llm 
 20
-protocore-community/protocore/runtime/tool_permission.py 
+protocore/protocore/runtime/tool_permission.py 
 ToolPermissionGate::check 20

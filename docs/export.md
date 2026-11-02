@@ -1,13 +1,13 @@
-# Export of protocore-community into Rust
+# Export of the upstream core into Rust
 
 This is the operational contract for turning
-[`protocore-community`](../../protocore-community) into this repository, and
-for replaying every later community commit without a second archaeology
+[the upstream core](https://github.com/anchor-inference/protocore) into this repository, and
+for replaying every later upstream commit without a second archaeology
 pass.
 
 The Python package remains the **behavioural source of truth**. This tree is
 a **translation**, not a fork of product policy. A drift that cannot be
-explained as a typed equivalent of a community change is a bug in the
+explained as a typed equivalent of an upstream change is a bug in the
 export, not an improvement.
 
 Pinned upstream: see [`export/UPSTREAM`](../export/UPSTREAM)
@@ -27,20 +27,20 @@ repeatable pipeline with four outputs:
    depends on this crate alone.
 2. **A PyO3 extension** (`crates/protocore-py`, module `protocore._native`)
    plus a Python facade (`python/protocore/`) that is a **drop-in** for the
-   community import graph. A Python host substitutes the framework by
-   installing this wheel instead of the community wheel. Default
+   upstream import graph. A Python host substitutes the framework by
+   installing this wheel instead of the upstream wheel. Default
    collaborators are native types exported as Python classes, so a
    substituted host still gets the GIL-free turn. Details:
    [`substitution.md`](substitution.md) and [`native.md`](native.md).
-3. **A source map** that says, for every community file, where its Rust,
+3. **A source map** that says, for every upstream file, where its Rust,
    facade, and binding counterparts live, and whether the file is native,
    generated, a Python shim, a barrel, or an asset.
-4. **A replay playbook** so a later community commit is classified and
+4. **A replay playbook** so a later upstream commit is classified and
    applied in minutes, not re-designed.
 
 PyO3 exists so a Python host can *drive* the native crate. It is not
 permission to put Python on the inner loop. A rewrite that only wraps
-community adapters under the GIL is not this project.
+upstream adapters under the GIL is not this project.
 
 ---
 
@@ -49,13 +49,13 @@ community adapters under the GIL is not this project.
 - **Isomorphic module tree.** `protocore/runtime/query.py` translates to
   `crates/protocore/src/runtime/query.rs` and is imported from Python as
   `protocore.runtime.query`. Do not split, merge, or rename a file until
-  community does. `query.py` is ~11k lines; that is a correspondence cost
+  upstream does. `query.py` is ~11k lines; that is a correspondence cost
   we accept.
-- **Preserve community identifiers.** Module names, type names, function
+- **Preserve upstream identifiers.** Module names, type names, function
   names (including a leading `_`), struct fields, and enum variant spellings
   stay greppable across both trees. Idiomatic Rust lints
   (`non_camel_case_types`, `non_snake_case`) are allowed at the boundary;
-  a rename that makes a community hunk unrecognisable is not.
+  a rename that makes an upstream hunk unrecognisable is not.
 - **GIL-free inner loop.** `crates/protocore` never depends on PyO3 and
   never takes the GIL. Default collaborators are native trait impls.
   A Python Protocol object is an opt-in compatibility lane in
@@ -66,7 +66,7 @@ community adapters under the GIL is not this project.
   Hosts and tests depend on the reset happening before the first
   `__anext__`.
 - **Snapshot JSON is a substitution ABI.** `QueryEngine.snapshot()` /
-  `resume_from_snapshot()` must round-trip a community snapshot. A host
+  `resume_from_snapshot()` must round-trip an upstream snapshot. A host
   that stored a run on the Python core must be able to resume it on the
   native core (and the other way around) without a migration.
 - **No planning metadata** in this repository’s source, tests, docs
@@ -86,9 +86,9 @@ protocore-rust/
 ├── crates/protocore-py/       # cdylib: protocore._native
 ├── python/protocore/          # import-path facade (the drop-in)
 ├── export/
-│   ├── UPSTREAM               # pinned community SHA
+│   ├── UPSTREAM               # pinned upstream SHA
 │   ├── SOURCE_MAP.toml        # 1:1 file correspondence
-│   ├── generated/             # catalogs extracted from community
+│   ├── generated/             # catalogs extracted from upstream
 │   └── scripts/               # map / catalog / replay helpers
 └── docs/
     ├── export.md              # this file
@@ -107,9 +107,9 @@ Why two crates plus a facade, not one `cdylib` that *is* the library:
 
 ## 4. File kinds
 
-Every community file is one of:
+Every upstream file is one of:
 
-| kind | Meaning | How a later community patch is replayed |
+| kind | Meaning | How a later upstream patch is replayed |
 |---|---|---|
 | `native` | Behaviour lives in Rust. PyO3 exports it. | Translate the hunk in the mapped `.rs` file, same function names. |
 | `generated` | Produced from `export/generated/*`. | Re-extract the catalog, regenerate, do not hand-edit the struct. |
@@ -133,7 +133,7 @@ inner-loop hot path:
 - `logging_utils.py` — stdlib logging at the facade.
 
 In-memory adapters (`tests_support/adapters.py`, `runtime.py`,
-`testing.py`) are **native**, exported as PyO3 classes with the community
+`testing.py`) are **native**, exported as PyO3 classes with the upstream
 method names. Leaving them as Python objects would put the GIL back on
 every test turn.
 
@@ -143,7 +143,7 @@ Generated, on purpose:
   `export/generated/runtime_constants_catalog.json`. The Rust struct,
   serde, its validation and the declared metadata every field advertises
   (`model_fields`, `model_json_schema`) all come from this catalog.
-  Adding a field in community is “re-extract + regenerate”, not a 524-way
+  Adding a field in upstream is “re-extract + regenerate”, not a 524-way
   dual-write. The Python facade re-exports the native class and is not
   generated: it holds no field list to drift.
 
@@ -151,7 +151,7 @@ Generated, on purpose:
 
 ## 5. Identifier and type rules
 
-These exist so `git show` on a community commit is mechanically
+These exist so `git show` on an upstream commit is mechanically
 actionable.
 
 1. **Same path suffix.** `runtime/context/budgets.py` ↔
@@ -169,7 +169,7 @@ actionable.
    implements the methods hosts actually call: constructor kwargs,
    attribute access, `model_dump` / `model_dump_json` /
    `model_validate` / `model_validate_json` / `model_copy`, frozen
-   assignment errors, `extra="forbid"`. 104 community tests mention
+   assignment errors, `extra="forbid"`. 104 upstream tests mention
    `model_dump` / `model_validate` / `BaseModel`.
 6. **Protocols are native traits first.** The crate defines `LlmProvider`
    and the rest; default impls are native. On the Python side the names
@@ -219,39 +219,39 @@ affect export:
 
 ## 7. Tests as the portability gate
 
-Community tests are **not rewritten into Rust first**. They *are* the
+Upstream tests are **not rewritten into Rust first**. They *are* the
 substitution suite.
 
 Run them against this wheel in an isolated environment that does **not**
-have the community `protocore/` package on `sys.path`:
+have the upstream `protocore/` package on `sys.path`:
 
 ```text
 maturin build --release
 python -m venv /tmp/protocore-native
 /tmp/protocore-native/bin/pip install dist/*.whl pytest pytest-asyncio
-/tmp/protocore-native/bin/pytest /path/to/protocore-community/tests
+/tmp/protocore-native/bin/pytest /path/to/protocore/tests
 ```
 
-Two classes of community tests will not pass unmodified, and that is
+Two classes of upstream tests will not pass unmodified, and that is
 expected:
 
 | class | examples | what we do |
 |---|---|---|
 | **Behavioural** | almost all of `tests/unit/runtime/`, contract tests, constructible smoke | must pass against the wheel; this is the gate |
-| **Source-shape** | `tests/test_core_import_boundary.py` (AST-walks the community tree), `tests/unit/runtime/test_rearm_state_inventory.py` (`inspect.getsource` of `QueryEngine.__init__`), a handful of `getsource` tests | tracked as a named exception list; replaced by native lints + an attribute-inventory generated from the constructor, not silently skipped |
+| **Source-shape** | `tests/test_core_import_boundary.py` (AST-walks the upstream tree), `tests/unit/runtime/test_rearm_state_inventory.py` (`inspect.getsource` of `QueryEngine.__init__`), a handful of `getsource` tests | tracked as a named exception list; replaced by native lints + an attribute-inventory generated from the constructor, not silently skipped |
 
 `test_core_import_boundary.py` is bound to `Path(__file__).parents[1] /
-"protocore"` — the *community checkout*, not the installed package. Running
-it from the community tree while the wheel is installed would give a
+"protocore"` — the *upstream checkout*, not the installed package. Running
+it from the upstream tree while the wheel is installed would give a
 false pass. The compat harness must either skip it or point it at
 `python/protocore/` plus a Rust-side “no `protocore_*` crate deps” check.
 
-A third class shows up only while the export is partial: a community
+A third class shows up only while the export is partial: an upstream
 `conftest.py` whose module-level imports reach a module the wheel does not
 export yet. `tests/unit/runtime/conftest.py` builds engine fixtures, so it
 imports `QueryEngine` — and pytest refuses the whole run over it, including
 the tests in that directory that never touch those fixtures.
-`run_community_tests.py` probes each conftest it is about to load, prints the
+`run_upstream_tests.py` probes each conftest it is about to load, prints the
 one it cannot import and why, and falls back to `--noconftest` for that run.
 That trades away every conftest fixture, so it says so on stdout rather than
 doing it quietly, and it stops happening for a directory as soon as the
@@ -259,14 +259,14 @@ module its conftest imports is exported.
 
 ---
 
-## 8. Replay playbook (later community commits)
+## 8. Replay playbook (later upstream commits)
 
 This is the whole point of the map.
 
 1. `python3 export/scripts/upstream_status.py`
    prints `pin..HEAD` and tags every touched file with its SOURCE_MAP
    kind.
-2. Apply commits **in order**, one community commit per replay commit
+2. Apply commits **in order**, one upstream commit per replay commit
    here, so `git log` stays comparable.
 3. Per kind:
    - `generated` — re-run `extract_rc_catalog.py --write` and
@@ -276,30 +276,30 @@ This is the whole point of the map.
    - `barrel` — update `__all__` / `mod.rs` / facade together.
    - `native` — open the mapped `.rs`, apply the hunk at the same
      function. Do not take the chance to “clean it up”.
-   - `community-test` — drop the new test into the compat run; it
+   - `upstream-test` — drop the new test into the compat run; it
      should fail until the native hunk lands. The failing test is the
      spec.
-   - `unmapped` — a new community file. Add a SOURCE_MAP entry
+   - `unmapped` — a new upstream file. Add a SOURCE_MAP entry
      (re-run `gen_source_map.py`), then classify it. Never leave
      unmapped files in a replay.
-4. Run the isolated community pytest against the wheel.
+4. Run the isolated upstream pytest against the wheel.
 5. Bump `export/UPSTREAM` to the commit just absorbed. That bump is its
    own commit.
 
 Refuse:
 
-- Splitting `query.rs` because it is large. Wait for community to split
+- Splitting `query.rs` because it is large. Wait for upstream to split
   `query.py`.
 - Renaming a private helper while replaying a behavioural fix.
 - Regenerating RuntimeConstants by hand “just this once”.
-- Absorbing several community commits into one native commit unless they
+- Absorbing several upstream commits into one native commit unless they
   are a single revert/fixup.
 
 ---
 
 ## 9. The order it was done in
 
-Dependency order, not line count. Every step was finished when the community
+Dependency order, not line count. Every step was finished when the upstream
 tests importing only that surface passed on the wheel, and the whole of it is
 done at pin `c326b1a`.
 
@@ -314,7 +314,7 @@ done at pin `c326b1a`.
 | the engine, its snapshot, its resume, its re-arm | state ownership and the transcript |
 | the turn itself, the delta bridge, finalization | the largest surface, last on purpose, against the native in-memory provider |
 | the shims, the facade, the package barrel | substitution; the interpreter's own machinery is not the loop |
-| the isolated community suite as the gate | "it substitutes" is a test result, not a claim |
+| the isolated upstream suite as the gate | "it substitutes" is a test result, not a claim |
 
 The rule that shaped it: the turn was written against the NATIVE in-memory
 provider only. Teaching it to call Python to get the first green test would
@@ -327,10 +327,10 @@ have made every later measurement about the wrong thing.
 - **Automatic Python→Rust transpilers** as the implementation. They do
   not preserve Protocol duck typing, Pydantic validators, or the sync
   `query()` contract, and their output cannot be replayed against a
-  community hunk.
+  upstream hunk.
 - **An idiomatic rewrite** that invents new module boundaries. That is
   a later project, after the two trees can move in lockstep.
-- **Sharing a process with the community package.** The two
+- **Sharing a process with the upstream package.** The two
   distributions both own the top-level name `protocore`. A host
   installs one of them. Side-by-side import is not a goal.
 - **Putting Python adapters on the inner loop as the default.** That
@@ -353,7 +353,7 @@ This workspace image does not currently provide `rustc` / `cargo` /
 until a toolchain is installed (`rust-toolchain.toml` pins 1.98.0).
 
 ```bash
-# regenerate correspondence after a community file appears
+# regenerate correspondence after an upstream file appears
 python3 export/scripts/gen_source_map.py --write
 
 # regenerate the 524-field catalog
@@ -366,7 +366,7 @@ python3 export/scripts/gen_model_meta.py --write
 # regenerate the stubs beside the extension, from the same declarations
 python3 export/scripts/gen_native_stubs.py --write
 
-# show unabsorbed community commits, classified
+# show unabsorbed upstream commits, classified
 python3 export/scripts/upstream_status.py
 
 # later
@@ -375,6 +375,6 @@ cargo tree -p protocore          # must not contain pyo3
 maturin develop -m crates/protocore-py/Cargo.toml
 ```
 
-Static portability / complexity scan of the pinned community tree
+Static portability / complexity scan of the pinned upstream tree
 (radon, lizard, complexipy, plus `export/analysis/port_scan.py`):
 [`export/analysis/REPORT.md`](../export/analysis/REPORT.md).

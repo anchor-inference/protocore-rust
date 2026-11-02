@@ -1,6 +1,6 @@
-# Static analysis of protocore-community for a Rust port
+# Static analysis of the upstream core for a Rust port
 
-Scanned `protocore-community/protocore/` at pin `c326b1a` (109 `.py` files,
+Scanned `protocore/protocore/` at pin `c326b1a` (109 `.py` files,
 ~30.8k SLOC / 17.0k LLOC per radon). Tests were not scanned.
 
 There is **no** production tool that statically measures “how long this
@@ -22,11 +22,11 @@ hurt a line-for-line Rust translation.
 Not used, and why:
 
 - **py-spy / scalene / gil_load** — runtime, need a live turn. Do that
-  later against `drive()` / community pytest, not instead of this.
+  later against `drive()` / upstream pytest, not instead of this.
 - **semgrep “blocking in async” packs** — overlap with `port_scan.py`;
   not installed here.
 - **vulture** — dead-code, noisy on Protocols/`...` stubs.
-- **mypy** — already a community gate; it does not rank port difficulty.
+- **mypy** — already an upstream gate; it does not rank port difficulty.
 
 ## Headline numbers
 
@@ -68,7 +68,7 @@ complexity (complexipy) is the better human-cost ranking; cyclomatic
 | `chain_parser.parse_chain` | 47 | 26 D | 101 |
 
 `query.py` alone: 7855 NLOC, 102 port_scan hits, 27 ruff complexity
-diagnostics. That matches the export rule “do not split until community
+diagnostics. That matches the export rule “do not split until upstream
 does” — and explains why: one function is ~1.4k NLOC / CC 280.
 
 `RuntimeConstants` is 6858 NLOC but **zero** port_scan hits and CC 23 on
@@ -83,7 +83,7 @@ inside `query._dispatch_tool` (~9415–9795). Port as shared Rust helpers
 
 All of these run on the asyncio loop unless wrapped in `to_thread`.
 They hold the GIL for the duration of the Python work and also stall
-*other* runs on the same loop (community already documents this for
+*other* runs on the same loop (upstream already documents this for
 snapshots).
 
 ### Already known, confirmed
@@ -124,7 +124,7 @@ the plan) and **not** re-enter Python per inner iteration.
 - `ReadDedupCache.__init__`
 - `ToolRegistry.__init__`
 
-These exist because community cannot share mutable maps across threads
+These exist because upstream cannot share mutable maps across threads
 without the GIL+Lock combo. In rust they become `Mutex`/`RwLock` (or
 disappear if the engine is not shared across tasks). They are **not**
 the stream GIL; they are “Python chose threads”. Do not wrap them
@@ -165,7 +165,7 @@ work we already named:
    put Python on any inner loop of it.
 2. **`resume_from_snapshot` (CC 89) and `ToolDispatcher.dispatch` (CC 56 /
    475 NLOC)** are the next two human-cost spikes after the stream.
-3. **Compaction + snapshot** are the GIL/CPU hot path the community
+3. **Compaction + snapshot** are the GIL/CPU hot path the upstream
    already tried to offload (`to_thread` on snapshot; hashing still
    inline in compaction). Native: serde + sha2, off the tokio worker
    that owns the LLM stream if the payload is large.

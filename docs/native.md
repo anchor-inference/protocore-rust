@@ -51,12 +51,12 @@ dependency rule, not a style preference.
 
 Collaborators implement native traits. `InMemoryLLMProvider` and the other
 in-memory adapters are Rust types, exported to Python as classes with the
-community method names (`queue_response`, …). Community tests and the
+upstream method names (`queue_response`, …). Upstream tests and the
 README example use this lane. The turn stays GIL-free.
 
 ### Compatibility lane (opt-in)
 
-A host may pass a plain Python object that duck-types a community
+A host may pass a plain Python object that duck-types an upstream
 Protocol. The wrapper lives **only** in `protocore-py`. It acquires the
 GIL per method. Unmodified enterprise adapters can run this way. It is
 not how the loop is written, not how in-memory tests run, and not what
@@ -129,9 +129,9 @@ the hot path. They are forbidden on the native lane.
 | When it would hit | Why it is a trap | What we do instead |
 |---|---|---|
 | Every LLM request: build messages from `engine.history` | If `history` were a Python `list`, the loop would take the GIL to read it on every provider call | `history` is a native `Vec`. Python `engine.history` is a **proxy**. The turn never locks the interpreter to read or write history. |
-| Every `state_snapshot` (after each tool result, compaction, message stop) | Community persists snapshots via `IEventStream.emit`. A Python stream adapter would GIL on every persist, including huge history dumps | Default `InMemoryEventStream` is native. A production host that wants GIL-free persist passes a **native** stream (or a later native Redis adapter), not a Python object. |
+| Every `state_snapshot` (after each tool result, compaction, message stop) | Upstream persists snapshots via `IEventStream.emit`. A Python stream adapter would GIL on every persist, including huge history dumps | Default `InMemoryEventStream` is native. A production host that wants GIL-free persist passes a **native** stream (or a later native Redis adapter), not a Python object. |
 | Compaction of a large tool result | `IBlobStore.put` on the blob path. A Python store would GIL on the large payload | Default blob store is native. Same rule as the event stream. |
-| Every turn: render the system prompt | Community uses Jinja2. Calling CPython Jinja2 from the loop is a GIL on every turn, before the first token | Native renderer (`minijinja` or equivalent) over the same `.j2` assets. **No Python Jinja2 fallback** inside the turn. Prompt-string tests are the gate. |
+| Every turn: render the system prompt | Upstream uses Jinja2. Calling CPython Jinja2 from the loop is a GIL on every turn, before the first token | Native renderer (`minijinja` or equivalent) over the same `.j2` assets. **No Python Jinja2 fallback** inside the turn. Prompt-string tests are the gate. |
 | Every log line inside the loop | `logging_utils` as a Python shim would GIL per warning | The crate logs with Rust (`log` / `tracing`). The Python `logging_utils` shim is facade-only and is never called from `query` / `QueryEngine`. |
 | Skill catalog / memory recall / workspace read on the turn | `ISkillStore` / `IMemory` / `IWorkspace` as Python | Default in-memory impls are native. Python objects are the compatibility lane. |
 | `count_tokens` before a stream | Python `ILLMProvider.count_tokens` | Native token estimator / native provider method. |
@@ -160,7 +160,7 @@ bridge.
 
 ### 6.4 Python iterating the turn (the remaining production trap)
 
-Community’s executor does:
+Upstream’s executor does:
 
 ```text
 async for event in engine.run(user_msg):
@@ -200,7 +200,7 @@ Hard rules, not a later pass.
    public events **and** snapshots onto the native `IEventStream`, and
    returns when the turn is terminal. No `TurnEvent` is converted to a
    Python object. SSE consumers subscribe to the stream. `query()` /
-   `run()` keep community yield semantics and do **not** also emit live
+   `run()` keep upstream yield semantics and do **not** also emit live
    events onto the stream (the host forwards, as today) — so tests that
    iterate do not double-publish.
 6. **Default in-memory stores stay native** (LLM, registry, event
@@ -232,7 +232,7 @@ Also:
 
 - Drive `query()` from a **Rust** test with `InMemoryLLMProvider` — no
   Python interpreter attached.
-- Community tests that construct `InMemoryLLMProvider` run against the
+- Upstream tests that construct `InMemoryLLMProvider` run against the
   wheel on the native lane, not by calling a Python `stream_with_tools`.
 - A Python test may `engine.history.append(...)` and then `await
   engine.drive()`; that run must not enter `Python::with_gil` between

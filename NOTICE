@@ -40,5 +40,5 @@ Source Code Form notice (MPL-2.0 Exhibit A)
 
 This notice applies to every file under `crates/`, `python/`, and
 `export/scripts/` of this distribution. The tree is a translation of
-the `protocore-community` package; a translated file is a Modification
-of the corresponding community file under the MPL.
+the `protocore` package (https://github.com/anchor-inference/protocore); a translated file is a Modification
+of the corresponding upstream file under the MPL.

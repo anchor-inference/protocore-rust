@@ -16,5 +16,5 @@
       }
     ]
   },
-  "notes": "Minimal community-shaped snapshot for a later resume round-trip. Produced against the pinned community types, not a live QueryEngine dump."
+  "notes": "Minimal upstream-shaped snapshot for a later resume round-trip. Produced against the pinned upstream types, not a live QueryEngine dump."
 }
