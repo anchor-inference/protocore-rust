@@ -139,6 +139,11 @@ inner-loop hot path:
   in-process `HookManager`. The loop is driven by the native
   `IHookManager` trait; in-memory impl is native.
 - `logging_utils.py` — stdlib logging at the facade.
+- `runtime/token_counting.py` — the pin's file as it is. It imports the
+  native estimator from `protocore._native` exactly as the pin does, and its
+  own Python estimator stays the specification the native one is compared
+  with (`test_token_counting_parity.py`); the crate translates the module as
+  well, for the native modules that call it.
 
 In-memory adapters (`tests_support/adapters.py`, `runtime.py`,
 `testing.py`) are **native**, exported as PyO3 classes with the upstream

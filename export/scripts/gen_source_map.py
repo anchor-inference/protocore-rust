@@ -19,7 +19,9 @@ Kinds:
 
 * ``native``     every name comes from the extension (aliases and re-exports aside);
 * ``hybrid``     also declares Protocol, ABC, exception or Enum classes verbatim;
-* ``shim``       the module is the pin's file, byte for byte; the crate does not translate it;
+* ``shim``       the module is the pin's file, byte for byte; the crate does not translate it,
+                 except a module of :data:`TRANSLATED_SHIMS`, whose translation other
+                 native modules call while the facade keeps the pin's own;
 * ``barrel``     imports and ``__all__`` only;
 * ``alias-only`` typing aliases and imports only;
 * ``generated``  the crate's translation is generated from a catalog of the pin;
@@ -40,6 +42,11 @@ DEST = REPO_ROOT / "export" / "SOURCE_MAP.toml"
 
 # Modules whose Rust translation is generated from a catalog of the pin.
 GENERATED = {"contracts/runtime_constants"}
+
+# Shims the crate translates all the same: the native modules call the
+# translation, and the facade keeps the pin's file, whose Python estimator is
+# the specification the native estimator (protocore._native) is checked against.
+TRANSLATED_SHIMS = {"runtime/token_counting"}
 
 # Modules a26 splits into a directory of the crate.
 SPLIT = {"runtime/query": "runtime/query/", "runtime/query_engine": "runtime/query_engine/"}
@@ -105,7 +112,7 @@ def area_of(module: str) -> str:
 
 
 def rust_dest(module: str) -> str | None:
-    if is_shim(module):
+    if is_shim(module) and module not in TRANSLATED_SHIMS:
         return None
     if module in SPLIT:
         return "crates/protocore/src/" + SPLIT[module]

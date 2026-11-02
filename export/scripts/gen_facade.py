@@ -70,7 +70,10 @@ HAND_WRITTEN_FILES = frozenset({Path("_native.py")})
 HAND_WRITTEN_DIRS = (Path("native"),)
 
 SHIM_PREFIXES = ("providers/openai_compat/", "mcp/", "conformance/")
-SHIM_MODULES = frozenset({"tools/decorator", "logging_utils", "testing"})
+# runtime/token_counting is the pin's file as it is: the pin itself imports
+# the native estimator from protocore._native and keeps its own Python
+# estimator as the specification the native one is compared with.
+SHIM_MODULES = frozenset({"tools/decorator", "logging_utils", "testing", "runtime/token_counting"})
 # Package data copied from the pin as it is.
 DATA_GLOBS = ("py.typed", "_native.pyi", "prompts/templates/*.j2", "runtime/tool_retrieval_lexicon.json")
 
