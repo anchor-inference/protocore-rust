@@ -18,6 +18,9 @@ order the pin binds them:
   from the extension: ``from protocore._rs import X`` once the extension
   exports it, until then ``X = _Unbuilt("protocore.<module>.X")``, a
   stand-in that imports and raises ``protocore._rs.UnbuiltError`` on use;
+  which names the extension exports is read from the fragments in
+  ``export/facade/native.d/<area>.toml`` (:func:`load_native_names`), one per
+  area, so an area that builds a name edits its own fragment and nothing else;
 * ``if TYPE_CHECKING:`` blocks and module-level statements that only act
   (``registry.register(...)``) are left out.
 
@@ -25,6 +28,14 @@ Modules the crate does not translate (:data:`SHIM_PREFIXES`,
 :data:`SHIM_MODULES`) are copied byte for byte, and so is the package data.
 ``export/facade/overrides.toml`` names declarations that would otherwise be
 copied but cannot be at import time, each with its reason.
+
+Two paths of the package are not generated and not compared here, because
+they are not a translation of a module of the pin: ``_native.py`` (the
+accelerator the pin imports when it is installed; its interface is the
+pin's ``_native.pyi``) and ``native/`` (the entry points of the native turn).
+Their owners write them by hand; ``--write`` leaves them alone and
+``--check`` lists them as owned elsewhere. The gate's wheel checks import
+them from the installed package.
 
 The kind of each module (see :func:`module_kind`) is what
 ``gen_source_map.py`` freezes in ``export/SOURCE_MAP.toml``.
@@ -41,7 +52,6 @@ import builtins
 import enum
 import importlib
 import json
-import shutil
 import sys
 import tomllib
 from dataclasses import dataclass, field
@@ -53,13 +63,16 @@ from _upstream import pin, pinned_tree  # noqa: E402
 
 FACADE = REPO_ROOT / "python" / "protocore"
 OVERRIDES = REPO_ROOT / "export" / "facade" / "overrides.toml"
+NATIVE_FRAGMENTS = REPO_ROOT / "export" / "facade" / "native.d"
+# Paths of the package (relative to python/protocore) that are written by
+# hand: neither generated nor compared by this script.
+HAND_WRITTEN_FILES = frozenset({Path("_native.py")})
+HAND_WRITTEN_DIRS = (Path("native"),)
 
 SHIM_PREFIXES = ("providers/openai_compat/", "mcp/", "conformance/")
 SHIM_MODULES = frozenset({"tools/decorator", "logging_utils", "testing"})
 # Package data copied from the pin as it is.
 DATA_GLOBS = ("py.typed", "_native.pyi", "prompts/templates/*.j2", "runtime/tool_retrieval_lexicon.json")
-# Names the extension exports under the pin's name already.
-FROM_EXTENSION = {"__init__": {"__version__"}}
 
 HEADER = (
     "# This Source Code Form is subject to the terms of the Mozilla Public\n"
@@ -78,6 +91,11 @@ _TYPEVAR_CALLS = {"TypeVar", "ParamSpec", "TypeVarTuple", "NewType"}
 
 def is_shim(mod: str) -> bool:
     return mod in SHIM_MODULES or mod.startswith(SHIM_PREFIXES)
+
+
+def is_hand_written(rel: Path) -> bool:
+    """Whether a path of the package is written by hand rather than generated."""
+    return rel in HAND_WRITTEN_FILES or any(rel.is_relative_to(d) for d in HAND_WRITTEN_DIRS)
 
 
 def dotted(mod: str) -> str:
@@ -291,14 +309,16 @@ def _targets(node: ast.stmt) -> list[str]:
     return names
 
 
-def render(mod: Module, classifier: Classifier, forced: set[str], short: str) -> Rendered:
+def render(mod: Module, classifier: Classifier, forced: set[str], short: str,
+           built: dict[str, set[str]] | None = None) -> Rendered:
     qual = dotted(mod.path)
     out: list[str] = []
     stubs: list[str] = []
     verbatim: list[str] = []
     aliases: list[str] = []
     imports_only = True
-    from_ext = FROM_EXTENSION.get(mod.path, set())
+    from_ext = (built or {}).get(mod.path, set())
+    used_ext: set[str] = set()
     body = list(mod.tree.body)
     if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
         out.append(_segment(mod, body[0]))
@@ -310,6 +330,7 @@ def render(mod: Module, classifier: Classifier, forced: set[str], short: str) ->
 
     def stub(name: str) -> None:
         if name in from_ext:
+            used_ext.add(name)
             out.append(f"from protocore._rs import {name} as {name}\n")
             return
         stubs.append(name)
@@ -358,6 +379,13 @@ def render(mod: Module, classifier: Classifier, forced: set[str], short: str) ->
                     stub(name)
             continue
         raise SystemExit(f"{mod.path}: no rule for a top-level {type(node).__name__} at line {node.lineno}")
+    if from_ext - used_ext:
+        names = ", ".join(f"{qual}.{n}" for n in sorted(from_ext - used_ext))
+        raise SystemExit(
+            f"{NATIVE_FRAGMENTS.relative_to(REPO_ROOT)} names {names}: the facade copies it from the pin "
+            "(a Protocol, ABC, exception, Enum or typing alias) or the module does not bind it at top level, "
+            "so there is no stand-in for the extension to replace"
+        )
     if not stubs:
         out.remove("from protocore._rs import _Unbuilt\n")
     if imports_only:
@@ -390,18 +418,53 @@ def load_overrides() -> dict[str, str]:
     return forced
 
 
-NATIVE_TEXT = '''{header}"""The optional native accelerator the pinned core imports when it is installed.
+def load_native_names(modules: dict[str, Module]) -> dict[str, set[str]]:
+    """Names the extension builds, by module path, merged from ``native.d``.
 
-Upstream ships only its interface (``_native.pyi``); here the extension
-provides it, and :mod:`protocore.runtime.token_counting` imports it the way
-the pin does.
-"""
-from protocore._rs import _Unbuilt
-
-estimate_tokens = _Unbuilt("protocore._native.estimate_tokens")
-
-__all__ = ["estimate_tokens"]
-'''
+    Each fragment is ``export/facade/native.d/<area>.toml`` with
+    ``area = "<area>"`` and ``names = ["protocore.<module>.<Name>", ...]``.
+    Merging refuses a fragment whose ``area`` is not its file name, a name
+    listed twice, a name whose module the pin does not have, a name the module
+    does not bind at top level, and two names that the extension would export
+    under one short name (``protocore._rs`` is one flat namespace).
+    """
+    built: dict[str, set[str]] = {}
+    owner: dict[str, str] = {}
+    short: dict[str, str] = {}
+    problems: list[str] = []
+    for fragment in sorted(NATIVE_FRAGMENTS.glob("*.toml")) if NATIVE_FRAGMENTS.is_dir() else []:
+        rel = fragment.relative_to(REPO_ROOT)
+        data = tomllib.loads(fragment.read_text(encoding="utf-8"))
+        if data.get("area") != fragment.stem:
+            problems.append(f"{rel}: area = {data.get('area')!r}, not {fragment.stem!r}")
+            continue
+        for qualname in data.get("names", []):
+            if qualname in owner:
+                problems.append(f"{qualname} is in both {owner[qualname]} and {fragment.stem}")
+                continue
+            owner[qualname] = fragment.stem
+            module, _, name = qualname.rpartition(".")
+            path = module_path(module)
+            mod = modules.get(path or "") or modules.get(f"{path}/__init__")
+            if mod is None:
+                problems.append(f"{rel}: {qualname}: the pin has no module {module}")
+                continue
+            bound = set(mod.classes) | {
+                node.name for node in mod.tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            } | {n for node in mod.tree.body if isinstance(node, (ast.Assign, ast.AnnAssign)) for n in _targets(node)}
+            if name not in bound:
+                problems.append(f"{rel}: {qualname}: {module} binds no {name} at top level")
+                continue
+            if name in short and short[name] != qualname:
+                problems.append(f"{rel}: {qualname} and {short[name]} would both be protocore._rs.{name}")
+                continue
+            short[name] = qualname
+            built.setdefault(mod.path, set()).add(name)
+    if problems:
+        for line in problems:
+            print(f"FAIL  {line}", file=sys.stderr)
+        raise SystemExit(f"the fragments of {NATIVE_FRAGMENTS.relative_to(REPO_ROOT)} do not merge: {len(problems)} problems")
+    return built
 
 
 def build(root: Path) -> tuple[dict[Path, bytes], dict[str, Rendered]]:
@@ -409,16 +472,20 @@ def build(root: Path) -> tuple[dict[Path, bytes], dict[str, Rendered]]:
     forced = set(load_overrides())
     modules = load_modules(root)
     classifier = Classifier(modules, forced)
+    built = load_native_names(modules)
     files: dict[Path, bytes] = {}
     rendered: dict[str, Rendered] = {}
     for path, mod in modules.items():
         rel = Path(path + ".py")
         source_file = root / "protocore" / rel
         if is_shim(path):
+            if path in built:
+                raise SystemExit(f"{NATIVE_FRAGMENTS.relative_to(REPO_ROOT)} names {sorted(built[path])} "
+                                 f"of {dotted(path)}, a module the facade copies from the pin as it is")
             files[rel] = source_file.read_bytes()
             rendered[path] = Rendered("", "shim", [], [], [])
             continue
-        result = render(mod, classifier, forced, short)
+        result = render(mod, classifier, forced, short, built)
         files[rel] = result.text.encode("utf-8")
         rendered[path] = result
     unknown = forced - {
@@ -427,11 +494,12 @@ def build(root: Path) -> tuple[dict[Path, bytes], dict[str, Rendered]]:
          if isinstance(node, (ast.Assign, ast.AnnAssign)) for n in _targets(node)}
     if unknown:
         raise SystemExit(f"{OVERRIDES} names declarations the pin does not have: {sorted(unknown)}")
-    header = HEADER.format(source="_native.pyi", short=short)
-    files[Path("_native.py")] = NATIVE_TEXT.format(header=header).encode("utf-8")
     for pattern in DATA_GLOBS:
         for data in sorted((root / "protocore").glob(pattern)):
             files[data.relative_to(root / "protocore")] = data.read_bytes()
+    clash = sorted(str(rel) for rel in files if is_hand_written(rel))
+    if clash:
+        raise SystemExit(f"the pin has {clash}, which this package writes by hand")
     return files, rendered
 
 
@@ -442,11 +510,22 @@ def module_kind(root: Path | None = None) -> dict[str, str]:
 
 
 def current_files() -> dict[Path, bytes]:
+    """The generated part of python/protocore as it is now (hand-written paths left out)."""
     found: dict[Path, bytes] = {}
     for file in sorted(FACADE.rglob("*")):
         if file.is_file() and "__pycache__" not in file.parts:
-            found[file.relative_to(FACADE)] = file.read_bytes()
+            rel = file.relative_to(FACADE)
+            if not is_hand_written(rel):
+                found[rel] = file.read_bytes()
     return found
+
+
+def hand_written() -> list[str]:
+    """The hand-written paths of python/protocore that exist now."""
+    return sorted(
+        file.relative_to(FACADE).as_posix() for file in FACADE.rglob("*")
+        if file.is_file() and "__pycache__" not in file.parts and is_hand_written(file.relative_to(FACADE))
+    )
 
 
 def main() -> int:
@@ -466,8 +545,12 @@ def main() -> int:
         print(json.dumps({path: r.stubs for path, r in sorted(rendered.items())}, indent=1))
         return 0
     if args.write:
-        if FACADE.exists():
-            shutil.rmtree(FACADE)
+        for rel in current_files():
+            if rel not in files:
+                (FACADE / rel).unlink()
+        for directory in sorted((d for d in FACADE.rglob("*") if d.is_dir()), reverse=True):
+            if not any(directory.iterdir()):
+                directory.rmdir()
         for rel, data in files.items():
             dest = FACADE / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -483,7 +566,10 @@ def main() -> int:
     if problems:
         print("run: python3 export/scripts/gen_facade.py --write")
         return 1
-    print(f"python/protocore is what the pin gives: {len(rendered)} modules, {total} stand-ins, kinds {kinds}")
+    built = sum(1 for r in rendered.values() for line in r.text.splitlines() if line.startswith("from protocore._rs import ") and " as " in line)
+    print(f"owned elsewhere, not compared: {', '.join(hand_written()) or '(none)'}")
+    print(f"python/protocore is what the pin gives: {len(rendered)} modules, {built} names from the extension, "
+          f"{total} stand-ins, kinds {kinds}")
     return 0
 
 

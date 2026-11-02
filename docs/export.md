@@ -268,6 +268,19 @@ stand-in from `protocore._rs` (`_Unbuilt`) that raises
 imports and nothing is left out of a run by guessing: a test that reaches a
 stand-in is counted as `stub` by the exception it raised.
 
+Which names the extension builds is not written in the generator. Each area
+lists its own in `export/facade/native.d/<area>.toml`
+(`names = ["protocore.<module>.<Name>", …]`); `gen_facade.py` merges the
+fragments and imports those names from `protocore._rs` instead of binding a
+stand-in, and refuses a name listed twice, a name the pin does not bind at top
+level, a name the facade copies verbatim (a Protocol, ABC, exception, Enum or
+typing alias), and two names that would share one short name in the flat
+`protocore._rs`. Two paths of the package are written by hand and are neither
+generated nor compared by `gen_facade.py --check`: `_native.py` (the
+accelerator the pin imports when it is installed) and `native/` (the entry
+points of the native turn). The gate's wheel checks import them from the
+installed package.
+
 The gate itself:
 
 ```bash

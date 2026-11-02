@@ -1,0 +1,11 @@
+# Names of the pin that the extension builds, for the integration area.
+# The facade generator (export/scripts/gen_facade.py) imports each of them
+# from protocore._rs instead of binding a stand-in. Every area keeps its own
+# fragment here and edits nothing else; the generator fails on a name listed
+# twice, on a name the pin does not bind at top level, and on two names that
+# would share one short name in protocore._rs.
+
+area = "integration"
+names = [
+    "protocore.__version__",
+]
