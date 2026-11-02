@@ -2485,7 +2485,8 @@ mod tests {
                     .map(|pattern| {
                         hook_matchers_could_match_tool(&regex(pattern), &"a".repeat(40))
                     })
-                    .count()
+                    .collect::<Vec<bool>>()
+                    .len()
             })
             .expect("spawn")
             .join()
