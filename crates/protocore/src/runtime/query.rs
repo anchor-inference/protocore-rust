@@ -1228,12 +1228,25 @@ pub fn count_terminal_answer_cited_refs(args: &IndexMap<String, Value>) -> i64 {
 /// (the PyO3 layer does, through [`hook_matchers_could_match_tool_with`]); a
 /// Rust host without Python uses [`EngineToolNamePatterns`], which can only
 /// approximate it.
+///
+/// What the caller relies on is the direction of any error. An
+/// implementation may answer `Ok(true)` where the reference answers "no
+/// match" — that only keeps a call out of a parallel batch — but must never
+/// answer `Ok(false)` where the reference matches, because a call a hook
+/// could gate would then run beside others and its approval be skipped.
+/// One that cannot be sure of the reference's answer for a pattern answers
+/// `Ok(true)`, as [`EngineToolNamePatterns`] does for every pattern it does
+/// not read the way `re` does, including some `re` refuses to compile.
 pub trait ToolNamePatterns {
-    /// What stops an answer: the reference raises it out of the predicate.
+    /// What stops an answer: the reference raises it out of the predicate,
+    /// and [`hook_matchers_could_match_tool_with`] raises it from there.
     type Error;
 
-    /// Whether `name` matches `pattern` the way the reference matches it, with
-    /// `Ok(false)` for a pattern the reference refuses to compile.
+    /// Whether `name` matches `pattern` the way the reference matches it.
+    /// The reference answers `false` for a pattern `re` refuses to compile;
+    /// an implementation that answers exactly gives `Ok(false)` there, one
+    /// that cannot tell may give `Ok(true)`. `Ok(false)` is only allowed
+    /// where the reference does not match.
     fn tool_name_matches(&self, pattern: &str, name: &str) -> Result<bool, Self::Error>;
 }
 
