@@ -11,11 +11,15 @@ Nothing reads the checkout's working tree. Whatever the checkout has checked
 out, :func:`pinned_tree` exports the pinned commit with ``git archive`` into
 ``export/pinned/<sha>/`` (ignored by git) and the scripts read that copy, so a
 generator's ``--check`` and the test gate answer for the pin and nothing else.
+The copy is not trusted for having been made: every time it is handed out its
+files are hashed and compared with the commit's tree, and a copy that differs
+(an edited, added or removed file) is named and exported again.
 ``PROTOCORE_UPSTREAM_REV`` names another revision for one run, which is how a
 replay step checks the commit it is about to absorb.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import subprocess
@@ -29,6 +33,8 @@ UPSTREAM_ENV = "PROTOCORE_UPSTREAM"
 REV_ENV = "PROTOCORE_UPSTREAM_REV"
 PINNED_DIR = REPO_ROOT / "export" / "pinned"
 MARKER = ".pinned-commit"
+# What running the upstream tests leaves behind in the export, and nothing else.
+CACHE_DIRS = frozenset({"__pycache__", ".pytest_cache"})
 
 
 def read_upstream() -> dict[str, str]:
@@ -85,13 +91,65 @@ def resolve_rev(rev: str | None = None) -> str:
     return _git("rev-parse", "--verify", "--quiet", f"{wanted}^{{commit}}")
 
 
-def pinned_tree(rev: str | None = None) -> Path:
-    """A read-only export of the upstream tree at ``rev`` (default: the pin)."""
-    sha = resolve_rev(rev)
-    dest = PINNED_DIR / sha
-    marker = dest / MARKER
-    if marker.is_file() and marker.read_text(encoding="utf-8").strip() == sha:
-        return dest
+def _tree_listing(sha: str) -> dict[str, tuple[str, str]]:
+    """Every path ``git archive`` writes for ``sha``: its mode and blob id."""
+    out = _git("ls-tree", "-r", "-z", "--full-tree", sha)
+    listing: dict[str, tuple[str, str]] = {}
+    for record in out.split("\0"):
+        if not record:
+            continue
+        meta, _, path = record.partition("\t")
+        mode, kind, blob = meta.split()
+        if kind == "blob":
+            listing[path] = (mode, blob)
+    return listing
+
+
+def _blob_id(data: bytes) -> str:
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def tree_differences(dest: Path, sha: str) -> list[str]:
+    """How the files under ``dest`` differ from the tree of ``sha``.
+
+    Each file is hashed the way git hashes a blob and compared with the blob
+    the commit names for that path; a symlink is compared by its target. A
+    file the commit does not have is a difference, except the marker and the
+    caches running the tests writes. Empty means ``dest`` is that tree.
+    """
+    expected = _tree_listing(sha)
+    found: list[str] = []
+    seen: set[str] = set()
+    for root, dirs, files in os.walk(dest):
+        root_path = Path(root)
+        names = list(files)
+        for name in list(dirs):
+            if name in CACHE_DIRS:
+                dirs.remove(name)
+            elif (root_path / name).is_symlink():
+                names.append(name)
+        for name in names:
+            path = root_path / name
+            rel = path.relative_to(dest).as_posix()
+            if rel == MARKER:
+                continue
+            seen.add(rel)
+            wanted = expected.get(rel)
+            if wanted is None:
+                found.append(f"added {rel}")
+                continue
+            mode, blob = wanted
+            if mode == "120000":
+                data = os.readlink(path).encode() if path.is_symlink() else None
+            else:
+                data = None if path.is_symlink() else path.read_bytes()
+            if data is None or _blob_id(data) != blob:
+                found.append(f"modified {rel}")
+    found.extend(f"removed {rel}" for rel in sorted(set(expected) - seen))
+    return found
+
+
+def _export(sha: str, dest: Path) -> None:
     partial = PINNED_DIR / f".{sha}.partial"
     shutil.rmtree(partial, ignore_errors=True)
     partial.mkdir(parents=True)
@@ -109,6 +167,35 @@ def pinned_tree(rev: str | None = None) -> Path:
     shutil.rmtree(dest, ignore_errors=True)
     partial.rename(dest)
     print(f"upstream tree {sha[:12]} exported to {dest}", file=sys.stderr)
+
+
+def pinned_tree(rev: str | None = None) -> Path:
+    """A read-only export of the upstream tree at ``rev`` (default: the pin).
+
+    An existing export is reused only when its files are the commit's tree;
+    otherwise what differs is printed and the tree is exported again.
+    """
+    sha = resolve_rev(rev)
+    dest = PINNED_DIR / sha
+    marker = dest / MARKER
+    if marker.is_file() and marker.read_text(encoding="utf-8").strip() == sha:
+        differences = tree_differences(dest, sha)
+        if not differences:
+            return dest
+        print(
+            f"the export of {sha[:12]} differs from the commit "
+            f"({len(differences)} files); exporting it again:",
+            file=sys.stderr,
+        )
+        for line in differences[:20]:
+            print(f"  {line}", file=sys.stderr)
+    _export(sha, dest)
+    differences = tree_differences(dest, sha)
+    if differences:
+        raise SystemExit(
+            f"a fresh export of {sha[:12]} does not match the commit's tree: "
+            + "; ".join(differences[:5])
+        )
     return dest
 
 
@@ -121,7 +208,13 @@ def tree_commit(tree: Path) -> str:
     """
     marker = tree / MARKER
     if marker.is_file():
-        return marker.read_text(encoding="utf-8").strip()
+        sha = marker.read_text(encoding="utf-8").strip()
+        differences = tree_differences(tree, sha)
+        if differences:
+            raise SystemExit(
+                f"{tree} is not the tree of {sha[:12]}: " + "; ".join(differences[:5])
+            )
+        return sha
     try:
         head = subprocess.check_output(
             ["git", "-C", str(tree), "rev-parse", "HEAD"], text=True
