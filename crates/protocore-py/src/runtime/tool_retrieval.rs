@@ -8,9 +8,7 @@ use pyo3::exceptions::PyAttributeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyModule};
 
-use protocore::runtime::tool_retrieval::{
-    self, DEFAULT_MAX_QUERY_TERMS, ToolRetrievalCandidate,
-};
+use protocore::runtime::tool_retrieval::{self, DEFAULT_MAX_QUERY_TERMS, ToolRetrievalCandidate};
 
 /// A candidate tool with its searchable text.
 #[pyclass(
@@ -179,11 +177,7 @@ fn compute_avgdl_py(candidates: Bound<'_, PyAny>) -> PyResult<f64> {
 #[pyfunction]
 #[pyo3(name = "reduce_query")]
 #[pyo3(signature = (text, idf, *, max_terms=DEFAULT_MAX_QUERY_TERMS))]
-fn reduce_query_py(
-    text: &str,
-    idf: Bound<'_, PyAny>,
-    max_terms: usize,
-) -> PyResult<Vec<String>> {
+fn reduce_query_py(text: &str, idf: Bound<'_, PyAny>, max_terms: usize) -> PyResult<Vec<String>> {
     Ok(tool_retrieval::reduce_query(
         text,
         &idf_from_py(&idf)?,
@@ -227,11 +221,8 @@ fn normalized_fallback_match_py(
     candidates: Bound<'_, PyAny>,
     top_k: i64,
 ) -> PyResult<Py<PyList>> {
-    let found = tool_retrieval::normalized_fallback_match(
-        query,
-        &candidates_from_py(&candidates)?,
-        top_k,
-    );
+    let found =
+        tool_retrieval::normalized_fallback_match(query, &candidates_from_py(&candidates)?, top_k);
     candidates_to_py(py, found)
 }
 
@@ -281,7 +272,13 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("_BM25_K1", tool_retrieval::BM25_K1)?;
     m.add("_BM25_B", tool_retrieval::BM25_B)?;
     m.add("_DEFAULT_MAX_QUERY_TERMS", DEFAULT_MAX_QUERY_TERMS)?;
-    m.add("_FALLBACK_MIN_TOKEN_LEN", tool_retrieval::FALLBACK_MIN_TOKEN_LEN)?;
-    m.add("_FALLBACK_MIN_PREFIX_LEN", tool_retrieval::FALLBACK_MIN_PREFIX_LEN)?;
+    m.add(
+        "_FALLBACK_MIN_TOKEN_LEN",
+        tool_retrieval::FALLBACK_MIN_TOKEN_LEN,
+    )?;
+    m.add(
+        "_FALLBACK_MIN_PREFIX_LEN",
+        tool_retrieval::FALLBACK_MIN_PREFIX_LEN,
+    )?;
     Ok(())
 }

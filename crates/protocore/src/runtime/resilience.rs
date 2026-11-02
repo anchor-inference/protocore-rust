@@ -97,7 +97,10 @@ pub const LLM_REASON_TO_CLASS: [(&str, ResilienceErrorClass); 18] = [
         ResilienceErrorClass::DeterministicAbort,
     ),
     ("format_error", ResilienceErrorClass::DeterministicAbort),
-    ("thinking_signature", ResilienceErrorClass::TransientRetryable),
+    (
+        "thinking_signature",
+        ResilienceErrorClass::TransientRetryable,
+    ),
     (
         "oauth_long_context_beta_forbidden",
         ResilienceErrorClass::DeterministicAbort,

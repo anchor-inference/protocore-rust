@@ -19,8 +19,7 @@ pub const QUOTE_CHARS: &[char] = &['"', '\'', '`'];
 
 /// The octets RFC 3986 calls unreserved, which are the only ones a percent
 /// escape is decoded back to.
-pub const UNRESERVED: &str =
-    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~";
+pub const UNRESERVED: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~";
 
 pub fn is_unreserved(ch: char) -> bool {
     UNRESERVED.contains(ch)
@@ -160,7 +159,10 @@ mod tests {
 
     #[test]
     fn percent_unreserved_only() {
-        assert_eq!(normalize_ref("/docs/a%2Db.md", false, false), "/docs/a-b.md");
+        assert_eq!(
+            normalize_ref("/docs/a%2Db.md", false, false),
+            "/docs/a-b.md"
+        );
         let out = normalize_ref("/docs/a%2Fb.md", false, false);
         assert_eq!(out.matches('/').count(), 2);
         assert!(out.contains("%2F") || out.contains("%2f"));
@@ -180,7 +182,10 @@ mod tests {
             "/docs/a.md"
         );
         assert_eq!(normalize_ref("/docs/a.md:12", false, false), "/docs/a.md");
-        assert_eq!(normalize_ref("/docs/a.md:12:30", false, false), "/docs/a.md");
+        assert_eq!(
+            normalize_ref("/docs/a.md:12:30", false, false),
+            "/docs/a.md"
+        );
         assert_eq!(
             normalize_ref("/docs/a&amp;b.md:12:30", false, false),
             "/docs/a&amp;b.md"

@@ -87,9 +87,5 @@ pub trait IHookManager: Send + Sync {
     ) -> Result<HookResult, HookError>;
     async fn register(&self, spec: HookSpec) -> Result<(), HookError>;
     async fn unregister(&self, hook_id: &str, tenant_id: &str) -> Result<(), HookError>;
-    async fn list(
-        &self,
-        tenant_id: &str,
-        event: Option<&str>,
-    ) -> Result<Vec<HookSpec>, HookError>;
+    async fn list(&self, tenant_id: &str, event: Option<&str>) -> Result<Vec<HookSpec>, HookError>;
 }

@@ -103,7 +103,11 @@ impl PyWorkspaceStatResult {
             if self.inner.exists { "True" } else { "False" },
             self.inner.size_bytes,
             if self.inner.is_file { "True" } else { "False" },
-            if self.inner.is_directory { "True" } else { "False" },
+            if self.inner.is_directory {
+                "True"
+            } else {
+                "False"
+            },
         )
     }
 }
@@ -262,7 +266,14 @@ async fn verify_one(
     content_verify_max_bytes: i64,
 ) -> Result<protocore::contracts::attempt_ledger::VerificationRecord, PyErr> {
     let path = declaration.path.clone();
-    let stat = call_workspace(shared, workspace, "stat", |_py, _kwargs| Ok(()), path.clone()).await;
+    let stat = call_workspace(
+        shared,
+        workspace,
+        "stat",
+        |_py, _kwargs| Ok(()),
+        path.clone(),
+    )
+    .await;
     let Ok(value) = stat else {
         let err = stat.expect_err("checked");
         // A workspace that says "not there" and one that could not answer are
@@ -377,11 +388,7 @@ fn supports_schema_check_py(path: &str) -> bool {
 /// Best-effort content-shape validation: the kind checked, and whether it held.
 #[pyfunction]
 #[pyo3(name = "_schema_check_payload")]
-fn schema_check_payload_py(
-    py: Python<'_>,
-    path: &str,
-    payload: &[u8],
-) -> PyResult<Py<PyTuple>> {
+fn schema_check_payload_py(py: Python<'_>, path: &str, payload: &[u8]) -> PyResult<Py<PyTuple>> {
     let (kind, ok) = gate::schema_check_payload(path, payload);
     Ok(PyTuple::new(py, [kind.into_pyobject(py)?, ok.into_pyobject(py)?])?.unbind())
 }
@@ -473,7 +480,8 @@ fn decide_finalization_py(
     let mut verdicts: Vec<DeclarationVerdict> = Vec::new();
     for item in values.try_iter()? {
         let declaration = read_declaration(py, &item?)?;
-        let latest = ledger.call_method1("latest_verification_for", (declaration.path.as_str(),))?;
+        let latest =
+            ledger.call_method1("latest_verification_for", (declaration.path.as_str(),))?;
         let latest = if latest.is_none() {
             None
         } else {

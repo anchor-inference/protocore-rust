@@ -53,7 +53,9 @@ impl HookOutcome {
             "rewrite".to_string(),
             match &self.rewrite {
                 None => Value::Null,
-                Some(map) => Value::Object(map.iter().map(|(k, v)| (k.clone(), v.clone())).collect()),
+                Some(map) => {
+                    Value::Object(map.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                }
             },
         );
         out.insert(

@@ -166,7 +166,10 @@ pub fn parse_finalization_contract(text: &str) -> Vec<DeliverableDeclaration> {
     let Some(object) = parsed.as_object() else {
         return Vec::new();
     };
-    let Some(entries) = object.get("declared_deliverables").and_then(Value::as_array) else {
+    let Some(entries) = object
+        .get("declared_deliverables")
+        .and_then(Value::as_array)
+    else {
         return Vec::new();
     };
     let mut declarations = Vec::new();
@@ -260,9 +263,7 @@ mod tests {
         assert!(parse_finalization_contract(&block("not json")).is_empty());
         assert!(parse_finalization_contract(&block("[1, 2]")).is_empty());
         assert!(parse_finalization_contract(&block("{}")).is_empty());
-        assert!(
-            parse_finalization_contract(&block(r#"{"declared_deliverables": {}}"#)).is_empty()
-        );
+        assert!(parse_finalization_contract(&block(r#"{"declared_deliverables": {}}"#)).is_empty());
         assert!(parse_finalization_contract(CONTRACT_OPEN_TAG).is_empty());
     }
 

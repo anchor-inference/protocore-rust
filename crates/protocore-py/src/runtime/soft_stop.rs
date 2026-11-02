@@ -10,10 +10,10 @@ use pyo3::types::{PyDict, PyFrozenSet, PyList, PyModule};
 
 use protocore::contracts::types::SYNTHETIC_RECOVERY_METADATA_KEY;
 use protocore::runtime::soft_stop::{
-    self, CAUSES, CAUSE_DEADLINE, CAUSE_MAX_TURNS, CAUSE_OUTPUT_TOKEN_BUDGET,
-    CAUSE_PROVIDER_ERROR, CAUSE_TOOL_CALL_BUDGET, NO_TOOL_SENTINEL, REASON_FINALIZED,
-    REASON_NOTIFIED, REASON_WITHDRAWN, STAGE_FINALIZED, STAGE_NONE, STAGE_NOTIFIED,
-    STAGE_WITHDRAWN, STOP_REASON, SYNTHETIC_RECOVERY_SOFT_STOP,
+    self, CAUSE_DEADLINE, CAUSE_MAX_TURNS, CAUSE_OUTPUT_TOKEN_BUDGET, CAUSE_PROVIDER_ERROR,
+    CAUSE_TOOL_CALL_BUDGET, CAUSES, NO_TOOL_SENTINEL, REASON_FINALIZED, REASON_NOTIFIED,
+    REASON_WITHDRAWN, STAGE_FINALIZED, STAGE_NONE, STAGE_NOTIFIED, STAGE_WITHDRAWN, STOP_REASON,
+    SYNTHETIC_RECOVERY_SOFT_STOP,
 };
 
 use crate::compat::register_submodule;
@@ -170,10 +170,16 @@ fn state_event(
         payload.set_item(key, value)?;
     }
     let kwargs = PyDict::new(py);
-    kwargs.set_item("type", events.getattr("EventType")?.getattr("STATE_CHANGED")?)?;
+    kwargs.set_item(
+        "type",
+        events.getattr("EventType")?.getattr("STATE_CHANGED")?,
+    )?;
     kwargs.set_item("run_id", engine.getattr("config")?.getattr("run_id")?)?;
     kwargs.set_item("payload", payload)?;
-    Ok(events.getattr("TurnEvent")?.call((), Some(&kwargs))?.unbind())
+    Ok(events
+        .getattr("TurnEvent")?
+        .call((), Some(&kwargs))?
+        .unbind())
 }
 
 /// Start the wind-down. Idempotent — a second call returns no events.
@@ -201,7 +207,10 @@ fn enter(py: Python<'_>, engine: Bound<'_, PyAny>, cause_name: String) -> PyResu
     if !text.is_empty() {
         let types = py.import("protocore.contracts.types")?;
         let metadata = PyDict::new(py);
-        metadata.set_item(SYNTHETIC_RECOVERY_METADATA_KEY, SYNTHETIC_RECOVERY_SOFT_STOP)?;
+        metadata.set_item(
+            SYNTHETIC_RECOVERY_METADATA_KEY,
+            SYNTHETIC_RECOVERY_SOFT_STOP,
+        )?;
         let kwargs = PyDict::new(py);
         kwargs.set_item("role", types.getattr("MessageRole")?.getattr("user")?)?;
         kwargs.set_item(
@@ -210,7 +219,9 @@ fn enter(py: Python<'_>, engine: Bound<'_, PyAny>, cause_name: String) -> PyResu
         )?;
         kwargs.set_item("metadata", metadata)?;
         let message = types.getattr("Message")?.call((), Some(&kwargs))?;
-        engine.getattr("history")?.call_method1("append", (message,))?;
+        engine
+            .getattr("history")?
+            .call_method1("append", (message,))?;
     }
 
     let allowed = terminal_surface(py, engine.clone())?;
@@ -221,7 +232,13 @@ fn enter(py: Python<'_>, engine: Bound<'_, PyAny>, cause_name: String) -> PyResu
     sorted.call_method0("sort")?;
 
     let events = PyList::empty(py);
-    events.append(state_event(py, &engine, REASON_NOTIFIED, &cause_name, Vec::new())?)?;
+    events.append(state_event(
+        py,
+        &engine,
+        REASON_NOTIFIED,
+        &cause_name,
+        Vec::new(),
+    )?)?;
     // The surface is narrowed in the same entry, not a turn later: the model's
     // very next request is the one that must not carry a working tool.
     engine.setattr("_soft_stop_stage", STAGE_WITHDRAWN)?;

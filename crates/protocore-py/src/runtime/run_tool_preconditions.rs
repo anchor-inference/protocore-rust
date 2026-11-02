@@ -131,7 +131,9 @@ fn clip_error_py(engine: &Bound<'_, PyAny>, error: &str) -> PyResult<String> {
         .getattr("rc")?
         .getattr("run_tool_precondition_error_max_chars")?
         .extract()?;
-    Ok(protocore::runtime::run_tool_preconditions::clip_error(error, limit))
+    Ok(protocore::runtime::run_tool_preconditions::clip_error(
+        error, limit,
+    ))
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {

@@ -31,10 +31,7 @@ fn build_finalization_contract_block_py(workspace_visible_to_user: bool) -> Stri
 /// gate reads as an unknown outcome.
 #[pyfunction]
 #[pyo3(name = "parse_finalization_contract")]
-fn parse_finalization_contract_py(
-    py: Python<'_>,
-    text: Option<&str>,
-) -> PyResult<Py<PyList>> {
+fn parse_finalization_contract_py(py: Python<'_>, text: Option<&str>) -> PyResult<Py<PyList>> {
     wrap_declarations(
         py,
         contract::parse_finalization_contract(text.unwrap_or("")),

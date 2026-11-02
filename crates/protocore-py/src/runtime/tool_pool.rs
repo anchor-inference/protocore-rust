@@ -45,10 +45,8 @@ fn assemble_tool_pool_py(
     max_tools_in_context: i64,
     whitelist: Option<Bound<'_, PyAny>>,
 ) -> PyResult<Py<PyList>> {
-    let listed = registry.call_method1(
-        "list_for_tenant",
-        (tenant_id, visibility_policy.clone()),
-    )?;
+    let listed =
+        registry.call_method1("list_for_tenant", (tenant_id, visibility_policy.clone()))?;
     let mut tools: Vec<Py<PyAny>> = Vec::new();
     let mut entries: Vec<PoolEntry> = Vec::new();
     for item in listed.try_iter()? {

@@ -23,7 +23,11 @@ fn operator_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Option<ChainOperator>> {
     if obj.is_none() {
         return Ok(None);
     }
-    let text = match obj.getattr("value").ok().and_then(|v| v.extract::<String>().ok()) {
+    let text = match obj
+        .getattr("value")
+        .ok()
+        .and_then(|v| v.extract::<String>().ok())
+    {
         Some(text) => text,
         None => obj.extract::<String>()?,
     };
@@ -37,7 +41,12 @@ fn operator_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Option<ChainOperator>> {
 }
 
 /// A single sub-command in a chain.
-#[pyclass(frozen, subclass, name = "CommandSegment", module = "protocore.runtime.chain_parser")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "CommandSegment",
+    module = "protocore.runtime.chain_parser"
+)]
 #[derive(Clone)]
 pub(crate) struct PyCommandSegment {
     pub(crate) inner: CommandSegment,
@@ -119,7 +128,13 @@ impl PyCommandSegment {
     }
 
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
-        let raw = self.inner.raw.clone().into_pyobject(py)?.repr()?.to_string();
+        let raw = self
+            .inner
+            .raw
+            .clone()
+            .into_pyobject(py)?
+            .repr()?
+            .to_string();
         let subs = self.substitutions(py)?.bind(py).repr()?.to_string();
         let op = operator_to_py(py, self.inner.leading_op)?
             .bind(py)

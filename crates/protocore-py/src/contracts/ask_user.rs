@@ -6,19 +6,25 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyModule, PyType};
 
 use protocore::contracts::ask_user::{
-    AskUserAnswer, AskUserInput, AskUserOption, AskUserOutput,
-    AskUserQuestion, ASK_USER_HEADER_MAX_LENGTH, ASK_USER_MAX_OPTIONS, ASK_USER_MAX_QUESTIONS,
+    ASK_USER_HEADER_MAX_LENGTH, ASK_USER_MAX_OPTIONS, ASK_USER_MAX_QUESTIONS,
     ASK_USER_OPTION_DESCRIPTION_MAX_LENGTH, ASK_USER_OPTION_LABEL_MAX_LENGTH,
-    ASK_USER_PREVIEW_MAX_LENGTH, ASK_USER_QUESTION_MAX_LENGTH, ASK_USER_TOOL_NAME,
+    ASK_USER_PREVIEW_MAX_LENGTH, ASK_USER_QUESTION_MAX_LENGTH, ASK_USER_TOOL_NAME, AskUserAnswer,
+    AskUserInput, AskUserOption, AskUserOutput, AskUserQuestion,
 };
 
 use crate::compat::{
-    GivenFields, forbid_extra, forbid_unknown_value_keys, frozen_error, kwargs_to_value,
-    load_json, load_value, py_to_value, pydantic_validation_error,
+    GivenFields, forbid_extra, forbid_unknown_value_keys, frozen_error, kwargs_to_value, load_json,
+    load_value, py_to_value, pydantic_validation_error,
 };
 
 const OPTION_KEYS: &[&str] = &["label", "description", "preview"];
-const QUESTION_KEYS: &[&str] = &["question", "header", "options", "multiSelect", "allow_custom"];
+const QUESTION_KEYS: &[&str] = &[
+    "question",
+    "header",
+    "options",
+    "multiSelect",
+    "allow_custom",
+];
 const INPUT_KEYS: &[&str] = &["questions"];
 const ANSWER_KEYS: &[&str] = &["question", "selected", "custom"];
 const OUTPUT_KEYS: &[&str] = &["answers"];
@@ -43,7 +49,10 @@ impl PyAskUserOption {
         let inner: AskUserOption =
             load_value(kwargs_to_value(kwargs)?).map_err(|e| ve(py, "AskUserOption", e))?;
         inner.validate().map_err(|e| ve(py, "AskUserOption", e))?;
-        Ok(Self { inner, given: GivenFields::from_kwargs(kwargs)? })
+        Ok(Self {
+            inner,
+            given: GivenFields::from_kwargs(kwargs)?,
+        })
     }
     fn __setattr__(&self, py: Python<'_>, _name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
         Err(frozen_error(py, "AskUserOption"))
@@ -105,7 +114,13 @@ impl PyAskUserOption {
         inner
             .validate()
             .map_err(|e| ve(cls.py(), "AskUserOption", e))?;
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other
@@ -115,7 +130,11 @@ impl PyAskUserOption {
     }
 }
 
-#[pyclass(subclass, name = "AskUserQuestion", module = "protocore.tools.ask_user")]
+#[pyclass(
+    subclass,
+    name = "AskUserQuestion",
+    module = "protocore.tools.ask_user"
+)]
 #[derive(Clone)]
 struct PyAskUserQuestion {
     inner: AskUserQuestion,
@@ -131,7 +150,10 @@ impl PyAskUserQuestion {
         let inner: AskUserQuestion =
             load_value(kwargs_to_value(kwargs)?).map_err(|e| ve(py, "AskUserQuestion", e))?;
         inner.validate().map_err(|e| ve(py, "AskUserQuestion", e))?;
-        Ok(Self { inner, given: GivenFields::from_kwargs(kwargs)? })
+        Ok(Self {
+            inner,
+            given: GivenFields::from_kwargs(kwargs)?,
+        })
     }
     fn __setattr__(&self, py: Python<'_>, _name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
         Err(frozen_error(py, "AskUserQuestion"))
@@ -150,7 +172,15 @@ impl PyAskUserQuestion {
             .inner
             .options
             .iter()
-            .map(|o| Py::new(py, PyAskUserOption { inner: o.clone(), given: GivenFields::unrecorded() }))
+            .map(|o| {
+                Py::new(
+                    py,
+                    PyAskUserOption {
+                        inner: o.clone(),
+                        given: GivenFields::unrecorded(),
+                    },
+                )
+            })
             .collect::<PyResult<_>>()?;
         Ok(PyList::new(py, items)?.unbind().into_any())
     }
@@ -208,7 +238,13 @@ impl PyAskUserQuestion {
         inner
             .validate()
             .map_err(|e| ve(cls.py(), "AskUserQuestion", e))?;
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other
@@ -234,7 +270,10 @@ impl PyAskUserInput {
         let inner: AskUserInput =
             load_value(kwargs_to_value(kwargs)?).map_err(|e| ve(py, "AskUserInput", e))?;
         inner.validate().map_err(|e| ve(py, "AskUserInput", e))?;
-        Ok(Self { inner, given: GivenFields::from_kwargs(kwargs)? })
+        Ok(Self {
+            inner,
+            given: GivenFields::from_kwargs(kwargs)?,
+        })
     }
     fn __setattr__(&self, py: Python<'_>, _name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
         Err(frozen_error(py, "AskUserInput"))
@@ -245,7 +284,15 @@ impl PyAskUserInput {
             .inner
             .questions
             .iter()
-            .map(|q| Py::new(py, PyAskUserQuestion { inner: q.clone(), given: GivenFields::unrecorded() }))
+            .map(|q| {
+                Py::new(
+                    py,
+                    PyAskUserQuestion {
+                        inner: q.clone(),
+                        given: GivenFields::unrecorded(),
+                    },
+                )
+            })
             .collect::<PyResult<_>>()?;
         Ok(PyList::new(py, items)?.unbind().into_any())
     }
@@ -289,23 +336,26 @@ impl PyAskUserInput {
         }
         let value = py_to_value(&obj)?;
         forbid_unknown_value_keys(cls.py(), "AskUserInput", &value, INPUT_KEYS)?;
-        let inner: AskUserInput =
-            load_value(value).map_err(|e| ve(cls.py(), "AskUserInput", e))?;
+        let inner: AskUserInput = load_value(value).map_err(|e| ve(cls.py(), "AskUserInput", e))?;
         inner
             .validate()
             .map_err(|e| ve(cls.py(), "AskUserInput", e))?;
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
-        let inner: AskUserInput =
-            load_json(text).map_err(|e| ve(cls.py(), "AskUserInput", e))?;
+        let inner: AskUserInput = load_json(text).map_err(|e| ve(cls.py(), "AskUserInput", e))?;
         inner
             .validate()
             .map_err(|e| ve(cls.py(), "AskUserInput", e))?;
-        let given = GivenFields::from_value(
-            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
-        );
+        let given =
+            GivenFields::from_value(&serde_json::from_str(text).unwrap_or(serde_json::Value::Null));
         Ok(Py::new(cls.py(), Self { inner, given })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
@@ -332,7 +382,10 @@ impl PyAskUserAnswer {
         let inner: AskUserAnswer =
             load_value(kwargs_to_value(kwargs)?).map_err(|e| ve(py, "AskUserAnswer", e))?;
         inner.validate().map_err(|e| ve(py, "AskUserAnswer", e))?;
-        Ok(Self { inner, given: GivenFields::from_kwargs(kwargs)? })
+        Ok(Self {
+            inner,
+            given: GivenFields::from_kwargs(kwargs)?,
+        })
     }
     #[getter]
     fn question(&self) -> String {
@@ -391,7 +444,13 @@ impl PyAskUserAnswer {
         inner
             .validate()
             .map_err(|e| ve(cls.py(), "AskUserAnswer", e))?;
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other
@@ -417,7 +476,10 @@ impl PyAskUserOutput {
         let inner: AskUserOutput =
             load_value(kwargs_to_value(kwargs)?).map_err(|e| ve(py, "AskUserOutput", e))?;
         inner.validate().map_err(|e| ve(py, "AskUserOutput", e))?;
-        Ok(Self { inner, given: GivenFields::from_kwargs(kwargs)? })
+        Ok(Self {
+            inner,
+            given: GivenFields::from_kwargs(kwargs)?,
+        })
     }
     #[getter]
     fn answers(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
@@ -425,7 +487,15 @@ impl PyAskUserOutput {
             .inner
             .answers
             .iter()
-            .map(|a| Py::new(py, PyAskUserAnswer { inner: a.clone(), given: GivenFields::unrecorded() }))
+            .map(|a| {
+                Py::new(
+                    py,
+                    PyAskUserAnswer {
+                        inner: a.clone(),
+                        given: GivenFields::unrecorded(),
+                    },
+                )
+            })
             .collect::<PyResult<_>>()?;
         Ok(PyList::new(py, items)?.unbind().into_any())
     }
@@ -474,7 +544,13 @@ impl PyAskUserOutput {
         inner
             .validate()
             .map_err(|e| ve(cls.py(), "AskUserOutput", e))?;
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other

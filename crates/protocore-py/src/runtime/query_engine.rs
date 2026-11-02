@@ -5,8 +5,8 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use indexmap::IndexMap;
-use pyo3::exceptions::{PyIndexError, PyTypeError, PyValueError};
 use pyo3::IntoPyObjectExt;
+use pyo3::exceptions::{PyIndexError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFrozenSet, PyList, PyModule, PySlice, PyTuple, PyType};
 use serde_json::Value;
@@ -106,101 +106,78 @@ impl PyQueryEngineConfig {
 
     fn field_run_id(&self) -> String {
         self.inner.run_id.clone()
-    
     }
     fn field_tenant_id(&self) -> String {
         self.inner.tenant_id.clone()
-    
     }
     fn field_session_id(&self) -> String {
         self.inner.session_id.clone()
-    
     }
     fn field_model_name(&self) -> String {
         self.inner.model_name.clone()
-    
     }
     fn field_account_id(&self) -> String {
         self.inner.account_id.clone()
-    
     }
     fn field_subagent_id(&self) -> Option<String> {
         self.inner.subagent_id.clone()
-    
     }
     fn field_parent_run_id(&self) -> Option<String> {
         self.inner.parent_run_id.clone()
-    
     }
     fn field_root_run_id(&self) -> String {
         self.inner.root_run_id.clone()
-    
     }
     fn field_run_depth(&self) -> i64 {
         self.inner.run_depth
-    
     }
     fn field_verification_delivery(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         wrap_delivery(py, self.inner.verification_delivery)
-    
     }
     fn field_system_prompt_sections(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         Ok(PyTuple::new(py, &self.inner.system_prompt_sections)?
             .into_any()
             .unbind())
-    
     }
     fn field_tool_visibility_policy(&self, py: Python<'_>) -> Py<PyAny> {
         self.tool_visibility_policy.clone_ref(py)
-    
     }
     fn field_pinned_skill_names(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         Ok(PyFrozenSet::new(py, &self.inner.pinned_skill_names)?
             .into_any()
             .unbind())
-    
     }
     fn field_rc(&self, py: Python<'_>) -> Py<PyAny> {
         self.rc.clone_ref(py)
-    
     }
     fn field_execution_profile(&self) -> String {
         self.inner.execution_profile.clone()
-    
     }
     fn field_run_mode(&self) -> String {
         self.inner.run_mode.clone()
-    
     }
     fn field_thinking_enabled(&self) -> bool {
         self.inner.thinking_enabled
-    
     }
     fn field_reasoning_effort(&self) -> String {
         self.inner.reasoning_effort.clone()
-    
     }
     fn field_expected_terminal_tool(&self) -> Option<String> {
         self.inner.expected_terminal_tool.clone()
-    
     }
     fn field_cache_observer(&self, py: Python<'_>) -> Py<PyAny> {
         self.cache_observer.clone_ref(py)
-    
     }
     fn field_pre_terminal_self_verify_trigger(&self, py: Python<'_>) -> Py<PyAny> {
         self.pre_terminal_self_verify_trigger.clone_ref(py)
-    
     }
     fn field_pre_dispatch_terminal_verify_trigger(&self, py: Python<'_>) -> Py<PyAny> {
         self.pre_dispatch_terminal_verify_trigger.clone_ref(py)
-    
     }
     fn field_subagent_tool_allowlist(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         Ok(PyFrozenSet::new(py, &self.inner.subagent_tool_allowlist)?
             .into_any()
             .unbind())
-    
     }
     fn field_tool_preconditions(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let items: Vec<Py<PyAny>> = self
@@ -210,7 +187,6 @@ impl PyQueryEngineConfig {
             .map(|entry| wrap_tool_precondition(py, entry.clone()))
             .collect::<PyResult<_>>()?;
         Ok(PyTuple::new(py, items)?.into_any().unbind())
-    
     }
 }
 
@@ -401,11 +377,17 @@ impl PyQueryEngineConfig {
             "reasoning_effort" => self.field_reasoning_effort().into_py_any(py),
             "expected_terminal_tool" => self.field_expected_terminal_tool().into_py_any(py),
             "cache_observer" => Ok(self.field_cache_observer(py)),
-            "pre_terminal_self_verify_trigger" => Ok(self.field_pre_terminal_self_verify_trigger(py)),
-            "pre_dispatch_terminal_verify_trigger" => Ok(self.field_pre_dispatch_terminal_verify_trigger(py)),
+            "pre_terminal_self_verify_trigger" => {
+                Ok(self.field_pre_terminal_self_verify_trigger(py))
+            }
+            "pre_dispatch_terminal_verify_trigger" => {
+                Ok(self.field_pre_dispatch_terminal_verify_trigger(py))
+            }
             "subagent_tool_allowlist" => self.field_subagent_tool_allowlist(py),
             "tool_preconditions" => self.field_tool_preconditions(py),
-            _ => Err(pyo3::exceptions::PyAttributeError::new_err(name.to_string())),
+            _ => Err(pyo3::exceptions::PyAttributeError::new_err(
+                name.to_string(),
+            )),
         }
     }
 
@@ -442,7 +424,12 @@ impl PyQueryEngineConfig {
 /// values, which is what lets a turn walk them without the interpreter. This
 /// object is the mutable sequence a host holds: an append here is an append
 /// the engine sees, and every message read back out is the native class.
-#[pyclass(frozen, subclass, name = "_History", module = "protocore.runtime.query_engine")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "_History",
+    module = "protocore.runtime.query_engine"
+)]
 pub(crate) struct PyHistory {
     shared: Arc<Mutex<EngineState>>,
 }
@@ -589,7 +576,10 @@ impl PyHistory {
         for (position, message) in picked.into_iter().enumerate() {
             items.push(Self::message_at(slf, py, position, message)?);
         }
-        Ok(PyList::new(py, items)?.into_any().call_method0("__iter__")?.unbind())
+        Ok(PyList::new(py, items)?
+            .into_any()
+            .call_method0("__iter__")?
+            .unbind())
     }
 
     fn __reversed__(slf: &Bound<'_, Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {
@@ -598,7 +588,10 @@ impl PyHistory {
         for (position, message) in picked.into_iter().enumerate().rev() {
             items.push(Self::message_at(slf, py, position, message)?);
         }
-        Ok(PyList::new(py, items)?.into_any().call_method0("__iter__")?.unbind())
+        Ok(PyList::new(py, items)?
+            .into_any()
+            .call_method0("__iter__")?
+            .unbind())
     }
 
     /// Write a live metadata view back onto the message it came from.
@@ -760,7 +753,11 @@ const EMPTY_LISTS: [&str; 11] = [
     "_pending_read_paths",
 ];
 
-const EMPTY_LIST_QUEUES: [&str; 3] = ["_steer_queue", "_follow_up_queue", "_longfile_mutation_deltas"];
+const EMPTY_LIST_QUEUES: [&str; 3] = [
+    "_steer_queue",
+    "_follow_up_queue",
+    "_longfile_mutation_deltas",
+];
 
 const EMPTY_SETS: [&str; 6] = [
     "_mid_chunked_write_paths",
@@ -1057,8 +1054,14 @@ impl PyQueryEngine {
         for key in NONE_SLOTS {
             slots.insert(key, py.None());
         }
-        slots.insert("_stop_requested", asyncio.getattr("Event")?.call0()?.unbind());
-        slots.insert("_tool_shared_state_lock", asyncio.getattr("Lock")?.call0()?.unbind());
+        slots.insert(
+            "_stop_requested",
+            asyncio.getattr("Event")?.call0()?.unbind(),
+        );
+        slots.insert(
+            "_tool_shared_state_lock",
+            asyncio.getattr("Lock")?.call0()?.unbind(),
+        );
         slots.insert("_current_turn_task", py.None());
         Ok(slots)
     }
@@ -1106,8 +1109,14 @@ impl PyQueryEngine {
             Ok(items.into_any().unbind())
         };
         let mut out: IndexMap<String, Py<PyAny>> = IndexMap::new();
-        out.insert("terminal_candidate".into(), self.slot(py, "_terminal_candidate"));
-        out.insert("circuit_broken_tools".into(), sorted("_circuit_broken_tools")?);
+        out.insert(
+            "terminal_candidate".into(),
+            self.slot(py, "_terminal_candidate"),
+        );
+        out.insert(
+            "circuit_broken_tools".into(),
+            sorted("_circuit_broken_tools")?,
+        );
         out.insert(
             "circuit_breaker_notified_tools".into(),
             sorted("_circuit_breaker_notified_tools")?,
@@ -1141,7 +1150,10 @@ impl PyQueryEngine {
             "pinned_tool_result_ids".into(),
             sorted("_pinned_tool_result_ids")?,
         );
-        out.insert("identical_tool_counts".into(), mapped("_identical_tool_counts")?);
+        out.insert(
+            "identical_tool_counts".into(),
+            mapped("_identical_tool_counts")?,
+        );
         out.insert("steer_queue".into(), listed("_steer_queue")?);
         out.insert("follow_up_queue".into(), listed("_follow_up_queue")?);
         out.insert("open_intents".into(), dumped("open_intents")?);
@@ -1340,7 +1352,9 @@ impl PyQueryEngine {
     /// Everything a re-arm carries into the next turn.
     #[classattr]
     fn _REARM_PRESERVED_ATTRS(py: Python<'_>) -> PyResult<Py<PyAny>> {
-        Ok(PyFrozenSet::new(py, REARM_PRESERVED_ATTRS)?.into_any().unbind())
+        Ok(PyFrozenSet::new(py, REARM_PRESERVED_ATTRS)?
+            .into_any()
+            .unbind())
     }
 
     /// Everything a re-arm rebuilds.
@@ -1352,7 +1366,9 @@ impl PyQueryEngine {
     /// The readers that compute rather than hold, and so classify nothing.
     #[classattr]
     fn _REARM_DERIVED_READERS(py: Python<'_>) -> PyResult<Py<PyAny>> {
-        Ok(PyFrozenSet::new(py, REARM_DERIVED_READERS)?.into_any().unbind())
+        Ok(PyFrozenSet::new(py, REARM_DERIVED_READERS)?
+            .into_any()
+            .unbind())
     }
 
     /// The per-run collections the engine builds for itself.
@@ -1369,21 +1385,28 @@ impl PyQueryEngine {
         names.extend(EMPTY_SETS_LONGFILE);
         names.extend(EMPTY_DICTS);
         names.extend(NONE_SLOTS);
-        names.extend(["_stop_requested", "_tool_shared_state_lock", "_current_turn_task"]);
+        names.extend([
+            "_stop_requested",
+            "_tool_shared_state_lock",
+            "_current_turn_task",
+        ]);
         Ok(PyFrozenSet::new(py, names)?.into_any().unbind())
     }
-
 
     /// Attached after construction and rebuilt on next use, so a re-arm drops it.
     #[classattr]
     fn _REARM_ATTACHED_DROPPED(py: Python<'_>) -> PyResult<Py<PyAny>> {
-        Ok(PyFrozenSet::new(py, REARM_ATTACHED_DROPPED)?.into_any().unbind())
+        Ok(PyFrozenSet::new(py, REARM_ATTACHED_DROPPED)?
+            .into_any()
+            .unbind())
     }
 
     /// Attached after construction and owned by the host, so a re-arm keeps it.
     #[classattr]
     fn _REARM_ATTACHED_KEPT(py: Python<'_>) -> PyResult<Py<PyAny>> {
-        Ok(PyFrozenSet::new(py, REARM_ATTACHED_KEPT)?.into_any().unbind())
+        Ok(PyFrozenSet::new(py, REARM_ATTACHED_KEPT)?
+            .into_any()
+            .unbind())
     }
 
     #[getter]
@@ -1549,7 +1572,11 @@ impl PyQueryEngine {
     /// statements. The state below is private: no caller outside the engine can
     /// put it back itself, however carefully it prepares the engine.
     #[pyo3(signature = (initial_message=None))]
-    fn _open_turn(&self, py: Python<'_>, initial_message: Option<Bound<'_, PyAny>>) -> PyResult<()> {
+    fn _open_turn(
+        &self,
+        py: Python<'_>,
+        initial_message: Option<Bound<'_, PyAny>>,
+    ) -> PyResult<()> {
         match initial_message {
             Some(message) if !message.is_none() => {
                 let message = message_from_py(&message)?;
@@ -1601,10 +1628,7 @@ impl PyQueryEngine {
     /// stand in for the missing input: an empty prompt drives the model with no
     /// question to answer, which it reliably fills with confabulated content.
     #[pyo3(signature = (initial_message=None))]
-    fn run(
-        slf: Bound<'_, Self>,
-        initial_message: Option<Py<PyAny>>,
-    ) -> PyResult<Py<PyAny>> {
+    fn run(slf: Bound<'_, Self>, initial_message: Option<Py<PyAny>>) -> PyResult<Py<PyAny>> {
         let py = slf.py();
         let driver = py.import(FACADE)?.getattr("_drive_one_turn")?;
         let message = initial_message.unwrap_or_else(|| py.None());
@@ -1675,7 +1699,9 @@ impl PyQueryEngine {
     /// flag: a self-cancel would inject a cancellation into the current frame
     /// mid-iteration, and the cooperative checkpoints finish the unwind.
     fn stop(&self, py: Python<'_>) -> PyResult<()> {
-        self.slot(py, "_stop_requested").bind(py).call_method0("set")?;
+        self.slot(py, "_stop_requested")
+            .bind(py)
+            .call_method0("set")?;
         let task = self.slot(py, "_current_turn_task");
         let task = task.bind(py);
         if task.is_none() || task.call_method0("done")?.is_truthy()? {
@@ -1751,14 +1777,22 @@ impl PyQueryEngine {
             merged.forced_pinned.insert(name.clone());
         }
         let manager = engine.slot(py, "context_manager");
-        for name in manager.bind(py).call_method0("pinned_tool_names")?.try_iter()? {
+        for name in manager
+            .bind(py)
+            .call_method0("pinned_tool_names")?
+            .try_iter()?
+        {
             merged.pinned.insert(name?.extract::<String>()?);
         }
         // Union the per-run circuit-broken tools into the blocked set so a tool
         // that crossed its consecutive-error bound is removed from the
         // advertised surface AND denied at dispatch. Empty for every run that
         // never tripped the breaker.
-        for name in engine.slot(py, "_circuit_broken_tools").bind(py).try_iter()? {
+        for name in engine
+            .slot(py, "_circuit_broken_tools")
+            .bind(py)
+            .try_iter()?
+        {
             merged.blocked.insert(name?.extract::<String>()?);
         }
         let policy = if merged == base { base } else { merged };
@@ -1766,10 +1800,9 @@ impl PyQueryEngine {
         let kwargs = PyDict::new(py);
         kwargs.set_item("profile", &config.execution_profile)?;
         kwargs.set_item("rc", wrap_snapshot(py, config.rc.clone())?)?;
-        let masked = profile.getattr("apply_execution_profile")?.call(
-            (wrap_policy(py, policy)?,),
-            Some(&kwargs),
-        )?;
+        let masked = profile
+            .getattr("apply_execution_profile")?
+            .call((wrap_policy(py, policy)?,), Some(&kwargs))?;
         // The wind-down has the last word, and it has to. Everything above this
         // line is a mechanism for keeping a tool on the surface, and a
         // withdrawal expressed at any of those layers is a withdrawal something
@@ -1941,7 +1974,9 @@ impl PyQueryEngine {
     }
 
     fn forget_tool_name(&self, tool_call_id: &str) {
-        self.held().pending_tool_call_names.shift_remove(tool_call_id);
+        self.held()
+            .pending_tool_call_names
+            .shift_remove(tool_call_id);
     }
 
     fn mark_pending_approval(&self, tool_call_id: String) {
@@ -2111,11 +2146,10 @@ impl PyQueryEngine {
         let extras = SnapshotExtras {
             usage,
             compaction,
-            deadline_elapsed_seconds:
-                protocore::runtime::deadline_clock::consumed_deadline_seconds(
-                    held.run_started_monotonic,
-                    Self::monotonic(py)?,
-                ),
+            deadline_elapsed_seconds: protocore::runtime::deadline_clock::consumed_deadline_seconds(
+                held.run_started_monotonic,
+                Self::monotonic(py)?,
+            ),
             has_final_answer: held.run_has_final_answer(),
             containers: IndexMap::new(),
         };
@@ -2212,18 +2246,46 @@ impl PyQueryEngine {
                 None => py.None(),
             },
         );
-        self.refill_set(py, "_circuit_broken_tools", &containers.circuit_broken_tools)?;
+        self.refill_set(
+            py,
+            "_circuit_broken_tools",
+            &containers.circuit_broken_tools,
+        )?;
         self.refill_set(
             py,
             "_circuit_breaker_notified_tools",
             &containers.circuit_breaker_notified_tools,
         )?;
-        self.refill_set(py, "_pending_reads_satisfied", &containers.pending_reads_satisfied)?;
-        self.refill_set(py, "_pending_reads_abandoned", &containers.pending_reads_abandoned)?;
-        self.refill_set(py, "_longfile_truncated_paths", &containers.longfile_truncated_paths)?;
-        self.refill_set(py, "_pinned_tool_result_ids", &containers.pinned_tool_result_ids)?;
-        self.refill_map(py, "_longfile_appends_per_path", &containers.longfile_appends_per_path)?;
-        self.refill_map(py, "_identical_tool_counts", &containers.identical_tool_counts)?;
+        self.refill_set(
+            py,
+            "_pending_reads_satisfied",
+            &containers.pending_reads_satisfied,
+        )?;
+        self.refill_set(
+            py,
+            "_pending_reads_abandoned",
+            &containers.pending_reads_abandoned,
+        )?;
+        self.refill_set(
+            py,
+            "_longfile_truncated_paths",
+            &containers.longfile_truncated_paths,
+        )?;
+        self.refill_set(
+            py,
+            "_pinned_tool_result_ids",
+            &containers.pinned_tool_result_ids,
+        )?;
+        self.refill_map(
+            py,
+            "_longfile_appends_per_path",
+            &containers.longfile_appends_per_path,
+        )?;
+        self.refill_map(
+            py,
+            "_identical_tool_counts",
+            &containers.identical_tool_counts,
+        )?;
         self.refill_list(
             py,
             "_pending_read_paths",
@@ -2261,7 +2323,9 @@ impl PyQueryEngine {
                 .collect::<PyResult<Vec<Py<PyAny>>>>()?,
         )?;
 
-        let intent = py.import("protocore.runtime.intent")?.getattr("IntentRecord")?;
+        let intent = py
+            .import("protocore.runtime.intent")?
+            .getattr("IntentRecord")?;
         let mut intents: Vec<Py<PyAny>> = Vec::new();
         for item in &containers.open_intents {
             let kwargs = PyDict::new(py);
@@ -2272,8 +2336,14 @@ impl PyQueryEngine {
                 "reserved_result_ids",
                 PyList::new(py, string_array(item, "reserved_result_ids"))?,
             )?;
-            kwargs.set_item("replay", optional_string(item, "replay").unwrap_or_else(|| "safe".into()))?;
-            kwargs.set_item("status", optional_string(item, "status").unwrap_or_else(|| "open".into()))?;
+            kwargs.set_item(
+                "replay",
+                optional_string(item, "replay").unwrap_or_else(|| "safe".into()),
+            )?;
+            kwargs.set_item(
+                "status",
+                optional_string(item, "status").unwrap_or_else(|| "open".into()),
+            )?;
             kwargs.set_item("result", optional_string(item, "result"))?;
             intents.push(intent.call((), Some(&kwargs))?.unbind());
         }
@@ -2499,10 +2569,7 @@ impl PyQueryEngine {
     }
 
     fn new_tool_call_id(&self) -> String {
-        format!(
-            "toolu_{}",
-            &uuid::Uuid::new_v4().simple().to_string()[..12]
-        )
+        format!("toolu_{}", &uuid::Uuid::new_v4().simple().to_string()[..12])
     }
 
     fn __repr__(&self, py: Python<'_>) -> String {
@@ -2994,7 +3061,6 @@ impl PyQueryEngine {
         self.held().skill_catalog_block = value;
     }
 
-
     // --- what the host owns and this engine only holds ---------------
 
     #[getter(llm)]
@@ -3383,7 +3449,6 @@ impl PyQueryEngine {
     fn put_longfile_appends_per_path(&self, value: Py<PyAny>) {
         self.set_slot("_longfile_appends_per_path", value);
     }
-
 }
 
 // ---------------------------------------------------------------------------
@@ -3413,8 +3478,7 @@ fn loop_state_from_py(obj: &Bound<'_, PyAny>) -> PyResult<LoopState> {
 fn origin_from_py(
     obj: &Bound<'_, PyAny>,
 ) -> PyResult<protocore::contracts::verification::RunTreeOrigin> {
-    crate::compat::load_value(py_to_value(obj)?)
-        .map_err(|e| ve(obj.py(), "RunTreeOrigin", &e))
+    crate::compat::load_value(py_to_value(obj)?).map_err(|e| ve(obj.py(), "RunTreeOrigin", &e))
 }
 
 fn ledger_to_py(py: Python<'_>, entries: &[ToolCallLedgerEntry]) -> PyResult<Py<PyAny>> {
@@ -3434,10 +3498,7 @@ fn ledger_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Vec<ToolCallLedgerEntry>> 
     for item in obj.try_iter()? {
         let item = item?;
         out.push(ToolCallLedgerEntry {
-            seq: item
-                .call_method1("get", ("seq", 0))?
-                .extract()
-                .unwrap_or(0),
+            seq: item.call_method1("get", ("seq", 0))?.extract().unwrap_or(0),
             name: item
                 .call_method1("get", ("name", ""))?
                 .extract()
@@ -3499,7 +3560,10 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
         "protocore._native.runtime.query_engine",
     )?;
     m.add("RUN_MODES", PyTuple::new(m.py(), RUN_MODES)?)?;
-    m.add("REASONING_EFFORTS", PyTuple::new(m.py(), REASONING_EFFORTS)?)?;
+    m.add(
+        "REASONING_EFFORTS",
+        PyTuple::new(m.py(), REASONING_EFFORTS)?,
+    )?;
     m.add_class::<PyQueryEngineConfig>()?;
     m.add_class::<PyHistory>()?;
     m.add_class::<PyQueryEngine>()?;

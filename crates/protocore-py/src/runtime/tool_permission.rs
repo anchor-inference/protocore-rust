@@ -13,10 +13,10 @@ use serde_json::Value;
 use protocore::contracts::hooks::HookResult;
 use protocore::contracts::tool_registry::ToolVisibilityPolicy;
 use protocore::runtime::tool_permission::{
-    HELPERS_METADATA_KEY, HttpDnsAllowlistPolicy, PermissionStage,
-    SIDE_EFFECT_HTTP, SIDE_EFFECT_SANDBOX, SIDE_EFFECT_STATE_ONLY, SIDE_EFFECT_WORKSPACE,
-    ShellSafetyPolicyAdapter, ToolPermissionDecision, ToolPermissionOutcome, WorkspacePathPolicy,
-    classify, default_side_effect_map, project_hook_result, whitelist_stage,
+    HELPERS_METADATA_KEY, HttpDnsAllowlistPolicy, PermissionStage, SIDE_EFFECT_HTTP,
+    SIDE_EFFECT_SANDBOX, SIDE_EFFECT_STATE_ONLY, SIDE_EFFECT_WORKSPACE, ShellSafetyPolicyAdapter,
+    ToolPermissionDecision, ToolPermissionOutcome, WorkspacePathPolicy, classify,
+    default_side_effect_map, project_hook_result, whitelist_stage,
 };
 
 use crate::compat::{facade_member, json_to_py, py_to_value, register_submodule};
@@ -72,7 +72,12 @@ fn stage_from_py(obj: Option<&Bound<'_, PyAny>>) -> PyResult<PermissionStage> {
 }
 
 /// The outcome envelope one gate run produces.
-#[pyclass(frozen, subclass, name = "ToolPermissionDecision", module = "protocore.runtime.tool_permission")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "ToolPermissionDecision",
+    module = "protocore.runtime.tool_permission"
+)]
 #[derive(Clone)]
 pub(crate) struct PyToolPermissionDecision {
     pub(crate) inner: ToolPermissionDecision,
@@ -226,7 +231,8 @@ fn frozen_dataclass_error(py: Python<'_>) -> PyErr {
         let cls = py.import("dataclasses")?.getattr("FrozenInstanceError")?;
         Ok(PyErr::from_value(cls.call1(("cannot assign to field",))?))
     };
-    built().unwrap_or_else(|_| pyo3::exceptions::PyAttributeError::new_err("cannot assign to field"))
+    built()
+        .unwrap_or_else(|_| pyo3::exceptions::PyAttributeError::new_err("cannot assign to field"))
 }
 
 /// The shell deny list, wired to the sandbox class.
@@ -234,7 +240,12 @@ fn frozen_dataclass_error(py: Python<'_>) -> PyErr {
 /// The policy is a field, and it is the one the caller passed: a host that
 /// stacks its own deny patterns hands one in, and evaluating through the stock
 /// one instead would quietly ignore the configuration it was given.
-#[pyclass(frozen, subclass, name = "ShellSafetyPolicyAdapter", module = "protocore.runtime.tool_permission")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "ShellSafetyPolicyAdapter",
+    module = "protocore.runtime.tool_permission"
+)]
 pub(crate) struct PyShellSafetyPolicyAdapter {
     policy: Py<PyAny>,
 }
@@ -309,13 +320,21 @@ impl PyShellSafetyPolicyAdapter {
 }
 
 /// A host allowlist for the http class.
-#[pyclass(frozen, subclass, name = "HttpDnsAllowlistPolicy", module = "protocore.runtime.tool_permission")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "HttpDnsAllowlistPolicy",
+    module = "protocore.runtime.tool_permission"
+)]
 pub(crate) struct PyHttpDnsAllowlistPolicy {
     inner: HttpDnsAllowlistPolicy,
 }
 
 fn host_set(obj: Option<&Bound<'_, PyAny>>) -> PyResult<HashSet<String>> {
-    Ok(string_sequence(obj)?.unwrap_or_default().into_iter().collect())
+    Ok(string_sequence(obj)?
+        .unwrap_or_default()
+        .into_iter()
+        .collect())
 }
 
 fn frozen_set(py: Python<'_>, entries: &HashSet<String>) -> PyResult<Py<PyAny>> {
@@ -371,7 +390,12 @@ impl PyHttpDnsAllowlistPolicy {
 }
 
 /// A denied-prefix policy for the workspace class.
-#[pyclass(frozen, subclass, name = "WorkspacePathPolicy", module = "protocore.runtime.tool_permission")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "WorkspacePathPolicy",
+    module = "protocore.runtime.tool_permission"
+)]
 pub(crate) struct PyWorkspacePathPolicy {
     inner: WorkspacePathPolicy,
 }
@@ -473,7 +497,10 @@ fn session_grant_covers(ctx: &Bound<'_, PyAny>, arguments: &Bound<'_, PyAny>) ->
         .import("protocore.runtime.permission_widen")?
         .getattr("grant_covers")?;
     for grant in raw_grants.try_iter()? {
-        if grant_covers.call1((grant?, command.as_str()))?.is_truthy()? {
+        if grant_covers
+            .call1((grant?, command.as_str()))?
+            .is_truthy()?
+        {
             return Ok(true);
         }
     }
@@ -485,7 +512,12 @@ fn session_grant_covers(ctx: &Bound<'_, PyAny>, arguments: &Bound<'_, PyAny>) ->
 /// A host stacks its own policies on top of the defaults with `register_policy`
 /// — including the rate limit, which core leaves as a seam and never enforces
 /// itself.
-#[pyclass(frozen, subclass, name = "ToolPermissionGate", module = "protocore.runtime.tool_permission")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "ToolPermissionGate",
+    module = "protocore.runtime.tool_permission"
+)]
 pub(crate) struct PyToolPermissionGate {
     /// The policy stack, as the list the reference keeps it in.
     ///
@@ -611,7 +643,11 @@ impl PyToolPermissionGate {
     fn classify(&self, py: Python<'_>, tool: Bound<'_, PyAny>) -> PyResult<String> {
         let declared = declared_side_effect(&tool);
         let name: String = tool.getattr("name")?.extract()?;
-        Ok(classify(declared.as_deref(), &self.classification(py), &name))
+        Ok(classify(
+            declared.as_deref(),
+            &self.classification(py),
+            &name,
+        ))
     }
 
     /// Read a hook's verdict as a permission decision.
@@ -708,7 +744,8 @@ impl PyToolPermissionGate {
                 payload.set_item("tool_name", tool_name.as_str())?;
                 payload.set_item("tool_input", arguments.bind(py))?;
                 payload.set_item("side_effect_class", side_effect.as_str())?;
-                let event = facade_member(py, "protocore.contracts.types", "HookEvent", "pre_tool_use")?;
+                let event =
+                    facade_member(py, "protocore.contracts.types", "HookEvent", "pre_tool_use")?;
                 let tenant_id = ctx.bind(py).getattr("tenant_id")?;
                 Ok(hook_manager
                     .bind(py)
@@ -805,11 +842,7 @@ fn isolated_hook_failure(err: PyErr, stage: &str) -> PyResult<Py<PyAny>> {
         let _ = (|| -> PyResult<()> {
             py.import(FACADE)?.getattr("_logger")?.call_method1(
                 "warning",
-                (
-                    "%s hook raised; isolating: %s",
-                    stage,
-                    err.value(py).str()?,
-                ),
+                ("%s hook raised; isolating: %s", stage, err.value(py).str()?),
             )?;
             Ok(())
         })();
@@ -836,7 +869,10 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("_HELPERS_METADATA_KEY", permission::HELPERS_METADATA_KEY)?;
     m.add(
         "_DEFAULT_SIDE_EFFECT_MAP",
-        permission::DEFAULT_SIDE_EFFECT_MAP.iter().copied().collect::<Vec<_>>(),
+        permission::DEFAULT_SIDE_EFFECT_MAP
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
     )?;
     m.add(
         "_SHELL_COMMAND_ARG_ALIASES",

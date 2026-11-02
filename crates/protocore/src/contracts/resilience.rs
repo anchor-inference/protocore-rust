@@ -306,7 +306,10 @@ mod tests {
 
     #[test]
     fn error_class_taxonomy_is_complete() {
-        let names: Vec<_> = ResilienceErrorClass::ALL.iter().map(|c| c.as_str()).collect();
+        let names: Vec<_> = ResilienceErrorClass::ALL
+            .iter()
+            .map(|c| c.as_str())
+            .collect();
         assert_eq!(
             names,
             vec![

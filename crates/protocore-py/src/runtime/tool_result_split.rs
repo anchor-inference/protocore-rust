@@ -34,10 +34,7 @@ fn split_result_py(
     let (body, payload) = tool_result_split::split_result(content, &constants, carried.as_ref());
     let carried: Py<PyAny> = match payload {
         None => py.None(),
-        Some(map) => json_to_py(
-            py,
-            &Value::Object(map.into_iter().collect()),
-        )?,
+        Some(map) => json_to_py(py, &Value::Object(map.into_iter().collect()))?,
     };
     Ok((body, carried).into_pyobject(py)?.unbind().into_any())
 }

@@ -6,9 +6,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyFrozenSet, PyModule};
 
-use protocore::runtime::candidate_delivery::{
-    CandidateDeliveryGate, HELD_CANDIDATE_EVENT_TYPES,
-};
+use protocore::runtime::candidate_delivery::{CandidateDeliveryGate, HELD_CANDIDATE_EVENT_TYPES};
 
 use crate::compat::register_submodule;
 use crate::contracts::verification::{
@@ -43,9 +41,8 @@ impl PyCandidateDeliveryGate {
         expected_root_run_id: Option<String>,
     ) -> PyResult<Self> {
         let delivery = delivery_from_py(delivery.as_ref())?;
-        let inner =
-            CandidateDeliveryGate::new(delivery, expected_run_id, expected_root_run_id)
-                .map_err(PyValueError::new_err)?;
+        let inner = CandidateDeliveryGate::new(delivery, expected_run_id, expected_root_run_id)
+            .map_err(PyValueError::new_err)?;
         Ok(Self { inner })
     }
 

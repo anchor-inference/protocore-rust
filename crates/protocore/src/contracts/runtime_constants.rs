@@ -7710,11 +7710,13 @@ pub struct RuntimeConstants {
     pub terminal_tool_already_provided_phrases: Vec<String>,
     pub terminal_answer_validation_enabled: bool,
     pub terminal_answer_validation_mode: String,
-    pub terminal_answer_validation_specs: Vec<crate::contracts::terminal_answer_validation::TerminalAnswerValidationSpec>,
+    pub terminal_answer_validation_specs:
+        Vec<crate::contracts::terminal_answer_validation::TerminalAnswerValidationSpec>,
     pub terminal_answer_repair_max_attempts: i64,
     pub tool_action_preconditions_enabled: bool,
     pub tool_action_preconditions_mode: String,
-    pub tool_action_preconditions_specs: Vec<crate::contracts::tool_action_preconditions::ToolActionPreconditionSpec>,
+    pub tool_action_preconditions_specs:
+        Vec<crate::contracts::tool_action_preconditions::ToolActionPreconditionSpec>,
     pub tool_action_preconditions_repair_budget: i64,
     pub tool_surface_profile: String,
     pub tool_surface_exec_enabled: bool,
@@ -8240,11 +8242,13 @@ struct RuntimeConstantsFields {
     terminal_tool_already_provided_phrases: Vec<String>,
     terminal_answer_validation_enabled: bool,
     terminal_answer_validation_mode: String,
-    terminal_answer_validation_specs: Vec<crate::contracts::terminal_answer_validation::TerminalAnswerValidationSpec>,
+    terminal_answer_validation_specs:
+        Vec<crate::contracts::terminal_answer_validation::TerminalAnswerValidationSpec>,
     terminal_answer_repair_max_attempts: i64,
     tool_action_preconditions_enabled: bool,
     tool_action_preconditions_mode: String,
-    tool_action_preconditions_specs: Vec<crate::contracts::tool_action_preconditions::ToolActionPreconditionSpec>,
+    tool_action_preconditions_specs:
+        Vec<crate::contracts::tool_action_preconditions::ToolActionPreconditionSpec>,
     tool_action_preconditions_repair_budget: i64,
     tool_surface_profile: String,
     tool_surface_exec_enabled: bool,
@@ -8496,15 +8500,20 @@ impl Default for RuntimeConstantsFields {
             session_title_max_chars: from.session_title_max_chars,
             session_title_timeout_s: from.session_title_timeout_s,
             personal_api_key_active_limit: from.personal_api_key_active_limit,
-            personal_api_key_last_used_write_interval_seconds: from.personal_api_key_last_used_write_interval_seconds,
+            personal_api_key_last_used_write_interval_seconds: from
+                .personal_api_key_last_used_write_interval_seconds,
             run_hash_ttl_after_terminal_seconds: from.run_hash_ttl_after_terminal_seconds,
             run_metadata_retention_days: from.run_metadata_retention_days,
-            verification_session_evidence_retention_days: from.verification_session_evidence_retention_days,
-            verification_session_evidence_carry_forward_max_records: from.verification_session_evidence_carry_forward_max_records,
-            verification_evidence_retention_delete_limit: from.verification_evidence_retention_delete_limit,
+            verification_session_evidence_retention_days: from
+                .verification_session_evidence_retention_days,
+            verification_session_evidence_carry_forward_max_records: from
+                .verification_session_evidence_carry_forward_max_records,
+            verification_evidence_retention_delete_limit: from
+                .verification_evidence_retention_delete_limit,
             token_count_chars_per_token_latin: from.token_count_chars_per_token_latin,
             token_count_chars_per_token_cyrillic: from.token_count_chars_per_token_cyrillic,
-            token_count_chars_per_token_cyrillic_json_escape: from.token_count_chars_per_token_cyrillic_json_escape,
+            token_count_chars_per_token_cyrillic_json_escape: from
+                .token_count_chars_per_token_cyrillic_json_escape,
             token_count_chars_per_token_cjk: from.token_count_chars_per_token_cjk,
             token_count_chars_per_token_json_struct: from.token_count_chars_per_token_json_struct,
             token_count_image_tokens: from.token_count_image_tokens,
@@ -8514,7 +8523,8 @@ impl Default for RuntimeConstantsFields {
             compaction_tracked_tool_names: from.compaction_tracked_tool_names,
             compaction_failed_max_retries: from.compaction_failed_max_retries,
             compaction_shed_reasoning_enabled: from.compaction_shed_reasoning_enabled,
-            compaction_bound_reference_blocks_enabled: from.compaction_bound_reference_blocks_enabled,
+            compaction_bound_reference_blocks_enabled: from
+                .compaction_bound_reference_blocks_enabled,
             compaction_protect_first_user_turn: from.compaction_protect_first_user_turn,
             compaction_placeholder_preview_chars: from.compaction_placeholder_preview_chars,
             session_history_seed_enabled: from.session_history_seed_enabled,
@@ -8524,8 +8534,10 @@ impl Default for RuntimeConstantsFields {
             session_memory_running_summary_token_cap: from.session_memory_running_summary_token_cap,
             session_memory_tail_budget_fraction: from.session_memory_tail_budget_fraction,
             session_memory_head_protect_messages: from.session_memory_head_protect_messages,
-            session_memory_stale_fold_alert_threshold: from.session_memory_stale_fold_alert_threshold,
-            session_memory_saturation_margin_fraction: from.session_memory_saturation_margin_fraction,
+            session_memory_stale_fold_alert_threshold: from
+                .session_memory_stale_fold_alert_threshold,
+            session_memory_saturation_margin_fraction: from
+                .session_memory_saturation_margin_fraction,
             session_memory_update_timeout_s: from.session_memory_update_timeout_s,
             session_memory_fold_min_tokens: from.session_memory_fold_min_tokens,
             session_tool_pin_persistence_enabled: from.session_tool_pin_persistence_enabled,
@@ -8548,16 +8560,21 @@ impl Default for RuntimeConstantsFields {
             sandbox_tenant_cpu_quota: from.sandbox_tenant_cpu_quota,
             sandbox_tenant_memory_quota_gb: from.sandbox_tenant_memory_quota_gb,
             sandbox_tenant_max_pods: from.sandbox_tenant_max_pods,
-            sandbox_admission_reservation_ttl_seconds: from.sandbox_admission_reservation_ttl_seconds,
-            sandbox_admission_reconcile_interval_seconds: from.sandbox_admission_reconcile_interval_seconds,
-            sandbox_admission_429_retry_after_seconds: from.sandbox_admission_429_retry_after_seconds,
-            sandbox_admission_init_account_main_max_enabled: from.sandbox_admission_init_account_main_max_enabled,
+            sandbox_admission_reservation_ttl_seconds: from
+                .sandbox_admission_reservation_ttl_seconds,
+            sandbox_admission_reconcile_interval_seconds: from
+                .sandbox_admission_reconcile_interval_seconds,
+            sandbox_admission_429_retry_after_seconds: from
+                .sandbox_admission_429_retry_after_seconds,
+            sandbox_admission_init_account_main_max_enabled: from
+                .sandbox_admission_init_account_main_max_enabled,
             sandbox_capacity_retry_max_attempts: from.sandbox_capacity_retry_max_attempts,
             sandbox_release_snapshot_timeout_seconds: from.sandbox_release_snapshot_timeout_seconds,
             sandbox_snapshot_presign_ttl_seconds: from.sandbox_snapshot_presign_ttl_seconds,
             sandbox_restore_presign_ttl_seconds: from.sandbox_restore_presign_ttl_seconds,
             sandbox_release_closing_guard_seconds: from.sandbox_release_closing_guard_seconds,
-            sandbox_release_drain_clear_budget_seconds: from.sandbox_release_drain_clear_budget_seconds,
+            sandbox_release_drain_clear_budget_seconds: from
+                .sandbox_release_drain_clear_budget_seconds,
             sandbox_release_enabled: from.sandbox_release_enabled,
             sandbox_spawning_breadcrumb_ttl_seconds: from.sandbox_spawning_breadcrumb_ttl_seconds,
             sandbox_pod_hard_ttl_seconds: from.sandbox_pod_hard_ttl_seconds,
@@ -8568,7 +8585,8 @@ impl Default for RuntimeConstantsFields {
             sandbox_reaper_k8s_first_enabled: from.sandbox_reaper_k8s_first_enabled,
             sandbox_snapshot_retry_max_attempts: from.sandbox_snapshot_retry_max_attempts,
             sandbox_snapshot_delete_max_age_seconds: from.sandbox_snapshot_delete_max_age_seconds,
-            sandbox_admission_reconcile_after_403_enabled: from.sandbox_admission_reconcile_after_403_enabled,
+            sandbox_admission_reconcile_after_403_enabled: from
+                .sandbox_admission_reconcile_after_403_enabled,
             sandbox_spawn_unique_name_on_closing: from.sandbox_spawn_unique_name_on_closing,
             sandbox_spawn_distributed_lock_ttl_ms: from.sandbox_spawn_distributed_lock_ttl_ms,
             sandbox_spawn_distributed_lock_wait_ms: from.sandbox_spawn_distributed_lock_wait_ms,
@@ -8608,7 +8626,8 @@ impl Default for RuntimeConstantsFields {
             agent_thinking_default: from.agent_thinking_default,
             agent_mode_autoroute_enabled: from.agent_mode_autoroute_enabled,
             agent_mode_autoroute_planning_keywords: from.agent_mode_autoroute_planning_keywords,
-            agent_mode_autoroute_file_deliverable_keywords: from.agent_mode_autoroute_file_deliverable_keywords,
+            agent_mode_autoroute_file_deliverable_keywords: from
+                .agent_mode_autoroute_file_deliverable_keywords,
             agent_reasoning_effort: from.agent_reasoning_effort,
             agent_deep_plan_include_summary: from.agent_deep_plan_include_summary,
             agent_finalize_tool_as_terminal: from.agent_finalize_tool_as_terminal,
@@ -8622,16 +8641,21 @@ impl Default for RuntimeConstantsFields {
             max_output_recovery_rounds: from.max_output_recovery_rounds,
             tool_call_truncation_resume_prompt: from.tool_call_truncation_resume_prompt,
             tool_call_max_input_chunk_bytes: from.tool_call_max_input_chunk_bytes,
-            tool_call_max_truncation_recoveries_per_message: from.tool_call_max_truncation_recoveries_per_message,
+            tool_call_max_truncation_recoveries_per_message: from
+                .tool_call_max_truncation_recoveries_per_message,
             tool_call_truncation_recovery_message_en: from.tool_call_truncation_recovery_message_en,
             tool_call_truncation_recovery_message_ru: from.tool_call_truncation_recovery_message_ru,
             write_chunk_token_budget: from.write_chunk_token_budget,
             truncation_chunk_recovery_message_en: from.truncation_chunk_recovery_message_en,
             truncation_chunk_recovery_message_ru: from.truncation_chunk_recovery_message_ru,
-            truncation_chunk_recovery_mid_chunked_note_en: from.truncation_chunk_recovery_mid_chunked_note_en,
-            truncation_chunk_recovery_mid_chunked_note_ru: from.truncation_chunk_recovery_mid_chunked_note_ru,
-            truncation_chunk_recovery_repeat_budget_divisor: from.truncation_chunk_recovery_repeat_budget_divisor,
-            truncation_chunk_recovery_min_chunk_token_budget: from.truncation_chunk_recovery_min_chunk_token_budget,
+            truncation_chunk_recovery_mid_chunked_note_en: from
+                .truncation_chunk_recovery_mid_chunked_note_en,
+            truncation_chunk_recovery_mid_chunked_note_ru: from
+                .truncation_chunk_recovery_mid_chunked_note_ru,
+            truncation_chunk_recovery_repeat_budget_divisor: from
+                .truncation_chunk_recovery_repeat_budget_divisor,
+            truncation_chunk_recovery_min_chunk_token_budget: from
+                .truncation_chunk_recovery_min_chunk_token_budget,
             llm_provider_max_output_tokens_floor: from.llm_provider_max_output_tokens_floor,
             longfile_convergence_enabled: from.longfile_convergence_enabled,
             longfile_stall_turns: from.longfile_stall_turns,
@@ -8647,24 +8671,32 @@ impl Default for RuntimeConstantsFields {
             longfile_continue_message_ru: from.longfile_continue_message_ru,
             llm_provider_chain_max_advances: from.llm_provider_chain_max_advances,
             llm_transient_error_retry_max_attempts: from.llm_transient_error_retry_max_attempts,
-            llm_transient_error_retry_backoff_base_seconds: from.llm_transient_error_retry_backoff_base_seconds,
-            llm_transient_error_retry_backoff_max_seconds: from.llm_transient_error_retry_backoff_max_seconds,
+            llm_transient_error_retry_backoff_base_seconds: from
+                .llm_transient_error_retry_backoff_base_seconds,
+            llm_transient_error_retry_backoff_max_seconds: from
+                .llm_transient_error_retry_backoff_max_seconds,
             llm_stream_idle_timeout_seconds: from.llm_stream_idle_timeout_seconds,
             llm_stream_stall_threshold_seconds: from.llm_stream_stall_threshold_seconds,
-            llm_stream_reasoning_idle_timeout_seconds: from.llm_stream_reasoning_idle_timeout_seconds,
+            llm_stream_reasoning_idle_timeout_seconds: from
+                .llm_stream_reasoning_idle_timeout_seconds,
             llm_provider_stream_idle_timeout_seconds: from.llm_provider_stream_idle_timeout_seconds,
             llm_stream_sse_finish_grace_seconds: from.llm_stream_sse_finish_grace_seconds,
-            llm_provider_inflight_acquire_timeout_seconds: from.llm_provider_inflight_acquire_timeout_seconds,
-            llm_provider_inflight_acquire_poll_seconds: from.llm_provider_inflight_acquire_poll_seconds,
+            llm_provider_inflight_acquire_timeout_seconds: from
+                .llm_provider_inflight_acquire_timeout_seconds,
+            llm_provider_inflight_acquire_poll_seconds: from
+                .llm_provider_inflight_acquire_poll_seconds,
             llm_stream_loop_lag_grace_seconds: from.llm_stream_loop_lag_grace_seconds,
             loop_lag_probe_interval_seconds: from.loop_lag_probe_interval_seconds,
             executor_max_concurrent_runs: from.executor_max_concurrent_runs,
             llm_reasoning_default_enabled: from.llm_reasoning_default_enabled,
             sse_stream_outer_timeout_seconds: from.sse_stream_outer_timeout_seconds,
             sse_keepalive_interval_seconds: from.sse_keepalive_interval_seconds,
-            llm_openrouter_generation_stats_poll_attempts: from.llm_openrouter_generation_stats_poll_attempts,
-            llm_openrouter_generation_stats_poll_delay_seconds: from.llm_openrouter_generation_stats_poll_delay_seconds,
-            llm_openrouter_generation_stats_request_timeout_seconds: from.llm_openrouter_generation_stats_request_timeout_seconds,
+            llm_openrouter_generation_stats_poll_attempts: from
+                .llm_openrouter_generation_stats_poll_attempts,
+            llm_openrouter_generation_stats_poll_delay_seconds: from
+                .llm_openrouter_generation_stats_poll_delay_seconds,
+            llm_openrouter_generation_stats_request_timeout_seconds: from
+                .llm_openrouter_generation_stats_request_timeout_seconds,
             max_consecutive_empty_responses: from.max_consecutive_empty_responses,
             continue_prompt_text: from.continue_prompt_text,
             skip_terminal_hooks_on_llm_error: from.skip_terminal_hooks_on_llm_error,
@@ -8677,26 +8709,35 @@ impl Default for RuntimeConstantsFields {
             workspace_upload_max_bytes: from.workspace_upload_max_bytes,
             attachment_preprocessing_enabled: from.attachment_preprocessing_enabled,
             attachment_preprocessing_max_bytes: from.attachment_preprocessing_max_bytes,
-            attachment_preprocessing_inline_max_chars: from.attachment_preprocessing_inline_max_chars,
+            attachment_preprocessing_inline_max_chars: from
+                .attachment_preprocessing_inline_max_chars,
             attachment_preprocessing_timeout_seconds: from.attachment_preprocessing_timeout_seconds,
             attachment_preprocessing_max_files: from.attachment_preprocessing_max_files,
-            attachment_preprocessing_inline_total_max_chars: from.attachment_preprocessing_inline_total_max_chars,
+            attachment_preprocessing_inline_total_max_chars: from
+                .attachment_preprocessing_inline_total_max_chars,
             partial_status_enabled: from.partial_status_enabled,
-            partial_downgrade_requires_genuine_incompletion: from.partial_downgrade_requires_genuine_incompletion,
-            partial_downgrade_gate_independent_recovery: from.partial_downgrade_gate_independent_recovery,
+            partial_downgrade_requires_genuine_incompletion: from
+                .partial_downgrade_requires_genuine_incompletion,
+            partial_downgrade_gate_independent_recovery: from
+                .partial_downgrade_gate_independent_recovery,
             partial_min_final_response_chars: from.partial_min_final_response_chars,
             terminal_signal_classifier_enabled: from.terminal_signal_classifier_enabled,
             finalization_gate_enabled: from.finalization_gate_enabled,
             finalization_content_verify_max_bytes: from.finalization_content_verify_max_bytes,
-            finalization_accept_inline_artifact_when_substantive: from.finalization_accept_inline_artifact_when_substantive,
+            finalization_accept_inline_artifact_when_substantive: from
+                .finalization_accept_inline_artifact_when_substantive,
             finalization_inline_artifact_min_chars: from.finalization_inline_artifact_min_chars,
-            finalization_empty_contract_min_response_chars: from.finalization_empty_contract_min_response_chars,
-            malformed_contract_detector_max_response_chars: from.malformed_contract_detector_max_response_chars,
-            malformed_contract_detector_max_latency_s: from.malformed_contract_detector_max_latency_s,
+            finalization_empty_contract_min_response_chars: from
+                .finalization_empty_contract_min_response_chars,
+            malformed_contract_detector_max_response_chars: from
+                .malformed_contract_detector_max_response_chars,
+            malformed_contract_detector_max_latency_s: from
+                .malformed_contract_detector_max_latency_s,
             tool_call_text_leak_detector_enabled: from.tool_call_text_leak_detector_enabled,
             tool_call_text_leak_min_fragment_count: from.tool_call_text_leak_min_fragment_count,
             post_contract_validator_enabled: from.post_contract_validator_enabled,
-            post_contract_validator_max_retries_per_run: from.post_contract_validator_max_retries_per_run,
+            post_contract_validator_max_retries_per_run: from
+                .post_contract_validator_max_retries_per_run,
             tool_preconditions_enabled: from.tool_preconditions_enabled,
             append_file_total_bytes_cap: from.append_file_total_bytes_cap,
             attempt_ledger_enabled: from.attempt_ledger_enabled,
@@ -8715,47 +8756,60 @@ impl Default for RuntimeConstantsFields {
             read_dedup_ttl_seconds: from.read_dedup_ttl_seconds,
             read_dedup_max_entries: from.read_dedup_max_entries,
             jinja_leader_prompt_enabled: from.jinja_leader_prompt_enabled,
-            workspace_snapshot_decompress_ttl_seconds: from.workspace_snapshot_decompress_ttl_seconds,
+            workspace_snapshot_decompress_ttl_seconds: from
+                .workspace_snapshot_decompress_ttl_seconds,
             workspace_refetch_debounce_ms: from.workspace_refetch_debounce_ms,
             bash_workspace_bridge_enabled: from.bash_workspace_bridge_enabled,
-            bash_workspace_bridge_max_file_size_bytes: from.bash_workspace_bridge_max_file_size_bytes,
+            bash_workspace_bridge_max_file_size_bytes: from
+                .bash_workspace_bridge_max_file_size_bytes,
             bash_workspace_bridge_max_files: from.bash_workspace_bridge_max_files,
             client_exec_pickup_grace_seconds: from.client_exec_pickup_grace_seconds,
             client_exec_result_poll_interval_seconds: from.client_exec_result_poll_interval_seconds,
             client_exec_max_argument_bytes: from.client_exec_max_argument_bytes,
             client_exec_max_result_bytes: from.client_exec_max_result_bytes,
             client_exec_call_timeout_ms: from.client_exec_call_timeout_ms,
-            bash_workspace_bridge_snapshot_cache_ttl_seconds: from.bash_workspace_bridge_snapshot_cache_ttl_seconds,
-            bash_workspace_bridge_materialize_enabled: from.bash_workspace_bridge_materialize_enabled,
-            bash_workspace_bridge_write_exec_chunk_bytes: from.bash_workspace_bridge_write_exec_chunk_bytes,
-            bash_workspace_bridge_materialize_skew_tolerance_seconds: from.bash_workspace_bridge_materialize_skew_tolerance_seconds,
+            bash_workspace_bridge_snapshot_cache_ttl_seconds: from
+                .bash_workspace_bridge_snapshot_cache_ttl_seconds,
+            bash_workspace_bridge_materialize_enabled: from
+                .bash_workspace_bridge_materialize_enabled,
+            bash_workspace_bridge_write_exec_chunk_bytes: from
+                .bash_workspace_bridge_write_exec_chunk_bytes,
+            bash_workspace_bridge_materialize_skew_tolerance_seconds: from
+                .bash_workspace_bridge_materialize_skew_tolerance_seconds,
             skill_bundle_materialize_enabled: from.skill_bundle_materialize_enabled,
             skill_bundle_max_bytes: from.skill_bundle_max_bytes,
             skill_bundle_write_exec_chunk_bytes: from.skill_bundle_write_exec_chunk_bytes,
             terminal_tool_nudge_enabled: from.terminal_tool_nudge_enabled,
-            preserve_completed_answer_on_stream_error: from.preserve_completed_answer_on_stream_error,
+            preserve_completed_answer_on_stream_error: from
+                .preserve_completed_answer_on_stream_error,
             empty_completion_guard_enabled: from.empty_completion_guard_enabled,
             empty_completion_guard_max_redrives: from.empty_completion_guard_max_redrives,
             terminal_tool_nudge_text: from.terminal_tool_nudge_text,
             terminal_tool_nudge_write_first_enabled: from.terminal_tool_nudge_write_first_enabled,
-            terminal_tool_nudge_file_write_tool_names: from.terminal_tool_nudge_file_write_tool_names,
+            terminal_tool_nudge_file_write_tool_names: from
+                .terminal_tool_nudge_file_write_tool_names,
             terminal_tool_nudge_write_first_text: from.terminal_tool_nudge_write_first_text,
             finalize_prose_gate_enabled: from.finalize_prose_gate_enabled,
             finalize_prose_gate_min_chars: from.finalize_prose_gate_min_chars,
             finalize_prose_gate_repair_text: from.finalize_prose_gate_repair_text,
             delegated_answer_narration_split_enabled: from.delegated_answer_narration_split_enabled,
             delegated_answer_narration_scan_chars: from.delegated_answer_narration_scan_chars,
-            delegated_answer_narration_min_answer_chars: from.delegated_answer_narration_min_answer_chars,
+            delegated_answer_narration_min_answer_chars: from
+                .delegated_answer_narration_min_answer_chars,
             workspace_visible_to_user: from.workspace_visible_to_user,
-            finalize_prose_gate_pointer_max_answer_fraction: from.finalize_prose_gate_pointer_max_answer_fraction,
-            finalize_prose_gate_pointer_min_written_chars: from.finalize_prose_gate_pointer_min_written_chars,
-            finalize_prose_gate_pointer_max_repair_attempts: from.finalize_prose_gate_pointer_max_repair_attempts,
+            finalize_prose_gate_pointer_max_answer_fraction: from
+                .finalize_prose_gate_pointer_max_answer_fraction,
+            finalize_prose_gate_pointer_min_written_chars: from
+                .finalize_prose_gate_pointer_min_written_chars,
+            finalize_prose_gate_pointer_max_repair_attempts: from
+                .finalize_prose_gate_pointer_max_repair_attempts,
             agent_max_seconds: from.agent_max_seconds,
             agent_deadline_finalize_slack_seconds: from.agent_deadline_finalize_slack_seconds,
             pre_terminal_self_verify_enabled: from.pre_terminal_self_verify_enabled,
             pre_terminal_self_verify_max_extra_turns: from.pre_terminal_self_verify_max_extra_turns,
             pre_dispatch_terminal_verify_enabled: from.pre_dispatch_terminal_verify_enabled,
-            terminal_self_verify_max_named_offending_refs: from.terminal_self_verify_max_named_offending_refs,
+            terminal_self_verify_max_named_offending_refs: from
+                .terminal_self_verify_max_named_offending_refs,
             terminal_answer_grounding_gate_enabled: from.terminal_answer_grounding_gate_enabled,
             terminal_answer_entity_normalize_enabled: from.terminal_answer_entity_normalize_enabled,
             terminal_answer_sentinels: from.terminal_answer_sentinels,
@@ -8766,7 +8820,8 @@ impl Default for RuntimeConstantsFields {
             max_concurrent_subagents_per_tree: from.max_concurrent_subagents_per_tree,
             max_subagent_runs_per_tree: from.max_subagent_runs_per_tree,
             max_total_tokens_per_tree: from.max_total_tokens_per_tree,
-            terminal_tool_answer_timeout_retry_attempts: from.terminal_tool_answer_timeout_retry_attempts,
+            terminal_tool_answer_timeout_retry_attempts: from
+                .terminal_tool_answer_timeout_retry_attempts,
             terminal_tool_already_provided_phrases: from.terminal_tool_already_provided_phrases,
             terminal_answer_validation_enabled: from.terminal_answer_validation_enabled,
             terminal_answer_validation_mode: from.terminal_answer_validation_mode,
@@ -8790,7 +8845,8 @@ impl Default for RuntimeConstantsFields {
             terminal_candidate_preserve_enabled: from.terminal_candidate_preserve_enabled,
             terminal_answer_min_message_chars: from.terminal_answer_min_message_chars,
             terminal_synthesis_output_reserve_tokens: from.terminal_synthesis_output_reserve_tokens,
-            terminal_answer_timeout_class_broaden_enabled: from.terminal_answer_timeout_class_broaden_enabled,
+            terminal_answer_timeout_class_broaden_enabled: from
+                .terminal_answer_timeout_class_broaden_enabled,
             observed_ref_normalize_enabled: from.observed_ref_normalize_enabled,
             observed_ref_match_tiers: from.observed_ref_match_tiers,
             observed_ref_match_extensionless: from.observed_ref_match_extensionless,
@@ -8833,13 +8889,15 @@ impl Default for RuntimeConstantsFields {
             resilience_retry_budget_enabled: from.resilience_retry_budget_enabled,
             resilience_retry_budget_max_tokens: from.resilience_retry_budget_max_tokens,
             resilience_retry_budget_token_ratio: from.resilience_retry_budget_token_ratio,
-            resilience_retry_budget_suppress_below_ratio: from.resilience_retry_budget_suppress_below_ratio,
+            resilience_retry_budget_suppress_below_ratio: from
+                .resilience_retry_budget_suppress_below_ratio,
             resilience_deadline_reserve_seconds: from.resilience_deadline_reserve_seconds,
             resilience_retry_diag_enabled: from.resilience_retry_diag_enabled,
             resilience_post_tool_empty_nudge_enabled: from.resilience_post_tool_empty_nudge_enabled,
             post_tool_empty_nudge_assistant_text: from.post_tool_empty_nudge_assistant_text,
             post_tool_empty_nudge_user_text: from.post_tool_empty_nudge_user_text,
-            resilience_stream_stall_break_smaller_enabled: from.resilience_stream_stall_break_smaller_enabled,
+            resilience_stream_stall_break_smaller_enabled: from
+                .resilience_stream_stall_break_smaller_enabled,
             tool_result_pairing_repair_placeholder: from.tool_result_pairing_repair_placeholder,
             tool_result_interrupted_placeholder: from.tool_result_interrupted_placeholder,
             autonomous_task_poll_interval_seconds: from.autonomous_task_poll_interval_seconds,
@@ -8855,25 +8913,39 @@ impl Default for RuntimeConstantsFields {
             projects_enabled: from.projects_enabled,
             dynamic_tools_enabled: from.dynamic_tools_enabled,
             dynamic_tools_mcp_endpoint_url: from.dynamic_tools_mcp_endpoint_url,
-            dynamic_tools_descriptor_cache_ttl_seconds: from.dynamic_tools_descriptor_cache_ttl_seconds,
-            dynamic_tools_circuit_breaker_failure_threshold: from.dynamic_tools_circuit_breaker_failure_threshold,
-            dynamic_tools_circuit_breaker_cooldown_seconds: from.dynamic_tools_circuit_breaker_cooldown_seconds,
+            dynamic_tools_descriptor_cache_ttl_seconds: from
+                .dynamic_tools_descriptor_cache_ttl_seconds,
+            dynamic_tools_circuit_breaker_failure_threshold: from
+                .dynamic_tools_circuit_breaker_failure_threshold,
+            dynamic_tools_circuit_breaker_cooldown_seconds: from
+                .dynamic_tools_circuit_breaker_cooldown_seconds,
             dynamic_tools_health_gate_enabled: from.dynamic_tools_health_gate_enabled,
             dynamic_tools_dispatch_concurrency_cap: from.dynamic_tools_dispatch_concurrency_cap,
             dynamic_tools_mcp_sets_block_max_names: from.dynamic_tools_mcp_sets_block_max_names,
-            dynamic_tools_mcp_set_description_max_chars: from.dynamic_tools_mcp_set_description_max_chars,
+            dynamic_tools_mcp_set_description_max_chars: from
+                .dynamic_tools_mcp_set_description_max_chars,
             dynamic_tools_federation_enabled: from.dynamic_tools_federation_enabled,
-            dynamic_tools_federation_allowed_url_schemes: from.dynamic_tools_federation_allowed_url_schemes,
+            dynamic_tools_federation_allowed_url_schemes: from
+                .dynamic_tools_federation_allowed_url_schemes,
             dynamic_tools_federation_max_url_length: from.dynamic_tools_federation_max_url_length,
-            dynamic_tools_federation_connect_timeout_seconds: from.dynamic_tools_federation_connect_timeout_seconds,
-            dynamic_tools_federation_read_timeout_seconds: from.dynamic_tools_federation_read_timeout_seconds,
-            dynamic_tools_federation_max_response_bytes: from.dynamic_tools_federation_max_response_bytes,
-            dynamic_tools_federation_max_tools_per_server: from.dynamic_tools_federation_max_tools_per_server,
-            dynamic_tools_federation_max_schema_bytes: from.dynamic_tools_federation_max_schema_bytes,
-            dynamic_tools_federation_per_server_rate_limit_per_minute: from.dynamic_tools_federation_per_server_rate_limit_per_minute,
-            dynamic_tools_federation_per_account_rate_limit_per_minute: from.dynamic_tools_federation_per_account_rate_limit_per_minute,
-            dynamic_tools_federation_dispatch_revalidate_window_seconds: from.dynamic_tools_federation_dispatch_revalidate_window_seconds,
-            dynamic_tools_federation_egress_host_allowlist: from.dynamic_tools_federation_egress_host_allowlist,
+            dynamic_tools_federation_connect_timeout_seconds: from
+                .dynamic_tools_federation_connect_timeout_seconds,
+            dynamic_tools_federation_read_timeout_seconds: from
+                .dynamic_tools_federation_read_timeout_seconds,
+            dynamic_tools_federation_max_response_bytes: from
+                .dynamic_tools_federation_max_response_bytes,
+            dynamic_tools_federation_max_tools_per_server: from
+                .dynamic_tools_federation_max_tools_per_server,
+            dynamic_tools_federation_max_schema_bytes: from
+                .dynamic_tools_federation_max_schema_bytes,
+            dynamic_tools_federation_per_server_rate_limit_per_minute: from
+                .dynamic_tools_federation_per_server_rate_limit_per_minute,
+            dynamic_tools_federation_per_account_rate_limit_per_minute: from
+                .dynamic_tools_federation_per_account_rate_limit_per_minute,
+            dynamic_tools_federation_dispatch_revalidate_window_seconds: from
+                .dynamic_tools_federation_dispatch_revalidate_window_seconds,
+            dynamic_tools_federation_egress_host_allowlist: from
+                .dynamic_tools_federation_egress_host_allowlist,
             kb_enabled: from.kb_enabled,
             kb_max_raw_bytes_ceiling: from.kb_max_raw_bytes_ceiling,
             kb_max_wiki_bytes_ceiling: from.kb_max_wiki_bytes_ceiling,
@@ -8918,7 +8990,8 @@ impl Default for RuntimeConstantsFields {
             background_default_timeout_seconds: from.background_default_timeout_seconds,
             background_max_timeout_seconds: from.background_max_timeout_seconds,
             background_expected_timeout_multiplier: from.background_expected_timeout_multiplier,
-            background_expected_timeout_floor_seconds: from.background_expected_timeout_floor_seconds,
+            background_expected_timeout_floor_seconds: from
+                .background_expected_timeout_floor_seconds,
             background_output_buffer_bytes: from.background_output_buffer_bytes,
             background_wake_settle_ms: from.background_wake_settle_ms,
             background_max_wakes_per_session: from.background_max_wakes_per_session,
@@ -8963,7 +9036,8 @@ impl Default for RuntimeConstantsFields {
             cli_audit_export_max_rows: from.cli_audit_export_max_rows,
             cli_audit_export_result_ttl_seconds: from.cli_audit_export_result_ttl_seconds,
             cli_audit_export_max_bytes: from.cli_audit_export_max_bytes,
-            cli_audit_export_generation_timeout_seconds: from.cli_audit_export_generation_timeout_seconds,
+            cli_audit_export_generation_timeout_seconds: from
+                .cli_audit_export_generation_timeout_seconds,
             cli_audit_export_max_attempts: from.cli_audit_export_max_attempts,
             cli_audit_export_retry_base_seconds: from.cli_audit_export_retry_base_seconds,
             cli_audit_export_retry_max_seconds: from.cli_audit_export_retry_max_seconds,
@@ -9029,15 +9103,20 @@ impl TryFrom<RuntimeConstantsFields> for RuntimeConstants {
             session_title_max_chars: from.session_title_max_chars,
             session_title_timeout_s: from.session_title_timeout_s,
             personal_api_key_active_limit: from.personal_api_key_active_limit,
-            personal_api_key_last_used_write_interval_seconds: from.personal_api_key_last_used_write_interval_seconds,
+            personal_api_key_last_used_write_interval_seconds: from
+                .personal_api_key_last_used_write_interval_seconds,
             run_hash_ttl_after_terminal_seconds: from.run_hash_ttl_after_terminal_seconds,
             run_metadata_retention_days: from.run_metadata_retention_days,
-            verification_session_evidence_retention_days: from.verification_session_evidence_retention_days,
-            verification_session_evidence_carry_forward_max_records: from.verification_session_evidence_carry_forward_max_records,
-            verification_evidence_retention_delete_limit: from.verification_evidence_retention_delete_limit,
+            verification_session_evidence_retention_days: from
+                .verification_session_evidence_retention_days,
+            verification_session_evidence_carry_forward_max_records: from
+                .verification_session_evidence_carry_forward_max_records,
+            verification_evidence_retention_delete_limit: from
+                .verification_evidence_retention_delete_limit,
             token_count_chars_per_token_latin: from.token_count_chars_per_token_latin,
             token_count_chars_per_token_cyrillic: from.token_count_chars_per_token_cyrillic,
-            token_count_chars_per_token_cyrillic_json_escape: from.token_count_chars_per_token_cyrillic_json_escape,
+            token_count_chars_per_token_cyrillic_json_escape: from
+                .token_count_chars_per_token_cyrillic_json_escape,
             token_count_chars_per_token_cjk: from.token_count_chars_per_token_cjk,
             token_count_chars_per_token_json_struct: from.token_count_chars_per_token_json_struct,
             token_count_image_tokens: from.token_count_image_tokens,
@@ -9047,7 +9126,8 @@ impl TryFrom<RuntimeConstantsFields> for RuntimeConstants {
             compaction_tracked_tool_names: from.compaction_tracked_tool_names,
             compaction_failed_max_retries: from.compaction_failed_max_retries,
             compaction_shed_reasoning_enabled: from.compaction_shed_reasoning_enabled,
-            compaction_bound_reference_blocks_enabled: from.compaction_bound_reference_blocks_enabled,
+            compaction_bound_reference_blocks_enabled: from
+                .compaction_bound_reference_blocks_enabled,
             compaction_protect_first_user_turn: from.compaction_protect_first_user_turn,
             compaction_placeholder_preview_chars: from.compaction_placeholder_preview_chars,
             session_history_seed_enabled: from.session_history_seed_enabled,
@@ -9057,8 +9137,10 @@ impl TryFrom<RuntimeConstantsFields> for RuntimeConstants {
             session_memory_running_summary_token_cap: from.session_memory_running_summary_token_cap,
             session_memory_tail_budget_fraction: from.session_memory_tail_budget_fraction,
             session_memory_head_protect_messages: from.session_memory_head_protect_messages,
-            session_memory_stale_fold_alert_threshold: from.session_memory_stale_fold_alert_threshold,
-            session_memory_saturation_margin_fraction: from.session_memory_saturation_margin_fraction,
+            session_memory_stale_fold_alert_threshold: from
+                .session_memory_stale_fold_alert_threshold,
+            session_memory_saturation_margin_fraction: from
+                .session_memory_saturation_margin_fraction,
             session_memory_update_timeout_s: from.session_memory_update_timeout_s,
             session_memory_fold_min_tokens: from.session_memory_fold_min_tokens,
             session_tool_pin_persistence_enabled: from.session_tool_pin_persistence_enabled,
@@ -9081,16 +9163,21 @@ impl TryFrom<RuntimeConstantsFields> for RuntimeConstants {
             sandbox_tenant_cpu_quota: from.sandbox_tenant_cpu_quota,
             sandbox_tenant_memory_quota_gb: from.sandbox_tenant_memory_quota_gb,
             sandbox_tenant_max_pods: from.sandbox_tenant_max_pods,
-            sandbox_admission_reservation_ttl_seconds: from.sandbox_admission_reservation_ttl_seconds,
-            sandbox_admission_reconcile_interval_seconds: from.sandbox_admission_reconcile_interval_seconds,
-            sandbox_admission_429_retry_after_seconds: from.sandbox_admission_429_retry_after_seconds,
-            sandbox_admission_init_account_main_max_enabled: from.sandbox_admission_init_account_main_max_enabled,
+            sandbox_admission_reservation_ttl_seconds: from
+                .sandbox_admission_reservation_ttl_seconds,
+            sandbox_admission_reconcile_interval_seconds: from
+                .sandbox_admission_reconcile_interval_seconds,
+            sandbox_admission_429_retry_after_seconds: from
+                .sandbox_admission_429_retry_after_seconds,
+            sandbox_admission_init_account_main_max_enabled: from
+                .sandbox_admission_init_account_main_max_enabled,
             sandbox_capacity_retry_max_attempts: from.sandbox_capacity_retry_max_attempts,
             sandbox_release_snapshot_timeout_seconds: from.sandbox_release_snapshot_timeout_seconds,
             sandbox_snapshot_presign_ttl_seconds: from.sandbox_snapshot_presign_ttl_seconds,
             sandbox_restore_presign_ttl_seconds: from.sandbox_restore_presign_ttl_seconds,
             sandbox_release_closing_guard_seconds: from.sandbox_release_closing_guard_seconds,
-            sandbox_release_drain_clear_budget_seconds: from.sandbox_release_drain_clear_budget_seconds,
+            sandbox_release_drain_clear_budget_seconds: from
+                .sandbox_release_drain_clear_budget_seconds,
             sandbox_release_enabled: from.sandbox_release_enabled,
             sandbox_spawning_breadcrumb_ttl_seconds: from.sandbox_spawning_breadcrumb_ttl_seconds,
             sandbox_pod_hard_ttl_seconds: from.sandbox_pod_hard_ttl_seconds,
@@ -9101,7 +9188,8 @@ impl TryFrom<RuntimeConstantsFields> for RuntimeConstants {
             sandbox_reaper_k8s_first_enabled: from.sandbox_reaper_k8s_first_enabled,
             sandbox_snapshot_retry_max_attempts: from.sandbox_snapshot_retry_max_attempts,
             sandbox_snapshot_delete_max_age_seconds: from.sandbox_snapshot_delete_max_age_seconds,
-            sandbox_admission_reconcile_after_403_enabled: from.sandbox_admission_reconcile_after_403_enabled,
+            sandbox_admission_reconcile_after_403_enabled: from
+                .sandbox_admission_reconcile_after_403_enabled,
             sandbox_spawn_unique_name_on_closing: from.sandbox_spawn_unique_name_on_closing,
             sandbox_spawn_distributed_lock_ttl_ms: from.sandbox_spawn_distributed_lock_ttl_ms,
             sandbox_spawn_distributed_lock_wait_ms: from.sandbox_spawn_distributed_lock_wait_ms,
@@ -9141,7 +9229,8 @@ impl TryFrom<RuntimeConstantsFields> for RuntimeConstants {
             agent_thinking_default: from.agent_thinking_default,
             agent_mode_autoroute_enabled: from.agent_mode_autoroute_enabled,
             agent_mode_autoroute_planning_keywords: from.agent_mode_autoroute_planning_keywords,
-            agent_mode_autoroute_file_deliverable_keywords: from.agent_mode_autoroute_file_deliverable_keywords,
+            agent_mode_autoroute_file_deliverable_keywords: from
+                .agent_mode_autoroute_file_deliverable_keywords,
             agent_reasoning_effort: from.agent_reasoning_effort,
             agent_deep_plan_include_summary: from.agent_deep_plan_include_summary,
             agent_finalize_tool_as_terminal: from.agent_finalize_tool_as_terminal,
@@ -9155,16 +9244,21 @@ impl TryFrom<RuntimeConstantsFields> for RuntimeConstants {
             max_output_recovery_rounds: from.max_output_recovery_rounds,
             tool_call_truncation_resume_prompt: from.tool_call_truncation_resume_prompt,
             tool_call_max_input_chunk_bytes: from.tool_call_max_input_chunk_bytes,
-            tool_call_max_truncation_recoveries_per_message: from.tool_call_max_truncation_recoveries_per_message,
+            tool_call_max_truncation_recoveries_per_message: from
+                .tool_call_max_truncation_recoveries_per_message,
             tool_call_truncation_recovery_message_en: from.tool_call_truncation_recovery_message_en,
             tool_call_truncation_recovery_message_ru: from.tool_call_truncation_recovery_message_ru,
             write_chunk_token_budget: from.write_chunk_token_budget,
             truncation_chunk_recovery_message_en: from.truncation_chunk_recovery_message_en,
             truncation_chunk_recovery_message_ru: from.truncation_chunk_recovery_message_ru,
-            truncation_chunk_recovery_mid_chunked_note_en: from.truncation_chunk_recovery_mid_chunked_note_en,
-            truncation_chunk_recovery_mid_chunked_note_ru: from.truncation_chunk_recovery_mid_chunked_note_ru,
-            truncation_chunk_recovery_repeat_budget_divisor: from.truncation_chunk_recovery_repeat_budget_divisor,
-            truncation_chunk_recovery_min_chunk_token_budget: from.truncation_chunk_recovery_min_chunk_token_budget,
+            truncation_chunk_recovery_mid_chunked_note_en: from
+                .truncation_chunk_recovery_mid_chunked_note_en,
+            truncation_chunk_recovery_mid_chunked_note_ru: from
+                .truncation_chunk_recovery_mid_chunked_note_ru,
+            truncation_chunk_recovery_repeat_budget_divisor: from
+                .truncation_chunk_recovery_repeat_budget_divisor,
+            truncation_chunk_recovery_min_chunk_token_budget: from
+                .truncation_chunk_recovery_min_chunk_token_budget,
             llm_provider_max_output_tokens_floor: from.llm_provider_max_output_tokens_floor,
             longfile_convergence_enabled: from.longfile_convergence_enabled,
             longfile_stall_turns: from.longfile_stall_turns,
@@ -9180,24 +9274,32 @@ impl TryFrom<RuntimeConstantsFields> for RuntimeConstants {
             longfile_continue_message_ru: from.longfile_continue_message_ru,
             llm_provider_chain_max_advances: from.llm_provider_chain_max_advances,
             llm_transient_error_retry_max_attempts: from.llm_transient_error_retry_max_attempts,
-            llm_transient_error_retry_backoff_base_seconds: from.llm_transient_error_retry_backoff_base_seconds,
-            llm_transient_error_retry_backoff_max_seconds: from.llm_transient_error_retry_backoff_max_seconds,
+            llm_transient_error_retry_backoff_base_seconds: from
+                .llm_transient_error_retry_backoff_base_seconds,
+            llm_transient_error_retry_backoff_max_seconds: from
+                .llm_transient_error_retry_backoff_max_seconds,
             llm_stream_idle_timeout_seconds: from.llm_stream_idle_timeout_seconds,
             llm_stream_stall_threshold_seconds: from.llm_stream_stall_threshold_seconds,
-            llm_stream_reasoning_idle_timeout_seconds: from.llm_stream_reasoning_idle_timeout_seconds,
+            llm_stream_reasoning_idle_timeout_seconds: from
+                .llm_stream_reasoning_idle_timeout_seconds,
             llm_provider_stream_idle_timeout_seconds: from.llm_provider_stream_idle_timeout_seconds,
             llm_stream_sse_finish_grace_seconds: from.llm_stream_sse_finish_grace_seconds,
-            llm_provider_inflight_acquire_timeout_seconds: from.llm_provider_inflight_acquire_timeout_seconds,
-            llm_provider_inflight_acquire_poll_seconds: from.llm_provider_inflight_acquire_poll_seconds,
+            llm_provider_inflight_acquire_timeout_seconds: from
+                .llm_provider_inflight_acquire_timeout_seconds,
+            llm_provider_inflight_acquire_poll_seconds: from
+                .llm_provider_inflight_acquire_poll_seconds,
             llm_stream_loop_lag_grace_seconds: from.llm_stream_loop_lag_grace_seconds,
             loop_lag_probe_interval_seconds: from.loop_lag_probe_interval_seconds,
             executor_max_concurrent_runs: from.executor_max_concurrent_runs,
             llm_reasoning_default_enabled: from.llm_reasoning_default_enabled,
             sse_stream_outer_timeout_seconds: from.sse_stream_outer_timeout_seconds,
             sse_keepalive_interval_seconds: from.sse_keepalive_interval_seconds,
-            llm_openrouter_generation_stats_poll_attempts: from.llm_openrouter_generation_stats_poll_attempts,
-            llm_openrouter_generation_stats_poll_delay_seconds: from.llm_openrouter_generation_stats_poll_delay_seconds,
-            llm_openrouter_generation_stats_request_timeout_seconds: from.llm_openrouter_generation_stats_request_timeout_seconds,
+            llm_openrouter_generation_stats_poll_attempts: from
+                .llm_openrouter_generation_stats_poll_attempts,
+            llm_openrouter_generation_stats_poll_delay_seconds: from
+                .llm_openrouter_generation_stats_poll_delay_seconds,
+            llm_openrouter_generation_stats_request_timeout_seconds: from
+                .llm_openrouter_generation_stats_request_timeout_seconds,
             max_consecutive_empty_responses: from.max_consecutive_empty_responses,
             continue_prompt_text: from.continue_prompt_text,
             skip_terminal_hooks_on_llm_error: from.skip_terminal_hooks_on_llm_error,
@@ -9210,26 +9312,35 @@ impl TryFrom<RuntimeConstantsFields> for RuntimeConstants {
             workspace_upload_max_bytes: from.workspace_upload_max_bytes,
             attachment_preprocessing_enabled: from.attachment_preprocessing_enabled,
             attachment_preprocessing_max_bytes: from.attachment_preprocessing_max_bytes,
-            attachment_preprocessing_inline_max_chars: from.attachment_preprocessing_inline_max_chars,
+            attachment_preprocessing_inline_max_chars: from
+                .attachment_preprocessing_inline_max_chars,
             attachment_preprocessing_timeout_seconds: from.attachment_preprocessing_timeout_seconds,
             attachment_preprocessing_max_files: from.attachment_preprocessing_max_files,
-            attachment_preprocessing_inline_total_max_chars: from.attachment_preprocessing_inline_total_max_chars,
+            attachment_preprocessing_inline_total_max_chars: from
+                .attachment_preprocessing_inline_total_max_chars,
             partial_status_enabled: from.partial_status_enabled,
-            partial_downgrade_requires_genuine_incompletion: from.partial_downgrade_requires_genuine_incompletion,
-            partial_downgrade_gate_independent_recovery: from.partial_downgrade_gate_independent_recovery,
+            partial_downgrade_requires_genuine_incompletion: from
+                .partial_downgrade_requires_genuine_incompletion,
+            partial_downgrade_gate_independent_recovery: from
+                .partial_downgrade_gate_independent_recovery,
             partial_min_final_response_chars: from.partial_min_final_response_chars,
             terminal_signal_classifier_enabled: from.terminal_signal_classifier_enabled,
             finalization_gate_enabled: from.finalization_gate_enabled,
             finalization_content_verify_max_bytes: from.finalization_content_verify_max_bytes,
-            finalization_accept_inline_artifact_when_substantive: from.finalization_accept_inline_artifact_when_substantive,
+            finalization_accept_inline_artifact_when_substantive: from
+                .finalization_accept_inline_artifact_when_substantive,
             finalization_inline_artifact_min_chars: from.finalization_inline_artifact_min_chars,
-            finalization_empty_contract_min_response_chars: from.finalization_empty_contract_min_response_chars,
-            malformed_contract_detector_max_response_chars: from.malformed_contract_detector_max_response_chars,
-            malformed_contract_detector_max_latency_s: from.malformed_contract_detector_max_latency_s,
+            finalization_empty_contract_min_response_chars: from
+                .finalization_empty_contract_min_response_chars,
+            malformed_contract_detector_max_response_chars: from
+                .malformed_contract_detector_max_response_chars,
+            malformed_contract_detector_max_latency_s: from
+                .malformed_contract_detector_max_latency_s,
             tool_call_text_leak_detector_enabled: from.tool_call_text_leak_detector_enabled,
             tool_call_text_leak_min_fragment_count: from.tool_call_text_leak_min_fragment_count,
             post_contract_validator_enabled: from.post_contract_validator_enabled,
-            post_contract_validator_max_retries_per_run: from.post_contract_validator_max_retries_per_run,
+            post_contract_validator_max_retries_per_run: from
+                .post_contract_validator_max_retries_per_run,
             tool_preconditions_enabled: from.tool_preconditions_enabled,
             append_file_total_bytes_cap: from.append_file_total_bytes_cap,
             attempt_ledger_enabled: from.attempt_ledger_enabled,
@@ -9248,47 +9359,60 @@ impl TryFrom<RuntimeConstantsFields> for RuntimeConstants {
             read_dedup_ttl_seconds: from.read_dedup_ttl_seconds,
             read_dedup_max_entries: from.read_dedup_max_entries,
             jinja_leader_prompt_enabled: from.jinja_leader_prompt_enabled,
-            workspace_snapshot_decompress_ttl_seconds: from.workspace_snapshot_decompress_ttl_seconds,
+            workspace_snapshot_decompress_ttl_seconds: from
+                .workspace_snapshot_decompress_ttl_seconds,
             workspace_refetch_debounce_ms: from.workspace_refetch_debounce_ms,
             bash_workspace_bridge_enabled: from.bash_workspace_bridge_enabled,
-            bash_workspace_bridge_max_file_size_bytes: from.bash_workspace_bridge_max_file_size_bytes,
+            bash_workspace_bridge_max_file_size_bytes: from
+                .bash_workspace_bridge_max_file_size_bytes,
             bash_workspace_bridge_max_files: from.bash_workspace_bridge_max_files,
             client_exec_pickup_grace_seconds: from.client_exec_pickup_grace_seconds,
             client_exec_result_poll_interval_seconds: from.client_exec_result_poll_interval_seconds,
             client_exec_max_argument_bytes: from.client_exec_max_argument_bytes,
             client_exec_max_result_bytes: from.client_exec_max_result_bytes,
             client_exec_call_timeout_ms: from.client_exec_call_timeout_ms,
-            bash_workspace_bridge_snapshot_cache_ttl_seconds: from.bash_workspace_bridge_snapshot_cache_ttl_seconds,
-            bash_workspace_bridge_materialize_enabled: from.bash_workspace_bridge_materialize_enabled,
-            bash_workspace_bridge_write_exec_chunk_bytes: from.bash_workspace_bridge_write_exec_chunk_bytes,
-            bash_workspace_bridge_materialize_skew_tolerance_seconds: from.bash_workspace_bridge_materialize_skew_tolerance_seconds,
+            bash_workspace_bridge_snapshot_cache_ttl_seconds: from
+                .bash_workspace_bridge_snapshot_cache_ttl_seconds,
+            bash_workspace_bridge_materialize_enabled: from
+                .bash_workspace_bridge_materialize_enabled,
+            bash_workspace_bridge_write_exec_chunk_bytes: from
+                .bash_workspace_bridge_write_exec_chunk_bytes,
+            bash_workspace_bridge_materialize_skew_tolerance_seconds: from
+                .bash_workspace_bridge_materialize_skew_tolerance_seconds,
             skill_bundle_materialize_enabled: from.skill_bundle_materialize_enabled,
             skill_bundle_max_bytes: from.skill_bundle_max_bytes,
             skill_bundle_write_exec_chunk_bytes: from.skill_bundle_write_exec_chunk_bytes,
             terminal_tool_nudge_enabled: from.terminal_tool_nudge_enabled,
-            preserve_completed_answer_on_stream_error: from.preserve_completed_answer_on_stream_error,
+            preserve_completed_answer_on_stream_error: from
+                .preserve_completed_answer_on_stream_error,
             empty_completion_guard_enabled: from.empty_completion_guard_enabled,
             empty_completion_guard_max_redrives: from.empty_completion_guard_max_redrives,
             terminal_tool_nudge_text: from.terminal_tool_nudge_text,
             terminal_tool_nudge_write_first_enabled: from.terminal_tool_nudge_write_first_enabled,
-            terminal_tool_nudge_file_write_tool_names: from.terminal_tool_nudge_file_write_tool_names,
+            terminal_tool_nudge_file_write_tool_names: from
+                .terminal_tool_nudge_file_write_tool_names,
             terminal_tool_nudge_write_first_text: from.terminal_tool_nudge_write_first_text,
             finalize_prose_gate_enabled: from.finalize_prose_gate_enabled,
             finalize_prose_gate_min_chars: from.finalize_prose_gate_min_chars,
             finalize_prose_gate_repair_text: from.finalize_prose_gate_repair_text,
             delegated_answer_narration_split_enabled: from.delegated_answer_narration_split_enabled,
             delegated_answer_narration_scan_chars: from.delegated_answer_narration_scan_chars,
-            delegated_answer_narration_min_answer_chars: from.delegated_answer_narration_min_answer_chars,
+            delegated_answer_narration_min_answer_chars: from
+                .delegated_answer_narration_min_answer_chars,
             workspace_visible_to_user: from.workspace_visible_to_user,
-            finalize_prose_gate_pointer_max_answer_fraction: from.finalize_prose_gate_pointer_max_answer_fraction,
-            finalize_prose_gate_pointer_min_written_chars: from.finalize_prose_gate_pointer_min_written_chars,
-            finalize_prose_gate_pointer_max_repair_attempts: from.finalize_prose_gate_pointer_max_repair_attempts,
+            finalize_prose_gate_pointer_max_answer_fraction: from
+                .finalize_prose_gate_pointer_max_answer_fraction,
+            finalize_prose_gate_pointer_min_written_chars: from
+                .finalize_prose_gate_pointer_min_written_chars,
+            finalize_prose_gate_pointer_max_repair_attempts: from
+                .finalize_prose_gate_pointer_max_repair_attempts,
             agent_max_seconds: from.agent_max_seconds,
             agent_deadline_finalize_slack_seconds: from.agent_deadline_finalize_slack_seconds,
             pre_terminal_self_verify_enabled: from.pre_terminal_self_verify_enabled,
             pre_terminal_self_verify_max_extra_turns: from.pre_terminal_self_verify_max_extra_turns,
             pre_dispatch_terminal_verify_enabled: from.pre_dispatch_terminal_verify_enabled,
-            terminal_self_verify_max_named_offending_refs: from.terminal_self_verify_max_named_offending_refs,
+            terminal_self_verify_max_named_offending_refs: from
+                .terminal_self_verify_max_named_offending_refs,
             terminal_answer_grounding_gate_enabled: from.terminal_answer_grounding_gate_enabled,
             terminal_answer_entity_normalize_enabled: from.terminal_answer_entity_normalize_enabled,
             terminal_answer_sentinels: from.terminal_answer_sentinels,
@@ -9299,7 +9423,8 @@ impl TryFrom<RuntimeConstantsFields> for RuntimeConstants {
             max_concurrent_subagents_per_tree: from.max_concurrent_subagents_per_tree,
             max_subagent_runs_per_tree: from.max_subagent_runs_per_tree,
             max_total_tokens_per_tree: from.max_total_tokens_per_tree,
-            terminal_tool_answer_timeout_retry_attempts: from.terminal_tool_answer_timeout_retry_attempts,
+            terminal_tool_answer_timeout_retry_attempts: from
+                .terminal_tool_answer_timeout_retry_attempts,
             terminal_tool_already_provided_phrases: from.terminal_tool_already_provided_phrases,
             terminal_answer_validation_enabled: from.terminal_answer_validation_enabled,
             terminal_answer_validation_mode: from.terminal_answer_validation_mode,
@@ -9323,7 +9448,8 @@ impl TryFrom<RuntimeConstantsFields> for RuntimeConstants {
             terminal_candidate_preserve_enabled: from.terminal_candidate_preserve_enabled,
             terminal_answer_min_message_chars: from.terminal_answer_min_message_chars,
             terminal_synthesis_output_reserve_tokens: from.terminal_synthesis_output_reserve_tokens,
-            terminal_answer_timeout_class_broaden_enabled: from.terminal_answer_timeout_class_broaden_enabled,
+            terminal_answer_timeout_class_broaden_enabled: from
+                .terminal_answer_timeout_class_broaden_enabled,
             observed_ref_normalize_enabled: from.observed_ref_normalize_enabled,
             observed_ref_match_tiers: from.observed_ref_match_tiers,
             observed_ref_match_extensionless: from.observed_ref_match_extensionless,
@@ -9366,13 +9492,15 @@ impl TryFrom<RuntimeConstantsFields> for RuntimeConstants {
             resilience_retry_budget_enabled: from.resilience_retry_budget_enabled,
             resilience_retry_budget_max_tokens: from.resilience_retry_budget_max_tokens,
             resilience_retry_budget_token_ratio: from.resilience_retry_budget_token_ratio,
-            resilience_retry_budget_suppress_below_ratio: from.resilience_retry_budget_suppress_below_ratio,
+            resilience_retry_budget_suppress_below_ratio: from
+                .resilience_retry_budget_suppress_below_ratio,
             resilience_deadline_reserve_seconds: from.resilience_deadline_reserve_seconds,
             resilience_retry_diag_enabled: from.resilience_retry_diag_enabled,
             resilience_post_tool_empty_nudge_enabled: from.resilience_post_tool_empty_nudge_enabled,
             post_tool_empty_nudge_assistant_text: from.post_tool_empty_nudge_assistant_text,
             post_tool_empty_nudge_user_text: from.post_tool_empty_nudge_user_text,
-            resilience_stream_stall_break_smaller_enabled: from.resilience_stream_stall_break_smaller_enabled,
+            resilience_stream_stall_break_smaller_enabled: from
+                .resilience_stream_stall_break_smaller_enabled,
             tool_result_pairing_repair_placeholder: from.tool_result_pairing_repair_placeholder,
             tool_result_interrupted_placeholder: from.tool_result_interrupted_placeholder,
             autonomous_task_poll_interval_seconds: from.autonomous_task_poll_interval_seconds,
@@ -9388,25 +9516,39 @@ impl TryFrom<RuntimeConstantsFields> for RuntimeConstants {
             projects_enabled: from.projects_enabled,
             dynamic_tools_enabled: from.dynamic_tools_enabled,
             dynamic_tools_mcp_endpoint_url: from.dynamic_tools_mcp_endpoint_url,
-            dynamic_tools_descriptor_cache_ttl_seconds: from.dynamic_tools_descriptor_cache_ttl_seconds,
-            dynamic_tools_circuit_breaker_failure_threshold: from.dynamic_tools_circuit_breaker_failure_threshold,
-            dynamic_tools_circuit_breaker_cooldown_seconds: from.dynamic_tools_circuit_breaker_cooldown_seconds,
+            dynamic_tools_descriptor_cache_ttl_seconds: from
+                .dynamic_tools_descriptor_cache_ttl_seconds,
+            dynamic_tools_circuit_breaker_failure_threshold: from
+                .dynamic_tools_circuit_breaker_failure_threshold,
+            dynamic_tools_circuit_breaker_cooldown_seconds: from
+                .dynamic_tools_circuit_breaker_cooldown_seconds,
             dynamic_tools_health_gate_enabled: from.dynamic_tools_health_gate_enabled,
             dynamic_tools_dispatch_concurrency_cap: from.dynamic_tools_dispatch_concurrency_cap,
             dynamic_tools_mcp_sets_block_max_names: from.dynamic_tools_mcp_sets_block_max_names,
-            dynamic_tools_mcp_set_description_max_chars: from.dynamic_tools_mcp_set_description_max_chars,
+            dynamic_tools_mcp_set_description_max_chars: from
+                .dynamic_tools_mcp_set_description_max_chars,
             dynamic_tools_federation_enabled: from.dynamic_tools_federation_enabled,
-            dynamic_tools_federation_allowed_url_schemes: from.dynamic_tools_federation_allowed_url_schemes,
+            dynamic_tools_federation_allowed_url_schemes: from
+                .dynamic_tools_federation_allowed_url_schemes,
             dynamic_tools_federation_max_url_length: from.dynamic_tools_federation_max_url_length,
-            dynamic_tools_federation_connect_timeout_seconds: from.dynamic_tools_federation_connect_timeout_seconds,
-            dynamic_tools_federation_read_timeout_seconds: from.dynamic_tools_federation_read_timeout_seconds,
-            dynamic_tools_federation_max_response_bytes: from.dynamic_tools_federation_max_response_bytes,
-            dynamic_tools_federation_max_tools_per_server: from.dynamic_tools_federation_max_tools_per_server,
-            dynamic_tools_federation_max_schema_bytes: from.dynamic_tools_federation_max_schema_bytes,
-            dynamic_tools_federation_per_server_rate_limit_per_minute: from.dynamic_tools_federation_per_server_rate_limit_per_minute,
-            dynamic_tools_federation_per_account_rate_limit_per_minute: from.dynamic_tools_federation_per_account_rate_limit_per_minute,
-            dynamic_tools_federation_dispatch_revalidate_window_seconds: from.dynamic_tools_federation_dispatch_revalidate_window_seconds,
-            dynamic_tools_federation_egress_host_allowlist: from.dynamic_tools_federation_egress_host_allowlist,
+            dynamic_tools_federation_connect_timeout_seconds: from
+                .dynamic_tools_federation_connect_timeout_seconds,
+            dynamic_tools_federation_read_timeout_seconds: from
+                .dynamic_tools_federation_read_timeout_seconds,
+            dynamic_tools_federation_max_response_bytes: from
+                .dynamic_tools_federation_max_response_bytes,
+            dynamic_tools_federation_max_tools_per_server: from
+                .dynamic_tools_federation_max_tools_per_server,
+            dynamic_tools_federation_max_schema_bytes: from
+                .dynamic_tools_federation_max_schema_bytes,
+            dynamic_tools_federation_per_server_rate_limit_per_minute: from
+                .dynamic_tools_federation_per_server_rate_limit_per_minute,
+            dynamic_tools_federation_per_account_rate_limit_per_minute: from
+                .dynamic_tools_federation_per_account_rate_limit_per_minute,
+            dynamic_tools_federation_dispatch_revalidate_window_seconds: from
+                .dynamic_tools_federation_dispatch_revalidate_window_seconds,
+            dynamic_tools_federation_egress_host_allowlist: from
+                .dynamic_tools_federation_egress_host_allowlist,
             kb_enabled: from.kb_enabled,
             kb_max_raw_bytes_ceiling: from.kb_max_raw_bytes_ceiling,
             kb_max_wiki_bytes_ceiling: from.kb_max_wiki_bytes_ceiling,
@@ -9451,7 +9593,8 @@ impl TryFrom<RuntimeConstantsFields> for RuntimeConstants {
             background_default_timeout_seconds: from.background_default_timeout_seconds,
             background_max_timeout_seconds: from.background_max_timeout_seconds,
             background_expected_timeout_multiplier: from.background_expected_timeout_multiplier,
-            background_expected_timeout_floor_seconds: from.background_expected_timeout_floor_seconds,
+            background_expected_timeout_floor_seconds: from
+                .background_expected_timeout_floor_seconds,
             background_output_buffer_bytes: from.background_output_buffer_bytes,
             background_wake_settle_ms: from.background_wake_settle_ms,
             background_max_wakes_per_session: from.background_max_wakes_per_session,
@@ -9496,7 +9639,8 @@ impl TryFrom<RuntimeConstantsFields> for RuntimeConstants {
             cli_audit_export_max_rows: from.cli_audit_export_max_rows,
             cli_audit_export_result_ttl_seconds: from.cli_audit_export_result_ttl_seconds,
             cli_audit_export_max_bytes: from.cli_audit_export_max_bytes,
-            cli_audit_export_generation_timeout_seconds: from.cli_audit_export_generation_timeout_seconds,
+            cli_audit_export_generation_timeout_seconds: from
+                .cli_audit_export_generation_timeout_seconds,
             cli_audit_export_max_attempts: from.cli_audit_export_max_attempts,
             cli_audit_export_retry_base_seconds: from.cli_audit_export_retry_base_seconds,
             cli_audit_export_retry_max_seconds: from.cli_audit_export_retry_max_seconds,
@@ -10238,10 +10382,14 @@ impl RuntimeConstants {
             return Err("verification_session_evidence_retention_days must be <= 3650".into());
         }
         if self.verification_session_evidence_carry_forward_max_records < 1 {
-            return Err("verification_session_evidence_carry_forward_max_records must be >= 1".into());
+            return Err(
+                "verification_session_evidence_carry_forward_max_records must be >= 1".into(),
+            );
         }
         if self.verification_session_evidence_carry_forward_max_records > 100000 {
-            return Err("verification_session_evidence_carry_forward_max_records must be <= 100000".into());
+            return Err(
+                "verification_session_evidence_carry_forward_max_records must be <= 100000".into(),
+            );
         }
         if self.verification_evidence_retention_delete_limit < 1 {
             return Err("verification_evidence_retention_delete_limit must be >= 1".into());
@@ -10522,7 +10670,9 @@ impl RuntimeConstants {
         if !["direct", "deep"].contains(&self.agent_loop_default_mode.as_str()) {
             return Err("agent_loop_default_mode is not an allowed literal".into());
         }
-        if !["minimal", "low", "medium", "high", "xhigh"].contains(&self.agent_reasoning_effort.as_str()) {
+        if !["minimal", "low", "medium", "high", "xhigh"]
+            .contains(&self.agent_reasoning_effort.as_str())
+        {
             return Err("agent_reasoning_effort is not an allowed literal".into());
         }
         if self.tool_search_max_calls_per_run <= 0 {
@@ -10646,7 +10796,9 @@ impl RuntimeConstants {
             return Err("llm_openrouter_generation_stats_poll_delay_seconds must be >= 0.0".into());
         }
         if self.llm_openrouter_generation_stats_request_timeout_seconds <= 0_f64 {
-            return Err("llm_openrouter_generation_stats_request_timeout_seconds must be > 0.0".into());
+            return Err(
+                "llm_openrouter_generation_stats_request_timeout_seconds must be > 0.0".into(),
+            );
         }
         if self.max_consecutive_empty_responses < 0 {
             return Err("max_consecutive_empty_responses must be >= 0".into());
@@ -10775,7 +10927,9 @@ impl RuntimeConstants {
             return Err("bash_workspace_bridge_write_exec_chunk_bytes must be > 0".into());
         }
         if self.bash_workspace_bridge_materialize_skew_tolerance_seconds < 0 {
-            return Err("bash_workspace_bridge_materialize_skew_tolerance_seconds must be >= 0".into());
+            return Err(
+                "bash_workspace_bridge_materialize_skew_tolerance_seconds must be >= 0".into(),
+            );
         }
         if self.skill_bundle_max_bytes <= 0 {
             return Err("skill_bundle_max_bytes must be > 0".into());
@@ -10885,7 +11039,9 @@ impl RuntimeConstants {
         if self.observed_ref_match_fuzzy_threshold > 1_f64 {
             return Err("observed_ref_match_fuzzy_threshold must be <= 1.0".into());
         }
-        if !["global", "user", "project", "session", "agent", "custom"].contains(&self.memory_default_scope.as_str()) {
+        if !["global", "user", "project", "session", "agent", "custom"]
+            .contains(&self.memory_default_scope.as_str())
+        {
             return Err("memory_default_scope is not an allowed literal".into());
         }
         if self.memory_auto_recall_limit < 1 {
@@ -11108,13 +11264,19 @@ impl RuntimeConstants {
             return Err("dynamic_tools_federation_max_schema_bytes must be >= 0".into());
         }
         if self.dynamic_tools_federation_per_server_rate_limit_per_minute < 0 {
-            return Err("dynamic_tools_federation_per_server_rate_limit_per_minute must be >= 0".into());
+            return Err(
+                "dynamic_tools_federation_per_server_rate_limit_per_minute must be >= 0".into(),
+            );
         }
         if self.dynamic_tools_federation_per_account_rate_limit_per_minute < 0 {
-            return Err("dynamic_tools_federation_per_account_rate_limit_per_minute must be >= 0".into());
+            return Err(
+                "dynamic_tools_federation_per_account_rate_limit_per_minute must be >= 0".into(),
+            );
         }
         if self.dynamic_tools_federation_dispatch_revalidate_window_seconds < 0_f64 {
-            return Err("dynamic_tools_federation_dispatch_revalidate_window_seconds must be >= 0.0".into());
+            return Err(
+                "dynamic_tools_federation_dispatch_revalidate_window_seconds must be >= 0.0".into(),
+            );
         }
         if self.kb_max_raw_bytes_ceiling < 0 {
             return Err("kb_max_raw_bytes_ceiling must be >= 0".into());
@@ -11363,19 +11525,29 @@ impl RuntimeConstants {
         if i128::from(self.resume_stream_heartbeat_ms) * 3
             > i128::from(self.resume_stream_reclaim_idle_ms)
         {
-            return Err("resume_stream_heartbeat_ms * 3 must be <= resume_stream_reclaim_idle_ms".into());
+            return Err(
+                "resume_stream_heartbeat_ms * 3 must be <= resume_stream_reclaim_idle_ms".into(),
+            );
         }
         if self.cli_audit_default_lookback_days > self.cli_audit_max_lookback_days {
-            return Err("cli_audit_default_lookback_days must be <= cli_audit_max_lookback_days".into());
+            return Err(
+                "cli_audit_default_lookback_days must be <= cli_audit_max_lookback_days".into(),
+            );
         }
         if self.cli_audit_default_page_size > self.cli_audit_max_page_size {
             return Err("cli_audit_default_page_size must be <= cli_audit_max_page_size".into());
         }
         if self.background_default_timeout_seconds > self.background_max_timeout_seconds {
-            return Err("background_default_timeout_seconds must be <= background_max_timeout_seconds".into());
+            return Err(
+                "background_default_timeout_seconds must be <= background_max_timeout_seconds"
+                    .into(),
+            );
         }
         if self.cli_audit_export_retry_base_seconds > self.cli_audit_export_retry_max_seconds {
-            return Err("cli_audit_export_retry_base_seconds must be <= cli_audit_export_retry_max_seconds".into());
+            return Err(
+                "cli_audit_export_retry_base_seconds must be <= cli_audit_export_retry_max_seconds"
+                    .into(),
+            );
         }
         if self.compaction_trigger_ratio >= self.compaction_emergency_ratio {
             return Err("compaction_trigger_ratio must be < compaction_emergency_ratio".into());
@@ -11389,7 +11561,10 @@ impl RuntimeConstants {
             return Err("system + skill + tool + user budgets must sum to < 1.0".into());
         }
         if self.llm_stream_stall_threshold_seconds >= self.llm_stream_idle_timeout_seconds {
-            return Err("llm_stream_stall_threshold_seconds must be < llm_stream_idle_timeout_seconds".into());
+            return Err(
+                "llm_stream_stall_threshold_seconds must be < llm_stream_idle_timeout_seconds"
+                    .into(),
+            );
         }
         if self.llm_stream_reasoning_idle_timeout_seconds < self.llm_stream_idle_timeout_seconds {
             return Err("llm_stream_reasoning_idle_timeout_seconds must be >= llm_stream_idle_timeout_seconds".into());
@@ -11461,7 +11636,8 @@ mod tests {
         let dump = serde_json::to_value(RuntimeConstants::default()).unwrap();
         let mut one = serde_json::Map::new();
         one.insert(first.to_string(), dump[first].clone());
-        let partial: RuntimeConstants = serde_json::from_value(serde_json::Value::Object(one)).unwrap();
+        let partial: RuntimeConstants =
+            serde_json::from_value(serde_json::Value::Object(one)).unwrap();
         assert_eq!(partial, RuntimeConstants::default());
     }
 
@@ -11476,13 +11652,22 @@ mod tests {
         let mut dump = serde_json::to_value(RuntimeConstants::default()).unwrap();
         let ratio = dump["compaction_emergency_ratio"].clone();
         dump["compaction_trigger_ratio"] = ratio;
-        let err = serde_json::from_value::<RuntimeConstants>(dump).unwrap_err().to_string();
-        assert!(err.contains("compaction_trigger_ratio must be < compaction_emergency_ratio"), "{err}");
+        let err = serde_json::from_value::<RuntimeConstants>(dump)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("compaction_trigger_ratio must be < compaction_emergency_ratio"),
+            "{err}"
+        );
         for field in FIELDS.iter().filter(|f| f.json_type == "integer") {
             let Some(bound) = field.exclusive_minimum.or(field.minimum) else {
                 continue;
             };
-            let below = if field.exclusive_minimum.is_some() { bound as i64 } else { bound as i64 - 1 };
+            let below = if field.exclusive_minimum.is_some() {
+                bound as i64
+            } else {
+                bound as i64 - 1
+            };
             let mut one = serde_json::Map::new();
             one.insert(field.name.to_string(), below.into());
             let text = serde_json::Value::Object(one).to_string();
@@ -11501,9 +11686,17 @@ mod tests {
         };
         let refused = "resume_stream_heartbeat_ms * 3 must be <= resume_stream_reclaim_idle_ms";
         let default_reclaim = RuntimeConstants::default().resume_stream_reclaim_idle_ms;
-        assert!(check(1 << 62, default_reclaim).unwrap_err().contains(refused));
+        assert!(
+            check(1 << 62, default_reclaim)
+                .unwrap_err()
+                .contains(refused)
+        );
         assert!(check(i64::MAX, i64::MAX).unwrap_err().contains(refused));
-        assert!(check(i64::MAX / 3 + 1, i64::MAX).unwrap_err().contains(refused));
+        assert!(
+            check(i64::MAX / 3 + 1, i64::MAX)
+                .unwrap_err()
+                .contains(refused)
+        );
         check(i64::MAX / 3, i64::MAX).expect("heartbeat * 3 fits under reclaim");
         check(1 << 61, i64::MAX).expect("heartbeat * 3 fits under reclaim");
     }

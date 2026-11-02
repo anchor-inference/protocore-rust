@@ -165,11 +165,17 @@ pub fn validated_plan_args(
         if summary.chars().count() > PLAN_SUMMARY_MAX_LENGTH {
             return None;
         }
-        canonical.insert("reasoning_summary".to_string(), Value::from(summary.clone()));
+        canonical.insert(
+            "reasoning_summary".to_string(),
+            Value::from(summary.clone()),
+        );
     } else if let Some(Value::String(summary)) = summary
         && summary.chars().count() <= PLAN_SUMMARY_MAX_LENGTH
     {
-        canonical.insert("reasoning_summary".to_string(), Value::from(summary.clone()));
+        canonical.insert(
+            "reasoning_summary".to_string(),
+            Value::from(summary.clone()),
+        );
     }
     Some(canonical)
 }
@@ -252,7 +258,10 @@ pub fn reasoning_step_payload(turn_id: &str, plan_args: &Map<String, Value>) -> 
     if let Some(Value::String(summary)) = plan_args.get("reasoning_summary")
         && !summary.is_empty()
     {
-        payload.insert("reasoning_summary".to_string(), Value::from(summary.clone()));
+        payload.insert(
+            "reasoning_summary".to_string(),
+            Value::from(summary.clone()),
+        );
     }
     payload
 }
@@ -309,7 +318,10 @@ mod tests {
             parameters["required"],
             serde_json::json!(["plan", "next_tool", "task_complete"])
         );
-        assert_eq!(parameters["properties"]["next_tool"]["enum"], serde_json::json!(["Read", "Bash"]));
+        assert_eq!(
+            parameters["properties"]["next_tool"]["enum"],
+            serde_json::json!(["Read", "Bash"])
+        );
         assert_eq!(schema["function"]["name"], Value::from(PLAN_TOOL_NAME));
     }
 
@@ -383,7 +395,8 @@ mod tests {
     fn the_lean_variant_tolerates_a_bounded_summary_and_drops_the_rest() {
         let mut with_summary = plan("Read");
         with_summary.insert("reasoning_summary".to_string(), Value::from("because"));
-        let canonical = validated_plan_args(Some(&with_summary), &surface(), false).expect("a plan");
+        let canonical =
+            validated_plan_args(Some(&with_summary), &surface(), false).expect("a plan");
         assert_eq!(canonical["reasoning_summary"], Value::from("because"));
 
         let mut too_long = plan("Read");
@@ -452,7 +465,10 @@ mod tests {
     #[test]
     fn the_planning_turn_always_carries_some_reasoning() {
         let args = plan("Read");
-        assert_eq!(plan_turn_reasoning("what I thought", &args), "what I thought");
+        assert_eq!(
+            plan_turn_reasoning("what I thought", &args),
+            "what I thought"
+        );
         let mut with_summary = plan("Read");
         with_summary.insert("reasoning_summary".to_string(), Value::from("because"));
         assert_eq!(plan_turn_reasoning("   ", &with_summary), "because");

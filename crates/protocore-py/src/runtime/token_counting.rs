@@ -15,7 +15,11 @@ const FACADE: &str = "protocore.runtime.token_counting";
 /// Read a profile off whatever the caller passed; the facade's members are
 /// strings, so anything that reads as one is accepted.
 fn profile_from_py(obj: &Bound<'_, PyAny>) -> PyResult<LanguageProfile> {
-    let text = match obj.getattr("value").ok().and_then(|v| v.extract::<String>().ok()) {
+    let text = match obj
+        .getattr("value")
+        .ok()
+        .and_then(|v| v.extract::<String>().ok())
+    {
         Some(text) => text,
         None => obj.extract::<String>()?,
     };

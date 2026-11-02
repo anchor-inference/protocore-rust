@@ -159,8 +159,11 @@ pub fn search(
 /// tool even against the floor.
 pub fn floored_visible_tools(tools: &[ToolView], policy: &ToolVisibilityPolicy) -> Vec<usize> {
     let visible = list_for_tenant(tools, policy);
-    let readmittable: HashSet<&String> =
-        policy.pinned.iter().chain(policy.forced_pinned.iter()).collect();
+    let readmittable: HashSet<&String> = policy
+        .pinned
+        .iter()
+        .chain(policy.forced_pinned.iter())
+        .collect();
     if readmittable.is_empty() {
         return visible;
     }
@@ -300,7 +303,13 @@ mod tests {
     #[test]
     fn a_search_stays_inside_the_policy() {
         let tools = catalogue();
-        let selection = search(&tools, "file", 5, None, Some(&policy(&[], &["Write"], &[], &[])));
+        let selection = search(
+            &tools,
+            "file",
+            5,
+            None,
+            Some(&policy(&[], &["Write"], &[], &[])),
+        );
         assert!(!names(&tools, selection).contains(&"Write".to_string()));
     }
 
@@ -337,7 +346,8 @@ mod tests {
     #[test]
     fn a_block_denies_a_forced_pin() {
         let tools = catalogue();
-        let selection = floored_visible_tools(&tools, &policy(&["Read"], &["Bash"], &[], &["Bash"]));
+        let selection =
+            floored_visible_tools(&tools, &policy(&["Read"], &["Bash"], &[], &["Bash"]));
         assert_eq!(names(&tools, selection), ["Read"]);
     }
 

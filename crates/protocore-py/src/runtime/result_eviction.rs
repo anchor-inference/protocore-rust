@@ -24,9 +24,15 @@ fn is_compacted_placeholder_py(content: &str) -> bool {
 /// The tool whose call produced the result carrying `tool_call_id`.
 #[pyfunction]
 #[pyo3(name = "tool_name_for_result")]
-fn tool_name_for_result_py(history: Bound<'_, PyAny>, tool_call_id: &str) -> PyResult<Option<String>> {
+fn tool_name_for_result_py(
+    history: Bound<'_, PyAny>,
+    tool_call_id: &str,
+) -> PyResult<Option<String>> {
     let history = messages_from_py(&history)?;
-    Ok(result_eviction::tool_name_for_result(&history, tool_call_id))
+    Ok(result_eviction::tool_name_for_result(
+        &history,
+        tool_call_id,
+    ))
 }
 
 /// Whether this result is marked to survive eviction.
@@ -109,7 +115,10 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
         "result_eviction",
         "protocore._native.runtime.result_eviction",
     )?;
-    m.add("EVICTABLE_TOOLS", PyFrozenSet::new(m.py(), EVICTABLE_TOOLS)?)?;
+    m.add(
+        "EVICTABLE_TOOLS",
+        PyFrozenSet::new(m.py(), EVICTABLE_TOOLS)?,
+    )?;
     m.add_function(wrap_pyfunction!(is_compacted_placeholder_py, &m)?)?;
     m.add_function(wrap_pyfunction!(tool_name_for_result_py, &m)?)?;
     m.add_function(wrap_pyfunction!(is_pinned_result_py, &m)?)?;

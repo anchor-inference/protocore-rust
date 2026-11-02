@@ -62,7 +62,13 @@ fn commit_usage_py(
         return Ok(py.None());
     }
     let ledger = py.import("protocore.runtime.usage_ledger")?;
-    let rows = PyList::new(py, engine.getattr("usage_rows")?.try_iter()?.collect::<PyResult<Vec<_>>>()?)?;
+    let rows = PyList::new(
+        py,
+        engine
+            .getattr("usage_rows")?
+            .try_iter()?
+            .collect::<PyResult<Vec<_>>>()?,
+    )?;
     let kwargs = PyDict::new(py);
     kwargs.set_item("kind", kind)?;
     kwargs.set_item("run_id", run_id_of(&engine)?)?;
@@ -156,10 +162,18 @@ fn mark_intent_recovery_py(
             marked.name.clone(),
             json_to_py(
                 py,
-                &Value::Object(marked.attributes.iter().map(|(k, v)| (k.clone(), v.clone())).collect()),
+                &Value::Object(
+                    marked
+                        .attributes
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect(),
+                ),
             )?,
         ))?;
-    engine.getattr("spans")?.call_method1("append", (&recorded,))?;
+    engine
+        .getattr("spans")?
+        .call_method1("append", (&recorded,))?;
     let payload = match py_to_value(&recorded.call_method0("to_dict")?)? {
         Value::Object(map) => map,
         _ => Map::new(),

@@ -20,11 +20,8 @@ pub struct SessionNotFoundError(pub String);
 #[async_trait::async_trait]
 pub trait ISessionStore: Send + Sync {
     async fn create(&self, session: Session) -> Result<(), SessionStoreError>;
-    async fn get(
-        &self,
-        session_id: &str,
-        tenant_id: &str,
-    ) -> Result<Session, SessionNotFoundError>;
+    async fn get(&self, session_id: &str, tenant_id: &str)
+    -> Result<Session, SessionNotFoundError>;
     async fn append_message(
         &self,
         session_id: &str,

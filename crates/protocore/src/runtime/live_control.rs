@@ -67,11 +67,7 @@ impl QueuedPrompt {
 }
 
 /// What an append must refuse before the item joins the queue.
-pub fn refuse_enqueue(
-    queue_len: usize,
-    text: &str,
-    rc: &RuntimeConstants,
-) -> Result<(), String> {
+pub fn refuse_enqueue(queue_len: usize, text: &str, rc: &RuntimeConstants) -> Result<(), String> {
     if !rc.steer_follow_up_enabled {
         return Err("steer_follow_up_disabled".into());
     }

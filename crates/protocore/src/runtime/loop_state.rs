@@ -70,8 +70,11 @@ impl LoopState {
 }
 
 /// Terminal phases — no further transitions allowed.
-pub const TERMINAL_STATES: [LoopState; 3] =
-    [LoopState::Completed, LoopState::Failed, LoopState::Cancelled];
+pub const TERMINAL_STATES: [LoopState; 3] = [
+    LoopState::Completed,
+    LoopState::Failed,
+    LoopState::Cancelled,
+];
 
 /// Legal outgoing edges for one phase. Terminal phases have none.
 fn valid_transitions(from_state: LoopState) -> &'static [LoopState] {

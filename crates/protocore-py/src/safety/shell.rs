@@ -6,9 +6,7 @@ use pyo3::exceptions::{PyAttributeError, PyException};
 use pyo3::prelude::*;
 use pyo3::types::PyModule;
 
-use protocore::safety::shell::{
-    DefaultShellSafetyPolicy, ShellPolicyDecision, ShellPolicyVerdict,
-};
+use protocore::safety::shell::{DefaultShellSafetyPolicy, ShellPolicyDecision, ShellPolicyVerdict};
 
 use crate::compat::{facade_member, pydantic_validation_error};
 
@@ -26,7 +24,11 @@ fn verdict_to_py(py: Python<'_>, verdict: ShellPolicyVerdict) -> PyResult<Py<PyA
 }
 
 fn verdict_from_py(obj: &Bound<'_, PyAny>) -> PyResult<ShellPolicyVerdict> {
-    let text = match obj.getattr("value").ok().and_then(|v| v.extract::<String>().ok()) {
+    let text = match obj
+        .getattr("value")
+        .ok()
+        .and_then(|v| v.extract::<String>().ok())
+    {
         Some(text) => text,
         None => obj.extract::<String>()?,
     };
@@ -40,7 +42,12 @@ fn verdict_from_py(obj: &Bound<'_, PyAny>) -> PyResult<ShellPolicyVerdict> {
 }
 
 /// Result of policy evaluation.
-#[pyclass(frozen, subclass, name = "ShellPolicyDecision", module = "protocore.safety.shell")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "ShellPolicyDecision",
+    module = "protocore.safety.shell"
+)]
 #[derive(Clone)]
 pub(crate) struct PyShellPolicyDecision {
     pub(crate) inner: ShellPolicyDecision,
@@ -50,11 +57,7 @@ pub(crate) struct PyShellPolicyDecision {
 impl PyShellPolicyDecision {
     #[new]
     #[pyo3(signature = (verdict, reason=String::new(), matched_pattern=String::new()))]
-    fn new(
-        verdict: Bound<'_, PyAny>,
-        reason: String,
-        matched_pattern: String,
-    ) -> PyResult<Self> {
+    fn new(verdict: Bound<'_, PyAny>, reason: String, matched_pattern: String) -> PyResult<Self> {
         Ok(Self {
             inner: ShellPolicyDecision {
                 verdict: verdict_from_py(&verdict)?,

@@ -36,85 +36,62 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 /// The speaker referring to itself.
-pub const SELF_PATTERN: &str = r"(?:^|\W)(?:у\s+меня|я\s|мне\s|мною|i\s|i'll|i'm|i've|let\s+me|let's|we\s)";
+pub const SELF_PATTERN: &str =
+    r"(?:^|\W)(?:у\s+меня|я\s|мне\s|мною|i\s|i'll|i'm|i've|let\s+me|let's|we\s)";
 
-static SELF_REF: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!("(?i){SELF_PATTERN}"))
-        .expect("self reference")
-});
+static SELF_REF: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!("(?i){SELF_PATTERN}")).expect("self reference"));
 
 /// The claim that the gathering is finished.
 ///
 /// Narration says the work is complete; an answer says what is true.
 pub const ENOUGH_PATTERN: &str = r"(?:достаточно|хватает|\bвс(?:е|ё|ю|я|ем|ех|еми|его|ей)\b|\bвесь\b|полн|целиком|enough|sufficient|all\s|good\s|comprehensive|rich\s|complete|full\s)";
 
-static ENOUGH: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        &format!("(?i){ENOUGH_PATTERN}"),
-    )
-    .expect("completion claim")
-});
+static ENOUGH: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!("(?i){ENOUGH_PATTERN}")).expect("completion claim"));
 
 /// What was gathered — raw work material, never the deliverable itself.
 ///
 /// The Russian stems stop short of the fill vowel so they survive inflection.
 pub const MATERIAL_PATTERN: &str = r"(?:материал|источник|данны|информаци|файл|подбор|сниппет|наход|выдерж|картин|аспект|раздел|source|material|data|file|finding|snippet|excerpt|reference|collection|set\s+of)";
 
-static MATERIAL: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        &format!("(?i){MATERIAL_PATTERN}"),
-    )
-    .expect("work material")
-});
+static MATERIAL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!("(?i){MATERIAL_PATTERN}")).expect("work material"));
 
 /// The same completion claim made without a pronoun.
 pub const DONE_PATTERN: &str = r"(?:прочитан|собран|получен|найден|проверен|изучен|просмотрен|gathered|collected|retrieved|reviewed)";
 
-static DONE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        &format!("(?i){DONE_PATTERN}"),
-    )
-    .expect("done claim")
-});
+static DONE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!("(?i){DONE_PATTERN}")).expect("done claim"));
 
 /// A first-person past act opening a sentence.
 ///
 /// Anchored at the start because these forms are also ordinary narrative prose
 /// in the middle of a sentence about somebody else.
-pub const ACT_1SG_PATTERN: &str = r"^\W*(?:получил|прочитал|собрал|наш[её]л|изучил|просмотрел|проверил|сверил)";
+pub const ACT_1SG_PATTERN: &str =
+    r"^\W*(?:получил|прочитал|собрал|наш[её]л|изучил|просмотрел|проверил|сверил)";
 
-static ACT_1SG: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!("(?i){ACT_1SG_PATTERN}"))
-        .expect("first person act")
-});
+static ACT_1SG: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!("(?i){ACT_1SG_PATTERN}")).expect("first person act"));
 
 /// The announcement half of the shape.
 pub const INTENT_VERB_PATTERN: &str = r"(?:^|\W)(?:соста[вб][а-яё]*|напиш[уy][а-яё]*|сформулиру[юe][а-яё]*|подготовл[юe][а-яё]*|собер[уy][а-яё]*|сформиру[юe][а-яё]*|формиру[юe][а-яё]*|приступа[юe][а-яё]*|начина[юe][а-яё]*|начну|перейд[уy][а-яё]*|изложу|оформл[юe][а-яё]*|свед[уy]|представл[юe][а-яё]*|отвечу|прочита[юe][а-яё]*|проверю|сверю|использую|перенесу|напишем|составим|let\s+me\s+\w+|let's\s+\w+|i(?:'ll|\s+will|\s+am\s+going\s+to)\s+\w+)";
 
-static INTENT_VERB: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        &format!("(?i){INTENT_VERB_PATTERN}"),
-    )
-    .expect("intent verb")
-});
+static INTENT_VERB: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!("(?i){INTENT_VERB_PATTERN}")).expect("intent verb"));
 
 /// The same announcement carried by a purpose phrase instead of a verb.
 pub const PURPOSE_PATTERN: &str = r"(?:для\s+\w+|чтобы\s+\w+|to\s+(?:write|compile|compose|produce|deliver|synthesi[sz]e|summari[sz]e|assemble|answer))";
 
-static PURPOSE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        &format!("(?i){PURPOSE_PATTERN}"),
-    )
-    .expect("purpose phrase")
-});
+static PURPOSE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!("(?i){PURPOSE_PATTERN}")).expect("purpose phrase"));
 
 /// The thing being produced, as the narration names it.
-pub const DELIVERABLE_PATTERN: &str = r"(?:обзор|стать|ответ|текст|подбор|резюме|article|review|answer|text|response|summary)";
+pub const DELIVERABLE_PATTERN: &str =
+    r"(?:обзор|стать|ответ|текст|подбор|резюме|article|review|answer|text|response|summary)";
 
-static DELIVERABLE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!("(?i){DELIVERABLE_PATTERN}"))
-        .expect("deliverable")
-});
+static DELIVERABLE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!("(?i){DELIVERABLE_PATTERN}")).expect("deliverable"));
 
 /// A sentence that hands the answer to the reader.
 ///
@@ -280,9 +257,7 @@ pub fn leading_narration_span(text: &str, scan_chars: usize, complete: bool) -> 
     let mut saw_intent = false;
     let mut stopped_early = false;
     for sentence in sentences(window) {
-        let terminated = sentence
-            .trim_end()
-            .ends_with(['.', '!', '?', '…']);
+        let terminated = sentence.trim_end().ends_with(['.', '!', '?', '…']);
         if !terminated && !complete {
             // The block is still streaming and this is its open sentence. It
             // has no verdict yet, and guessing one would cut the narration
@@ -359,7 +334,8 @@ mod tests {
 
     #[test]
     fn an_english_opener_measures_the_same_way() {
-        let text = "Now I have a good collection of sources. Let me compile the article. First, ...";
+        let text =
+            "Now I have a good collection of sources. Let me compile the article. First, ...";
         let span = leading_narration_span(text, 400, true);
         assert!(span.found());
         assert!(head(text, span.length).ends_with("article."));
@@ -383,7 +359,8 @@ mod tests {
 
     #[test]
     fn the_ceiling_settles_the_scan() {
-        let text = "Теперь у меня есть все материалы. Составлю итоговый обзор. Дальше очень много текста.";
+        let text =
+            "Теперь у меня есть все материалы. Составлю итоговый обзор. Дальше очень много текста.";
         let span = leading_narration_span(text, 58, false);
         assert!(span.settled);
     }

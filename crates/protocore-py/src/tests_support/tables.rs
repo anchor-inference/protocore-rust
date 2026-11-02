@@ -28,7 +28,11 @@ pub(crate) type Missing =
     Box<dyn Fn(Python<'_>, &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> + Send + Sync>;
 
 /// One of an adapter's tables, as the mapping the reference keeps it in.
-#[pyclass(frozen, name = "_AdapterTable", module = "protocore.tests_support.adapters")]
+#[pyclass(
+    frozen,
+    name = "_AdapterTable",
+    module = "protocore.tests_support.adapters"
+)]
 pub(crate) struct AdapterTable {
     label: String,
     entries: Entries,
@@ -240,7 +244,11 @@ pub(crate) type Write = Box<dyn Fn(Python<'_>, &Bound<'_, PyList>) -> PyResult<(
 /// Every change goes through the whole list, because the entry it belongs to
 /// is written as a whole: appending to what a table handed back is therefore
 /// seen by the adapter, which is the reason this exists rather than a copy.
-#[pyclass(frozen, name = "_AdapterSequence", module = "protocore.tests_support.adapters")]
+#[pyclass(
+    frozen,
+    name = "_AdapterSequence",
+    module = "protocore.tests_support.adapters"
+)]
 pub(crate) struct AdapterSequence {
     label: String,
     read: Read,

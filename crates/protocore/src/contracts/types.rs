@@ -153,9 +153,7 @@ impl EnvelopeKind {
         Self::ALL
             .into_iter()
             .find(|k| k.as_str() == value)
-            .ok_or_else(|| {
-                TypeValidationError::Message(format!("invalid EnvelopeKind: {value}"))
-            })
+            .ok_or_else(|| TypeValidationError::Message(format!("invalid EnvelopeKind: {value}")))
     }
 }
 
@@ -332,7 +330,12 @@ pub enum TypeValidationError {
     Message(String),
 }
 
-fn scan_non_finite(value: &Value, field: &str, path: &str, depth: usize) -> Result<(), TypeValidationError> {
+fn scan_non_finite(
+    value: &Value,
+    field: &str,
+    path: &str,
+    depth: usize,
+) -> Result<(), TypeValidationError> {
     if depth >= MAX_DATA_NESTING_DEPTH {
         return Err(TypeValidationError::Message(format!(
             "{field} is nested deeper than {MAX_DATA_NESTING_DEPTH} levels — gave up at {path}"
@@ -364,7 +367,10 @@ fn scan_non_finite(value: &Value, field: &str, path: &str, depth: usize) -> Resu
 }
 
 impl Message {
-    pub fn new(role: MessageRole, content_blocks: Vec<ContentBlock>) -> Result<Self, TypeValidationError> {
+    pub fn new(
+        role: MessageRole,
+        content_blocks: Vec<ContentBlock>,
+    ) -> Result<Self, TypeValidationError> {
         let msg = Self {
             role,
             content_blocks,
@@ -387,7 +393,8 @@ impl Message {
     }
 
     pub fn validate(&self) -> Result<(), TypeValidationError> {
-        if matches!(self.role, MessageRole::System | MessageRole::User) && self.content_blocks.len() > 1
+        if matches!(self.role, MessageRole::System | MessageRole::User)
+            && self.content_blocks.len() > 1
         {
             return Err(TypeValidationError::Message(format!(
                 "role={:?} permits at most one content block",
@@ -422,8 +429,8 @@ impl Message {
     }
 
     pub fn model_validate_json(text: &str) -> Result<Self, TypeValidationError> {
-        let msg: Self = serde_json::from_str(text)
-            .map_err(|e| TypeValidationError::Message(e.to_string()))?;
+        let msg: Self =
+            serde_json::from_str(text).map_err(|e| TypeValidationError::Message(e.to_string()))?;
         msg.validate()?;
         Ok(msg)
     }
@@ -871,17 +878,15 @@ mod tests {
     fn user_at_most_one_block() {
         let err = Message::new(
             MessageRole::User,
-            vec![
-                ContentBlock::text_block("a"),
-                ContentBlock::text_block("b"),
-            ],
+            vec![ContentBlock::text_block("a"), ContentBlock::text_block("b")],
         );
         assert!(err.is_err());
     }
 
     #[test]
     fn reasoning_rejected_on_user() {
-        let mut msg = Message::new(MessageRole::User, vec![ContentBlock::text_block("hi")]).unwrap();
+        let mut msg =
+            Message::new(MessageRole::User, vec![ContentBlock::text_block("hi")]).unwrap();
         msg.reasoning_content = Some("nope".into());
         assert!(msg.validate().is_err());
     }
@@ -957,8 +962,8 @@ mod tests {
         assert_eq!(dump["kind"], "result");
         assert_eq!(dump["payload"], "hello");
         assert_eq!(dump["metadata"]["origin"], "chat");
-        let rebuilt = AgentEnvelope::model_validate_json(&envelope.model_dump_json().unwrap())
-            .unwrap();
+        let rebuilt =
+            AgentEnvelope::model_validate_json(&envelope.model_dump_json().unwrap()).unwrap();
         assert_eq!(rebuilt, envelope);
     }
 
@@ -1096,10 +1101,8 @@ mod tests {
         let rebuilt: ToolDefinition = serde_json::from_value(dump).unwrap();
         assert_eq!(rebuilt, definition);
 
-        let bare: ToolDefinition = serde_json::from_str(
-            r#"{"name":"Read","description":"d","parameters":{}}"#,
-        )
-        .unwrap();
+        let bare: ToolDefinition =
+            serde_json::from_str(r#"{"name":"Read","description":"d","parameters":{}}"#).unwrap();
         assert_eq!(bare.preconditions, None);
         assert_eq!(bare.path_fields, None);
         assert_eq!(bare.parameters.r#type, "object");

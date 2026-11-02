@@ -208,7 +208,11 @@ mod tests {
         }
     }
 
-    fn result(id: &str, content: &str, metadata: IndexMap<String, serde_json::Value>) -> ContentBlock {
+    fn result(
+        id: &str,
+        content: &str,
+        metadata: IndexMap<String, serde_json::Value>,
+    ) -> ContentBlock {
         ContentBlock::ToolResult {
             tool_call_id: id.to_string(),
             content: content.to_string(),
@@ -220,7 +224,10 @@ mod tests {
     #[test]
     fn the_feature_off_copies_the_history_untouched() {
         let rc = RuntimeConstants::default();
-        let history = vec![message(vec![call("a", "Read"), result("a", "body", IndexMap::new())])];
+        let history = vec![message(vec![
+            call("a", "Read"),
+            result("a", "body", IndexMap::new()),
+        ])];
         let (out, evicted) = evict_history_for_llm(&history, &rc, &HashSet::new());
         assert_eq!(out, history);
         assert!(evicted.is_empty());
@@ -229,20 +236,32 @@ mod tests {
     #[test]
     fn an_unmarked_read_result_becomes_the_placeholder() {
         let rc = armed();
-        let history = vec![message(vec![call("a", "Read"), result("a", "body", IndexMap::new())])];
+        let history = vec![message(vec![
+            call("a", "Read"),
+            result("a", "body", IndexMap::new()),
+        ])];
         let (out, evicted) = evict_history_for_llm(&history, &rc, &HashSet::new());
         assert_eq!(evicted, vec!["a".to_string()]);
-        let ContentBlock::ToolResult { content, metadata, .. } = &out[0].content_blocks[1] else {
+        let ContentBlock::ToolResult {
+            content, metadata, ..
+        } = &out[0].content_blocks[1]
+        else {
             panic!("expected a tool result");
         };
         assert!(content.contains("a"));
-        assert_eq!(metadata.get("evicted"), Some(&serde_json::Value::Bool(true)));
+        assert_eq!(
+            metadata.get("evicted"),
+            Some(&serde_json::Value::Bool(true))
+        );
     }
 
     #[test]
     fn a_tool_outside_the_named_set_survives() {
         let rc = armed();
-        let history = vec![message(vec![call("a", "Bash"), result("a", "body", IndexMap::new())])];
+        let history = vec![message(vec![
+            call("a", "Bash"),
+            result("a", "body", IndexMap::new()),
+        ])];
         let (out, evicted) = evict_history_for_llm(&history, &rc, &HashSet::new());
         assert!(evicted.is_empty());
         assert_eq!(out, history);
@@ -251,7 +270,10 @@ mod tests {
     #[test]
     fn a_pinned_id_survives() {
         let rc = armed();
-        let history = vec![message(vec![call("a", "Read"), result("a", "body", IndexMap::new())])];
+        let history = vec![message(vec![
+            call("a", "Read"),
+            result("a", "body", IndexMap::new()),
+        ])];
         let pinned: HashSet<String> = ["a".to_string()].into_iter().collect();
         let (_out, evicted) = evict_history_for_llm(&history, &rc, &pinned);
         assert!(evicted.is_empty());
@@ -262,7 +284,10 @@ mod tests {
         let rc = armed();
         let mut metadata = IndexMap::new();
         metadata.insert("retention".to_string(), serde_json::Value::from("pinned"));
-        let history = vec![message(vec![call("a", "Read"), result("a", "body", metadata)])];
+        let history = vec![message(vec![
+            call("a", "Read"),
+            result("a", "body", metadata),
+        ])];
         let (_out, evicted) = evict_history_for_llm(&history, &rc, &HashSet::new());
         assert!(evicted.is_empty());
     }
@@ -271,7 +296,10 @@ mod tests {
     fn a_compaction_placeholder_is_left_as_it_is() {
         let rc = armed();
         let body = format!("{PROTOCOL_COMPACTED_TOOL_RESULT_V1} blob://x");
-        let history = vec![message(vec![call("a", "Read"), result("a", &body, IndexMap::new())])];
+        let history = vec![message(vec![
+            call("a", "Read"),
+            result("a", &body, IndexMap::new()),
+        ])];
         let (out, evicted) = evict_history_for_llm(&history, &rc, &HashSet::new());
         assert!(evicted.is_empty());
         assert_eq!(out, history);
@@ -281,7 +309,10 @@ mod tests {
     fn an_empty_named_set_disables_eviction_by_name() {
         let mut rc = armed();
         rc.result_eviction_tool_names = Vec::new();
-        let history = vec![message(vec![call("a", "Read"), result("a", "body", IndexMap::new())])];
+        let history = vec![message(vec![
+            call("a", "Read"),
+            result("a", "body", IndexMap::new()),
+        ])];
         let (_out, evicted) = evict_history_for_llm(&history, &rc, &HashSet::new());
         assert!(evicted.is_empty());
     }

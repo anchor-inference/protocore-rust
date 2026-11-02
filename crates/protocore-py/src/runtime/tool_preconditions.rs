@@ -25,7 +25,9 @@ use crate::compat::{py_to_value, register_submodule};
 /// other value is taken as JSON when it converts, and as an empty object when
 /// it does not — a host may put a live object in the bag, and neither the
 /// substitution nor the recording has anything to do with one.
-pub(crate) fn arguments_from_py(obj: Option<&Bound<'_, PyAny>>) -> PyResult<IndexMap<String, Value>> {
+pub(crate) fn arguments_from_py(
+    obj: Option<&Bound<'_, PyAny>>,
+) -> PyResult<IndexMap<String, Value>> {
     let mut out = IndexMap::new();
     let Some(obj) = obj else {
         return Ok(out);
@@ -93,7 +95,9 @@ pub(crate) fn stored_satisfied_from_py(obj: &Bound<'_, PyAny>) -> HashSet<String
 }
 
 fn satisfied_to_py(py: Python<'_>, satisfied: &HashSet<String>) -> PyResult<Py<PyAny>> {
-    Ok(PySet::new(py, sorted_satisfied(satisfied))?.unbind().into_any())
+    Ok(PySet::new(py, sorted_satisfied(satisfied))?
+        .unbind()
+        .into_any())
 }
 
 /// A list of strings off a Python sequence, or nothing.
@@ -331,10 +335,7 @@ fn py_is_precondition_satisfied(
 /// The path fields whose writes prove a later precondition.
 #[pyfunction]
 #[pyo3(name = "_satisfaction_path_fields", signature = (*, tool_name, path_fields))]
-fn py_satisfaction_path_fields(
-    tool_name: &str,
-    path_fields: Option<Vec<String>>,
-) -> Vec<String> {
+fn py_satisfaction_path_fields(tool_name: &str, path_fields: Option<Vec<String>>) -> Vec<String> {
     preconditions::satisfaction_path_fields(tool_name, path_fields.as_deref())
 }
 

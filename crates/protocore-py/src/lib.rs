@@ -66,10 +66,7 @@ fn register_constants(parent: &Bound<'_, PyModule>) -> PyResult<()> {
         protocore::constants::MAX_LLM_CALL_DETAILS,
     )?;
     m.add("MAX_WARNINGS", protocore::constants::MAX_WARNINGS)?;
-    m.add(
-        "MAX_SUBAGENT_RUNS",
-        protocore::constants::MAX_SUBAGENT_RUNS,
-    )?;
+    m.add("MAX_SUBAGENT_RUNS", protocore::constants::MAX_SUBAGENT_RUNS)?;
     m.add("MAX_ARTIFACTS", protocore::constants::MAX_ARTIFACTS)?;
     m.add(
         "MAX_STRUCTURED_JSON_CHARS",
@@ -92,5 +89,3 @@ fn register_constants(parent: &Bound<'_, PyModule>) -> PyResult<()> {
         .set_item("protocore._native.constants", &m)?;
     Ok(())
 }
-
-

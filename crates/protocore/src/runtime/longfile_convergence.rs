@@ -592,8 +592,14 @@ pub fn continue_message_fields(
             .clone()
             .unwrap_or_else(|| "the target file".to_string()),
     );
-    fields.insert("file_bytes".to_string(), active_file_bytes(state).to_string());
-    fields.insert("file_lines".to_string(), state.active_file_lines.to_string());
+    fields.insert(
+        "file_bytes".to_string(),
+        active_file_bytes(state).to_string(),
+    );
+    fields.insert(
+        "file_lines".to_string(),
+        state.active_file_lines.to_string(),
+    );
     fields.insert(
         "expected_floor_bytes".to_string(),
         rc.longfile_expected_floor_bytes.to_string(),
@@ -665,10 +671,7 @@ mod tests {
     }
 
     fn args(pairs: Vec<(&str, Value)>) -> IndexMap<String, Value> {
-        pairs
-            .into_iter()
-            .map(|(k, v)| (k.to_string(), v))
-            .collect()
+        pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect()
     }
 
     fn appended(bytes: i64, total: i64, lines: i64) -> String {
@@ -741,7 +744,14 @@ mod tests {
     fn a_write_to_another_path_is_ignored_completely() {
         let mut state = ConvergenceState::default();
         let first = args(vec![("path", Value::from("big.md"))]);
-        observe_tool_result(&mut state, "Write", &first, r#"{"bytes_written": 100}"#, false, false);
+        observe_tool_result(
+            &mut state,
+            "Write",
+            &first,
+            r#"{"bytes_written": 100}"#,
+            false,
+            false,
+        );
         let side = args(vec![("path", Value::from("note.md"))]);
         let added = observe_tool_result(
             &mut state,
@@ -789,7 +799,14 @@ mod tests {
             ("path", Value::from("a.md")),
             ("content", Value::from("one\ntwo\nthree")),
         ]);
-        observe_tool_result(&mut state, "Write", &call, r#"{"bytes_written": 13}"#, false, false);
+        observe_tool_result(
+            &mut state,
+            "Write",
+            &call,
+            r#"{"bytes_written": 13}"#,
+            false,
+            false,
+        );
         assert_eq!(state.active_file_lines, 3);
     }
 

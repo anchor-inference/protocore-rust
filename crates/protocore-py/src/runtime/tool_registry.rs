@@ -96,7 +96,12 @@ impl Catalogue {
         })
     }
 
-    pub(crate) fn insert(&self, py: Python<'_>, name: &str, tool: Bound<'_, PyAny>) -> PyResult<()> {
+    pub(crate) fn insert(
+        &self,
+        py: Python<'_>,
+        name: &str,
+        tool: Bound<'_, PyAny>,
+    ) -> PyResult<()> {
         self.holding(py, |tools| tools.set_item(name, tool))
     }
 
@@ -186,7 +191,11 @@ pub(crate) fn name_views(tools: &Snapshot) -> Vec<ToolView> {
 }
 
 /// Hand a selection of catalogue positions back as the registered objects.
-pub(crate) fn selected(py: Python<'_>, tools: &Snapshot, selection: Vec<usize>) -> PyResult<Py<PyAny>> {
+pub(crate) fn selected(
+    py: Python<'_>,
+    tools: &Snapshot,
+    selection: Vec<usize>,
+) -> PyResult<Py<PyAny>> {
     let items: Vec<Py<PyAny>> = selection
         .into_iter()
         .filter_map(|index| tools.get(index).map(|(_, tool)| tool.clone_ref(py)))
@@ -214,7 +223,12 @@ pub(crate) fn string_sequence(obj: Option<&Bound<'_, PyAny>>) -> PyResult<Option
 /// name replaces the binding in place — which is how a tenant override swaps an
 /// implementation at admission time without disturbing the order anything else
 /// is listed in.
-#[pyclass(frozen, subclass, name = "ToolRegistry", module = "protocore.runtime.tool_registry")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "ToolRegistry",
+    module = "protocore.runtime.tool_registry"
+)]
 pub(crate) struct PyToolRegistry {
     tools: Catalogue,
 }

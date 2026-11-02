@@ -260,7 +260,10 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
         "protocore._native.runtime.run_work_budget",
     )?;
     m.add("RUN_WORK_LEDGER_HELPER_KEY", RUN_WORK_LEDGER_HELPER_KEY)?;
-    m.add("SUBAGENT_RUN_BUDGET_EXHAUSTED", SUBAGENT_RUN_BUDGET_EXHAUSTED)?;
+    m.add(
+        "SUBAGENT_RUN_BUDGET_EXHAUSTED",
+        SUBAGENT_RUN_BUDGET_EXHAUSTED,
+    )?;
     m.add(
         "RUN_TREE_TOKEN_BUDGET_EXHAUSTED",
         RUN_TREE_TOKEN_BUDGET_EXHAUSTED,

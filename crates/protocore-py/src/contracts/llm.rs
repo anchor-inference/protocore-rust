@@ -15,11 +15,23 @@ use crate::compat::{
     GivenFields, dump_json, dump_value, frozen_error, json_to_py, kwargs_to_value, load_json,
     load_value, py_to_value, pydantic_validation_error, register_submodule,
 };
-use crate::contracts::types::{message_from_py, message_to_py, tool_definition_from_py, wrap_tool_definition};
+use crate::contracts::types::{
+    message_from_py, message_to_py, tool_definition_from_py, wrap_tool_definition,
+};
 use crate::frozen_py_model;
 
-frozen_py_model!(PyLLMResponseUsage, "LLMResponseUsage", "protocore.contracts.llm", LLMResponseUsage);
-frozen_py_model!(PyLLMStreamEvent, "LLMStreamEvent", "protocore.contracts.llm", LLMStreamEvent);
+frozen_py_model!(
+    PyLLMResponseUsage,
+    "LLMResponseUsage",
+    "protocore.contracts.llm",
+    LLMResponseUsage
+);
+frozen_py_model!(
+    PyLLMStreamEvent,
+    "LLMStreamEvent",
+    "protocore.contracts.llm",
+    LLMStreamEvent
+);
 frozen_py_model!(
     PyProviderDelta,
     "ProviderDelta",
@@ -30,7 +42,12 @@ frozen_py_model!(
 // Hand-written rather than macro-generated: the generic wrapper answers every
 // attribute out of the dumped form, which would hand `message` back as a plain
 // mapping instead of the model a caller is entitled to reach through.
-#[pyclass(frozen, subclass, name = "LLMResponse", module = "protocore.contracts.llm")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "LLMResponse",
+    module = "protocore.contracts.llm"
+)]
 #[derive(Clone)]
 pub(crate) struct PyLLMResponse {
     pub(crate) inner: LLMResponse,
@@ -54,7 +71,9 @@ impl PyLLMResponse {
         Ok(crate::compat::dump_json(&self.inner)?
             .as_bytes()
             .iter()
-            .fold(0isize, |acc, b| acc.wrapping_mul(31).wrapping_add(*b as isize)))
+            .fold(0isize, |acc, b| {
+                acc.wrapping_mul(31).wrapping_add(*b as isize)
+            }))
     }
 
     #[new]
@@ -62,7 +81,10 @@ impl PyLLMResponse {
     fn new(py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
         let inner: LLMResponse = load_value(kwargs_to_value(kwargs)?)
             .map_err(|e| pydantic_validation_error(py, "LLMResponse", &e))?;
-        Ok(Self { inner, given: GivenFields::from_kwargs(kwargs)? })
+        Ok(Self {
+            inner,
+            given: GivenFields::from_kwargs(kwargs)?,
+        })
     }
 
     fn __setattr__(&self, py: Python<'_>, _name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
@@ -81,7 +103,14 @@ impl PyLLMResponse {
 
     #[getter]
     fn usage(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        Ok(Py::new(py, PyLLMResponseUsage { inner: self.inner.usage.clone(), given: GivenFields::unrecorded() })?.into_any())
+        Ok(Py::new(
+            py,
+            PyLLMResponseUsage {
+                inner: self.inner.usage.clone(),
+                given: GivenFields::unrecorded(),
+            },
+        )?
+        .into_any())
     }
 
     #[pyo3(signature = (*args, **kwargs))]
@@ -126,10 +155,21 @@ impl PyLLMResponse {
         }
         let inner: LLMResponse = load_value(crate::compat::py_to_value(&obj)?)
             .map_err(|e| pydantic_validation_error(cls.py(), "LLMResponse", &e))?;
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
 }
-frozen_py_model!(PyCacheBreakpoint, "CacheBreakpoint", "protocore.contracts.llm", CacheBreakpoint);
+frozen_py_model!(
+    PyCacheBreakpoint,
+    "CacheBreakpoint",
+    "protocore.contracts.llm",
+    CacheBreakpoint
+);
 
 /// Non-secret provider-call correlation metadata.
 ///
@@ -137,7 +177,12 @@ frozen_py_model!(PyCacheBreakpoint, "CacheBreakpoint", "protocore.contracts.llm"
 /// caller compares one of these by value — a request's context is asserted
 /// against the context that was handed in — and because a request has to give
 /// this back as itself, not as a plain mapping.
-#[pyclass(frozen, subclass, name = "LLMObservabilityContext", module = "protocore.contracts.llm")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "LLMObservabilityContext",
+    module = "protocore.contracts.llm"
+)]
 #[derive(Clone)]
 pub(crate) struct PyLLMObservabilityContext {
     pub(crate) inner: LLMObservabilityContext,
@@ -151,7 +196,10 @@ impl PyLLMObservabilityContext {
     fn new(py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
         let inner: LLMObservabilityContext = load_value(kwargs_to_value(kwargs)?)
             .map_err(|e| pydantic_validation_error(py, "LLMObservabilityContext", &e))?;
-        Ok(Self { inner, given: GivenFields::from_kwargs(kwargs)? })
+        Ok(Self {
+            inner,
+            given: GivenFields::from_kwargs(kwargs)?,
+        })
     }
 
     fn __setattr__(&self, py: Python<'_>, _name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
@@ -208,7 +256,13 @@ impl PyLLMObservabilityContext {
         }
         let inner: LLMObservabilityContext = load_value(py_to_value(&obj)?)
             .map_err(|e| pydantic_validation_error(cls.py(), "LLMObservabilityContext", &e))?;
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
 
     fn __eq__(&self, other: Bound<'_, PyAny>) -> bool {
@@ -220,16 +274,13 @@ impl PyLLMObservabilityContext {
 
     fn __hash__(&self) -> PyResult<isize> {
         let payload = dump_json(&self.inner)?;
-        Ok(payload
-            .as_bytes()
-            .iter()
-            .fold(0isize, |acc, b| acc.wrapping_mul(31).wrapping_add(*b as isize)))
+        Ok(payload.as_bytes().iter().fold(0isize, |acc, b| {
+            acc.wrapping_mul(31).wrapping_add(*b as isize)
+        }))
     }
 }
 
-pub(crate) fn observability_from_py(
-    obj: &Bound<'_, PyAny>,
-) -> PyResult<LLMObservabilityContext> {
+pub(crate) fn observability_from_py(obj: &Bound<'_, PyAny>) -> PyResult<LLMObservabilityContext> {
     if let Ok(own) = obj.cast::<PyLLMObservabilityContext>() {
         return Ok(own.get().inner.clone());
     }
@@ -242,7 +293,12 @@ pub(crate) fn observability_from_py(
 /// Hand-written for the same reason as the context above — the collections it
 /// carries are read back as the native conversation types, not as mappings, so
 /// a caller can estimate a prompt from a recorded request.
-#[pyclass(frozen, subclass, name = "LLMRequest", module = "protocore.contracts.llm")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "LLMRequest",
+    module = "protocore.contracts.llm"
+)]
 #[derive(Clone)]
 pub(crate) struct PyLLMRequest {
     pub(crate) inner: LLMRequest,
@@ -268,7 +324,11 @@ impl PyLLMRequest {
             .and_then(|kwargs| kwargs.get_item("extra").ok().flatten())
             .filter(|value| !value.is_none())
             .map(|value| std::sync::Arc::new(value.unbind()));
-        Ok(Self { inner, raw_extra, given: GivenFields::from_kwargs(kwargs)? })
+        Ok(Self {
+            inner,
+            raw_extra,
+            given: GivenFields::from_kwargs(kwargs)?,
+        })
     }
 
     #[getter]
@@ -323,7 +383,8 @@ impl PyLLMRequest {
             Some(inner) => Ok(Py::new(
                 py,
                 PyLLMObservabilityContext {
-                    inner: inner.clone(), given: GivenFields::unrecorded(),
+                    inner: inner.clone(),
+                    given: GivenFields::unrecorded(),
                 },
             )?
             .into_any()),
@@ -381,7 +442,14 @@ impl PyLLMRequest {
             .ok()
             .filter(|value| !value.is_none())
             .map(|value| std::sync::Arc::new(value.unbind()));
-        Ok(Py::new(cls.py(), Self { inner, raw_extra, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                raw_extra,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
 
     #[classmethod]
@@ -389,10 +457,16 @@ impl PyLLMRequest {
         let py = cls.py();
         let inner: LLMRequest =
             load_json(text).map_err(|e| pydantic_validation_error(py, "LLMRequest", &e))?;
-        let given = GivenFields::from_value(
-            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
-        );
-        Py::new(py, Self { inner, raw_extra: None, given })
+        let given =
+            GivenFields::from_value(&serde_json::from_str(text).unwrap_or(serde_json::Value::Null));
+        Py::new(
+            py,
+            Self {
+                inner,
+                raw_extra: None,
+                given,
+            },
+        )
     }
 
     /// A request with named fields replaced.
@@ -428,7 +502,14 @@ impl PyLLMRequest {
         }
         let inner: LLMRequest =
             load_value(payload).map_err(|e| pydantic_validation_error(py, "LLMRequest", &e))?;
-        Py::new(py, Self { inner, raw_extra, given: self.given.with(update)? })
+        Py::new(
+            py,
+            Self {
+                inner,
+                raw_extra,
+                given: self.given.with(update)?,
+            },
+        )
     }
 
     fn __eq__(&self, other: Bound<'_, PyAny>) -> bool {
@@ -472,7 +553,8 @@ pub(crate) fn request_to_py(py: Python<'_>, request: LLMRequest) -> PyResult<Py<
         py,
         PyLLMRequest {
             inner: request,
-            raw_extra: None, given: GivenFields::unrecorded(),
+            raw_extra: None,
+            given: GivenFields::unrecorded(),
         },
     )?
     .into_any())
@@ -480,12 +562,26 @@ pub(crate) fn request_to_py(py: Python<'_>, request: LLMRequest) -> PyResult<Py<
 
 /// Hand a response back as the native class.
 pub(crate) fn response_to_py(py: Python<'_>, response: LLMResponse) -> PyResult<Py<PyAny>> {
-    Ok(Py::new(py, PyLLMResponse { inner: response, given: GivenFields::unrecorded() })?.into_any())
+    Ok(Py::new(
+        py,
+        PyLLMResponse {
+            inner: response,
+            given: GivenFields::unrecorded(),
+        },
+    )?
+    .into_any())
 }
 
 /// Hand a stream event back as the native class.
 pub(crate) fn stream_event_to_py(py: Python<'_>, event: LLMStreamEvent) -> PyResult<Py<PyAny>> {
-    Ok(Py::new(py, PyLLMStreamEvent { inner: event, given: GivenFields::unrecorded() })?.into_any())
+    Ok(Py::new(
+        py,
+        PyLLMStreamEvent {
+            inner: event,
+            given: GivenFields::unrecorded(),
+        },
+    )?
+    .into_any())
 }
 
 /// Read a response off whatever a provider returned.
@@ -512,8 +608,16 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
 // Every model here answers what it declares and what a document of it looks
 // like, from the declarations generated into `crate::model_catalog`.
 crate::model_class_meta!(PyLLMObservabilityContext, "LLMObservabilityContext");
-crate::model_class_copy!(PyLLMObservabilityContext, "LLMObservabilityContext", LLMObservabilityContext);
-crate::model_class_validate_json!(PyLLMObservabilityContext, "LLMObservabilityContext", LLMObservabilityContext);
+crate::model_class_copy!(
+    PyLLMObservabilityContext,
+    "LLMObservabilityContext",
+    LLMObservabilityContext
+);
+crate::model_class_validate_json!(
+    PyLLMObservabilityContext,
+    "LLMObservabilityContext",
+    LLMObservabilityContext
+);
 crate::model_class_meta!(PyLLMRequest, "LLMRequest");
 crate::model_class_meta!(PyLLMResponse, "LLMResponse");
 crate::model_class_copy!(PyLLMResponse, "LLMResponse", LLMResponse);

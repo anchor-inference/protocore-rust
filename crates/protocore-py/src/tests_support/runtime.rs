@@ -281,7 +281,8 @@ fn build_in_memory_runtime_py(
         .call0()?
         .unbind();
     let adapters = py.import("protocore.tests_support.adapters")?;
-    let make = |name: &str| -> PyResult<Py<PyAny>> { Ok(adapters.getattr(name)?.call0()?.unbind()) };
+    let make =
+        |name: &str| -> PyResult<Py<PyAny>> { Ok(adapters.getattr(name)?.call0()?.unbind()) };
     Py::new(
         py,
         PyInMemoryRuntime::new(
@@ -305,11 +306,7 @@ fn build_in_memory_runtime_py(
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m = register_submodule(
-        parent,
-        "runtime",
-        "protocore._native.tests_support.runtime",
-    )?;
+    let m = register_submodule(parent, "runtime", "protocore._native.tests_support.runtime")?;
     m.add_class::<PyInMemoryRuntime>()?;
     m.add_function(wrap_pyfunction!(build_in_memory_runtime_py, &m)?)?;
     Ok(())

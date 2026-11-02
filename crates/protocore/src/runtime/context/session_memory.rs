@@ -54,7 +54,6 @@
 //! running summary would never be read: a short session does a ledger-only,
 //! zero-call update.
 
-
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -585,7 +584,9 @@ pub fn _cap_running_summary(summary: &str, rc: &RuntimeConstants) -> String {
     // In i128: the cap comes from the snapshot and has no upper bound, and the
     // reference multiplies Python ints.
     let keep_chars = (chars.len() as i128 * i128::from(cap) / i128::from(current)).max(1);
-    let keep_chars = usize::try_from(keep_chars).unwrap_or(usize::MAX).min(chars.len());
+    let keep_chars = usize::try_from(keep_chars)
+        .unwrap_or(usize::MAX)
+        .min(chars.len());
     chars[..keep_chars]
         .iter()
         .collect::<String>()
@@ -707,7 +708,10 @@ pub fn running_summary_needed(
 /// Exposed so the host can size the cumulative prior session for the lazy-fold
 /// gate without re-implementing the per-message estimator.
 pub fn estimate_messages_tokens(messages: &[Message], rc: &RuntimeConstants) -> i64 {
-    messages.iter().map(|m| _message_tokens(m, rc)).fold(0, i64::saturating_add)
+    messages
+        .iter()
+        .map(|m| _message_tokens(m, rc))
+        .fold(0, i64::saturating_add)
 }
 
 /// Bound the ONE-TIME catch-up fold's SOURCE MATERIAL to a token budget — pure.
@@ -788,7 +792,11 @@ pub fn bound_catchup_source(
 /// tool-pair boundary so the tail never opens on an orphan tool result, which
 /// a provider would reject. Token budgeting plus a role check on the boundary
 /// message — no content text matching.
-pub fn _tail_by_budget(messages: &[Message], budget_tokens: i64, rc: &RuntimeConstants) -> Vec<Message> {
+pub fn _tail_by_budget(
+    messages: &[Message],
+    budget_tokens: i64,
+    rc: &RuntimeConstants,
+) -> Vec<Message> {
     let mut tail: Vec<Message> = Vec::new();
     let mut used = 0i64;
     for message in messages.iter().rev() {
@@ -910,11 +918,7 @@ pub fn build_seed(
     }
 
     let head_limit = rc.session_memory_head_protect_messages.max(0) as usize;
-    let head_messages: Vec<Message> = head
-        .iter()
-        .take(head_limit)
-        .map(_tag_seeded)
-        .collect();
+    let head_messages: Vec<Message> = head.iter().take(head_limit).map(_tag_seeded).collect();
 
     let mut summary_block: Vec<Message> = Vec::new();
     if !memory.running_summary.trim().is_empty() {
@@ -927,9 +931,18 @@ pub fn build_seed(
         ledger_block.push(_ledger_message(&ledger_text));
     }
 
-    let head_tokens: i64 = head_messages.iter().map(|m| _message_tokens(m, rc)).fold(0, i64::saturating_add);
-    let summary_tokens: i64 = summary_block.iter().map(|m| _message_tokens(m, rc)).fold(0, i64::saturating_add);
-    let ledger_tokens: i64 = ledger_block.iter().map(|m| _message_tokens(m, rc)).fold(0, i64::saturating_add);
+    let head_tokens: i64 = head_messages
+        .iter()
+        .map(|m| _message_tokens(m, rc))
+        .fold(0, i64::saturating_add);
+    let summary_tokens: i64 = summary_block
+        .iter()
+        .map(|m| _message_tokens(m, rc))
+        .fold(0, i64::saturating_add);
+    let ledger_tokens: i64 = ledger_block
+        .iter()
+        .map(|m| _message_tokens(m, rc))
+        .fold(0, i64::saturating_add);
 
     let mut tail_budget = (budget as f64 * rc.session_memory_tail_budget_fraction) as i64;
     // Never let the fixed blocks plus the tail exceed the total budget: clamp
@@ -1137,16 +1150,25 @@ mod tests {
     #[test]
     fn the_catchup_source_keeps_both_ends_and_marks_the_gap() {
         let rc = rc();
-        let messages: Vec<Message> = (0..40).map(|i| user(&format!("turn {i} {}", "x".repeat(400)))).collect();
+        let messages: Vec<Message> = (0..40)
+            .map(|i| user(&format!("turn {i} {}", "x".repeat(400))))
+            .collect();
         let bounded = bound_catchup_source(&messages, 200, &rc);
         assert!(bounded.len() < messages.len());
-        assert!(bounded.iter().any(|m| m.text().starts_with("[… earlier middle turns omitted")));
+        assert!(
+            bounded
+                .iter()
+                .any(|m| m.text().starts_with("[… earlier middle turns omitted"))
+        );
         assert_eq!(bounded[0].text(), messages[0].text());
         assert_eq!(
             bounded.last().expect("tail").text(),
             messages.last().expect("tail").text()
         );
-        assert_eq!(bound_catchup_source(&messages, 0, &rc).len(), messages.len());
+        assert_eq!(
+            bound_catchup_source(&messages, 0, &rc).len(),
+            messages.len()
+        );
     }
 
     #[test]

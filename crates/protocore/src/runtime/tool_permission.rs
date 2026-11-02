@@ -234,9 +234,9 @@ fn check_bracketed_host(host: &str) -> Result<(), InvalidUrl> {
         return Ok(());
     }
     match host.parse::<std::net::IpAddr>() {
-        Ok(std::net::IpAddr::V4(_)) => {
-            Err(InvalidUrl("An IPv4 address cannot be in brackets".to_string()))
-        }
+        Ok(std::net::IpAddr::V4(_)) => Err(InvalidUrl(
+            "An IPv4 address cannot be in brackets".to_string(),
+        )),
         Ok(std::net::IpAddr::V6(_)) => Ok(()),
         Err(_) => Err(InvalidUrl(format!(
             "'{host}' does not appear to be an IPv4 or IPv6 address"
@@ -455,7 +455,10 @@ pub fn whitelist_stage(
             || visibility_policy.forced_pinned.contains(tool_name);
         if !allowed {
             return Some(ToolPermissionDecision::deny(
-                format!("tool {} is not in the tenant visible set", quoted(tool_name)),
+                format!(
+                    "tool {} is not in the tenant visible set",
+                    quoted(tool_name)
+                ),
                 PermissionStage::Whitelist,
             ));
         }
@@ -560,7 +563,10 @@ mod tests {
 
     #[test]
     fn outcome_and_stage_keep_their_wire_values() {
-        assert_eq!(ToolPermissionOutcome::RequireApproval.as_str(), "require_approval");
+        assert_eq!(
+            ToolPermissionOutcome::RequireApproval.as_str(),
+            "require_approval"
+        );
         assert_eq!(PermissionStage::SafetyPolicy.as_str(), "safety_policy");
         assert_eq!(
             ToolPermissionOutcome::parse("deny"),
@@ -638,8 +644,9 @@ mod tests {
     #[test]
     fn a_non_string_command_is_nothing_to_evaluate() {
         let adapter = ShellSafetyPolicyAdapter;
-        let arguments: IndexMap<String, Value> =
-            [("command".to_string(), Value::from(3))].into_iter().collect();
+        let arguments: IndexMap<String, Value> = [("command".to_string(), Value::from(3))]
+            .into_iter()
+            .collect();
         assert!(adapter.evaluate(&arguments).allowed());
     }
 
@@ -742,7 +749,11 @@ mod tests {
                 .evaluate(&args(&[("file_path", "/etc/secrets/db_password")]))
                 .denied()
         );
-        assert!(policy.evaluate(&args(&[("file_path", "/etc/secrets")])).denied());
+        assert!(
+            policy
+                .evaluate(&args(&[("file_path", "/etc/secrets")]))
+                .denied()
+        );
         assert!(
             policy
                 .evaluate(&args(&[("file_path", "/home/user/code.py")]))

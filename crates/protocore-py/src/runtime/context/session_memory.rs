@@ -56,10 +56,7 @@ pub(crate) struct PyArtifactLedger {
 impl PyArtifactLedger {
     #[new]
     #[pyo3(signature = (files=None, content=None))]
-    fn new(
-        files: Option<Vec<String>>,
-        content: Option<Bound<'_, PyDict>>,
-    ) -> PyResult<Self> {
+    fn new(files: Option<Vec<String>>, content: Option<Bound<'_, PyDict>>) -> PyResult<Self> {
         Ok(Self {
             inner: ArtifactLedger {
                 files: files.unwrap_or_default(),
@@ -254,7 +251,11 @@ impl PySessionMemory {
 }
 
 /// Outcome of a pure [`fold_run`] — assembly only.
-#[pyclass(subclass, name = "FoldResult", module = "protocore.runtime.context.session_memory")]
+#[pyclass(
+    subclass,
+    name = "FoldResult",
+    module = "protocore.runtime.context.session_memory"
+)]
 pub(crate) struct PyFoldResult {
     inner: FoldResult,
 }
@@ -368,12 +369,8 @@ fn fold_run_py(
     let memory = memory_value(&memory)?;
     let messages = messages_from_py(&run_messages)?;
     let snapshot = snapshot_from_py(&rc)?;
-    let inner = session_memory::fold_run(
-        &memory,
-        &messages,
-        new_summary_text.as_deref(),
-        &snapshot,
-    );
+    let inner =
+        session_memory::fold_run(&memory, &messages, new_summary_text.as_deref(), &snapshot);
     Py::new(py, PyFoldResult { inner })
 }
 
@@ -472,14 +469,18 @@ fn message_tokens_py(message: Bound<'_, PyAny>, rc: &Bound<'_, PyAny>) -> PyResu
 #[pyfunction]
 #[pyo3(name = "_serialize_message")]
 fn serialize_message_py(message: Bound<'_, PyAny>) -> PyResult<String> {
-    Ok(session_memory::_serialize_message(&message_from_py(&message)?))
+    Ok(session_memory::_serialize_message(&message_from_py(
+        &message,
+    )?))
 }
 
 /// The same, over a run of turns.
 #[pyfunction]
 #[pyo3(name = "_serialize_turns")]
 fn serialize_turns_py(messages: Bound<'_, PyAny>) -> PyResult<String> {
-    Ok(session_memory::_serialize_turns(&messages_from_py(&messages)?))
+    Ok(session_memory::_serialize_turns(&messages_from_py(
+        &messages,
+    )?))
 }
 
 /// A tool call's arguments as the mapping they decode to.

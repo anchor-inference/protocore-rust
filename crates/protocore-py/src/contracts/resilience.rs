@@ -37,7 +37,11 @@ fn intern_action(py: Python<'_>, inner: ResilienceAction) -> PyResult<Py<PyAny>>
     facade_enum_member(py, "ResilienceAction", inner.as_str())
 }
 
-#[pyclass(subclass, name = "ResilienceDecision", module = "protocore.contracts.resilience")]
+#[pyclass(
+    subclass,
+    name = "ResilienceDecision",
+    module = "protocore.contracts.resilience"
+)]
 #[derive(Clone)]
 struct PyResilienceDecision {
     inner: ResilienceDecision,
@@ -52,8 +56,13 @@ impl PyResilienceDecision {
         let value = kwargs_to_value(kwargs)?;
         let inner: ResilienceDecision =
             load_value(value).map_err(|e| ve(py, "ResilienceDecision", e))?;
-        inner.validate().map_err(|e| ve(py, "ResilienceDecision", e))?;
-        Ok(Self { inner, given: GivenFields::from_kwargs(kwargs)? })
+        inner
+            .validate()
+            .map_err(|e| ve(py, "ResilienceDecision", e))?;
+        Ok(Self {
+            inner,
+            given: GivenFields::from_kwargs(kwargs)?,
+        })
     }
 
     fn __setattr__(&self, py: Python<'_>, _name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
@@ -128,7 +137,13 @@ impl PyResilienceDecision {
         inner
             .validate()
             .map_err(|e| ve(cls.py(), "ResilienceDecision", e))?;
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
@@ -137,9 +152,8 @@ impl PyResilienceDecision {
         inner
             .validate()
             .map_err(|e| ve(cls.py(), "ResilienceDecision", e))?;
-        let given = GivenFields::from_value(
-            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
-        );
+        let given =
+            GivenFields::from_value(&serde_json::from_str(text).unwrap_or(serde_json::Value::Null));
         Ok(Py::new(cls.py(), Self { inner, given })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
@@ -150,7 +164,11 @@ impl PyResilienceDecision {
     }
 }
 
-#[pyclass(subclass, name = "RetryBudgetState", module = "protocore.contracts.resilience")]
+#[pyclass(
+    subclass,
+    name = "RetryBudgetState",
+    module = "protocore.contracts.resilience"
+)]
 #[derive(Clone)]
 struct PyRetryBudgetState {
     inner: RetryBudgetState,
@@ -174,8 +192,13 @@ impl PyRetryBudgetState {
     fn new(py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
         let inner: RetryBudgetState =
             load_value(kwargs_to_value(kwargs)?).map_err(|e| ve(py, "RetryBudgetState", e))?;
-        inner.validate().map_err(|e| ve(py, "RetryBudgetState", e))?;
-        Ok(Self { inner, given: GivenFields::from_kwargs(kwargs)? })
+        inner
+            .validate()
+            .map_err(|e| ve(py, "RetryBudgetState", e))?;
+        Ok(Self {
+            inner,
+            given: GivenFields::from_kwargs(kwargs)?,
+        })
     }
 
     #[getter]
@@ -248,7 +271,13 @@ impl PyRetryBudgetState {
     ) -> PyResult<Py<Self>> {
         let inner = RetryBudgetState::full(max_tokens, token_ratio, suppress_below_ratio)
             .map_err(|e| ve(cls.py(), "RetryBudgetState", e))?;
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::unrecorded() })?)
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::unrecorded(),
+            },
+        )?)
     }
 
     #[pyo3(signature = (*args, **kwargs))]
@@ -310,7 +339,13 @@ impl PyRetryBudgetState {
             }
             inner = load_value(value).map_err(|e| ve(py, "RetryBudgetState", e))?;
         }
-        Ok(Py::new(py, Self { inner, given: self.given.with(update)? })?)
+        Ok(Py::new(
+            py,
+            Self {
+                inner,
+                given: self.given.with(update)?,
+            },
+        )?)
     }
 
     #[classmethod]
@@ -323,19 +358,33 @@ impl PyRetryBudgetState {
         inner
             .validate()
             .map_err(|e| ve(cls.py(), "RetryBudgetState", e))?;
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
 }
 
 /// Hand a decision back as the class this module publishes.
-pub(crate) fn wrap_decision(
-    py: Python<'_>,
-    inner: ResilienceDecision,
-) -> PyResult<Py<PyAny>> {
-    Ok(Py::new(py, PyResilienceDecision { inner, given: GivenFields::unrecorded() })?.into_any())
+pub(crate) fn wrap_decision(py: Python<'_>, inner: ResilienceDecision) -> PyResult<Py<PyAny>> {
+    Ok(Py::new(
+        py,
+        PyResilienceDecision {
+            inner,
+            given: GivenFields::unrecorded(),
+        },
+    )?
+    .into_any())
 }
 
-#[pyclass(subclass, name = "TransportCallSpec", module = "protocore.contracts.resilience")]
+#[pyclass(
+    subclass,
+    name = "TransportCallSpec",
+    module = "protocore.contracts.resilience"
+)]
 #[derive(Clone)]
 struct PyTransportCallSpec {
     inner: TransportCallSpec,
@@ -349,8 +398,13 @@ impl PyTransportCallSpec {
     fn new(py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
         let inner: TransportCallSpec =
             load_value(kwargs_to_value(kwargs)?).map_err(|e| ve(py, "TransportCallSpec", e))?;
-        inner.validate().map_err(|e| ve(py, "TransportCallSpec", e))?;
-        Ok(Self { inner, given: GivenFields::from_kwargs(kwargs)? })
+        inner
+            .validate()
+            .map_err(|e| ve(py, "TransportCallSpec", e))?;
+        Ok(Self {
+            inner,
+            given: GivenFields::from_kwargs(kwargs)?,
+        })
     }
 
     fn __setattr__(&self, py: Python<'_>, _name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
@@ -429,7 +483,13 @@ impl PyTransportCallSpec {
         inner
             .validate()
             .map_err(|e| ve(cls.py(), "TransportCallSpec", e))?;
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other
@@ -455,7 +515,11 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
 // Every model here answers what it declares and what a document of it looks
 // like, from the declarations generated into `crate::model_catalog`.
 crate::model_class_meta!(PyResilienceDecision, "ResilienceDecision");
-crate::model_class_copy!(PyResilienceDecision, "ResilienceDecision", ResilienceDecision);
+crate::model_class_copy!(
+    PyResilienceDecision,
+    "ResilienceDecision",
+    ResilienceDecision
+);
 crate::model_class_meta!(PyRetryBudgetState, "RetryBudgetState");
 crate::model_class_validate_json!(PyRetryBudgetState, "RetryBudgetState", RetryBudgetState);
 crate::model_class_meta!(PyTransportCallSpec, "TransportCallSpec");

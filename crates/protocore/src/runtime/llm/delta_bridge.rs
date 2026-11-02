@@ -106,7 +106,9 @@ pub fn event_to_provider_delta(event: &LLMStreamEvent) -> Option<ProviderDelta> 
             kind: ProviderDeltaKind::ToolUseStop,
             tool_call_id: text_field(payload, "tool_call_id"),
             tool_input_final: payload.get("final_input").and_then(|v| match v {
-                Value::Object(map) => Some(map.iter().map(|(k, v)| (k.clone(), v.clone())).collect()),
+                Value::Object(map) => {
+                    Some(map.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                }
                 _ => None,
             }),
             is_block_end: true,
@@ -182,7 +184,11 @@ pub fn delta_to_turn_events(
             );
             payload.insert(
                 "tool_name".to_string(),
-                delta.tool_name.clone().map(Value::from).unwrap_or(Value::Null),
+                delta
+                    .tool_name
+                    .clone()
+                    .map(Value::from)
+                    .unwrap_or(Value::Null),
             );
             events.push(TurnEvent::new(EventType::ToolUseStart, run_id, payload));
         }
@@ -221,9 +227,7 @@ pub fn delta_to_turn_events(
             let final_input = delta
                 .tool_input_final
                 .as_ref()
-                .map(|map| {
-                    Value::Object(map.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
-                })
+                .map(|map| Value::Object(map.iter().map(|(k, v)| (k.clone(), v.clone())).collect()))
                 .unwrap_or_else(|| Value::Object(Map::new()));
             payload.insert("final_input".to_string(), final_input);
             events.push(TurnEvent::new(EventType::ToolUseStop, run_id, payload));
@@ -260,7 +264,10 @@ mod tests {
     fn a_thinking_block_delta_reads_as_thinking() {
         let delta = event_to_provider_delta(&event(
             "content_block_delta",
-            vec![("text", Value::from("hm")), ("kind", Value::from("thinking"))],
+            vec![
+                ("text", Value::from("hm")),
+                ("kind", Value::from("thinking")),
+            ],
         ))
         .expect("a delta");
         assert_eq!(delta.kind, ProviderDeltaKind::Thinking);
@@ -294,9 +301,18 @@ mod tests {
     #[test]
     fn a_stop_reason_maps_onto_the_four_the_loop_knows() {
         assert_eq!(normalise_finish_reason(&Value::from("end_turn")), "stop");
-        assert_eq!(normalise_finish_reason(&Value::from("tool_call")), "tool_use");
-        assert_eq!(normalise_finish_reason(&Value::from("max_tokens")), "length");
-        assert_eq!(normalise_finish_reason(&Value::from("filter")), "content_filter");
+        assert_eq!(
+            normalise_finish_reason(&Value::from("tool_call")),
+            "tool_use"
+        );
+        assert_eq!(
+            normalise_finish_reason(&Value::from("max_tokens")),
+            "length"
+        );
+        assert_eq!(
+            normalise_finish_reason(&Value::from("filter")),
+            "content_filter"
+        );
         assert_eq!(normalise_finish_reason(&Value::from("who knows")), "stop");
     }
 
@@ -328,7 +344,10 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].kind, EventType::ContentBlockDelta);
         assert_eq!(events[0].payload["block_idx"], Value::from(3));
-        assert_eq!(events[0].payload["delta"]["type"], Value::from("text_delta"));
+        assert_eq!(
+            events[0].payload["delta"]["type"],
+            Value::from("text_delta")
+        );
     }
 
     #[test]

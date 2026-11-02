@@ -19,9 +19,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::runtime::tool_retrieval::{
-    DEFAULT_MAX_QUERY_TERMS, build_candidate, retrieve_tools,
-};
+use crate::runtime::tool_retrieval::{DEFAULT_MAX_QUERY_TERMS, build_candidate, retrieve_tools};
 
 /// One tool as the assembly reads it: the name it is called by, and the text
 /// retrieval scores it on.
@@ -137,10 +135,7 @@ mod tests {
         );
         assert_eq!(names(&visible, &narrowed), vec!["Alpha", "Gamma"]);
         let inclusive = selected_indexes(&visible, Some(&[]), "", 10, &HashSet::new());
-        assert_eq!(
-            names(&visible, &inclusive),
-            vec!["Alpha", "Bravo", "Gamma"]
-        );
+        assert_eq!(names(&visible, &inclusive), vec!["Alpha", "Bravo", "Gamma"]);
     }
 
     #[test]

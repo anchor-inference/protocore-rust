@@ -6,13 +6,18 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyModule, PyType};
 
 use protocore::contracts::hooks::{
-    HookInvocation, HookResult, HookSpec, HOOK_ACTION_ALLOW, HOOK_ACTION_DENY, HOOK_ACTION_MODIFY,
+    HOOK_ACTION_ALLOW, HOOK_ACTION_DENY, HOOK_ACTION_MODIFY, HookInvocation, HookResult, HookSpec,
 };
 
 use crate::compat::register_submodule;
 use crate::frozen_py_model;
 
-frozen_py_model!(PyHookResult, "HookResult", "protocore.contracts.hooks", HookResult);
+frozen_py_model!(
+    PyHookResult,
+    "HookResult",
+    "protocore.contracts.hooks",
+    HookResult
+);
 frozen_py_model!(
     PyHookSpec,
     "HookSpec",

@@ -175,17 +175,25 @@ macro_rules! intern_str_enum {
                     return Ok(own.clone().unbind());
                 }
                 let s: String = if let Ok(v) = value.getattr("value") {
-                    v.extract().unwrap_or_else(|_| value.extract().unwrap_or_default())
+                    v.extract()
+                        .unwrap_or_else(|_| value.extract().unwrap_or_default())
                 } else {
                     value.extract()?
                 };
-                let inner = $parse(&s).map_err(|e| {
-                    pyo3::exceptions::PyValueError::new_err(e)
-                })?;
-                let m = py.import($module.replace("protocore.contracts", "protocore._native.contracts").as_str())
+                let inner = $parse(&s).map_err(|e| pyo3::exceptions::PyValueError::new_err(e))?;
+                let m = py
+                    .import(
+                        $module
+                            .replace("protocore.contracts", "protocore._native.contracts")
+                            .as_str(),
+                    )
                     .or_else(|_| py.import(concat!("protocore._native.", stringify!($pystruct))))?;
                 let cls = m.getattr($pyname)?;
-                Ok(cls.getattr($as_str(inner))?.cast::<Self>()?.clone().unbind())
+                Ok(cls
+                    .getattr($as_str(inner))?
+                    .cast::<Self>()?
+                    .clone()
+                    .unbind())
             }
 
             fn __str__(&self) -> &'static str {

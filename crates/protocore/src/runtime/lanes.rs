@@ -120,7 +120,10 @@ mod tests {
 
     #[test]
     fn a_diverged_reviewer_holding_mains_lock_blocks_it() {
-        let held = vec![lane(MAIN, Some("bob"), false), lane("review", Some("bob"), false)];
+        let held = vec![
+            lane(MAIN, Some("bob"), false),
+            lane("review", Some("bob"), false),
+        ];
         assert!(reviewer_blocks_main(&held));
         let released = vec![lane(MAIN, None, false), lane("review", Some("bob"), true)];
         assert!(!reviewer_blocks_main(&released));
@@ -130,7 +133,17 @@ mod tests {
     #[test]
     fn a_dump_keeps_the_declared_field_order() {
         let keys: Vec<String> = lane(MAIN, None, false).to_map().keys().cloned().collect();
-        assert_eq!(keys, vec!["lane_id", "cursor", "model", "toolset", "locked_by", "diverged"]);
+        assert_eq!(
+            keys,
+            vec![
+                "lane_id",
+                "cursor",
+                "model",
+                "toolset",
+                "locked_by",
+                "diverged"
+            ]
+        );
         assert!(has_main(&[lane(MAIN, None, false)]));
     }
 }

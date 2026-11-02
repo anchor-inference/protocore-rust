@@ -6,14 +6,13 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyModule, PyType};
 
 use protocore::contracts::skills::{
-    SkillBundle, SkillFileRef, SkillIndexEntry, SkillUpsertInput, SKILL_ENTRY_MIME_TYPE,
-    SKILL_ENTRY_PATH,
+    SKILL_ENTRY_MIME_TYPE, SKILL_ENTRY_PATH, SkillBundle, SkillFileRef, SkillIndexEntry,
+    SkillUpsertInput,
 };
 use protocore::contracts::types::SkillManifest;
 
 use crate::compat::{
-    GivenFields, frozen_error, kwargs_to_value, load_value, py_to_value,
-    pydantic_validation_error,
+    GivenFields, frozen_error, kwargs_to_value, load_value, py_to_value, pydantic_validation_error,
 };
 
 fn ve(py: Python<'_>, title: &str, msg: impl ToString) -> PyErr {
@@ -65,7 +64,11 @@ fn wrap_types_manifest(py: Python<'_>, inner: &SkillManifest) -> PyResult<Py<PyA
         .unbind())
 }
 
-#[pyclass(subclass, name = "SkillIndexEntry", module = "protocore.contracts.skills")]
+#[pyclass(
+    subclass,
+    name = "SkillIndexEntry",
+    module = "protocore.contracts.skills"
+)]
 #[derive(Clone)]
 struct PySkillIndexEntry {
     inner: SkillIndexEntry,
@@ -79,7 +82,10 @@ impl PySkillIndexEntry {
     fn new(py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
         let inner: SkillIndexEntry =
             load_value(kwargs_to_value(kwargs)?).map_err(|e| ve(py, "SkillIndexEntry", e))?;
-        Ok(Self { inner, given: GivenFields::from_kwargs(kwargs)? })
+        Ok(Self {
+            inner,
+            given: GivenFields::from_kwargs(kwargs)?,
+        })
     }
     fn __setattr__(&self, py: Python<'_>, _name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
         Err(frozen_error(py, "SkillIndexEntry"))
@@ -140,7 +146,13 @@ impl PySkillIndexEntry {
         }
         let inner: SkillIndexEntry =
             load_value(py_to_value(&obj)?).map_err(|e| ve(cls.py(), "SkillIndexEntry", e))?;
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other
@@ -175,7 +187,9 @@ impl PySkillBundle {
         Ok(crate::compat::dump_json(&self.inner)?
             .as_bytes()
             .iter()
-            .fold(0isize, |acc, b| acc.wrapping_mul(31).wrapping_add(*b as isize)))
+            .fold(0isize, |acc, b| {
+                acc.wrapping_mul(31).wrapping_add(*b as isize)
+            }))
     }
 
     #[new]
@@ -247,13 +261,22 @@ impl PySkillBundle {
             return Ok(own.clone().unbind());
         }
         let value = py_to_value(&obj)?;
-        let inner: SkillBundle =
-            load_value(value).map_err(|e| ve(cls.py(), "SkillBundle", e))?;
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        let inner: SkillBundle = load_value(value).map_err(|e| ve(cls.py(), "SkillBundle", e))?;
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
 }
 
-#[pyclass(subclass, name = "SkillUpsertInput", module = "protocore.contracts.skills")]
+#[pyclass(
+    subclass,
+    name = "SkillUpsertInput",
+    module = "protocore.contracts.skills"
+)]
 #[derive(Clone)]
 struct PySkillUpsertInput {
     inner: SkillUpsertInput,
@@ -278,7 +301,9 @@ impl PySkillUpsertInput {
         Ok(crate::compat::dump_json(&self.inner)?
             .as_bytes()
             .iter()
-            .fold(0isize, |acc, b| acc.wrapping_mul(31).wrapping_add(*b as isize)))
+            .fold(0isize, |acc, b| {
+                acc.wrapping_mul(31).wrapping_add(*b as isize)
+            }))
     }
 
     #[new]
@@ -286,7 +311,10 @@ impl PySkillUpsertInput {
     fn new(py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
         let inner: SkillUpsertInput =
             load_value(kwargs_to_value(kwargs)?).map_err(|e| ve(py, "SkillUpsertInput", e))?;
-        Ok(Self { inner, given: GivenFields::from_kwargs(kwargs)? })
+        Ok(Self {
+            inner,
+            given: GivenFields::from_kwargs(kwargs)?,
+        })
     }
     fn __setattr__(&self, py: Python<'_>, _name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
         Err(frozen_error(py, "SkillUpsertInput"))
@@ -347,7 +375,13 @@ impl PySkillUpsertInput {
         }
         let inner: SkillUpsertInput =
             load_value(py_to_value(&obj)?).map_err(|e| ve(cls.py(), "SkillUpsertInput", e))?;
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
 }
 
@@ -376,7 +410,9 @@ impl PySkillFileRef {
         Ok(crate::compat::dump_json(&self.inner)?
             .as_bytes()
             .iter()
-            .fold(0isize, |acc, b| acc.wrapping_mul(31).wrapping_add(*b as isize)))
+            .fold(0isize, |acc, b| {
+                acc.wrapping_mul(31).wrapping_add(*b as isize)
+            }))
     }
 
     #[new]
@@ -385,7 +421,10 @@ impl PySkillFileRef {
         let inner: SkillFileRef =
             load_value(kwargs_to_value(kwargs)?).map_err(|e| ve(py, "SkillFileRef", e))?;
         inner.validate().map_err(|e| ve(py, "SkillFileRef", e))?;
-        Ok(Self { inner, given: GivenFields::from_kwargs(kwargs)? })
+        Ok(Self {
+            inner,
+            given: GivenFields::from_kwargs(kwargs)?,
+        })
     }
     fn __setattr__(&self, py: Python<'_>, _name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
         Err(frozen_error(py, "SkillFileRef"))
@@ -449,7 +488,13 @@ impl PySkillFileRef {
         inner
             .validate()
             .map_err(|e| ve(cls.py(), "SkillFileRef", e))?;
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
 }
 
@@ -462,7 +507,8 @@ pub(crate) fn skill_bundle_from_py(obj: &Bound<'_, PyAny>) -> PyResult<SkillBund
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m = crate::compat::register_submodule(parent, "skills", "protocore._native.contracts.skills")?;
+    let m =
+        crate::compat::register_submodule(parent, "skills", "protocore._native.contracts.skills")?;
     m.add("SKILL_ENTRY_PATH", SKILL_ENTRY_PATH)?;
     m.add("SKILL_ENTRY_MIME_TYPE", SKILL_ENTRY_MIME_TYPE)?;
     m.add_class::<PySkillIndexEntry>()?;

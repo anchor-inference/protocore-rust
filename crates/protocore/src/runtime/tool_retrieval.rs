@@ -33,12 +33,82 @@ pub const STOPWORDS_EN: &[&str] = &[
 /// Russian stopwords, so a Russian query is reduced the same way an English
 /// one is.
 pub const STOPWORDS_RU: &[&str] = &[
-    "и", "в", "не", "на", "что", "я", "с", "со", "как", "а", "то", "все", "она", "так", "его",
-    "но", "да", "ты", "к", "у", "же", "вы", "за", "бы", "по", "только", "ее", "мне", "было",
-    "вот", "от", "меня", "еще", "нет", "о", "из", "ему", "теперь", "когда", "даже", "ну", "вдруг",
-    "ли", "если", "уже", "или", "ни", "быть", "был", "него", "до", "вас", "нибудь", "опять", "уж",
-    "вам", "ведь", "там", "потом", "себя", "ничего", "ей", "может", "они", "тут", "где", "есть",
-    "надо", "ней", "для", "мы", "тебя", "их", "чем", "была", "сам",
+    "и",
+    "в",
+    "не",
+    "на",
+    "что",
+    "я",
+    "с",
+    "со",
+    "как",
+    "а",
+    "то",
+    "все",
+    "она",
+    "так",
+    "его",
+    "но",
+    "да",
+    "ты",
+    "к",
+    "у",
+    "же",
+    "вы",
+    "за",
+    "бы",
+    "по",
+    "только",
+    "ее",
+    "мне",
+    "было",
+    "вот",
+    "от",
+    "меня",
+    "еще",
+    "нет",
+    "о",
+    "из",
+    "ему",
+    "теперь",
+    "когда",
+    "даже",
+    "ну",
+    "вдруг",
+    "ли",
+    "если",
+    "уже",
+    "или",
+    "ни",
+    "быть",
+    "был",
+    "него",
+    "до",
+    "вас",
+    "нибудь",
+    "опять",
+    "уж",
+    "вам",
+    "ведь",
+    "там",
+    "потом",
+    "себя",
+    "ничего",
+    "ей",
+    "может",
+    "они",
+    "тут",
+    "где",
+    "есть",
+    "надо",
+    "ней",
+    "для",
+    "мы",
+    "тебя",
+    "их",
+    "чем",
+    "была",
+    "сам",
 ];
 
 pub static STOPWORDS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
@@ -50,7 +120,8 @@ pub static STOPWORDS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
 });
 
 /// Word splitter: keeps letters and digits, drops punctuation.
-pub static WORD_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\w+").expect("word split compiles"));
+pub static WORD_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\w+").expect("word split compiles"));
 
 /// BM25 term-frequency saturation. Frozen here rather than made tunable:
 /// retrieval that changes shape per tenant is worse than retrieval that is
@@ -220,8 +291,10 @@ pub fn retrieve_tools(
         return Vec::new();
     }
 
-    let pinned_candidates: Vec<&ToolRetrievalCandidate> =
-        candidates.iter().filter(|c| pinned.contains(&c.name)).collect();
+    let pinned_candidates: Vec<&ToolRetrievalCandidate> = candidates
+        .iter()
+        .filter(|c| pinned.contains(&c.name))
+        .collect();
     let other_candidates: Vec<&ToolRetrievalCandidate> = candidates
         .iter()
         .filter(|c| !pinned.contains(&c.name))
@@ -291,7 +364,10 @@ pub fn tokens_match(query_token: &str, doc_token: &str) -> bool {
     if q_len < required || d_len < required {
         return false;
     }
-    query_token.chars().take(required).eq(doc_token.chars().take(required))
+    query_token
+        .chars()
+        .take(required)
+        .eq(doc_token.chars().take(required))
 }
 
 /// Zero-score fallback for queries BM25 cannot match exactly.
@@ -369,7 +445,13 @@ mod tests {
             ("Write", "Write text to a file."),
             ("Grep", "Search files via grep."),
         ]);
-        let found = retrieve_tools("read a file", &cands, 2, &HashSet::new(), DEFAULT_MAX_QUERY_TERMS);
+        let found = retrieve_tools(
+            "read a file",
+            &cands,
+            2,
+            &HashSet::new(),
+            DEFAULT_MAX_QUERY_TERMS,
+        );
         assert!(found.len() <= 2);
         assert!(names(&found).contains(&"Read"));
     }
@@ -382,7 +464,13 @@ mod tests {
             ("Write", "Write text to a file."),
         ]);
         let pinned: HashSet<String> = ["Bash".to_string()].into_iter().collect();
-        let found = retrieve_tools("search the web", &cands, 2, &pinned, DEFAULT_MAX_QUERY_TERMS);
+        let found = retrieve_tools(
+            "search the web",
+            &cands,
+            2,
+            &pinned,
+            DEFAULT_MAX_QUERY_TERMS,
+        );
         assert!(names(&found).contains(&"Bash"));
     }
 
@@ -394,7 +482,13 @@ mod tests {
         let found = retrieve_tools("", &cands, 3, &HashSet::new(), DEFAULT_MAX_QUERY_TERMS);
         assert_eq!(names(&found), vec!["tool_00", "tool_01", "tool_02"]);
 
-        let found = retrieve_tools("   \t\n  ", &cands, 3, &HashSet::new(), DEFAULT_MAX_QUERY_TERMS);
+        let found = retrieve_tools(
+            "   \t\n  ",
+            &cands,
+            3,
+            &HashSet::new(),
+            DEFAULT_MAX_QUERY_TERMS,
+        );
         assert_eq!(names(&found), vec!["tool_00", "tool_01", "tool_02"]);
 
         let pinned: HashSet<String> = ["tool_07".to_string()].into_iter().collect();
@@ -404,9 +498,13 @@ mod tests {
 
     #[test]
     fn an_empty_catalog_or_budget_retrieves_nothing() {
-        assert!(retrieve_tools("anything", &[], 5, &HashSet::new(), DEFAULT_MAX_QUERY_TERMS).is_empty());
+        assert!(
+            retrieve_tools("anything", &[], 5, &HashSet::new(), DEFAULT_MAX_QUERY_TERMS).is_empty()
+        );
         let cands = corpus(&[("A", "alpha")]);
-        assert!(retrieve_tools("alpha", &cands, 0, &HashSet::new(), DEFAULT_MAX_QUERY_TERMS).is_empty());
+        assert!(
+            retrieve_tools("alpha", &cands, 0, &HashSet::new(), DEFAULT_MAX_QUERY_TERMS).is_empty()
+        );
     }
 
     #[test]
@@ -415,20 +513,32 @@ mod tests {
             ("ReadRu", "Прочитать файл из рабочей области."),
             ("Bash", "Run shell commands."),
         ]);
-        let found = retrieve_tools("прочитать файл", &cands, 1, &HashSet::new(), DEFAULT_MAX_QUERY_TERMS);
+        let found = retrieve_tools(
+            "прочитать файл",
+            &cands,
+            1,
+            &HashSet::new(),
+            DEFAULT_MAX_QUERY_TERMS,
+        );
         assert_eq!(names(&found), vec!["ReadRu"]);
     }
 
     #[test]
     fn stopwords_do_not_dominate_scoring() {
-        let cands = corpus(&[("Read", "the file to be read"), ("Write", "to write a text payload")]);
+        let cands = corpus(&[
+            ("Read", "the file to be read"),
+            ("Write", "to write a text payload"),
+        ]);
         let found = retrieve_tools("read", &cands, 1, &HashSet::new(), DEFAULT_MAX_QUERY_TERMS);
         assert_eq!(names(&found), vec!["Read"]);
     }
 
     #[test]
     fn a_short_query_passes_through_reduction() {
-        let cands = corpus(&[("Read", "Read a file from workspace."), ("Write", "Write text to a file.")]);
+        let cands = corpus(&[
+            ("Read", "Read a file from workspace."),
+            ("Write", "Write text to a file."),
+        ]);
         let idf = compute_idf(&cands);
         let reduced = reduce_query("read file", &idf, 10);
         assert!(reduced.contains(&"read".to_string()));
@@ -437,7 +547,10 @@ mod tests {
 
     #[test]
     fn a_long_query_keeps_its_rarest_terms() {
-        let cands = corpus(&[("Search", "search find filter index"), ("Filter", "filter list reduce")]);
+        let cands = corpus(&[
+            ("Search", "search find filter index"),
+            ("Filter", "filter list reduce"),
+        ]);
         let idf = compute_idf(&cands);
         let long = format!("{}{}index", "search ".repeat(10), "filter ".repeat(10));
         let reduced = reduce_query(&long, &idf, 2);
@@ -473,7 +586,10 @@ mod tests {
 
     #[test]
     fn the_fallback_matches_an_inflected_form() {
-        let cands = corpus(&[("Memory", "работа с памятью и записями"), ("Bash", "run shell")]);
+        let cands = corpus(&[
+            ("Memory", "работа с памятью и записями"),
+            ("Bash", "run shell"),
+        ]);
         let found = normalized_fallback_match("память", &cands, 5);
         assert_eq!(names(&found), vec!["Memory"]);
         assert!(normalized_fallback_match("память", &cands, 0).is_empty());

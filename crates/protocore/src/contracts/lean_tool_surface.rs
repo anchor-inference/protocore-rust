@@ -7,7 +7,7 @@
 use indexmap::IndexMap;
 use std::collections::{HashMap, HashSet};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::contracts::types::{ToolDefinition, ToolParameterSchema};
 
@@ -121,7 +121,10 @@ pub fn schemas() -> HashMap<&'static str, ToolParameterSchema> {
         schema(
             IndexMap::from([(
                 "query".into(),
-                prop("string", "Content query to search for across files/records."),
+                prop(
+                    "string",
+                    "Content query to search for across files/records.",
+                ),
             )]),
             vec!["query".into()],
         ),
@@ -174,7 +177,10 @@ pub fn descriptions() -> HashMap<&'static str, &'static str> {
             LEAN_TOOL_WRITE,
             "Create or modify a file/record. Use only after reading the governing record/policy; confirm the result before reporting success.",
         ),
-        (LEAN_TOOL_FIND, "Locate files/records by name or path pattern."),
+        (
+            LEAN_TOOL_FIND,
+            "Locate files/records by name or path pattern.",
+        ),
         (LEAN_TOOL_SEARCH, "Search file/record contents by query."),
         (
             LEAN_TOOL_ANSWER,

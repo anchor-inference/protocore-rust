@@ -176,9 +176,8 @@ impl ContextManager {
         // prefix stable.
         let mut prepended_skills: Vec<String> = Vec::new();
         if !skills_loaded.is_empty() {
-            let max_per_skill = (budgets.loaded_skills_budget_tokens
-                / self.rc.max_skills_per_run.max(1))
-            .max(1);
+            let max_per_skill =
+                (budgets.loaded_skills_budget_tokens / self.rc.max_skills_per_run.max(1)).max(1);
             let take = self.rc.max_skills_per_run.max(0) as usize;
             for bundle in skills_loaded.iter().take(take) {
                 let mut body = bundle.body.clone();
@@ -405,7 +404,11 @@ impl ContextManager {
                 model_name,
                 observability,
                 protect_tail_from_index,
-                if free_target > 0 { Some(free_target) } else { None },
+                if free_target > 0 {
+                    Some(free_target)
+                } else {
+                    None
+                },
                 &mut on_skip,
             )
             .await;

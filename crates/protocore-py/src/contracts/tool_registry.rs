@@ -6,12 +6,12 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFrozenSet, PyModule, PySet, PyType};
 
 use protocore::contracts::tool_registry::{
-    policy_admits, ToolVisibilityPolicy, TOOL_VISIBILITY_POLICY_METADATA_KEY,
+    TOOL_VISIBILITY_POLICY_METADATA_KEY, ToolVisibilityPolicy, policy_admits,
 };
 
 use crate::compat::{
-    GivenFields, frozen_error, kwargs_to_value, load_value, py_to_value,
-    pydantic_validation_error, register_submodule,
+    GivenFields, frozen_error, kwargs_to_value, load_value, py_to_value, pydantic_validation_error,
+    register_submodule,
 };
 
 fn ve(py: Python<'_>, msg: impl ToString) -> PyErr {
@@ -32,7 +32,12 @@ fn set_from_py(obj: Option<Bound<'_, PyAny>>) -> PyResult<std::collections::Hash
     Ok(out)
 }
 
-#[pyclass(frozen, subclass, name = "ToolVisibilityPolicy", module = "protocore.contracts.tool_registry")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "ToolVisibilityPolicy",
+    module = "protocore.contracts.tool_registry"
+)]
 #[derive(Clone)]
 struct PyToolVisibilityPolicy {
     inner: ToolVisibilityPolicy,
@@ -68,22 +73,31 @@ impl PyToolVisibilityPolicy {
                 visible: set_from_py(visible)?,
                 blocked: set_from_py(blocked)?,
                 pinned: set_from_py(pinned)?,
-                forced_pinned: set_from_py(forced_pinned)?}, given})
+                forced_pinned: set_from_py(forced_pinned)?,
+            },
+            given,
+        })
     }
     fn __setattr__(&self, py: Python<'_>, _name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
         Err(frozen_error(py, "ToolVisibilityPolicy"))
     }
     #[getter]
     fn visible(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        Ok(PySet::new(py, self.inner.visible.iter().cloned())?.unbind().into_any())
+        Ok(PySet::new(py, self.inner.visible.iter().cloned())?
+            .unbind()
+            .into_any())
     }
     #[getter]
     fn blocked(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        Ok(PySet::new(py, self.inner.blocked.iter().cloned())?.unbind().into_any())
+        Ok(PySet::new(py, self.inner.blocked.iter().cloned())?
+            .unbind()
+            .into_any())
     }
     #[getter]
     fn pinned(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        Ok(PySet::new(py, self.inner.pinned.iter().cloned())?.unbind().into_any())
+        Ok(PySet::new(py, self.inner.pinned.iter().cloned())?
+            .unbind()
+            .into_any())
     }
     /// The pins nothing can lift, in the container the field declares: a
     /// frozen set, which is what makes them the ones a caller cannot edit
@@ -147,21 +161,28 @@ impl PyToolVisibilityPolicy {
                 },
             )?);
         }
-        let inner: ToolVisibilityPolicy =
-            load_value(py_to_value(&obj)?).map_err(|e| ve(py, e))?;
-        Ok(Py::new(py, Self { inner, given: GivenFields::from_py(&obj)? })?)
+        let inner: ToolVisibilityPolicy = load_value(py_to_value(&obj)?).map_err(|e| ve(py, e))?;
+        Ok(Py::new(
+            py,
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let inner: ToolVisibilityPolicy =
             crate::compat::load_json(text).map_err(|e| ve(cls.py(), e))?;
-        let given = GivenFields::from_value(
-            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
-        );
+        let given =
+            GivenFields::from_value(&serde_json::from_str(text).unwrap_or(serde_json::Value::Null));
         Ok(Py::new(cls.py(), Self { inner, given })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
-        Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
+        Ok(other
+            .cast::<Self>()
+            .map(|o| self.inner == o.get().inner)
+            .unwrap_or(false))
     }
 }
 
@@ -182,7 +203,14 @@ pub(crate) fn policy_from_py(obj: &Bound<'_, PyAny>) -> PyResult<ToolVisibilityP
 
 /// Hand a visibility policy back as the native class.
 pub(crate) fn wrap_policy(py: Python<'_>, inner: ToolVisibilityPolicy) -> PyResult<Py<PyAny>> {
-    Ok(Py::new(py, PyToolVisibilityPolicy { inner, given: GivenFields::unrecorded() })?.into_any())
+    Ok(Py::new(
+        py,
+        PyToolVisibilityPolicy {
+            inner,
+            given: GivenFields::unrecorded(),
+        },
+    )?
+    .into_any())
 }
 
 /// The policy object a holder reads back, given what it was handed.
@@ -239,4 +267,8 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
 // Every model here answers what it declares and what a document of it looks
 // like, from the declarations generated into `crate::model_catalog`.
 crate::model_class_meta!(PyToolVisibilityPolicy, "ToolVisibilityPolicy");
-crate::model_class_copy!(PyToolVisibilityPolicy, "ToolVisibilityPolicy", ToolVisibilityPolicy);
+crate::model_class_copy!(
+    PyToolVisibilityPolicy,
+    "ToolVisibilityPolicy",
+    ToolVisibilityPolicy
+);

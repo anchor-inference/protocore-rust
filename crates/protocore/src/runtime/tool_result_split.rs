@@ -92,7 +92,10 @@ mod tests {
         let mut given: IndexMap<String, Value> = IndexMap::new();
         given.insert("full_content".to_string(), Value::from("elsewhere"));
         let (_content, details) = split_result("body", &armed(10), Some(&given));
-        assert_eq!(details.expect("details")["full_content"], Value::from("elsewhere"));
+        assert_eq!(
+            details.expect("details")["full_content"],
+            Value::from("elsewhere")
+        );
     }
 
     #[test]

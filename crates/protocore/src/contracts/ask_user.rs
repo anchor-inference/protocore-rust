@@ -5,7 +5,7 @@
 //! AskUser tool input/output models.
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub const ASK_USER_TOOL_NAME: &str = "AskUser";
 pub const ASK_USER_MAX_QUESTIONS: usize = 10;
@@ -315,7 +315,13 @@ mod tests {
                 },
             ],
         };
-        assert!(input.validate().unwrap_err().to_lowercase().contains("unique"));
+        assert!(
+            input
+                .validate()
+                .unwrap_err()
+                .to_lowercase()
+                .contains("unique")
+        );
     }
 
     #[test]

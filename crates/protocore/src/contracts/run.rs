@@ -35,5 +35,6 @@ pub trait IRunStore: Send + Sync {
 
 #[async_trait::async_trait]
 pub trait IRunToolErrorCounter: Send + Sync {
-    async fn increment_tool_errors_count(&self, run_id: &str, by: i64) -> Result<(), RunStoreError>;
+    async fn increment_tool_errors_count(&self, run_id: &str, by: i64)
+    -> Result<(), RunStoreError>;
 }

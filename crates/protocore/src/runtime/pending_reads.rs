@@ -163,12 +163,7 @@ pub fn peek_forced_tool(
 }
 
 /// The engaged state: which run, which attempt of how many, what is still owed.
-pub fn forced_line(
-    run_id: &str,
-    attempt: i64,
-    max_attempts: i64,
-    pending: &[String],
-) -> String {
+pub fn forced_line(run_id: &str, attempt: i64, max_attempts: i64, pending: &[String]) -> String {
     format!(
         "DIAG pending_reads.forced run={run_id} attempt={attempt}/{max_attempts} pending={} paths={}",
         pending.len(),
@@ -292,10 +287,7 @@ mod tests {
         assert!(quiet.contains("reason=tool_not_on_surface"));
         assert!(quiet.contains("attempt=0/3"));
 
-        assert!(
-            cap_reached_line("r1", 4, "c.md")
-                .starts_with("DIAG pending_reads.cap_reached ")
-        );
+        assert!(cap_reached_line("r1", 4, "c.md").starts_with("DIAG pending_reads.cap_reached "));
         let released = release_exhausted_line("r1", 2, &pending);
         assert!(released.starts_with("DIAG pending_reads.release_exhausted "));
         assert!(released.contains("abandoned=a.md, b.md"));

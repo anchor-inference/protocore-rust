@@ -20,7 +20,9 @@ use crate::compat::register_submodule;
 use crate::contracts::llm::observability_from_py;
 use crate::contracts::runtime_constants::{snapshot_from_py, wrap_snapshot};
 use crate::contracts::skills::skill_bundle_from_py;
-use crate::contracts::types::{message_from_py, message_to_py, tool_definition_from_py, wrap_tool_definition};
+use crate::contracts::types::{
+    message_from_py, message_to_py, tool_definition_from_py, wrap_tool_definition,
+};
 use crate::coroutine::{self, NativeCoroutine};
 use crate::runtime::context::budgets::wrap_token_budgets;
 use crate::runtime::context::compaction::{
@@ -61,9 +63,10 @@ impl PyContextBundle {
         for item in messages.try_iter()? {
             read_messages.push(message_from_py(&item?)?);
         }
-        let budgets = crate::compat::load_value(crate::compat::py_to_value(&budgets)?).map_err(
-            |e| crate::compat::pydantic_validation_error(tools.py(), "TokenBudgets", &e),
-        )?;
+        let budgets =
+            crate::compat::load_value(crate::compat::py_to_value(&budgets)?).map_err(|e| {
+                crate::compat::pydantic_validation_error(tools.py(), "TokenBudgets", &e)
+            })?;
         Ok(Self {
             inner: ContextBundle {
                 system_prompt_sections,
@@ -217,7 +220,11 @@ impl PyContextManager {
 impl PyContextManager {
     #[new]
     #[pyo3(signature = (*, rc, blob_store, compaction_llm))]
-    fn new(rc: Bound<'_, PyAny>, blob_store: Py<PyAny>, compaction_llm: Py<PyAny>) -> PyResult<Self> {
+    fn new(
+        rc: Bound<'_, PyAny>,
+        blob_store: Py<PyAny>,
+        compaction_llm: Py<PyAny>,
+    ) -> PyResult<Self> {
         let snapshot = snapshot_from_py(&rc)?;
         Ok(Self {
             inner: Mutex::new(ContextManager::new(snapshot)),

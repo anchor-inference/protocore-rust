@@ -73,8 +73,7 @@ mod tests {
 
     #[test]
     fn a_cyrillic_payload_survives_the_round_trip_unescaped() {
-        let original =
-            AgentEnvelope::new(EnvelopeKind::Task, "Тестовое сообщение".into()).unwrap();
+        let original = AgentEnvelope::new(EnvelopeKind::Task, "Тестовое сообщение".into()).unwrap();
         let raw = serialize_envelope(&original).unwrap();
         assert!(raw.contains("Тестовое сообщение"));
         assert_eq!(parse_envelope(&raw).unwrap().payload, "Тестовое сообщение");
@@ -84,7 +83,10 @@ mod tests {
     fn bytes_are_accepted_and_bad_bytes_are_reported_as_a_parse_failure() {
         let original = AgentEnvelope::new(EnvelopeKind::Result, "done".into()).unwrap();
         let raw = serialize_envelope(&original).unwrap();
-        assert_eq!(parse_envelope_bytes(raw.as_bytes()).unwrap().payload, "done");
+        assert_eq!(
+            parse_envelope_bytes(raw.as_bytes()).unwrap().payload,
+            "done"
+        );
 
         let err = parse_envelope_bytes(b"\xff\xfe{invalid}").unwrap_err();
         assert!(err.to_string().contains("not valid UTF-8"));

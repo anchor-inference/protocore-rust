@@ -17,7 +17,8 @@ pub struct SubagentNotFoundError(pub String);
 
 #[async_trait::async_trait]
 pub trait IAgentDispatch: Send + Sync {
-    async fn list_subagents(&self, tenant_id: &str) -> Result<Vec<SubagentDef>, AgentDispatchError>;
+    async fn list_subagents(&self, tenant_id: &str)
+    -> Result<Vec<SubagentDef>, AgentDispatchError>;
     async fn get(
         &self,
         tenant_id: &str,

@@ -146,10 +146,7 @@ pub fn grant_covers(kind: &GrantKind, value: &str, command: &str) -> bool {
         GrantKind::Program => parts[0] == value,
         GrantKind::MultiplexerVerb => {
             let want: Vec<&str> = value.split_whitespace().collect();
-            parts.len() >= 2
-                && want.len() >= 2
-                && parts[0] == want[0]
-                && parts[1] == want[1]
+            parts.len() >= 2 && want.len() >= 2 && parts[0] == want[0] && parts[1] == want[1]
         }
         GrantKind::Exact => unreachable!("handled above"),
     }

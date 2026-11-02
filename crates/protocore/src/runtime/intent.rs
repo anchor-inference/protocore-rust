@@ -33,9 +33,15 @@ impl IntentRecord {
     /// The fields in declaration order, which is the order a dump prints them.
     pub fn to_map(&self) -> IndexMap<String, Value> {
         let mut out = IndexMap::new();
-        out.insert("operation_id".into(), Value::from(self.operation_id.clone()));
+        out.insert(
+            "operation_id".into(),
+            Value::from(self.operation_id.clone()),
+        );
         out.insert("tool_name".into(), Value::from(self.tool_name.clone()));
-        out.insert("tool_call_id".into(), Value::from(self.tool_call_id.clone()));
+        out.insert(
+            "tool_call_id".into(),
+            Value::from(self.tool_call_id.clone()),
+        );
         out.insert(
             "reserved_result_ids".into(),
             Value::from(self.reserved_result_ids.clone()),
@@ -193,7 +199,11 @@ mod tests {
 
     #[test]
     fn a_dump_keeps_the_declared_field_order() {
-        let keys: Vec<String> = record(REPLAY_SAFE, STATUS_OPEN).to_map().keys().cloned().collect();
+        let keys: Vec<String> = record(REPLAY_SAFE, STATUS_OPEN)
+            .to_map()
+            .keys()
+            .cloned()
+            .collect();
         assert_eq!(keys[0], "operation_id");
         assert_eq!(keys[6], "result");
     }

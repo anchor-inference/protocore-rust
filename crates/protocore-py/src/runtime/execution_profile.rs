@@ -17,7 +17,9 @@ use crate::contracts::tool_registry::{policy_from_py, wrap_policy};
 #[pyfunction]
 #[pyo3(name = "parse_csv_names")]
 fn parse_csv_names_py(py: Python<'_>, raw: &str) -> PyResult<Py<PyAny>> {
-    Ok(PyFrozenSet::new(py, parse_csv_names(raw))?.into_any().unbind())
+    Ok(PyFrozenSet::new(py, parse_csv_names(raw))?
+        .into_any()
+        .unbind())
 }
 
 /// Intersect an existing policy with the published plan allowlist.

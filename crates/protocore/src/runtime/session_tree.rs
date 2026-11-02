@@ -32,7 +32,9 @@ pub const KIND_CLONE: &str = "clone";
 /// clipped to the configured cap. A cap counted from the end (a negative one)
 /// drops that many from the tail instead, which is the same reading.
 pub fn copied_count(history_len: usize, upto_index: i64, cap: i64) -> usize {
-    let inclusive = usize::try_from(upto_index.max(0)).unwrap_or(0).saturating_add(1);
+    let inclusive = usize::try_from(upto_index.max(0))
+        .unwrap_or(0)
+        .saturating_add(1);
     let prefix = inclusive.min(history_len);
     if cap >= 0 {
         prefix.min(usize::try_from(cap).unwrap_or(usize::MAX))

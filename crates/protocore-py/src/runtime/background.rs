@@ -19,7 +19,11 @@ use crate::contracts::runtime_constants::snapshot_from_py;
 use crate::coroutine::{NativeCoroutine, Settled, Shared, await_py, shared};
 
 /// One session-scoped background command.
-#[pyclass(subclass, name = "BackgroundTask", module = "protocore.runtime.background")]
+#[pyclass(
+    subclass,
+    name = "BackgroundTask",
+    module = "protocore.runtime.background"
+)]
 pub(crate) struct PyBackgroundTask {
     #[pyo3(get, set)]
     id: String,
@@ -144,9 +148,8 @@ impl PyBackgroundTask {
                 Ok(String::new())
             }
         };
-        let held = |key: &str| -> PyResult<Py<PyAny>> {
-            Ok(raw.call_method1("get", (key,))?.unbind())
-        };
+        let held =
+            |key: &str| -> PyResult<Py<PyAny>> { Ok(raw.call_method1("get", (key,))?.unbind()) };
         let timeout = raw.call_method1("get", ("timeout_seconds",))?;
         let timeout_seconds: i64 = if timeout.is_truthy()? {
             timeout.extract()?
@@ -165,7 +168,9 @@ impl PyBackgroundTask {
             tenant_id: text("tenant_id")?,
             command: text("command")?,
             status,
-            notify_on_finish: raw.call_method1("get", ("notify_on_finish",))?.is_truthy()?,
+            notify_on_finish: raw
+                .call_method1("get", ("notify_on_finish",))?
+                .is_truthy()?,
             expected_seconds: held("expected_seconds")?,
             timeout_seconds,
             output: text("output")?,
@@ -187,7 +192,11 @@ output={:?}, worker_id={:?}, pid={}, start_token={:?}, adopted={}, reason={:?})"
             self.tenant_id,
             self.command,
             self.status,
-            if self.notify_on_finish { "True" } else { "False" },
+            if self.notify_on_finish {
+                "True"
+            } else {
+                "False"
+            },
             self.expected_seconds.bind(py).repr()?,
             self.timeout_seconds,
             self.output,
@@ -210,7 +219,10 @@ output={:?}, worker_id={:?}, pid={}, start_token={:?}, adopted={}, reason={:?})"
             && self.command == own.command
             && self.status == own.status
             && self.notify_on_finish == own.notify_on_finish
-            && self.expected_seconds.bind(py).eq(own.expected_seconds.bind(py))?
+            && self
+                .expected_seconds
+                .bind(py)
+                .eq(own.expected_seconds.bind(py))?
             && self.timeout_seconds == own.timeout_seconds
             && self.output == own.output
             && self.worker_id == own.worker_id
@@ -319,11 +331,7 @@ fn decide_foreground_py(
 /// What the model is shown when its command was adopted rather than killed.
 #[pyfunction]
 #[pyo3(name = "adopt_notice")]
-fn adopt_notice_py(
-    task_id: &str,
-    output_so_far: &str,
-    rc: Bound<'_, PyAny>,
-) -> PyResult<String> {
+fn adopt_notice_py(task_id: &str, output_so_far: &str, rc: Bound<'_, PyAny>) -> PyResult<String> {
     Ok(background::adopt_notice(
         task_id,
         output_so_far,
@@ -415,7 +423,12 @@ fn clip_output_py(raw: &str, rc: Bound<'_, PyAny>) -> PyResult<String> {
 }
 
 /// A stand-in for a sandbox process group, for a caller that scripts one.
-#[pyclass(subclass, name = "FakeHandle", module = "protocore.runtime.background", dict)]
+#[pyclass(
+    subclass,
+    name = "FakeHandle",
+    module = "protocore.runtime.background",
+    dict
+)]
 pub(crate) struct PyFakeHandle {
     #[pyo3(get, set)]
     pid: Py<PyAny>,
@@ -472,7 +485,12 @@ impl PyFakeHandle {
 }
 
 /// A runner a caller can finish and kill without a real subprocess.
-#[pyclass(subclass, name = "FakeRunner", module = "protocore.runtime.background", dict)]
+#[pyclass(
+    subclass,
+    name = "FakeRunner",
+    module = "protocore.runtime.background",
+    dict
+)]
 pub(crate) struct PyFakeRunner {
     #[pyo3(get, set)]
     handles: Py<PyAny>,
@@ -528,7 +546,12 @@ impl PyFakeRunner {
 
 /// The pool: records that are persisted before anything is emitted, and a
 /// runner. Never a fork in the loop's own process.
-#[pyclass(subclass, name = "BackgroundPool", module = "protocore.runtime.background", dict)]
+#[pyclass(
+    subclass,
+    name = "BackgroundPool",
+    module = "protocore.runtime.background",
+    dict
+)]
 pub(crate) struct PyBackgroundPool {
     #[pyo3(get, set)]
     runner: Py<PyAny>,
@@ -805,9 +828,8 @@ impl PyBackgroundPool {
         let shared = shared();
         let driven_shared = shared.clone();
         let driven = async move {
-            let awaitable = Python::attach(|py| {
-                handle.bind(py).call_method0("snapshot").map(Bound::unbind)
-            })?;
+            let awaitable =
+                Python::attach(|py| handle.bind(py).call_method0("snapshot").map(Bound::unbind))?;
             let snapshot = await_py(&driven_shared, awaitable).await?;
             Python::attach(|py| -> PyResult<Py<PyAny>> {
                 let pair = snapshot.bind(py);
@@ -948,7 +970,10 @@ impl PyBackgroundPool {
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(parent, "background", "protocore._native.runtime.background")?;
-    m.add("TERMINAL_STATUSES", PyFrozenSet::new(m.py(), TERMINAL_STATUSES)?)?;
+    m.add(
+        "TERMINAL_STATUSES",
+        PyFrozenSet::new(m.py(), TERMINAL_STATUSES)?,
+    )?;
     m.add("ADOPT_CONTINUE", ADOPT_CONTINUE)?;
     m.add("ADOPT_ADOPT", ADOPT_ADOPT)?;
     m.add("ADOPT_KILL_CANCEL", ADOPT_KILL_CANCEL)?;

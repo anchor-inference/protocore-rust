@@ -11,7 +11,7 @@ use pyo3::types::{PyList, PyModule, PySet, PyTuple};
 use protocore::contracts::llm::LLMObservabilityContext;
 use protocore::contracts::types::Message;
 use protocore::runtime::context::compaction::{
-    self, CompactionState, SkipReason, Tier1Result, Tier2Result, _SummarisationUnit,
+    self, _SummarisationUnit, CompactionState, SkipReason, Tier1Result, Tier2Result,
 };
 
 use crate::bridge::{PyBlobStore, PyLLMProvider, RaisedError};
@@ -96,7 +96,12 @@ fn exhausted(py: Python<'_>, message: &str) -> PyErr {
 // ---------------------------------------------------------------------------
 
 /// Outcome of Tier 1 — tool-result truncation.
-#[pyclass(frozen, subclass, name = "Tier1Result", module = "protocore.runtime.context.compaction")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "Tier1Result",
+    module = "protocore.runtime.context.compaction"
+)]
 #[derive(Clone)]
 pub(crate) struct PyTier1Result {
     inner: Tier1Result,
@@ -155,7 +160,12 @@ impl PyTier1Result {
 }
 
 /// Outcome of Tier 2 — old-turn summarisation.
-#[pyclass(frozen, subclass, name = "Tier2Result", module = "protocore.runtime.context.compaction")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "Tier2Result",
+    module = "protocore.runtime.context.compaction"
+)]
 #[derive(Clone)]
 pub(crate) struct PyTier2Result {
     inner: Tier2Result,
@@ -216,7 +226,11 @@ pub(crate) fn tier2_to_py(py: Python<'_>, inner: Tier2Result) -> PyResult<Py<PyA
 /// One compaction attempt's combined outcome.
 ///
 /// Carries the provenance a caller needs for its compaction events.
-#[pyclass(subclass, name = "CompactionAttempt", module = "protocore.runtime.context.compaction")]
+#[pyclass(
+    subclass,
+    name = "CompactionAttempt",
+    module = "protocore.runtime.context.compaction"
+)]
 pub(crate) struct PyCompactionAttempt {
     #[pyo3(get, set)]
     tier1: Option<Py<PyAny>>,
@@ -258,7 +272,11 @@ impl PyCompactionAttempt {
 ///
 /// The collections are the caller's own, because a host reads and edits them
 /// between passes and persists them across a snapshot.
-#[pyclass(subclass, name = "CompactionState", module = "protocore.runtime.context.compaction")]
+#[pyclass(
+    subclass,
+    name = "CompactionState",
+    module = "protocore.runtime.context.compaction"
+)]
 pub(crate) struct PyCompactionState {
     #[pyo3(get, set)]
     retry_count: i64,
@@ -433,7 +451,9 @@ fn message_text_for_estimation_py(
 ) -> PyResult<String> {
     let message = message_from_py(&message)?;
     let snapshot = snapshot_from_py(&rc)?;
-    Ok(compaction::_message_text_for_estimation(&message, &snapshot))
+    Ok(compaction::_message_text_for_estimation(
+        &message, &snapshot,
+    ))
 }
 
 /// Estimate the token weight of a single message, exhaustively.
@@ -563,7 +583,9 @@ fn session_history_seed_indices_py(
         .into_iter()
         .collect();
     indices.sort_unstable();
-    Ok(pyo3::types::PyFrozenSet::new(py, indices)?.into_any().unbind())
+    Ok(pyo3::types::PyFrozenSet::new(py, indices)?
+        .into_any()
+        .unbind())
 }
 
 /// The history positions of the frozen reference blocks.
@@ -583,7 +605,9 @@ fn compaction_reference_indices_py(
         .into_iter()
         .collect();
     indices.sort_unstable();
-    Ok(pyo3::types::PyFrozenSet::new(py, indices)?.into_any().unbind())
+    Ok(pyo3::types::PyFrozenSet::new(py, indices)?
+        .into_any()
+        .unbind())
 }
 
 // ---------------------------------------------------------------------------
@@ -786,9 +810,11 @@ fn content_is_already_compacted_py(text: &str) -> bool {
 #[pyo3(name = "_tool_use_ids")]
 fn tool_use_ids_py(py: Python<'_>, message: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
     let message = message_from_py(&message)?;
-    Ok(pyo3::types::PyTuple::new(py, compaction::_tool_use_ids(&message))?
-        .into_any()
-        .unbind())
+    Ok(
+        pyo3::types::PyTuple::new(py, compaction::_tool_use_ids(&message))?
+            .into_any()
+            .unbind(),
+    )
 }
 
 /// The call ids of every tool-result block on a turn.
@@ -819,12 +845,11 @@ fn wrap_compaction_summary_py(anchor_key: &str, summary_text: &str) -> String {
 /// skipped before any call is spent on it.
 #[pyfunction]
 #[pyo3(name = "_compaction_wrapper_floor_tokens")]
-fn compaction_wrapper_floor_tokens_py(
-    anchor_key: &str,
-    rc: &Bound<'_, PyAny>,
-) -> PyResult<i64> {
+fn compaction_wrapper_floor_tokens_py(anchor_key: &str, rc: &Bound<'_, PyAny>) -> PyResult<i64> {
     let rc = crate::contracts::runtime_constants::snapshot_from_py(rc)?;
-    Ok(compaction::_compaction_wrapper_floor_tokens(anchor_key, &rc))
+    Ok(compaction::_compaction_wrapper_floor_tokens(
+        anchor_key, &rc,
+    ))
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {

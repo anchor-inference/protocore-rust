@@ -16,7 +16,12 @@ use crate::compat::{json_to_py, py_to_value, register_submodule};
 use crate::contracts::runtime_constants::snapshot_from_py;
 
 /// One pending steer or follow-up item.
-#[pyclass(frozen, subclass, name = "QueuedPrompt", module = "protocore.runtime.live_control")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "QueuedPrompt",
+    module = "protocore.runtime.live_control"
+)]
 pub(crate) struct PyQueuedPrompt {
     inner: Mutex<QueuedPrompt>,
 }
@@ -106,8 +111,7 @@ impl PyQueuedPrompt {
     }
     #[setter]
     fn set_attachments(&self, value: Bound<'_, PyAny>) -> PyResult<()> {
-        self.inner.lock().expect("queued prompt").attachments =
-            attachments_from_py(Some(&value))?;
+        self.inner.lock().expect("queued prompt").attachments = attachments_from_py(Some(&value))?;
         Ok(())
     }
 
@@ -150,9 +154,8 @@ fn new_queued_prompt(
     attachments: Option<Bound<'_, PyAny>>,
     item_id: Option<String>,
 ) -> PyResult<Py<PyQueuedPrompt>> {
-    let id = item_id.unwrap_or_else(|| {
-        format!("q_{}", &uuid::Uuid::new_v4().simple().to_string()[..12])
-    });
+    let id = item_id
+        .unwrap_or_else(|| format!("q_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]));
     PyQueuedPrompt::wrap(
         py,
         QueuedPrompt {
@@ -182,8 +185,7 @@ fn enqueue(
 ) -> PyResult<Py<PyAny>> {
     let held = queue_from_py(&queue)?;
     let text: String = item.getattr("text")?.extract()?;
-    refuse_enqueue(held.len(), &text, &snapshot_from_py(&rc)?)
-        .map_err(PyValueError::new_err)?;
+    refuse_enqueue(held.len(), &text, &snapshot_from_py(&rc)?).map_err(PyValueError::new_err)?;
     let out = PyList::empty(py);
     for existing in held {
         out.append(existing)?;
@@ -194,11 +196,7 @@ fn enqueue(
 
 /// Split the queue into what this turn places and what stays behind.
 #[pyfunction]
-fn place_items(
-    py: Python<'_>,
-    queue: Bound<'_, PyAny>,
-    mode: &str,
-) -> PyResult<Py<PyAny>> {
+fn place_items(py: Python<'_>, queue: Bound<'_, PyAny>, mode: &str) -> PyResult<Py<PyAny>> {
     let held = queue_from_py(&queue)?;
     let taken = placed_count(held.len(), mode);
     let placed = PyList::empty(py);
@@ -210,9 +208,11 @@ fn place_items(
             remaining.append(item)?;
         }
     }
-    Ok(pyo3::types::PyTuple::new(py, [placed.into_any(), remaining.into_any()])?
-        .into_any()
-        .unbind())
+    Ok(
+        pyo3::types::PyTuple::new(py, [placed.into_any(), remaining.into_any()])?
+            .into_any()
+            .unbind(),
+    )
 }
 
 /// Join the placed items into one user message, or into nothing.
@@ -255,7 +255,10 @@ fn lease_key_py(scope_id: &str, session_id: &str, lane: &str) -> String {
 /// The shipped cancel helper: an HTTP cancel, a stop on the loop and the
 /// composer restore path all call this rather than copying the lists.
 #[pyfunction]
-pub(crate) fn restore_queued_prompts(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+pub(crate) fn restore_queued_prompts(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
     let out = PyList::empty(py);
     for name in ["_steer_queue", "_follow_up_queue"] {
         let held = match engine.getattr(name) {

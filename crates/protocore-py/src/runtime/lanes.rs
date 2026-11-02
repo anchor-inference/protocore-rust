@@ -8,7 +8,9 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyModule, PyTuple};
 
-use protocore::runtime::lanes::{Lane, MAIN, main_lane, refuse_create, refuse_lanes_when_disabled, reviewer_blocks_main};
+use protocore::runtime::lanes::{
+    Lane, MAIN, main_lane, refuse_create, refuse_lanes_when_disabled, reviewer_blocks_main,
+};
 
 use crate::compat::{json_to_py, register_submodule};
 use crate::contracts::runtime_constants::snapshot_from_py;
@@ -259,11 +261,7 @@ fn release_lane_py(
 /// Mark one lane as diverged from main.
 #[pyfunction]
 #[pyo3(name = "mark_diverged")]
-fn mark_diverged_py(
-    py: Python<'_>,
-    lanes: Bound<'_, PyAny>,
-    lane_id: &str,
-) -> PyResult<Py<PyAny>> {
+fn mark_diverged_py(py: Python<'_>, lanes: Bound<'_, PyAny>, lane_id: &str) -> PyResult<Py<PyAny>> {
     let (held, _) = lanes_from_py(&lanes)?;
     for lane in &held {
         let bound = lane.bind(py);

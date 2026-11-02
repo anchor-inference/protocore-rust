@@ -44,8 +44,12 @@ fn render_skills_catalog_py(
                 Ok(pyo3::types::PyString::new(py, &full).into_any().unbind())
             });
         }
-        let awaitable =
-            Python::attach(|py| token_counter.bind(py).call1((full.as_str(),)).map(Bound::unbind))?;
+        let awaitable = Python::attach(|py| {
+            token_counter
+                .bind(py)
+                .call1((full.as_str(),))
+                .map(Bound::unbind)
+        })?;
         let counted = await_py(&driven_shared, awaitable).await?;
         let counted: i64 = Python::attach(|py| counted.bind(py).extract())?;
         let block = if counted <= budget_tokens {
@@ -77,7 +81,11 @@ fn wrap_py(lines: Vec<String>) -> String {
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m = register_submodule(parent, "skill_index", "protocore._native.runtime.skill_index")?;
+    let m = register_submodule(
+        parent,
+        "skill_index",
+        "protocore._native.runtime.skill_index",
+    )?;
     m.add("SYSTEM_REMINDER_HEADER", SYSTEM_REMINDER_HEADER)?;
     m.add_function(wrap_pyfunction!(render_skills_catalog_py, &m)?)?;
     m.add_function(wrap_pyfunction!(derive_skill_index_budget_tokens_py, &m)?)?;

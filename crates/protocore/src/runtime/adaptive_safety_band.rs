@@ -193,14 +193,18 @@ impl AdaptiveBand {
         let mut shortfall = (wide(provider_reported_total) + wide(self.safety_overhead)
             - wide(estimated_prompt)
             - wide(requested_max_tokens))
-            .max(0);
+        .max(0);
         // The band sits on top of the prompt and the output budget; it can
         // never usefully exceed the room the window leaves above those.
         let window_headroom =
             (wide(context_window) - wide(estimated_prompt) - wide(requested_max_tokens)).max(0);
         shortfall = shortfall.min(window_headroom);
         let doubled = wide(self.ema) * 2;
-        let step_cap = if self.ema > 0 { wide(self.ema) * 4 } else { wide(self.max_band) };
+        let step_cap = if self.ema > 0 {
+            wide(self.ema) * 4
+        } else {
+            wide(self.max_band)
+        };
         let mut target = doubled.max(step_cap.min(shortfall.max(wide(self.min_band))));
         if window_headroom > 0 {
             target = target.min(window_headroom);
@@ -317,7 +321,12 @@ mod tests {
 
     #[test]
     fn an_over_count_does_not_widen_pathologically() {
-        let mut b = band(512, DEFAULT_MIN_BAND, DEFAULT_MAX_BAND, DEFAULT_SAFETY_OVERHEAD);
+        let mut b = band(
+            512,
+            DEFAULT_MIN_BAND,
+            DEFAULT_MAX_BAND,
+            DEFAULT_SAFETY_OVERHEAD,
+        );
         b.observe_400(1000, 10000, 9000, 20000);
         assert_eq!(b.current(), 1024);
     }

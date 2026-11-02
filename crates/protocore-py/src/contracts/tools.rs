@@ -7,8 +7,8 @@ use pyo3::types::{PyDict, PyList, PyModule, PyType};
 use serde_json::Value;
 
 use protocore::contracts::tools::{
-    ToolContext, SUBAGENT_DISPATCH_GROUP_METADATA_KEY, SUBAGENT_DISPATCH_ORDER_METADATA_KEY,
-    SUBAGENT_TREE_PERMIT_METADATA_KEY,
+    SUBAGENT_DISPATCH_GROUP_METADATA_KEY, SUBAGENT_DISPATCH_ORDER_METADATA_KEY,
+    SUBAGENT_TREE_PERMIT_METADATA_KEY, ToolContext,
 };
 use protocore::contracts::verification::{EvidenceProducerBinding, RunTreeOrigin};
 
@@ -66,11 +66,7 @@ fn opt_binding(
 /// A caller that reaches through one of these fields — the dispatcher stamping
 /// a producer onto an observation, a host handing it to a ledger — reads its
 /// attributes, and a mapping has none.
-fn wrap_verification_model(
-    py: Python<'_>,
-    class_name: &str,
-    value: &Value,
-) -> PyResult<Py<PyAny>> {
+fn wrap_verification_model(py: Python<'_>, class_name: &str, value: &Value) -> PyResult<Py<PyAny>> {
     let cls = py
         .import("protocore.contracts.verification")?
         .getattr(class_name)?;
@@ -91,7 +87,12 @@ fn wrap_verification_model(
 /// the live mapping rather than as data. A caller that reaches into the bag
 /// holds the same object the dispatcher writes to, which is the whole point of
 /// the bag.
-#[pyclass(frozen, subclass, name = "ToolContext", module = "protocore.contracts.tools")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "ToolContext",
+    module = "protocore.contracts.tools"
+)]
 struct PyToolContext {
     inner: ToolContext,
     given: GivenFields,
@@ -102,7 +103,8 @@ impl Clone for PyToolContext {
     fn clone(&self) -> Self {
         Python::attach(|py| Self {
             inner: self.inner.clone(),
-            metadata: self.metadata.clone_ref(py), given: self.given.clone(),
+            metadata: self.metadata.clone_ref(py),
+            given: self.given.clone(),
         })
     }
 }
@@ -124,7 +126,9 @@ impl PyToolContext {
         Ok(crate::compat::dump_json(&self.inner)?
             .as_bytes()
             .iter()
-            .fold(0isize, |acc, b| acc.wrapping_mul(31).wrapping_add(*b as isize)))
+            .fold(0isize, |acc, b| {
+                acc.wrapping_mul(31).wrapping_add(*b as isize)
+            }))
     }
 
     #[new]
@@ -176,7 +180,8 @@ impl PyToolContext {
                 evidence_admission_deferred,
                 metadata: Default::default(),
             },
-            metadata: bag.unbind(), given,
+            metadata: bag.unbind(),
+            given,
         })
     }
 
@@ -302,10 +307,15 @@ impl PyToolContext {
         let bag = json_to_py(py, &dump_value(&inner.metadata)?)?;
         let bag = bag.bind(py).cast::<PyDict>()?.clone().unbind();
         inner.metadata = Default::default();
-        let given = GivenFields::from_value(
-            &serde_json::from_str(text).unwrap_or(Value::Null),
-        );
-        Py::new(py, Self { inner, metadata: bag, given })
+        let given = GivenFields::from_value(&serde_json::from_str(text).unwrap_or(Value::Null));
+        Py::new(
+            py,
+            Self {
+                inner,
+                metadata: bag,
+                given,
+            },
+        )
     }
 
     /// A copy of this context with some fields replaced.
@@ -352,7 +362,14 @@ impl PyToolContext {
                 }
             }
         }
-        Py::new(py, Self { inner, metadata, given: self.given.with(update)? })
+        Py::new(
+            py,
+            Self {
+                inner,
+                metadata,
+                given: self.given.with(update)?,
+            },
+        )
     }
 
     #[classmethod]
@@ -380,14 +397,28 @@ impl PyToolContext {
             let inner: ToolContext =
                 load_value(py_to_value(scalars.as_any())?).map_err(|e| ve(py, e))?;
             let given = GivenFields::from_py(&obj)?;
-            return Py::new(py, Self { inner, metadata: bag.unbind(), given });
+            return Py::new(
+                py,
+                Self {
+                    inner,
+                    metadata: bag.unbind(),
+                    given,
+                },
+            );
         }
         let inner: ToolContext = load_value(py_to_value(&obj)?).map_err(|e| ve(py, e))?;
         let metadata = json_to_py(py, &dump_value(&inner.metadata)?)?;
         let metadata = metadata.bind(py).cast::<PyDict>()?.clone().unbind();
         let mut inner = inner;
         inner.metadata = Default::default();
-        Py::new(py, Self { inner, metadata, given: GivenFields::from_py(&obj)? })
+        Py::new(
+            py,
+            Self {
+                inner,
+                metadata,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )
     }
 }
 

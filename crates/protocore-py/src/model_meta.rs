@@ -104,10 +104,16 @@ fn declare_within(module: &Bound<'_, PyModule>) -> PyResult<()> {
         let Ok(class) = value.cast::<PyType>() else {
             continue;
         };
-        let Ok(owner) = class.getattr("__module__").and_then(|v| v.extract::<String>()) else {
+        let Ok(owner) = class
+            .getattr("__module__")
+            .and_then(|v| v.extract::<String>())
+        else {
             continue;
         };
-        let Ok(name) = class.getattr("__name__").and_then(|v| v.extract::<String>()) else {
+        let Ok(name) = class
+            .getattr("__name__")
+            .and_then(|v| v.extract::<String>())
+        else {
             continue;
         };
         let Some(stated) = ANNOTATIONS
@@ -140,8 +146,7 @@ fn definition_of(name: &str) -> Option<&'static str> {
 }
 
 fn parse(text: &str) -> PyResult<Value> {
-    serde_json::from_str(text)
-        .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))
+    serde_json::from_str(text).map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))
 }
 
 /// The schema of a document of one model, definitions and all.
@@ -340,7 +345,11 @@ pub(crate) fn rewritten<T: Serialize>(
         return Ok(payload);
     };
     let Some(map) = payload.as_object_mut() else {
-        return Err(pydantic_validation_error(py, title, "model is not an object"));
+        return Err(pydantic_validation_error(
+            py,
+            title,
+            "model is not an object",
+        ));
     };
     for (key, value) in update.iter() {
         map.insert(key.extract::<String>()?, json_from_py(&value)?);
@@ -483,7 +492,11 @@ impl PyFieldInfo {
             return Ok(cached.clone_ref(py));
         }
         let ns = constrained_namespace(py, &self.module)?;
-        let expression = format!("Annotated[{}, {}]", self.annotation, self.metadata.join(", "));
+        let expression = format!(
+            "Annotated[{}, {}]",
+            self.annotation,
+            self.metadata.join(", ")
+        );
         let value = evaluate(py, &ns, &expression)?;
         let _ = self.rebuilt.set(value.clone_ref(py));
         Ok(value)
@@ -682,8 +695,8 @@ fn as_annotated(
         let Ok(iso) = value.extract::<String>() else {
             return Ok(None);
         };
-        let moment = crate::compat::parse_datetime(&iso)
-            .map_err(pyo3::exceptions::PyValueError::new_err)?;
+        let moment =
+            crate::compat::parse_datetime(&iso).map_err(pyo3::exceptions::PyValueError::new_err)?;
         return Ok(Some(crate::compat::datetime_to_py(py, moment)?));
     }
     if MODELS.iter().any(|spec| spec.name == text) {
@@ -696,7 +709,9 @@ fn as_annotated(
         let Ok(member) = value.extract::<String>() else {
             return Ok(None);
         };
-        return Ok(Some(enumeration(py, text, module)?.call1((member,))?.unbind()));
+        return Ok(Some(
+            enumeration(py, text, module)?.call1((member,))?.unbind(),
+        ));
     }
     Ok(None)
 }
@@ -780,11 +795,7 @@ fn as_mapping(
 /// A name in an annotation means what it meant where it was written, so the
 /// declaring module is asked first; a module that merely uses a name another
 /// contract declares is answered by looking through the contracts.
-fn enumeration<'py>(
-    py: Python<'py>,
-    name: &str,
-    module: &str,
-) -> PyResult<Bound<'py, PyAny>> {
+fn enumeration<'py>(py: Python<'py>, name: &str, module: &str) -> PyResult<Bound<'py, PyAny>> {
     if let Ok(imported) = py.import(module)
         && let Ok(cls) = imported.getattr(name)
     {
@@ -888,9 +899,7 @@ macro_rules! model_class_fields {
         impl $pystruct {
             /// What this model declares: every field, and what each one is.
             #[classattr]
-            fn model_fields(
-                py: pyo3::Python<'_>,
-            ) -> pyo3::PyResult<pyo3::Py<pyo3::types::PyDict>> {
+            fn model_fields(py: pyo3::Python<'_>) -> pyo3::PyResult<pyo3::Py<pyo3::types::PyDict>> {
                 $crate::model_meta::declared_fields(py, $pyname)
             }
         }
@@ -948,9 +957,7 @@ macro_rules! model_class_text {
 
             /// Put one away as what a caller supplied, and read it back by
             /// validating that — so a model survives a queue or a cache.
-            fn __reduce__(
-                slf: &pyo3::Bound<'_, Self>,
-            ) -> pyo3::PyResult<pyo3::Py<pyo3::PyAny>> {
+            fn __reduce__(slf: &pyo3::Bound<'_, Self>) -> pyo3::PyResult<pyo3::Py<pyo3::PyAny>> {
                 $crate::model_meta::model_reduce(slf.as_any())
             }
         }
@@ -986,10 +993,12 @@ macro_rules! model_class_copy {
                 // deep copy and a shallow one are the same copy.
                 let _ = deep;
                 let payload = $crate::model_meta::rewritten(py, $pyname, &self.inner, update)?;
-                let inner: $ty = $crate::compat::load_value(payload).map_err(|e| {
-                    $crate::compat::pydantic_validation_error(py, $pyname, &e)
-                })?;
-                Ok(Self { inner, given: self.given.with(update)? })
+                let inner: $ty = $crate::compat::load_value(payload)
+                    .map_err(|e| $crate::compat::pydantic_validation_error(py, $pyname, &e))?;
+                Ok(Self {
+                    inner,
+                    given: self.given.with(update)?,
+                })
             }
         }
     };
@@ -1009,9 +1018,8 @@ macro_rules! model_class_validate_json {
                 text: &str,
             ) -> pyo3::PyResult<pyo3::Py<Self>> {
                 let py = cls.py();
-                let inner: $ty = $crate::compat::load_json(text).map_err(|e| {
-                    $crate::compat::pydantic_validation_error(py, $pyname, &e)
-                })?;
+                let inner: $ty = $crate::compat::load_json(text)
+                    .map_err(|e| $crate::compat::pydantic_validation_error(py, $pyname, &e))?;
                 let given = $crate::compat::GivenFields::from_value(
                     &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
                 );

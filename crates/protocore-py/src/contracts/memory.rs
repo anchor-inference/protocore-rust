@@ -9,16 +9,16 @@ use pyo3::types::{PyDict, PyModule, PyTuple, PyType};
 use serde_json::Value;
 
 use protocore::contracts::memory::{
-    blocked_memory_placeholder as native_blocked, MemoryHit, MemoryRecord, MemoryScope,
-    MemoryWriteDecision, MemoryWriteResult, ScopeRef, DEFAULT_RECALL_SCOPES, MEMORY_BLOCKED_PLACEHOLDER,
-    MEMORY_KINDS,
+    DEFAULT_RECALL_SCOPES, MEMORY_BLOCKED_PLACEHOLDER, MEMORY_KINDS, MemoryHit, MemoryRecord,
+    MemoryScope, MemoryWriteDecision, MemoryWriteResult, ScopeRef,
+    blocked_memory_placeholder as native_blocked,
 };
 
 use crate::compat::{
     GivenFields, datetime_to_py, dump_value, extract_datetime, extract_f64, extract_i64,
     intern_enum_hash, intern_enum_iter, json_from_py, json_to_py, load_json, load_value,
-    merge_args_kwargs, optional_field, py_to_value, pydantic_validation_error,
-    register_submodule, require_field,
+    merge_args_kwargs, optional_field, py_to_value, pydantic_validation_error, register_submodule,
+    require_field,
 };
 
 fn ve(py: Python<'_>, title: &str, msg: &str) -> PyErr {
@@ -95,25 +95,39 @@ fn extract_scope(py: Python<'_>, title: &str, v: &Bound<'_, PyAny>) -> PyResult<
     let s: String = v
         .extract()
         .map_err(|_| ve(py, title, "Input should be a valid MemoryScope"))?;
-    MemoryScope::from_wire(&s).ok_or_else(|| ve(py, title, &format!("{s:?} is not a valid MemoryScope")))
+    MemoryScope::from_wire(&s)
+        .ok_or_else(|| ve(py, title, &format!("{s:?} is not a valid MemoryScope")))
 }
 
-fn extract_decision(py: Python<'_>, title: &str, v: &Bound<'_, PyAny>) -> PyResult<MemoryWriteDecision> {
+fn extract_decision(
+    py: Python<'_>,
+    title: &str,
+    v: &Bound<'_, PyAny>,
+) -> PyResult<MemoryWriteDecision> {
     if let Ok(own) = v.cast::<PyMemoryWriteDecision>() {
         return Ok(own.get().inner);
     }
     let s: String = v
         .extract()
         .map_err(|_| ve(py, title, "Input should be a valid MemoryWriteDecision"))?;
-    MemoryWriteDecision::from_wire(&s)
-        .ok_or_else(|| ve(py, title, &format!("{s:?} is not a valid MemoryWriteDecision")))
+    MemoryWriteDecision::from_wire(&s).ok_or_else(|| {
+        ve(
+            py,
+            title,
+            &format!("{s:?} is not a valid MemoryWriteDecision"),
+        )
+    })
 }
 
 fn extract_str_list(v: &Bound<'_, PyAny>) -> PyResult<Vec<String>> {
     v.extract()
 }
 
-fn extract_metadata(py: Python<'_>, title: &str, v: &Bound<'_, PyAny>) -> PyResult<IndexMap<String, Value>> {
+fn extract_metadata(
+    py: Python<'_>,
+    title: &str,
+    v: &Bound<'_, PyAny>,
+) -> PyResult<IndexMap<String, Value>> {
     load_value(json_from_py(v)?).map_err(|e| ve(py, title, &e))
 }
 
@@ -126,10 +140,21 @@ fn extract_embedding(v: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
 }
 
 fn wrap_record(py: Python<'_>, inner: MemoryRecord) -> PyResult<Py<PyMemoryRecord>> {
-    Py::new(py, PyMemoryRecord { inner, given: GivenFields::unrecorded() })
+    Py::new(
+        py,
+        PyMemoryRecord {
+            inner,
+            given: GivenFields::unrecorded(),
+        },
+    )
 }
 
-#[pyclass(frozen, subclass, name = "MemoryScope", module = "protocore.contracts.memory")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "MemoryScope",
+    module = "protocore.contracts.memory"
+)]
 #[derive(Clone, Copy)]
 struct PyMemoryScope {
     inner: MemoryScope,
@@ -204,7 +229,12 @@ impl PyMemoryScope {
     }
 }
 
-#[pyclass(frozen, subclass, name = "MemoryWriteDecision", module = "protocore.contracts.memory")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "MemoryWriteDecision",
+    module = "protocore.contracts.memory"
+)]
 #[derive(Clone, Copy)]
 struct PyMemoryWriteDecision {
     inner: MemoryWriteDecision,
@@ -241,7 +271,11 @@ impl PyMemoryWriteDecision {
     }
 
     fn __repr__(&self) -> String {
-        format!("<MemoryWriteDecision.{}: '{}'>", self.inner.as_str(), self.inner.as_str())
+        format!(
+            "<MemoryWriteDecision.{}: '{}'>",
+            self.inner.as_str(),
+            self.inner.as_str()
+        )
     }
 
     fn __hash__(&self, py: Python<'_>) -> PyResult<isize> {
@@ -269,7 +303,12 @@ impl PyMemoryWriteDecision {
     }
 }
 
-#[pyclass(frozen, subclass, name = "ScopeRef", module = "protocore.contracts.memory")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "ScopeRef",
+    module = "protocore.contracts.memory"
+)]
 #[derive(Clone)]
 struct PyScopeRef {
     inner: ScopeRef,
@@ -286,7 +325,11 @@ impl PyScopeRef {
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
         let fields = merge_args_kwargs(py, "ScopeRef", SCOPE_REF_FIELDS, args, kwargs)?;
-        let scope = extract_scope(py, "ScopeRef", &require_field(py, "ScopeRef", &fields, "scope")?)?;
+        let scope = extract_scope(
+            py,
+            "ScopeRef",
+            &require_field(py, "ScopeRef", &fields, "scope")?,
+        )?;
         let scope_key = match optional_field(&fields, "scope_key")? {
             Some(v) => v.extract()?,
             None => String::new(),
@@ -358,7 +401,13 @@ impl PyScopeRef {
         }
         let inner: ScopeRef =
             load_value(py_to_value(&obj)?).map_err(|e| ve(cls.py(), "ScopeRef", &e))?;
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
 
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
@@ -369,7 +418,12 @@ impl PyScopeRef {
     }
 }
 
-#[pyclass(frozen, subclass, name = "MemoryRecord", module = "protocore.contracts.memory")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "MemoryRecord",
+    module = "protocore.contracts.memory"
+)]
 #[derive(Clone)]
 struct PyMemoryRecord {
     inner: MemoryRecord,
@@ -411,8 +465,10 @@ impl PyMemoryRecord {
             Some(v) => extract_i64(&v)?,
             None => 1,
         };
-        let created_at = extract_datetime(py, title, &require_field(py, title, fields, "created_at")?)?;
-        let updated_at = extract_datetime(py, title, &require_field(py, title, fields, "updated_at")?)?;
+        let created_at =
+            extract_datetime(py, title, &require_field(py, title, fields, "created_at")?)?;
+        let updated_at =
+            extract_datetime(py, title, &require_field(py, title, fields, "updated_at")?)?;
         let last_accessed_at = match optional_field(fields, "last_accessed_at")? {
             Some(v) => Some(extract_datetime(py, title, &v)?),
             None => None,
@@ -439,7 +495,10 @@ impl PyMemoryRecord {
             access_count,
         };
         inner.validate().map_err(|e| ve(py, title, &e.0))?;
-        Ok(Self { inner, given: GivenFields::unrecorded() })
+        Ok(Self {
+            inner,
+            given: GivenFields::unrecorded(),
+        })
     }
 }
 
@@ -572,19 +631,23 @@ impl PyMemoryRecord {
         inner
             .validate()
             .map_err(|e| ve(cls.py(), "MemoryRecord", &e.0))?;
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
 
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
-        let inner: MemoryRecord =
-            load_json(text).map_err(|e| ve(cls.py(), "MemoryRecord", &e))?;
+        let inner: MemoryRecord = load_json(text).map_err(|e| ve(cls.py(), "MemoryRecord", &e))?;
         inner
             .validate()
             .map_err(|e| ve(cls.py(), "MemoryRecord", &e.0))?;
-        let given = GivenFields::from_value(
-            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
-        );
+        let given =
+            GivenFields::from_value(&serde_json::from_str(text).unwrap_or(serde_json::Value::Null));
         Ok(Py::new(cls.py(), Self { inner, given })?)
     }
 
@@ -600,10 +663,14 @@ impl PyMemoryRecord {
         if let Some(update) = update {
             apply_record_update(py, &mut inner, update)?;
         }
-        inner
-            .validate()
-            .map_err(|e| ve(py, "MemoryRecord", &e.0))?;
-        Py::new(py, Self { inner, given: self.given.with(update)? })
+        inner.validate().map_err(|e| ve(py, "MemoryRecord", &e.0))?;
+        Py::new(
+            py,
+            Self {
+                inner,
+                given: self.given.with(update)?,
+            },
+        )
     }
 
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
@@ -674,7 +741,12 @@ fn extract_record(py: Python<'_>, title: &str, v: &Bound<'_, PyAny>) -> PyResult
     Ok(inner)
 }
 
-#[pyclass(frozen, subclass, name = "MemoryWriteResult", module = "protocore.contracts.memory")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "MemoryWriteResult",
+    module = "protocore.contracts.memory"
+)]
 #[derive(Clone)]
 struct PyMemoryWriteResult {
     inner: MemoryWriteResult,
@@ -705,7 +777,10 @@ impl PyMemoryWriteResult {
             similarity,
         };
         inner.validate().map_err(|e| ve(py, title, &e.0))?;
-        Ok(Self { inner, given: GivenFields::from_py(fields.as_any())? })
+        Ok(Self {
+            inner,
+            given: GivenFields::from_py(fields.as_any())?,
+        })
     }
 
     #[getter]
@@ -768,7 +843,13 @@ impl PyMemoryWriteResult {
         inner
             .validate()
             .map_err(|e| ve(cls.py(), "MemoryWriteResult", &e.0))?;
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
 
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
@@ -779,7 +860,12 @@ impl PyMemoryWriteResult {
     }
 }
 
-#[pyclass(frozen, subclass, name = "MemoryHit", module = "protocore.contracts.memory")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "MemoryHit",
+    module = "protocore.contracts.memory"
+)]
 #[derive(Clone)]
 struct PyMemoryHit {
     inner: MemoryHit,
@@ -801,7 +887,10 @@ impl PyMemoryHit {
         let score = extract_f64(&require_field(py, title, &fields, "score")?)?;
         let inner = MemoryHit { record, score };
         inner.validate().map_err(|e| ve(py, title, &e.0))?;
-        Ok(Self { inner, given: GivenFields::from_py(fields.as_any())? })
+        Ok(Self {
+            inner,
+            given: GivenFields::from_py(fields.as_any())?,
+        })
     }
 
     #[getter]
@@ -856,8 +945,16 @@ impl PyMemoryHit {
         }
         let inner: MemoryHit =
             load_value(py_to_value(&obj)?).map_err(|e| ve(cls.py(), "MemoryHit", &e))?;
-        inner.validate().map_err(|e| ve(cls.py(), "MemoryHit", &e.0))?;
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        inner
+            .validate()
+            .map_err(|e| ve(cls.py(), "MemoryHit", &e.0))?;
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
 
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
@@ -891,7 +988,10 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     }
     let decision_cls = m.getattr("MemoryWriteDecision")?;
     for inner in MemoryWriteDecision::ALL {
-        decision_cls.setattr(inner.as_str(), Py::new(py, PyMemoryWriteDecision { inner })?)?;
+        decision_cls.setattr(
+            inner.as_str(),
+            Py::new(py, PyMemoryWriteDecision { inner })?,
+        )?;
     }
 
     let mut recall = Vec::new();

@@ -17,7 +17,12 @@ use crate::compat::{json_to_py, register_submodule};
 use crate::contracts::runtime_constants::snapshot_from_py;
 
 /// One committed intent to run a mutating tool.
-#[pyclass(frozen, subclass, name = "IntentRecord", module = "protocore.runtime.intent")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "IntentRecord",
+    module = "protocore.runtime.intent"
+)]
 pub(crate) struct PyIntentRecord {
     inner: Mutex<IntentRecord>,
 }
@@ -180,8 +185,14 @@ fn commit_intent_py(
     rc: Bound<'_, PyAny>,
 ) -> PyResult<Option<Py<PyIntentRecord>>> {
     let snapshot = snapshot_from_py(&rc)?;
-    let operation_id = format!("op_{}", uuid::Uuid::new_v4().simple().to_string()[..12].to_string());
-    let reserved = format!("res_{}", uuid::Uuid::new_v4().simple().to_string()[..12].to_string());
+    let operation_id = format!(
+        "op_{}",
+        uuid::Uuid::new_v4().simple().to_string()[..12].to_string()
+    );
+    let reserved = format!(
+        "res_{}",
+        uuid::Uuid::new_v4().simple().to_string()[..12].to_string()
+    );
     match commit_intent(tool_name, tool_call_id, &operation_id, &reserved, &snapshot) {
         None => Ok(None),
         Some(record) => Ok(Some(PyIntentRecord::wrap(py, record)?)),
@@ -195,7 +206,11 @@ fn settle_intent_py(intent: Bound<'_, PyAny>, result: &str) -> PyResult<Py<PyAny
     let own = intent
         .cast::<PyIntentRecord>()
         .map_err(|_| PyValueError::new_err("expected an IntentRecord"))?;
-    own.get().inner.lock().expect("intent record").settle(result);
+    own.get()
+        .inner
+        .lock()
+        .expect("intent record")
+        .settle(result);
     Ok(intent.unbind())
 }
 

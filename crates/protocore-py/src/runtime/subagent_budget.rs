@@ -83,7 +83,10 @@ impl PySubagentTreeBudget {
         let driven_shared = shared.clone();
         let driven = async move {
             let awaitable = Python::attach(|py| {
-                semaphore.bind(py).call_method0("acquire").map(Bound::unbind)
+                semaphore
+                    .bind(py)
+                    .call_method0("acquire")
+                    .map(Bound::unbind)
             })?;
             await_py(&driven_shared, awaitable).await?;
             Python::attach(|py| Ok(py.None()))
@@ -113,7 +116,10 @@ impl PySubagentTreeBudget {
         let driven = async move {
             if let Some(semaphore) = semaphore {
                 let awaitable = Python::attach(|py| {
-                    semaphore.bind(py).call_method0("acquire").map(Bound::unbind)
+                    semaphore
+                        .bind(py)
+                        .call_method0("acquire")
+                        .map(Bound::unbind)
                 })?;
                 await_py(&driven_shared, awaitable).await?;
             }
@@ -201,7 +207,13 @@ impl PySubagentTreePermit {
         if !taken {
             return Self::done(py);
         }
-        let Some(semaphore) = slf.get().budget.bind(py).get().slot().map(|s| s.clone_ref(py))
+        let Some(semaphore) = slf
+            .get()
+            .budget
+            .bind(py)
+            .get()
+            .slot()
+            .map(|s| s.clone_ref(py))
         else {
             return Self::done(py);
         };
@@ -209,7 +221,10 @@ impl PySubagentTreePermit {
         let driven_shared = shared.clone();
         let driven = async move {
             let awaitable = Python::attach(|py| {
-                semaphore.bind(py).call_method0("acquire").map(Bound::unbind)
+                semaphore
+                    .bind(py)
+                    .call_method0("acquire")
+                    .map(Bound::unbind)
             })?;
             await_py(&driven_shared, awaitable).await?;
             Python::attach(|py| Ok(py.None()))
@@ -246,6 +261,9 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     m.add_class::<PySubagentTreeBudget>()?;
     m.add_class::<PySubagentTreePermit>()?;
-    m.add("_UNLIMITED_TREE_CAP", protocore::runtime::subagent_budget::UNLIMITED_TREE_CAP)?;
+    m.add(
+        "_UNLIMITED_TREE_CAP",
+        protocore::runtime::subagent_budget::UNLIMITED_TREE_CAP,
+    )?;
     Ok(())
 }

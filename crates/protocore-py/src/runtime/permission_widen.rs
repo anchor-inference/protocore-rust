@@ -21,7 +21,12 @@ fn frozen_instance_error(py: Python<'_>, name: &str) -> PyErr {
 }
 
 /// One stored approval: the shape it records, and the text that shape is about.
-#[pyclass(frozen, subclass, name = "CommandGrant", module = "protocore.runtime.permission_widen")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "CommandGrant",
+    module = "protocore.runtime.permission_widen"
+)]
 #[derive(Clone)]
 pub(crate) struct PyCommandGrant {
     inner: CommandGrant,
@@ -159,7 +164,9 @@ fn apply_widen_py(
         return Err(PyValueError::new_err("permission_widening_disabled"));
     }
     let Some(wanted) = GrantKind::parse(kind) else {
-        return Err(PyValueError::new_err(format!("unknown grant kind: '{kind}'")));
+        return Err(PyValueError::new_err(format!(
+            "unknown grant kind: '{kind}'"
+        )));
     };
     let out = PyList::empty(py);
     for existing in grants.try_iter()? {

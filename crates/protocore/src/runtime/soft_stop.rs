@@ -117,7 +117,11 @@ pub fn restricted_policy(
         visible: whitelist,
         blocked: policy.blocked.clone(),
         pinned: policy.pinned.intersection(allowed).cloned().collect(),
-        forced_pinned: policy.forced_pinned.intersection(allowed).cloned().collect(),
+        forced_pinned: policy
+            .forced_pinned
+            .intersection(allowed)
+            .cloned()
+            .collect(),
     }
 }
 

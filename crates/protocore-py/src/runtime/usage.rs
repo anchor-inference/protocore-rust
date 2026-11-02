@@ -12,7 +12,12 @@ use protocore::runtime::usage::TokenUsage;
 use crate::compat::register_submodule;
 
 /// The cumulative and this-turn usage breakdown one engine accumulates.
-#[pyclass(frozen, subclass, name = "TokenUsage", module = "protocore.runtime.usage")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "TokenUsage",
+    module = "protocore.runtime.usage"
+)]
 pub(crate) struct PyTokenUsage {
     inner: Mutex<TokenUsage>,
 }
@@ -109,7 +114,10 @@ impl PyTokenUsage {
     }
     #[setter]
     fn set_cache_creation_tokens(&self, value: i64) {
-        self.inner.lock().expect("token usage").cache_creation_tokens = value;
+        self.inner
+            .lock()
+            .expect("token usage")
+            .cache_creation_tokens = value;
     }
     #[getter]
     fn this_turn_input(&self) -> i64 {

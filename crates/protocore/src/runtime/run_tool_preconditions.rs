@@ -142,11 +142,7 @@ pub fn observe_tool_result(
 }
 
 /// Whether the current entry has burnt its whole attempt budget.
-pub fn is_exhausted(
-    entries: &[ToolPrecondition],
-    progress: &Progress,
-    max_attempts: i64,
-) -> bool {
+pub fn is_exhausted(entries: &[ToolPrecondition], progress: &Progress, max_attempts: i64) -> bool {
     if current_entry(entries, progress).is_none() {
         return false;
     }
@@ -194,7 +190,10 @@ mod tests {
         let entries = vec![entry("Search", 2)];
         let mut progress = Progress::default();
         observe_tool_result(&entries, &mut progress, "Search", "ok", false, 200);
-        assert_eq!(outstanding_tool(&entries, &progress).as_deref(), Some("Search"));
+        assert_eq!(
+            outstanding_tool(&entries, &progress).as_deref(),
+            Some("Search")
+        );
         observe_tool_result(&entries, &mut progress, "Search", "ok", false, 200);
         assert!(outstanding_tool(&entries, &progress).is_none());
     }
@@ -206,7 +205,10 @@ mod tests {
         observe_tool_result(&entries, &mut progress, "Search", "  boom  ", true, 200);
         assert_eq!(progress.calls, 0);
         assert_eq!(progress.last_error.as_deref(), Some("boom"));
-        assert_eq!(outstanding_tool(&entries, &progress).as_deref(), Some("Search"));
+        assert_eq!(
+            outstanding_tool(&entries, &progress).as_deref(),
+            Some("Search")
+        );
     }
 
     #[test]

@@ -7,8 +7,8 @@
 use indexmap::IndexMap;
 use std::collections::HashMap;
 
-use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -177,7 +177,9 @@ pub fn validate_workspace_path(path: &str) -> Result<(), WorkspaceError> {
 
 /// Decode a JSON-mode content payload: `base64:` prefix, bare UTF-8 string,
 /// integer byte array, or null.
-pub fn decode_workspace_content(value: &Value) -> Result<Option<Vec<u8>>, WorkspaceValidationError> {
+pub fn decode_workspace_content(
+    value: &Value,
+) -> Result<Option<Vec<u8>>, WorkspaceValidationError> {
     match value {
         Value::Null => Ok(None),
         Value::String(s) => Ok(Some(decode_content_str(s)?)),

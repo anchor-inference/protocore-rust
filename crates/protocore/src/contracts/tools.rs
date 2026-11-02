@@ -56,9 +56,6 @@ pub trait Tool: Send + Sync {
     fn evidence_producer(&self) -> Option<EvidenceProducerBinding> {
         None
     }
-    async fn invoke(
-        &self,
-        context: ToolContext,
-        arguments: Value,
-    ) -> Result<ToolResult, ToolError>;
+    async fn invoke(&self, context: ToolContext, arguments: Value)
+    -> Result<ToolResult, ToolError>;
 }

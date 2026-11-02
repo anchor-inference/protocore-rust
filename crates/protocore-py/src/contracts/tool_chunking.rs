@@ -6,8 +6,8 @@ use pyo3::prelude::*;
 use pyo3::types::{PyModule, PySet};
 
 use protocore::contracts::tool_chunking::{
-    is_chunkable_content_mutation, CHUNKABLE_CONTENT_FIELD,
-    CHUNKABLE_CONTENT_MUTATION_ALLOWLIST, CHUNKABLE_CONTENT_MUTATION_SCHEMA_KEY,
+    CHUNKABLE_CONTENT_FIELD, CHUNKABLE_CONTENT_MUTATION_ALLOWLIST,
+    CHUNKABLE_CONTENT_MUTATION_SCHEMA_KEY, is_chunkable_content_mutation,
 };
 
 #[pyfunction(name = "is_chunkable_content_mutation")]

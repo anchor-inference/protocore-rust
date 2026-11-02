@@ -43,12 +43,15 @@ impl TokenUsage {
         self.input_tokens = self.input_tokens.saturating_add(input_tokens);
         self.output_tokens = self.output_tokens.saturating_add(output_tokens);
         self.cache_read_tokens = self.cache_read_tokens.saturating_add(cache_read_tokens);
-        self.cache_creation_tokens = self.cache_creation_tokens.saturating_add(cache_creation_tokens);
+        self.cache_creation_tokens = self
+            .cache_creation_tokens
+            .saturating_add(cache_creation_tokens);
         self.this_turn_input = self.this_turn_input.saturating_add(input_tokens);
         self.this_turn_output = self.this_turn_output.saturating_add(output_tokens);
         self.this_turn_cache_read = self.this_turn_cache_read.saturating_add(cache_read_tokens);
-        self.this_turn_cache_creation =
-            self.this_turn_cache_creation.saturating_add(cache_creation_tokens);
+        self.this_turn_cache_creation = self
+            .this_turn_cache_creation
+            .saturating_add(cache_creation_tokens);
     }
 
     pub fn reset_turn(&mut self) {
@@ -87,7 +90,10 @@ impl TokenUsage {
         );
         out.insert("this_turn_input".to_string(), self.this_turn_input);
         out.insert("this_turn_output".to_string(), self.this_turn_output);
-        out.insert("this_turn_cache_read".to_string(), self.this_turn_cache_read);
+        out.insert(
+            "this_turn_cache_read".to_string(),
+            self.this_turn_cache_read,
+        );
         out.insert(
             "this_turn_cache_creation".to_string(),
             self.this_turn_cache_creation,
@@ -99,10 +105,7 @@ impl TokenUsage {
     pub fn from_value(data: &Value) -> Self {
         let read = |name: &str| -> i64 {
             data.get(name)
-                .and_then(|v| {
-                    v.as_i64()
-                        .or_else(|| v.as_f64().map(|f| f as i64))
-                })
+                .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)))
                 .unwrap_or(0)
         };
         Self {

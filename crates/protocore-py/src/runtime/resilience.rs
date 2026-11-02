@@ -101,7 +101,9 @@ fn coerce_positive_seconds(value: Bound<'_, PyAny>) -> Option<f64> {
 #[pyfunction]
 #[pyo3(name = "_any_marker")]
 fn any_marker_py(haystack: &str, markers: Vec<String>) -> bool {
-    markers.iter().any(|marker| haystack.contains(marker.as_str()))
+    markers
+        .iter()
+        .any(|marker| haystack.contains(marker.as_str()))
 }
 
 /// Collapse a host classifier's reason onto a neutral class.
@@ -171,10 +173,8 @@ fn classify(py: Python<'_>, exc: &Bound<'_, PyAny>) -> PyResult<ResilienceErrorC
     let transport = contracts.getattr("ToolTransportError")?;
     if exc.is_instance(&transport)? {
         // A bare transport error: what the message says, or structural.
-        return Ok(
-            resilience::classify_by_message(&message)
-                .unwrap_or(ResilienceErrorClass::DeterministicAbort),
-        );
+        return Ok(resilience::classify_by_message(&message)
+            .unwrap_or(ResilienceErrorClass::DeterministicAbort));
     }
 
     // The stdlib's own structural types. A dead connection needs rebuilding
@@ -313,9 +313,8 @@ impl PyPolicyParams {
     /// Each number goes through the interpreter's own rendering rather than
     /// this language's, so a whole number of seconds reads as one.
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
-        let seconds = |value: f64| -> PyResult<String> {
-            Ok(value.into_pyobject(py)?.repr()?.to_string())
-        };
+        let seconds =
+            |value: f64| -> PyResult<String> { Ok(value.into_pyobject(py)?.repr()?.to_string()) };
         Ok(format!(
             "_PolicyParams(enabled={}, backoff_base_seconds={}, backoff_max_seconds={}, deadline_reserve_seconds={})",
             if self.inner.enabled { "True" } else { "False" },
@@ -584,11 +583,7 @@ impl PyTokenBucketRetryBudget {
         }
         let lock = match lock {
             Some(held) if !held.bind(py).is_none() => held,
-            _ => py
-                .import("asyncio")?
-                .getattr("Lock")?
-                .call0()?
-                .unbind(),
+            _ => py.import("asyncio")?.getattr("Lock")?.call0()?.unbind(),
         };
         let buckets = match buckets {
             Some(held) if !held.bind(py).is_none() => held,
@@ -620,14 +615,18 @@ impl PyTokenBucketRetryBudget {
     fn consume_or_suppress(&self, py: Python<'_>, host_key: String) -> PyResult<Py<PyAny>> {
         let lock = self._lock.clone_ref(py);
         let buckets = self._buckets.clone_ref(py);
-        let (max_tokens, token_ratio, suppress) =
-            (self._max_tokens, self._token_ratio, self._suppress_below_ratio);
+        let (max_tokens, token_ratio, suppress) = (
+            self._max_tokens,
+            self._token_ratio,
+            self._suppress_below_ratio,
+        );
         let shared = shared();
         let driven_shared = shared.clone();
         let driven = async move {
             Self::hold(&driven_shared, &lock).await?;
             let out = Python::attach(|py| -> PyResult<Py<PyAny>> {
-                let bucket = bucket_for(py, &buckets, &host_key, max_tokens, token_ratio, suppress)?;
+                let bucket =
+                    bucket_for(py, &buckets, &host_key, max_tokens, token_ratio, suppress)?;
                 let bound = bucket.bind(py);
                 if bound.call_method0("should_suppress_retry")?.is_truthy()? {
                     return Ok(true.into_pyobject(py)?.to_owned().into_any().unbind());
@@ -649,14 +648,18 @@ impl PyTokenBucketRetryBudget {
     fn would_suppress(&self, py: Python<'_>, host_key: String) -> PyResult<Py<PyAny>> {
         let lock = self._lock.clone_ref(py);
         let buckets = self._buckets.clone_ref(py);
-        let (max_tokens, token_ratio, suppress) =
-            (self._max_tokens, self._token_ratio, self._suppress_below_ratio);
+        let (max_tokens, token_ratio, suppress) = (
+            self._max_tokens,
+            self._token_ratio,
+            self._suppress_below_ratio,
+        );
         let shared = shared();
         let driven_shared = shared.clone();
         let driven = async move {
             Self::hold(&driven_shared, &lock).await?;
             let out = Python::attach(|py| -> PyResult<Py<PyAny>> {
-                let bucket = bucket_for(py, &buckets, &host_key, max_tokens, token_ratio, suppress)?;
+                let bucket =
+                    bucket_for(py, &buckets, &host_key, max_tokens, token_ratio, suppress)?;
                 let verdict = bucket.bind(py).call_method0("should_suppress_retry")?;
                 Ok(verdict.unbind())
             });
@@ -716,17 +719,26 @@ fn bucket_for(
 }
 
 impl PyTokenBucketRetryBudget {
-    fn mutate(&self, py: Python<'_>, host_key: String, method: &'static str) -> PyResult<Py<PyAny>> {
+    fn mutate(
+        &self,
+        py: Python<'_>,
+        host_key: String,
+        method: &'static str,
+    ) -> PyResult<Py<PyAny>> {
         let lock = self._lock.clone_ref(py);
         let buckets = self._buckets.clone_ref(py);
-        let (max_tokens, token_ratio, suppress) =
-            (self._max_tokens, self._token_ratio, self._suppress_below_ratio);
+        let (max_tokens, token_ratio, suppress) = (
+            self._max_tokens,
+            self._token_ratio,
+            self._suppress_below_ratio,
+        );
         let shared = shared();
         let driven_shared = shared.clone();
         let driven = async move {
             Self::hold(&driven_shared, &lock).await?;
             let out = Python::attach(|py| -> PyResult<Py<PyAny>> {
-                let bucket = bucket_for(py, &buckets, &host_key, max_tokens, token_ratio, suppress)?;
+                let bucket =
+                    bucket_for(py, &buckets, &host_key, max_tokens, token_ratio, suppress)?;
                 bucket.bind(py).call_method0(method)?;
                 Ok(py.None())
             });
@@ -850,12 +862,7 @@ fn read_spec(spec: &Bound<'_, PyAny>) -> PyResult<SpecView> {
     })
 }
 
-fn budget_exhausted_error(
-    py: Python<'_>,
-    detail: &str,
-    view: &SpecView,
-    cause: PyErr,
-) -> PyErr {
+fn budget_exhausted_error(py: Python<'_>, detail: &str, view: &SpecView, cause: PyErr) -> PyErr {
     let built = || -> PyResult<PyErr> {
         let cls = py
             .import(CONTRACTS)?
@@ -863,7 +870,11 @@ fn budget_exhausted_error(
         let kwargs = PyDict::new(py);
         kwargs.set_item("host_key", &view.host_key)?;
         kwargs.set_item("method_class", &view.method_class)?;
-        let message = if detail.is_empty() { "finalize" } else { detail };
+        let message = if detail.is_empty() {
+            "finalize"
+        } else {
+            detail
+        };
         let raised = PyErr::from_value(cls.call((message,), Some(&kwargs))?);
         raised.set_cause(py, Some(cause));
         Ok(raised)
@@ -973,8 +984,7 @@ fn resilient_transport_call(
                 return Err(exc);
             }
 
-            let error_class =
-                Python::attach(|py| classify(py, &exc.value(py).clone().into_any()))?;
+            let error_class = Python::attach(|py| classify(py, &exc.value(py).clone().into_any()))?;
             let is_last_attempt = attempt >= max_attempts;
 
             // Consult the bucket only where a retry would otherwise be issued.
@@ -986,9 +996,7 @@ fn resilient_transport_call(
                 && view.idempotent
                 && RETRYABLE_ERROR_CLASSES.contains(&error_class);
             let mut budget_suppressed = false;
-            if budget_is_consultable
-                && let Some(budget) = &budget
-            {
+            if budget_is_consultable && let Some(budget) = &budget {
                 // A read-only probe. The token is debited only once the policy
                 // has returned a retry the loop is committed to issuing —
                 // charging before that spends a token on every finalize path.
@@ -1124,9 +1132,7 @@ ignoring (telemetry is best-effort)",
             // and only if a retry is actually issued. Charging before those
             // awaits leaks a token whenever a cancel lands in either of them:
             // the retry never fires and the host's budget is debited anyway.
-            if budget_is_consultable
-                && let Some(budget) = &budget
-            {
+            if budget_is_consultable && let Some(budget) = &budget {
                 let awaitable = Python::attach(|py| {
                     budget
                         .bind(py)
@@ -1167,7 +1173,10 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
         "_STALE_CONNECTION_MARKERS",
         PyTuple::new(m.py(), STALE_CONNECTION_MARKERS)?,
     )?;
-    m.add("_RATE_LIMIT_MARKERS", PyTuple::new(m.py(), RATE_LIMIT_MARKERS)?)?;
+    m.add(
+        "_RATE_LIMIT_MARKERS",
+        PyTuple::new(m.py(), RATE_LIMIT_MARKERS)?,
+    )?;
     m.add(
         "_MAX_HONOURED_RATE_LIMIT_RESET_SECONDS",
         MAX_HONOURED_RATE_LIMIT_RESET_SECONDS,

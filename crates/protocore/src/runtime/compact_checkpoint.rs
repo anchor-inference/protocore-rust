@@ -106,7 +106,10 @@ pub fn build_checkpoint(
 ///
 /// What is stored is untouched — this is a view, and the caller keeps the
 /// history it already had.
-pub fn apply_checkpoint(history: &[Message], checkpoint: Option<&CompactCheckpoint>) -> Vec<Message> {
+pub fn apply_checkpoint(
+    history: &[Message],
+    checkpoint: Option<&CompactCheckpoint>,
+) -> Vec<Message> {
     let Some(checkpoint) = checkpoint else {
         return history.to_vec();
     };
@@ -200,8 +203,8 @@ mod tests {
             message(MessageRole::Assistant, vec![]),
             message(MessageRole::User, vec![]),
         ];
-        let checkpoint = build_checkpoint(&history, 2, "stay on topic", "auto", true, &tracked())
-            .unwrap();
+        let checkpoint =
+            build_checkpoint(&history, 2, "stay on topic", "auto", true, &tracked()).unwrap();
         assert_eq!(checkpoint.retained_from_index, 2);
         assert!(checkpoint.summary.contains("focus: stay on topic"));
         assert_eq!(checkpoint.entry_id, "ckpt_5_2");

@@ -384,10 +384,7 @@ mod tests {
         assert_eq!(MemoryScope::Global.as_str(), "global");
         assert_eq!(MemoryScope::Global.attr_name(), "global_");
         assert_eq!(MemoryScope::from_wire("global"), Some(MemoryScope::Global));
-        assert_eq!(
-            MemoryScope::from_wire("global_"),
-            Some(MemoryScope::Global)
-        );
+        assert_eq!(MemoryScope::from_wire("global_"), Some(MemoryScope::Global));
         let json = serde_json::to_string(&MemoryScope::Global).unwrap();
         assert_eq!(json, "\"global\"");
         let back: MemoryScope = serde_json::from_str(&json).unwrap();

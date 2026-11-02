@@ -44,7 +44,11 @@ pub trait IToolRegistry: Send + Sync {
     fn unregister(&mut self, name: &str);
     fn get(&self, name: &str) -> Option<ToolDefinition>;
     fn list_all(&self) -> Vec<ToolDefinition>;
-    fn list_for_tenant(&self, tenant_id: &str, policy: &ToolVisibilityPolicy) -> Vec<ToolDefinition>;
+    fn list_for_tenant(
+        &self,
+        tenant_id: &str,
+        policy: &ToolVisibilityPolicy,
+    ) -> Vec<ToolDefinition>;
     fn filter_by_whitelist(&self, names: &[String]) -> Vec<ToolDefinition>;
     fn search(
         &self,

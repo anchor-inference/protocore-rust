@@ -6,13 +6,13 @@ use std::cell::Cell;
 use std::collections::HashMap;
 
 use chrono::{DateTime, Datelike, NaiveDateTime, TimeZone, Timelike, Utc};
-use pyo3::exceptions::PyValueError;
 use pyo3::PyClass;
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFloat, PyList, PyModule, PyTuple};
 use pythonize::{depythonize, pythonize};
-use serde::de::DeserializeOwned;
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use protocore::constants::MAX_DATA_NESTING_DEPTH;
@@ -264,7 +264,12 @@ pub fn register_submodule<'py>(
     Ok(m)
 }
 
-pub fn forbid_extra(py: Python<'_>, title: &str, kwargs: Option<&Bound<'_, PyDict>>, allowed: &[&str]) -> PyResult<()> {
+pub fn forbid_extra(
+    py: Python<'_>,
+    title: &str,
+    kwargs: Option<&Bound<'_, PyDict>>,
+    allowed: &[&str],
+) -> PyResult<()> {
     let Some(kwargs) = kwargs else {
         return Ok(());
     };
@@ -379,7 +384,11 @@ pub fn parse_datetime(s: &str) -> Result<DateTime<Utc>, String> {
     Err(format!("invalid datetime: {s}"))
 }
 
-pub fn extract_datetime(py: Python<'_>, title: &str, v: &Bound<'_, PyAny>) -> PyResult<DateTime<Utc>> {
+pub fn extract_datetime(
+    py: Python<'_>,
+    title: &str,
+    v: &Bound<'_, PyAny>,
+) -> PyResult<DateTime<Utc>> {
     if let Ok(s) = v.extract::<String>() {
         return parse_datetime(&s).map_err(|e| pydantic_validation_error(py, title, &e));
     }
@@ -439,7 +448,12 @@ pub fn frozen_error(py: Python<'_>, title: &str) -> PyErr {
     pydantic_validation_error(py, title, "Instance is frozen")
 }
 
-pub fn forbid_unknown_value_keys(py: Python<'_>, title: &str, value: &Value, allowed: &[&str]) -> PyResult<()> {
+pub fn forbid_unknown_value_keys(
+    py: Python<'_>,
+    title: &str,
+    value: &Value,
+    allowed: &[&str],
+) -> PyResult<()> {
     let Some(obj) = value.as_object() else {
         return Ok(());
     };
@@ -566,7 +580,8 @@ fn py_to_value_at(obj: &Bound<'_, PyAny>, path: &str, depth: usize) -> PyResult<
     }
     // A field declared as a set holds one, and a dump of it hands one back, so
     // the same value goes round again through a validator.
-    if obj.is_instance_of::<pyo3::types::PySet>() || obj.is_instance_of::<pyo3::types::PyFrozenSet>()
+    if obj.is_instance_of::<pyo3::types::PySet>()
+        || obj.is_instance_of::<pyo3::types::PyFrozenSet>()
     {
         let mut arr = Vec::new();
         for (i, item) in obj.try_iter()?.enumerate() {
@@ -671,7 +686,11 @@ pub fn facade_member(
     class_name: &str,
     member: &str,
 ) -> PyResult<Py<PyAny>> {
-    Ok(py.import(module)?.getattr(class_name)?.getattr(member)?.unbind())
+    Ok(py
+        .import(module)?
+        .getattr(class_name)?
+        .getattr(member)?
+        .unbind())
 }
 
 // ---- model_dump ---------------------------------------------------------
@@ -767,7 +786,9 @@ impl serde::Serializer for NodeSerializer {
         leaf(v)
     }
     fn serialize_i128(self, v: i128) -> Result<Node, NodeError> {
-        Ok(Node::Leaf(serde_json::to_value(v).map_err(|e| NodeError(e.to_string()))?))
+        Ok(Node::Leaf(
+            serde_json::to_value(v).map_err(|e| NodeError(e.to_string()))?,
+        ))
     }
     fn serialize_u8(self, v: u8) -> Result<Node, NodeError> {
         leaf(v)
@@ -782,7 +803,9 @@ impl serde::Serializer for NodeSerializer {
         leaf(v)
     }
     fn serialize_u128(self, v: u128) -> Result<Node, NodeError> {
-        Ok(Node::Leaf(serde_json::to_value(v).map_err(|e| NodeError(e.to_string()))?))
+        Ok(Node::Leaf(
+            serde_json::to_value(v).map_err(|e| NodeError(e.to_string()))?,
+        ))
     }
     fn serialize_f32(self, v: f32) -> Result<Node, NodeError> {
         self.serialize_f64(v as f64)
@@ -800,7 +823,9 @@ impl serde::Serializer for NodeSerializer {
         leaf(v)
     }
     fn serialize_bytes(self, v: &[u8]) -> Result<Node, NodeError> {
-        Ok(Node::Seq(v.iter().map(|b| Node::Leaf((*b).into())).collect()))
+        Ok(Node::Seq(
+            v.iter().map(|b| Node::Leaf((*b).into())).collect(),
+        ))
     }
     fn serialize_none(self) -> Result<Node, NodeError> {
         Ok(Node::Leaf(Value::Null))
@@ -836,7 +861,10 @@ impl serde::Serializer for NodeSerializer {
         variant: &'static str,
         v: &T,
     ) -> Result<Node, NodeError> {
-        Ok(Node::Map(vec![(variant.to_string(), v.serialize(NodeSerializer)?)]))
+        Ok(Node::Map(vec![(
+            variant.to_string(),
+            v.serialize(NodeSerializer)?,
+        )]))
     }
     fn serialize_seq(self, len: Option<usize>) -> Result<SeqBuilder, NodeError> {
         Ok(SeqBuilder(Vec::with_capacity(len.unwrap_or(0))))
@@ -1423,7 +1451,10 @@ fn shape_of_py(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
     if let Ok(dict) = obj.cast::<PyDict>() {
         let mut map = serde_json::Map::new();
         for (key, value) in dict.iter() {
-            map.insert(key.str()?.to_string_lossy().into_owned(), shape_of_py(&value)?);
+            map.insert(
+                key.str()?.to_string_lossy().into_owned(),
+                shape_of_py(&value)?,
+            );
         }
         return Ok(Value::Object(map));
     }
@@ -1467,7 +1498,9 @@ macro_rules! supplied_scalar {
     };
 }
 
-supplied_scalar!(String, bool, i8, i16, i32, i64, u8, u16, u32, u64, usize, f32, f64);
+supplied_scalar!(
+    String, bool, i8, i16, i32, i64, u8, u16, u32, u64, usize, f32, f64
+);
 
 impl<T: Supplied> Supplied for Option<T> {
     fn supplied(&self) -> PyResult<Option<Value>> {
@@ -1716,9 +1749,7 @@ impl<T: Serialize + DeserializeOwned> DefaultProbe<T> {
                 took_all = false;
             }
         }
-        if took_all
-            && let Some(read) = self.read_back(&candidate)
-        {
+        if took_all && let Some(read) = self.read_back(&candidate) {
             for name in names {
                 out.insert(name.clone(), field_at(&read, path, name).cloned());
             }
@@ -1834,10 +1865,7 @@ fn build_plan<T: Serialize + DeserializeOwned>(
                 return Ok(plan);
             };
             let is_model = model.is_some();
-            if is_model
-                && ctx.opts.exclude_unset
-                && matches!(given, Some(Value::Null))
-            {
+            if is_model && ctx.opts.exclude_unset && matches!(given, Some(Value::Null)) {
                 return Err(unrecorded_error());
             }
             let names: Vec<String> = entries.iter().map(|(key, _)| key.clone()).collect();
@@ -1968,10 +1996,12 @@ fn apply_plan_value(value: Value, plan: &DumpPlan) -> Value {
                 .into_iter()
                 .enumerate()
                 .filter(|(index, _)| !plan.drop_indices.contains(index))
-                .map(|(index, item)| match plan.indices.iter().find(|(i, _)| *i == index) {
-                    Some((_, sub)) => apply_plan_value(item, sub),
-                    None => item,
-                })
+                .map(
+                    |(index, item)| match plan.indices.iter().find(|(i, _)| *i == index) {
+                        Some((_, sub)) => apply_plan_value(item, sub),
+                        None => item,
+                    },
+                )
                 .collect(),
         ),
         other => other,
@@ -2287,7 +2317,11 @@ fn as_a_serialisation_failure(
     let raised = raised.value(py);
     let stated = format!(
         "Error calling function `{named}`: {}: {raised}",
-        raised.get_type().name().map(|n| n.to_string()).unwrap_or_default()
+        raised
+            .get_type()
+            .name()
+            .map(|n| n.to_string())
+            .unwrap_or_default()
     );
     let stated = match json {
         true => format!("Error serializing to JSON: PydanticSerializationError: {stated}"),
@@ -2350,7 +2384,10 @@ fn asks_what_for(serializer: &Bound<'_, PyAny>, wrap: bool) -> PyResult<bool> {
     for (index, entry) in parameters.try_iter()?.enumerate() {
         let entry = entry?;
         let kind = entry.getattr("kind")?;
-        if !positional.iter().any(|known| kind.eq(known).unwrap_or(false)) {
+        if !positional
+            .iter()
+            .any(|known| kind.eq(known).unwrap_or(false))
+        {
             continue;
         }
         if index == 0 || entry.getattr("default")?.is(&empty) {
@@ -2458,7 +2495,11 @@ fn dump_plan<T: Serialize + DeserializeOwned>(
         )?),
         false => None,
     };
-    let ctx = PlanContext { opts, probe, respelled };
+    let ctx = PlanContext {
+        opts,
+        probe,
+        respelled,
+    };
     let node = dump_node(inner)?;
     let mut path = Vec::new();
     build_plan(

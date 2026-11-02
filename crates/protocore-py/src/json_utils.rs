@@ -10,11 +10,10 @@ use serde_json::Value;
 
 use protocore::constants::MAX_DATA_NESTING_DEPTH;
 use protocore::json_utils::{
-    is_strict_json_text, json_diff, parse_complete_json,
-    parse_complete_json_any, strip_thinking, structured_json_candidates, structured_json_strings,
     JSONNestingDepthExceeded as NativeDepth, OutputParserException as NativeParse,
     PartialJSONParser as NativePartial, RobustStreamingJSONParser as NativeRobust,
-    StreamingJSONParser as NativeStreaming,
+    StreamingJSONParser as NativeStreaming, is_strict_json_text, json_diff, parse_complete_json,
+    parse_complete_json_any, strip_thinking, structured_json_candidates, structured_json_strings,
 };
 
 pyo3::create_exception!(
@@ -171,9 +170,7 @@ impl PyPartialJSONParser {
     }
 
     fn repair(&self, text: &str) -> PyResult<String> {
-        self.inner
-            .repair(text)
-            .map_err(|e| parse_err(e))
+        self.inner.repair(text).map_err(|e| parse_err(e))
     }
 
     /// Strip what a cut-off generation leaves behind in a repaired candidate.
@@ -187,7 +184,11 @@ impl PyPartialJSONParser {
     }
 }
 
-#[pyclass(subclass, name = "StreamingJSONParser", module = "protocore.json_utils")]
+#[pyclass(
+    subclass,
+    name = "StreamingJSONParser",
+    module = "protocore.json_utils"
+)]
 struct PyStreamingJSONParser {
     inner: NativeStreaming,
 }
@@ -339,7 +340,11 @@ fn fingerprint_of(py: Python<'_>, partial: &Value) -> PyResult<String> {
         .extract()
 }
 
-#[pyclass(subclass, name = "RobustStreamingJSONParser", module = "protocore.json_utils")]
+#[pyclass(
+    subclass,
+    name = "RobustStreamingJSONParser",
+    module = "protocore.json_utils"
+)]
 struct PyRobustStreamingJSONParser {
     /// The accumulator this wraps, as the parser object the reference holds.
     ///
@@ -479,11 +484,7 @@ struct PyJsonOutputParser {
 impl PyJsonOutputParser {
     #[new]
     #[pyo3(signature = (pydantic_object=None, max_depth=MAX_DATA_NESTING_DEPTH))]
-    fn new(
-        py: Python<'_>,
-        pydantic_object: Option<Py<PyAny>>,
-        max_depth: usize,
-    ) -> PyResult<Self> {
+    fn new(py: Python<'_>, pydantic_object: Option<Py<PyAny>>, max_depth: usize) -> PyResult<Self> {
         Ok(Self {
             pydantic_object,
             max_depth,
@@ -570,7 +571,13 @@ impl PyJsonOutputParser {
         }
         let text = py_coerce_generation_text(seq[0].bind(py))?;
         if partial {
-            return match self.partial.borrow(py).inner.try_parse_with_flag(&text).map_err(depth_err)? {
+            return match self
+                .partial
+                .borrow(py)
+                .inner
+                .try_parse_with_flag(&text)
+                .map_err(depth_err)?
+            {
                 (None, _) => Ok(py.None()),
                 (Some(value), _) => self.validate(py, value),
             };
@@ -624,9 +631,7 @@ impl PyJsonOutputParser {
         }
         let data = match final_value {
             Some(v) => v,
-            None => parser
-                .finalize(&raw)
-                .map_err(|e| parse_err(e))?,
+            None => parser.finalize(&raw).map_err(|e| parse_err(e))?,
         };
         self.validate(py, data)
     }
@@ -716,12 +721,18 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_parse_any, &m)?)?;
     m.add_function(wrap_pyfunction!(py_extract_json_slice, &m)?)?;
     m.add_function(wrap_pyfunction!(py_escape_json_pointer_token, &m)?)?;
-    m.add("THINK_TAG_PATTERN", protocore::json_utils::THINK_TAG_PATTERN)?;
+    m.add(
+        "THINK_TAG_PATTERN",
+        protocore::json_utils::THINK_TAG_PATTERN,
+    )?;
     m.add(
         "THINK_TAG_UNCLOSED_PATTERN",
         protocore::json_utils::THINK_TAG_UNCLOSED_PATTERN,
     )?;
-    m.add("JSON_FENCE_PATTERN", protocore::json_utils::JSON_FENCE_PATTERN)?;
+    m.add(
+        "JSON_FENCE_PATTERN",
+        protocore::json_utils::JSON_FENCE_PATTERN,
+    )?;
     m.add_class::<PyPartialJSONParser>()?;
     m.add_class::<PyStreamingJSONParser>()?;
     m.add_class::<PyRobustStreamingJSONParser>()?;

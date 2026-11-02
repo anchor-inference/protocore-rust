@@ -25,7 +25,9 @@ fn warn(py: Python<'_>, message: &str) -> PyResult<()> {
     Ok(())
 }
 
-fn rc_of(engine: &Bound<'_, PyAny>) -> PyResult<protocore::contracts::runtime_constants::RuntimeConstants> {
+fn rc_of(
+    engine: &Bound<'_, PyAny>,
+) -> PyResult<protocore::contracts::runtime_constants::RuntimeConstants> {
     snapshot_from_py(&engine.getattr("config")?.getattr("rc")?)
 }
 
@@ -144,14 +146,8 @@ fn observe_tool_result_py(
     let name: String = tool_call.getattr("name")?.extract()?;
     let args = call_arguments(&tool_call)?;
     let mut state = read_state(&engine)?;
-    let added = lfc::observe_tool_result(
-        &mut state,
-        &name,
-        &args,
-        content,
-        is_error,
-        keep_truncated,
-    );
+    let added =
+        lfc::observe_tool_result(&mut state, &name, &args, content, is_error, keep_truncated);
     write_state(&engine, &state)?;
     if added {
         engine.setattr(TURN_ADDED_BYTES_ATTR, true)?;
@@ -162,10 +158,7 @@ fn observe_tool_result_py(
 /// Mark the active file's tail mid-content and record the truncation latch.
 #[pyfunction]
 #[pyo3(name = "note_truncated_mutation")]
-fn note_truncated_mutation_py(
-    engine: Bound<'_, PyAny>,
-    path: Option<String>,
-) -> PyResult<()> {
+fn note_truncated_mutation_py(engine: Bound<'_, PyAny>, path: Option<String>) -> PyResult<()> {
     if !is_enabled_py(engine.clone())? {
         return Ok(());
     }
@@ -178,10 +171,7 @@ fn note_truncated_mutation_py(
 #[pyfunction]
 #[pyo3(name = "register_turn_byte_production")]
 #[pyo3(signature = (engine, *, added_bytes))]
-fn register_turn_byte_production_py(
-    engine: Bound<'_, PyAny>,
-    added_bytes: bool,
-) -> PyResult<()> {
+fn register_turn_byte_production_py(engine: Bound<'_, PyAny>, added_bytes: bool) -> PyResult<()> {
     if !is_enabled_py(engine.clone())? {
         return Ok(());
     }
@@ -223,7 +213,10 @@ fn active_file_bytes_py(engine: Bound<'_, PyAny>) -> PyResult<i64> {
 #[pyfunction]
 #[pyo3(name = "finalize_permitted")]
 fn finalize_permitted_py(engine: Bound<'_, PyAny>) -> PyResult<bool> {
-    Ok(lfc::finalize_permitted(&read_state(&engine)?, &rc_of(&engine)?))
+    Ok(lfc::finalize_permitted(
+        &read_state(&engine)?,
+        &rc_of(&engine)?,
+    ))
 }
 
 /// Whether the file is both at its floor and not on a truncated tail.
@@ -283,7 +276,10 @@ fn terminal_seal_required_py(engine: Bound<'_, PyAny>) -> PyResult<bool> {
 #[pyfunction]
 #[pyo3(name = "commit_forced_append")]
 fn commit_forced_append_py(engine: Bound<'_, PyAny>) -> PyResult<()> {
-    let charged: i64 = engine.getattr("_longfile_forced_appends")?.extract::<i64>()? + 1;
+    let charged: i64 = engine
+        .getattr("_longfile_forced_appends")?
+        .extract::<i64>()?
+        + 1;
     engine.setattr("_longfile_forced_appends", charged)?;
     engine.setattr("_turns_since_last_byte_adding_mutation", 0_i64)
 }
@@ -292,7 +288,10 @@ fn commit_forced_append_py(engine: Bound<'_, PyAny>) -> PyResult<()> {
 #[pyfunction]
 #[pyo3(name = "commit_forced_finalize")]
 fn commit_forced_finalize_py(engine: Bound<'_, PyAny>) -> PyResult<()> {
-    let charged: i64 = engine.getattr("_longfile_forced_finalizes")?.extract::<i64>()? + 1;
+    let charged: i64 = engine
+        .getattr("_longfile_forced_finalizes")?
+        .extract::<i64>()?
+        + 1;
     engine.setattr("_longfile_forced_finalizes", charged)
 }
 
@@ -393,7 +392,11 @@ fn history_calls(engine: &Bound<'_, PyAny>) -> PyResult<Vec<(String, IndexMap<St
 #[pyo3(name = "_active_file_tail")]
 fn active_file_tail_py(engine: Bound<'_, PyAny>, chars: i64) -> PyResult<String> {
     let state = read_state(&engine)?;
-    Ok(lfc::active_file_tail(&state, chars, &history_calls(&engine)?))
+    Ok(lfc::active_file_tail(
+        &state,
+        chars,
+        &history_calls(&engine)?,
+    ))
 }
 
 #[pyfunction]
@@ -402,10 +405,16 @@ fn build_continue_message_py(engine: Bound<'_, PyAny>) -> PyResult<String> {
     let py = engine.py();
     let state = read_state(&engine)?;
     let rc = rc_of(&engine)?;
-    let tail = lfc::active_file_tail(&state, rc.longfile_tail_anchor_chars, &history_calls(&engine)?);
+    let tail = lfc::active_file_tail(
+        &state,
+        rc.longfile_tail_anchor_chars,
+        &history_calls(&engine)?,
+    );
     let fields = lfc::continue_message_fields(&state, &rc, &tail);
-    let (english, unknown_en) = lfc::render_continue_message(&rc.longfile_continue_message_en, &fields);
-    let (russian, unknown_ru) = lfc::render_continue_message(&rc.longfile_continue_message_ru, &fields);
+    let (english, unknown_en) =
+        lfc::render_continue_message(&rc.longfile_continue_message_en, &fields);
+    let (russian, unknown_ru) =
+        lfc::render_continue_message(&rc.longfile_continue_message_ru, &fields);
     let mut reported: Vec<String> = Vec::new();
     for name in unknown_en.into_iter().chain(unknown_ru) {
         if reported.iter().any(|seen| seen == &name) {
@@ -485,7 +494,12 @@ fn resolve_file_lines_py(
     let arguments = tool_call.getattr("arguments")?;
     let stated: indexmap::IndexMap<String, serde_json::Value> =
         crate::compat::load_value(crate::compat::py_to_value(&arguments)?).unwrap_or_default();
-    Ok(lfc::resolve_file_lines(&name, &stated, reported_lines, fallback))
+    Ok(lfc::resolve_file_lines(
+        &name,
+        &stated,
+        reported_lines,
+        fallback,
+    ))
 }
 
 /// The smallest a file may be before a forced seal is permitted.
@@ -509,7 +523,10 @@ fn below_expected_floor_py(engine: Bound<'_, PyAny>) -> PyResult<bool> {
 #[pyfunction]
 #[pyo3(name = "_plateau_reached")]
 fn plateau_reached_py(engine: Bound<'_, PyAny>) -> PyResult<bool> {
-    Ok(lfc::plateau_reached(&read_state(&engine)?, &rc_of(&engine)?))
+    Ok(lfc::plateau_reached(
+        &read_state(&engine)?,
+        &rc_of(&engine)?,
+    ))
 }
 
 /// Whether the run has stalled on a file it tried to produce large.

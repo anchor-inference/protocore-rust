@@ -20,7 +20,12 @@ fn deny_reason_py(
     rc: Bound<'_, PyAny>,
 ) -> PyResult<Option<String>> {
     let snapshot = snapshot_from_py(&rc)?;
-    Ok(policy::deny_reason(path, workspace_root, user_id, &snapshot))
+    Ok(policy::deny_reason(
+        path,
+        workspace_root,
+        user_id,
+        &snapshot,
+    ))
 }
 
 /// Filesystem-looking tokens in a Bash command. URLs are skipped.
@@ -46,7 +51,11 @@ fn globs_py(rc: &Bound<'_, PyAny>) -> PyResult<Vec<String>> {
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m = register_submodule(parent, "path_policy", "protocore._native.runtime.path_policy")?;
+    let m = register_submodule(
+        parent,
+        "path_policy",
+        "protocore._native.runtime.path_policy",
+    )?;
     m.add_function(wrap_pyfunction!(deny_reason_py, &m)?)?;
     m.add_function(wrap_pyfunction!(paths_in_command_py, &m)?)?;
     m.add_function(wrap_pyfunction!(foreign_user_path_py, &m)?)?;

@@ -141,11 +141,8 @@ mod tests {
             Some("root".into()),
         );
         assert!(refused.unwrap_err().contains("expected run_id"));
-        let refused = CandidateDeliveryGate::new(
-            Some(VerificationDelivery::Gated),
-            Some("run".into()),
-            None,
-        );
+        let refused =
+            CandidateDeliveryGate::new(Some(VerificationDelivery::Gated), Some("run".into()), None);
         assert!(refused.unwrap_err().contains("expected root_run_id"));
     }
 
@@ -160,7 +157,11 @@ mod tests {
         for kind in HELD_CANDIDATE_EVENT_TYPES {
             assert!(!gate.permits(&TurnEvent::new(kind, "run", Map::new())));
         }
-        assert!(!gate.permits(&TurnEvent::new(EventType::CandidateReleased, "run", Map::new())));
+        assert!(!gate.permits(&TurnEvent::new(
+            EventType::CandidateReleased,
+            "run",
+            Map::new()
+        )));
         assert!(gate.permits(&TurnEvent::new(EventType::ToolResult, "run", Map::new())));
         assert!(gate.permits(&TurnEvent::new(EventType::MessageStop, "run", Map::new())));
     }

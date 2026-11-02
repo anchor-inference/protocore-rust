@@ -177,22 +177,22 @@ static WHITESPACE_RE: LazyLock<Regex> =
 /// command text on every retry against a dead sandbox and the streak would
 /// never build if each variation hashed differently.
 pub const SANDBOX_DOWN_PATTERN: &str = concat!(
-        r"\b(",
-        r"SandboxUnreachable",
-        r"|supervisor\s+(?:/\w+\s+)?returned\s+5\d\d",
-        r"|supervisor\s+(?:/\w+\s+)?unexpected\s+\d{3}",
-        r"|supervisor\s+(?:/\w+\s+)?timed\s+out",
-        r"|supervisor\s+(?:at\s+\S+\s+)?unreachable",
-        r"|supervisor\s+auth\s+failed",
-        r"|supervisor\s+rejected",
-        r"|supervisor\s+5\d\d",
-        r"|sandbox\s+(?:provision|readiness|registration|cache\s+update|dispatch)\s+failed",
-        r"|tenant\s+namespace\s+provision\s+failed",
-        r"|sandbox\s+session\s+not\s+active",
-        r"|exec\s+failed:\s*(?:connection\s+refused|pod\s+not\s+ready)",
-        r"|capacity\s+exhausted",
-        r"|sandbox\s+(?:temporarily\s+)?unavailable",
-        r")\b",
+    r"\b(",
+    r"SandboxUnreachable",
+    r"|supervisor\s+(?:/\w+\s+)?returned\s+5\d\d",
+    r"|supervisor\s+(?:/\w+\s+)?unexpected\s+\d{3}",
+    r"|supervisor\s+(?:/\w+\s+)?timed\s+out",
+    r"|supervisor\s+(?:at\s+\S+\s+)?unreachable",
+    r"|supervisor\s+auth\s+failed",
+    r"|supervisor\s+rejected",
+    r"|supervisor\s+5\d\d",
+    r"|sandbox\s+(?:provision|readiness|registration|cache\s+update|dispatch)\s+failed",
+    r"|tenant\s+namespace\s+provision\s+failed",
+    r"|sandbox\s+session\s+not\s+active",
+    r"|exec\s+failed:\s*(?:connection\s+refused|pod\s+not\s+ready)",
+    r"|capacity\s+exhausted",
+    r"|sandbox\s+(?:temporarily\s+)?unavailable",
+    r")\b",
 );
 
 static SANDBOX_DOWN_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -202,7 +202,8 @@ static SANDBOX_DOWN_RE: LazyLock<Regex> = LazyLock::new(|| {
 pub const BASH_CMD_MISSING_PATTERN: &str = r"command not found";
 
 static BASH_CMD_MISSING_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!("(?i){BASH_CMD_MISSING_PATTERN}")).expect("missing-command pattern compiles")
+    Regex::new(&format!("(?i){BASH_CMD_MISSING_PATTERN}"))
+        .expect("missing-command pattern compiles")
 });
 
 /// The shape-error family, by the name the validator reports it under.
@@ -320,7 +321,9 @@ pub fn coerce_non_negative_int(value: &Value) -> Option<i64> {
     match value {
         Value::Bool(_) => None,
         Value::Number(number) => {
-            let coerced = number.as_i64().or_else(|| number.as_f64().map(|f| f as i64))?;
+            let coerced = number
+                .as_i64()
+                .or_else(|| number.as_f64().map(|f| f as i64))?;
             if coerced < 0 { None } else { Some(coerced) }
         }
         Value::String(text) => {
@@ -385,7 +388,10 @@ pub fn normalize_error_text(message: &str) -> String {
     let normalized = HEX_TOKEN_RE.replace_all(&normalized, "<hex>");
     let normalized = TIMEOUT_DURATION_RE.replace_all(&normalized, "timed out after <n>s");
     let normalized = NUMBER_RE.replace_all(&normalized, "<n>");
-    WHITESPACE_RE.replace_all(&normalized, " ").trim().to_string()
+    WHITESPACE_RE
+        .replace_all(&normalized, " ")
+        .trim()
+        .to_string()
 }
 
 /// The signature one error contributes to a streak.
@@ -774,7 +780,10 @@ mod tests {
             value = Value::Array(vec![value]);
         }
         assert!(nesting_exceeds(&value, MAX_DATA_NESTING_DEPTH));
-        assert!(!nesting_exceeds(&serde_json::json!({"a": [1, 2]}), MAX_DATA_NESTING_DEPTH));
+        assert!(!nesting_exceeds(
+            &serde_json::json!({"a": [1, 2]}),
+            MAX_DATA_NESTING_DEPTH
+        ));
     }
 
     #[test]
@@ -837,11 +846,19 @@ mod tests {
     #[test]
     fn a_missing_command_collapses_only_for_the_shell() {
         assert_eq!(
-            error_signature(DispatchErrorKind::Execution, "sh: qq: command not found", Some("Bash")),
+            error_signature(
+                DispatchErrorKind::Execution,
+                "sh: qq: command not found",
+                Some("Bash")
+            ),
             "Bash:BASH_CMD_MISSING"
         );
         assert_ne!(
-            error_signature(DispatchErrorKind::Execution, "sh: qq: command not found", Some("Read")),
+            error_signature(
+                DispatchErrorKind::Execution,
+                "sh: qq: command not found",
+                Some("Read")
+            ),
             "Read:BASH_CMD_MISSING"
         );
     }
@@ -882,8 +899,12 @@ mod tests {
 
     #[test]
     fn a_schema_error_is_recognised_in_either_wording() {
-        assert!(is_string_type_error("invalid arguments: [{'type': 'string_type'}]"));
-        assert!(is_string_type_error("[{'type': 'missing', 'loc': ('content',)}]"));
+        assert!(is_string_type_error(
+            "invalid arguments: [{'type': 'string_type'}]"
+        ));
+        assert!(is_string_type_error(
+            "[{'type': 'missing', 'loc': ('content',)}]"
+        ));
         assert!(!is_string_type_error("[{'type': 'int_parsing'}]"));
         assert!(!is_string_type_error(""));
     }
@@ -932,7 +953,10 @@ mod tests {
         }
         let last = last.expect("four attempts");
         assert_eq!(last.kind, DispatchErrorKind::ConsecutiveErrorCap);
-        assert!(last.message.starts_with("This tool+error combination repeated 4 consecutive"));
+        assert!(
+            last.message
+                .starts_with("This tool+error combination repeated 4 consecutive")
+        );
         assert!(last.message.ends_with("disk is full"));
         assert!(last.capped);
     }
@@ -999,7 +1023,10 @@ mod tests {
         }
         let last = last.expect("three attempts");
         assert_eq!(last.kind, DispatchErrorKind::ConsecutiveErrorCap);
-        assert!(last.message.starts_with("TERMINAL: 'Write' rejected 3 consecutive"));
+        assert!(
+            last.message
+                .starts_with("TERMINAL: 'Write' rejected 3 consecutive")
+        );
         assert!(last.message.contains("Original error:"));
     }
 

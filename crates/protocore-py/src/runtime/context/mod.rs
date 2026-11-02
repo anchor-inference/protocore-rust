@@ -13,11 +13,8 @@ use pyo3::prelude::*;
 use pyo3::types::PyModule;
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m = crate::compat::register_submodule(
-        parent,
-        "context",
-        "protocore._native.runtime.context",
-    )?;
+    let m =
+        crate::compat::register_submodule(parent, "context", "protocore._native.runtime.context")?;
     budgets::register(&m)?;
     compaction::register(&m)?;
     manager::register(&m)?;

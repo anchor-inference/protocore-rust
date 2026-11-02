@@ -59,7 +59,11 @@ macro_rules! table_access {
 
             /// Remove one entry; reports whether there was one.
             pub fn $drop(&self, key: &(String, String)) -> bool {
-                self.$field.lock().expect($guard).shift_remove(key).is_some()
+                self.$field
+                    .lock()
+                    .expect($guard)
+                    .shift_remove(key)
+                    .is_some()
             }
         }
     };
@@ -74,7 +78,11 @@ impl serde_json::ser::Formatter for DefaultSeparators {
     where
         W: ?Sized + io::Write,
     {
-        if first { Ok(()) } else { writer.write_all(b", ") }
+        if first {
+            Ok(())
+        } else {
+            writer.write_all(b", ")
+        }
     }
 
     fn begin_object_value<W>(&mut self, writer: &mut W) -> io::Result<()>
@@ -88,7 +96,11 @@ impl serde_json::ser::Formatter for DefaultSeparators {
     where
         W: ?Sized + io::Write,
     {
-        if first { Ok(()) } else { writer.write_all(b", ") }
+        if first {
+            Ok(())
+        } else {
+            writer.write_all(b", ")
+        }
     }
 }
 
@@ -470,7 +482,11 @@ impl InMemoryBlobStore {
     }
 
     /// Read a blob back in chunks, the way a real store streams it.
-    pub fn get_chunks(&self, tenant_id: &str, r#ref: &str) -> Result<Vec<Vec<u8>>, BlobNotFoundError> {
+    pub fn get_chunks(
+        &self,
+        tenant_id: &str,
+        r#ref: &str,
+    ) -> Result<Vec<Vec<u8>>, BlobNotFoundError> {
         let content = self.get_bytes(tenant_id, r#ref)?;
         Ok(content
             .chunks(BLOB_STREAM_CHUNK_SIZE)
@@ -664,7 +680,9 @@ mod tests {
         block_on(index.index(doc("d3", "other", "the deploy runbook"))).expect("index");
         let hits = block_on(index.search("deploy", "t", None, 10)).expect("search");
         assert_eq!(
-            hits.iter().map(|h| h.doc_id.as_str()).collect::<Vec<&str>>(),
+            hits.iter()
+                .map(|h| h.doc_id.as_str())
+                .collect::<Vec<&str>>(),
             vec!["d1"]
         );
         let all = block_on(index.search("", "t", None, 1)).expect("search");
@@ -696,7 +714,12 @@ mod tests {
         .expect("create");
         assert!(block_on(store.list("t")).expect("list").is_empty());
         let names = vec!["Deploy".to_string()];
-        assert_eq!(block_on(store.list_subset("t", &names)).expect("subset").len(), 1);
+        assert_eq!(
+            block_on(store.list_subset("t", &names))
+                .expect("subset")
+                .len(),
+            1
+        );
         assert!(
             block_on(store.list_enabled_subset("t", &names))
                 .expect("subset")
@@ -736,14 +759,23 @@ mod tests {
             None
         );
         store.put_file("t", "s1", "other.md", b"more".to_vec());
-        assert_eq!(block_on(store.list_files("t", "s1")).expect("files").len(), 1);
-        assert!(block_on(store.update("t", "missing", SkillUpsertInput {
-            name: "x".into(),
-            description: "y".into(),
-            body_md: "z".into(),
-            enabled: true,
-        }))
-        .is_err());
+        assert_eq!(
+            block_on(store.list_files("t", "s1")).expect("files").len(),
+            1
+        );
+        assert!(
+            block_on(store.update(
+                "t",
+                "missing",
+                SkillUpsertInput {
+                    name: "x".into(),
+                    description: "y".into(),
+                    body_md: "z".into(),
+                    enabled: true,
+                }
+            ))
+            .is_err()
+        );
     }
 
     #[test]
@@ -761,7 +793,10 @@ mod tests {
             tool_call_soft_caps: Default::default(),
             skill_whitelist: Vec::new(),
         });
-        assert_eq!(block_on(dispatch.list_subagents("t")).expect("list").len(), 1);
+        assert_eq!(
+            block_on(dispatch.list_subagents("t")).expect("list").len(),
+            1
+        );
         assert!(block_on(dispatch.get("t", "missing")).is_err());
         dispatch.queue_result(SubagentResult {
             subagent_id: "worker".into(),
@@ -777,7 +812,9 @@ mod tests {
             task_prompt: "go".into(),
         };
         assert_eq!(
-            block_on(dispatch.dispatch(task.clone())).expect("dispatch").output,
+            block_on(dispatch.dispatch(task.clone()))
+                .expect("dispatch")
+                .output,
             "done"
         );
         assert_eq!(
@@ -809,7 +846,9 @@ mod tests {
         .expect("create");
         block_on(store.append_message("s1", "t", message)).expect("append");
         assert_eq!(
-            block_on(store.list_messages("s1", "t", None, 200)).expect("list").len(),
+            block_on(store.list_messages("s1", "t", None, 200))
+                .expect("list")
+                .len(),
             1
         );
         assert!(block_on(store.get("s1", "other")).is_err());
@@ -897,7 +936,11 @@ mod tests {
         };
         block_on(storage.write("s1", "t", vec![todo])).expect("write");
         assert_eq!(block_on(storage.read("s1", "t")).expect("read").len(), 1);
-        assert!(block_on(storage.read("s1", "other")).expect("read").is_empty());
+        assert!(
+            block_on(storage.read("s1", "other"))
+                .expect("read")
+                .is_empty()
+        );
     }
 
     #[test]
@@ -913,7 +956,9 @@ mod tests {
         assert!(block_on(store.exists("t", &md.blob_ref)).expect("exists"));
         assert!(block_on(store.get("other", &md.blob_ref)).is_err());
         assert_eq!(
-            block_on(store.list_prefix("t", "t/", 10)).expect("list").len(),
+            block_on(store.list_prefix("t", "t/", 10))
+                .expect("list")
+                .len(),
             1
         );
         assert!(block_on(store.delete("t", &md.blob_ref)).expect("delete"));
@@ -1127,10 +1172,10 @@ impl ISkillStore for InMemorySkillStore {
         manifest: SkillManifest,
         body: String,
     ) -> Result<(), SkillStoreError> {
-        self.store
-            .lock()
-            .expect("skill store")
-            .insert((tenant_id.to_string(), manifest.id.clone()), (manifest, body));
+        self.store.lock().expect("skill store").insert(
+            (tenant_id.to_string(), manifest.id.clone()),
+            (manifest, body),
+        );
         Ok(())
     }
 
@@ -1327,7 +1372,10 @@ impl InMemoryAgentDispatch {
 
 #[async_trait::async_trait]
 impl IAgentDispatch for InMemoryAgentDispatch {
-    async fn list_subagents(&self, tenant_id: &str) -> Result<Vec<SubagentDef>, AgentDispatchError> {
+    async fn list_subagents(
+        &self,
+        tenant_id: &str,
+    ) -> Result<Vec<SubagentDef>, AgentDispatchError> {
         Ok(self
             .defs
             .lock()
@@ -1413,7 +1461,12 @@ impl ISessionStore for InMemorySessionStore {
         message: Message,
     ) -> Result<(), SessionStoreError> {
         let key = (tenant_id.to_string(), session_id.to_string());
-        if !self.sessions.lock().expect("session store").contains_key(&key) {
+        if !self
+            .sessions
+            .lock()
+            .expect("session store")
+            .contains_key(&key)
+        {
             return Err(SessionStoreError::Message(session_id.to_string()));
         }
         self.messages
@@ -1433,7 +1486,12 @@ impl ISessionStore for InMemorySessionStore {
         limit: i64,
     ) -> Result<Vec<Message>, SessionStoreError> {
         let key = (tenant_id.to_string(), session_id.to_string());
-        if !self.sessions.lock().expect("session store").contains_key(&key) {
+        if !self
+            .sessions
+            .lock()
+            .expect("session store")
+            .contains_key(&key)
+        {
             return Err(SessionStoreError::Message(session_id.to_string()));
         }
         let held = self.messages.lock().expect("session store");
@@ -1665,48 +1723,98 @@ impl ITodoStorage for InMemoryTodoStorage {
 }
 
 table_access!(
-    InMemoryBlobStore, store, (Vec<u8>, BlobMetadata),
-    store_entries, store_put, store_drop, "blob store"
+    InMemoryBlobStore,
+    store,
+    (Vec<u8>, BlobMetadata),
+    store_entries,
+    store_put,
+    store_drop,
+    "blob store"
 );
 table_access!(
-    InMemorySearchIndex, docs, IndexDoc,
-    docs_entries, docs_put, docs_drop, "search index"
+    InMemorySearchIndex,
+    docs,
+    IndexDoc,
+    docs_entries,
+    docs_put,
+    docs_drop,
+    "search index"
 );
 table_access!(
-    InMemorySkillStore, store, (SkillManifest, String),
-    store_entries, store_put, store_drop, "skill store"
+    InMemorySkillStore,
+    store,
+    (SkillManifest, String),
+    store_entries,
+    store_put,
+    store_drop,
+    "skill store"
 );
 table_access!(
     InMemorySkillStore, files, IndexMap<String, Vec<u8>>,
     files_entries, files_put, files_drop, "skill files"
 );
 table_access!(
-    InMemorySkillStore, enabled, bool,
-    enabled_entries, enabled_put, enabled_drop, "skill enabled flags"
+    InMemorySkillStore,
+    enabled,
+    bool,
+    enabled_entries,
+    enabled_put,
+    enabled_drop,
+    "skill enabled flags"
 );
 table_access!(
-    InMemoryAgentDispatch, defs, SubagentDef,
-    defs_entries, defs_put, defs_drop, "agent dispatch"
+    InMemoryAgentDispatch,
+    defs,
+    SubagentDef,
+    defs_entries,
+    defs_put,
+    defs_drop,
+    "agent dispatch"
 );
 table_access!(
-    InMemorySessionStore, sessions, Session,
-    sessions_entries, sessions_put, sessions_drop, "session store"
+    InMemorySessionStore,
+    sessions,
+    Session,
+    sessions_entries,
+    sessions_put,
+    sessions_drop,
+    "session store"
 );
 table_access!(
-    InMemorySessionStore, messages, Vec<Message>,
-    messages_entries, messages_put, messages_drop, "session messages"
+    InMemorySessionStore,
+    messages,
+    Vec<Message>,
+    messages_entries,
+    messages_put,
+    messages_drop,
+    "session messages"
 );
 table_access!(
-    InMemoryRunStore, runs, Run,
-    runs_entries, runs_put, runs_drop, "run store"
+    InMemoryRunStore,
+    runs,
+    Run,
+    runs_entries,
+    runs_put,
+    runs_drop,
+    "run store"
 );
 table_access!(
-    InMemoryEventStream, streams, Vec<Event>,
-    streams_entries, streams_put, streams_drop, "event streams"
+    InMemoryEventStream,
+    streams,
+    Vec<Event>,
+    streams_entries,
+    streams_put,
+    streams_drop,
+    "event streams"
 );
 table_access!(
-    InMemoryTodoStorage, store, Vec<Todo>,
-    store_entries, store_put, store_drop, "todo storage"
+    InMemoryTodoStorage,
+    store,
+    Vec<Todo>,
+    store_entries,
+    store_put,
+    store_drop,
+    "todo storage"
 );
 
 impl InMemoryAgentDispatch {
@@ -1724,7 +1832,13 @@ impl InMemoryAgentDispatch {
 impl InMemoryLLMProvider {
     /// The responses still queued, in the order they will be handed out.
     pub fn queued_responses(&self) -> Vec<LLMResponse> {
-        self.state.lock().expect("provider state").queue.iter().cloned().collect()
+        self.state
+            .lock()
+            .expect("provider state")
+            .queue
+            .iter()
+            .cloned()
+            .collect()
     }
 
     /// Replace the queue with the responses given.

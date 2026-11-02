@@ -217,7 +217,9 @@ pub fn clip_output(raw: &str, rc: &RuntimeConstants) -> String {
     } else {
         // A negative bound counts from the front instead, dropping that many
         // leading bytes.
-        usize::try_from(limit.unsigned_abs()).unwrap_or(usize::MAX).min(encoded.len())
+        usize::try_from(limit.unsigned_abs())
+            .unwrap_or(usize::MAX)
+            .min(encoded.len())
     };
     String::from_utf8_lossy(&encoded[start..]).into_owned()
 }

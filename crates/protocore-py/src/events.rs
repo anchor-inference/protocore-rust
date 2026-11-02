@@ -8,7 +8,6 @@ use pyo3::exceptions::{PyBaseException, PyException, PyStopIteration, PyTypeErro
 use pyo3::prelude::*;
 use pyo3::types::{PyModule, PyTuple};
 
-
 /// Read an event name off whatever the caller passed; the facade's members
 /// are strings, so anything that reads as one is accepted.
 fn event_name(obj: &Bound<'_, PyAny>) -> PyResult<String> {
@@ -39,7 +38,10 @@ fn isolate(py: Python<'_>, name: &str, handler: Option<&Py<PyAny>>, err: PyErr) 
             None => "<unknown>".to_string(),
             Some(handler) => {
                 let bound = handler.bind(py);
-                match bound.getattr("__qualname__").and_then(|q| q.extract::<String>()) {
+                match bound
+                    .getattr("__qualname__")
+                    .and_then(|q| q.extract::<String>())
+                {
                     Ok(qualname) => qualname,
                     Err(_) => bound.repr()?.to_string(),
                 }
@@ -155,12 +157,10 @@ impl EventFanout {
         if let Some(current) = state.current.as_ref().map(|c| c.clone_ref(py)) {
             let outcome = match &resume {
                 Resume::Send(value) => current.call_method1(py, "send", (value.clone_ref(py),)),
-                Resume::Throw(args) => {
-                    current
-                        .bind(py)
-                        .call_method("throw", args.bind(py).clone(), None)
-                        .map(Bound::unbind)
-                }
+                Resume::Throw(args) => current
+                    .bind(py)
+                    .call_method("throw", args.bind(py).clone(), None)
+                    .map(Bound::unbind),
             };
             match outcome {
                 Ok(yielded) => return Ok(Some(yielded)),
@@ -322,10 +322,7 @@ impl PyEventBus {
         let collections = py.import("collections")?;
         let list = py.get_type::<pyo3::types::PyList>();
         Ok(Self {
-            subs: collections
-                .getattr("defaultdict")?
-                .call1((list,))?
-                .unbind(),
+            subs: collections.getattr("defaultdict")?.call1((list,))?.unbind(),
             lock: py.import("asyncio")?.call_method0("Lock")?.unbind(),
         })
     }
@@ -345,7 +342,12 @@ impl PyEventBus {
     }
 
     /// Register a handler. Synchronous, so it is safe before the loop starts.
-    fn subscribe(&self, py: Python<'_>, name: Bound<'_, PyAny>, handler: Py<PyAny>) -> PyResult<()> {
+    fn subscribe(
+        &self,
+        py: Python<'_>,
+        name: Bound<'_, PyAny>,
+        handler: Py<PyAny>,
+    ) -> PyResult<()> {
         self.subs
             .bind(py)
             .get_item(&name)?

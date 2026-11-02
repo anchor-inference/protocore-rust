@@ -18,10 +18,7 @@ use protocore::contracts::attempt_ledger::{AttemptLedger, DeliverableDeclaration
 use protocore::contracts::types::{
     AgentEnvelope, BlobMetadata, BlockVisibility, CompactionSourceRef, ContentBlockKind,
     EnvelopeKind, Event, ExecutionReport, HookEvent, ImageRefBlock, LLMCallRecord, Message,
-    MessageRole, Run, RunState, RunStatus, Session, SkillManifest, StopReason, SubagentDef,
-    SubagentResult, SubagentTask, TextBlock, ThinkingBlock, Todo, TodoStatus, ToolCall,
-    ToolCallRecord, ToolPrecondition, ToolResult, ToolResultBlock, ToolUseBlock,
-    TypeValidationError, PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY,
+    MessageRole, PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY, Run, RunState, RunStatus,
     SYNTHETIC_RECOVERY_CIRCUIT_BREAKER, SYNTHETIC_RECOVERY_GUARANTEED_TERMINAL,
     SYNTHETIC_RECOVERY_LONGFILE_CONTINUE, SYNTHETIC_RECOVERY_LONGFILE_SALVAGE,
     SYNTHETIC_RECOVERY_LONGFILE_TERMINAL_SEAL, SYNTHETIC_RECOVERY_MAX_OUTPUT_CONTINUE,
@@ -29,7 +26,10 @@ use protocore::contracts::types::{
     SYNTHETIC_RECOVERY_PRE_TERMINAL_SELF_VERIFY, SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR,
     SYNTHETIC_RECOVERY_SANDBOX_DOWN_NUDGE, SYNTHETIC_RECOVERY_TERMINAL_REPAIR,
     SYNTHETIC_RECOVERY_TERMINAL_TOOL_NUDGE, SYNTHETIC_RECOVERY_THINKING_CONTINUE,
-    SYNTHETIC_RECOVERY_TRUNCATION_CONTINUE,
+    SYNTHETIC_RECOVERY_TRUNCATION_CONTINUE, Session, SkillManifest, StopReason, SubagentDef,
+    SubagentResult, SubagentTask, TextBlock, ThinkingBlock, Todo, TodoStatus, ToolCall,
+    ToolCallRecord, ToolPrecondition, ToolResult, ToolResultBlock, ToolUseBlock,
+    TypeValidationError,
 };
 
 use crate::compat::{
@@ -45,7 +45,12 @@ fn ve_msg(py: Python<'_>, title: &str, msg: &str) -> PyErr {
     pydantic_validation_error(py, title, msg)
 }
 
-#[pyclass(frozen, subclass, name = "TextBlock", module = "protocore.contracts.types")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "TextBlock",
+    module = "protocore.contracts.types"
+)]
 #[derive(Clone)]
 struct PyTextBlock {
     inner: TextBlock,
@@ -79,7 +84,9 @@ impl PyTextBlock {
             Some(v) => extract_visibility(&v)?,
         };
         Ok(Self {
-            inner: TextBlock::new(text, vis), given})
+            inner: TextBlock::new(text, vis),
+            given,
+        })
     }
 
     #[getter]
@@ -135,18 +142,26 @@ impl PyTextBlock {
         }
         let value = json_from_py(&obj)?;
         let inner: TextBlock = load_value(value).map_err(|e| ve_msg(cls.py(), "TextBlock", &e))?;
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let inner: TextBlock = load_json(text).map_err(|e| ve_msg(cls.py(), "TextBlock", &e))?;
-        let given = GivenFields::from_value(
-            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
-        );
+        let given =
+            GivenFields::from_value(&serde_json::from_str(text).unwrap_or(serde_json::Value::Null));
         Ok(Py::new(cls.py(), Self { inner, given })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
-        Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
+        Ok(other
+            .cast::<Self>()
+            .map(|o| self.inner == o.get().inner)
+            .unwrap_or(false))
     }
 
     /// Leave ``visibility`` out of the dump when it is the default.
@@ -367,8 +382,7 @@ fn extract_datetime(v: &Bound<'_, PyAny>) -> PyResult<DateTime<Utc>> {
                     .map(|n| n.and_utc())
             })
             .or_else(|_| {
-                chrono::NaiveDateTime::parse_from_str(&s, "%Y-%m-%dT%H:%M:%S")
-                    .map(|n| n.and_utc())
+                chrono::NaiveDateTime::parse_from_str(&s, "%Y-%m-%dT%H:%M:%S").map(|n| n.and_utc())
             })
             .map_err(|e| ve_msg(v.py(), "datetime", &e.to_string()));
     }
@@ -412,7 +426,12 @@ fn dump_mode<T: serde::Serialize>(
     json_to_py(py, &dump_value(inner)?)
 }
 
-#[pyclass(frozen, subclass, name = "ThinkingBlock", module = "protocore.contracts.types")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "ThinkingBlock",
+    module = "protocore.contracts.types"
+)]
 #[derive(Clone)]
 struct PyThinkingBlock {
     inner: ThinkingBlock,
@@ -429,20 +448,17 @@ impl PyThinkingBlock {
         kind: Option<Bound<'_, PyAny>>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
-        let given = crate::compat::given_fields(
-            &[
-                ("text", &text),
-                ("kind", &kind),
-            ],
-            kwargs,
-        )?;
+        let given = crate::compat::given_fields(&[("text", &text), ("kind", &kind)], kwargs)?;
 
         forbid_extra(py, "ThinkingBlock", kwargs, &["text", "kind"])?;
         let _ = kind;
         Ok(Self {
             inner: ThinkingBlock {
                 kind: ContentBlockKind::Thinking,
-                text}, given})
+                text,
+            },
+            given,
+        })
     }
     #[getter]
     fn text(&self) -> String {
@@ -492,23 +508,36 @@ impl PyThinkingBlock {
         }
         let inner: ThinkingBlock =
             load_value(json_from_py(&obj)?).map_err(|e| ve_msg(cls.py(), "ThinkingBlock", &e))?;
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let inner: ThinkingBlock =
             load_json(text).map_err(|e| ve_msg(cls.py(), "ThinkingBlock", &e))?;
-        let given = GivenFields::from_value(
-            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
-        );
+        let given =
+            GivenFields::from_value(&serde_json::from_str(text).unwrap_or(serde_json::Value::Null));
         Ok(Py::new(cls.py(), Self { inner, given })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
-        Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
+        Ok(other
+            .cast::<Self>()
+            .map(|o| self.inner == o.get().inner)
+            .unwrap_or(false))
     }
 }
 
-#[pyclass(frozen, subclass, name = "ToolUseBlock", module = "protocore.contracts.types")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "ToolUseBlock",
+    module = "protocore.contracts.types"
+)]
 #[derive(Clone)]
 struct PyToolUseBlock {
     inner: ToolUseBlock,
@@ -611,7 +640,13 @@ impl PyToolUseBlock {
                 &format!("tool-call arguments exceed {MAX_TOOL_CALL_ARGUMENT_BYTES} bytes"),
             ));
         }
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
@@ -620,11 +655,19 @@ impl PyToolUseBlock {
         Self::model_validate(cls, document.into_bound(py))
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
-        Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
+        Ok(other
+            .cast::<Self>()
+            .map(|o| self.inner == o.get().inner)
+            .unwrap_or(false))
     }
 }
 
-#[pyclass(frozen, subclass, name = "ToolResultBlock", module = "protocore.contracts.types")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "ToolResultBlock",
+    module = "protocore.contracts.types"
+)]
 #[derive(Clone)]
 struct PyToolResultBlock {
     inner: ToolResultBlock,
@@ -749,14 +792,28 @@ impl PyToolResultBlock {
         crate::compat::reject_non_finite_in(cls.py(), "ToolResultBlock", "metadata", &obj)?;
         let inner: ToolResultBlock =
             load_value(json_from_py(&obj)?).map_err(|e| ve_msg(cls.py(), "ToolResultBlock", &e))?;
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
-        Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
+        Ok(other
+            .cast::<Self>()
+            .map(|o| self.inner == o.get().inner)
+            .unwrap_or(false))
     }
 }
 
-#[pyclass(frozen, subclass, name = "ImageRefBlock", module = "protocore.contracts.types")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "ImageRefBlock",
+    module = "protocore.contracts.types"
+)]
 #[derive(Clone)]
 struct PyImageRefBlock {
     inner: ImageRefBlock,
@@ -783,13 +840,21 @@ impl PyImageRefBlock {
             kwargs,
         )?;
 
-        forbid_extra(py, "ImageRefBlock", kwargs, &["blob_ref", "mime_type", "kind"])?;
+        forbid_extra(
+            py,
+            "ImageRefBlock",
+            kwargs,
+            &["blob_ref", "mime_type", "kind"],
+        )?;
         let _ = kind;
         Ok(Self {
             inner: ImageRefBlock {
                 kind: ContentBlockKind::ImageRef,
                 blob_ref,
-                mime_type: mime_type.unwrap_or_else(|| "image/png".into())}, given})
+                mime_type: mime_type.unwrap_or_else(|| "image/png".into()),
+            },
+            given,
+        })
     }
     #[getter]
     fn kind(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
@@ -843,19 +908,27 @@ impl PyImageRefBlock {
         }
         let inner: ImageRefBlock =
             load_value(json_from_py(&obj)?).map_err(|e| ve_msg(cls.py(), "ImageRefBlock", &e))?;
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let inner: ImageRefBlock =
             load_json(text).map_err(|e| ve_msg(cls.py(), "ImageRefBlock", &e))?;
-        let given = GivenFields::from_value(
-            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
-        );
+        let given =
+            GivenFields::from_value(&serde_json::from_str(text).unwrap_or(serde_json::Value::Null));
         Ok(Py::new(cls.py(), Self { inner, given })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
-        Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
+        Ok(other
+            .cast::<Self>()
+            .map(|o| self.inner == o.get().inner)
+            .unwrap_or(false))
     }
 }
 
@@ -872,7 +945,9 @@ fn extract_role(v: &Bound<'_, PyAny>) -> PyResult<MessageRole> {
     })
 }
 
-pub(crate) fn block_from_py(obj: &Bound<'_, PyAny>) -> PyResult<protocore::contracts::types::ContentBlock> {
+pub(crate) fn block_from_py(
+    obj: &Bound<'_, PyAny>,
+) -> PyResult<protocore::contracts::types::ContentBlock> {
     use protocore::contracts::types::ContentBlock;
     if let Ok(b) = obj.cast::<PyTextBlock>() {
         return Ok(ContentBlock::Text {
@@ -910,7 +985,10 @@ pub(crate) fn block_from_py(obj: &Bound<'_, PyAny>) -> PyResult<protocore::contr
     load_value(value).map_err(|e| ve_msg(obj.py(), "ContentBlock", &e))
 }
 
-pub(crate) fn block_to_py(py: Python<'_>, block: &protocore::contracts::types::ContentBlock) -> PyResult<Py<PyAny>> {
+pub(crate) fn block_to_py(
+    py: Python<'_>,
+    block: &protocore::contracts::types::ContentBlock,
+) -> PyResult<Py<PyAny>> {
     use protocore::contracts::types::ContentBlock;
     match block {
         ContentBlock::Text { text, visibility } => Ok(Py::new(
@@ -968,7 +1046,10 @@ pub(crate) fn block_to_py(py: Python<'_>, block: &protocore::contracts::types::C
             },
         )?
         .into_any()),
-        ContentBlock::ImageRef { blob_ref, mime_type } => Ok(Py::new(
+        ContentBlock::ImageRef {
+            blob_ref,
+            mime_type,
+        } => Ok(Py::new(
             py,
             PyImageRefBlock {
                 inner: ImageRefBlock {
@@ -983,7 +1064,12 @@ pub(crate) fn block_to_py(py: Python<'_>, block: &protocore::contracts::types::C
     }
 }
 
-#[pyclass(frozen, subclass, name = "Message", module = "protocore.contracts.types")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "Message",
+    module = "protocore.contracts.types"
+)]
 struct PyMessage {
     inner: Message,
     given: GivenFields,
@@ -1000,7 +1086,9 @@ impl Clone for PyMessage {
     fn clone(&self) -> Self {
         Python::attach(|py| Self {
             inner: self.inner.clone(),
-            metadata: self.metadata.clone_ref(py), given: self.given.clone()})
+            metadata: self.metadata.clone_ref(py),
+            given: self.given.clone(),
+        })
     }
 }
 
@@ -1083,7 +1171,9 @@ impl PyMessage {
         let held = json_to_py(py, &dump_value(&inner.metadata)?)?;
         Ok(Self {
             metadata: held.bind(py).cast::<PyDict>()?.clone().unbind(),
-            inner, given})
+            inner,
+            given,
+        })
     }
 
     #[getter]
@@ -1162,9 +1252,7 @@ impl PyMessage {
             crate::compat::written_in_python(&slf),
             args,
             kwargs,
-            || {
-                dump_value(&subject)
-            },
+            || dump_value(&subject),
         )?;
         crate::compat::respelled_document(py, slf, dumped)
     }
@@ -1191,9 +1279,8 @@ impl PyMessage {
         }
         let inner = Message::model_validate_json(text).map_err(|e| ve(cls.py(), "Message", e))?;
         let mut holder = message_holder(cls.py(), inner)?;
-        holder.given = GivenFields::from_value(
-            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
-        );
+        holder.given =
+            GivenFields::from_value(&serde_json::from_str(text).unwrap_or(serde_json::Value::Null));
         Ok(Py::new(cls.py(), holder)?)
     }
     fn __eq__(&self, py: Python<'_>, other: Bound<'_, PyAny>) -> PyResult<bool> {
@@ -1274,17 +1361,25 @@ impl PyMessage {
 /// hand a call arguments holding an object that is not serialisable at all. The
 /// dispatcher is the place that refuses one, and it can only refuse what
 /// reached it intact.
-#[pyclass(frozen, subclass, name = "ToolCall", module = "protocore.contracts.types")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "ToolCall",
+    module = "protocore.contracts.types"
+)]
 struct PyToolCall {
     inner: ToolCall,
     given: GivenFields,
-    arguments: Py<PyDict>}
+    arguments: Py<PyDict>,
+}
 
 impl Clone for PyToolCall {
     fn clone(&self) -> Self {
         Python::attach(|py| Self {
             inner: self.inner.clone(),
-            arguments: self.arguments.clone_ref(py), given: self.given.clone()})
+            arguments: self.arguments.clone_ref(py),
+            given: self.given.clone(),
+        })
     }
 }
 
@@ -1300,11 +1395,13 @@ impl PyToolCall {
     /// rest of the fields, so a dump measured against the rest alone would read
     /// an empty mapping and call a full one a field at its default.
     fn subject(&self, py: Python<'_>) -> ToolCall {
-        match self.dumped(py).and_then(|value| {
-            load_value(value).map_err(|e| ve_msg(py, "ToolCall", &e))
-        }) {
+        match self
+            .dumped(py)
+            .and_then(|value| load_value(value).map_err(|e| ve_msg(py, "ToolCall", &e)))
+        {
             Ok(subject) => subject,
-            Err(_) => self.inner.clone()}
+            Err(_) => self.inner.clone(),
+        }
     }
 
     fn dumped(&self, py: Python<'_>) -> PyResult<Value> {
@@ -1369,8 +1466,11 @@ impl PyToolCall {
                 name,
                 arguments: Default::default(),
                 truncated_by_output_cap,
-                args_partial_truncated},
-            arguments: bag.unbind(), given})
+                args_partial_truncated,
+            },
+            arguments: bag.unbind(),
+            given,
+        })
     }
     #[getter]
     fn name(&self) -> String {
@@ -1406,9 +1506,7 @@ impl PyToolCall {
             crate::compat::written_in_python(&slf),
             args,
             kwargs,
-            || {
-                slf.dumped(py)
-            },
+            || slf.dumped(py),
         )?;
         crate::compat::respelled_document(py, slf, dumped)
     }
@@ -1460,13 +1558,15 @@ impl PyToolCall {
                 }
                 scalars.set_item(key, value)?;
             }
-            let inner: ToolCall =
-                load_value(json_from_py(scalars.as_any())?).map_err(|e| ve_msg(py, "ToolCall", &e))?;
+            let inner: ToolCall = load_value(json_from_py(scalars.as_any())?)
+                .map_err(|e| ve_msg(py, "ToolCall", &e))?;
             return Py::new(
                 py,
                 Self {
                     inner,
-                    arguments: bag.unbind(), given: GivenFields::from_py(&obj)?},
+                    arguments: bag.unbind(),
+                    given: GivenFields::from_py(&obj)?,
+                },
             );
         }
         let inner: ToolCall =
@@ -1503,8 +1603,7 @@ impl PyToolCall {
                 map.insert(name, json_from_py(&value)?);
             }
         }
-        let mut inner: ToolCall =
-            load_value(payload).map_err(|e| ve_msg(py, "ToolCall", &e))?;
+        let mut inner: ToolCall = load_value(payload).map_err(|e| ve_msg(py, "ToolCall", &e))?;
         let arguments = match supplied {
             Some(mapping) => mapping,
             None => {
@@ -1513,7 +1612,14 @@ impl PyToolCall {
             }
         };
         inner.arguments = Default::default();
-        Py::new(py, Self { inner, arguments, given: self.given.with(update)? })
+        Py::new(
+            py,
+            Self {
+                inner,
+                arguments,
+                given: self.given.with(update)?,
+            },
+        )
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
@@ -1528,9 +1634,7 @@ impl PyToolCall {
         if self.inner != other.get().inner {
             return Ok(false);
         }
-        self.arguments
-            .bind(py)
-            .eq(other.get().arguments.bind(py))
+        self.arguments.bind(py).eq(other.get().arguments.bind(py))
     }
 }
 
@@ -1541,7 +1645,14 @@ impl PyToolCall {
         let arguments = arguments.bind(py).cast::<PyDict>()?.clone().unbind();
         let mut inner = inner;
         inner.arguments = Default::default();
-        Py::new(py, Self { inner, arguments, given: GivenFields::unrecorded() })
+        Py::new(
+            py,
+            Self {
+                inner,
+                arguments,
+                given: GivenFields::unrecorded(),
+            },
+        )
     }
 }
 
@@ -1579,7 +1690,12 @@ fn extract_evidence_records(
     Ok((records, dumped))
 }
 
-#[pyclass(frozen, subclass, name = "ToolResult", module = "protocore.contracts.types")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "ToolResult",
+    module = "protocore.contracts.types"
+)]
 struct PyToolResult {
     inner: ToolResult,
     given: GivenFields,
@@ -1630,8 +1746,11 @@ impl PyToolResult {
                 content,
                 is_error,
                 metadata,
-                evidence_records: dumped},
-            records, given: GivenFields::unrecorded()})
+                evidence_records: dumped,
+            },
+            records,
+            given: GivenFields::unrecorded(),
+        })
     }
 
     /// Rebuild from a decoded result. JSON carries no typed record, so a blob
@@ -1646,7 +1765,9 @@ impl PyToolResult {
         }
         Ok(Self {
             inner,
-            records: Vec::new(), given: GivenFields::unrecorded()})
+            records: Vec::new(),
+            given: GivenFields::unrecorded(),
+        })
     }
 }
 
@@ -1686,7 +1807,14 @@ impl PyToolResult {
                 "evidence_records",
             ],
         )?;
-        let mut built = Self::build(py, tool_call_id, content, is_error, metadata, evidence_records)?;
+        let mut built = Self::build(
+            py,
+            tool_call_id,
+            content,
+            is_error,
+            metadata,
+            evidence_records,
+        )?;
         built.given = given;
         Ok(built)
     }
@@ -1818,21 +1946,29 @@ impl PyToolResult {
                 map.insert(name, json_from_py(&value)?);
             }
         }
-        let inner: ToolResult =
-            load_value(payload).map_err(|e| ve_msg(py, "ToolResult", &e))?;
-        Py::new(py, Self { inner, records, given: self.given.with(update)? })
+        let inner: ToolResult = load_value(payload).map_err(|e| ve_msg(py, "ToolResult", &e))?;
+        Py::new(
+            py,
+            Self {
+                inner,
+                records,
+                given: self.given.with(update)?,
+            },
+        )
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let inner: ToolResult = load_json(text).map_err(|e| ve_msg(cls.py(), "ToolResult", &e))?;
         let mut built = Self::from_inner(cls.py(), inner)?;
-        built.given = GivenFields::from_value(
-            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
-        );
+        built.given =
+            GivenFields::from_value(&serde_json::from_str(text).unwrap_or(serde_json::Value::Null));
         Ok(Py::new(cls.py(), built)?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
-        Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
+        Ok(other
+            .cast::<Self>()
+            .map(|o| self.inner == o.get().inner)
+            .unwrap_or(false))
     }
 }
 
@@ -1877,7 +2013,12 @@ impl PyEvent {
             kwargs,
         )?;
 
-        forbid_extra(py, "Event", kwargs, &["run_id", "name", "payload", "id", "created_at"])?;
+        forbid_extra(
+            py,
+            "Event",
+            kwargs,
+            &["run_id", "name", "payload", "id", "created_at"],
+        )?;
         let payload = match payload {
             Some(p) => {
                 crate::compat::reject_non_finite(py, "Event", "payload", &p)?;
@@ -1966,14 +2107,19 @@ impl PyEvent {
         crate::compat::reject_non_finite_in(cls.py(), "Event", "payload", &obj)?;
         let inner: Event =
             load_value(json_from_py(&obj)?).map_err(|e| ve_msg(cls.py(), "Event", &e))?;
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let inner: Event = load_json(text).map_err(|e| ve_msg(cls.py(), "Event", &e))?;
-        let given = GivenFields::from_value(
-            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
-        );
+        let given =
+            GivenFields::from_value(&serde_json::from_str(text).unwrap_or(serde_json::Value::Null));
         Ok(Py::new(cls.py(), Self { inner, given })?)
     }
 }
@@ -1987,7 +2133,12 @@ fn extract_envelope_kind(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<E
     EnvelopeKind::parse(&name).map_err(|e| ve(py, "AgentEnvelope", e))
 }
 
-#[pyclass(frozen, subclass, name = "AgentEnvelope", module = "protocore.contracts.types")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "AgentEnvelope",
+    module = "protocore.contracts.types"
+)]
 #[derive(Clone)]
 pub(crate) struct PyAgentEnvelope {
     pub(crate) inner: AgentEnvelope,
@@ -2007,13 +2158,22 @@ pub(crate) fn agent_envelope_from_py(obj: &Bound<'_, PyAny>) -> PyResult<AgentEn
     };
     let inner: AgentEnvelope =
         load_value(value).map_err(|e| ve_msg(obj.py(), "AgentEnvelope", &e))?;
-    inner.validate().map_err(|e| ve(obj.py(), "AgentEnvelope", e))?;
+    inner
+        .validate()
+        .map_err(|e| ve(obj.py(), "AgentEnvelope", e))?;
     Ok(inner)
 }
 
 /// Hand an envelope back to Python as the native class.
 pub(crate) fn agent_envelope_to_py(py: Python<'_>, inner: AgentEnvelope) -> PyResult<Py<PyAny>> {
-    Ok(Py::new(py, PyAgentEnvelope { inner, given: GivenFields::unrecorded() })?.into_any())
+    Ok(Py::new(
+        py,
+        PyAgentEnvelope {
+            inner,
+            given: GivenFields::unrecorded(),
+        },
+    )?
+    .into_any())
 }
 
 const ENVELOPE_FIELDS: &[&str] = &["id", "kind", "payload", "created_at", "metadata"];
@@ -2044,7 +2204,10 @@ impl PyAgentEnvelope {
             metadata,
         };
         inner.validate().map_err(|e| ve(py, "AgentEnvelope", e))?;
-        Ok(Self { inner, given: GivenFields::unrecorded() })
+        Ok(Self {
+            inner,
+            given: GivenFields::unrecorded(),
+        })
     }
 }
 
@@ -2132,24 +2295,37 @@ impl PyAgentEnvelope {
         let inner: AgentEnvelope =
             load_value(json_from_py(&obj)?).map_err(|e| ve_msg(py, "AgentEnvelope", &e))?;
         inner.validate().map_err(|e| ve(py, "AgentEnvelope", e))?;
-        Ok(Py::new(py, Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            py,
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let py = cls.py();
         let inner: AgentEnvelope = load_json(text).map_err(|e| ve_msg(py, "AgentEnvelope", &e))?;
         inner.validate().map_err(|e| ve(py, "AgentEnvelope", e))?;
-        let given = GivenFields::from_value(
-            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
-        );
+        let given =
+            GivenFields::from_value(&serde_json::from_str(text).unwrap_or(serde_json::Value::Null));
         Ok(Py::new(py, Self { inner, given })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
-        Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
+        Ok(other
+            .cast::<Self>()
+            .map(|o| self.inner == o.get().inner)
+            .unwrap_or(false))
     }
 }
 
-#[pyclass(frozen, subclass, name = "ToolDefinition", module = "protocore.contracts.types")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "ToolDefinition",
+    module = "protocore.contracts.types"
+)]
 #[derive(Clone)]
 pub(crate) struct PyToolDefinition {
     inner: protocore::contracts::types::ToolDefinition,
@@ -2184,7 +2360,13 @@ impl PyToolDefinition {
             py,
             "ToolDefinition",
             kwargs,
-            &["name", "description", "parameters", "preconditions", "path_fields"],
+            &[
+                "name",
+                "description",
+                "parameters",
+                "preconditions",
+                "path_fields",
+            ],
         )?;
         let parameters = if let Ok(own) = parameters.cast::<PyToolParameterSchema>() {
             own.get().inner.clone()
@@ -2197,7 +2379,10 @@ impl PyToolDefinition {
                 description,
                 parameters,
                 preconditions,
-                path_fields}, given})
+                path_fields,
+            },
+            given,
+        })
     }
     #[getter]
     fn name(&self) -> String {
@@ -2212,7 +2397,9 @@ impl PyToolDefinition {
         Py::new(
             py,
             PyToolParameterSchema {
-                inner: self.inner.parameters.clone(), given: GivenFields::unrecorded()},
+                inner: self.inner.parameters.clone(),
+                given: GivenFields::unrecorded(),
+            },
         )
     }
     #[getter]
@@ -2264,23 +2451,36 @@ impl PyToolDefinition {
         }
         let inner: protocore::contracts::types::ToolDefinition =
             load_value(py_to_value(&obj)?).map_err(|e| ve_msg(py, "ToolDefinition", &e))?;
-        Ok(Py::new(py, Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            py,
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let inner: protocore::contracts::types::ToolDefinition =
             load_json(text).map_err(|e| ve_msg(cls.py(), "ToolDefinition", &e))?;
-        let given = GivenFields::from_value(
-            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
-        );
+        let given =
+            GivenFields::from_value(&serde_json::from_str(text).unwrap_or(serde_json::Value::Null));
         Ok(Py::new(cls.py(), Self { inner, given })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
-        Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
+        Ok(other
+            .cast::<Self>()
+            .map(|o| self.inner == o.get().inner)
+            .unwrap_or(false))
     }
 }
 
-#[pyclass(frozen, subclass, name = "ToolParameterSchema", module = "protocore.contracts.types")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "ToolParameterSchema",
+    module = "protocore.contracts.types"
+)]
 #[derive(Clone)]
 struct PyToolParameterSchema {
     inner: protocore::contracts::types::ToolParameterSchema,
@@ -2324,7 +2524,9 @@ impl PyToolParameterSchema {
             ],
         )?;
         let properties = match properties {
-            Some(p) => load_value(json_from_py(&p)?).map_err(|e| ve_msg(py, "ToolParameterSchema", &e))?,
+            Some(p) => {
+                load_value(json_from_py(&p)?).map_err(|e| ve_msg(py, "ToolParameterSchema", &e))?
+            }
             None => Default::default(),
         };
         Ok(Self {
@@ -2333,7 +2535,10 @@ impl PyToolParameterSchema {
                 properties,
                 required: required.unwrap_or_default(),
                 additional_properties,
-                chunkable_content_mutation}, given})
+                chunkable_content_mutation,
+            },
+            given,
+        })
     }
     #[getter]
     #[pyo3(name = "type")]
@@ -2397,19 +2602,27 @@ impl PyToolParameterSchema {
         }
         let inner: protocore::contracts::types::ToolParameterSchema =
             load_value(py_to_value(&obj)?).map_err(|e| ve_msg(py, "ToolParameterSchema", &e))?;
-        Ok(Py::new(py, Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            py,
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let inner: protocore::contracts::types::ToolParameterSchema =
             load_json(text).map_err(|e| ve_msg(cls.py(), "ToolParameterSchema", &e))?;
-        let given = GivenFields::from_value(
-            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
-        );
+        let given =
+            GivenFields::from_value(&serde_json::from_str(text).unwrap_or(serde_json::Value::Null));
         Ok(Py::new(cls.py(), Self { inner, given })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
-        Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
+        Ok(other
+            .cast::<Self>()
+            .map(|o| self.inner == o.get().inner)
+            .unwrap_or(false))
     }
 }
 
@@ -2478,8 +2691,12 @@ impl PyRun {
                 },
                 updated_at: match updated_at {
                     Some(dt) => extract_datetime(&dt)?,
-                    None => protocore::contracts::types::utc_now()},
-                detail_blob_ref}, given})
+                    None => protocore::contracts::types::utc_now(),
+                },
+                detail_blob_ref,
+            },
+            given,
+        })
     }
     #[getter]
     fn id(&self) -> String {
@@ -2545,7 +2762,13 @@ impl PyRun {
                 };
             }
         }
-        Py::new(py, Self { inner, given: self.given.with(update)? })
+        Py::new(
+            py,
+            Self {
+                inner,
+                given: self.given.with(update)?,
+            },
+        )
     }
     #[pyo3(signature = (*args, **kwargs))]
     fn model_dump(
@@ -2587,18 +2810,26 @@ impl PyRun {
         }
         let inner: Run =
             load_value(json_from_py(&obj)?).map_err(|e| ve_msg(cls.py(), "Run", &e))?;
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let inner: Run = load_json(text).map_err(|e| ve_msg(cls.py(), "Run", &e))?;
-        let given = GivenFields::from_value(
-            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
-        );
+        let given =
+            GivenFields::from_value(&serde_json::from_str(text).unwrap_or(serde_json::Value::Null));
         Ok(Py::new(cls.py(), Self { inner, given })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
-        Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
+        Ok(other
+            .cast::<Self>()
+            .map(|o| self.inner == o.get().inner)
+            .unwrap_or(false))
     }
 }
 
@@ -2668,7 +2899,11 @@ impl PyRunState {
                 last_event_id,
                 started_at: match started_at {
                     Some(dt) => extract_datetime(&dt)?,
-                    None => protocore::contracts::types::utc_now()}}, given})
+                    None => protocore::contracts::types::utc_now(),
+                },
+            },
+            given,
+        })
     }
     #[getter]
     fn run_id(&self) -> String {
@@ -2776,14 +3011,19 @@ impl PyRunState {
         }
         let inner: RunState =
             load_value(json_from_py(&obj)?).map_err(|e| ve_msg(cls.py(), "RunState", &e))?;
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let inner: RunState = load_json(text).map_err(|e| ve_msg(cls.py(), "RunState", &e))?;
-        let given = GivenFields::from_value(
-            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
-        );
+        let given =
+            GivenFields::from_value(&serde_json::from_str(text).unwrap_or(serde_json::Value::Null));
         Ok(Py::new(cls.py(), Self { inner, given })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
@@ -2794,7 +3034,12 @@ impl PyRunState {
     }
 }
 
-#[pyclass(frozen, subclass, name = "Session", module = "protocore.contracts.types")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "Session",
+    module = "protocore.contracts.types"
+)]
 #[derive(Clone)]
 struct PySession {
     inner: Session,
@@ -2855,7 +3100,11 @@ impl PySession {
                 },
                 metadata: match metadata {
                     Some(m) => extract_metadata(&m)?,
-                    None => IndexMap::new()}}, given})
+                    None => IndexMap::new(),
+                },
+            },
+            given,
+        })
     }
     #[getter]
     fn id(&self) -> String {
@@ -2921,18 +3170,26 @@ impl PySession {
         }
         let inner: Session =
             load_value(json_from_py(&obj)?).map_err(|e| ve_msg(cls.py(), "Session", &e))?;
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let inner: Session = load_json(text).map_err(|e| ve_msg(cls.py(), "Session", &e))?;
-        let given = GivenFields::from_value(
-            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
-        );
+        let given =
+            GivenFields::from_value(&serde_json::from_str(text).unwrap_or(serde_json::Value::Null));
         Ok(Py::new(cls.py(), Self { inner, given })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
-        Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
+        Ok(other
+            .cast::<Self>()
+            .map(|o| self.inner == o.get().inner)
+            .unwrap_or(false))
     }
 }
 
@@ -2965,7 +3222,12 @@ impl PyTodo {
             kwargs,
         )?;
 
-        forbid_extra(py, "Todo", kwargs, &["content", "id", "status", "created_at"])?;
+        forbid_extra(
+            py,
+            "Todo",
+            kwargs,
+            &["content", "id", "status", "created_at"],
+        )?;
         Ok(Self {
             inner: Todo {
                 id: id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
@@ -2976,7 +3238,11 @@ impl PyTodo {
                 },
                 created_at: match created_at {
                     Some(dt) => extract_datetime(&dt)?,
-                    None => protocore::contracts::types::utc_now()}}, given})
+                    None => protocore::contracts::types::utc_now(),
+                },
+            },
+            given,
+        })
     }
     #[getter]
     fn id(&self) -> String {
@@ -3034,22 +3300,35 @@ impl PyTodo {
         }
         let inner: Todo =
             load_value(json_from_py(&obj)?).map_err(|e| ve_msg(cls.py(), "Todo", &e))?;
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let inner: Todo = load_json(text).map_err(|e| ve_msg(cls.py(), "Todo", &e))?;
-        let given = GivenFields::from_value(
-            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
-        );
+        let given =
+            GivenFields::from_value(&serde_json::from_str(text).unwrap_or(serde_json::Value::Null));
         Ok(Py::new(cls.py(), Self { inner, given })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
-        Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
+        Ok(other
+            .cast::<Self>()
+            .map(|o| self.inner == o.get().inner)
+            .unwrap_or(false))
     }
 }
 
-#[pyclass(frozen, subclass, name = "SkillManifest", module = "protocore.contracts.types")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "SkillManifest",
+    module = "protocore.contracts.types"
+)]
 #[derive(Clone)]
 struct PySkillManifest {
     inner: SkillManifest,
@@ -3092,7 +3371,10 @@ impl PySkillManifest {
                 name,
                 description,
                 tenant_id,
-                bundle_ref}, given})
+                bundle_ref,
+            },
+            given,
+        })
     }
     #[getter]
     fn id(&self) -> String {
@@ -3154,23 +3436,36 @@ impl PySkillManifest {
         }
         let inner: SkillManifest =
             load_value(json_from_py(&obj)?).map_err(|e| ve_msg(cls.py(), "SkillManifest", &e))?;
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let inner: SkillManifest =
             load_json(text).map_err(|e| ve_msg(cls.py(), "SkillManifest", &e))?;
-        let given = GivenFields::from_value(
-            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
-        );
+        let given =
+            GivenFields::from_value(&serde_json::from_str(text).unwrap_or(serde_json::Value::Null));
         Ok(Py::new(cls.py(), Self { inner, given })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
-        Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
+        Ok(other
+            .cast::<Self>()
+            .map(|o| self.inner == o.get().inner)
+            .unwrap_or(false))
     }
 }
 
-#[pyclass(frozen, subclass, name = "SubagentDef", module = "protocore.contracts.types")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "SubagentDef",
+    module = "protocore.contracts.types"
+)]
 #[derive(Clone)]
 struct PySubagentDef {
     inner: SubagentDef,
@@ -3248,13 +3543,18 @@ impl PySubagentDef {
                     None => Vec::new(),
                 },
                 tool_call_soft_caps: match tool_call_soft_caps {
-                    Some(v) => load_value(json_from_py(&v)?)
-                        .map_err(|e| ve_msg(py, "SubagentDef", &e))?,
+                    Some(v) => {
+                        load_value(json_from_py(&v)?).map_err(|e| ve_msg(py, "SubagentDef", &e))?
+                    }
                     None => HashMap::new(),
                 },
                 skill_whitelist: match skill_whitelist {
                     Some(v) => extract_string_vec(&v)?,
-                    None => Vec::new()}}, given})
+                    None => Vec::new(),
+                },
+            },
+            given,
+        })
     }
     #[getter]
     fn id(&self) -> String {
@@ -3336,19 +3636,27 @@ impl PySubagentDef {
         }
         let inner: SubagentDef =
             load_value(json_from_py(&obj)?).map_err(|e| ve_msg(cls.py(), "SubagentDef", &e))?;
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let inner: SubagentDef =
             load_json(text).map_err(|e| ve_msg(cls.py(), "SubagentDef", &e))?;
-        let given = GivenFields::from_value(
-            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
-        );
+        let given =
+            GivenFields::from_value(&serde_json::from_str(text).unwrap_or(serde_json::Value::Null));
         Ok(Py::new(cls.py(), Self { inner, given })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
-        Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
+        Ok(other
+            .cast::<Self>()
+            .map(|o| self.inner == o.get().inner)
+            .unwrap_or(false))
     }
 }
 
@@ -3427,7 +3735,12 @@ fn ledger_to_py(py: Python<'_>, ledger: &AttemptLedger) -> PyResult<Py<PyAny>> {
     Ok(cls.call_method1("model_validate", (obj,))?.unbind())
 }
 
-#[pyclass(frozen, subclass, name = "SubagentResult", module = "protocore.contracts.types")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "SubagentResult",
+    module = "protocore.contracts.types"
+)]
 #[derive(Clone)]
 struct PySubagentResult {
     inner: SubagentResult,
@@ -3487,8 +3800,12 @@ impl PySubagentResult {
                 success,
                 metadata: match metadata {
                     Some(m) => extract_metadata(&m)?,
-                    None => IndexMap::new()},
-                declared_deliverables: declared}, given})
+                    None => IndexMap::new(),
+                },
+                declared_deliverables: declared,
+            },
+            given,
+        })
     }
     #[getter]
     fn subagent_id(&self) -> String {
@@ -3558,23 +3875,36 @@ impl PySubagentResult {
         }
         let inner: SubagentResult =
             load_value(json_from_py(&obj)?).map_err(|e| ve_msg(cls.py(), "SubagentResult", &e))?;
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let inner: SubagentResult =
             load_json(text).map_err(|e| ve_msg(cls.py(), "SubagentResult", &e))?;
-        let given = GivenFields::from_value(
-            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
-        );
+        let given =
+            GivenFields::from_value(&serde_json::from_str(text).unwrap_or(serde_json::Value::Null));
         Ok(Py::new(cls.py(), Self { inner, given })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
-        Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
+        Ok(other
+            .cast::<Self>()
+            .map(|o| self.inner == o.get().inner)
+            .unwrap_or(false))
     }
 }
 
-#[pyclass(frozen, subclass, name = "SubagentTask", module = "protocore.contracts.types")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "SubagentTask",
+    module = "protocore.contracts.types"
+)]
 #[derive(Clone)]
 struct PySubagentTask {
     inner: SubagentTask,
@@ -3670,7 +4000,13 @@ impl PySubagentTask {
                 &format!("task_prompt exceeds {MAX_DELEGATE_TASK_CHARS} chars"),
             ));
         }
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
@@ -3679,11 +4015,19 @@ impl PySubagentTask {
         Self::model_validate(cls, document.into_bound(py))
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
-        Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
+        Ok(other
+            .cast::<Self>()
+            .map(|o| self.inner == o.get().inner)
+            .unwrap_or(false))
     }
 }
 
-#[pyclass(frozen, subclass, name = "BlobMetadata", module = "protocore.contracts.types")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "BlobMetadata",
+    module = "protocore.contracts.types"
+)]
 #[derive(Clone)]
 struct PyBlobMetadata {
     inner: BlobMetadata,
@@ -3700,7 +4044,15 @@ impl PyBlobMetadata {
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
         let given = crate::compat::given_positional(
-            &["ref", "tenant_id", "content_type", "size_bytes", "sha256", "created_at", "metadata"],
+            &[
+                "ref",
+                "tenant_id",
+                "content_type",
+                "size_bytes",
+                "sha256",
+                "created_at",
+                "metadata",
+            ],
             args,
             kwargs,
         )?;
@@ -3799,7 +4151,10 @@ impl PyBlobMetadata {
                 size_bytes,
                 sha256,
                 created_at,
-                metadata}, given})
+                metadata,
+            },
+            given,
+        })
     }
     #[getter]
     #[pyo3(name = "ref")]
@@ -3870,23 +4225,36 @@ impl PyBlobMetadata {
         }
         let inner: BlobMetadata =
             load_value(json_from_py(&obj)?).map_err(|e| ve_msg(cls.py(), "BlobMetadata", &e))?;
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let inner: BlobMetadata =
             load_json(text).map_err(|e| ve_msg(cls.py(), "BlobMetadata", &e))?;
-        let given = GivenFields::from_value(
-            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
-        );
+        let given =
+            GivenFields::from_value(&serde_json::from_str(text).unwrap_or(serde_json::Value::Null));
         Ok(Py::new(cls.py(), Self { inner, given })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
-        Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
+        Ok(other
+            .cast::<Self>()
+            .map(|o| self.inner == o.get().inner)
+            .unwrap_or(false))
     }
 }
 
-#[pyclass(frozen, subclass, name = "ToolPrecondition", module = "protocore.contracts.types")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "ToolPrecondition",
+    module = "protocore.contracts.types"
+)]
 #[derive(Clone)]
 struct PyToolPrecondition {
     inner: ToolPrecondition,
@@ -3903,13 +4271,7 @@ impl PyToolPrecondition {
         calls: Option<i64>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
-        let given = crate::compat::given_fields(
-            &[
-                ("tool", &tool),
-                ("calls", &calls),
-            ],
-            kwargs,
-        )?;
+        let given = crate::compat::given_fields(&[("tool", &tool), ("calls", &calls)], kwargs)?;
         let calls = calls.unwrap_or(1);
 
         forbid_extra(py, "ToolPrecondition", kwargs, &["tool", "calls"])?;
@@ -3917,7 +4279,9 @@ impl PyToolPrecondition {
             return Err(ve_msg(py, "ToolPrecondition", "calls must be >= 1"));
         }
         Ok(Self {
-            inner: ToolPrecondition { tool, calls }, given})
+            inner: ToolPrecondition { tool, calls },
+            given,
+        })
     }
     #[getter]
     fn tool(&self) -> String {
@@ -3965,12 +4329,18 @@ impl PyToolPrecondition {
         if let Ok(own) = obj.cast::<Self>() {
             return Ok(own.clone().unbind());
         }
-        let inner: ToolPrecondition =
-            load_value(json_from_py(&obj)?).map_err(|e| ve_msg(cls.py(), "ToolPrecondition", &e))?;
+        let inner: ToolPrecondition = load_value(json_from_py(&obj)?)
+            .map_err(|e| ve_msg(cls.py(), "ToolPrecondition", &e))?;
         if inner.calls < 1 {
             return Err(ve_msg(cls.py(), "ToolPrecondition", "calls must be >= 1"));
         }
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
@@ -3979,11 +4349,19 @@ impl PyToolPrecondition {
         Self::model_validate(cls, document.into_bound(py))
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
-        Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
+        Ok(other
+            .cast::<Self>()
+            .map(|o| self.inner == o.get().inner)
+            .unwrap_or(false))
     }
 }
 
-#[pyclass(frozen, subclass, name = "CompactionSourceRef", module = "protocore.contracts.types")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "CompactionSourceRef",
+    module = "protocore.contracts.types"
+)]
 #[derive(Clone)]
 pub(crate) struct PyCompactionSourceRef {
     pub(crate) inner: CompactionSourceRef,
@@ -4010,7 +4388,14 @@ pub(crate) fn compaction_source_ref_to_py(
     py: Python<'_>,
     inner: CompactionSourceRef,
 ) -> PyResult<Py<PyAny>> {
-    Ok(Py::new(py, PyCompactionSourceRef { inner, given: GivenFields::unrecorded() })?.into_any())
+    Ok(Py::new(
+        py,
+        PyCompactionSourceRef {
+            inner,
+            given: GivenFields::unrecorded(),
+        },
+    )?
+    .into_any())
 }
 
 #[pymethods]
@@ -4059,7 +4444,10 @@ impl PyCompactionSourceRef {
                 sha256,
                 label: label.unwrap_or_else(|| "tool_result".into()),
                 tool_name: tool_name.unwrap_or_default(),
-                preview: preview.unwrap_or_default()}, given})
+                preview: preview.unwrap_or_default(),
+            },
+            given,
+        })
     }
     #[getter]
     fn blob_ref(&self) -> String {
@@ -4125,23 +4513,36 @@ impl PyCompactionSourceRef {
         }
         let inner: CompactionSourceRef = load_value(json_from_py(&obj)?)
             .map_err(|e| ve_msg(cls.py(), "CompactionSourceRef", &e))?;
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let inner: CompactionSourceRef =
             load_json(text).map_err(|e| ve_msg(cls.py(), "CompactionSourceRef", &e))?;
-        let given = GivenFields::from_value(
-            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
-        );
+        let given =
+            GivenFields::from_value(&serde_json::from_str(text).unwrap_or(serde_json::Value::Null));
         Ok(Py::new(cls.py(), Self { inner, given })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
-        Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
+        Ok(other
+            .cast::<Self>()
+            .map(|o| self.inner == o.get().inner)
+            .unwrap_or(false))
     }
 }
 
-#[pyclass(frozen, subclass, name = "LLMCallRecord", module = "protocore.contracts.types")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "LLMCallRecord",
+    module = "protocore.contracts.types"
+)]
 #[derive(Clone)]
 struct PyLLMCallRecord {
     inner: LLMCallRecord,
@@ -4205,7 +4606,10 @@ impl PyLLMCallRecord {
                 output_tokens,
                 duration_ms,
                 stop_reason,
-                error}, given})
+                error,
+            },
+            given,
+        })
     }
     #[getter]
     fn call_id(&self) -> String {
@@ -4278,23 +4682,36 @@ impl PyLLMCallRecord {
         }
         let inner: LLMCallRecord =
             load_value(json_from_py(&obj)?).map_err(|e| ve_msg(cls.py(), "LLMCallRecord", &e))?;
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let inner: LLMCallRecord =
             load_json(text).map_err(|e| ve_msg(cls.py(), "LLMCallRecord", &e))?;
-        let given = GivenFields::from_value(
-            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
-        );
+        let given =
+            GivenFields::from_value(&serde_json::from_str(text).unwrap_or(serde_json::Value::Null));
         Ok(Py::new(cls.py(), Self { inner, given })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
-        Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
+        Ok(other
+            .cast::<Self>()
+            .map(|o| self.inner == o.get().inner)
+            .unwrap_or(false))
     }
 }
 
-#[pyclass(frozen, subclass, name = "ToolCallRecord", module = "protocore.contracts.types")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "ToolCallRecord",
+    module = "protocore.contracts.types"
+)]
 #[derive(Clone)]
 struct PyToolCallRecord {
     inner: ToolCallRecord,
@@ -4345,9 +4762,7 @@ impl PyToolCallRecord {
             return Err(ve_msg(
                 py,
                 "ToolCallRecord",
-                &format!(
-                    "tool-call record arguments exceed {MAX_TOOL_CALL_ARGUMENT_BYTES} bytes"
-                ),
+                &format!("tool-call record arguments exceed {MAX_TOOL_CALL_ARGUMENT_BYTES} bytes"),
             ));
         }
         Ok(Self {
@@ -4357,7 +4772,10 @@ impl PyToolCallRecord {
                 arguments_json,
                 success,
                 duration_ms,
-                error}, given})
+                error,
+            },
+            given,
+        })
     }
     #[getter]
     fn tool_call_id(&self) -> String {
@@ -4427,12 +4845,16 @@ impl PyToolCallRecord {
             return Err(ve_msg(
                 cls.py(),
                 "ToolCallRecord",
-                &format!(
-                    "tool-call record arguments exceed {MAX_TOOL_CALL_ARGUMENT_BYTES} bytes"
-                ),
+                &format!("tool-call record arguments exceed {MAX_TOOL_CALL_ARGUMENT_BYTES} bytes"),
             ));
         }
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
@@ -4441,7 +4863,10 @@ impl PyToolCallRecord {
         Self::model_validate(cls, document.into_bound(py))
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
-        Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
+        Ok(other
+            .cast::<Self>()
+            .map(|o| self.inner == o.get().inner)
+            .unwrap_or(false))
     }
 }
 
@@ -4519,7 +4944,12 @@ fn validate_execution_report(py: Python<'_>, report: &ExecutionReport) -> PyResu
     Ok(())
 }
 
-#[pyclass(frozen, subclass, name = "ExecutionReport", module = "protocore.contracts.types")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "ExecutionReport",
+    module = "protocore.contracts.types"
+)]
 #[derive(Clone)]
 struct PyExecutionReport {
     inner: ExecutionReport,
@@ -4634,8 +5064,14 @@ impl PyExecutionReport {
         let mut items = Vec::new();
         for e in &self.inner.events {
             items.push(
-                Py::new(py, PyEvent { inner: e.clone(), given: GivenFields::unrecorded() })?
-                    .into_any(),
+                Py::new(
+                    py,
+                    PyEvent {
+                        inner: e.clone(),
+                        given: GivenFields::unrecorded(),
+                    },
+                )?
+                .into_any(),
             );
         }
         Ok(PyList::new(py, items)?.unbind().into_any())
@@ -4647,7 +5083,10 @@ impl PyExecutionReport {
             items.push(
                 Py::new(
                     py,
-                    PyToolCallRecord { inner: r.clone(), given: GivenFields::unrecorded() },
+                    PyToolCallRecord {
+                        inner: r.clone(),
+                        given: GivenFields::unrecorded(),
+                    },
                 )?
                 .into_any(),
             );
@@ -4659,8 +5098,14 @@ impl PyExecutionReport {
         let mut items = Vec::new();
         for r in &self.inner.llm_calls {
             items.push(
-                Py::new(py, PyLLMCallRecord { inner: r.clone(), given: GivenFields::unrecorded() })?
-                    .into_any(),
+                Py::new(
+                    py,
+                    PyLLMCallRecord {
+                        inner: r.clone(),
+                        given: GivenFields::unrecorded(),
+                    },
+                )?
+                .into_any(),
             );
         }
         Ok(PyList::new(py, items)?.unbind().into_any())
@@ -4674,8 +5119,14 @@ impl PyExecutionReport {
         let mut items = Vec::new();
         for r in &self.inner.subagent_runs {
             items.push(
-                Py::new(py, PySubagentResult { inner: r.clone(), given: GivenFields::unrecorded() })?
-                    .into_any(),
+                Py::new(
+                    py,
+                    PySubagentResult {
+                        inner: r.clone(),
+                        given: GivenFields::unrecorded(),
+                    },
+                )?
+                .into_any(),
             );
         }
         Ok(PyList::new(py, items)?.unbind().into_any())
@@ -4732,20 +5183,28 @@ impl PyExecutionReport {
         let inner: ExecutionReport =
             load_value(json_from_py(&obj)?).map_err(|e| ve_msg(cls.py(), "ExecutionReport", &e))?;
         validate_execution_report(cls.py(), &inner)?;
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let inner: ExecutionReport =
             load_json(text).map_err(|e| ve_msg(cls.py(), "ExecutionReport", &e))?;
         validate_execution_report(cls.py(), &inner)?;
-        let given = GivenFields::from_value(
-            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
-        );
+        let given =
+            GivenFields::from_value(&serde_json::from_str(text).unwrap_or(serde_json::Value::Null));
         Ok(Py::new(cls.py(), Self { inner, given })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
-        Ok(other.cast::<Self>().map(|o| self.inner == o.get().inner).unwrap_or(false))
+        Ok(other
+            .cast::<Self>()
+            .map(|o| self.inner == o.get().inner)
+            .unwrap_or(false))
     }
 }
 
@@ -4753,7 +5212,13 @@ pub(crate) fn wrap_tool_definition(
     py: Python<'_>,
     def: protocore::contracts::types::ToolDefinition,
 ) -> PyResult<Py<PyToolDefinition>> {
-    Py::new(py, PyToolDefinition { inner: def, given: GivenFields::unrecorded() })
+    Py::new(
+        py,
+        PyToolDefinition {
+            inner: def,
+            given: GivenFields::unrecorded(),
+        },
+    )
 }
 
 /// Read a conversation message off whatever the caller passed.
@@ -4775,7 +5240,14 @@ pub(crate) fn wrap_tool_precondition(
     py: Python<'_>,
     inner: protocore::contracts::types::ToolPrecondition,
 ) -> PyResult<Py<PyAny>> {
-    Ok(Py::new(py, PyToolPrecondition { inner, given: GivenFields::unrecorded() })?.into_any())
+    Ok(Py::new(
+        py,
+        PyToolPrecondition {
+            inner,
+            given: GivenFields::unrecorded(),
+        },
+    )?
+    .into_any())
 }
 
 pub(crate) fn message_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Message> {
@@ -4832,7 +5304,9 @@ pub(crate) fn message_to_py_with_metadata(
         py,
         PyMessage {
             metadata,
-            inner: message, given: GivenFields::unrecorded()},
+            inner: message,
+            given: GivenFields::unrecorded(),
+        },
     )?
     .into_any())
 }
@@ -4841,7 +5315,9 @@ fn message_holder(py: Python<'_>, message: Message) -> PyResult<PyMessage> {
     let held = json_to_py(py, &dump_value(&message.metadata)?)?;
     Ok(PyMessage {
         metadata: held.bind(py).cast::<PyDict>()?.clone().unbind(),
-        inner: message, given: GivenFields::unrecorded()})
+        inner: message,
+        given: GivenFields::unrecorded(),
+    })
 }
 
 /// Hand blob metadata back as the native class.
@@ -4849,7 +5325,14 @@ pub(crate) fn wrap_blob_metadata(
     py: Python<'_>,
     inner: protocore::contracts::types::BlobMetadata,
 ) -> PyResult<Py<PyAny>> {
-    Ok(Py::new(py, PyBlobMetadata { inner, given: GivenFields::unrecorded() })?.into_any())
+    Ok(Py::new(
+        py,
+        PyBlobMetadata {
+            inner,
+            given: GivenFields::unrecorded(),
+        },
+    )?
+    .into_any())
 }
 
 /// Read a tool definition off whatever the caller passed.
@@ -4891,35 +5374,78 @@ fn scan_for_non_finite_py(value: &Bound<'_, PyAny>, field: &str, path: &str) -> 
 /// the way out.
 #[pyfunction]
 #[pyo3(name = "_reject_non_finite_floats", signature = (value, *, field))]
-fn reject_non_finite_floats_py(
-    value: Bound<'_, PyAny>,
-    field: &str,
-) -> PyResult<Py<PyAny>> {
+fn reject_non_finite_floats_py(value: Bound<'_, PyAny>, field: &str) -> PyResult<Py<PyAny>> {
     scan_for_non_finite_py(&value, field, field)?;
     Ok(value.unbind())
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m = crate::compat::register_submodule(parent, "types", "protocore._native.contracts.types")?;
+    let m =
+        crate::compat::register_submodule(parent, "types", "protocore._native.contracts.types")?;
     // The recovery names a message's metadata carries. Declared on the crate,
     // because every predicate that asks whether the model answered has to tell
     // the runtime's own scaffolding from something the model said.
     for (name, value) in [
-        ("SYNTHETIC_RECOVERY_POST_TOOL_EMPTY_NUDGE", SYNTHETIC_RECOVERY_POST_TOOL_EMPTY_NUDGE),
-        ("SYNTHETIC_RECOVERY_TRUNCATION_CONTINUE", SYNTHETIC_RECOVERY_TRUNCATION_CONTINUE),
-        ("SYNTHETIC_RECOVERY_MAX_OUTPUT_CONTINUE", SYNTHETIC_RECOVERY_MAX_OUTPUT_CONTINUE),
-        ("SYNTHETIC_RECOVERY_THINKING_CONTINUE", SYNTHETIC_RECOVERY_THINKING_CONTINUE),
-        ("SYNTHETIC_RECOVERY_PRE_TERMINAL_SELF_VERIFY", SYNTHETIC_RECOVERY_PRE_TERMINAL_SELF_VERIFY),
-        ("SYNTHETIC_RECOVERY_LONGFILE_CONTINUE", SYNTHETIC_RECOVERY_LONGFILE_CONTINUE),
-        ("SYNTHETIC_RECOVERY_TERMINAL_REPAIR", SYNTHETIC_RECOVERY_TERMINAL_REPAIR),
-        ("SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR", SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR),
-        ("SYNTHETIC_RECOVERY_PRE_DISPATCH_TERMINAL_VERIFY", SYNTHETIC_RECOVERY_PRE_DISPATCH_TERMINAL_VERIFY),
-        ("SYNTHETIC_RECOVERY_CIRCUIT_BREAKER", SYNTHETIC_RECOVERY_CIRCUIT_BREAKER),
-        ("SYNTHETIC_RECOVERY_SANDBOX_DOWN_NUDGE", SYNTHETIC_RECOVERY_SANDBOX_DOWN_NUDGE),
-        ("SYNTHETIC_RECOVERY_GUARANTEED_TERMINAL", SYNTHETIC_RECOVERY_GUARANTEED_TERMINAL),
-        ("SYNTHETIC_RECOVERY_TERMINAL_TOOL_NUDGE", SYNTHETIC_RECOVERY_TERMINAL_TOOL_NUDGE),
-        ("SYNTHETIC_RECOVERY_LONGFILE_SALVAGE", SYNTHETIC_RECOVERY_LONGFILE_SALVAGE),
-        ("SYNTHETIC_RECOVERY_LONGFILE_TERMINAL_SEAL", SYNTHETIC_RECOVERY_LONGFILE_TERMINAL_SEAL),
+        (
+            "SYNTHETIC_RECOVERY_POST_TOOL_EMPTY_NUDGE",
+            SYNTHETIC_RECOVERY_POST_TOOL_EMPTY_NUDGE,
+        ),
+        (
+            "SYNTHETIC_RECOVERY_TRUNCATION_CONTINUE",
+            SYNTHETIC_RECOVERY_TRUNCATION_CONTINUE,
+        ),
+        (
+            "SYNTHETIC_RECOVERY_MAX_OUTPUT_CONTINUE",
+            SYNTHETIC_RECOVERY_MAX_OUTPUT_CONTINUE,
+        ),
+        (
+            "SYNTHETIC_RECOVERY_THINKING_CONTINUE",
+            SYNTHETIC_RECOVERY_THINKING_CONTINUE,
+        ),
+        (
+            "SYNTHETIC_RECOVERY_PRE_TERMINAL_SELF_VERIFY",
+            SYNTHETIC_RECOVERY_PRE_TERMINAL_SELF_VERIFY,
+        ),
+        (
+            "SYNTHETIC_RECOVERY_LONGFILE_CONTINUE",
+            SYNTHETIC_RECOVERY_LONGFILE_CONTINUE,
+        ),
+        (
+            "SYNTHETIC_RECOVERY_TERMINAL_REPAIR",
+            SYNTHETIC_RECOVERY_TERMINAL_REPAIR,
+        ),
+        (
+            "SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR",
+            SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR,
+        ),
+        (
+            "SYNTHETIC_RECOVERY_PRE_DISPATCH_TERMINAL_VERIFY",
+            SYNTHETIC_RECOVERY_PRE_DISPATCH_TERMINAL_VERIFY,
+        ),
+        (
+            "SYNTHETIC_RECOVERY_CIRCUIT_BREAKER",
+            SYNTHETIC_RECOVERY_CIRCUIT_BREAKER,
+        ),
+        (
+            "SYNTHETIC_RECOVERY_SANDBOX_DOWN_NUDGE",
+            SYNTHETIC_RECOVERY_SANDBOX_DOWN_NUDGE,
+        ),
+        (
+            "SYNTHETIC_RECOVERY_GUARANTEED_TERMINAL",
+            SYNTHETIC_RECOVERY_GUARANTEED_TERMINAL,
+        ),
+        (
+            "SYNTHETIC_RECOVERY_TERMINAL_TOOL_NUDGE",
+            SYNTHETIC_RECOVERY_TERMINAL_TOOL_NUDGE,
+        ),
+        (
+            "SYNTHETIC_RECOVERY_LONGFILE_SALVAGE",
+            SYNTHETIC_RECOVERY_LONGFILE_SALVAGE,
+        ),
+        (
+            "SYNTHETIC_RECOVERY_LONGFILE_TERMINAL_SEAL",
+            SYNTHETIC_RECOVERY_LONGFILE_TERMINAL_SEAL,
+        ),
     ] {
         m.add(name, value)?;
     }
@@ -4967,7 +5493,11 @@ crate::model_class_copy!(PyAgentEnvelope, "AgentEnvelope", AgentEnvelope);
 crate::model_class_meta!(PyBlobMetadata, "BlobMetadata");
 crate::model_class_copy!(PyBlobMetadata, "BlobMetadata", BlobMetadata);
 crate::model_class_meta!(PyCompactionSourceRef, "CompactionSourceRef");
-crate::model_class_copy!(PyCompactionSourceRef, "CompactionSourceRef", CompactionSourceRef);
+crate::model_class_copy!(
+    PyCompactionSourceRef,
+    "CompactionSourceRef",
+    CompactionSourceRef
+);
 crate::model_class_meta!(PyEvent, "Event");
 crate::model_class_copy!(PyEvent, "Event", Event);
 crate::model_class_meta!(PyExecutionReport, "ExecutionReport");
@@ -5000,9 +5530,17 @@ crate::model_class_meta!(PyToolCall, "ToolCall");
 crate::model_class_meta!(PyToolCallRecord, "ToolCallRecord");
 crate::model_class_copy!(PyToolCallRecord, "ToolCallRecord", ToolCallRecord);
 crate::model_class_meta!(PyToolDefinition, "ToolDefinition");
-crate::model_class_copy!(PyToolDefinition, "ToolDefinition", protocore::contracts::types::ToolDefinition);
+crate::model_class_copy!(
+    PyToolDefinition,
+    "ToolDefinition",
+    protocore::contracts::types::ToolDefinition
+);
 crate::model_class_meta!(PyToolParameterSchema, "ToolParameterSchema");
-crate::model_class_copy!(PyToolParameterSchema, "ToolParameterSchema", protocore::contracts::types::ToolParameterSchema);
+crate::model_class_copy!(
+    PyToolParameterSchema,
+    "ToolParameterSchema",
+    protocore::contracts::types::ToolParameterSchema
+);
 crate::model_class_meta!(PyToolPrecondition, "ToolPrecondition");
 crate::model_class_copy!(PyToolPrecondition, "ToolPrecondition", ToolPrecondition);
 crate::model_class_meta!(PyToolResult, "ToolResult");

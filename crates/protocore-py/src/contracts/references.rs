@@ -5,7 +5,7 @@
 use pyo3::prelude::*;
 use pyo3::types::PyModule;
 
-use protocore::contracts::references as references;
+use protocore::contracts::references;
 use protocore::contracts::references::{normalize_ref, strip_sublocator};
 
 #[pyfunction(name = "normalize_ref")]

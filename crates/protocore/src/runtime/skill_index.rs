@@ -76,7 +76,10 @@ pub fn derive_skill_index_budget_tokens(
     model_context_window: i64,
     skill_index_budget_ratio: f64,
 ) -> i64 {
-    std::cmp::max(0, (model_context_window as f64 * skill_index_budget_ratio) as i64)
+    std::cmp::max(
+        0,
+        (model_context_window as f64 * skill_index_budget_ratio) as i64,
+    )
 }
 
 #[cfg(test)]

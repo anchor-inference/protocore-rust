@@ -20,7 +20,11 @@ use crate::contracts::runtime_constants::snapshot_from_py;
 /// serialised picture of them: a branch's history holds the very messages the
 /// source held, and a caller amends the record in place the way the reference
 /// does when a fork becomes a clone.
-#[pyclass(subclass, name = "SessionBranch", module = "protocore.runtime.session_tree")]
+#[pyclass(
+    subclass,
+    name = "SessionBranch",
+    module = "protocore.runtime.session_tree"
+)]
 pub(crate) struct PySessionBranch {
     #[pyo3(get, set)]
     session_id: Py<PyAny>,
@@ -111,8 +115,16 @@ fn fork_session_py(
     Py::new(
         py,
         PySessionBranch {
-            session_id: Uuid::new_v4().to_string().into_pyobject(py)?.into_any().unbind(),
-            parent_session_id: parent_session_id.clone().into_pyobject(py)?.into_any().unbind(),
+            session_id: Uuid::new_v4()
+                .to_string()
+                .into_pyobject(py)?
+                .into_any()
+                .unbind(),
+            parent_session_id: parent_session_id
+                .clone()
+                .into_pyobject(py)?
+                .into_any()
+                .unbind(),
             history: copied.into_any().unbind(),
             audit: record(py, &parent_session_id, &actor, KIND_FORK)?,
         },
@@ -139,14 +151,7 @@ fn clone_session_py(
         return Err(PyValueError::new_err(REASON_CLONE_REQUIRES_SETTLED));
     }
     let length = history.len()? as i64;
-    let branch = fork_session_py(
-        py,
-        history,
-        length - 1,
-        parent_session_id,
-        rc,
-        actor,
-    )?;
+    let branch = fork_session_py(py, history, length - 1, parent_session_id, rc, actor)?;
     // The record is amended in place rather than rebuilt, so a caller holding
     // the mapping sees the branch become a clone.
     branch

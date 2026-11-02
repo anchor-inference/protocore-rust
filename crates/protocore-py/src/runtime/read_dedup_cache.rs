@@ -13,7 +13,11 @@ use protocore::runtime::read_dedup_cache::{
 use crate::compat::register_submodule;
 
 /// One recorded read: how big it was, and when it was recorded.
-#[pyclass(subclass, name = "_ReadCacheEntry", module = "protocore.runtime.read_dedup_cache")]
+#[pyclass(
+    subclass,
+    name = "_ReadCacheEntry",
+    module = "protocore.runtime.read_dedup_cache"
+)]
 #[derive(Clone)]
 pub(crate) struct PyReadCacheEntry {
     #[pyo3(get, set)]
@@ -173,7 +177,11 @@ fn build_cache_key_py(
 /// substitutes an instrumented set to prove eviction touches exactly one of
 /// them per evicted key. Native containers would answer those questions with
 /// a copy, which is not an answer.
-#[pyclass(subclass, name = "ReadDedupCache", module = "protocore.runtime.read_dedup_cache")]
+#[pyclass(
+    subclass,
+    name = "ReadDedupCache",
+    module = "protocore.runtime.read_dedup_cache"
+)]
 pub(crate) struct PyReadDedupCache {
     #[pyo3(get, set)]
     _ttl_seconds: i64,
@@ -215,7 +223,10 @@ impl PyReadDedupCache {
     fn pop_locked(&self, py: Python<'_>, key: &str) -> PyResult<()> {
         let store = self._store.bind(py);
         store.call_method1("pop", (key, py.None()))?;
-        let idx_key = self._key_index.bind(py).call_method1("pop", (key, py.None()))?;
+        let idx_key = self
+            ._key_index
+            .bind(py)
+            .call_method1("pop", (key, py.None()))?;
         if idx_key.is_none() {
             return Ok(());
         }
@@ -304,7 +315,11 @@ impl PyReadDedupCache {
     /// to disagree rather than a translation.
     #[staticmethod]
     #[pyo3(signature = (tool_name, args))]
-    fn tool_key(py: Python<'_>, tool_name: &str, args: Option<Bound<'_, PyAny>>) -> PyResult<String> {
+    fn tool_key(
+        py: Python<'_>,
+        tool_name: &str,
+        args: Option<Bound<'_, PyAny>>,
+    ) -> PyResult<String> {
         let json = py.import("json")?;
         let payload: Bound<'_, PyAny> = match &args {
             Some(value) if value.is_truthy()? => value.clone(),
@@ -479,8 +494,8 @@ impl PyReadDedupCache {
                 ._path_index
                 .bind(py)
                 .call_method1("get", (&idx_key, PyTuple::empty(py)))?;
-            let keys: Vec<String> = PyList::new(py, held.try_iter()?.collect::<PyResult<Vec<_>>>()?)?
-                .extract()?;
+            let keys: Vec<String> =
+                PyList::new(py, held.try_iter()?.collect::<PyResult<Vec<_>>>()?)?.extract()?;
             for key in keys {
                 self.pop_locked(py, &key)?;
             }
@@ -550,7 +565,12 @@ impl PyReadDedupCache {
                 store_keys.add(key?)?;
             }
             let forward = PySet::empty(py)?;
-            for value in self._path_index.bind(py).call_method0("values")?.try_iter()? {
+            for value in self
+                ._path_index
+                .bind(py)
+                .call_method0("values")?
+                .try_iter()?
+            {
                 let value = value?;
                 if !value.is_truthy()? {
                     return Err(PyAssertionError::new_err(

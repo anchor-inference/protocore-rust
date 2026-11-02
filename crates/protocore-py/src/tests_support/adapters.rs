@@ -11,17 +11,17 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PyModule, PyTuple};
 use serde_json::Value;
 
-use protocore::contracts::blob::IBlobStore;
-use protocore::contracts::tool_registry::ToolVisibilityPolicy;
-use protocore::contracts::llm::{ILLMProvider, LLMRequest};
-use protocore::contracts::types::StopReason;
 use protocore::contracts::agent_dispatch::IAgentDispatch;
+use protocore::contracts::blob::IBlobStore;
 use protocore::contracts::events::IEventStream;
+use protocore::contracts::llm::{ILLMProvider, LLMRequest};
 use protocore::contracts::run::IRunStore;
 use protocore::contracts::search::ISearchIndex;
 use protocore::contracts::session::ISessionStore;
 use protocore::contracts::skills::{ISkillStore, SkillIndexEntry};
 use protocore::contracts::todo::ITodoStorage;
+use protocore::contracts::tool_registry::ToolVisibilityPolicy;
+use protocore::contracts::types::StopReason;
 use protocore::contracts::types::{RunStatus, Todo};
 use protocore::tests_support::adapters::{
     BLOB_STREAM_CHUNK_SIZE, InMemoryAgentDispatch, InMemoryBlobStore, InMemoryEventStream,
@@ -30,13 +30,13 @@ use protocore::tests_support::adapters::{
 };
 
 use crate::compat::{load_value, py_to_value, read_model, register_submodule, wrap_model};
-use crate::tests_support::tables::{AdapterSequence, AdapterTable, Missing};
-use crate::contracts::tool_registry::policy_from_py;
-use crate::runtime::tool_registry::{Catalogue, Snapshot, selected, string_sequence, tool_name};
-use protocore::runtime::tool_dispatch::slice_end;
 use crate::contracts::llm::{request_from_py, request_to_py, response_to_py, stream_event_to_py};
+use crate::contracts::tool_registry::policy_from_py;
 use crate::contracts::types::wrap_blob_metadata;
 use crate::coroutine::{Settled, SettledStream};
+use crate::runtime::tool_registry::{Catalogue, Snapshot, selected, string_sequence, tool_name};
+use crate::tests_support::tables::{AdapterSequence, AdapterTable, Missing};
+use protocore::runtime::tool_dispatch::slice_end;
 
 /// The `(tenant, id)` pair every adapter table is keyed on.
 fn table_key(key: &Bound<'_, PyAny>) -> PyResult<(String, String)> {
@@ -83,9 +83,7 @@ macro_rules! model_table {
                     let _ = py;
                     Ok(())
                 }),
-                Box::new(move |py, key| {
-                    Ok(removing.bind(py).get().inner.$drop(&table_key(key)?))
-                }),
+                Box::new(move |py, key| Ok(removing.bind(py).get().inner.$drop(&table_key(key)?))),
                 None,
             )
         }
@@ -174,9 +172,7 @@ macro_rules! sequence_table {
                     let _ = py;
                     Ok(())
                 }),
-                Box::new(move |py, key| {
-                    Ok(removing.bind(py).get().inner.$drop(&table_key(key)?))
-                }),
+                Box::new(move |py, key| Ok(removing.bind(py).get().inner.$drop(&table_key(key)?))),
                 missing,
             )
         }
@@ -315,7 +311,10 @@ impl PyInMemoryBlobStore {
 
     fn delete(&self, py: Python<'_>, tenant_id: String, r#ref: String) -> PyResult<Py<Settled>> {
         let removed = settled(self.inner.delete(&tenant_id, &r#ref)).unwrap_or(false);
-        Settled::value(py, removed.into_pyobject(py)?.to_owned().into_any().unbind())
+        Settled::value(
+            py,
+            removed.into_pyobject(py)?.to_owned().into_any().unbind(),
+        )
     }
 
     #[pyo3(signature = (tenant_id, prefix, *, limit=1000))]
@@ -331,10 +330,7 @@ impl PyInMemoryBlobStore {
             .into_iter()
             .map(|md| wrap_blob_metadata(py, md))
             .collect::<PyResult<_>>()?;
-        Settled::value(
-            py,
-            PyList::new(py, items)?.into_any().unbind(),
-        )
+        Settled::value(py, PyList::new(py, items)?.into_any().unbind())
     }
 
     /// The chunk size a streamed read yields.
@@ -421,7 +417,11 @@ impl PyQueuedResponses {
     }
 
     fn clear(&self, py: Python<'_>) {
-        self.provider.bind(py).get().inner.set_queued_responses(Vec::new());
+        self.provider
+            .bind(py)
+            .get()
+            .inner
+            .set_queued_responses(Vec::new());
     }
 
     fn __len__(&self, py: Python<'_>) -> usize {
@@ -469,7 +469,11 @@ impl PyScriptedStreams {
         for item in stream.try_iter()? {
             events.push(crate::compat::read_model(&item?, "LLMStreamEvent")?);
         }
-        self.provider.bind(py).get().inner.push_scripted_stream(events);
+        self.provider
+            .bind(py)
+            .get()
+            .inner
+            .push_scripted_stream(events);
         Ok(())
     }
 
@@ -692,7 +696,6 @@ impl PyInMemoryLLMProvider {
         self.inner.count_tokens(text, model)
     }
 }
-
 
 /// A hook manager that records every call and can be scripted per event.
 ///
@@ -1099,7 +1102,10 @@ impl PyInMemorySearchIndex {
 
     fn delete(&self, py: Python<'_>, doc_id: &str, tenant_id: &str) -> PyResult<Py<Settled>> {
         let removed = settled(self.inner.delete(doc_id, tenant_id)).unwrap_or(false);
-        Settled::value(py, removed.into_pyobject(py)?.to_owned().into_any().unbind())
+        Settled::value(
+            py,
+            removed.into_pyobject(py)?.to_owned().into_any().unbind(),
+        )
     }
 }
 
@@ -1210,10 +1216,11 @@ impl PyInMemorySkillStore {
         skill_id: &str,
         payload: Bound<'_, PyAny>,
     ) -> PyResult<Py<Settled>> {
-        match settled(
-            self.inner
-                .update(tenant_id, skill_id, read_model(&payload, "SkillUpsertInput")?),
-        ) {
+        match settled(self.inner.update(
+            tenant_id,
+            skill_id,
+            read_model(&payload, "SkillUpsertInput")?,
+        )) {
             Ok(entry) => Settled::value(py, wrap_model(py, SKILLS, "SkillIndexEntry", &entry)?),
             Err(_) => Settled::error(py, skill_not_found(py, skill_id)),
         }
@@ -1250,7 +1257,10 @@ impl PyInMemorySkillStore {
         names: Vec<String>,
         enabled_only: bool,
     ) -> PyResult<Py<PyAny>> {
-        skill_entries(py, &self.inner.subset_entries(tenant_id, &names, enabled_only))
+        skill_entries(
+            py,
+            &self.inner.subset_entries(tenant_id, &names, enabled_only),
+        )
     }
 
     fn list_subset(
@@ -1375,7 +1385,9 @@ impl PyInMemoryAgentDispatch {
 
     fn get(&self, py: Python<'_>, tenant_id: &str, subagent_id: &str) -> PyResult<Py<Settled>> {
         match settled(self.inner.get(tenant_id, subagent_id)) {
-            Ok(definition) => Settled::value(py, wrap_model(py, TYPES, "SubagentDef", &definition)?),
+            Ok(definition) => {
+                Settled::value(py, wrap_model(py, TYPES, "SubagentDef", &definition)?)
+            }
             Err(err) => Settled::error(
                 py,
                 not_found(
@@ -1481,7 +1493,10 @@ impl PyInMemorySessionStore {
             }
             _ => None,
         };
-        match settled(self.inner.list_messages(session_id, tenant_id, cutoff, limit)) {
+        match settled(
+            self.inner
+                .list_messages(session_id, tenant_id, cutoff, limit),
+        ) {
             Ok(messages) => {
                 let items: Vec<Py<PyAny>> = messages
                     .into_iter()
@@ -1602,7 +1617,10 @@ impl PyInMemoryRunStore {
         tenant_id: &str,
         detail_blob_ref: &str,
     ) -> PyResult<Py<Settled>> {
-        match settled(self.inner.flush_terminal(run_id, tenant_id, detail_blob_ref)) {
+        match settled(
+            self.inner
+                .flush_terminal(run_id, tenant_id, detail_blob_ref),
+        ) {
             Ok(()) => Settled::value(py, py.None()),
             Err(_) => Settled::error(py, run_not_found(py, run_id)),
         }
@@ -1652,10 +1670,7 @@ impl PyInMemoryEventStream {
 
     fn emit(&self, py: Python<'_>, event: Bound<'_, PyAny>) -> PyResult<Py<Settled>> {
         let read: protocore::contracts::types::Event = read_model(&event, "Event")?;
-        let key = (
-            InMemoryEventStream::tenant_of(&read),
-            read.run_id.clone(),
-        );
+        let key = (InMemoryEventStream::tenant_of(&read), read.run_id.clone());
         settled(self.inner.emit(read))
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
         // Wake whoever is following this run. A run nobody follows has no
@@ -1679,8 +1694,11 @@ impl PyInMemoryEventStream {
         if waiters.get_item(&key)?.is_none() {
             waiters.set_item(key, py.import("asyncio")?.call_method0("Event")?)?;
         }
-        let events = settled(self.inner.subscribe(run_id, tenant_id, from_event_id.as_deref()))
-            .unwrap_or_default();
+        let events = settled(
+            self.inner
+                .subscribe(run_id, tenant_id, from_event_id.as_deref()),
+        )
+        .unwrap_or_default();
         let items: Vec<Py<PyAny>> = events
             .iter()
             .map(|event| wrap_model(py, TYPES, "Event", event))
@@ -1766,33 +1784,85 @@ impl PyInMemoryTodoStorage {
 }
 
 model_table!(
-    search_docs_table, PyInMemorySearchIndex, docs_entries, docs_put, docs_drop,
-    SEARCH, "IndexDoc", protocore::contracts::search::IndexDoc, "_docs"
+    search_docs_table,
+    PyInMemorySearchIndex,
+    docs_entries,
+    docs_put,
+    docs_drop,
+    SEARCH,
+    "IndexDoc",
+    protocore::contracts::search::IndexDoc,
+    "_docs"
 );
 model_table!(
-    agent_defs_table, PyInMemoryAgentDispatch, defs_entries, defs_put, defs_drop,
-    TYPES, "SubagentDef", protocore::contracts::types::SubagentDef, "_defs"
+    agent_defs_table,
+    PyInMemoryAgentDispatch,
+    defs_entries,
+    defs_put,
+    defs_drop,
+    TYPES,
+    "SubagentDef",
+    protocore::contracts::types::SubagentDef,
+    "_defs"
 );
 model_table!(
-    sessions_table, PyInMemorySessionStore, sessions_entries, sessions_put, sessions_drop,
-    TYPES, "Session", protocore::contracts::types::Session, "_sessions"
+    sessions_table,
+    PyInMemorySessionStore,
+    sessions_entries,
+    sessions_put,
+    sessions_drop,
+    TYPES,
+    "Session",
+    protocore::contracts::types::Session,
+    "_sessions"
 );
 model_table!(
-    runs_table, PyInMemoryRunStore, runs_entries, runs_put, runs_drop,
-    TYPES, "Run", protocore::contracts::types::Run, "_runs"
+    runs_table,
+    PyInMemoryRunStore,
+    runs_entries,
+    runs_put,
+    runs_drop,
+    TYPES,
+    "Run",
+    protocore::contracts::types::Run,
+    "_runs"
 );
 
 sequence_table!(
-    session_messages_table, PyInMemorySessionStore, messages_entries, messages_put, messages_drop,
-    TYPES, "Message", protocore::contracts::types::Message, "_messages", true
+    session_messages_table,
+    PyInMemorySessionStore,
+    messages_entries,
+    messages_put,
+    messages_drop,
+    TYPES,
+    "Message",
+    protocore::contracts::types::Message,
+    "_messages",
+    true
 );
 sequence_table!(
-    event_streams_table, PyInMemoryEventStream, streams_entries, streams_put, streams_drop,
-    TYPES, "Event", protocore::contracts::types::Event, "_streams", true
+    event_streams_table,
+    PyInMemoryEventStream,
+    streams_entries,
+    streams_put,
+    streams_drop,
+    TYPES,
+    "Event",
+    protocore::contracts::types::Event,
+    "_streams",
+    true
 );
 sequence_table!(
-    todo_store_table, PyInMemoryTodoStorage, store_entries, store_put, store_drop,
-    TYPES, "Todo", protocore::contracts::types::Todo, "_store", false
+    todo_store_table,
+    PyInMemoryTodoStorage,
+    store_entries,
+    store_put,
+    store_drop,
+    TYPES,
+    "Todo",
+    protocore::contracts::types::Todo,
+    "_store",
+    false
 );
 
 /// The blob table: each entry is the stored body beside its metadata.
@@ -1833,7 +1903,10 @@ fn blob_store_table(py: Python<'_>, owner: Py<PyInMemoryBlobStore>) -> PyResult<
 }
 
 /// The skill table: each entry is a manifest beside its body markdown.
-fn skill_store_table(py: Python<'_>, owner: Py<PyInMemorySkillStore>) -> PyResult<Py<AdapterTable>> {
+fn skill_store_table(
+    py: Python<'_>,
+    owner: Py<PyInMemorySkillStore>,
+) -> PyResult<Py<AdapterTable>> {
     let reading = owner.clone_ref(py);
     let writing = owner.clone_ref(py);
     let removing = owner;
@@ -1913,7 +1986,11 @@ fn skill_files_of(
         Box::new(move |py, path, body| {
             let mut files = bundle_of(py, &writing, &write_key);
             files.insert(path.extract()?, body.extract()?);
-            writing.bind(py).get().inner.files_put(write_key.clone(), files);
+            writing
+                .bind(py)
+                .get()
+                .inner
+                .files_put(write_key.clone(), files);
             Ok(())
         }),
         Box::new(move |py, path| {
@@ -1930,7 +2007,10 @@ fn skill_files_of(
 }
 
 /// The skill bundles, each one its own table of files.
-fn skill_files_table(py: Python<'_>, owner: Py<PyInMemorySkillStore>) -> PyResult<Py<AdapterTable>> {
+fn skill_files_table(
+    py: Python<'_>,
+    owner: Py<PyInMemorySkillStore>,
+) -> PyResult<Py<AdapterTable>> {
     let reading = owner.clone_ref(py);
     let writing = owner.clone_ref(py);
     let removing = owner;
@@ -1953,7 +2033,11 @@ fn skill_files_table(py: Python<'_>, owner: Py<PyInMemorySkillStore>) -> PyResul
                 let pair = pair?;
                 files.insert(pair.get_item(0)?.extract()?, pair.get_item(1)?.extract()?);
             }
-            writing.bind(py).get().inner.files_put(table_key(key)?, files);
+            writing
+                .bind(py)
+                .get()
+                .inner
+                .files_put(table_key(key)?, files);
             Ok(())
         }),
         Box::new(move |py, key| Ok(removing.bind(py).get().inner.files_drop(&table_key(key)?))),

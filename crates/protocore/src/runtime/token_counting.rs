@@ -67,9 +67,8 @@ pub const CJK_PATTERN: &str = "[\u{3000}-\u{9FFF}]";
 /// Structural JSON punctuation, costed at its own ratio.
 pub const JSON_STRUCT_CHARS: &str = "{}[]\",:";
 
-static CYRILLIC_JSON_ESCAPE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(CYRILLIC_JSON_ESCAPE_PATTERN).expect("escape detector compiles")
-});
+static CYRILLIC_JSON_ESCAPE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(CYRILLIC_JSON_ESCAPE_PATTERN).expect("escape detector compiles"));
 
 /// Whether `ch` is in the Cyrillic block the heuristic costs separately.
 fn is_cyrillic(ch: char) -> bool {
@@ -116,7 +115,9 @@ pub fn chars_per_token(profile: LanguageProfile, rc: &RuntimeConstants) -> f64 {
     match profile {
         LanguageProfile::LatinProse => rc.token_count_chars_per_token_latin,
         LanguageProfile::CyrillicProse => rc.token_count_chars_per_token_cyrillic,
-        LanguageProfile::CyrillicInJsonEscape => rc.token_count_chars_per_token_cyrillic_json_escape,
+        LanguageProfile::CyrillicInJsonEscape => {
+            rc.token_count_chars_per_token_cyrillic_json_escape
+        }
         LanguageProfile::Cjk => rc.token_count_chars_per_token_cjk,
         LanguageProfile::JsonStruct => rc.token_count_chars_per_token_json_struct,
     }
@@ -161,9 +162,11 @@ pub fn estimate_tokens(text: &str, rc: &RuntimeConstants) -> i64 {
     // A `\uNNNN` escape is pure ASCII, so its `\u04` hex digits are not
     // Cyrillic characters and the two counts cannot overlap. Whatever is left
     // falls through to the Latin bucket.
-    let latin_chars =
-        total_chars as f64 - escape_chars as f64 - cyrillic_chars as f64 - cjk_chars as f64
-            - struct_chars as f64;
+    let latin_chars = total_chars as f64
+        - escape_chars as f64
+        - cyrillic_chars as f64
+        - cjk_chars as f64
+        - struct_chars as f64;
 
     let total = escape_chars as f64 / rc.token_count_chars_per_token_cyrillic_json_escape
         + cyrillic_chars as f64 / rc.token_count_chars_per_token_cyrillic

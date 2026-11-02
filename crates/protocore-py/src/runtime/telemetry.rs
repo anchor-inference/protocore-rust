@@ -16,7 +16,12 @@ use crate::compat::{json_to_py, kwargs_to_value, register_submodule};
 use crate::contracts::runtime_constants::snapshot_from_py;
 
 /// One span: a name from the closed set and whatever identifies this instance.
-#[pyclass(frozen, subclass, name = "Span", module = "protocore.runtime.telemetry")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "Span",
+    module = "protocore.runtime.telemetry"
+)]
 pub(crate) struct PySpan {
     inner: Mutex<Span>,
 }
@@ -99,7 +104,10 @@ impl PySpan {
 
     fn __repr__(&self) -> String {
         let span = self.read();
-        format!("Span(name={:?}, attributes={:?})", span.name, span.attributes)
+        format!(
+            "Span(name={:?}, attributes={:?})",
+            span.name, span.attributes
+        )
     }
 }
 

@@ -38,11 +38,7 @@ pub const REMEMBER_TOOL_NAME: &str = "Remember";
 pub const RECALL_TOOL_NAME: &str = "Recall";
 pub const FORGET_TOOL_NAME: &str = "Forget";
 
-pub const MEMORY_TOOL_NAMES: [&str; 3] = [
-    REMEMBER_TOOL_NAME,
-    RECALL_TOOL_NAME,
-    FORGET_TOOL_NAME,
-];
+pub const MEMORY_TOOL_NAMES: [&str; 3] = [REMEMBER_TOOL_NAME, RECALL_TOOL_NAME, FORGET_TOOL_NAME];
 
 // ---- the helper-bag keys a host fills in --------------------------------
 //
@@ -62,8 +58,7 @@ pub const MEMORY_SCOPE_KEYS_CONTEXT_KEY: &str = "memory_scope_keys";
 pub const MEMORY_ENABLED_CONTEXT_KEY: &str = "memory_enabled";
 /// Per-call store tuning, so one process-wide store honours per-tenant
 /// configuration rather than only its own static default.
-pub const MEMORY_WRITE_SIMILARITY_THRESHOLD_CONTEXT_KEY: &str =
-    "memory_write_similarity_threshold";
+pub const MEMORY_WRITE_SIMILARITY_THRESHOLD_CONTEXT_KEY: &str = "memory_write_similarity_threshold";
 pub const MEMORY_MAX_RECORDS_PER_SCOPE_CONTEXT_KEY: &str = "memory_max_records_per_scope";
 
 // ---- defensive caps ------------------------------------------------------
@@ -301,8 +296,7 @@ pub fn ambient_scope_keys(context: &ScopeContext) -> IndexMap<MemoryScope, Strin
             keys.insert(scope, scope_key.clone());
         }
     }
-    if let (Some(scope_str), Some(scope_key)) =
-        (&context.default_scope, &context.default_scope_key)
+    if let (Some(scope_str), Some(scope_key)) = (&context.default_scope, &context.default_scope_key)
         && !scope_str.is_empty()
         && !scope_key.is_empty()
         && let Some(scope) = MemoryScope::ALL
@@ -346,11 +340,7 @@ pub fn allowed_recall_scopes(context: &ScopeContext) -> Option<Vec<MemoryScope>>
 /// forget verb: a display index alone is not addressable. It is the same id
 /// the remember verb already prints, so nothing new is exposed.
 pub fn recall_line(index: usize, id: &str, scope: MemoryScope, kind: &str, text: &str) -> String {
-    format!(
-        "[{}] id={id} ({}/{kind}) {text}",
-        index + 1,
-        scope.as_str()
-    )
+    format!("[{}] id={id} ({}/{kind}) {text}", index + 1, scope.as_str())
 }
 
 pub fn remember_result_content(
@@ -375,8 +365,7 @@ pub fn forget_result_content(memory_id: &str, removed: bool) -> String {
 
 pub const NO_MATCHING_MEMORIES: &str = "No matching memories.";
 
-pub const MEMORY_DISABLED_CONTENT: &str =
-    "memory is disabled for this tenant; the Remember/Recall/Forget tools are \
+pub const MEMORY_DISABLED_CONTENT: &str = "memory is disabled for this tenant; the Remember/Recall/Forget tools are \
 unavailable. Do not call them again.";
 
 /// What the model is told when its text tripped the content scan.
@@ -631,7 +620,10 @@ mod tests {
     fn a_blank_kind_lands_in_the_bucket_the_default_produces() {
         assert_eq!(normalise_kind(Some("")).as_deref(), Some("fact"));
         assert_eq!(normalise_kind(Some("  ")).as_deref(), Some("fact"));
-        assert_eq!(normalise_kind(Some(" decision ")).as_deref(), Some("decision"));
+        assert_eq!(
+            normalise_kind(Some(" decision ")).as_deref(),
+            Some("decision")
+        );
         assert_eq!(normalise_kind(None), None);
     }
 
@@ -731,7 +723,11 @@ mod tests {
         let keys = ambient_scope_keys(&context);
         assert_eq!(
             keys.keys().copied().collect::<Vec<_>>(),
-            vec![MemoryScope::Session, MemoryScope::User, MemoryScope::Project]
+            vec![
+                MemoryScope::Session,
+                MemoryScope::User,
+                MemoryScope::Project
+            ]
         );
         assert_eq!(keys[&MemoryScope::Session], "sess-1");
         assert_eq!(keys[&MemoryScope::Project], "p1");

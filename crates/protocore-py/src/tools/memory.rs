@@ -12,10 +12,10 @@ use protocore::tools::memory::{
     self as memory, AllowedScopes, DEFAULT_MEMORY_KIND, FORGET_TOOL_NAME,
     MEMORY_ALLOWED_SCOPES_CONTEXT_KEY, MEMORY_ENABLED_CONTEXT_KEY,
     MEMORY_MAX_RECORDS_PER_SCOPE_CONTEXT_KEY, MEMORY_SCOPE_CONTEXT_KEY,
-    MEMORY_SCOPE_KEYS_CONTEXT_KEY, MEMORY_SCOPE_KEY_CONTEXT_KEY, MEMORY_TOOL_NAMES,
-    MEMORY_WRITE_SIMILARITY_THRESHOLD_CONTEXT_KEY, NO_MATCHING_MEMORIES,
-    RECALL_DEFAULT_LIMIT, RECALL_MAX_LIMIT, RECALL_QUERY_MAX_LENGTH, RECALL_TOOL_NAME,
-    REMEMBER_TEXT_MAX_LENGTH, REMEMBER_TOOL_NAME, ScopeContext,
+    MEMORY_SCOPE_KEY_CONTEXT_KEY, MEMORY_SCOPE_KEYS_CONTEXT_KEY, MEMORY_TOOL_NAMES,
+    MEMORY_WRITE_SIMILARITY_THRESHOLD_CONTEXT_KEY, NO_MATCHING_MEMORIES, RECALL_DEFAULT_LIMIT,
+    RECALL_MAX_LIMIT, RECALL_QUERY_MAX_LENGTH, RECALL_TOOL_NAME, REMEMBER_TEXT_MAX_LENGTH,
+    REMEMBER_TOOL_NAME, ScopeContext,
 };
 
 use crate::compat::{
@@ -186,10 +186,7 @@ fn metadata_of<'py>(context: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> 
     Ok(held)
 }
 
-fn bag_get<'py>(
-    metadata: &Bound<'py, PyAny>,
-    key: &str,
-) -> PyResult<Option<Bound<'py, PyAny>>> {
+fn bag_get<'py>(metadata: &Bound<'py, PyAny>, key: &str) -> PyResult<Option<Bound<'py, PyAny>>> {
     let Ok(found) = metadata.call_method1("get", (key, metadata.py().None())) else {
         return Ok(None);
     };
@@ -432,7 +429,13 @@ fn memory_disabled_error(py: Python<'_>, call_id: &str) -> PyResult<Py<PyAny>> {
 #[pyfunction]
 #[pyo3(name = "_blocked_write_error")]
 fn blocked_write_error(py: Python<'_>, call_id: &str, threat: &str) -> PyResult<Py<PyAny>> {
-    tool_result(py, call_id, &memory::blocked_write_content(threat), true, None)
+    tool_result(
+        py,
+        call_id,
+        &memory::blocked_write_content(threat),
+        true,
+        None,
+    )
 }
 
 /// A non-fatal failure, written so the model can route around it.
@@ -546,14 +549,20 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("REMEMBER_TOOL_NAME", REMEMBER_TOOL_NAME)?;
     m.add("RECALL_TOOL_NAME", RECALL_TOOL_NAME)?;
     m.add("FORGET_TOOL_NAME", FORGET_TOOL_NAME)?;
-    m.add("MEMORY_TOOL_NAMES", PyTuple::new(m.py(), MEMORY_TOOL_NAMES)?)?;
+    m.add(
+        "MEMORY_TOOL_NAMES",
+        PyTuple::new(m.py(), MEMORY_TOOL_NAMES)?,
+    )?;
     m.add("MEMORY_SCOPE_CONTEXT_KEY", MEMORY_SCOPE_CONTEXT_KEY)?;
     m.add("MEMORY_SCOPE_KEY_CONTEXT_KEY", MEMORY_SCOPE_KEY_CONTEXT_KEY)?;
     m.add(
         "MEMORY_ALLOWED_SCOPES_CONTEXT_KEY",
         MEMORY_ALLOWED_SCOPES_CONTEXT_KEY,
     )?;
-    m.add("MEMORY_SCOPE_KEYS_CONTEXT_KEY", MEMORY_SCOPE_KEYS_CONTEXT_KEY)?;
+    m.add(
+        "MEMORY_SCOPE_KEYS_CONTEXT_KEY",
+        MEMORY_SCOPE_KEYS_CONTEXT_KEY,
+    )?;
     m.add("MEMORY_ENABLED_CONTEXT_KEY", MEMORY_ENABLED_CONTEXT_KEY)?;
     m.add(
         "MEMORY_WRITE_SIMILARITY_THRESHOLD_CONTEXT_KEY",

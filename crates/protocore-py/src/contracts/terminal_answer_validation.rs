@@ -6,10 +6,10 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFrozenSet, PyList, PyModule, PyType};
 
 use protocore::contracts::terminal_answer_validation::{
-    TerminalAnswerRefRule, TerminalAnswerValidationResult, TerminalAnswerValidationSpec,
     ALL_RULE_KINDS, RULE_KIND_NO_DIRECTORY_REFS, RULE_KIND_NO_PSEUDO_REFS,
     RULE_KIND_OUTCOME_ALLOWED_OUTCOMES, RULE_KIND_OUTCOME_BLOCKED_REFS,
-    RULE_KIND_OUTCOME_REQUIRED_REFS, RULE_KIND_REQUIRE_OBSERVED_ONLY,
+    RULE_KIND_OUTCOME_REQUIRED_REFS, RULE_KIND_REQUIRE_OBSERVED_ONLY, TerminalAnswerRefRule,
+    TerminalAnswerValidationResult, TerminalAnswerValidationSpec,
 };
 
 use crate::compat::{
@@ -34,7 +34,11 @@ fn ve(py: Python<'_>, title: &str, msg: impl ToString) -> PyErr {
     pydantic_validation_error(py, title, &msg.to_string())
 }
 
-#[pyclass(subclass, name = "TerminalAnswerRefRule", module = "protocore.contracts.terminal_answer_validation")]
+#[pyclass(
+    subclass,
+    name = "TerminalAnswerRefRule",
+    module = "protocore.contracts.terminal_answer_validation"
+)]
 #[derive(Clone)]
 struct PyTerminalAnswerRefRule {
     inner: TerminalAnswerRefRule,
@@ -49,7 +53,10 @@ impl PyTerminalAnswerRefRule {
         forbid_extra(py, "TerminalAnswerRefRule", kwargs, RULE_KEYS)?;
         let inner: TerminalAnswerRefRule =
             load_value(kwargs_to_value(kwargs)?).map_err(|e| ve(py, "TerminalAnswerRefRule", e))?;
-        Ok(Self { inner, given: GivenFields::from_kwargs(kwargs)? })
+        Ok(Self {
+            inner,
+            given: GivenFields::from_kwargs(kwargs)?,
+        })
     }
     fn __setattr__(&self, py: Python<'_>, _name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
         Err(frozen_error(py, "TerminalAnswerRefRule"))
@@ -131,15 +138,20 @@ impl PyTerminalAnswerRefRule {
         forbid_unknown_value_keys(cls.py(), "TerminalAnswerRefRule", &value, RULE_KEYS)?;
         let inner: TerminalAnswerRefRule =
             load_value(value).map_err(|e| ve(cls.py(), "TerminalAnswerRefRule", e))?;
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let inner: TerminalAnswerRefRule =
             load_json(text).map_err(|e| ve(cls.py(), "TerminalAnswerRefRule", e))?;
-        let given = GivenFields::from_value(
-            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
-        );
+        let given =
+            GivenFields::from_value(&serde_json::from_str(text).unwrap_or(serde_json::Value::Null));
         Ok(Py::new(cls.py(), Self { inner, given })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
@@ -150,7 +162,11 @@ impl PyTerminalAnswerRefRule {
     }
 }
 
-#[pyclass(subclass, name = "TerminalAnswerValidationSpec", module = "protocore.contracts.terminal_answer_validation")]
+#[pyclass(
+    subclass,
+    name = "TerminalAnswerValidationSpec",
+    module = "protocore.contracts.terminal_answer_validation"
+)]
 #[derive(Clone)]
 pub(crate) struct PyTerminalAnswerValidationSpec {
     inner: TerminalAnswerValidationSpec,
@@ -161,7 +177,13 @@ pub(crate) fn wrap_spec(
     py: Python<'_>,
     inner: TerminalAnswerValidationSpec,
 ) -> PyResult<Py<PyTerminalAnswerValidationSpec>> {
-    Py::new(py, PyTerminalAnswerValidationSpec { inner, given: GivenFields::unrecorded() })
+    Py::new(
+        py,
+        PyTerminalAnswerValidationSpec {
+            inner,
+            given: GivenFields::unrecorded(),
+        },
+    )
 }
 
 #[pymethods]
@@ -172,14 +194,12 @@ impl PyTerminalAnswerValidationSpec {
         forbid_extra(py, "TerminalAnswerValidationSpec", kwargs, SPEC_KEYS)?;
         let inner: TerminalAnswerValidationSpec = load_value(kwargs_to_value(kwargs)?)
             .map_err(|e| ve(py, "TerminalAnswerValidationSpec", e))?;
-        Ok(Self { inner, given: GivenFields::from_kwargs(kwargs)? })
+        Ok(Self {
+            inner,
+            given: GivenFields::from_kwargs(kwargs)?,
+        })
     }
-    fn __setattr__(
-        &self,
-        py: Python<'_>,
-        _name: &str,
-        _value: Bound<'_, PyAny>,
-    ) -> PyResult<()> {
+    fn __setattr__(&self, py: Python<'_>, _name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
         Err(frozen_error(py, "TerminalAnswerValidationSpec"))
     }
     #[getter]
@@ -191,7 +211,10 @@ impl PyTerminalAnswerValidationSpec {
             .map(|r| {
                 Py::new(
                     py,
-                    PyTerminalAnswerRefRule { inner: r.clone(), given: GivenFields::unrecorded() },
+                    PyTerminalAnswerRefRule {
+                        inner: r.clone(),
+                        given: GivenFields::unrecorded(),
+                    },
                 )
             })
             .collect::<PyResult<_>>()?;
@@ -247,15 +270,20 @@ impl PyTerminalAnswerValidationSpec {
         forbid_unknown_value_keys(cls.py(), "TerminalAnswerValidationSpec", &value, SPEC_KEYS)?;
         let inner: TerminalAnswerValidationSpec =
             load_value(value).map_err(|e| ve(cls.py(), "TerminalAnswerValidationSpec", e))?;
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
         let inner: TerminalAnswerValidationSpec =
             load_json(text).map_err(|e| ve(cls.py(), "TerminalAnswerValidationSpec", e))?;
-        let given = GivenFields::from_value(
-            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
-        );
+        let given =
+            GivenFields::from_value(&serde_json::from_str(text).unwrap_or(serde_json::Value::Null));
         Ok(Py::new(cls.py(), Self { inner, given })?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
@@ -266,7 +294,11 @@ impl PyTerminalAnswerValidationSpec {
     }
 }
 
-#[pyclass(subclass, name = "TerminalAnswerValidationResult", module = "protocore.contracts.terminal_answer_validation")]
+#[pyclass(
+    subclass,
+    name = "TerminalAnswerValidationResult",
+    module = "protocore.contracts.terminal_answer_validation"
+)]
 #[derive(Clone)]
 struct PyTerminalAnswerValidationResult {
     inner: TerminalAnswerValidationResult,
@@ -281,7 +313,10 @@ impl PyTerminalAnswerValidationResult {
         forbid_extra(py, "TerminalAnswerValidationResult", kwargs, RESULT_KEYS)?;
         let inner: TerminalAnswerValidationResult = load_value(kwargs_to_value(kwargs)?)
             .map_err(|e| ve(py, "TerminalAnswerValidationResult", e))?;
-        Ok(Self { inner, given: GivenFields::from_kwargs(kwargs)? })
+        Ok(Self {
+            inner,
+            given: GivenFields::from_kwargs(kwargs)?,
+        })
     }
     #[getter]
     fn valid(&self) -> bool {
@@ -330,10 +365,21 @@ impl PyTerminalAnswerValidationResult {
             return Ok(own.clone().unbind());
         }
         let value = py_to_value(&obj)?;
-        forbid_unknown_value_keys(cls.py(), "TerminalAnswerValidationResult", &value, RESULT_KEYS)?;
+        forbid_unknown_value_keys(
+            cls.py(),
+            "TerminalAnswerValidationResult",
+            &value,
+            RESULT_KEYS,
+        )?;
         let inner: TerminalAnswerValidationResult =
             load_value(value).map_err(|e| ve(cls.py(), "TerminalAnswerValidationResult", e))?;
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
     fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
         Ok(other
@@ -381,9 +427,31 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
 // Every model here answers what it declares and what a document of it looks
 // like, from the declarations generated into `crate::model_catalog`.
 crate::model_class_meta!(PyTerminalAnswerRefRule, "TerminalAnswerRefRule");
-crate::model_class_copy!(PyTerminalAnswerRefRule, "TerminalAnswerRefRule", TerminalAnswerRefRule);
-crate::model_class_meta!(PyTerminalAnswerValidationResult, "TerminalAnswerValidationResult");
-crate::model_class_copy!(PyTerminalAnswerValidationResult, "TerminalAnswerValidationResult", TerminalAnswerValidationResult);
-crate::model_class_validate_json!(PyTerminalAnswerValidationResult, "TerminalAnswerValidationResult", TerminalAnswerValidationResult);
-crate::model_class_meta!(PyTerminalAnswerValidationSpec, "TerminalAnswerValidationSpec");
-crate::model_class_copy!(PyTerminalAnswerValidationSpec, "TerminalAnswerValidationSpec", TerminalAnswerValidationSpec);
+crate::model_class_copy!(
+    PyTerminalAnswerRefRule,
+    "TerminalAnswerRefRule",
+    TerminalAnswerRefRule
+);
+crate::model_class_meta!(
+    PyTerminalAnswerValidationResult,
+    "TerminalAnswerValidationResult"
+);
+crate::model_class_copy!(
+    PyTerminalAnswerValidationResult,
+    "TerminalAnswerValidationResult",
+    TerminalAnswerValidationResult
+);
+crate::model_class_validate_json!(
+    PyTerminalAnswerValidationResult,
+    "TerminalAnswerValidationResult",
+    TerminalAnswerValidationResult
+);
+crate::model_class_meta!(
+    PyTerminalAnswerValidationSpec,
+    "TerminalAnswerValidationSpec"
+);
+crate::model_class_copy!(
+    PyTerminalAnswerValidationSpec,
+    "TerminalAnswerValidationSpec",
+    TerminalAnswerValidationSpec
+);

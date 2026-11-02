@@ -104,7 +104,12 @@ fn field_info(spec: &'static FieldSpec, default: Value) -> PyFieldInfo {
     )
 }
 
-#[pyclass(frozen, subclass, name = "RuntimeConstants", module = "protocore.contracts.runtime_constants")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "RuntimeConstants",
+    module = "protocore.contracts.runtime_constants"
+)]
 #[derive(Clone)]
 pub(crate) struct PyRuntimeConstants {
     pub(crate) inner: RuntimeConstants,
@@ -128,7 +133,14 @@ pub(crate) fn snapshot_from_py(obj: &Bound<'_, PyAny>) -> PyResult<RuntimeConsta
 
 /// Hand a snapshot back as the native class.
 pub(crate) fn wrap_snapshot(py: Python<'_>, inner: RuntimeConstants) -> PyResult<Py<PyAny>> {
-    Ok(Py::new(py, PyRuntimeConstants { inner, given: GivenFields::unrecorded() })?.into_any())
+    Ok(Py::new(
+        py,
+        PyRuntimeConstants {
+            inner,
+            given: GivenFields::unrecorded(),
+        },
+    )?
+    .into_any())
 }
 
 /// The snapshot object a holder reads back, given what it was handed.
@@ -179,7 +191,10 @@ impl PyRuntimeConstants {
         inner
             .validate()
             .map_err(|e| pydantic_validation_error(py, "RuntimeConstants", &e))?;
-        Ok(Self { inner, given: GivenFields::from_kwargs(kwargs)? })
+        Ok(Self {
+            inner,
+            given: GivenFields::from_kwargs(kwargs)?,
+        })
     }
 
     /// One field's value, as the type the field declares.
@@ -191,7 +206,9 @@ impl PyRuntimeConstants {
     fn __getattr__(&self, py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
         let dump = dump_value(&self.inner)?;
         let Some(value) = dump.get(name) else {
-            return Err(pyo3::exceptions::PyAttributeError::new_err(name.to_string()));
+            return Err(pyo3::exceptions::PyAttributeError::new_err(
+                name.to_string(),
+            ));
         };
         let read = json_to_py(py, value)?;
         crate::model_meta::as_declared_field(py, read, "RuntimeConstants", name)
@@ -214,10 +231,9 @@ impl PyRuntimeConstants {
     /// Hash the serialisation, so two equal snapshots always agree.
     fn __hash__(&self) -> PyResult<isize> {
         let payload = dump_json(&self.inner)?;
-        Ok(payload
-            .as_bytes()
-            .iter()
-            .fold(0isize, |acc, b| acc.wrapping_mul(31).wrapping_add(*b as isize)))
+        Ok(payload.as_bytes().iter().fold(0isize, |acc, b| {
+            acc.wrapping_mul(31).wrapping_add(*b as isize)
+        }))
     }
 
     /// The declared fields, in declaration order. A name absent from here is a
@@ -405,7 +421,14 @@ impl PyRuntimeConstants {
         }
         let inner: RuntimeConstants = serde_json::from_value(Value::Object(fields))
             .map_err(|e| pydantic_validation_error(py, "RuntimeConstants", &e.to_string()))?;
-        Ok(Py::new(py, Self { inner, given: self.given.with(update)? })?.into_any())
+        Ok(Py::new(
+            py,
+            Self {
+                inner,
+                given: self.given.with(update)?,
+            },
+        )?
+        .into_any())
     }
 
     #[classmethod]
@@ -425,7 +448,13 @@ impl PyRuntimeConstants {
         inner
             .validate()
             .map_err(|e| pydantic_validation_error(cls.py(), "RuntimeConstants", &e))?;
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
 
     #[classmethod]
@@ -435,9 +464,8 @@ impl PyRuntimeConstants {
         inner
             .validate()
             .map_err(|e| pydantic_validation_error(cls.py(), "RuntimeConstants", &e))?;
-        let given = GivenFields::from_value(
-            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
-        );
+        let given =
+            GivenFields::from_value(&serde_json::from_str(text).unwrap_or(serde_json::Value::Null));
         Ok(Py::new(cls.py(), Self { inner, given })?)
     }
 }

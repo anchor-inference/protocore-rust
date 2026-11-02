@@ -9,16 +9,16 @@ use pyo3::types::{PyBytes, PyDict, PyModule, PyTuple, PyType};
 use serde_json::Value;
 
 use protocore::contracts::workspace::{
-    decode_content_str, encode_content_json, WorkspaceHit, WorkspaceLifecycle, WorkspaceScope,
+    DEFAULT_WORKSPACE_LIFECYCLE, WorkspaceHit, WorkspaceLifecycle, WorkspaceScope,
     WorkspaceScopeRef, WorkspaceUnit, WorkspaceWriteDecision, WorkspaceWriteOutcome,
-    DEFAULT_WORKSPACE_LIFECYCLE,
+    decode_content_str, encode_content_json,
 };
 
 use crate::compat::{
     GivenFields, datetime_to_py, dump_value, extract_datetime, extract_f64, extract_i64,
     intern_enum_hash, intern_enum_iter, json_from_py, json_to_py, load_json, load_value,
-    merge_args_kwargs, optional_field, py_to_value, pydantic_validation_error,
-    register_submodule, require_field,
+    merge_args_kwargs, optional_field, py_to_value, pydantic_validation_error, register_submodule,
+    require_field,
 };
 
 fn ve(py: Python<'_>, title: &str, msg: &str) -> PyErr {
@@ -172,8 +172,13 @@ fn extract_lifecycle(
     let s: String = v
         .extract()
         .map_err(|_| ve(py, title, "Input should be a valid WorkspaceLifecycle"))?;
-    WorkspaceLifecycle::from_wire(&s)
-        .ok_or_else(|| ve(py, title, &format!("{s:?} is not a valid WorkspaceLifecycle")))
+    WorkspaceLifecycle::from_wire(&s).ok_or_else(|| {
+        ve(
+            py,
+            title,
+            &format!("{s:?} is not a valid WorkspaceLifecycle"),
+        )
+    })
 }
 
 fn extract_decision(
@@ -200,7 +205,11 @@ fn extract_str_list(v: &Bound<'_, PyAny>) -> PyResult<Vec<String>> {
     v.extract()
 }
 
-fn extract_metadata(py: Python<'_>, title: &str, v: &Bound<'_, PyAny>) -> PyResult<IndexMap<String, Value>> {
+fn extract_metadata(
+    py: Python<'_>,
+    title: &str,
+    v: &Bound<'_, PyAny>,
+) -> PyResult<IndexMap<String, Value>> {
     load_value(json_from_py(v)?).map_err(|e| ve(py, title, &e))
 }
 
@@ -235,10 +244,21 @@ fn extract_content(py: Python<'_>, title: &str, v: &Bound<'_, PyAny>) -> PyResul
 }
 
 fn wrap_unit(py: Python<'_>, inner: WorkspaceUnit) -> PyResult<Py<PyWorkspaceUnit>> {
-    Py::new(py, PyWorkspaceUnit { inner, given: GivenFields::unrecorded() })
+    Py::new(
+        py,
+        PyWorkspaceUnit {
+            inner,
+            given: GivenFields::unrecorded(),
+        },
+    )
 }
 
-#[pyclass(frozen, subclass, name = "WorkspaceScope", module = "protocore.contracts.workspace")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "WorkspaceScope",
+    module = "protocore.contracts.workspace"
+)]
 #[derive(Clone, Copy)]
 struct PyWorkspaceScope {
     inner: WorkspaceScope,
@@ -252,7 +272,9 @@ impl PyWorkspaceScope {
             return intern_scope_member(py, own.get().inner);
         }
         let s: String = value.extract().map_err(|_| {
-            pyo3::exceptions::PyValueError::new_err(format!("{value} is not a valid WorkspaceScope"))
+            pyo3::exceptions::PyValueError::new_err(format!(
+                "{value} is not a valid WorkspaceScope"
+            ))
         })?;
         let inner = WorkspaceScope::from_wire(&s).ok_or_else(|| {
             pyo3::exceptions::PyValueError::new_err(format!("{s:?} is not a valid WorkspaceScope"))
@@ -302,7 +324,12 @@ impl PyWorkspaceScope {
     }
 }
 
-#[pyclass(frozen, subclass, name = "WorkspaceLifecycle", module = "protocore.contracts.workspace")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "WorkspaceLifecycle",
+    module = "protocore.contracts.workspace"
+)]
 #[derive(Clone, Copy)]
 struct PyWorkspaceLifecycle {
     inner: WorkspaceLifecycle,
@@ -433,7 +460,12 @@ impl PyWorkspaceWriteDecision {
     }
 }
 
-#[pyclass(frozen, subclass, name = "WorkspaceScopeRef", module = "protocore.contracts.workspace")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "WorkspaceScopeRef",
+    module = "protocore.contracts.workspace"
+)]
 #[derive(Clone)]
 struct PyWorkspaceScopeRef {
     inner: WorkspaceScopeRef,
@@ -455,7 +487,10 @@ impl PyWorkspaceScopeRef {
         let scope_key: String = require_field(py, title, &fields, "scope_key")?.extract()?;
         let inner = WorkspaceScopeRef { scope, scope_key };
         inner.validate().map_err(|e| ve(py, title, &e.0))?;
-        Ok(Self { inner, given: GivenFields::from_py(fields.as_any())? })
+        Ok(Self {
+            inner,
+            given: GivenFields::from_py(fields.as_any())?,
+        })
     }
 
     #[getter]
@@ -534,12 +569,24 @@ impl PyWorkspaceScopeRef {
             let scope_key: String = require_field(py, title, fields, "scope_key")?.extract()?;
             let inner = WorkspaceScopeRef { scope, scope_key };
             inner.validate().map_err(|e| ve(py, title, &e.0))?;
-            return Ok(Py::new(py, Self { inner, given: GivenFields::from_py(&obj)? })?);
+            return Ok(Py::new(
+                py,
+                Self {
+                    inner,
+                    given: GivenFields::from_py(&obj)?,
+                },
+            )?);
         }
         let inner: WorkspaceScopeRef =
             load_value(py_to_value(&obj)?).map_err(|e| ve(py, title, &e))?;
         inner.validate().map_err(|e| ve(py, title, &e.0))?;
-        Ok(Py::new(py, Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            py,
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
 
     #[classmethod]
@@ -550,9 +597,8 @@ impl PyWorkspaceScopeRef {
         inner
             .validate()
             .map_err(|e| ve(py, "WorkspaceScopeRef", &e.0))?;
-        let given = GivenFields::from_value(
-            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
-        );
+        let given =
+            GivenFields::from_value(&serde_json::from_str(text).unwrap_or(serde_json::Value::Null));
         Ok(Py::new(py, Self { inner, given })?)
     }
 
@@ -564,7 +610,12 @@ impl PyWorkspaceScopeRef {
     }
 }
 
-#[pyclass(frozen, subclass, name = "WorkspaceUnit", module = "protocore.contracts.workspace")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "WorkspaceUnit",
+    module = "protocore.contracts.workspace"
+)]
 #[derive(Clone)]
 struct PyWorkspaceUnit {
     inner: WorkspaceUnit,
@@ -617,8 +668,10 @@ impl PyWorkspaceUnit {
             Some(v) => extract_i64(&v)?,
             None => 1,
         };
-        let created_at = extract_datetime(py, title, &require_field(py, title, fields, "created_at")?)?;
-        let updated_at = extract_datetime(py, title, &require_field(py, title, fields, "updated_at")?)?;
+        let created_at =
+            extract_datetime(py, title, &require_field(py, title, fields, "created_at")?)?;
+        let updated_at =
+            extract_datetime(py, title, &require_field(py, title, fields, "updated_at")?)?;
         let last_accessed_at = match optional_field(fields, "last_accessed_at")? {
             Some(v) => Some(extract_datetime(py, title, &v)?),
             None => None,
@@ -650,7 +703,10 @@ impl PyWorkspaceUnit {
             access_count,
         };
         inner.validate().map_err(|e| ve(py, title, &e.0))?;
-        Ok(Self { inner, given: GivenFields::unrecorded() })
+        Ok(Self {
+            inner,
+            given: GivenFields::unrecorded(),
+        })
     }
 }
 
@@ -770,9 +826,7 @@ impl PyWorkspaceUnit {
             crate::compat::written_in_python(&slf),
             args,
             kwargs,
-            |py, mode| {
-                dump_unit(py, &slf.inner, matches!(mode, Some("json")))
-            },
+            |py, mode| dump_unit(py, &slf.inner, matches!(mode, Some("json"))),
         )?;
         crate::compat::respelled_dump(py, slf, dumped)
     }
@@ -807,7 +861,13 @@ impl PyWorkspaceUnit {
         inner
             .validate()
             .map_err(|e| ve(cls.py(), "WorkspaceUnit", &e.0))?;
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
 
     #[classmethod]
@@ -817,9 +877,8 @@ impl PyWorkspaceUnit {
         inner
             .validate()
             .map_err(|e| ve(cls.py(), "WorkspaceUnit", &e.0))?;
-        let given = GivenFields::from_value(
-            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
-        );
+        let given =
+            GivenFields::from_value(&serde_json::from_str(text).unwrap_or(serde_json::Value::Null));
         Ok(Py::new(cls.py(), Self { inner, given })?)
     }
 
@@ -1020,7 +1079,8 @@ impl PyWorkspaceWriteOutcome {
         let title = "WorkspaceWriteOutcome";
         let fields = merge_args_kwargs(py, title, OUTCOME_FIELDS, args, kwargs)?;
         let unit = extract_unit(py, title, &require_field(py, title, &fields, "unit")?)?;
-        let decision = extract_decision(py, title, &require_field(py, title, &fields, "decision")?)?;
+        let decision =
+            extract_decision(py, title, &require_field(py, title, &fields, "decision")?)?;
         let evicted_paths = match optional_field(&fields, "evicted_paths")? {
             Some(v) => extract_str_list(&v)?,
             None => vec![],
@@ -1031,7 +1091,10 @@ impl PyWorkspaceWriteOutcome {
             evicted_paths,
         };
         inner.validate().map_err(|e| ve(py, title, &e.0))?;
-        Ok(Self { inner, given: GivenFields::from_py(fields.as_any())? })
+        Ok(Self {
+            inner,
+            given: GivenFields::from_py(fields.as_any())?,
+        })
     }
 
     #[getter]
@@ -1117,12 +1180,24 @@ impl PyWorkspaceWriteOutcome {
                 evicted_paths,
             };
             inner.validate().map_err(|e| ve(py, title, &e.0))?;
-            return Ok(Py::new(py, Self { inner, given: GivenFields::from_py(&obj)? })?);
+            return Ok(Py::new(
+                py,
+                Self {
+                    inner,
+                    given: GivenFields::from_py(&obj)?,
+                },
+            )?);
         }
         let inner: WorkspaceWriteOutcome =
             load_value(py_to_value(&obj)?).map_err(|e| ve(py, title, &e))?;
         inner.validate().map_err(|e| ve(py, title, &e.0))?;
-        Ok(Py::new(py, Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            py,
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
 
     #[classmethod]
@@ -1133,9 +1208,8 @@ impl PyWorkspaceWriteOutcome {
         inner
             .validate()
             .map_err(|e| ve(py, "WorkspaceWriteOutcome", &e.0))?;
-        let given = GivenFields::from_value(
-            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
-        );
+        let given =
+            GivenFields::from_value(&serde_json::from_str(text).unwrap_or(serde_json::Value::Null));
         Ok(Py::new(py, Self { inner, given })?)
     }
 
@@ -1147,7 +1221,12 @@ impl PyWorkspaceWriteOutcome {
     }
 }
 
-#[pyclass(frozen, subclass, name = "WorkspaceHit", module = "protocore.contracts.workspace")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "WorkspaceHit",
+    module = "protocore.contracts.workspace"
+)]
 #[derive(Clone)]
 struct PyWorkspaceHit {
     inner: WorkspaceHit,
@@ -1169,7 +1248,10 @@ impl PyWorkspaceHit {
         let score = extract_f64(&require_field(py, title, &fields, "score")?)?;
         let inner = WorkspaceHit { unit, score };
         inner.validate().map_err(|e| ve(py, title, &e.0))?;
-        Ok(Self { inner, given: GivenFields::from_py(fields.as_any())? })
+        Ok(Self {
+            inner,
+            given: GivenFields::from_py(fields.as_any())?,
+        })
     }
 
     #[getter]
@@ -1236,11 +1318,23 @@ impl PyWorkspaceHit {
             let score = extract_f64(&require_field(py, title, fields, "score")?)?;
             let inner = WorkspaceHit { unit, score };
             inner.validate().map_err(|e| ve(py, title, &e.0))?;
-            return Ok(Py::new(py, Self { inner, given: GivenFields::from_py(&obj)? })?);
+            return Ok(Py::new(
+                py,
+                Self {
+                    inner,
+                    given: GivenFields::from_py(&obj)?,
+                },
+            )?);
         }
         let inner: WorkspaceHit = load_value(py_to_value(&obj)?).map_err(|e| ve(py, title, &e))?;
         inner.validate().map_err(|e| ve(py, title, &e.0))?;
-        Ok(Py::new(py, Self { inner, given: GivenFields::from_py(&obj)? })?)
+        Ok(Py::new(
+            py,
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
 
     #[classmethod]
@@ -1248,9 +1342,8 @@ impl PyWorkspaceHit {
         let py = cls.py();
         let inner: WorkspaceHit = load_json(text).map_err(|e| ve(py, "WorkspaceHit", &e))?;
         inner.validate().map_err(|e| ve(py, "WorkspaceHit", &e.0))?;
-        let given = GivenFields::from_value(
-            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
-        );
+        let given =
+            GivenFields::from_value(&serde_json::from_str(text).unwrap_or(serde_json::Value::Null));
         Ok(Py::new(py, Self { inner, given })?)
     }
 
@@ -1308,4 +1401,8 @@ crate::model_class_meta!(PyWorkspaceScopeRef, "WorkspaceScopeRef");
 crate::model_class_copy!(PyWorkspaceScopeRef, "WorkspaceScopeRef", WorkspaceScopeRef);
 crate::model_class_meta!(PyWorkspaceUnit, "WorkspaceUnit");
 crate::model_class_meta!(PyWorkspaceWriteOutcome, "WorkspaceWriteOutcome");
-crate::model_class_copy!(PyWorkspaceWriteOutcome, "WorkspaceWriteOutcome", WorkspaceWriteOutcome);
+crate::model_class_copy!(
+    PyWorkspaceWriteOutcome,
+    "WorkspaceWriteOutcome",
+    WorkspaceWriteOutcome
+);

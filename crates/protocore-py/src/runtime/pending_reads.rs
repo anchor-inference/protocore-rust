@@ -80,7 +80,9 @@ fn record_read(engine: &Bound<'_, PyAny>, read_path: &str) -> PyResult<()> {
 /// Add newly declared paths to the pending set, subject to the cap.
 fn record_declarations(engine: &Bound<'_, PyAny>, declared: &[String]) -> PyResult<()> {
     let py = engine.py();
-    let cap: i64 = rc_of(engine)?.getattr("pending_reads_max_paths")?.extract()?;
+    let cap: i64 = rc_of(engine)?
+        .getattr("pending_reads_max_paths")?
+        .extract()?;
     let run_id = run_id_of(engine)?;
     let satisfied = set_members(engine, "_pending_reads_satisfied")?;
     let abandoned = set_members(engine, "_pending_reads_abandoned")?;
@@ -173,12 +175,13 @@ fn pending_paths_py(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py<PyA
 fn peek_forced_tool_py(engine: Bound<'_, PyAny>) -> PyResult<Option<String>> {
     let enabled = is_enabled_py(engine.clone())?;
     let pending = pending_of(&engine)?;
-    let attempts: i64 = engine.getattr("_pending_reads_forced_attempts")?.extract()?;
+    let attempts: i64 = engine
+        .getattr("_pending_reads_forced_attempts")?
+        .extract()?;
     let max_attempts: i64 = rc_of(&engine)?
         .getattr("pending_reads_max_forced_attempts")?
         .extract()?;
-    Ok(gate::peek_forced_tool(enabled, pending.len(), attempts, max_attempts)
-        .map(str::to_string))
+    Ok(gate::peek_forced_tool(enabled, pending.len(), attempts, max_attempts).map(str::to_string))
 }
 
 /// Spend one attempt on the pending set.
@@ -199,7 +202,9 @@ fn peek_forced_tool_py(engine: Bound<'_, PyAny>) -> PyResult<Option<String>> {
 #[pyo3(name = "charge_forced_attempt")]
 fn charge_forced_attempt_py(engine: Bound<'_, PyAny>) -> PyResult<()> {
     let py = engine.py();
-    let attempts: i64 = engine.getattr("_pending_reads_forced_attempts")?.extract()?;
+    let attempts: i64 = engine
+        .getattr("_pending_reads_forced_attempts")?
+        .extract()?;
     let charged = attempts + 1;
     engine.setattr("_pending_reads_forced_attempts", charged)?;
     let max_attempts: i64 = rc_of(&engine)?
@@ -230,14 +235,22 @@ fn note_not_forced_py(engine: Bound<'_, PyAny>, reason: &str) -> PyResult<()> {
         return Ok(());
     }
     let py = engine.py();
-    let attempts: i64 = engine.getattr("_pending_reads_forced_attempts")?.extract()?;
+    let attempts: i64 = engine
+        .getattr("_pending_reads_forced_attempts")?
+        .extract()?;
     let max_attempts: i64 = rc_of(&engine)?
         .getattr("pending_reads_max_forced_attempts")?
         .extract()?;
     let pending = pending_of(&engine)?;
     warn(
         py,
-        &gate::not_forced_line(&run_id_of(&engine)?, reason, attempts, max_attempts, &pending),
+        &gate::not_forced_line(
+            &run_id_of(&engine)?,
+            reason,
+            attempts,
+            max_attempts,
+            &pending,
+        ),
     )
 }
 
@@ -258,7 +271,9 @@ fn release_exhausted_py(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py
         return Ok(empty());
     }
     let pending = pending_of(&engine)?;
-    let attempts: i64 = engine.getattr("_pending_reads_forced_attempts")?.extract()?;
+    let attempts: i64 = engine
+        .getattr("_pending_reads_forced_attempts")?
+        .extract()?;
     let max_attempts: i64 = rc_of(&engine)?
         .getattr("pending_reads_max_forced_attempts")?
         .extract()?;

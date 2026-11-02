@@ -84,8 +84,11 @@ impl PyBlobStore {
     }
 
     /// Start a call on the host object and hand back what it returned.
-    fn begin(&self, name: &str, build: impl FnOnce(Python<'_>, &Bound<'_, PyDict>) -> PyResult<()>)
-    -> PyResult<Py<PyAny>> {
+    fn begin(
+        &self,
+        name: &str,
+        build: impl FnOnce(Python<'_>, &Bound<'_, PyDict>) -> PyResult<()>,
+    ) -> PyResult<Py<PyAny>> {
         Python::attach(|py| {
             let kwargs = PyDict::new(py);
             build(py, &kwargs)?;
@@ -285,8 +288,7 @@ impl PyLLMProvider {
             .await
             .map_err(|e| LLMError::Message(self.raised.park(e)))?;
         Python::attach(|py| {
-            response_from_py(response.bind(py))
-                .map_err(|e| LLMError::Message(self.raised.park(e)))
+            response_from_py(response.bind(py)).map_err(|e| LLMError::Message(self.raised.park(e)))
         })
     }
 }

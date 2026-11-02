@@ -21,5 +21,10 @@ pub trait IEventStream: Send + Sync {
         tenant_id: &str,
         from_event_id: Option<&str>,
     ) -> Result<Vec<Event>, EventStreamError>;
-    async fn trim(&self, run_id: &str, tenant_id: &str, max_len: i64) -> Result<(), EventStreamError>;
+    async fn trim(
+        &self,
+        run_id: &str,
+        tenant_id: &str,
+        max_len: i64,
+    ) -> Result<(), EventStreamError>;
 }

@@ -21,8 +21,9 @@ pub const JSON_FENCE_PATTERN: &str = r"```(?:json|javascript|js)?\s*([\s\S]*?)``
 
 static THINK_TAG_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!("(?i){THINK_TAG_PATTERN}")).expect("think tag"));
-static THINK_TAG_UNCLOSED_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(&format!("(?i){THINK_TAG_UNCLOSED_PATTERN}")).expect("unclosed think"));
+static THINK_TAG_UNCLOSED_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!("(?i){THINK_TAG_UNCLOSED_PATTERN}")).expect("unclosed think")
+});
 
 static JSON_FENCE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!("(?i){JSON_FENCE_PATTERN}")).expect("json fence"));
@@ -94,7 +95,10 @@ pub fn reject_deep_nesting(text: &str, max_depth: usize) -> Result<(), JSONNesti
 /// Remove `<thinking>` / `<think>` spans and a `Thinking Process:` prefix.
 fn strip_thinking_process_prefix(text: &str) -> String {
     let trimmed = text.trim_start();
-    if !trimmed.to_ascii_lowercase().starts_with("thinking process:") {
+    if !trimmed
+        .to_ascii_lowercase()
+        .starts_with("thinking process:")
+    {
         return text.to_string();
     }
     let rest = &trimmed["thinking process:".len()..];
@@ -230,8 +234,12 @@ pub fn parse_any(candidate: &str, max_depth: usize) -> Result<Value, OutputParse
             }
             let parsed = parse_python_literal(candidate)?;
             match parsed {
-                Value::Object(_) | Value::Array(_) | Value::String(_) | Value::Number(_)
-                | Value::Bool(_) | Value::Null => Ok(parsed),
+                Value::Object(_)
+                | Value::Array(_)
+                | Value::String(_)
+                | Value::Number(_)
+                | Value::Bool(_)
+                | Value::Null => Ok(parsed),
             }
         }
     }
@@ -328,9 +336,8 @@ pub fn parse_complete_json(
     let cleaned = strip_thinking(text);
     let cleaned = cleaned.trim();
     reject_deep_nesting(cleaned, max_depth)?;
-    let result: Value = read_json(cleaned).map_err(|e| {
-        OutputParserException(format!("failed to parse JSON: {e}"))
-    })?;
+    let result: Value = read_json(cleaned)
+        .map_err(|e| OutputParserException(format!("failed to parse JSON: {e}")))?;
     match result {
         Value::Object(map) => Ok(map),
         other => Err(OutputParserException(format!(
@@ -378,7 +385,11 @@ pub fn structured_json_candidates(text: &str) -> Vec<serde_json::Map<String, Val
     let mut i = 0usize;
     while i < cleaned.len() {
         let ch = bytes[i] as char;
-        let char_len = cleaned[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+        let char_len = cleaned[i..]
+            .chars()
+            .next()
+            .map(|c| c.len_utf8())
+            .unwrap_or(1);
         if escape {
             escape = false;
             i += char_len;
@@ -598,7 +609,9 @@ impl PartialJSONParser {
             cleaned = DANGLING_KEY_BEFORE_CLOSER_RE
                 .replace_all(&cleaned, "$2")
                 .into_owned();
-            cleaned = DANGLING_KEY_AT_END_RE.replace_all(&cleaned, "").into_owned();
+            cleaned = DANGLING_KEY_AT_END_RE
+                .replace_all(&cleaned, "")
+                .into_owned();
             cleaned = cleaned.trim_end().to_string();
         }
         cleaned
@@ -655,10 +668,7 @@ impl StreamingJSONParser {
         Ok(None)
     }
 
-    pub fn consume_char(
-        &mut self,
-        char: char,
-    ) -> Result<Option<Value>, JSONNestingDepthExceeded> {
+    pub fn consume_char(&mut self, char: char) -> Result<Option<Value>, JSONNestingDepthExceeded> {
         if !self.started {
             if char != '{' && char != '[' {
                 return Ok(None);
@@ -815,7 +825,9 @@ pub fn json_diff(old: &Value, new: &Value, path: &str) -> Vec<Value> {
         && !(old.is_object() && new.is_object())
         && !(old.is_array() && new.is_array())
     {
-        return vec![serde_json::json!({"op": "replace", "path": if path.is_empty() { "/".to_string() } else { path.to_string() }, "value": new})];
+        return vec![
+            serde_json::json!({"op": "replace", "path": if path.is_empty() { "/".to_string() } else { path.to_string() }, "value": new}),
+        ];
     }
     // Python `type(old) is not type(new)` — bool vs int, etc. serde_json numbers are one type.
     match (old, new) {
@@ -843,7 +855,11 @@ pub fn json_diff(old: &Value, new: &Value, path: &str) -> Vec<Value> {
             for key in old_map.keys() {
                 if let Some(new_v) = new_map.get(key) {
                     let escaped = escape_json_pointer_token(key);
-                    patches.extend(json_diff(&old_map[key], new_v, &format!("{path}/{escaped}")));
+                    patches.extend(json_diff(
+                        &old_map[key],
+                        new_v,
+                        &format!("{path}/{escaped}"),
+                    ));
                 }
             }
             patches
@@ -880,9 +896,8 @@ where
 {
     match validate {
         None => Ok(data),
-        Some(func) => func(data).map_err(|exc| {
-            OutputParserException(format!("pydantic_validation_failed:{exc}"))
-        }),
+        Some(func) => func(data)
+            .map_err(|exc| OutputParserException(format!("pydantic_validation_failed:{exc}"))),
     }
 }
 
@@ -1080,8 +1095,16 @@ mod tests {
     #[test]
     fn candidates_extract_multiple() {
         let cands = structured_json_candidates(r#"prefix {"a": 1} middle {"b": 2} suffix"#);
-        assert!(cands.iter().any(|m| m.get("a").and_then(Value::as_i64) == Some(1)));
-        assert!(cands.iter().any(|m| m.get("b").and_then(Value::as_i64) == Some(2)));
+        assert!(
+            cands
+                .iter()
+                .any(|m| m.get("a").and_then(Value::as_i64) == Some(1))
+        );
+        assert!(
+            cands
+                .iter()
+                .any(|m| m.get("b").and_then(Value::as_i64) == Some(2))
+        );
     }
 
     #[test]

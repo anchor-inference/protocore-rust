@@ -64,11 +64,8 @@ pub fn parse_deadline_seconds(
     value: &DeadlineField,
     field_name: &str,
 ) -> Result<f64, InvalidDeadlineSnapshot> {
-    let refuse = || {
-        InvalidDeadlineSnapshot(format!(
-            "{field_name} must be a finite nonnegative number"
-        ))
-    };
+    let refuse =
+        || InvalidDeadlineSnapshot(format!("{field_name} must be a finite nonnegative number"));
     let parsed = match value {
         DeadlineField::Number(f) => *f,
         DeadlineField::Bool(_) | DeadlineField::Other => return Err(refuse()),
@@ -103,8 +100,7 @@ pub fn restore_deadline_clock(
     now_monotonic: f64,
 ) -> Result<DeadlineClockRestore, InvalidDeadlineSnapshot> {
     let epoch = parse_deadline_seconds(persisted_epoch, "run_started_epoch")?;
-    let stored_elapsed =
-        parse_deadline_seconds(persisted_elapsed, "run_deadline_elapsed_seconds")?;
+    let stored_elapsed = parse_deadline_seconds(persisted_elapsed, "run_deadline_elapsed_seconds")?;
     let mut wall_elapsed = 0.0;
     if epoch > 0.0 && now_wall >= epoch {
         wall_elapsed = now_wall - epoch;
@@ -145,9 +141,7 @@ mod tests {
 
     #[test]
     fn a_boolean_is_refused_where_a_number_is_required() {
-        assert!(
-            parse_deadline_seconds(&DeadlineField::Bool(true), "run_started_epoch").is_err()
-        );
+        assert!(parse_deadline_seconds(&DeadlineField::Bool(true), "run_started_epoch").is_err());
         assert!(parse_deadline_seconds(&num(f64::INFINITY), "x").is_err());
         assert!(parse_deadline_seconds(&num(-1.0), "x").is_err());
         assert_eq!(parse_deadline_seconds(&num(2.5), "x"), Ok(2.5));

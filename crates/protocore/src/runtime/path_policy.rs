@@ -284,7 +284,9 @@ pub fn foreign_user_path(path: &str, user_id: &str) -> bool {
         return false;
     }
     parts.iter().any(|part| {
-        part.chars().count() >= 8 && part != user_id && (part.contains('-') || part.starts_with("usr"))
+        part.chars().count() >= 8
+            && part != user_id
+            && (part.contains('-') || part.starts_with("usr"))
     })
 }
 
@@ -411,10 +413,7 @@ mod tests {
     #[test]
     fn a_path_naming_its_owner_is_never_foreign() {
         assert!(!foreign_user_path("u1/notes.md", "u1"));
-        assert!(foreign_user_path(
-            "aaaaaaaa-bbbb-cccc/secret",
-            "u1"
-        ));
+        assert!(foreign_user_path("aaaaaaaa-bbbb-cccc/secret", "u1"));
         assert!(foreign_user_path("usr-other/x", "u1"));
         assert!(!foreign_user_path("short/x", "u1"));
     }

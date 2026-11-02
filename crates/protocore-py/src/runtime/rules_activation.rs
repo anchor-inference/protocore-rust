@@ -21,7 +21,12 @@ fn frozen_instance_error(py: Python<'_>, name: &str) -> PyErr {
 }
 
 /// One discovered instruction file and where it came from.
-#[pyclass(frozen, subclass, name = "RuleFile", module = "protocore.runtime.rules_activation")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "RuleFile",
+    module = "protocore.runtime.rules_activation"
+)]
 #[derive(Clone)]
 pub(crate) struct PyRuleFile {
     inner: RuleFile,
@@ -135,7 +140,9 @@ fn discover_agents_md_py(
             fields.push(field?.str()?.extract()?);
         }
         if fields.len() < 2 {
-            return Err(PyValueError::new_err("rule file tuple must be (path, body)"));
+            return Err(PyValueError::new_err(
+                "rule file tuple must be (path, body)",
+            ));
         }
         pairs.push((fields[0].clone(), fields[1].clone()));
     }
@@ -163,7 +170,10 @@ fn is_trusted_py(rule: Bound<'_, PyAny>, rc: Bound<'_, PyAny>) -> PyResult<bool>
     let held = rule
         .cast::<PyRuleFile>()
         .map_err(|_| PyValueError::new_err("expected a RuleFile"))?;
-    Ok(rules::is_trusted(&held.get().inner, &snapshot_from_py(&rc)?))
+    Ok(rules::is_trusted(
+        &held.get().inner,
+        &snapshot_from_py(&rc)?,
+    ))
 }
 
 /// Activate the instruction files that govern a path the run just touched.

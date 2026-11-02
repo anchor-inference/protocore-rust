@@ -171,9 +171,7 @@ pub fn verify_from_stat(
         out.size_bytes = Some(size);
         out.valid_by_schema = Some(false);
         out.schema_kind = Some("min_size".to_string());
-        out.error = Some(format!(
-            "size {size} below declared min_size_bytes {floor}"
-        ));
+        out.error = Some(format!("size {size} below declared min_size_bytes {floor}"));
         return VerifyStep::Done(Box::new(out));
     }
 
@@ -667,9 +665,7 @@ pub fn decide_finalization(outcome: &str, verdicts: &[DeclarationVerdict]) -> Fi
         "partial" => FINALIZATION_PROMPT_PARTIAL_HEADER
             .replace("{artifacts_present}", &present_text)
             .replace("{artifacts_missing}", &missing_text),
-        "failed" => {
-            FINALIZATION_PROMPT_FAILED_HEADER.replace("{artifacts_missing}", &missing_text)
-        }
+        "failed" => FINALIZATION_PROMPT_FAILED_HEADER.replace("{artifacts_missing}", &missing_text),
         _ => FINALIZATION_PROMPT_UNKNOWN.to_string(),
     };
     FinalizationDecision {
@@ -740,7 +736,10 @@ mod tests {
         let long = "x".repeat(900);
         let clipped = verify_stat_failed(&declaration("a.txt"), "gate", Some(&long));
         assert_eq!(clipped.error.map(|e| e.chars().count()), Some(500));
-        assert_eq!(verify_stat_failed(&declaration("a.txt"), "gate", None).error, None);
+        assert_eq!(
+            verify_stat_failed(&declaration("a.txt"), "gate", None).error,
+            None
+        );
     }
 
     #[test]
@@ -751,7 +750,12 @@ mod tests {
             is_file: false,
             is_directory: true,
         };
-        let record = done(verify_from_stat(&declaration("a.txt"), &stat, "gate", 2_000_000));
+        let record = done(verify_from_stat(
+            &declaration("a.txt"),
+            &stat,
+            "gate",
+            2_000_000,
+        ));
         assert!(!record.exists);
         assert!(record.error.unwrap().contains("not a file"));
 
@@ -767,16 +771,31 @@ mod tests {
     fn an_unknown_size_does_not_fail_a_floor_a_known_one_would() {
         let mut with_floor = declaration("a.txt");
         with_floor.min_size_bytes = Some(100);
-        let unknown = done(verify_from_stat(&with_floor, &found(None), "gate", 2_000_000));
+        let unknown = done(verify_from_stat(
+            &with_floor,
+            &found(None),
+            "gate",
+            2_000_000,
+        ));
         assert!(unknown.exists);
         assert_eq!(unknown.valid_by_schema, None);
         assert_eq!(unknown.size_bytes, Some(0));
 
-        let small = done(verify_from_stat(&with_floor, &found(Some(10)), "gate", 2_000_000));
+        let small = done(verify_from_stat(
+            &with_floor,
+            &found(Some(10)),
+            "gate",
+            2_000_000,
+        ));
         assert!(small.exists);
         assert_eq!(small.valid_by_schema, Some(false));
         assert_eq!(small.schema_kind.as_deref(), Some("min_size"));
-        assert!(small.error.unwrap().contains("below declared min_size_bytes"));
+        assert!(
+            small
+                .error
+                .unwrap()
+                .contains("below declared min_size_bytes")
+        );
     }
 
     #[test]
@@ -792,7 +811,12 @@ mod tests {
         ));
         // Too large to read: the stat verdict stands on its own.
         assert!(matches!(
-            verify_from_stat(&declaration("a.json"), &found(Some(9_999_999)), "gate", 2_000_000),
+            verify_from_stat(
+                &declaration("a.json"),
+                &found(Some(9_999_999)),
+                "gate",
+                2_000_000
+            ),
             VerifyStep::Done(_)
         ));
         let mut hashed = declaration("a.txt");
@@ -864,19 +888,61 @@ mod tests {
     #[test]
     fn the_grammar_admits_what_the_reference_admits_and_no_more() {
         for text in [
-            "{}", "[]", " {\"a\": 1} ", "null", "true", "false", "0", "-0", "1e5",
-            "1E+5", "-1.5e-3", "\"x\"", "\"\\u00e9\"", "\"\\ud800\"",
-            "[1, 2, {\"a\": [null]}]", "{\"a\": 1, \"a\": 2}", "NaN", "Infinity",
-            "-Infinity", "[NaN, Infinity, -Infinity]", "{\"a\": NaN}",
+            "{}",
+            "[]",
+            " {\"a\": 1} ",
+            "null",
+            "true",
+            "false",
+            "0",
+            "-0",
+            "1e5",
+            "1E+5",
+            "-1.5e-3",
+            "\"x\"",
+            "\"\\u00e9\"",
+            "\"\\ud800\"",
+            "[1, 2, {\"a\": [null]}]",
+            "{\"a\": 1, \"a\": 2}",
+            "NaN",
+            "Infinity",
+            "-Infinity",
+            "[NaN, Infinity, -Infinity]",
+            "{\"a\": NaN}",
             "\"\\/\\b\\f\\n\\r\\t\"",
         ] {
             assert!(json_text_is_valid(text), "should be valid: {text}");
         }
         for text in [
-            "", " ", "{", "[", "{,}", "[1,]", "{\"a\": 1,}", "01", "+1", "1.",
-            ".5", "1e", "1e+", "\"unterminated", "\"\\x\"", "\"\\u12\"",
-            "'x'", "{a: 1}", "{\"a\" 1}", "[1 2]", "1 2", "nan", "INFINITY",
-            "tru", "{\"a\": }", "\u{feff}{}", "\"\u{1}\"", "--1", "-",
+            "",
+            " ",
+            "{",
+            "[",
+            "{,}",
+            "[1,]",
+            "{\"a\": 1,}",
+            "01",
+            "+1",
+            "1.",
+            ".5",
+            "1e",
+            "1e+",
+            "\"unterminated",
+            "\"\\x\"",
+            "\"\\u12\"",
+            "'x'",
+            "{a: 1}",
+            "{\"a\" 1}",
+            "[1 2]",
+            "1 2",
+            "nan",
+            "INFINITY",
+            "tru",
+            "{\"a\": }",
+            "\u{feff}{}",
+            "\"\u{1}\"",
+            "--1",
+            "-",
         ] {
             assert!(!json_text_is_valid(text), "should be invalid: {text}");
         }
@@ -970,7 +1036,11 @@ mod tests {
                 .contains("task failed")
         );
         let unknown = decide_finalization("unknown", &[]);
-        assert!(unknown.prompt_injection.contains("no artifacts were declared"));
+        assert!(
+            unknown
+                .prompt_injection
+                .contains("no artifacts were declared")
+        );
         assert!(unknown.artifacts_present.is_empty());
         assert!(unknown.artifacts_missing.is_empty());
         assert_eq!(unknown.outcome, "unknown");

@@ -27,7 +27,9 @@ use crate::runtime::candidate_delivery::CandidateDeliveryGate;
 use crate::runtime::context::compaction::CompactionState;
 use crate::runtime::deadline_clock::{DeadlineField, restore_deadline_clock};
 use crate::runtime::events::{EventType, TurnEvent};
-use crate::runtime::loop_state::{InvalidStateTransition, LoopState, assert_transition, is_terminal};
+use crate::runtime::loop_state::{
+    InvalidStateTransition, LoopState, assert_transition, is_terminal,
+};
 use crate::runtime::usage::TokenUsage;
 
 /// The two orthogonal loop axes, declared once.
@@ -159,9 +161,7 @@ impl QueryEngineConfigData {
         }
         if self.root_run_id == self.run_id {
             if has_parent {
-                return Err(
-                    "root run config must not declare parent_run_id or subagent_id".into(),
-                );
+                return Err("root run config must not declare parent_run_id or subagent_id".into());
             }
         } else if !has_parent {
             return Err("child run config requires both parent_run_id and subagent_id".into());
@@ -649,9 +649,7 @@ impl EngineState {
             return Err("tool evidence cannot be appended after candidate sealing".into());
         }
         if ledger.attempt_owner != config.evidence_origin() {
-            return Err(
-                "open evidence ledger attempt owner does not match engine identity".into(),
-            );
+            return Err("open evidence ledger attempt owner does not match engine identity".into());
         }
         let mut new_ids: Vec<String> = Vec::new();
         let existing_ids: Vec<String> = ledger
@@ -671,7 +669,9 @@ impl EngineState {
                 return Err("evidence origin depth does not match engine run_depth".into());
             }
             if origin.parent_run_id != config.parent_run_id {
-                return Err("evidence origin parent_run_id does not match engine parent_run_id".into());
+                return Err(
+                    "evidence origin parent_run_id does not match engine parent_run_id".into(),
+                );
             }
             if origin.subagent_id != config.subagent_id {
                 return Err("evidence origin subagent_id does not match engine subagent_id".into());
@@ -718,9 +718,7 @@ impl EngineState {
             return Err("verification candidate run_id does not match engine run_id".into());
         }
         if ledger.attempt_owner != config.evidence_origin() {
-            return Err(
-                "open evidence ledger attempt owner does not match engine identity".into(),
-            );
+            return Err("open evidence ledger attempt owner does not match engine identity".into());
         }
         let reference = &candidate.evidence_ledger;
         if reference.ledger_id != ledger.ledger_id || reference.digest != ledger.digest() {
@@ -796,7 +794,9 @@ impl EngineState {
         }
         if matches!(
             event.kind,
-            EventType::ContentBlockStart | EventType::ContentBlockDelta | EventType::ContentBlockStop
+            EventType::ContentBlockStart
+                | EventType::ContentBlockDelta
+                | EventType::ContentBlockStop
         ) {
             self.pending_public_message_start = None;
             self.pending_public_reader_turn_events.clear();
@@ -902,7 +902,10 @@ impl EngineState {
         out.insert("session_id".into(), Value::from(config.session_id.clone()));
         out.insert("subagent_id".into(), optional(&config.subagent_id));
         out.insert("parent_run_id".into(), optional(&config.parent_run_id));
-        out.insert("root_run_id".into(), Value::from(config.root_run_id.clone()));
+        out.insert(
+            "root_run_id".into(),
+            Value::from(config.root_run_id.clone()),
+        );
         // This binding decides whether provider frames are reader-visible. It
         // is durable admission state, not an executor-local default that a
         // recovering process may choose for itself.
@@ -951,7 +954,10 @@ impl EngineState {
             Value::from(extras.compaction.blob_refs_created.clone()),
         );
         out.insert("compaction".into(), Value::Object(compaction));
-        out.insert("last_heartbeat_ms".into(), Value::from(self.last_heartbeat_ms));
+        out.insert(
+            "last_heartbeat_ms".into(),
+            Value::from(self.last_heartbeat_ms),
+        );
         out.insert(
             "terminal_only_active".into(),
             Value::from(self.terminal_only_active),
@@ -977,7 +983,10 @@ impl EngineState {
             "pre_dispatch_terminal_verify_used".into(),
             Value::from(self.pre_dispatch_terminal_verify_used),
         );
-        out.insert("terminal_candidate".into(), container(extras, "terminal_candidate"));
+        out.insert(
+            "terminal_candidate".into(),
+            container(extras, "terminal_candidate"),
+        );
         out.insert(
             "terminal_candidate_reveto_used".into(),
             Value::from(self.terminal_candidate_reveto_used),
@@ -1022,7 +1031,10 @@ impl EngineState {
             "tool_precondition_last_error".into(),
             optional(&self.tool_precondition_last_error),
         );
-        out.insert("pending_read_paths".into(), container(extras, "pending_read_paths"));
+        out.insert(
+            "pending_read_paths".into(),
+            container(extras, "pending_read_paths"),
+        );
         out.insert(
             "pending_reads_satisfied".into(),
             container(extras, "pending_reads_satisfied"),
@@ -1067,7 +1079,10 @@ impl EngineState {
             "longfile_last_mutation_truncated".into(),
             Value::from(self.longfile_last_mutation_truncated),
         );
-        out.insert("longfile_finalized".into(), Value::from(self.longfile_finalized));
+        out.insert(
+            "longfile_finalized".into(),
+            Value::from(self.longfile_finalized),
+        );
         out.insert(
             "longfile_truncated_paths".into(),
             container(extras, "longfile_truncated_paths"),
@@ -1097,7 +1112,10 @@ impl EngineState {
             Value::from(self.loop_guard_nudge_count),
         );
         out.insert("steer_queue".into(), container(extras, "steer_queue"));
-        out.insert("follow_up_queue".into(), container(extras, "follow_up_queue"));
+        out.insert(
+            "follow_up_queue".into(),
+            container(extras, "follow_up_queue"),
+        );
         out.insert("live_model_name".into(), optional(&self.live_model_name));
         out.insert(
             "live_thinking_enabled".into(),
@@ -1136,9 +1154,15 @@ impl EngineState {
             "soft_stop_stage".into(),
             Value::from(self.soft_stop_stage.clone()),
         );
-        out.insert("has_final_answer".into(), Value::from(extras.has_final_answer));
+        out.insert(
+            "has_final_answer".into(),
+            Value::from(extras.has_final_answer),
+        );
         if self.verification_lifecycle != VerificationLifecycle::default() {
-            out.insert("verification".into(), self.verification_lifecycle.snapshot());
+            out.insert(
+                "verification".into(),
+                self.verification_lifecycle.snapshot(),
+            );
         }
         out.insert("open_intents".into(), container(extras, "open_intents"));
         out.insert("usage_rows".into(), container(extras, "usage_rows"));
@@ -1272,8 +1296,7 @@ impl EngineState {
         if let Some(Value::Array(items)) = snapshot.get("history") {
             for item in items {
                 history.push(
-                    serde_json::from_value(item.clone())
-                        .map_err(|e| format!("history: {e}"))?,
+                    serde_json::from_value(item.clone()).map_err(|e| format!("history: {e}"))?,
                 );
             }
         }
@@ -1283,9 +1306,7 @@ impl EngineState {
             .ok_or_else(|| format!("invalid LoopState: {state_value}"))?;
         self.turn_count = read_i64(snapshot, "turn_count", 0);
         self.pending_approval_tool_call_id = read_string(snapshot, "pending_approval_tool_call_id");
-        let usage = TokenUsage::from_value(
-            snapshot.get("usage").unwrap_or(&Value::Null),
-        );
+        let usage = TokenUsage::from_value(snapshot.get("usage").unwrap_or(&Value::Null));
         self.last_observed_prompt_tokens = read_i64(snapshot, "last_observed_prompt_tokens", 0);
 
         let compaction_value = snapshot.get("compaction").cloned().unwrap_or(Value::Null);
@@ -1308,7 +1329,10 @@ impl EngineState {
             Some(value) if !value.is_empty() && *value == config.run_id
         );
         let parent_matches = snapshot.contains_key("parent_run_id")
-            && snapshot.get("parent_run_id").cloned().unwrap_or(Value::Null)
+            && snapshot
+                .get("parent_run_id")
+                .cloned()
+                .unwrap_or(Value::Null)
                 == optional(&config.parent_run_id);
         let subagent_matches = snapshot.contains_key("subagent_id")
             && snapshot.get("subagent_id").cloned().unwrap_or(Value::Null)
@@ -1352,8 +1376,7 @@ impl EngineState {
         self.finalize_prose_gate_used = read_bool(snapshot, "finalize_prose_gate_used");
         self.pointer_answer_repair_attempts =
             read_i64(snapshot, "pointer_answer_repair_attempts", 0);
-        self.pointer_answer_repair_released =
-            read_bool(snapshot, "pointer_answer_repair_released");
+        self.pointer_answer_repair_released = read_bool(snapshot, "pointer_answer_repair_released");
 
         // Coerce defensively: only a string entry survives, so a corrupted
         // snapshot cannot block a non-string "tool".
@@ -1544,10 +1567,7 @@ mod tests {
 
     fn extras() -> SnapshotExtras {
         let mut containers = IndexMap::new();
-        for key in [
-            "terminal_candidate",
-            "circuit_breaker_streak",
-        ] {
+        for key in ["terminal_candidate", "circuit_breaker_streak"] {
             containers.insert(key.to_string(), Value::Null);
         }
         for key in [
@@ -1670,8 +1690,14 @@ mod tests {
         let mut over_entries = config("run");
         over_entries.rc.run_tool_precondition_max_entries = 1;
         over_entries.tool_preconditions = vec![
-            ToolPrecondition { tool: "A".into(), calls: 1 },
-            ToolPrecondition { tool: "B".into(), calls: 1 },
+            ToolPrecondition {
+                tool: "A".into(),
+                calls: 1,
+            },
+            ToolPrecondition {
+                tool: "B".into(),
+                calls: 1,
+            },
         ];
         assert!(
             over_entries
@@ -1682,7 +1708,10 @@ mod tests {
 
         let mut over_calls = config("run");
         over_calls.rc.run_tool_precondition_max_calls = 2;
-        over_calls.tool_preconditions = vec![ToolPrecondition { tool: "A".into(), calls: 9 }];
+        over_calls.tool_preconditions = vec![ToolPrecondition {
+            tool: "A".into(),
+            calls: 9,
+        }];
         assert!(
             over_calls
                 .validate()
@@ -1691,7 +1720,10 @@ mod tests {
         );
 
         let mut nameless = config("run");
-        nameless.tool_preconditions = vec![ToolPrecondition { tool: String::new(), calls: 1 }];
+        nameless.tool_preconditions = vec![ToolPrecondition {
+            tool: String::new(),
+            calls: 1,
+        }];
         assert!(nameless.validate().unwrap_err().contains("empty tool name"));
     }
 
@@ -1712,7 +1744,9 @@ mod tests {
         assert!(state.transition_to(LoopState::Compacting).is_err());
         assert_eq!(state.state, LoopState::Pending);
         state.transition_to(LoopState::Running).expect("running");
-        state.transition_to(LoopState::Completed).expect("completed");
+        state
+            .transition_to(LoopState::Completed)
+            .expect("completed");
         assert!(state.is_terminal());
     }
 
@@ -1780,7 +1814,11 @@ mod tests {
     #[test]
     fn an_ungated_engine_forwards_every_event_untouched() {
         let mut state = EngineState::new(&config("run")).expect("state");
-        for kind in [EventType::MessageStart, EventType::ContentBlockDelta, EventType::MessageStop] {
+        for kind in [
+            EventType::MessageStart,
+            EventType::ContentBlockDelta,
+            EventType::MessageStop,
+        ] {
             assert_eq!(state.project_public_turn_event(event(kind)).len(), 1);
         }
     }
@@ -1794,9 +1832,21 @@ mod tests {
     #[test]
     fn a_gated_tool_only_turn_is_released_in_its_original_order() {
         let mut state = gated_state();
-        assert!(state.project_public_turn_event(event(EventType::MessageStart)).is_empty());
-        assert!(state.project_public_turn_event(event(EventType::ToolUseStart)).is_empty());
-        assert!(state.project_public_turn_event(event(EventType::ToolResult)).is_empty());
+        assert!(
+            state
+                .project_public_turn_event(event(EventType::MessageStart))
+                .is_empty()
+        );
+        assert!(
+            state
+                .project_public_turn_event(event(EventType::ToolUseStart))
+                .is_empty()
+        );
+        assert!(
+            state
+                .project_public_turn_event(event(EventType::ToolResult))
+                .is_empty()
+        );
         let released = state.project_public_turn_event(event(EventType::MessageStop));
         let kinds: Vec<EventType> = released.iter().map(|e| e.kind).collect();
         assert_eq!(
@@ -1813,24 +1863,58 @@ mod tests {
     #[test]
     fn a_gated_reader_turn_is_discarded_whole() {
         let mut state = gated_state();
-        assert!(state.project_public_turn_event(event(EventType::MessageStart)).is_empty());
-        assert!(state.project_public_turn_event(event(EventType::ContentBlockStart)).is_empty());
-        assert!(state.project_public_turn_event(event(EventType::ToolResult)).is_empty());
-        assert!(state.project_public_turn_event(event(EventType::MessageStop)).is_empty());
+        assert!(
+            state
+                .project_public_turn_event(event(EventType::MessageStart))
+                .is_empty()
+        );
+        assert!(
+            state
+                .project_public_turn_event(event(EventType::ContentBlockStart))
+                .is_empty()
+        );
+        assert!(
+            state
+                .project_public_turn_event(event(EventType::ToolResult))
+                .is_empty()
+        );
+        assert!(
+            state
+                .project_public_turn_event(event(EventType::MessageStop))
+                .is_empty()
+        );
         // Independent state progress still reaches the reader.
         assert_eq!(
-            state.project_public_turn_event(event(EventType::Heartbeat)).len(),
+            state
+                .project_public_turn_event(event(EventType::Heartbeat))
+                .len(),
             1
         );
-        assert!(state.project_public_turn_event(event(EventType::CandidateReleased)).is_empty());
+        assert!(
+            state
+                .project_public_turn_event(event(EventType::CandidateReleased))
+                .is_empty()
+        );
     }
 
     #[test]
     fn a_second_start_fails_closed_for_the_unfinished_envelope() {
         let mut state = gated_state();
-        assert!(state.project_public_turn_event(event(EventType::MessageStart)).is_empty());
-        assert!(state.project_public_turn_event(event(EventType::ToolResult)).is_empty());
-        assert!(state.project_public_turn_event(event(EventType::MessageStart)).is_empty());
+        assert!(
+            state
+                .project_public_turn_event(event(EventType::MessageStart))
+                .is_empty()
+        );
+        assert!(
+            state
+                .project_public_turn_event(event(EventType::ToolResult))
+                .is_empty()
+        );
+        assert!(
+            state
+                .project_public_turn_event(event(EventType::MessageStart))
+                .is_empty()
+        );
         let released = state.project_public_turn_event(event(EventType::MessageStop));
         let kinds: Vec<EventType> = released.iter().map(|e| e.kind).collect();
         assert_eq!(kinds, vec![EventType::MessageStart, EventType::MessageStop]);
@@ -1881,7 +1965,9 @@ mod tests {
         state.history.push(user("hi"));
         state.turn_count = 3;
         state.transition_to(LoopState::Running).expect("running");
-        state.transition_to(LoopState::Compacting).expect("compacting");
+        state
+            .transition_to(LoopState::Compacting)
+            .expect("compacting");
         let mut extras = extras();
         extras.usage.add(100, 20, 0, 0);
         let snapshot = state.snapshot(&config, &extras);
@@ -1961,7 +2047,11 @@ mod tests {
         target.history.push(user("kept"));
         let refused = target.resume_from_snapshot(&snapshot, &plain, 0.0, 0.0);
         assert!(refused.unwrap_err().contains("verification delivery"));
-        assert_eq!(target.history.len(), 1, "nothing may be restored on refusal");
+        assert_eq!(
+            target.history.len(),
+            1,
+            "nothing may be restored on refusal"
+        );
     }
 
     #[test]
@@ -1988,7 +2078,10 @@ mod tests {
         // A boolean is an integer in the reference's type system, and must not
         // restore a non-empty streak.
         streak.insert("count".into(), Value::Bool(true));
-        snapshot.insert("circuit_breaker_streak".into(), Value::Object(streak.clone()));
+        snapshot.insert(
+            "circuit_breaker_streak".into(),
+            Value::Object(streak.clone()),
+        );
         let mut target = EngineState::new(&config).expect("state");
         let restored = target
             .resume_from_snapshot(&snapshot, &config, 0.0, 0.0)
@@ -2029,10 +2122,21 @@ mod tests {
         let restored = target
             .resume_from_snapshot(&snapshot, &config, 0.0, 0.0)
             .expect("resume");
-        assert_eq!(restored.containers.circuit_broken_tools, vec!["Read".to_string()]);
-        assert_eq!(restored.containers.pending_read_paths, vec!["/a".to_string()]);
         assert_eq!(
-            restored.containers.identical_tool_counts.keys().cloned().collect::<Vec<String>>(),
+            restored.containers.circuit_broken_tools,
+            vec!["Read".to_string()]
+        );
+        assert_eq!(
+            restored.containers.pending_read_paths,
+            vec!["/a".to_string()]
+        );
+        assert_eq!(
+            restored
+                .containers
+                .identical_tool_counts
+                .keys()
+                .cloned()
+                .collect::<Vec<String>>(),
             vec!["Read".to_string()]
         );
     }
@@ -2113,7 +2217,10 @@ mod tests {
         state
             .begin_evidence_collection("ledger-1", &config)
             .expect("ledger");
-        assert_eq!(state.verification_lifecycle.state, VerificationState::Executing);
+        assert_eq!(
+            state.verification_lifecycle.state,
+            VerificationState::Executing
+        );
         assert!(
             state
                 .begin_evidence_collection("ledger-2", &config)
@@ -2131,8 +2238,8 @@ mod tests {
         foreign
             .begin_evidence_collection("ledger-1", &other)
             .expect("ledger");
-        let refused = state
-            .replace_verification_lifecycle(foreign.verification_lifecycle.clone(), &config);
+        let refused =
+            state.replace_verification_lifecycle(foreign.verification_lifecycle.clone(), &config);
         assert!(refused.unwrap_err().contains("attempt owner"));
     }
 }

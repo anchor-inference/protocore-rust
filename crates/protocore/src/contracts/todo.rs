@@ -14,11 +14,7 @@ pub enum TodoStorageError {
 
 #[async_trait::async_trait]
 pub trait ITodoStorage: Send + Sync {
-    async fn read(
-        &self,
-        session_id: &str,
-        tenant_id: &str,
-    ) -> Result<Vec<Todo>, TodoStorageError>;
+    async fn read(&self, session_id: &str, tenant_id: &str) -> Result<Vec<Todo>, TodoStorageError>;
     async fn write(
         &self,
         session_id: &str,

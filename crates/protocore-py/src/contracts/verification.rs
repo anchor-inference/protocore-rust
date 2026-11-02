@@ -8,27 +8,24 @@ use pyo3::types::{PyDict, PyFrozenSet, PyList, PyModule, PyString, PyTuple, PyTy
 use serde_json::Value;
 
 use protocore::constants::MAX_DATA_NESTING_DEPTH;
-use protocore::contracts::verification as verification;
+use protocore::contracts::verification;
 use protocore::contracts::verification::{
-    canonical_encoding,
     ArtifactDeclaration, CandidateBundle, CandidateContentBlock, CandidateReleasedProjection,
-    CitationSpan, DeliveryMode,
-    EvidenceLedger, EvidenceLedgerReference, EvidenceProducerBinding, EvidenceRecord,
-    InheritedEvidencePrefix, InvalidVerificationTransitionError, LifecycleError, ReleaseDecision,
-    RequirementsManifest, ResolvedVerificationBinding, ResolvedVerificationCheck, RunTreeOrigin,
-    VerificationBudget, VerificationCheckResult, VerificationCheckSelector, VerificationCheckStatus,
-    VerificationDelivery, VerificationExecutionBindingReference, VerificationExecutionPlan,
-    VerificationFinding, VerificationLifecycle, VerificationMode, VerificationProfile,
-    VerificationReport, VerificationResourceUse, VerificationSeverity, VerificationState,
-    assert_verification_transition, is_terminal_verification_state,
+    CitationSpan, DeliveryMode, EvidenceLedger, EvidenceLedgerReference, EvidenceProducerBinding,
+    EvidenceRecord, InheritedEvidencePrefix, InvalidVerificationTransitionError, LifecycleError,
+    ReleaseDecision, RequirementsManifest, ResolvedVerificationBinding, ResolvedVerificationCheck,
+    RunTreeOrigin, VerificationBudget, VerificationCheckResult, VerificationCheckSelector,
+    VerificationCheckStatus, VerificationDelivery, VerificationExecutionBindingReference,
+    VerificationExecutionPlan, VerificationFinding, VerificationLifecycle, VerificationMode,
+    VerificationProfile, VerificationReport, VerificationResourceUse, VerificationSeverity,
+    VerificationState, assert_verification_transition, canonical_encoding,
+    is_terminal_verification_state,
 };
 
 use crate::compat::{
-    GivenFields, datetime_to_py, dump_value,
-    json_to_py, load_json, load_value, py_to_value, pydantic_validation_error,
-    register_submodule,
+    GivenFields, datetime_to_py, dump_value, json_to_py, load_json, load_value, py_to_value,
+    pydantic_validation_error, register_submodule,
 };
-
 
 /// Report a rejected value the way the models it replaces report one.
 ///
@@ -243,10 +240,7 @@ fn freeze_json(py: Python<'_>, value: &Value) -> PyResult<Py<PyAny>> {
                 inner.set_item(key, freeze_json(py, item)?)?;
             }
             let types = py.import("types")?;
-            Ok(types
-                .getattr("MappingProxyType")?
-                .call1((inner,))?
-                .unbind())
+            Ok(types.getattr("MappingProxyType")?.call1((inner,))?.unbind())
         }
         Value::Array(items) => {
             let frozen: Vec<Py<PyAny>> = items
@@ -303,14 +297,24 @@ macro_rules! vread {
         datetime_to_py($py, $value)
     };
     ($py:expr, $value:expr, [wrap $w:ident]) => {
-        Ok(Py::new($py, $w {
-            inner: $value.clone(), given: GivenFields::unrecorded()})?
+        Ok(Py::new(
+            $py,
+            $w {
+                inner: $value.clone(),
+                given: GivenFields::unrecorded(),
+            },
+        )?
         .into_any())
     };
     ($py:expr, $value:expr, [optwrap $w:ident]) => {
         match &$value {
-            Some(item) => Ok(Py::new($py, $w {
-                inner: item.clone(), given: GivenFields::unrecorded()})?
+            Some(item) => Ok(Py::new(
+                $py,
+                $w {
+                    inner: item.clone(),
+                    given: GivenFields::unrecorded(),
+                },
+            )?
             .into_any()),
             None => Ok($py.None()),
         }
@@ -319,8 +323,13 @@ macro_rules! vread {
         let items: Vec<Py<PyAny>> = $value
             .iter()
             .map(|item| {
-                Ok(Py::new($py, $w {
-                    inner: item.clone(), given: GivenFields::unrecorded()})?
+                Ok(Py::new(
+                    $py,
+                    $w {
+                        inner: item.clone(),
+                        given: GivenFields::unrecorded(),
+                    },
+                )?
                 .into_any())
             })
             .collect::<PyResult<_>>()?;
@@ -942,11 +951,15 @@ pub(crate) fn lifecycle_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Verification
 }
 
 /// Hand a lifecycle back as the native class.
-pub(crate) fn wrap_lifecycle(
-    py: Python<'_>,
-    inner: VerificationLifecycle,
-) -> PyResult<Py<PyAny>> {
-    Ok(Py::new(py, PyVerificationLifecycle { inner, given: GivenFields::unrecorded() })?.into_any())
+pub(crate) fn wrap_lifecycle(py: Python<'_>, inner: VerificationLifecycle) -> PyResult<Py<PyAny>> {
+    Ok(Py::new(
+        py,
+        PyVerificationLifecycle {
+            inner,
+            given: GivenFields::unrecorded(),
+        },
+    )?
+    .into_any())
 }
 
 /// Hand a terminal candidate projection back as the native class.
@@ -954,7 +967,14 @@ pub(crate) fn wrap_candidate_released_projection(
     py: Python<'_>,
     inner: CandidateReleasedProjection,
 ) -> PyResult<Py<PyAny>> {
-    Ok(Py::new(py, PyCandidateReleasedProjection { inner, given: GivenFields::unrecorded() })?.into_any())
+    Ok(Py::new(
+        py,
+        PyCandidateReleasedProjection {
+            inner,
+            given: GivenFields::unrecorded(),
+        },
+    )?
+    .into_any())
 }
 
 /// Read a sealed candidate off the native class or off plain data.
@@ -1108,7 +1128,9 @@ fn allow_absent_identifier_py(value: String, field_name: &str) -> PyResult<Strin
 #[pyfunction]
 #[pyo3(name = "_canonical_digest")]
 fn canonical_digest_py(value: &Bound<'_, PyAny>) -> PyResult<String> {
-    Ok(verification::canonical_digest(&crate::compat::py_to_value(value)?))
+    Ok(verification::canonical_digest(&crate::compat::py_to_value(
+        value,
+    )?))
 }
 
 /// Reject references that do not belong to the attached ledger.

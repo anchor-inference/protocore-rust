@@ -260,9 +260,15 @@ mod tests {
     #[test]
     fn a_path_under_a_project_root_came_with_the_code() {
         let roots = vec!["src".to_string()];
-        assert_eq!(classify_rule_origin("src/AGENTS.md", &roots), "project_mount");
+        assert_eq!(
+            classify_rule_origin("src/AGENTS.md", &roots),
+            "project_mount"
+        );
         assert_eq!(classify_rule_origin("docs/AGENTS.md", &roots), "workspace");
-        assert_eq!(classify_rule_origin("a/AGENTS.md", &["/".to_string()]), "project_mount");
+        assert_eq!(
+            classify_rule_origin("a/AGENTS.md", &["/".to_string()]),
+            "project_mount"
+        );
     }
 
     #[test]
@@ -275,7 +281,10 @@ mod tests {
                 "src/deep/AGENTS.md".to_string()
             ]
         );
-        assert_eq!(ancestor_rule_paths("main.rs"), vec!["AGENTS.md".to_string()]);
+        assert_eq!(
+            ancestor_rule_paths("main.rs"),
+            vec!["AGENTS.md".to_string()]
+        );
         assert!(ancestor_rule_paths("").is_empty());
         assert!(ancestor_rule_paths("/").is_empty());
         assert_eq!(

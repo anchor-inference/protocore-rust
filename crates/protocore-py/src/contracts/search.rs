@@ -10,7 +10,12 @@ use protocore::contracts::search::{Hit, IndexDoc};
 use crate::compat::register_submodule;
 use crate::frozen_py_model;
 
-frozen_py_model!(PyIndexDoc, "IndexDoc", "protocore.contracts.search", IndexDoc);
+frozen_py_model!(
+    PyIndexDoc,
+    "IndexDoc",
+    "protocore.contracts.search",
+    IndexDoc
+);
 frozen_py_model!(PyHit, "Hit", "protocore.contracts.search", Hit);
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {

@@ -507,7 +507,9 @@ pub fn assert_verification_transition(
 
 fn nonempty_id(value: &str, field: &str) -> Result<(), String> {
     if value.is_empty() || value.trim() != value {
-        return Err(format!("{field} must be a non-padded, non-empty identifier"));
+        return Err(format!(
+            "{field} must be a non-padded, non-empty identifier"
+        ));
     }
     Ok(())
 }
@@ -710,11 +712,11 @@ impl EvidenceLedger {
         }
         // Membership in the owner's run tree, not equality with the owner: a
         // ledger holds what its own tree observed, including descendants.
-        if self
-            .records
-            .iter()
-            .any(|record| !record.origin.belongs_to_root(&self.attempt_owner.root_run_id))
-        {
+        if self.records.iter().any(|record| {
+            !record
+                .origin
+                .belongs_to_root(&self.attempt_owner.root_run_id)
+        }) {
             return Err("evidence ledger records are outside the attempt owner's run tree".into());
         }
         // Tree membership compares the root and nothing else, so on its own it
@@ -786,9 +788,7 @@ impl EvidenceLedger {
             .origin
             .belongs_to_root(&self.attempt_owner.root_run_id)
         {
-            return Err(
-                "evidence record origin is outside the attempt owner's run tree".into(),
-            );
+            return Err("evidence record origin is outside the attempt owner's run tree".into());
         }
         // Appending copies the ledger rather than revalidating it, so the
         // one-position-per-run rule is checked by hand here exactly as the
@@ -1366,9 +1366,7 @@ impl CandidateReleasedProjection {
             self.decision,
             ReleaseDecision::Release | ReleaseDecision::Warn
         ) {
-            return Err(
-                "candidate release projection requires a release or warn decision".into(),
-            );
+            return Err("candidate release projection requires a release or warn decision".into());
         }
         validate_reader_facing_blocks(&self.content_blocks, "candidate release projection")
     }
@@ -1638,10 +1636,7 @@ impl VerificationLifecycle {
         let map = payload
             .as_object_mut()
             .ok_or_else(|| LifecycleError::Invalid("lifecycle must be an object".into()))?;
-        map.insert(
-            "state".into(),
-            Value::String(state.as_str().to_string()),
-        );
+        map.insert("state".into(), Value::String(state.as_str().to_string()));
         if state == VerificationState::Executing
             && (self.state == VerificationState::RepairRequested || self.candidate.is_some())
         {
@@ -1665,8 +1660,8 @@ impl VerificationLifecycle {
         ) {
             map.insert("report".into(), Value::Null);
         }
-        let next: Self = serde_json::from_value(payload)
-            .map_err(|e| LifecycleError::Invalid(e.to_string()))?;
+        let next: Self =
+            serde_json::from_value(payload).map_err(|e| LifecycleError::Invalid(e.to_string()))?;
         next.validate().map_err(LifecycleError::Invalid)?;
         Ok(next)
     }
@@ -1867,7 +1862,9 @@ mod tests {
     #[test]
     fn terminal_set() {
         assert!(is_terminal_verification_state(VerificationState::Released));
-        assert!(!is_terminal_verification_state(VerificationState::Executing));
+        assert!(!is_terminal_verification_state(
+            VerificationState::Executing
+        ));
     }
 
     #[test]
@@ -1906,7 +1903,9 @@ mod tests {
             ),
             (
                 CandidateReady,
-                &[Verifying, Released, Warned, Blocked, Pickup, Failed, Cancelled],
+                &[
+                    Verifying, Released, Warned, Blocked, Pickup, Failed, Cancelled,
+                ],
             ),
             (
                 Verifying,
@@ -1991,10 +1990,7 @@ mod tests {
         let sorted = serde_json::json!({"a": 1, "b": 2});
         let reversed = serde_json::json!({"b": 2, "a": 1});
         assert_eq!(canonical_digest(&sorted), canonical_digest(&reversed));
-        assert_eq!(
-            canonical_digest(&sorted),
-            sha256_hex(br#"{"a":1,"b":2}"#)
-        );
+        assert_eq!(canonical_digest(&sorted), sha256_hex(br#"{"a":1,"b":2}"#));
     }
 
     /// The digests below are the fingerprints the reference implementation
@@ -2013,10 +2009,7 @@ mod tests {
             subagent_id: None,
         };
         let mut metadata = IndexMap::new();
-        metadata.insert(
-            "k".to_string(),
-            serde_json::json!([1, {"z": "\u{fc}"}]),
-        );
+        metadata.insert("k".to_string(), serde_json::json!([1, {"z": "\u{fc}"}]));
         let ledger = EvidenceLedger {
             ledger_id: "l1".into(),
             attempt_owner: root.clone(),
@@ -2324,10 +2317,7 @@ mod tests {
                 checks: vec![without]
             }
             .digest(),
-            VerificationExecutionPlan {
-                checks: vec![with]
-            }
-            .digest()
+            VerificationExecutionPlan { checks: vec![with] }.digest()
         );
     }
 
@@ -2498,7 +2488,9 @@ mod tests {
         };
         let pickup = executing.transition_to(VerificationState::Pickup).unwrap();
         let restored = VerificationLifecycle::from_snapshot(&pickup.snapshot());
-        let resumed = restored.transition_to(VerificationState::Executing).unwrap();
+        let resumed = restored
+            .transition_to(VerificationState::Executing)
+            .unwrap();
         assert_eq!(resumed.ledger.as_ref(), Some(&ledger));
         assert!(resumed.candidate.is_none());
     }
@@ -2547,7 +2539,8 @@ mod tests {
         let restored = VerificationLifecycle::from_snapshot(&lifecycle.snapshot());
         assert_eq!(restored, lifecycle);
 
-        let malformed = VerificationLifecycle::from_snapshot(&serde_json::json!({"state": "unknown"}));
+        let malformed =
+            VerificationLifecycle::from_snapshot(&serde_json::json!({"state": "unknown"}));
         assert_eq!(malformed.state, VerificationState::Failed);
         assert_eq!(
             malformed.restore_error.as_deref(),
@@ -2566,8 +2559,7 @@ mod tests {
             Some("verification snapshot is not an object")
         );
         assert_eq!(
-            VerificationLifecycle::from_snapshot(&serde_json::json!({"unknown": "dropped"}))
-                .state,
+            VerificationLifecycle::from_snapshot(&serde_json::json!({"unknown": "dropped"})).state,
             VerificationState::Failed
         );
     }

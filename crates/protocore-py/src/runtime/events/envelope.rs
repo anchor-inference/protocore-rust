@@ -42,7 +42,12 @@ pub(crate) fn intern_event_type(py: Python<'_>, kind: EventType) -> PyResult<Py<
 ///
 /// The payload shape is discriminated by `type`. A caller treats an envelope as
 /// immutable once yielded — the loop owns its lifetime.
-#[pyclass(frozen, subclass, name = "TurnEvent", module = "protocore.runtime.events.envelope")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "TurnEvent",
+    module = "protocore.runtime.events.envelope"
+)]
 #[derive(Clone)]
 pub(crate) struct PyTurnEvent {
     pub(crate) inner: TurnEvent,
@@ -104,7 +109,10 @@ impl PyTurnEvent {
                 run_id,
                 payload,
                 schema_version,
-                server_ts_ms: server_ts_ms.unwrap_or_else(utcnow_ms)}, given})
+                server_ts_ms: server_ts_ms.unwrap_or_else(utcnow_ms),
+            },
+            given,
+        })
     }
 
     #[getter]
@@ -150,10 +158,7 @@ impl PyTurnEvent {
         kwargs.set_item("id", durable.id)?;
         kwargs.set_item("run_id", durable.run_id)?;
         kwargs.set_item("name", durable.name)?;
-        kwargs.set_item(
-            "payload",
-            json_to_py(py, &dump_value(&durable.payload)?)?,
-        )?;
+        kwargs.set_item("payload", json_to_py(py, &dump_value(&durable.payload)?)?)?;
         Ok(cls.call((), Some(&kwargs))?.unbind())
     }
 
@@ -193,7 +198,13 @@ impl PyTurnEvent {
                 }
             }
         }
-        Py::new(py, Self { inner, given: self.given.with(update)? })
+        Py::new(
+            py,
+            Self {
+                inner,
+                given: self.given.with(update)?,
+            },
+        )
     }
 
     #[pyo3(signature = (*args, **kwargs))]
@@ -236,18 +247,21 @@ impl PyTurnEvent {
         if let Ok(own) = obj.cast::<Self>() {
             return Ok(own.clone().unbind());
         }
-        let inner: TurnEvent =
-            load_value(py_to_value(&obj)?).map_err(|e| ve(cls.py(), &e))?;
-        Ok(Py::new(cls.py(), Self { inner, given: GivenFields::from_py(&obj)? })?)
+        let inner: TurnEvent = load_value(py_to_value(&obj)?).map_err(|e| ve(cls.py(), &e))?;
+        Ok(Py::new(
+            cls.py(),
+            Self {
+                inner,
+                given: GivenFields::from_py(&obj)?,
+            },
+        )?)
     }
 
     #[classmethod]
     fn model_validate_json(cls: &Bound<'_, PyType>, text: &str) -> PyResult<Py<Self>> {
-        let inner: TurnEvent =
-            crate::compat::load_json(text).map_err(|e| ve(cls.py(), &e))?;
-        let given = GivenFields::from_value(
-            &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
-        );
+        let inner: TurnEvent = crate::compat::load_json(text).map_err(|e| ve(cls.py(), &e))?;
+        let given =
+            GivenFields::from_value(&serde_json::from_str(text).unwrap_or(serde_json::Value::Null));
         Ok(Py::new(cls.py(), Self { inner, given })?)
     }
 
@@ -261,7 +275,14 @@ impl PyTurnEvent {
 
 /// Hand a turn event back as the native class.
 pub(crate) fn turn_event_to_py(py: Python<'_>, event: TurnEvent) -> PyResult<Py<PyAny>> {
-    Ok(Py::new(py, PyTurnEvent { inner: event, given: GivenFields::unrecorded() })?.into_any())
+    Ok(Py::new(
+        py,
+        PyTurnEvent {
+            inner: event,
+            given: GivenFields::unrecorded(),
+        },
+    )?
+    .into_any())
 }
 
 /// Read a turn event off whatever the caller passed.

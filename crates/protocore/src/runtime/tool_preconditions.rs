@@ -131,7 +131,11 @@ fn as_repr(value: &Value) -> String {
             let rendered: Vec<String> = map
                 .iter()
                 .map(|(key, value)| {
-                    format!("{}: {}", as_repr(&Value::String(key.clone())), as_repr(value))
+                    format!(
+                        "{}: {}",
+                        as_repr(&Value::String(key.clone())),
+                        as_repr(value)
+                    )
                 })
                 .collect();
             format!("{{{}}}", rendered.join(", "))
@@ -471,7 +475,10 @@ mod tests {
         let mut satisfied = HashSet::new();
         record_satisfaction(
             "Custom",
-            &args(&[("path", Value::from("x")), ("custom_path", Value::from("y"))]),
+            &args(&[
+                ("path", Value::from("x")),
+                ("custom_path", Value::from("y")),
+            ]),
             &mut satisfied,
             Some(&["custom_path".to_string()]),
         );

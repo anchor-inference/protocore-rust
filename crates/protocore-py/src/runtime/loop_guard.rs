@@ -24,7 +24,12 @@ fn frozen_instance_error(py: Python<'_>, name: &str) -> PyErr {
 }
 
 /// One firing of the loop guard.
-#[pyclass(frozen, subclass, name = "LoopGuardHit", module = "protocore.runtime.loop_guard")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "LoopGuardHit",
+    module = "protocore.runtime.loop_guard"
+)]
 #[derive(Clone)]
 pub(crate) struct PyLoopGuardHit {
     inner: LoopGuardHit,
@@ -99,7 +104,10 @@ impl PyLoopGuardHit {
     fn __repr__(&self) -> String {
         format!(
             "LoopGuardHit(kind={:?}, nudge_index={}, stripped_chars={}, fingerprint={:?})",
-            self.inner.kind, self.inner.nudge_index, self.inner.stripped_chars, self.inner.fingerprint
+            self.inner.kind,
+            self.inner.nudge_index,
+            self.inner.stripped_chars,
+            self.inner.fingerprint
         )
     }
 }
@@ -128,7 +136,10 @@ fn inspect_stream_repeat_py(
         None => py.None(),
         Some(hit) => PyLoopGuardHit::wrap(py, hit)?.into_any(),
     };
-    Ok((text, reasoning, carried).into_pyobject(py)?.unbind().into_any())
+    Ok((text, reasoning, carried)
+        .into_pyobject(py)?
+        .unbind()
+        .into_any())
 }
 
 /// The stable identity of one tool call, for identical-call detection.
@@ -152,7 +163,11 @@ fn identical_tool_should_block_py(
         counts.insert(key.extract::<String>()?, value.extract::<i64>()?);
     }
     let constants = snapshot_from_py(&rc)?;
-    Ok(identical_tool_should_block(fingerprint, &counts, &constants))
+    Ok(identical_tool_should_block(
+        fingerprint,
+        &counts,
+        &constants,
+    ))
 }
 
 /// One passage with its runs of whitespace collapsed, as the guard compares it.

@@ -29,9 +29,9 @@ use crate::contracts::llm::ProviderDeltaKind;
 use crate::contracts::runtime_constants::RuntimeConstants;
 use crate::contracts::tool_chunking::{CHUNKABLE_CONTENT_FIELD, is_chunkable_content_mutation};
 use crate::contracts::types::{
-    BlockVisibility, ContentBlock, Message, MessageRole,
-    PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY, SESSION_HISTORY_SEED_METADATA_KEY,
-    SYNTHETIC_RECOVERY_METADATA_KEY, TERMINAL_TOOL_METADATA_KEY, utc_now,
+    BlockVisibility, ContentBlock, Message, MessageRole, PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY,
+    SESSION_HISTORY_SEED_METADATA_KEY, SYNTHETIC_RECOVERY_METADATA_KEY, TERMINAL_TOOL_METADATA_KEY,
+    utc_now,
 };
 use crate::runtime::answer_narration::leading_narration_span;
 use crate::runtime::tool_dispatch::{
@@ -758,14 +758,16 @@ pub fn repair_outbound_tool_pairing(messages: &[Message], placeholder: &str) -> 
                 if emitted_result_ids.contains(&call_id) {
                     continue;
                 }
-                let block = result_block_by_id.get(&call_id).cloned().unwrap_or(
-                    ContentBlock::ToolResult {
-                        tool_call_id: call_id.clone(),
-                        content: placeholder.to_string(),
-                        is_error: true,
-                        metadata: IndexMap::new(),
-                    },
-                );
+                let block =
+                    result_block_by_id
+                        .get(&call_id)
+                        .cloned()
+                        .unwrap_or(ContentBlock::ToolResult {
+                            tool_call_id: call_id.clone(),
+                            content: placeholder.to_string(),
+                            is_error: true,
+                            metadata: IndexMap::new(),
+                        });
                 out.push(Message {
                     role: MessageRole::Tool,
                     content_blocks: vec![block],
@@ -998,8 +1000,8 @@ pub fn has_visible_assistant_prose_after_work(
     let mut pos: i64 = 0;
     let floor = std::cmp::max(1, min_chars) as usize;
     for message in history.iter().filter(|m| is_this_run_message(m)) {
-        let partial =
-            message.metadata.get(PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY) == Some(&Value::Bool(true));
+        let partial = message.metadata.get(PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY)
+            == Some(&Value::Bool(true));
         for block in &message.content_blocks {
             if is_non_terminal_tool_activity(block, terminal_tool) {
                 last_work_pos = pos;
@@ -1033,8 +1035,8 @@ pub fn visible_answer_after_work(history: &[Message], terminal_tool: &str) -> St
     let mut answer_parts: Vec<String> = Vec::new();
     for message in history.iter().filter(|m| is_this_run_message(m)) {
         let scaffolding = truthy(message.metadata.get(SYNTHETIC_RECOVERY_METADATA_KEY));
-        let partial =
-            message.metadata.get(PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY) == Some(&Value::Bool(true));
+        let partial = message.metadata.get(PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY)
+            == Some(&Value::Bool(true));
         for block in &message.content_blocks {
             if is_non_terminal_tool_activity(block, terminal_tool) {
                 // Work landed — everything said before it was narration about
@@ -1170,10 +1172,7 @@ pub fn history_tool_result_is_terminal(
 /// gets an instruction rather than a silent drop. The guard only fires once a
 /// terminal tool resolves, so the name is normally present; the fallback keeps
 /// the sentence well-formed if it is not.
-pub fn terminal_only_error_message(
-    terminal_tool: Option<&str>,
-    blocked_tool_name: &str,
-) -> String {
+pub fn terminal_only_error_message(terminal_tool: Option<&str>, blocked_tool_name: &str) -> String {
     let named = terminal_tool.unwrap_or("the configured terminal tool");
     format!(
         "tool '{blocked_tool_name}' execution blocked: [terminal-only mode: deadline reached — call {named} now with your best-evidence answer]"
@@ -1446,10 +1445,7 @@ impl ToolNamePatterns for EngineToolNamePatterns {
 
 /// Whether these matchers could match a payload naming this tool, with
 /// `$regex` answered by the engine here ([`EngineToolNamePatterns`]).
-pub fn hook_matchers_could_match_tool(
-    matchers: &IndexMap<String, Value>,
-    tool_name: &str,
-) -> bool {
+pub fn hook_matchers_could_match_tool(matchers: &IndexMap<String, Value>, tool_name: &str) -> bool {
     match hook_matchers_could_match_tool_with(matchers, tool_name, &EngineToolNamePatterns) {
         Ok(answer) => answer,
         Err(never) => match never {},
@@ -1653,10 +1649,8 @@ pub fn pointer_answer_evidence(
     if max_fraction <= 0.0 || min_written <= 0 {
         return None;
     }
-    let written = run_written_content_by_path(
-        history,
-        &rc.terminal_tool_nudge_file_write_tool_names,
-    );
+    let written =
+        run_written_content_by_path(history, &rc.terminal_tool_nudge_file_write_tool_names);
     if written.is_empty() {
         return None;
     }
@@ -1676,7 +1670,11 @@ pub fn pointer_answer_evidence(
         if !answer_names_file(&answer, path) {
             continue;
         }
-        if evidence.as_ref().map(|held| *written_chars > held.2).unwrap_or(true) {
+        if evidence
+            .as_ref()
+            .map(|held| *written_chars > held.2)
+            .unwrap_or(true)
+        {
             evidence = Some((path.clone(), answer_chars, *written_chars));
         }
     }
@@ -1843,9 +1841,18 @@ mod tests {
 
     #[test]
     fn an_answer_naming_the_path_or_the_filename_matches() {
-        assert!(answer_names_file("saved to `docs/Report.MD`", "docs/report.md"));
-        assert!(answer_names_file("see report.md for the rest", "docs/report.md"));
-        assert!(answer_names_file(r"written to docs\report.md", "./docs/report.md/"));
+        assert!(answer_names_file(
+            "saved to `docs/Report.MD`",
+            "docs/report.md"
+        ));
+        assert!(answer_names_file(
+            "see report.md for the rest",
+            "docs/report.md"
+        ));
+        assert!(answer_names_file(
+            r"written to docs\report.md",
+            "./docs/report.md/"
+        ));
         assert!(!answer_names_file("all done", "docs/report.md"));
         assert!(!answer_names_file("anything", "  "));
     }
@@ -1853,11 +1860,17 @@ mod tests {
     #[test]
     fn a_truncated_call_keeps_its_target_when_it_has_one() {
         let with_path = args(vec![("path", Value::from("a.md"))]);
-        assert_eq!(truncated_call_state_path(&with_path).as_deref(), Some("a.md"));
+        assert_eq!(
+            truncated_call_state_path(&with_path).as_deref(),
+            Some("a.md")
+        );
         assert_eq!(truncated_call_path(&with_path), "a.md");
         let without = args(vec![("content", Value::from("x"))]);
         assert!(truncated_call_state_path(&without).is_none());
-        assert_eq!(truncated_call_path(&without), TRUNCATED_CALL_DISPLAY_PLACEHOLDER);
+        assert_eq!(
+            truncated_call_path(&without),
+            TRUNCATED_CALL_DISPLAY_PLACEHOLDER
+        );
     }
 
     #[test]
@@ -1884,8 +1897,14 @@ mod tests {
             salvage_truncated_content(&args(vec![("content", Value::from("half"))])),
             "half"
         );
-        assert_eq!(salvage_truncated_content(&args(vec![("content", Value::from(""))])), "");
-        assert_eq!(salvage_truncated_content(&args(vec![("content", Value::from(7))])), "");
+        assert_eq!(
+            salvage_truncated_content(&args(vec![("content", Value::from(""))])),
+            ""
+        );
+        assert_eq!(
+            salvage_truncated_content(&args(vec![("content", Value::from(7))])),
+            ""
+        );
         assert_eq!(salvage_truncated_content(&args(vec![])), "");
     }
 
@@ -1893,9 +1912,16 @@ mod tests {
     fn a_cut_body_on_a_built_in_writer_is_the_chunkable_shape() {
         let cut = args(vec![("path", Value::from("a.md"))]);
         let required = vec!["content".to_string()];
-        assert!(is_content_mutation_truncation("Write", &cut, &required, None));
-        let uncut = args(vec![("path", Value::from("a.md")), ("content", Value::from("x"))]);
-        assert!(!is_content_mutation_truncation("Write", &uncut, &required, None));
+        assert!(is_content_mutation_truncation(
+            "Write", &cut, &required, None
+        ));
+        let uncut = args(vec![
+            ("path", Value::from("a.md")),
+            ("content", Value::from("x")),
+        ]);
+        assert!(!is_content_mutation_truncation(
+            "Write", &uncut, &required, None
+        ));
     }
 
     #[test]
@@ -1909,9 +1935,21 @@ mod tests {
     fn a_tenant_tool_must_opt_in_to_the_chunk_protocol() {
         let cut = args(vec![("path", Value::from("a.md"))]);
         let required = vec!["content".to_string()];
-        assert!(!is_content_mutation_truncation("Publish", &cut, &required, None));
-        assert!(is_content_mutation_truncation("Publish", &cut, &required, Some(true)));
-        assert!(!is_content_mutation_truncation("Read", &cut, &[], Some(true)));
+        assert!(!is_content_mutation_truncation(
+            "Publish", &cut, &required, None
+        ));
+        assert!(is_content_mutation_truncation(
+            "Publish",
+            &cut,
+            &required,
+            Some(true)
+        ));
+        assert!(!is_content_mutation_truncation(
+            "Read",
+            &cut,
+            &[],
+            Some(true)
+        ));
     }
 
     #[test]
@@ -1952,8 +1990,14 @@ mod tests {
             terminal_candidate_message(&args(vec![("message", Value::from("  the answer  "))])),
             "the answer"
         );
-        assert_eq!(terminal_candidate_message(&args(vec![("answer", Value::from("x"))])), "");
-        assert_eq!(terminal_candidate_message(&args(vec![("message", Value::from(7))])), "");
+        assert_eq!(
+            terminal_candidate_message(&args(vec![("answer", Value::from("x"))])),
+            ""
+        );
+        assert_eq!(
+            terminal_candidate_message(&args(vec![("message", Value::from(7))])),
+            ""
+        );
     }
 
     #[test]
@@ -2026,7 +2070,9 @@ mod tests {
         ];
         let repaired = repair_outbound_tool_pairing(&history, "gone");
         assert_eq!(ids(&repaired), vec!["use:a", "res:a", "text:next"]);
-        let ContentBlock::ToolResult { content, is_error, .. } = &repaired[1].content_blocks[0]
+        let ContentBlock::ToolResult {
+            content, is_error, ..
+        } = &repaired[1].content_blocks[0]
         else {
             panic!("a tool result");
         };
@@ -2038,7 +2084,10 @@ mod tests {
     fn a_result_that_drifted_is_put_back_beside_its_call() {
         let history = vec![
             message(MessageRole::Assistant, vec![call("a")]),
-            message(MessageRole::User, vec![ContentBlock::text_block("interrupt")]),
+            message(
+                MessageRole::User,
+                vec![ContentBlock::text_block("interrupt")],
+            ),
             message(MessageRole::Tool, vec![result("a", "real")]),
         ];
         let repaired = repair_outbound_tool_pairing(&history, "gone");
@@ -2091,7 +2140,10 @@ mod tests {
     #[test]
     fn the_leading_system_message_is_left_where_it_is() {
         let history = vec![
-            message(MessageRole::System, vec![ContentBlock::text_block("prefix")]),
+            message(
+                MessageRole::System,
+                vec![ContentBlock::text_block("prefix")],
+            ),
             message(MessageRole::User, vec![]),
         ];
         let (out, converted) = normalize_outbound_system_messages(&history);
@@ -2101,12 +2153,18 @@ mod tests {
 
     #[test]
     fn a_later_system_message_becomes_a_user_one_with_its_content_intact() {
-        let mut summary = message(MessageRole::System, vec![ContentBlock::text_block("summary")]);
+        let mut summary = message(
+            MessageRole::System,
+            vec![ContentBlock::text_block("summary")],
+        );
         summary
             .metadata
             .insert("flag".to_string(), Value::Bool(true));
         let history = vec![
-            message(MessageRole::System, vec![ContentBlock::text_block("prefix")]),
+            message(
+                MessageRole::System,
+                vec![ContentBlock::text_block("prefix")],
+            ),
             summary,
         ];
         let (out, converted) = normalize_outbound_system_messages(&history);
@@ -2131,7 +2189,10 @@ mod tests {
     fn an_orphan_is_paired_where_it_stands_not_at_the_end() {
         let history = vec![
             message(MessageRole::Assistant, vec![call("a")]),
-            message(MessageRole::User, vec![ContentBlock::text_block("recovery")]),
+            message(
+                MessageRole::User,
+                vec![ContentBlock::text_block("recovery")],
+            ),
         ];
         let (out, inserted) = synthesize_missing_tool_results(&history, "cancelled");
         assert_eq!(inserted, 1);
@@ -2151,7 +2212,9 @@ mod tests {
     #[test]
     fn a_trigger_names_every_skill_it_asks_for() {
         assert_eq!(
-            triggered_command_names("run <command-name>Deploy</command-name> then <COMMAND-NAME>Test</COMMAND-NAME>"),
+            triggered_command_names(
+                "run <command-name>Deploy</command-name> then <COMMAND-NAME>Test</COMMAND-NAME>"
+            ),
             vec!["Deploy".to_string(), "Test".to_string()]
         );
         assert!(triggered_command_names("<command-name> leading space</command-name>").is_empty());
@@ -2169,7 +2232,11 @@ mod tests {
 
     #[test]
     fn a_seeded_turn_is_not_this_run() {
-        let seeded = tagged(prose("earlier"), SESSION_HISTORY_SEED_METADATA_KEY, Value::Bool(true));
+        let seeded = tagged(
+            prose("earlier"),
+            SESSION_HISTORY_SEED_METADATA_KEY,
+            Value::Bool(true),
+        );
         assert!(!is_this_run_message(&seeded));
         assert!(is_this_run_message(&prose("now")));
     }
@@ -2217,7 +2284,9 @@ mod tests {
             message(MessageRole::Assistant, vec![call("a")]),
             message(MessageRole::Tool, vec![result("a", "done")]),
         ];
-        assert!(!has_visible_assistant_prose_after_work(&history, "Finalize", 0));
+        assert!(!has_visible_assistant_prose_after_work(
+            &history, "Finalize", 0
+        ));
         assert_eq!(visible_answer_after_work(&history, "Finalize"), "");
     }
 
@@ -2228,7 +2297,9 @@ mod tests {
             message(MessageRole::Tool, vec![result("a", "done")]),
             prose("here is the report"),
         ];
-        assert!(has_visible_assistant_prose_after_work(&history, "Finalize", 0));
+        assert!(has_visible_assistant_prose_after_work(
+            &history, "Finalize", 0
+        ));
         assert_eq!(
             visible_answer_after_work(&history, "Finalize"),
             "here is the report"
@@ -2242,16 +2313,28 @@ mod tests {
             name: "Finalize".to_string(),
             arguments_json: "{}".to_string(),
         };
-        let history = vec![prose("the answer"), message(MessageRole::Assistant, vec![terminal])];
-        assert!(has_visible_assistant_prose_after_work(&history, "Finalize", 0));
-        assert_eq!(visible_answer_after_work(&history, "Finalize"), "the answer");
+        let history = vec![
+            prose("the answer"),
+            message(MessageRole::Assistant, vec![terminal]),
+        ];
+        assert!(has_visible_assistant_prose_after_work(
+            &history, "Finalize", 0
+        ));
+        assert_eq!(
+            visible_answer_after_work(&history, "Finalize"),
+            "the answer"
+        );
     }
 
     #[test]
     fn a_floor_rules_out_prose_that_says_too_little() {
         let history = vec![prose("ok")];
-        assert!(has_visible_assistant_prose_after_work(&history, "Finalize", 0));
-        assert!(!has_visible_assistant_prose_after_work(&history, "Finalize", 10));
+        assert!(has_visible_assistant_prose_after_work(
+            &history, "Finalize", 0
+        ));
+        assert!(!has_visible_assistant_prose_after_work(
+            &history, "Finalize", 10
+        ));
     }
 
     #[test]
@@ -2271,7 +2354,10 @@ mod tests {
             message(MessageRole::Assistant, vec![call("a")]),
             message(MessageRole::Tool, vec![result("a", "x")]),
         ];
-        assert_eq!(tool_name_for_call_id(&history, "a").as_deref(), Some("Read"));
+        assert_eq!(
+            tool_name_for_call_id(&history, "a").as_deref(),
+            Some("Read")
+        );
         assert!(tool_name_for_call_id(&history, "ghost").is_none());
         assert!(history_has_tool_result(&history, "a"));
         assert!(!history_has_tool_result(&history, "ghost"));
@@ -2314,8 +2400,15 @@ mod tests {
             message(MessageRole::Assistant, vec![terminal_call("f", "Foreign")]),
             message(MessageRole::Tool, vec![terminal_result("f", false, true)]),
         ];
-        assert!(!history_has_terminal_tool_result(&history, Some("Finalize")));
-        assert!(!history_tool_result_is_terminal(&history, "f", Some("Finalize")));
+        assert!(!history_has_terminal_tool_result(
+            &history,
+            Some("Finalize")
+        ));
+        assert!(!history_tool_result_is_terminal(
+            &history,
+            "f",
+            Some("Finalize")
+        ));
     }
 
     #[test]
@@ -2325,13 +2418,24 @@ mod tests {
             message(MessageRole::Tool, vec![terminal_result("f", true, true)]),
         ];
         assert!(!history_has_terminal_tool_result(&failed, Some("Finalize")));
-        assert!(!history_tool_result_is_terminal(&failed, "f", Some("Finalize")));
+        assert!(!history_tool_result_is_terminal(
+            &failed,
+            "f",
+            Some("Finalize")
+        ));
         let unflagged = vec![
             message(MessageRole::Assistant, vec![terminal_call("f", "Finalize")]),
             message(MessageRole::Tool, vec![terminal_result("f", false, false)]),
         ];
-        assert!(!history_has_terminal_tool_result(&unflagged, Some("Finalize")));
-        assert!(!history_tool_result_is_terminal(&unflagged, "f", Some("Finalize")));
+        assert!(!history_has_terminal_tool_result(
+            &unflagged,
+            Some("Finalize")
+        ));
+        assert!(!history_tool_result_is_terminal(
+            &unflagged,
+            "f",
+            Some("Finalize")
+        ));
     }
 
     #[test]
@@ -2348,7 +2452,10 @@ mod tests {
                 Value::Bool(true),
             ),
         ];
-        assert!(!history_has_terminal_tool_result(&history, Some("Finalize")));
+        assert!(!history_has_terminal_tool_result(
+            &history,
+            Some("Finalize")
+        ));
     }
 
     #[test]
@@ -2411,7 +2518,10 @@ mod tests {
 
     #[test]
     fn the_membership_operators_read_the_list() {
-        let inside = args(vec![("tool_name", serde_json::json!({"$in": ["Read", "Grep"]}))]);
+        let inside = args(vec![(
+            "tool_name",
+            serde_json::json!({"$in": ["Read", "Grep"]}),
+        )]);
         assert!(hook_matchers_could_match_tool(&inside, "Read"));
         assert!(!hook_matchers_could_match_tool(&inside, "Bash"));
         let outside = args(vec![("tool_name", serde_json::json!({"$nin": ["Read"]}))]);
@@ -2455,15 +2565,27 @@ mod tests {
         assert!(!hook_matchers_could_match_tool(&regex("Read"), "Read\n\n"));
         // A pattern may close the wrapper's group; every branch still has to
         // match at the start of the name.
-        assert!(hook_matchers_could_match_tool(&regex("Read)|(Write"), "Write"));
-        assert!(!hook_matchers_could_match_tool(&regex("Read)|(Write"), "xWrite"));
-        assert!(hook_matchers_could_match_tool(&regex("Read)|(Write"), "ReadFile"));
+        assert!(hook_matchers_could_match_tool(
+            &regex("Read)|(Write"),
+            "Write"
+        ));
+        assert!(!hook_matchers_could_match_tool(
+            &regex("Read)|(Write"),
+            "xWrite"
+        ));
+        assert!(hook_matchers_could_match_tool(
+            &regex("Read)|(Write"),
+            "ReadFile"
+        ));
     }
 
     #[test]
     fn a_pattern_reads_lookaround_and_backreferences() {
         assert!(hook_matchers_could_match_tool(&regex("(?!Read).*"), "Bash"));
-        assert!(!hook_matchers_could_match_tool(&regex("(?!Read).*"), "Read"));
+        assert!(!hook_matchers_could_match_tool(
+            &regex("(?!Read).*"),
+            "Read"
+        ));
         assert!(hook_matchers_could_match_tool(&regex("(ab)\\1"), "abab"));
         // A backreference is answered "could match": the engines disagree on
         // what a group repeated by `+` holds, so this one is not decided here.
@@ -2477,7 +2599,10 @@ mod tests {
         // the engine here cannot tell that refusal from a pattern it merely
         // reads differently, so it keeps the call where a hook can see it.
         for unread in ["(", "[a", "a)", "\\", "(?P<n>a)(?P=m)"] {
-            assert!(hook_matchers_could_match_tool(&regex(unread), "Read"), "{unread}");
+            assert!(
+                hook_matchers_could_match_tool(&regex(unread), "Read"),
+                "{unread}"
+            );
         }
         // Not a pattern at all matches nothing, as in the reference.
         let wrong_type = args(vec![("tool_name", serde_json::json!({"$regex": 7}))]);
@@ -2505,13 +2630,29 @@ mod tests {
             ("Read\\>", "Read>"),
         ] {
             assert!(could_read_differently(pattern), "{pattern}");
-            assert!(hook_matchers_could_match_tool(&regex(pattern), name), "{pattern}");
+            assert!(
+                hook_matchers_could_match_tool(&regex(pattern), name),
+                "{pattern}"
+            );
         }
         // What the two read alike is still answered by the engine.
-        for pattern in ["Read|Write", "[]a]+", "[^]a]", "[a-c-e]", "\\$", "[$]", "(?:R)ead", "(?=R)Read", "(?P<n>R)"] {
+        for pattern in [
+            "Read|Write",
+            "[]a]+",
+            "[^]a]",
+            "[a-c-e]",
+            "\\$",
+            "[$]",
+            "(?:R)ead",
+            "(?=R)Read",
+            "(?P<n>R)",
+        ] {
             assert!(!could_read_differently(pattern), "{pattern}");
         }
-        assert!(!hook_matchers_could_match_tool(&regex("Read|Write"), "Bash"));
+        assert!(!hook_matchers_could_match_tool(
+            &regex("Read|Write"),
+            "Bash"
+        ));
     }
 
     #[test]
@@ -2529,7 +2670,10 @@ mod tests {
                 (format!("Read\\{c}"), format!("Read{c}")),
                 (format!("\\{c}Read"), format!("{c}Read")),
             ] {
-                assert!(hook_matchers_could_match_tool(&regex(&pattern), &name), "{pattern}");
+                assert!(
+                    hook_matchers_could_match_tool(&regex(&pattern), &name),
+                    "{pattern}"
+                );
             }
         }
     }
@@ -2543,22 +2687,58 @@ mod tests {
             ("(a*)+(?=\\1)", "a"),
             ("(?P<g>a*)+(?P=g)", "a"),
         ] {
-            assert!(hook_matchers_could_match_tool(&regex(pattern), name), "{pattern}");
+            assert!(
+                hook_matchers_could_match_tool(&regex(pattern), name),
+                "{pattern}"
+            );
         }
     }
 
     #[test]
     fn only_escapes_both_engines_read_alike_are_answered_by_the_engine() {
         for alike in [
-            "\\.", "\\-", "\\\\", "\\*", "\\ ", "\\t", "\\n", "\\x41", "\\x7f", "\\u0041", "\\U00000041",
+            "\\.",
+            "\\-",
+            "\\\\",
+            "\\*",
+            "\\ ",
+            "\\t",
+            "\\n",
+            "\\x41",
+            "\\x7f",
+            "\\u0041",
+            "\\U00000041",
             "[\\]]",
         ] {
             assert!(!could_read_differently(alike), "{alike}");
         }
         for differs in [
-            "\\<", "\\>", "[\\<]", "\\A", "\\Z", "\\z", "\\G", "\\K", "\\R", "\\O", "\\e", "\\h",
-            "\\p{L}", "\\k<n>", "\\g<1>", "\\0", "(a)\\10", "[\\1]", "\\x80", "\\x{41}", "\\x4",
-            "\\u004", "\\é", "\\", "(a)\\1", "(?P<g>a*)+(?P=g)",
+            "\\<",
+            "\\>",
+            "[\\<]",
+            "\\A",
+            "\\Z",
+            "\\z",
+            "\\G",
+            "\\K",
+            "\\R",
+            "\\O",
+            "\\e",
+            "\\h",
+            "\\p{L}",
+            "\\k<n>",
+            "\\g<1>",
+            "\\0",
+            "(a)\\10",
+            "[\\1]",
+            "\\x80",
+            "\\x{41}",
+            "\\x4",
+            "\\u004",
+            "\\é",
+            "\\",
+            "(a)\\1",
+            "(?P<g>a*)+(?P=g)",
         ] {
             assert!(could_read_differently(differs), "{differs}");
         }
@@ -2590,9 +2770,7 @@ mod tests {
             .spawn(move || {
                 hostile
                     .iter()
-                    .map(|pattern| {
-                        hook_matchers_could_match_tool(&regex(pattern), &"a".repeat(40))
-                    })
+                    .map(|pattern| hook_matchers_could_match_tool(&regex(pattern), &"a".repeat(40)))
                     .collect::<Vec<bool>>()
                     .len()
             })
@@ -2620,31 +2798,52 @@ mod tests {
         type Error = &'static str;
 
         fn tool_name_matches(&self, pattern: &str, name: &str) -> Result<bool, Self::Error> {
-            self.asked.borrow_mut().push((pattern.to_string(), name.to_string()));
+            self.asked
+                .borrow_mut()
+                .push((pattern.to_string(), name.to_string()));
             self.answer
         }
     }
 
     #[test]
     fn a_host_answers_the_pattern_and_what_it_raises_is_raised() {
-        for (answer, expected) in [(Ok(true), Ok(true)), (Ok(false), Ok(false)), (Err("boom"), Err("boom"))] {
-            let host = Recorded { asked: Default::default(), answer };
+        for (answer, expected) in [
+            (Ok(true), Ok(true)),
+            (Ok(false), Ok(false)),
+            (Err("boom"), Err("boom")),
+        ] {
+            let host = Recorded {
+                asked: Default::default(),
+                answer,
+            };
             assert_eq!(
                 hook_matchers_could_match_tool_with(&regex("R.*"), "Read", &host),
                 expected
             );
-            assert_eq!(*host.asked.borrow(), vec![("R.*".to_string(), "Read".to_string())]);
+            assert_eq!(
+                *host.asked.borrow(),
+                vec![("R.*".to_string(), "Read".to_string())]
+            );
         }
         // Nothing but `$regex` reaches the host.
-        let host = Recorded { asked: Default::default(), answer: Err("asked") };
+        let host = Recorded {
+            asked: Default::default(),
+            answer: Err("asked"),
+        };
         let equal = args(vec![("tool_name", serde_json::json!({"$eq": "Read"}))]);
-        assert_eq!(hook_matchers_could_match_tool_with(&equal, "Read", &host), Ok(true));
+        assert_eq!(
+            hook_matchers_could_match_tool_with(&equal, "Read", &host),
+            Ok(true)
+        );
         assert!(host.asked.borrow().is_empty());
     }
 
     #[test]
     fn an_unknown_operator_could_match() {
-        let matchers = args(vec![("tool_name", serde_json::json!({"$whatever": "Read"}))]);
+        let matchers = args(vec![(
+            "tool_name",
+            serde_json::json!({"$whatever": "Read"}),
+        )]);
         assert!(hook_matchers_could_match_tool(&matchers, "Bash"));
     }
 
@@ -2695,7 +2894,10 @@ mod tests {
 
     #[test]
     fn a_write_nobody_answered_produced_nothing() {
-        let history = vec![message(MessageRole::Assistant, vec![writer("a", "r.md", "12345")])];
+        let history = vec![message(
+            MessageRole::Assistant,
+            vec![writer("a", "r.md", "12345")],
+        )];
         assert!(run_written_content_by_path(&history, &write_names()).is_empty());
     }
 
@@ -2731,15 +2933,19 @@ mod tests {
     #[test]
     fn an_answer_that_only_names_the_file_is_a_filing_notice() {
         let history = wrote_and_said("report.md", 1000, "Done. Saved to report.md.");
-        let evidence = pointer_answer_evidence(&history, &pointer_rc(), "Finalize")
-            .expect("a filing notice");
+        let evidence =
+            pointer_answer_evidence(&history, &pointer_rc(), "Finalize").expect("a filing notice");
         assert_eq!(evidence.0, "report.md");
         assert_eq!(evidence.2, 1000);
     }
 
     #[test]
     fn an_answer_carrying_the_substance_passes() {
-        let history = wrote_and_said("report.md", 1000, &format!("report.md: {}", "y".repeat(400)));
+        let history = wrote_and_said(
+            "report.md",
+            1000,
+            &format!("report.md: {}", "y".repeat(400)),
+        );
         assert!(pointer_answer_evidence(&history, &pointer_rc(), "Finalize").is_none());
     }
 
@@ -2784,8 +2990,8 @@ mod tests {
         ));
         history.push(message(MessageRole::Tool, vec![landed("b", false)]));
         history.push(prose("Done. small.md and big.md are saved."));
-        let evidence = pointer_answer_evidence(&history, &pointer_rc(), "Finalize")
-            .expect("a filing notice");
+        let evidence =
+            pointer_answer_evidence(&history, &pointer_rc(), "Finalize").expect("a filing notice");
         assert_eq!(evidence.0, "big.md");
     }
 
@@ -2832,18 +3038,36 @@ mod tests {
     fn the_final_turn_reserve_only_reclaims_what_the_band_took() {
         let mut rc = RuntimeConstants::default();
         rc.terminal_synthesis_output_reserve_tokens = 500;
-        assert_eq!(apply_terminal_synthesis_output_reserve(&rc, 100, 4000, true), 500);
-        assert_eq!(apply_terminal_synthesis_output_reserve(&rc, 100, 300, true), 300);
-        assert_eq!(apply_terminal_synthesis_output_reserve(&rc, 900, 4000, true), 900);
-        assert_eq!(apply_terminal_synthesis_output_reserve(&rc, 100, 4000, false), 100);
+        assert_eq!(
+            apply_terminal_synthesis_output_reserve(&rc, 100, 4000, true),
+            500
+        );
+        assert_eq!(
+            apply_terminal_synthesis_output_reserve(&rc, 100, 300, true),
+            300
+        );
+        assert_eq!(
+            apply_terminal_synthesis_output_reserve(&rc, 900, 4000, true),
+            900
+        );
+        assert_eq!(
+            apply_terminal_synthesis_output_reserve(&rc, 100, 4000, false),
+            100
+        );
         rc.terminal_synthesis_output_reserve_tokens = 0;
-        assert_eq!(apply_terminal_synthesis_output_reserve(&rc, 100, 4000, true), 100);
+        assert_eq!(
+            apply_terminal_synthesis_output_reserve(&rc, 100, 4000, true),
+            100
+        );
     }
 
     #[test]
     fn the_banked_paths_are_the_union_sorted_and_never_invented() {
         assert_eq!(
-            observed_ref_refs(&["b.md".to_string(), " ".to_string()], &["a.md".to_string(), "b.md".to_string()]),
+            observed_ref_refs(
+                &["b.md".to_string(), " ".to_string()],
+                &["a.md".to_string(), "b.md".to_string()]
+            ),
             vec!["a.md".to_string(), "b.md".to_string()]
         );
         assert!(observed_ref_refs(&[], &[]).is_empty());
@@ -2889,9 +3113,18 @@ mod tests {
         let mut constants = rc();
         constants.llm_transient_error_retry_backoff_base_seconds = 1.0;
         constants.llm_transient_error_retry_backoff_max_seconds = 4.0;
-        assert_eq!(transient_retry_backoff_seconds(&constants, 1, Some(3.0)), 3.0);
-        assert_eq!(transient_retry_backoff_seconds(&constants, 1, Some(99.0)), 4.0);
-        assert_eq!(transient_retry_backoff_seconds(&constants, 1, Some(-1.0)), 1.0);
+        assert_eq!(
+            transient_retry_backoff_seconds(&constants, 1, Some(3.0)),
+            3.0
+        );
+        assert_eq!(
+            transient_retry_backoff_seconds(&constants, 1, Some(99.0)),
+            4.0
+        );
+        assert_eq!(
+            transient_retry_backoff_seconds(&constants, 1, Some(-1.0)),
+            1.0
+        );
     }
 
     #[test]
@@ -2977,7 +3210,11 @@ mod tests {
     fn the_stored_blocks_concatenate_to_the_text() {
         let blocks = split_answer_text_blocks("narrationANSWER", 9);
         assert_eq!(blocks.len(), 2);
-        let ContentBlock::Text { text: head, visibility } = &blocks[0] else {
+        let ContentBlock::Text {
+            text: head,
+            visibility,
+        } = &blocks[0]
+        else {
             panic!("a text block");
         };
         assert_eq!(head, "narration");
@@ -3065,7 +3302,10 @@ mod tests {
             &result_block(vec![(TERMINAL_TOOL_METADATA_KEY, Value::Bool(true))]),
             "Finalize"
         ));
-        assert!(is_non_terminal_tool_activity(&result_block(vec![]), "Finalize"));
+        assert!(is_non_terminal_tool_activity(
+            &result_block(vec![]),
+            "Finalize"
+        ));
     }
 
     #[test]
@@ -3098,7 +3338,11 @@ mod tests {
             Value::from("_leading_underscore"),
             Value::from("x".repeat(65)),
         ] {
-            assert_eq!(safe_finalization_reason_suffix(Some(&reason)), "", "{reason}");
+            assert_eq!(
+                safe_finalization_reason_suffix(Some(&reason)),
+                "",
+                "{reason}"
+            );
         }
         assert_eq!(safe_finalization_reason_suffix(None), "");
     }
@@ -3134,7 +3378,8 @@ mod tests {
 
     #[test]
     fn a_give_up_appends_one_hint_after_the_error_text() {
-        let hinted = tool_result_content_with_finalization_hint("boom", &structured(true, Some("quota")));
+        let hinted =
+            tool_result_content_with_finalization_hint("boom", &structured(true, Some("quota")));
         assert!(hinted.starts_with("boom\n\n[finalization-recommended]"));
         assert!(hinted.contains("(reason: quota)"));
         assert_eq!(hinted.matches("[finalization-recommended]").count(), 1);

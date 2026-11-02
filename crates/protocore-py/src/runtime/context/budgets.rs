@@ -41,7 +41,12 @@ fn frozen_instance_error(py: Python<'_>, name: &str) -> PyErr {
     built().unwrap_or_else(|_| PyAttributeError::new_err(message))
 }
 
-#[pyclass(frozen, subclass, name = "TokenBudgets", module = "protocore.runtime.context.budgets")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "TokenBudgets",
+    module = "protocore.runtime.context.budgets"
+)]
 #[derive(Clone)]
 pub(crate) struct PyTokenBudgets {
     inner: TokenBudgets,
@@ -145,10 +150,9 @@ impl PyTokenBudgets {
 
     fn __hash__(&self) -> PyResult<isize> {
         let payload = dump_json(&self.inner)?;
-        Ok(payload
-            .as_bytes()
-            .iter()
-            .fold(0isize, |acc, b| acc.wrapping_mul(31).wrapping_add(*b as isize)))
+        Ok(payload.as_bytes().iter().fold(0isize, |acc, b| {
+            acc.wrapping_mul(31).wrapping_add(*b as isize)
+        }))
     }
 
     fn __repr__(&self) -> String {

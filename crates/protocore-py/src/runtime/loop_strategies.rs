@@ -22,8 +22,8 @@ use protocore::runtime::query as loop_decisions;
 
 use crate::compat::{json_to_py, py_to_value, read_model, register_submodule};
 use crate::contracts::types::message_to_py;
-use crate::runtime::context::compaction::messages_from_py;
 use crate::coroutine::{NativeAsyncGenerator, NativeCoroutine, Shared, emit, shared};
+use crate::runtime::context::compaction::messages_from_py;
 use crate::runtime::query::{
     aiter_of, as_provider_deltas, cfg, event, iter_with_idle_watchdog, next_item, rc_of,
     rc_snapshot, run_id_of, turn_id_of, usage_int,
@@ -49,7 +49,10 @@ fn plan_tool_schema_py(
 ) -> PyResult<Py<PyAny>> {
     json_to_py(
         py,
-        &Value::Object(strategies::plan_tool_schema(&surface_names, include_summary)),
+        &Value::Object(strategies::plan_tool_schema(
+            &surface_names,
+            include_summary,
+        )),
     )
 }
 
@@ -240,7 +243,9 @@ fn record_plan_usage(
         .call_method1(
             "resolve_run_work_ledger",
             (
-                engine.getattr("_helpers").unwrap_or_else(|_| py.None().into_bound(py)),
+                engine
+                    .getattr("_helpers")
+                    .unwrap_or_else(|_| py.None().into_bound(py)),
                 engine.getattr("config")?.getattr("rc")?,
             ),
         )?;
@@ -341,7 +346,11 @@ fn plan_request(
 }
 
 /// Open one plan stream under the shared idle watchdog.
-fn plan_stream(py: Python<'_>, engine: &Bound<'_, PyAny>, request: &Py<PyAny>) -> PyResult<Py<PyAny>> {
+fn plan_stream(
+    py: Python<'_>,
+    engine: &Bound<'_, PyAny>,
+    request: &Py<PyAny>,
+) -> PyResult<Py<PyAny>> {
     let rc = rc_snapshot(engine)?;
     let upstream = engine
         .getattr("llm")?
@@ -385,7 +394,11 @@ fn plan_max_tokens(engine: &Bound<'_, PyAny>, context: &Bound<'_, PyAny>) -> PyR
 ///
 /// The native-thinking axis is threaded onto the request by the shared stream;
 /// it is not a strategy's concern.
-#[pyclass(subclass, name = "DirectStrategy", module = "protocore.runtime.loop_strategies")]
+#[pyclass(
+    subclass,
+    name = "DirectStrategy",
+    module = "protocore.runtime.loop_strategies"
+)]
 pub(crate) struct DirectStrategy;
 
 #[pymethods]
@@ -415,7 +428,11 @@ impl DirectStrategy {
 /// exactly one reasoning envelope and a recorded planning turn; the shared loop
 /// then drives the real action with the full surface. The plan never dispatches
 /// anything itself — it only records intent.
-#[pyclass(subclass, name = "DeepStrategy", module = "protocore.runtime.loop_strategies")]
+#[pyclass(
+    subclass,
+    name = "DeepStrategy",
+    module = "protocore.runtime.loop_strategies"
+)]
 pub(crate) struct DeepStrategy;
 
 #[pymethods]
@@ -582,11 +599,7 @@ impl DeepStrategy {
     }
 }
 
-async fn prepare_deep_turn(
-    shared: &Shared,
-    held: &Py<PyAny>,
-    context: &Py<PyAny>,
-) -> PyResult<()> {
+async fn prepare_deep_turn(shared: &Shared, held: &Py<PyAny>, context: &Py<PyAny>) -> PyResult<()> {
     let surface_names: Vec<String> = Python::attach(|py| -> PyResult<Vec<String>> {
         let mut names: Vec<String> = Vec::new();
         for tool in context.bind(py).getattr("tools")?.try_iter()? {
@@ -656,50 +669,55 @@ async fn fetch_plan(
     context: &Py<PyAny>,
     surface_names: &[String],
 ) -> PyResult<Option<Py<PyAny>>> {
-    let prepared = Python::attach(|py| -> PyResult<(Py<PyAny>, Py<PyAny>, bool, i64, Py<PyAny>)> {
-        let engine = held.bind(py);
-        let context = context.bind(py);
-        let include_summary = rc_of(engine)?
-            .getattr("agent_deep_plan_include_summary")
-            .map(|value| value.is_truthy().unwrap_or(false))
-            .unwrap_or(false);
-        let plan_tool = plan_tool_definition(py, surface_names, include_summary)?;
-        let messages = plan_messages(py, engine, context)?;
-        let max_tokens = plan_max_tokens(engine, context)?;
-        let extra = PyDict::new(py);
-        // The forced choice is what enforces the schema; the model's own
-        // reasoning is on, bounded by the configured effort so the plan is not
-        // truncated by its own thinking.
-        let choice = PyDict::new(py);
-        choice.set_item("type", "function")?;
-        let function = PyDict::new(py);
-        function.set_item("name", strategies::PLAN_TOOL_NAME)?;
-        choice.set_item("function", function)?;
-        extra.set_item("tool_choice", choice)?;
-        extra.set_item("enable_thinking", true)?;
-        extra.set_item("reasoning_effort", cfg(engine)?.getattr("reasoning_effort")?)?;
-        let request = plan_request(
-            py,
-            engine,
-            &messages,
-            vec![plan_tool],
-            max_tokens,
-            extra,
-            "deep_plan",
-        )?;
-        let outbound = PyList::empty(py);
-        for message in &messages {
-            outbound.append(message_to_py(py, message.clone())?)?;
-        }
-        let stream = plan_stream(py, engine, &request)?;
-        Ok((
-            request,
-            outbound.into_any().unbind(),
-            include_summary,
-            max_tokens,
-            stream,
-        ))
-    });
+    let prepared = Python::attach(
+        |py| -> PyResult<(Py<PyAny>, Py<PyAny>, bool, i64, Py<PyAny>)> {
+            let engine = held.bind(py);
+            let context = context.bind(py);
+            let include_summary = rc_of(engine)?
+                .getattr("agent_deep_plan_include_summary")
+                .map(|value| value.is_truthy().unwrap_or(false))
+                .unwrap_or(false);
+            let plan_tool = plan_tool_definition(py, surface_names, include_summary)?;
+            let messages = plan_messages(py, engine, context)?;
+            let max_tokens = plan_max_tokens(engine, context)?;
+            let extra = PyDict::new(py);
+            // The forced choice is what enforces the schema; the model's own
+            // reasoning is on, bounded by the configured effort so the plan is not
+            // truncated by its own thinking.
+            let choice = PyDict::new(py);
+            choice.set_item("type", "function")?;
+            let function = PyDict::new(py);
+            function.set_item("name", strategies::PLAN_TOOL_NAME)?;
+            choice.set_item("function", function)?;
+            extra.set_item("tool_choice", choice)?;
+            extra.set_item("enable_thinking", true)?;
+            extra.set_item(
+                "reasoning_effort",
+                cfg(engine)?.getattr("reasoning_effort")?,
+            )?;
+            let request = plan_request(
+                py,
+                engine,
+                &messages,
+                vec![plan_tool],
+                max_tokens,
+                extra,
+                "deep_plan",
+            )?;
+            let outbound = PyList::empty(py);
+            for message in &messages {
+                outbound.append(message_to_py(py, message.clone())?)?;
+            }
+            let stream = plan_stream(py, engine, &request)?;
+            Ok((
+                request,
+                outbound.into_any().unbind(),
+                include_summary,
+                max_tokens,
+                stream,
+            ))
+        },
+    );
     let (request, outbound, include_summary, max_tokens, iterator) = match prepared {
         Ok(prepared) => prepared,
         Err(err) => return Err(err),
@@ -727,7 +745,9 @@ async fn fetch_plan(
             Err(err) => {
                 let handled = Python::attach(|py| -> PyResult<Option<&'static str>> {
                     let value = err.value(py);
-                    if !value.is_instance(&py.import("protocore.contracts.llm")?.getattr("LLMError")?)? {
+                    if !value
+                        .is_instance(&py.import("protocore.contracts.llm")?.getattr("LLMError")?)?
+                    {
                         return Ok(None);
                     }
                     let engine = held.bind(py);
@@ -798,14 +818,9 @@ async fn fetch_plan(
         }
         let is_plan = delta.tool_name.as_deref() == Some(strategies::PLAN_TOOL_NAME)
             || (plan_call_id.is_some() && delta.tool_call_id == plan_call_id);
-        if is_plan
-            && let Some(arguments) = &delta.tool_input_final
-        {
+        if is_plan && let Some(arguments) = &delta.tool_input_final {
             raw_args = Some(Python::attach(|py| {
-                json_to_py(
-                    py,
-                    &Value::Object(arguments.clone().into_iter().collect()),
-                )
+                json_to_py(py, &Value::Object(arguments.clone().into_iter().collect()))
             })?);
         }
     }
@@ -857,13 +872,11 @@ async fn fetch_plan_fallback(
     include_summary: bool,
     max_tokens: i64,
 ) -> PyResult<Option<Py<PyAny>>> {
-    let formats: Vec<Option<&'static str>> =
-        strategies::PLAN_FALLBACK_RESPONSE_FORMATS.to_vec();
+    let formats: Vec<Option<&'static str>> = strategies::PLAN_FALLBACK_RESPONSE_FORMATS.to_vec();
     for response_format in formats {
         let (iterator,) = Python::attach(|py| -> PyResult<(Py<PyAny>,)> {
             let engine = held.bind(py);
-            let instruction =
-                strategies::plan_fallback_instruction(surface_names, include_summary);
+            let instruction = strategies::plan_fallback_instruction(surface_names, include_summary);
             let mut messages = messages_from_py(outbound.bind(py))?;
             messages.push(Message {
                 role: MessageRole::User,
@@ -979,11 +992,7 @@ async fn fetch_plan_fallback(
         // invented plan. Stepping down happens only on a refusal.
         let validated = Python::attach(|py| -> PyResult<Py<PyAny>> {
             let parsed = strategies::parse_plan_text(&text_parts.concat(), MAX_DATA_NESTING_DEPTH);
-            match strategies::validated_plan_args(
-                parsed.as_ref(),
-                surface_names,
-                include_summary,
-            ) {
+            match strategies::validated_plan_args(parsed.as_ref(), surface_names, include_summary) {
                 None => {
                     let engine = held.bind(py);
                     strategy_warn(
@@ -1133,7 +1142,10 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
         "protocore._native.runtime.loop_strategies",
     )?;
     m.add("PLAN_TOOL_NAME", strategies::PLAN_TOOL_NAME)?;
-    m.add("PLAN_SUMMARY_MAX_LENGTH", strategies::PLAN_SUMMARY_MAX_LENGTH)?;
+    m.add(
+        "PLAN_SUMMARY_MAX_LENGTH",
+        strategies::PLAN_SUMMARY_MAX_LENGTH,
+    )?;
     m.add(
         "_DEEP_PLAN_REASONING_ATTR",
         strategies::DEEP_PLAN_REASONING_ATTR,

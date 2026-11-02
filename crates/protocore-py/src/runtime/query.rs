@@ -19,42 +19,41 @@ use serde_json::{Map, Value};
 
 use protocore::contracts::llm::{ProviderDelta, ProviderDeltaKind};
 use protocore::contracts::runtime_constants::RuntimeConstants;
-use protocore::contracts::types::{
-    BlockVisibility, ContentBlock, Message, MessageRole, SYNTHETIC_RECOVERY_METADATA_KEY,
-    SYNTHETIC_RECOVERY_POST_TOOL_EMPTY_NUDGE, SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR,
-    PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY, SYNTHETIC_RECOVERY_CIRCUIT_BREAKER,
-    SYNTHETIC_RECOVERY_GUARANTEED_TERMINAL, SYNTHETIC_RECOVERY_PRE_DISPATCH_TERMINAL_VERIFY,
-    SYNTHETIC_RECOVERY_LONGFILE_CONTINUE, SYNTHETIC_RECOVERY_LONGFILE_SALVAGE,
-    SYNTHETIC_RECOVERY_MAX_OUTPUT_CONTINUE, SYNTHETIC_RECOVERY_THINKING_CONTINUE,
-    SYNTHETIC_RECOVERY_TRUNCATION_CONTINUE,
-    SYNTHETIC_RECOVERY_LONGFILE_TERMINAL_SEAL, SYNTHETIC_RECOVERY_TERMINAL_REPAIR,
-    SYNTHETIC_RECOVERY_PRE_TERMINAL_SELF_VERIFY, SYNTHETIC_RECOVERY_TERMINAL_TOOL_NUDGE,
-    TERMINAL_TOOL_METADATA_KEY,
-    TOOL_RESULT_CONSECUTIVE_CAP_ELIGIBLE_METADATA_KEY,
-};
-use protocore::contracts::types::utc_now;
-use protocore::runtime::events::{EventType, TurnEvent};
-use protocore::runtime::llm::delta_bridge;
-use protocore::runtime::query as loop_decisions;
-use protocore::runtime::query::INTERNAL_ERROR_KIND;
-use protocore::runtime::soft_stop::{
-    CAUSE_DEADLINE, CAUSE_MAX_TURNS, CAUSE_OUTPUT_TOKEN_BUDGET, CAUSE_PROVIDER_ERROR,
-    CAUSE_TOOL_CALL_BUDGET,
-};
+use protocore::contracts::skills::SkillIndexEntry;
 use protocore::contracts::tool_chunking::CHUNKABLE_CONTENT_MUTATION_ALLOWLIST;
-use protocore::runtime::query::TERMINAL_TOOL_ANSWER_ARG_NAMES;
 use protocore::contracts::tools::{
     SUBAGENT_DISPATCH_GROUP_METADATA_KEY, SUBAGENT_DISPATCH_ORDER_METADATA_KEY,
     SUBAGENT_TREE_PERMIT_METADATA_KEY,
 };
+use protocore::contracts::types::utc_now;
+use protocore::contracts::types::{
+    BlockVisibility, ContentBlock, Message, MessageRole, PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY,
+    SYNTHETIC_RECOVERY_CIRCUIT_BREAKER, SYNTHETIC_RECOVERY_GUARANTEED_TERMINAL,
+    SYNTHETIC_RECOVERY_LONGFILE_CONTINUE, SYNTHETIC_RECOVERY_LONGFILE_SALVAGE,
+    SYNTHETIC_RECOVERY_LONGFILE_TERMINAL_SEAL, SYNTHETIC_RECOVERY_MAX_OUTPUT_CONTINUE,
+    SYNTHETIC_RECOVERY_METADATA_KEY, SYNTHETIC_RECOVERY_POST_TOOL_EMPTY_NUDGE,
+    SYNTHETIC_RECOVERY_PRE_DISPATCH_TERMINAL_VERIFY, SYNTHETIC_RECOVERY_PRE_TERMINAL_SELF_VERIFY,
+    SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR, SYNTHETIC_RECOVERY_TERMINAL_REPAIR,
+    SYNTHETIC_RECOVERY_TERMINAL_TOOL_NUDGE, SYNTHETIC_RECOVERY_THINKING_CONTINUE,
+    SYNTHETIC_RECOVERY_TRUNCATION_CONTINUE, TERMINAL_TOOL_METADATA_KEY,
+    TOOL_RESULT_CONSECUTIVE_CAP_ELIGIBLE_METADATA_KEY,
+};
+use protocore::runtime::context::{budgets, manager};
+use protocore::runtime::events::{EventType, TurnEvent};
+use protocore::runtime::llm::delta_bridge;
+use protocore::runtime::query as loop_decisions;
+use protocore::runtime::query::INTERNAL_ERROR_KIND;
+use protocore::runtime::query::TERMINAL_TOOL_ANSWER_ARG_NAMES;
+use protocore::runtime::soft_stop::{
+    CAUSE_DEADLINE, CAUSE_MAX_TURNS, CAUSE_OUTPUT_TOKEN_BUDGET, CAUSE_PROVIDER_ERROR,
+    CAUSE_TOOL_CALL_BUDGET,
+};
 use protocore::runtime::tool_dispatch::{
     DISPATCH_POST_TOOL_OUTPUT_MODIFIED_METADATA_KEY, DISPATCH_REPLAY_ERROR_KIND_METADATA_KEY,
-    DISPATCH_REPLAY_ERROR_MESSAGE_METADATA_KEY, DISPATCH_STRUCTURED_ERROR_METADATA_KEY, HELPER_SUBAGENT_TREE_BUDGET_KEY,
-    HELPER_SUBAGENT_TREE_PERMIT_KEY, STRUCTURED_ERROR_FINALIZATION_RECOMMENDED_KEY,
-    STRUCTURED_ERROR_REASON_KEY,
+    DISPATCH_REPLAY_ERROR_MESSAGE_METADATA_KEY, DISPATCH_STRUCTURED_ERROR_METADATA_KEY,
+    HELPER_SUBAGENT_TREE_BUDGET_KEY, HELPER_SUBAGENT_TREE_PERMIT_KEY,
+    STRUCTURED_ERROR_FINALIZATION_RECOMMENDED_KEY, STRUCTURED_ERROR_REASON_KEY,
 };
-use protocore::contracts::skills::SkillIndexEntry;
-use protocore::runtime::context::{budgets, manager};
 use protocore::runtime::{
     compact_checkpoint, loop_guard, result_eviction, skill_index, tool_result_split,
 };
@@ -62,12 +61,14 @@ use protocore::runtime::{
 use crate::compat::{
     facade_member, json_to_py, py_to_value, read_model, register_submodule, wrap_model,
 };
-use crate::coroutine::{NativeAsyncGenerator, NativeCoroutine, Settled, Shared, await_py, emit, shared};
 use crate::contracts::runtime_constants::snapshot_from_py;
 use crate::contracts::types::{message_from_py, message_to_py};
+use crate::coroutine::{
+    NativeAsyncGenerator, NativeCoroutine, Settled, Shared, await_py, emit, shared,
+};
+use crate::runtime::compact_checkpoint::PyCompactCheckpoint;
 use crate::runtime::context::compaction::messages_from_py;
 use crate::runtime::events::envelope::turn_event_to_py;
-use crate::runtime::compact_checkpoint::PyCompactCheckpoint;
 
 /// The logger name the reference's own diagnostics carry.
 const LOGGER_NAME: &str = "protocore.runtime.query";
@@ -263,7 +264,9 @@ fn is_non_terminal_tool_activity_py(
 #[pyo3(name = "_safe_finalization_reason_suffix")]
 fn safe_finalization_reason_suffix_py(reason: Bound<'_, PyAny>) -> PyResult<String> {
     let value = py_to_value(&reason).unwrap_or(Value::Null);
-    Ok(loop_decisions::safe_finalization_reason_suffix(Some(&value)))
+    Ok(loop_decisions::safe_finalization_reason_suffix(Some(
+        &value,
+    )))
 }
 
 /// The tool-result content, with a finalize hint when the tool gave up.
@@ -326,9 +329,11 @@ fn truncated_call_paths_py(py: Python<'_>, tool_calls: Bound<'_, PyAny>) -> PyRe
     for item in tool_calls.try_iter()? {
         batch.push(arguments_of(&item?)?);
     }
-    Ok(PyList::new(py, loop_decisions::truncated_call_paths(&batch))?
-        .into_any()
-        .unbind())
+    Ok(
+        PyList::new(py, loop_decisions::truncated_call_paths(&batch))?
+            .into_any()
+            .unbind(),
+    )
 }
 
 /// The recoverable partial body of a truncated chunkable write.
@@ -462,8 +467,7 @@ fn synthesize_missing_tool_results_py(
     error_content: &str,
 ) -> PyResult<i64> {
     let read = messages_from_py(&history)?;
-    let (rebuilt, inserted) =
-        loop_decisions::synthesize_missing_tool_results(&read, error_content);
+    let (rebuilt, inserted) = loop_decisions::synthesize_missing_tool_results(&read, error_content);
     if inserted == 0 {
         return Ok(0);
     }
@@ -473,10 +477,7 @@ fn synthesize_missing_tool_results_py(
     for message in rebuilt {
         replacement.append(message_to_py(py, message)?)?;
     }
-    history.set_item(
-        pyo3::types::PySlice::new(py, 0, isize::MAX, 1),
-        replacement,
-    )?;
+    history.set_item(pyo3::types::PySlice::new(py, 0, isize::MAX, 1), replacement)?;
     Ok(inserted)
 }
 
@@ -484,9 +485,11 @@ fn synthesize_missing_tool_results_py(
 #[pyfunction]
 #[pyo3(name = "_triggered_command_names")]
 fn triggered_command_names_py(py: Python<'_>, text: &str) -> PyResult<Py<PyAny>> {
-    Ok(PyList::new(py, loop_decisions::triggered_command_names(text))?
-        .into_any()
-        .unbind())
+    Ok(
+        PyList::new(py, loop_decisions::triggered_command_names(text))?
+            .into_any()
+            .unbind(),
+    )
 }
 
 /// Whether THIS run has already produced a substantive visible answer.
@@ -495,7 +498,8 @@ fn triggered_command_names_py(py: Python<'_>, text: &str) -> PyResult<Py<PyAny>>
 fn run_has_final_answer_py(history: Bound<'_, PyAny>) -> PyResult<bool> {
     let read = messages_from_py(&history)?;
     Ok(loop_decisions::run_has_final_answer(
-        read.iter().filter(|m| loop_decisions::is_this_run_model_turn(m)),
+        read.iter()
+            .filter(|m| loop_decisions::is_this_run_model_turn(m)),
     ))
 }
 
@@ -523,7 +527,10 @@ fn visible_answer_after_work_py(
     terminal_tool: &str,
 ) -> PyResult<String> {
     let read = messages_from_py(&history)?;
-    Ok(loop_decisions::visible_answer_after_work(&read, terminal_tool))
+    Ok(loop_decisions::visible_answer_after_work(
+        &read,
+        terminal_tool,
+    ))
 }
 
 /// The tool whose call carries `tool_call_id`.
@@ -636,7 +643,12 @@ impl<'py> PythonRePatterns<'py> {
         if cache.len() >= HOOK_PATTERN_CACHE_LIMIT {
             cache.clear();
         }
-        cache.set_item(pattern, compiled.as_ref().map_or_else(|| py.None().into_bound(py), Clone::clone))?;
+        cache.set_item(
+            pattern,
+            compiled
+                .as_ref()
+                .map_or_else(|| py.None().into_bound(py), Clone::clone),
+        )?;
         Ok(compiled)
     }
 }
@@ -779,7 +791,10 @@ fn enter_soft_stop(py: Python<'_>, engine: Bound<'_, PyAny>, cause: &str) -> PyR
     {
         return Ok(out.into_any().unbind());
     }
-    if soft_stop.call_method1("is_armed", (&engine,))?.is_truthy()? {
+    if soft_stop
+        .call_method1("is_armed", (&engine,))?
+        .is_truthy()?
+    {
         return Ok(out.into_any().unbind());
     }
     let kwargs = PyDict::new(py);
@@ -1048,10 +1063,7 @@ fn history_has_terminal_tool_result(engine: Bound<'_, PyAny>) -> PyResult<bool> 
 /// Whether the result just appended for this call is a terminal one.
 #[pyfunction]
 #[pyo3(name = "_history_tool_result_is_terminal")]
-fn history_tool_result_is_terminal(
-    engine: Bound<'_, PyAny>,
-    tool_call_id: &str,
-) -> PyResult<bool> {
+fn history_tool_result_is_terminal(engine: Bound<'_, PyAny>, tool_call_id: &str) -> PyResult<bool> {
     Ok(loop_decisions::history_tool_result_is_terminal(
         &history_messages(&engine)?,
         tool_call_id,
@@ -1066,7 +1078,8 @@ fn terminal_tool_nudge_required(engine: Bound<'_, PyAny>) -> PyResult<bool> {
     if history_has_terminal_tool_result(engine.clone())? {
         return Ok(false);
     }
-    Ok(expected_terminal_tool(&engine)?.is_some() && rc_snapshot(&engine)?.terminal_tool_nudge_enabled)
+    Ok(expected_terminal_tool(&engine)?.is_some()
+        && rc_snapshot(&engine)?.terminal_tool_nudge_enabled)
 }
 
 /// Whether a successful outcome explicitly ends the loop.
@@ -1122,7 +1135,10 @@ fn history_has_file_write_result(engine: Bound<'_, PyAny>) -> PyResult<bool> {
         return Ok(false);
     }
     let history = history_messages(&engine)?;
-    for message in history.iter().filter(|m| loop_decisions::is_this_run_message(m)) {
+    for message in history
+        .iter()
+        .filter(|m| loop_decisions::is_this_run_message(m))
+    {
         for block in &message.content_blocks {
             let ContentBlock::ToolResult {
                 tool_call_id,
@@ -1211,10 +1227,7 @@ fn terminal_deadline_reached(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResu
     // Floored at zero, so a slack at or beyond the budget still finalises
     // promptly rather than going negative.
     let threshold = (rc.agent_max_seconds - rc.agent_deadline_finalize_slack_seconds).max(0.0);
-    let now: f64 = py
-        .import("time")?
-        .call_method0("monotonic")?
-        .extract()?;
+    let now: f64 = py.import("time")?.call_method0("monotonic")?.extract()?;
     Ok((now - started) >= threshold)
 }
 
@@ -1431,7 +1444,10 @@ fn apply_stream_loop_guard(
     };
     stream_result.setattr("_text_fragments", fragments(&new_text)?)?;
     stream_result.setattr("_reasoning_fragments", fragments(&new_reason)?)?;
-    let nudge: i64 = engine.getattr("_loop_guard_nudge_count")?.extract::<i64>()? + 1;
+    let nudge: i64 = engine
+        .getattr("_loop_guard_nudge_count")?
+        .extract::<i64>()?
+        + 1;
     engine.setattr("_loop_guard_nudge_count", nudge)?;
     event(
         py,
@@ -1602,7 +1618,10 @@ fn tool_surface_advertised_payload(
         "forced_pinned_tool_names",
         PyList::new(py, sorted(forced_pins))?,
     )?;
-    out.set_item("retrieval_top_k", rc_snapshot(&engine)?.tool_retrieval_top_k)?;
+    out.set_item(
+        "retrieval_top_k",
+        rc_snapshot(&engine)?.tool_retrieval_top_k,
+    )?;
     out.set_item("tools", tools)?;
     Ok(out.into_any().unbind())
 }
@@ -1744,7 +1763,9 @@ fn inject_queue_into_history(
     if message.is_none() {
         return Ok(py.None());
     }
-    engine.getattr("history")?.call_method1("append", (&message,))?;
+    engine
+        .getattr("history")?
+        .call_method1("append", (&message,))?;
     let remaining_dicts = PyList::empty(py);
     for item in remaining.try_iter()? {
         remaining_dicts.append(item?.call_method0("to_dict")?)?;
@@ -1999,7 +2020,10 @@ fn ensure_tool_dispatcher(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<
 // ---------------------------------------------------------------------------
 
 /// One step of a caller's own asynchronous iterator, or the end of it.
-pub(crate) async fn next_item(shared: &Shared, iterator: &Py<PyAny>) -> PyResult<Option<Py<PyAny>>> {
+pub(crate) async fn next_item(
+    shared: &Shared,
+    iterator: &Py<PyAny>,
+) -> PyResult<Option<Py<PyAny>>> {
     let step = Python::attach(|py| {
         iterator
             .bind(py)
@@ -2027,7 +2051,10 @@ pub(crate) fn aiter_of(source: &Bound<'_, PyAny>) -> Py<PyAny> {
 #[pyfunction]
 #[pyo3(name = "_reload_live_control")]
 fn reload_live_control(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
-    let reloader = engine.getattr("reload_live_control").ok().filter(|r| !r.is_none());
+    let reloader = engine
+        .getattr("reload_live_control")
+        .ok()
+        .filter(|r| !r.is_none());
     let Some(reloader) = reloader else {
         return Ok(Settled::value(py, py.None())?.into_any());
     };
@@ -2036,9 +2063,8 @@ fn reload_live_control(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py<
     let shared = shared();
     let driven_shared = shared.clone();
     let driven = async move {
-        let awaitable = Python::attach(|py| {
-            reloader.bind(py).call1((held.bind(py),)).map(Bound::unbind)
-        })?;
+        let awaitable =
+            Python::attach(|py| reloader.bind(py).call1((held.bind(py),)).map(Bound::unbind))?;
         await_py(&driven_shared, awaitable).await?;
         Python::attach(|py| Ok(py.None()))
     };
@@ -2049,7 +2075,10 @@ fn reload_live_control(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py<
 #[pyfunction]
 #[pyo3(name = "_persist_live_control")]
 fn persist_live_control(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
-    let persister = engine.getattr("persist_live_control").ok().filter(|p| !p.is_none());
+    let persister = engine
+        .getattr("persist_live_control")
+        .ok()
+        .filter(|p| !p.is_none());
     let Some(persister) = persister else {
         return Ok(Settled::value(py, py.None())?.into_any());
     };
@@ -2059,7 +2088,10 @@ fn persist_live_control(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py
     let driven_shared = shared.clone();
     let driven = async move {
         let awaitable = Python::attach(|py| {
-            persister.bind(py).call1((held.bind(py),)).map(Bound::unbind)
+            persister
+                .bind(py)
+                .call1((held.bind(py),))
+                .map(Bound::unbind)
         })?;
         await_py(&driven_shared, awaitable).await?;
         Python::attach(|py| Ok(py.None()))
@@ -2071,9 +2103,8 @@ fn persist_live_control(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py
 #[pyfunction]
 #[pyo3(name = "_populate_discovered_rules")]
 fn populate_discovered_rules(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
-    let done = |py: Python<'_>| -> PyResult<Py<PyAny>> {
-        Ok(Settled::value(py, py.None())?.into_any())
-    };
+    let done =
+        |py: Python<'_>| -> PyResult<Py<PyAny>> { Ok(Settled::value(py, py.None())?.into_any()) };
     if !rc_snapshot(&engine)?.rules_discovery_enabled {
         return done(py);
     }
@@ -2173,7 +2204,10 @@ fn safe_hook_invoke(
         let started = Python::attach(|py| {
             hooks
                 .bind(py)
-                .call_method1("invoke", (event.bind(py), payload.bind(py), tenant_id.bind(py)))
+                .call_method1(
+                    "invoke",
+                    (event.bind(py), payload.bind(py), tenant_id.bind(py)),
+                )
                 .map(Bound::unbind)
         });
         let outcome = match started {
@@ -2188,12 +2222,8 @@ fn safe_hook_invoke(
                     &format!("hook invoke raised for event={event_name}; isolating"),
                 )?;
                 let kwargs = PyDict::new(py);
-                let allow = facade_member(
-                    py,
-                    "protocore.contracts.hooks",
-                    "HookActionKind",
-                    "ALLOW",
-                )?;
+                let allow =
+                    facade_member(py, "protocore.contracts.hooks", "HookActionKind", "ALLOW")?;
                 kwargs.set_item("action", allow)?;
                 kwargs.set_item("reason", "hook dispatch failed")?;
                 Ok(py
@@ -2218,7 +2248,10 @@ fn maybe_place_background_wakes(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyR
     let empty = |py: Python<'_>| -> PyResult<Py<PyAny>> {
         Ok(Settled::value(py, PyList::empty(py).into_any().unbind())?.into_any())
     };
-    let pool = engine.getattr("background_pool").ok().filter(|p| !p.is_none());
+    let pool = engine
+        .getattr("background_pool")
+        .ok()
+        .filter(|p| !p.is_none());
     let Some(pool) = pool else {
         return empty(py);
     };
@@ -2514,9 +2547,11 @@ fn advance_provider_chain(
             let name = chain.call_method0("current_model_name")?;
             let kwargs = PyDict::new(py);
             kwargs.set_item("model_name", &name)?;
-            let rebuilt = py
-                .import("dataclasses")?
-                .call_method("replace", (engine.getattr("config")?,), Some(&kwargs))?;
+            let rebuilt = py.import("dataclasses")?.call_method(
+                "replace",
+                (engine.getattr("config")?,),
+                Some(&kwargs),
+            )?;
             engine.setattr("config", rebuilt)?;
             Ok(name.unbind())
         })
@@ -2534,7 +2569,10 @@ fn advance_provider_chain(
 /// item decides which, and everything after it is read the same way.
 #[pyfunction]
 #[pyo3(name = "_as_provider_deltas")]
-pub(crate) fn as_provider_deltas(py: Python<'_>, upstream: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+pub(crate) fn as_provider_deltas(
+    py: Python<'_>,
+    upstream: Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
     let source = upstream.unbind();
     let shared = shared();
     let driven_shared = shared.clone();
@@ -2562,7 +2600,10 @@ pub(crate) fn as_provider_deltas(py: Python<'_>, upstream: Bound<'_, PyAny>) -> 
             if first.bind(py).is_instance(&llm.getattr("ProviderDelta")?)? {
                 return Ok(0);
             }
-            if first.bind(py).is_instance(&llm.getattr("LLMStreamEvent")?)? {
+            if first
+                .bind(py)
+                .is_instance(&llm.getattr("LLMStreamEvent")?)?
+            {
                 return Ok(1);
             }
             Ok(2)
@@ -2572,8 +2613,10 @@ pub(crate) fn as_provider_deltas(py: Python<'_>, upstream: Bound<'_, PyAny>) -> 
                 emit(&driven_shared, first).await?;
                 while let Some(item) = next_item(&driven_shared, &iterator).await? {
                     let is_delta = Python::attach(|py| {
-                        item.bind(py)
-                            .is_instance(&py.import("protocore.contracts.llm")?.getattr("ProviderDelta")?)
+                        item.bind(py).is_instance(
+                            &py.import("protocore.contracts.llm")?
+                                .getattr("ProviderDelta")?,
+                        )
                     })?;
                     if is_delta {
                         emit(&driven_shared, item).await?;
@@ -2688,7 +2731,11 @@ pub(crate) fn iter_with_idle_watchdog(
                         return Err(err);
                     }
                     return Err(Python::attach(|py| {
-                        let hint = if in_reasoning_window { "reasoning" } else { "baseline" };
+                        let hint = if in_reasoning_window {
+                            "reasoning"
+                        } else {
+                            "baseline"
+                        };
                         let message = format!(
                             "LLM stream idle for >{active_timeout:.1}s (window={hint}, last_delta_seen=thinking={}) — terminating",
                             if in_reasoning_window { "True" } else { "False" }
@@ -2711,7 +2758,11 @@ pub(crate) fn iter_with_idle_watchdog(
                 let gap = now - previous;
                 if gap > stall_threshold {
                     Python::attach(|py| {
-                        let window = if in_reasoning_window { "reasoning" } else { "baseline" };
+                        let window = if in_reasoning_window {
+                            "reasoning"
+                        } else {
+                            "baseline"
+                        };
                         warn(
                             py,
                             &format!(
@@ -2813,12 +2864,18 @@ fn ensure_run_skill_catalog(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResul
             Ok(awaitable) => match await_py(&driven_shared, awaitable).await {
                 Ok(entries) => entries,
                 Err(_) => Python::attach(|py| -> PyResult<Py<PyAny>> {
-                    warn(py, &format!("DIAG skill_catalog.list_failed run_id={run_id}"))?;
+                    warn(
+                        py,
+                        &format!("DIAG skill_catalog.list_failed run_id={run_id}"),
+                    )?;
                     Ok(PyList::empty(py).into_any().unbind())
                 })?,
             },
             Err(_) => Python::attach(|py| -> PyResult<Py<PyAny>> {
-                warn(py, &format!("DIAG skill_catalog.list_failed run_id={run_id}"))?;
+                warn(
+                    py,
+                    &format!("DIAG skill_catalog.list_failed run_id={run_id}"),
+                )?;
                 Ok(PyList::empty(py).into_any().unbind())
             })?,
         };
@@ -2892,8 +2949,8 @@ async fn merge_pinned(
     store: &Py<PyAny>,
     entries: Py<PyAny>,
 ) -> PyResult<Py<PyAny>> {
-    let (pinned_names, missing, account_id, run_id) =
-        Python::attach(|py| -> PyResult<(Vec<String>, Vec<String>, Py<PyAny>, String)> {
+    let (pinned_names, missing, account_id, run_id) = Python::attach(
+        |py| -> PyResult<(Vec<String>, Vec<String>, Py<PyAny>, String)> {
             let engine = engine.bind(py);
             // Declared as an unordered set, so the order the missing names are
             // asked for is the set's own — the same one the reference walks.
@@ -2916,7 +2973,8 @@ async fn merge_pinned(
                 cfg(engine)?.getattr("account_id")?.unbind(),
                 run_id_of(engine)?,
             ))
-        })?;
+        },
+    )?;
     if pinned_names.is_empty() || missing.is_empty() {
         return Ok(entries);
     }
@@ -3141,10 +3199,7 @@ async fn resolve_bundle(
     let started = Python::attach(|py| {
         store
             .bind(py)
-            .call_method1(
-                "load",
-                (account_id.bind(py), first.bind(py).getattr("id")?),
-            )
+            .call_method1("load", (account_id.bind(py), first.bind(py).getattr("id")?))
             .map(Bound::unbind)
     });
     let bundle = match started {
@@ -3502,9 +3557,10 @@ fn effective_surface<'py>(
     kwargs.set_item("policy", engine.getattr("effective_tool_policy")?)?;
     kwargs.set_item("query", query)?;
     kwargs.set_item("top_k", rc_snapshot(engine)?.tool_retrieval_top_k)?;
-    let surface = engine
-        .getattr("tools")?
-        .call_method("compute_effective_surface", (), Some(&kwargs))?;
+    let surface =
+        engine
+            .getattr("tools")?
+            .call_method("compute_effective_surface", (), Some(&kwargs))?;
     PyList::new(py, surface.try_iter()?.collect::<PyResult<Vec<_>>>()?)
 }
 
@@ -3560,7 +3616,9 @@ fn pointer_answer_evidence(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult
 #[pyfunction]
 #[pyo3(name = "_pointer_answer_repair_budget_spent")]
 fn pointer_answer_repair_budget_spent(engine: Bound<'_, PyAny>) -> PyResult<bool> {
-    let attempts: i64 = engine.getattr("_pointer_answer_repair_attempts")?.extract()?;
+    let attempts: i64 = engine
+        .getattr("_pointer_answer_repair_attempts")?
+        .extract()?;
     Ok(attempts >= rc_snapshot(&engine)?.finalize_prose_gate_pointer_max_repair_attempts)
 }
 
@@ -3605,11 +3663,16 @@ fn charge_pointer_answer_repair(engine: Bound<'_, PyAny>) -> PyResult<i64> {
 #[pyfunction]
 #[pyo3(name = "_release_pointer_answer_repair")]
 fn release_pointer_answer_repair(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<()> {
-    let attempts: i64 = engine.getattr("_pointer_answer_repair_attempts")?.extract()?;
+    let attempts: i64 = engine
+        .getattr("_pointer_answer_repair_attempts")?
+        .extract()?;
     if attempts == 0 {
         return Ok(());
     }
-    if engine.getattr("_pointer_answer_repair_released")?.is_truthy()? {
+    if engine
+        .getattr("_pointer_answer_repair_released")?
+        .is_truthy()?
+    {
         return Ok(());
     }
     if !pointer_answer_repair_budget_spent(engine.clone())? {
@@ -3878,7 +3941,9 @@ fn plain_stop_answer_floor_applies(py: Python<'_>, engine: Bound<'_, PyAny>) -> 
     }
     let history = history_messages(&engine)?;
     if !loop_decisions::run_has_final_answer(
-        history.iter().filter(|m| loop_decisions::is_this_run_model_turn(m)),
+        history
+            .iter()
+            .filter(|m| loop_decisions::is_this_run_model_turn(m)),
     ) {
         return Ok(false);
     }
@@ -3941,13 +4006,8 @@ fn complete_run_on_preserved_answer(
         let (change, stop) = Python::attach(|py| -> PyResult<(Py<PyAny>, Py<PyAny>)> {
             let engine = held.bind(py);
             let from_state = engine.getattr("state")?;
-            let change = emit_state_change(
-                py,
-                engine.clone(),
-                from_state.clone(),
-                from_state,
-                &reason,
-            )?;
+            let change =
+                emit_state_change(py, engine.clone(), from_state.clone(), from_state, &reason)?;
             let tokens = py_to_value(tokens_used_payload(py, engine.clone())?.bind(py))?;
             let hit_rate: f64 = engine
                 .getattr("total_usage")?
@@ -4023,8 +4083,13 @@ fn emit_failed_terminal(
             let from_state = engine.getattr("state")?;
             let failed = loop_state(py, "FAILED")?;
             engine.call_method1("transition_to", (failed.bind(py),))?;
-            let change =
-                emit_state_change(py, engine.clone(), from_state, failed.bind(py).clone(), reason)?;
+            let change = emit_state_change(
+                py,
+                engine.clone(),
+                from_state,
+                failed.bind(py).clone(),
+                reason,
+            )?;
             let error = event(
                 py,
                 EventType::Error,
@@ -4069,7 +4134,10 @@ fn emit_empty_completion_terminal(py: Python<'_>, engine: Bound<'_, PyAny>) -> P
 /// End a run that never satisfied an obligation it was given.
 #[pyfunction]
 #[pyo3(name = "_emit_tool_precondition_terminal")]
-fn emit_tool_precondition_terminal(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+fn emit_tool_precondition_terminal(
+    py: Python<'_>,
+    engine: Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
     let message: String = py
         .import("protocore.runtime.run_tool_preconditions")?
         .call_method1("failure_message", (&engine,))?
@@ -4107,11 +4175,12 @@ fn observed_ref_ledger_refs(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResul
     };
     let content_read = read_names(loop_decisions::CONTENT_READ_LEDGER_HELPER_KEY)?;
     let path_observed = read_names(loop_decisions::OBSERVED_REF_LEDGER_HELPER_KEY)?;
-    Ok(
-        PyList::new(py, loop_decisions::observed_ref_refs(&content_read, &path_observed))?
-            .into_any()
-            .unbind(),
-    )
+    Ok(PyList::new(
+        py,
+        loop_decisions::observed_ref_refs(&content_read, &path_observed),
+    )?
+    .into_any()
+    .unbind())
 }
 
 /// How much the per-run observed-reference ledger holds, if it can be seen.
@@ -4206,10 +4275,7 @@ fn visible_answer_after_work(engine: Bound<'_, PyAny>, terminal_tool: &str) -> P
 /// The tool whose call carries `tool_call_id`.
 #[pyfunction]
 #[pyo3(name = "_tool_name_for_call_id")]
-fn tool_name_for_call_id(
-    engine: Bound<'_, PyAny>,
-    tool_call_id: &str,
-) -> PyResult<Option<String>> {
+fn tool_name_for_call_id(engine: Bound<'_, PyAny>, tool_call_id: &str) -> PyResult<Option<String>> {
     Ok(loop_decisions::tool_name_for_call_id(
         &history_messages(&engine)?,
         tool_call_id,
@@ -4268,10 +4334,7 @@ fn settled_narration_split(
 /// Whether this call guarantees the run has another turn to come.
 #[pyfunction]
 #[pyo3(name = "_tool_call_continues_run")]
-fn tool_call_continues_run(
-    engine: Bound<'_, PyAny>,
-    tool_name: Option<String>,
-) -> PyResult<bool> {
+fn tool_call_continues_run(engine: Bound<'_, PyAny>, tool_name: Option<String>) -> PyResult<bool> {
     Ok(loop_decisions::tool_call_continues_run(
         expected_terminal_tool(&engine)?.as_deref(),
         tool_name.as_deref(),
@@ -4339,10 +4402,7 @@ fn terminal_candidate_snapshot_args(
 /// Merge the run's own metadata envelope onto `metadata`, in place.
 #[pyfunction]
 #[pyo3(name = "_merge_run_metadata_into")]
-fn merge_run_metadata_into(
-    metadata: Bound<'_, PyDict>,
-    helpers: Bound<'_, PyAny>,
-) -> PyResult<()> {
+fn merge_run_metadata_into(metadata: Bound<'_, PyDict>, helpers: Bound<'_, PyAny>) -> PyResult<()> {
     let Ok(bag) = helpers.cast::<PyDict>() else {
         return Ok(());
     };
@@ -4518,7 +4578,9 @@ fn refusal_dispatch(
     kwargs.set_item("is_error", true)?;
     kwargs.set_item(
         "error_kind",
-        dispatch.getattr("DispatchErrorKind")?.getattr("execution")?,
+        dispatch
+            .getattr("DispatchErrorKind")?
+            .getattr("execution")?,
     )?;
     kwargs.set_item("metadata", metadata)?;
     let outcome = dispatch
@@ -4605,7 +4667,10 @@ fn deep_copy_helper_value(
     if let Ok(mapping) = value.cast::<PyDict>() {
         let out = PyDict::new(py);
         for (key, item) in mapping.iter() {
-            out.set_item(key, deep_copy_helper_value(py, &item, max_depth, depth + 1)?)?;
+            out.set_item(
+                key,
+                deep_copy_helper_value(py, &item, max_depth, depth + 1)?,
+            )?;
         }
         return Ok(out.into_any().unbind());
     }
@@ -4617,9 +4682,11 @@ fn deep_copy_helper_value(
         return Ok(out.into_any().unbind());
     }
     if value.is_instance_of::<pyo3::types::PySet>() {
-        return Ok(pyo3::types::PySet::new(py, value.try_iter()?.collect::<PyResult<Vec<_>>>()?)?
-            .into_any()
-            .unbind());
+        return Ok(
+            pyo3::types::PySet::new(py, value.try_iter()?.collect::<PyResult<Vec<_>>>()?)?
+                .into_any()
+                .unbind(),
+        );
     }
     if let Ok(items) = value.cast::<PyTuple>() {
         let mut copied: Vec<Py<PyAny>> = Vec::new();
@@ -4894,16 +4961,13 @@ fn resolve_terminal_candidate_corrective(
     let is_substantive = message_chars >= std::cmp::max(1, min_chars);
 
     let saved = engine.getattr("_terminal_candidate")?;
-    let held = saved
-        .cast::<PyDict>()
-        .ok()
-        .filter(|held| {
-            held.get_item("substantive")
-                .ok()
-                .flatten()
-                .map(|value| value.is_truthy().unwrap_or(false))
-                .unwrap_or(false)
-        });
+    let held = saved.cast::<PyDict>().ok().filter(|held| {
+        held.get_item("substantive")
+            .ok()
+            .flatten()
+            .map(|value| value.is_truthy().unwrap_or(false))
+            .unwrap_or(false)
+    });
     let run_id = run_id_of(&engine)?;
     let tenant_id: String = cfg(&engine)?.getattr("tenant_id")?.str()?.extract()?;
 
@@ -4921,11 +4985,14 @@ fn resolve_terminal_candidate_corrective(
             .map(|value| value.str().and_then(|s| s.extract::<String>()))
             .transpose()?
             .unwrap_or_else(|| "None".to_string());
-        if !engine.getattr("_terminal_candidate_reveto_used")?.is_truthy()? {
+        if !engine
+            .getattr("_terminal_candidate_reveto_used")?
+            .is_truthy()?
+        {
             engine.setattr("_terminal_candidate_reveto_used", true)?;
-            let forced = corrective.clone().unwrap_or_else(|| {
-                loop_decisions::TERMINAL_CANDIDATE_REVETO_FALLBACK.to_string()
-            });
+            let forced = corrective
+                .clone()
+                .unwrap_or_else(|| loop_decisions::TERMINAL_CANDIDATE_REVETO_FALLBACK.to_string());
             warn(
                 py,
                 &format!(
@@ -5173,11 +5240,12 @@ fn circuit_breaker_track_and_maybe_trip(
         return Ok(py.None());
     }
     notified.call_method1("add", (&tool_name,))?;
-    Ok(
-        PyString::new(py, &loop_decisions::circuit_breaker_corrective_text(&tool_name))
-            .into_any()
-            .unbind(),
+    Ok(PyString::new(
+        py,
+        &loop_decisions::circuit_breaker_corrective_text(&tool_name),
     )
+    .into_any()
+    .unbind())
 }
 
 // ---------------------------------------------------------------------------
@@ -5209,7 +5277,9 @@ fn ingest_tool_evidence(
         kwargs.set_item("is_error", true)?;
         kwargs.set_item(
             "error_kind",
-            dispatch.getattr("DispatchErrorKind")?.getattr("execution")?,
+            dispatch
+                .getattr("DispatchErrorKind")?
+                .getattr("execution")?,
         )?;
         kwargs.set_item("content", content)?;
         kwargs.set_item("evidence_records", PyTuple::empty(py))?;
@@ -5270,16 +5340,18 @@ fn apply_deferred_tool_history(
     }
     let kwargs = PyDict::new(py);
     kwargs.set_item("is_error", is_error)?;
-    py.import("protocore.runtime.longfile_convergence")?.call_method(
-        "observe_tool_result",
-        (&engine, &tool_call, &content),
-        Some(&kwargs),
-    )?;
-    py.import("protocore.runtime.run_tool_preconditions")?.call_method(
-        "observe_tool_result",
-        (&engine, &tool_call, &content),
-        Some(&kwargs),
-    )?;
+    py.import("protocore.runtime.longfile_convergence")?
+        .call_method(
+            "observe_tool_result",
+            (&engine, &tool_call, &content),
+            Some(&kwargs),
+        )?;
+    py.import("protocore.runtime.run_tool_preconditions")?
+        .call_method(
+            "observe_tool_result",
+            (&engine, &tool_call, &content),
+            Some(&kwargs),
+        )?;
     py.import("protocore.runtime.pending_reads")?.call_method(
         "observe_tool_result",
         (&engine, &tool_call, outcome.getattr("metadata")?),
@@ -5591,9 +5663,7 @@ fn assert_history_has_matching_pending_tool_use(
     if pending.as_deref() != Some(call_id.as_str()) {
         // Rendered the way the interpreter renders it, because the message
         // names two identifiers and a reader compares them by eye.
-        let shown = |value: &Bound<'_, PyAny>| -> PyResult<String> {
-            value.repr()?.extract()
-        };
+        let shown = |value: &Bound<'_, PyAny>| -> PyResult<String> { value.repr()?.extract() };
         let named = shown(&engine.call_method0("pending_approval_tool_call_id")?)?;
         let got = shown(&tool_call.getattr("id")?)?;
         return Err(PyValueError::new_err(format!(
@@ -5677,9 +5747,8 @@ fn emit_llm_terminal(
         let envelopes = Python::attach(|py| -> PyResult<Vec<Py<PyAny>>> {
             let engine = held.bind(py);
             let exc = exc.bind(py);
-            let typed = exc.is_instance(
-                &py.import("protocore.contracts.llm")?.getattr("LLMError")?,
-            )?;
+            let typed =
+                exc.is_instance(&py.import("protocore.contracts.llm")?.getattr("LLMError")?)?;
             let kind = if typed {
                 kind.clone()
             } else {
@@ -5704,8 +5773,13 @@ fn emit_llm_terminal(
             engine.setattr("skip_terminal_hooks", guard)?;
             let failed = loop_state(py, "FAILED")?;
             engine.call_method1("transition_to", (failed.bind(py),))?;
-            let change =
-                emit_state_change(py, engine.clone(), from_state, failed.bind(py).clone(), &kind)?;
+            let change = emit_state_change(
+                py,
+                engine.clone(),
+                from_state,
+                failed.bind(py).clone(),
+                &kind,
+            )?;
 
             // The classifier's verdict travels with the failure, so a reader
             // downstream can route on it without re-deriving it.
@@ -5733,8 +5807,7 @@ fn emit_llm_terminal(
                     if let Ok(value) = classified.getattr(attr)
                         && !value.is_none()
                     {
-                        error_payload
-                            .insert(key.to_string(), Value::Bool(value.is_truthy()?));
+                        error_payload.insert(key.to_string(), Value::Bool(value.is_truthy()?));
                     }
                 }
             }
@@ -6019,7 +6092,10 @@ fn compaction_completed_event(
 #[pyfunction]
 #[pyo3(name = "_pre_tool_use_match_predicate")]
 fn pre_tool_use_match_predicate(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
-    let hooks = engine.getattr("hooks").ok().filter(|value| !value.is_none());
+    let hooks = engine
+        .getattr("hooks")
+        .ok()
+        .filter(|value| !value.is_none());
     let Some(hooks) = hooks else {
         return Ok(Settled::value(py, py.None())?.into_any());
     };
@@ -6037,11 +6113,7 @@ fn pre_tool_use_match_predicate(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyR
             )?;
             hooks
                 .bind(py)
-                .call_method(
-                    "list",
-                    (cfg(engine)?.getattr("tenant_id")?,),
-                    Some(&kwargs),
-                )
+                .call_method("list", (cfg(engine)?.getattr("tenant_id")?,), Some(&kwargs))
                 .map(Bound::unbind)
         });
         let listed = match started {
@@ -6100,7 +6172,12 @@ fn pre_tool_use_match_predicate(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyR
 ///
 /// Holding nothing means the registry could not be listed, and every name is
 /// answered yes.
-#[pyclass(frozen, subclass, name = "_HookMatchPredicate", module = "protocore.runtime.query")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "_HookMatchPredicate",
+    module = "protocore.runtime.query"
+)]
 pub(crate) struct HookMatchPredicate {
     matchers: Option<Vec<IndexMap<String, Value>>>,
 }
@@ -6113,7 +6190,8 @@ impl HookMatchPredicate {
         };
         let patterns = PythonRePatterns::new(py);
         for declared in matchers {
-            if loop_decisions::hook_matchers_could_match_tool_with(declared, tool_name, &patterns)? {
+            if loop_decisions::hook_matchers_could_match_tool_with(declared, tool_name, &patterns)?
+            {
                 return Ok(true);
             }
         }
@@ -6145,13 +6223,15 @@ fn dispatch_subagent_under_semaphore(
     let driven_shared = shared.clone();
     let driven = async move {
         let taking = Python::attach(|py| {
-            semaphore.bind(py).call_method0("acquire").map(Bound::unbind)
+            semaphore
+                .bind(py)
+                .call_method0("acquire")
+                .map(Bound::unbind)
         })?;
         await_py(&driven_shared, taking).await?;
         let outcome = async {
-            let taking = Python::attach(|py| {
-                budget.bind(py).call_method0("acquire").map(Bound::unbind)
-            })?;
+            let taking =
+                Python::attach(|py| budget.bind(py).call_method0("acquire").map(Bound::unbind))?;
             let permit = await_py(&driven_shared, taking).await?;
             let drained = drain_deferred(
                 &driven_shared,
@@ -6162,9 +6242,8 @@ fn dispatch_subagent_under_semaphore(
                 Some(&permit),
             )
             .await;
-            let releasing = Python::attach(|py| {
-                permit.bind(py).call_method0("release").map(Bound::unbind)
-            })?;
+            let releasing =
+                Python::attach(|py| permit.bind(py).call_method0("release").map(Bound::unbind))?;
             await_py(&driven_shared, releasing).await?;
             drained
         }
@@ -6326,7 +6405,9 @@ async fn drain_deferred(
             kwargs.set_item("is_error", true)?;
             kwargs.set_item(
                 "error_kind",
-                dispatch.getattr("DispatchErrorKind")?.getattr("execution")?,
+                dispatch
+                    .getattr("DispatchErrorKind")?
+                    .getattr("execution")?,
             )?;
             kwargs.set_item("metadata", PyDict::new(py))?;
             let outcome = dispatch
@@ -6425,7 +6506,10 @@ async fn drain_deferred(
         // exactly what was advertised. Without it the batch would recompute
         // the allowed set from the raw policy and deny a tool the turn had
         // already offered.
-        kwargs.set_item("visibility_policy", engine.getattr("effective_tool_policy")?)?;
+        kwargs.set_item(
+            "visibility_policy",
+            engine.getattr("effective_tool_policy")?,
+        )?;
         kwargs.set_item(
             "subagent_whitelist",
             engine.getattr("effective_subagent_tool_allowlist")?,
@@ -6469,14 +6553,21 @@ async fn drain_deferred(
     }
     Python::attach(|py| {
         let outcome = outcome.unwrap_or_else(|| py.None());
-        Ok(PyTuple::new(py, [events.bind(py).clone(), outcome.bind(py).clone()])?
-            .into_any()
-            .unbind())
+        Ok(
+            PyTuple::new(py, [events.bind(py).clone(), outcome.bind(py).clone()])?
+                .into_any()
+                .unbind(),
+        )
     })
 }
 
 /// The callback a dispatch admits its evidence through.
-#[pyclass(frozen, subclass, name = "_AdmitEvidence", module = "protocore.runtime.query")]
+#[pyclass(
+    frozen,
+    subclass,
+    name = "_AdmitEvidence",
+    module = "protocore.runtime.query"
+)]
 pub(crate) struct AdmitEvidence {
     engine: Py<PyAny>,
 }
@@ -6622,7 +6713,10 @@ async fn run_dispatcher(
         kwargs.set_item("ctx", ctx.bind(py))?;
         // The effective policy carries the surface floor, so the gate permits
         // exactly what the turn advertised.
-        kwargs.set_item("visibility_policy", engine.getattr("effective_tool_policy")?)?;
+        kwargs.set_item(
+            "visibility_policy",
+            engine.getattr("effective_tool_policy")?,
+        )?;
         // The declared tool set of the agent driving this engine, when it
         // declared one — so an approval downgrade is not a way past it either.
         kwargs.set_item(
@@ -6693,10 +6787,8 @@ async fn drive_dispatch_tool(
     keep_truncated_tail: bool,
 ) -> PyResult<()> {
     {
-        let call_id: String =
-            Python::attach(|py| tool_call.bind(py).getattr("id")?.extract())?;
-        let tool_name: String =
-            Python::attach(|py| tool_call.bind(py).getattr("name")?.extract())?;
+        let call_id: String = Python::attach(|py| tool_call.bind(py).getattr("id")?.extract())?;
+        let tool_name: String = Python::attach(|py| tool_call.bind(py).getattr("name")?.extract())?;
 
         Python::attach(|py| pin_keep_flag(held.bind(py).clone(), tool_call.bind(py).clone()))?;
 
@@ -6711,8 +6803,7 @@ async fn drive_dispatch_tool(
             let (envelope, message) = Python::attach(|py| -> PyResult<(Py<PyAny>, String)> {
                 let engine = held.bind(py);
                 let message = terminal_only_error_message(engine.clone(), &tool_name)?;
-                let envelope =
-                    withheld_event(py, engine, &call_id, "terminal_only", &message)?;
+                let envelope = withheld_event(py, engine, &call_id, "terminal_only", &message)?;
                 Ok((envelope, message))
             })?;
             emit(driven_shared, envelope).await?;
@@ -6753,8 +6844,7 @@ async fn drive_dispatch_tool(
             )?;
             let refused = refused.bind(py);
             let envelope = refused.get_item(0)?.get_item(0)?.unbind();
-            let hinted =
-                tool_result_content_with_finalization_hint(refused.get_item(1)?.clone())?;
+            let hinted = tool_result_content_with_finalization_hint(refused.get_item(1)?.clone())?;
             Ok(Some((envelope, hinted)))
         })?;
         if let Some((envelope, hinted)) = refusal {
@@ -6912,22 +7002,20 @@ async fn drive_dispatch_tool(
             })?;
             let corrective_text: Option<String> =
                 Python::attach(|py| corrective.bind(py).extract().ok());
-            if let Some(corrective_text) =
-                corrective_text.filter(|text: &String| !text.is_empty())
+            if let Some(corrective_text) = corrective_text.filter(|text: &String| !text.is_empty())
             {
-                let (envelope, message) =
-                    Python::attach(|py| -> PyResult<(Py<PyAny>, String)> {
-                        let engine = held.bind(py);
-                        let message = withheld_for_review(&tool_name);
-                        let envelope = withheld_event(
-                            py,
-                            engine,
-                            &call_id,
-                            "terminal_candidate_repair_reveto",
-                            &message,
-                        )?;
-                        Ok((envelope, message))
-                    })?;
+                let (envelope, message) = Python::attach(|py| -> PyResult<(Py<PyAny>, String)> {
+                    let engine = held.bind(py);
+                    let message = withheld_for_review(&tool_name);
+                    let envelope = withheld_event(
+                        py,
+                        engine,
+                        &call_id,
+                        "terminal_candidate_repair_reveto",
+                        &message,
+                    )?;
+                    Ok((envelope, message))
+                })?;
                 emit(driven_shared, envelope).await?;
                 let persisting = Python::attach(|py| {
                     let engine = held.bind(py);
@@ -6978,10 +7066,7 @@ async fn drive_dispatch_tool(
         // anything, so this consults the caller's own predicate before the
         // dispatcher runs and only for the declared terminal tool.
         let applies = Python::attach(|py| {
-            pre_dispatch_terminal_verify_applies(
-                held.bind(py).clone(),
-                tool_call.bind(py).clone(),
-            )
+            pre_dispatch_terminal_verify_applies(held.bind(py).clone(), tool_call.bind(py).clone())
         })?;
         if applies {
             let corrective = Python::attach(|py| -> PyResult<Option<String>> {
@@ -7008,33 +7093,36 @@ async fn drive_dispatch_tool(
                     &format!(
                         "DIAG query.pre_dispatch_terminal_verify.applied run={} verdict={} cited={cited} observed={}",
                         run_id_of(engine)?,
-                        if corrective.is_some() { "veto" } else { "no_veto" },
+                        if corrective.is_some() {
+                            "veto"
+                        } else {
+                            "no_veto"
+                        },
                         observed_ref_ledger_size(engine.clone())?
                     ),
                 )?;
                 Ok(corrective)
             })?;
             if let Some(corrective) = corrective {
-                let (envelope, message) =
-                    Python::attach(|py| -> PyResult<(Py<PyAny>, String)> {
-                        let engine = held.bind(py);
-                        let used: i64 = engine
-                            .getattr("_self_verify_extra_turns_used")
-                            .ok()
-                            .and_then(|value| value.extract().ok())
-                            .unwrap_or(0);
-                        engine.setattr("_pre_dispatch_terminal_verify_used", true)?;
-                        engine.setattr("_self_verify_extra_turns_used", used + 1)?;
-                        let message = withheld_for_review(&tool_name);
-                        let envelope = withheld_event(
-                            py,
-                            engine,
-                            &call_id,
-                            "pre_dispatch_terminal_verify",
-                            &message,
-                        )?;
-                        Ok((envelope, message))
-                    })?;
+                let (envelope, message) = Python::attach(|py| -> PyResult<(Py<PyAny>, String)> {
+                    let engine = held.bind(py);
+                    let used: i64 = engine
+                        .getattr("_self_verify_extra_turns_used")
+                        .ok()
+                        .and_then(|value| value.extract().ok())
+                        .unwrap_or(0);
+                    engine.setattr("_pre_dispatch_terminal_verify_used", true)?;
+                    engine.setattr("_self_verify_extra_turns_used", used + 1)?;
+                    let message = withheld_for_review(&tool_name);
+                    let envelope = withheld_event(
+                        py,
+                        engine,
+                        &call_id,
+                        "pre_dispatch_terminal_verify",
+                        &message,
+                    )?;
+                    Ok((envelope, message))
+                })?;
                 emit(driven_shared, envelope).await?;
                 let persisting = Python::attach(|py| {
                     let engine = held.bind(py);
@@ -7080,8 +7168,7 @@ async fn drive_dispatch_tool(
             }
         }
 
-        let dispatcher =
-            Python::attach(|py| ensure_tool_dispatcher(py, held.bind(py).clone()))?;
+        let dispatcher = Python::attach(|py| ensure_tool_dispatcher(py, held.bind(py).clone()))?;
 
         // The helper bag reaches the tool through one namespace. Without it
         // every tool that reads an adapter out of it fails for want of wiring.
@@ -7200,9 +7287,11 @@ async fn drive_dispatch_tool(
                 kwargs.set_item("tool_name", &tool_name)?;
                 kwargs.set_item("tool_call_id", &call_id)?;
                 kwargs.set_item("rc", rc_of(engine)?)?;
-                let fresh = py
-                    .import("protocore.runtime.intent")?
-                    .call_method("commit_intent", (), Some(&kwargs))?;
+                let fresh = py.import("protocore.runtime.intent")?.call_method(
+                    "commit_intent",
+                    (),
+                    Some(&kwargs),
+                )?;
                 if fresh.is_none() {
                     return Ok((py.None(), None));
                 }
@@ -7246,10 +7335,9 @@ async fn drive_dispatch_tool(
                 ))
             })?;
             if let Some(fired) = typed {
-                let envelope =
-                    Python::attach(|py| -> PyResult<Py<PyAny>> {
-                        Ok(fired.bind(py).get_item(1)?.unbind())
-                    })?;
+                let envelope = Python::attach(|py| -> PyResult<Py<PyAny>> {
+                    Ok(fired.bind(py).get_item(1)?.unbind())
+                })?;
                 if !Python::attach(|py| envelope.bind(py).is_none()) {
                     emit(driven_shared, envelope).await?;
                 }
@@ -7285,9 +7373,15 @@ async fn drive_dispatch_tool(
             }
         }
 
-        let (mut buffered, mut outcome) =
-            run_dispatcher(driven_shared, &held, &dispatcher, &tool_call, &ctx, preapproved)
-                .await?;
+        let (mut buffered, mut outcome) = run_dispatcher(
+            driven_shared,
+            &held,
+            &dispatcher,
+            &tool_call,
+            &ctx,
+            preapproved,
+        )
+        .await?;
 
         if let Some(settled) = &intent
             && let Some(finished) = &outcome
@@ -7315,8 +7409,7 @@ async fn drive_dispatch_tool(
                 let hooked = PyDict::new(py);
                 hooked.set_item("tool_name", &tool_name)?;
                 hooked.set_item("ok", ok)?;
-                let fired =
-                    bind.call_method1("fire_typed_hook", (engine, "after_tool", hooked))?;
+                let fired = bind.call_method1("fire_typed_hook", (engine, "after_tool", hooked))?;
                 let mut out: Vec<Py<PyAny>> = Vec::new();
                 let hook_event = fired.get_item(1)?;
                 if !hook_event.is_none() {
@@ -7327,12 +7420,8 @@ async fn drive_dispatch_tool(
                 usage_kwargs.set_item("input_tokens", 0_i64)?;
                 usage_kwargs.set_item("output_tokens", 0_i64)?;
                 usage_kwargs.set_item("success", ok)?;
-                usage_kwargs.set_item(
-                    "operation_id",
-                    settled.bind(py).getattr("operation_id")?,
-                )?;
-                let usage =
-                    bind.call_method("commit_usage", (engine,), Some(&usage_kwargs))?;
+                usage_kwargs.set_item("operation_id", settled.bind(py).getattr("operation_id")?)?;
+                let usage = bind.call_method("commit_usage", (engine,), Some(&usage_kwargs))?;
                 if !usage.is_none() {
                     out.push(usage.unbind());
                 }
@@ -7344,9 +7433,8 @@ async fn drive_dispatch_tool(
         }
 
         if let Some(permit) = &permit {
-            let taking = Python::attach(|py| {
-                permit.bind(py).call_method0("reacquire").map(Bound::unbind)
-            })?;
+            let taking =
+                Python::attach(|py| permit.bind(py).call_method0("reacquire").map(Bound::unbind))?;
             await_py(driven_shared, taking).await?;
         }
 
@@ -7362,7 +7450,8 @@ async fn drive_dispatch_tool(
                 emit(driven_shared, envelope).await?;
             }
             Python::attach(|py| -> PyResult<()> {
-                held.bind(py).call_method1("forget_tool_name", (&call_id,))?;
+                held.bind(py)
+                    .call_method1("forget_tool_name", (&call_id,))?;
                 Ok(())
             })?;
             return Ok(());
@@ -7374,7 +7463,10 @@ async fn drive_dispatch_tool(
         // Anything else buffered still goes out, so the hook fire is recorded.
         let downgrade = Python::attach(|py| -> PyResult<bool> {
             let engine = held.bind(py);
-            Ok(finished.bind(py).getattr("approval_required")?.is_truthy()?
+            Ok(finished
+                .bind(py)
+                .getattr("approval_required")?
+                .is_truthy()?
                 && !rc_snapshot(engine)?.approval_gate_web_enabled)
         })?;
         if downgrade {
@@ -7434,7 +7526,8 @@ async fn drive_dispatch_tool(
                     emit(driven_shared, envelope).await?;
                 }
                 Python::attach(|py| -> PyResult<()> {
-                    held.bind(py).call_method1("forget_tool_name", (&call_id,))?;
+                    held.bind(py)
+                        .call_method1("forget_tool_name", (&call_id,))?;
                     Ok(())
                 })?;
                 return Ok(());
@@ -7520,9 +7613,11 @@ async fn drive_dispatch_tool(
                 let kwargs = PyDict::new(py);
                 kwargs.set_item("content", &content)?;
                 kwargs.set_item("metadata", &metadata)?;
-                let updated = py
-                    .import("dataclasses")?
-                    .call_method("replace", (finished.bind(py),), Some(&kwargs))?;
+                let updated = py.import("dataclasses")?.call_method(
+                    "replace",
+                    (finished.bind(py),),
+                    Some(&kwargs),
+                )?;
                 let mut rewritten: Vec<Py<PyAny>> = Vec::new();
                 for envelope in &buffered {
                     let kwargs = PyDict::new(py);
@@ -7552,7 +7647,10 @@ async fn drive_dispatch_tool(
                 py,
                 PyList::new(
                     py,
-                    buffered.iter().map(|item| item.bind(py)).collect::<Vec<_>>(),
+                    buffered
+                        .iter()
+                        .map(|item| item.bind(py))
+                        .collect::<Vec<_>>(),
                 )?
                 .into_any(),
                 finished.bind(py).clone(),
@@ -7581,20 +7679,22 @@ async fn drive_dispatch_tool(
             let kwargs = PyDict::new(py);
             kwargs.set_item("is_error", is_error)?;
             kwargs.set_item("keep_truncated", keep_truncated_tail)?;
-            py.import("protocore.runtime.longfile_convergence")?.call_method(
-                "observe_tool_result",
-                (engine, call, byte_result_content.bind(py)),
-                Some(&kwargs),
-            )?;
+            py.import("protocore.runtime.longfile_convergence")?
+                .call_method(
+                    "observe_tool_result",
+                    (engine, call, byte_result_content.bind(py)),
+                    Some(&kwargs),
+                )?;
             // Fed the annotated body, because the failure reason quotes what
             // the model saw, warnings and all.
             let kwargs = PyDict::new(py);
             kwargs.set_item("is_error", is_error)?;
-            py.import("protocore.runtime.run_tool_preconditions")?.call_method(
-                "observe_tool_result",
-                (engine, call, outcome.getattr("content")?),
-                Some(&kwargs),
-            )?;
+            py.import("protocore.runtime.run_tool_preconditions")?
+                .call_method(
+                    "observe_tool_result",
+                    (engine, call, outcome.getattr("content")?),
+                    Some(&kwargs),
+                )?;
             // Fed the metadata, into which the annotation merges rather than
             // replacing, so a tool's own declaration survives a warned turn.
             py.import("protocore.runtime.pending_reads")?.call_method(
@@ -7623,8 +7723,12 @@ async fn drive_dispatch_tool(
             engine
                 .getattr("history")?
                 .call_method1("append", (message_to_py(py, result)?,))?;
-            let corrective =
-                circuit_breaker_track_and_maybe_trip(py, engine.clone(), call.clone(), outcome.clone())?;
+            let corrective = circuit_breaker_track_and_maybe_trip(
+                py,
+                engine.clone(),
+                call.clone(),
+                outcome.clone(),
+            )?;
             if !corrective.bind(py).is_none() {
                 append_synthetic_turn(
                     py,
@@ -7784,11 +7888,7 @@ fn salvage_truncated_write_to_disk(
             // outbound pairing repair would drop the later one.
             let seq: i64 = engine.getattr("_longfile_salvage_seq")?.extract()?;
             engine.setattr("_longfile_salvage_seq", seq + 1)?;
-            let call_id = format!(
-                "toolu-longfile-salvage-{}-{}",
-                run_id_of(engine)?,
-                seq + 1
-            );
+            let call_id = format!("toolu-longfile-salvage-{}-{}", run_id_of(engine)?, seq + 1);
             let arguments = PyDict::new(py);
             arguments.set_item("path", &state_path)?;
             arguments.set_item("content", &salvaged_content)?;
@@ -7886,7 +7986,10 @@ fn maybe_seal_longfile_at_voluntary_finish(
     let driven = async move {
         let prepared = Python::attach(|py| -> PyResult<Option<Py<PyAny>>> {
             let engine = held.bind(py);
-            if engine.getattr("_longfile_voluntary_seal_used")?.is_truthy()? {
+            if engine
+                .getattr("_longfile_voluntary_seal_used")?
+                .is_truthy()?
+            {
                 return Ok(None);
             }
             let longfile = py.import("protocore.runtime.longfile_convergence")?;
@@ -7933,8 +8036,7 @@ fn maybe_seal_longfile_at_voluntary_finish(
             engine.setattr("_longfile_voluntary_seal_used", true)?;
             let seq: i64 = engine.getattr("_longfile_salvage_seq")?.extract()?;
             engine.setattr("_longfile_salvage_seq", seq + 1)?;
-            let call_id =
-                format!("toolu-longfile-seal-{}-{}", run_id_of(engine)?, seq + 1);
+            let call_id = format!("toolu-longfile-seal-{}-{}", run_id_of(engine)?, seq + 1);
             let arguments = PyDict::new(py);
             arguments.set_item("path", &path)?;
             let seal_call = synthetic_write_call(
@@ -8042,7 +8144,11 @@ fn maybe_drive_longfile_convergence(
             Ok(true)
         })?;
         if enforced {
-            let flag = Python::attach(|py| false.into_pyobject(py).map(|v| v.to_owned().into_any().unbind()))?;
+            let flag = Python::attach(|py| {
+                false
+                    .into_pyobject(py)
+                    .map(|v| v.to_owned().into_any().unbind())
+            })?;
             emit(&driven_shared, flag).await?;
             return Ok(());
         }
@@ -8055,7 +8161,11 @@ fn maybe_drive_longfile_convergence(
                 .extract()
         })?;
         let Some(forced) = forced else {
-            let flag = Python::attach(|py| false.into_pyobject(py).map(|v| v.to_owned().into_any().unbind()))?;
+            let flag = Python::attach(|py| {
+                false
+                    .into_pyobject(py)
+                    .map(|v| v.to_owned().into_any().unbind())
+            })?;
             emit(&driven_shared, flag).await?;
             return Ok(());
         };
@@ -8096,7 +8206,10 @@ fn maybe_drive_longfile_convergence(
             )
         })?;
         emit(&driven_shared, announced).await?;
-        let flag = Python::attach(|py| true.into_pyobject(py).map(|v| v.to_owned().into_any().unbind()))?;
+        let flag = Python::attach(|py| {
+            true.into_pyobject(py)
+                .map(|v| v.to_owned().into_any().unbind())
+        })?;
         emit(&driven_shared, flag).await?;
         Ok(())
     };
@@ -8124,8 +8237,7 @@ fn resume_approved_tool(
     let shared = shared();
     let driven_shared = shared.clone();
     let driven = async move {
-        let call_id: String =
-            Python::attach(|py| tool_call.bind(py).getattr("id")?.extract())?;
+        let call_id: String = Python::attach(|py| tool_call.bind(py).getattr("id")?.extract())?;
         let replayed = Python::attach(|py| -> PyResult<bool> {
             let engine = held.bind(py);
             if !history_has_tool_result(engine.clone(), &call_id)? {
@@ -8151,9 +8263,7 @@ fn resume_approved_tool(
                 return Ok(None);
             }
             engine.call_method1("transition_to", (loop_state(py, "RUNNING")?,))?;
-            Ok(Some(
-                engine.call_method0("_persist_snapshot")?.unbind(),
-            ))
+            Ok(Some(engine.call_method0("_persist_snapshot")?.unbind()))
         })?;
         if let Some(resuming) = resuming {
             await_py(&driven_shared, resuming).await?;
@@ -8278,7 +8388,9 @@ fn replay_dispatcher_helper_state(
 
     if success {
         dispatcher.call_method1("_reset_consecutive_error_streak", (&ctx,))?;
-        let tool = engine.getattr("tools")?.call_method1("get", (&tool_name,))?;
+        let tool = engine
+            .getattr("tools")?
+            .call_method1("get", (&tool_name,))?;
         if !tool.is_none() {
             let kwargs = PyDict::new(py);
             kwargs.set_item("tool", tool)?;
@@ -8345,7 +8457,9 @@ fn replay_dispatcher_helper_state(
     {
         return Ok(outcome.unbind());
     }
-    if final_kind.eq(outcome.getattr("error_kind")?)? && final_message.eq(outcome.getattr("content")?)? {
+    if final_kind.eq(outcome.getattr("error_kind")?)?
+        && final_message.eq(outcome.getattr("content")?)?
+    {
         return Ok(outcome.unbind());
     }
     let kwargs = PyDict::new(py);
@@ -8375,7 +8489,11 @@ fn replay_dispatcher_helper_state(
 /// starved a neighbouring run's socket read and reported a stall that was not
 /// one. Both buffers are write-only until the stream ends, so deferring the
 /// join changes nothing anybody can observe.
-#[pyclass(subclass, name = "_StreamAttemptResult", module = "protocore.runtime.query")]
+#[pyclass(
+    subclass,
+    name = "_StreamAttemptResult",
+    module = "protocore.runtime.query"
+)]
 pub(crate) struct StreamAttemptResult {
     #[pyo3(get, set)]
     finish_reason: Option<String>,
@@ -8476,8 +8594,7 @@ fn pending_head_events(
         return Ok(out);
     };
     let rc = rc_snapshot(engine)?;
-    let Some((narration, answer)) =
-        loop_decisions::settled_narration_split(&rc, &held, complete)
+    let Some((narration, answer)) = loop_decisions::settled_narration_split(&rc, &held, complete)
     else {
         return Ok(out);
     };
@@ -8770,8 +8887,7 @@ async fn drive_stream(
             .getattr("budgets")?
             .getattr("max_context")?
             .extract()?;
-        let mut max_output_tokens =
-            1.max((max_context * rc.llm_output_max_tokens_ratio) as i64);
+        let mut max_output_tokens = 1.max((max_context * rc.llm_output_max_tokens_ratio) as i64);
         // The global per-message output cap. Kept so the final-turn floor below
         // can never exceed it — the reserve claws tokens back DOWN within this
         // cap, it is not a raise of it.
@@ -8905,7 +9021,10 @@ async fn drive_stream(
         }
 
         let prepared = PyDict::new(py);
-        prepared.set_item("surface", tool_surface_advertised_payload(py, engine.clone(), context.clone())?)?;
+        prepared.set_item(
+            "surface",
+            tool_surface_advertised_payload(py, engine.clone(), context.clone())?,
+        )?;
         prepared.set_item("announced", announced)?;
         prepared.set_item("request", &request)?;
         prepared.set_item(
@@ -8919,8 +9038,9 @@ async fn drive_stream(
 
     // The read-back release, when it happened, is announced before the surface
     // this request was actually built from.
-    let announced =
-        Python::attach(|py| -> PyResult<Py<PyAny>> { Ok(prepared.bind(py).get_item("announced")?.unbind()) })?;
+    let announced = Python::attach(|py| -> PyResult<Py<PyAny>> {
+        Ok(prepared.bind(py).get_item("announced")?.unbind())
+    })?;
     if !Python::attach(|py| announced.bind(py).is_none()) {
         emit(driven_shared, announced).await?;
     }
@@ -8998,8 +9118,7 @@ async fn drive_stream(
         if Python::attach(|py| held.bind(py).getattr("stop_requested")?.is_truthy())? {
             break;
         }
-        let delta: ProviderDelta =
-            Python::attach(|py| read_model(item.bind(py), "ProviderDelta"))?;
+        let delta: ProviderDelta = Python::attach(|py| read_model(item.bind(py), "ProviderDelta"))?;
 
         match delta.kind {
             ProviderDeltaKind::Finish => {
@@ -9233,7 +9352,9 @@ async fn drive_stream(
                     // injecting a continue and re-streaming.
                     let content = delta.content.clone().unwrap_or_default();
                     Python::attach(|py| -> PyResult<()> {
-                        result.bind(py).call_method1("append_reasoning", (&content,))?;
+                        result
+                            .bind(py)
+                            .call_method1("append_reasoning", (&content,))?;
                         Ok(())
                     })?;
                 }
@@ -9322,10 +9443,8 @@ async fn drive_stream(
                         let engine = held.bind(py);
                         let kwargs = PyDict::new(py);
                         kwargs.set_item("id", call_id)?;
-                        kwargs.set_item(
-                            "name",
-                            engine.call_method1("tool_name_for", (call_id,))?,
-                        )?;
+                        kwargs
+                            .set_item("name", engine.call_method1("tool_name_for", (call_id,))?)?;
                         kwargs.set_item(
                             "arguments",
                             match &delta.tool_input_final {
@@ -9337,12 +9456,9 @@ async fn drive_stream(
                                 None => PyDict::new(py).into_any().unbind(),
                             },
                         )?;
-                        kwargs.set_item(
-                            "truncated_by_output_cap",
-                            delta.truncated_by_output_cap,
-                        )?;
                         kwargs
-                            .set_item("args_partial_truncated", delta.args_partial_truncated)?;
+                            .set_item("truncated_by_output_cap", delta.truncated_by_output_cap)?;
+                        kwargs.set_item("args_partial_truncated", delta.args_partial_truncated)?;
                         let call = py
                             .import("protocore.contracts.types")?
                             .getattr("ToolCall")?
@@ -9480,7 +9596,9 @@ async fn forward_one_dispatch(
     let iterator = Python::attach(|py| aiter_of(generator.bind(py)));
     let call_id: String = Python::attach(|py| tool_call.bind(py).getattr("id")?.extract())?;
     while let Some(item) = next_item(shared, &iterator).await? {
-        let pending = Python::attach(|py| Ok::<bool, PyErr>(event_name(item.bind(py))? == "tool_call_pending"))?;
+        let pending = Python::attach(|py| {
+            Ok::<bool, PyErr>(event_name(item.bind(py))? == "tool_call_pending")
+        })?;
         if pending {
             hold_for_approval(shared, engine, &call_id).await?;
             emit(shared, item).await?;
@@ -9506,12 +9624,10 @@ fn pair_dangling(engine: &Py<PyAny>) -> PyResult<()> {
 
 /// Close the run the way a model that chose to stop deserves.
 async fn finish_voluntarily(shared: &Shared, engine: &Py<PyAny>) -> PyResult<()> {
-    let sealing = Python::attach(|py| {
-        maybe_seal_longfile_at_voluntary_finish(py, engine.bind(py).clone())
-    })?;
+    let sealing =
+        Python::attach(|py| maybe_seal_longfile_at_voluntary_finish(py, engine.bind(py).clone()))?;
     forward_all(shared, sealing).await?;
-    let completing =
-        Python::attach(|py| emit_voluntary_completion(py, engine.bind(py).clone()))?;
+    let completing = Python::attach(|py| emit_voluntary_completion(py, engine.bind(py).clone()))?;
     forward_all(shared, completing).await?;
     Python::attach(|py| -> PyResult<()> {
         engine
@@ -9690,8 +9806,7 @@ async fn drive_assistant_message(
     'outer: loop {
         let reloading = Python::attach(|py| reload_live_control(py, held.bind(py).clone()))?;
         await_py(shared, reloading).await?;
-        let placing =
-            Python::attach(|py| maybe_place_background_wakes(py, held.bind(py).clone()))?;
+        let placing = Python::attach(|py| maybe_place_background_wakes(py, held.bind(py).clone()))?;
         let wake_ids = await_py(shared, placing).await?;
         if Python::attach(|py| wake_ids.bind(py).is_truthy())? {
             let envelope = Python::attach(|py| {
@@ -9862,9 +9977,7 @@ async fn drive_assistant_message(
                 let from_state = engine.getattr("state")?;
                 pair_dangling_calls(py, engine)?;
                 let soft_stop = py.import("protocore.runtime.soft_stop")?;
-                let stopped = soft_stop
-                    .call_method1("is_armed", (engine,))?
-                    .is_truthy()?;
+                let stopped = soft_stop.call_method1("is_armed", (engine,))?.is_truthy()?;
                 let finalized = soft_stop.call_method1("finalize", (engine,))?;
                 let cancelled = loop_state(py, "FAILED")?;
                 let change = emit_state_change(
@@ -10012,12 +10125,12 @@ async fn drive_assistant_message(
                 Ok(()) => {
                     let usage = Python::attach(|py| -> PyResult<Py<PyAny>> {
                         let engine = held.bind(py);
-                        let retrying: i64 = engine
-                            .getattr("_transient_stream_retry_count")?
-                            .extract()?;
+                        let retrying: i64 =
+                            engine.getattr("_transient_stream_retry_count")?.extract()?;
                         let usage = engine.getattr("total_usage")?;
                         let kwargs = PyDict::new(py);
-                        kwargs.set_item("kind", if retrying > 0 { "retry" } else { "inference" })?;
+                        kwargs
+                            .set_item("kind", if retrying > 0 { "retry" } else { "inference" })?;
                         kwargs.set_item("input_tokens", usage.getattr("this_turn_input")?)?;
                         kwargs.set_item("output_tokens", usage.getattr("this_turn_output")?)?;
                         kwargs.set_item("success", true)?;
@@ -10096,7 +10209,11 @@ async fn drive_assistant_message(
                 ))
             })?;
             history_tool_calls = Python::attach(|py| {
-                collected.0.iter().map(|item| item.clone_ref(py)).collect::<Vec<_>>()
+                collected
+                    .0
+                    .iter()
+                    .map(|item| item.clone_ref(py))
+                    .collect::<Vec<_>>()
             });
             pending_tool_calls = collected.0;
             text_buffer = collected.1;
@@ -10130,8 +10247,7 @@ async fn drive_assistant_message(
                         .map(|item| item.bind(py))
                         .collect::<Vec<_>>(),
                 )?;
-                let blocked =
-                    block_identical_tools(py, held.bind(py).clone(), calls.into_any())?;
+                let blocked = block_identical_tools(py, held.bind(py).clone(), calls.into_any())?;
                 let blocked = blocked.bind(py);
                 Ok((
                     blocked
@@ -10177,7 +10293,10 @@ async fn drive_assistant_message(
 
         // A real stream completed, so the transient-failure streak is broken
         // and any later, unrelated blip in this run gets a fresh retry budget.
-        Python::attach(|py| held.bind(py).setattr("_transient_stream_retry_count", 0_i64))?;
+        Python::attach(|py| {
+            held.bind(py)
+                .setattr("_transient_stream_retry_count", 0_i64)
+        })?;
 
         match recover_empty_turn(
             shared,
@@ -10235,7 +10354,11 @@ async fn drive_assistant_message(
             let stopped: Option<String> = result.getattr("finish_reason")?.extract()?;
             let mut partial = false;
             for call in &pending_tool_calls {
-                if call.bind(py).getattr("args_partial_truncated")?.is_truthy()? {
+                if call
+                    .bind(py)
+                    .getattr("args_partial_truncated")?
+                    .is_truthy()?
+                {
                     partial = true;
                     break;
                 }
@@ -10340,10 +10463,9 @@ async fn drive_assistant_message(
             Round::Continue => {}
         }
 
-        previous_tool_results_ready_at =
-            Some(Python::attach(|py| -> PyResult<f64> {
-                py.import("time")?.call_method0("perf_counter")?.extract()
-            })?);
+        previous_tool_results_ready_at = Some(Python::attach(|py| -> PyResult<f64> {
+            py.import("time")?.call_method0("perf_counter")?.extract()
+        })?);
         let stop = Python::attach(|py| {
             let engine = held.bind(py);
             event(
@@ -10396,30 +10518,33 @@ async fn drive_assistant_message(
                 Ok(None)
             })?;
             if let Some(emergency) = needed {
-                let generator = Python::attach(|py| {
-                    let engine = held.bind(py);
-                    let protect = protocore::runtime::context::compaction::
+                let generator =
+                    Python::attach(|py| {
+                        let engine = held.bind(py);
+                        let protect = protocore::runtime::context::compaction::
                         current_tool_batch_protect_index(&history_messages(engine)?)
                         .and_then(|index| i64::try_from(index).ok());
-                    run_compaction(
-                        py,
-                        engine.clone(),
-                        emergency,
-                        if emergency {
-                            "proactive_per_iteration_emergency".to_string()
-                        } else {
-                            "proactive_per_iteration".to_string()
-                        },
-                        protect,
-                    )
-                })?;
+                        run_compaction(
+                            py,
+                            engine.clone(),
+                            emergency,
+                            if emergency {
+                                "proactive_per_iteration_emergency".to_string()
+                            } else {
+                                "proactive_per_iteration".to_string()
+                            },
+                            protect,
+                        )
+                    })?;
                 forward_all(shared, generator).await?;
                 // A compaction that ran out of room fails the run, the same as
                 // at the turn-start gate. Pair any unanswered call first so
                 // what is stored stays valid.
                 let failed = Python::attach(|py| -> PyResult<bool> {
                     let engine = held.bind(py);
-                    Ok(engine.getattr("state")?.is(loop_state(py, "FAILED")?.bind(py)))
+                    Ok(engine
+                        .getattr("state")?
+                        .is(loop_state(py, "FAILED")?.bind(py)))
                 })?;
                 if failed {
                     let stop = Python::attach(|py| {
@@ -10453,8 +10578,7 @@ async fn drive_assistant_message(
 
         let reloading = Python::attach(|py| reload_live_control(py, held.bind(py).clone()))?;
         await_py(shared, reloading).await?;
-        let placing =
-            Python::attach(|py| maybe_place_background_wakes(py, held.bind(py).clone()))?;
+        let placing = Python::attach(|py| maybe_place_background_wakes(py, held.bind(py).clone()))?;
         let wake_ids = await_py(shared, placing).await?;
         if Python::attach(|py| wake_ids.bind(py).is_truthy())? {
             let envelope = Python::attach(|py| {
@@ -10470,8 +10594,7 @@ async fn drive_assistant_message(
         let steer = Python::attach(|py| inject_steer_into_history(py, held.bind(py).clone()))?;
         if !Python::attach(|py| steer.bind(py).is_none()) {
             emit(shared, steer).await?;
-            let persisting =
-                Python::attach(|py| persist_live_control(py, held.bind(py).clone()))?;
+            let persisting = Python::attach(|py| persist_live_control(py, held.bind(py).clone()))?;
             await_py(shared, persisting).await?;
         }
         let catalog = Python::attach(|py| ensure_run_skill_catalog(py, held.bind(py).clone()))?;
@@ -10595,11 +10718,7 @@ async fn handle_stream_failure(
     match tag {
         "context_window" => {
             let generator = Python::attach(|py| {
-                handle_context_window_exceeded(
-                    py,
-                    held.bind(py).clone(),
-                    error.bind(py).clone(),
-                )
+                handle_context_window_exceeded(py, held.bind(py).clone(), error.bind(py).clone())
             })?;
             forward_all(shared, generator).await?;
             if Python::attach(|py| held.bind(py).getattr("is_terminal")?.is_truthy())? {
@@ -10684,9 +10803,7 @@ async fn handle_stream_failure(
             // that completes, so the bound is per run of consecutive failures.
             let retryable = Python::attach(|py| -> PyResult<bool> {
                 let engine = held.bind(py);
-                let attempts: i64 = engine
-                    .getattr("_transient_stream_retry_count")?
-                    .extract()?;
+                let attempts: i64 = engine.getattr("_transient_stream_retry_count")?.extract()?;
                 Ok(attempts < rc_snapshot(engine)?.llm_transient_error_retry_max_attempts)
             })?;
             if retryable {
@@ -10931,8 +11048,14 @@ async fn recover_truncation(
             Ok(true)
         })?;
         if within_budget {
-            return recover_truncated_calls(shared, held, stream_result, &truncated, current_context)
-                .await;
+            return recover_truncated_calls(
+                shared,
+                held,
+                stream_result,
+                &truncated,
+                current_context,
+            )
+            .await;
         }
         // The model packed an oversized call and ran out of budget on every
         // round. Wind down so it is asked for a compact answer on a surface
@@ -10944,7 +11067,10 @@ async fn recover_truncation(
         // original reason.
         if let Some(envelopes) = enter_wind_down(held, CAUSE_OUTPUT_TOKEN_BUDGET)? {
             *max_messages = wind_down_budget(held, assistant_message_idx)?;
-            Python::attach(|py| held.bind(py).setattr("_terminal_backstop_turn_active", true))?;
+            Python::attach(|py| {
+                held.bind(py)
+                    .setattr("_terminal_backstop_turn_active", true)
+            })?;
             for envelope in envelopes {
                 emit(shared, envelope).await?;
             }
@@ -11025,7 +11151,10 @@ async fn recover_truncation(
     }
     if let Some(envelopes) = enter_wind_down(held, CAUSE_OUTPUT_TOKEN_BUDGET)? {
         *max_messages = wind_down_budget(held, assistant_message_idx)?;
-        Python::attach(|py| held.bind(py).setattr("_terminal_backstop_turn_active", true))?;
+        Python::attach(|py| {
+            held.bind(py)
+                .setattr("_terminal_backstop_turn_active", true)
+        })?;
         for envelope in envelopes {
             emit(shared, envelope).await?;
         }
@@ -11208,8 +11337,11 @@ async fn recover_truncated_calls(
         }
         let mut resume_text = String::new();
         if !unsalvaged.is_empty() {
-            resume_text =
-                build_truncation_chunk_recovery_text(py, engine.clone(), unsalvaged.clone().into_any())?;
+            resume_text = build_truncation_chunk_recovery_text(
+                py,
+                engine.clone(),
+                unsalvaged.clone().into_any(),
+            )?;
             // A chunkable write cut before any body left nothing to salvage
             // but IS a large file in progress: latch its real path so once the
             // smaller retry lands bytes the driver engages.
@@ -11268,7 +11400,12 @@ async fn recover_truncated_calls(
                 py_to_value(truncated_call_paths_py(py, salvaged.into_any())?.bind(py))?,
             ));
         }
-        event(py, EventType::StateChanged, &run_id_of(engine)?, payload(fields))
+        event(
+            py,
+            EventType::StateChanged,
+            &run_id_of(engine)?,
+            payload(fields),
+        )
     })?;
     emit(shared, announced).await?;
     *current_context = rebuilt_context(shared, held).await?;
@@ -11308,13 +11445,12 @@ async fn recover_empty_turn(
     if text_buffer.is_empty() && no_calls && !reasoning_buffer.is_empty() && empty_budget > 0 {
         let within = Python::attach(|py| -> PyResult<bool> {
             let engine = held.bind(py);
-            let spent: i64 = engine.getattr("_consecutive_empty_responses")?.extract::<i64>()? + 1;
+            let spent: i64 = engine
+                .getattr("_consecutive_empty_responses")?
+                .extract::<i64>()?
+                + 1;
             engine.setattr("_consecutive_empty_responses", spent)?;
-            persist_partial_attempt_to_history(
-                py,
-                engine.clone(),
-                stream_result.bind(py).clone(),
-            )?;
+            persist_partial_attempt_to_history(py, engine.clone(), stream_result.bind(py).clone())?;
             Ok(spent <= empty_budget)
         })?;
         if within {
@@ -11398,7 +11534,10 @@ async fn recover_empty_turn(
     if post_tool {
         let within = Python::attach(|py| -> PyResult<bool> {
             let engine = held.bind(py);
-            let spent: i64 = engine.getattr("_post_tool_empty_nudge_count")?.extract::<i64>()? + 1;
+            let spent: i64 = engine
+                .getattr("_post_tool_empty_nudge_count")?
+                .extract::<i64>()?
+                + 1;
             engine.setattr("_post_tool_empty_nudge_count", spent)?;
             Ok(spent <= empty_budget)
         })?;
@@ -11804,10 +11943,7 @@ async fn finish_without_tools(
             let recorded = PyDict::new(py);
             recorded.set_item("attempt", attempt)?;
             recorded.set_item("pointer", pointer)?;
-            recorded.set_item(
-                "persisting",
-                engine.call_method0("_persist_snapshot")?,
-            )?;
+            recorded.set_item("persisting", engine.call_method0("_persist_snapshot")?)?;
             Ok(Some(recorded.into_any().unbind()))
         })?;
         if let Some(recorded) = repaired {
@@ -11901,7 +12037,9 @@ async fn finish_without_tools(
     if unanswered {
         let within = Python::attach(|py| -> PyResult<bool> {
             let engine = held.bind(py);
-            let spent: i64 = engine.getattr("_empty_completion_redrive_count")?.extract()?;
+            let spent: i64 = engine
+                .getattr("_empty_completion_redrive_count")?
+                .extract()?;
             if spent >= rc_snapshot(engine)?.empty_completion_guard_max_redrives {
                 return Ok(false);
             }
@@ -11924,8 +12062,7 @@ async fn finish_without_tools(
         return Ok(NoTools::Returned);
     }
 
-    let completing =
-        Python::attach(|py| emit_voluntary_completion(py, held.bind(py).clone()))?;
+    let completing = Python::attach(|py| emit_voluntary_completion(py, held.bind(py).clone()))?;
     forward_all(shared, completing).await?;
     let settled = Python::attach(|py| maybe_run_settled_event(py, held.bind(py).clone()))?;
     if !Python::attach(|py| settled.bind(py).is_none()) {
@@ -11933,8 +12070,7 @@ async fn finish_without_tools(
     }
     let reloading = Python::attach(|py| reload_live_control(py, held.bind(py).clone()))?;
     await_py(shared, reloading).await?;
-    let follow_up =
-        Python::attach(|py| inject_follow_up_into_history(py, held.bind(py).clone()))?;
+    let follow_up = Python::attach(|py| inject_follow_up_into_history(py, held.bind(py).clone()))?;
     if !Python::attach(|py| follow_up.bind(py).is_none()) {
         emit(shared, follow_up).await?;
         let persisting = Python::attach(|py| persist_live_control(py, held.bind(py).clone()))?;
@@ -12464,8 +12600,8 @@ async fn apply_batch(
     let mut terminal_completed = false;
     let mut injected = false;
     let mut stop_draining = false;
-    let pairs: Vec<(Py<PyAny>, Vec<Py<PyAny>>, Py<PyAny>)> =
-        Python::attach(|py| -> PyResult<Vec<(Py<PyAny>, Vec<Py<PyAny>>, Py<PyAny>)>> {
+    let pairs: Vec<(Py<PyAny>, Vec<Py<PyAny>>, Py<PyAny>)> = Python::attach(
+        |py| -> PyResult<Vec<(Py<PyAny>, Vec<Py<PyAny>>, Py<PyAny>)>> {
             let mut out = Vec::new();
             for (call, result) in batch.iter().zip(results.bind(py).try_iter()?) {
                 let result = result?;
@@ -12477,7 +12613,8 @@ async fn apply_batch(
                 out.push((call.clone_ref(py), events, result.get_item(1)?.unbind()));
             }
             Ok(out)
-        })?;
+        },
+    )?;
 
     for (call, events, outcome) in pairs {
         let call_id: String = Python::attach(|py| call.bind(py).getattr("id")?.extract())?;
@@ -12487,7 +12624,8 @@ async fn apply_batch(
             // They are concurrent-safe and non-destructive by construction, so
             // dropping their results changes nothing outside the runtime.
             Python::attach(|py| -> PyResult<()> {
-                held.bind(py).call_method1("forget_tool_name", (&call_id,))?;
+                held.bind(py)
+                    .call_method1("forget_tool_name", (&call_id,))?;
                 Ok(())
             })?;
             continue;
@@ -12502,7 +12640,8 @@ async fn apply_batch(
                 )
             })?;
             Python::attach(|py| -> PyResult<()> {
-                held.bind(py).call_method1("forget_tool_name", (&call_id,))?;
+                held.bind(py)
+                    .call_method1("forget_tool_name", (&call_id,))?;
                 Ok(())
             })?;
             continue;
@@ -12626,11 +12765,7 @@ async fn apply_batch(
         })?;
         let is_terminal = Python::attach(|py| -> PyResult<bool> {
             let name: String = call.bind(py).getattr("name")?.extract()?;
-            dispatch_outcome_is_terminal(
-                adjusted.0.bind(py).clone(),
-                held.bind(py).clone(),
-                &name,
-            )
+            dispatch_outcome_is_terminal(adjusted.0.bind(py).clone(), held.bind(py).clone(), &name)
         })?;
         if is_terminal {
             // One bounded check before the run seals. The "stop draining" flag
@@ -12670,8 +12805,7 @@ async fn apply_batch(
 
 /// Restore the prompts a caller queued while the run was busy.
 fn restore_queued(py: Python<'_>, engine: &Bound<'_, PyAny>) -> PyResult<String> {
-    let restored =
-        crate::runtime::live_control::restore_queued_prompts(py, engine.clone())?;
+    let restored = crate::runtime::live_control::restore_queued_prompts(py, engine.clone())?;
     let mut parts: Vec<String> = Vec::new();
     for item in restored.bind(py).try_iter()? {
         parts.push(item?.extract()?);
@@ -12749,7 +12883,10 @@ async fn drive_turn(shared: &Shared, held: &Py<PyAny>) -> PyResult<()> {
 
     let opened = Python::attach(|py| -> PyResult<Option<Py<PyAny>>> {
         let engine = held.bind(py);
-        if !engine.getattr("state")?.is(loop_state(py, "PENDING")?.bind(py)) {
+        if !engine
+            .getattr("state")?
+            .is(loop_state(py, "PENDING")?.bind(py))
+        {
             return Ok(None);
         }
         engine.call_method1("transition_to", (loop_state(py, "RUNNING")?,))?;
@@ -12812,10 +12949,7 @@ async fn drive_turn(shared: &Shared, held: &Py<PyAny>) -> PyResult<()> {
                 &run_id_of(engine)?,
                 payload(vec![
                     ("status", Value::from("interrupted")),
-                    (
-                        "operation_id",
-                        py_to_value(&item.getattr("operation_id")?)?,
-                    ),
+                    ("operation_id", py_to_value(&item.getattr("operation_id")?)?),
                 ]),
             )?);
             for recovered in bind
@@ -12890,7 +13024,11 @@ async fn drive_turn(shared: &Shared, held: &Py<PyAny>) -> PyResult<()> {
         )?;
         let built = py
             .import("protocore.runtime.compact_checkpoint")?
-            .call_method("build_checkpoint", (engine.getattr("history")?,), Some(&kwargs))?;
+            .call_method(
+                "build_checkpoint",
+                (engine.getattr("history")?,),
+                Some(&kwargs),
+            )?;
         if built.is_none() {
             return Ok(None);
         }
@@ -12962,7 +13100,9 @@ async fn drive_turn(shared: &Shared, held: &Py<PyAny>) -> PyResult<()> {
         // turn carries with no result is paired before the snapshot.
         let failed = Python::attach(|py| -> PyResult<bool> {
             let engine = held.bind(py);
-            Ok(engine.getattr("state")?.is(loop_state(py, "FAILED")?.bind(py)))
+            Ok(engine
+                .getattr("state")?
+                .is(loop_state(py, "FAILED")?.bind(py)))
         })?;
         if failed {
             let stop = Python::attach(|py| {
@@ -13133,20 +13273,22 @@ async fn drive_turn(shared: &Shared, held: &Py<PyAny>) -> PyResult<()> {
         {
             return Ok(block);
         }
-        let bodies = py.import("protocore.runtime.rules_activation")?.call_method1(
-            "bodies_for_prompt",
-            (
-                PyList::new(
-                    py,
-                    engine
-                        .getattr("discovered_rules")?
-                        .try_iter()?
-                        .collect::<PyResult<Vec<_>>>()?,
-                )?,
-                engine.getattr("active_rule_paths")?,
-                rc_of(engine)?,
-            ),
-        )?;
+        let bodies = py
+            .import("protocore.runtime.rules_activation")?
+            .call_method1(
+                "bodies_for_prompt",
+                (
+                    PyList::new(
+                        py,
+                        engine
+                            .getattr("discovered_rules")?
+                            .try_iter()?
+                            .collect::<PyResult<Vec<_>>>()?,
+                    )?,
+                    engine.getattr("active_rule_paths")?,
+                    rc_of(engine)?,
+                ),
+            )?;
         let mut rendered: Vec<String> = Vec::new();
         for body in bodies.try_iter()? {
             rendered.push(body?.extract()?);
@@ -13181,7 +13323,10 @@ async fn drive_turn(shared: &Shared, held: &Py<PyAny>) -> PyResult<()> {
     })?;
     if let Some(loading) = loading {
         let bundles = await_py(shared, loading).await?;
-        Python::attach(|py| held.bind(py).setattr("_skill_loaded_bundles", bundles.bind(py)))?;
+        Python::attach(|py| {
+            held.bind(py)
+                .setattr("_skill_loaded_bundles", bundles.bind(py))
+        })?;
     }
 
     let built = Python::attach(|py| -> PyResult<(Py<PyAny>, Py<PyAny>)> {
@@ -13197,9 +13342,10 @@ async fn drive_turn(shared: &Shared, held: &Py<PyAny>) -> PyResult<()> {
         )?;
         kwargs.set_item("skill_index_block", &catalog)?;
         kwargs.set_item("skills_loaded", engine.getattr("_skill_loaded_bundles")?)?;
-        let context = engine
-            .getattr("context_manager")?
-            .call_method("build_context", (), Some(&kwargs))?;
+        let context =
+            engine
+                .getattr("context_manager")?
+                .call_method("build_context", (), Some(&kwargs))?;
         Ok((context.unbind(), read.get_item(1)?.unbind()))
     })?;
     let (mut context, evicted) = built;
@@ -13335,7 +13481,9 @@ async fn drive_turn(shared: &Shared, held: &Py<PyAny>) -> PyResult<()> {
 
     if Python::attach(|py| -> PyResult<bool> {
         let engine = held.bind(py);
-        Ok(engine.getattr("state")?.is(loop_state(py, "AWAITING")?.bind(py)))
+        Ok(engine
+            .getattr("state")?
+            .is(loop_state(py, "AWAITING")?.bind(py)))
     })? {
         return Ok(());
     }
@@ -13428,7 +13576,10 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
         "_TERMINAL_CANDIDATE_REVETO_FALLBACK",
         loop_decisions::TERMINAL_CANDIDATE_REVETO_FALLBACK,
     )?;
-    m.add("_HELPERS_METADATA_KEY", loop_decisions::HELPERS_METADATA_KEY)?;
+    m.add(
+        "_HELPERS_METADATA_KEY",
+        loop_decisions::HELPERS_METADATA_KEY,
+    )?;
     m.add(
         "_TOOL_CALL_ID_METADATA_KEY",
         loop_decisions::TOOL_CALL_ID_METADATA_KEY,
@@ -13469,7 +13620,10 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(synthesize_missing_tool_results_py, &m)?)?;
     m.add_function(wrap_pyfunction!(triggered_command_names_py, &m)?)?;
     m.add_function(wrap_pyfunction!(run_has_final_answer_py, &m)?)?;
-    m.add_function(wrap_pyfunction!(has_visible_assistant_prose_after_work_py, &m)?)?;
+    m.add_function(wrap_pyfunction!(
+        has_visible_assistant_prose_after_work_py,
+        &m
+    )?)?;
     m.add_function(wrap_pyfunction!(visible_answer_after_work_py, &m)?)?;
     m.add_function(wrap_pyfunction!(tool_name_for_call_id_py, &m)?)?;
     m.add_function(wrap_pyfunction!(history_has_tool_result_py, &m)?)?;
@@ -13542,13 +13696,19 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(release_pointer_answer_repair, &m)?)?;
     m.add_function(wrap_pyfunction!(terminal_tool_carries_answer_field, &m)?)?;
     m.add_function(wrap_pyfunction!(suppress_terminal_only_meta_text, &m)?)?;
-    m.add_function(wrap_pyfunction!(apply_terminal_synthesis_output_reserve, &m)?)?;
+    m.add_function(wrap_pyfunction!(
+        apply_terminal_synthesis_output_reserve,
+        &m
+    )?)?;
     m.add_function(wrap_pyfunction!(resolved_terminal_tool_nudge_text, &m)?)?;
     m.add_function(wrap_pyfunction!(append_terminal_tool_nudge, &m)?)?;
     m.add_function(wrap_pyfunction!(append_answer_floor_repair_turn, &m)?)?;
     m.add_function(wrap_pyfunction!(finalize_prose_gate_applies, &m)?)?;
     m.add_function(wrap_pyfunction!(plain_stop_answer_floor_applies, &m)?)?;
-    m.add_function(wrap_pyfunction!(preserve_completed_answer_on_stream_error, &m)?)?;
+    m.add_function(wrap_pyfunction!(
+        preserve_completed_answer_on_stream_error,
+        &m
+    )?)?;
     m.add_function(wrap_pyfunction!(complete_run_on_preserved_answer, &m)?)?;
     m.add_function(wrap_pyfunction!(append_empty_completion_redrive_nudge, &m)?)?;
     m.add_function(wrap_pyfunction!(emit_empty_completion_terminal, &m)?)?;
@@ -13558,7 +13718,10 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(run_has_final_answer, &m)?)?;
     m.add_function(wrap_pyfunction!(this_run_messages, &m)?)?;
     m.add_function(wrap_pyfunction!(this_run_model_turns, &m)?)?;
-    m.add_function(wrap_pyfunction!(has_visible_assistant_prose_after_work, &m)?)?;
+    m.add_function(wrap_pyfunction!(
+        has_visible_assistant_prose_after_work,
+        &m
+    )?)?;
     m.add_function(wrap_pyfunction!(visible_answer_after_work, &m)?)?;
     m.add_function(wrap_pyfunction!(tool_name_for_call_id, &m)?)?;
     m.add_function(wrap_pyfunction!(history_has_tool_result, &m)?)?;
@@ -13567,7 +13730,10 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(settled_narration_split, &m)?)?;
     m.add_function(wrap_pyfunction!(tool_call_continues_run, &m)?)?;
     m.add_function(wrap_pyfunction!(transient_retry_backoff_seconds, &m)?)?;
-    m.add_function(wrap_pyfunction!(tool_result_content_with_finalization_hint, &m)?)?;
+    m.add_function(wrap_pyfunction!(
+        tool_result_content_with_finalization_hint,
+        &m
+    )?)?;
     m.add_function(wrap_pyfunction!(terminal_candidate_snapshot_args, &m)?)?;
     m.add_function(wrap_pyfunction!(merge_run_metadata_into, &m)?)?;
     m.add_function(wrap_pyfunction!(resolve_subagent_tree_budget, &m)?)?;
@@ -13593,7 +13759,10 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(rewrite_deferred_tool_result_events, &m)?)?;
     m.add_function(wrap_pyfunction!(persist_partial_attempt_to_history, &m)?)?;
     m.add_function(wrap_pyfunction!(build_truncation_chunk_recovery_text, &m)?)?;
-    m.add_function(wrap_pyfunction!(assert_history_has_matching_pending_tool_use, &m)?)?;
+    m.add_function(wrap_pyfunction!(
+        assert_history_has_matching_pending_tool_use,
+        &m
+    )?)?;
     m.add_function(wrap_pyfunction!(emit_llm_terminal, &m)?)?;
     m.add_function(wrap_pyfunction!(handle_context_window_exceeded, &m)?)?;
     m.add_function(wrap_pyfunction!(pre_tool_use_match_predicate, &m)?)?;
@@ -13602,7 +13771,10 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(drain_dispatch_tool_deferred, &m)?)?;
     m.add_function(wrap_pyfunction!(dispatch_tool, &m)?)?;
     m.add_function(wrap_pyfunction!(salvage_truncated_write_to_disk, &m)?)?;
-    m.add_function(wrap_pyfunction!(maybe_seal_longfile_at_voluntary_finish, &m)?)?;
+    m.add_function(wrap_pyfunction!(
+        maybe_seal_longfile_at_voluntary_finish,
+        &m
+    )?)?;
     m.add_function(wrap_pyfunction!(maybe_drive_longfile_convergence, &m)?)?;
     m.add_function(wrap_pyfunction!(resume_approved_tool, &m)?)?;
     m.add_function(wrap_pyfunction!(replay_dispatcher_helper_state, &m)?)?;
@@ -13639,15 +13811,30 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(drive_one_stream, &m)?)?;
     m.add_class::<HookMatchPredicate>()?;
     m.add_class::<AdmitEvidence>()?;
-    m.add("HelperStateTooDeep", m.py().get_type::<HelperStateTooDeep>())?;
+    m.add(
+        "HelperStateTooDeep",
+        m.py().get_type::<HelperStateTooDeep>(),
+    )?;
     m.add(
         "_DISPATCHER_HELPER_KEYS_TO_SNAPSHOT",
         PyTuple::new(m.py(), DISPATCHER_HELPER_KEYS_TO_SNAPSHOT)?,
     )?;
-    m.add("_OBSERVED_REF_LEDGER_HELPER_KEY", loop_decisions::OBSERVED_REF_LEDGER_HELPER_KEY)?;
-    m.add("_CONTENT_READ_LEDGER_HELPER_KEY", loop_decisions::CONTENT_READ_LEDGER_HELPER_KEY)?;
-    m.add("_HEARTBEAT_OBSERVED_UNAVAILABLE", loop_decisions::HEARTBEAT_OBSERVED_UNAVAILABLE)?;
-    m.add("_TERMINAL_TOOL_ANSWER_ARG_NAMES", PyTuple::new(m.py(), TERMINAL_TOOL_ANSWER_ARG_NAMES)?)?;
+    m.add(
+        "_OBSERVED_REF_LEDGER_HELPER_KEY",
+        loop_decisions::OBSERVED_REF_LEDGER_HELPER_KEY,
+    )?;
+    m.add(
+        "_CONTENT_READ_LEDGER_HELPER_KEY",
+        loop_decisions::CONTENT_READ_LEDGER_HELPER_KEY,
+    )?;
+    m.add(
+        "_HEARTBEAT_OBSERVED_UNAVAILABLE",
+        loop_decisions::HEARTBEAT_OBSERVED_UNAVAILABLE,
+    )?;
+    m.add(
+        "_TERMINAL_TOOL_ANSWER_ARG_NAMES",
+        PyTuple::new(m.py(), TERMINAL_TOOL_ANSWER_ARG_NAMES)?,
+    )?;
     m.add(
         "_TERMINAL_ANSWER_REFS_KEY",
         loop_decisions::TERMINAL_ANSWER_REFS_KEY,

@@ -184,7 +184,10 @@ pub fn deny_patterns() -> Vec<(String, &'static str)> {
             r"\bperl\s+-[ce]\b".into(),
             "interpreter -ce injection forbidden",
         ),
-        (r"\bruby\s+-e\b".into(), "interpreter -e injection forbidden"),
+        (
+            r"\bruby\s+-e\b".into(),
+            "interpreter -e injection forbidden",
+        ),
         (
             r"\b(bash|sh|zsh|dash)\s+-c\b".into(),
             "shell wrapper -c forbidden",
@@ -218,7 +221,10 @@ pub fn deny_patterns() -> Vec<(String, &'static str)> {
             "pipe to bare interpreter forbidden",
         ),
         // --- network listeners / reverse shells ------------------------
-        (r"\b(nc|netcat|ncat)\b.*-l".into(), "network listener forbidden"),
+        (
+            r"\b(nc|netcat|ncat)\b.*-l".into(),
+            "network listener forbidden",
+        ),
         (r"\bsocat\b".into(), "network listener forbidden"),
         // --- source / dot-file injection -------------------------------
         // Multi-line, with a newline in the operator class, so a `source` on
@@ -392,7 +398,11 @@ mod tests {
             .collect();
         assert_eq!(
             anchored,
-            vec!["system control forbidden", "eval forbidden", "exec forbidden"]
+            vec![
+                "system control forbidden",
+                "eval forbidden",
+                "exec forbidden"
+            ]
         );
     }
 

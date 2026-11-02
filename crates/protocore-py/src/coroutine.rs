@@ -186,7 +186,11 @@ struct DriverState {
 }
 
 /// The awaitable a native asynchronous entry point returns.
-#[pyclass(frozen, name = "_NativeCoroutine", module = "protocore._native.coroutine")]
+#[pyclass(
+    frozen,
+    name = "_NativeCoroutine",
+    module = "protocore._native.coroutine"
+)]
 pub(crate) struct NativeCoroutine {
     state: Mutex<DriverState>,
 }
@@ -288,7 +292,11 @@ struct GeneratorState {
 /// future until it either parks an item — which ends that step — or suspends
 /// into something Python owns, which is handed straight to the caller's event
 /// loop the way any other suspension is.
-#[pyclass(frozen, name = "_NativeAsyncGenerator", module = "protocore._native.coroutine")]
+#[pyclass(
+    frozen,
+    name = "_NativeAsyncGenerator",
+    module = "protocore._native.coroutine"
+)]
 pub(crate) struct NativeAsyncGenerator {
     state: Mutex<GeneratorState>,
 }
@@ -373,7 +381,11 @@ impl NativeAsyncGenerator {
 }
 
 /// One awaited step of a native asynchronous generator.
-#[pyclass(frozen, name = "_NativeAsyncGeneratorStep", module = "protocore._native.coroutine")]
+#[pyclass(
+    frozen,
+    name = "_NativeAsyncGeneratorStep",
+    module = "protocore._native.coroutine"
+)]
 pub(crate) struct GeneratorStep {
     generator: Py<NativeAsyncGenerator>,
 }
@@ -473,7 +485,11 @@ impl Settled {
 }
 
 /// An asynchronous iterator over a sequence that is already in hand.
-#[pyclass(frozen, name = "_SettledStream", module = "protocore._native.coroutine")]
+#[pyclass(
+    frozen,
+    name = "_SettledStream",
+    module = "protocore._native.coroutine"
+)]
 pub(crate) struct SettledStream {
     items: Mutex<std::collections::VecDeque<Py<PyAny>>>,
 }

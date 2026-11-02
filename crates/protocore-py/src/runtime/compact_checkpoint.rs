@@ -92,7 +92,9 @@ impl PyCompactCheckpoint {
     }
     #[getter]
     fn file_op_facts(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        Ok(PyList::new(py, self.read().file_op_facts)?.into_any().unbind())
+        Ok(PyList::new(py, self.read().file_op_facts)?
+            .into_any()
+            .unbind())
     }
     #[setter]
     fn set_file_op_facts(&self, value: Vec<String>) {
@@ -202,7 +204,10 @@ fn apply_checkpoint_py(
     checkpoint: Bound<'_, PyAny>,
 ) -> PyResult<Py<PyAny>> {
     let read = messages_from_py(&history)?;
-    let held = checkpoint.cast::<PyCompactCheckpoint>().ok().map(|c| c.get().read());
+    let held = checkpoint
+        .cast::<PyCompactCheckpoint>()
+        .ok()
+        .map(|c| c.get().read());
     let view = ckpt::apply_checkpoint(&read, held.as_ref());
     let out = PyList::empty(py);
     for message in view {
