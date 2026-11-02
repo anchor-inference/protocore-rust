@@ -291,6 +291,8 @@ def emit_rust(catalog: dict) -> str:
     fields = catalog["fields"]
     description = rust_str_lit(catalog.get("description") or "")
     struct_fields = []
+    raw_fields = []
+    moves = []
     defaults = []
     checks: list[str] = []
     specs = []
@@ -298,6 +300,8 @@ def emit_rust(catalog: dict) -> str:
         name = field["name"]
         ty = rust_ty(field["annotation"])
         struct_fields.append(f"    pub {name}: {ty},")
+        raw_fields.append(f"    {name}: {ty},")
+        moves.append(f"            {name}: from.{name},")
         defaults.append(f"            {name}: {rust_default(field)},")
         checks.extend(rust_checks(field))
         specs.append(rust_field_spec(field))
@@ -340,10 +344,44 @@ pub const FIELDS: &[FieldSpec] = &[
 {chr(10).join(specs)}
 ];
 
+/// One operator snapshot of every runtime constant.
+///
+/// Read the way the reference model reads one: a field the input leaves out
+/// takes its default, a field the model does not declare is refused, and the
+/// result is validated before it is handed back. Deserialising never yields a
+/// snapshot `validate` would refuse; it yields the validation error instead.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "RuntimeConstantsFields")]
 pub struct RuntimeConstants {{
 {chr(10).join(struct_fields)}
+}}
+
+/// The fields as they are read, before the snapshot is validated.
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct RuntimeConstantsFields {{
+{chr(10).join(raw_fields)}
+}}
+
+impl Default for RuntimeConstantsFields {{
+    fn default() -> Self {{
+        let from = RuntimeConstants::default();
+        Self {{
+{chr(10).join(moves)}
+        }}
+    }}
+}}
+
+impl TryFrom<RuntimeConstantsFields> for RuntimeConstants {{
+    type Error = String;
+
+    fn try_from(from: RuntimeConstantsFields) -> Result<Self, String> {{
+        let snapshot = Self {{
+{chr(10).join(moves)}
+        }};
+        snapshot.validate()?;
+        Ok(snapshot)
+    }}
 }}
 
 impl Default for RuntimeConstants {{
@@ -365,10 +403,9 @@ impl RuntimeConstants {{
         serde_json::to_string(self)
     }}
 
+    /// Read a snapshot from JSON; deserialising validates it.
     pub fn model_validate_json(text: &str) -> Result<Self, String> {{
-        let value: Self = serde_json::from_str(text).map_err(|e| e.to_string())?;
-        value.validate()?;
-        Ok(value)
+        serde_json::from_str(text).map_err(|e| e.to_string())
     }}
 }}
 
@@ -382,6 +419,44 @@ mod tests {{
         rc.validate().expect("default snapshot must validate");
         let dump = serde_json::to_value(&rc).unwrap();
         assert_eq!(dump.as_object().unwrap().len(), {catalog["field_count"]});
+    }}
+
+    #[test]
+    fn a_partial_snapshot_takes_the_defaults_for_what_it_leaves_out() {{
+        let empty: RuntimeConstants = serde_json::from_str("{{}}").unwrap();
+        assert_eq!(empty, RuntimeConstants::default());
+        let first = FIELDS[0].name;
+        let dump = serde_json::to_value(RuntimeConstants::default()).unwrap();
+        let mut one = serde_json::Map::new();
+        one.insert(first.to_string(), dump[first].clone());
+        let partial: RuntimeConstants = serde_json::from_value(serde_json::Value::Object(one)).unwrap();
+        assert_eq!(partial, RuntimeConstants::default());
+    }}
+
+    #[test]
+    fn an_undeclared_field_is_refused() {{
+        let err = RuntimeConstants::model_validate_json(r#"{{"no_such_constant": 1}}"#).unwrap_err();
+        assert!(err.contains("no_such_constant"), "{{err}}");
+    }}
+
+    #[test]
+    fn deserialising_an_invalid_snapshot_is_a_validation_error() {{
+        let mut dump = serde_json::to_value(RuntimeConstants::default()).unwrap();
+        let ratio = dump["compaction_emergency_ratio"].clone();
+        dump["compaction_trigger_ratio"] = ratio;
+        let err = serde_json::from_value::<RuntimeConstants>(dump).unwrap_err().to_string();
+        assert!(err.contains("compaction_trigger_ratio must be < compaction_emergency_ratio"), "{{err}}");
+        for field in FIELDS.iter().filter(|f| f.json_type == "integer") {{
+            let Some(bound) = field.exclusive_minimum.or(field.minimum) else {{
+                continue;
+            }};
+            let below = if field.exclusive_minimum.is_some() {{ bound as i64 }} else {{ bound as i64 - 1 }};
+            let mut one = serde_json::Map::new();
+            one.insert(field.name.to_string(), below.into());
+            let text = serde_json::Value::Object(one).to_string();
+            let err = RuntimeConstants::model_validate_json(&text).unwrap_err();
+            assert!(err.contains(field.name), "{{}}: {{err}}", field.name);
+        }}
     }}
 
     #[test]

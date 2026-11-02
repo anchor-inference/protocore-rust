@@ -361,12 +361,17 @@ pub fn plateau_reached(state: &ConvergenceState, rc: &RuntimeConstants) -> bool 
     if (deltas.len() as i64) < rc.longfile_plateau_min_mutations {
         return false;
     }
+    // A validated snapshot asks for at least one mutation, so the list is not
+    // empty here; a snapshot built by hand past validation gets "no plateau"
+    // rather than a panic.
+    let Some(&last) = deltas.last() else {
+        return false;
+    };
     let mean = deltas.iter().sum::<i64>() as f64 / deltas.len() as f64;
     if mean <= 0.0 {
         return false;
     }
-    let last = *deltas.last().expect("a non-empty list has a last") as f64;
-    last < rc.longfile_plateau_delta_fraction * mean
+    (last as f64) < rc.longfile_plateau_delta_fraction * mean
 }
 
 /// Whether the bound path has had a truncation recorded this run.
@@ -668,6 +673,14 @@ mod tests {
         format!(
             r#"{{"bytes_appended": {bytes}, "bytes_total": {total}, "line_count_total": {lines}}}"#
         )
+    }
+
+    #[test]
+    fn a_snapshot_that_skipped_validation_reports_no_plateau_instead_of_panicking() {
+        let mut rc = rc();
+        rc.longfile_plateau_min_mutations = 0;
+        assert!(rc.validate().is_err());
+        assert!(!plateau_reached(&ConvergenceState::default(), &rc));
     }
 
     #[test]
