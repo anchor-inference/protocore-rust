@@ -1,10 +1,9 @@
 # --- Rust ---
 /target
 **/*.rs.bk
-Cargo.lock
 
-# The library is not published; a lockfile would pin the translator's
-# toolchain without helping a host. Revisit when a binary is shipped.
+# Cargo.lock is committed: the shipped artefact is a binary extension, and
+# its build must be reproducible.
 
 # --- Python ---
 __pycache__/
