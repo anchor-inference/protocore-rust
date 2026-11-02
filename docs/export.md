@@ -21,16 +21,20 @@ Pinned upstream: see [`export/UPSTREAM`](../export/UPSTREAM)
 Export is not a one-shot dump of Python into `.rs` files. It is a
 repeatable pipeline with four outputs:
 
-1. **A pure Rust crate** (`crates/protocore`) that runs a turn **without
-   CPython**: no GIL, no GC pauses, no Pydantic, no asyncio. That is a
-   feature of the mirror — see [`native.md`](native.md). A Rust host
-   depends on this crate alone.
+1. **A pure Rust crate** (`crates/protocore`) that is to run a turn
+   **without CPython**: no GIL, no GC pauses, no Pydantic, no asyncio.
+   That is the goal of the mirror — see [`native.md`](native.md). Today
+   the crate holds the types, the contracts and the pure decisions a turn
+   calls, and does not depend on PyO3; the turn itself runs in
+   `crates/protocore-py` over Python objects with the GIL held, so a Rust
+   host cannot yet run a turn on this crate alone.
 2. **A PyO3 extension** (`crates/protocore-py`, module `protocore._native`)
    plus a Python facade (`python/protocore/`) that is a **drop-in** for the
    upstream import graph. A Python host substitutes the framework by
    installing this wheel instead of the upstream wheel. Default
-   collaborators are native types exported as Python classes, so a
-   substituted host still gets the GIL-free turn. Details:
+   collaborators are native types exported as Python classes; the turn
+   they take part in holds the GIL until it moves into `crates/protocore`.
+   Details:
    [`substitution.md`](substitution.md) and [`native.md`](native.md).
 3. **A source map** that says, for every upstream file, where its Rust,
    facade, and binding counterparts live, and whether the file is native,
@@ -38,9 +42,11 @@ repeatable pipeline with four outputs:
 4. **A replay playbook** so a later upstream commit is classified and
    applied in minutes, not re-designed.
 
-PyO3 exists so a Python host can *drive* the native crate. It is not
-permission to put Python on the inner loop. A rewrite that only wraps
-upstream adapters under the GIL is not this project.
+In the target design PyO3 exists so a Python host can *drive* the native
+crate, not to put Python on the inner loop. Today the loop lives in the
+binding and runs under the GIL; moving it into `crates/protocore` is the
+open work this design describes. A rewrite that only wraps upstream
+adapters under the GIL is not the goal.
 
 ---
 
@@ -56,11 +62,13 @@ upstream adapters under the GIL is not this project.
   stay greppable across both trees. Idiomatic Rust lints
   (`non_camel_case_types`, `non_snake_case`) are allowed at the boundary;
   a rename that makes an upstream hunk unrecognisable is not.
-- **GIL-free inner loop.** `crates/protocore` never depends on PyO3 and
-  never takes the GIL. Default collaborators are native trait impls.
-  A Python Protocol object is an opt-in compatibility lane in
-  `protocore-py` only and voids the GIL-free guarantee for those calls.
-  See [`native.md`](native.md).
+- **No PyO3 in the runtime crate; a GIL-free inner loop as the goal.**
+  `crates/protocore` never depends on PyO3 (`cargo tree -p protocore`,
+  checked by `scripts/gate.sh`). The turn is to run there without the
+  GIL; today it runs in `crates/protocore-py` with the GIL held. Default
+  collaborators are native trait impls. A Python Protocol object is an
+  opt-in compatibility lane in `protocore-py` only, and its calls hold
+  the GIL in the target design too. See [`native.md`](native.md).
 - **`query(engine)` stays a sync function** that resets per-turn state at
   the call and returns an async iterator. It is not an async generator.
   Hosts and tests depend on the reset happening before the first

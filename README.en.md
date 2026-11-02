@@ -5,12 +5,14 @@ A Rust mirror of
 the same agent loop, the same contracts, and the same `import protocore`
 for a Python host.
 
-This repository is **local**. There is no public remote yet. The runtime
-has not been translated — what lives here is the export scaffold and the
-substitution contract.
+This repository is **local**. There is no public remote yet. The contracts
+and the runtime are translated, and the wheel substitutes for the upstream
+core. The turn currently runs in the PyO3 layer (`crates/protocore-py`)
+over Python objects, with the GIL held; a GIL-free turn is the goal of the
+architecture, not a property of the current code.
 
 > Russian: [`README.md`](README.md) · Export: [`docs/export.md`](docs/export.md) ·
-> GIL-free loop: [`docs/native.md`](docs/native.md) ·
+> GIL-free loop (the goal and where things stand): [`docs/native.md`](docs/native.md) ·
 > Python substitution: [`docs/substitution.md`](docs/substitution.md)
 
 ## Why two languages
@@ -18,12 +20,16 @@ substitution contract.
 The upstream core (`anchor-inference/protocore`) stays the behavioural source of truth. This tree
 is a translation that:
 
-1. Runs a turn **without CPython**: no GIL, no GC pauses, no Pydantic,
-   no asyncio inside the loop ([`docs/native.md`](docs/native.md)).
+1. Is to run a turn **without CPython**: no GIL, no GC pauses, no
+   Pydantic, no asyncio inside the loop ([`docs/native.md`](docs/native.md)).
+   That is the goal. Today the turn runs in `crates/protocore-py` over
+   Python objects with the GIL held, and `crates/protocore` holds the
+   types, the contracts and the pure decisions that turn calls.
+   `crates/protocore` does not depend on PyO3, and the gate checks it.
 2. Installs, via PyO3, *in place of* the upstream wheel: `import
    protocore` stays, in-memory adapters are native classes with the
-   same API. A plain Python `ILLMProvider` is a compatibility lane that
-   voids the GIL-free guarantee for those calls.
+   same API. A plain Python `ILLMProvider` is a compatibility lane; its
+   calls hold the GIL in the target design too.
 3. Replays later upstream commits from a file map, not from memory.
 
 How export works, and why the map matters more than a transpiler:
@@ -38,7 +44,7 @@ How export works, and why the map matters more than a transpiler:
 | Rust | 1.98.0, edition 2024 (`rust-toolchain.toml`) |
 | Mapped files | 116 |
 | RuntimeConstants fields | 524 (catalog already extracted) |
-| Native loop | in place: contracts, runtime and the turn itself |
+| Native loop | contracts and runtime translated; the turn runs in `crates/protocore-py`, under the GIL |
 | Upstream suite | 2,960 passed, 16 source-shape exceptions |
 | Drop-in wheel | substitutes; local, not published |
 
@@ -52,7 +58,7 @@ export/SOURCE_MAP.toml  upstream → native correspondence
 export/UPSTREAM         pinned SHA
 ```
 
-## Substitution (once the wheel exists)
+## Substitution
 
 ```bash
 pip uninstall protocore
@@ -67,12 +73,10 @@ from protocore.runtime.query import query
 ```
 
 `InMemoryLLMProvider` and the other in-memory adapters are native
-classes with the upstream API (`queue_response`, …). The turn stays
-GIL-free. A Python host that must not pay the GIL per event calls
-`await engine.drive()` (events go to the native `IEventStream`);
-`async for` over `query()` remains the drop-in and takes the GIL at
-each yield. Passing your own Python object as the provider is allowed;
-that is the compatibility lane.
+classes with the upstream API (`queue_response`, …). `async for` over
+`query()` is the drop-in; today the whole turn, not only each yield,
+holds the GIL. Passing your own Python object as the provider is
+allowed; that is the compatibility lane.
 
 ## License
 
