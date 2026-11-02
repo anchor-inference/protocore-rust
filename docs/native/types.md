@@ -26,7 +26,9 @@ Written by this area only (`export/OWNERS.toml`); the shared index is
   dataclass — `dataclasses.fields`, `dataclasses.replace` and
   `dataclasses.is_dataclass` do not see it (the dataclass emulation is the
   types area's); a role or slot that is not a member of the enumerations is
-  refused with `ValueError` where the pin would store it; the five role sets
+  refused with `ValueError` where the pin would store it; `copy.deepcopy` and
+  `pickle` work on the native map and raise `TypeError` on the pin's (its
+  fields are `mappingproxy` objects), and no test rests on either; the five role sets
   (`WORKSPACE_MUTATION_ROLES`, …) are Rust constants but still stand-ins in
   the facade, since a frozenset of the facade's enum members cannot be built
   while the extension loads; and `_freeze_roles` / `_freeze_aliases` stay
@@ -50,13 +52,28 @@ Written by this area only (`export/OWNERS.toml`); the shared index is
     `ValidationError`s, `model_dump` / `model_dump_json` with the reference's
     keywords, `model_fields_set`, copying with `update=`;
   - `types/model.rs` (`frozen_py_model!`) puts the three together over a Rust
-    data type with serde: construction, `model_validate`, attribute reads,
-    frozen assignment, equality, hashing, `model_copy`.
+    data type with serde: construction, `model_validate`,
+    `model_validate_json`, frozen assignment, equality, hashing, `model_copy`.
+    Its module documentation is the reference for an area building a model:
+    - field reads come from the instance `__dict__` (written on the first
+      read, or when `model_copy`/`model_validate` build the instance), so a
+      read costs what it costs on Pydantic;
+    - `host = [...]` names fields serde cannot hold (a callable, an arbitrary
+      object): kept as Python objects, defaulted from the catalog, left out of
+      dumps when the catalog says `exclude=True`;
+    - `validate = fn` is the model's own checks (Pydantic's validators):
+      constructors run it, `model_copy` does not, and `model_copy` takes a
+      value of the wrong type the way Pydantic v2 does (Python reads the
+      value given; the Rust value keeps the previous one);
+    - `extends = Parent` makes the class a subclass of another model's
+      class (one level), so `issubclass(GroupInvariant, _Invariant)` holds.
 
   `crates/protocore-py/tests/test_model_base.py` checks the catalog against
   the pin's classes model by model (schemas, field declarations, annotations)
-  and the base through `_rs._ModelProbe`, the base applied to the declaration
-  of `ToolCallRecord` under a private name. Where this stops: a model of the
+  and the base through private probes: `_rs._ModelProbe` (`ToolCallRecord`),
+  `_rs._LoopConstantsProbe` (262 fields), `_rs._InvariantProbe` and
+  `_rs._GroupInvariantProbe` (a callable host field, a validator, a
+  subclass), each against the pin's class. Where this stops: a model of the
   package (`LoopConstants` for rc, the contract models for their areas) is
   built by its area on this base — its Rust type in `crates/protocore` at the
   module's path, so the base finds its declarations by type, its field

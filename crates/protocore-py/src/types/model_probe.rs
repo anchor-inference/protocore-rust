@@ -13,12 +13,16 @@
 //! names the probe. The pin's field validator (a cap on `arguments_json`) is
 //! the owner's to translate; the probe has none.
 //!
+//! `_LoopConstantsProbe` (the base on 262 fields), `_InvariantProbe` and
+//! `_GroupInvariantProbe` (a callable field, a validator, a subclass) are
+//! the same for `protocore.contracts.config` and `runtime_constants`.
+//!
 //! `_catalog_json_schema(name)` and `_catalog_model_fields(name)` answer
 //! from the catalog for any model of the pin, so the tests compare the
 //! catalog with the pin's classes model by model.
 
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyModule, PyType};
+use pyo3::types::{PyDict, PyModule};
 use serde::{Deserialize, Serialize};
 
 use crate::frozen_py_model;
@@ -45,8 +49,77 @@ frozen_py_model!(
 );
 
 crate::model_class_meta!(PyModelProbe, "ToolCallRecord");
-crate::model_class_copy!(PyModelProbe, "ToolCallRecord", ToolCallRecord);
-crate::model_class_validate_json!(PyModelProbe, "ToolCallRecord", ToolCallRecord);
+
+/// `LoopConstants` held as its document, for timing the model base on a
+/// model of 262 fields: every field is read off the document the
+/// constructor validated, so the probe measures the base, not a port of the
+/// model (which is its area's).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct LoopConstantsDocument(serde_json::Map<String, serde_json::Value>);
+
+frozen_py_model!(
+    PyLoopConstantsProbe,
+    "LoopConstants",
+    "protocore._rs",
+    LoopConstantsDocument
+);
+
+/// `protocore.contracts.config._Invariant` without its methods: a host
+/// field (`predicate`, a callable, `exclude=True`) and the model's validator
+/// as the `validate` function.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Invariant {
+    key: String,
+    fields: Vec<String>,
+    message: String,
+}
+
+fn invariant_checks(value: &Invariant) -> Result<(), String> {
+    if value.key.is_empty() || value.message.is_empty() {
+        return Err("String should have at least 1 character".to_string());
+    }
+    if value.fields.len() < 2 {
+        return Err(format!(
+            "{}: a relationship relates at least two constants",
+            value.key
+        ));
+    }
+    let mut seen = value.fields.clone();
+    seen.sort();
+    seen.dedup();
+    if seen.len() != value.fields.len() {
+        return Err(format!("{}: a constant is related to itself", value.key));
+    }
+    Ok(())
+}
+
+frozen_py_model!(
+    PyInvariantProbe,
+    "_Invariant",
+    "protocore._rs",
+    Invariant,
+    interned = [],
+    host = ["predicate"],
+    validate = invariant_checks,
+);
+
+crate::model_class_meta!(PyInvariantProbe, "_Invariant");
+
+// `GroupInvariant(_Invariant)`: a subclass that adds no field.
+frozen_py_model!(
+    PyGroupInvariantProbe,
+    "GroupInvariant",
+    "protocore._rs",
+    Invariant,
+    interned = [],
+    host = ["predicate"],
+    validate = invariant_checks,
+    extends = PyInvariantProbe,
+);
+
+crate::model_class_meta!(PyGroupInvariantProbe, "GroupInvariant");
 
 /// The schema the catalog gives for the pin's model `name`, `$defs` and all:
 /// what `model_json_schema()` answers on a native model of that name.
@@ -63,6 +136,15 @@ fn _catalog_model_fields(py: Python<'_>, name: &str) -> PyResult<Py<PyDict>> {
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("_ModelProbe", m.py().get_type::<PyModelProbe>())?;
+    m.add(
+        "_LoopConstantsProbe",
+        m.py().get_type::<PyLoopConstantsProbe>(),
+    )?;
+    m.add("_InvariantProbe", m.py().get_type::<PyInvariantProbe>())?;
+    m.add(
+        "_GroupInvariantProbe",
+        m.py().get_type::<PyGroupInvariantProbe>(),
+    )?;
     m.add_function(wrap_pyfunction!(_catalog_json_schema, m)?)?;
     m.add_function(wrap_pyfunction!(_catalog_model_fields, m)?)?;
     Ok(())

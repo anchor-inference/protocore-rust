@@ -161,6 +161,7 @@ for modname in names:
                     "required": info.is_required(),
                     "description": info.description,
                     "factory": info.default_factory is not None,
+                    "exclude": bool(info.exclude),
                     "metadata": meta,
                 })
             models.append({"module": modname, "name": name, "definition": schema, "defs": defs,
@@ -177,9 +178,38 @@ print(json.dumps({"pydantic": pydantic.VERSION, "models": models, "enums": enums
 '''
 
 
+def _uv() -> str:
+    """The uv the reference environment names, refusing another version."""
+    uv = shutil.which("uv")
+    if not uv:
+        raise SystemExit(f"uv is not on PATH; it builds {META_VENV.relative_to(REPO_ROOT)}, or set {PYTHON_ENV}")
+    wanted = tomllib.loads(REFERENCE_ENV.read_text(encoding="utf-8"))["uv"]
+    have = subprocess.check_output([uv, "--version"], text=True).split()[1]
+    if have != wanted:
+        raise SystemExit(f"uv {have} is on PATH; {REFERENCE_ENV.relative_to(REPO_ROOT)} names uv {wanted}")
+    return uv
+
+
+def _rustfmt() -> tuple[str, str]:
+    """The rustfmt of the toolchain rust-toolchain.toml pins, and its version line."""
+    tool = shutil.which("rustfmt") or str(Path.home() / ".cargo" / "bin" / "rustfmt")
+    toolchain = tomllib.loads((REPO_ROOT / "rust-toolchain.toml").read_text(encoding="utf-8"))["toolchain"]["channel"]
+    # Run from the repository root, so a rustup proxy applies rust-toolchain.toml.
+    out = subprocess.run([tool, "--version"], capture_output=True, text=True, cwd=REPO_ROOT)
+    version = out.stdout.strip()
+    if out.returncode != 0 or not version:
+        raise SystemExit(f"{tool} --version failed: {out.stderr.strip()[:200]}")
+    rustc = shutil.which("rustc") or str(Path(tool).with_name("rustc"))
+    sysroot = subprocess.run([rustc, "--print", "sysroot"], capture_output=True, text=True, cwd=REPO_ROOT)
+    if sysroot.returncode != 0 or toolchain not in Path(sysroot.stdout.strip()).name:
+        raise SystemExit(f"the toolchain in use is {Path(sysroot.stdout.strip()).name or '?'}, not {toolchain} "
+                         "(rust-toolchain.toml); the catalog's layout is that toolchain's rustfmt")
+    return tool, version
+
+
 def _lock_stamp() -> str:
     spec = tomllib.loads(REFERENCE_ENV.read_text(encoding="utf-8"))
-    return hashlib.sha256(LOCK.read_bytes() + spec["python"].encode()).hexdigest()
+    return hashlib.sha256(LOCK.read_bytes() + spec["python"].encode() + spec["uv"].encode()).hexdigest()
 
 
 def reader_python() -> str:
@@ -191,12 +221,12 @@ def reader_python() -> str:
     wanted = _lock_stamp()
     if py.exists() and stamp.exists() and stamp.read_text().strip() == wanted:
         return str(py)
-    uv = shutil.which("uv")
-    if not uv:
-        raise SystemExit(f"uv is not on PATH; it builds {META_VENV.relative_to(REPO_ROOT)}, or set {PYTHON_ENV}")
+    uv = _uv()
     python = tomllib.loads(REFERENCE_ENV.read_text(encoding="utf-8"))["python"]
     shutil.rmtree(META_VENV, ignore_errors=True)
-    subprocess.check_call([uv, "venv", "-q", "--python", python, str(META_VENV)])
+    # --no-python-downloads: an interpreter that is not installed is an error
+    # here, not a download in the middle of a check.
+    subprocess.check_call([uv, "venv", "-q", "--no-python-downloads", "--python", python, str(META_VENV)])
     subprocess.check_call([uv, "pip", "install", "-q", "--python", str(py), "--require-hashes", "-r", str(LOCK)])
     stamp.write_text(wanted + "\n")
     return str(py)
@@ -367,7 +397,7 @@ def render(catalog: dict) -> str:
     models, enums, shared = catalog["models"], catalog["enums"], catalog["shared"]
     lines = [
         MPL_RS,
-        f"// Schemas as Pydantic {catalog['pydantic']} writes them.",
+        f"// Schemas as Pydantic {catalog['pydantic']} writes them; laid out by {_rustfmt()[1]}.",
         "",
         "use crate::types::model_meta::{ClassAnnotations, DefinitionSpec, FieldSpec, ModelSpec};",
         "",
@@ -391,6 +421,7 @@ def render(catalog: dict) -> str:
                 f"required: {'true' if field['required'] else 'false'}, "
                 f"description: {rust_opt_str(field['description'])}, "
                 f"default: {rust_opt_str(field['default'])}, "
+                f"exclude: {'true' if field['exclude'] else 'false'}, "
                 "metadata: &[" + ", ".join(rust_str(m) for m in field["metadata"]) + "] },"
             )
         lines.append("        ],")
@@ -437,7 +468,7 @@ def render(catalog: dict) -> str:
 
 def rustfmt(text: str) -> str:
     """``text`` in rustfmt's layout."""
-    tool = shutil.which("rustfmt") or str(Path.home() / ".cargo" / "bin" / "rustfmt")
+    tool, _ = _rustfmt()
     out = subprocess.run([tool, "--edition", "2024", "--emit", "stdout", "--quiet"], input=text,
                          capture_output=True, text=True, cwd=REPO_ROOT)
     if out.returncode != 0:

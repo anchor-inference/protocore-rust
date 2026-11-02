@@ -232,3 +232,100 @@ def test_every_annotation_resolves_to_the_pins(pin) -> None:
             different.append(f"{name}.{field}: {got} != {want['annotation']}")
     assert different == []
     assert through_stand_ins < 100, "most annotations should resolve without a stand-in"
+
+
+# ------------------------------------------- reads, host fields, subclasses, copies
+
+PIN_CONFIG = r"""
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import pydantic
+from protocore.contracts.config import _Invariant, GroupInvariant
+from protocore.contracts.runtime_constants import LoopConstants
+
+def pred(values):
+    return True
+
+inv = GroupInvariant(key="k", fields=("a", "b"), message="m", predicate=pred)
+out = {
+    "predicate_kept": inv.predicate is pred,
+    "dump": inv.model_dump(),
+    "dump_types": {k: type(v).__name__ for k, v in inv.model_dump().items()},
+    "dump_json": inv.model_dump_json(),
+    "dict_keys": list(vars(inv)),
+    "subclass": issubclass(GroupInvariant, _Invariant),
+    "default_predicate": GroupInvariant(key="k", fields=("a", "b"), message="m").predicate,
+}
+try:
+    GroupInvariant(key="k", fields=("a",), message="m")
+    out["one_field"] = "accepted"
+except pydantic.ValidationError as exc:
+    out["one_field"] = "a relationship relates at least two constants" in str(exc)
+copied = inv.model_copy(update={"fields": ("a",)})
+out["copy_unvalidated"] = list(copied.fields)
+odd = inv.model_copy(update={"fields": 5})
+out["copy_wrong_type"] = odd.fields
+rc = LoopConstants().model_copy(update={"token_count_chars_per_token_json_struct": 0.5})
+out["rc_copy"] = rc.token_count_chars_per_token_json_struct
+print(json.dumps(out))
+"""
+
+
+@pytest.fixture(scope="module")
+def pin_config() -> dict:
+    tree = _pinned_tree()
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    out = subprocess.run([sys.executable, "-P", "-c", PIN_CONFIG, str(tree)], capture_output=True, text=True,
+                         env=env, check=True)
+    return json.loads(out.stdout)
+
+
+def test_field_reads_come_from_the_instance_dictionary() -> None:
+    r = _record()
+    assert vars(r) == {}  # built by the constructor: written on the first read
+    assert r.name == "Read"
+    assert list(vars(r)) == list(PROBE.model_fields)
+    assert vars(r)["duration_ms"] == 0
+    copied = r.model_copy(update={"duration_ms": 3})
+    assert vars(copied)["duration_ms"] == 3  # a copy is built with its fields written
+    with pytest.raises(AttributeError):
+        r.no_such_field
+
+
+def test_a_host_field_keeps_the_object_and_stays_out_of_dumps(pin_config) -> None:
+    def pred(values):
+        return True
+
+    inv = _rs._GroupInvariantProbe(key="k", fields=("a", "b"), message="m", predicate=pred)
+    assert (inv.predicate is pred) is pin_config["predicate_kept"]
+    dumped = inv.model_dump()
+    assert json.loads(json.dumps(dumped)) == pin_config["dump"]
+    assert {k: type(v).__name__ for k, v in dumped.items()} == pin_config["dump_types"]
+    assert json.loads(inv.model_dump_json()) == json.loads(pin_config["dump_json"])
+    assert list(vars(inv)) == pin_config["dict_keys"]
+    assert _rs._GroupInvariantProbe(key="k", fields=("a", "b"), message="m").predicate is pin_config["default_predicate"]
+
+
+def test_a_subclass_is_a_subclass(pin_config) -> None:
+    parent, child = _rs._InvariantProbe, _rs._GroupInvariantProbe
+    assert issubclass(child, parent) is pin_config["subclass"]
+    inv = child(key="k", fields=("a", "b"), message="m")
+    assert isinstance(inv, parent)
+    with pytest.raises(pydantic.ValidationError, match="a relationship relates at least two constants"):
+        child(key="k", fields=("a",), message="m")
+    assert pin_config["one_field"] is True
+
+
+def test_model_copy_does_not_validate(pin_config) -> None:
+    inv = _rs._GroupInvariantProbe(key="k", fields=("a", "b"), message="m")
+    assert list(inv.model_copy(update={"fields": ("a",)}).fields) == pin_config["copy_unvalidated"]
+    assert inv.model_copy(update={"fields": 5}).fields == pin_config["copy_wrong_type"]
+    full = json.loads(subprocess.run(
+        [sys.executable, "-P", "-c",
+         "import json, sys; sys.path.insert(0, sys.argv[1]); "
+         "from protocore.contracts.runtime_constants import LoopConstants; "
+         "print(json.dumps(LoopConstants().model_dump(mode='json')))", str(_pinned_tree())],
+        capture_output=True, text=True, check=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}).stdout)
+    rc = _rs._LoopConstantsProbe(**full)
+    copied = rc.model_copy(update={"token_count_chars_per_token_json_struct": 0.5})
+    assert copied.token_count_chars_per_token_json_struct == pin_config["rc_copy"]

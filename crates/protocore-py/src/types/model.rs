@@ -6,12 +6,542 @@
 //! Python class that answers as a frozen Pydantic model of the pin does -
 //! construction and `model_validate` (a `pydantic.ValidationError` on bad
 //! input), attribute reads, `model_dump` / `model_dump_json` with the
-//! reference's keywords, `model_copy`, `model_fields`, `model_json_schema`,
-//! equality, hashing, copying and pickling. What a class declares comes from
-//! the generated catalog (`model_catalog.rs`, read off the pin), what a value
-//! holds from the Rust type's serde form, and the keyword handling from
-//! `pydantic.rs`. A concrete model is its area's: this file only gives it the
-//! base.
+//! reference's keywords, `model_copy`, `model_validate_json`, `model_fields`,
+//! `model_json_schema`, equality, hashing, copying and pickling. What a class
+//! declares comes from the generated catalog (`model_catalog.rs`, read off the
+//! pin), what a value holds from the Rust type's serde form, and the keyword
+//! handling from `pydantic.rs`. A concrete model is its area's: this file only
+//! gives it the base, and an area builds one without editing it:
+//!
+//! ```ignore
+//! frozen_py_model!(
+//!     PyInvariant, "_Invariant", "protocore.contracts.config", Invariant,
+//!     interned = [],
+//!     host = ["predicate"],            // fields serde cannot hold
+//!     validate = invariant_checks,     // fn(&Invariant) -> Result<(), String>
+//! );
+//! frozen_py_model!(
+//!     PyGroupInvariant, "GroupInvariant", "protocore.contracts.config", GroupInvariantDoc,
+//!     interned = [], host = ["predicate"], validate = group_checks,
+//!     extends = PyInvariant,           // issubclass(GroupInvariant, _Invariant)
+//! );
+//! crate::model_class_meta!(PyInvariant, "_Invariant");
+//! ```
+//!
+//! What the base does, and how it matches Pydantic:
+//!
+//! - **Field reads** come from the instance `__dict__`, as Pydantic's do: the
+//!   first read of an instance writes every declared field there (one
+//!   serialisation of the Rust value), and every later read is a dictionary
+//!   hit with no call into the extension. `model_copy`, `model_validate` and
+//!   `model_validate_json` write the fields as they build the instance.
+//! - **Host fields** (`host = [...]`) are fields the Rust type does not hold
+//!   (a callable, an arbitrary object, `arbitrary_types_allowed`): the
+//!   constructor takes them out of the input before serde reads it, keeps the
+//!   Python objects ([`HostFields`]) and fills a missing one from the
+//!   catalog's default. A dump leaves out a field the catalog declares with
+//!   `exclude=True`; any other host field is dumped as the object (python
+//!   mode) or as its JSON value (json mode, a `PydanticSerializationError`
+//!   when it has none).
+//! - **Validation** beyond the types (bounds, cross-field rules: Pydantic's
+//!   validators) is the `validate` function; constructors and validators run
+//!   it, `model_copy` does not.
+//! - **`model_copy(update=...)` does not validate**, as in Pydantic v2: an
+//!   updated value of the field's type goes into the Rust value unchecked, so
+//!   the native code reads it too; a value serde cannot hold for that field
+//!   is kept as a Python object for Python to read and dump (the Rust value
+//!   keeps the field's previous value, and [`HostFields::diverged`] says so).
+//! - **Inheritance** (`extends = Parent`): the class is a subclass of the
+//!   parent's Python class, so `isinstance` and `issubclass` answer as the
+//!   pin's do. The parent part of an instance holds the parent's fields, read
+//!   from the same input; one level of `extends` is supported, and the parent
+//!   is itself declared with `frozen_py_model!`.
+
+use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyString};
+use serde_json::Value;
+
+/// Python objects a model holds for fields its Rust value does not.
+///
+/// Shared, never mutated: a copy that replaces one builds a new set.
+#[derive(Clone, Default)]
+pub struct HostFields(Option<std::sync::Arc<HostPairs>>);
+
+type HostPairs = Vec<(String, Py<PyAny>)>;
+
+/// Fields named with the values a caller gave for them.
+pub type Given<'py> = Vec<(String, Bound<'py, PyAny>)>;
+
+impl HostFields {
+    /// The object held for `name`, if one is.
+    pub fn get<'py>(&self, py: Python<'py>, name: &str) -> Option<Bound<'py, PyAny>> {
+        self.0
+            .as_deref()?
+            .iter()
+            .find(|(field, _)| field == name)
+            .map(|(_, value)| value.bind(py).clone())
+    }
+
+    /// Every field held, in the order they were set.
+    pub fn names(&self) -> Vec<String> {
+        self.0
+            .as_deref()
+            .map(|all| all.iter().map(|(name, _)| name.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    /// Fields held here that the Rust value also declares: a `model_copy`
+    /// put a value there that serde could not read as the field's type.
+    pub fn diverged(&self, declared_host: &[&str]) -> Vec<String> {
+        self.names()
+            .into_iter()
+            .filter(|name| !declared_host.contains(&name.as_str()))
+            .collect()
+    }
+
+    fn of(py: Python<'_>, pairs: Vec<(String, Bound<'_, PyAny>)>) -> Self {
+        if pairs.is_empty() {
+            return Self(None);
+        }
+        let _ = py;
+        Self(Some(std::sync::Arc::new(
+            pairs.into_iter().map(|(k, v)| (k, v.unbind())).collect(),
+        )))
+    }
+
+    /// The same set with `updates` replacing or adding fields.
+    pub fn with(&self, py: Python<'_>, updates: Vec<(String, Bound<'_, PyAny>)>) -> Self {
+        let mut pairs: Vec<(String, Bound<'_, PyAny>)> = self
+            .0
+            .as_deref()
+            .map(|all| {
+                all.iter()
+                    .map(|(k, v)| (k.clone(), v.bind(py).clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (name, value) in updates {
+            match pairs.iter_mut().find(|(k, _)| *k == name) {
+                Some(slot) => slot.1 = value,
+                None => pairs.push((name, value)),
+            }
+        }
+        Self::of(py, pairs)
+    }
+}
+
+/// The input of a constructor with the host fields taken out of it.
+///
+/// `input` is the keywords or the mapping a validator was handed; the host
+/// fields it names are returned as objects, the rest as the document serde
+/// reads. A host field the input leaves out takes the catalog's default; one
+/// without a default is the error Pydantic gives for a missing field.
+pub fn split_host<'py>(
+    py: Python<'py>,
+    model: &str,
+    host: &[&str],
+    input: Option<&Bound<'py, PyAny>>,
+) -> PyResult<(Value, HostFields)> {
+    let Some(input) = input else {
+        return Ok((
+            Value::Object(serde_json::Map::new()),
+            host_defaults(py, model, host, &[])?,
+        ));
+    };
+    if host.is_empty() {
+        return Ok((
+            crate::types::pydantic::py_to_value(input)?,
+            HostFields::default(),
+        ));
+    }
+    let Ok(mapping) = input.cast::<PyDict>() else {
+        return Ok((
+            crate::types::pydantic::py_to_value(input)?,
+            HostFields::default(),
+        ));
+    };
+    let rest = PyDict::new(py);
+    let mut given: Vec<(String, Bound<'py, PyAny>)> = Vec::new();
+    for (key, value) in mapping.iter() {
+        match key.extract::<String>() {
+            Ok(name) if host.contains(&name.as_str()) => given.push((name, value)),
+            _ => rest.set_item(key, value)?,
+        }
+    }
+    let defaults = host_defaults(py, model, host, &given)?;
+    let mut pairs = given;
+    for name in defaults.names() {
+        if let Some(value) = defaults.get(py, &name) {
+            pairs.push((name, value));
+        }
+    }
+    Ok((
+        crate::types::pydantic::py_to_value(rest.as_any())?,
+        HostFields::of(py, pairs),
+    ))
+}
+
+fn host_defaults<'py>(
+    py: Python<'py>,
+    model: &str,
+    host: &[&str],
+    given: &[(String, Bound<'py, PyAny>)],
+) -> PyResult<HostFields> {
+    let mut pairs = Vec::new();
+    let declared = crate::types::model_meta::declared_fields(py, model)?;
+    let declared = declared.bind(py);
+    for name in host {
+        if given.iter().any(|(k, _)| k == name) {
+            continue;
+        }
+        let Some(info) = declared.get_item(name)? else {
+            return Err(pyo3::exceptions::PyKeyError::new_err(format!(
+                "{model} declares no field {name}"
+            )));
+        };
+        if info.call_method0("is_required")?.is_truthy()? {
+            return Err(crate::types::pydantic::pydantic_field_error(
+                py,
+                model,
+                name,
+                "Field required",
+            ));
+        }
+        pairs.push(((*name).to_string(), info.getattr("default")?));
+    }
+    Ok(HostFields::of(py, pairs))
+}
+
+/// Write `values` into the instance dictionary of `obj`, where a field read
+/// finds them without calling into the extension.
+pub fn fill_fields<S: AsRef<str>>(
+    obj: &Bound<'_, PyAny>,
+    values: Vec<(S, Py<PyAny>)>,
+) -> PyResult<()> {
+    let py = obj.py();
+    let dict = obj
+        .getattr(pyo3::intern!(py, "__dict__"))?
+        .cast_into::<PyDict>()?;
+    for (name, value) in values {
+        dict.set_item(PyString::intern(py, name.as_ref()), value)?;
+    }
+    Ok(())
+}
+
+/// The field `name` of `obj`, after writing every field into its instance
+/// dictionary if that has not been done yet.
+pub fn read_field(
+    obj: &Bound<'_, PyAny>,
+    name: &str,
+    values: impl FnOnce() -> PyResult<Vec<(&'static str, Py<PyAny>)>>,
+) -> PyResult<Py<PyAny>> {
+    let py = obj.py();
+    let dict = obj
+        .getattr(pyo3::intern!(py, "__dict__"))?
+        .cast_into::<PyDict>()?;
+    if dict.is_empty() {
+        for (field, value) in values()? {
+            dict.set_item(PyString::intern(py, field), value)?;
+        }
+    }
+    match dict.get_item(name)? {
+        Some(value) => Ok(value.unbind()),
+        None => Err(pyo3::exceptions::PyAttributeError::new_err(format!(
+            "'{}' object has no attribute '{name}'",
+            obj.get_type().name()?
+        ))),
+    }
+}
+
+/// The fields in the instance dictionary of `obj`, writing them first if the
+/// instance has not been read yet.
+pub fn current_fields(
+    obj: &Bound<'_, PyAny>,
+    values: impl FnOnce() -> PyResult<Vec<(&'static str, Py<PyAny>)>>,
+) -> PyResult<Vec<(String, Py<PyAny>)>> {
+    let py = obj.py();
+    let dict = obj
+        .getattr(pyo3::intern!(py, "__dict__"))?
+        .cast_into::<PyDict>()?;
+    if dict.is_empty() {
+        for (field, value) in values()? {
+            dict.set_item(PyString::intern(py, field), value)?;
+        }
+    }
+    dict.iter()
+        .map(|(k, v)| Ok((k.extract::<String>()?, v.unbind())))
+        .collect()
+}
+
+/// Every declared field of `model` with the value a Python reader gets: the
+/// host objects where the model holds one, the dumped Rust value read back as
+/// the field's declared type otherwise. `special` answers a field first (an
+/// interned enumeration member); `None` falls through.
+pub fn field_values(
+    py: Python<'_>,
+    model: &str,
+    document: &Value,
+    host: &HostFields,
+    special: impl Fn(&str, &Value) -> Option<PyResult<Py<PyAny>>>,
+) -> PyResult<Vec<(&'static str, Py<PyAny>)>> {
+    let declared = crate::types::model_meta::declared(model);
+    let mut out = Vec::with_capacity(declared.len());
+    let empty = serde_json::Map::new();
+    let object = document.as_object().unwrap_or(&empty);
+    for (name, annotation, module) in declared {
+        if let Some(value) = host.get(py, name) {
+            out.push((name, value.unbind()));
+            continue;
+        }
+        let Some(raw) = object.get(name) else {
+            continue;
+        };
+        if let Some(read) = special(name, raw) {
+            out.push((name, read?));
+            continue;
+        }
+        let read = crate::types::pydantic::json_to_py(py, raw)?;
+        out.push((
+            name,
+            crate::types::model_meta::as_declared_value(py, read, annotation, module)?,
+        ));
+    }
+    Ok(out)
+}
+
+/// Put the host fields into a python-mode dump, and take out what the catalog
+/// excludes. `kwargs` are the caller's dump keywords.
+pub fn host_dump(
+    py: Python<'_>,
+    model: &str,
+    dumped: Py<PyAny>,
+    host: &HostFields,
+    kwargs: Option<&Bound<'_, PyDict>>,
+) -> PyResult<Py<PyAny>> {
+    let keywords = DumpKeywords::read(py, kwargs)?;
+    // A python-mode dump holds what each field declares (a tuple, an
+    // enumeration member), whichever module the Rust type lives in.
+    let dumped = match keywords.json {
+        true => dumped,
+        false => crate::types::model_meta::as_declared(py, dumped, model)?,
+    };
+    let excluded = crate::types::model_meta::excluded_fields(model);
+    if host.names().is_empty() && excluded.is_empty() {
+        return Ok(dumped);
+    }
+    let bound = dumped.bind(py);
+    let Ok(mapping) = bound.cast::<PyDict>() else {
+        return Ok(dumped);
+    };
+    let out = PyDict::new(py);
+    for (name, _annotation, _module) in crate::types::model_meta::declared(model) {
+        if excluded.contains(&name) {
+            continue;
+        }
+        if let Some(value) = host.get(py, name) {
+            if !keywords.keeps(py, name, &value)? {
+                continue;
+            }
+            let value = match keywords.json {
+                true => {
+                    crate::types::pydantic::json_to_py(py, &host_json(py, model, name, &value)?)?
+                        .into_bound(py)
+                }
+                false => value,
+            };
+            out.set_item(name, value)?;
+        } else if let Some(value) = mapping.get_item(name)? {
+            out.set_item(name, value)?;
+        }
+    }
+    // Anything the dump holds that the catalog does not declare (an alias, a
+    // computed field) keeps its place at the end.
+    for (key, value) in mapping.iter() {
+        if !out.contains(&key)? && !excluded.iter().any(|e| key.eq(*e).unwrap_or(false)) {
+            out.set_item(key, value)?;
+        }
+    }
+    Ok(out.into_any().unbind())
+}
+
+/// The same for a JSON dump: the document is read back, changed and written
+/// again with the caller's `indent`, only when there is something to change.
+pub fn host_dump_json(
+    py: Python<'_>,
+    model: &str,
+    text: String,
+    host: &HostFields,
+    kwargs: Option<&Bound<'_, PyDict>>,
+) -> PyResult<String> {
+    let excluded = crate::types::model_meta::excluded_fields(model);
+    let shown: Vec<String> = host
+        .names()
+        .into_iter()
+        .filter(|name| !excluded.contains(&name.as_str()))
+        .collect();
+    let drops = !excluded.is_empty() && excluded.iter().any(|e| text.contains(&format!("\"{e}\"")));
+    if shown.is_empty() && !drops {
+        return Ok(text);
+    }
+    let keywords = DumpKeywords::read(py, kwargs)?;
+    let mut document: Value = serde_json::from_str(&text)
+        .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+    let Some(object) = document.as_object_mut() else {
+        return Ok(text);
+    };
+    for name in &excluded {
+        object.shift_remove(*name);
+    }
+    let mut ordered = serde_json::Map::new();
+    for (name, _annotation, _module) in crate::types::model_meta::declared(model) {
+        if let Some(value) = host.get(py, name) {
+            if excluded.contains(&name) || !keywords.keeps(py, name, &value)? {
+                continue;
+            }
+            ordered.insert(name.to_string(), host_json(py, model, name, &value)?);
+        } else if let Some(value) = object.shift_remove(name) {
+            ordered.insert(name.to_string(), value);
+        }
+    }
+    ordered.extend(std::mem::take(object));
+    let document = Value::Object(ordered);
+    let indent = kwargs
+        .and_then(|k| k.get_item("indent").ok().flatten())
+        .and_then(|v| v.extract::<usize>().ok());
+    match indent {
+        None => serde_json::to_string(&document),
+        Some(width) => {
+            let pad = " ".repeat(width);
+            let mut buffer = Vec::new();
+            let formatter = serde_json::ser::PrettyFormatter::with_indent(pad.as_bytes());
+            let mut writer = serde_json::Serializer::with_formatter(&mut buffer, formatter);
+            serde::Serialize::serialize(&document, &mut writer)
+                .map(|_| String::from_utf8(buffer).unwrap_or_default())
+        }
+    }
+    .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))
+}
+
+fn host_json(py: Python<'_>, model: &str, name: &str, value: &Bound<'_, PyAny>) -> PyResult<Value> {
+    crate::types::pydantic::json_from_py(value).map_err(|_| {
+        let message = format!(
+            "Unable to serialize unknown type: {} (field {name} of {model})",
+            value
+                .get_type()
+                .name()
+                .map(|n| n.to_string())
+                .unwrap_or_default()
+        );
+        match py
+            .import("pydantic_core")
+            .and_then(|m| m.getattr("PydanticSerializationError"))
+            .and_then(|kind| kind.call1((message.clone(),)))
+        {
+            Ok(error) => PyErr::from_value(error),
+            Err(_) => pyo3::exceptions::PyValueError::new_err(message),
+        }
+    })
+}
+
+/// The dump keywords that decide whether a host field is in a dump.
+struct DumpKeywords {
+    json: bool,
+    include: Option<Py<PyAny>>,
+    exclude: Option<Py<PyAny>>,
+    exclude_none: bool,
+}
+
+impl DumpKeywords {
+    fn read(py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        let get = |key: &str| -> PyResult<Option<Py<PyAny>>> {
+            Ok(match kwargs {
+                Some(k) => k.get_item(key)?.filter(|v| !v.is_none()).map(Bound::unbind),
+                None => None,
+            })
+        };
+        let json = match get("mode")? {
+            Some(mode) => mode
+                .bind(py)
+                .extract::<String>()
+                .map(|m| m == "json")
+                .unwrap_or(false),
+            None => false,
+        };
+        let exclude_none = match get("exclude_none")? {
+            Some(flag) => flag.bind(py).is_truthy()?,
+            None => false,
+        };
+        Ok(Self {
+            json,
+            include: get("include")?,
+            exclude: get("exclude")?,
+            exclude_none,
+        })
+    }
+
+    fn keeps(&self, py: Python<'_>, name: &str, value: &Bound<'_, PyAny>) -> PyResult<bool> {
+        if self.exclude_none && value.is_none() {
+            return Ok(false);
+        }
+        if let Some(include) = &self.include
+            && !include.bind(py).contains(name)?
+        {
+            return Ok(false);
+        }
+        let Some(exclude) = &self.exclude else {
+            return Ok(true);
+        };
+        let exclude = exclude.bind(py);
+        match exclude.cast::<PyDict>() {
+            // A mapping leaves the whole field out only for `True` or `...`;
+            // anything else selects parts of it, and a host object has none.
+            Ok(mapping) => Ok(match mapping.get_item(name)? {
+                Some(entry) => {
+                    !(entry.is(py.Ellipsis()) || entry.is(pyo3::types::PyBool::new(py, true)))
+                }
+                None => true,
+            }),
+            Err(_) => Ok(!exclude.contains(name)?),
+        }
+    }
+}
+
+/// A `model_copy(update=...)` applied without validation, as Pydantic v2 does.
+///
+/// Returns the new document for serde and the fields serde cannot hold as
+/// given, which the copy keeps as Python objects.
+pub fn copy_update<'py>(
+    py: Python<'py>,
+    document: Value,
+    update: Option<&Bound<'py, PyDict>>,
+    host: &[&str],
+) -> PyResult<(Value, Given<'py>, Given<'py>)> {
+    let mut document = document;
+    let mut kept = Vec::new();
+    let mut rewritten = Vec::new();
+    let Some(update) = update else {
+        return Ok((document, kept, rewritten));
+    };
+    for (key, value) in update.iter() {
+        let name: String = key.extract()?;
+        if host.contains(&name.as_str()) {
+            kept.push((name, value));
+            continue;
+        }
+        match (
+            crate::types::pydantic::json_from_py(&value),
+            document.as_object_mut(),
+        ) {
+            (Ok(json), Some(object)) => {
+                object.insert(name.clone(), json);
+                rewritten.push((name, value));
+            }
+            _ => kept.push((name, value)),
+        }
+    }
+    let _ = py;
+    Ok((document, kept, rewritten))
+}
 
 #[macro_export]
 macro_rules! frozen_py_model {
@@ -19,64 +549,165 @@ macro_rules! frozen_py_model {
         $crate::frozen_py_model!($pystruct, $pyname, $module, $ty, interned = []);
     };
     (
-        $pystruct:ident,
-        $pyname:literal,
-        $module:literal,
-        $ty:ty,
-        interned = [$(($field:literal, $enum_module:literal, $enum_class:literal)),* $(,)?]
+        $pystruct:ident, $pyname:literal, $module:literal, $ty:ty,
+        interned = [$(($field:literal, $enum_module:literal, $enum_class:literal)),* $(,)?] $(,)?
     ) => {
-        #[pyclass(frozen, subclass, skip_from_py_object, name = $pyname, module = $module)]
+        $crate::frozen_py_model!(@model $pystruct, $pyname, $module, $ty,
+            [$(($field, $enum_module, $enum_class)),*], [], (), root);
+    };
+    (
+        $pystruct:ident, $pyname:literal, $module:literal, $ty:ty,
+        interned = [$(($field:literal, $enum_module:literal, $enum_class:literal)),* $(,)?],
+        host = [$($host:literal),* $(,)?]
+        $(, validate = $validate:path)?
+        $(, extends = $parent:ident)? $(,)?
+    ) => {
+        $crate::frozen_py_model!(@model $pystruct, $pyname, $module, $ty,
+            [$(($field, $enum_module, $enum_class)),*], [$($host),*], ($($validate)?),
+            $(extends $parent)? root);
+    };
+
+    // ---- the struct: a root class, or a subclass of another model ----------
+    (@struct $pystruct:ident, $pyname:literal, $module:literal, $ty:ty, root) => {
+        #[pyclass(frozen, subclass, dict, skip_from_py_object, name = $pyname, module = $module)]
         #[derive(Clone)]
         struct $pystruct {
             inner: $ty,
             given: $crate::types::pydantic::GivenFields,
+            host: $crate::types::model::HostFields,
+        }
+
+        impl $pystruct {
+            fn initializer(self, _py: Python<'_>) -> PyResult<pyo3::PyClassInitializer<Self>> {
+                Ok(pyo3::PyClassInitializer::from(self))
+            }
+        }
+    };
+    (@struct $pystruct:ident, $pyname:literal, $module:literal, $ty:ty, extends $parent:ident root) => {
+        #[pyclass(frozen, subclass, extends = $parent, skip_from_py_object, name = $pyname, module = $module)]
+        #[derive(Clone)]
+        struct $pystruct {
+            inner: $ty,
+            given: $crate::types::pydantic::GivenFields,
+            host: $crate::types::model::HostFields,
+        }
+
+        impl $pystruct {
+            /// The parent part holds the parent's fields, read from this
+            /// value's document without the parent's own checks (they ran on
+            /// this input as this model's, or this is a copy).
+            fn initializer(self, py: Python<'_>) -> PyResult<pyo3::PyClassInitializer<Self>> {
+                let document = $crate::types::pydantic::dump_value(&self.inner)?;
+                let parent = $parent::from_parts(py, document, self.host.clone(), self.given.clone())?;
+                Ok(pyo3::PyClassInitializer::from(parent).add_subclass(self))
+            }
+        }
+    };
+
+    (@checks $ty:ty, ()) => { None::<fn(&$ty) -> Result<(), String>> };
+    (@checks $ty:ty, ($validate:path)) => { Some::<fn(&$ty) -> Result<(), String>>($validate) };
+
+    // ---- the model -----------------------------------------------------------
+    (
+        @model $pystruct:ident, $pyname:literal, $module:literal, $ty:ty,
+        [$(($field:literal, $enum_module:literal, $enum_class:literal)),*],
+        [$($host:literal),*], $checks:tt, $($base:tt)+
+    ) => {
+        $crate::frozen_py_model!(@struct $pystruct, $pyname, $module, $ty, $($base)+);
+
+        impl $pystruct {
+            /// Fields serde does not hold.
+            const HOST: &'static [&'static str] = &[$($host),*];
+
+            /// Read a document as this model: the types by serde, then the
+            /// model's own checks unless `checked` is false (`model_copy`).
+            fn from_document(
+                py: Python<'_>,
+                document: serde_json::Value,
+                host: $crate::types::model::HostFields,
+                given: $crate::types::pydantic::GivenFields,
+                checked: bool,
+            ) -> PyResult<Self> {
+                let inner: $ty = $crate::types::pydantic::load_value(document)
+                    .map_err(|e| $crate::types::pydantic::pydantic_validation_error(py, $pyname, &e))?;
+                if checked && let Some(check) = $crate::frozen_py_model!(@checks $ty, $checks) {
+                    check(&inner).map_err(|e| $crate::types::pydantic::pydantic_validation_error(py, $pyname, &e))?;
+                }
+                Ok(Self { inner, given, host })
+            }
+
+            /// This model built from parts, unchecked: for a subclass that
+            /// builds its parent part.
+            #[allow(dead_code)]
+            pub(crate) fn from_parts(
+                py: Python<'_>,
+                document: serde_json::Value,
+                host: $crate::types::model::HostFields,
+                given: $crate::types::pydantic::GivenFields,
+            ) -> PyResult<Self> {
+                let mut document = document;
+                let declared = $crate::types::model_meta::declared($pyname);
+                if let Some(object) = document.as_object_mut() {
+                    object.retain(|key, _| declared.iter().any(|(name, _, _)| name == key));
+                }
+                Self::from_document(py, document, host, given, false)
+            }
+
+            /// Every declared field as a Python reader gets it.
+            fn field_values(&self, py: Python<'_>) -> PyResult<Vec<(&'static str, Py<PyAny>)>> {
+                let document = $crate::types::pydantic::dump_value(&self.inner)?;
+                $crate::types::model::field_values(py, $pyname, &document, &self.host, |name, raw| {
+                    // A field the reference types as an enumeration reads
+                    // back as that enumeration's interned member, not as the
+                    // text it serialises to: a caller comparing with `is`
+                    // against a member would otherwise never match.
+                    let _ = (name, raw);
+                    $(
+                        if name == $field && let Some(member) = raw.as_str() {
+                            return Some($crate::types::pydantic::facade_member(py, $enum_module, $enum_class, member));
+                        }
+                    )*
+                    None
+                })
+            }
+
+            /// A new instance with its fields already in its dictionary.
+            fn instantiate(py: Python<'_>, value: Self) -> PyResult<Py<Self>> {
+                let values = value.field_values(py)?;
+                let made = Py::new(py, value.initializer(py)?)?;
+                $crate::types::model::fill_fields(made.bind(py).as_any(), values)?;
+                Ok(made)
+            }
+
+            /// The Python objects this instance holds for its host fields,
+            /// and for fields a `model_copy` set to a value serde could not
+            /// hold.
+            #[allow(dead_code)]
+            pub(crate) fn host_fields(&self) -> &$crate::types::model::HostFields {
+                &self.host
+            }
         }
 
         #[pymethods]
         impl $pystruct {
             #[new]
             #[pyo3(signature = (**kwargs))]
-            fn new(py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
-                let inner: $ty = $crate::types::pydantic::load_value($crate::types::pydantic::kwargs_to_value(kwargs)?)
-                    .map_err(|e| $crate::types::pydantic::pydantic_validation_error(py, $pyname, &e))?;
-                Ok(Self {
-                    inner,
-                    given: $crate::types::pydantic::GivenFields::from_kwargs(kwargs)?,
-                })
+            fn new(py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<pyo3::PyClassInitializer<Self>> {
+                let (document, host) = $crate::types::model::split_host(py, $pyname, Self::HOST, kwargs.map(|k| k.as_any()))?;
+                let given = $crate::types::pydantic::GivenFields::from_kwargs(kwargs)?;
+                Self::from_document(py, document, host, given, true)?.initializer(py)
             }
 
-            fn __setattr__(
-                &self,
-                py: Python<'_>,
-                _name: &str,
-                _value: Bound<'_, PyAny>,
-            ) -> PyResult<()> {
+            fn __setattr__(&self, py: Python<'_>, _name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
                 Err($crate::types::pydantic::frozen_error(py, $pyname))
             }
 
-            fn __getattr__(&self, py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
-                let dump = $crate::types::pydantic::dump_value(&self.inner)?;
-                let Some(v) = dump.get(name) else {
-                    return Err(pyo3::exceptions::PyAttributeError::new_err(name.to_string()));
-                };
-                // A field the reference types as an enumeration reads back as
-                // that enumeration's interned member, not as the text it
-                // serialises to: a caller comparing with `is` against a member
-                // would otherwise never match.
-                $(
-                    if name == $field
-                        && let Some(member) = v.as_str()
-                    {
-                        return $crate::types::pydantic::facade_member(
-                            py,
-                            $enum_module,
-                            $enum_class,
-                            member,
-                        );
-                    }
-                )*
-                let read = $crate::types::pydantic::json_to_py(py, v)?;
-                $crate::types::model_meta::as_declared_field(py, read, $pyname, name)
+            /// Called only when the instance dictionary does not have `name`:
+            /// the first read of an instance built by the constructor writes
+            /// every field there.
+            fn __getattr__(slf: &Bound<'_, Self>, name: &str) -> PyResult<Py<PyAny>> {
+                let py = slf.py();
+                $crate::types::model::read_field(slf.as_any(), name, || slf.get().field_values(py))
             }
 
             #[pyo3(signature = (*args, **kwargs))]
@@ -86,6 +717,7 @@ macro_rules! frozen_py_model {
                 kwargs: Option<&Bound<'_, PyDict>>,
             ) -> PyResult<Py<PyAny>> {
                 let py = slf.py();
+                let host = slf.host.clone();
                 let dumped = $crate::types::pydantic::model_dump(
                     py,
                     &slf.inner,
@@ -94,7 +726,8 @@ macro_rules! frozen_py_model {
                     args,
                     kwargs,
                 )?;
-                $crate::types::pydantic::respelled_dump(py, slf, dumped)
+                let dumped = $crate::types::pydantic::respelled_dump(py, slf, dumped)?;
+                $crate::types::model::host_dump(py, $pyname, dumped, &host, kwargs)
             }
 
             #[pyo3(signature = (*args, **kwargs))]
@@ -104,6 +737,7 @@ macro_rules! frozen_py_model {
                 kwargs: Option<&Bound<'_, PyDict>>,
             ) -> PyResult<String> {
                 let py = slf.py();
+                let host = slf.host.clone();
                 let dumped = $crate::types::pydantic::model_dump_json(
                     &slf.inner,
                     &slf.given,
@@ -111,57 +745,114 @@ macro_rules! frozen_py_model {
                     args,
                     kwargs,
                 )?;
-                $crate::types::pydantic::respelled_document(py, slf, dumped)
+                let text = $crate::types::pydantic::respelled_document(py, slf, dumped)?;
+                $crate::types::model::host_dump_json(py, $pyname, text, &host, kwargs)
             }
 
             /// Two of these are equal when their content is, the way the
             /// reference compares a frozen record rather than an address.
-            fn __eq__(&self, other: Bound<'_, PyAny>) -> PyResult<bool> {
+            fn __eq__(&self, py: Python<'_>, other: Bound<'_, PyAny>) -> PyResult<bool> {
                 let Ok(own) = other.cast::<Self>() else {
                     return Ok(false);
                 };
-                Ok($crate::types::pydantic::dump_value(&self.inner)?
-                    == $crate::types::pydantic::dump_value(&own.get().inner)?)
+                let own = own.get();
+                if $crate::types::pydantic::dump_value(&self.inner)? != $crate::types::pydantic::dump_value(&own.inner)? {
+                    return Ok(false);
+                }
+                for name in self.host.names().into_iter().chain(own.host.names()) {
+                    match (self.host.get(py, &name), own.host.get(py, &name)) {
+                        (Some(a), Some(b)) if a.eq(&b)? => {}
+                        _ => return Ok(false),
+                    }
+                }
+                Ok(true)
             }
 
             /// Hash the same content the comparison reads, so a value used as
             /// a key lands where an equal one does.
-            fn __hash__(&self) -> PyResult<u64> {
+            fn __hash__(&self, py: Python<'_>) -> PyResult<u64> {
                 use std::hash::{DefaultHasher, Hash, Hasher};
                 let mut hasher = DefaultHasher::new();
                 $crate::types::pydantic::dump_json(&self.inner)?.hash(&mut hasher);
+                for name in self.host.names() {
+                    if let Some(value) = self.host.get(py, &name) {
+                        value.hash()?.hash(&mut hasher);
+                    }
+                }
                 Ok(hasher.finish())
             }
 
             /// Hand back an independent record carrying the same content.
             fn __copy__(&self, py: Python<'_>) -> PyResult<Py<Self>> {
-                Py::new(py, self.clone())
+                Self::instantiate(py, self.clone())
             }
 
             #[pyo3(signature = (memo=None))]
-            fn __deepcopy__(
-                &self,
-                py: Python<'_>,
-                memo: Option<Bound<'_, PyAny>>,
-            ) -> PyResult<Py<Self>> {
+            fn __deepcopy__(&self, py: Python<'_>, memo: Option<Bound<'_, PyAny>>) -> PyResult<Py<Self>> {
                 let _ = memo;
-                Py::new(py, self.clone())
+                Self::instantiate(py, self.clone())
             }
 
             #[classmethod]
-            fn model_validate(
-                cls: &Bound<'_, PyType>,
-                obj: Bound<'_, PyAny>,
-            ) -> PyResult<Py<Self>> {
+            fn model_validate(cls: &Bound<'_, pyo3::types::PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
                 if let Ok(own) = obj.cast::<Self>() {
                     return Ok(own.clone().unbind());
                 }
-                let inner: $ty = $crate::types::pydantic::load_value($crate::types::pydantic::py_to_value(&obj)?)
-                    .map_err(|e| {
-                        $crate::types::pydantic::pydantic_validation_error(cls.py(), $pyname, &e)
-                    })?;
+                let py = cls.py();
+                let (document, host) = $crate::types::model::split_host(py, $pyname, Self::HOST, Some(&obj))?;
                 let given = $crate::types::pydantic::GivenFields::from_py(&obj)?;
-                Py::new(cls.py(), Self { inner, given })
+                Self::instantiate(py, Self::from_document(py, document, host, given, true)?)
+            }
+
+            /// Read one of these back out of the text it was written as.
+            #[classmethod]
+            fn model_validate_json(cls: &Bound<'_, pyo3::types::PyType>, text: &str) -> PyResult<Py<Self>> {
+                let py = cls.py();
+                let document: serde_json::Value = serde_json::from_str(text)
+                    .map_err(|e| $crate::types::pydantic::pydantic_validation_error(py, $pyname, &e.to_string()))?;
+                let given = $crate::types::pydantic::GivenFields::from_value(&document);
+                let mapping = $crate::types::pydantic::json_to_py(py, &document)?;
+                let (document, host) = $crate::types::model::split_host(py, $pyname, Self::HOST, Some(mapping.bind(py)))?;
+                Self::instantiate(py, Self::from_document(py, document, host, given, true)?)
+            }
+
+            /// A copy with named fields replaced, without validation, as
+            /// Pydantic v2 does (see the module documentation): the copy's
+            /// dictionary is this one's with the updates written in as given.
+            #[pyo3(signature = (*, update=None, deep=false))]
+            fn model_copy(slf: &Bound<'_, Self>, update: Option<&Bound<'_, PyDict>>, deep: bool) -> PyResult<Py<Self>> {
+                // Every field is content rather than a shared container, so a
+                // deep copy and a shallow one are the same copy.
+                let _ = deep;
+                let py = slf.py();
+                let this = slf.get();
+                let document = $crate::types::pydantic::dump_value(&this.inner)?;
+                let (document, mut kept, rewritten) =
+                    $crate::types::model::copy_update(py, document, update, Self::HOST)?;
+                let given = this.given.with(update)?;
+                let copy = match Self::from_document(py, document, this.host.clone(), given.clone(), false) {
+                    Ok(copy) => copy,
+                    // A value of the wrong type for its field: the Rust value
+                    // keeps the previous one, Python reads the value given.
+                    Err(_) => {
+                        kept.extend(rewritten);
+                        Self { inner: this.inner.clone(), given, host: this.host.clone() }
+                    }
+                };
+                let host = copy.host.with(py, kept);
+                let copy = Self { host, ..copy };
+                let mut values = $crate::types::model::current_fields(slf.as_any(), || this.field_values(py))?;
+                if let Some(update) = update {
+                    for (key, value) in update.iter() {
+                        let name: String = key.extract()?;
+                        if let Some(slot) = values.iter_mut().find(|(field, _)| *field == name) {
+                            slot.1 = value.unbind();
+                        }
+                    }
+                }
+                let made = Py::new(py, copy.initializer(py)?)?;
+                $crate::types::model::fill_fields(made.bind(py).as_any(), values)?;
+                Ok(made)
             }
         }
     };

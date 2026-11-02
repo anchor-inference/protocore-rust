@@ -12,7 +12,19 @@ Written by this area only (`export/OWNERS.toml`); the shared index is
   estimator from `protocore._native` (`python/protocore/_native.py`, written by hand, this area's).
 - `LoopConstants` is built on the model base of the types area without editing it: see
   [types](types.md) for what the base gives (field reads from the instance dict, host-object
-  fields, inheritance, `model_copy` without validation).
+  fields, inheritance, `model_copy` without validation). `_rs._LoopConstantsProbe`,
+  `_rs._InvariantProbe` and `_rs._GroupInvariantProbe` (in `types/model_probe.rs`) show the
+  base carrying the 262 fields of `LoopConstants`, `_Invariant.predicate` and
+  `GroupInvariant(_Invariant)`; `crates/protocore-py/tests/test_model_base.py` compares them
+  with the pin.
+- One source of declarations: what `LoopConstants` and the models of `config.py` declare to
+  Python comes from the model catalog (`model_catalog.rs`, `gen_model_meta.py`, the types
+  area's). `gen_runtime_constants.py` (deferred, a3) is to write the Rust value only.
+- Two upstream passes in this area's subset were false and are now `stub`:
+  `test_native_active_reports_which_implementation_is_selected` (an identity check on the
+  stand-in `_native.estimate_tokens`) and
+  `test_the_native_estimator_can_be_switched_off_from_the_environment` (its child Python
+  reads `NATIVE_ACTIVE`, computed from that stand-in at import).
 
 ## Files
 

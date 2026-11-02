@@ -36,6 +36,8 @@ pub(crate) struct FieldSpec {
     /// The default as the expression the field states it with; absent where the
     /// field states none and builds one per value instead.
     pub default: Option<&'static str>,
+    /// `Field(exclude=True)`: the field is never in a dump.
+    pub exclude: bool,
     /// The constraint objects the annotation carries, as expressions.
     pub metadata: &'static [&'static str],
 }
@@ -384,31 +386,6 @@ pub(crate) struct PyFieldInfo {
     fallback: OnceLock<Py<PyAny>>,
 }
 
-impl PyFieldInfo {
-    /// A field of the runtime-constants snapshot, whose declarations are
-    /// generated into the crate rather than into the model catalog.
-    pub(crate) fn stated(
-        module: &str,
-        annotation: &str,
-        description: Option<&str>,
-        default: Option<String>,
-        metadata: Vec<String>,
-        required: bool,
-    ) -> Self {
-        Self {
-            annotation: annotation.to_string(),
-            module: module.to_string(),
-            required,
-            description: description.map(str::to_string),
-            default,
-            metadata,
-            resolved: OnceLock::new(),
-            rebuilt: OnceLock::new(),
-            fallback: OnceLock::new(),
-        }
-    }
-}
-
 /// The namespace an annotation is read in: the vocabulary every contract shares,
 /// then the names the declaring module adds, then the spellings a typing
 /// expression uses whatever a module happens to bind them to.
@@ -560,6 +537,19 @@ impl PyFieldInfo {
 
 // ---- a field's declared type, and what it makes of a dumped value --------
 
+/// The fields `model` declares with `Field(exclude=True)`: never in a dump.
+pub(crate) fn excluded_fields(name: &str) -> Vec<&'static str> {
+    match model(name) {
+        Some(spec) => spec
+            .fields
+            .iter()
+            .filter(|f| f.exclude)
+            .map(|f| f.name)
+            .collect(),
+        None => Vec::new(),
+    }
+}
+
 /// What one field declares, and the module its annotation is written in.
 ///
 /// Every model of the pin is in the catalog, `LoopConstants` included, so
@@ -635,6 +625,34 @@ pub(crate) fn as_declared_field(
     else {
         return Ok(value);
     };
+    match as_annotated(py, value.bind(py), annotation, module)? {
+        Some(read) => Ok(read),
+        None => Ok(value),
+    }
+}
+
+/// One dumped value as `annotation` (written in `module`) declares it, for a
+/// caller that already holds the field's declaration.
+pub(crate) fn as_declared_value(
+    py: Python<'_>,
+    value: Py<PyAny>,
+    annotation: &str,
+    module: &str,
+) -> PyResult<Py<PyAny>> {
+    // A scalar annotation holds what JSON reads back; nothing to look up.
+    if matches!(
+        annotation,
+        "int"
+            | "float"
+            | "bool"
+            | "str"
+            | "int | None"
+            | "float | None"
+            | "bool | None"
+            | "str | None"
+    ) {
+        return Ok(value);
+    }
     match as_annotated(py, value.bind(py), annotation, module)? {
         Some(read) => Ok(read),
         None => Ok(value),
@@ -974,62 +992,5 @@ macro_rules! model_class_meta {
         $crate::model_class_fields!($pystruct, $pyname);
         $crate::model_class_schema!($pystruct, $pyname);
         $crate::model_class_text!($pystruct, $pyname);
-    };
-}
-
-/// Publish `model_copy` on a model class that keeps its content in `inner`.
-#[macro_export]
-macro_rules! model_class_copy {
-    ($pystruct:ident, $pyname:literal, $ty:ty) => {
-        #[pyo3::pymethods]
-        impl $pystruct {
-            /// A copy of this model with named fields replaced.
-            #[pyo3(signature = (*, update=None, deep=false))]
-            fn model_copy(
-                &self,
-                py: pyo3::Python<'_>,
-                update: Option<&pyo3::Bound<'_, pyo3::types::PyDict>>,
-                deep: bool,
-            ) -> pyo3::PyResult<Self> {
-                // Every field is content rather than a shared container, so a
-                // deep copy and a shallow one are the same copy.
-                let _ = deep;
-                let payload =
-                    $crate::types::model_meta::rewritten(py, $pyname, &self.inner, update)?;
-                let inner: $ty = $crate::types::pydantic::load_value(payload).map_err(|e| {
-                    $crate::types::pydantic::pydantic_validation_error(py, $pyname, &e)
-                })?;
-                Ok(Self {
-                    inner,
-                    given: self.given.with(update)?,
-                })
-            }
-        }
-    };
-}
-
-/// Publish `model_validate_json` on a model class that keeps its content in
-/// `inner`.
-#[macro_export]
-macro_rules! model_class_validate_json {
-    ($pystruct:ident, $pyname:literal, $ty:ty) => {
-        #[pyo3::pymethods]
-        impl $pystruct {
-            /// Read one of these back out of the text it was written as.
-            #[classmethod]
-            fn model_validate_json(
-                cls: &pyo3::Bound<'_, pyo3::types::PyType>,
-                text: &str,
-            ) -> pyo3::PyResult<pyo3::Py<Self>> {
-                let py = cls.py();
-                let inner: $ty = $crate::types::pydantic::load_json(text).map_err(|e| {
-                    $crate::types::pydantic::pydantic_validation_error(py, $pyname, &e)
-                })?;
-                let given = $crate::types::pydantic::GivenFields::from_value(
-                    &serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
-                );
-                pyo3::Py::new(py, Self { inner, given })
-            }
-        }
     };
 }
