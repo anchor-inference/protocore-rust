@@ -11,8 +11,9 @@ The runner writes a JSON spec and names it in ``PROTOCORE_GATE_SPEC``:
   file. An item is left out only when both match exactly, so a test of the same
   name in another file, or a name that merely contains the deselected one,
   still runs.
-* ``summary`` — where to write the outcome counts, the failing and skipped
-  node ids and the deselection entries that matched nothing.
+* ``summary`` — where to write the outcome counts, the failing, skipped,
+  xfailed and xpassed node ids, every node id left to run after deselection,
+  and the deselection entries that matched nothing.
 """
 from __future__ import annotations
 
@@ -34,6 +35,7 @@ def _spec() -> dict:
 
 _SPEC = _spec()
 _MATCHED: set[int] = set()
+_COLLECTED: list[str] = []
 
 
 def _qualified_name(item: pytest.Item) -> str:
@@ -48,6 +50,7 @@ def pytest_collection_modifyitems(
     for index, entry in enumerate(_SPEC["deselect"]):
         by_path.setdefault(entry["path"], []).append((index, entry["name"]))
     if not by_path:
+        _COLLECTED[:] = [item.nodeid for item in items]
         return
     keep: list[pytest.Item] = []
     drop: list[pytest.Item] = []
@@ -68,6 +71,7 @@ def pytest_collection_modifyitems(
     if drop:
         config.hook.pytest_deselected(items=drop)
         items[:] = keep
+    _COLLECTED[:] = [item.nodeid for item in keep]
 
 
 def pytest_terminal_summary(terminalreporter, exitstatus: int, config: pytest.Config) -> None:
@@ -96,6 +100,9 @@ def pytest_terminal_summary(terminalreporter, exitstatus: int, config: pytest.Co
         "counts": counts,
         "failed": [report.nodeid for report in stats.get("failed", [])],
         "skipped": [report.nodeid for report in stats.get("skipped", [])],
+        "xfailed": [report.nodeid for report in stats.get("xfailed", [])],
+        "xpassed": [report.nodeid for report in stats.get("xpassed", [])],
+        "collected": list(_COLLECTED),
         "errors": test_errors,
         "collection_errors": collection_errors,
         "unmatched_deselections": unmatched,

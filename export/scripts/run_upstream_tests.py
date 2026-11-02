@@ -24,8 +24,12 @@ the export: every one is listed, counted, and fails the gate unless
 test also fails the gate, because it no longer names what it claims to.
 
 A test that skips itself is a gap of the same kind unless the reference takes
-the same skip: every skip must be named, with that reason, in
-``export/allowed_skips.toml``, and any other fails the gate.
+the same skip, and so is an expected failure (``xfail``), whichever way it
+turns out: every skipped, xfailed and xpassed test must be named for that
+outcome, with the reason the reference has the same one, in
+``export/allowed_skips.toml``, and any other fails the gate. So does an entry
+there that no longer names a collected test, or that says the reference takes
+its outcome on every run when this run did not.
 
 The run answers for the pin. ``PROTOCORE_UPSTREAM_REV`` runs the same suite
 against another commit, which is how a replay step checks the commit it is
@@ -261,38 +265,83 @@ def _named_source_shape_exceptions() -> list[tuple[str, str | None, str]]:
     return out
 
 
-def _allowed_skips() -> dict[tuple[str, str], str]:
-    """The skips the reference takes too: (file, qualified name) -> reason."""
+# What each kind of entry in export/allowed_skips.toml allows: the pytest
+# outcome it names, and the values its ``when`` may take.
+_OUTCOME_TABLES = {"skips": "skipped", "xfails": "xfailed", "xpasses": "xpassed"}
+_WHEN = ("always", "sometimes")
+
+
+def _allowed_outcomes() -> dict[tuple[str, str, str], str]:
+    """The outcomes the reference takes too: (outcome, file, name) -> when.
+
+    ``skipped`` for a skip, ``xfailed`` / ``xpassed`` for a test the reference
+    marks as expected to fail, and ``when`` says whether the reference takes
+    it on every run (``always``) or only some (``sometimes``, a race).
+    """
     import tomllib
 
     if not ALLOWED_SKIPS.exists():
         return {}
     declared = tomllib.loads(ALLOWED_SKIPS.read_text(encoding="utf-8"))
-    allowed: dict[tuple[str, str], str] = {}
-    for entry in declared.get("skips", []):
-        reason = " ".join(entry.get("reason", "").split())
-        if not reason:
-            raise SystemExit(f"{ALLOWED_SKIPS}: {entry} gives no reason")
-        for name in entry.get("tests", []):
-            allowed[(entry["upstream_test"], name)] = reason
+    unknown = set(declared) - set(_OUTCOME_TABLES)
+    if unknown:
+        raise SystemExit(f"{ALLOWED_SKIPS}: unknown tables {sorted(unknown)}")
+    allowed: dict[tuple[str, str, str], str] = {}
+    for table, outcome in _OUTCOME_TABLES.items():
+        for entry in declared.get(table, []):
+            reason = " ".join(entry.get("reason", "").split())
+            if not reason:
+                raise SystemExit(f"{ALLOWED_SKIPS}: {entry} gives no reason")
+            when = entry.get("when")
+            if when not in _WHEN:
+                raise SystemExit(
+                    f"{ALLOWED_SKIPS}: {entry} needs when = one of {list(_WHEN)}"
+                )
+            for name in entry.get("tests", []):
+                allowed[(outcome, entry["upstream_test"], name)] = when
     return allowed
 
 
-def _unexpected_skips(skipped: list[str]) -> list[str]:
-    """The skipped node ids that ``export/allowed_skips.toml`` does not name."""
-    allowed = _allowed_skips()
-    unexpected: list[str] = []
-    for nodeid in skipped:
-        path, _, rest = nodeid.partition("::")
-        name = rest.split("[", 1)[0]
-        resolved = Path(path) if Path(path).is_absolute() else REPO_ROOT / path
-        try:
-            rel = resolved.resolve().relative_to(UPSTREAM_ROOT.resolve()).as_posix()
-        except ValueError:
-            rel = path
-        if (rel, name) not in allowed:
-            unexpected.append(nodeid)
-    return unexpected
+def _upstream_location(nodeid: str) -> tuple[str, str]:
+    """(file relative to the upstream root, qualified name) of a node id."""
+    path, _, rest = nodeid.partition("::")
+    name = rest.split("[", 1)[0]
+    resolved = Path(path) if Path(path).is_absolute() else REPO_ROOT / path
+    try:
+        rel = resolved.resolve().relative_to(UPSTREAM_ROOT.resolve()).as_posix()
+    except ValueError:
+        rel = path
+    return rel, name
+
+
+def _outcome_check(summary: dict) -> tuple[list[tuple[str, str]], list[str]]:
+    """Outcomes nothing allows, and allowed outcomes that no longer happen.
+
+    Every skipped, xfailed and xpassed test must be named for that outcome in
+    ``export/allowed_skips.toml``; each one that is not is returned as
+    ``(outcome, node id)``. An entry is stale when its test is no longer
+    collected at all, or when it says ``always`` and the run did not take it;
+    each stale entry is returned as a line naming it.
+    """
+    allowed = _allowed_outcomes()
+    unexpected: list[tuple[str, str]] = []
+    taken: set[tuple[str, str, str]] = set()
+    for outcome in _OUTCOME_TABLES.values():
+        for nodeid in summary.get(outcome, []):
+            key = (outcome, *_upstream_location(nodeid))
+            if key in allowed:
+                taken.add(key)
+            else:
+                unexpected.append((outcome, nodeid))
+    collected = {_upstream_location(nodeid) for nodeid in summary.get("collected", [])}
+    stale: list[str] = []
+    for key, when in sorted(allowed.items()):
+        outcome, path, name = key
+        if (path, name) not in collected:
+            stale.append(f"{outcome} {path}::{name} (no such test is collected)")
+        elif when == "always" and key not in taken:
+            stale.append(f"{outcome} {path}::{name} (always, but not taken in this run)")
+    return unexpected, stale
 
 
 def _venv_env(venv: Path) -> dict[str, str]:
@@ -498,18 +547,22 @@ def _report(
     for entry in unmatched:
         where = f"{entry['path']}::{entry['name']}" if entry["name"] else entry["path"]
         print(f"deselection matched no test ({entry['reason']}): {where}")
-    skipped = summary.get("skipped", [])
-    unexpected_skips = _unexpected_skips(skipped)
-    for nodeid in skipped:
-        verdict = "not allowed" if nodeid in unexpected_skips else "allowed"
-        print(f"skipped ({verdict} by export/allowed_skips.toml): {nodeid}")
+    unexpected_outcomes, stale_outcomes = _outcome_check(summary)
+    not_allowed = set(unexpected_outcomes)
+    for outcome in _OUTCOME_TABLES.values():
+        for nodeid in summary.get(outcome, []):
+            verdict = "not allowed" if (outcome, nodeid) in not_allowed else "allowed"
+            print(f"{outcome} ({verdict} by export/allowed_skips.toml): {nodeid}")
+    for line in stale_outcomes:
+        print(f"stale entry in export/allowed_skips.toml: {line}")
 
     gap = len(missing) + len(unimportable)
     broken = (
         counts["failed"]
         or counts["errors"]
         or unmatched
-        or unexpected_skips
+        or unexpected_outcomes
+        or stale_outcomes
         or status not in (0, 1)
     )
     ok = not broken and (allow_missing or gap == 0)
@@ -523,8 +576,15 @@ def _report(
     print(f"failed             {counts['failed']}")
     print(f"errors             {counts['errors']}")
     print(f"deselected         {counts['deselected']}  (named source-shape entries: {named})")
-    print(f"skipped            {counts['skipped']}  (not allowed: {len(unexpected_skips)})")
-    print(f"xfailed / xpassed  {counts['xfailed']} / {counts['xpassed']}")
+    def not_allowed_of(outcome: str) -> int:
+        return sum(1 for kind, _ in unexpected_outcomes if kind == outcome)
+
+    print(f"skipped            {counts['skipped']}  (not allowed: {not_allowed_of('skipped')})")
+    print(
+        f"xfailed / xpassed  {counts['xfailed']} / {counts['xpassed']}"
+        f"  (not allowed: {not_allowed_of('xfailed')} / {not_allowed_of('xpassed')})"
+    )
+    print(f"stale allowances   {len(stale_outcomes)}")
     print(f"missing tests      {len(missing)}")
     print(f"unimportable files {len(unimportable)}")
     print(f"stale exceptions   {len(unmatched)}")
