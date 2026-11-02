@@ -19,6 +19,7 @@ regex = { workspace = true }
 chrono = { workspace = true }
 uuid = { workspace = true }
 base64 = { workspace = true }
+fancy-regex = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true }

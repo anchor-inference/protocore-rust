@@ -17,8 +17,8 @@
 //! function of what it is handed, so each can be read, tested and argued about
 //! without a provider, an event loop or a run.
 
-use std::collections::HashSet;
-use std::sync::LazyLock;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use indexmap::IndexMap;
 use regex::Regex;
@@ -1220,6 +1220,38 @@ pub fn count_terminal_answer_cited_refs(args: &IndexMap<String, Value>) -> i64 {
 // which calls may run beside each other
 // ---------------------------------------------------------------------------
 
+/// How many compiled `$regex` patterns are kept before the cache starts over.
+const HOOK_PATTERN_CACHE_LIMIT: usize = 512;
+
+static HOOK_PATTERN_CACHE: LazyLock<Mutex<HashMap<String, Option<Arc<fancy_regex::Regex>>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// A hook's `$regex` on the tool name, compiled once, with the reference's
+/// semantics: `re.compile(f"^(?:{pattern})$").match(name)`.
+///
+/// `fancy_regex` accepts what Python's `re` does beyond the `regex` crate —
+/// lookaround, backreferences, atomic groups — so a pattern such as
+/// `(?!Read).*` is a pattern here too, not a compile error that would read as
+/// "cannot match". Python's `$` also matches before one trailing newline;
+/// `(?=\n?\z)` is that `$`. `None` is a pattern that does not compile, which
+/// the reference answers with "no match".
+fn hook_tool_name_pattern(pattern: &str) -> Option<Arc<fancy_regex::Regex>> {
+    let mut cache = HOOK_PATTERN_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(found) = cache.get(pattern) {
+        return found.clone();
+    }
+    if cache.len() >= HOOK_PATTERN_CACHE_LIMIT {
+        cache.clear();
+    }
+    let compiled = fancy_regex::Regex::new(&format!(r"^(?:{pattern})(?=\n?\z)"))
+        .ok()
+        .map(Arc::new);
+    cache.insert(pattern.to_string(), compiled.clone());
+    compiled
+}
+
 /// Whether these matchers could match a payload naming this tool.
 ///
 /// Mirrors the subset a host's matcher applies to the tool-name field alone,
@@ -1294,11 +1326,18 @@ pub fn hook_matchers_could_match_tool(
                     let Value::String(pattern) = expected else {
                         return false;
                     };
-                    let Ok(compiled) = Regex::new(&format!("^(?:{pattern})$")) else {
+                    // A pattern the reference cannot compile matches nothing
+                    // there, so it matches nothing here.
+                    let Some(compiled) = hook_tool_name_pattern(pattern) else {
                         return false;
                     };
-                    if !compiled.is_match(tool_name) {
-                        return false;
+                    match compiled.is_match(tool_name) {
+                        Ok(true) => {}
+                        Ok(false) => return false,
+                        // The engine gave up (backtracking limit) where the
+                        // reference would still answer: "could match" keeps
+                        // the call on the path that honours an approval.
+                        Err(_) => return true,
                     }
                 }
                 // An operator this does not know — conservatively, it could.
@@ -2219,6 +2258,30 @@ mod tests {
         assert!(!hook_matchers_could_match_tool(&matchers, "Read"));
         let wrong_type = args(vec![("tool_name", serde_json::json!({"$regex": 7}))]);
         assert!(!hook_matchers_could_match_tool(&wrong_type, "Read"));
+    }
+
+    #[test]
+    fn a_pattern_has_the_reference_regex_semantics() {
+        // Lookahead: `re` compiles it, and "Bash" is not "Read".
+        let not_read = args(vec![("tool_name", serde_json::json!({"$regex": "(?!Read).*"}))]);
+        assert!(hook_matchers_could_match_tool(&not_read, "Bash"));
+        assert!(!hook_matchers_could_match_tool(&not_read, "Read"));
+        // A backreference.
+        let doubled = args(vec![("tool_name", serde_json::json!({"$regex": "(ab)\\1"}))]);
+        assert!(hook_matchers_could_match_tool(&doubled, "abab"));
+        assert!(!hook_matchers_could_match_tool(&doubled, "abba"));
+        // Python's `$` also matches before one trailing newline.
+        let exact = args(vec![("tool_name", serde_json::json!({"$regex": "Read"}))]);
+        assert!(hook_matchers_could_match_tool(&exact, "Read\n"));
+        assert!(!hook_matchers_could_match_tool(&exact, "Read\n\n"));
+    }
+
+    #[test]
+    fn a_pattern_is_compiled_once() {
+        let pattern = "Cache(?=d)d";
+        let first = hook_tool_name_pattern(pattern).expect("compiles");
+        let second = hook_tool_name_pattern(pattern).expect("compiles");
+        assert!(Arc::ptr_eq(&first, &second));
     }
 
     #[test]
