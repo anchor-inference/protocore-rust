@@ -12,6 +12,15 @@ Written by this area only (`export/OWNERS.toml`); the shared index is
   a stand-in or are missing; until the port lands it reports RED, which says
   the run itself is honest. `export/scripts/run_upstream_tests.py` says what
   each outcome means.
+- What a pass must not have done to count as `passed` (`stub_reasons` in
+  `target/upstream-gate/comparison.json`): use a stand-in (hits less the
+  import base), reach one (`sys.monitoring`, `_gate_child.Reach`), receive one
+  as a parameter or fixture value, use a wider fixture that did, live in a
+  module whose own code used one at import, or start a Python that did; a pass
+  that started a Python with no report back is `spawned_python`. The wheel
+  venv gets `_gate_child.py` and a `.pth` for that (also: `protocore` imports
+  from the wheel only, in every interpreter there).
+- The pinned checkout is used under `flock` (`_upstream.pinned_tree`).
 - Areas add checks with `export/gate/gate.d/<area>.toml`; who owns which file is
   `export/OWNERS.toml` (`export/scripts/check_owners.py --diff <base> --area <area>`).
 

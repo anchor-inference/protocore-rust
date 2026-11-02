@@ -10,6 +10,15 @@ defaults, its validation and the declared metadata of every field.
 Do not hand-edit that output. Re-run after re-extracting the catalog. The
 Python facade re-exports the native class and carries no field list, so it is
 not written from here.
+
+This script is the a3 generator and does not run against the pin yet (the
+gate lists it as deferred). When it is brought to ``LoopConstants``, it
+writes the Rust value only - the struct, its defaults and its checks. What
+the class declares to Python (annotations, descriptions, defaults as text,
+constraints, ``exclude``) has one source, the model catalog that
+``gen_model_meta.py`` reads off the pin (``model_catalog.rs``); the model
+base answers ``model_fields`` and ``model_json_schema`` from there, and no
+second list of field declarations is generated into the crate.
 """
 from __future__ import annotations
 

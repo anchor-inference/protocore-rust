@@ -14,7 +14,6 @@ from __future__ import annotations
 import copy
 import importlib.util
 import os
-import pickle
 import sys
 from pathlib import Path
 
@@ -100,7 +99,7 @@ def pair(ref):
 def test_the_class_is_the_extensions() -> None:
     import protocore._rs as rs
 
-    assert ToolRoleMap is rs.ToolRoleMap
+    assert ToolRoleMap is rs.contracts.tool_roles.ToolRoleMap
     assert ToolRoleMap.__module__ == "protocore.contracts.tool_roles"
 
 
@@ -195,11 +194,13 @@ def test_narrow_tool_capabilities(pair, ref) -> None:
     )
 
 
-def test_copy_and_pickle_keep_the_map(pair) -> None:
-    native, _ = pair
+def test_a_shallow_copy_keeps_the_map(pair) -> None:
+    # Only the shallow copy: the reference's map holds mappingproxy objects,
+    # so deepcopy and pickle raise TypeError there, and nothing may rest on
+    # either working here.
+    native, reference = pair
     assert copy.copy(native) == native
-    assert copy.deepcopy(native) == native
-    assert pickle.loads(pickle.dumps(native)) == native
+    assert copy.copy(reference) == reference
 
 
 def test_repr_reads_like_the_reference(pair, ref) -> None:

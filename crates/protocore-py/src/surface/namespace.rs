@@ -35,7 +35,10 @@ pub(crate) fn module<'py>(
             "{qualname} is not a module of the package"
         )));
     };
-    let modules = py.import("sys")?.getattr("modules")?.cast_into::<PyDict>()?;
+    let modules = py
+        .import("sys")?
+        .getattr("modules")?
+        .cast_into::<PyDict>()?;
     let mut parent = rs.clone();
     let mut dotted = EXTENSION.to_string();
     for part in path.split('.') {
