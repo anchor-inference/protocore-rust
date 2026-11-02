@@ -323,9 +323,17 @@ several are reachable from a test.
   where the reference imports the loop first. Unobservable.
 - `InMemoryEventStream.subscribe` replays the backlog and ends, where the
   reference then waits for the next write.
-- A pattern anchored with `$` matches at the end of the text here, where the
-  reference also matches just before a trailing newline. Reachable only through
-  a hook matcher whose `$regex` is tested against a tool name ending in one.
+- A hook matcher's `$regex` is read by a reader that follows the parser of
+  Python 3.12's `re` (`crates/protocore/src/runtime/python_re.rs`): it refuses
+  what `re.compile` refuses, so such a pattern matches nothing on both, and it
+  rewrites what `re` accepts so the engine here matches the same names. What
+  is left: `\N{…}` reads names from Unicode tables that may know characters
+  newer than Python's Unicode 15.0, and accepts a loosely spelled name alias;
+  case-insensitive matching under the flag `a` cannot be said the same way
+  here and answers "could match"; a repeat count past `re`'s limit, which `re`
+  answers with `OverflowError` rather than `re.error`, is refused; and a
+  backreference under `i` folds case the engine's way. Reachable only through
+  a pattern that uses one of those against a tool name it affects.
 - A `str` holding an unpaired surrogate is refused at construction, where the
   reference stores it and hands it back unchanged:
   `Message(role=..., metadata={"text": "bad\ud800"})` raises
@@ -421,6 +429,16 @@ several are reachable from a test.
   shape is refused here and accepted there. It is visible on a copy whose update
   restates a model-valued field as its own dump: pydantic keeps the mapping, and
   a later `model_dump(exclude_defaults=True)` cannot then reach into it.
+- `RuntimeConstants.model_copy(update=…)` validates the copy as a whole:
+  a value outside a field's bounds, an update that breaks one of the
+  relationships between fields, and a key the snapshot does not declare are
+  refused with a `ValidationError`, where pydantic writes the update into the
+  copy unchecked. The native runtime reads a snapshot on the assumption that
+  it has been validated, and a snapshot that has not been is where a
+  difference the reference would raise as an ordinary exception could reach
+  Rust as something worse; refusing it at the copy keeps that out. Reachable
+  from a host that deliberately builds an invalid snapshot, not from one that
+  copies a valid snapshot into another valid one.
 - `model_copy(deep=True)` on a model with a free-form mapping field succeeds
   here and raises `TypeError: cannot pickle 'mappingproxy' object` on the
   reference, which deep-copies the mapping it froze. Reachable on
