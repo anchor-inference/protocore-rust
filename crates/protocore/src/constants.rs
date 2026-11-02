@@ -3,6 +3,10 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Memory-safety caps and protocol-level constants — not runtime-tunable.
+//!
+//! Behind the pin: this is still the translation of protocore/constants.py at
+//! 2.0.0a3 (`c326b1a`), and its tests check that version. The leaves area
+//! brings it up to `export/UPSTREAM` (see `legacy-a3/INVENTORY.md`).
 
 /// Single tool-call argument payload cap (bytes).
 pub const MAX_TOOL_CALL_ARGUMENT_BYTES: usize = 128 * 1024;

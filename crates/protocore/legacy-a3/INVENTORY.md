@@ -9,7 +9,20 @@ deletes it here. When the port is complete only the rows marked *a3-only* remain
 Left in `src/` because an a26 module of the same name exists and everything they
 use stayed too: `constants.rs`, `json_utils.rs`, `events.rs`,
 `runtime/chain_parser.rs`, `runtime/loop_state.rs`, `safety/mod.rs`,
-`safety/shell.rs` of `crates/protocore`.
+`safety/shell.rs` of `crates/protocore`. Their content is still the a3
+translation, and so are the `cargo test` cases they carry:
+
+| In `src/` | Upstream c326b1a..5e0f073 | State | Owner |
+|---|---|---|---|
+| src/constants.rs | `constants.py` +38/−3 | behind the pin | leaves |
+| src/events.rs | `events.py` +19/−7 | behind the pin | leaves |
+| src/runtime/loop_state.rs | `runtime/loop_state.py` +39 | behind the pin | leaves |
+| src/json_utils.rs | `json_utils.py` +622/−42 | behind the pin | rc |
+| src/runtime/chain_parser.rs | unchanged | current | leaves |
+| src/safety/mod.rs, src/safety/shell.rs | unchanged | current | hooks |
+
+A test of a file behind the pin checks the a3 behaviour, not the pin's; the
+owner brings the file up to the pin and its tests with it.
 
 Owner is the area that ports the file (the same names as the gate fragments in
 `export/gate/subsets.d/` and the binding modules in `crates/protocore-py/src/bind/`).

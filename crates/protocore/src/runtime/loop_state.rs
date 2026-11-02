@@ -9,6 +9,10 @@
 //!
 //! Legal transitions live in one table and [`assert_transition`] is the only
 //! way through it.
+//!
+//! Behind the pin: this is still the translation of protocore/runtime/loop_state.py at
+//! 2.0.0a3 (`c326b1a`), and its tests check that version. The leaves area
+//! brings it up to `export/UPSTREAM` (see `legacy-a3/INVENTORY.md`).
 
 use serde::{Deserialize, Serialize};
 

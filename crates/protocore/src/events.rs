@@ -13,6 +13,10 @@
 //! is hosting the loop, and awaiting one is that host's business. What lives
 //! here is the taxonomy and the table — which handlers are registered for
 //! which name, in the order they were registered.
+//!
+//! Behind the pin: this is still the translation of protocore/events.py at
+//! 2.0.0a3 (`c326b1a`), and its tests check that version. The leaves area
+//! brings it up to `export/UPSTREAM` (see `legacy-a3/INVENTORY.md`).
 
 use std::collections::HashMap;
 

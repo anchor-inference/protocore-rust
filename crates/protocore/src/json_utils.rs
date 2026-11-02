@@ -3,6 +3,10 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Defensive JSON parsing and streaming utilities.
+//!
+//! Behind the pin: this is still the translation of protocore/json_utils.py at
+//! 2.0.0a3 (`c326b1a`), and its tests check that version. The rc area
+//! brings it up to `export/UPSTREAM` (see `legacy-a3/INVENTORY.md`).
 
 use std::sync::LazyLock;
 
