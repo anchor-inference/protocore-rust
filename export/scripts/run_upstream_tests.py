@@ -67,7 +67,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 from _subsets import load as load_subsets  # noqa: E402
-from _upstream import pin, pinned_tree, tree_commit, tree_differences  # noqa: E402
+from _upstream import pin, pinned_tree, require_held, tree_commit, tree_differences  # noqa: E402
 
 GATE_DIR = REPO_ROOT / "target" / "upstream-gate"
 ENV_FILE = REPO_ROOT / "export" / "gate" / "reference_env.toml"
@@ -371,6 +371,9 @@ def main() -> int:
     os.environ.pop("PYTHONPYCACHEPREFIX", None)
 
     root = pinned_tree()
+    # Another run that shares the checkout cannot check it out again under
+    # this one: the shared lock is held until this process ends.
+    require_held(root)
     sha = tree_commit(root) if not os.environ.get("PROTOCORE_UPSTREAM_REV") else root.name
     at_pin = sha == pin()
     tests = [t for t in args.tests]

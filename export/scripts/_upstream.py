@@ -15,6 +15,14 @@ for one run; a path that is not a git checkout is refused with both names.
 ``PROTOCORE_PINNED_DIR`` puts it elsewhere, so several worktrees can share
 one checkout of the pin (it is only read, and checked before every use).
 
+A shared checkout is guarded by ``flock``: :func:`pinned_tree` holds a shared
+lock on ``<dir>/<sha>.lock`` from the moment it hands the tree out until the
+process ends, and checks the tree out again only under an exclusive lock on
+the same file, which waits for every reader to finish; ``git worktree``
+commands run under an exclusive lock on ``<dir>/.worktrees.lock``. A run of
+the suite refuses to start on a tree it does not hold
+(:func:`require_held`).
+
 Nothing reads the checkout's working tree. Whatever the checkout has checked
 out, :func:`pinned_tree` makes ``export/pinned/<sha>/`` (ignored by git) a git
 worktree of the upstream repository, detached at the pinned commit, and the
@@ -35,6 +43,7 @@ this module runs without writing bytecode.
 """
 from __future__ import annotations
 
+import fcntl
 import os
 import shutil
 import subprocess
@@ -193,16 +202,47 @@ def tree_differences(dest: Path, sha: str) -> list[str]:
     return found
 
 
+# Trees this process holds a shared lock on, with the descriptor that holds it.
+_HELD: dict[Path, int] = {}
+
+
+def _flock(fd: int, how: int, what: Path) -> None:
+    """Take ``how`` on ``fd``, saying so when another process makes it wait."""
+    try:
+        fcntl.flock(fd, how | fcntl.LOCK_NB)
+        return
+    except BlockingIOError:
+        kind = "exclusive" if how == fcntl.LOCK_EX else "shared"
+        print(f"waiting for {kind} lock on {what} (another run holds it)", file=sys.stderr)
+    except OSError as exc:
+        raise SystemExit(f"cannot lock {what}: {exc}; the pinned checkout is not used unlocked") from exc
+    try:
+        fcntl.flock(fd, how)
+    except OSError as exc:
+        raise SystemExit(f"cannot lock {what}: {exc}; the pinned checkout is not used unlocked") from exc
+
+
 def _checkout(sha: str, dest: Path) -> None:
-    """``dest`` becomes a detached worktree of the upstream repository at ``sha``."""
+    """``dest`` becomes a detached worktree of the upstream repository at ``sha``.
+
+    The caller holds the exclusive lock of ``dest``; the ``git worktree``
+    commands also take the directory's lock, so two trees of one directory are
+    never added or pruned at once.
+    """
     PINNED_DIR.mkdir(parents=True, exist_ok=True)
-    if dest.exists():
-        if (dest / ".git").is_file():
-            _git("worktree", "remove", "--force", str(dest))
-        else:
-            shutil.rmtree(dest)
-    _git("worktree", "prune")
-    _git("worktree", "add", "--detach", "--force", str(dest), sha)
+    guard = PINNED_DIR / ".worktrees.lock"
+    fd = os.open(guard, os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        _flock(fd, fcntl.LOCK_EX, guard)
+        if dest.exists():
+            if (dest / ".git").is_file():
+                _git("worktree", "remove", "--force", str(dest))
+            else:
+                shutil.rmtree(dest)
+        _git("worktree", "prune")
+        _git("worktree", "add", "--detach", "--force", str(dest), sha)
+    finally:
+        os.close(fd)
     print(f"upstream tree {sha[:12]} checked out at {dest}", file=sys.stderr)
 
 
@@ -210,29 +250,57 @@ def pinned_tree(rev: str | None = None) -> Path:
     """A git checkout of the upstream tree at ``rev`` (default: the pin).
 
     An existing checkout is reused only when it is exactly the commit's tree;
-    otherwise what differs is printed and the tree is checked out again.
+    otherwise what differs is printed and the tree is checked out again. The
+    tree is handed out under a shared lock this process keeps until it ends
+    (see the module docstring); checking out again takes the lock exclusively
+    and so waits for every other process that holds the tree.
     """
     sha = resolve_rev(rev)
     dest = PINNED_DIR / sha
-    if dest.exists():
-        differences = tree_differences(dest, sha)
-        if not differences:
-            return dest
-        print(
-            f"the checkout of {sha[:12]} differs from the commit "
-            f"({len(differences)} entries); checking it out again:",
-            file=sys.stderr,
-        )
-        for line in differences[:20]:
-            print(f"  {line}", file=sys.stderr)
-    _checkout(sha, dest)
+    lock = PINNED_DIR / f"{sha}.lock"
+    if dest in _HELD:
+        fd = _HELD.pop(dest)
+    else:
+        PINNED_DIR.mkdir(parents=True, exist_ok=True)
+        fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o644)
+    _flock(fd, fcntl.LOCK_SH, lock)
+    if dest.exists() and not tree_differences(dest, sha):
+        _HELD[dest] = fd
+        return dest
+    _flock(fd, fcntl.LOCK_EX, lock)
+    # Another process may have checked it out while this one waited.
+    differences = tree_differences(dest, sha) if dest.exists() else ["absent"]
+    if differences:
+        if dest.exists():
+            print(
+                f"the checkout of {sha[:12]} differs from the commit "
+                f"({len(differences)} entries); checking it out again:",
+                file=sys.stderr,
+            )
+            for line in differences[:20]:
+                print(f"  {line}", file=sys.stderr)
+        _checkout(sha, dest)
+    _flock(fd, fcntl.LOCK_SH, lock)
     differences = tree_differences(dest, sha)
     if differences:
         raise SystemExit(
             f"a fresh checkout of {sha[:12]} does not match the commit: "
             + "; ".join(differences[:5])
         )
+    _HELD[dest] = fd
     return dest
+
+
+def require_held(tree: Path) -> None:
+    """Refuse to go on with ``tree`` unless this process holds its shared lock."""
+    fd = _HELD.get(tree)
+    if fd is None:
+        raise SystemExit(f"{tree} is not held by this process (pinned_tree() takes its lock); not running on it")
+    try:
+        # A shared lock this descriptor holds can be taken again at once.
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except OSError as exc:
+        raise SystemExit(f"the lock on {tree} is not held: {exc}") from exc
 
 
 def tree_commit(tree: Path) -> str:
