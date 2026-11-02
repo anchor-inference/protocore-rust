@@ -8,30 +8,29 @@ and ``path=`` is the upstream checkout, relative to the repository root. The
 environment variable ``PROTOCORE_UPSTREAM`` overrides the path for one run.
 
 Nothing reads the checkout's working tree. Whatever the checkout has checked
-out, :func:`pinned_tree` exports the pinned commit with ``git archive`` into
-``export/pinned/<sha>/`` (ignored by git) and the scripts read that copy, so a
-generator's ``--check`` and the test gate answer for the pin and nothing else.
-The copy is not trusted for having been made: every time it is handed out its
-files are hashed and compared with the commit's tree, and a copy that differs
-(an edited, added or removed file) is named and exported again.
-``PROTOCORE_UPSTREAM_REV`` names another revision for one run, which is how a
-replay step checks the commit it is about to absorb.
+out, :func:`pinned_tree` makes ``export/pinned/<sha>/`` (ignored by git) a git
+worktree of the upstream repository, detached at the pinned commit, and the
+scripts read that tree, so a generator's ``--check`` and the test gate answer
+for the pin and nothing else. It is a checkout and not an archive because two
+upstream tests read ``git ls-files``. The tree is not trusted for having been
+made: every time it is handed out it is checked to be at the commit with no
+tracked file modified, no untracked file, and no ignored file besides the ones
+the gate itself puts there (:data:`ALLOWED_IGNORED`); a tree that differs is
+named and checked out again. ``PROTOCORE_UPSTREAM_REV`` names another revision
+for one run, which is how a replay step checks the commit it is about to absorb.
 
 Git is asked with ``GIT_NO_REPLACE_OBJECTS=1``, so a ``git replace`` in the
-checkout cannot stand another tree in for the pinned one. Nothing in the
-export is exempt from the comparison — a ``__pycache__`` there is an added
-file, since a stale ``.pyc`` is loaded in place of its source — and so that
-reading the export does not write one, every script that imports this module
-runs without writing bytecode.
+checkout cannot stand another tree in for the pinned one. A ``__pycache__`` in
+the tree is a difference — a stale ``.pyc`` is loaded in place of its source —
+and so that reading the tree does not write one, every script that imports
+this module runs without writing bytecode.
 """
 from __future__ import annotations
 
-import hashlib
 import os
 import shutil
 import subprocess
 import sys
-import tarfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -39,7 +38,6 @@ UPSTREAM_FILE = REPO_ROOT / "export" / "UPSTREAM"
 UPSTREAM_ENV = "PROTOCORE_UPSTREAM"
 REV_ENV = "PROTOCORE_UPSTREAM_REV"
 PINNED_DIR = REPO_ROOT / "export" / "pinned"
-MARKER = ".pinned-commit"
 
 # Importing the exported sources must not leave bytecode beside them: the
 # export is compared file by file with the commit, and a .pyc is not in it.
@@ -108,109 +106,89 @@ def resolve_rev(rev: str | None = None) -> str:
     return _git("rev-parse", "--verify", "--quiet", f"{wanted}^{{commit}}")
 
 
-def _tree_listing(sha: str) -> dict[str, tuple[str, str]]:
-    """Every path ``git archive`` writes for ``sha``: its mode and blob id."""
-    out = _git("ls-tree", "-r", "-z", "--full-tree", sha)
-    listing: dict[str, tuple[str, str]] = {}
-    for record in out.split("\0"):
-        if not record:
-            continue
-        meta, _, path = record.partition("\t")
-        mode, kind, blob = meta.split()
-        if kind == "blob":
-            listing[path] = (mode, blob)
-    return listing
+# Ignored files the gate itself puts into the pinned tree: the reference
+# environment is synced from a lock the upstream repository does not track.
+ALLOWED_IGNORED = frozenset({"uv.lock"})
 
 
-def _blob_id(data: bytes) -> str:
-    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+def _tree_git(tree: Path, *args: str) -> str:
+    return subprocess.check_output(
+        ["git", "-C", str(tree), *args], text=True, stderr=subprocess.PIPE, env=_git_env()
+    )
 
 
 def tree_differences(dest: Path, sha: str) -> list[str]:
-    """How the files under ``dest`` differ from the tree of ``sha``.
+    """How the checkout at ``dest`` differs from the tree of ``sha``.
 
-    Each file is hashed the way git hashes a blob and compared with the blob
-    the commit names for that path; a symlink is compared by its target. A
-    file the commit does not have is a difference, except the marker — a
-    ``__pycache__`` or ``.pytest_cache`` included. Empty means ``dest`` is
+    A difference is a HEAD other than ``sha``, a modified, deleted or
+    untracked file, or an ignored file outside :data:`ALLOWED_IGNORED` (a
+    ``__pycache__`` or ``.pytest_cache`` included). Empty means ``dest`` is
     that tree.
     """
-    expected = _tree_listing(sha)
+    if not (dest / ".git").exists():
+        return [f"{dest} is not a git checkout"]
+    try:
+        head = _tree_git(dest, "rev-parse", "HEAD").strip()
+        status = _tree_git(
+            dest, "status", "--porcelain=v1", "-z", "--ignored=matching", "--untracked-files=all"
+        )
+    except (OSError, subprocess.CalledProcessError) as exc:
+        return [f"git cannot read {dest}: {exc}"]
     found: list[str] = []
-    seen: set[str] = set()
-    for root, dirs, files in os.walk(dest):
-        root_path = Path(root)
-        names = list(files)
-        for name in list(dirs):
-            if (root_path / name).is_symlink():
-                names.append(name)
-        for name in names:
-            path = root_path / name
-            rel = path.relative_to(dest).as_posix()
-            if rel == MARKER:
+    if head != sha:
+        found.append(f"HEAD is {head[:12]}, not {sha[:12]}")
+    for record in status.split("\0"):
+        if not record:
+            continue
+        code, path = record[:2], record[3:]
+        if code == "!!":
+            if path.rstrip("/") in ALLOWED_IGNORED:
                 continue
-            seen.add(rel)
-            wanted = expected.get(rel)
-            if wanted is None:
-                found.append(f"added {rel}")
-                continue
-            mode, blob = wanted
-            if mode == "120000":
-                data = os.readlink(path).encode() if path.is_symlink() else None
-            else:
-                data = None if path.is_symlink() else path.read_bytes()
-            if data is None or _blob_id(data) != blob:
-                found.append(f"modified {rel}")
-    found.extend(f"removed {rel}" for rel in sorted(set(expected) - seen))
+            found.append(f"ignored {path}")
+        elif code == "??":
+            found.append(f"added {path}")
+        else:
+            found.append(f"modified {path} ({code.strip()})")
     return found
 
 
-def _export(sha: str, dest: Path) -> None:
-    partial = PINNED_DIR / f".{sha}.partial"
-    shutil.rmtree(partial, ignore_errors=True)
-    partial.mkdir(parents=True)
-    proc = subprocess.Popen(
-        ["git", "-C", str(upstream_checkout()), "archive", "--format=tar", sha],
-        stdout=subprocess.PIPE,
-        env=_git_env(),
-    )
-    assert proc.stdout is not None
-    with tarfile.open(fileobj=proc.stdout, mode="r|") as archive:
-        archive.extractall(partial, filter="data")
-    if proc.wait() != 0:
-        shutil.rmtree(partial, ignore_errors=True)
-        raise SystemExit(f"git archive {sha} failed in {upstream_checkout()}")
-    (partial / MARKER).write_text(sha + "\n", encoding="utf-8")
-    shutil.rmtree(dest, ignore_errors=True)
-    partial.rename(dest)
-    print(f"upstream tree {sha[:12]} exported to {dest}", file=sys.stderr)
+def _checkout(sha: str, dest: Path) -> None:
+    """``dest`` becomes a detached worktree of the upstream repository at ``sha``."""
+    PINNED_DIR.mkdir(parents=True, exist_ok=True)
+    if dest.exists():
+        if (dest / ".git").is_file():
+            _git("worktree", "remove", "--force", str(dest))
+        else:
+            shutil.rmtree(dest)
+    _git("worktree", "prune")
+    _git("worktree", "add", "--detach", "--force", str(dest), sha)
+    print(f"upstream tree {sha[:12]} checked out at {dest}", file=sys.stderr)
 
 
 def pinned_tree(rev: str | None = None) -> Path:
-    """A read-only export of the upstream tree at ``rev`` (default: the pin).
+    """A git checkout of the upstream tree at ``rev`` (default: the pin).
 
-    An existing export is reused only when its files are the commit's tree;
-    otherwise what differs is printed and the tree is exported again.
+    An existing checkout is reused only when it is exactly the commit's tree;
+    otherwise what differs is printed and the tree is checked out again.
     """
     sha = resolve_rev(rev)
     dest = PINNED_DIR / sha
-    marker = dest / MARKER
-    if marker.is_file() and marker.read_text(encoding="utf-8").strip() == sha:
+    if dest.exists():
         differences = tree_differences(dest, sha)
         if not differences:
             return dest
         print(
-            f"the export of {sha[:12]} differs from the commit "
-            f"({len(differences)} files); exporting it again:",
+            f"the checkout of {sha[:12]} differs from the commit "
+            f"({len(differences)} entries); checking it out again:",
             file=sys.stderr,
         )
         for line in differences[:20]:
             print(f"  {line}", file=sys.stderr)
-    _export(sha, dest)
+    _checkout(sha, dest)
     differences = tree_differences(dest, sha)
     if differences:
         raise SystemExit(
-            f"a fresh export of {sha[:12]} does not match the commit's tree: "
+            f"a fresh checkout of {sha[:12]} does not match the commit: "
             + "; ".join(differences[:5])
         )
     return dest
@@ -219,33 +197,12 @@ def pinned_tree(rev: str | None = None) -> Path:
 def tree_commit(tree: Path) -> str:
     """The commit a tree passed to a script stands for, refusing a moving one.
 
-    An export made by :func:`pinned_tree` carries its sha. Any other directory
-    has to be a git checkout whose HEAD is the pin and whose tracked files are
-    unmodified; otherwise what a script reads from it is not the pin.
+    The tree has to be a git checkout whose HEAD is the pin and that differs
+    from the commit in nothing (see :func:`tree_differences`); otherwise what
+    a script reads from it is not the pin.
     """
-    marker = tree / MARKER
-    if marker.is_file():
-        sha = marker.read_text(encoding="utf-8").strip()
-        differences = tree_differences(tree, sha)
-        if differences:
-            raise SystemExit(
-                f"{tree} is not the tree of {sha[:12]}: " + "; ".join(differences[:5])
-            )
-        return sha
-    try:
-        head = subprocess.check_output(
-            ["git", "-C", str(tree), "rev-parse", "HEAD"], text=True, env=_git_env()
-        ).strip()
-        dirty = subprocess.check_output(
-            ["git", "-C", str(tree), "status", "--porcelain", "--untracked-files=no"],
-            text=True,
-            env=_git_env(),
-        ).strip()
-    except (OSError, subprocess.CalledProcessError) as exc:
-        raise SystemExit(f"{tree} is neither a pinned export nor a git checkout") from exc
     expected = resolve_rev()
-    if head != expected:
-        raise SystemExit(f"{tree} is at {head[:12]}, not at the pin {expected[:12]}")
-    if dirty:
-        raise SystemExit(f"{tree} has modified tracked files; it is not the pin")
-    return head
+    differences = tree_differences(tree, expected)
+    if differences:
+        raise SystemExit(f"{tree} is not the tree of the pin {expected[:12]}: " + "; ".join(differences[:5]))
+    return expected

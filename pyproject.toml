@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "protocore-rust"
-version = "2.0.0a3"
+version = "2.0.0a26"
 description = "Rust translation of the protocore core (github.com/anchor-inference/protocore) with a PyO3 drop-in for import protocore"
 readme = "README.en.md"
 requires-python = ">=3.12"

@@ -2,8 +2,8 @@
 # this tree is translating.
 # Bump only after the corresponding upstream commits have been replayed
 # (see docs/export.md and export/scripts/upstream_status.py).
-commit=c326b1a7ad6eab880a37e98d4d48a8ba9fba52d4
-short=c326b1a
-date=2026-08-21
+commit=5e0f07377fd0f2868db300d162e7be5cbe1a7e47
+short=5e0f073
+date=2026-10-22
 path=../protocore
-package_version=2.0.0a3
+package_version=2.0.0a26
