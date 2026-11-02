@@ -1234,7 +1234,8 @@ static HOOK_PATTERN_CACHE: LazyLock<Mutex<HashMap<String, Option<Arc<fancy_regex
 /// `(?!Read).*` is a pattern here too, not a compile error that would read as
 /// "cannot match". Python's `$` also matches before one trailing newline;
 /// `(?=\n?\z)` is that `$`. `None` is a pattern that does not compile, which
-/// the reference answers with "no match".
+/// the reference answers with "no match" — including the patterns `re`
+/// refuses and `fancy_regex` would take (see [`python_pattern_for_fancy`]).
 fn hook_tool_name_pattern(pattern: &str) -> Option<Arc<fancy_regex::Regex>> {
     let mut cache = HOOK_PATTERN_CACHE
         .lock()
@@ -1245,11 +1246,90 @@ fn hook_tool_name_pattern(pattern: &str) -> Option<Arc<fancy_regex::Regex>> {
     if cache.len() >= HOOK_PATTERN_CACHE_LIMIT {
         cache.clear();
     }
-    let compiled = fancy_regex::Regex::new(&format!(r"^(?:{pattern})(?=\n?\z)"))
-        .ok()
-        .map(Arc::new);
+    let compiled = python_pattern_for_fancy(pattern).and_then(|translated| {
+        fancy_regex::Regex::new(&format!(r"^(?:{translated})(?=\n?\z)"))
+            .ok()
+            .map(Arc::new)
+    });
     cache.insert(pattern.to_string(), compiled.clone());
     compiled
+}
+
+/// A pattern written for Python's `re`, rewritten for `fancy_regex`, or `None`
+/// where `re` refuses it once wrapped as `^(?:pattern)$`.
+///
+/// Refused, where `fancy_regex` would compile them: a global inline flag group
+/// such as `(?i)` — after the wrapper it is no longer at the start of the
+/// expression — and an escape `re` does not know, such as `\p{L}`, `\h` or
+/// `\K`. Rewritten, where the two read the same text differently: `\Z` is the
+/// very end of the text in `re` (`\z` here), and inside a character class `[`,
+/// `&` and `~` are plain characters in `re` but start a nested class, a POSIX
+/// class or a set operation here, so they are escaped. Everything else is left
+/// to the compiler.
+fn python_pattern_for_fancy(pattern: &str) -> Option<String> {
+    const KNOWN_ESCAPES: &str = "abBdDfnNrsStuUvwWxZA";
+    const KNOWN_CLASS_ESCAPES: &str = "abdDfnNrsStuUvwWx";
+    const GLOBAL_FLAGS: &str = "aiLmsux";
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut out = String::with_capacity(pattern.len() + 8);
+    let mut in_class = false;
+    let mut index = 0;
+    while index < chars.len() {
+        let ch = chars[index];
+        if ch == '\\' {
+            let Some(&next) = chars.get(index + 1) else {
+                // A trailing backslash: let the compiler refuse it.
+                out.push(ch);
+                index += 1;
+                continue;
+            };
+            let known = if in_class { KNOWN_CLASS_ESCAPES } else { KNOWN_ESCAPES };
+            if next.is_ascii_alphabetic() && !known.contains(next) {
+                return None;
+            }
+            out.push('\\');
+            out.push(if next == 'Z' { 'z' } else { next });
+            index += 2;
+            continue;
+        }
+        if in_class {
+            match ch {
+                ']' => in_class = false,
+                '[' | '&' | '~' => out.push('\\'),
+                _ => {}
+            }
+            out.push(ch);
+            index += 1;
+            continue;
+        }
+        if ch == '[' {
+            in_class = true;
+            out.push(ch);
+            index += 1;
+            // A `]` right after `[` or `[^` is a member, not the end.
+            if chars.get(index) == Some(&'^') {
+                out.push('^');
+                index += 1;
+            }
+            if chars.get(index) == Some(&']') {
+                out.push_str("\\]");
+                index += 1;
+            }
+            continue;
+        }
+        if ch == '(' && chars.get(index + 1) == Some(&'?') {
+            let flags = chars[index + 2..]
+                .iter()
+                .take_while(|c| GLOBAL_FLAGS.contains(**c))
+                .count();
+            if flags > 0 && chars.get(index + 2 + flags) == Some(&')') {
+                return None;
+            }
+        }
+        out.push(ch);
+        index += 1;
+    }
+    Some(out)
 }
 
 /// Whether these matchers could match a payload naming this tool.
@@ -2270,6 +2350,22 @@ mod tests {
         let doubled = args(vec![("tool_name", serde_json::json!({"$regex": "(ab)\\1"}))]);
         assert!(hook_matchers_could_match_tool(&doubled, "abab"));
         assert!(!hook_matchers_could_match_tool(&doubled, "abba"));
+        // `re` refuses a global flag that is not at the start and an escape it
+        // does not know; so does this, where `fancy_regex` would not.
+        for refused in ["(?i)read", "\\p{L}+", "[\\p]", "\\h", "\\Ka"] {
+            let matchers = args(vec![("tool_name", serde_json::json!({"$regex": refused}))]);
+            assert!(!hook_matchers_could_match_tool(&matchers, "Read"), "{refused}");
+        }
+        let scoped = args(vec![("tool_name", serde_json::json!({"$regex": "(?i:read)"}))]);
+        assert!(hook_matchers_could_match_tool(&scoped, "READ"));
+        // Where the two read the same text differently, `re` is followed: `\Z`
+        // is the very end, and `[` inside a class is a plain character.
+        let strict_end = args(vec![("tool_name", serde_json::json!({"$regex": "Read\\Z"}))]);
+        assert!(hook_matchers_could_match_tool(&strict_end, "Read"));
+        assert!(!hook_matchers_could_match_tool(&strict_end, "Read\n"));
+        let nested = args(vec![("tool_name", serde_json::json!({"$regex": "[[:alpha:]]+"}))]);
+        assert!(!hook_matchers_could_match_tool(&nested, "Read"));
+        assert!(hook_matchers_could_match_tool(&nested, "a]]"));
         // Python's `$` also matches before one trailing newline.
         let exact = args(vec![("tool_name", serde_json::json!({"$regex": "Read"}))]);
         assert!(hook_matchers_could_match_tool(&exact, "Read\n"));
