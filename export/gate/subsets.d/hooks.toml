@@ -1,0 +1,12 @@
+# Upstream test files at the pin whose results answer for the hooks area.
+# Every test file of the pin is in exactly one fragment of this directory;
+# the gate merges them and fails on a file listed twice or not at all.
+# The comment after a file says whether it drives a QueryEngine (engine)
+# or not (free).
+
+area = "hooks"
+files = [
+    "tests/unit/test_hook_manager.py",  # free
+    "tests/unit/test_ingress.py",  # free
+    "tests/unit/test_shell_safety.py",  # free
+]

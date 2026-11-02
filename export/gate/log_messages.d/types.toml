@@ -1,0 +1,12 @@
+# Log records of the types area the upstream tests assert on (logger, level,
+# message), which the native code must emit through the log bridge as the
+# reference does. One entry per record:
+#
+#   [[messages]]
+#   logger = "protocore.runtime..."
+#   level = "WARNING"
+#   message = "the text, or its format string"
+#   tests = ["tests/...::test_name"]
+
+area = "types"
+messages = []

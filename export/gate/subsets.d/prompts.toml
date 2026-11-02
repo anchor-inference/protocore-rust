@@ -1,0 +1,16 @@
+# Upstream test files at the pin whose results answer for the prompts area.
+# Every test file of the pin is in exactly one fragment of this directory;
+# the gate merges them and fails on a file listed twice or not at all.
+# The comment after a file says whether it drives a QueryEngine (engine)
+# or not (free).
+
+area = "prompts"
+files = [
+    "tests/unit/prompts/test_jinja_provider.py",  # free
+    "tests/unit/prompts/test_leader_system_additive.py",  # free
+    "tests/unit/prompts/test_leader_system_answer_boundary.py",  # free
+    "tests/unit/prompts/test_leader_system_workspace_visibility.py",  # free
+    "tests/unit/prompts/test_loop_prompt_texts.py",  # free
+    "tests/unit/prompts/test_mcp_sets_block.py",  # free
+    "tests/unit/runtime/test_leader_system_prompt.py",  # free
+]

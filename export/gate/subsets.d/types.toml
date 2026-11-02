@@ -1,0 +1,41 @@
+# Upstream test files at the pin whose results answer for the types area.
+# Every test file of the pin is in exactly one fragment of this directory;
+# the gate merges them and fails on a file listed twice or not at all.
+# The comment after a file says whether it drives a QueryEngine (engine)
+# or not (free).
+
+area = "types"
+files = [
+    "tests/test_constructible.py",  # free
+    "tests/unit/contracts/test_attempt_ledger.py",  # free
+    "tests/unit/contracts/test_event_durability.py",  # free
+    "tests/unit/contracts/test_evidence_retained_symbols.py",  # free
+    "tests/unit/contracts/test_memory_contract.py",  # free
+    "tests/unit/contracts/test_memory_provenance.py",  # free
+    "tests/unit/contracts/test_provider_failure_contract.py",  # free
+    "tests/unit/contracts/test_resilience_contract.py",  # free
+    "tests/unit/contracts/test_run_scoped_state.py",  # free
+    "tests/unit/contracts/test_run_scoped_state_inventory.py",  # free
+    "tests/unit/contracts/test_skill_files_contract.py",  # free
+    "tests/unit/contracts/test_tool_chunking.py",  # free
+    "tests/unit/contracts/test_tool_context_metadata_keys.py",  # free
+    "tests/unit/contracts/test_tool_result_images.py",  # free
+    "tests/unit/contracts/test_work_pool_contract.py",  # free
+    "tests/unit/contracts/test_workspace_contract.py",  # free
+    "tests/unit/mcp/test_mcp_http.py",  # free
+    "tests/unit/mcp/test_mcp_session.py",  # free
+    "tests/unit/mcp/test_mcp_stdio.py",  # free
+    "tests/unit/mcp/test_mcp_tools.py",  # free
+    "tests/unit/providers/test_openai_failures.py",  # free
+    "tests/unit/providers/test_openai_provider.py",  # free
+    "tests/unit/providers/test_openai_stream.py",  # free
+    "tests/unit/providers/test_openai_tokenize.py",  # free
+    "tests/unit/providers/test_openai_tool_images.py",  # free
+    "tests/unit/providers/test_openai_wire.py",  # free
+    "tests/unit/runtime/test_streaming_events.py",  # free
+    "tests/unit/runtime/test_verification_contracts.py",  # free
+    "tests/unit/test_run_status.py",  # free
+    "tests/unit/test_tool_decorator.py",  # free
+    "tests/unit/test_types_serialization.py",  # free
+    "tests/unit/tools/test_decorator.py",  # free
+]

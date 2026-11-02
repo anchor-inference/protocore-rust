@@ -1,0 +1,52 @@
+# Upstream test files at the pin whose results answer for the stream area.
+# Every test file of the pin is in exactly one fragment of this directory;
+# the gate merges them and fails on a file listed twice or not at all.
+# The comment after a file says whether it drives a QueryEngine (engine)
+# or not (free).
+
+area = "stream"
+files = [
+    "tests/scenarios/test_compaction_tiers.py",  # engine
+    "tests/scenarios/test_context_pressure.py",  # engine
+    "tests/scenarios/test_fresh_result_over_the_limit.py",  # engine
+    "tests/scenarios/test_kept_tail_token_bound.py",  # engine
+    "tests/scenarios/test_manifest_continuity.py",  # engine
+    "tests/scenarios/test_mcp_run.py",  # engine
+    "tests/scenarios/test_openai_compat_run.py",  # engine
+    "tests/scenarios/test_provider_failure.py",  # engine
+    "tests/scenarios/test_stream_liveness.py",  # engine
+    "tests/unit/runtime/test_cache_observer_protocol.py",  # engine
+    "tests/unit/runtime/test_cache_routing_key.py",  # engine
+    "tests/unit/runtime/test_compaction_gate_overhead.py",  # engine
+    "tests/unit/runtime/test_compaction_intra_run.py",  # engine
+    "tests/unit/runtime/test_delta_bridge.py",  # free
+    "tests/unit/runtime/test_exact_token_count.py",  # engine
+    "tests/unit/runtime/test_generic_fallback_rebuild.py",  # engine
+    "tests/unit/runtime/test_internal_error_classification.py",  # engine
+    "tests/unit/runtime/test_llm_request_builder.py",  # engine
+    "tests/unit/runtime/test_model_changed.py",  # engine
+    "tests/unit/runtime/test_permanent_refusal_wind_down.py",  # engine
+    "tests/unit/runtime/test_persist_before_compaction.py",  # engine
+    "tests/unit/runtime/test_prompt_byte_stability.py",  # engine
+    "tests/unit/runtime/test_provider_failure_outcome.py",  # engine
+    "tests/unit/runtime/test_provider_refusals.py",  # engine
+    "tests/unit/runtime/test_query_cache_breakpoints_wire.py",  # engine
+    "tests/unit/runtime/test_query_finishless_stream_truncation.py",  # engine
+    "tests/unit/runtime/test_query_stream_block_segmentation.py",  # engine
+    "tests/unit/runtime/test_query_stream_block_visibility.py",  # engine
+    "tests/unit/runtime/test_query_stream_buffer_accumulation.py",  # engine
+    "tests/unit/runtime/test_query_transient_and_empty.py",  # engine
+    "tests/unit/runtime/test_query_wire_turn_id.py",  # engine
+    "tests/unit/runtime/test_reasoning_items.py",  # engine
+    "tests/unit/runtime/test_reasoning_length_cut.py",  # engine
+    "tests/unit/runtime/test_recovery_budget.py",  # engine
+    "tests/unit/runtime/test_request_budget.py",  # engine
+    "tests/unit/runtime/test_request_manifest_replay.py",  # engine
+    "tests/unit/runtime/test_resilience.py",  # free
+    "tests/unit/runtime/test_resilience_recovery_loop.py",  # engine
+    "tests/unit/runtime/test_round_boundary_after_compaction.py",  # engine
+    "tests/unit/runtime/test_session_compaction.py",  # engine
+    "tests/unit/runtime/test_stream_idle_watchdog.py",  # engine
+    "tests/unit/runtime/test_token_estimate_calibration.py",  # engine
+    "tests/unit/runtime/test_truncation_chunk_recovery.py",  # engine
+]

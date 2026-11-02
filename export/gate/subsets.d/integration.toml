@@ -1,0 +1,15 @@
+# Upstream test files at the pin whose results answer for the integration area.
+# Every test file of the pin is in exactly one fragment of this directory;
+# the gate merges them and fails on a file listed twice or not at all.
+# The comment after a file says whether it drives a QueryEngine (engine)
+# or not (free).
+
+area = "integration"
+files = [
+    "tests/unit/runtime/test_history_run_boundary.py",  # free
+    "tests/unit/runtime/test_injected_message_origin.py",  # engine
+    "tests/unit/runtime/test_prompt_anchor.py",  # engine
+    "tests/unit/runtime/test_query_hardening.py",  # engine
+    "tests/unit/runtime/test_query_low_severity_fixes.py",  # engine
+    "tests/unit/runtime/test_replace_history.py",  # engine
+]

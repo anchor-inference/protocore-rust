@@ -1,0 +1,18 @@
+# Upstream test files at the pin whose results answer for the context area.
+# Every test file of the pin is in exactly one fragment of this directory;
+# the gate merges them and fails on a file listed twice or not at all.
+# The comment after a file says whether it drives a QueryEngine (engine)
+# or not (free).
+
+area = "context"
+files = [
+    "tests/unit/runtime/test_compaction.py",  # free
+    "tests/unit/runtime/test_compaction_failed_units.py",  # free
+    "tests/unit/runtime/test_compaction_ledger_operator_words.py",  # free
+    "tests/unit/runtime/test_compaction_summary_budget.py",  # free
+    "tests/unit/runtime/test_result_pin_invalidation.py",  # free
+    "tests/unit/runtime/test_token_estimate_memoisation.py",  # free
+    "tests/unit/runtime/test_tool_image_retention.py",  # free
+    "tests/unit/runtime/test_tool_name_lookup_cost.py",  # free
+    "tests/unit/test_wire_format.py",  # free
+]

@@ -1,0 +1,24 @@
+# Upstream test files at the pin whose results answer for the policies area.
+# Every test file of the pin is in exactly one fragment of this directory;
+# the gate merges them and fails on a file listed twice or not at all.
+# The comment after a file says whether it drives a QueryEngine (engine)
+# or not (free).
+
+area = "policies"
+files = [
+    "tests/scenarios/test_reasoning_effort_classifier.py",  # engine
+    "tests/scenarios/test_step_settings.py",  # engine
+    "tests/scenarios/test_switches.py",  # engine
+    "tests/scenarios/test_turn_context.py",  # engine
+    "tests/scenarios/test_turn_policies.py",  # engine
+    "tests/unit/runtime/test_deep_strategy.py",  # engine
+    "tests/unit/runtime/test_live_run_guardrails.py",  # engine
+    "tests/unit/runtime/test_long_work_and_context.py",  # engine
+    "tests/unit/runtime/test_plain_stop_answer_floor.py",  # engine
+    "tests/unit/runtime/test_pointer_answer_floor.py",  # engine
+    "tests/unit/runtime/test_run_modes.py",  # engine
+    "tests/unit/runtime/test_run_outcome_record.py",  # engine
+    "tests/unit/runtime/test_run_work_budget.py",  # engine
+    "tests/unit/runtime/test_run_work_budget_increment.py",  # engine
+    "tests/unit/runtime/test_terminal_tool_nudge.py",  # engine
+]

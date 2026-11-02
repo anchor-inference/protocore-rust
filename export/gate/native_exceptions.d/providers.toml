@@ -1,0 +1,11 @@
+# Upstream tests of the providers area the wheel answers with a native substitute
+# instead, because they reach into a function the turn calls directly
+# (a monkeypatch of a native module). One entry per node id:
+#
+#   [[exceptions]]
+#   tests = ["tests/unit/...::test_name[param]"]
+#   reason = "what the test patches and why the native turn does not see it"
+#   native_substitute = "the crate or binding test that asserts the same property"
+
+area = "providers"
+exceptions = []

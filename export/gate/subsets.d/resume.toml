@@ -1,0 +1,36 @@
+# Upstream test files at the pin whose results answer for the resume area.
+# Every test file of the pin is in exactly one fragment of this directory;
+# the gate merges them and fails on a file listed twice or not at all.
+# The comment after a file says whether it drives a QueryEngine (engine)
+# or not (free).
+
+area = "resume"
+files = [
+    "tests/scenarios/test_answer_pending.py",  # engine
+    "tests/scenarios/test_approval_pause.py",  # engine
+    "tests/scenarios/test_cold_resume.py",  # engine
+    "tests/scenarios/test_interrupt_cold_resume.py",  # engine
+    "tests/scenarios/test_interrupt_resolution.py",  # engine
+    "tests/scenarios/test_lifecycle_seam.py",  # engine
+    "tests/scenarios/test_resume_surface_public_entries.py",  # engine
+    "tests/scenarios/test_run_state_continuity.py",  # engine
+    "tests/scenarios/test_subagent_work_pool.py",  # engine
+    "tests/unit/runtime/test_background_pool_resume.py",  # engine
+    "tests/unit/runtime/test_child_retire_order.py",  # engine
+    "tests/unit/runtime/test_history_persist.py",  # engine
+    "tests/unit/runtime/test_history_registry_claims.py",  # engine
+    "tests/unit/runtime/test_live_control_attachments.py",  # engine
+    "tests/unit/runtime/test_live_control_queue_api.py",  # engine
+    "tests/unit/runtime/test_ordered_history_persister.py",  # engine
+    "tests/unit/runtime/test_provider_chain_position_restore.py",  # engine
+    "tests/unit/runtime/test_run_work_ledger_snapshot.py",  # engine
+    "tests/unit/runtime/test_skill_catalog_continuity.py",  # engine
+    "tests/unit/runtime/test_skill_index.py",  # free
+    "tests/unit/runtime/test_skill_index_wiring.py",  # engine
+    "tests/unit/runtime/test_snapshot_identity_binding.py",  # engine
+    "tests/unit/runtime/test_snapshot_schema_version.py",  # engine
+    "tests/unit/runtime/test_snapshot_state_inventory.py",  # engine
+    "tests/unit/runtime/test_soft_stop_notice_resume.py",  # engine
+    "tests/unit/runtime/test_subagent_background_spawn.py",  # engine
+    "tests/unit/runtime/test_subagent_handle.py",  # engine
+]
