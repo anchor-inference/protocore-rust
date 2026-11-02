@@ -367,7 +367,9 @@ several are reachable from a test.
   differently: any escape other than the few both read alike (escaped ASCII
   punctuation and space except `\<` and `\>`, which `fancy_regex` reads as
   word boundaries; `\a` `\f` `\n` `\r` `\t` `\v`; `\x00`–`\x7f`, `\uHHHH`,
-  `\UHHHHHHHH`; and outside a class a one-digit backreference), `$` inside
+  `\UHHHHHHHH`; backreferences are not on the list, because a group repeated
+  by `+` holds an empty last pass in `re` and the previous one in the
+  engine), named backreferences `(?P=`, `$` inside
   the pattern, inline flags, conditional groups, nested classes and doubled
   `&`, `~` or `-` in a class. The escapes are an allowlist, so an escape a
   later engine release gives a meaning stays on the "could match" side.

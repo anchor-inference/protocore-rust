@@ -1377,6 +1377,11 @@ fn could_read_differently(pattern: &str) -> bool {
                 ) {
                     return true;
                 }
+                // A named backreference: `re` and the engine disagree on what
+                // a group repeated by `+` holds after its last, empty pass.
+                if chars.get(i + 2) == Some(&'P') && chars.get(i + 3) == Some(&'=') {
+                    return true;
+                }
             }
             _ => {}
         }
@@ -1393,17 +1398,15 @@ fn could_read_differently(pattern: &str) -> bool {
 /// - ASCII punctuation and a space are the character itself in both, except
 ///   `<` and `>`, which the engine reads as word boundaries;
 /// - `\a` `\f` `\n` `\r` `\t` `\v` are the same control characters in both;
-/// - outside a class, `\1` to `\9` not followed by another digit refer back
-///   to the same group in both (a reference `re` refuses leaves its answer
-///   "no match", which any answer here is safe beside);
 /// - `\xHH` below `\x80`, `\uHHHH` and `\UHHHHHHHH` name the same code point
 ///   in both (above `\x7f` the engine may read `\xHH` as a byte, and a code
 ///   point the engine refuses leaves the pattern uncompiled, which answers
 ///   "could match" anyway).
 ///
-/// Everything else — letters with a class, boundary, backreference or
-/// meaning in only one engine, `\0`, two or more digits and any digit in a
-/// class (octal escapes and long references are read by different rules),
+/// Everything else — letters with a class, boundary or meaning in only one
+/// engine, every digit (a backreference reads a different value when its
+/// group was repeated by `+`: `re` records the last, empty pass and the
+/// engine keeps the previous one; octal escapes follow different rules too),
 /// anything outside ASCII — is not on the list.
 fn escape_reads_alike(rest: &[char], in_class: bool) -> Option<usize> {
     let hex = |count: usize| {
@@ -1417,7 +1420,6 @@ fn escape_reads_alike(rest: &[char], in_class: bool) -> Option<usize> {
         'x' if hex(2) && matches!(rest[1], '0'..='7') => Some(3),
         'u' if hex(4) => Some(5),
         'U' if hex(8) => Some(9),
-        '1'..='9' if !in_class && !rest.get(1).is_some_and(char::is_ascii_digit) => Some(1),
         _ => None,
     }
 }
@@ -2463,7 +2465,9 @@ mod tests {
         assert!(hook_matchers_could_match_tool(&regex("(?!Read).*"), "Bash"));
         assert!(!hook_matchers_could_match_tool(&regex("(?!Read).*"), "Read"));
         assert!(hook_matchers_could_match_tool(&regex("(ab)\\1"), "abab"));
-        assert!(!hook_matchers_could_match_tool(&regex("(ab)\\1"), "abba"));
+        // A backreference is answered "could match": the engines disagree on
+        // what a group repeated by `+` holds, so this one is not decided here.
+        assert!(hook_matchers_could_match_tool(&regex("(ab)\\1"), "abba"));
         assert!(hook_matchers_could_match_tool(&regex("(?i:read)"), "READ"));
     }
 
@@ -2531,17 +2535,30 @@ mod tests {
     }
 
     #[test]
+    fn a_group_repeated_by_plus_and_referenced_again_could_match() {
+        for (pattern, name) in [
+            ("(a*)+\\1", "a"),
+            ("(a?)+\\1", "a"),
+            ("(a*)+b\\1", "ab"),
+            ("(a*)+(?=\\1)", "a"),
+            ("(?P<g>a*)+(?P=g)", "a"),
+        ] {
+            assert!(hook_matchers_could_match_tool(&regex(pattern), name), "{pattern}");
+        }
+    }
+
+    #[test]
     fn only_escapes_both_engines_read_alike_are_answered_by_the_engine() {
         for alike in [
             "\\.", "\\-", "\\\\", "\\*", "\\ ", "\\t", "\\n", "\\x41", "\\x7f", "\\u0041", "\\U00000041",
-            "[\\]]", "(a)\\1",
+            "[\\]]",
         ] {
             assert!(!could_read_differently(alike), "{alike}");
         }
         for differs in [
             "\\<", "\\>", "[\\<]", "\\A", "\\Z", "\\z", "\\G", "\\K", "\\R", "\\O", "\\e", "\\h",
             "\\p{L}", "\\k<n>", "\\g<1>", "\\0", "(a)\\10", "[\\1]", "\\x80", "\\x{41}", "\\x4",
-            "\\u004", "\\é", "\\",
+            "\\u004", "\\é", "\\", "(a)\\1", "(?P<g>a*)+(?P=g)",
         ] {
             assert!(could_read_differently(differs), "{differs}");
         }
