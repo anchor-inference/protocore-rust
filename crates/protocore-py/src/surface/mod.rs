@@ -6,6 +6,7 @@
 
 use pyo3::prelude::*;
 
+pub mod namespace;
 pub mod unbuilt;
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

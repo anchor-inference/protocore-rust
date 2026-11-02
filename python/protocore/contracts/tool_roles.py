@@ -109,9 +109,9 @@ REPEAT_SAFE_ROLES = _Unbuilt("protocore.contracts.tool_roles.REPEAT_SAFE_ROLES")
 STATE_CHANGING_ROLES = _Unbuilt("protocore.contracts.tool_roles.STATE_CHANGING_ROLES")
 _freeze_roles = _Unbuilt("protocore.contracts.tool_roles._freeze_roles")
 _freeze_aliases = _Unbuilt("protocore.contracts.tool_roles._freeze_aliases")
-from protocore._rs import ToolRoleMap as ToolRoleMap
-from protocore._rs import EMPTY_TOOL_ROLE_MAP as EMPTY_TOOL_ROLE_MAP
-from protocore._rs import narrow_tool_capabilities as narrow_tool_capabilities
+from protocore._rs.contracts.tool_roles import ToolRoleMap as ToolRoleMap
+from protocore._rs.contracts.tool_roles import EMPTY_TOOL_ROLE_MAP as EMPTY_TOOL_ROLE_MAP
+from protocore._rs.contracts.tool_roles import narrow_tool_capabilities as narrow_tool_capabilities
 __all__ = [
     "BYTE_PRODUCING_ROLES",
     "EMPTY_TOOL_ROLE_MAP",

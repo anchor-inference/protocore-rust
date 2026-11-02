@@ -15,8 +15,10 @@ order the pin binds them:
 * a typing alias (``Literal[...]``, unions, generic aliases, ``TypeVar``, a
   ``type`` statement, a plain rebinding of another name) is copied verbatim;
 * every other name - function, model, dataclass, constant, object - comes
-  from the extension: ``from protocore._rs import X`` once the extension
-  exports it, until then ``X = _Unbuilt("protocore.<module>.X")``, a
+  from the extension once the extension exports it: from the extension's
+  namespace of the same module, ``from protocore._rs.<module> import X``
+  (``protocore._rs`` itself for the package root), so two modules may bind
+  the same short name; until then ``X = _Unbuilt("protocore.<module>.X")``, a
   stand-in that imports and raises ``protocore._rs.UnbuiltError`` on use;
   which names the extension exports is read from the fragments in
   ``export/facade/native.d/<area>.toml`` (:func:`load_native_names`), one per
@@ -331,10 +333,12 @@ def render(mod: Module, classifier: Classifier, forced: set[str], short: str,
         out.append(_segment(mod, node))
     out.append("from protocore._rs import _Unbuilt\n")
 
+    namespace = "protocore._rs" + ("" if qual == "protocore" else qual[len("protocore"):])
+
     def stub(name: str) -> None:
         if name in from_ext:
             used_ext.add(name)
-            out.append(f"from protocore._rs import {name} as {name}\n")
+            out.append(f"from {namespace} import {name} as {name}\n")
             return
         stubs.append(name)
         out.append(f'{name} = _Unbuilt("{qual}.{name}")\n')
@@ -427,13 +431,12 @@ def load_native_names(modules: dict[str, Module]) -> dict[str, set[str]]:
     Each fragment is ``export/facade/native.d/<area>.toml`` with
     ``area = "<area>"`` and ``names = ["protocore.<module>.<Name>", ...]``.
     Merging refuses a fragment whose ``area`` is not its file name, a name
-    listed twice, a name whose module the pin does not have, a name the module
-    does not bind at top level, and two names that the extension would export
-    under one short name (``protocore._rs`` is one flat namespace).
+    listed twice, a name whose module the pin does not have, and a name the
+    module does not bind at top level. Two modules may bind one short name:
+    each module has its own namespace in the extension.
     """
     built: dict[str, set[str]] = {}
     owner: dict[str, str] = {}
-    short: dict[str, str] = {}
     problems: list[str] = []
     for fragment in sorted(NATIVE_FRAGMENTS.glob("*.toml")) if NATIVE_FRAGMENTS.is_dir() else []:
         rel = fragment.relative_to(REPO_ROOT)
@@ -458,10 +461,6 @@ def load_native_names(modules: dict[str, Module]) -> dict[str, set[str]]:
             if name not in bound:
                 problems.append(f"{rel}: {qualname}: {module} binds no {name} at top level")
                 continue
-            if name in short and short[name] != qualname:
-                problems.append(f"{rel}: {qualname} and {short[name]} would both be protocore._rs.{name}")
-                continue
-            short[name] = qualname
             built.setdefault(mod.path, set()).add(name)
     if problems:
         for line in problems:
@@ -569,7 +568,7 @@ def main() -> int:
     if problems:
         print("run: python3 export/scripts/gen_facade.py --write")
         return 1
-    built = sum(1 for r in rendered.values() for line in r.text.splitlines() if line.startswith("from protocore._rs import ") and " as " in line)
+    built = sum(1 for r in rendered.values() for line in r.text.splitlines() if line.startswith("from protocore._rs") and " as " in line)
     print(f"owned elsewhere, not compared: {', '.join(hand_written()) or '(none)'}")
     print(f"python/protocore is what the pin gives: {len(rendered)} modules, {built} names from the extension, "
           f"{total} stand-ins, kinds {kinds}")

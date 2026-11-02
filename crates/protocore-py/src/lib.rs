@@ -22,7 +22,7 @@ mod types;
 
 #[pymodule]
 fn _rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("__version__", protocore::VERSION)?;
+    surface::namespace::publish(m, "protocore", "__version__", protocore::VERSION)?;
     m.add("UPSTREAM_COMMIT", protocore::UPSTREAM_COMMIT)?;
     surface::register(m)?;
     rt::register(m)?;

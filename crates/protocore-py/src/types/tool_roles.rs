@@ -363,8 +363,9 @@ fn py_narrow_tool_capabilities<'py>(
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_class::<PyToolRoleMap>()?;
-    m.add(
+    let ns = crate::surface::namespace::module(m, MODULE)?;
+    ns.add_class::<PyToolRoleMap>()?;
+    ns.add(
         "EMPTY_TOOL_ROLE_MAP",
         Py::new(
             m.py(),
@@ -373,8 +374,8 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
             },
         )?,
     )?;
-    let narrow = wrap_pyfunction!(py_narrow_tool_capabilities, m)?;
+    let narrow = wrap_pyfunction!(py_narrow_tool_capabilities, &ns)?;
     narrow.setattr("__module__", MODULE)?;
-    m.add_function(narrow)?;
+    ns.add_function(narrow)?;
     Ok(())
 }
