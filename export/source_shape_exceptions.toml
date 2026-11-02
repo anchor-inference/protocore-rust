@@ -66,9 +66,12 @@ native_substitute = "export/scripts/check_source_shape.py::check_history_run_bou
 upstream_test = "tests/unit/runtime/test_history_run_boundary.py"
 tests = ["test_the_sweep_is_the_index_and_not_the_directory"]
 reason = """Asserts that the upstream repository's own sweep reads its git index
-rather than its directory: it asks git which files the upstream checkout tracks
-under protocore/ and tests/. The gate runs the tests from an export of the
-pinned commit, which has no index of its own, and nothing in it is about the
+rather than its directory: it runs git ls-files under protocore/ and tests/ of
+the tree the tests sit in and needs at least 60 package modules and 80 test
+modules on the index. The gate runs the tests from an export of the pinned
+commit under export/pinned/<sha>/, a directory this repository ignores, so git
+answers from this repository's index, where nothing under the export is
+tracked, and the test finds 0 files. What it checks is the upstream checkout's index, not the
 installed wheel. A substring deselection used to drop it by accident, as a
 namesake of a test in tests/test_core_import_boundary.py; it is named here
 instead."""
