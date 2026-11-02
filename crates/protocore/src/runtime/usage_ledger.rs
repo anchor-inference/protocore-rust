@@ -40,7 +40,7 @@ impl UsageRow {
     }
 
     pub fn total_tokens(&self) -> i64 {
-        self.input_tokens + self.output_tokens
+        self.input_tokens.saturating_add(self.output_tokens)
     }
 }
 
@@ -54,7 +54,7 @@ pub fn next_seq(rows: &[UsageRow]) -> i64 {
 
 /// Every token this session has spent.
 pub fn session_total(rows: &[UsageRow]) -> i64 {
-    rows.iter().map(UsageRow::total_tokens).sum()
+    rows.iter().map(UsageRow::total_tokens).fold(0, i64::saturating_add)
 }
 
 /// The rows written after `seq`.

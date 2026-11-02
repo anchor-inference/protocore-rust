@@ -65,7 +65,7 @@ pub fn estimate_history_tokens(history: &[Message], rc: &RuntimeConstants) -> i6
     history
         .iter()
         .map(|message| estimate_message_tokens(message, rc))
-        .sum()
+        .fold(0, i64::saturating_add)
 }
 
 /// Builds the per-turn [`ContextBundle`] and drives compaction.
@@ -184,7 +184,9 @@ impl ContextManager {
                 let mut body = bundle.body.clone();
                 // Token-cap each loaded skill body — a soft truncation by
                 // character count using the tunable chars-per-token heuristic.
-                let budget_chars = (max_per_skill * self.rc.skill_body_chars_per_token).max(0) as usize;
+                let budget_chars = max_per_skill
+                    .saturating_mul(self.rc.skill_body_chars_per_token)
+                    .max(0) as usize;
                 let chars: Vec<char> = body.chars().collect();
                 if chars.len() > budget_chars {
                     body = chars[..budget_chars].iter().collect::<String>() + "…";

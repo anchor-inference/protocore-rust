@@ -515,11 +515,12 @@ impl PyHistory {
             let picked: Vec<(usize, Message)> = {
                 let held = own.held();
                 let indices = slice.indices(held.history.len() as isize)?;
+                // Each position is computed from the start rather than stepped
+                // past the last one, which a large step would overflow.
                 let mut picked = Vec::new();
-                let mut position = indices.start;
-                for _ in 0..indices.slicelength {
-                    picked.push((position as usize, held.history[position as usize].clone()));
-                    position += indices.step;
+                for taken in 0..indices.slicelength as isize {
+                    let position = (indices.start + taken * indices.step) as usize;
+                    picked.push((position, held.history[position].clone()));
                 }
                 picked
             };
@@ -565,12 +566,10 @@ impl PyHistory {
         if let Ok(slice) = key.cast::<PySlice>() {
             let mut held = self.held();
             let indices = slice.indices(held.history.len() as isize)?;
-            let mut positions: Vec<usize> = Vec::new();
-            let mut position = indices.start;
-            for _ in 0..indices.slicelength {
-                positions.push(position as usize);
-                position += indices.step;
-            }
+            let positions_taken = 0..indices.slicelength as isize;
+            let mut positions: Vec<usize> = positions_taken
+                .map(|taken| (indices.start + taken * indices.step) as usize)
+                .collect();
             positions.sort_unstable();
             for position in positions.into_iter().rev() {
                 held.history.remove(position);

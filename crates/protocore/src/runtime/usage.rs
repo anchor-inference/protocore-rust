@@ -33,14 +33,17 @@ impl TokenUsage {
         cache_read_tokens: i64,
         cache_creation_tokens: i64,
     ) {
-        self.input_tokens += input_tokens;
-        self.output_tokens += output_tokens;
-        self.cache_read_tokens += cache_read_tokens;
-        self.cache_creation_tokens += cache_creation_tokens;
-        self.this_turn_input += input_tokens;
-        self.this_turn_output += output_tokens;
-        self.this_turn_cache_read += cache_read_tokens;
-        self.this_turn_cache_creation += cache_creation_tokens;
+        // Saturating: the counts are what a provider reported, and a running
+        // total that would pass i64::MAX stays at the top of the range.
+        self.input_tokens = self.input_tokens.saturating_add(input_tokens);
+        self.output_tokens = self.output_tokens.saturating_add(output_tokens);
+        self.cache_read_tokens = self.cache_read_tokens.saturating_add(cache_read_tokens);
+        self.cache_creation_tokens = self.cache_creation_tokens.saturating_add(cache_creation_tokens);
+        self.this_turn_input = self.this_turn_input.saturating_add(input_tokens);
+        self.this_turn_output = self.this_turn_output.saturating_add(output_tokens);
+        self.this_turn_cache_read = self.this_turn_cache_read.saturating_add(cache_read_tokens);
+        self.this_turn_cache_creation =
+            self.this_turn_cache_creation.saturating_add(cache_creation_tokens);
     }
 
     pub fn reset_turn(&mut self) {
@@ -51,7 +54,7 @@ impl TokenUsage {
     }
 
     pub fn this_turn_total(&self) -> i64 {
-        self.this_turn_input + self.this_turn_output
+        self.this_turn_input.saturating_add(self.this_turn_output)
     }
 
     /// Cache hit rate in `[0, 1]` for this turn.
@@ -59,11 +62,12 @@ impl TokenUsage {
     /// `cache_read / (cache_read + new_input_tokens)`, and `0.0` when no input
     /// tokens were observed at all.
     pub fn this_turn_cache_hit_rate(&self) -> f64 {
-        let total_input = self.this_turn_input + self.this_turn_cache_read;
-        if total_input <= 0 {
+        // As floats: the ratio is a float anyway, and the sum must not overflow.
+        let total_input = self.this_turn_input as f64 + self.this_turn_cache_read as f64;
+        if total_input <= 0.0 {
             return 0.0;
         }
-        self.this_turn_cache_read as f64 / total_input as f64
+        self.this_turn_cache_read as f64 / total_input
     }
 
     /// The fields in declaration order, which is the order a dump prints them.
@@ -122,6 +126,16 @@ mod tests {
         assert_eq!(usage.output_tokens, 5);
         assert_eq!(usage.this_turn_input, 0);
         assert_eq!(usage.this_turn_total(), 0);
+    }
+
+    #[test]
+    fn provider_counts_at_the_edge_of_the_range_saturate() {
+        let mut usage = TokenUsage::default();
+        usage.add(i64::MAX, i64::MAX, i64::MAX, 0);
+        usage.add(1, 1, 1, 0);
+        assert_eq!(usage.input_tokens, i64::MAX);
+        assert_eq!(usage.this_turn_total(), i64::MAX);
+        assert_eq!(usage.this_turn_cache_hit_rate(), 0.5);
     }
 
     #[test]

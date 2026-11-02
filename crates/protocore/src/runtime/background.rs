@@ -66,8 +66,10 @@ pub fn compute_hard_timeout_seconds(
 ) -> i64 {
     let chosen = match (explicit, expected_seconds) {
         (Some(explicit), _) if explicit > 0 => explicit,
-        (_, Some(expected)) if expected > 0 => (expected
-            * rc.background_expected_timeout_multiplier)
+        // Saturating: the result is capped at the ceiling below, so a product
+        // past i64::MAX gives the ceiling, as the reference's ints do.
+        (_, Some(expected)) if expected > 0 => expected
+            .saturating_mul(rc.background_expected_timeout_multiplier)
             .max(rc.background_expected_timeout_floor_seconds),
         _ => rc.background_default_timeout_seconds,
     };
@@ -215,7 +217,7 @@ pub fn clip_output(raw: &str, rc: &RuntimeConstants) -> String {
     } else {
         // A negative bound counts from the front instead, dropping that many
         // leading bytes.
-        usize::try_from(-limit).unwrap_or(usize::MAX).min(encoded.len())
+        usize::try_from(limit.unsigned_abs()).unwrap_or(usize::MAX).min(encoded.len())
     };
     String::from_utf8_lossy(&encoded[start..]).into_owned()
 }
@@ -226,6 +228,18 @@ mod tests {
 
     fn rc() -> RuntimeConstants {
         RuntimeConstants::default()
+    }
+
+    #[test]
+    fn a_product_past_the_range_is_held_at_the_ceiling() {
+        let rc = RuntimeConstants {
+            background_expected_timeout_multiplier: i64::MAX,
+            ..rc()
+        };
+        assert_eq!(
+            compute_hard_timeout_seconds(None, Some(3), &rc),
+            rc.background_max_timeout_seconds
+        );
     }
 
     #[test]

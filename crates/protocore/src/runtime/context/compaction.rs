@@ -211,19 +211,23 @@ pub fn _message_text_for_estimation(message: &Message, rc: &RuntimeConstants) ->
 /// `token_count_image_tokens` constant (an image block carries only a blob
 /// ref, so a size-derived estimate is impossible), and `reasoning_content`
 /// through the tokenizer.
+///
+/// The sum saturates at `i64::MAX`: the per-image constant has no upper
+/// bound, and where the reference's integers would grow past the range every
+/// budget comparison already reads "over".
 pub fn estimate_message_tokens(message: &Message, rc: &RuntimeConstants) -> i64 {
     let mut total = 0i64;
     for block in &message.content_blocks {
         if matches!(block, ContentBlock::ImageRef { .. }) {
-            total += rc.token_count_image_tokens;
+            total = total.saturating_add(rc.token_count_image_tokens);
             continue;
         }
-        total += estimate_tokens(&_block_text_for_estimation(block), rc);
+        total = total.saturating_add(estimate_tokens(&_block_text_for_estimation(block), rc));
     }
     if let Some(reasoning) = message.reasoning_content.as_ref()
         && !reasoning.is_empty()
     {
-        total += estimate_tokens(reasoning, rc);
+        total = total.saturating_add(estimate_tokens(reasoning, rc));
     }
     total
 }
@@ -503,7 +507,7 @@ pub async fn run_tier1_truncation(
             );
             if freed > 0 {
                 history[idx].reasoning_content = None;
-                tokens_freed += freed;
+                tokens_freed = tokens_freed.saturating_add(freed);
                 modified += 1;
             }
         }
@@ -559,7 +563,8 @@ pub async fn run_tier1_truncation(
                     .insert("blob_ref".to_string(), Value::from(ref_blob.blob_ref.clone()));
                 modified += 1;
                 refs_created.push(ref_blob.blob_ref);
-                tokens_freed += ref_tokens - estimate_tokens(&ref_placeholder, rc);
+                tokens_freed = tokens_freed
+                    .saturating_add(ref_tokens - estimate_tokens(&ref_placeholder, rc));
             }
             continue;
         }
@@ -636,7 +641,8 @@ pub async fn run_tier1_truncation(
             });
             msg_modified = true;
             refs_created.push(blob_md.blob_ref);
-            tokens_freed += original_tokens - estimate_tokens(&placeholder, rc);
+            tokens_freed = tokens_freed
+                .saturating_add(original_tokens - estimate_tokens(&placeholder, rc));
         }
 
         if msg_modified {
@@ -1092,7 +1098,7 @@ pub async fn run_tier2_summarisation(
         let before_tokens: i64 = unit_messages
             .iter()
             .map(|m| estimate_message_tokens(m, rc))
-            .sum();
+            .fold(0, i64::saturating_add);
 
         // No-net-gain floor — a unit at or below the empty-wrapper size cannot
         // shrink; replacing it would only GROW history. Skip it before spending
@@ -1211,7 +1217,7 @@ pub async fn run_tier2_summarisation(
         summarised += 1;
         // The net-gain guard above already proved after < before, so the delta
         // is always a real positive freeing; the clamp is a defensive floor.
-        freed += (before_tokens - after_tokens).max(0);
+        freed = freed.saturating_add((before_tokens - after_tokens).max(0));
     }
 
     if !replacements.is_empty() || !indices_to_drop.is_empty() {
@@ -1424,6 +1430,31 @@ mod tests {
         assert_eq!(
             estimate_message_tokens(&message, &rc),
             rc.token_count_image_tokens
+        );
+    }
+
+    #[test]
+    fn the_largest_image_constant_saturates_rather_than_overflowing() {
+        let rc = RuntimeConstants {
+            token_count_image_tokens: i64::MAX,
+            ..rc()
+        };
+        let image = ContentBlock::ImageRef {
+            blob_ref: "blob://img".into(),
+            mime_type: "image/png".into(),
+        };
+        let message = Message {
+            role: MessageRole::User,
+            content_blocks: vec![image.clone(), image],
+            reasoning_content: Some("thinking".into()),
+            created_at: crate::contracts::types::utc_now(),
+            metadata: IndexMap::new(),
+        };
+        assert_eq!(estimate_message_tokens(&message, &rc), i64::MAX);
+        let history = vec![message.clone(), message];
+        assert_eq!(
+            crate::runtime::context::manager::estimate_history_tokens(&history, &rc),
+            i64::MAX
         );
     }
 

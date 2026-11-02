@@ -147,8 +147,12 @@ impl RunWorkLedger {
     /// reading is ignored rather than subtracted: a provider reporting
     /// nonsense must not be able to buy the tree more budget.
     pub fn charge_tokens(&mut self, input_tokens: i64, output_tokens: i64) {
-        self.tokens_charged +=
-            std::cmp::max(0, input_tokens) + std::cmp::max(0, output_tokens);
+        // Saturating: the readings come from a provider, and a total past
+        // i64::MAX is past every cap the ledger can hold.
+        self.tokens_charged = self
+            .tokens_charged
+            .saturating_add(std::cmp::max(0, input_tokens))
+            .saturating_add(std::cmp::max(0, output_tokens));
     }
 
     /// Reserve up to `requested` child-run slots, charging what is granted.
@@ -177,7 +181,7 @@ impl RunWorkLedger {
             };
         }
         if self.max_child_runs == UNLIMITED {
-            self.child_runs_started += wanted;
+            self.child_runs_started = self.child_runs_started.saturating_add(wanted);
             return ChildRunGrant {
                 requested: wanted,
                 granted: wanted,
@@ -256,6 +260,16 @@ mod tests {
         assert_eq!(ledger.tokens_charged(), 15);
         assert_eq!(ledger.child_runs_started(), 3);
         assert_eq!(ledger.delegation_refusal_reason(), "");
+    }
+
+    #[test]
+    fn counts_at_the_edge_of_the_range_saturate() {
+        let mut ledger = RunWorkLedger::new(0, 0);
+        ledger.charge_tokens(i64::MAX, i64::MAX);
+        assert_eq!(ledger.tokens_charged(), i64::MAX);
+        ledger.reserve_child_runs(i64::MAX);
+        ledger.reserve_child_runs(i64::MAX);
+        assert_eq!(ledger.child_runs_started(), i64::MAX);
     }
 
     #[test]

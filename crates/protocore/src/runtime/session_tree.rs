@@ -37,7 +37,7 @@ pub fn copied_count(history_len: usize, upto_index: i64, cap: i64) -> usize {
     if cap >= 0 {
         prefix.min(usize::try_from(cap).unwrap_or(usize::MAX))
     } else {
-        let from_end = usize::try_from(-cap).unwrap_or(usize::MAX);
+        let from_end = usize::try_from(cap.unsigned_abs()).unwrap_or(usize::MAX);
         prefix.saturating_sub(from_end)
     }
 }
@@ -72,6 +72,11 @@ mod tests {
     fn an_index_before_the_start_still_copies_the_first_message() {
         assert_eq!(copied_count(4, -1, 500), 1);
         assert_eq!(copied_count(0, -1, 500), 0);
+    }
+
+    #[test]
+    fn the_most_negative_cap_drops_everything() {
+        assert_eq!(copied_count(10, 9, i64::MIN), 0);
     }
 
     #[test]

@@ -740,8 +740,9 @@ fn enter_soft_stop(py: Python<'_>, engine: Bound<'_, PyAny>, cause: &str) -> PyR
 /// Turns the wind-down gets, counted from where the run actually is.
 #[pyfunction]
 #[pyo3(name = "_soft_stop_turn_budget")]
-fn soft_stop_turn_budget(engine: Bound<'_, PyAny>, assistant_message_idx: i64) -> PyResult<i64> {
-    Ok(assistant_message_idx + rc_snapshot(&engine)?.soft_stop_max_turns)
+fn soft_stop_turn_budget(engine: Bound<'_, PyAny>, assistant_message_idx: i64) -> PyResult<i128> {
+    // In i128: the turn cap has no upper bound, and the reference adds ints.
+    Ok(i128::from(assistant_message_idx) + i128::from(rc_snapshot(&engine)?.soft_stop_max_turns))
 }
 
 /// Whether this run has dispatched its whole cumulative tool-call budget.
@@ -9542,7 +9543,9 @@ fn enter_wind_down(engine: &Py<PyAny>, cause: &str) -> PyResult<Option<Vec<Py<Py
 
 /// The turns the wind-down is given, from where the run has got to.
 fn wind_down_budget(engine: &Py<PyAny>, assistant_message_idx: i64) -> PyResult<i64> {
+    // A budget past i64::MAX is one the run never reaches.
     Python::attach(|py| soft_stop_turn_budget(engine.bind(py).clone(), assistant_message_idx))
+        .map(|budget| i64::try_from(budget).unwrap_or(i64::MAX))
 }
 
 /// One wind-down entry, complete with what every caller does after it.

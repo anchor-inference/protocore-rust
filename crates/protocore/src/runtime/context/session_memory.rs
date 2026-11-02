@@ -582,7 +582,10 @@ pub fn _cap_running_summary(summary: &str, rc: &RuntimeConstants) -> String {
     // the head, where the structured original ask and decisions live.
     let current = estimate_tokens(summary, rc).max(1);
     let chars: Vec<char> = summary.chars().collect();
-    let keep_chars = ((chars.len() as i64 * cap / current).max(1) as usize).min(chars.len());
+    // In i128: the cap comes from the snapshot and has no upper bound, and the
+    // reference multiplies Python ints.
+    let keep_chars = (chars.len() as i128 * i128::from(cap) / i128::from(current)).max(1);
+    let keep_chars = usize::try_from(keep_chars).unwrap_or(usize::MAX).min(chars.len());
     chars[..keep_chars]
         .iter()
         .collect::<String>()
@@ -633,8 +636,8 @@ pub fn fold_run(
     let new_memory = SessionMemory {
         running_summary: running.clone(),
         ledger: new_ledger,
-        turn_index: memory.turn_index + 1,
-        cumulative_raw_tokens: memory.cumulative_raw_tokens + run_tokens,
+        turn_index: memory.turn_index.saturating_add(1),
+        cumulative_raw_tokens: memory.cumulative_raw_tokens.saturating_add(run_tokens),
         stale_fold_count: 0,
     };
     let mut notes: IndexMap<String, Value> = IndexMap::new();
@@ -704,7 +707,7 @@ pub fn running_summary_needed(
 /// Exposed so the host can size the cumulative prior session for the lazy-fold
 /// gate without re-implementing the per-message estimator.
 pub fn estimate_messages_tokens(messages: &[Message], rc: &RuntimeConstants) -> i64 {
-    messages.iter().map(|m| _message_tokens(m, rc)).sum()
+    messages.iter().map(|m| _message_tokens(m, rc)).fold(0, i64::saturating_add)
 }
 
 /// Bound the ONE-TIME catch-up fold's SOURCE MATERIAL to a token budget — pure.
@@ -747,11 +750,11 @@ pub fn bound_catchup_source(
     let mut used = 0i64;
     for message in &msgs {
         let t = _message_tokens(message, rc);
-        if used + t > half && !head.is_empty() {
+        if used.saturating_add(t) > half && !head.is_empty() {
             break;
         }
         head.push(message.clone());
-        used += t;
+        used = used.saturating_add(t);
     }
     // Most-recent turns, growing backward until the REMAINING budget is used.
     let remaining = (budget_tokens - used).max(0);
@@ -790,11 +793,11 @@ pub fn _tail_by_budget(messages: &[Message], budget_tokens: i64, rc: &RuntimeCon
     let mut used = 0i64;
     for message in messages.iter().rev() {
         let t = _message_tokens(message, rc);
-        if used + t > budget_tokens && !tail.is_empty() {
+        if used.saturating_add(t) > budget_tokens && !tail.is_empty() {
             break;
         }
         tail.push(message.clone());
-        used += t;
+        used = used.saturating_add(t);
     }
     tail.reverse();
     // Don't open the tail on an orphan tool-role result.
@@ -924,14 +927,18 @@ pub fn build_seed(
         ledger_block.push(_ledger_message(&ledger_text));
     }
 
-    let head_tokens: i64 = head_messages.iter().map(|m| _message_tokens(m, rc)).sum();
-    let summary_tokens: i64 = summary_block.iter().map(|m| _message_tokens(m, rc)).sum();
-    let ledger_tokens: i64 = ledger_block.iter().map(|m| _message_tokens(m, rc)).sum();
+    let head_tokens: i64 = head_messages.iter().map(|m| _message_tokens(m, rc)).fold(0, i64::saturating_add);
+    let summary_tokens: i64 = summary_block.iter().map(|m| _message_tokens(m, rc)).fold(0, i64::saturating_add);
+    let ledger_tokens: i64 = ledger_block.iter().map(|m| _message_tokens(m, rc)).fold(0, i64::saturating_add);
 
     let mut tail_budget = (budget as f64 * rc.session_memory_tail_budget_fraction) as i64;
     // Never let the fixed blocks plus the tail exceed the total budget: clamp
     // the tail to whatever remains after the bounded head, summary and ledger.
-    let remaining = (budget - head_tokens - summary_tokens - ledger_tokens).max(0);
+    let remaining = budget
+        .saturating_sub(head_tokens)
+        .saturating_sub(summary_tokens)
+        .saturating_sub(ledger_tokens)
+        .max(0);
     tail_budget = if remaining != 0 {
         tail_budget.min(remaining)
     } else {

@@ -232,7 +232,7 @@ pub fn observe_tool_result(
     // The reported total is authoritative when present; an append that omits
     // it falls back to the running size plus the delta, never to the bare
     // delta, which would freeze the size counter.
-    let total = reported_total.unwrap_or(state.active_file_bytes + delta);
+    let total = reported_total.unwrap_or(state.active_file_bytes.saturating_add(delta));
     // A write overwrites, so its total stands alone; an append reports the
     // cumulative size. The comparison guards a malformed under-report.
     let floor = if tool_name == "AppendFile" {
@@ -367,7 +367,9 @@ pub fn plateau_reached(state: &ConvergenceState, rc: &RuntimeConstants) -> bool 
     let Some(&last) = deltas.last() else {
         return false;
     };
-    let mean = deltas.iter().sum::<i64>() as f64 / deltas.len() as f64;
+    // The deltas are byte counts a tool reported, so their sum is taken in
+    // i128: the reference adds Python ints, which do not overflow.
+    let mean = deltas.iter().map(|&d| i128::from(d)).sum::<i128>() as f64 / deltas.len() as f64;
     if mean <= 0.0 {
         return false;
     }
@@ -681,6 +683,21 @@ mod tests {
         rc.longfile_plateau_min_mutations = 0;
         assert!(rc.validate().is_err());
         assert!(!plateau_reached(&ConvergenceState::default(), &rc));
+    }
+
+    #[test]
+    fn byte_counts_at_the_edge_of_the_range_do_not_overflow() {
+        let rc = rc();
+        let state = ConvergenceState {
+            mutation_deltas: vec![i64::MAX, i64::MAX, 1],
+            ..ConvergenceState::default()
+        };
+        assert!(plateau_reached(&state, &rc));
+        let state = ConvergenceState {
+            mutation_deltas: vec![i64::MAX, i64::MAX, i64::MAX],
+            ..ConvergenceState::default()
+        };
+        assert!(!plateau_reached(&state, &rc));
     }
 
     #[test]

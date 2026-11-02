@@ -40,10 +40,10 @@ impl TokenBudgets {
     /// Sum of every fixed-overhead layer: system, skills, tools, user context.
     pub fn fixed_overhead_tokens(&self) -> i64 {
         self.system_prompt_max_tokens
-            + self.skill_index_budget_tokens
-            + self.loaded_skills_budget_tokens
-            + self.tool_definitions_budget_tokens
-            + self.user_context_budget_tokens
+            .saturating_add(self.skill_index_budget_tokens)
+            .saturating_add(self.loaded_skills_budget_tokens)
+            .saturating_add(self.tool_definitions_budget_tokens)
+            .saturating_add(self.user_context_budget_tokens)
     }
 }
 
@@ -66,11 +66,16 @@ pub fn derive_budgets(rc: &RuntimeConstants) -> TokenBudgets {
     let tool_definitions_budget_tokens = scale(max_context, rc.tool_definitions_ratio);
     let user_context_budget_tokens = scale(max_context, rc.user_context_ratio);
 
-    let fixed_overhead = system_prompt_max_tokens
-        + skill_index_budget_tokens
-        + loaded_skills_budget_tokens
-        + tool_definitions_budget_tokens
-        + user_context_budget_tokens;
+    // Each layer is a fraction of the window and the ratios sum below one, but
+    // near i64::MAX the float products can round past the window. Summed in
+    // i128 the history budget is exact, as the reference's ints are.
+    let fixed_overhead = i128::from(system_prompt_max_tokens)
+        + i128::from(skill_index_budget_tokens)
+        + i128::from(loaded_skills_budget_tokens)
+        + i128::from(tool_definitions_budget_tokens)
+        + i128::from(user_context_budget_tokens);
+    let history_budget_tokens = i64::try_from(i128::from(max_context) - fixed_overhead)
+        .unwrap_or(i64::MIN);
 
     TokenBudgets {
         max_context,
@@ -82,7 +87,7 @@ pub fn derive_budgets(rc: &RuntimeConstants) -> TokenBudgets {
         loaded_skills_budget_tokens,
         tool_definitions_budget_tokens,
         user_context_budget_tokens,
-        history_budget_tokens: max_context - fixed_overhead,
+        history_budget_tokens,
     }
 }
 
@@ -112,5 +117,15 @@ mod tests {
             budgets.max_context - budgets.fixed_overhead_tokens()
         );
         assert!(budgets.compaction_emergency_tokens > budgets.compaction_trigger_tokens);
+    }
+
+    #[test]
+    fn the_largest_window_derives_without_overflow() {
+        let budgets = derive_budgets(&RuntimeConstants {
+            model_context_window: i64::MAX,
+            ..RuntimeConstants::default()
+        });
+        assert!(budgets.history_budget_tokens >= 0);
+        assert!(budgets.fixed_overhead_tokens() <= i64::MAX);
     }
 }

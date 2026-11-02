@@ -143,7 +143,7 @@ impl AdaptiveBand {
     /// those pull the percentile down and narrow the band, which is exactly
     /// what should happen when the worst case is consistently small.
     pub fn observe_actual(&mut self, estimated: i64, actual: i64) {
-        let gap = (actual - estimated).max(0);
+        let gap = actual.saturating_sub(estimated).max(0);
         self.push_observation(gap);
         self.ema = self.clamp(self.compute_target());
     }
@@ -185,23 +185,30 @@ impl AdaptiveBand {
         provider_reported_total: i64,
         context_window: i64,
     ) {
-        let mut shortfall = (provider_reported_total + self.safety_overhead
-            - estimated_prompt
-            - requested_max_tokens)
+        // In i128: the totals come from a provider's refusal and the window
+        // from the snapshot, neither is bounded above, and the reference does
+        // this arithmetic on Python ints. Every result below is clamped back
+        // into the band, or capped by the window, before it is stored.
+        let wide = i128::from;
+        let mut shortfall = (wide(provider_reported_total) + wide(self.safety_overhead)
+            - wide(estimated_prompt)
+            - wide(requested_max_tokens))
             .max(0);
         // The band sits on top of the prompt and the output budget; it can
         // never usefully exceed the room the window leaves above those.
-        let window_headroom = (context_window - estimated_prompt - requested_max_tokens).max(0);
+        let window_headroom =
+            (wide(context_window) - wide(estimated_prompt) - wide(requested_max_tokens)).max(0);
         shortfall = shortfall.min(window_headroom);
-        let doubled = self.ema * 2;
-        let step_cap = if self.ema > 0 { self.ema * 4 } else { self.max_band };
-        let mut target = doubled.max(step_cap.min(shortfall.max(self.min_band)));
+        let doubled = wide(self.ema) * 2;
+        let step_cap = if self.ema > 0 { wide(self.ema) * 4 } else { wide(self.max_band) };
+        let mut target = doubled.max(step_cap.min(shortfall.max(wide(self.min_band))));
         if window_headroom > 0 {
             target = target.min(window_headroom);
         }
-        self.ema = self.clamp(target);
+        let target = target.clamp(wide(self.min_band), wide(self.max_band));
+        self.ema = i64::try_from(target).unwrap_or(self.max_band);
         if shortfall > 0 {
-            self.push_observation(shortfall);
+            self.push_observation(i64::try_from(shortfall).unwrap_or(i64::MAX));
         }
     }
 
@@ -280,6 +287,17 @@ mod tests {
         assert!(AdaptiveBand::new("p", "m", 1, 0, 10, 3, 0).is_err());
         assert!(AdaptiveBand::new("p", "m", 1, 0, 10, 64, -1).is_err());
         assert!(AdaptiveBand::new("p", "m", 1, 0, 10, 4, 0).is_ok());
+    }
+
+    #[test]
+    fn readings_at_the_edge_of_the_range_stay_inside_the_band() {
+        let mut wide = band(i64::MAX, 1, i64::MAX, i64::MAX);
+        wide.observe_400(1, 0, i64::MAX, i64::MAX);
+        assert_eq!(wide.ema, i64::MAX - 1);
+        wide.observe_400(0, 0, i64::MAX, i64::MAX);
+        assert_eq!(wide.ema, i64::MAX);
+        wide.observe_actual(i64::MIN, i64::MAX);
+        assert!(wide.ema >= 1);
     }
 
     #[test]
