@@ -27,6 +27,11 @@ A test that skips itself is a gap of the same kind unless the reference takes
 the same skip: every skip must be named, with that reason, in
 ``export/allowed_skips.toml``, and any other fails the gate.
 
+The run answers for the pin. ``PROTOCORE_UPSTREAM_REV`` runs the same suite
+against another commit, which is how a replay step checks the commit it is
+about to absorb; such a run is not a gate, says so on its result line, and
+exits 2 even when every test passes.
+
 The run ends with a compact block: the pin, then passed / failed / errors /
 deselected / skipped, and the missing tests and unimportable files.
 """
@@ -508,10 +513,11 @@ def _report(
         or status not in (0, 1)
     )
     ok = not broken and (allow_missing or gap == 0)
+    pinned = pin()
+    at_pin = sha == pinned
     print()
     print("== upstream gate ==")
-    pinned = pin()
-    label = "" if sha == pinned else f"  (not the pin {pinned[:12]}: PROTOCORE_UPSTREAM_REV)"
+    label = "" if at_pin else f"  (not the pin {pinned[:12]}: PROTOCORE_UPSTREAM_REV)"
     print(f"upstream commit    {sha}{label}")
     print(f"passed             {counts['passed']}")
     print(f"failed             {counts['failed']}")
@@ -523,6 +529,12 @@ def _report(
     print(f"unimportable files {len(unimportable)}")
     print(f"stale exceptions   {len(unmatched)}")
     allowed = " (allowed by --allow-missing)" if allow_missing and gap else ""
+    if not at_pin:
+        # Another commit was asked for: the tests answer for it, but this is
+        # not the gate, and it must not read as one.
+        verdict = "tests pass" if ok else "tests fail"
+        print(f"result             NOT A GATE ({verdict} at {sha[:12]}, not the pin){allowed}")
+        return 2 if ok else 1
     print(f"result             {'PASS' if ok else 'FAIL'}{allowed}")
     return 0 if ok else 1
 

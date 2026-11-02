@@ -25,6 +25,21 @@ export PATH="$HOME/.cargo/bin:$PATH"
 LOG_DIR=${GATE_LOG_DIR:-target/gate}
 mkdir -p "$LOG_DIR"
 
+# The gate answers for the pin and nothing else. PROTOCORE_UPSTREAM_REV points
+# every export script at another commit, so a gate run with it set would
+# report on that commit under the pin's name: refuse before running anything.
+pin_sha=$(sed -n 's/^commit=//p' export/UPSTREAM)
+if [ -n "${PROTOCORE_UPSTREAM_REV:-}" ]; then
+    rev_sha=$(python3 -c 'import sys; sys.path.insert(0, "export/scripts"); import _upstream; print(_upstream.resolve_rev())' 2>/dev/null)
+    if [ "$rev_sha" != "$pin_sha" ]; then
+        echo "gate refused: PROTOCORE_UPSTREAM_REV=$PROTOCORE_UPSTREAM_REV is not the pin ${pin_sha:0:12}."
+        echo "The gate answers for the pin only; unset it, or run"
+        echo "export/scripts/run_upstream_tests.py to check another commit (not a gate)."
+        echo "gate             FAIL"
+        exit 2
+    fi
+fi
+
 # Clippy warnings may go down, not up. Lower this when a change removes some.
 CLIPPY_WARNING_CEILING=367
 
@@ -145,7 +160,7 @@ check source_shape export/scripts/check_source_shape.py
 
 echo "== gate =="
 echo "head             $(git rev-parse --short HEAD)$(git diff --quiet HEAD -- || echo ' (with uncommitted changes)')"
-echo "pin              $(sed -n 's/^commit=//p' export/UPSTREAM)"
+echo "pin              $pin_sha"
 printf '%s\n' "${summary[@]}"
 echo "logs             $LOG_DIR/"
 if [ -n "$upstream_block" ]; then
