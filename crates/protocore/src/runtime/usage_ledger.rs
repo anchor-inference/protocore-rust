@@ -54,7 +54,9 @@ pub fn next_seq(rows: &[UsageRow]) -> i64 {
 
 /// Every token this session has spent.
 pub fn session_total(rows: &[UsageRow]) -> i64 {
-    rows.iter().map(UsageRow::total_tokens).fold(0, i64::saturating_add)
+    rows.iter()
+        .map(UsageRow::total_tokens)
+        .fold(0, i64::saturating_add)
 }
 
 /// The rows written after `seq`.

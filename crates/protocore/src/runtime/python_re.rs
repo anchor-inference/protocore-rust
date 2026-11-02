@@ -209,7 +209,10 @@ const DOTTED_I: [char; 4] = ['I', 'i', '\u{130}', '\u{131}'];
 /// for all four.
 fn literal_in(mode: Mode, ch: char) -> String {
     if mode.ignore_case && DOTTED_I.contains(&ch) {
-        format!("[{}]", DOTTED_I.iter().map(|c| literal(*c)).collect::<String>())
+        format!(
+            "[{}]",
+            DOTTED_I.iter().map(|c| literal(*c)).collect::<String>()
+        )
     } else {
         literal(ch)
     }
@@ -330,17 +333,18 @@ impl Reader<'_> {
         let mut out = String::new();
         let mut last: Option<Item> = None;
         let mut width = Width::ZERO;
-        let push = |out: &mut String, last: &mut Option<Item>, width: &mut Width, kind, text: &str, w| {
-            if let Some(item) = last.take() {
-                *width = width.then(item.width);
-            }
-            *last = Some(Item {
-                kind,
-                start: out.len(),
-                width: w,
-            });
-            out.push_str(text);
-        };
+        let push =
+            |out: &mut String, last: &mut Option<Item>, width: &mut Width, kind, text: &str, w| {
+                if let Some(item) = last.take() {
+                    *width = width.then(item.width);
+                }
+                *last = Some(Item {
+                    kind,
+                    start: out.len(),
+                    width: w,
+                });
+                out.push_str(text);
+            };
         while let Some(this) = self.peek() {
             if this == '|' || this == ')' {
                 break;
@@ -366,11 +370,25 @@ impl Reader<'_> {
                 }
                 '[' => {
                     let text = self.class(mode)?;
-                    push(&mut out, &mut last, &mut width, Kind::Other, &text, Width::ONE);
+                    push(
+                        &mut out,
+                        &mut last,
+                        &mut width,
+                        Kind::Other,
+                        &text,
+                        Width::ONE,
+                    );
                 }
                 '*' | '+' | '?' | '{' => {
                     let Some((min, max, quantifier)) = self.quantifier(this)? else {
-                        push(&mut out, &mut last, &mut width, Kind::Other, &literal('{'), Width::ONE);
+                        push(
+                            &mut out,
+                            &mut last,
+                            &mut width,
+                            Kind::Other,
+                            &literal('{'),
+                            Width::ONE,
+                        );
                         continue;
                     };
                     let Some(item) = last.as_mut() else {
@@ -414,7 +432,14 @@ impl Reader<'_> {
                     };
                     item.kind = Kind::Repeat;
                 }
-                '.' => push(&mut out, &mut last, &mut width, Kind::Other, ".", Width::ONE),
+                '.' => push(
+                    &mut out,
+                    &mut last,
+                    &mut width,
+                    Kind::Other,
+                    ".",
+                    Width::ONE,
+                ),
                 '(' => {
                     if let Some((text, w)) = self.group(mode)? {
                         push(&mut out, &mut last, &mut width, Kind::Other, &text, w);
@@ -427,7 +452,14 @@ impl Reader<'_> {
                 }
                 other => {
                     let text = literal_in(mode, other);
-                    push(&mut out, &mut last, &mut width, Kind::Other, &text, Width::ONE)
+                    push(
+                        &mut out,
+                        &mut last,
+                        &mut width,
+                        Kind::Other,
+                        &text,
+                        Width::ONE,
+                    )
                 }
             }
         }
@@ -506,7 +538,9 @@ impl Reader<'_> {
             }
             'B' => {
                 let w = set_class('w', mode.ascii);
-                return at(&format!("(?:(?!\\A\\z)(?:(?<={w})(?={w})|(?<!{w})(?!{w})))"));
+                return at(&format!(
+                    "(?:(?!\\A\\z)(?:(?<={w})(?={w})|(?<!{w})(?!{w})))"
+                ));
             }
             'd' | 'D' | 's' | 'S' | 'w' | 'W' => return set(set_class(next, mode.ascii)),
             _ => {}
@@ -710,14 +744,12 @@ impl Reader<'_> {
                     capture = false;
                     opening = "(?:".to_string();
                 }
-                '#' => {
-                    loop {
-                        let (ch, escaped) = self.take_token()?.ok_or(Refused)?;
-                        if ch == ')' && escaped.is_none() {
-                            return Ok(None);
-                        }
+                '#' => loop {
+                    let (ch, escaped) = self.take_token()?.ok_or(Refused)?;
+                    if ch == ')' && escaped.is_none() {
+                        return Ok(None);
                     }
-                }
+                },
                 '=' | '!' | '<' => return self.lookaround(char, mode).map(Some),
                 '(' => return self.conditional(mode).map(Some),
                 '>' => {
@@ -734,12 +766,15 @@ impl Reader<'_> {
                     } else if on.contains('u') {
                         inner.ascii = false;
                     }
-                    inner.ignore_case = (mode.ignore_case || on.contains('i')) && !off.contains('i');
+                    inner.ignore_case =
+                        (mode.ignore_case || on.contains('i')) && !off.contains('i');
                     inner.verbose = (mode.verbose || on.contains('x')) && !off.contains('x');
                     inner.multiline = (mode.multiline || on.contains('m')) && !off.contains('m');
                     // `x` is applied by this reader and `u` is what a text
                     // pattern already is; the engine takes the rest.
-                    let kept = |flags: &str| -> String { flags.chars().filter(|c| "ims".contains(*c)).collect() };
+                    let kept = |flags: &str| -> String {
+                        flags.chars().filter(|c| "ims".contains(*c)).collect()
+                    };
                     let (on, off) = (kept(&on), kept(&off));
                     opening = match (on.is_empty(), off.is_empty()) {
                         (true, true) => "(?:".to_string(),
@@ -793,8 +828,15 @@ impl Reader<'_> {
                     return Err(Refused);
                 }
                 on.push(char);
-                let types = on.chars().filter(|c| "auL".contains(*c)).collect::<String>();
-                if types.chars().count() > 1 && types.chars().any(|c| c != types.chars().next().unwrap_or(c)) {
+                let types = on
+                    .chars()
+                    .filter(|c| "auL".contains(*c))
+                    .collect::<String>();
+                if types.chars().count() > 1
+                    && types
+                        .chars()
+                        .any(|c| c != types.chars().next().unwrap_or(c))
+                {
                     return Err(Refused);
                 }
                 char = self.take().ok_or(Refused)?;
@@ -891,7 +933,13 @@ impl Reader<'_> {
             };
             (Some(no), width)
         } else {
-            (None, Width { lo: 0, hi: yes_width.hi })
+            (
+                None,
+                Width {
+                    lo: 0,
+                    hi: yes_width.hi,
+                },
+            )
         };
         if !self.take_if(')') {
             return Err(Refused);
@@ -930,14 +978,16 @@ fn python_char_named(name: &str) -> Option<char> {
     }
     let found = unicode_names2::character(name)?;
     let canonical = unicode_names2::name(found)?.to_string();
-    if canonical.starts_with("HANGUL SYLLABLE ") || canonical.starts_with("CJK UNIFIED IDEOGRAPH-") {
+    if canonical.starts_with("HANGUL SYLLABLE ") || canonical.starts_with("CJK UNIFIED IDEOGRAPH-")
+    {
         return (name == canonical).then_some(found);
     }
     let upper = name.to_ascii_uppercase();
     if upper == canonical {
         return Some(found);
     }
-    let squash = |text: &str| -> String { text.chars().filter(|c| *c != ' ' && *c != '-').collect() };
+    let squash =
+        |text: &str| -> String { text.chars().filter(|c| *c != ' ' && *c != '-').collect() };
     if squash(&upper) == squash(&canonical) {
         // The name itself, loosely spelled.
         return None;
@@ -960,14 +1010,62 @@ mod tests {
     #[test]
     fn what_re_refuses_is_refused() {
         for refused in [
-            "(", "a)", "[a", "[]", "\\", "\\x5", "\\x{52}", "\\u{52}", "\\U00110000", "\\q", "\\8",
-            "(a)\\2", "\\1(a)", "(a\\1)", "[\\8]", "[\\777]", "\\777", "[\\d-z]", "[a-\\d]", "[z-a]",
-            "[\\A]", "*a", "a**", "a{2}{3}", "^*", "\\b+", "x{3,2}", "a{4294967295}", "(?<n>a)",
-            "(?P<1>a)", "(?P<a>x)(?P<a>y)", "(?P=a)", "(?P<a>x(?P=a))", "(?Px)", "(?i)", "(?aiR)",
-            "(?L:a)", "(?au:a)", "(?-a:a)", "(?i-i:a)", "(?t:a)", "(?#a", "(?<=a+)b", "(?<=a|bc)d",
-            "(?<=(a)\\1)b", "(?(2)a|b)(c)", "(?(1)a|b|c)(d)", "(?(0)a)", "(?(x)a)", "(?&a)",
-            "\\N{NO SUCH NAME}", "\\N{LATIN_SMALL_LETTER_A}", "\\Nx", "\\N{}",
-            "\\N{cjk unified ideograph-4e00}", "(?x:a#)",
+            "(",
+            "a)",
+            "[a",
+            "[]",
+            "\\",
+            "\\x5",
+            "\\x{52}",
+            "\\u{52}",
+            "\\U00110000",
+            "\\q",
+            "\\8",
+            "(a)\\2",
+            "\\1(a)",
+            "(a\\1)",
+            "[\\8]",
+            "[\\777]",
+            "\\777",
+            "[\\d-z]",
+            "[a-\\d]",
+            "[z-a]",
+            "[\\A]",
+            "*a",
+            "a**",
+            "a{2}{3}",
+            "^*",
+            "\\b+",
+            "x{3,2}",
+            "a{4294967295}",
+            "(?<n>a)",
+            "(?P<1>a)",
+            "(?P<a>x)(?P<a>y)",
+            "(?P=a)",
+            "(?P<a>x(?P=a))",
+            "(?Px)",
+            "(?i)",
+            "(?aiR)",
+            "(?L:a)",
+            "(?au:a)",
+            "(?-a:a)",
+            "(?i-i:a)",
+            "(?t:a)",
+            "(?#a",
+            "(?<=a+)b",
+            "(?<=a|bc)d",
+            "(?<=(a)\\1)b",
+            "(?(2)a|b)(c)",
+            "(?(1)a|b|c)(d)",
+            "(?(0)a)",
+            "(?(x)a)",
+            "(?&a)",
+            "\\N{NO SUCH NAME}",
+            "\\N{LATIN_SMALL_LETTER_A}",
+            "\\Nx",
+            "\\N{}",
+            "\\N{cjk unified ideograph-4e00}",
+            "(?x:a#)",
         ] {
             assert_eq!(translate(refused), Translated::Refused, "{refused}");
         }
@@ -996,7 +1094,6 @@ mod tests {
         // A pattern may close the wrapper's group itself, as it may in `re`.
         assert_eq!(pattern("a)|(b"), r"^(?:a)|(b)(?=\n?\z)");
         assert_eq!(pattern("(?a:\\d)"), wrapped("(?:[\\x{30}-\\x{39}])"));
-
     }
 
     #[test]

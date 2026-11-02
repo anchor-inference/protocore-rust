@@ -74,8 +74,8 @@ pub fn derive_budgets(rc: &RuntimeConstants) -> TokenBudgets {
         + i128::from(loaded_skills_budget_tokens)
         + i128::from(tool_definitions_budget_tokens)
         + i128::from(user_context_budget_tokens);
-    let history_budget_tokens = i64::try_from(i128::from(max_context) - fixed_overhead)
-        .unwrap_or(i64::MIN);
+    let history_budget_tokens =
+        i64::try_from(i128::from(max_context) - fixed_overhead).unwrap_or(i64::MIN);
 
     TokenBudgets {
         max_context,
