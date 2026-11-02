@@ -53,9 +53,17 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
-from _upstream import pin, pinned_tree, tree_commit, upstream_checkout  # noqa: E402
+from _upstream import (  # noqa: E402
+    pin,
+    pinned_tree,
+    tree_commit,
+    tree_differences,
+    upstream_checkout,
+)
 
-UPSTREAM_ROOT = pinned_tree()
+# The export of the pin the tests are read from. Set by main() once the wheel
+# is built, so the export is verified after the build rather than before it.
+UPSTREAM_ROOT = Path()
 EXCEPTIONS = REPO_ROOT / "export" / "source_shape_exceptions.toml"
 ALLOWED_SKIPS = REPO_ROOT / "export" / "allowed_skips.toml"
 GATE_DIR = REPO_ROOT / "target" / "upstream-gate"
@@ -441,8 +449,16 @@ def main() -> int:
             env=venv_env,
         )
 
+    # The export is verified against the commit here, after the build, and
+    # once more after the tests: a file that changed while the wheel was
+    # building or the tests were running is not read as the pin.
+    global UPSTREAM_ROOT
+    UPSTREAM_ROOT = pinned_tree()
     env = dict(venv_env)
     env.pop("PYTHONPATH", None)
+    # Neither the test files nor the modules they import leave bytecode in
+    # the export, which must stay byte-for-byte the commit's tree.
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     _refuse_upstream_on_path(env)
     _check_wheel_is_imported(py, env)
     sha = tree_commit(UPSTREAM_ROOT)
@@ -512,6 +528,8 @@ def main() -> int:
         "-q",
         "-p",
         "_gate_plugin",
+        "-p",
+        "no:cacheprovider",
         "--import-mode=importlib",
         f"--rootdir={REPO_ROOT}",
         "--continue-on-collection-errors",
@@ -520,7 +538,10 @@ def main() -> int:
     ]
     print("+", " ".join(cmd), flush=True)
     status = subprocess.call(cmd, cwd=str(REPO_ROOT), env=env)
-    return _report(sha, status, summary_path, missing, named, args.allow_missing)
+    changed = tree_differences(UPSTREAM_ROOT, sha)
+    for line in changed[:20]:
+        print(f"the export changed during the run: {line}", flush=True)
+    return _report(sha, status, summary_path, missing, named, args.allow_missing, changed)
 
 
 def _report(
@@ -530,6 +551,7 @@ def _report(
     missing: list[str],
     named: int,
     allow_missing: bool,
+    export_changed: list[str],
 ) -> int:
     if not summary_path.exists():
         print(f"pytest exited {status} without a summary", flush=True)
@@ -563,6 +585,7 @@ def _report(
         or unmatched
         or unexpected_outcomes
         or stale_outcomes
+        or export_changed
         or status not in (0, 1)
     )
     ok = not broken and (allow_missing or gap == 0)
@@ -588,6 +611,7 @@ def _report(
     print(f"missing tests      {len(missing)}")
     print(f"unimportable files {len(unimportable)}")
     print(f"stale exceptions   {len(unmatched)}")
+    print(f"export changed     {len(export_changed)}  (files of the pinned export, after the run)")
     allowed = " (allowed by --allow-missing)" if allow_missing and gap else ""
     if not at_pin:
         # Another commit was asked for: the tests answer for it, but this is

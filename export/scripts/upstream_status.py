@@ -20,7 +20,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _upstream import pin as read_pin, upstream_checkout  # noqa: E402
+from _upstream import _git_env, pin as read_pin, upstream_checkout  # noqa: E402
 SOURCE_MAP = REPO_ROOT / "export" / "SOURCE_MAP.toml"
 DEFAULT_UPSTREAM_ROOT = upstream_checkout()
 
@@ -39,7 +39,9 @@ def load_kinds() -> dict[str, str]:
 
 
 def git(repo: Path, *args: str) -> str:
-    return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+    return subprocess.check_output(
+        ["git", *args], cwd=repo, text=True, env=_git_env()
+    ).strip()
 
 
 def classify(paths: list[str], kinds: dict[str, str]) -> set[str]:

@@ -16,6 +16,13 @@ files are hashed and compared with the commit's tree, and a copy that differs
 (an edited, added or removed file) is named and exported again.
 ``PROTOCORE_UPSTREAM_REV`` names another revision for one run, which is how a
 replay step checks the commit it is about to absorb.
+
+Git is asked with ``GIT_NO_REPLACE_OBJECTS=1``, so a ``git replace`` in the
+checkout cannot stand another tree in for the pinned one. Nothing in the
+export is exempt from the comparison — a ``__pycache__`` there is an added
+file, since a stale ``.pyc`` is loaded in place of its source — and so that
+reading the export does not write one, every script that imports this module
+runs without writing bytecode.
 """
 from __future__ import annotations
 
@@ -33,8 +40,15 @@ UPSTREAM_ENV = "PROTOCORE_UPSTREAM"
 REV_ENV = "PROTOCORE_UPSTREAM_REV"
 PINNED_DIR = REPO_ROOT / "export" / "pinned"
 MARKER = ".pinned-commit"
-# What running the upstream tests leaves behind in the export, and nothing else.
-CACHE_DIRS = frozenset({"__pycache__", ".pytest_cache"})
+
+# Importing the exported sources must not leave bytecode beside them: the
+# export is compared file by file with the commit, and a .pyc is not in it.
+sys.dont_write_bytecode = True
+
+
+def _git_env() -> dict[str, str]:
+    """The environment every git call here runs in: replacements ignored."""
+    return {**os.environ, "GIT_NO_REPLACE_OBJECTS": "1"}
 
 
 def read_upstream() -> dict[str, str]:
@@ -69,7 +83,10 @@ def _git(*args: str) -> str:
     checkout = upstream_checkout()
     try:
         return subprocess.check_output(
-            ["git", "-C", str(checkout), *args], text=True, stderr=subprocess.PIPE
+            ["git", "-C", str(checkout), *args],
+            text=True,
+            stderr=subprocess.PIPE,
+            env=_git_env(),
         ).strip()
     except FileNotFoundError as exc:
         raise SystemExit(f"git is not available: {exc}") from exc
@@ -114,8 +131,9 @@ def tree_differences(dest: Path, sha: str) -> list[str]:
 
     Each file is hashed the way git hashes a blob and compared with the blob
     the commit names for that path; a symlink is compared by its target. A
-    file the commit does not have is a difference, except the marker and the
-    caches running the tests writes. Empty means ``dest`` is that tree.
+    file the commit does not have is a difference, except the marker — a
+    ``__pycache__`` or ``.pytest_cache`` included. Empty means ``dest`` is
+    that tree.
     """
     expected = _tree_listing(sha)
     found: list[str] = []
@@ -124,9 +142,7 @@ def tree_differences(dest: Path, sha: str) -> list[str]:
         root_path = Path(root)
         names = list(files)
         for name in list(dirs):
-            if name in CACHE_DIRS:
-                dirs.remove(name)
-            elif (root_path / name).is_symlink():
+            if (root_path / name).is_symlink():
                 names.append(name)
         for name in names:
             path = root_path / name
@@ -156,6 +172,7 @@ def _export(sha: str, dest: Path) -> None:
     proc = subprocess.Popen(
         ["git", "-C", str(upstream_checkout()), "archive", "--format=tar", sha],
         stdout=subprocess.PIPE,
+        env=_git_env(),
     )
     assert proc.stdout is not None
     with tarfile.open(fileobj=proc.stdout, mode="r|") as archive:
@@ -217,11 +234,12 @@ def tree_commit(tree: Path) -> str:
         return sha
     try:
         head = subprocess.check_output(
-            ["git", "-C", str(tree), "rev-parse", "HEAD"], text=True
+            ["git", "-C", str(tree), "rev-parse", "HEAD"], text=True, env=_git_env()
         ).strip()
         dirty = subprocess.check_output(
             ["git", "-C", str(tree), "status", "--porcelain", "--untracked-files=no"],
             text=True,
+            env=_git_env(),
         ).strip()
     except (OSError, subprocess.CalledProcessError) as exc:
         raise SystemExit(f"{tree} is neither a pinned export nor a git checkout") from exc
