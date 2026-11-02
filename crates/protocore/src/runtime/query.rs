@@ -1223,7 +1223,20 @@ pub fn count_terminal_answer_cited_refs(args: &IndexMap<String, Value>) -> i64 {
 /// How many compiled `$regex` patterns are kept before the cache starts over.
 const HOOK_PATTERN_CACHE_LIMIT: usize = 512;
 
-static HOOK_PATTERN_CACHE: LazyLock<Mutex<HashMap<String, Option<Arc<fancy_regex::Regex>>>>> =
+/// What a hook's `$regex` is once read.
+#[derive(Clone)]
+enum HookPattern {
+    /// Python's `re` refuses it, and the reference answers "no match".
+    Refused,
+    /// Compiled with the reference's semantics.
+    Compiled(Arc<fancy_regex::Regex>),
+    /// Nothing `re` refuses was found, but `fancy_regex` cannot compile it —
+    /// `\N{name}`, a scoped `(?a:…)`. The reference may well match, so the
+    /// answer is "could match", the side that keeps an approval honoured.
+    Unreadable,
+}
+
+static HOOK_PATTERN_CACHE: LazyLock<Mutex<HashMap<String, HookPattern>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// A hook's `$regex` on the tool name, compiled once, with the reference's
@@ -1233,10 +1246,8 @@ static HOOK_PATTERN_CACHE: LazyLock<Mutex<HashMap<String, Option<Arc<fancy_regex
 /// lookaround, backreferences, atomic groups — so a pattern such as
 /// `(?!Read).*` is a pattern here too, not a compile error that would read as
 /// "cannot match". Python's `$` also matches before one trailing newline;
-/// `(?=\n?\z)` is that `$`. `None` is a pattern that does not compile, which
-/// the reference answers with "no match" — including the patterns `re`
-/// refuses and `fancy_regex` would take (see [`python_pattern_for_fancy`]).
-fn hook_tool_name_pattern(pattern: &str) -> Option<Arc<fancy_regex::Regex>> {
+/// `(?=\n?\z)` is that `$`, at the end and wherever the pattern writes one.
+fn hook_tool_name_pattern(pattern: &str) -> HookPattern {
     let mut cache = HOOK_PATTERN_CACHE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1246,46 +1257,200 @@ fn hook_tool_name_pattern(pattern: &str) -> Option<Arc<fancy_regex::Regex>> {
     if cache.len() >= HOOK_PATTERN_CACHE_LIMIT {
         cache.clear();
     }
-    let compiled = python_pattern_for_fancy(pattern).and_then(|translated| {
-        fancy_regex::Regex::new(&format!(r"^(?:{translated})(?=\n?\z)"))
-            .ok()
-            .map(Arc::new)
-    });
-    cache.insert(pattern.to_string(), compiled.clone());
-    compiled
+    let read = match python_pattern_for_fancy(pattern) {
+        Translated::Refused => HookPattern::Refused,
+        Translated::Unsupported => HookPattern::Unreadable,
+        Translated::Pattern(translated) => {
+            match fancy_regex::Regex::new(&format!(r"^(?:{translated})(?=\n?\z)")) {
+                Ok(compiled) => HookPattern::Compiled(Arc::new(compiled)),
+                Err(_) => HookPattern::Unreadable,
+            }
+        }
+    };
+    cache.insert(pattern.to_string(), read.clone());
+    read
+}
+
+/// A `$regex` pattern as [`python_pattern_for_fancy`] reads it.
+enum Translated {
+    /// Python's `re` refuses the pattern.
+    Refused,
+    /// `re` reads it, but nothing here can say what it matches: `\N{name}`.
+    Unsupported,
+    /// The pattern, rewritten for `fancy_regex`.
+    Pattern(String),
+}
+
+/// One member of a character class, as far as a range needs to know it.
+#[derive(Clone, Copy)]
+enum ClassItem {
+    Char(char),
+    /// `\d`, `\s`, `\w` and their negations: a set, never a range end.
+    Set,
+}
+
+/// What a class escape stands for: a character, or a whole set.
+fn class_escape_item(chars: &[char], at: usize) -> ClassItem {
+    let next = chars[at + 1];
+    let code = |len: usize| {
+        let digits: String = chars[at + 2..at + 2 + len].iter().collect();
+        u32::from_str_radix(&digits, 16).ok().and_then(char::from_u32)
+    };
+    let found = match next {
+        'd' | 'D' | 's' | 'S' | 'w' | 'W' => return ClassItem::Set,
+        'a' => Some('\x07'),
+        'b' => Some('\x08'),
+        'f' => Some('\x0c'),
+        'n' => Some('\n'),
+        'r' => Some('\r'),
+        't' => Some('\t'),
+        'v' => Some('\x0b'),
+        'x' => code(2),
+        'u' => code(4),
+        'U' => code(8),
+        other => Some(other),
+    };
+    ClassItem::Char(found.unwrap_or(next))
+}
+
+/// A scoped flag group `(?flags-flags:` opening at `at`, as `re` reads it, and
+/// how many characters it spans; `None` when no such group opens there.
+///
+/// `re` turns on `a`, `i`, `L`, `m`, `s`, `u`, `x` and turns off only `i`, `m`,
+/// `s`, `x`; `L` is for byte patterns and refused on text. `u` is what a text
+/// pattern already is, so it is dropped. `a` (ASCII-only classes) has no
+/// spelling here that keeps `re`'s meaning, so the pattern is unsupported.
+fn scoped_flag_group(chars: &[char], at: usize) -> Option<(Translated, usize)> {
+    let rest = &chars[at + 2..];
+    let on = rest.iter().take_while(|c| c.is_ascii_alphabetic()).count();
+    let (off, colon) = if rest.get(on) == Some(&'-') {
+        let off = rest[on + 1..].iter().take_while(|c| c.is_ascii_alphabetic()).count();
+        (off, on + 1 + off)
+    } else {
+        (0, on)
+    };
+    if on + off == 0 || rest.get(colon) != Some(&':') {
+        return None;
+    }
+    let span = 2 + colon + 1;
+    let turned_on = &rest[..on];
+    let turned_off = &rest[colon - off..colon];
+    let refused = turned_on.iter().any(|c| !"aimsux".contains(*c))
+        || turned_off.iter().any(|c| !"imsx".contains(*c))
+        || (turned_on.contains(&'a') && turned_on.contains(&'u'));
+    if refused {
+        return Some((Translated::Refused, span));
+    }
+    if turned_on.contains(&'a') {
+        return Some((Translated::Unsupported, span));
+    }
+    let kept: String = turned_on.iter().filter(|c| **c != 'u').collect();
+    let off_part: String = turned_off.iter().collect();
+    let opening = match (kept.is_empty(), off_part.is_empty()) {
+        (true, true) => "(?:".to_string(),
+        (_, true) => format!("(?{kept}:"),
+        _ => format!("(?{kept}-{off_part}:"),
+    };
+    Some((Translated::Pattern(opening), span))
+}
+
+/// Whether `count` characters from `at` are all hexadecimal digits.
+fn hex_digits_at(chars: &[char], at: usize, count: usize) -> bool {
+    chars.len() >= at.saturating_add(count)
+        && chars[at..at + count].iter().all(char::is_ascii_hexdigit)
 }
 
 /// A pattern written for Python's `re`, rewritten for `fancy_regex`, or `None`
 /// where `re` refuses it once wrapped as `^(?:pattern)$`.
 ///
-/// Refused, where `fancy_regex` would compile them: a global inline flag group
-/// such as `(?i)` — after the wrapper it is no longer at the start of the
-/// expression — and an escape `re` does not know, such as `\p{L}`, `\h` or
-/// `\K`. Rewritten, where the two read the same text differently: `\Z` is the
-/// very end of the text in `re` (`\z` here), and inside a character class `[`,
-/// `&` and `~` are plain characters in `re` but start a nested class, a POSIX
-/// class or a set operation here, so they are escaped. Everything else is left
-/// to the compiler.
-fn python_pattern_for_fancy(pattern: &str) -> Option<String> {
+/// Refused, where `re` raises: a global inline flag group such as `(?i)` —
+/// after the wrapper it is no longer at the start of the expression — an
+/// escape `re` does not know (`\p{L}`, `\h`, `\K`), `\x`, `\u` or `\U` without
+/// exactly two, four or eight hex digits (`\x{52}`), `(?<name>…)` (Python
+/// spells a named group `(?P<name>…)`), unbalanced parentheses and an
+/// unterminated class. Rewritten, where the two read the same text
+/// differently: `$` is `(?=\n?\z)` in `re`, `\Z` is the very end of the text
+/// (`\z` here), `\0` with up to two more octal digits is a character code, and
+/// inside a character class `[`, `&` and `~` are plain characters in `re` but
+/// start a nested class, a POSIX class or a set operation here, so they are
+/// escaped. A class range `re` refuses — one that ends on a set such as `\d`,
+/// or runs backwards — is refused too. `\N{name}` is unsupported: `re` reads
+/// the name from the Unicode database, which nothing here carries.
+/// Everything else is left to the compiler.
+fn python_pattern_for_fancy(pattern: &str) -> Translated {
     const KNOWN_ESCAPES: &str = "abBdDfnNrsStuUvwWxZA";
     const KNOWN_CLASS_ESCAPES: &str = "abdDfnNrsStuUvwWx";
-    const GLOBAL_FLAGS: &str = "aiLmsux";
     let chars: Vec<char> = pattern.chars().collect();
-    let mut out = String::with_capacity(pattern.len() + 8);
+    let mut out = String::with_capacity(pattern.len() + 16);
     let mut in_class = false;
+    // The member before a `-` inside a class, while the range waits for its end.
+    let mut last_item: Option<ClassItem> = None;
+    let mut range_from: Option<ClassItem> = None;
+    let mut depth = 0usize;
     let mut index = 0;
+    // A class member just read: closes a pending range, or may open one.
+    let member = |item: ClassItem,
+                      last_item: &mut Option<ClassItem>,
+                      range_from: &mut Option<ClassItem>|
+     -> bool {
+        if let Some(from) = range_from.take() {
+            *last_item = None;
+            return match (from, item) {
+                (ClassItem::Char(lo), ClassItem::Char(hi)) => lo <= hi,
+                _ => false,
+            };
+        }
+        *last_item = Some(item);
+        true
+    };
     while index < chars.len() {
         let ch = chars[index];
         if ch == '\\' {
             let Some(&next) = chars.get(index + 1) else {
-                // A trailing backslash: let the compiler refuse it.
-                out.push(ch);
-                index += 1;
-                continue;
+                // A trailing backslash: `re` refuses it.
+                return Translated::Refused;
             };
             let known = if in_class { KNOWN_CLASS_ESCAPES } else { KNOWN_ESCAPES };
             if next.is_ascii_alphabetic() && !known.contains(next) {
-                return None;
+                return Translated::Refused;
+            }
+            if next == 'N' {
+                return if chars.get(index + 2) == Some(&'{') {
+                    Translated::Unsupported
+                } else {
+                    Translated::Refused
+                };
+            }
+            let hex = match next {
+                'x' => 2,
+                'u' => 4,
+                'U' => 8,
+                _ => 0,
+            };
+            if hex > 0 && !hex_digits_at(&chars, index + 2, hex) {
+                return Translated::Refused;
+            }
+            if in_class
+                && next != '0'
+                && !member(class_escape_item(&chars, index), &mut last_item, &mut range_from)
+            {
+                return Translated::Refused;
+            }
+            if next == '0' {
+                let digits = chars[index + 2..]
+                    .iter()
+                    .take(2)
+                    .take_while(|c| ('0'..='7').contains(c))
+                    .count();
+                let octal: String = chars[index + 1..index + 2 + digits].iter().collect();
+                let code = u32::from_str_radix(&octal, 8).unwrap_or(0);
+                let item = ClassItem::Char(char::from_u32(code).unwrap_or('\0'));
+                if in_class && !member(item, &mut last_item, &mut range_from) {
+                    return Translated::Refused;
+                }
+                out.push_str(&format!("\\x{{{code:x}}}"));
+                index += 2 + digits;
+                continue;
             }
             out.push('\\');
             out.push(if next == 'Z' { 'z' } else { next });
@@ -1294,42 +1459,96 @@ fn python_pattern_for_fancy(pattern: &str) -> Option<String> {
         }
         if in_class {
             match ch {
-                ']' => in_class = false,
-                '[' | '&' | '~' => out.push('\\'),
-                _ => {}
+                ']' => {
+                    in_class = false;
+                    // A `-` before the `]` was a member, not a range.
+                    range_from = None;
+                }
+                '-' if last_item.is_some()
+                    && range_from.is_none()
+                    && chars.get(index + 1).is_some_and(|c| *c != ']') =>
+                {
+                    range_from = last_item.take();
+                }
+                _ => {
+                    if !member(ClassItem::Char(ch), &mut last_item, &mut range_from) {
+                        return Translated::Refused;
+                    }
+                    if matches!(ch, '[' | '&' | '~') {
+                        out.push('\\');
+                    }
+                }
             }
             out.push(ch);
             index += 1;
             continue;
         }
-        if ch == '[' {
-            in_class = true;
-            out.push(ch);
-            index += 1;
-            // A `]` right after `[` or `[^` is a member, not the end.
-            if chars.get(index) == Some(&'^') {
-                out.push('^');
+        match ch {
+            '[' => {
+                in_class = true;
+                last_item = None;
+                range_from = None;
+                out.push(ch);
                 index += 1;
+                // A `]` right after `[` or `[^` is a member, not the end.
+                if chars.get(index) == Some(&'^') {
+                    out.push('^');
+                    index += 1;
+                }
+                if chars.get(index) == Some(&']') {
+                    out.push_str("\\]");
+                    last_item = Some(ClassItem::Char(']'));
+                    index += 1;
+                }
+                continue;
             }
-            if chars.get(index) == Some(&']') {
-                out.push_str("\\]");
+            '$' => {
+                out.push_str(r"(?=\n?\z)");
                 index += 1;
+                continue;
             }
-            continue;
-        }
-        if ch == '(' && chars.get(index + 1) == Some(&'?') {
-            let flags = chars[index + 2..]
-                .iter()
-                .take_while(|c| GLOBAL_FLAGS.contains(**c))
-                .count();
-            if flags > 0 && chars.get(index + 2 + flags) == Some(&')') {
-                return None;
+            '(' => {
+                depth += 1;
+                if chars.get(index + 1) == Some(&'?') {
+                    // `(?letters)`: a global flag group past the start, or an
+                    // unknown flag — `re` refuses both.
+                    let letters = chars[index + 2..]
+                        .iter()
+                        .take_while(|c| c.is_ascii_alphabetic())
+                        .count();
+                    if letters > 0 && chars.get(index + 2 + letters) == Some(&')') {
+                        return Translated::Refused;
+                    }
+                    if chars.get(index + 2) == Some(&'<')
+                        && !matches!(chars.get(index + 3), Some('=' | '!'))
+                    {
+                        return Translated::Refused;
+                    }
+                    if let Some((group, read)) = scoped_flag_group(&chars, index) {
+                        match group {
+                            Translated::Pattern(opening) => out.push_str(&opening),
+                            refused_or_unsupported => return refused_or_unsupported,
+                        }
+                        index += read;
+                        continue;
+                    }
+                }
             }
+            ')' => {
+                let Some(open) = depth.checked_sub(1) else {
+                    return Translated::Refused;
+                };
+                depth = open;
+            }
+            _ => {}
         }
         out.push(ch);
         index += 1;
     }
-    Some(out)
+    if in_class || depth != 0 {
+        return Translated::Refused;
+    }
+    Translated::Pattern(out)
 }
 
 /// Whether these matchers could match a payload naming this tool.
@@ -1406,10 +1625,12 @@ pub fn hook_matchers_could_match_tool(
                     let Value::String(pattern) = expected else {
                         return false;
                     };
-                    // A pattern the reference cannot compile matches nothing
-                    // there, so it matches nothing here.
-                    let Some(compiled) = hook_tool_name_pattern(pattern) else {
-                        return false;
+                    let compiled = match hook_tool_name_pattern(pattern) {
+                        // A pattern the reference cannot compile matches
+                        // nothing there, so it matches nothing here.
+                        HookPattern::Refused => return false,
+                        HookPattern::Unreadable => return true,
+                        HookPattern::Compiled(compiled) => compiled,
                     };
                     match compiled.is_match(tool_name) {
                         Ok(true) => {}
@@ -2373,10 +2594,43 @@ mod tests {
     }
 
     #[test]
+    fn a_regex_is_read_the_way_python_re_reads_it() {
+        let could = |pattern: &str, name: &str| {
+            let matchers = args(vec![("tool_name", serde_json::json!({"$regex": pattern}))]);
+            hook_matchers_could_match_tool(&matchers, name)
+        };
+        // `$` anywhere outside a class passes one trailing newline.
+        assert!(could("Read$|Write", "Read\n"));
+        assert!(!could("Read$|Write", "Read\n\n"));
+        assert!(could("[$]", "$"));
+        // `\0` and up to two more octal digits are a character code.
+        assert!(could("\\0", "\0"));
+        assert!(could("\\012", "\n"));
+        // What `re` refuses matches nothing.
+        for refused in [
+            "(", "a)", "[a", "\\", "\\x{52}ead", "\\u{52}ead", "\\x5", "(?<n>R)ead",
+            "[\\d-z]+", "[a-\\d]", "[z-a]", "(?aiR)", "(?L:\\w)", "(?-a:x)", "(?au:x)",
+        ] {
+            assert!(!could(refused, "Read"), "{refused}");
+        }
+        assert!(could("[a-c-e]+", "a-e"));
+        assert!(could("[\\w-]+", "a-b"));
+        assert!(could("(?u:Read)", "Read"));
+        assert!(!could("(?-i:read)", "Read"));
+        // What `re` reads and nothing here can could match.
+        assert!(could("(?a:\\w+)", "Read"));
+        assert!(could("\\N{LATIN CAPITAL LETTER R}ead", "Read"));
+        assert!(could("*a", "Read"));
+    }
+
+    #[test]
     fn a_pattern_is_compiled_once() {
         let pattern = "Cache(?=d)d";
-        let first = hook_tool_name_pattern(pattern).expect("compiles");
-        let second = hook_tool_name_pattern(pattern).expect("compiles");
+        let (HookPattern::Compiled(first), HookPattern::Compiled(second)) =
+            (hook_tool_name_pattern(pattern), hook_tool_name_pattern(pattern))
+        else {
+            panic!("{pattern} compiles");
+        };
         assert!(Arc::ptr_eq(&first, &second));
     }
 
@@ -2885,3 +3139,4 @@ mod tests {
         assert!(!hinted.contains("(reason:"));
     }
 }
+
