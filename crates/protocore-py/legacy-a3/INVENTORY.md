@@ -6,14 +6,19 @@ A file moves back into `src/` when its module is ported to the pinned revision
 (`export/UPSTREAM`), updated to what that revision says, in the same commit that
 deletes it here. When the port is complete only the rows marked *a3-only* remain.
 
-Nothing of the binding stayed in `src/`: the Pydantic emulation (`compat.rs`) needs
-the model declarations (`model_meta.rs`), and those read the a3 RuntimeConstants
-table, so none of them builds without the rest.
+The model base went back into `src/types/`, brought up to the pin: the Pydantic
+emulation (`compat.rs` → `types/pydantic.rs`), the model declarations
+(`model_meta.rs` → `types/model_meta.rs`), the catalog they read, now generated
+from the pin by `export/scripts/gen_model_meta.py` (`model_catalog.rs` →
+`types/model_catalog.rs`), and the model macro (`contracts/py_model.rs` →
+`types/model.rs`, without the a3 `intern_str_enum!`: at the pin an enumeration
+is the facade's Python class). The concrete models below still belong to their
+areas and are built on that base.
 
 Owner is the area that ports the file (the same names as the gate fragments in
 `export/gate/subsets.d/` and the binding modules in `crates/protocore-py/src/bind/`).
 
-97 files, 69428 lines.
+93 files, 57928 lines.
 
 | Owner | Files | Lines |
 |---|---:|---:|
@@ -31,13 +36,12 @@ Owner is the area that ports the file (the same names as the gate fragments in
 | resume | 3 | 640 |
 | stream | 2 | 1320 |
 | tools | 3 | 1340 |
-| types | 17 | 23256 |
+| types | 13 | 11756 |
 | window | 3 | 372 |
 
 | File (under `src/`) | Owner | Lines | Note |
 |---|---|---:|---|
 | `bridge.rs` | bridge | 320 | a3 host bridge; the bridge replaces it |
-| `compat.rs` | types | 2785 | Pydantic emulation; needs model_meta (model_for, as_declared), so it cannot build alone |
 | `contracts/ask_user.rs` | a3-only, not ported | 603 | no a26 module |
 | `contracts/attempt_ledger.rs` | types | 724 | binding of protocore/contracts/attempt_ledger.py |
 | `contracts/hooks.rs` | types | 59 | binding of protocore/contracts/hooks.py |
@@ -45,7 +49,6 @@ Owner is the area that ports the file (the same names as the gate fragments in
 | `contracts/llm.rs` | types | 633 | binding of protocore/contracts/llm.py |
 | `contracts/memory.rs` | types | 1021 | binding of protocore/contracts/memory.py |
 | `contracts/mod.rs` | integration | 54 | module index of the a3 binding; the binding is laid out in rt/compat/types/bind/engine/surface |
-| `contracts/py_model.rs` | types | 220 | pyclass model helpers |
 | `contracts/references.rs` | a3-only, not ported | 88 | no a26 module |
 | `contracts/resilience.rs` | types | 527 | binding of protocore/contracts/resilience.py |
 | `contracts/runtime_constants.rs` | types | 481 | binding of protocore/contracts/runtime_constants.py |
@@ -63,8 +66,6 @@ Owner is the area that ports the file (the same names as the gate fragments in
 | `events.rs` | leaves | 417 | binding of protocore.events |
 | `ingress.rs` | hooks | 56 | binding of protocore.ingress |
 | `json_utils.rs` | rc | 746 | binding of protocore.json_utils |
-| `model_catalog.rs` | types | 7465 | generated from the a3 models by gen_model_meta.py; regenerate for a26 |
-| `model_meta.rs` | types | 1030 | model declarations; reads the a3 RuntimeConstants table |
 | `runtime/adaptive_safety_band.rs` | a3-only, not ported | 486 | no a26 module |
 | `runtime/answer_narration.rs` | dispatch | 154 | binding of protocore/runtime/answer_narration.py |
 | `runtime/background.rs` | a3-only, not ported | 998 | no a26 module |

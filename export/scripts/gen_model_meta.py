@@ -2,56 +2,64 @@
 # This Source Code Form is subject to the terms of the Mozilla Public
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
-"""Emit what every contract model says about itself, read off its declaration.
+"""Emit what every model of the pin says about itself, read off the pin.
 
 A model answers two questions a caller can ask without holding an instance:
-what fields it declares, and what shape a document of it has. Both are settled
-by the module that declares the model — the annotations, the field descriptors,
-the class docstring — so both are read from there and spliced into the binding
-that has to answer for them. An extension type has no declaration to read at
-call time; this is where its declaration goes.
+what fields it declares, and what shape a document of it has. An extension
+type has no declaration to read at call time, so the declarations are carried
+in ``crates/protocore-py/src/types/model_catalog.rs`` and the binding's model
+emulation (``types/model_meta.rs``) answers from there.
 
-The schema is derived the way the reference derives it, key for key: titles
-from field names, ``$defs`` for every referenced model and enumeration, an
-optional written as a two-branch union, a constraint as its JSON-Schema bound.
-``export/analysis/model_api_matrix.py`` run under both interpreters is what
-proves the derivation right.
+Two readers fill the catalog, and neither guesses:
 
-A class answers a third question with no instance in hand and no field access
-at all: what it states about itself. ``typing.get_type_hints``, a framework
-deciding how to build a request body, and anything walking a declared shape all
-read ``__annotations__`` off the type. That, too, is settled by the class body,
-so every class in the tree — model or not, ``RuntimeConstants`` included — has
-its annotations read from there and carried through with the rest.
+* **the pin's own classes.** A short reader runs in an interpreter built from
+  the gate's lock (``export/gate/requirements.lock``, the interpreter of
+  ``export/gate/reference_env.toml``), imports every module of the pinned
+  checkout, and asks Pydantic itself: every ``BaseModel`` subclass a module
+  declares, its fields in ``model_fields`` order (inherited ones included),
+  which are required, their descriptions and constraint objects, the
+  ``model_json_schema()`` of the class split into its own body and its
+  ``$defs``, and the schema of every enumeration. A schema is never derived
+  here; it is the one the reference produces.
+* **the class bodies.** What a field's annotation and default are *written
+  as* - the text a namespace evaluates back to the object - is read from the
+  AST of the class that declares the field, and so is every class's
+  ``__annotations__`` (models or not), in the order the body states them.
 
     python3 export/scripts/gen_model_meta.py --write
     python3 export/scripts/gen_model_meta.py --check
 
-``RuntimeConstants``'s fields are left out of the model catalog: its 524 of them
-come from ``export/generated/runtime_constants_catalog.json`` and are already
-generated into the crate, so it answers from there instead.
+The reader's interpreter is ``target/gate/venv-meta`` (made on first use, and
+again when the lock changes); ``PROTOCORE_META_PYTHON`` names another one that
+has the lock installed. The output goes through ``rustfmt``, so ``cargo fmt
+--check`` and ``--check`` here agree.
 """
 from __future__ import annotations
 
 import argparse
 import ast
-import inspect
+import hashlib
 import json
+import os
+import shutil
+import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _upstream import pinned_tree  # noqa: E402
-UPSTREAM = pinned_tree()
-RUST_OUT = REPO_ROOT / "crates" / "protocore-py" / "src" / "model_catalog.rs"
 
-# Answered from the field catalog instead, where its defaults and bounds
-# already live.
-SKIP_MODELS = {"RuntimeConstants"}
+UPSTREAM = pinned_tree()
+RUST_OUT = REPO_ROOT / "crates" / "protocore-py" / "src" / "types" / "model_catalog.rs"
+LOCK = REPO_ROOT / "export" / "gate" / "requirements.lock"
+REFERENCE_ENV = REPO_ROOT / "export" / "gate" / "reference_env.toml"
+META_VENV = REPO_ROOT / "target" / "gate" / "venv-meta"
+PYTHON_ENV = "PROTOCORE_META_PYTHON"
 
 # Modules that hold part of the shared vocabulary without declaring a model of
-# their own here — the snapshot's annotations are read in the same namespace.
+# their own: annotations are read in a namespace that has their names too.
 EXTRA_MODULES = {"protocore.contracts", "protocore.contracts.runtime_constants"}
 
 MPL_RS = """\
@@ -59,36 +67,164 @@ MPL_RS = """\
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 //
-// Generated by export/scripts/gen_model_meta.py from the modules that declare
-// these models. Do not edit.
+// Generated by export/scripts/gen_model_meta.py from the pinned upstream
+// tree. Do not edit.
 """
 
-# ---------------------------------------------------------------- collection
+# ------------------------------------------------------------- the pin's classes
 
-MODELS: dict[str, dict] = {}
-ENUMS: dict[str, dict] = {}
-ALIASES: dict[str, str] = {}
-CONSTANTS: dict[str, object] = {}
+READER = r'''
+import dataclasses, enum, importlib, json, sys, typing, warnings
+from pathlib import Path
 
-# (module, class) -> the annotations the class body states, in the order it
-# states them. Every class is in here, model or not: a caller asking what a
-# class declares reads ``__annotations__`` off the type itself, and a type that
-# answers every attribute while carrying none of them is not the same class to
-# such a caller.
+root = Path(sys.argv[1])
+sys.path.insert(0, str(root))
+warnings.simplefilter("ignore")
+import annotated_types, pydantic
+from pydantic import BaseModel, TypeAdapter
+
+ANNOTATED = {"Gt", "Ge", "Lt", "Le", "MultipleOf", "MinLen", "MaxLen"}
+
+
+def metadata(item):
+    kind = type(item)
+    if kind.__module__ == "annotated_types" and kind.__name__ in ANNOTATED:
+        value = getattr(item, dataclasses.fields(item)[0].name)
+        return f"{kind.__name__}({value!r})"
+    if kind is pydantic.Strict:
+        return "Strict()" if item.strict else "Strict(False)"
+    if kind.__name__ == "_PydanticGeneralMetadata":
+        return "_general(" + ", ".join(f"{k}={v!r}" for k, v in vars(item).items()) + ")"
+    raise TypeError(f"no spelling for the constraint {item!r}")
+
+
+def declaring(cls, field):
+    for base in cls.__mro__:
+        if field in base.__dict__.get("__annotations__", {}):
+            return base
+    return None
+
+
+def carried(base, field):
+    """Whether the annotation as written already carries constraints
+    (``StrictBool``, ``Annotated[...]``), and the bare builtin it wraps."""
+    written = base.__dict__["__annotations__"][field]
+    if not isinstance(written, str):
+        hint = written
+    else:
+        try:
+            hint = eval(written, {**vars(sys.modules[base.__module__])})
+        except Exception:
+            return False, None
+    if typing.get_origin(hint) is not typing.Annotated:
+        return False, None
+    bare = hint.__origin__
+    return True, (bare.__name__ if isinstance(bare, type) and bare.__module__ == "builtins" else None)
+
+
+names = []
+for path in sorted((root / "protocore").rglob("*.py")):
+    parts = list(path.relative_to(root).with_suffix("").parts)
+    if parts[-1] == "__init__":
+        parts = parts[:-1]
+    names.append(".".join(parts))
+
+models, enums, problems = [], [], []
+for modname in names:
+    module = importlib.import_module(modname)
+    for name, obj in list(vars(module).items()):
+        if not isinstance(obj, type) or obj.__module__ != modname or obj.__qualname__ != name:
+            continue
+        if issubclass(obj, BaseModel) and obj is not BaseModel:
+            # A model the reference cannot describe raises on the reference
+            # too; the error is carried so the emulation raises the same one.
+            schema_error = None
+            try:
+                schema = obj.model_json_schema()
+            except pydantic.errors.PydanticInvalidForJsonSchema as exc:
+                schema, schema_error = None, str(exc).split("\n")[0]
+            defs = (schema or {}).pop("$defs", {})
+            fields = []
+            for fname, info in obj.model_fields.items():
+                try:
+                    meta = [metadata(m) for m in info.metadata]
+                except TypeError as exc:
+                    problems.append(f"{modname}.{name}.{fname}: {exc}")
+                    meta = []
+                base = declaring(obj, fname)
+                has_own, bare = carried(base, fname) if base is not None else (False, None)
+                fields.append({
+                    "name": fname,
+                    "declared_in": None if base is None else [base.__module__, base.__qualname__],
+                    "carried": has_own,
+                    "bare": bare,
+                    "required": info.is_required(),
+                    "description": info.description,
+                    "factory": info.default_factory is not None,
+                    "metadata": meta,
+                })
+            models.append({"module": modname, "name": name, "definition": schema, "defs": defs,
+                           "schema_error": schema_error, "fields": fields})
+        elif issubclass(obj, enum.Enum):
+            try:
+                schema = TypeAdapter(obj).json_schema()
+            except Exception as exc:
+                problems.append(f"{modname}.{name}: json_schema() raises {type(exc).__name__}: {exc}")
+                continue
+            enums.append({"module": modname, "name": name, "definition": schema})
+
+print(json.dumps({"pydantic": pydantic.VERSION, "models": models, "enums": enums, "problems": problems}))
+'''
+
+
+def _lock_stamp() -> str:
+    spec = tomllib.loads(REFERENCE_ENV.read_text(encoding="utf-8"))
+    return hashlib.sha256(LOCK.read_bytes() + spec["python"].encode()).hexdigest()
+
+
+def reader_python() -> str:
+    """An interpreter with the gate's lock installed, made once per lock."""
+    if os.environ.get(PYTHON_ENV):
+        return os.environ[PYTHON_ENV]
+    py = META_VENV / "bin" / "python"
+    stamp = META_VENV / "lock.sha256"
+    wanted = _lock_stamp()
+    if py.exists() and stamp.exists() and stamp.read_text().strip() == wanted:
+        return str(py)
+    uv = shutil.which("uv")
+    if not uv:
+        raise SystemExit(f"uv is not on PATH; it builds {META_VENV.relative_to(REPO_ROOT)}, or set {PYTHON_ENV}")
+    python = tomllib.loads(REFERENCE_ENV.read_text(encoding="utf-8"))["python"]
+    shutil.rmtree(META_VENV, ignore_errors=True)
+    subprocess.check_call([uv, "venv", "-q", "--python", python, str(META_VENV)])
+    subprocess.check_call([uv, "pip", "install", "-q", "--python", str(py), "--require-hashes", "-r", str(LOCK)])
+    stamp.write_text(wanted + "\n")
+    return str(py)
+
+
+def read_pin() -> dict:
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTHON", "VIRTUAL_ENV"))}
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    out = subprocess.run([reader_python(), "-P", "-c", READER, str(UPSTREAM)], capture_output=True, text=True,
+                         env=env, cwd=str(REPO_ROOT))
+    if out.returncode != 0:
+        raise SystemExit(f"reading the pin's models failed:\n{out.stderr[-3000:]}")
+    return json.loads(out.stdout)
+
+
+# ------------------------------------------------------------- the class bodies
+
+# (module, class) -> the class's AST
+CLASSES: dict[tuple[str, str], ast.ClassDef] = {}
+# (module, class) -> the annotations the class body states, in order. Every
+# class is here, model or not: a caller asking what a class declares reads
+# ``__annotations__`` off the type itself.
 ANNOTATIONS: dict[tuple[str, str], list[tuple[str, str]]] = {}
-
-CONSTRAINT_KEYS = ("gt", "ge", "lt", "le", "multiple_of", "min_length", "max_length", "pattern")
-
-
-def literal_of(node: ast.AST) -> object:
-    return ast.literal_eval(node)
 
 
 def modules() -> list[tuple[str, Path]]:
     out = []
     for path in sorted((UPSTREAM / "protocore").rglob("*.py")):
-        if "__pycache__" in path.parts:
-            continue
         parts = list(path.relative_to(UPSTREAM).with_suffix("").parts)
         if parts[-1] == "__init__":
             parts = parts[:-1]
@@ -96,394 +232,55 @@ def modules() -> list[tuple[str, Path]]:
     return out
 
 
-def collect() -> None:
+def read_bodies() -> None:
     for modname, path in modules():
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        _collect_constants(tree)
         for node in tree.body:
             if isinstance(node, ast.ClassDef):
-                stated = class_annotations(node)
+                CLASSES[(modname, node.name)] = node
+                stated = [
+                    (stmt.target.id, ast.unparse(stmt.annotation))
+                    for stmt in node.body
+                    if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name)
+                ]
                 if stated:
                     ANNOTATIONS[(modname, node.name)] = stated
-                bases = [ast.unparse(b) for b in node.bases]
-                if any(b.endswith("BaseModel") for b in bases):
-                    MODELS[node.name] = model_decl(modname, node)
-                elif any(b.endswith("StrEnum") for b in bases):
-                    ENUMS[node.name] = enum_decl(modname, node)
-            elif isinstance(node, (ast.Assign, ast.AnnAssign)):
-                targets = [node.target] if isinstance(node, ast.AnnAssign) else node.targets
-                if node.value is None:
-                    continue
-                text = ast.unparse(node.value)
-                for target in targets:
-                    if isinstance(target, ast.Name) and (text.startswith("Literal[") or "|" in text):
-                        ALIASES.setdefault(target.id, text)
 
 
-def _collect_constants(tree: ast.Module) -> None:
-    """Every name that stands for a literal, so a default can name one."""
-    def record(key: str, value: ast.expr) -> None:
-        try:
-            CONSTANTS.setdefault(key, literal_of(value))
-        except Exception:
-            CONSTANTS.setdefault(key, {"__expr__": ast.unparse(value)})
+def written(module: str, cls: str, field: str) -> tuple[str, str | None]:
+    """The annotation of ``field`` and its default, as the declaring class writes them.
 
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ClassDef):
-            for stmt in node.body:
-                if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
-                    if stmt.value is not None:
-                        record(f"{node.name}.{stmt.target.id}", stmt.value)
-                elif isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
-                    if isinstance(stmt.targets[0], ast.Name):
-                        record(f"{node.name}.{stmt.targets[0].id}", stmt.value)
-    for node in tree.body:
-        if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
-            targets = [node.target] if isinstance(node, ast.AnnAssign) else node.targets
-            for target in targets:
-                if isinstance(target, ast.Name):
-                    record(target.id, node.value)
-
-
-def class_annotations(node: ast.ClassDef) -> list[tuple[str, str]]:
-    """What the class body states about itself, name by name, in order.
-
-    Every module in the tree begins ``from __future__ import annotations``, so
-    the reference's ``__annotations__`` holds the text of each annotation rather
-    than the type — and the text is the compiler's rendering of the very
-    expression read here, which is what ``ast.unparse`` produces. So this is the
-    same string a caller reads back off the reference, not a description of it.
+    The default is the expression the field states (``x: int = 3`` or the
+    first argument / ``default=`` of ``Field(...)``); ``None`` where it states
+    none or builds one per value with ``default_factory``.
     """
-    return [
-        (stmt.target.id, ast.unparse(stmt.annotation))
-        for stmt in node.body
-        if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name)
-    ]
-
-
-def enum_decl(modname: str, node: ast.ClassDef) -> dict:
-    names, values = [], []
+    node = CLASSES.get((module, cls))
+    if node is None:
+        raise SystemExit(f"{module}.{cls} declares {field} but its class body was not found")
     for stmt in node.body:
-        if isinstance(stmt, ast.Assign) and isinstance(stmt.targets[0], ast.Name):
-            names.append(stmt.targets[0].id)
-            values.append(literal_of(stmt.value))
-    return {
-        "module": modname,
-        "name": node.name,
-        "doc": ast.get_docstring(node, clean=False),
-        "names": names,
-        "values": values,
-    }
+        if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.target.id == field:
+            return ast.unparse(stmt.annotation), _default_source(stmt.value)
+    raise SystemExit(f"{module}.{cls} has no annotated {field}")
 
 
-def model_decl(modname: str, node: ast.ClassDef) -> dict:
-    fields, extra = [], None
-    for stmt in node.body:
-        target = None
-        if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
-            target = stmt.target.id
-        elif isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
-            target = stmt.targets[0].id
-            if target != "model_config":
-                continue
-        if target is None:
-            continue
-        if target == "model_config":
-            extra = model_config(stmt.value).get("extra", extra)
-            continue
-        if target.startswith("_"):
-            continue
-        fields.append(field_decl(target, stmt.annotation, stmt.value))
-    return {
-        "module": modname,
-        "name": node.name,
-        "doc": ast.get_docstring(node, clean=False),
-        "extra": extra,
-        "fields": fields,
-    }
-
-
-def model_config(value: ast.expr | None) -> dict:
-    out: dict[str, object] = {}
-    if isinstance(value, ast.Call):
-        for kw in value.keywords:
-            try:
-                out[kw.arg] = literal_of(kw.value)
-            except Exception:
-                pass
-    elif isinstance(value, ast.Dict):
-        for key, item in zip(value.keys, value.values):
-            try:
-                out[literal_of(key)] = literal_of(item)
-            except Exception:
-                pass
-    return out
-
-
-def field_decl(name: str, annotation: ast.expr, value: ast.expr | None) -> dict:
-    info = {
-        "name": name,
-        "annotation": ast.unparse(annotation),
-        "required": True,
-        "default": None,          # ("value", literal) | ("factory", text) | None
-        "default_source": None,   # the expression the field states, verbatim
-        "description": None,
-        "constraints": [],        # [(key, literal)] in the order the field states them
-    }
+def _default_source(value: ast.expr | None) -> str | None:
     if value is None:
-        return info
+        return None
     if isinstance(value, ast.Call) and ast.unparse(value.func).endswith("Field"):
         kwargs = {kw.arg: kw.value for kw in value.keywords}
-        if value.args:
-            first = value.args[0]
-            if not (isinstance(first, ast.Constant) and first.value is Ellipsis):
-                info["default"] = ("value", constant(first))
-                info["default_source"] = ast.unparse(first)
-                info["required"] = False
+        if value.args and not (isinstance(value.args[0], ast.Constant) and value.args[0].value is Ellipsis):
+            return ast.unparse(value.args[0])
         if "default" in kwargs:
-            info["default"] = ("value", constant(kwargs["default"]))
-            info["default_source"] = ast.unparse(kwargs["default"])
-            info["required"] = False
-        elif "default_factory" in kwargs:
-            info["default"] = ("factory", ast.unparse(kwargs["default_factory"]))
-            info["required"] = False
-        if "description" in kwargs:
-            info["description"] = described(kwargs["description"])
-        for kw in value.keywords:
-            if kw.arg in CONSTRAINT_KEYS:
-                info["constraints"].append((kw.arg, resolve(constant(kw.value))))
-    else:
-        info["default"] = ("value", constant(value))
-        info["default_source"] = ast.unparse(value)
-        info["required"] = False
-    return info
-
-
-def constant(node: ast.expr) -> object:
-    try:
-        return literal_of(node)
-    except Exception:
-        return {"__expr__": ast.unparse(node)}
-
-
-def described(node: ast.expr) -> str | None:
-    """The text a description states, with the names in it filled in."""
-    try:
-        value = literal_of(node)
-        return value if isinstance(value, str) else None
-    except Exception:
-        pass
-    if not isinstance(node, ast.JoinedStr):
+            return ast.unparse(kwargs["default"])
         return None
-    out = []
-    for part in node.values:
-        if isinstance(part, ast.Constant):
-            out.append(str(part.value))
-            continue
-        if not isinstance(part, ast.FormattedValue):
-            return None
-        filled = resolve({"__expr__": ast.unparse(part.value)})
-        if isinstance(filled, dict) and "__expr__" in filled:
-            return None
-        out.append(str(filled))
-    return "".join(out)
+    return ast.unparse(value)
 
 
-EMPTY_CALLS = {"frozenset()": [], "set()": [], "list()": [], "tuple()": [], "dict()": {}}
-
-
-def resolve(value: object) -> object:
-    """A literal for a value written as a name, an enum member or an empty call."""
-    if not (isinstance(value, dict) and "__expr__" in value):
-        if isinstance(value, tuple):
-            return list(value)
-        if isinstance(value, (set, frozenset)):
-            return sorted(value)
-        return value
-    text = value["__expr__"]
-    if text in EMPTY_CALLS:
-        return EMPTY_CALLS[text]
-    named = CONSTANTS.get(text)
-    if named is not None and named != value:
-        return resolve(named)
-    head, _, member = text.rpartition(".")
-    enum = ENUMS.get(head)
-    if enum is not None and member in enum["names"]:
-        return enum["values"][enum["names"].index(member)]
-    return value
-
-
-# -------------------------------------------------------------- json schema
-
-SIMPLE_TYPES = {
-    "str": {"type": "string"},
-    "int": {"type": "integer"},
-    "float": {"type": "number"},
-    "bool": {"type": "boolean"},
-    "StrictBool": {"type": "boolean"},
-    "bytes": {"format": "binary", "type": "string"},
-    "datetime": {"format": "date-time", "type": "string"},
-}
-
-CONTAINERS = (
-    ("list[", "array"), ("Sequence[", "array"),
-    ("set[", "unique"), ("frozenset[", "unique"),
-    ("tuple[", "tuple"), ("dict[", "map"), ("Mapping[", "map"),
-)
-
-BOUND_KEYS = {
-    "ge": "minimum", "gt": "exclusiveMinimum", "le": "maximum", "lt": "exclusiveMaximum",
-    "pattern": "pattern", "multiple_of": "multipleOf",
-}
-
-
-def split_top(text: str, sep: str) -> list[str]:
-    parts, depth, current = [], 0, ""
-    for char in text:
-        if char in "[(":
-            depth += 1
-        elif char in "])":
-            depth -= 1
-        if char == sep and depth == 0:
-            parts.append(current.strip())
-            current = ""
-        else:
-            current += char
-    if current.strip() or not parts:
-        parts.append(current.strip())
-    return parts
-
-
-def type_schema(annotation: str, refs: set[str]) -> dict:
-    ann = annotation.strip()
-    if ann in ALIASES:
-        return type_schema(ALIASES[ann], refs)
-    branches = split_top(ann, "|")
-    if len(branches) > 1:
-        return {"anyOf": [type_schema(b, refs) for b in branches]}
-    if ann.startswith("Literal["):
-        inner = ann[len("Literal["):-1]
-        values = [literal_value(item) for item in split_top(inner, ",")]
-        kind = {str: "string", int: "integer", bool: "boolean", float: "number"}
-        json_type = kind.get(type(values[0]), "string")
-        if len(values) == 1:
-            return {"const": values[0], "type": json_type}
-        return {"enum": values, "type": json_type}
-    if ann == "None":
-        return {"type": "null"}
-    if ann == "Any":
-        return {}
-    if ann in SIMPLE_TYPES:
-        return dict(SIMPLE_TYPES[ann])
-    for prefix, kind in CONTAINERS:
-        if not ann.startswith(prefix):
-            continue
-        args = split_top(ann[len(prefix):-1], ",")
-        if kind == "array":
-            return {"items": type_schema(args[0], refs), "type": "array"}
-        if kind == "unique":
-            return {"items": type_schema(args[0], refs), "type": "array", "uniqueItems": True}
-        if kind == "tuple":
-            if len(args) == 2 and args[1] == "...":
-                return {"items": type_schema(args[0], refs), "type": "array"}
-            items = [type_schema(a, refs) for a in args]
-            return {"maxItems": len(items), "minItems": len(items),
-                    "prefixItems": items, "type": "array"}
-        value = type_schema(args[1], refs)
-        return {"type": "object", "additionalProperties": value if value else True}
-    if ann in MODELS or ann in ENUMS:
-        refs.add(ann)
-        return {"$ref": f"#/$defs/{ann}"}
-    raise LookupError(f"no schema for annotation {ann!r}")
-
-
-def literal_value(item: str) -> object:
-    try:
-        return ast.literal_eval(item)
-    except Exception:
-        return resolve({"__expr__": item})
-
-
-def apply_bounds(schema: dict, constraints: list[tuple[str, object]]) -> None:
-    """A bound belongs to the branch it bounds, not to the union around it."""
-    if not constraints:
-        return
-    if "anyOf" in schema:
-        for branch in schema["anyOf"]:
-            if branch.get("type") != "null":
-                apply_bounds(branch, constraints)
-        return
-    sequence = schema.get("type") == "array"
-    for key, value in constraints:
-        if key == "min_length":
-            schema["minItems" if sequence else "minLength"] = value
-        elif key == "max_length":
-            schema["maxItems" if sequence else "maxLength"] = value
-        else:
-            schema[BOUND_KEYS[key]] = value
-
-
-def titled(name: str) -> str:
-    return name.title().replace("_", " ")
-
-
-def wants_title(annotation: str, schema: dict) -> bool:
-    """A field named by a reference takes its title from what it refers to."""
-    if "$ref" in schema:
-        return False
-    branches = split_top(annotation.strip(), "|")
-    if len(branches) == 2 and "None" in branches:
-        inner = next(b for b in branches if b != "None")
-        return wants_title(inner, type_schema(inner, set()))
-    return True
-
-
-def field_schema(field: dict, refs: set[str]) -> dict:
-    schema = type_schema(field["annotation"], refs)
-    apply_bounds(schema, field["constraints"])
-    if field["description"]:
-        schema["description"] = field["description"]
-    default = field["default"]
-    if default is not None and default[0] == "value":
-        schema["default"] = resolve(default[1])
-    if wants_title(field["annotation"], schema):
-        schema["title"] = titled(field["name"])
-    return schema
-
-
-def model_definition(name: str, refs: set[str]) -> dict:
-    decl = MODELS[name]
-    out: dict[str, object] = {}
-    if decl["extra"] == "forbid":
-        out["additionalProperties"] = False
-    if decl["doc"]:
-        out["description"] = inspect.cleandoc(decl["doc"])
-    out["properties"] = {f["name"]: field_schema(f, refs) for f in decl["fields"]}
-    required = [f["name"] for f in decl["fields"] if f["required"]]
-    if required:
-        out["required"] = required
-    out["title"] = name
-    out["type"] = "object"
-    return out
-
-
-def enum_definition(name: str) -> dict:
-    decl = ENUMS[name]
-    out: dict[str, object] = {}
-    if decl["doc"]:
-        out["description"] = inspect.cleandoc(decl["doc"])
-    out["enum"] = list(decl["values"])
-    out["title"] = name
-    out["type"] = "string"
-    return out
-
-
-def definition(name: str, refs: set[str]) -> dict:
-    return model_definition(name, refs) if name in MODELS else enum_definition(name)
+# ------------------------------------------------------------------- the catalog
 
 
 def sorted_schema(value: object, parent: str | None = None) -> object:
-    """Every mapping in declaration order under a field, alphabetical elsewhere."""
+    """Every mapping in the order the reference writes it under a field, sorted elsewhere."""
     if isinstance(value, dict):
         keys = list(value)
         if parent not in ("properties", "default"):
@@ -494,53 +291,57 @@ def sorted_schema(value: object, parent: str | None = None) -> object:
     return value
 
 
-def transitive_refs(name: str) -> list[str]:
-    """Every model and enumeration the class's own schema names, transitively."""
-    seen: set[str] = set()
-    pending = set()
-    definition(name, pending)
-    queue = sorted(pending)
-    while queue:
-        dep = queue.pop()
-        if dep in seen:
-            continue
-        seen.add(dep)
-        nested: set[str] = set()
-        definition(dep, nested)
-        queue.extend(sorted(nested - seen))
-    return sorted(seen)
+def compact(schema: object) -> str:
+    return json.dumps(sorted_schema(schema), ensure_ascii=False, separators=(",", ":"))
 
 
-# ------------------------------------------------------------ field metadata
-
-METADATA_CALLS = {
-    "gt": "Gt({value})", "ge": "Ge({value})", "lt": "Lt({value})", "le": "Le({value})",
-    "multiple_of": "MultipleOf({value})", "min_length": "MinLen({value})",
-    "max_length": "MaxLen({value})", "pattern": "_general(pattern={value})",
-}
-
-
-def field_metadata(field: dict) -> list[str]:
-    """The constraint objects the annotation carries, as the reference builds them."""
-    out = []
-    if field["annotation"].strip() == "StrictBool":
-        out.append("Strict()")
-    for key, value in field["constraints"]:
-        out.append(METADATA_CALLS[key].format(value=python_literal(value)))
-    return out
-
-
-def field_annotation(field: dict) -> str:
-    """The annotation with the constraint part taken off, as the reference reads it."""
-    ann = field["annotation"].strip()
-    return "bool" if ann == "StrictBool" else ann
-
-
-def python_literal(value: object) -> str:
-    return repr(value)
-
-
-# ------------------------------------------------------------------- emission
+def build(pin: dict) -> dict:
+    """Models, enumerations and shared definitions, checked for consistency."""
+    problems = list(pin["problems"])
+    models = sorted(pin["models"], key=lambda m: (m["name"], m["module"]))
+    enums = sorted(pin["enums"], key=lambda e: (e["name"], e["module"]))
+    names = [m["name"] for m in models]
+    duplicate_names = sorted({n for n in names if names.count(n) > 1})
+    # Every $defs entry, by its key. A key is the class name unless Pydantic
+    # had to tell two classes of one name apart; one key always means one
+    # schema, which is checked rather than assumed.
+    definitions: dict[str, str] = {}
+    for model in models:
+        for key, body in model["defs"].items():
+            text = compact(body)
+            if definitions.setdefault(key, text) != text:
+                problems.append(f"$defs/{key} differs between models (first seen elsewhere, again in "
+                                f"{model['module']}.{model['name']})")
+    own = {m["name"]: compact(m["definition"]) for m in models
+           if m["name"] not in duplicate_names and m["definition"] is not None}
+    own.update({e["name"]: compact(e["definition"]) for e in enums})
+    # A shared definition the model or enumeration of that name already
+    # carries, word for word, is not stored twice.
+    shared = {key: text for key, text in definitions.items() if own.get(key) != text}
+    rows = []
+    for model in models:
+        fields = []
+        for field in model["fields"]:
+            if field["declared_in"] is None:
+                problems.append(f"{model['module']}.{model['name']}.{field['name']}: no class declares it")
+                continue
+            annotation, default = written(*field["declared_in"], field["name"])
+            if field["carried"]:
+                # The annotation already carries constraints, and the field's
+                # metadata repeats them: the field's annotation is the bare
+                # type, as the reference's FieldInfo.annotation is.
+                tree = ast.parse(annotation, mode="eval").body
+                if isinstance(tree, ast.Subscript) and ast.unparse(tree.value) in ("Annotated", "typing.Annotated"):
+                    annotation = ast.unparse(tree.slice.elts[0])
+                elif field["bare"]:
+                    annotation = field["bare"]
+                else:
+                    problems.append(f"{model['module']}.{model['name']}.{field['name']}: {annotation} carries "
+                                    "constraints and wraps no builtin type; no bare spelling for it")
+            fields.append({**field, "annotation": annotation, "default": None if field["factory"] else default})
+        rows.append({**model, "fields": fields, "deps": sorted(model["defs"])})
+    return {"models": rows, "enums": enums, "shared": shared, "problems": problems,
+            "duplicate_names": duplicate_names, "pydantic": pin["pydantic"]}
 
 
 def rust_raw(text: str) -> str:
@@ -562,131 +363,134 @@ def rust_opt_str(text: str | None) -> str:
     return "None" if text is None else f"Some({rust_str(text)})"
 
 
-def render() -> str:
-    names = sorted(n for n in MODELS if n not in SKIP_MODELS)
-    enum_names = sorted(ENUMS)
+def render(catalog: dict) -> str:
+    models, enums, shared = catalog["models"], catalog["enums"], catalog["shared"]
     lines = [
         MPL_RS,
+        f"// Schemas as Pydantic {catalog['pydantic']} writes them.",
         "",
-        "use crate::model_meta::{ClassAnnotations, EnumSpec, FieldSpec, ModelSpec};",
+        "use crate::types::model_meta::{ClassAnnotations, DefinitionSpec, FieldSpec, ModelSpec};",
         "",
+        "/// What every model of the pin declares.",
+        f"pub(crate) static MODELS: [ModelSpec; {len(models)}] = [",
     ]
-    lines.append("/// What every contract model declares, read off the module that declares it.")
-    lines.append(f"pub(crate) static MODELS: [ModelSpec; {len(names)}] = [")
-    for name in names:
-        decl = MODELS[name]
-        refs = set()
-        body = json.dumps(sorted_schema(model_definition(name, refs)), ensure_ascii=False,
-                          separators=(",", ":"))
-        deps = [d for d in transitive_refs(name) if d != name]
+    for model in models:
         lines.append("    ModelSpec {")
-        lines.append(f"        name: {rust_str(name)},")
-        lines.append(f"        module: {rust_str(decl['module'])},")
-        lines.append(f"        definition: {rust_raw(body)},")
-        if deps:
-            lines.append("        deps: &[" + ", ".join(rust_str(d) for d in deps) + "],")
-        else:
-            lines.append("        deps: &[],")
+        lines.append(f"        name: {rust_str(model['name'])},")
+        lines.append(f"        module: {rust_str(model['module'])},")
+        definition = "" if model["definition"] is None else compact(model["definition"])
+        lines.append(f"        definition: {rust_raw(definition)},")
+        lines.append(f"        schema_error: {rust_opt_str(model['schema_error'])},")
+        lines.append("        deps: &[" + ", ".join(rust_str(d) for d in model["deps"]) + "],")
         lines.append("        fields: &[")
-        for field in decl["fields"]:
-            source = field["default_source"]
-            default_rust = "None" if source is None else f"Some({rust_str(source)})"
-            metadata = field_metadata(field)
-            meta_rust = "&[" + ", ".join(rust_str(m) for m in metadata) + "]"
+        for field in model["fields"]:
             lines.append(
                 "            FieldSpec { "
                 f"name: {rust_str(field['name'])}, "
-                f"annotation: {rust_str(field_annotation(field))}, "
+                f"annotation: {rust_str(field['annotation'])}, "
                 f"required: {'true' if field['required'] else 'false'}, "
                 f"description: {rust_opt_str(field['description'])}, "
-                f"default: {default_rust}, "
-                f"metadata: {meta_rust} }},"
+                f"default: {rust_opt_str(field['default'])}, "
+                "metadata: &[" + ", ".join(rust_str(m) for m in field["metadata"]) + "] },"
             )
         lines.append("        ],")
         lines.append("    },")
     lines.append("];")
     lines.append("")
+    modules_used = sorted({m["module"] for m in models} | EXTRA_MODULES)
     lines.append("/// Every module that declares one of these, so an annotation written in")
     lines.append("/// any of them reads in a namespace where its names mean what they meant.")
-    modules_used = sorted({MODELS[n]["module"] for n in names} | EXTRA_MODULES)
     lines.append(f"pub(crate) static MODULES: [&str; {len(modules_used)}] = [")
-    for module_name in modules_used:
-        lines.append(f"    {rust_str(module_name)},")
+    lines.extend(f"    {rust_str(name)}," for name in modules_used)
     lines.append("];")
     lines.append("")
-    lines.append("/// What every class states about itself, read off the class body that")
-    lines.append("/// states it: each name in the order it is written, annotated with the")
-    lines.append("/// text the declaring module wrote.")
+    lines.append("/// What every class states about itself, in the order its body states it.")
     lines.append(f"pub(crate) static ANNOTATIONS: [ClassAnnotations; {len(ANNOTATIONS)}] = [")
-    for key in sorted(ANNOTATIONS):
-        module_name, class_name = key
+    for (module_name, class_name), entries in sorted(ANNOTATIONS.items()):
         lines.append("    ClassAnnotations {")
         lines.append(f"        module: {rust_str(module_name)},")
         lines.append(f"        name: {rust_str(class_name)},")
         lines.append("        entries: &[")
-        for field_name, annotation in ANNOTATIONS[key]:
-            lines.append(f"            ({rust_str(field_name)}, {rust_str(annotation)}),")
+        lines.extend(f"            ({rust_str(n)}, {rust_str(a)})," for n, a in entries)
         lines.append("        ],")
         lines.append("    },")
     lines.append("];")
     lines.append("")
-    lines.append("/// The enumerations those models name, as a schema states them.")
-    lines.append(f"pub(crate) static ENUMS: [EnumSpec; {len(enum_names)}] = [")
-    for name in enum_names:
-        body = json.dumps(sorted_schema(enum_definition(name)), ensure_ascii=False,
-                          separators=(",", ":"))
-        lines.append("    EnumSpec { "
-                     f"name: {rust_str(name)}, definition: {rust_raw(body)} }},")
+    lines.append("/// Every enumeration of the pin, as a schema states it.")
+    lines.append(f"pub(crate) static ENUMS: [DefinitionSpec; {len(enums)}] = [")
+    for enum in enums:
+        lines.append("    DefinitionSpec { "
+                     f"name: {rust_str(enum['name'])}, definition: {rust_raw(compact(enum['definition']))} }},")
+    lines.append("];")
+    lines.append("")
+    lines.append("/// Definitions a schema refers to that no model or enumeration of the same")
+    lines.append("/// name carries word for word: dataclasses, typed dictionaries, and classes")
+    lines.append("/// Pydantic had to rename to tell two of one name apart.")
+    lines.append(f"pub(crate) static SHARED: [DefinitionSpec; {len(shared)}] = [")
+    for key in sorted(shared):
+        lines.append("    DefinitionSpec { "
+                     f"name: {rust_str(key)}, definition: {rust_raw(shared[key])} }},")
     lines.append("];")
     lines.append("")
     return "\n".join(lines)
 
 
+def rustfmt(text: str) -> str:
+    """``text`` in rustfmt's layout."""
+    tool = shutil.which("rustfmt") or str(Path.home() / ".cargo" / "bin" / "rustfmt")
+    out = subprocess.run([tool, "--edition", "2024", "--emit", "stdout", "--quiet"], input=text,
+                         capture_output=True, text=True, cwd=REPO_ROOT)
+    if out.returncode != 0:
+        raise SystemExit(f"rustfmt failed on the catalog: {out.stderr.strip()[:400]}")
+    return out.stdout
+
+
+def summary(catalog: dict) -> str:
+    fields = sum(len(m["fields"]) for m in catalog["models"])
+    undescribed = sum(1 for m in catalog["models"] if m["schema_error"])
+    return (f"{len(catalog['models'])} models ({undescribed} without a JSON schema on the reference too), "
+            f"{fields} fields, {len(catalog['enums'])} enumerations, "
+            f"{len(catalog['shared'])} shared definitions, {len(ANNOTATIONS)} annotated classes; "
+            f"names declared by more than one module: {', '.join(catalog['duplicate_names']) or 'none'}")
+
+
 def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--write", action="store_true")
     parser.add_argument("--check", action="store_true",
-                        help="fail when the catalog in the crate and the tree "
-                             "it is read from no longer say the same thing")
+                        help="fail when the catalog in the crate and the pin no longer say the same thing")
     args = parser.parse_args(argv)
-    collect()
-    text = render()
+    read_bodies()
+    catalog = build(read_pin())
+    if catalog["problems"]:
+        for line in catalog["problems"]:
+            print(f"FAIL  {line}", file=sys.stderr)
+        return 1
+    text = rustfmt(render(catalog))
     if args.check:
-        return check(text)
+        return check(text, catalog)
     if args.write:
         RUST_OUT.write_text(text, encoding="utf-8")
-        print(f"wrote {RUST_OUT} ({len(MODELS) - len(SKIP_MODELS)} models, "
-              f"{len(ENUMS)} enumerations, {len(ANNOTATIONS)} annotated classes)",
-              file=sys.stderr)
+        print(f"wrote {RUST_OUT.relative_to(REPO_ROOT)}: {summary(catalog)}", file=sys.stderr)
     else:
         sys.stdout.write(text)
     return 0
 
 
-def check(text: str) -> int:
-    """Whether the catalog in the crate still says what the tree says.
-
-    The catalog is the declarations of the upstream modules, carried where an
-    extension type can read them. A catalog that has drifted from the tree is a
-    second, hand-held copy of those declarations, which is the thing this export
-    exists to prevent — so a build stops on it.
-    """
+def check(text: str, catalog: dict) -> int:
+    """Whether the catalog in the crate still says what the pin says."""
     current = RUST_OUT.read_text(encoding="utf-8") if RUST_OUT.exists() else ""
     if current == text:
-        print(f"{RUST_OUT.name} says what the tree declares "
-              f"({len(MODELS) - len(SKIP_MODELS)} models, {len(ENUMS)} enumerations, "
-              f"{len(ANNOTATIONS)} annotated classes)", file=sys.stderr)
+        print(f"{RUST_OUT.name} says what the pin declares: {summary(catalog)}", file=sys.stderr)
         return 0
-    was = current.splitlines()
-    now = text.splitlines()
+    was, now = current.splitlines(), text.splitlines()
     for index, (before, after) in enumerate(zip(was, now), start=1):
         if before != after:
-            print(f"FAIL  {RUST_OUT.name}:{index} reads {before!r}, "
-                  f"the tree declares {after!r}", file=sys.stderr)
+            print(f"FAIL  {RUST_OUT.name}:{index} reads {before[:200]!r}, the pin declares {after[:200]!r}",
+                  file=sys.stderr)
             break
     else:
-        print(f"FAIL  {RUST_OUT.name} has {len(was)} lines, "
-              f"the tree declares {len(now)}", file=sys.stderr)
+        print(f"FAIL  {RUST_OUT.name} has {len(was)} lines, the pin declares {len(now)}", file=sys.stderr)
     print("run: python3 export/scripts/gen_model_meta.py --write", file=sys.stderr)
     return 1
 

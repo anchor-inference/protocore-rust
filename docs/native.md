@@ -45,6 +45,38 @@ see `export/UPSTREAM`) and the turn has not been ported to it yet.
   the facade, since a frozenset of the facade's enum members cannot be built
   while the extension loads; and `_freeze_roles` / `_freeze_aliases` stay
   stand-ins (private helpers of the pin).
+- The model base is in the binding's `types/`, at the pin, with no concrete
+  model of the package on it yet:
+  - `types/model_catalog.rs` declares every Pydantic model of the pin (110,
+    `LoopConstants` included: fields in `model_fields` order, required or
+    not, descriptions, constraint objects, the annotation and default as the
+    class body writes them, and the schema as `model_json_schema()` writes it,
+    or the error it raises), every enumeration's schema, and every class's
+    `__annotations__`. `export/scripts/gen_model_meta.py` reads it off the
+    pinned checkout with Pydantic itself, in an interpreter built from the
+    gate's lock; the gate runs its `--check`;
+  - `types/model_meta.rs` answers from the catalog what a model class answers
+    without an instance (`model_fields`, `model_json_schema`, `__repr__`,
+    `__reduce__`, reading a dump back as the declared types) and writes the
+    pin's `__annotations__` onto every class the extension registers;
+  - `types/pydantic.rs` is the Pydantic emulation of an instance:
+    `ValidationError`s, `model_dump` / `model_dump_json` with the reference's
+    keywords, `model_fields_set`, copying with `update=`;
+  - `types/model.rs` (`frozen_py_model!`) puts the three together over a Rust
+    data type with serde: construction, `model_validate`, attribute reads,
+    frozen assignment, equality, hashing, `model_copy`.
+
+  `crates/protocore-py/tests/test_model_base.py` checks the catalog against
+  the pin's classes model by model (schemas, field declarations, annotations)
+  and the base through `_rs._ModelProbe`, the base applied to the declaration
+  of `ToolCallRecord` under a private name. Where this stops: a model of the
+  package (`LoopConstants` for rc, the contract models for their areas) is
+  built by its area on this base — its Rust type in `crates/protocore` at the
+  module's path, so the base finds its declarations by type, its field
+  validators, and its name in `export/facade/native.d/`; a dataclass of the pin
+  is not a model and has no base here yet (`types/dataclass.rs` is empty);
+  constraints in the catalog are reported, not enforced — a model enforces
+  them in its own deserialisation.
 - `crates/protocore` depends on neither `pyo3` nor `reqwest`
   (`cargo tree -p protocore`).
 
