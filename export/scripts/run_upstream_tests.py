@@ -2,763 +2,463 @@
 # This Source Code Form is subject to the terms of the Mozilla Public
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
-"""Build the native wheel and run the upstream tests at the pin against it.
+"""Run the upstream test suite at the pin on the reference package and on the wheel.
 
-The tests are read from an export of the pinned upstream commit (see
-``_upstream.py``), never from the checkout's working tree, and run in an
-isolated venv that has the wheel and not the upstream package on ``sys.path``.
+Both runs read the tests from one git checkout of the pinned commit
+(``export/pinned/<sha>/``, see ``_upstream.py``) and run in two virtual
+environments built from one lock (``export/gate/requirements.lock``) on the
+interpreter ``export/gate/reference_env.toml`` names: the reference with the
+pinned package installed from the checkout, the wheel's with the wheel built
+from this tree and nothing else of protocore.
 
-What is left out is left out by exact location: a file plus a test's qualified
-name, matched by ``_gate_plugin.py`` — not by a ``-k`` substring that also
-drops every test whose name contains the excluded one. Three kinds of test
-cannot say anything about this wheel and are counted rather than run:
+1. **Reference.** The pinned package must reproduce the upstream result: on
+   the whole suite 4 776 passed, 139 skipped, 0 failed, 0 errors (4 915
+   nodes); on part of it, no failure and no error. Otherwise the run stops:
+   a wheel is not compared with a reference that does not hold.
+2. **Wheel.** ``maturin build``, a fresh venv, then checks on what was
+   installed: ``protocore`` is the wheel's, ``protocore._rs`` is the shared
+   object the wheel's RECORD names (sha256 compared), no ``_native*.so`` sits
+   in the package, ``protocore._native`` is the facade's ``.py``, and every
+   facade module imports. The binding's own tests (``crates/protocore-py/tests``)
+   run there too.
+3. **Wheel run.** The same suite, with ``_gate_plugin.py`` recording one
+   outcome per node: passed, failed, error, skipped, or ``stub`` when the
+   exception's chain holds ``protocore._rs.UnbuiltError``. A file or directory
+   that fails to collect stands for every reference node under it, as ``stub``
+   when its error is an ``UnbuiltError`` and as an error otherwise.
+4. **Comparison.** The wheel's node ids against the reference's, as sets:
+   a reference node the wheel neither ran nor accounted for is ``missing``, a
+   wheel node the reference does not have is ``extra``. Results are grouped by
+   area (``export/gate/subsets.d``).
 
-* the source-shape tests named in ``export/source_shape_exceptions.toml``;
-* tests this wheel cannot load — a test file that fails to import, a test that
-  imports a module the wheel does not export, a test that needs a fixture from
-  a conftest the wheel cannot import.
+The block at the end says ``PASS`` when every node the reference passes passes
+on the wheel, the 139 nodes the reference skips for want of the native
+extension pass too, and no stand-in is left; ``RED`` when the wheel does not
+pass yet but the run is honest - reference reproduced, every module imports,
+nothing missing or extra, every collection error an ``UnbuiltError``, the
+checkout untouched; ``FAIL`` otherwise. Exit codes: 0 PASS, 3 RED, 1 FAIL.
 
-The first kind is expected and does not fail the gate. The second is a gap in
-the export: every one is listed, counted, and fails the gate unless
-``--allow-missing`` says the gap is known. A named exception that matches no
-test also fails the gate, because it no longer names what it claims to.
-
-A test that skips itself is a gap of the same kind unless the reference takes
-the same skip, and so is an expected failure (``xfail``), whichever way it
-turns out: every skipped, xfailed and xpassed test must be named for that
-outcome, with the reason the reference has the same one, in
-``export/allowed_skips.toml``, and any other fails the gate. So does an entry
-there that no longer names a collected test, or that says the reference takes
-its outcome on every run when this run did not.
-
-The run answers for the pin. ``PROTOCORE_UPSTREAM_REV`` runs the same suite
-against another commit, which is how a replay step checks the commit it is
-about to absorb; such a run is not a gate, says so on its result line, and
-exits 2 even when every test passes.
-
-A build records what the extension was built from (HEAD, a digest of the
-sources it is built from, and the extension file's own digest) in
-``target/upstream-gate/wheel-source.json``. ``--skip-build`` runs against the
-installed extension only when that record matches the tree and the file;
-otherwise it refuses, since the tests would answer for another build.
-
-The run ends with a compact block: the pin, then passed / failed / errors /
-deselected / skipped, and the missing tests and unimportable files.
+``PROTOCORE_UPSTREAM_REV`` runs the same suite against another commit; such
+a run is not a gate, says so, and exits 2.
 """
 from __future__ import annotations
 
 import argparse
-import ast
 import hashlib
 import json
 import os
 import shutil
 import subprocess
 import sys
+import time
+import tomllib
+import zipfile
+from collections import Counter
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
-from _upstream import (  # noqa: E402
-    pin,
-    pinned_tree,
-    tree_commit,
-    tree_differences,
-    upstream_checkout,
-)
+from _subsets import load as load_subsets  # noqa: E402
+from _upstream import pin, pinned_tree, tree_commit, tree_differences  # noqa: E402
 
-# The export of the pin the tests are read from. Set by main() once the wheel
-# is built, so the export is verified after the build rather than before it.
-UPSTREAM_ROOT = Path()
-EXCEPTIONS = REPO_ROOT / "export" / "source_shape_exceptions.toml"
-ALLOWED_SKIPS = REPO_ROOT / "export" / "allowed_skips.toml"
 GATE_DIR = REPO_ROOT / "target" / "upstream-gate"
+ENV_FILE = REPO_ROOT / "export" / "gate" / "reference_env.toml"
+LOCK = REPO_ROOT / "export" / "gate" / "requirements.lock"
+SOURCE_MAP = REPO_ROOT / "export" / "SOURCE_MAP.toml"
+BINDING_TESTS = REPO_ROOT / "crates" / "protocore-py" / "tests"
+# What the whole suite gives at the pin in the reference environment.
+EXPECTED_REFERENCE = {"nodes": 4915, "passed": 4776, "skipped": 139, "failed": 0, "error": 0}
+# The nodes the reference skips because the native extension is not installed.
+MUST_RUN_FILE = "tests/unit/runtime/test_token_counting_parity.py"
+
+UNIT_OUTCOMES = ("passed", "failed", "error", "stub", "skipped", "missing")
 
 
-def _refuse_upstream_on_path(env: dict[str, str]) -> None:
-    pythonpath = env.get("PYTHONPATH", "")
-    parts = [Path(p).resolve() for p in pythonpath.split(os.pathsep) if p]
-    upstream_pkg = (UPSTREAM_ROOT / "protocore").resolve()
-    upstream_root = UPSTREAM_ROOT.resolve()
-    for part in parts:
-        if part == upstream_pkg or part == upstream_root:
-            raise SystemExit(
-                f"refusing to put upstream protocore on sys.path: {part}"
-            )
+def log(text: str) -> None:
+    print(text, flush=True)
 
 
-def _conftests_for(tests: list[str]) -> list[Path]:
-    """Every conftest.py pytest will load for the selected paths."""
-    found: list[Path] = []
-    for item in tests:
-        path = Path(item)
-        directory = path if path.is_dir() else path.parent
-        while True:
-            candidate = directory / "conftest.py"
-            if candidate.exists() and candidate not in found:
-                found.append(candidate)
-            if directory == UPSTREAM_ROOT or directory == directory.parent:
-                break
-            directory = directory.parent
-    return found
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _unimportable(py: Path, conftests: list[Path], env: dict[str, str]) -> list[str]:
-    """Report the conftests this wheel cannot import, with the reason."""
-    if not conftests:
-        return []
-    probe = (
-        "import importlib.util, sys\n"
-        "for index, path in enumerate(sys.argv[1:]):\n"
-        "    spec = importlib.util.spec_from_file_location(f'_conftest_probe_{index}', path)\n"
-        "    module = importlib.util.module_from_spec(spec)\n"
-        "    try:\n"
-        "        spec.loader.exec_module(module)\n"
-        "    except Exception as exc:\n"
-        "        print(f'{path}\\t{type(exc).__name__}: {exc}')\n"
-    )
-    result = subprocess.run(
-        [str(py), "-c", probe, *(str(c) for c in conftests)],
-        capture_output=True,
-        text=True,
-        env=env,
-    )
-    return [line for line in result.stdout.splitlines() if line.strip()]
-
-
-def _fixture_names(conftest: Path) -> set[str]:
-    """Every fixture a conftest defines at module level."""
-    names: set[str] = set()
-    tree = ast.parse(conftest.read_text())
-    for node in tree.body:
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
-        for decorator in node.decorator_list:
-            if "fixture" in ast.unparse(decorator):
-                names.add(node.name)
-                break
-    return names
-
-
-def _test_files(tests: list[str]) -> list[Path]:
-    files: list[Path] = []
-    for item in tests:
-        path = Path(item)
-        if path.is_dir():
-            files.extend(sorted(path.rglob("test_*.py")))
-        elif path.suffix == ".py":
-            files.append(path)
-    return files
-
-
-def _imports_inside(node: ast.AST) -> set[str]:
-    """Every module a test body imports for itself."""
-    modules: set[str] = set()
-    for child in ast.walk(node):
-        if isinstance(child, ast.ImportFrom) and child.module and child.level == 0:
-            modules.add(child.module)
-        elif isinstance(child, ast.Import):
-            for alias in child.names:
-                modules.add(alias.name)
-    return modules
-
-
-def _importable(py: Path, modules: set[str], env: dict[str, str]) -> set[str]:
-    """The modules this wheel can import, out of the ones asked about."""
-    if not modules:
-        return set()
-    probe = (
-        "import importlib, sys\n"
-        "for name in sys.argv[1:]:\n"
-        "    try:\n"
-        "        importlib.import_module(name)\n"
-        "    except Exception:\n"
-        "        continue\n"
-        "    print(name)\n"
-    )
-    result = subprocess.run(
-        [str(py), "-c", probe, *sorted(modules)],
-        capture_output=True,
-        text=True,
-        env=env,
-    )
-    return {line.strip() for line in result.stdout.splitlines() if line.strip()}
-
-
-def _tests_importing_the_absent(
-    py: Path, tests: list[str], env: dict[str, str]
-) -> list[tuple[str, str, str]]:
-    """Selected tests whose own body imports a module this wheel does not have.
-
-    A partial export leaves whole modules untranslated, and a test that reaches
-    for one inside its body fails on the import rather than on anything this
-    wheel implements. Each one is named and left out, the same way a test whose
-    fixture went missing is.
-    """
-    wanted: dict[tuple[str, str], set[str]] = {}
-    asked: set[str] = set()
-    for path in _test_files(tests):
-        try:
-            tree = ast.parse(path.read_text())
-        except SyntaxError:
-            continue
-        for node in tree.body:
-            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                continue
-            if not node.name.startswith("test"):
-                continue
-            modules = {
-                module
-                for module in _imports_inside(node)
-                if module.split(".")[0] == "protocore"
-            }
-            if modules:
-                wanted[(str(path), node.name)] = modules
-                asked |= modules
-    available = _importable(py, asked, env)
-    missing: list[tuple[str, str, str]] = []
-    for (path, name), modules in wanted.items():
-        absent = sorted(modules - available)
-        if absent:
-            missing.append((path, name, absent[0]))
-    return missing
-
-
-def _tests_wanting(tests: list[str], fixtures: set[str]) -> list[tuple[str, str]]:
-    """Selected tests that request a fixture nothing can provide.
-
-    A test is matched on the parameters it declares, which is how pytest itself
-    resolves a fixture. Without the conftest those parameters have no source, so
-    the test cannot run at all; it is reported and left out rather than counted
-    as a failure of the code under test.
-    """
-    if not fixtures:
-        return []
-    wanting: list[tuple[str, str]] = []
-    for path in _test_files(tests):
-        try:
-            tree = ast.parse(path.read_text())
-        except SyntaxError:
-            continue
-        for node in tree.body:
-            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                continue
-            if not node.name.startswith("test"):
-                continue
-            declared = {arg.arg for arg in node.args.args}
-            if declared & fixtures:
-                wanting.append((str(path), node.name))
-    return wanting
-
-
-def _named_source_shape_exceptions() -> list[tuple[str, str | None, str]]:
-    """The upstream tests named in the exceptions file, with their substitutes.
-
-    A test that reads the OTHER checkout's source proves nothing about what is
-    installed here — it either passes by reading that tree or fails because a
-    native class has no source. Each is named there, left out here, and
-    answered by a substitute that asserts the same property about the exported
-    surface. Nothing is left out that is not named. An entry without ``tests``
-    names the whole file (``None``).
-    """
-    import tomllib
-
-    if not EXCEPTIONS.exists():
-        return []
-    declared = tomllib.loads(EXCEPTIONS.read_text(encoding="utf-8"))
-    out: list[tuple[str, str | None, str]] = []
-    for entry in declared.get("exceptions", []):
-        upstream_test = entry.get("upstream_test", "")
-        substitute = entry.get("native_substitute", "")
-        named = entry.get("tests")
-        if named:
-            for name in named:
-                out.append((upstream_test, name, substitute))
-        else:
-            out.append((upstream_test, None, substitute))
-    return out
-
-
-# What each kind of entry in export/allowed_skips.toml allows: the pytest
-# outcome it names, and the values its ``when`` may take.
-_OUTCOME_TABLES = {"skips": "skipped", "xfails": "xfailed", "xpasses": "xpassed"}
-_WHEN = ("always", "sometimes")
-
-
-def _allowed_outcomes() -> dict[tuple[str, str, str], str]:
-    """The outcomes the reference takes too: (outcome, file, name) -> when.
-
-    ``skipped`` for a skip, ``xfailed`` / ``xpassed`` for a test the reference
-    marks as expected to fail, and ``when`` says whether the reference takes
-    it on every run (``always``) or only some (``sometimes``, a race).
-    """
-    import tomllib
-
-    if not ALLOWED_SKIPS.exists():
-        return {}
-    declared = tomllib.loads(ALLOWED_SKIPS.read_text(encoding="utf-8"))
-    unknown = set(declared) - set(_OUTCOME_TABLES)
-    if unknown:
-        raise SystemExit(f"{ALLOWED_SKIPS}: unknown tables {sorted(unknown)}")
-    allowed: dict[tuple[str, str, str], str] = {}
-    for table, outcome in _OUTCOME_TABLES.items():
-        for entry in declared.get(table, []):
-            reason = " ".join(entry.get("reason", "").split())
-            if not reason:
-                raise SystemExit(f"{ALLOWED_SKIPS}: {entry} gives no reason")
-            when = entry.get("when")
-            if when not in _WHEN:
-                raise SystemExit(
-                    f"{ALLOWED_SKIPS}: {entry} needs when = one of {list(_WHEN)}"
-                )
-            for name in entry.get("tests", []):
-                allowed[(outcome, entry["upstream_test"], name)] = when
-    return allowed
-
-
-def _upstream_location(nodeid: str) -> tuple[str, str]:
-    """(file relative to the upstream root, qualified name) of a node id."""
-    path, _, rest = nodeid.partition("::")
-    name = rest.split("[", 1)[0]
-    resolved = Path(path) if Path(path).is_absolute() else REPO_ROOT / path
-    try:
-        rel = resolved.resolve().relative_to(UPSTREAM_ROOT.resolve()).as_posix()
-    except ValueError:
-        rel = path
-    return rel, name
-
-
-def _outcome_check(
-    summary: dict, selected: list[Path] | None = None
-) -> tuple[list[tuple[str, str]], list[str]]:
-    """Outcomes nothing allows, and allowed outcomes that no longer happen.
-
-    Every skipped, xfailed and xpassed test must be named for that outcome in
-    ``export/allowed_skips.toml``; each one that is not is returned as
-    ``(outcome, node id)``. An entry is stale when its test is no longer
-    collected at all, or when it says ``always`` and the run did not take it;
-    each stale entry is returned as a line naming it. Only entries for a file
-    inside ``selected`` (default: the whole suite) can be stale, so a run of
-    part of the suite does not fail on the rest.
-    """
-    allowed = _allowed_outcomes()
-    unexpected: list[tuple[str, str]] = []
-    taken: set[tuple[str, str, str]] = set()
-    for outcome in _OUTCOME_TABLES.values():
-        for nodeid in summary.get(outcome, []):
-            key = (outcome, *_upstream_location(nodeid))
-            if key in allowed:
-                taken.add(key)
-            else:
-                unexpected.append((outcome, nodeid))
-    collected = {_upstream_location(nodeid) for nodeid in summary.get("collected", [])}
-    stale: list[str] = []
-    for key, when in sorted(allowed.items()):
-        outcome, path, name = key
-        if selected is not None:
-            target = (UPSTREAM_ROOT / path).resolve()
-            if not any(target == item or target.is_relative_to(item) for item in selected):
-                continue
-        if (path, name) not in collected:
-            stale.append(f"{outcome} {path}::{name} (no such test is collected)")
-        elif when == "always" and key not in taken:
-            stale.append(f"{outcome} {path}::{name} (always, but not taken in this run)")
-    return unexpected, stale
-
-
-def _venv_env(venv: Path) -> dict[str, str]:
-    """The environment a tool of the gate venv expects: maturin needs VIRTUAL_ENV."""
-    env = os.environ.copy()
-    env["VIRTUAL_ENV"] = str(venv)
-    env["PATH"] = os.pathsep.join([str(venv / "bin"), env.get("PATH", "")])
-    env.pop("PYTHONHOME", None)
-    env.pop("CONDA_PREFIX", None)
+def _environment() -> dict:
+    env = tomllib.loads(ENV_FILE.read_text(encoding="utf-8"))
+    env["lock_sha256"] = _sha256(LOCK)
     return env
 
 
-def _ensure_venv(venv: Path) -> Path:
-    py = venv / "bin" / "python"
-    if py.exists():
-        return py
+def _clean_env(venv: Path) -> dict[str, str]:
+    env = os.environ.copy()
+    env["VIRTUAL_ENV"] = str(venv)
+    env["PATH"] = os.pathsep.join([str(venv / "bin"), env.get("PATH", "")])
+    for key in ("PYTHONHOME", "CONDA_PREFIX", "PYTHONPATH", "PYTHONPYCACHEPREFIX", "PYTHONSTARTUP"):
+        env.pop(key, None)
+    # Neither run may leave bytecode in the pinned checkout.
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    return env
+
+
+def _make_venv(venv: Path, python: str, extra: list[str]) -> Path:
+    """A fresh venv on ``python`` with the lock installed, then ``extra``."""
     uv = shutil.which("uv")
-    packages = ["maturin", "pytest", "pytest-asyncio", "pydantic"]
-    if uv:
-        subprocess.check_call([uv, "venv", "--python", "3.12", str(venv)])
-        subprocess.check_call([uv, "pip", "install", "--python", str(py), *packages])
-    else:
-        subprocess.check_call([sys.executable, "-m", "venv", str(venv)])
-        subprocess.check_call([str(py), "-m", "pip", "install", "-U", "pip", *packages])
+    if not uv:
+        raise SystemExit("uv is not on PATH; the gate builds its environments with it")
+    shutil.rmtree(venv, ignore_errors=True)
+    subprocess.check_call([uv, "venv", "-q", "--python", python, str(venv)])
+    py = venv / "bin" / "python"
+    subprocess.check_call([uv, "pip", "install", "-q", "--python", str(py), "--require-hashes", "-r", str(LOCK)])
+    if extra:
+        subprocess.check_call([uv, "pip", "install", "-q", "--python", str(py), "--no-deps", *extra])
     return py
 
 
-def _resolve_tests(items: list[str]) -> list[str]:
-    """Test paths inside the pinned tree.
-
-    A relative path is relative to the upstream root (``tests``,
-    ``tests/unit``). A path into the upstream checkout is mapped onto the same
-    path of the pinned export, so the run cannot pick up the checkout's
-    working tree by accident.
-    """
-    checkout = upstream_checkout()
-    pinned = UPSTREAM_ROOT.resolve()
-    tests: list[str] = []
-    for item in items:
-        given = Path(item)
-        as_given = given if given.is_absolute() else Path.cwd() / given
-        as_given = as_given.resolve()
-        if as_given.is_relative_to(pinned):
-            path = as_given
-        elif as_given.is_relative_to(checkout) and as_given.exists():
-            path = pinned / as_given.relative_to(checkout)
-        elif not given.is_absolute():
-            path = (pinned / given).resolve()
-        else:
-            raise SystemExit(f"{item} is not inside the upstream tree {pinned}")
-        if not path.exists():
-            raise SystemExit(f"no {path.relative_to(pinned)} at the pin")
-        rel = path.relative_to(pinned)
-        if rel.parts and rel.parts[0] == "protocore":
-            raise SystemExit(f"refusing upstream package path {path}")
-        tests.append(str(path))
-    return tests
+def _site_packages(py: Path, env: dict[str, str]) -> Path:
+    out = subprocess.check_output([str(py), "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"],
+                                  text=True, env=env)
+    return Path(out.strip()).resolve()
 
 
-# What the extension is built from. An edit to any of these after the build
-# makes the installed extension something other than this tree.
-WHEEL_INPUTS = ("crates", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "pyproject.toml")
-WHEEL_STAMP = GATE_DIR / "wheel-source.json"
-
-
-def _wheel_source() -> dict[str, str]:
-    """HEAD and a digest of every file the extension is built from.
-
-    The digest covers the working tree, tracked and untracked files alike
-    (ignored ones aside), so an uncommitted edit changes it as a commit does.
-    """
-    def git(*args: str) -> str:
-        return subprocess.check_output(["git", *args], cwd=REPO_ROOT, text=True)
-
-    head = git("rev-parse", "HEAD").strip()
-    listed = git(
-        "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *WHEEL_INPUTS
-    )
-    digest = hashlib.sha256()
-    for rel in sorted({path for path in listed.split("\0") if path}):
-        path = REPO_ROOT / rel
-        content = path.read_bytes() if path.is_file() else b"<absent>"
-        digest.update(rel.encode() + b"\0" + hashlib.sha256(content).digest())
-    return {"head": head, "source": digest.hexdigest()}
-
-
-def _extension_digest(py: Path, env: dict[str, str]) -> str:
-    """sha256 of the extension module the gate venv imports."""
-    out = subprocess.run(
-        [str(py), "-c", "import protocore._rs as n; print(n.__file__)"],
-        capture_output=True,
-        text=True,
-        env=env,
-        cwd=str(REPO_ROOT),
-    )
-    if out.returncode != 0:
-        raise SystemExit(f"the gate venv cannot import the extension:\n{out.stderr}")
-    return hashlib.sha256(Path(out.stdout.strip()).read_bytes()).hexdigest()
-
-
-def _stamp_wheel(py: Path, env: dict[str, str], before: dict[str, str]) -> str:
-    """Record what the extension just built was built from.
-
-    ``before`` is the source as the build started; a source that changed
-    while it ran leaves the extension built from neither, and no stamp.
-    """
-    if _wheel_source() != before:
-        raise SystemExit("the sources changed while the extension was building; build again")
-    stamp = {**before, "extension": _extension_digest(py, env)}
-    GATE_DIR.mkdir(parents=True, exist_ok=True)
-    WHEEL_STAMP.write_text(json.dumps(stamp, indent=2) + "\n", encoding="utf-8")
-    return f"{stamp['head'][:12]} (built in this run)"
-
-
-def _verify_wheel_stamp(py: Path, env: dict[str, str]) -> str:
-    """Refuse an installed extension that was not built from this tree.
-
-    With ``--skip-build`` the tests answer for whatever extension is
-    installed; that is this tree only if the stamp the last build wrote names
-    the same sources and the same extension file.
-    """
-    if not WHEEL_STAMP.exists():
-        raise SystemExit(
-            f"--skip-build: no {WHEEL_STAMP.relative_to(REPO_ROOT)}; the installed "
-            "extension was not built by this script, so nothing says what it was "
-            "built from. Run without --skip-build."
-        )
-    stamp = json.loads(WHEEL_STAMP.read_text(encoding="utf-8"))
-    now = _wheel_source()
-    problems = []
-    if stamp.get("source") != now["source"]:
-        problems.append(
-            f"it was built from {stamp.get('head', '?')[:12]} with other sources than "
-            f"the tree now has (HEAD {now['head'][:12]})"
-        )
-    if stamp.get("extension") != _extension_digest(py, env):
-        problems.append("the installed extension file is not the one that build produced")
-    if problems:
-        raise SystemExit(
-            "--skip-build: the installed extension is not this tree's: "
-            + "; ".join(problems)
-            + ". Run without --skip-build."
-        )
-    return f"{now['head'][:12]} (installed build verified against the tree)"
-
-
-def _check_wheel_is_imported(py: Path, env: dict[str, str]) -> None:
-    """``import protocore`` in the gate venv must load this tree's package.
-
-    The package comes from this tree, its extension is ``protocore._rs`` — a
-    shared object inside that package — and no other extension file sits
-    beside it: a leftover ``_native*.so`` would be importable in place of a
-    facade module.
-    """
+def _versions(py: Path, env: dict[str, str]) -> str:
     probe = (
-        "import protocore, protocore._rs as rs\n"
-        "print(protocore.__file__)\n"
-        "print(rs.__file__)\n"
+        "import sys, pytest, pytest_asyncio, httpx, pydantic, jinja2\n"
+        "print('python', sys.version.split()[0], 'pytest', pytest.__version__, 'pytest-asyncio',"
+        " pytest_asyncio.__version__, 'httpx', httpx.__version__, 'pydantic', pydantic.VERSION,"
+        " 'jinja2', jinja2.__version__)"
     )
-    out = subprocess.run(
-        [str(py), "-c", probe],
-        capture_output=True,
-        text=True,
-        env=env,
-        cwd=str(REPO_ROOT),
-    )
+    return subprocess.check_output([str(py), "-P", "-c", probe], text=True, env=env).strip()
+
+
+def _pytest(py: Path, env: dict[str, str], root: Path, mode: str, tests: list[str], extra: dict) -> dict:
+    """Run the suite from ``root`` with the gate plugin; return its summary."""
+    GATE_DIR.mkdir(parents=True, exist_ok=True)
+    summary = GATE_DIR / f"{mode}-summary.json"
+    spec = GATE_DIR / f"{mode}-spec.json"
+    summary.unlink(missing_ok=True)
+    spec.write_text(json.dumps({"mode": mode, "summary": str(summary), **extra}, indent=1), encoding="utf-8")
+    run_env = dict(env)
+    run_env["PROTOCORE_GATE_SPEC"] = str(spec)
+    # Only the plugin's directory goes on the path, never this tree's python/.
+    run_env["PYTHONPATH"] = str(SCRIPTS)
+    # -P keeps the working directory (the pinned root, which holds the pinned
+    # package) off sys.path for the wheel; pytest adds the root itself for the
+    # test packages, after the plugin has imported protocore from the wheel.
+    cmd = [str(py), *(["-P"] if mode == "wheel" else []), "-m", "pytest", "-q", "-p", "_gate_plugin",
+           "-p", "no:cacheprovider", "--no-cov", "--continue-on-collection-errors", *tests]
+    log("+ (cd " + str(root) + " && " + " ".join(cmd) + ")")
+    status = subprocess.call(cmd, cwd=str(root), env=run_env)
+    if not summary.exists():
+        raise SystemExit(f"pytest exited {status} on the {mode} without a summary")
+    data = json.loads(summary.read_text(encoding="utf-8"))
+    data["status"] = status
+    return data
+
+
+def _check_wheel(py: Path, env: dict[str, str], wheel: Path, site: Path) -> dict:
+    """What the wheel venv imports, checked against the wheel that was installed."""
+    with zipfile.ZipFile(wheel) as archive:
+        record_name = next(n for n in archive.namelist() if n.endswith(".dist-info/RECORD"))
+        record = archive.read(record_name).decode()
+        so_entries = [line.split(",") for line in record.splitlines() if line.startswith("protocore/_rs.")]
+        so_bytes = {name: archive.read(name) for name, _, _ in so_entries}
+    probe = r'''
+import importlib, json, pkgutil, sys
+import protocore, protocore._rs as rs, protocore._native as native
+modules, failures = [], {}
+for info in pkgutil.walk_packages(protocore.__path__, "protocore."):
+    if info.name == "protocore._rs":
+        continue
+    modules.append(info.name)
+    try:
+        importlib.import_module(info.name)
+    except BaseException as exc:
+        failures[info.name] = f"{type(exc).__name__}: {exc}"
+print(json.dumps({"package": protocore.__file__, "extension": rs.__file__, "native": native.__file__,
+                  "modules": sorted(modules), "failures": failures, "stubs": rs.unbuilt_names(),
+                  "version": protocore.__version__}))
+'''
+    out = subprocess.run([str(py), "-P", "-c", probe], capture_output=True, text=True, env=env, cwd=str(GATE_DIR))
     if out.returncode != 0:
-        raise SystemExit(f"the gate venv cannot import the wheel:\n{out.stderr}")
-    package_file, extension_file = (Path(line).resolve() for line in out.stdout.split())
-    if not package_file.is_relative_to((REPO_ROOT / "python").resolve()):
-        raise SystemExit(f"the gate venv imports protocore from {package_file}, not from this tree")
-    package_dir = package_file.parent
-    if extension_file.parent != package_dir or not extension_file.name.startswith("_rs."):
-        raise SystemExit(f"protocore._rs is {extension_file}, not the extension of {package_dir}")
-    if not extension_file.name.endswith(".so"):
-        raise SystemExit(f"protocore._rs is {extension_file}, not a built extension module")
-    strays = sorted(str(p) for p in package_dir.rglob("_native*.so"))
+        raise SystemExit(f"the wheel venv cannot import protocore:\n{out.stderr}")
+    facts = json.loads(out.stdout.strip().splitlines()[-1])
+    problems: list[str] = []
+    package = Path(facts["package"]).resolve()
+    extension = Path(facts["extension"]).resolve()
+    if not package.is_relative_to(site):
+        problems.append(f"protocore is {package}, not the wheel's in {site}")
+    if extension.parent != package.parent or not extension.name.startswith("_rs.") or extension.suffix != ".so":
+        problems.append(f"protocore._rs is {extension}, not the extension of {package.parent}")
+    if len(so_entries) != 1:
+        problems.append(f"the wheel's RECORD names {len(so_entries)} protocore/_rs.* files")
+    else:
+        name, digest, _ = so_entries[0]
+        if (site / name).resolve() != extension:
+            problems.append(f"protocore._rs is {extension}, the wheel installed {site / name}")
+        elif hashlib.sha256(extension.read_bytes()).digest() != hashlib.sha256(so_bytes[name]).digest():
+            problems.append("protocore._rs is not the file the wheel carries")
+        expected = digest.removeprefix("sha256=")
+        import base64
+
+        if base64.urlsafe_b64encode(hashlib.sha256(so_bytes[name]).digest()).rstrip(b"=").decode() != expected:
+            problems.append("the wheel's own RECORD digest of protocore/_rs does not match its file")
+    if not facts["native"].endswith("_native.py"):
+        problems.append(f"protocore._native is {facts['native']}, not the facade module")
+    strays = sorted(str(p) for p in package.parent.rglob("_native*.so"))
     if strays:
-        raise SystemExit(f"an old extension file sits in the package: {strays}")
+        problems.append(f"old extension files in the package: {strays}")
+    for name, error in sorted(facts["failures"].items()):
+        problems.append(f"facade module {name} does not import: {error[:200]}")
+    facts["problems"] = problems
+    facts["extension_sha256"] = _sha256(extension)
+    return facts
+
+
+def _build_wheel(py: Path, env: dict[str, str]) -> Path:
+    out_dir = GATE_DIR / "wheel"
+    shutil.rmtree(out_dir, ignore_errors=True)
+    maturin = shutil.which("maturin", path=env.get("PATH"))
+    if not maturin:
+        raise SystemExit("maturin is not on PATH")
+    build_env = dict(env)
+    build_env.pop("PYTHONDONTWRITEBYTECODE", None)
+    subprocess.check_call([maturin, "build", "--release", "-i", str(py), "-o", str(out_dir)],
+                          cwd=REPO_ROOT, env=build_env)
+    wheels = sorted(out_dir.glob("*.whl"))
+    if len(wheels) != 1:
+        raise SystemExit(f"maturin left {len(wheels)} wheels in {out_dir}")
+    return wheels[0]
+
+
+def _counts(outcomes: dict[str, str]) -> Counter:
+    return Counter(outcomes.values())
+
+
+def _file_of(nodeid: str) -> str:
+    return nodeid.split("::", 1)[0]
+
+
+def _classify(reference: dict, wheel: dict) -> tuple[dict[str, str], list[str]]:
+    """Wheel outcome of every reference node, and the wheel nodes the reference lacks."""
+    errors = wheel["collection_errors"]
+    collected = set(wheel["collected"])
+    result: dict[str, str] = {}
+    for nodeid in reference["collected"]:
+        if nodeid in wheel["outcomes"]:
+            result[nodeid] = wheel["outcomes"][nodeid]
+            continue
+        path = _file_of(nodeid)
+        owner = next((e for e in errors if e == "." or path == e or path.startswith(e.rstrip("/") + "/")), None)
+        if owner is not None and nodeid not in collected:
+            result[nodeid] = "stub" if errors[owner]["unbuilt"] else "error"
+        else:
+            result[nodeid] = "missing"
+    extra = sorted(collected - set(reference["collected"]))
+    return result, extra
+
+
+def _module_of(qualname: str, areas: dict[str, str]) -> str:
+    parts = qualname.split(".")
+    while parts:
+        dotted = ".".join(parts)
+        if dotted in areas:
+            return dotted
+        parts.pop()
+    return "protocore"
+
+
+def _source_map() -> tuple[dict[str, str], Counter]:
+    data = tomllib.loads(SOURCE_MAP.read_text(encoding="utf-8"))
+    areas: dict[str, str] = {}
+    kinds: Counter = Counter()
+    for entry in data["files"]:
+        src = entry["src"]
+        if not src.endswith(".py"):
+            continue
+        kinds[entry["kind"]] += 1
+        dotted = src[:-3].replace("/", ".").removesuffix(".__init__")
+        areas[dotted] = entry.get("area", "?")
+    areas.setdefault("protocore._native", "rc")
+    return areas, kinds
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument(
-        "tests", nargs="*", default=["tests"],
-        help="upstream test files or dirs, relative to the upstream root (default: tests)",
-    )
-    parser.add_argument("--venv", type=Path, default=REPO_ROOT / ".venv-isolated")
-    parser.add_argument("--skip-build", action="store_true")
-    parser.add_argument(
-        "--allow-missing", action="store_true",
-        help="report tests the wheel cannot load without failing the gate",
-    )
+    parser.add_argument("tests", nargs="*", default=["tests"],
+                        help="upstream test files or directories, relative to the upstream root (default: tests)")
+    parser.add_argument("--reuse-reference", action="store_true",
+                        help="reuse the reference result of an earlier run with the same pin, lock and interpreter")
     args = parser.parse_args()
+    started = time.monotonic()
+    os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+    os.environ.pop("PYTHONPYCACHEPREFIX", None)
 
-    venv = args.venv.resolve()
-    py = _ensure_venv(venv)
-    venv_env = _venv_env(venv)
-    if not args.skip_build:
-        WHEEL_STAMP.unlink(missing_ok=True)
-        before = _wheel_source()
-        subprocess.check_call(
-            [str(py), "-m", "maturin", "develop", "--release"],
-            cwd=REPO_ROOT,
-            env=venv_env,
-        )
-        wheel = _stamp_wheel(py, venv_env, before)
+    root = pinned_tree()
+    sha = tree_commit(root) if not os.environ.get("PROTOCORE_UPSTREAM_REV") else root.name
+    at_pin = sha == pin()
+    tests = [t for t in args.tests]
+    for item in tests:
+        if not (root / item).exists() or Path(item).parts[0] != "tests":
+            raise SystemExit(f"{item} is not a test path of the pinned checkout")
+    whole = tests == ["tests"]
+    env_spec = _environment()
+    subsets = load_subsets(root)
+    log(f"config: pin {sha}  python {env_spec['python']}  lock {env_spec['lock_sha256'][:16]}  tests {' '.join(tests)}")
+
+    # 1. reference -----------------------------------------------------------
+    ref_venv = REPO_ROOT / "target" / "gate" / "venv-reference"
+    ref_cache = GATE_DIR / "reference-cache.json"
+    key = {"pin": sha, "lock": env_spec["lock_sha256"], "python": env_spec["python"], "tests": tests}
+    reference = None
+    if args.reuse_reference and ref_cache.exists():
+        cached = json.loads(ref_cache.read_text(encoding="utf-8"))
+        if cached.get("key") == key:
+            reference = cached["summary"]
+            log("reference: reused the result of an earlier run with the same pin, lock and interpreter")
+    if reference is None:
+        t0 = time.monotonic()
+        ref_py = _make_venv(ref_venv, env_spec["python"], ["-e", str(root)])
+        ref_env = _clean_env(ref_venv)
+        log("reference env: " + _versions(ref_py, ref_env))
+        reference = _pytest(ref_py, ref_env, root, "reference", tests, {})
+        reference["seconds"] = round(time.monotonic() - t0, 1)
+        ref_cache.write_text(json.dumps({"key": key, "summary": reference}), encoding="utf-8")
+    ref_counts = _counts(reference["outcomes"])
+    ref_line = (f"nodes={len(reference['collected'])} passed={ref_counts['passed']} skipped={ref_counts['skipped']} "
+                f"failed={ref_counts['failed']} errors={ref_counts['error'] + len(reference['collection_errors'])}")
+    if whole:
+        reproduced = (len(reference["collected"]) == EXPECTED_REFERENCE["nodes"]
+                      and all(ref_counts[k] == v for k, v in EXPECTED_REFERENCE.items() if k != "nodes")
+                      and not reference["collection_errors"])
     else:
-        wheel = _verify_wheel_stamp(py, venv_env)
-    print(f"extension built from {wheel}", flush=True)
+        reproduced = not (ref_counts["failed"] or ref_counts["error"] or reference["collection_errors"])
+    changed = tree_differences(root, sha)
+    if not reproduced or changed:
+        log("")
+        log("== upstream gate ==")
+        log(f"reference   py={env_spec['python']} lock={env_spec['lock_sha256'][:16]}  {ref_line}")
+        for line in changed[:10]:
+            log(f"checkout    changed: {line}")
+        log("result      FAIL (the reference does not reproduce; the wheel is not compared)")
+        return 1
 
-    # The export is verified against the commit here, after the build, and
-    # once more after the tests: a file that changed while the wheel was
-    # building or the tests were running is not read as the pin.
-    global UPSTREAM_ROOT
-    UPSTREAM_ROOT = pinned_tree()
-    env = dict(venv_env)
-    env.pop("PYTHONPATH", None)
-    # Neither the test files nor the modules they import leave bytecode in
-    # the export, which must stay byte-for-byte the commit's tree.
-    env["PYTHONDONTWRITEBYTECODE"] = "1"
-    # Nor may they read bytecode kept outside it: under a pycache prefix the
-    # interpreter takes `.pyc` files for the export from another directory,
-    # which the comparison with the commit never sees, and a stale one there
-    # still matches the export's timestamps.
-    env.pop("PYTHONPYCACHEPREFIX", None)
-    _refuse_upstream_on_path(env)
-    _check_wheel_is_imported(py, env)
-    sha = tree_commit(UPSTREAM_ROOT)
-    tests = _resolve_tests(args.tests)
+    # 2. wheel ---------------------------------------------------------------
+    t0 = time.monotonic()
+    wheel_venv = REPO_ROOT / "target" / "gate" / "venv-wheel"
+    build_py = _make_venv(wheel_venv, env_spec["python"], [])
+    wheel_file = _build_wheel(build_py, _clean_env(wheel_venv))
+    wheel_py = _make_venv(wheel_venv, env_spec["python"], [str(wheel_file)])
+    wheel_env = _clean_env(wheel_venv)
+    site = _site_packages(wheel_py, wheel_env)
+    log("wheel env: " + _versions(wheel_py, wheel_env))
+    facts = _check_wheel(wheel_py, wheel_env, wheel_file, site)
+    for problem in facts["problems"]:
+        log(f"wheel check: {problem}")
+    binding = subprocess.run([str(wheel_py), "-P", "-m", "pytest", "-q", "-p", "no:cacheprovider", "--no-cov",
+                              str(BINDING_TESTS)], capture_output=True, text=True, env=wheel_env,
+                             cwd=str(GATE_DIR))
+    binding_line = (binding.stdout.strip().splitlines() or ["(no output)"])[-1]
+    log(f"binding tests: exit {binding.returncode}: {binding_line}")
+    build_seconds = round(time.monotonic() - t0, 1)
 
-    # An upstream conftest may import runtime the wheel has not exported yet.
-    # pytest cannot skip one conftest, so the choice is to fail the whole run
-    # or to run without any of them. Running without them costs every conftest
-    # fixture, so the tests that need one are counted as missing.
-    blocked = _unimportable(py, _conftests_for(tests), env)
-    lost_fixtures: set[str] = set()
-    for line in blocked:
-        path, _, reason = line.partition("\t")
-        print(f"conftest not importable from the wheel: {path} ({reason})", flush=True)
-        lost_fixtures |= _fixture_names(Path(path))
-    if blocked:
-        print(
-            "running with --noconftest: no conftest fixture is available to any "
-            "selected test",
-            flush=True,
-        )
+    # 3. wheel run -----------------------------------------------------------
+    t0 = time.monotonic()
+    wheel = _pytest(wheel_py, wheel_env, root, "wheel", tests,
+                    {"site_packages": str(site), "pinned_root": str(root)})
+    wheel_seconds = round(time.monotonic() - t0, 1)
+    changed = tree_differences(root, sha)
 
-    deselect: list[dict[str, str | None]] = []
-    missing: list[str] = []
-    for path, name in _tests_wanting(tests, lost_fixtures):
-        reason = "needs a fixture from the unimportable conftest"
-        print(f"missing ({reason}): {path}::{name}", flush=True)
-        deselect.append({"path": path, "name": name, "reason": reason})
-        missing.append(f"{path}::{name}")
-    for path, name, module in _tests_importing_the_absent(py, tests, env):
-        reason = f"imports a module this wheel does not have: {module}"
-        print(f"missing ({reason}): {path}::{name}", flush=True)
-        deselect.append({"path": path, "name": name, "reason": reason})
-        missing.append(f"{path}::{name}")
+    # 4. comparison ----------------------------------------------------------
+    result, extra = _classify(reference, wheel)
+    counts = _counts(result)
+    collection_errors = wheel["collection_errors"]
+    not_unbuilt = {k: v for k, v in collection_errors.items() if not v["unbuilt"]}
+    must_run = [n for n in reference["collected"] if _file_of(n) == MUST_RUN_FILE
+                and reference["outcomes"].get(n) == "skipped"]
+    must_run_passed = sum(1 for n in must_run if result.get(n) == "passed")
+    regressions = [n for n, o in reference["outcomes"].items() if o == "passed" and result.get(n) != "passed"]
+    skipped_not_ref = [n for n, o in result.items() if o == "skipped" and reference["outcomes"].get(n) != "skipped"]
+    touched = set(wheel["touched_stub"])
 
-    # A test that reads source shape rather than behaviour. Every one is named
-    # in the exceptions file with the substitute that asserts the same property
-    # here, and both are printed so a reader can go and check.
-    selected = [Path(item) for item in tests]
-    named = 0
-    for upstream_test, name, substitute in _named_source_shape_exceptions():
-        target = (UPSTREAM_ROOT / upstream_test).resolve()
-        if not any(target == item or target.is_relative_to(item) for item in selected):
-            continue
-        where = f"{upstream_test}::{name}" if name else upstream_test
-        print(f"deselected (reads source shape; answered by {substitute}): {where}", flush=True)
-        deselect.append({"path": str(target), "name": name, "reason": "source shape"})
-        named += 1
+    areas_of_module, kinds = _source_map()
+    stubs_by_area: Counter = Counter(areas_of_module.get(_module_of(q, areas_of_module), "?") for q in facts["stubs"])
 
-    GATE_DIR.mkdir(parents=True, exist_ok=True)
-    spec_path = GATE_DIR / "spec.json"
-    summary_path = GATE_DIR / "summary.json"
-    summary_path.unlink(missing_ok=True)
-    spec_path.write_text(
-        json.dumps({"deselect": deselect, "summary": str(summary_path)}, indent=2),
-        encoding="utf-8",
-    )
-    env["PROTOCORE_GATE_SPEC"] = str(spec_path)
-    # Only the plugin's own directory goes on the path, never the upstream tree.
-    env["PYTHONPATH"] = str(SCRIPTS)
-    _refuse_upstream_on_path(env)
+    per_area: dict[str, Counter] = {area: Counter() for area in subsets.areas}
+    for nodeid, outcome in result.items():
+        area = subsets.owner.get(_file_of(nodeid), "?")
+        per_area.setdefault(area, Counter())
+        per_area[area]["nodes"] += 1
+        per_area[area][outcome] += 1
+        if outcome in ("failed", "error") and nodeid in touched:
+            per_area[area]["touched"] += 1
 
-    cmd = [
-        str(py),
-        "-m",
-        "pytest",
-        "-q",
-        "-p",
-        "_gate_plugin",
-        "-p",
-        "no:cacheprovider",
-        "--import-mode=importlib",
-        f"--rootdir={REPO_ROOT}",
-        "--continue-on-collection-errors",
-        *(["--noconftest"] if blocked else []),
-        *tests,
-    ]
-    print("+", " ".join(cmd), flush=True)
-    status = subprocess.call(cmd, cwd=str(REPO_ROOT), env=env)
-    changed = tree_differences(UPSTREAM_ROOT, sha)
-    for line in changed[:20]:
-        print(f"the export changed during the run: {line}", flush=True)
-    return _report(
-        sha, status, summary_path, missing, named, args.allow_missing, changed, wheel,
-        [item.resolve() for item in selected],
-    )
+    honest_problems = []
+    if facts["problems"]:
+        honest_problems.append(f"{len(facts['problems'])} wheel checks failed")
+    if wheel["problems"]:
+        honest_problems.append(f"{len(wheel['problems'])} loaded-package checks failed")
+    if counts["missing"]:
+        honest_problems.append(f"{counts['missing']} reference nodes missing on the wheel")
+    if extra:
+        honest_problems.append(f"{len(extra)} wheel nodes the reference does not have")
+    if not_unbuilt:
+        honest_problems.append(f"{len(not_unbuilt)} collection errors without UnbuiltError")
+    if changed:
+        honest_problems.append("the pinned checkout changed during the run")
+    if binding.returncode != 0:
+        honest_problems.append("the binding tests fail")
+    passing = (not honest_problems and not regressions and must_run_passed == len(must_run)
+               and not facts["stubs"] and not skipped_not_ref and counts["failed"] == counts["error"] == 0)
 
+    for line in wheel["problems"]:
+        log(f"loaded package: {line}")
+    for nodeid, error in sorted(collection_errors.items()):
+        log(f"collection error ({'stub' if error['unbuilt'] else 'NOT UnbuiltError'}): {nodeid}: {error['error'][:160]}")
+    for nodeid in [n for n, o in result.items() if o == "missing"][:50]:
+        log(f"missing: {nodeid}")
+    for nodeid in extra[:50]:
+        log(f"extra: {nodeid}")
+    report = {"reference": reference["outcomes"], "wheel": result, "extra": extra, "touched_stub": sorted(touched),
+              "collection_errors": collection_errors, "stubs": facts["stubs"]}
+    (GATE_DIR / "comparison.json").write_text(json.dumps(report, indent=0), encoding="utf-8")
 
-def _report(
-    sha: str,
-    status: int,
-    summary_path: Path,
-    missing: list[str],
-    named: int,
-    allow_missing: bool,
-    export_changed: list[str],
-    wheel: str = "",
-    selected: list[Path] | None = None,
-) -> int:
-    if not summary_path.exists():
-        print(f"pytest exited {status} without a summary", flush=True)
-        return status or 1
-    summary = json.loads(summary_path.read_text(encoding="utf-8"))
-    counts = summary["counts"]
-    unimportable = summary["collection_errors"]
-    unmatched = summary["unmatched_deselections"]
-    for nodeid in summary["failed"]:
-        print(f"failed: {nodeid}")
-    for nodeid in summary["errors"]:
-        print(f"error: {nodeid}")
-    for nodeid in unimportable:
-        print(f"unimportable test file: {nodeid}")
-    for entry in unmatched:
-        where = f"{entry['path']}::{entry['name']}" if entry["name"] else entry["path"]
-        print(f"deselection matched no test ({entry['reason']}): {where}")
-    unexpected_outcomes, stale_outcomes = _outcome_check(summary, selected)
-    not_allowed = set(unexpected_outcomes)
-    for outcome in _OUTCOME_TABLES.values():
-        for nodeid in summary.get(outcome, []):
-            verdict = "not allowed" if (outcome, nodeid) in not_allowed else "allowed"
-            print(f"{outcome} ({verdict} by export/allowed_skips.toml): {nodeid}")
-    for line in stale_outcomes:
-        print(f"stale entry in export/allowed_skips.toml: {line}")
+    def row(name: str, c: Counter) -> str:
+        cells = " ".join(f"{k}={c[k]}" for k in UNIT_OUTCOMES)
+        touched_note = f" (failed/errors touching a stand-in: {c['touched']})" if c["touched"] else ""
+        return f"  {name:<17} nodes={c['nodes']:<5} {cells}{touched_note}"
 
-    gap = len(missing) + len(unimportable)
-    broken = (
-        counts["failed"]
-        or counts["errors"]
-        or unmatched
-        or unexpected_outcomes
-        or stale_outcomes
-        or export_changed
-        or status not in (0, 1)
-    )
-    ok = not broken and (allow_missing or gap == 0)
-    pinned = pin()
-    at_pin = sha == pinned
-    print()
-    print("== upstream gate ==")
-    label = "" if at_pin else f"  (not the pin {pinned[:12]}: PROTOCORE_UPSTREAM_REV)"
-    print(f"upstream commit    {sha}{label}")
-    print(f"extension from     {wheel}")
-    print(f"passed             {counts['passed']}")
-    print(f"failed             {counts['failed']}")
-    print(f"errors             {counts['errors']}")
-    print(f"deselected         {counts['deselected']}  (named source-shape entries: {named})")
-    def not_allowed_of(outcome: str) -> int:
-        return sum(1 for kind, _ in unexpected_outcomes if kind == outcome)
-
-    print(f"skipped            {counts['skipped']}  (not allowed: {not_allowed_of('skipped')})")
-    print(
-        f"xfailed / xpassed  {counts['xfailed']} / {counts['xpassed']}"
-        f"  (not allowed: {not_allowed_of('xfailed')} / {not_allowed_of('xpassed')})"
-    )
-    print(f"stale allowances   {len(stale_outcomes)}")
-    print(f"missing tests      {len(missing)}")
-    print(f"unimportable files {len(unimportable)}")
-    print(f"stale exceptions   {len(unmatched)}")
-    print(f"export changed     {len(export_changed)}  (files of the pinned export, after the run)")
-    allowed = " (allowed by --allow-missing)" if allow_missing and gap else ""
+    log("")
+    log("== upstream gate ==")
+    label = "" if at_pin else f"  (not the pin {pin()[:12]}: PROTOCORE_UPSTREAM_REV)"
+    log(f"upstream    {sha}{label}")
+    log(f"reference   py={env_spec['python']} lock={env_spec['lock_sha256'][:16]}  {ref_line}  "
+        f"({reference.get('seconds', '?')} s)")
+    log(f"wheel       {wheel_file.name} _rs sha256={facts['extension_sha256'][:16]} "
+        f"modules imported={len(facts['modules']) - len(facts['failures'])}/{len(facts['modules'])} "
+        f"checks={'OK' if not facts['problems'] else 'FAIL'} binding_tests={'OK' if binding.returncode == 0 else 'FAIL'} "
+        f"({build_seconds} s)")
+    log(f"wheel run   collected={len(wheel['collected'])} collection_errors={len(collection_errors)} "
+        f"(UnbuiltError: {len(collection_errors) - len(not_unbuilt)}) "
+        + " ".join(f"{k}={counts[k]}" for k in UNIT_OUTCOMES) + f"  ({wheel_seconds} s)")
+    log(f"sets        reference_ids={len(reference['collected'])} accounted={len(result) - counts['missing']} "
+        f"missing={counts['missing']} extra={len(extra)} : {'OK' if not counts['missing'] and not extra else 'FAIL'}")
+    log(f"differential reference passed={ref_counts['passed']} of which wheel passed="
+        f"{ref_counts['passed'] - len(regressions)}; skipped on the wheel only={len(skipped_not_ref)}")
+    log(f"must_run    {must_run_passed}/{len(must_run)} passed ({MUST_RUN_FILE})")
+    log(f"facade      modules={len(facts['modules'])} by_kind={dict(sorted(kinds.items()))} stubs_total={len(facts['stubs'])}")
+    log("stubs_by_area " + " ".join(f"{a}={n}" for a, n in sorted(stubs_by_area.items())))
+    log("areas")
+    for area in sorted(per_area):
+        log(row(area, per_area[area]))
+    log(row("total", sum(per_area.values(), Counter())))
+    log(f"elapsed     {round(time.monotonic() - started, 1)} s")
+    verdict = "PASS" if passing else ("RED (honest: " + "the wheel does not pass the reference yet" + ")"
+                                      if not honest_problems else "FAIL (" + "; ".join(honest_problems) + ")")
     if not at_pin:
-        # Another commit was asked for: the tests answer for it, but this is
-        # not the gate, and it must not read as one.
-        verdict = "tests pass" if ok else "tests fail"
-        print(f"result             NOT A GATE ({verdict} at {sha[:12]}, not the pin){allowed}")
-        return 2 if ok else 1
-    print(f"result             {'PASS' if ok else 'FAIL'}{allowed}")
-    return 0 if ok else 1
+        log(f"result      NOT A GATE ({verdict} at {sha[:12]}, not the pin)")
+        return 2
+    log(f"result      {verdict}")
+    return 0 if passing else (3 if not honest_problems else 1)
 
 
 if __name__ == "__main__":
