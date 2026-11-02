@@ -17,17 +17,44 @@ end of the session it checks that ``protocore`` is the wheel's and that no
 ``protocore.*`` module was loaded from the pinned tree.
 
 Every collected node gets one outcome: ``passed``, ``failed``, ``error``,
-``skipped``, ``xfailed``, ``xpassed``, or ``stub``: an exception whose chain
-of causes holds ``protocore._rs.UnbuiltError``, raised in setup, call or
-teardown, or a pass during which a stand-in was used. The extension counts
-every use of a stand-in (``unbuilt_hits``), including the ones that do not
-raise - a hash lookup, a dunder read - and the ones whose ``UnbuiltError`` a
-``pytest.raises(Exception)`` or an ``except Exception`` swallowed. A node
-whose count moved between the start of its setup and the end of its teardown
-did not pass on built code: a pass becomes ``stub`` and is listed in
-``passed_touching_stub``, a failure or error is listed in ``touched_stub``.
+``skipped``, ``xfailed``, ``xpassed``, ``stub`` or ``spawned_python``.
+
+``stub`` is an exception whose chain of causes holds
+``protocore._rs.UnbuiltError``, raised in setup, call or teardown, or a pass
+that did not run on built code. A pass is not one (``stub_reasons`` names
+why) when, between the start of its setup and the end of its teardown:
+
+* the extension's count of stand-in uses (``unbuilt_hits``: a hash lookup, a
+  dunder read, an ``UnbuiltError`` that ``pytest.raises(Exception)`` or an
+  ``except Exception`` swallowed) moved, less the hits the import of facade
+  modules made (that is the import's, whichever node happens to import first);
+* code the node ran - the test, its fixtures and helpers, the facade's
+  verbatim modules - loaded a stand-in, a value holding one, or a value a
+  module computed from one at import (``x is not None`` on a stand-in moves
+  no counter); see ``_gate_child.Reach``;
+* a parameter or a fixture value it received holds a stand-in;
+* a fixture of a wider scope it uses was set up while a stand-in was used
+  or reached (the setup ran in an earlier node; its value is shared);
+* its test file, or a ``conftest.py`` above it, used a stand-in while it was
+  imported (``CASES = {STAND_IN: 1}`` hashes one at collection);
+* a Python it started used or reached a stand-in (its report says so).
+
+A failure or error with one of those is listed in ``touched_stub``; a pass
+turned ``stub`` in ``passed_touching_stub``.
+
+``spawned_python`` is a pass that started a Python interpreter (seen by an
+audit hook: ``subprocess.Popen`` of a ``python*`` or of ``sys.executable``,
+``os.posix_spawn``, ``os.exec*``, ``os.fork``) and holds fewer reports from
+children than interpreters it started: what the child did with stand-ins is
+unknown, so the pass says nothing. Every interpreter of the wheel venv
+writes a report at exit (``_gate_child.py``, installed there by the runner),
+whatever environment the test gave it, and refuses ``protocore`` from
+anywhere but the wheel.
+
 A file or directory that fails to collect is recorded with whether its error
-is an ``UnbuiltError``.
+is an ``UnbuiltError``. ``params`` records, per parametrized node, its
+function and the index of each parameter value, so the runner can match a
+node pytest named after a stand-in with the reference's node.
 
 A pass that says nothing about the wheel's code is ``source_shape``: during
 the node, or while its module was collected, the test itself read the
@@ -67,7 +94,20 @@ def _spec() -> dict:
 
 _SPEC = _spec()
 _WHEEL = _SPEC.get("mode") == "wheel"
+_REACH = None
+_CHILD_DIR: Path | None = None
+_EARLY_PROBLEMS: list[str] = []
 if _WHEEL:
+    try:
+        import _protocore_gate_child as _child  # imported at start-up by the venv's .pth
+    except ImportError:
+        _child = None
+    if _child is not None:
+        _REACH = _child.become_runner()
+        if _REACH is not None:
+            _CHILD_DIR = Path(_child._CONFIG["report_dir"])
+    if _REACH is None:
+        _EARLY_PROBLEMS.append("the gate's child hook is not active in this interpreter (no .pth or no pointer file)")
     import protocore  # noqa: F401  (from the wheel, before the upstream root is on sys.path)
     import protocore._rs as _rs
 else:
@@ -77,8 +117,13 @@ _OUTCOMES: dict[str, str] = {}
 _TOUCHED: set[str] = set()
 _PASSED_TOUCHING: set[str] = set()
 _COLLECT_ERRORS: dict[str, dict] = {}
-_HITS_BEFORE: dict[str, int] = {}
-_PROBLEMS: list[str] = []
+_PROBLEMS: list[str] = list(_EARLY_PROBLEMS)
+_REASONS: dict[str, list[str]] = {}  # node -> why it did not run on built code
+_SPAWNED: dict[str, list[str]] = {}  # node -> interpreters started without a report back
+_COLLECT_TAINT: dict[str, list[str]] = {}  # test file or directory -> stand-ins used while importing it
+_FIXTURE_TAINT: dict[int, tuple[str, list[str]]] = {}  # id(FixtureDef) -> (name, why)
+_PARAMS: dict[str, dict] = {}
+_SPAWNS = [0]  # Python interpreters started so far
 # node id or test file -> what the test read of the sources
 _SOURCE_READS: dict[str, list[str]] = {}
 _COLLECT_READS: dict[str, list[str]] = {}  # test file -> reads that mark all its passes
@@ -138,6 +183,11 @@ class _SourceReads:
         return None
 
     def __call__(self, event: str, args: tuple) -> None:
+        if event in _SPAWN_EVENTS:
+            if _spawns_python(event, args):
+                _SPAWNS[0] += 1
+            if event != "subprocess.Popen":
+                return
         if event != "open" and event != "subprocess.Popen":
             return
         if not self.active or not _CURRENT:
@@ -159,6 +209,39 @@ class _SourceReads:
         reads = target.setdefault(key, [])
         if what not in reads and len(reads) < 5:
             reads.append(what)
+
+
+_SPAWN_EVENTS = frozenset({"subprocess.Popen", "os.posix_spawn", "os.exec", "os.fork", "os.forkpty", "os.spawn"})
+
+
+def _spawns_python(event: str, args: tuple) -> bool:
+    """Whether the process an audit event starts is a Python interpreter."""
+    if event in ("os.fork", "os.forkpty"):
+        return True  # the child is this interpreter
+    try:
+        if event == "subprocess.Popen":
+            executable, argv = args[0], args[1]
+        elif event == "os.spawn":
+            executable, argv = args[1], args[2]
+        else:
+            executable, argv = args[0], args[1]
+        if isinstance(argv, (str, bytes)):
+            argv = os.fsdecode(argv).split()
+        argv = [os.fsdecode(a) for a in (argv or [])]
+        names = [os.fsdecode(executable)] if executable else []
+        names += argv[:1]
+        if argv and os.path.basename(argv[0]) == "env":
+            names += [a for a in argv[1:] if "=" not in a and not a.startswith("-")][:1]
+    except (TypeError, ValueError, IndexError):
+        return True  # cannot tell: count it, a missing report then says so
+    me = os.path.realpath(sys.executable)
+    for name in names:
+        base = os.path.basename(name)
+        if base.startswith("python") and base[6:].replace(".", "").isdigit() or base == "python":
+            return True
+        if os.sep in name and os.path.realpath(name) == me:
+            return True
+    return False
 
 
 def _is_unbuilt(exc: BaseException | None) -> bool:
@@ -202,27 +285,171 @@ if _WHEEL:
     sys.addaudithook(_SourceReads(Path(_SPEC["pinned_root"]).resolve(), Path(_SPEC["site_packages"]).resolve()))
 
 
+class _Window:
+    """What happened between two points: stand-in hits less the import base,
+    reaches, Pythons started and the reports they wrote back."""
+
+    def __init__(self) -> None:
+        self.hits = _rs.unbuilt_hits()
+        self.imports = _REACH.import_hits if _REACH is not None else 0
+        self.spawns = _SPAWNS[0]
+        if _REACH is not None:
+            _REACH.window()
+
+    def close(self, module_code_only: bool = False) -> dict:
+        """``module_code_only``: leave the hits out (a collection window: pytest
+        itself reads attributes of every name a test module binds, so what the
+        module's own code did is counted per file by ``Reach.module_hits``)."""
+        if module_code_only:
+            own = 0
+        else:
+            own = (_rs.unbuilt_hits() - self.hits) - ((_REACH.import_hits if _REACH is not None else 0) - self.imports)
+        reached = _REACH.settle() if _REACH is not None else []
+        children = _child_reports()
+        spawned = _SPAWNS[0] - self.spawns
+        return {"own_hits": own, "reached": reached, "children": children, "spawned": spawned}
+
+
+def _child_reports() -> list[dict]:
+    if _CHILD_DIR is None or not _CHILD_DIR.is_dir():
+        return []
+    found = []
+    for path in sorted(_CHILD_DIR.glob("*.json")):
+        try:
+            found.append(json.loads(path.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            continue
+        path.unlink(missing_ok=True)
+    return found
+
+
+def _why(seen: dict) -> list[str]:
+    """Why a window did not run on built code; empty when it did."""
+    why: list[str] = []
+    if seen["own_hits"] > 0:
+        why.append(f"used a stand-in {seen['own_hits']} times")
+    why += [f"reached {line}" for line in seen["reached"][:5]]
+    for child in seen["children"]:
+        own = child.get("hits", 0) - child.get("import_hits", 0)
+        if own > 0:
+            why.append(f"python {child.get('argv', [])[:2]} used a stand-in {own} times")
+        why += [f"python {child.get('argv', [])[:2]} reached {line}" for line in child.get("reached", [])[:3]]
+    return why
+
+
+_COLLECTING: list[tuple[str, _Window | None]] = []
+
+
 def pytest_collectstart(collector) -> None:
     if isinstance(collector, pytest.Module):
         _CURRENT.append("file:" + collector.nodeid)
+    if _rs is not None and isinstance(collector, pytest.Module):
+        _COLLECTING.append((collector.nodeid, _Window()))
 
 
 def pytest_collectreport(report) -> None:
     if _CURRENT and _CURRENT[-1] == "file:" + report.nodeid:
         _CURRENT.pop()
+    if _COLLECTING and _COLLECTING[-1][0] == report.nodeid:
+        nodeid, window = _COLLECTING.pop()
+        seen = window.close(module_code_only=True)
+        # A reach at module level only marks what the module computed from
+        # it (the nodes that read that are caught when they run); a hit at
+        # import, or a Python started at import, marks every pass under it.
+        why = [w for w in _why({**seen, "reached": []}) if w]
+        if seen["spawned"] > len(seen["children"]):
+            why.append(f"started {seen['spawned']} Pythons while collected, {len(seen['children'])} reported")
+        if why:
+            _COLLECT_TAINT[nodeid or "."] = why
 
 
 def pytest_runtest_logstart(nodeid: str, location) -> None:
     # Before the node's fixtures are set up: a stand-in used by a fixture is
     # used by the node.
     if _rs is not None:
-        _HITS_BEFORE[nodeid] = _rs.unbuilt_hits()
+        _NODE_WINDOW[nodeid] = _Window()
     _CURRENT.append(nodeid)
 
 
 def pytest_runtest_logfinish(nodeid: str, location) -> None:
     if _CURRENT and _CURRENT[-1] == nodeid:
         _CURRENT.pop()
+
+
+_NODE_WINDOW: dict[str, _Window] = {}
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_fixture_setup(fixturedef, request):
+    """A fixture of a wider scope is set up in one node and used by many."""
+    if _rs is None or fixturedef.scope == "function":
+        yield
+        return
+    hits = _rs.unbuilt_hits()
+    imports = _REACH.import_hits if _REACH is not None else 0
+    reached = len(_REACH.reached) if _REACH is not None else 0
+    spawns = _SPAWNS[0]
+    outcome = yield
+    why: list[str] = []
+    own = (_rs.unbuilt_hits() - hits) - ((_REACH.import_hits if _REACH is not None else 0) - imports)
+    if own > 0:
+        why.append(f"used a stand-in {own} times")
+    if _REACH is not None and len(_REACH.reached) > reached:
+        why += [f"reached {line}" for line in _REACH.reached[reached:reached + 3]]
+    if _SPAWNS[0] > spawns:
+        why.append("started a Python")
+    try:
+        value = outcome.get_result()
+    except BaseException:
+        value = None
+    if _REACH is not None and _REACH.tainted(value):
+        why.append("its value holds a stand-in")
+    if why:
+        _FIXTURE_TAINT[id(fixturedef)] = (f"{fixturedef.argname} ({fixturedef.scope})", why)
+
+
+def _node_reasons(item: pytest.Item, seen: dict) -> list[str]:
+    why = _why(seen)
+    for name, value in getattr(item, "funcargs", {}).items():
+        if _REACH is not None and _REACH.tainted(value):
+            why.append(f"{name} holds a stand-in")
+    infos = getattr(getattr(item, "_fixtureinfo", None), "name2fixturedefs", {}) or {}
+    for name in getattr(item, "fixturenames", ()):
+        for fixturedef in infos.get(name, ()):
+            if id(fixturedef) in _FIXTURE_TAINT:
+                label, reasons = _FIXTURE_TAINT[id(fixturedef)]
+                why.append(f"fixture {label}: {reasons[0]}")
+    path = item.nodeid.split("::", 1)[0]
+    _note_module_hits()
+    for where, reasons in _COLLECT_TAINT.items():
+        if path == where or (where.endswith("/") and (where == "./" or path.startswith(where))):
+            why.append(f"while {where} was imported: {reasons[0]}")
+    return why
+
+
+_NOTED: dict[str, int] = {}
+
+
+def _note_module_hits() -> None:
+    """Hits a test module or a conftest made while it was imported mark every
+    pass of that module, or of every module under the conftest's directory."""
+    if _REACH is None:
+        return
+    root = Path(_SPEC["pinned_root"]).resolve()
+    for filename, hits in _REACH.module_hits.items():
+        if _NOTED.get(filename) == hits:
+            continue
+        _NOTED[filename] = hits
+        try:
+            rel = Path(filename).resolve().relative_to(root).as_posix()
+        except ValueError:
+            continue
+        where = (str(Path(rel).parent) + "/").replace("./", "./", 1) if Path(rel).name == "conftest.py" else rel
+        if where == "./" or where == "/":
+            where = "./"
+        _COLLECT_TAINT.setdefault(where, [])
+        line = f"its module code used a stand-in {hits} times" if where == rel else f"{rel} used a stand-in {hits} times"
+        _COLLECT_TAINT[where] = [line] + [r for r in _COLLECT_TAINT[where] if not r.startswith(("its module code", rel))]
 
 
 def pytest_exception_interact(node, call, report) -> None:
@@ -242,10 +469,10 @@ def pytest_runtest_makereport(item: pytest.Item, call):
     outcome = yield
     report = outcome.get_result()
     nodeid = item.nodeid
-    if _OUTCOMES.get(nodeid) == "stub":
-        return
-    if call.excinfo is not None and _is_unbuilt(call.excinfo.value):
+    if _OUTCOMES.get(nodeid) == "stub" or (call.excinfo is not None and _is_unbuilt(call.excinfo.value)):
         _OUTCOMES[nodeid] = "stub"
+        if report.when == "teardown":
+            _stub_by_outcome(nodeid)
         return
     if report.when == "call":
         if hasattr(report, "wasxfail"):
@@ -263,12 +490,27 @@ def pytest_runtest_makereport(item: pytest.Item, call):
             _OUTCOMES[nodeid] = "error"
     elif report.when == "teardown" and report.failed and _OUTCOMES.get(nodeid) in (None, "passed"):
         _OUTCOMES[nodeid] = "error"
-    if report.when == "teardown" and _rs is not None and _rs.unbuilt_hits() != _HITS_BEFORE.get(nodeid, 0):
-        if _OUTCOMES.get(nodeid) == "passed":
-            _OUTCOMES[nodeid] = "stub"
-            _PASSED_TOUCHING.add(nodeid)
-        elif _OUTCOMES.get(nodeid) in ("failed", "error"):
-            _TOUCHED.add(nodeid)
+    if report.when == "teardown" and _rs is not None and nodeid in _NODE_WINDOW:
+        seen = _NODE_WINDOW.pop(nodeid).close()
+        why = _node_reasons(item, seen)
+        if why:
+            _REASONS[nodeid] = why[:8]
+            if _OUTCOMES.get(nodeid) == "passed":
+                _OUTCOMES[nodeid] = "stub"
+                _PASSED_TOUCHING.add(nodeid)
+            elif _OUTCOMES.get(nodeid) in ("failed", "error"):
+                _TOUCHED.add(nodeid)
+        elif seen["spawned"] > len(seen["children"]) and _OUTCOMES.get(nodeid) == "passed":
+            _OUTCOMES[nodeid] = "spawned_python"
+            _SPAWNED[nodeid] = [f"started {seen['spawned']} Pythons, {len(seen['children'])} reported back"]
+
+
+def _stub_by_outcome(nodeid: str) -> None:
+    """Close the window of a node that turned stub by its exception, so its
+    reaches and child reports do not leak into the next node."""
+    window = _NODE_WINDOW.pop(nodeid, None)
+    if window is not None:
+        window.close()
 
 
 
@@ -291,6 +533,11 @@ def _holds_stand_in(value: object, depth: int = 0) -> bool:
 
 def pytest_collection_modifyitems(session: pytest.Session, config: pytest.Config, items: list[pytest.Item]) -> None:
     _COLLECTED[:] = [item.nodeid for item in items]
+    for item in items:
+        callspec = getattr(item, "callspec", None)
+        if callspec is not None:
+            _PARAMS[item.nodeid] = {"function": item.nodeid.split("[", 1)[0],
+                                    "indices": sorted((k, int(v)) for k, v in callspec.indices.items())}
     _PARAMETRIZED_BY_STAND_IN[:] = [
         item.nodeid for item in items
         if getattr(item, "callspec", None) is not None
@@ -312,6 +559,10 @@ def _mark_source_shape() -> None:
 
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     _check_loaded("session finish")
+    _note_module_hits()
+    left = _child_reports()
+    if left:
+        _PROBLEMS.append(f"{len(left)} child reports arrived outside any node")
     _mark_source_shape()
     target = _SPEC.get("summary")
     if not target:
@@ -325,6 +576,11 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         "passed_touching_stub": sorted(_PASSED_TOUCHING),
         "source_reads": _SOURCE_SHAPE,
         "parametrized_by_stand_in": _PARAMETRIZED_BY_STAND_IN,
+        "params": _PARAMS,
+        "stub_reasons": _REASONS,
+        "spawned_python": _SPAWNED,
+        "collect_taint": _COLLECT_TAINT,
+        "fixture_taint": sorted({label: why for label, why in _FIXTURE_TAINT.values()}.items()),
         "collection_errors": _COLLECT_ERRORS,
         "problems": _PROBLEMS,
         "unbuilt_hits": _rs.unbuilt_hits() if _rs is not None else 0,

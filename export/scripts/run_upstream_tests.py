@@ -30,8 +30,14 @@ from this tree and nothing else of protocore.
    when its error is an ``UnbuiltError`` and as an error otherwise. A pass
    during which the test read the pin's sources, the facade's ``.py`` files or
    ran ``git`` is ``source_shape``, not ``passed``: it says nothing about the
-   wheel's code (``_gate_plugin.py`` says how reads are seen). The block
-   counts those per area; they are not passes of the differential.
+   wheel's code (``_gate_plugin.py`` says how reads are seen). A pass that
+   reached a stand-in without using it (``x is not None``), that read a value
+   its module computed from one at import, whose fixture of a wider scope or
+   whose test module used one, or whose child Python did, is ``stub``; a pass
+   that started a Python that sent no report back is ``spawned_python``. For
+   that the venv gets ``_gate_child.py`` with a ``.pth``, so every Python a
+   test starts reports and imports ``protocore`` from the wheel only. The
+   block counts these per area; they are not passes of the differential.
 4. **Comparison.** The wheel's node ids against the reference's, as sets:
    a reference node the wheel neither ran nor accounted for is ``missing``, a
    wheel node the reference does not have is ``extra``. Results are grouped by
@@ -79,7 +85,8 @@ EXPECTED_REFERENCE = {"nodes": 4915, "passed": 4776, "skipped": 139, "failed": 0
 # The nodes the reference skips because the native extension is not installed.
 MUST_RUN_FILE = "tests/unit/runtime/test_token_counting_parity.py"
 
-UNIT_OUTCOMES = ("passed", "source_shape", "failed", "error", "stub", "skipped", "missing")
+UNIT_OUTCOMES = ("passed", "source_shape", "spawned_python", "failed", "error", "stub", "skipped", "missing")
+CHILD_HOOK = SCRIPTS / "_gate_child.py"
 
 
 def log(text: str) -> None:
@@ -170,6 +177,7 @@ def _pytest(py: Path, env: dict[str, str], root: Path, mode: str, tests: list[st
             unbuilt = "protocore._rs.UnbuiltError" in proc.stdout
             return {"mode": mode, "status": status, "collected": [], "outcomes": {}, "touched_stub": [],
                     "passed_touching_stub": [], "source_reads": {}, "parametrized_by_stand_in": [],
+                    "params": {}, "stub_reasons": {}, "spawned_python": {}, "collect_taint": {},
                     "problems": [], "unbuilt_hits": 0,
                     "collection_errors": {where: {"unbuilt": unbuilt, "error": f"conftest {conftest.name} does not import"}}}
         raise SystemExit(f"pytest exited {status} on the {mode} without a summary")
@@ -189,7 +197,8 @@ def _pytest_all(py: Path, env: dict[str, str], root: Path, mode: str, tests: lis
         else:
             for key in ("collected", "touched_stub", "passed_touching_stub", "parametrized_by_stand_in", "problems"):
                 merged[key] = merged[key] + data[key]
-            for key in ("outcomes", "collection_errors", "source_reads"):
+            for key in ("outcomes", "collection_errors", "source_reads", "params", "stub_reasons",
+                        "spawned_python", "collect_taint"):
                 merged[key] = {**merged[key], **data[key]}
         if data["collected"] or len(data["collection_errors"]) != 1 or data.get("outcomes"):
             break
@@ -259,6 +268,31 @@ print(json.dumps({"package": protocore.__file__, "extension": rs.__file__, "nati
     return facts
 
 
+def _install_child_hook(site: Path, root: Path, venv: Path) -> Path:
+    """Put the child hook into the wheel venv and return its pointer file.
+
+    The pointer names where children report and which code is observed: the
+    pinned ``tests/`` and the facade's verbatim modules (kind ``shim``).
+    """
+    shutil.copyfile(CHILD_HOOK, site / "_protocore_gate_child.py")
+    (site / "_protocore_gate_child.pth").write_text("import _protocore_gate_child\n", encoding="utf-8")
+    reports = GATE_DIR / "children"
+    shutil.rmtree(reports, ignore_errors=True)
+    reports.mkdir(parents=True)
+    data = tomllib.loads(SOURCE_MAP.read_text(encoding="utf-8"))
+    shims = sorted(str(site / entry["src"]) for entry in data["files"]
+                   if entry["kind"] == "shim" and entry["src"].endswith(".py"))
+    pointer = venv / "protocore-gate.json"
+    pointer.write_text(json.dumps({
+        "site_packages": str(site),
+        "report_dir": str(reports),
+        "observed_dirs": [str(root / "tests")],
+        "observed_files": shims,
+        "facade_dir": str(site / "protocore"),
+    }, indent=1), encoding="utf-8")
+    return pointer
+
+
 def _tree_state() -> tuple[str, list[str]]:
     """HEAD of this tree and the paths ``git status`` reports (untracked included)."""
     head = subprocess.run(["git", "-C", str(REPO_ROOT), "rev-parse", "HEAD"], capture_output=True, text=True)
@@ -310,26 +344,27 @@ def _classify(reference: dict, wheel: dict) -> tuple[dict[str, str], list[str]]:
             result[nodeid] = "missing"
     extra = sorted(collected - set(reference["collected"]))
     # A parameter that is a stand-in gives its node another id than the
-    # reference's (pytest names it by the stand-in's __name__). Within one
-    # test function, as many reference nodes as there are such wheel nodes
-    # are accounted for by them: those cases are stand-ins, so stub, and the
-    # wheel nodes are not extra. Anything left over stays missing or extra.
+    # reference's (pytest names it by the stand-in's __name__). Such a wheel
+    # node is matched with the reference node of the same test function and
+    # the same index of every parameter value, and that reference node takes
+    # its outcome; anything not matched stays missing or extra.
     by_stand_in = set(wheel.get("parametrized_by_stand_in", ()))
-    renamed: dict[str, list[str]] = {}
-    for nodeid in extra:
-        if nodeid in by_stand_in:
-            renamed.setdefault(nodeid.split("[", 1)[0], []).append(nodeid)
-    missing_by_function: dict[str, list[str]] = {}
+    ref_params = reference.get("params", {})
+    wheel_params = wheel.get("params", {})
+    by_key: dict[tuple, str] = {}
     for nodeid, outcome in result.items():
-        if outcome == "missing" and "[" in nodeid:
-            missing_by_function.setdefault(nodeid.split("[", 1)[0], []).append(nodeid)
+        if outcome == "missing" and nodeid in ref_params:
+            spec = ref_params[nodeid]
+            by_key[(spec["function"], tuple(map(tuple, spec["indices"])))] = nodeid
     accounted: set[str] = set()
-    for function, missing in missing_by_function.items():
-        stand_ins = renamed.get(function, [])
-        if stand_ins and len(missing) == len(stand_ins):
-            for nodeid in missing:
-                result[nodeid] = "stub"
-            accounted.update(stand_ins)
+    for nodeid in extra:
+        if nodeid not in by_stand_in or nodeid not in wheel_params:
+            continue
+        spec = wheel_params[nodeid]
+        match = by_key.pop((spec["function"], tuple(map(tuple, spec["indices"]))), None)
+        if match is not None:
+            result[match] = wheel["outcomes"].get(nodeid, "missing")
+            accounted.add(nodeid)
     extra = [nodeid for nodeid in extra if nodeid not in accounted]
     return result, extra
 
@@ -388,7 +423,8 @@ def main() -> int:
     # 1. reference -----------------------------------------------------------
     ref_venv = REPO_ROOT / "target" / "gate" / "venv-reference"
     ref_cache = GATE_DIR / "reference-cache.json"
-    key = {"pin": sha, "lock": env_spec["lock_sha256"], "python": env_spec["python"], "tests": tests}
+    key = {"pin": sha, "lock": env_spec["lock_sha256"], "python": env_spec["python"], "tests": tests,
+           "plugin": _sha256(SCRIPTS / "_gate_plugin.py")}
     reference = None
     if args.reuse_reference and ref_cache.exists():
         cached = json.loads(ref_cache.read_text(encoding="utf-8"))
@@ -455,8 +491,12 @@ def main() -> int:
     # interpreter (`python -c "import protocore..."`) would import the pin's
     # package from the working directory instead of the wheel's. Children of
     # the wheel run do not put the working directory on sys.path.
-    wheel = _pytest_all(wheel_py, {**wheel_env, "PYTHONSAFEPATH": "1"}, root, "wheel", tests,
-                        {"site_packages": str(site), "pinned_root": str(root)})
+    pointer = _install_child_hook(site, root, wheel_venv)
+    try:
+        wheel = _pytest_all(wheel_py, {**wheel_env, "PYTHONSAFEPATH": "1"}, root, "wheel", tests,
+                            {"site_packages": str(site), "pinned_root": str(root)})
+    finally:
+        pointer.unlink(missing_ok=True)
     wheel_seconds = round(time.monotonic() - t0, 1)
     changed = tree_differences(root, sha)
 
@@ -517,6 +557,8 @@ def main() -> int:
         log(f"extra: {nodeid}")
     report = {"reference": reference["outcomes"], "wheel": result, "extra": extra, "touched_stub": sorted(touched),
               "passed_touching_stub": sorted(passed_touching), "source_reads": wheel["source_reads"],
+              "stub_reasons": wheel.get("stub_reasons", {}), "spawned_python": wheel.get("spawned_python", {}),
+              "collect_taint": wheel.get("collect_taint", {}), "fixture_taint": wheel.get("fixture_taint", []),
               "collection_errors": collection_errors, "stubs": facts["stubs"]}
     (GATE_DIR / "comparison.json").write_text(json.dumps(report, indent=0), encoding="utf-8")
 
@@ -551,6 +593,18 @@ def main() -> int:
     shape_by_area = {a: c["source_shape"] for a, c in sorted(per_area.items()) if c["source_shape"]}
     log(f"source_shape {counts['source_shape']} passes read the pin's or the facade's sources, not the wheel's code"
         + (": " + " ".join(f"{a}={n}" for a, n in shape_by_area.items()) if shape_by_area else ""))
+    spawned = wheel.get("spawned_python", {})
+    log(f"spawned     {len(spawned)} passes started a Python that sent no report back"
+        + (": " + " ".join(sorted(spawned))[:300] if spawned else ""))
+    reasons = wheel.get("stub_reasons", {})
+    kinds_of_reason: Counter = Counter()
+    for nodeid in passed_touching:
+        for line in reasons.get(nodeid, []):
+            kinds_of_reason[line.split(" ", 1)[0]] += 1
+    log(f"stub passes {len(passed_touching)} passes did not run on built code, by first word of the reason: "
+        + " ".join(f"{k}={n}" for k, n in sorted(kinds_of_reason.items())))
+    log(f"collection  {len(wheel.get('collect_taint', {}))} test files or directories used a stand-in while imported; "
+        f"{len(wheel.get('fixture_taint', []))} fixtures of a wider scope did")
     log(f"facade      modules={len(facts['modules'])} by_kind={dict(sorted(kinds.items()))} stubs_total={len(facts['stubs'])}")
     log("stubs_by_area " + " ".join(f"{a}={n}" for a, n in sorted(stubs_by_area.items())))
     log("areas")
