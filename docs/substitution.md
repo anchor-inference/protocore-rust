@@ -120,6 +120,9 @@ iterates it would observe the previous turn’s latches.
 `QueryEngine.run` remains the async helper that appends, snapshots, and
 iterates the private generator.
 
+`engine.drive()` does not exist today; `query()` / `run()` are the only
+ways to drive a turn, and the turn holds the GIL throughout
+([`native.md`](native.md)). In the target design,
 `await engine.drive()` is the **production** Python entry for a GIL-free
 turn: same admission as `run()`, events go to the native
 `IEventStream` (projected public events and snapshots), nothing is
@@ -203,6 +206,11 @@ second snapshot dialect.
 ---
 
 ## 3. What the native loop calls back into Python
+
+This section is the target design. Today the turn runs in
+`crates/protocore-py` over Python objects with the GIL held, the provider
+stream is always a Python async iterator, and waiting is asyncio through the
+binding's own coroutine bridge ([`native.md`](native.md), "Current state").
 
 **On the native lane: nothing inside the turn.** In-memory adapters are
 Rust. LLM streaming, compaction, permission, snapshot, native tools —
@@ -323,17 +331,29 @@ several are reachable from a test.
   where the reference imports the loop first. Unobservable.
 - `InMemoryEventStream.subscribe` replays the backlog and ends, where the
   reference then waits for the next write.
-- A hook matcher's `$regex` is read by a reader that follows the parser of
-  Python 3.12's `re` (`crates/protocore/src/runtime/python_re.rs`): it refuses
-  what `re.compile` refuses, so such a pattern matches nothing on both, and it
-  rewrites what `re` accepts so the engine here matches the same names. What
-  is left: `\N{…}` reads names from Unicode tables that may know characters
-  newer than Python's Unicode 15.0, and accepts a loosely spelled name alias;
-  case-insensitive matching under the flag `a` cannot be said the same way
-  here and answers "could match"; a repeat count past `re`'s limit, which `re`
-  answers with `OverflowError` rather than `re.error`, is refused; and a
-  backreference under `i` folds case the engine's way. Reachable only through
-  a pattern that uses one of those against a tool name it affects.
+- A hook matcher's `$regex` is matched by Python's own `re` in the wheel:
+  `re.compile(f"^(?:{pattern})$").match(name)` called from the binding, a
+  pattern that raises `re.error` matching nothing, and anything else `re`
+  raises (`RecursionError` on deep nesting, `OverflowError` on a repeat count
+  past its limit, `ValueError` on a count with too many digits) raised out of
+  the predicate, as on the reference. The one difference is where `re` runs:
+  the binding calls it with a different number of Python frames on the stack
+  than the reference's turn has, so the nesting depth at which
+  `RecursionError` starts may differ by those frames.
+
+  A Rust host that uses `crates/protocore` without Python has no `re`.
+  There `hook_matchers_could_match_tool` answers with `fancy_regex`, which is
+  not the reference's answer: it says "could match" for any pattern it does
+  not compile, any pattern over 4096 bytes, a match it abandons at its limits,
+  and any pattern that uses a construct the two engines read differently
+  (`\N{…}`, `\s` `\w` `\d` `\b` and their negations, `$` inside the
+  pattern, inline flags, conditional groups, nested classes and doubled `&`,
+  `~` or `-` in a class). Measured against `re` on about 300,000
+  pattern–name pairs, it never answered "no match" where `re` matches; it
+  answers "could match" for many patterns `re` refuses or would not match,
+  which costs a call its place in a parallel batch, not an approval. A host
+  with Python passes its own matcher through
+  `hook_matchers_could_match_tool_with`.
 - A `str` holding an unpaired surrogate is refused at construction, where the
   reference stores it and hands it back unchanged:
   `Message(role=..., metadata={"text": "bad\ud800"})` raises

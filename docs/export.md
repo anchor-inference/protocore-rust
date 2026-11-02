@@ -202,26 +202,34 @@ affect export:
   the load-bearing surface. If those imports resolve and behave, a host
   does not need to know the loop is native.
 - Default collaborators are **native types exported as PyO3 classes**.
-  The turn does not call back into Python. A plain Python Protocol
-  object is the compatibility lane only.
-- Python iterating `TurnEvent`s takes the GIL at each *yield*, then
-  releases it. Do not hold the GIL across LLM I/O, compaction, or
-  native tool dispatch.
-- Compatibility-lane Python providers use `pyo3-async-runtimes`
-  (tokio + asyncio). That lane voids the GIL-free guarantee. Do not
-  design the native loop around it.
+  A plain Python Protocol object is the compatibility lane only. Today the
+  turn itself runs in `crates/protocore-py` over Python objects and calls
+  into Python on its way (the provider stream is a Python async iterator,
+  loop logging is the Python `logging_utils`); in the target design it does
+  not call back into Python with native collaborators.
+- Today the whole turn holds the GIL, not only the yields. In the target
+  design Python iterating `TurnEvent`s takes the GIL at each *yield* and
+  releases it, and nothing holds it across LLM I/O, compaction, or native
+  tool dispatch. A change that moves work into `crates/protocore` must not
+  bring the GIL with it.
+- Waiting is asyncio today: the binding's own coroutine bridge
+  (`crates/protocore-py/src/coroutine.rs`) polls the Rust futures on the
+  event-loop thread, and there is no tokio runtime in either crate. In the
+  target design a Python provider is still a compatibility lane whose calls
+  take the GIL; do not design the native loop around it.
 - `engine.history` must support `engine.history.append(Message(...))`
-  and later reads of the same object. Internally it is a native `Vec`
-  plus a Python proxy. Storing a `PyList` and walking it from the loop
-  is a GIL regression. A copied `Vec` that is not written back breaks
-  the documented README and the tests.
-- Production Python hosts that must not pay GIL per event call
-  `await engine.drive()` (events go to the native `IEventStream`).
-  `query()` / `run()` remain the drop-in iterators.
+  and later reads of the same object. Today the turn reads it back through
+  its Python proxy; in the target design it is a native `Vec` behind that
+  proxy, and storing a `PyList` and walking it from the loop is a GIL
+  regression. A copied `Vec` that is not written back breaks the documented
+  README and the tests.
+- `engine.drive()` does not exist. `query()` / `run()` are the drop-in
+  iterators; an entry point that runs a turn without paying the GIL per
+  event belongs to the target design ([`native.md`](native.md)).
 - Callable config hooks (`pre_terminal_self_verify_trigger`,
   `pre_dispatch_terminal_verify_trigger`, `cache_observer`) default to
-  native/`None`. A Python callable is compatibility-lane and takes the
-  GIL at that hook only.
+  native/`None`. A Python callable is compatibility-lane; in the target
+  design it takes the GIL at that hook only.
 
 ---
 
