@@ -28,12 +28,29 @@ did not pass on built code: a pass becomes ``stub`` and is listed in
 ``passed_touching_stub``, a failure or error is listed in ``touched_stub``.
 A file or directory that fails to collect is recorded with whether its error
 is an ``UnbuiltError``.
+
+A pass that says nothing about the wheel's code is ``source_shape``: during
+the node, or while its module was collected, the test itself read the
+sources of the pinned checkout (anything there outside ``tests/``), read a
+``.py``/``.pyi`` file of the installed facade, or ran ``git``. Such a test
+inspects text - an import graph, a constructor's assignments, the pin's
+documentation - and the facade's text is generated from the pin's, so it
+passes whatever the extension does. The reads are seen through an audit hook
+(``open`` and ``subprocess.Popen``); a read counts only when the first frame
+outside the standard library that asked for it is in the pinned ``tests/``
+tree, so imports, the source lines of a traceback, a log record or a
+warning, and the package's own reads of its data do not count. A read made
+while a test file is collected, or made by a helper module of the tests on
+behalf of a test file (a scanner that may keep its result for the next
+test), marks every pass of that file. The reasons are listed in
+``source_reads``.
 """
 from __future__ import annotations
 
 import json
 import os
 import sys
+import sysconfig
 from pathlib import Path
 
 import pytest
@@ -62,6 +79,86 @@ _PASSED_TOUCHING: set[str] = set()
 _COLLECT_ERRORS: dict[str, dict] = {}
 _HITS_BEFORE: dict[str, int] = {}
 _PROBLEMS: list[str] = []
+# node id or test file -> what the test read of the sources
+_SOURCE_READS: dict[str, list[str]] = {}
+_COLLECT_READS: dict[str, list[str]] = {}  # test file -> reads that mark all its passes
+_SOURCE_SHAPE: dict[str, list[str]] = {}
+_CURRENT: list[str] = []  # the node running, or the test file being collected
+
+
+class _SourceReads:
+    """Audit hook that notes which test read the pin's or the facade's sources."""
+
+    def __init__(self, pinned_root: Path, site_packages: Path) -> None:
+        self.pinned = str(pinned_root) + os.sep
+        self.tests = str(pinned_root / "tests") + os.sep
+        self.facade = str(site_packages / "protocore") + os.sep
+        self.stdlib = tuple(
+            str(Path(p).resolve()) + os.sep for p in {sysconfig.get_paths()["stdlib"], sysconfig.get_paths()["platstdlib"]}
+        )
+        self.active = True
+
+    def _what(self, event: str, args: tuple) -> str | None:
+        if event == "open":
+            raw = args[0]
+            if isinstance(raw, int) or raw is None:
+                return None
+            try:
+                path = os.path.realpath(os.fsdecode(raw))
+            except (TypeError, ValueError):
+                return None
+            if path.startswith(self.pinned) and not path.startswith(self.tests):
+                return "read " + path[len(self.pinned):]
+            if path.startswith(self.facade) and path.endswith((".py", ".pyi")):
+                return "read facade " + path[len(self.facade):]
+            return None
+        if event == "subprocess.Popen":
+            argv = args[1]
+            first = argv if isinstance(argv, (str, bytes)) else (argv[0] if argv else args[0])
+            name = os.path.basename(os.fsdecode(first or b"")).split()[0] if first else ""
+            if name == "git":
+                return "ran " + (" ".join(map(os.fsdecode, argv)) if not isinstance(argv, (str, bytes)) else os.fsdecode(argv))[:120]
+        return None
+
+    def _asking_test_file(self) -> str | None:
+        """The file of the pinned tests that asked for the read, if one did."""
+        # 0 is this method, 1 the hook, 2 the code that opened or spawned.
+        frame = sys._getframe(2)
+        while frame is not None:
+            name = frame.f_code.co_filename
+            if name.startswith("<frozen importlib"):
+                return None
+            if name.startswith("<frozen ") or name.startswith(self.stdlib):
+                module = frame.f_globals.get("__name__", "")
+                if module.startswith(("traceback", "logging", "warnings")):
+                    return None
+                frame = frame.f_back
+                continue
+            return name[len(self.tests) - len("tests/"):] if name.startswith(self.tests) else None
+        return None
+
+    def __call__(self, event: str, args: tuple) -> None:
+        if event != "open" and event != "subprocess.Popen":
+            return
+        if not self.active or not _CURRENT:
+            return
+        what = self._what(event, args)
+        if what is None:
+            return
+        asker = self._asking_test_file()
+        if asker is None:
+            return
+        key = _CURRENT[-1]
+        test_file = key.removeprefix("file:").split("::", 1)[0]
+        if key.startswith("file:"):
+            target, key, what = _COLLECT_READS, test_file, f"while collecting: {what}"
+        elif asker != test_file:
+            target, key, what = _COLLECT_READS, test_file, f"{asker}: {what}"
+        else:
+            target = _SOURCE_READS
+        reads = target.setdefault(key, [])
+        if what not in reads and len(reads) < 5:
+            reads.append(what)
 
 
 def _is_unbuilt(exc: BaseException | None) -> bool:
@@ -101,11 +198,31 @@ def pytest_sessionstart(session: pytest.Session) -> None:
     _check_loaded("session start")
 
 
+if _WHEEL:
+    sys.addaudithook(_SourceReads(Path(_SPEC["pinned_root"]).resolve(), Path(_SPEC["site_packages"]).resolve()))
+
+
+def pytest_collectstart(collector) -> None:
+    if isinstance(collector, pytest.Module):
+        _CURRENT.append("file:" + collector.nodeid)
+
+
+def pytest_collectreport(report) -> None:
+    if _CURRENT and _CURRENT[-1] == "file:" + report.nodeid:
+        _CURRENT.pop()
+
+
 def pytest_runtest_logstart(nodeid: str, location) -> None:
     # Before the node's fixtures are set up: a stand-in used by a fixture is
     # used by the node.
     if _rs is not None:
         _HITS_BEFORE[nodeid] = _rs.unbuilt_hits()
+    _CURRENT.append(nodeid)
+
+
+def pytest_runtest_logfinish(nodeid: str, location) -> None:
+    if _CURRENT and _CURRENT[-1] == nodeid:
+        _CURRENT.pop()
 
 
 def pytest_exception_interact(node, call, report) -> None:
@@ -154,6 +271,7 @@ def pytest_runtest_makereport(item: pytest.Item, call):
             _TOUCHED.add(nodeid)
 
 
+
 _COLLECTED: list[str] = []
 
 
@@ -161,8 +279,21 @@ def pytest_collection_modifyitems(session: pytest.Session, config: pytest.Config
     _COLLECTED[:] = [item.nodeid for item in items]
 
 
+def _mark_source_shape() -> None:
+    """Passes that read sources become ``source_shape``; done at the end, so a
+    file whose helper read on behalf of a later test marks its earlier passes too."""
+    for nodeid, outcome in _OUTCOMES.items():
+        if outcome != "passed":
+            continue
+        reads = _SOURCE_READS.get(nodeid, []) + _COLLECT_READS.get(nodeid.split("::", 1)[0], [])
+        if reads:
+            _OUTCOMES[nodeid] = "source_shape"
+            _SOURCE_SHAPE[nodeid] = reads
+
+
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     _check_loaded("session finish")
+    _mark_source_shape()
     target = _SPEC.get("summary")
     if not target:
         return
@@ -173,6 +304,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         "outcomes": _OUTCOMES,
         "touched_stub": sorted(_TOUCHED),
         "passed_touching_stub": sorted(_PASSED_TOUCHING),
+        "source_reads": _SOURCE_SHAPE,
         "collection_errors": _COLLECT_ERRORS,
         "problems": _PROBLEMS,
         "unbuilt_hits": _rs.unbuilt_hits() if _rs is not None else 0,

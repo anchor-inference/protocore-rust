@@ -27,7 +27,11 @@ from this tree and nothing else of protocore.
    passed but used a stand-in on the way (the extension's ``unbuilt_hits``
    moved: a swallowed ``UnbuiltError``, a hash lookup). A file or directory
    that fails to collect stands for every reference node under it, as ``stub``
-   when its error is an ``UnbuiltError`` and as an error otherwise.
+   when its error is an ``UnbuiltError`` and as an error otherwise. A pass
+   during which the test read the pin's sources, the facade's ``.py`` files or
+   ran ``git`` is ``source_shape``, not ``passed``: it says nothing about the
+   wheel's code (``_gate_plugin.py`` says how reads are seen). The block
+   counts those per area; they are not passes of the differential.
 4. **Comparison.** The wheel's node ids against the reference's, as sets:
    a reference node the wheel neither ran nor accounted for is ``missing``, a
    wheel node the reference does not have is ``extra``. Results are grouped by
@@ -74,7 +78,7 @@ EXPECTED_REFERENCE = {"nodes": 4915, "passed": 4776, "skipped": 139, "failed": 0
 # The nodes the reference skips because the native extension is not installed.
 MUST_RUN_FILE = "tests/unit/runtime/test_token_counting_parity.py"
 
-UNIT_OUTCOMES = ("passed", "failed", "error", "stub", "skipped", "missing")
+UNIT_OUTCOMES = ("passed", "source_shape", "failed", "error", "stub", "skipped", "missing")
 
 
 def log(text: str) -> None:
@@ -164,7 +168,7 @@ def _pytest(py: Path, env: dict[str, str], root: Path, mode: str, tests: list[st
             where = conftest.parent.relative_to(root).as_posix()
             unbuilt = "protocore._rs.UnbuiltError" in proc.stdout
             return {"mode": mode, "status": status, "collected": [], "outcomes": {}, "touched_stub": [],
-                    "passed_touching_stub": [],
+                    "passed_touching_stub": [], "source_reads": {},
                     "problems": [], "unbuilt_hits": 0,
                     "collection_errors": {where: {"unbuilt": unbuilt, "error": f"conftest {conftest.name} does not import"}}}
         raise SystemExit(f"pytest exited {status} on the {mode} without a summary")
@@ -184,7 +188,7 @@ def _pytest_all(py: Path, env: dict[str, str], root: Path, mode: str, tests: lis
         else:
             for key in ("collected", "touched_stub", "passed_touching_stub", "problems"):
                 merged[key] = merged[key] + data[key]
-            for key in ("outcomes", "collection_errors"):
+            for key in ("outcomes", "collection_errors", "source_reads"):
                 merged[key] = {**merged[key], **data[key]}
         if data["collected"] or len(data["collection_errors"]) != 1 or data.get("outcomes"):
             break
@@ -462,7 +466,7 @@ def main() -> int:
     for nodeid in extra[:50]:
         log(f"extra: {nodeid}")
     report = {"reference": reference["outcomes"], "wheel": result, "extra": extra, "touched_stub": sorted(touched),
-              "passed_touching_stub": sorted(passed_touching),
+              "passed_touching_stub": sorted(passed_touching), "source_reads": wheel["source_reads"],
               "collection_errors": collection_errors, "stubs": facts["stubs"]}
     (GATE_DIR / "comparison.json").write_text(json.dumps(report, indent=0), encoding="utf-8")
 
@@ -493,6 +497,9 @@ def main() -> int:
     log(f"differential reference passed={ref_counts['passed']} of which wheel passed="
         f"{ref_counts['passed'] - len(regressions)}; skipped on the wheel only={len(skipped_not_ref)}")
     log(f"must_run    {must_run_passed}/{len(must_run)} passed ({MUST_RUN_FILE})")
+    shape_by_area = {a: c["source_shape"] for a, c in sorted(per_area.items()) if c["source_shape"]}
+    log(f"source_shape {counts['source_shape']} passes read the pin's or the facade's sources, not the wheel's code"
+        + (": " + " ".join(f"{a}={n}" for a, n in shape_by_area.items()) if shape_by_area else ""))
     log(f"facade      modules={len(facts['modules'])} by_kind={dict(sorted(kinds.items()))} stubs_total={len(facts['stubs'])}")
     log("stubs_by_area " + " ".join(f"{a}={n}" for a, n in sorted(stubs_by_area.items())))
     log("areas")

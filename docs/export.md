@@ -310,7 +310,11 @@ python3 export/scripts/run_upstream_tests.py --reuse-reference  # keep the last 
   skipped, `stub` (an `UnbuiltError` in the exception's chain, or in the
   collection error of its file or directory) or missing; the two sets of
   node ids are compared, and the results are grouped by the areas of
-  `export/gate/subsets.d`.
+  `export/gate/subsets.d`. A pass during which a stand-in was used is
+  `stub`. A pass during which the test read the pinned checkout's sources
+  or the facade's `.py` files, or ran `git`, is `source_shape`: it is counted
+  per area on its own line and is not a pass of the wheel (the plugin sees
+  the reads through an audit hook; see `_gate_plugin.py`).
 - The run ends with one block and `PASS`, `RED` (the wheel does not pass yet,
   but nothing is missing or extra, every module imports and every collection
   error is an `UnbuiltError`) or `FAIL`; the exit code is 0, 3 or 1.
