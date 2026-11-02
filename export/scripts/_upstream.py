@@ -4,8 +4,16 @@
 """Where the upstream core is, and which revision of it this tree translates.
 
 Every export script takes both from ``export/UPSTREAM``: ``commit=`` is the pin
-and ``path=`` is the upstream checkout, relative to the repository root. The
-environment variable ``PROTOCORE_UPSTREAM`` overrides the path for one run.
+and ``path=`` is the upstream checkout, relative to the root of the main
+checkout of this repository - the directory that holds the repository's
+``.git`` (``git rev-parse --git-common-dir``) - so a linked worktree of this
+repository, wherever it is parked, finds the same upstream checkout as the
+main one. The environment variable ``PROTOCORE_UPSTREAM`` overrides the path
+for one run; a path that is not a git checkout is refused with both names.
+
+``export/pinned/`` of the working tree holds the pinned checkout;
+``PROTOCORE_PINNED_DIR`` puts it elsewhere, so several worktrees can share
+one checkout of the pin (it is only read, and checked before every use).
 
 Nothing reads the checkout's working tree. Whatever the checkout has checked
 out, :func:`pinned_tree` makes ``export/pinned/<sha>/`` (ignored by git) a git
@@ -37,7 +45,12 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 UPSTREAM_FILE = REPO_ROOT / "export" / "UPSTREAM"
 UPSTREAM_ENV = "PROTOCORE_UPSTREAM"
 REV_ENV = "PROTOCORE_UPSTREAM_REV"
-PINNED_DIR = REPO_ROOT / "export" / "pinned"
+PINNED_ENV = "PROTOCORE_PINNED_DIR"
+PINNED_DIR = (
+    Path(os.environ[PINNED_ENV]).expanduser().resolve()
+    if os.environ.get(PINNED_ENV)
+    else REPO_ROOT / "export" / "pinned"
+)
 
 # Importing the exported sources must not leave bytecode beside them: the
 # export is compared file by file with the commit, and a .pyc is not in it.
@@ -69,12 +82,45 @@ def pin() -> str:
     return read_upstream()["commit"]
 
 
+def main_checkout_root() -> Path:
+    """The root of the main checkout of this repository.
+
+    In a linked worktree that is not the working tree itself: it is the
+    directory that holds the repository's common ``.git``. Outside git (an
+    unpacked archive) it is the working tree.
+    """
+    try:
+        common = subprocess.check_output(
+            ["git", "-C", str(REPO_ROOT), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            env=_git_env(),
+        ).strip()
+    except (OSError, subprocess.CalledProcessError):
+        return REPO_ROOT
+    common_dir = Path(common)
+    return common_dir.parent if common_dir.name == ".git" else REPO_ROOT
+
+
 def upstream_checkout() -> Path:
-    """The upstream git checkout named by ``path=`` (or the override)."""
+    """The upstream git checkout named by ``path=`` (or the override).
+
+    Refuses, naming what it tried, a directory that is not a git checkout.
+    """
     override = os.environ.get(UPSTREAM_ENV)
     if override:
-        return Path(override).expanduser().resolve()
-    return (REPO_ROOT / read_upstream()["path"]).resolve()
+        found = Path(override).expanduser().resolve()
+        source = f"{UPSTREAM_ENV}={override}"
+    else:
+        path = read_upstream()["path"]
+        found = (main_checkout_root() / path).resolve()
+        source = f"path={path} of {UPSTREAM_FILE.relative_to(REPO_ROOT)}, relative to {main_checkout_root()}"
+    if not (found / ".git").exists():
+        raise SystemExit(
+            f"the upstream checkout {found} ({source}) is not a git checkout; "
+            f"set {UPSTREAM_ENV} to a checkout of the upstream core"
+        )
+    return found
 
 
 def _git(*args: str) -> str:
@@ -98,11 +144,6 @@ def _git(*args: str) -> str:
 def resolve_rev(rev: str | None = None) -> str:
     """The full sha of ``rev`` (default: the override, else the pin)."""
     wanted = rev or os.environ.get(REV_ENV) or pin()
-    if not upstream_checkout().is_dir():
-        raise SystemExit(
-            f"upstream checkout {upstream_checkout()} does not exist; set path= in "
-            f"{UPSTREAM_FILE} or {UPSTREAM_ENV}"
-        )
     return _git("rev-parse", "--verify", "--quiet", f"{wanted}^{{commit}}")
 
 

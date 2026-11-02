@@ -329,9 +329,14 @@ The scripts never read the upstream checkout's working tree. `export/UPSTREAM`
 names the checkout (`path=`) and the pin (`commit=`); every generator and the
 test gate read a git checkout of exactly that commit, a detached worktree at
 `export/pinned/<sha>/` (ignored by git), whatever the checkout has checked out.
-`PROTOCORE_UPSTREAM=<dir>` points at another checkout and
+`path=` is relative to the main checkout of this repository (the directory
+holding its `.git`), so a linked worktree parked anywhere finds the same
+upstream checkout. `PROTOCORE_UPSTREAM=<dir>` points at another checkout and
 `PROTOCORE_UPSTREAM_REV=<sha>` reads another commit for one run — the way to
-check the commit a replay step is about to absorb.
+check the commit a replay step is about to absorb. `PROTOCORE_PINNED_DIR=<dir>`
+keeps the pinned checkouts somewhere other than `export/pinned/`, so several
+worktrees can share one (it is only read, and is checked against the commit
+before every use).
 
 1. `python3 export/scripts/upstream_status.py`
    prints `pin..HEAD` of the checkout, with renames detected, and tags every
