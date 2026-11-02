@@ -276,7 +276,7 @@ fn refuse_intent_when_disabled_py(enabled: bool) -> PyResult<()> {
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m = register_submodule(parent, "intent", "protocore._native.runtime.intent")?;
+    let m = register_submodule(parent, "intent", "protocore._rs.runtime.intent")?;
     m.add_class::<PyIntentRecord>()?;
     m.add_function(wrap_pyfunction!(replay_policy_for_py, &m)?)?;
     m.add_function(wrap_pyfunction!(commit_intent_py, &m)?)?;

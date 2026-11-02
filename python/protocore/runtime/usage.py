@@ -8,6 +8,6 @@ real-time hit rate alongside the input and output totals.
 """
 from __future__ import annotations
 
-from protocore._native.runtime.usage import TokenUsage
+from protocore._rs.runtime.usage import TokenUsage
 
 __all__ = ["TokenUsage"]

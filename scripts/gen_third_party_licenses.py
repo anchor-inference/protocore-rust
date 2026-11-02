@@ -258,7 +258,7 @@ def render() -> str:
         "Third-party software linked into the protocore-rust extension module",
         "=" * 70,
         "",
-        "The native extension (protocore._native) is built from this repository's",
+        "The native extension (protocore._rs) is built from this repository's",
         "own crates, licensed under the MPL-2.0 (LICENSE, NOTICE), and links the",
         "crates below. Each keeps its own license; each license text follows,",
         "as the crate ships it. Where a crate is offered under a choice of",

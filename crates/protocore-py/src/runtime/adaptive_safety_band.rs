@@ -469,7 +469,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
         "adaptive_safety_band",
-        "protocore._native.runtime.adaptive_safety_band",
+        "protocore._rs.runtime.adaptive_safety_band",
     )?;
     m.add_class::<PyAdaptiveBandSnapshot>()?;
     m.add_class::<PyNullAdaptiveBandStore>()?;

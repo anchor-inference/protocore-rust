@@ -709,7 +709,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = crate::compat::register_submodule(
         parent,
         "attempt_ledger",
-        "protocore._native.contracts.attempt_ledger",
+        "protocore._rs.contracts.attempt_ledger",
     )?;
     m.add_class::<PyDeliverableDeclaration>()?;
     m.add_class::<PyVerificationRecord>()?;

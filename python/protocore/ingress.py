@@ -4,7 +4,7 @@
 """Single ingress contract — native defensive envelope parse."""
 from __future__ import annotations
 
-from protocore._native.ingress import (
+from protocore._rs.ingress import (
     EnvelopeParseError,
     parse_envelope,
     serialize_envelope,

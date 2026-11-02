@@ -8,7 +8,7 @@ import logging
 
 import re
 
-from protocore._native.runtime.tool_preconditions import (
+from protocore._rs.runtime.tool_preconditions import (
     PARAM_PATTERN as _PARAM_PATTERN_SOURCE,
     SATISFIED_PRECONDITIONS_KEY,
     _DEFAULT_PATH_FIELDS,

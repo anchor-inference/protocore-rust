@@ -306,7 +306,7 @@ fn build_in_memory_runtime_py(
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m = register_submodule(parent, "runtime", "protocore._native.tests_support.runtime")?;
+    let m = register_submodule(parent, "runtime", "protocore._rs.tests_support.runtime")?;
     m.add_class::<PyInMemoryRuntime>()?;
     m.add_function(wrap_pyfunction!(build_in_memory_runtime_py, &m)?)?;
     Ok(())

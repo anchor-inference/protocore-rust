@@ -119,7 +119,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = crate::compat::register_submodule(
         parent,
         "loop_state",
-        "protocore._native.runtime.loop_state",
+        "protocore._rs.runtime.loop_state",
     )?;
     m.add_function(wrap_pyfunction!(assert_transition_py, &m)?)?;
     m.add_function(wrap_pyfunction!(is_terminal_py, &m)?)?;

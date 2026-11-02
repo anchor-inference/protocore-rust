@@ -7,11 +7,11 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Final
 
-from protocore._native.runtime.loop_state import (
+from protocore._rs.runtime.loop_state import (
     assert_transition,
     is_terminal,
 )
-from protocore._native.runtime.loop_state import (
+from protocore._rs.runtime.loop_state import (
     terminal_state_values as _terminal_state_values,
 )
 

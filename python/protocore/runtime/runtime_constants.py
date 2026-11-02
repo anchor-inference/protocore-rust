@@ -4,7 +4,7 @@
 """The default constants provider for tests and the smoke runtime — native."""
 from __future__ import annotations
 
-from protocore._native.runtime.runtime_constants import (
+from protocore._rs.runtime.runtime_constants import (
     StaticRuntimeConstantsProvider,
     default_runtime_constants,
 )

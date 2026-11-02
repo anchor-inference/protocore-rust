@@ -621,7 +621,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
         "read_dedup_cache",
-        "protocore._native.runtime.read_dedup_cache",
+        "protocore._rs.runtime.read_dedup_cache",
     )?;
     m.add("_DEFAULT_TTL_SECONDS", DEFAULT_TTL_SECONDS)?;
     m.add("_DEFAULT_MAX_ENTRIES", DEFAULT_MAX_ENTRIES)?;

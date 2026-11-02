@@ -66,7 +66,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = crate::compat::register_submodule(
         parent,
         "token_counting",
-        "protocore._native.runtime.token_counting",
+        "protocore._rs.runtime.token_counting",
     )?;
     m.add_function(wrap_pyfunction!(detect_profile_py, &m)?)?;
     m.add_function(wrap_pyfunction!(chars_per_token_py, &m)?)?;

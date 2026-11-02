@@ -4,7 +4,7 @@
 """Tree-wide concurrency budget for parallel subagent delegation — native."""
 from __future__ import annotations
 
-from protocore._native.runtime.subagent_budget import (
+from protocore._rs.runtime.subagent_budget import (
     _UNLIMITED_TREE_CAP,
     SubagentTreeBudget,
     SubagentTreePermit,

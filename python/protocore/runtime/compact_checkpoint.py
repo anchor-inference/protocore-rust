@@ -4,7 +4,7 @@
 """Compaction as a retained tail the next request cannot read past — native."""
 from __future__ import annotations
 
-from protocore._native.runtime.compact_checkpoint import (
+from protocore._rs.runtime.compact_checkpoint import (
     DEFAULT_TRACKED_TOOL_NAMES,
     CompactCheckpoint,
     apply_checkpoint,

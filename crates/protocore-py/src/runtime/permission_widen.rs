@@ -185,7 +185,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
         "permission_widen",
-        "protocore._native.runtime.permission_widen",
+        "protocore._rs.runtime.permission_widen",
     )?;
     m.add_class::<PyCommandGrant>()?;
     m.add_function(wrap_pyfunction!(has_metachar_or_env_py, &m)?)?;

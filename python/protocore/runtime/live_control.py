@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from protocore._native.runtime.live_control import (
+from protocore._rs.runtime.live_control import (
     QueuedPrompt,
     enqueue,
     lease_key,

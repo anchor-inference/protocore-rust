@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 
-from protocore._native.runtime.skill_index import (
+from protocore._rs.runtime.skill_index import (
     SYSTEM_REMINDER_HEADER,
     _wrap,
     derive_skill_index_budget_tokens,

@@ -32,7 +32,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
         "terminal_payload_normalize",
-        "protocore._native.runtime.terminal_payload_normalize",
+        "protocore._rs.runtime.terminal_payload_normalize",
     )?;
     m.add_function(wrap_pyfunction!(normalize_terminal_text_py, &m)?)?;
     Ok(())

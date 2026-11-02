@@ -185,7 +185,7 @@ impl PyDefaultShellSafetyPolicy {
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m = crate::compat::register_submodule(parent, "shell", "protocore._native.safety.shell")?;
+    let m = crate::compat::register_submodule(parent, "shell", "protocore._rs.safety.shell")?;
     let exception = m.py().get_type::<ShellSafetyError>();
     exception.setattr("__module__", FACADE)?;
     m.add("ShellSafetyError", exception)?;

@@ -20,6 +20,9 @@ export/analysis/.venv/
 .ruff_cache/
 
 # --- Native extension artifacts ---
+# The extension is installed from a built wheel, never dropped into the source
+# tree; a stale copy there would be imported in place of the build.
+python/protocore/**/*.so
 *.so
 *.dylib
 *.pyd

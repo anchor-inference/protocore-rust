@@ -474,7 +474,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = crate::compat::register_submodule(
         parent,
         "runtime_constants",
-        "protocore._native.contracts.runtime_constants",
+        "protocore._rs.contracts.runtime_constants",
     )?;
     m.add_class::<PyRuntimeConstants>()?;
     Ok(())

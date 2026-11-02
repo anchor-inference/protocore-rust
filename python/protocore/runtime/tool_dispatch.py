@@ -28,7 +28,7 @@ import re
 from enum import StrEnum
 from typing import Any
 
-from protocore._native.runtime.tool_dispatch import (
+from protocore._rs.runtime.tool_dispatch import (
     DISPATCH_POST_TOOL_OUTPUT_MODIFIED_METADATA_KEY,
     DISPATCH_REPLAY_ERROR_KIND_METADATA_KEY,
     DISPATCH_REPLAY_ERROR_MESSAGE_METADATA_KEY,

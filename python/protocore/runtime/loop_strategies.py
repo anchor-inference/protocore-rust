@@ -7,7 +7,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
-from protocore._native.runtime.loop_strategies import (
+from protocore._rs.runtime.loop_strategies import (
     PLAN_SUMMARY_MAX_LENGTH,
     PLAN_TOOL_NAME,
     DeepStrategy,

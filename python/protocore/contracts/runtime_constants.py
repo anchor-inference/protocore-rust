@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from typing import Literal, Protocol, runtime_checkable
 
-from protocore._native.contracts.runtime_constants import RuntimeConstants
+from protocore._rs.contracts.runtime_constants import RuntimeConstants
 from protocore.contracts.terminal_answer_validation import TerminalAnswerValidationSpec
 from protocore.contracts.tool_action_preconditions import ToolActionPreconditionSpec
 

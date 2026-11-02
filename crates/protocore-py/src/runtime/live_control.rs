@@ -289,11 +289,7 @@ pub(crate) fn restore_queued_prompts(
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m = register_submodule(
-        parent,
-        "live_control",
-        "protocore._native.runtime.live_control",
-    )?;
+    let m = register_submodule(parent, "live_control", "protocore._rs.runtime.live_control")?;
     m.add_class::<PyQueuedPrompt>()?;
     m.add_function(wrap_pyfunction!(new_queued_prompt, &m)?)?;
     m.add_function(wrap_pyfunction!(enqueue, &m)?)?;

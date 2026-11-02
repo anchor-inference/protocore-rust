@@ -251,7 +251,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
         "compact_checkpoint",
-        "protocore._native.runtime.compact_checkpoint",
+        "protocore._rs.runtime.compact_checkpoint",
     )?;
     m.add(
         "DEFAULT_TRACKED_TOOL_NAMES",

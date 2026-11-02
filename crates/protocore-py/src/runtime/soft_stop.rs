@@ -274,7 +274,7 @@ fn finalize(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m = register_submodule(parent, "soft_stop", "protocore._native.runtime.soft_stop")?;
+    let m = register_submodule(parent, "soft_stop", "protocore._rs.runtime.soft_stop")?;
     m.add("SYNTHETIC_RECOVERY_SOFT_STOP", SYNTHETIC_RECOVERY_SOFT_STOP)?;
     m.add("CAUSE_TOOL_CALL_BUDGET", CAUSE_TOOL_CALL_BUDGET)?;
     m.add("CAUSE_MAX_TURNS", CAUSE_MAX_TURNS)?;

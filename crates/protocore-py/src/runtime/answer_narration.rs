@@ -123,7 +123,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
         "answer_narration",
-        "protocore._native.runtime.answer_narration",
+        "protocore._rs.runtime.answer_narration",
     )?;
     m.add_class::<PyNarrationSpan>()?;
     m.add_function(wrap_pyfunction!(leading_narration_span_py, &m)?)?;

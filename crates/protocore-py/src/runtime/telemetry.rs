@@ -164,7 +164,7 @@ fn is_prometheus_safe_label_py(key: &str) -> bool {
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m = register_submodule(parent, "telemetry", "protocore._native.runtime.telemetry")?;
+    let m = register_submodule(parent, "telemetry", "protocore._rs.runtime.telemetry")?;
     m.add("SPAN_NAMES", PyTuple::new(m.py(), SPAN_NAMES)?)?;
     m.add_class::<PySpan>()?;
     m.add_function(wrap_pyfunction!(start_span_py, &m)?)?;

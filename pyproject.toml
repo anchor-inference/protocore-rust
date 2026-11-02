@@ -43,7 +43,7 @@ dev = [
 [tool.maturin]
 manifest-path = "crates/protocore-py/Cargo.toml"
 python-source = "python"
-module-name = "protocore._native"
+module-name = "protocore._rs"
 features = ["pyo3/extension-module"]
 
 [tool.pytest.ini_options]

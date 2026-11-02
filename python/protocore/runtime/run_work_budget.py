@@ -4,7 +4,7 @@
 """How much work one root run and everything it spawns may do — native."""
 from __future__ import annotations
 
-from protocore._native.runtime.run_work_budget import (
+from protocore._rs.runtime.run_work_budget import (
     RUN_TREE_TOKEN_BUDGET_EXHAUSTED,
     _UNLIMITED,
     _mint,

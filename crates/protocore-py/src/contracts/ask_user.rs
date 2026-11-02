@@ -561,11 +561,8 @@ impl PyAskUserOutput {
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m = crate::compat::register_submodule(
-        parent,
-        "ask_user",
-        "protocore._native.contracts.ask_user",
-    )?;
+    let m =
+        crate::compat::register_submodule(parent, "ask_user", "protocore._rs.contracts.ask_user")?;
     m.add("ASK_USER_TOOL_NAME", ASK_USER_TOOL_NAME)?;
     m.add("ASK_USER_MAX_QUESTIONS", ASK_USER_MAX_QUESTIONS)?;
     m.add("ASK_USER_QUESTION_MAX_LENGTH", ASK_USER_QUESTION_MAX_LENGTH)?;

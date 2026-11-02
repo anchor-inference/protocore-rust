@@ -9,7 +9,7 @@ prefix a provider has already read stays the prefix it reads next turn.
 """
 from __future__ import annotations
 
-from protocore._native.runtime.tool_pool import (
+from protocore._rs.runtime.tool_pool import (
     assemble_tool_pool,
     assemble_tool_pool_from_concrete,
 )

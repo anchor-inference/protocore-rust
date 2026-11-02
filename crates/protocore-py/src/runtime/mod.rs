@@ -61,7 +61,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyModule;
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m = crate::compat::register_submodule(parent, "runtime", "protocore._native.runtime")?;
+    let m = crate::compat::register_submodule(parent, "runtime", "protocore._rs.runtime")?;
     adaptive_safety_band::register(&m)?;
     answer_narration::register(&m)?;
     background::register(&m)?;

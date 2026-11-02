@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `protocore._native` — PyO3 extension for the drop-in Python package.
+//! `protocore._rs` — PyO3 extension for the drop-in Python package.
 
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyModule};
@@ -22,7 +22,7 @@ mod tests_support;
 mod tools;
 
 #[pymodule]
-fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+fn _rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", protocore::VERSION)?;
     m.add("UPSTREAM_COMMIT", protocore::UPSTREAM_COMMIT)?;
     register_constants(m)?;
@@ -86,6 +86,6 @@ fn register_constants(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     py.import("sys")?
         .getattr("modules")?
         .cast::<PyDict>()?
-        .set_item("protocore._native.constants", &m)?;
+        .set_item("protocore._rs.constants", &m)?;
     Ok(())
 }

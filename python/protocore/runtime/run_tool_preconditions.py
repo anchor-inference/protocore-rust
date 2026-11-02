@@ -4,7 +4,7 @@
 """Tools a run MUST call before it may answer — native."""
 from __future__ import annotations
 
-from protocore._native.runtime.run_tool_preconditions import (
+from protocore._rs.runtime.run_tool_preconditions import (
     _clip_error,
     charge_attempt,
     current_entry,

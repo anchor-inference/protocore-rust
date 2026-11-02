@@ -7,7 +7,7 @@ from __future__ import annotations
 import re
 from typing import Final
 
-from protocore._native.runtime.answer_narration import (
+from protocore._rs.runtime.answer_narration import (
     ACT_1SG_PATTERN as _ACT_1SG_PATTERN_SOURCE,
     DELIVERABLE_PATTERN as _DELIVERABLE_PATTERN_SOURCE,
     DONE_PATTERN as _DONE_PATTERN_SOURCE,

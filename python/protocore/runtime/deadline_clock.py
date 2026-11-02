@@ -4,7 +4,7 @@
 """Restore one deadline budget across a snapshot resume — native."""
 from __future__ import annotations
 
-from protocore._native.runtime.deadline_clock import (
+from protocore._rs.runtime.deadline_clock import (
     DeadlineClockRestore,
     InvalidDeadlineSnapshot,
     consumed_deadline_seconds,

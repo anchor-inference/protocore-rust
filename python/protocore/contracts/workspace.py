@@ -9,7 +9,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any, Protocol, runtime_checkable
 
-from protocore._native.contracts.workspace import (
+from protocore._rs.contracts.workspace import (
     _WORKSPACE_CONTENT_B64_PREFIX,
     WorkspaceHit,
     WorkspaceScopeRef,

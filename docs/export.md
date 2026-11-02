@@ -28,7 +28,7 @@ repeatable pipeline with four outputs:
    calls, and does not depend on PyO3; the turn itself runs in
    `crates/protocore-py` over Python objects with the GIL held, so a Rust
    host cannot yet run a turn on this crate alone.
-2. **A PyO3 extension** (`crates/protocore-py`, module `protocore._native`)
+2. **A PyO3 extension** (`crates/protocore-py`, module `protocore._rs`)
    plus a Python facade (`python/protocore/`) that is a **drop-in** for the
    upstream import graph. A Python host substitutes the framework by
    installing this wheel instead of the upstream wheel. Default
@@ -91,7 +91,7 @@ adapters under the GIL is not the goal.
 ```
 protocore-rust/
 ├── crates/protocore/          # pure Rust library, no PyO3
-├── crates/protocore-py/       # cdylib: protocore._native
+├── crates/protocore-py/       # cdylib: protocore._rs
 ├── python/protocore/          # import-path facade (the drop-in)
 ├── export/
 │   ├── UPSTREAM               # pinned upstream SHA
@@ -407,9 +407,6 @@ python3 export/scripts/gen_runtime_constants.py --write
 
 # regenerate what every other model declares, and the schema of each
 python3 export/scripts/gen_model_meta.py --write
-
-# regenerate the stubs beside the extension, from the same declarations
-python3 export/scripts/gen_native_stubs.py --write
 
 # show unabsorbed upstream commits, classified
 python3 export/scripts/upstream_status.py

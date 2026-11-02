@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from protocore._native.runtime.typed_hooks import (
+from protocore._rs.runtime.typed_hooks import (
     PUBLISHED_HOOKS,
     HookOutcome,
     HookRegistry,

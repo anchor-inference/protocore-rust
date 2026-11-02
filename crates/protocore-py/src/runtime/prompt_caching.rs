@@ -37,7 +37,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
         "prompt_caching",
-        "protocore._native.runtime.prompt_caching",
+        "protocore._rs.runtime.prompt_caching",
     )?;
     m.add("MAX_BREAKPOINTS", MAX_BREAKPOINTS)?;
     m.add_function(wrap_pyfunction!(apply_system_and_3_py, &m)?)?;

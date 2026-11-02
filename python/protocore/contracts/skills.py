@@ -7,7 +7,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Protocol, runtime_checkable
 
-from protocore._native.contracts.skills import (
+from protocore._rs.contracts.skills import (
     SKILL_ENTRY_MIME_TYPE,
     SKILL_ENTRY_PATH,
     SkillBundle,

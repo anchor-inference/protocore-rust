@@ -4,7 +4,7 @@
 """``ContextManager`` plus the layered context bundle — native."""
 from __future__ import annotations
 
-from protocore._native.runtime.context.manager import (
+from protocore._rs.runtime.context.manager import (
     ContextBundle,
     ContextManager,
     detect_active_language,

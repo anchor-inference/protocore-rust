@@ -741,6 +741,6 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     parent.add_submodule(&m)?;
     py.import("sys")?
         .getattr("modules")?
-        .set_item("protocore._native.json_utils", &m)?;
+        .set_item("protocore._rs.json_utils", &m)?;
     Ok(())
 }

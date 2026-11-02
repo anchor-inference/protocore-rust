@@ -577,7 +577,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
         "longfile_convergence",
-        "protocore._native.runtime.longfile_convergence",
+        "protocore._rs.runtime.longfile_convergence",
     )?;
     m.add("FINALIZE_FILE_TOOL_NAME", FINALIZE_FILE_TOOL_NAME)?;
     m.add("FORCE_NEXT_TOOL_ATTR", FORCE_NEXT_TOOL_ATTR)?;

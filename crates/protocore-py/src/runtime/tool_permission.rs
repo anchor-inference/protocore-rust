@@ -863,7 +863,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
         "tool_permission",
-        "protocore._native.runtime.tool_permission",
+        "protocore._rs.runtime.tool_permission",
     )?;
     use protocore::runtime::tool_permission as permission;
     m.add("_HELPERS_METADATA_KEY", permission::HELPERS_METADATA_KEY)?;

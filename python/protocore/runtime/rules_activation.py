@@ -4,7 +4,7 @@
 """Directory-scoped instruction files, activated on touch — native."""
 from __future__ import annotations
 
-from protocore._native.runtime.rules_activation import (
+from protocore._rs.runtime.rules_activation import (
     HIDDEN_PREFIX,
     _as_path_body,
     RuleFile,

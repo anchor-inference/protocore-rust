@@ -29,7 +29,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = crate::compat::register_submodule(
         parent,
         "tool_chunking",
-        "protocore._native.contracts.tool_chunking",
+        "protocore._rs.contracts.tool_chunking",
     )?;
     m.add("CHUNKABLE_CONTENT_FIELD", CHUNKABLE_CONTENT_FIELD)?;
     m.add(

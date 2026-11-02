@@ -1164,7 +1164,7 @@ ignoring (telemetry is best-effort)",
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m = register_submodule(parent, "resilience", "protocore._native.runtime.resilience")?;
+    let m = register_submodule(parent, "resilience", "protocore._rs.runtime.resilience")?;
     m.add(
         "_TRANSIENT_TIMEOUT_MARKERS",
         PyTuple::new(m.py(), TRANSIENT_TIMEOUT_MARKERS)?,

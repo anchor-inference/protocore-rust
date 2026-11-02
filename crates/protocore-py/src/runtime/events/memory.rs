@@ -73,7 +73,7 @@ impl PyInMemoryTurnEventBuffer {
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m = register_submodule(parent, "memory", "protocore._native.runtime.events.memory")?;
+    let m = register_submodule(parent, "memory", "protocore._rs.runtime.events.memory")?;
     m.add_class::<PyInMemoryTurnEventBuffer>()?;
     Ok(())
 }

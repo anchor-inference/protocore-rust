@@ -444,7 +444,7 @@ impl PyToolContext {
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m = register_submodule(parent, "tools", "protocore._native.contracts.tools")?;
+    let m = register_submodule(parent, "tools", "protocore._rs.contracts.tools")?;
     m.add(
         "SUBAGENT_DISPATCH_ORDER_METADATA_KEY",
         SUBAGENT_DISPATCH_ORDER_METADATA_KEY,

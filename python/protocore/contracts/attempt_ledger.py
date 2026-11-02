@@ -13,7 +13,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from protocore._native.contracts.attempt_ledger import (
+from protocore._rs.contracts.attempt_ledger import (
     _utc_now,
     AttemptLedger,
     AttemptRecord,

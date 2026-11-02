@@ -4,7 +4,7 @@
 """Glue so intent, ledger, hooks and recovery all run inside a turn — native."""
 from __future__ import annotations
 
-from protocore._native.runtime.correctness_bind import (
+from protocore._rs.runtime.correctness_bind import (
     commit_usage,
     fire_typed_hook,
     mark_intent_recovery,

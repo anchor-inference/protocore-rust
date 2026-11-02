@@ -7,7 +7,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any, Final, Literal, Protocol, runtime_checkable
 
-from protocore._native.contracts.hooks import HookInvocation, HookResult, HookSpec
+from protocore._rs.contracts.hooks import HookInvocation, HookResult, HookSpec
 from protocore.contracts.types import HookEvent
 
 HookActionLiteral = Literal["allow", "deny", "modify"]

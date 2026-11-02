@@ -31,8 +31,8 @@ They both own the top-level package `protocore`. Last writer would win
 and the result would be undefined; the compat harness never installs
 both.
 
-The extension module is `protocore._native` (maturin `cdylib`). Public
-imports do not mention `_native`. The facade under `python/protocore/`
+The extension module is `protocore._rs` (maturin `cdylib`). Public
+imports do not mention `_rs`. The facade under `python/protocore/`
 re-exports the upstream graph:
 
 ```text
@@ -277,27 +277,12 @@ pass:
 ## 5. mypy and `py.typed`
 
 Upstream is `py.typed` and mypy-strict for the package. The facade
-ships `py.typed`, and beside every extension module a stub written from
-the declaration the reference makes for the same name: the same bases,
-the same fields, the same signatures, the same defaults.
-
-```bash
-python3 export/scripts/gen_native_stubs.py --write   # 92 stubs
-python3 export/scripts/gen_native_stubs.py --check   # stale or unreadable -> non-zero
-```
-
-Nothing in a stub is invented. Each name the facade takes out of
-`protocore._native` is declared upstream in ordinary Python, and the stub
-carries that declaration; the handful of names that are the extension's
-own — the text a facade compiles into a pattern, a table it reads — have
-their shape read off the object. Because the models keep `BaseModel` as
-their base, a checker synthesises the same constructor the reference
-gives it, field for field.
-
-What that buys: the same file run under both interpreters with
-`mypy --strict` reports the same thing, character for character. Without
-the stubs it did not — a `model_dump` came back as `Any` and three
-returns in a fifty-line consumer were errors the reference never raised.
+ships `py.typed`. The stub tree that described the old extension
+module was removed together with it when the extension became
+`protocore._rs`; stubs for `protocore._rs` are written by the facade
+generator from the declarations of the pinned revision, so a checker
+sees the same bases, fields, signatures and defaults the reference
+declares.
 
 A facade module also names every upstream declaration in its `__all__`.
 The reference declares those names in the module a consumer imports them
@@ -309,7 +294,7 @@ otherwise. See §6 for what that changes.
 Names a class writes with a leading underscore are not in the stubs,
 because the extension types do not carry them — also §6.
 
-Implementation types behind `_native` are not part of that surface.
+Implementation types behind `_rs` are not part of that surface.
 
 ---
 

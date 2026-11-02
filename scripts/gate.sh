@@ -160,7 +160,6 @@ check runtime_consts export/scripts/gen_runtime_constants.py --check
 check html_entities export/scripts/gen_html_entities.py --check
 check source_map export/scripts/gen_source_map.py --check
 check model_meta export/scripts/gen_model_meta.py --check
-check native_stubs export/scripts/gen_native_stubs.py --check
 check surface export/scripts/check_surface.py ''
 check source_shape export/scripts/check_source_shape.py
 check third_party scripts/gen_third_party_licenses.py --check

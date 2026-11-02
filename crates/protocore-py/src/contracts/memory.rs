@@ -64,7 +64,7 @@ fn intern_scope(py: Python<'_>, scope: MemoryScope) -> PyResult<Py<PyAny>> {
     .or_else(|_| {
         intern_attr(
             py,
-            "protocore._native.contracts.memory",
+            "protocore._rs.contracts.memory",
             "MemoryScope",
             scope.attr_name(),
         )
@@ -81,7 +81,7 @@ fn intern_decision(py: Python<'_>, decision: MemoryWriteDecision) -> PyResult<Py
     .or_else(|_| {
         intern_attr(
             py,
-            "protocore._native.contracts.memory",
+            "protocore._rs.contracts.memory",
             "MemoryWriteDecision",
             decision.as_str(),
         )
@@ -973,7 +973,7 @@ fn blocked_memory_placeholder(text: &str, reason: Option<&str>) -> String {
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = parent.py();
-    let m = register_submodule(parent, "memory", "protocore._native.contracts.memory")?;
+    let m = register_submodule(parent, "memory", "protocore._rs.contracts.memory")?;
     m.add_class::<PyMemoryScope>()?;
     m.add_class::<PyMemoryWriteDecision>()?;
     m.add_class::<PyScopeRef>()?;

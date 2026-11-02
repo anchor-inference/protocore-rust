@@ -81,11 +81,7 @@ fn wrap_py(lines: Vec<String>) -> String {
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m = register_submodule(
-        parent,
-        "skill_index",
-        "protocore._native.runtime.skill_index",
-    )?;
+    let m = register_submodule(parent, "skill_index", "protocore._rs.runtime.skill_index")?;
     m.add("SYSTEM_REMINDER_HEADER", SYSTEM_REMINDER_HEADER)?;
     m.add_function(wrap_pyfunction!(render_skills_catalog_py, &m)?)?;
     m.add_function(wrap_pyfunction!(derive_skill_index_budget_tokens_py, &m)?)?;

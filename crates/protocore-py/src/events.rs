@@ -111,7 +111,7 @@ struct FanoutState {
 ///
 /// Fan-out is sequential and each handler is isolated, so awaiting this
 /// resumes wherever the last handler suspended and carries on down the list.
-#[pyclass(frozen, name = "_EventFanout", module = "protocore._native.events")]
+#[pyclass(frozen, name = "_EventFanout", module = "protocore._rs.events")]
 struct EventFanout {
     state: Mutex<FanoutState>,
 }
@@ -410,7 +410,7 @@ impl PyEventBus {
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m = crate::compat::register_submodule(parent, "events", "protocore._native.events")?;
+    let m = crate::compat::register_submodule(parent, "events", "protocore._rs.events")?;
     m.add_class::<PyEventBus>()?;
     m.add_class::<EventFanout>()?;
     Ok(())

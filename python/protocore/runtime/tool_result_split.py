@@ -4,6 +4,6 @@
 """Split a tool result into model content and reader details — native."""
 from __future__ import annotations
 
-from protocore._native.runtime.tool_result_split import llm_content_only, split_result
+from protocore._rs.runtime.tool_result_split import llm_content_only, split_result
 
 __all__ = ["llm_content_only", "split_result"]

@@ -4,7 +4,7 @@
 """Forced read-back of the files a tool result declares — native."""
 from __future__ import annotations
 
-from protocore._native.runtime.pending_reads import (
+from protocore._rs.runtime.pending_reads import (
     FORCED_TOOL_NAME,
     _abandoned,
     _already_read,

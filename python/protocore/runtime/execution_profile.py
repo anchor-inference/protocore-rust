@@ -4,7 +4,7 @@
 """Published execution profiles as a tool-visibility mask — native."""
 from __future__ import annotations
 
-from protocore._native.runtime.execution_profile import (
+from protocore._rs.runtime.execution_profile import (
     WRITE_CLASS,
     apply_execution_profile,
     parse_csv_names,

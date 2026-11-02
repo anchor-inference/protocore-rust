@@ -224,7 +224,7 @@ impl PyTokenUsage {
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m = register_submodule(parent, "usage", "protocore._native.runtime.usage")?;
+    let m = register_submodule(parent, "usage", "protocore._rs.runtime.usage")?;
     m.add_class::<PyTokenUsage>()?;
     Ok(())
 }

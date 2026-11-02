@@ -10,7 +10,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyModule;
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m = crate::compat::register_submodule(parent, "llm", "protocore._native.runtime.llm")?;
+    let m = crate::compat::register_submodule(parent, "llm", "protocore._rs.runtime.llm")?;
     delta_bridge::register(&m)?;
     Ok(())
 }

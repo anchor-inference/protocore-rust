@@ -186,11 +186,7 @@ struct DriverState {
 }
 
 /// The awaitable a native asynchronous entry point returns.
-#[pyclass(
-    frozen,
-    name = "_NativeCoroutine",
-    module = "protocore._native.coroutine"
-)]
+#[pyclass(frozen, name = "_NativeCoroutine", module = "protocore._rs.coroutine")]
 pub(crate) struct NativeCoroutine {
     state: Mutex<DriverState>,
 }
@@ -295,7 +291,7 @@ struct GeneratorState {
 #[pyclass(
     frozen,
     name = "_NativeAsyncGenerator",
-    module = "protocore._native.coroutine"
+    module = "protocore._rs.coroutine"
 )]
 pub(crate) struct NativeAsyncGenerator {
     state: Mutex<GeneratorState>,
@@ -384,7 +380,7 @@ impl NativeAsyncGenerator {
 #[pyclass(
     frozen,
     name = "_NativeAsyncGeneratorStep",
-    module = "protocore._native.coroutine"
+    module = "protocore._rs.coroutine"
 )]
 pub(crate) struct GeneratorStep {
     generator: Py<NativeAsyncGenerator>,
@@ -421,7 +417,7 @@ impl GeneratorStep {
 /// The in-memory adapters compute their results without suspending, so the
 /// awaitable they hand back finishes on its first step rather than parking the
 /// event loop for no reason.
-#[pyclass(frozen, name = "_Settled", module = "protocore._native.coroutine")]
+#[pyclass(frozen, name = "_Settled", module = "protocore._rs.coroutine")]
 pub(crate) struct Settled {
     outcome: Mutex<Option<PyResult<Py<PyAny>>>>,
 }
@@ -485,11 +481,7 @@ impl Settled {
 }
 
 /// An asynchronous iterator over a sequence that is already in hand.
-#[pyclass(
-    frozen,
-    name = "_SettledStream",
-    module = "protocore._native.coroutine"
-)]
+#[pyclass(frozen, name = "_SettledStream", module = "protocore._rs.coroutine")]
 pub(crate) struct SettledStream {
     items: Mutex<std::collections::VecDeque<Py<PyAny>>>,
 }
@@ -520,7 +512,7 @@ impl SettledStream {
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m = crate::compat::register_submodule(parent, "coroutine", "protocore._native.coroutine")?;
+    let m = crate::compat::register_submodule(parent, "coroutine", "protocore._rs.coroutine")?;
     m.add_class::<NativeAsyncGenerator>()?;
     m.add_class::<GeneratorStep>()?;
     m.add_class::<NativeCoroutine>()?;

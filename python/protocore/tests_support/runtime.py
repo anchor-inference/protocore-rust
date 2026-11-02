@@ -12,7 +12,7 @@ No host dependency anywhere in it.
 """
 from __future__ import annotations
 
-from protocore._native.tests_support.runtime import (
+from protocore._rs.tests_support.runtime import (
     InMemoryRuntime,
     build_in_memory_runtime,
 )

@@ -289,7 +289,7 @@ fn reviewer_blocks_main_py(lanes: Bound<'_, PyAny>) -> PyResult<bool> {
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m = register_submodule(parent, "lanes", "protocore._native.runtime.lanes")?;
+    let m = register_submodule(parent, "lanes", "protocore._rs.runtime.lanes")?;
     m.add("MAIN", MAIN)?;
     m.add_class::<PyLane>()?;
     m.add_function(wrap_pyfunction!(ensure_main_py, &m)?)?;

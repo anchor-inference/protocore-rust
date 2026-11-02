@@ -16,7 +16,7 @@ from collections.abc import Awaitable, Callable
 from enum import StrEnum
 from typing import Any
 
-from protocore._native.events import EventBus
+from protocore._rs.events import EventBus
 from protocore.logging_utils import get_logger
 
 # The module's own logger. Everything here logs natively; this is the same

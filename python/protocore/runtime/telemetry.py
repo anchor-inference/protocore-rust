@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from protocore._native.runtime.telemetry import (
+from protocore._rs.runtime.telemetry import (
     SPAN_NAMES,
     Span,
     is_prometheus_safe_label,

@@ -482,11 +482,7 @@ impl PyContextManager {
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m = register_submodule(
-        parent,
-        "manager",
-        "protocore._native.runtime.context.manager",
-    )?;
+    let m = register_submodule(parent, "manager", "protocore._rs.runtime.context.manager")?;
     m.add_class::<PyContextBundle>()?;
     m.add_class::<PyContextManager>()?;
     m.add_function(wrap_pyfunction!(detect_active_language_py, &m)?)?;

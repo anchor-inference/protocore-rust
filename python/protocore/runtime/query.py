@@ -4,7 +4,7 @@
 """The turn loop — native."""
 from __future__ import annotations
 
-from protocore._native.runtime.query import (
+from protocore._rs.runtime.query import (
     HelperStateTooDeep,
     INTERNAL_ERROR_KIND,
     _COMMAND_NAME_PATTERN,

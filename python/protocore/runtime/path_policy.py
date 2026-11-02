@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 
-from protocore._native.runtime.path_policy import (
+from protocore._rs.runtime.path_policy import (
     _globs,
     deny_reason,
     foreign_user_path,

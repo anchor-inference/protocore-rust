@@ -113,7 +113,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
         "result_eviction",
-        "protocore._native.runtime.result_eviction",
+        "protocore._rs.runtime.result_eviction",
     )?;
     m.add(
         "EVICTABLE_TOOLS",

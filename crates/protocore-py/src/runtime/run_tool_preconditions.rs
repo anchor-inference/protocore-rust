@@ -140,7 +140,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
         "run_tool_preconditions",
-        "protocore._native.runtime.run_tool_preconditions",
+        "protocore._rs.runtime.run_tool_preconditions",
     )?;
     m.add_function(wrap_pyfunction!(current_entry_py, &m)?)?;
     m.add_function(wrap_pyfunction!(outstanding_tool_py, &m)?)?;

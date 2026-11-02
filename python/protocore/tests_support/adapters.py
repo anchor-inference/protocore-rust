@@ -111,7 +111,7 @@ from protocore.contracts.workspace import (
 # imported here under the names the tests already use.
 # ---------------------------------------------------------------------------
 
-from protocore._native.tests_support.adapters import (  # noqa: E402
+from protocore._rs.tests_support.adapters import (  # noqa: E402
     InMemoryAgentDispatch,
     InMemoryBlobStore,
     InMemoryEventStream,

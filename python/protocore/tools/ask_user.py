@@ -7,7 +7,7 @@ from __future__ import annotations
 import copy
 from typing import Any, ClassVar
 
-from protocore._native.contracts.ask_user import (
+from protocore._rs.contracts.ask_user import (
     ASK_USER_HEADER_MAX_LENGTH,
     ASK_USER_MAX_OPTIONS,
     ASK_USER_MAX_QUESTIONS,

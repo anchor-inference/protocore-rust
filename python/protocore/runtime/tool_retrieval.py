@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import re
 
-from protocore._native.runtime.tool_retrieval import (
+from protocore._rs.runtime.tool_retrieval import (
     _BM25_B,
     _BM25_K1,
     _DEFAULT_MAX_QUERY_TERMS,

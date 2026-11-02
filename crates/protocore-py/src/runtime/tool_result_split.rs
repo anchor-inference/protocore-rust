@@ -52,7 +52,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
         "tool_result_split",
-        "protocore._native.runtime.tool_result_split",
+        "protocore._rs.runtime.tool_result_split",
     )?;
     m.add_function(wrap_pyfunction!(split_result_py, &m)?)?;
     m.add_function(wrap_pyfunction!(llm_content_only_py, &m)?)?;

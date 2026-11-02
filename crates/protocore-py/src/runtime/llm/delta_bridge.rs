@@ -101,7 +101,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
         "delta_bridge",
-        "protocore._native.runtime.llm.delta_bridge",
+        "protocore._rs.runtime.llm.delta_bridge",
     )?;
     m.add_function(wrap_pyfunction!(stream_events_to_provider_deltas_py, &m)?)?;
     m.add_function(wrap_pyfunction!(delta_to_turn_events_py, &m)?)?;

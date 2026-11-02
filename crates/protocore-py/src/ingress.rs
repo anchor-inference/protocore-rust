@@ -46,7 +46,7 @@ fn serialize_envelope_py(envelope: Bound<'_, PyAny>) -> PyResult<String> {
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m = crate::compat::register_submodule(parent, "ingress", "protocore._native.ingress")?;
+    let m = crate::compat::register_submodule(parent, "ingress", "protocore._rs.ingress")?;
     let exception = m.py().get_type::<EnvelopeParseError>();
     exception.setattr("__module__", FACADE)?;
     m.add("EnvelopeParseError", exception)?;

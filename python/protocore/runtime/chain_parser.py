@@ -7,7 +7,7 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Final
 
-from protocore._native.runtime.chain_parser import CommandSegment, parse_chain
+from protocore._rs.runtime.chain_parser import CommandSegment, parse_chain
 
 
 class ChainOperator(StrEnum):

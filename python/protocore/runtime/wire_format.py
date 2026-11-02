@@ -7,7 +7,7 @@ from __future__ import annotations
 import re
 from typing import Literal
 
-from protocore._native.runtime.wire_format import (
+from protocore._rs.runtime.wire_format import (
     PARSE_PATTERN as _PARSE_PATTERN_SOURCE,
     _b64,
     _MARKER,

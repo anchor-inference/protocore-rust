@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 from typing import Final
 
-from protocore._native.runtime.finalization_contract import (
+from protocore._rs.runtime.finalization_contract import (
     CONTRACT_CLOSE_TAG,
     CONTRACT_OPEN_TAG,
     _LEADER_FINALIZATION_CONTRACT_PROMPT,

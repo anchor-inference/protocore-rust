@@ -360,7 +360,7 @@ fn mark_orphaned_on_worker_death_py(
             raw.set_item("status", STATUS_ORPHANED)?;
             raw.set_item("reason", REASON_WORKER_DEAD)?;
             let cls = py
-                .import("protocore._native.runtime.background")?
+                .import("protocore._rs.runtime.background")?
                 .getattr("BackgroundTask")?;
             out.append(cls.call((), Some(raw.cast::<PyDict>()?))?)?;
         } else {
@@ -969,7 +969,7 @@ impl PyBackgroundPool {
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m = register_submodule(parent, "background", "protocore._native.runtime.background")?;
+    let m = register_submodule(parent, "background", "protocore._rs.runtime.background")?;
     m.add(
         "TERMINAL_STATUSES",
         PyFrozenSet::new(m.py(), TERMINAL_STATUSES)?,

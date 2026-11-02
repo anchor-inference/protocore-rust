@@ -4,7 +4,7 @@
 """The run wind-down: how a run that must stop early still answers — native."""
 from __future__ import annotations
 
-from protocore._native.runtime.soft_stop import (
+from protocore._rs.runtime.soft_stop import (
     CAUSE_DEADLINE,
     _state_event,
     CAUSE_MAX_TURNS,

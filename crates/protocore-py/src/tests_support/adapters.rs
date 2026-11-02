@@ -2080,11 +2080,7 @@ fn skill_enabled_table(
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m = register_submodule(
-        parent,
-        "adapters",
-        "protocore._native.tests_support.adapters",
-    )?;
+    let m = register_submodule(parent, "adapters", "protocore._rs.tests_support.adapters")?;
     crate::tests_support::tables::register(&m)?;
     m.add_class::<PyInMemoryAgentDispatch>()?;
     m.add_class::<PyInMemoryBlobStore>()?;

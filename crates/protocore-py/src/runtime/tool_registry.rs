@@ -424,7 +424,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
         "tool_registry",
-        "protocore._native.runtime.tool_registry",
+        "protocore._rs.runtime.tool_registry",
     )?;
     m.add_class::<PyToolRegistry>()?;
     m.add_function(wrap_pyfunction!(search_hint_py, &m)?)?;

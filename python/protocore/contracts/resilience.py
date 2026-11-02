@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from enum import StrEnum
 from typing import Any, Protocol, runtime_checkable
 
-from protocore._native.contracts.resilience import (
+from protocore._rs.contracts.resilience import (
     ResilienceDecision,
     RetryBudgetState,
     TransportCallSpec,

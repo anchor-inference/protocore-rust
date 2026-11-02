@@ -17,7 +17,7 @@ import logging
 from enum import StrEnum
 from typing import Any, Final, Protocol, runtime_checkable
 
-from protocore._native.runtime.tool_permission import (
+from protocore._rs.runtime.tool_permission import (
     _DEFAULT_SIDE_EFFECT_MAP as _DEFAULT_SIDE_EFFECT_PAIRS,
     _HELPERS_METADATA_KEY,
     _SHELL_COMMAND_ARG_ALIASES,

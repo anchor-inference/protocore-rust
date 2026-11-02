@@ -162,7 +162,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = crate::compat::register_submodule(
         parent,
         "chain_parser",
-        "protocore._native.runtime.chain_parser",
+        "protocore._rs.runtime.chain_parser",
     )?;
     m.add_class::<PyCommandSegment>()?;
     m.add_function(wrap_pyfunction!(parse_chain_py, &m)?)?;

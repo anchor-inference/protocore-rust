@@ -7,7 +7,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import Any, Final
 
-from protocore._native.contracts.tools import (
+from protocore._rs.contracts.tools import (
     SUBAGENT_DISPATCH_GROUP_METADATA_KEY,
     SUBAGENT_DISPATCH_ORDER_METADATA_KEY,
     SUBAGENT_TREE_PERMIT_METADATA_KEY,

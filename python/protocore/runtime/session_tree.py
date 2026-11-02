@@ -4,7 +4,7 @@
 """Fork / clone a session path without mutating the source — native."""
 from __future__ import annotations
 
-from protocore._native.runtime.session_tree import (
+from protocore._rs.runtime.session_tree import (
     SessionBranch,
     clone_session,
     fork_session,

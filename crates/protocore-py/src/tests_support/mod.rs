@@ -12,11 +12,8 @@ use pyo3::prelude::*;
 use pyo3::types::PyModule;
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m = crate::compat::register_submodule(
-        parent,
-        "tests_support",
-        "protocore._native.tests_support",
-    )?;
+    let m =
+        crate::compat::register_submodule(parent, "tests_support", "protocore._rs.tests_support")?;
     adapters::register(&m)?;
     runtime::register(&m)?;
     Ok(())

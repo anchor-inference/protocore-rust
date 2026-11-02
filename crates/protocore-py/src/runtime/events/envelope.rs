@@ -301,11 +301,7 @@ fn utcnow_ms_py() -> i64 {
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m = register_submodule(
-        parent,
-        "envelope",
-        "protocore._native.runtime.events.envelope",
-    )?;
+    let m = register_submodule(parent, "envelope", "protocore._rs.runtime.events.envelope")?;
     m.add_class::<PyTurnEvent>()?;
     m.add_function(wrap_pyfunction!(utcnow_ms_py, &m)?)?;
     Ok(())

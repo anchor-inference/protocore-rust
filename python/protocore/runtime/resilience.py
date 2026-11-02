@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import logging
 
-from protocore._native.runtime.resilience import (
+from protocore._rs.runtime.resilience import (
     LLM_REASON_TO_CLASS as _LLM_REASON_TO_CLASS_PAIRS,
     RETRY_ACTION_FOR_CLASS as _RETRY_ACTION_FOR_CLASS_PAIRS,
     _MAX_HONOURED_RATE_LIMIT_RESET_SECONDS,

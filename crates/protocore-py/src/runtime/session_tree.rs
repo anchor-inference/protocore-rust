@@ -163,11 +163,7 @@ fn clone_session_py(
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m = register_submodule(
-        parent,
-        "session_tree",
-        "protocore._native.runtime.session_tree",
-    )?;
+    let m = register_submodule(parent, "session_tree", "protocore._rs.runtime.session_tree")?;
     m.add_class::<PySessionBranch>()?;
     m.add_function(wrap_pyfunction!(refuse_tree_when_disabled_py, &m)?)?;
     m.add_function(wrap_pyfunction!(fork_session_py, &m)?)?;

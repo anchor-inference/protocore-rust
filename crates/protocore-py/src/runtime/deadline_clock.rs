@@ -145,7 +145,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
         "deadline_clock",
-        "protocore._native.runtime.deadline_clock",
+        "protocore._rs.runtime.deadline_clock",
     )?;
     let exception = m.py().get_type::<InvalidDeadlineSnapshot>();
     exception.setattr("__module__", FACADE)?;

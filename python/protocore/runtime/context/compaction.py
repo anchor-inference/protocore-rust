@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from typing import Final
 
-from protocore._native.runtime.context.compaction import (
+from protocore._rs.runtime.context.compaction import (
     INJECTION_PATTERNS as _INJECTION_PATTERN_SOURCES,
     _compaction_reference_indices,
     _compaction_wrapper_floor_tokens,

@@ -4,7 +4,7 @@
 """Lean tool-surface contract — native."""
 from __future__ import annotations
 
-from protocore._native.contracts.lean_tool_surface import (
+from protocore._rs.contracts.lean_tool_surface import (
     SCHEMA_DOCUMENTS as _SCHEMA_DOCUMENTS,
     _DESCRIPTIONS,
     GROUNDING_TRACKED_TOOLS,

@@ -242,11 +242,7 @@ fn refuse_ledger_when_disabled_py(enabled: bool) -> PyResult<()> {
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m = register_submodule(
-        parent,
-        "usage_ledger",
-        "protocore._native.runtime.usage_ledger",
-    )?;
+    let m = register_submodule(parent, "usage_ledger", "protocore._rs.runtime.usage_ledger")?;
     m.add_class::<PyUsageRow>()?;
     m.add_function(wrap_pyfunction!(append_usage_py, &m)?)?;
     m.add_function(wrap_pyfunction!(session_total_py, &m)?)?;

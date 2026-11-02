@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Extension module renamed
+
+- The extension is `protocore._rs`. The stub package `python/protocore/_native/`
+  and its generator are gone, and no `_native*.so` is built or kept in the
+  source tree; `protocore._native` is the facade module the pinned upstream
+  declares for its optional accelerator.
+
 ### Scaffold
 
 - Local repository created as a translation of the upstream core (`anchor-inference/protocore`) at

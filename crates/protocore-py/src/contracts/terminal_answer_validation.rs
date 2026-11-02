@@ -394,7 +394,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = crate::compat::register_submodule(
         parent,
         "terminal_answer_validation",
-        "protocore._native.contracts.terminal_answer_validation",
+        "protocore._rs.contracts.terminal_answer_validation",
     )?;
     m.add("RULE_KIND_NO_DIRECTORY_REFS", RULE_KIND_NO_DIRECTORY_REFS)?;
     m.add("RULE_KIND_NO_PSEUDO_REFS", RULE_KIND_NO_PSEUDO_REFS)?;

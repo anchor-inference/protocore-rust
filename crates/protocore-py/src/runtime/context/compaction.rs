@@ -856,7 +856,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
         "compaction",
-        "protocore._native.runtime.context.compaction",
+        "protocore._rs.runtime.context.compaction",
     )?;
     m.add_class::<PyTier1Result>()?;
     m.add_class::<PyTier2Result>()?;

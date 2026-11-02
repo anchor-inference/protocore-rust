@@ -3554,11 +3554,7 @@ fn bool_field(value: &Value, name: &str, fallback: bool) -> bool {
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m = register_submodule(
-        parent,
-        "query_engine",
-        "protocore._native.runtime.query_engine",
-    )?;
+    let m = register_submodule(parent, "query_engine", "protocore._rs.runtime.query_engine")?;
     m.add("RUN_MODES", PyTuple::new(m.py(), RUN_MODES)?)?;
     m.add(
         "REASONING_EFFORTS",

@@ -594,7 +594,7 @@ pub(crate) fn response_from_py(obj: &Bound<'_, PyAny>) -> PyResult<LLMResponse> 
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m = register_submodule(parent, "llm", "protocore._native.contracts.llm")?;
+    let m = register_submodule(parent, "llm", "protocore._rs.contracts.llm")?;
     m.add_class::<PyLLMObservabilityContext>()?;
     m.add_class::<PyLLMRequest>()?;
     m.add_class::<PyLLMResponseUsage>()?;

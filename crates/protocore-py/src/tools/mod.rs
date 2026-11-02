@@ -10,7 +10,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyModule;
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m = crate::compat::register_submodule(parent, "tools", "protocore._native.tools")?;
+    let m = crate::compat::register_submodule(parent, "tools", "protocore._rs.tools")?;
     memory::register(&m)?;
     Ok(())
 }

@@ -8,7 +8,7 @@ object an extension type can carry.
 """
 from __future__ import annotations
 
-from protocore._native.runtime.usage_ledger import (
+from protocore._rs.runtime.usage_ledger import (
     UsageRow,
     append_usage,
     from_seq,

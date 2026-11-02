@@ -11,8 +11,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyModule;
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m =
-        crate::compat::register_submodule(parent, "events", "protocore._native.runtime.events")?;
+    let m = crate::compat::register_submodule(parent, "events", "protocore._rs.runtime.events")?;
     envelope::register(&m)?;
     memory::register(&m)?;
     Ok(())

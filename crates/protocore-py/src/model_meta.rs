@@ -86,7 +86,7 @@ pub(crate) fn declare_annotations(module: &Bound<'_, PyModule>) -> PyResult<()> 
         let Ok(dotted) = name.extract::<String>() else {
             continue;
         };
-        if !dotted.starts_with("protocore._native") {
+        if !dotted.starts_with("protocore._rs") {
             continue;
         }
         if let Ok(inner) = published.cast::<PyModule>() {
@@ -358,7 +358,7 @@ pub(crate) fn rewritten<T: Serialize>(
 }
 
 /// What a model says about one of its fields.
-#[pyclass(frozen, name = "FieldInfo", module = "protocore._native.model_meta")]
+#[pyclass(frozen, name = "FieldInfo", module = "protocore._rs.model_meta")]
 pub(crate) struct PyFieldInfo {
     annotation: String,
     module: String,

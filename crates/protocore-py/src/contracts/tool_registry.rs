@@ -252,7 +252,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
         "tool_registry",
-        "protocore._native.contracts.tool_registry",
+        "protocore._rs.contracts.tool_registry",
     )?;
     m.add(
         "TOOL_VISIBILITY_POLICY_METADATA_KEY",

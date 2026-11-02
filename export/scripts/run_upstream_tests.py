@@ -454,7 +454,7 @@ def _wheel_source() -> dict[str, str]:
 def _extension_digest(py: Path, env: dict[str, str]) -> str:
     """sha256 of the extension module the gate venv imports."""
     out = subprocess.run(
-        [str(py), "-c", "import protocore._native as n; print(n.__file__)"],
+        [str(py), "-c", "import protocore._rs as n; print(n.__file__)"],
         capture_output=True,
         text=True,
         env=env,
@@ -512,9 +512,20 @@ def _verify_wheel_stamp(py: Path, env: dict[str, str]) -> str:
 
 
 def _check_wheel_is_imported(py: Path, env: dict[str, str]) -> None:
-    """``import protocore`` in the gate venv must load this tree's package."""
+    """``import protocore`` in the gate venv must load this tree's package.
+
+    The package comes from this tree, its extension is ``protocore._rs`` — a
+    shared object inside that package — and no other extension file sits
+    beside it: a leftover ``_native*.so`` would be importable in place of a
+    facade module.
+    """
+    probe = (
+        "import protocore, protocore._rs as rs\n"
+        "print(protocore.__file__)\n"
+        "print(rs.__file__)\n"
+    )
     out = subprocess.run(
-        [str(py), "-c", "import protocore, protocore._native; print(protocore.__file__)"],
+        [str(py), "-c", probe],
         capture_output=True,
         text=True,
         env=env,
@@ -522,9 +533,17 @@ def _check_wheel_is_imported(py: Path, env: dict[str, str]) -> None:
     )
     if out.returncode != 0:
         raise SystemExit(f"the gate venv cannot import the wheel:\n{out.stderr}")
-    loaded = Path(out.stdout.strip()).resolve()
-    if not loaded.is_relative_to((REPO_ROOT / "python").resolve()):
-        raise SystemExit(f"the gate venv imports protocore from {loaded}, not from this tree")
+    package_file, extension_file = (Path(line).resolve() for line in out.stdout.split())
+    if not package_file.is_relative_to((REPO_ROOT / "python").resolve()):
+        raise SystemExit(f"the gate venv imports protocore from {package_file}, not from this tree")
+    package_dir = package_file.parent
+    if extension_file.parent != package_dir or not extension_file.name.startswith("_rs."):
+        raise SystemExit(f"protocore._rs is {extension_file}, not the extension of {package_dir}")
+    if not extension_file.name.endswith(".so"):
+        raise SystemExit(f"protocore._rs is {extension_file}, not a built extension module")
+    strays = sorted(str(p) for p in package_dir.rglob("_native*.so"))
+    if strays:
+        raise SystemExit(f"an old extension file sits in the package: {strays}")
 
 
 def main() -> int:

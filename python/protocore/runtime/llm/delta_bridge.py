@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from protocore._native.runtime.llm.delta_bridge import (
+from protocore._rs.runtime.llm.delta_bridge import (
     _normalise_finish_reason,
     delta_to_turn_events,
     stream_events_to_provider_deltas,

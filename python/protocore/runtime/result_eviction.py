@@ -4,7 +4,7 @@
 """Evict unmarked results of read-shaped tools from the next request — native."""
 from __future__ import annotations
 
-from protocore._native.runtime.result_eviction import (
+from protocore._rs.runtime.result_eviction import (
     EVICTABLE_TOOLS,
     apply_line_cap,
     evict_history_for_llm,

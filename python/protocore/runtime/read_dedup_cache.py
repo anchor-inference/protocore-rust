@@ -10,7 +10,7 @@ per re-read instead of by a constant times the payload.
 """
 from __future__ import annotations
 
-from protocore._native.runtime.read_dedup_cache import (
+from protocore._rs.runtime.read_dedup_cache import (
     _DEFAULT_MAX_ENTRIES,
     _DEFAULT_TTL_SECONDS,
     _NO_CAPABILITY,

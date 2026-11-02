@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from protocore._native.contracts.tool_action_preconditions import (
+from protocore._rs.contracts.tool_action_preconditions import (
     ALL_PREDICATE_KINDS,
     PREDICATE_KIND_ARGS_MATCH,
     PREDICATE_KIND_DOC_OBSERVED,

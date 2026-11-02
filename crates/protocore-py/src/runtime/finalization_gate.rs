@@ -512,7 +512,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
         "finalization_gate",
-        "protocore._native.runtime.finalization_gate",
+        "protocore._rs.runtime.finalization_gate",
     )?;
     m.add(
         "DEFAULT_FINALIZATION_CONTENT_VERIFY_MAX_BYTES",

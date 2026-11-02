@@ -7,7 +7,7 @@ from __future__ import annotations
 import re
 from typing import Literal
 
-from protocore._native.runtime.permission_widen import (
+from protocore._rs.runtime.permission_widen import (
     CommandGrant,
     apply_widen,
     grant_covers,

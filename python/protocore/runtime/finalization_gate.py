@@ -13,7 +13,7 @@ from __future__ import annotations
 import logging
 from typing import Protocol
 
-from protocore._native.runtime.finalization_gate import (
+from protocore._rs.runtime.finalization_gate import (
     DEFAULT_FINALIZATION_CONTENT_VERIFY_MAX_BYTES,
     _FINALIZATION_PROMPT_FAILED_HEADER,
     _FINALIZATION_PROMPT_PARTIAL_HEADER,

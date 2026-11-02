@@ -232,7 +232,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
         "rules_activation",
-        "protocore._native.runtime.rules_activation",
+        "protocore._rs.runtime.rules_activation",
     )?;
     m.add("HIDDEN_PREFIX", HIDDEN_PREFIX)?;
     m.add_class::<PyRuleFile>()?;

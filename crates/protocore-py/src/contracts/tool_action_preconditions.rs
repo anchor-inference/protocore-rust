@@ -511,7 +511,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = crate::compat::register_submodule(
         parent,
         "tool_action_preconditions",
-        "protocore._native.contracts.tool_action_preconditions",
+        "protocore._rs.contracts.tool_action_preconditions",
     )?;
     m.add("PREDICATE_KIND_ARGS_MATCH", PREDICATE_KIND_ARGS_MATCH)?;
     m.add("PREDICATE_KIND_REF_OBSERVED", PREDICATE_KIND_REF_OBSERVED)?;

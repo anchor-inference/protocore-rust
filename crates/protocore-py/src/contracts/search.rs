@@ -19,7 +19,7 @@ frozen_py_model!(
 frozen_py_model!(PyHit, "Hit", "protocore.contracts.search", Hit);
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m = register_submodule(parent, "search", "protocore._native.contracts.search")?;
+    let m = register_submodule(parent, "search", "protocore._rs.contracts.search")?;
     m.add_class::<PyIndexDoc>()?;
     m.add_class::<PyHit>()?;
     Ok(())

@@ -4,7 +4,7 @@
 """Named lanes over a shared history — native."""
 from __future__ import annotations
 
-from protocore._native.runtime.lanes import (
+from protocore._rs.runtime.lanes import (
     MAIN,
     Lane,
     acquire_lane,

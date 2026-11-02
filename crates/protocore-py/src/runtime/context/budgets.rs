@@ -202,7 +202,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = crate::compat::register_submodule(
         parent,
         "budgets",
-        "protocore._native.runtime.context.budgets",
+        "protocore._rs.runtime.context.budgets",
     )?;
     m.add_class::<PyTokenBudgets>()?;
     m.add_function(wrap_pyfunction!(derive_budgets_py, &m)?)?;

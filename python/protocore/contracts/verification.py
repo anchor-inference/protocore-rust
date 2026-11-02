@@ -16,7 +16,7 @@ from typing import Any
 
 from pydantic import StrictBool
 
-from protocore._native.contracts.verification import (
+from protocore._rs.contracts.verification import (
     VERIFICATION_TRANSITIONS as _VERIFICATION_TRANSITION_PAIRS,
     _allow_absent_identifier,
     _canonical_digest,

@@ -3011,7 +3011,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
         "tool_dispatch",
-        "protocore._native.runtime.tool_dispatch",
+        "protocore._rs.runtime.tool_dispatch",
     )?;
     m.add(
         "DISPATCH_REPLAY_ERROR_KIND_METADATA_KEY",

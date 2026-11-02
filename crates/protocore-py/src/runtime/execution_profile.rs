@@ -47,7 +47,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
         "execution_profile",
-        "protocore._native.runtime.execution_profile",
+        "protocore._rs.runtime.execution_profile",
     )?;
     m.add("WRITE_CLASS", PyFrozenSet::new(m.py(), WRITE_CLASS)?)?;
     m.add_function(wrap_pyfunction!(parse_csv_names_py, &m)?)?;

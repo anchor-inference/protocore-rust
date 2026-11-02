@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from protocore._native.runtime.adaptive_safety_band import (
+from protocore._rs.runtime.adaptive_safety_band import (
     _DEFAULT_HISTORY,
     _DEFAULT_INITIAL,
     _DEFAULT_MAX_BAND,

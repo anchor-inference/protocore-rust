@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import Any, Literal, Protocol
 
-from protocore._native.runtime.background import (
+from protocore._rs.runtime.background import (
     TERMINAL_STATUSES,
     BackgroundPool,
     BackgroundTask,

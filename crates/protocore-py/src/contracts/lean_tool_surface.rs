@@ -52,7 +52,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = crate::compat::register_submodule(
         parent,
         "lean_tool_surface",
-        "protocore._native.contracts.lean_tool_surface",
+        "protocore._rs.contracts.lean_tool_surface",
     )?;
     // Each lean tool's schema as the document it is, and each description,
     // read from the same tables the surface itself is built from. The facade

@@ -545,7 +545,7 @@ fn forget_result_content_py(memory_id: &str, removed: bool) -> String {
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m = register_submodule(parent, "memory", "protocore._native.tools.memory")?;
+    let m = register_submodule(parent, "memory", "protocore._rs.tools.memory")?;
     m.add("REMEMBER_TOOL_NAME", REMEMBER_TOOL_NAME)?;
     m.add("RECALL_TOOL_NAME", RECALL_TOOL_NAME)?;
     m.add("FORGET_TOOL_NAME", FORGET_TOOL_NAME)?;

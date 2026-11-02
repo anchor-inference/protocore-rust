@@ -36,7 +36,7 @@ frozen_py_model!(
 );
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m = register_submodule(parent, "hooks", "protocore._native.contracts.hooks")?;
+    let m = register_submodule(parent, "hooks", "protocore._rs.contracts.hooks")?;
     m.add("HOOK_ACTION_ALLOW", HOOK_ACTION_ALLOW)?;
     m.add("HOOK_ACTION_DENY", HOOK_ACTION_DENY)?;
     m.add("HOOK_ACTION_MODIFY", HOOK_ACTION_MODIFY)?;

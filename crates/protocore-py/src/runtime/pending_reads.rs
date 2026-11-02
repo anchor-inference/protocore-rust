@@ -383,7 +383,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
         "pending_reads",
-        "protocore._native.runtime.pending_reads",
+        "protocore._rs.runtime.pending_reads",
     )?;
     m.add("FORCED_TOOL_NAME", FORCED_TOOL_NAME)?;
     m.add_function(wrap_pyfunction!(is_enabled_py, &m)?)?;

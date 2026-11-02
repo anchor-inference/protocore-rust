@@ -4,7 +4,7 @@
 """Memory-safety caps — re-exported from the native crate."""
 from __future__ import annotations
 
-from protocore._native.constants import (
+from protocore._rs.constants import (
     DEFAULT_MODEL,
     MAX_ARTIFACTS,
     MAX_DATA_NESTING_DEPTH,

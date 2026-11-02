@@ -52,7 +52,7 @@ How export works, and why the map matters more than a transpiler:
 
 ```
 crates/protocore/       pure library, no PyO3
-crates/protocore-py/    cdylib `protocore._native`
+crates/protocore-py/    cdylib `protocore._rs`
 python/protocore/       import facade (same package name)
 export/SOURCE_MAP.toml  upstream → native correspondence
 export/UPSTREAM         pinned SHA

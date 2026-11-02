@@ -123,7 +123,7 @@ fn assemble_tool_pool_from_concrete_py(
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m = register_submodule(parent, "tool_pool", "protocore._native.runtime.tool_pool")?;
+    let m = register_submodule(parent, "tool_pool", "protocore._rs.runtime.tool_pool")?;
     m.add_function(wrap_pyfunction!(assemble_tool_pool_py, &m)?)?;
     m.add_function(wrap_pyfunction!(assemble_tool_pool_from_concrete_py, &m)?)?;
     Ok(())

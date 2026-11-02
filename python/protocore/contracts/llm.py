@@ -8,7 +8,7 @@ from collections.abc import AsyncIterator, Sequence
 from enum import StrEnum
 from typing import Any, Literal, Protocol, runtime_checkable
 
-from protocore._native.contracts.llm import (
+from protocore._rs.contracts.llm import (
     CacheBreakpoint,
     LLMObservabilityContext,
     LLMRequest,

@@ -9,7 +9,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any, Protocol, runtime_checkable
 
-from protocore._native.contracts.memory import (
+from protocore._rs.contracts.memory import (
     MEMORY_BLOCKED_PLACEHOLDER,
     MEMORY_KINDS,
     MemoryHit,

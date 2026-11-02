@@ -10,7 +10,7 @@ from typing import Any, Literal
 
 from pydantic_core import core_schema
 
-from protocore._native.contracts.types import (
+from protocore._rs.contracts.types import (
     PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY,
     _reject_non_finite_floats,
     _scan_for_non_finite,
@@ -42,7 +42,7 @@ from protocore._native.contracts.types import (
     ToolResultBlock,
     ToolUseBlock,
 )
-from protocore._native.contracts.attempt_ledger import (
+from protocore._rs.contracts.attempt_ledger import (
     AttemptLedger,
     DeliverableDeclaration,
 )
@@ -170,7 +170,7 @@ SYNTHETIC_RECOVERY_METADATA_KEY = "protocore.synthetic_recovery"
 # The recovery names a message's metadata carries, declared once on the crate
 # beside the predicates that have to tell the runtime's own scaffolding from
 # something the model said.
-from protocore._native.contracts.types import (  # noqa: E402
+from protocore._rs.contracts.types import (  # noqa: E402
     SYNTHETIC_RECOVERY_CIRCUIT_BREAKER,
     SYNTHETIC_RECOVERY_GUARANTEED_TERMINAL,
     SYNTHETIC_RECOVERY_LONGFILE_CONTINUE,

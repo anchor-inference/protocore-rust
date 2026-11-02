@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from protocore._native.runtime.loop_guard import (
+from protocore._rs.runtime.loop_guard import (
     LoopGuardHit,
     _normalize_passage,
     canonical_tool_fingerprint,

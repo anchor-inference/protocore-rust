@@ -10,7 +10,7 @@ Protocol.
 """
 from __future__ import annotations
 
-from protocore._native.runtime.tool_registry import ToolRegistry, _search_hint
+from protocore._rs.runtime.tool_registry import ToolRegistry, _search_hint
 from protocore.runtime.tool_retrieval import ToolRetrievalCandidate
 
 __all__ = [

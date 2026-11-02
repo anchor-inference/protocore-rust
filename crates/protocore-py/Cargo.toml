@@ -9,7 +9,7 @@ description = "PyO3 bindings that expose the native Protocore crate as import pr
 publish.workspace = true
 
 [lib]
-name = "_native"
+name = "_rs"
 crate-type = ["cdylib"]
 # An extension module does not link libpython, so a test harness built from it
 # cannot link either; the bindings are exercised by the upstream suite against

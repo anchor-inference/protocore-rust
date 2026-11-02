@@ -178,7 +178,7 @@ fn normalize_passage_py(text: &str) -> String {
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m = register_submodule(parent, "loop_guard", "protocore._native.runtime.loop_guard")?;
+    let m = register_submodule(parent, "loop_guard", "protocore._rs.runtime.loop_guard")?;
     m.add_class::<PyLoopGuardHit>()?;
     m.add_function(wrap_pyfunction!(repeating_tail_cut_py, &m)?)?;
     m.add_function(wrap_pyfunction!(inspect_stream_repeat_py, &m)?)?;

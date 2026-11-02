@@ -184,10 +184,10 @@ macro_rules! intern_str_enum {
                 let m = py
                     .import(
                         $module
-                            .replace("protocore.contracts", "protocore._native.contracts")
+                            .replace("protocore.contracts", "protocore._rs.contracts")
                             .as_str(),
                     )
-                    .or_else(|_| py.import(concat!("protocore._native.", stringify!($pystruct))))?;
+                    .or_else(|_| py.import(concat!("protocore._rs.", stringify!($pystruct))))?;
                 let cls = m.getattr($pyname)?;
                 Ok(cls
                     .getattr($as_str(inner))?

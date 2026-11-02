@@ -4,7 +4,7 @@
 """Chunkable content-mutation predicate — native."""
 from __future__ import annotations
 
-from protocore._native.contracts.tool_chunking import (
+from protocore._rs.contracts.tool_chunking import (
     CHUNKABLE_CONTENT_FIELD,
     CHUNKABLE_CONTENT_MUTATION_ALLOWLIST,
     CHUNKABLE_CONTENT_MUTATION_SCHEMA_KEY,

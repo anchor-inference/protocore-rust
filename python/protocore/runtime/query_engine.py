@@ -24,12 +24,12 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 from dataclasses import FrozenInstanceError
 
-from protocore._native.runtime.query_engine import (
+from protocore._rs.runtime.query_engine import (
     REASONING_EFFORTS,
     RUN_MODES,
     QueryEngine,
 )
-from protocore._native.runtime.query_engine import (
+from protocore._rs.runtime.query_engine import (
     QueryEngineConfig as _NativeQueryEngineConfig,
 )
 from protocore.contracts.observability import CacheObserverProtocol

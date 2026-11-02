@@ -1,13 +1,13 @@
 # This Source Code Form is subject to the terms of the Mozilla Public
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
-"""Defensive JSON parsing — native implementation via protocore._native."""
+"""Defensive JSON parsing — native implementation via protocore._rs."""
 from __future__ import annotations
 
 import re
 from typing import Final
 
-from protocore._native.json_utils import (
+from protocore._rs.json_utils import (
     JSON_FENCE_PATTERN as _JSON_FENCE_PATTERN_SOURCE,
     THINK_TAG_PATTERN as _THINK_TAG_PATTERN_SOURCE,
     THINK_TAG_UNCLOSED_PATTERN as _THINK_TAG_UNCLOSED_PATTERN_SOURCE,

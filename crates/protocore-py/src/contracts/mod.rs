@@ -30,7 +30,7 @@ use pyo3::types::PyModule;
 use crate::compat::register_submodule;
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let contracts = register_submodule(parent, "contracts", "protocore._native.contracts")?;
+    let contracts = register_submodule(parent, "contracts", "protocore._rs.contracts")?;
     types::register(&contracts)?;
     runtime_constants::register(&contracts)?;
     references::register(&contracts)?;

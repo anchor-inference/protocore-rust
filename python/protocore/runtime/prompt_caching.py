@@ -4,6 +4,6 @@
 """Prompt-caching breakpoint placement — native."""
 from __future__ import annotations
 
-from protocore._native.runtime.prompt_caching import MAX_BREAKPOINTS, apply_system_and_3
+from protocore._rs.runtime.prompt_caching import MAX_BREAKPOINTS, apply_system_and_3
 
 __all__ = ["MAX_BREAKPOINTS", "apply_system_and_3"]

@@ -257,7 +257,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
         "run_work_budget",
-        "protocore._native.runtime.run_work_budget",
+        "protocore._rs.runtime.run_work_budget",
     )?;
     m.add("RUN_WORK_LEDGER_HELPER_KEY", RUN_WORK_LEDGER_HELPER_KEY)?;
     m.add(

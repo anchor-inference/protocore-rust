@@ -503,7 +503,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = crate::compat::register_submodule(
         parent,
         "resilience",
-        "protocore._native.contracts.resilience",
+        "protocore._rs.contracts.resilience",
     )?;
     m.add_class::<PyResilienceDecision>()?;
     m.add_class::<PyRetryBudgetState>()?;

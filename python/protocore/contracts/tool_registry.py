@@ -7,7 +7,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Protocol, runtime_checkable
 
-from protocore._native.contracts.tool_registry import (
+from protocore._rs.contracts.tool_registry import (
     TOOL_VISIBILITY_POLICY_METADATA_KEY,
     ToolVisibilityPolicy,
     policy_admits,

@@ -62,7 +62,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = crate::compat::register_submodule(
         parent,
         "references",
-        "protocore._native.contracts.references",
+        "protocore._rs.contracts.references",
     )?;
     m.add_function(wrap_pyfunction!(py_normalize_ref, &m)?)?;
     m.add_function(wrap_pyfunction!(py_strip_sublocator, &m)?)?;

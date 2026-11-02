@@ -1153,7 +1153,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
         "verification",
-        "protocore._native.contracts.verification",
+        "protocore._rs.contracts.verification",
     )?;
     for function in [
         wrap_pyfunction!(utcnow_py, &m)?,

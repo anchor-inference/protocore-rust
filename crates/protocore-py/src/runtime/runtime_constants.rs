@@ -70,7 +70,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
         "runtime_constants",
-        "protocore._native.runtime.runtime_constants",
+        "protocore._rs.runtime.runtime_constants",
     )?;
     m.add_class::<PyStaticRuntimeConstantsProvider>()?;
     m.add_function(wrap_pyfunction!(default_runtime_constants_py, &m)?)?;

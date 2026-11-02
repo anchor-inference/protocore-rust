@@ -256,11 +256,7 @@ fn dispatch_hook_py(
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m = register_submodule(
-        parent,
-        "typed_hooks",
-        "protocore._native.runtime.typed_hooks",
-    )?;
+    let m = register_submodule(parent, "typed_hooks", "protocore._rs.runtime.typed_hooks")?;
     m.add("PUBLISHED_HOOKS", PyTuple::new(m.py(), PUBLISHED_HOOKS)?)?;
     m.add_class::<PyHookOutcome>()?;
     m.add_class::<PyHookRegistry>()?;

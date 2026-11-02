@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from typing import Final
 
-from protocore._native.runtime.candidate_delivery import (
+from protocore._rs.runtime.candidate_delivery import (
     CandidateDeliveryGate,
     held_candidate_event_types as _held_candidate_event_types,
 )

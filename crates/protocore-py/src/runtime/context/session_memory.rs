@@ -584,7 +584,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
         "session_memory",
-        "protocore._native.runtime.context.session_memory",
+        "protocore._rs.runtime.context.session_memory",
     )?;
     m.add("END_OF_SUMMARY_MARKER", END_OF_SUMMARY_MARKER)?;
     m.add("SUMMARY_SYSTEM", SUMMARY_SYSTEM)?;

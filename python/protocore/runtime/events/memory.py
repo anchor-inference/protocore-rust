@@ -4,6 +4,6 @@
 """In-memory buffer for :class:`TurnEvent` — a fixture, not a transport."""
 from __future__ import annotations
 
-from protocore._native.runtime.events.memory import InMemoryTurnEventBuffer
+from protocore._rs.runtime.events.memory import InMemoryTurnEventBuffer
 
 __all__ = ["InMemoryTurnEventBuffer"]

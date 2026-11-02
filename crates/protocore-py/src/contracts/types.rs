@@ -3703,7 +3703,7 @@ fn extract_deliverable(obj: &Bound<'_, PyAny>) -> PyResult<DeliverableDeclaratio
 }
 
 fn deliverable_to_py(py: Python<'_>, d: &DeliverableDeclaration) -> PyResult<Py<PyAny>> {
-    let m = py.import("protocore._native.contracts.attempt_ledger")?;
+    let m = py.import("protocore._rs.contracts.attempt_ledger")?;
     let cls = m.getattr("DeliverableDeclaration")?;
     let kwargs = PyDict::new(py);
     kwargs.set_item("path", d.path.as_str())?;
@@ -3729,7 +3729,7 @@ fn extract_ledger(obj: &Bound<'_, PyAny>) -> PyResult<AttemptLedger> {
 }
 
 fn ledger_to_py(py: Python<'_>, ledger: &AttemptLedger) -> PyResult<Py<PyAny>> {
-    let m = py.import("protocore._native.contracts.attempt_ledger")?;
+    let m = py.import("protocore._rs.contracts.attempt_ledger")?;
     let cls = m.getattr("AttemptLedger")?;
     let obj = json_to_py(py, &dump_value(ledger)?)?;
     Ok(cls.call_method1("model_validate", (obj,))?.unbind())
@@ -5380,8 +5380,7 @@ fn reject_non_finite_floats_py(value: Bound<'_, PyAny>, field: &str) -> PyResult
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m =
-        crate::compat::register_submodule(parent, "types", "protocore._native.contracts.types")?;
+    let m = crate::compat::register_submodule(parent, "types", "protocore._rs.contracts.types")?;
     // The recovery names a message's metadata carries. Declared on the crate,
     // because every predicate that asks whether the model answered has to tell
     // the runtime's own scaffolding from something the model said.

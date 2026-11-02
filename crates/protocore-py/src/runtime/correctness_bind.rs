@@ -187,7 +187,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
         "correctness_bind",
-        "protocore._native.runtime.correctness_bind",
+        "protocore._rs.runtime.correctness_bind",
     )?;
     m.add_function(wrap_pyfunction!(persist_correctness_py, &m)?)?;
     m.add_function(wrap_pyfunction!(commit_usage_py, &m)?)?;

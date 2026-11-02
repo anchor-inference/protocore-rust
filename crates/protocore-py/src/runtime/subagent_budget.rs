@@ -257,7 +257,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
         "subagent_budget",
-        "protocore._native.runtime.subagent_budget",
+        "protocore._rs.runtime.subagent_budget",
     )?;
     m.add_class::<PySubagentTreeBudget>()?;
     m.add_class::<PySubagentTreePermit>()?;

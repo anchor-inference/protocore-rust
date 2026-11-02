@@ -8,7 +8,7 @@ from enum import StrEnum
 
 import re
 
-from protocore._native.safety.shell import (
+from protocore._rs.safety.shell import (
     _CMDPOS,
     _DENY_PATTERNS,
     DefaultShellSafetyPolicy,

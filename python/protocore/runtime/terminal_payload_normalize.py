@@ -10,6 +10,6 @@ on the way in, one unescape on the way out.
 """
 from __future__ import annotations
 
-from protocore._native.runtime.terminal_payload_normalize import normalize_terminal_text
+from protocore._rs.runtime.terminal_payload_normalize import normalize_terminal_text
 
 __all__ = ["normalize_terminal_text"]

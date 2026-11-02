@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from protocore._native.runtime.intent import (
+from protocore._rs.runtime.intent import (
     IntentRecord,
     commit_intent,
     interrupt_intent,

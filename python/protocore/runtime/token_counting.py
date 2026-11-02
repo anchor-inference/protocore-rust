@@ -8,7 +8,7 @@ from enum import StrEnum
 
 import re
 
-from protocore._native.runtime.token_counting import (
+from protocore._rs.runtime.token_counting import (
     CJK_PATTERN as _CJK_PATTERN_SOURCE,
     CYRILLIC_JSON_ESCAPE_PATTERN as _CYRILLIC_JSON_ESCAPE_PATTERN_SOURCE,
     CYRILLIC_PATTERN as _CYRILLIC_PATTERN_SOURCE,

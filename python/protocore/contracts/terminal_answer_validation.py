@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from protocore._native.contracts.terminal_answer_validation import (
+from protocore._rs.contracts.terminal_answer_validation import (
     ALL_RULE_KINDS,
     RULE_KIND_NO_DIRECTORY_REFS,
     RULE_KIND_NO_PSEUDO_REFS,

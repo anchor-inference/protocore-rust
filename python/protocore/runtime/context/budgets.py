@@ -4,6 +4,6 @@
 """Formula-derived token budgets — native."""
 from __future__ import annotations
 
-from protocore._native.runtime.context.budgets import TokenBudgets, derive_budgets
+from protocore._rs.runtime.context.budgets import TokenBudgets, derive_budgets
 
 __all__ = ["TokenBudgets", "derive_budgets"]

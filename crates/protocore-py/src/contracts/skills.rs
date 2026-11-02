@@ -47,7 +47,7 @@ fn skill_manifest_from_obj(obj: &Bound<'_, PyAny>) -> PyResult<SkillManifest> {
 }
 
 fn wrap_types_manifest(py: Python<'_>, inner: &SkillManifest) -> PyResult<Py<PyAny>> {
-    let types = py.import("protocore._native.contracts.types")?;
+    let types = py.import("protocore._rs.contracts.types")?;
     let cls = types.getattr("SkillManifest")?;
     let kwargs = PyDict::new(py);
     kwargs.set_item("tenant_id", inner.tenant_id.clone())?;
@@ -507,8 +507,7 @@ pub(crate) fn skill_bundle_from_py(obj: &Bound<'_, PyAny>) -> PyResult<SkillBund
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m =
-        crate::compat::register_submodule(parent, "skills", "protocore._native.contracts.skills")?;
+    let m = crate::compat::register_submodule(parent, "skills", "protocore._rs.contracts.skills")?;
     m.add("SKILL_ENTRY_PATH", SKILL_ENTRY_PATH)?;
     m.add("SKILL_ENTRY_MIME_TYPE", SKILL_ENTRY_MIME_TYPE)?;
     m.add_class::<PySkillIndexEntry>()?;

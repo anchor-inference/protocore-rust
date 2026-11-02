@@ -1139,7 +1139,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
         "loop_strategies",
-        "protocore._native.runtime.loop_strategies",
+        "protocore._rs.runtime.loop_strategies",
     )?;
     m.add("PLAN_TOOL_NAME", strategies::PLAN_TOOL_NAME)?;
     m.add(

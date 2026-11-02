@@ -51,7 +51,7 @@ Python-ядро [`anchor-inference/protocore`](https://github.com/anchor-inferen
 
 ```
 crates/protocore/       чистая библиотека, без PyO3
-crates/protocore-py/    cdylib `protocore._native`
+crates/protocore-py/    cdylib `protocore._rs`
 python/protocore/       фасад импортов (то же имя пакета)
 export/SOURCE_MAP.toml  соответствие upstream → native
 export/UPSTREAM         закреплённый SHA

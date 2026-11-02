@@ -13558,7 +13558,7 @@ fn query(py: Python<'_>, engine: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
-    let m = register_submodule(parent, "query", "protocore._native.runtime.query")?;
+    let m = register_submodule(parent, "query", "protocore._rs.runtime.query")?;
     m.add("INTERNAL_ERROR_KIND", loop_decisions::INTERNAL_ERROR_KIND)?;
     m.add(
         "_PROVIDER_ADVANCE_REASONS",

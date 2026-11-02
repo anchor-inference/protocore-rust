@@ -244,7 +244,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = crate::compat::register_submodule(
         parent,
         "tool_retrieval",
-        "protocore._native.runtime.tool_retrieval",
+        "protocore._rs.runtime.tool_retrieval",
     )?;
     m.add_class::<PyToolRetrievalCandidate>()?;
     m.add_function(wrap_pyfunction!(build_candidate_py, &m)?)?;

@@ -62,7 +62,7 @@ fn intern_attr(py: Python<'_>, module: &str, cls_name: &str, attr: &str) -> PyRe
 
 fn intern_scope_member(py: Python<'_>, inner: WorkspaceScope) -> PyResult<Py<PyWorkspaceScope>> {
     let cls = py
-        .import("protocore._native.contracts.workspace")?
+        .import("protocore._rs.contracts.workspace")?
         .getattr("WorkspaceScope")?;
     Ok(cls
         .getattr(inner.as_str())?
@@ -76,7 +76,7 @@ fn intern_lifecycle_member(
     inner: WorkspaceLifecycle,
 ) -> PyResult<Py<PyWorkspaceLifecycle>> {
     let cls = py
-        .import("protocore._native.contracts.workspace")?
+        .import("protocore._rs.contracts.workspace")?
         .getattr("WorkspaceLifecycle")?;
     Ok(cls
         .getattr(inner.as_str())?
@@ -90,7 +90,7 @@ fn intern_ws_decision_member(
     inner: WorkspaceWriteDecision,
 ) -> PyResult<Py<PyWorkspaceWriteDecision>> {
     let cls = py
-        .import("protocore._native.contracts.workspace")?
+        .import("protocore._rs.contracts.workspace")?
         .getattr("WorkspaceWriteDecision")?;
     Ok(cls
         .getattr(inner.as_str())?
@@ -109,7 +109,7 @@ fn intern_scope(py: Python<'_>, scope: WorkspaceScope) -> PyResult<Py<PyAny>> {
     .or_else(|_| {
         intern_attr(
             py,
-            "protocore._native.contracts.workspace",
+            "protocore._rs.contracts.workspace",
             "WorkspaceScope",
             scope.as_str(),
         )
@@ -126,7 +126,7 @@ fn intern_lifecycle(py: Python<'_>, lc: WorkspaceLifecycle) -> PyResult<Py<PyAny
     .or_else(|_| {
         intern_attr(
             py,
-            "protocore._native.contracts.workspace",
+            "protocore._rs.contracts.workspace",
             "WorkspaceLifecycle",
             lc.as_str(),
         )
@@ -143,7 +143,7 @@ fn intern_decision(py: Python<'_>, decision: WorkspaceWriteDecision) -> PyResult
     .or_else(|_| {
         intern_attr(
             py,
-            "protocore._native.contracts.workspace",
+            "protocore._rs.contracts.workspace",
             "WorkspaceWriteDecision",
             decision.as_str(),
         )
@@ -1357,7 +1357,7 @@ impl PyWorkspaceHit {
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = parent.py();
-    let m = register_submodule(parent, "workspace", "protocore._native.contracts.workspace")?;
+    let m = register_submodule(parent, "workspace", "protocore._rs.contracts.workspace")?;
     m.add_class::<PyWorkspaceScope>()?;
     m.add_class::<PyWorkspaceLifecycle>()?;
     m.add_class::<PyWorkspaceWriteDecision>()?;

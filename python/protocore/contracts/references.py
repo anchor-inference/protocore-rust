@@ -8,7 +8,7 @@ from typing import Final
 
 import re
 
-from protocore._native.contracts.references import (
+from protocore._rs.contracts.references import (
     PERCENT_ESCAPE_PATTERN as _PERCENT_ESCAPE_PATTERN_SOURCE,
     SUBLOCATOR_RE,
     _decode_unreserved_escape,

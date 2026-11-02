@@ -116,7 +116,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
         "candidate_delivery",
-        "protocore._native.runtime.candidate_delivery",
+        "protocore._rs.runtime.candidate_delivery",
     )?;
     m.add_class::<PyCandidateDeliveryGate>()?;
     m.add_function(wrap_pyfunction!(held_candidate_event_types, &m)?)?;

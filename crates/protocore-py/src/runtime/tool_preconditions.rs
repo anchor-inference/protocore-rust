@@ -343,7 +343,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
         "tool_preconditions",
-        "protocore._native.runtime.tool_preconditions",
+        "protocore._rs.runtime.tool_preconditions",
     )?;
     m.add("SATISFIED_PRECONDITIONS_KEY", SATISFIED_PRECONDITIONS_KEY)?;
     m.add_function(wrap_pyfunction!(py_resolve_precondition, &m)?)?;

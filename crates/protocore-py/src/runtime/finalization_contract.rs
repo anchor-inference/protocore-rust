@@ -49,7 +49,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = register_submodule(
         parent,
         "finalization_contract",
-        "protocore._native.runtime.finalization_contract",
+        "protocore._rs.runtime.finalization_contract",
     )?;
     m.add("CONTRACT_OPEN_TAG", CONTRACT_OPEN_TAG)?;
     m.add("CONTRACT_CLOSE_TAG", CONTRACT_CLOSE_TAG)?;

@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from typing import Any, ClassVar
 
-from protocore._native.tools.memory import (
+from protocore._rs.tools.memory import (
     _EMPTY_ALLOWLIST_FALLBACK,
     DEFAULT_MEMORY_KIND,
     FORGET_TOOL_NAME,
