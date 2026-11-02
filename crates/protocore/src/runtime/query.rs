@@ -1340,7 +1340,7 @@ fn could_read_differently(pattern: &str) -> bool {
     while i < chars.len() {
         let c = chars[i];
         if c == '\\' {
-            match escape_reads_alike(&chars[i + 1..], in_class) {
+            match escape_reads_alike(&chars[i + 1..]) {
                 Some(len) => {
                     i += 1 + len;
                     continue;
@@ -1408,7 +1408,7 @@ fn could_read_differently(pattern: &str) -> bool {
 /// group was repeated by `+`: `re` records the last, empty pass and the
 /// engine keeps the previous one; octal escapes follow different rules too),
 /// anything outside ASCII — is not on the list.
-fn escape_reads_alike(rest: &[char], in_class: bool) -> Option<usize> {
+fn escape_reads_alike(rest: &[char]) -> Option<usize> {
     let hex = |count: usize| {
         rest.get(1..=count)
             .is_some_and(|digits| digits.iter().all(char::is_ascii_hexdigit))
