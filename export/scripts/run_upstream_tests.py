@@ -42,7 +42,8 @@ on the wheel, the 139 nodes the reference skips for want of the native
 extension pass too, and no stand-in is left; ``RED`` when the wheel does not
 pass yet but the run is honest - reference reproduced, every module imports,
 nothing missing or extra, every collection error an ``UnbuiltError``, the
-checkout untouched; ``FAIL`` otherwise. Exit codes: 0 PASS, 3 RED, 1 FAIL.
+checkout untouched, the wheel built from a committed tree with nothing
+untracked; ``FAIL`` otherwise. Exit codes: 0 PASS, 3 RED, 1 FAIL.
 
 ``PROTOCORE_UPSTREAM_REV`` runs the same suite against another commit; such
 a run is not a gate, says so, and exits 2.
@@ -258,6 +259,16 @@ print(json.dumps({"package": protocore.__file__, "extension": rs.__file__, "nati
     return facts
 
 
+def _tree_state() -> tuple[str, list[str]]:
+    """HEAD of this tree and the paths ``git status`` reports (untracked included)."""
+    head = subprocess.run(["git", "-C", str(REPO_ROOT), "rev-parse", "HEAD"], capture_output=True, text=True)
+    status = subprocess.run(["git", "-C", str(REPO_ROOT), "status", "--porcelain=v1", "--untracked-files=all"],
+                            capture_output=True, text=True)
+    if head.returncode != 0 or status.returncode != 0:
+        return "?", ["git cannot read this tree"]
+    return head.stdout.strip(), [line for line in status.stdout.splitlines() if line.strip()]
+
+
 def _build_wheel(py: Path, env: dict[str, str]) -> Path:
     out_dir = GATE_DIR / "wheel"
     shutil.rmtree(out_dir, ignore_errors=True)
@@ -390,6 +401,12 @@ def main() -> int:
     t0 = time.monotonic()
     wheel_venv = REPO_ROOT / "target" / "gate" / "venv-wheel"
     build_py = _make_venv(wheel_venv, env_spec["python"], [])
+    # The wheel answers for a commit only when it is built from that commit's
+    # tree: a change not committed, or a file git does not track, makes the
+    # run a FAIL (it still runs, for the numbers).
+    head_sha, dirty = _tree_state()
+    for line in dirty[:20]:
+        log(f"tree: not committed: {line}")
     wheel_file = _build_wheel(build_py, _clean_env(wheel_venv))
     wheel_py = _make_venv(wheel_venv, env_spec["python"], [str(wheel_file)])
     wheel_env = _clean_env(wheel_venv)
@@ -454,6 +471,8 @@ def main() -> int:
         honest_problems.append("the pinned checkout changed during the run")
     if binding.returncode != 0:
         honest_problems.append("the binding tests fail")
+    if dirty:
+        honest_problems.append(f"the wheel was built from a tree with {len(dirty)} uncommitted paths")
     passing = (not honest_problems and not regressions and must_run_passed == len(must_run)
                and not facts["stubs"] and not skipped_not_ref and counts["failed"] == counts["error"] == 0)
 
@@ -485,6 +504,7 @@ def main() -> int:
     log(f"upstream    {sha}{label}")
     log(f"reference   py={env_spec['python']} lock={env_spec['lock_sha256'][:16]}  {ref_line}  "
         f"({reference.get('seconds', '?')} s)")
+    log(f"tree        {head_sha[:12]} " + ("clean" if not dirty else f"NOT CLEAN ({len(dirty)} uncommitted paths)"))
     log(f"wheel       {wheel_file.name} _rs sha256={facts['extension_sha256'][:16]} "
         f"modules imported={len(facts['modules']) - len(facts['failures'])}/{len(facts['modules'])} (pin's 169 and protocore._native) "
         f"checks={'OK' if not facts['problems'] else 'FAIL'} binding_tests={'OK' if binding.returncode == 0 else 'FAIL'} "

@@ -175,7 +175,12 @@ case "$upstream_rc" in
 esac
 
 echo "== gate =="
-echo "head             $(git rev-parse --short HEAD)$(git diff --quiet HEAD -- || echo ' (with uncommitted changes)')"
+dirty_paths=$(git status --porcelain=v1 --untracked-files=all | wc -l)
+if [ "$dirty_paths" -ne 0 ]; then
+    note "tree" "FAIL ($dirty_paths uncommitted or untracked paths; the wheel answers for a commit only)"
+    failed=1
+fi
+echo "head             $(git rev-parse --short HEAD)$( [ "$dirty_paths" -eq 0 ] || echo " (NOT CLEAN: $dirty_paths uncommitted or untracked paths)")"
 echo "pin              $pin_sha"
 printf '%s\n' "${summary[@]}"
 echo "logs             $LOG_DIR/"
