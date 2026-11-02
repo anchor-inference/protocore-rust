@@ -12,7 +12,8 @@
 # non-zero when any enforced step failed.
 #
 #   scripts/gate.sh                  # everything, building the wheel
-#   GATE_SKIP_BUILD=1 scripts/gate.sh  # reuse the installed extension
+#   GATE_SKIP_BUILD=1 scripts/gate.sh  # reuse the installed extension, if it
+#                                      # was built from this tree as it is now
 #   GATE_FMT=strict scripts/gate.sh  # fail on any rustfmt difference
 #
 # Formatting is reported, not enforced, by default: the tree has never been

@@ -36,6 +36,12 @@ against another commit, which is how a replay step checks the commit it is
 about to absorb; such a run is not a gate, says so on its result line, and
 exits 2 even when every test passes.
 
+A build records what the extension was built from (HEAD, a digest of the
+sources it is built from, and the extension file's own digest) in
+``target/upstream-gate/wheel-source.json``. ``--skip-build`` runs against the
+installed extension only when that record matches the tree and the file;
+otherwise it refuses, since the tests would answer for another build.
+
 The run ends with a compact block: the pin, then passed / failed / errors /
 deselected / skipped, and the missing tests and unimportable files.
 """
@@ -43,6 +49,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
 import json
 import os
 import shutil
@@ -409,6 +416,93 @@ def _resolve_tests(items: list[str]) -> list[str]:
     return tests
 
 
+# What the extension is built from. An edit to any of these after the build
+# makes the installed extension something other than this tree.
+WHEEL_INPUTS = ("crates", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "pyproject.toml")
+WHEEL_STAMP = GATE_DIR / "wheel-source.json"
+
+
+def _wheel_source() -> dict[str, str]:
+    """HEAD and a digest of every file the extension is built from.
+
+    The digest covers the working tree, tracked and untracked files alike
+    (ignored ones aside), so an uncommitted edit changes it as a commit does.
+    """
+    def git(*args: str) -> str:
+        return subprocess.check_output(["git", *args], cwd=REPO_ROOT, text=True)
+
+    head = git("rev-parse", "HEAD").strip()
+    listed = git(
+        "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *WHEEL_INPUTS
+    )
+    digest = hashlib.sha256()
+    for rel in sorted({path for path in listed.split("\0") if path}):
+        path = REPO_ROOT / rel
+        content = path.read_bytes() if path.is_file() else b"<absent>"
+        digest.update(rel.encode() + b"\0" + hashlib.sha256(content).digest())
+    return {"head": head, "source": digest.hexdigest()}
+
+
+def _extension_digest(py: Path, env: dict[str, str]) -> str:
+    """sha256 of the extension module the gate venv imports."""
+    out = subprocess.run(
+        [str(py), "-c", "import protocore._native as n; print(n.__file__)"],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=str(REPO_ROOT),
+    )
+    if out.returncode != 0:
+        raise SystemExit(f"the gate venv cannot import the extension:\n{out.stderr}")
+    return hashlib.sha256(Path(out.stdout.strip()).read_bytes()).hexdigest()
+
+
+def _stamp_wheel(py: Path, env: dict[str, str], before: dict[str, str]) -> str:
+    """Record what the extension just built was built from.
+
+    ``before`` is the source as the build started; a source that changed
+    while it ran leaves the extension built from neither, and no stamp.
+    """
+    if _wheel_source() != before:
+        raise SystemExit("the sources changed while the extension was building; build again")
+    stamp = {**before, "extension": _extension_digest(py, env)}
+    GATE_DIR.mkdir(parents=True, exist_ok=True)
+    WHEEL_STAMP.write_text(json.dumps(stamp, indent=2) + "\n", encoding="utf-8")
+    return f"{stamp['head'][:12]} (built in this run)"
+
+
+def _verify_wheel_stamp(py: Path, env: dict[str, str]) -> str:
+    """Refuse an installed extension that was not built from this tree.
+
+    With ``--skip-build`` the tests answer for whatever extension is
+    installed; that is this tree only if the stamp the last build wrote names
+    the same sources and the same extension file.
+    """
+    if not WHEEL_STAMP.exists():
+        raise SystemExit(
+            f"--skip-build: no {WHEEL_STAMP.relative_to(REPO_ROOT)}; the installed "
+            "extension was not built by this script, so nothing says what it was "
+            "built from. Run without --skip-build."
+        )
+    stamp = json.loads(WHEEL_STAMP.read_text(encoding="utf-8"))
+    now = _wheel_source()
+    problems = []
+    if stamp.get("source") != now["source"]:
+        problems.append(
+            f"it was built from {stamp.get('head', '?')[:12]} with other sources than "
+            f"the tree now has (HEAD {now['head'][:12]})"
+        )
+    if stamp.get("extension") != _extension_digest(py, env):
+        problems.append("the installed extension file is not the one that build produced")
+    if problems:
+        raise SystemExit(
+            "--skip-build: the installed extension is not this tree's: "
+            + "; ".join(problems)
+            + ". Run without --skip-build."
+        )
+    return f"{now['head'][:12]} (installed build verified against the tree)"
+
+
 def _check_wheel_is_imported(py: Path, env: dict[str, str]) -> None:
     """``import protocore`` in the gate venv must load this tree's package."""
     out = subprocess.run(
@@ -443,11 +537,17 @@ def main() -> int:
     py = _ensure_venv(venv)
     venv_env = _venv_env(venv)
     if not args.skip_build:
+        WHEEL_STAMP.unlink(missing_ok=True)
+        before = _wheel_source()
         subprocess.check_call(
             [str(py), "-m", "maturin", "develop", "--release"],
             cwd=REPO_ROOT,
             env=venv_env,
         )
+        wheel = _stamp_wheel(py, venv_env, before)
+    else:
+        wheel = _verify_wheel_stamp(py, venv_env)
+    print(f"extension built from {wheel}", flush=True)
 
     # The export is verified against the commit here, after the build, and
     # once more after the tests: a file that changed while the wheel was
@@ -541,7 +641,9 @@ def main() -> int:
     changed = tree_differences(UPSTREAM_ROOT, sha)
     for line in changed[:20]:
         print(f"the export changed during the run: {line}", flush=True)
-    return _report(sha, status, summary_path, missing, named, args.allow_missing, changed)
+    return _report(
+        sha, status, summary_path, missing, named, args.allow_missing, changed, wheel
+    )
 
 
 def _report(
@@ -552,6 +654,7 @@ def _report(
     named: int,
     allow_missing: bool,
     export_changed: list[str],
+    wheel: str = "",
 ) -> int:
     if not summary_path.exists():
         print(f"pytest exited {status} without a summary", flush=True)
@@ -595,6 +698,7 @@ def _report(
     print("== upstream gate ==")
     label = "" if at_pin else f"  (not the pin {pinned[:12]}: PROTOCORE_UPSTREAM_REV)"
     print(f"upstream commit    {sha}{label}")
+    print(f"extension from     {wheel}")
     print(f"passed             {counts['passed']}")
     print(f"failed             {counts['failed']}")
     print(f"errors             {counts['errors']}")
