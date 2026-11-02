@@ -50,6 +50,15 @@ def test_prints_its_name(stub: _Unbuilt) -> None:
         lambda s: s != [],
         lambda s: s < 3,
         lambda s: s < s,
+        lambda s: s + 1,
+        lambda s: 1 + s,
+        lambda s: s - 1,
+        lambda s: 2 * s,
+        lambda s: s / 2,
+        lambda s: s // 2,
+        lambda s: s % 2,
+        lambda s: -s,
+        lambda s: abs(s),
     ],
 )
 def test_every_use_raises_naming_it(stub: _Unbuilt, use) -> None:
@@ -57,9 +66,13 @@ def test_every_use_raises_naming_it(stub: _Unbuilt, use) -> None:
         use(stub)
 
 
-def test_dunders_read_as_absent(stub: _Unbuilt) -> None:
+def test_dunders_read_as_absent_and_count_as_a_use(stub: _Unbuilt) -> None:
+    before = _rs.unbuilt_hits()
     assert not hasattr(stub, "__wrapped__")
     assert getattr(stub, "__origin__", None) is None
+    with pytest.raises(TypeError):
+        dataclasses.fields(stub)
+    assert _rs.unbuilt_hits() >= before + 3
 
 
 def test_identity_comparisons_and_hash(stub: _Unbuilt) -> None:

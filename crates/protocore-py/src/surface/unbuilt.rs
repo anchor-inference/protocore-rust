@@ -9,7 +9,8 @@
 //! type union and used as a base class, so every facade module imports and
 //! every test module that names it is collected. Anything that would use the
 //! name — calling it, reading an attribute, `isinstance` against it,
-//! iterating it, asking for its truth value, constructing a subclass of it —
+//! iterating it, asking for its truth value, comparing it with or computing
+//! with a plain value, constructing a subclass of it —
 //! raises `protocore._rs.UnbuiltError` naming it. The error subclasses
 //! `NotImplementedError`, so a gate can tell "not built yet" from "built and
 //! wrong" by the exception type alone.
@@ -117,6 +118,10 @@ impl Unbuilt {
     /// probe for; any other name is a use of the stand-in.
     fn __getattr__(&self, name: &str) -> PyResult<Py<PyAny>> {
         if is_dunder(name) {
+            // Counted, not raised: `dataclasses.fields(X)` and the like read a
+            // dunder off what they are given, and a test that fails after one
+            // of those reads has used the stand-in.
+            HITS.fetch_add(1, Ordering::Relaxed);
             return Err(PyAttributeError::new_err(name.to_owned()));
         }
         Err(unbuilt(&self.qualname))
@@ -178,6 +183,62 @@ impl Unbuilt {
             _ => return Err(unbuilt(&slf.get().qualname)),
         };
         Ok(answer.into_pyobject(py)?.to_owned().into_any().unbind())
+    }
+
+    fn __add__(&self, _other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        Err(unbuilt(&self.qualname))
+    }
+
+    fn __radd__(&self, _other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        Err(unbuilt(&self.qualname))
+    }
+
+    fn __sub__(&self, _other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        Err(unbuilt(&self.qualname))
+    }
+
+    fn __rsub__(&self, _other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        Err(unbuilt(&self.qualname))
+    }
+
+    fn __mul__(&self, _other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        Err(unbuilt(&self.qualname))
+    }
+
+    fn __rmul__(&self, _other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        Err(unbuilt(&self.qualname))
+    }
+
+    fn __truediv__(&self, _other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        Err(unbuilt(&self.qualname))
+    }
+
+    fn __rtruediv__(&self, _other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        Err(unbuilt(&self.qualname))
+    }
+
+    fn __floordiv__(&self, _other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        Err(unbuilt(&self.qualname))
+    }
+
+    fn __rfloordiv__(&self, _other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        Err(unbuilt(&self.qualname))
+    }
+
+    fn __mod__(&self, _other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        Err(unbuilt(&self.qualname))
+    }
+
+    fn __rmod__(&self, _other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        Err(unbuilt(&self.qualname))
+    }
+
+    fn __neg__(&self) -> PyResult<Py<PyAny>> {
+        Err(unbuilt(&self.qualname))
+    }
+
+    fn __abs__(&self) -> PyResult<Py<PyAny>> {
+        Err(unbuilt(&self.qualname))
     }
 
     fn __hash__(slf: &Bound<'_, Self>) -> isize {
