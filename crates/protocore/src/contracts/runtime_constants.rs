@@ -8440,1321 +8440,1321 @@ impl Default for RuntimeConstants {
 impl RuntimeConstants {
     pub fn validate(&self) -> Result<(), String> {
         if self.model_context_window <= 0 {
-            return Err(format!("model_context_window must be > 0"));
+            return Err("model_context_window must be > 0".into());
         }
         if self.compaction_trigger_ratio <= 0_f64 {
-            return Err(format!("compaction_trigger_ratio must be > 0.0"));
+            return Err("compaction_trigger_ratio must be > 0.0".into());
         }
         if self.compaction_trigger_ratio > 1_f64 {
-            return Err(format!("compaction_trigger_ratio must be <= 1.0"));
+            return Err("compaction_trigger_ratio must be <= 1.0".into());
         }
         if self.compaction_routine_min_clear_ratio <= 0_f64 {
-            return Err(format!("compaction_routine_min_clear_ratio must be > 0.0"));
+            return Err("compaction_routine_min_clear_ratio must be > 0.0".into());
         }
         if self.compaction_routine_min_clear_ratio > 1_f64 {
-            return Err(format!("compaction_routine_min_clear_ratio must be <= 1.0"));
+            return Err("compaction_routine_min_clear_ratio must be <= 1.0".into());
         }
         if self.compaction_emergency_ratio <= 0_f64 {
-            return Err(format!("compaction_emergency_ratio must be > 0.0"));
+            return Err("compaction_emergency_ratio must be > 0.0".into());
         }
         if self.compaction_emergency_ratio > 1_f64 {
-            return Err(format!("compaction_emergency_ratio must be <= 1.0"));
+            return Err("compaction_emergency_ratio must be <= 1.0".into());
         }
         if self.compaction_snapshot_fraction <= 0_f64 {
-            return Err(format!("compaction_snapshot_fraction must be > 0.0"));
+            return Err("compaction_snapshot_fraction must be > 0.0".into());
         }
         if self.compaction_snapshot_fraction > 1_f64 {
-            return Err(format!("compaction_snapshot_fraction must be <= 1.0"));
+            return Err("compaction_snapshot_fraction must be <= 1.0".into());
         }
         if self.tool_result_truncation_ratio <= 0_f64 {
-            return Err(format!("tool_result_truncation_ratio must be > 0.0"));
+            return Err("tool_result_truncation_ratio must be > 0.0".into());
         }
         if self.tool_result_truncation_ratio > 0.5_f64 {
-            return Err(format!("tool_result_truncation_ratio must be <= 0.5"));
+            return Err("tool_result_truncation_ratio must be <= 0.5".into());
         }
         if self.system_prompt_max_ratio <= 0_f64 {
-            return Err(format!("system_prompt_max_ratio must be > 0.0"));
+            return Err("system_prompt_max_ratio must be > 0.0".into());
         }
         if self.system_prompt_max_ratio > 1_f64 {
-            return Err(format!("system_prompt_max_ratio must be <= 1.0"));
+            return Err("system_prompt_max_ratio must be <= 1.0".into());
         }
         if self.skill_index_budget_ratio <= 0_f64 {
-            return Err(format!("skill_index_budget_ratio must be > 0.0"));
+            return Err("skill_index_budget_ratio must be > 0.0".into());
         }
         if self.skill_index_budget_ratio > 1_f64 {
-            return Err(format!("skill_index_budget_ratio must be <= 1.0"));
+            return Err("skill_index_budget_ratio must be <= 1.0".into());
         }
         if self.max_iterations <= 0 {
-            return Err(format!("max_iterations must be > 0"));
+            return Err("max_iterations must be > 0".into());
         }
         if self.max_tool_calls_per_turn <= 0 {
-            return Err(format!("max_tool_calls_per_turn must be > 0"));
+            return Err("max_tool_calls_per_turn must be > 0".into());
         }
         if self.run_tool_precondition_max_entries < 1 {
-            return Err(format!("run_tool_precondition_max_entries must be >= 1"));
+            return Err("run_tool_precondition_max_entries must be >= 1".into());
         }
         if self.run_tool_precondition_max_entries > 32 {
-            return Err(format!("run_tool_precondition_max_entries must be <= 32"));
+            return Err("run_tool_precondition_max_entries must be <= 32".into());
         }
         if self.run_tool_precondition_max_calls < 1 {
-            return Err(format!("run_tool_precondition_max_calls must be >= 1"));
+            return Err("run_tool_precondition_max_calls must be >= 1".into());
         }
         if self.run_tool_precondition_max_calls > 100 {
-            return Err(format!("run_tool_precondition_max_calls must be <= 100"));
+            return Err("run_tool_precondition_max_calls must be <= 100".into());
         }
         if self.run_tool_precondition_max_attempts < 1 {
-            return Err(format!("run_tool_precondition_max_attempts must be >= 1"));
+            return Err("run_tool_precondition_max_attempts must be >= 1".into());
         }
         if self.run_tool_precondition_max_attempts > 20 {
-            return Err(format!("run_tool_precondition_max_attempts must be <= 20"));
+            return Err("run_tool_precondition_max_attempts must be <= 20".into());
         }
         if self.run_tool_precondition_error_max_chars < 1 {
-            return Err(format!("run_tool_precondition_error_max_chars must be >= 1"));
+            return Err("run_tool_precondition_error_max_chars must be >= 1".into());
         }
         if self.run_tool_precondition_error_max_chars > 4000 {
-            return Err(format!("run_tool_precondition_error_max_chars must be <= 4000"));
+            return Err("run_tool_precondition_error_max_chars must be <= 4000".into());
         }
         if self.pending_reads_max_forced_attempts < 1 {
-            return Err(format!("pending_reads_max_forced_attempts must be >= 1"));
+            return Err("pending_reads_max_forced_attempts must be >= 1".into());
         }
         if self.pending_reads_max_forced_attempts > 20 {
-            return Err(format!("pending_reads_max_forced_attempts must be <= 20"));
+            return Err("pending_reads_max_forced_attempts must be <= 20".into());
         }
         if self.pending_reads_max_paths < 1 {
-            return Err(format!("pending_reads_max_paths must be >= 1"));
+            return Err("pending_reads_max_paths must be >= 1".into());
         }
         if self.pending_reads_max_paths > 200 {
-            return Err(format!("pending_reads_max_paths must be <= 200"));
+            return Err("pending_reads_max_paths must be <= 200".into());
         }
         if self.cancel_poll_interval_ms <= 0 {
-            return Err(format!("cancel_poll_interval_ms must be > 0"));
+            return Err("cancel_poll_interval_ms must be > 0".into());
         }
         if self.stuck_run_threshold_seconds <= 0 {
-            return Err(format!("stuck_run_threshold_seconds must be > 0"));
+            return Err("stuck_run_threshold_seconds must be > 0".into());
         }
         if self.client_cursor_ttl_seconds <= 0 {
-            return Err(format!("client_cursor_ttl_seconds must be > 0"));
+            return Err("client_cursor_ttl_seconds must be > 0".into());
         }
         if self.sse_heartbeat_interval_seconds <= 0_f64 {
-            return Err(format!("sse_heartbeat_interval_seconds must be > 0.0"));
+            return Err("sse_heartbeat_interval_seconds must be > 0.0".into());
         }
         if self.sse_reconnect_retry_ms <= 0 {
-            return Err(format!("sse_reconnect_retry_ms must be > 0"));
+            return Err("sse_reconnect_retry_ms must be > 0".into());
         }
         if self.sse_subscribe_block_ms <= 0 {
-            return Err(format!("sse_subscribe_block_ms must be > 0"));
+            return Err("sse_subscribe_block_ms must be > 0".into());
         }
         if self.resume_stream_read_block_ms <= 0 {
-            return Err(format!("resume_stream_read_block_ms must be > 0"));
+            return Err("resume_stream_read_block_ms must be > 0".into());
         }
         if self.resume_stream_reclaim_idle_ms <= 0 {
-            return Err(format!("resume_stream_reclaim_idle_ms must be > 0"));
+            return Err("resume_stream_reclaim_idle_ms must be > 0".into());
         }
         if self.resume_stream_heartbeat_ms <= 0 {
-            return Err(format!("resume_stream_heartbeat_ms must be > 0"));
+            return Err("resume_stream_heartbeat_ms must be > 0".into());
         }
         if self.sse_replay_batch_count <= 0 {
-            return Err(format!("sse_replay_batch_count must be > 0"));
+            return Err("sse_replay_batch_count must be > 0".into());
         }
         if self.message_undo_window_seconds <= 0 {
-            return Err(format!("message_undo_window_seconds must be > 0"));
+            return Err("message_undo_window_seconds must be > 0".into());
         }
         if self.max_concurrent_runs_per_tenant <= 0 {
-            return Err(format!("max_concurrent_runs_per_tenant must be > 0"));
+            return Err("max_concurrent_runs_per_tenant must be > 0".into());
         }
         if self.lane_capacity_standard <= 0 {
-            return Err(format!("lane_capacity_standard must be > 0"));
+            return Err("lane_capacity_standard must be > 0".into());
         }
         if self.per_minute_request_cap <= 0 {
-            return Err(format!("per_minute_request_cap must be > 0"));
+            return Err("per_minute_request_cap must be > 0".into());
         }
         if self.per_hour_request_cap <= 0 {
-            return Err(format!("per_hour_request_cap must be > 0"));
+            return Err("per_hour_request_cap must be > 0".into());
         }
         if self.per_day_request_cap <= 0 {
-            return Err(format!("per_day_request_cap must be > 0"));
+            return Err("per_day_request_cap must be > 0".into());
         }
         if self.rate_limit_per_minute_window_seconds <= 0 {
-            return Err(format!("rate_limit_per_minute_window_seconds must be > 0"));
+            return Err("rate_limit_per_minute_window_seconds must be > 0".into());
         }
         if self.rate_limit_per_hour_window_seconds <= 0 {
-            return Err(format!("rate_limit_per_hour_window_seconds must be > 0"));
+            return Err("rate_limit_per_hour_window_seconds must be > 0".into());
         }
         if self.rate_limit_per_day_window_seconds <= 0 {
-            return Err(format!("rate_limit_per_day_window_seconds must be > 0"));
+            return Err("rate_limit_per_day_window_seconds must be > 0".into());
         }
         if self.max_active_runs_per_user < 0 {
-            return Err(format!("max_active_runs_per_user must be >= 0"));
+            return Err("max_active_runs_per_user must be >= 0".into());
         }
         if self.run_idempotency_ttl_seconds <= 0 {
-            return Err(format!("run_idempotency_ttl_seconds must be > 0"));
+            return Err("run_idempotency_ttl_seconds must be > 0".into());
         }
         if self.reply_context_max_chars <= 0 {
-            return Err(format!("reply_context_max_chars must be > 0"));
+            return Err("reply_context_max_chars must be > 0".into());
         }
         if self.follow_up_suggestions_count < 1 {
-            return Err(format!("follow_up_suggestions_count must be >= 1"));
+            return Err("follow_up_suggestions_count must be >= 1".into());
         }
         if self.follow_up_suggestions_count > 8 {
-            return Err(format!("follow_up_suggestions_count must be <= 8"));
+            return Err("follow_up_suggestions_count must be <= 8".into());
         }
         if self.follow_up_suggestions_min_count < 1 {
-            return Err(format!("follow_up_suggestions_min_count must be >= 1"));
+            return Err("follow_up_suggestions_min_count must be >= 1".into());
         }
         if self.follow_up_suggestions_min_count > 8 {
-            return Err(format!("follow_up_suggestions_min_count must be <= 8"));
+            return Err("follow_up_suggestions_min_count must be <= 8".into());
         }
         if self.follow_up_suggestion_max_chars <= 0 {
-            return Err(format!("follow_up_suggestion_max_chars must be > 0"));
+            return Err("follow_up_suggestion_max_chars must be > 0".into());
         }
         if self.follow_up_suggestions_timeout_s < 0_f64 {
-            return Err(format!("follow_up_suggestions_timeout_s must be >= 0.0"));
+            return Err("follow_up_suggestions_timeout_s must be >= 0.0".into());
         }
         if self.session_title_max_chars <= 0 {
-            return Err(format!("session_title_max_chars must be > 0"));
+            return Err("session_title_max_chars must be > 0".into());
         }
         if self.session_title_timeout_s < 0_f64 {
-            return Err(format!("session_title_timeout_s must be >= 0.0"));
+            return Err("session_title_timeout_s must be >= 0.0".into());
         }
         if self.personal_api_key_active_limit <= 0 {
-            return Err(format!("personal_api_key_active_limit must be > 0"));
+            return Err("personal_api_key_active_limit must be > 0".into());
         }
         if self.personal_api_key_last_used_write_interval_seconds < 0 {
-            return Err(format!("personal_api_key_last_used_write_interval_seconds must be >= 0"));
+            return Err("personal_api_key_last_used_write_interval_seconds must be >= 0".into());
         }
         if self.run_hash_ttl_after_terminal_seconds <= 0 {
-            return Err(format!("run_hash_ttl_after_terminal_seconds must be > 0"));
+            return Err("run_hash_ttl_after_terminal_seconds must be > 0".into());
         }
         if self.run_metadata_retention_days <= 0 {
-            return Err(format!("run_metadata_retention_days must be > 0"));
+            return Err("run_metadata_retention_days must be > 0".into());
         }
         if self.verification_session_evidence_retention_days < 1 {
-            return Err(format!("verification_session_evidence_retention_days must be >= 1"));
+            return Err("verification_session_evidence_retention_days must be >= 1".into());
         }
         if self.verification_session_evidence_retention_days > 3650 {
-            return Err(format!("verification_session_evidence_retention_days must be <= 3650"));
+            return Err("verification_session_evidence_retention_days must be <= 3650".into());
         }
         if self.verification_session_evidence_carry_forward_max_records < 1 {
-            return Err(format!("verification_session_evidence_carry_forward_max_records must be >= 1"));
+            return Err("verification_session_evidence_carry_forward_max_records must be >= 1".into());
         }
         if self.verification_session_evidence_carry_forward_max_records > 100000 {
-            return Err(format!("verification_session_evidence_carry_forward_max_records must be <= 100000"));
+            return Err("verification_session_evidence_carry_forward_max_records must be <= 100000".into());
         }
         if self.verification_evidence_retention_delete_limit < 1 {
-            return Err(format!("verification_evidence_retention_delete_limit must be >= 1"));
+            return Err("verification_evidence_retention_delete_limit must be >= 1".into());
         }
         if self.verification_evidence_retention_delete_limit > 100000 {
-            return Err(format!("verification_evidence_retention_delete_limit must be <= 100000"));
+            return Err("verification_evidence_retention_delete_limit must be <= 100000".into());
         }
         if self.token_count_chars_per_token_latin <= 0_f64 {
-            return Err(format!("token_count_chars_per_token_latin must be > 0.0"));
+            return Err("token_count_chars_per_token_latin must be > 0.0".into());
         }
         if self.token_count_chars_per_token_cyrillic <= 0_f64 {
-            return Err(format!("token_count_chars_per_token_cyrillic must be > 0.0"));
+            return Err("token_count_chars_per_token_cyrillic must be > 0.0".into());
         }
         if self.token_count_chars_per_token_cyrillic_json_escape <= 0_f64 {
-            return Err(format!("token_count_chars_per_token_cyrillic_json_escape must be > 0.0"));
+            return Err("token_count_chars_per_token_cyrillic_json_escape must be > 0.0".into());
         }
         if self.token_count_chars_per_token_cjk <= 0_f64 {
-            return Err(format!("token_count_chars_per_token_cjk must be > 0.0"));
+            return Err("token_count_chars_per_token_cjk must be > 0.0".into());
         }
         if self.token_count_chars_per_token_json_struct <= 0_f64 {
-            return Err(format!("token_count_chars_per_token_json_struct must be > 0.0"));
+            return Err("token_count_chars_per_token_json_struct must be > 0.0".into());
         }
         if self.token_count_image_tokens <= 0 {
-            return Err(format!("token_count_image_tokens must be > 0"));
+            return Err("token_count_image_tokens must be > 0".into());
         }
         if self.vision_image_max_bytes <= 0 {
-            return Err(format!("vision_image_max_bytes must be > 0"));
+            return Err("vision_image_max_bytes must be > 0".into());
         }
         if self.tool_retrieval_top_k <= 0 {
-            return Err(format!("tool_retrieval_top_k must be > 0"));
+            return Err("tool_retrieval_top_k must be > 0".into());
         }
         if self.compaction_keep_recent_turns <= 0 {
-            return Err(format!("compaction_keep_recent_turns must be > 0"));
+            return Err("compaction_keep_recent_turns must be > 0".into());
         }
         if self.compaction_failed_max_retries < 0 {
-            return Err(format!("compaction_failed_max_retries must be >= 0"));
+            return Err("compaction_failed_max_retries must be >= 0".into());
         }
         if self.compaction_placeholder_preview_chars < 0 {
-            return Err(format!("compaction_placeholder_preview_chars must be >= 0"));
+            return Err("compaction_placeholder_preview_chars must be >= 0".into());
         }
         if self.session_history_seed_max_turns < 0 {
-            return Err(format!("session_history_seed_max_turns must be >= 0"));
+            return Err("session_history_seed_max_turns must be >= 0".into());
         }
         if !["structured", "raw_seed", "off"].contains(&self.session_memory_mode.as_str()) {
-            return Err(format!("session_memory_mode is not an allowed literal"));
+            return Err("session_memory_mode is not an allowed literal".into());
         }
         if self.session_memory_summary_max_tokens < 0 {
-            return Err(format!("session_memory_summary_max_tokens must be >= 0"));
+            return Err("session_memory_summary_max_tokens must be >= 0".into());
         }
         if self.session_memory_running_summary_token_cap < 0 {
-            return Err(format!("session_memory_running_summary_token_cap must be >= 0"));
+            return Err("session_memory_running_summary_token_cap must be >= 0".into());
         }
         if self.session_memory_tail_budget_fraction < 0_f64 {
-            return Err(format!("session_memory_tail_budget_fraction must be >= 0.0"));
+            return Err("session_memory_tail_budget_fraction must be >= 0.0".into());
         }
         if self.session_memory_tail_budget_fraction > 1_f64 {
-            return Err(format!("session_memory_tail_budget_fraction must be <= 1.0"));
+            return Err("session_memory_tail_budget_fraction must be <= 1.0".into());
         }
         if self.session_memory_head_protect_messages < 0 {
-            return Err(format!("session_memory_head_protect_messages must be >= 0"));
+            return Err("session_memory_head_protect_messages must be >= 0".into());
         }
         if self.session_memory_stale_fold_alert_threshold < 0 {
-            return Err(format!("session_memory_stale_fold_alert_threshold must be >= 0"));
+            return Err("session_memory_stale_fold_alert_threshold must be >= 0".into());
         }
         if self.session_memory_saturation_margin_fraction < 0_f64 {
-            return Err(format!("session_memory_saturation_margin_fraction must be >= 0.0"));
+            return Err("session_memory_saturation_margin_fraction must be >= 0.0".into());
         }
         if self.session_memory_saturation_margin_fraction > 1_f64 {
-            return Err(format!("session_memory_saturation_margin_fraction must be <= 1.0"));
+            return Err("session_memory_saturation_margin_fraction must be <= 1.0".into());
         }
         if self.session_memory_update_timeout_s < 0_f64 {
-            return Err(format!("session_memory_update_timeout_s must be >= 0.0"));
+            return Err("session_memory_update_timeout_s must be >= 0.0".into());
         }
         if self.session_memory_fold_min_tokens < 0 {
-            return Err(format!("session_memory_fold_min_tokens must be >= 0"));
+            return Err("session_memory_fold_min_tokens must be >= 0".into());
         }
         if self.session_tool_pin_ttl_seconds < 0 {
-            return Err(format!("session_tool_pin_ttl_seconds must be >= 0"));
+            return Err("session_tool_pin_ttl_seconds must be >= 0".into());
         }
         if self.max_turns_per_run <= 0 {
-            return Err(format!("max_turns_per_run must be > 0"));
+            return Err("max_turns_per_run must be > 0".into());
         }
         if self.run_max_output_tokens_budget < 0 {
-            return Err(format!("run_max_output_tokens_budget must be >= 0"));
+            return Err("run_max_output_tokens_budget must be >= 0".into());
         }
         if self.max_subagent_depth <= 0 {
-            return Err(format!("max_subagent_depth must be > 0"));
+            return Err("max_subagent_depth must be > 0".into());
         }
         if self.max_data_nesting_depth <= 0 {
-            return Err(format!("max_data_nesting_depth must be > 0"));
+            return Err("max_data_nesting_depth must be > 0".into());
         }
         if self.leader_tool_call_soft_cap < 0 {
-            return Err(format!("leader_tool_call_soft_cap must be >= 0"));
+            return Err("leader_tool_call_soft_cap must be >= 0".into());
         }
         if self.subagent_tool_call_soft_cap < 0 {
-            return Err(format!("subagent_tool_call_soft_cap must be >= 0"));
+            return Err("subagent_tool_call_soft_cap must be >= 0".into());
         }
         if self.soft_stop_max_turns <= 0 {
-            return Err(format!("soft_stop_max_turns must be > 0"));
+            return Err("soft_stop_max_turns must be > 0".into());
         }
         if self.run_tool_call_ledger_max_entries < 0 {
-            return Err(format!("run_tool_call_ledger_max_entries must be >= 0"));
+            return Err("run_tool_call_ledger_max_entries must be >= 0".into());
         }
         if self.tool_call_soft_cap_renotify_interval <= 0 {
-            return Err(format!("tool_call_soft_cap_renotify_interval must be > 0"));
+            return Err("tool_call_soft_cap_renotify_interval must be > 0".into());
         }
         if self.tool_timeout_seconds <= 0 {
-            return Err(format!("tool_timeout_seconds must be > 0"));
+            return Err("tool_timeout_seconds must be > 0".into());
         }
         if self.tool_cancel_drain_seconds <= 0_f64 {
-            return Err(format!("tool_cancel_drain_seconds must be > 0"));
+            return Err("tool_cancel_drain_seconds must be > 0".into());
         }
         if self.heartbeat_interval_ms <= 0 {
-            return Err(format!("heartbeat_interval_ms must be > 0"));
+            return Err("heartbeat_interval_ms must be > 0".into());
         }
         if self.sandbox_cold_start_estimate_seconds <= 0 {
-            return Err(format!("sandbox_cold_start_estimate_seconds must be > 0"));
+            return Err("sandbox_cold_start_estimate_seconds must be > 0".into());
         }
         if self.sandbox_tenant_cpu_quota <= 0 {
-            return Err(format!("sandbox_tenant_cpu_quota must be > 0"));
+            return Err("sandbox_tenant_cpu_quota must be > 0".into());
         }
         if self.sandbox_tenant_memory_quota_gb <= 0 {
-            return Err(format!("sandbox_tenant_memory_quota_gb must be > 0"));
+            return Err("sandbox_tenant_memory_quota_gb must be > 0".into());
         }
         if self.sandbox_tenant_max_pods <= 0 {
-            return Err(format!("sandbox_tenant_max_pods must be > 0"));
+            return Err("sandbox_tenant_max_pods must be > 0".into());
         }
         if self.sandbox_admission_reservation_ttl_seconds <= 0 {
-            return Err(format!("sandbox_admission_reservation_ttl_seconds must be > 0"));
+            return Err("sandbox_admission_reservation_ttl_seconds must be > 0".into());
         }
         if self.sandbox_admission_reconcile_interval_seconds <= 0 {
-            return Err(format!("sandbox_admission_reconcile_interval_seconds must be > 0"));
+            return Err("sandbox_admission_reconcile_interval_seconds must be > 0".into());
         }
         if self.sandbox_admission_429_retry_after_seconds <= 0 {
-            return Err(format!("sandbox_admission_429_retry_after_seconds must be > 0"));
+            return Err("sandbox_admission_429_retry_after_seconds must be > 0".into());
         }
         if self.sandbox_capacity_retry_max_attempts < 1 {
-            return Err(format!("sandbox_capacity_retry_max_attempts must be >= 1"));
+            return Err("sandbox_capacity_retry_max_attempts must be >= 1".into());
         }
         if self.sandbox_release_snapshot_timeout_seconds <= 0_f64 {
-            return Err(format!("sandbox_release_snapshot_timeout_seconds must be > 0.0"));
+            return Err("sandbox_release_snapshot_timeout_seconds must be > 0.0".into());
         }
         if self.sandbox_snapshot_presign_ttl_seconds < 1 {
-            return Err(format!("sandbox_snapshot_presign_ttl_seconds must be >= 1"));
+            return Err("sandbox_snapshot_presign_ttl_seconds must be >= 1".into());
         }
         if self.sandbox_restore_presign_ttl_seconds < 1 {
-            return Err(format!("sandbox_restore_presign_ttl_seconds must be >= 1"));
+            return Err("sandbox_restore_presign_ttl_seconds must be >= 1".into());
         }
         if self.sandbox_release_closing_guard_seconds <= 0_f64 {
-            return Err(format!("sandbox_release_closing_guard_seconds must be > 0.0"));
+            return Err("sandbox_release_closing_guard_seconds must be > 0.0".into());
         }
         if self.sandbox_release_drain_clear_budget_seconds <= 0_f64 {
-            return Err(format!("sandbox_release_drain_clear_budget_seconds must be > 0.0"));
+            return Err("sandbox_release_drain_clear_budget_seconds must be > 0.0".into());
         }
         if self.sandbox_spawning_breadcrumb_ttl_seconds <= 0_f64 {
-            return Err(format!("sandbox_spawning_breadcrumb_ttl_seconds must be > 0.0"));
+            return Err("sandbox_spawning_breadcrumb_ttl_seconds must be > 0.0".into());
         }
         if self.sandbox_pod_hard_ttl_seconds <= 0_f64 {
-            return Err(format!("sandbox_pod_hard_ttl_seconds must be > 0.0"));
+            return Err("sandbox_pod_hard_ttl_seconds must be > 0.0".into());
         }
         if self.sandbox_orphan_pod_grace_seconds <= 0_f64 {
-            return Err(format!("sandbox_orphan_pod_grace_seconds must be > 0.0"));
+            return Err("sandbox_orphan_pod_grace_seconds must be > 0.0".into());
         }
         if self.sandbox_terminal_run_pod_grace_seconds <= 0_f64 {
-            return Err(format!("sandbox_terminal_run_pod_grace_seconds must be > 0.0"));
+            return Err("sandbox_terminal_run_pod_grace_seconds must be > 0.0".into());
         }
         if self.sandbox_releasing_state_max_seconds <= 0_f64 {
-            return Err(format!("sandbox_releasing_state_max_seconds must be > 0.0"));
+            return Err("sandbox_releasing_state_max_seconds must be > 0.0".into());
         }
         if self.sandbox_snapshot_retry_max_attempts < 1 {
-            return Err(format!("sandbox_snapshot_retry_max_attempts must be >= 1"));
+            return Err("sandbox_snapshot_retry_max_attempts must be >= 1".into());
         }
         if self.sandbox_snapshot_retry_max_attempts > 10 {
-            return Err(format!("sandbox_snapshot_retry_max_attempts must be <= 10"));
+            return Err("sandbox_snapshot_retry_max_attempts must be <= 10".into());
         }
         if self.sandbox_snapshot_delete_max_age_seconds <= 0_f64 {
-            return Err(format!("sandbox_snapshot_delete_max_age_seconds must be > 0.0"));
+            return Err("sandbox_snapshot_delete_max_age_seconds must be > 0.0".into());
         }
         if self.sandbox_spawn_distributed_lock_ttl_ms < 5000 {
-            return Err(format!("sandbox_spawn_distributed_lock_ttl_ms must be >= 5000"));
+            return Err("sandbox_spawn_distributed_lock_ttl_ms must be >= 5000".into());
         }
         if self.sandbox_spawn_distributed_lock_ttl_ms > 120000 {
-            return Err(format!("sandbox_spawn_distributed_lock_ttl_ms must be <= 120000"));
+            return Err("sandbox_spawn_distributed_lock_ttl_ms must be <= 120000".into());
         }
         if self.sandbox_spawn_distributed_lock_wait_ms < 100 {
-            return Err(format!("sandbox_spawn_distributed_lock_wait_ms must be >= 100"));
+            return Err("sandbox_spawn_distributed_lock_wait_ms must be >= 100".into());
         }
         if self.sandbox_spawn_distributed_lock_wait_ms > 30000 {
-            return Err(format!("sandbox_spawn_distributed_lock_wait_ms must be <= 30000"));
+            return Err("sandbox_spawn_distributed_lock_wait_ms must be <= 30000".into());
         }
         if self.sandbox_idle_ttl_default_seconds < 30_f64 {
-            return Err(format!("sandbox_idle_ttl_default_seconds must be >= 30.0"));
+            return Err("sandbox_idle_ttl_default_seconds must be >= 30.0".into());
         }
         if self.sandbox_idle_ttl_default_seconds > 3600_f64 {
-            return Err(format!("sandbox_idle_ttl_default_seconds must be <= 3600.0"));
+            return Err("sandbox_idle_ttl_default_seconds must be <= 3600.0".into());
         }
         if self.sandbox_warm_pool_reconcile_interval_s <= 0 {
-            return Err(format!("sandbox_warm_pool_reconcile_interval_s must be > 0"));
+            return Err("sandbox_warm_pool_reconcile_interval_s must be > 0".into());
         }
         if self.sandbox_warm_pool_claim_budget_ms <= 0 {
-            return Err(format!("sandbox_warm_pool_claim_budget_ms must be > 0"));
+            return Err("sandbox_warm_pool_claim_budget_ms must be > 0".into());
         }
         if self.sandbox_warm_pool_max_age_seconds <= 0 {
-            return Err(format!("sandbox_warm_pool_max_age_seconds must be > 0"));
+            return Err("sandbox_warm_pool_max_age_seconds must be > 0".into());
         }
         if self.sandbox_warm_pool_max_global <= 0 {
-            return Err(format!("sandbox_warm_pool_max_global must be > 0"));
+            return Err("sandbox_warm_pool_max_global must be > 0".into());
         }
         if self.sandbox_supervisor_request_timeout_s <= 0_f64 {
-            return Err(format!("sandbox_supervisor_request_timeout_s must be > 0.0"));
+            return Err("sandbox_supervisor_request_timeout_s must be > 0.0".into());
         }
         if self.loaded_skills_ratio <= 0_f64 {
-            return Err(format!("loaded_skills_ratio must be > 0.0"));
+            return Err("loaded_skills_ratio must be > 0.0".into());
         }
         if self.loaded_skills_ratio > 1_f64 {
-            return Err(format!("loaded_skills_ratio must be <= 1.0"));
+            return Err("loaded_skills_ratio must be <= 1.0".into());
         }
         if self.tool_definitions_ratio <= 0_f64 {
-            return Err(format!("tool_definitions_ratio must be > 0.0"));
+            return Err("tool_definitions_ratio must be > 0.0".into());
         }
         if self.tool_definitions_ratio > 1_f64 {
-            return Err(format!("tool_definitions_ratio must be <= 1.0"));
+            return Err("tool_definitions_ratio must be <= 1.0".into());
         }
         if self.user_context_ratio <= 0_f64 {
-            return Err(format!("user_context_ratio must be > 0.0"));
+            return Err("user_context_ratio must be > 0.0".into());
         }
         if self.user_context_ratio > 1_f64 {
-            return Err(format!("user_context_ratio must be <= 1.0"));
+            return Err("user_context_ratio must be <= 1.0".into());
         }
         if self.max_skills_per_run <= 0 {
-            return Err(format!("max_skills_per_run must be > 0"));
+            return Err("max_skills_per_run must be > 0".into());
         }
         if self.grammar_cache_max_entries <= 0 {
-            return Err(format!("grammar_cache_max_entries must be > 0"));
+            return Err("grammar_cache_max_entries must be > 0".into());
         }
         if self.llm_guided_json_retry_timeout_s <= 0_f64 {
-            return Err(format!("llm_guided_json_retry_timeout_s must be > 0.0"));
+            return Err("llm_guided_json_retry_timeout_s must be > 0.0".into());
         }
         if self.compaction_summary_max_output_tokens <= 0 {
-            return Err(format!("compaction_summary_max_output_tokens must be > 0"));
+            return Err("compaction_summary_max_output_tokens must be > 0".into());
         }
         if self.compaction_summary_temperature < 0_f64 {
-            return Err(format!("compaction_summary_temperature must be >= 0.0"));
+            return Err("compaction_summary_temperature must be >= 0.0".into());
         }
         if self.compaction_summary_temperature > 2_f64 {
-            return Err(format!("compaction_summary_temperature must be <= 2.0"));
+            return Err("compaction_summary_temperature must be <= 2.0".into());
         }
         if self.compaction_summary_string_max_chars <= 0 {
-            return Err(format!("compaction_summary_string_max_chars must be > 0"));
+            return Err("compaction_summary_string_max_chars must be > 0".into());
         }
         if self.skill_body_chars_per_token <= 0 {
-            return Err(format!("skill_body_chars_per_token must be > 0"));
+            return Err("skill_body_chars_per_token must be > 0".into());
         }
         if self.llm_output_max_tokens_ratio <= 0_f64 {
-            return Err(format!("llm_output_max_tokens_ratio must be > 0.0"));
+            return Err("llm_output_max_tokens_ratio must be > 0.0".into());
         }
         if self.llm_output_max_tokens_ratio > 1_f64 {
-            return Err(format!("llm_output_max_tokens_ratio must be <= 1.0"));
+            return Err("llm_output_max_tokens_ratio must be <= 1.0".into());
         }
         if self.judge_timeout_ms <= 0 {
-            return Err(format!("judge_timeout_ms must be > 0"));
+            return Err("judge_timeout_ms must be > 0".into());
         }
         if self.max_tools_in_context <= 0 {
-            return Err(format!("max_tools_in_context must be > 0"));
+            return Err("max_tools_in_context must be > 0".into());
         }
         if self.pinned_tool_max_count <= 0 {
-            return Err(format!("pinned_tool_max_count must be > 0"));
+            return Err("pinned_tool_max_count must be > 0".into());
         }
         if self.max_ask_user_calls_per_run < 0 {
-            return Err(format!("max_ask_user_calls_per_run must be >= 0"));
+            return Err("max_ask_user_calls_per_run must be >= 0".into());
         }
         if self.ask_user_resume_timeout_seconds <= 0_f64 {
-            return Err(format!("ask_user_resume_timeout_seconds must be > 0.0"));
+            return Err("ask_user_resume_timeout_seconds must be > 0.0".into());
         }
         if !["interactive", "headless_eval", "autonomous_batch"].contains(&self.run_mode.as_str()) {
-            return Err(format!("run_mode is not an allowed literal"));
+            return Err("run_mode is not an allowed literal".into());
         }
         if !["direct", "deep"].contains(&self.agent_loop_default_mode.as_str()) {
-            return Err(format!("agent_loop_default_mode is not an allowed literal"));
+            return Err("agent_loop_default_mode is not an allowed literal".into());
         }
         if !["minimal", "low", "medium", "high", "xhigh"].contains(&self.agent_reasoning_effort.as_str()) {
-            return Err(format!("agent_reasoning_effort is not an allowed literal"));
+            return Err("agent_reasoning_effort is not an allowed literal".into());
         }
         if self.tool_search_max_calls_per_run <= 0 {
-            return Err(format!("tool_search_max_calls_per_run must be > 0"));
+            return Err("tool_search_max_calls_per_run must be > 0".into());
         }
         if self.todowrite_max_consecutive_identical < 0 {
-            return Err(format!("todowrite_max_consecutive_identical must be >= 0"));
+            return Err("todowrite_max_consecutive_identical must be >= 0".into());
         }
         if self.tool_dispatch_consecutive_error_cap < 2 {
-            return Err(format!("tool_dispatch_consecutive_error_cap must be >= 2"));
+            return Err("tool_dispatch_consecutive_error_cap must be >= 2".into());
         }
         if self.tool_dispatch_string_type_terminal_cap < 2 {
-            return Err(format!("tool_dispatch_string_type_terminal_cap must be >= 2"));
+            return Err("tool_dispatch_string_type_terminal_cap must be >= 2".into());
         }
         if self.sandbox_down_system_message_threshold <= 0 {
-            return Err(format!("sandbox_down_system_message_threshold must be > 0"));
+            return Err("sandbox_down_system_message_threshold must be > 0".into());
         }
         if self.max_consecutive_tool_errors < 2 {
-            return Err(format!("max_consecutive_tool_errors must be >= 2"));
+            return Err("max_consecutive_tool_errors must be >= 2".into());
         }
         if self.max_output_recovery_rounds < 0 {
-            return Err(format!("max_output_recovery_rounds must be >= 0"));
+            return Err("max_output_recovery_rounds must be >= 0".into());
         }
         if self.tool_call_max_input_chunk_bytes <= 0 {
-            return Err(format!("tool_call_max_input_chunk_bytes must be > 0"));
+            return Err("tool_call_max_input_chunk_bytes must be > 0".into());
         }
         if self.tool_call_max_truncation_recoveries_per_message <= 0 {
-            return Err(format!("tool_call_max_truncation_recoveries_per_message must be > 0"));
+            return Err("tool_call_max_truncation_recoveries_per_message must be > 0".into());
         }
         if self.write_chunk_token_budget <= 0 {
-            return Err(format!("write_chunk_token_budget must be > 0"));
+            return Err("write_chunk_token_budget must be > 0".into());
         }
         if self.truncation_chunk_recovery_repeat_budget_divisor < 1 {
-            return Err(format!("truncation_chunk_recovery_repeat_budget_divisor must be >= 1"));
+            return Err("truncation_chunk_recovery_repeat_budget_divisor must be >= 1".into());
         }
         if self.truncation_chunk_recovery_min_chunk_token_budget <= 0 {
-            return Err(format!("truncation_chunk_recovery_min_chunk_token_budget must be > 0"));
+            return Err("truncation_chunk_recovery_min_chunk_token_budget must be > 0".into());
         }
         if self.llm_provider_max_output_tokens_floor <= 0 {
-            return Err(format!("llm_provider_max_output_tokens_floor must be > 0"));
+            return Err("llm_provider_max_output_tokens_floor must be > 0".into());
         }
         if self.longfile_stall_turns <= 0 {
-            return Err(format!("longfile_stall_turns must be > 0"));
+            return Err("longfile_stall_turns must be > 0".into());
         }
         if self.longfile_max_forced_appends <= 0 {
-            return Err(format!("longfile_max_forced_appends must be > 0"));
+            return Err("longfile_max_forced_appends must be > 0".into());
         }
         if self.longfile_max_forced_finalizes <= 0 {
-            return Err(format!("longfile_max_forced_finalizes must be > 0"));
+            return Err("longfile_max_forced_finalizes must be > 0".into());
         }
         if self.longfile_plateau_delta_fraction <= 0_f64 {
-            return Err(format!("longfile_plateau_delta_fraction must be > 0.0"));
+            return Err("longfile_plateau_delta_fraction must be > 0.0".into());
         }
         if self.longfile_plateau_min_mutations <= 0 {
-            return Err(format!("longfile_plateau_min_mutations must be > 0"));
+            return Err("longfile_plateau_min_mutations must be > 0".into());
         }
         if self.longfile_expected_floor_bytes <= 0 {
-            return Err(format!("longfile_expected_floor_bytes must be > 0"));
+            return Err("longfile_expected_floor_bytes must be > 0".into());
         }
         if self.longfile_min_finalize_fraction <= 0_f64 {
-            return Err(format!("longfile_min_finalize_fraction must be > 0.0"));
+            return Err("longfile_min_finalize_fraction must be > 0.0".into());
         }
         if self.longfile_tail_anchor_chars <= 0 {
-            return Err(format!("longfile_tail_anchor_chars must be > 0"));
+            return Err("longfile_tail_anchor_chars must be > 0".into());
         }
         if self.longfile_max_appends_per_path <= 0 {
-            return Err(format!("longfile_max_appends_per_path must be > 0"));
+            return Err("longfile_max_appends_per_path must be > 0".into());
         }
         if self.llm_provider_chain_max_advances < 0 {
-            return Err(format!("llm_provider_chain_max_advances must be >= 0"));
+            return Err("llm_provider_chain_max_advances must be >= 0".into());
         }
         if self.llm_transient_error_retry_max_attempts < 0 {
-            return Err(format!("llm_transient_error_retry_max_attempts must be >= 0"));
+            return Err("llm_transient_error_retry_max_attempts must be >= 0".into());
         }
         if self.llm_transient_error_retry_backoff_base_seconds < 0_f64 {
-            return Err(format!("llm_transient_error_retry_backoff_base_seconds must be >= 0.0"));
+            return Err("llm_transient_error_retry_backoff_base_seconds must be >= 0.0".into());
         }
         if self.llm_transient_error_retry_backoff_max_seconds < 0_f64 {
-            return Err(format!("llm_transient_error_retry_backoff_max_seconds must be >= 0.0"));
+            return Err("llm_transient_error_retry_backoff_max_seconds must be >= 0.0".into());
         }
         if self.llm_stream_idle_timeout_seconds <= 0_f64 {
-            return Err(format!("llm_stream_idle_timeout_seconds must be > 0.0"));
+            return Err("llm_stream_idle_timeout_seconds must be > 0.0".into());
         }
         if self.llm_stream_stall_threshold_seconds <= 0_f64 {
-            return Err(format!("llm_stream_stall_threshold_seconds must be > 0.0"));
+            return Err("llm_stream_stall_threshold_seconds must be > 0.0".into());
         }
         if self.llm_stream_reasoning_idle_timeout_seconds <= 0_f64 {
-            return Err(format!("llm_stream_reasoning_idle_timeout_seconds must be > 0.0"));
+            return Err("llm_stream_reasoning_idle_timeout_seconds must be > 0.0".into());
         }
         if self.llm_provider_stream_idle_timeout_seconds <= 0_f64 {
-            return Err(format!("llm_provider_stream_idle_timeout_seconds must be > 0.0"));
+            return Err("llm_provider_stream_idle_timeout_seconds must be > 0.0".into());
         }
         if self.llm_stream_sse_finish_grace_seconds <= 0_f64 {
-            return Err(format!("llm_stream_sse_finish_grace_seconds must be > 0.0"));
+            return Err("llm_stream_sse_finish_grace_seconds must be > 0.0".into());
         }
         if self.llm_provider_inflight_acquire_timeout_seconds < 0_f64 {
-            return Err(format!("llm_provider_inflight_acquire_timeout_seconds must be >= 0.0"));
+            return Err("llm_provider_inflight_acquire_timeout_seconds must be >= 0.0".into());
         }
         if self.llm_provider_inflight_acquire_poll_seconds <= 0_f64 {
-            return Err(format!("llm_provider_inflight_acquire_poll_seconds must be > 0.0"));
+            return Err("llm_provider_inflight_acquire_poll_seconds must be > 0.0".into());
         }
         if self.llm_stream_loop_lag_grace_seconds <= 0_f64 {
-            return Err(format!("llm_stream_loop_lag_grace_seconds must be > 0.0"));
+            return Err("llm_stream_loop_lag_grace_seconds must be > 0.0".into());
         }
         if self.loop_lag_probe_interval_seconds <= 0_f64 {
-            return Err(format!("loop_lag_probe_interval_seconds must be > 0.0"));
+            return Err("loop_lag_probe_interval_seconds must be > 0.0".into());
         }
         if self.executor_max_concurrent_runs < 1 {
-            return Err(format!("executor_max_concurrent_runs must be >= 1"));
+            return Err("executor_max_concurrent_runs must be >= 1".into());
         }
         if self.sse_stream_outer_timeout_seconds <= 0_f64 {
-            return Err(format!("sse_stream_outer_timeout_seconds must be > 0.0"));
+            return Err("sse_stream_outer_timeout_seconds must be > 0.0".into());
         }
         if self.sse_keepalive_interval_seconds <= 0_f64 {
-            return Err(format!("sse_keepalive_interval_seconds must be > 0.0"));
+            return Err("sse_keepalive_interval_seconds must be > 0.0".into());
         }
         if self.llm_openrouter_generation_stats_poll_attempts < 1 {
-            return Err(format!("llm_openrouter_generation_stats_poll_attempts must be >= 1"));
+            return Err("llm_openrouter_generation_stats_poll_attempts must be >= 1".into());
         }
         if self.llm_openrouter_generation_stats_poll_delay_seconds < 0_f64 {
-            return Err(format!("llm_openrouter_generation_stats_poll_delay_seconds must be >= 0.0"));
+            return Err("llm_openrouter_generation_stats_poll_delay_seconds must be >= 0.0".into());
         }
         if self.llm_openrouter_generation_stats_request_timeout_seconds <= 0_f64 {
-            return Err(format!("llm_openrouter_generation_stats_request_timeout_seconds must be > 0.0"));
+            return Err("llm_openrouter_generation_stats_request_timeout_seconds must be > 0.0".into());
         }
         if self.max_consecutive_empty_responses < 0 {
-            return Err(format!("max_consecutive_empty_responses must be >= 0"));
+            return Err("max_consecutive_empty_responses must be >= 0".into());
         }
         if self.subagent_progress_interval_seconds <= 0_f64 {
-            return Err(format!("subagent_progress_interval_seconds must be > 0.0"));
+            return Err("subagent_progress_interval_seconds must be > 0.0".into());
         }
         if self.subagent_max_idle_cycles <= 0 {
-            return Err(format!("subagent_max_idle_cycles must be > 0"));
+            return Err("subagent_max_idle_cycles must be > 0".into());
         }
         if self.subagent_max_in_tool_cycles <= 0 {
-            return Err(format!("subagent_max_in_tool_cycles must be > 0"));
+            return Err("subagent_max_in_tool_cycles must be > 0".into());
         }
         if self.workspace_read_max_bytes <= 0 {
-            return Err(format!("workspace_read_max_bytes must be > 0"));
+            return Err("workspace_read_max_bytes must be > 0".into());
         }
         if self.workspace_preview_max_bytes <= 0 {
-            return Err(format!("workspace_preview_max_bytes must be > 0"));
+            return Err("workspace_preview_max_bytes must be > 0".into());
         }
         if self.workspace_list_max_entries <= 0 {
-            return Err(format!("workspace_list_max_entries must be > 0"));
+            return Err("workspace_list_max_entries must be > 0".into());
         }
         if self.workspace_upload_max_bytes <= 0 {
-            return Err(format!("workspace_upload_max_bytes must be > 0"));
+            return Err("workspace_upload_max_bytes must be > 0".into());
         }
         if self.attachment_preprocessing_max_bytes <= 0 {
-            return Err(format!("attachment_preprocessing_max_bytes must be > 0"));
+            return Err("attachment_preprocessing_max_bytes must be > 0".into());
         }
         if self.attachment_preprocessing_inline_max_chars <= 0 {
-            return Err(format!("attachment_preprocessing_inline_max_chars must be > 0"));
+            return Err("attachment_preprocessing_inline_max_chars must be > 0".into());
         }
         if self.attachment_preprocessing_timeout_seconds <= 0_f64 {
-            return Err(format!("attachment_preprocessing_timeout_seconds must be > 0"));
+            return Err("attachment_preprocessing_timeout_seconds must be > 0".into());
         }
         if self.attachment_preprocessing_max_files <= 0 {
-            return Err(format!("attachment_preprocessing_max_files must be > 0"));
+            return Err("attachment_preprocessing_max_files must be > 0".into());
         }
         if self.attachment_preprocessing_inline_total_max_chars <= 0 {
-            return Err(format!("attachment_preprocessing_inline_total_max_chars must be > 0"));
+            return Err("attachment_preprocessing_inline_total_max_chars must be > 0".into());
         }
         if self.finalization_content_verify_max_bytes <= 0 {
-            return Err(format!("finalization_content_verify_max_bytes must be > 0"));
+            return Err("finalization_content_verify_max_bytes must be > 0".into());
         }
         if self.finalization_inline_artifact_min_chars < 0 {
-            return Err(format!("finalization_inline_artifact_min_chars must be >= 0"));
+            return Err("finalization_inline_artifact_min_chars must be >= 0".into());
         }
         if self.finalization_empty_contract_min_response_chars < 0 {
-            return Err(format!("finalization_empty_contract_min_response_chars must be >= 0"));
+            return Err("finalization_empty_contract_min_response_chars must be >= 0".into());
         }
         if self.malformed_contract_detector_max_response_chars <= 0 {
-            return Err(format!("malformed_contract_detector_max_response_chars must be > 0"));
+            return Err("malformed_contract_detector_max_response_chars must be > 0".into());
         }
         if self.malformed_contract_detector_max_latency_s <= 0_f64 {
-            return Err(format!("malformed_contract_detector_max_latency_s must be > 0.0"));
+            return Err("malformed_contract_detector_max_latency_s must be > 0.0".into());
         }
         if self.tool_call_text_leak_min_fragment_count < 2 {
-            return Err(format!("tool_call_text_leak_min_fragment_count must be >= 2"));
+            return Err("tool_call_text_leak_min_fragment_count must be >= 2".into());
         }
         if self.post_contract_validator_max_retries_per_run <= 0 {
-            return Err(format!("post_contract_validator_max_retries_per_run must be > 0"));
+            return Err("post_contract_validator_max_retries_per_run must be > 0".into());
         }
         if self.append_file_total_bytes_cap <= 0 {
-            return Err(format!("append_file_total_bytes_cap must be > 0"));
+            return Err("append_file_total_bytes_cap must be > 0".into());
         }
         if self.adaptive_safety_band_initial < 0 {
-            return Err(format!("adaptive_safety_band_initial must be >= 0"));
+            return Err("adaptive_safety_band_initial must be >= 0".into());
         }
         if self.adaptive_safety_band_min < 0 {
-            return Err(format!("adaptive_safety_band_min must be >= 0"));
+            return Err("adaptive_safety_band_min must be >= 0".into());
         }
         if self.adaptive_safety_band_max < 0 {
-            return Err(format!("adaptive_safety_band_max must be >= 0"));
+            return Err("adaptive_safety_band_max must be >= 0".into());
         }
         if self.adaptive_safety_band_history < 4 {
-            return Err(format!("adaptive_safety_band_history must be >= 4"));
+            return Err("adaptive_safety_band_history must be >= 4".into());
         }
         if self.adaptive_safety_band_overhead < 0 {
-            return Err(format!("adaptive_safety_band_overhead must be >= 0"));
+            return Err("adaptive_safety_band_overhead must be >= 0".into());
         }
         if self.workspace_read_dedup_ttl_seconds < 1 {
-            return Err(format!("workspace_read_dedup_ttl_seconds must be >= 1"));
+            return Err("workspace_read_dedup_ttl_seconds must be >= 1".into());
         }
         if self.workspace_read_dedup_max_entries < 1 {
-            return Err(format!("workspace_read_dedup_max_entries must be >= 1"));
+            return Err("workspace_read_dedup_max_entries must be >= 1".into());
         }
         if self.read_dedup_ttl_seconds < 1 {
-            return Err(format!("read_dedup_ttl_seconds must be >= 1"));
+            return Err("read_dedup_ttl_seconds must be >= 1".into());
         }
         if self.read_dedup_max_entries < 1 {
-            return Err(format!("read_dedup_max_entries must be >= 1"));
+            return Err("read_dedup_max_entries must be >= 1".into());
         }
         if self.workspace_snapshot_decompress_ttl_seconds < 1 {
-            return Err(format!("workspace_snapshot_decompress_ttl_seconds must be >= 1"));
+            return Err("workspace_snapshot_decompress_ttl_seconds must be >= 1".into());
         }
         if self.workspace_refetch_debounce_ms < 0 {
-            return Err(format!("workspace_refetch_debounce_ms must be >= 0"));
+            return Err("workspace_refetch_debounce_ms must be >= 0".into());
         }
         if self.bash_workspace_bridge_max_file_size_bytes <= 0 {
-            return Err(format!("bash_workspace_bridge_max_file_size_bytes must be > 0"));
+            return Err("bash_workspace_bridge_max_file_size_bytes must be > 0".into());
         }
         if self.bash_workspace_bridge_max_files <= 0 {
-            return Err(format!("bash_workspace_bridge_max_files must be > 0"));
+            return Err("bash_workspace_bridge_max_files must be > 0".into());
         }
         if self.client_exec_pickup_grace_seconds < 0 {
-            return Err(format!("client_exec_pickup_grace_seconds must be >= 0"));
+            return Err("client_exec_pickup_grace_seconds must be >= 0".into());
         }
         if self.client_exec_result_poll_interval_seconds <= 0_f64 {
-            return Err(format!("client_exec_result_poll_interval_seconds must be > 0"));
+            return Err("client_exec_result_poll_interval_seconds must be > 0".into());
         }
         if self.client_exec_max_argument_bytes <= 0 {
-            return Err(format!("client_exec_max_argument_bytes must be > 0"));
+            return Err("client_exec_max_argument_bytes must be > 0".into());
         }
         if self.client_exec_max_result_bytes <= 0 {
-            return Err(format!("client_exec_max_result_bytes must be > 0"));
+            return Err("client_exec_max_result_bytes must be > 0".into());
         }
         if self.client_exec_max_result_bytes > 4194304 {
-            return Err(format!("client_exec_max_result_bytes must be <= 4194304"));
+            return Err("client_exec_max_result_bytes must be <= 4194304".into());
         }
         if self.client_exec_call_timeout_ms <= 0 {
-            return Err(format!("client_exec_call_timeout_ms must be > 0"));
+            return Err("client_exec_call_timeout_ms must be > 0".into());
         }
         if self.bash_workspace_bridge_snapshot_cache_ttl_seconds < 1 {
-            return Err(format!("bash_workspace_bridge_snapshot_cache_ttl_seconds must be >= 1"));
+            return Err("bash_workspace_bridge_snapshot_cache_ttl_seconds must be >= 1".into());
         }
         if self.bash_workspace_bridge_write_exec_chunk_bytes <= 0 {
-            return Err(format!("bash_workspace_bridge_write_exec_chunk_bytes must be > 0"));
+            return Err("bash_workspace_bridge_write_exec_chunk_bytes must be > 0".into());
         }
         if self.bash_workspace_bridge_materialize_skew_tolerance_seconds < 0 {
-            return Err(format!("bash_workspace_bridge_materialize_skew_tolerance_seconds must be >= 0"));
+            return Err("bash_workspace_bridge_materialize_skew_tolerance_seconds must be >= 0".into());
         }
         if self.skill_bundle_max_bytes <= 0 {
-            return Err(format!("skill_bundle_max_bytes must be > 0"));
+            return Err("skill_bundle_max_bytes must be > 0".into());
         }
         if self.skill_bundle_write_exec_chunk_bytes <= 0 {
-            return Err(format!("skill_bundle_write_exec_chunk_bytes must be > 0"));
+            return Err("skill_bundle_write_exec_chunk_bytes must be > 0".into());
         }
         if self.empty_completion_guard_max_redrives < 0 {
-            return Err(format!("empty_completion_guard_max_redrives must be >= 0"));
+            return Err("empty_completion_guard_max_redrives must be >= 0".into());
         }
         if self.finalize_prose_gate_min_chars < 0 {
-            return Err(format!("finalize_prose_gate_min_chars must be >= 0"));
+            return Err("finalize_prose_gate_min_chars must be >= 0".into());
         }
         if self.delegated_answer_narration_scan_chars < 0 {
-            return Err(format!("delegated_answer_narration_scan_chars must be >= 0"));
+            return Err("delegated_answer_narration_scan_chars must be >= 0".into());
         }
         if self.delegated_answer_narration_min_answer_chars < 0 {
-            return Err(format!("delegated_answer_narration_min_answer_chars must be >= 0"));
+            return Err("delegated_answer_narration_min_answer_chars must be >= 0".into());
         }
         if self.finalize_prose_gate_pointer_max_answer_fraction < 0_f64 {
-            return Err(format!("finalize_prose_gate_pointer_max_answer_fraction must be >= 0.0"));
+            return Err("finalize_prose_gate_pointer_max_answer_fraction must be >= 0.0".into());
         }
         if self.finalize_prose_gate_pointer_min_written_chars < 0 {
-            return Err(format!("finalize_prose_gate_pointer_min_written_chars must be >= 0"));
+            return Err("finalize_prose_gate_pointer_min_written_chars must be >= 0".into());
         }
         if self.finalize_prose_gate_pointer_max_repair_attempts < 0 {
-            return Err(format!("finalize_prose_gate_pointer_max_repair_attempts must be >= 0"));
+            return Err("finalize_prose_gate_pointer_max_repair_attempts must be >= 0".into());
         }
         if self.agent_max_seconds < 0_f64 {
-            return Err(format!("agent_max_seconds must be >= 0.0"));
+            return Err("agent_max_seconds must be >= 0.0".into());
         }
         if self.agent_deadline_finalize_slack_seconds < 0_f64 {
-            return Err(format!("agent_deadline_finalize_slack_seconds must be >= 0.0"));
+            return Err("agent_deadline_finalize_slack_seconds must be >= 0.0".into());
         }
         if self.pre_terminal_self_verify_max_extra_turns < 0 {
-            return Err(format!("pre_terminal_self_verify_max_extra_turns must be >= 0"));
+            return Err("pre_terminal_self_verify_max_extra_turns must be >= 0".into());
         }
         if self.pre_terminal_self_verify_max_extra_turns > 3 {
-            return Err(format!("pre_terminal_self_verify_max_extra_turns must be <= 3"));
+            return Err("pre_terminal_self_verify_max_extra_turns must be <= 3".into());
         }
         if self.terminal_self_verify_max_named_offending_refs < 1 {
-            return Err(format!("terminal_self_verify_max_named_offending_refs must be >= 1"));
+            return Err("terminal_self_verify_max_named_offending_refs must be >= 1".into());
         }
         if self.terminal_self_verify_max_named_offending_refs > 64 {
-            return Err(format!("terminal_self_verify_max_named_offending_refs must be <= 64"));
+            return Err("terminal_self_verify_max_named_offending_refs must be <= 64".into());
         }
         if self.parallel_read_tools_max_fanout < 0 {
-            return Err(format!("parallel_read_tools_max_fanout must be >= 0"));
+            return Err("parallel_read_tools_max_fanout must be >= 0".into());
         }
         if self.max_concurrent_subagents < 1 {
-            return Err(format!("max_concurrent_subagents must be >= 1"));
+            return Err("max_concurrent_subagents must be >= 1".into());
         }
         if self.max_concurrent_subagents > 64 {
-            return Err(format!("max_concurrent_subagents must be <= 64"));
+            return Err("max_concurrent_subagents must be <= 64".into());
         }
         if self.max_concurrent_subagents_per_tree < 0 {
-            return Err(format!("max_concurrent_subagents_per_tree must be >= 0"));
+            return Err("max_concurrent_subagents_per_tree must be >= 0".into());
         }
         if self.max_subagent_runs_per_tree < 0 {
-            return Err(format!("max_subagent_runs_per_tree must be >= 0"));
+            return Err("max_subagent_runs_per_tree must be >= 0".into());
         }
         if self.max_total_tokens_per_tree < 0 {
-            return Err(format!("max_total_tokens_per_tree must be >= 0"));
+            return Err("max_total_tokens_per_tree must be >= 0".into());
         }
         if self.terminal_tool_answer_timeout_retry_attempts < 0 {
-            return Err(format!("terminal_tool_answer_timeout_retry_attempts must be >= 0"));
+            return Err("terminal_tool_answer_timeout_retry_attempts must be >= 0".into());
         }
         if self.terminal_tool_answer_timeout_retry_attempts > 5 {
-            return Err(format!("terminal_tool_answer_timeout_retry_attempts must be <= 5"));
+            return Err("terminal_tool_answer_timeout_retry_attempts must be <= 5".into());
         }
         if !["off", "shadow", "reject"].contains(&self.terminal_answer_validation_mode.as_str()) {
-            return Err(format!("terminal_answer_validation_mode is not an allowed literal"));
+            return Err("terminal_answer_validation_mode is not an allowed literal".into());
         }
         if self.terminal_answer_repair_max_attempts < 0 {
-            return Err(format!("terminal_answer_repair_max_attempts must be >= 0"));
+            return Err("terminal_answer_repair_max_attempts must be >= 0".into());
         }
         if self.terminal_answer_repair_max_attempts > 3 {
-            return Err(format!("terminal_answer_repair_max_attempts must be <= 3"));
+            return Err("terminal_answer_repair_max_attempts must be <= 3".into());
         }
         if !["off", "shadow", "block"].contains(&self.tool_action_preconditions_mode.as_str()) {
-            return Err(format!("tool_action_preconditions_mode is not an allowed literal"));
+            return Err("tool_action_preconditions_mode is not an allowed literal".into());
         }
         if self.tool_action_preconditions_repair_budget < 0 {
-            return Err(format!("tool_action_preconditions_repair_budget must be >= 0"));
+            return Err("tool_action_preconditions_repair_budget must be >= 0".into());
         }
         if self.tool_action_preconditions_repair_budget > 3 {
-            return Err(format!("tool_action_preconditions_repair_budget must be <= 3"));
+            return Err("tool_action_preconditions_repair_budget must be <= 3".into());
         }
         if !["legacy", "lean"].contains(&self.tool_surface_profile.as_str()) {
-            return Err(format!("tool_surface_profile is not an allowed literal"));
+            return Err("tool_surface_profile is not an allowed literal".into());
         }
         if self.context_bootstrap_tree_depth < 0 {
-            return Err(format!("context_bootstrap_tree_depth must be >= 0"));
+            return Err("context_bootstrap_tree_depth must be >= 0".into());
         }
         if self.context_bootstrap_tree_depth > 10 {
-            return Err(format!("context_bootstrap_tree_depth must be <= 10"));
+            return Err("context_bootstrap_tree_depth must be <= 10".into());
         }
         if self.terminal_answer_min_message_chars < 0 {
-            return Err(format!("terminal_answer_min_message_chars must be >= 0"));
+            return Err("terminal_answer_min_message_chars must be >= 0".into());
         }
         if self.terminal_synthesis_output_reserve_tokens < 0 {
-            return Err(format!("terminal_synthesis_output_reserve_tokens must be >= 0"));
+            return Err("terminal_synthesis_output_reserve_tokens must be >= 0".into());
         }
         if self.observed_ref_match_fuzzy_threshold < 0_f64 {
-            return Err(format!("observed_ref_match_fuzzy_threshold must be >= 0.0"));
+            return Err("observed_ref_match_fuzzy_threshold must be >= 0.0".into());
         }
         if self.observed_ref_match_fuzzy_threshold > 1_f64 {
-            return Err(format!("observed_ref_match_fuzzy_threshold must be <= 1.0"));
+            return Err("observed_ref_match_fuzzy_threshold must be <= 1.0".into());
         }
         if !["global", "user", "project", "session", "agent", "custom"].contains(&self.memory_default_scope.as_str()) {
-            return Err(format!("memory_default_scope is not an allowed literal"));
+            return Err("memory_default_scope is not an allowed literal".into());
         }
         if self.memory_auto_recall_limit < 1 {
-            return Err(format!("memory_auto_recall_limit must be >= 1"));
+            return Err("memory_auto_recall_limit must be >= 1".into());
         }
         if self.memory_auto_recall_limit > 50 {
-            return Err(format!("memory_auto_recall_limit must be <= 50"));
+            return Err("memory_auto_recall_limit must be <= 50".into());
         }
         if self.memory_recall_budget_ms < 0 {
-            return Err(format!("memory_recall_budget_ms must be >= 0"));
+            return Err("memory_recall_budget_ms must be >= 0".into());
         }
         if self.memory_recall_budget_ms > 60000 {
-            return Err(format!("memory_recall_budget_ms must be <= 60000"));
+            return Err("memory_recall_budget_ms must be <= 60000".into());
         }
         if self.memory_write_similarity_threshold < 0_f64 {
-            return Err(format!("memory_write_similarity_threshold must be >= 0.0"));
+            return Err("memory_write_similarity_threshold must be >= 0.0".into());
         }
         if self.memory_write_similarity_threshold > 1_f64 {
-            return Err(format!("memory_write_similarity_threshold must be <= 1.0"));
+            return Err("memory_write_similarity_threshold must be <= 1.0".into());
         }
         if self.memory_max_records_per_scope < 0 {
-            return Err(format!("memory_max_records_per_scope must be >= 0"));
+            return Err("memory_max_records_per_scope must be >= 0".into());
         }
         if self.memory_max_records_per_scope > 1000000 {
-            return Err(format!("memory_max_records_per_scope must be <= 1000000"));
+            return Err("memory_max_records_per_scope must be <= 1000000".into());
         }
         if self.user_memory_importance_floor < 1 {
-            return Err(format!("user_memory_importance_floor must be >= 1"));
+            return Err("user_memory_importance_floor must be >= 1".into());
         }
         if self.user_memory_importance_floor > 10 {
-            return Err(format!("user_memory_importance_floor must be <= 10"));
+            return Err("user_memory_importance_floor must be <= 10".into());
         }
         if self.user_memory_recall_top_k < 1 {
-            return Err(format!("user_memory_recall_top_k must be >= 1"));
+            return Err("user_memory_recall_top_k must be >= 1".into());
         }
         if self.user_memory_recall_top_k > 100 {
-            return Err(format!("user_memory_recall_top_k must be <= 100"));
+            return Err("user_memory_recall_top_k must be <= 100".into());
         }
         if self.user_memory_injection_max_chars < 1000 {
-            return Err(format!("user_memory_injection_max_chars must be >= 1000"));
+            return Err("user_memory_injection_max_chars must be >= 1000".into());
         }
         if self.user_memory_injection_max_chars > 20000 {
-            return Err(format!("user_memory_injection_max_chars must be <= 20000"));
+            return Err("user_memory_injection_max_chars must be <= 20000".into());
         }
         if self.user_memory_update_similarity_floor < 0_f64 {
-            return Err(format!("user_memory_update_similarity_floor must be >= 0.0"));
+            return Err("user_memory_update_similarity_floor must be >= 0.0".into());
         }
         if self.user_memory_update_similarity_floor > 1_f64 {
-            return Err(format!("user_memory_update_similarity_floor must be <= 1.0"));
+            return Err("user_memory_update_similarity_floor must be <= 1.0".into());
         }
         if self.user_memory_max_records_per_user < 0 {
-            return Err(format!("user_memory_max_records_per_user must be >= 0"));
+            return Err("user_memory_max_records_per_user must be >= 0".into());
         }
         if self.user_memory_max_records_per_user > 100000 {
-            return Err(format!("user_memory_max_records_per_user must be <= 100000"));
+            return Err("user_memory_max_records_per_user must be <= 100000".into());
         }
         if self.user_memory_decay_days < 0 {
-            return Err(format!("user_memory_decay_days must be >= 0"));
+            return Err("user_memory_decay_days must be >= 0".into());
         }
         if self.user_memory_decay_days > 3650 {
-            return Err(format!("user_memory_decay_days must be <= 3650"));
+            return Err("user_memory_decay_days must be <= 3650".into());
         }
         if self.user_memory_decay_importance_ceiling < 1 {
-            return Err(format!("user_memory_decay_importance_ceiling must be >= 1"));
+            return Err("user_memory_decay_importance_ceiling must be >= 1".into());
         }
         if self.user_memory_decay_importance_ceiling > 10 {
-            return Err(format!("user_memory_decay_importance_ceiling must be <= 10"));
+            return Err("user_memory_decay_importance_ceiling must be <= 10".into());
         }
         if self.user_memory_extraction_max_messages < 1 {
-            return Err(format!("user_memory_extraction_max_messages must be >= 1"));
+            return Err("user_memory_extraction_max_messages must be >= 1".into());
         }
         if self.user_memory_extraction_max_messages > 1000 {
-            return Err(format!("user_memory_extraction_max_messages must be <= 1000"));
+            return Err("user_memory_extraction_max_messages must be <= 1000".into());
         }
         if self.user_memory_extraction_max_tokens < 256 {
-            return Err(format!("user_memory_extraction_max_tokens must be >= 256"));
+            return Err("user_memory_extraction_max_tokens must be >= 256".into());
         }
         if self.user_memory_extraction_max_tokens > 32768 {
-            return Err(format!("user_memory_extraction_max_tokens must be <= 32768"));
+            return Err("user_memory_extraction_max_tokens must be <= 32768".into());
         }
         if self.user_memory_extraction_sessions_per_call < 1 {
-            return Err(format!("user_memory_extraction_sessions_per_call must be >= 1"));
+            return Err("user_memory_extraction_sessions_per_call must be >= 1".into());
         }
         if self.user_memory_extraction_sessions_per_call > 100 {
-            return Err(format!("user_memory_extraction_sessions_per_call must be <= 100"));
+            return Err("user_memory_extraction_sessions_per_call must be <= 100".into());
         }
         if !["session", "task", "project"].contains(&self.workspace_scope.as_str()) {
-            return Err(format!("workspace_scope is not an allowed literal"));
+            return Err("workspace_scope is not an allowed literal".into());
         }
         if self.workspace_max_bytes < 0 {
-            return Err(format!("workspace_max_bytes must be >= 0"));
+            return Err("workspace_max_bytes must be >= 0".into());
         }
         if self.workspace_max_bytes > 1073741824 {
-            return Err(format!("workspace_max_bytes must be <= 1073741824"));
+            return Err("workspace_max_bytes must be <= 1073741824".into());
         }
         if self.workspace_max_units_per_scope < 0 {
-            return Err(format!("workspace_max_units_per_scope must be >= 0"));
+            return Err("workspace_max_units_per_scope must be >= 0".into());
         }
         if self.workspace_max_units_per_scope > 1000000 {
-            return Err(format!("workspace_max_units_per_scope must be <= 1000000"));
+            return Err("workspace_max_units_per_scope must be <= 1000000".into());
         }
         if self.workspace_max_scope_bytes < 0 {
-            return Err(format!("workspace_max_scope_bytes must be >= 0"));
+            return Err("workspace_max_scope_bytes must be >= 0".into());
         }
         if self.workspace_max_scope_bytes > 10737418240 {
-            return Err(format!("workspace_max_scope_bytes must be <= 10737418240"));
+            return Err("workspace_max_scope_bytes must be <= 10737418240".into());
         }
         if self.workspace_searchable_text_max_bytes < 0 {
-            return Err(format!("workspace_searchable_text_max_bytes must be >= 0"));
+            return Err("workspace_searchable_text_max_bytes must be >= 0".into());
         }
         if self.workspace_searchable_text_max_bytes > 16777216 {
-            return Err(format!("workspace_searchable_text_max_bytes must be <= 16777216"));
+            return Err("workspace_searchable_text_max_bytes must be <= 16777216".into());
         }
         if self.resilience_transport_max_attempts < 1 {
-            return Err(format!("resilience_transport_max_attempts must be >= 1"));
+            return Err("resilience_transport_max_attempts must be >= 1".into());
         }
         if self.resilience_transport_max_attempts > 10 {
-            return Err(format!("resilience_transport_max_attempts must be <= 10"));
+            return Err("resilience_transport_max_attempts must be <= 10".into());
         }
         if self.resilience_backoff_base_seconds < 0_f64 {
-            return Err(format!("resilience_backoff_base_seconds must be >= 0.0"));
+            return Err("resilience_backoff_base_seconds must be >= 0.0".into());
         }
         if self.resilience_backoff_base_seconds > 30_f64 {
-            return Err(format!("resilience_backoff_base_seconds must be <= 30.0"));
+            return Err("resilience_backoff_base_seconds must be <= 30.0".into());
         }
         if self.resilience_backoff_max_seconds < 0_f64 {
-            return Err(format!("resilience_backoff_max_seconds must be >= 0.0"));
+            return Err("resilience_backoff_max_seconds must be >= 0.0".into());
         }
         if self.resilience_backoff_max_seconds > 120_f64 {
-            return Err(format!("resilience_backoff_max_seconds must be <= 120.0"));
+            return Err("resilience_backoff_max_seconds must be <= 120.0".into());
         }
         if self.resilience_retry_budget_max_tokens <= 0_f64 {
-            return Err(format!("resilience_retry_budget_max_tokens must be > 0.0"));
+            return Err("resilience_retry_budget_max_tokens must be > 0.0".into());
         }
         if self.resilience_retry_budget_max_tokens > 100000_f64 {
-            return Err(format!("resilience_retry_budget_max_tokens must be <= 100000.0"));
+            return Err("resilience_retry_budget_max_tokens must be <= 100000.0".into());
         }
         if self.resilience_retry_budget_token_ratio < 0_f64 {
-            return Err(format!("resilience_retry_budget_token_ratio must be >= 0.0"));
+            return Err("resilience_retry_budget_token_ratio must be >= 0.0".into());
         }
         if self.resilience_retry_budget_token_ratio > 1_f64 {
-            return Err(format!("resilience_retry_budget_token_ratio must be <= 1.0"));
+            return Err("resilience_retry_budget_token_ratio must be <= 1.0".into());
         }
         if self.resilience_retry_budget_suppress_below_ratio < 0_f64 {
-            return Err(format!("resilience_retry_budget_suppress_below_ratio must be >= 0.0"));
+            return Err("resilience_retry_budget_suppress_below_ratio must be >= 0.0".into());
         }
         if self.resilience_retry_budget_suppress_below_ratio > 1_f64 {
-            return Err(format!("resilience_retry_budget_suppress_below_ratio must be <= 1.0"));
+            return Err("resilience_retry_budget_suppress_below_ratio must be <= 1.0".into());
         }
         if self.resilience_deadline_reserve_seconds < 0_f64 {
-            return Err(format!("resilience_deadline_reserve_seconds must be >= 0.0"));
+            return Err("resilience_deadline_reserve_seconds must be >= 0.0".into());
         }
         if self.resilience_deadline_reserve_seconds > 600_f64 {
-            return Err(format!("resilience_deadline_reserve_seconds must be <= 600.0"));
+            return Err("resilience_deadline_reserve_seconds must be <= 600.0".into());
         }
         if self.autonomous_task_poll_interval_seconds <= 0 {
-            return Err(format!("autonomous_task_poll_interval_seconds must be > 0"));
+            return Err("autonomous_task_poll_interval_seconds must be > 0".into());
         }
         if self.autonomous_task_timeout_seconds <= 0 {
-            return Err(format!("autonomous_task_timeout_seconds must be > 0"));
+            return Err("autonomous_task_timeout_seconds must be > 0".into());
         }
         if self.autonomous_gate_poll_interval_seconds <= 0 {
-            return Err(format!("autonomous_gate_poll_interval_seconds must be > 0"));
+            return Err("autonomous_gate_poll_interval_seconds must be > 0".into());
         }
         if self.autonomous_gate_timeout_seconds <= 0 {
-            return Err(format!("autonomous_gate_timeout_seconds must be > 0"));
+            return Err("autonomous_gate_timeout_seconds must be > 0".into());
         }
         if self.autonomous_approval_timeout_seconds <= 0 {
-            return Err(format!("autonomous_approval_timeout_seconds must be > 0"));
+            return Err("autonomous_approval_timeout_seconds must be > 0".into());
         }
         if self.autonomous_loop_max_iterations <= 0 {
-            return Err(format!("autonomous_loop_max_iterations must be > 0"));
+            return Err("autonomous_loop_max_iterations must be > 0".into());
         }
         if self.autonomous_http_timeout_seconds <= 0 {
-            return Err(format!("autonomous_http_timeout_seconds must be > 0"));
+            return Err("autonomous_http_timeout_seconds must be > 0".into());
         }
         if self.autonomous_notify_max_attempts <= 0 {
-            return Err(format!("autonomous_notify_max_attempts must be > 0"));
+            return Err("autonomous_notify_max_attempts must be > 0".into());
         }
         if self.autonomous_notify_backoff_base_seconds < 1 {
-            return Err(format!("autonomous_notify_backoff_base_seconds must be >= 1"));
+            return Err("autonomous_notify_backoff_base_seconds must be >= 1".into());
         }
         if self.autonomous_archive_after_days <= 0 {
-            return Err(format!("autonomous_archive_after_days must be > 0"));
+            return Err("autonomous_archive_after_days must be > 0".into());
         }
         if self.dynamic_tools_descriptor_cache_ttl_seconds < 0_f64 {
-            return Err(format!("dynamic_tools_descriptor_cache_ttl_seconds must be >= 0.0"));
+            return Err("dynamic_tools_descriptor_cache_ttl_seconds must be >= 0.0".into());
         }
         if self.dynamic_tools_circuit_breaker_failure_threshold < 1 {
-            return Err(format!("dynamic_tools_circuit_breaker_failure_threshold must be >= 1"));
+            return Err("dynamic_tools_circuit_breaker_failure_threshold must be >= 1".into());
         }
         if self.dynamic_tools_circuit_breaker_cooldown_seconds < 0_f64 {
-            return Err(format!("dynamic_tools_circuit_breaker_cooldown_seconds must be >= 0.0"));
+            return Err("dynamic_tools_circuit_breaker_cooldown_seconds must be >= 0.0".into());
         }
         if self.dynamic_tools_dispatch_concurrency_cap < 0 {
-            return Err(format!("dynamic_tools_dispatch_concurrency_cap must be >= 0"));
+            return Err("dynamic_tools_dispatch_concurrency_cap must be >= 0".into());
         }
         if self.dynamic_tools_mcp_sets_block_max_names < 0 {
-            return Err(format!("dynamic_tools_mcp_sets_block_max_names must be >= 0"));
+            return Err("dynamic_tools_mcp_sets_block_max_names must be >= 0".into());
         }
         if self.dynamic_tools_mcp_set_description_max_chars < 0 {
-            return Err(format!("dynamic_tools_mcp_set_description_max_chars must be >= 0"));
+            return Err("dynamic_tools_mcp_set_description_max_chars must be >= 0".into());
         }
         if self.dynamic_tools_federation_max_url_length < 16 {
-            return Err(format!("dynamic_tools_federation_max_url_length must be >= 16"));
+            return Err("dynamic_tools_federation_max_url_length must be >= 16".into());
         }
         if self.dynamic_tools_federation_connect_timeout_seconds < 0_f64 {
-            return Err(format!("dynamic_tools_federation_connect_timeout_seconds must be >= 0.0"));
+            return Err("dynamic_tools_federation_connect_timeout_seconds must be >= 0.0".into());
         }
         if self.dynamic_tools_federation_read_timeout_seconds < 0_f64 {
-            return Err(format!("dynamic_tools_federation_read_timeout_seconds must be >= 0.0"));
+            return Err("dynamic_tools_federation_read_timeout_seconds must be >= 0.0".into());
         }
         if self.dynamic_tools_federation_max_response_bytes < 0 {
-            return Err(format!("dynamic_tools_federation_max_response_bytes must be >= 0"));
+            return Err("dynamic_tools_federation_max_response_bytes must be >= 0".into());
         }
         if self.dynamic_tools_federation_max_tools_per_server < 0 {
-            return Err(format!("dynamic_tools_federation_max_tools_per_server must be >= 0"));
+            return Err("dynamic_tools_federation_max_tools_per_server must be >= 0".into());
         }
         if self.dynamic_tools_federation_max_schema_bytes < 0 {
-            return Err(format!("dynamic_tools_federation_max_schema_bytes must be >= 0"));
+            return Err("dynamic_tools_federation_max_schema_bytes must be >= 0".into());
         }
         if self.dynamic_tools_federation_per_server_rate_limit_per_minute < 0 {
-            return Err(format!("dynamic_tools_federation_per_server_rate_limit_per_minute must be >= 0"));
+            return Err("dynamic_tools_federation_per_server_rate_limit_per_minute must be >= 0".into());
         }
         if self.dynamic_tools_federation_per_account_rate_limit_per_minute < 0 {
-            return Err(format!("dynamic_tools_federation_per_account_rate_limit_per_minute must be >= 0"));
+            return Err("dynamic_tools_federation_per_account_rate_limit_per_minute must be >= 0".into());
         }
         if self.dynamic_tools_federation_dispatch_revalidate_window_seconds < 0_f64 {
-            return Err(format!("dynamic_tools_federation_dispatch_revalidate_window_seconds must be >= 0.0"));
+            return Err("dynamic_tools_federation_dispatch_revalidate_window_seconds must be >= 0.0".into());
         }
         if self.kb_max_raw_bytes_ceiling < 0 {
-            return Err(format!("kb_max_raw_bytes_ceiling must be >= 0"));
+            return Err("kb_max_raw_bytes_ceiling must be >= 0".into());
         }
         if self.kb_max_wiki_bytes_ceiling < 0 {
-            return Err(format!("kb_max_wiki_bytes_ceiling must be >= 0"));
+            return Err("kb_max_wiki_bytes_ceiling must be >= 0".into());
         }
         if self.kb_max_wiki_git_bytes_ceiling < 0 {
-            return Err(format!("kb_max_wiki_git_bytes_ceiling must be >= 0"));
+            return Err("kb_max_wiki_git_bytes_ceiling must be >= 0".into());
         }
         if self.kb_max_page_bytes < 0 {
-            return Err(format!("kb_max_page_bytes must be >= 0"));
+            return Err("kb_max_page_bytes must be >= 0".into());
         }
         if self.kb_max_page_lines < 0 {
-            return Err(format!("kb_max_page_lines must be >= 0"));
+            return Err("kb_max_page_lines must be >= 0".into());
         }
         if self.kb_commit_checkpoint_tool_calls < 0 {
-            return Err(format!("kb_commit_checkpoint_tool_calls must be >= 0"));
+            return Err("kb_commit_checkpoint_tool_calls must be >= 0".into());
         }
         if self.kb_commit_checkpoint_seconds < 0 {
-            return Err(format!("kb_commit_checkpoint_seconds must be >= 0"));
+            return Err("kb_commit_checkpoint_seconds must be >= 0".into());
         }
         if self.kb_lease_ttl_seconds < 0 {
-            return Err(format!("kb_lease_ttl_seconds must be >= 0"));
+            return Err("kb_lease_ttl_seconds must be >= 0".into());
         }
         if self.kb_index_excerpt_max_bytes < 0 {
-            return Err(format!("kb_index_excerpt_max_bytes must be >= 0"));
+            return Err("kb_index_excerpt_max_bytes must be >= 0".into());
         }
         if self.kb_wiki_list_max_entries < 0 {
-            return Err(format!("kb_wiki_list_max_entries must be >= 0"));
+            return Err("kb_wiki_list_max_entries must be >= 0".into());
         }
         if self.kb_schema_revisions_per_day_warn < 0 {
-            return Err(format!("kb_schema_revisions_per_day_warn must be >= 0"));
+            return Err("kb_schema_revisions_per_day_warn must be >= 0".into());
         }
         if self.kb_archive_max_bytes < 0 {
-            return Err(format!("kb_archive_max_bytes must be >= 0"));
+            return Err("kb_archive_max_bytes must be >= 0".into());
         }
         if self.kb_git_repack_threshold_bytes < 0 {
-            return Err(format!("kb_git_repack_threshold_bytes must be >= 0"));
+            return Err("kb_git_repack_threshold_bytes must be >= 0".into());
         }
         if self.kb_git_gc_interval_hours < 0 {
-            return Err(format!("kb_git_gc_interval_hours must be >= 0"));
+            return Err("kb_git_gc_interval_hours must be >= 0".into());
         }
         if self.kb_git_log_page_size < 0 {
-            return Err(format!("kb_git_log_page_size must be >= 0"));
+            return Err("kb_git_log_page_size must be >= 0".into());
         }
         if self.loop_guard_nudge_max < 0 {
-            return Err(format!("loop_guard_nudge_max must be >= 0"));
+            return Err("loop_guard_nudge_max must be >= 0".into());
         }
         if self.loop_guard_repeat_window_tokens <= 0 {
-            return Err(format!("loop_guard_repeat_window_tokens must be > 0"));
+            return Err("loop_guard_repeat_window_tokens must be > 0".into());
         }
         if self.loop_guard_repeat_min_chars <= 0 {
-            return Err(format!("loop_guard_repeat_min_chars must be > 0"));
+            return Err("loop_guard_repeat_min_chars must be > 0".into());
         }
         if self.loop_guard_identical_tool_limit <= 0 {
-            return Err(format!("loop_guard_identical_tool_limit must be > 0"));
+            return Err("loop_guard_identical_tool_limit must be > 0".into());
         }
         if (self.result_eviction_placeholder.chars().count() as i64) < 1 {
-            return Err(format!("result_eviction_placeholder min_length 1"));
+            return Err("result_eviction_placeholder min_length 1".into());
         }
         if self.result_eviction_read_max_lines < 0 {
-            return Err(format!("result_eviction_read_max_lines must be >= 0"));
+            return Err("result_eviction_read_max_lines must be >= 0".into());
         }
         if self.result_eviction_grep_max_lines < 0 {
-            return Err(format!("result_eviction_grep_max_lines must be >= 0"));
+            return Err("result_eviction_grep_max_lines must be >= 0".into());
         }
         if self.session_lane_lease_ttl_seconds <= 0 {
-            return Err(format!("session_lane_lease_ttl_seconds must be > 0"));
+            return Err("session_lane_lease_ttl_seconds must be > 0".into());
         }
         if (self.session_lane_default_name.chars().count() as i64) < 1 {
-            return Err(format!("session_lane_default_name min_length 1"));
+            return Err("session_lane_default_name min_length 1".into());
         }
         if !["one-at-a-time", "all"].contains(&self.steer_default_mode.as_str()) {
-            return Err(format!("steer_default_mode is not an allowed literal"));
+            return Err("steer_default_mode is not an allowed literal".into());
         }
         if !["one-at-a-time", "all"].contains(&self.follow_up_default_mode.as_str()) {
-            return Err(format!("follow_up_default_mode is not an allowed literal"));
+            return Err("follow_up_default_mode is not an allowed literal".into());
         }
         if self.max_queued_items <= 0 {
-            return Err(format!("max_queued_items must be > 0"));
+            return Err("max_queued_items must be > 0".into());
         }
         if self.max_queued_chars <= 0 {
-            return Err(format!("max_queued_chars must be > 0"));
+            return Err("max_queued_chars must be > 0".into());
         }
         if self.background_max_concurrent_per_session <= 0 {
-            return Err(format!("background_max_concurrent_per_session must be > 0"));
+            return Err("background_max_concurrent_per_session must be > 0".into());
         }
         if self.background_max_concurrent_per_tenant <= 0 {
-            return Err(format!("background_max_concurrent_per_tenant must be > 0"));
+            return Err("background_max_concurrent_per_tenant must be > 0".into());
         }
         if self.background_default_timeout_seconds <= 0 {
-            return Err(format!("background_default_timeout_seconds must be > 0"));
+            return Err("background_default_timeout_seconds must be > 0".into());
         }
         if self.background_max_timeout_seconds <= 0 {
-            return Err(format!("background_max_timeout_seconds must be > 0"));
+            return Err("background_max_timeout_seconds must be > 0".into());
         }
         if self.background_expected_timeout_multiplier <= 0 {
-            return Err(format!("background_expected_timeout_multiplier must be > 0"));
+            return Err("background_expected_timeout_multiplier must be > 0".into());
         }
         if self.background_expected_timeout_floor_seconds <= 0 {
-            return Err(format!("background_expected_timeout_floor_seconds must be > 0"));
+            return Err("background_expected_timeout_floor_seconds must be > 0".into());
         }
         if self.background_output_buffer_bytes <= 0 {
-            return Err(format!("background_output_buffer_bytes must be > 0"));
+            return Err("background_output_buffer_bytes must be > 0".into());
         }
         if self.background_wake_settle_ms < 0 {
-            return Err(format!("background_wake_settle_ms must be >= 0"));
+            return Err("background_wake_settle_ms must be >= 0".into());
         }
         if self.background_max_wakes_per_session <= 0 {
-            return Err(format!("background_max_wakes_per_session must be > 0"));
+            return Err("background_max_wakes_per_session must be > 0".into());
         }
         if self.background_list_poll_active_ms <= 0 {
-            return Err(format!("background_list_poll_active_ms must be > 0"));
+            return Err("background_list_poll_active_ms must be > 0".into());
         }
         if self.background_list_poll_idle_ms <= 0 {
-            return Err(format!("background_list_poll_idle_ms must be > 0"));
+            return Err("background_list_poll_idle_ms must be > 0".into());
         }
         if self.background_wait_max_seconds <= 0 {
-            return Err(format!("background_wait_max_seconds must be > 0"));
+            return Err("background_wait_max_seconds must be > 0".into());
         }
         if self.bash_foreground_timeout_seconds <= 0 {
-            return Err(format!("bash_foreground_timeout_seconds must be > 0"));
+            return Err("bash_foreground_timeout_seconds must be > 0".into());
         }
         if (self.execution_profile_plan_tools.chars().count() as i64) < 1 {
-            return Err(format!("execution_profile_plan_tools min_length 1"));
+            return Err("execution_profile_plan_tools min_length 1".into());
         }
         if (self.permission_widening_multiplexer_verbs.chars().count() as i64) < 1 {
-            return Err(format!("permission_widening_multiplexer_verbs min_length 1"));
+            return Err("permission_widening_multiplexer_verbs min_length 1".into());
         }
         if self.compaction_reserve_tokens <= 0 {
-            return Err(format!("compaction_reserve_tokens must be > 0"));
+            return Err("compaction_reserve_tokens must be > 0".into());
         }
         if self.compaction_keep_recent_tokens <= 0 {
-            return Err(format!("compaction_keep_recent_tokens must be > 0"));
+            return Err("compaction_keep_recent_tokens must be > 0".into());
         }
         if self.rules_max_body_bytes <= 0 {
-            return Err(format!("rules_max_body_bytes must be > 0"));
+            return Err("rules_max_body_bytes must be > 0".into());
         }
         if self.rules_max_active <= 0 {
-            return Err(format!("rules_max_active must be > 0"));
+            return Err("rules_max_active must be > 0".into());
         }
         if !["never", "allowlist", "always"].contains(&self.rules_workspace_trust.as_str()) {
-            return Err(format!("rules_workspace_trust is not an allowed literal"));
+            return Err("rules_workspace_trust is not an allowed literal".into());
         }
         if self.tool_result_content_max_chars <= 0 {
-            return Err(format!("tool_result_content_max_chars must be > 0"));
+            return Err("tool_result_content_max_chars must be > 0".into());
         }
         if (self.intent_never_replay_tools.chars().count() as i64) < 1 {
-            return Err(format!("intent_never_replay_tools min_length 1"));
+            return Err("intent_never_replay_tools min_length 1".into());
         }
         if self.session_tree_max_copy_messages <= 0 {
-            return Err(format!("session_tree_max_copy_messages must be > 0"));
+            return Err("session_tree_max_copy_messages must be > 0".into());
         }
         if self.lanes_max_per_session <= 0 {
-            return Err(format!("lanes_max_per_session must be > 0"));
+            return Err("lanes_max_per_session must be > 0".into());
         }
         if self.typed_hooks_timeout_ms <= 0 {
-            return Err(format!("typed_hooks_timeout_ms must be > 0"));
+            return Err("typed_hooks_timeout_ms must be > 0".into());
         }
         if self.cli_audit_default_lookback_days < 1 {
-            return Err(format!("cli_audit_default_lookback_days must be >= 1"));
+            return Err("cli_audit_default_lookback_days must be >= 1".into());
         }
         if self.cli_audit_default_lookback_days > 366 {
-            return Err(format!("cli_audit_default_lookback_days must be <= 366"));
+            return Err("cli_audit_default_lookback_days must be <= 366".into());
         }
         if self.cli_audit_max_lookback_days < 1 {
-            return Err(format!("cli_audit_max_lookback_days must be >= 1"));
+            return Err("cli_audit_max_lookback_days must be >= 1".into());
         }
         if self.cli_audit_max_lookback_days > 366 {
-            return Err(format!("cli_audit_max_lookback_days must be <= 366"));
+            return Err("cli_audit_max_lookback_days must be <= 366".into());
         }
         if self.cli_audit_default_page_size < 1 {
-            return Err(format!("cli_audit_default_page_size must be >= 1"));
+            return Err("cli_audit_default_page_size must be >= 1".into());
         }
         if self.cli_audit_default_page_size > 1000 {
-            return Err(format!("cli_audit_default_page_size must be <= 1000"));
+            return Err("cli_audit_default_page_size must be <= 1000".into());
         }
         if self.cli_audit_max_page_size < 1 {
-            return Err(format!("cli_audit_max_page_size must be >= 1"));
+            return Err("cli_audit_max_page_size must be >= 1".into());
         }
         if self.cli_audit_max_page_size > 1000 {
-            return Err(format!("cli_audit_max_page_size must be <= 1000"));
+            return Err("cli_audit_max_page_size must be <= 1000".into());
         }
         if self.cli_audit_detail_event_limit < 1 {
-            return Err(format!("cli_audit_detail_event_limit must be >= 1"));
+            return Err("cli_audit_detail_event_limit must be >= 1".into());
         }
         if self.cli_audit_detail_event_limit > 1000 {
-            return Err(format!("cli_audit_detail_event_limit must be <= 1000"));
+            return Err("cli_audit_detail_event_limit must be <= 1000".into());
         }
         if self.cli_audit_export_max_rows < 1 {
-            return Err(format!("cli_audit_export_max_rows must be >= 1"));
+            return Err("cli_audit_export_max_rows must be >= 1".into());
         }
         if self.cli_audit_export_max_rows > 100000 {
-            return Err(format!("cli_audit_export_max_rows must be <= 100000"));
+            return Err("cli_audit_export_max_rows must be <= 100000".into());
         }
         if self.cli_audit_export_result_ttl_seconds < 60 {
-            return Err(format!("cli_audit_export_result_ttl_seconds must be >= 60"));
+            return Err("cli_audit_export_result_ttl_seconds must be >= 60".into());
         }
         if self.cli_audit_export_result_ttl_seconds > 604800 {
-            return Err(format!("cli_audit_export_result_ttl_seconds must be <= 604800"));
+            return Err("cli_audit_export_result_ttl_seconds must be <= 604800".into());
         }
         if self.cli_audit_export_max_bytes < 1024 {
-            return Err(format!("cli_audit_export_max_bytes must be >= 1024"));
+            return Err("cli_audit_export_max_bytes must be >= 1024".into());
         }
         if self.cli_audit_export_max_bytes > 104857600 {
-            return Err(format!("cli_audit_export_max_bytes must be <= 104857600"));
+            return Err("cli_audit_export_max_bytes must be <= 104857600".into());
         }
         if self.cli_audit_export_generation_timeout_seconds < 1 {
-            return Err(format!("cli_audit_export_generation_timeout_seconds must be >= 1"));
+            return Err("cli_audit_export_generation_timeout_seconds must be >= 1".into());
         }
         if self.cli_audit_export_generation_timeout_seconds > 3600 {
-            return Err(format!("cli_audit_export_generation_timeout_seconds must be <= 3600"));
+            return Err("cli_audit_export_generation_timeout_seconds must be <= 3600".into());
         }
         if self.cli_audit_export_max_attempts < 1 {
-            return Err(format!("cli_audit_export_max_attempts must be >= 1"));
+            return Err("cli_audit_export_max_attempts must be >= 1".into());
         }
         if self.cli_audit_export_max_attempts > 10 {
-            return Err(format!("cli_audit_export_max_attempts must be <= 10"));
+            return Err("cli_audit_export_max_attempts must be <= 10".into());
         }
         if self.cli_audit_export_retry_base_seconds < 1 {
-            return Err(format!("cli_audit_export_retry_base_seconds must be >= 1"));
+            return Err("cli_audit_export_retry_base_seconds must be >= 1".into());
         }
         if self.cli_audit_export_retry_base_seconds > 300 {
-            return Err(format!("cli_audit_export_retry_base_seconds must be <= 300"));
+            return Err("cli_audit_export_retry_base_seconds must be <= 300".into());
         }
         if self.cli_audit_export_retry_max_seconds < 1 {
-            return Err(format!("cli_audit_export_retry_max_seconds must be >= 1"));
+            return Err("cli_audit_export_retry_max_seconds must be >= 1".into());
         }
         if self.cli_audit_export_retry_max_seconds > 3600 {
-            return Err(format!("cli_audit_export_retry_max_seconds must be <= 3600"));
+            return Err("cli_audit_export_retry_max_seconds must be <= 3600".into());
         }
         if self.cli_audit_retention_delete_limit < 1 {
-            return Err(format!("cli_audit_retention_delete_limit must be >= 1"));
+            return Err("cli_audit_retention_delete_limit must be >= 1".into());
         }
         if self.cli_audit_retention_delete_limit > 100000 {
-            return Err(format!("cli_audit_retention_delete_limit must be <= 100000"));
+            return Err("cli_audit_retention_delete_limit must be <= 100000".into());
         }
         if self.client_exec_max_receipt_duration_ms < 1000 {
-            return Err(format!("client_exec_max_receipt_duration_ms must be >= 1000"));
+            return Err("client_exec_max_receipt_duration_ms must be >= 1000".into());
         }
         if self.client_exec_max_receipt_duration_ms > 604800000 {
-            return Err(format!("client_exec_max_receipt_duration_ms must be <= 604800000"));
+            return Err("client_exec_max_receipt_duration_ms must be <= 604800000".into());
         }
 
         if self.resume_stream_heartbeat_ms * 3 > self.resume_stream_reclaim_idle_ms {

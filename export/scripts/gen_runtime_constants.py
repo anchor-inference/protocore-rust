@@ -106,27 +106,27 @@ def rust_checks(field: dict) -> list[str]:
         lit = rust_num(ann, cons["gt"])
         out.append(
             f"        if self.{name} <= {lit} {{\n"
-            f'            return Err(format!("{name} must be > {cons["gt"]}"));\n'
+            f'            return Err("{name} must be > {cons["gt"]}".into());\n'
             f"        }}"
         )
     if "ge" in cons:
         lit = rust_num(ann, cons["ge"])
         out.append(
             f"        if self.{name} < {lit} {{\n"
-            f'            return Err(format!("{name} must be >= {cons["ge"]}"));\n'
+            f'            return Err("{name} must be >= {cons["ge"]}".into());\n'
             f"        }}"
         )
     if "le" in cons:
         lit = rust_num(ann, cons["le"])
         out.append(
             f"        if self.{name} > {lit} {{\n"
-            f'            return Err(format!("{name} must be <= {cons["le"]}"));\n'
+            f'            return Err("{name} must be <= {cons["le"]}".into());\n'
             f"        }}"
         )
     if "min_length" in cons:
         out.append(
             f'        if (self.{name}.chars().count() as i64) < {cons["min_length"]} {{\n'
-            f'            return Err(format!("{name} min_length {cons["min_length"]}"));\n'
+            f'            return Err("{name} min_length {cons["min_length"]}".into());\n'
             f"        }}"
         )
     if field["annotation"].startswith("Literal["):
@@ -135,7 +135,7 @@ def rust_checks(field: dict) -> list[str]:
         rust_list = ", ".join(json.dumps(a, ensure_ascii=False) for a in allowed)
         out.append(
             f"        if ![{rust_list}].contains(&self.{name}.as_str()) {{\n"
-            f'            return Err(format!("{name} is not an allowed literal"));\n'
+            f'            return Err("{name} is not an allowed literal".into());\n'
             f"        }}"
         )
     return out

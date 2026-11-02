@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import html
 import sys
+import unicodedata
 from html.entities import html5
 from pathlib import Path
 
@@ -27,6 +28,13 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 DEST = REPO_ROOT / "crates/protocore/src/runtime/terminal_payload_normalize.rs"
 BEGIN = "// ---- generated: character-reference tables ----"
 END = "// ---- end generated ----"
+
+
+# Characters a reader cannot see in a literal: controls, format characters
+# (zero-width space, word joiner, soft hyphen, ...), separators other than the
+# plain space, combining marks standing alone, and unassigned or private code
+# points. Each is written as a `\u{...}` escape so the table says what it holds.
+_ESCAPED_CATEGORIES = {"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp", "Zs", "Mn", "Me"}
 
 
 def rust_str(text: str) -> str:
@@ -42,7 +50,7 @@ def rust_str(text: str) -> str:
             out.append("\\n")
         elif ch == "\t":
             out.append("\\t")
-        elif ord(ch) < 0x20 or ord(ch) == 0x7F:
+        elif ch != " " and unicodedata.category(ch) in _ESCAPED_CATEGORIES:
             out.append(f"\\u{{{ord(ch):x}}}")
         else:
             out.append(ch)
