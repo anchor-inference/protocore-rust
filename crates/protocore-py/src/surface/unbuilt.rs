@@ -9,9 +9,11 @@
 //! type union and used as a base class, so every facade module imports and
 //! every test module that names it is collected. Anything that would use the
 //! name — calling it, reading an attribute, `isinstance` against it,
-//! iterating it, asking for its truth value, comparing it with or computing
-//! with a plain value, constructing a subclass of it —
-//! raises `protocore._rs.UnbuiltError` naming it. The error subclasses
+//! iterating it, asking for its truth value, reading an item out of it,
+//! comparing it with or computing with a plain value, constructing a
+//! subclass of it — raises `protocore._rs.UnbuiltError` naming it. A use
+//! that cannot raise without breaking `typing` (hashing it, reading an
+//! absent dunder) is counted in `unbuilt_hits()` instead. The error subclasses
 //! `NotImplementedError`, so a gate can tell "not built yet" from "built and
 //! wrong" by the exception type alone.
 
@@ -241,7 +243,12 @@ impl Unbuilt {
         Err(unbuilt(&self.qualname))
     }
 
+    /// Hashed by identity, and counted as a use: a lookup of the stand-in in
+    /// a set or as a key answers by its hash without raising, and a test that
+    /// went on after one has read the stand-in. `typing` hashes the members of
+    /// a union it builds, so the count errs towards "used".
     fn __hash__(slf: &Bound<'_, Self>) -> isize {
+        HITS.fetch_add(1, Ordering::Relaxed);
         slf.as_ptr() as isize
     }
 
@@ -249,9 +256,16 @@ impl Unbuilt {
         Err(unbuilt(&self.qualname))
     }
 
-    /// `Name[...]` in an annotation or a base list stays the stand-in.
-    fn __getitem__(slf: Py<Self>, _item: &Bound<'_, PyAny>) -> Py<Self> {
-        slf
+    /// `Name[T]` with a type argument - a class, a type variable, a typing
+    /// form, `None`, `...`, another stand-in, or a tuple of those - is an
+    /// annotation or a generic base and stays the stand-in. Any other key
+    /// (`TABLE["name"]`, `ITEMS[0]`) reads a value out of the stand-in and
+    /// is a use of it.
+    fn __getitem__(slf: Py<Self>, item: &Bound<'_, PyAny>) -> PyResult<Py<Self>> {
+        if is_type_argument(item)? {
+            return Ok(slf);
+        }
+        Err(unbuilt(&slf.get().qualname))
     }
 
     fn __or__(slf: &Bound<'_, Self>, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
@@ -292,6 +306,38 @@ impl Unbuilt {
         };
         PyTuple::new(py, [base])
     }
+}
+
+/// Whether a subscript key is what a generic annotation takes: a class, a
+/// type variable or other object of `typing`/`types`, `None`, `...`, a
+/// stand-in, or a tuple or list of those (`Callable[[A], B]`).
+fn is_type_argument(item: &Bound<'_, PyAny>) -> PyResult<bool> {
+    if item.is_none()
+        || item.is(item.py().Ellipsis())
+        || item.is_instance_of::<PyType>()
+        || item.is_instance_of::<Unbuilt>()
+    {
+        return Ok(true);
+    }
+    if let Ok(members) = item.cast::<PyTuple>() {
+        for member in members.iter() {
+            if !is_type_argument(&member)? {
+                return Ok(false);
+            }
+        }
+        return Ok(true);
+    }
+    if let Ok(members) = item.cast::<PyList>() {
+        for member in members.iter() {
+            if !is_type_argument(&member)? {
+                return Ok(false);
+            }
+        }
+        return Ok(true);
+    }
+    let module = item.get_type().getattr("__module__")?;
+    let module = module.extract::<&str>().unwrap_or("");
+    Ok(matches!(module, "typing" | "types" | "typing_extensions"))
 }
 
 fn is_plain_value(value: &Bound<'_, PyAny>) -> bool {

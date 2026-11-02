@@ -23,7 +23,9 @@ from this tree and nothing else of protocore.
    run there too.
 3. **Wheel run.** The same suite, with ``_gate_plugin.py`` recording one
    outcome per node: passed, failed, error, skipped, or ``stub`` when the
-   exception's chain holds ``protocore._rs.UnbuiltError``. A file or directory
+   exception's chain holds ``protocore._rs.UnbuiltError`` or when the node
+   passed but used a stand-in on the way (the extension's ``unbuilt_hits``
+   moved: a swallowed ``UnbuiltError``, a hash lookup). A file or directory
    that fails to collect stands for every reference node under it, as ``stub``
    when its error is an ``UnbuiltError`` and as an error otherwise.
 4. **Comparison.** The wheel's node ids against the reference's, as sets:
@@ -162,6 +164,7 @@ def _pytest(py: Path, env: dict[str, str], root: Path, mode: str, tests: list[st
             where = conftest.parent.relative_to(root).as_posix()
             unbuilt = "protocore._rs.UnbuiltError" in proc.stdout
             return {"mode": mode, "status": status, "collected": [], "outcomes": {}, "touched_stub": [],
+                    "passed_touching_stub": [],
                     "problems": [], "unbuilt_hits": 0,
                     "collection_errors": {where: {"unbuilt": unbuilt, "error": f"conftest {conftest.name} does not import"}}}
         raise SystemExit(f"pytest exited {status} on the {mode} without a summary")
@@ -179,7 +182,7 @@ def _pytest_all(py: Path, env: dict[str, str], root: Path, mode: str, tests: lis
         if merged is None:
             merged = data
         else:
-            for key in ("collected", "touched_stub", "problems"):
+            for key in ("collected", "touched_stub", "passed_touching_stub", "problems"):
                 merged[key] = merged[key] + data[key]
             for key in ("outcomes", "collection_errors"):
                 merged[key] = {**merged[key], **data[key]}
@@ -416,6 +419,7 @@ def main() -> int:
     regressions = [n for n, o in reference["outcomes"].items() if o == "passed" and result.get(n) != "passed"]
     skipped_not_ref = [n for n, o in result.items() if o == "skipped" and reference["outcomes"].get(n) != "skipped"]
     touched = set(wheel["touched_stub"])
+    passed_touching = set(wheel["passed_touching_stub"])
 
     areas_of_module, kinds = _source_map()
     stubs_by_area: Counter = Counter(areas_of_module.get(_module_of(q, areas_of_module), "?") for q in facts["stubs"])
@@ -428,6 +432,8 @@ def main() -> int:
         per_area[area][outcome] += 1
         if outcome in ("failed", "error") and nodeid in touched:
             per_area[area]["touched"] += 1
+        if outcome == "stub" and nodeid in passed_touching:
+            per_area[area]["passed_touching"] += 1
 
     honest_problems = []
     if facts["problems"]:
@@ -456,13 +462,18 @@ def main() -> int:
     for nodeid in extra[:50]:
         log(f"extra: {nodeid}")
     report = {"reference": reference["outcomes"], "wheel": result, "extra": extra, "touched_stub": sorted(touched),
+              "passed_touching_stub": sorted(passed_touching),
               "collection_errors": collection_errors, "stubs": facts["stubs"]}
     (GATE_DIR / "comparison.json").write_text(json.dumps(report, indent=0), encoding="utf-8")
 
     def row(name: str, c: Counter) -> str:
         cells = " ".join(f"{k}={c[k]}" for k in UNIT_OUTCOMES)
-        touched_note = f" (failed/errors touching a stand-in: {c['touched']})" if c["touched"] else ""
-        return f"  {name:<17} nodes={c['nodes']:<5} {cells}{touched_note}"
+        notes = []
+        if c["passed_touching"]:
+            notes.append(f"passes that used a stand-in, counted as stub: {c['passed_touching']}")
+        if c["touched"]:
+            notes.append(f"failed/errors touching a stand-in: {c['touched']}")
+        return f"  {name:<17} nodes={c['nodes']:<5} {cells}" + (f" ({'; '.join(notes)})" if notes else "")
 
     log("")
     log("== upstream gate ==")

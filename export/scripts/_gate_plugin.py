@@ -17,12 +17,17 @@ end of the session it checks that ``protocore`` is the wheel's and that no
 ``protocore.*`` module was loaded from the pinned tree.
 
 Every collected node gets one outcome: ``passed``, ``failed``, ``error``,
-``skipped``, ``xfailed``, ``xpassed``, or ``stub`` - an exception whose chain
+``skipped``, ``xfailed``, ``xpassed``, or ``stub``: an exception whose chain
 of causes holds ``protocore._rs.UnbuiltError``, raised in setup, call or
-teardown. A failed node during which a stand-in was used (the extension's
-``unbuilt_hits`` counter moved) without that exception reaching pytest is
-marked in ``touched_stub``. A file or directory that fails to collect is
-recorded with whether its error is an ``UnbuiltError``.
+teardown, or a pass during which a stand-in was used. The extension counts
+every use of a stand-in (``unbuilt_hits``), including the ones that do not
+raise - a hash lookup, a dunder read - and the ones whose ``UnbuiltError`` a
+``pytest.raises(Exception)`` or an ``except Exception`` swallowed. A node
+whose count moved between the start of its setup and the end of its teardown
+did not pass on built code: a pass becomes ``stub`` and is listed in
+``passed_touching_stub``, a failure or error is listed in ``touched_stub``.
+A file or directory that fails to collect is recorded with whether its error
+is an ``UnbuiltError``.
 """
 from __future__ import annotations
 
@@ -53,6 +58,7 @@ else:
 
 _OUTCOMES: dict[str, str] = {}
 _TOUCHED: set[str] = set()
+_PASSED_TOUCHING: set[str] = set()
 _COLLECT_ERRORS: dict[str, dict] = {}
 _HITS_BEFORE: dict[str, int] = {}
 _PROBLEMS: list[str] = []
@@ -95,9 +101,11 @@ def pytest_sessionstart(session: pytest.Session) -> None:
     _check_loaded("session start")
 
 
-def pytest_runtest_setup(item: pytest.Item) -> None:
+def pytest_runtest_logstart(nodeid: str, location) -> None:
+    # Before the node's fixtures are set up: a stand-in used by a fixture is
+    # used by the node.
     if _rs is not None:
-        _HITS_BEFORE[item.nodeid] = _rs.unbuilt_hits()
+        _HITS_BEFORE[nodeid] = _rs.unbuilt_hits()
 
 
 def pytest_exception_interact(node, call, report) -> None:
@@ -138,8 +146,11 @@ def pytest_runtest_makereport(item: pytest.Item, call):
             _OUTCOMES[nodeid] = "error"
     elif report.when == "teardown" and report.failed and _OUTCOMES.get(nodeid) in (None, "passed"):
         _OUTCOMES[nodeid] = "error"
-    if report.when == "teardown" and _rs is not None and _OUTCOMES.get(nodeid) in ("failed", "error"):
-        if _rs.unbuilt_hits() != _HITS_BEFORE.get(nodeid, 0):
+    if report.when == "teardown" and _rs is not None and _rs.unbuilt_hits() != _HITS_BEFORE.get(nodeid, 0):
+        if _OUTCOMES.get(nodeid) == "passed":
+            _OUTCOMES[nodeid] = "stub"
+            _PASSED_TOUCHING.add(nodeid)
+        elif _OUTCOMES.get(nodeid) in ("failed", "error"):
             _TOUCHED.add(nodeid)
 
 
@@ -161,6 +172,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         "collected": _COLLECTED,
         "outcomes": _OUTCOMES,
         "touched_stub": sorted(_TOUCHED),
+        "passed_touching_stub": sorted(_PASSED_TOUCHING),
         "collection_errors": _COLLECT_ERRORS,
         "problems": _PROBLEMS,
         "unbuilt_hits": _rs.unbuilt_hits() if _rs is not None else 0,

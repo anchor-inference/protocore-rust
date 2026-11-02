@@ -45,6 +45,9 @@ def test_prints_its_name(stub: _Unbuilt) -> None:
         lambda s: int(s),
         lambda s: float(s),
         lambda s: [0][s],
+        lambda s: s["key"],
+        lambda s: s[0],
+        lambda s: s[int, "key"],
         lambda s: s == 3,
         lambda s: s == "text",
         lambda s: s != [],
@@ -85,10 +88,22 @@ def test_identity_comparisons_and_hash(stub: _Unbuilt) -> None:
     assert len({stub, stub, other}) == 2
 
 
+def test_hash_counts_as_a_use(stub: _Unbuilt) -> None:
+    before = _rs.unbuilt_hits()
+    assert stub not in frozenset({"a", "b"})
+    assert {stub: 1}.get(stub) == 1
+    assert _rs.unbuilt_hits() >= before + 3
+
 def test_goes_into_a_union_and_a_subscript(stub: _Unbuilt) -> None:
     assert (stub | None) == Union[stub, None]
     assert (None | stub) == Union[None, stub]
     assert stub[int] is stub
+    assert stub[int, str] is stub
+    assert stub[None] is stub
+    assert stub[[int], str] is stub
+    assert stub[Union[int, str]] is stub
+    assert stub[stub] is stub
+    assert stub[...] is stub
 
 
 def test_text_counts_as_a_use(stub: _Unbuilt) -> None:
