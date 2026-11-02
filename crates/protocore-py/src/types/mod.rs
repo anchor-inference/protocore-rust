@@ -11,7 +11,9 @@ pub mod model_catalog;
 pub mod model_meta;
 pub mod pydantic;
 pub mod runtime_constants;
+pub mod tool_roles;
 
-pub(crate) fn register(_m: &Bound<'_, PyModule>) -> PyResult<()> {
+pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    tool_roles::register(m)?;
     Ok(())
 }

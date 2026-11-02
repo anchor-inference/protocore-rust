@@ -415,9 +415,11 @@ def main() -> int:
     facts = _check_wheel(wheel_py, wheel_env, wheel_file, site)
     for problem in facts["problems"]:
         log(f"wheel check: {problem}")
+    # The binding's tests compare some native objects with the pin's own
+    # modules, loaded from the pinned checkout.
     binding = subprocess.run([str(wheel_py), "-P", "-m", "pytest", "-q", "-p", "no:cacheprovider", "--no-cov",
-                              str(BINDING_TESTS)], capture_output=True, text=True, env=wheel_env,
-                             cwd=str(GATE_DIR))
+                              str(BINDING_TESTS)], capture_output=True, text=True,
+                             env={**wheel_env, "PROTOCORE_PINNED_TREE": str(root)}, cwd=str(GATE_DIR))
     binding_line = (binding.stdout.strip().splitlines() or ["(no output)"])[-1]
     log(f"binding tests: exit {binding.returncode}: {binding_line}")
     build_seconds = round(time.monotonic() - t0, 1)

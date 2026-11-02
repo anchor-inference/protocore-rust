@@ -1,0 +1,11 @@
+# Names of the pin that the extension builds, for the types area (the
+# binding's Python objects of the contracts). The facade generator
+# (export/scripts/gen_facade.py) imports each of them from protocore._rs
+# instead of binding a stand-in.
+
+area = "types"
+names = [
+    "protocore.contracts.tool_roles.EMPTY_TOOL_ROLE_MAP",
+    "protocore.contracts.tool_roles.ToolRoleMap",
+    "protocore.contracts.tool_roles.narrow_tool_capabilities",
+]
