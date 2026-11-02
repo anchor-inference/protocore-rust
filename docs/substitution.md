@@ -492,10 +492,12 @@ The wheel is a drop-in when:
 All four hold at the `c326b1a` pin:
 
 1. `export/scripts/run_upstream_tests.py tests` — 2,960 passed, 16
-   deselected, nothing failed and nothing errored.
+   deselected by exact location, nothing failed, nothing errored, no test
+   file or test the wheel cannot load.
 2. `export/source_shape_exceptions.toml` names all sixteen, and
-   `export/scripts/check_source_shape.py` answers four of them while the
-   fifth is a crate test. The substitutes fail when the property does:
+   `export/scripts/check_source_shape.py` answers four of the files while
+   the fifth is a crate test; the one test with no substitute here says
+   why. The substitutes fail when the property does:
    hiding one classified attribute makes the inventory report it by name.
 3. The example is extracted from the reference README and run unmodified;
    its output is byte-identical to the reference's.

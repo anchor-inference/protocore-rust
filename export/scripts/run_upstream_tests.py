@@ -2,21 +2,49 @@
 # This Source Code Form is subject to the terms of the Mozilla Public
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
-"""Build the native wheel and run upstream tests without upstream on sys.path."""
+"""Build the native wheel and run the upstream tests at the pin against it.
+
+The tests are read from an export of the pinned upstream commit (see
+``_upstream.py``), never from the checkout's working tree, and run in an
+isolated venv that has the wheel and not the upstream package on ``sys.path``.
+
+What is left out is left out by exact location: a file plus a test's qualified
+name, matched by ``_gate_plugin.py`` — not by a ``-k`` substring that also
+drops every test whose name contains the excluded one. Three kinds of test
+cannot say anything about this wheel and are counted rather than run:
+
+* the source-shape tests named in ``export/source_shape_exceptions.toml``;
+* tests this wheel cannot load — a test file that fails to import, a test that
+  imports a module the wheel does not export, a test that needs a fixture from
+  a conftest the wheel cannot import.
+
+The first kind is expected and does not fail the gate. The second is a gap in
+the export: every one is listed, counted, and fails the gate unless
+``--allow-missing`` says the gap is known. A named exception that matches no
+test also fails the gate, because it no longer names what it claims to.
+
+The run ends with a compact block: the pin, then passed / failed / errors /
+deselected / skipped, and the missing tests and unimportable files.
+"""
 from __future__ import annotations
 
 import argparse
 import ast
+import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _upstream import pinned_tree  # noqa: E402
+SCRIPTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPTS))
+from _upstream import pin, pinned_tree, tree_commit, upstream_checkout  # noqa: E402
+
 UPSTREAM_ROOT = pinned_tree()
 EXCEPTIONS = REPO_ROOT / "export" / "source_shape_exceptions.toml"
+GATE_DIR = REPO_ROOT / "target" / "upstream-gate"
 
 
 def _refuse_upstream_on_path(env: dict[str, str]) -> None:
@@ -195,21 +223,22 @@ def _tests_wanting(tests: list[str], fixtures: set[str]) -> list[tuple[str, str]
     return wanting
 
 
-def _named_source_shape_exceptions() -> list[tuple[str, str, str]]:
+def _named_source_shape_exceptions() -> list[tuple[str, str | None, str]]:
     """The upstream tests named in the exceptions file, with their substitutes.
 
     A test that reads the OTHER checkout's source proves nothing about what is
     installed here — it either passes by reading that tree or fails because a
     native class has no source. Each is named there, left out here, and
     answered by a substitute that asserts the same property about the exported
-    surface. Nothing is left out that is not named.
+    surface. Nothing is left out that is not named. An entry without ``tests``
+    names the whole file (``None``).
     """
     import tomllib
 
     if not EXCEPTIONS.exists():
         return []
     declared = tomllib.loads(EXCEPTIONS.read_text(encoding="utf-8"))
-    out: list[tuple[str, str, str]] = []
+    out: list[tuple[str, str | None, str]] = []
     for entry in declared.get("exceptions", []):
         upstream_test = entry.get("upstream_test", "")
         substitute = entry.get("native_substitute", "")
@@ -218,65 +247,118 @@ def _named_source_shape_exceptions() -> list[tuple[str, str, str]]:
             for name in named:
                 out.append((upstream_test, name, substitute))
         else:
-            for name in _test_names(UPSTREAM_ROOT / upstream_test):
-                out.append((upstream_test, name, substitute))
+            out.append((upstream_test, None, substitute))
     return out
 
 
-def _test_names(path: Path) -> list[str]:
-    """Every test function one upstream file declares."""
-    if not path.exists():
-        return []
-    try:
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-    except (SyntaxError, UnicodeDecodeError):
-        return []
-    return [
-        node.name
-        for node in ast.walk(tree)
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
-        and node.name.startswith("test_")
-    ]
+def _venv_env(venv: Path) -> dict[str, str]:
+    """The environment a tool of the gate venv expects: maturin needs VIRTUAL_ENV."""
+    env = os.environ.copy()
+    env["VIRTUAL_ENV"] = str(venv)
+    env["PATH"] = os.pathsep.join([str(venv / "bin"), env.get("PATH", "")])
+    env.pop("PYTHONHOME", None)
+    env.pop("CONDA_PREFIX", None)
+    return env
+
+
+def _ensure_venv(venv: Path) -> Path:
+    py = venv / "bin" / "python"
+    if py.exists():
+        return py
+    uv = shutil.which("uv")
+    packages = ["maturin", "pytest", "pytest-asyncio", "pydantic"]
+    if uv:
+        subprocess.check_call([uv, "venv", "--python", "3.12", str(venv)])
+        subprocess.check_call([uv, "pip", "install", "--python", str(py), *packages])
+    else:
+        subprocess.check_call([sys.executable, "-m", "venv", str(venv)])
+        subprocess.check_call([str(py), "-m", "pip", "install", "-U", "pip", *packages])
+    return py
+
+
+def _resolve_tests(items: list[str]) -> list[str]:
+    """Test paths inside the pinned tree.
+
+    A relative path is relative to the upstream root (``tests``,
+    ``tests/unit``). A path into the upstream checkout is mapped onto the same
+    path of the pinned export, so the run cannot pick up the checkout's
+    working tree by accident.
+    """
+    checkout = upstream_checkout()
+    pinned = UPSTREAM_ROOT.resolve()
+    tests: list[str] = []
+    for item in items:
+        given = Path(item)
+        as_given = given if given.is_absolute() else Path.cwd() / given
+        as_given = as_given.resolve()
+        if as_given.is_relative_to(pinned):
+            path = as_given
+        elif as_given.is_relative_to(checkout) and as_given.exists():
+            path = pinned / as_given.relative_to(checkout)
+        elif not given.is_absolute():
+            path = (pinned / given).resolve()
+        else:
+            raise SystemExit(f"{item} is not inside the upstream tree {pinned}")
+        if not path.exists():
+            raise SystemExit(f"no {path.relative_to(pinned)} at the pin")
+        rel = path.relative_to(pinned)
+        if rel.parts and rel.parts[0] == "protocore":
+            raise SystemExit(f"refusing upstream package path {path}")
+        tests.append(str(path))
+    return tests
+
+
+def _check_wheel_is_imported(py: Path, env: dict[str, str]) -> None:
+    """``import protocore`` in the gate venv must load this tree's package."""
+    out = subprocess.run(
+        [str(py), "-c", "import protocore, protocore._native; print(protocore.__file__)"],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=str(REPO_ROOT),
+    )
+    if out.returncode != 0:
+        raise SystemExit(f"the gate venv cannot import the wheel:\n{out.stderr}")
+    loaded = Path(out.stdout.strip()).resolve()
+    if not loaded.is_relative_to((REPO_ROOT / "python").resolve()):
+        raise SystemExit(f"the gate venv imports protocore from {loaded}, not from this tree")
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("tests", nargs="+", help="upstream test files or dirs")
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument(
+        "tests", nargs="*", default=["tests"],
+        help="upstream test files or dirs, relative to the upstream root (default: tests)",
+    )
     parser.add_argument("--venv", type=Path, default=REPO_ROOT / ".venv-isolated")
     parser.add_argument("--skip-build", action="store_true")
+    parser.add_argument(
+        "--allow-missing", action="store_true",
+        help="report tests the wheel cannot load without failing the gate",
+    )
     args = parser.parse_args()
 
-    venv = args.venv
-    py = venv / "bin" / "python"
-    if not py.exists():
-        subprocess.check_call([sys.executable, "-m", "venv", str(venv)])
-        subprocess.check_call(
-            [str(py), "-m", "pip", "install", "-U", "pip", "maturin", "pytest", "pytest-asyncio", "pydantic"]
-        )
+    venv = args.venv.resolve()
+    py = _ensure_venv(venv)
+    venv_env = _venv_env(venv)
     if not args.skip_build:
         subprocess.check_call(
             [str(py), "-m", "maturin", "develop", "--release"],
             cwd=REPO_ROOT,
+            env=venv_env,
         )
 
-    env = os.environ.copy()
+    env = dict(venv_env)
     env.pop("PYTHONPATH", None)
     _refuse_upstream_on_path(env)
-
-    tests: list[str] = []
-    for item in args.tests:
-        path = Path(item)
-        if not path.is_absolute():
-            path = (UPSTREAM_ROOT / item).resolve()
-        tests.append(str(path))
-        if "protocore" in path.parts and path.parts[path.parts.index("protocore") : path.parts.index("protocore") + 1] == ("protocore",) and "tests" not in path.parts:
-            raise SystemExit(f"refusing upstream package path {path}")
+    _check_wheel_is_imported(py, env)
+    sha = tree_commit(UPSTREAM_ROOT)
+    tests = _resolve_tests(args.tests)
 
     # An upstream conftest may import runtime the wheel has not exported yet.
     # pytest cannot skip one conftest, so the choice is to fail the whole run
-    # or to run without any of them. Running without them is the useful
-    # answer while the export is partial, but it costs every conftest fixture,
-    # so it is announced rather than done quietly.
+    # or to run without any of them. Running without them costs every conftest
+    # fixture, so the tests that need one are counted as missing.
     blocked = _unimportable(py, _conftests_for(tests), env)
     lost_fixtures: set[str] = set()
     for line in blocked:
@@ -290,67 +372,109 @@ def main() -> int:
             flush=True,
         )
 
-    # A test that asks for one of those fixtures has no source for it and errors
-    # on setup, which says nothing about the code under test. Name each one and
-    # leave it out, so the run reports on what it can actually exercise.
-    deselected = _tests_wanting(tests, lost_fixtures)
-    for path, name in deselected:
-        print(
-            f"deselected (needs a fixture from the unimportable conftest): "
-            f"{path}::{name}",
-            flush=True,
-        )
-
-    # A test that imports an untranslated module inside its own body fails on
-    # that import and says nothing about the code under test either. Name it
-    # and leave it out too.
+    deselect: list[dict[str, str | None]] = []
+    missing: list[str] = []
+    for path, name in _tests_wanting(tests, lost_fixtures):
+        reason = "needs a fixture from the unimportable conftest"
+        print(f"missing ({reason}): {path}::{name}", flush=True)
+        deselect.append({"path": path, "name": name, "reason": reason})
+        missing.append(f"{path}::{name}")
     for path, name, module in _tests_importing_the_absent(py, tests, env):
-        print(
-            f"deselected (imports a module this wheel does not have: {module}): "
-            f"{path}::{name}",
-            flush=True,
-        )
-        deselected.append((path, name))
+        reason = f"imports a module this wheel does not have: {module}"
+        print(f"missing ({reason}): {path}::{name}", flush=True)
+        deselect.append({"path": path, "name": name, "reason": reason})
+        missing.append(f"{path}::{name}")
 
     # A test that reads source shape rather than behaviour. Every one is named
     # in the exceptions file with the substitute that asserts the same property
     # here, and both are printed so a reader can go and check.
-    selected = {str(Path(item).resolve()) for item in tests}
+    selected = [Path(item) for item in tests]
+    named = 0
     for upstream_test, name, substitute in _named_source_shape_exceptions():
         target = (UPSTREAM_ROOT / upstream_test).resolve()
-        if not any(
-            str(target) == item or str(target).startswith(item.rstrip("/") + "/")
-            for item in selected
-        ):
+        if not any(target == item or target.is_relative_to(item) for item in selected):
             continue
-        print(
-            f"deselected (reads source shape; answered by {substitute}): "
-            f"{upstream_test}::{name}",
-            flush=True,
-        )
-        deselected.append((upstream_test, name))
+        where = f"{upstream_test}::{name}" if name else upstream_test
+        print(f"deselected (reads source shape; answered by {substitute}): {where}", flush=True)
+        deselect.append({"path": str(target), "name": name, "reason": "source shape"})
+        named += 1
+
+    GATE_DIR.mkdir(parents=True, exist_ok=True)
+    spec_path = GATE_DIR / "spec.json"
+    summary_path = GATE_DIR / "summary.json"
+    summary_path.unlink(missing_ok=True)
+    spec_path.write_text(
+        json.dumps({"deselect": deselect, "summary": str(summary_path)}, indent=2),
+        encoding="utf-8",
+    )
+    env["PROTOCORE_GATE_SPEC"] = str(spec_path)
+    # Only the plugin's own directory goes on the path, never the upstream tree.
+    env["PYTHONPATH"] = str(SCRIPTS)
+    _refuse_upstream_on_path(env)
 
     cmd = [
         str(py),
         "-m",
         "pytest",
         "-q",
+        "-p",
+        "_gate_plugin",
         "--import-mode=importlib",
         f"--rootdir={REPO_ROOT}",
+        "--continue-on-collection-errors",
         *(["--noconftest"] if blocked else []),
-        # Selected by name rather than by node id: the upstream tree sits
-        # outside this repository's rootdir, so a node id built from a path is
-        # not the one pytest reports and --deselect would silently match
-        # nothing.
-        *(
-            ["-k", " and ".join(f"not {name}" for _path, name in deselected)]
-            if deselected
-            else []
-        ),
         *tests,
     ]
     print("+", " ".join(cmd), flush=True)
-    return subprocess.call(cmd, cwd=str(REPO_ROOT), env=env)
+    status = subprocess.call(cmd, cwd=str(REPO_ROOT), env=env)
+    return _report(sha, status, summary_path, missing, named, args.allow_missing)
+
+
+def _report(
+    sha: str,
+    status: int,
+    summary_path: Path,
+    missing: list[str],
+    named: int,
+    allow_missing: bool,
+) -> int:
+    if not summary_path.exists():
+        print(f"pytest exited {status} without a summary", flush=True)
+        return status or 1
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    counts = summary["counts"]
+    unimportable = summary["collection_errors"]
+    unmatched = summary["unmatched_deselections"]
+    for nodeid in summary["failed"]:
+        print(f"failed: {nodeid}")
+    for nodeid in summary["errors"]:
+        print(f"error: {nodeid}")
+    for nodeid in unimportable:
+        print(f"unimportable test file: {nodeid}")
+    for entry in unmatched:
+        where = f"{entry['path']}::{entry['name']}" if entry["name"] else entry["path"]
+        print(f"deselection matched no test ({entry['reason']}): {where}")
+
+    gap = len(missing) + len(unimportable)
+    broken = counts["failed"] or counts["errors"] or unmatched or status not in (0, 1)
+    ok = not broken and (allow_missing or gap == 0)
+    print()
+    print("== upstream gate ==")
+    pinned = pin()
+    label = "" if sha == pinned else f"  (not the pin {pinned[:12]}: PROTOCORE_UPSTREAM_REV)"
+    print(f"upstream commit    {sha}{label}")
+    print(f"passed             {counts['passed']}")
+    print(f"failed             {counts['failed']}")
+    print(f"errors             {counts['errors']}")
+    print(f"deselected         {counts['deselected']}  (named source-shape entries: {named})")
+    print(f"skipped            {counts['skipped']}")
+    print(f"xfailed / xpassed  {counts['xfailed']} / {counts['xpassed']}")
+    print(f"missing tests      {len(missing)}")
+    print(f"unimportable files {len(unimportable)}")
+    print(f"stale exceptions   {len(unmatched)}")
+    allowed = " (allowed by --allow-missing)" if allow_missing and gap else ""
+    print(f"result             {'PASS' if ok else 'FAIL'}{allowed}")
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

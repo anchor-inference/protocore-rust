@@ -7,7 +7,8 @@
 # So each is NAMED here, left out of a run against this wheel, and answered by
 # a substitute that asserts the same property about the exported surface. The
 # substitutes are real and they fail: `export/scripts/check_source_shape.py`
-# runs four of them, and the fifth is a crate test.
+# runs four of them, and the fifth is a crate test. One entry has no substitute
+# here, and says why.
 #
 # `tests` names individual test functions; omit it to name the whole file.
 
@@ -60,3 +61,15 @@ source and is collected as usual. The property — a run tells its own turns fro
 a previous run's by that key — is asserted against the exported readers
 instead."""
 native_substitute = "export/scripts/check_source_shape.py::check_history_run_boundary"
+
+[[exceptions]]
+upstream_test = "tests/unit/runtime/test_history_run_boundary.py"
+tests = ["test_the_sweep_is_the_index_and_not_the_directory"]
+reason = """Asserts that the upstream repository's own sweep reads its git index
+rather than its directory: it asks git which files the upstream checkout tracks
+under protocore/ and tests/. The gate runs the tests from an export of the
+pinned commit, which has no index of its own, and nothing in it is about the
+installed wheel. A substring deselection used to drop it by accident, as a
+namesake of a test in tests/test_core_import_boundary.py; it is named here
+instead."""
+native_substitute = "none in this repository: the property belongs to the upstream checkout and the upstream suite asserts it there"

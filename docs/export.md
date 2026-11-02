@@ -253,9 +253,30 @@ imports `QueryEngine` — and pytest refuses the whole run over it, including
 the tests in that directory that never touch those fixtures.
 `run_upstream_tests.py` probes each conftest it is about to load, prints the
 one it cannot import and why, and falls back to `--noconftest` for that run.
-That trades away every conftest fixture, so it says so on stdout rather than
-doing it quietly, and it stops happening for a directory as soon as the
-module its conftest imports is exported.
+
+The gate itself:
+
+```bash
+python3 export/scripts/run_upstream_tests.py            # tests/ at the pin
+python3 export/scripts/run_upstream_tests.py --skip-build tests/unit
+```
+
+- The tests come from the export of the pinned commit (§8), not from the
+  checkout. Paths are relative to the upstream root.
+- `maturin develop` runs with `VIRTUAL_ENV` set to the gate venv
+  (`.venv-isolated` by default, created with `uv` when missing).
+- A source-shape test is left out by its file and qualified name
+  (`export/scripts/_gate_plugin.py`), never by a `-k` substring, so a
+  namesake in another file still runs. An exception that matches no test
+  fails the gate.
+- A test the wheel cannot load — a test file that fails to import, a test
+  that imports a module the wheel does not export, a test that needs a
+  fixture of a conftest the wheel cannot import — is listed and counted, and
+  fails the gate. `--allow-missing` turns that into a report for a run that
+  knows the export is partial.
+- The run ends with one block: the upstream commit, passed, failed, errors,
+  deselected, skipped, missing tests, unimportable files and stale
+  exceptions, then PASS or FAIL. The exit code follows that line.
 
 ---
 
