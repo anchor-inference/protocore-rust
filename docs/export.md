@@ -262,37 +262,40 @@ it from the upstream tree while the wheel is installed would give a
 false pass. The compat harness must either skip it or point it at
 `python/protocore/` plus a Rust-side “no `protocore_*` crate deps” check.
 
-A third class shows up only while the export is partial: an upstream
-`conftest.py` whose module-level imports reach a module the wheel does not
-export yet. `tests/unit/runtime/conftest.py` builds engine fixtures, so it
-imports `QueryEngine` — and pytest refuses the whole run over it, including
-the tests in that directory that never touch those fixtures.
-`run_upstream_tests.py` probes each conftest it is about to load, prints the
-one it cannot import and why, and falls back to `--noconftest` for that run.
+While the export is partial, a name the wheel does not build yet is a
+stand-in from `protocore._rs` (`_Unbuilt`) that raises
+`protocore._rs.UnbuiltError` when used, so every module and every conftest
+imports and nothing is left out of a run by guessing: a test that reaches a
+stand-in is counted as `stub` by the exception it raised.
 
 The gate itself:
 
 ```bash
-python3 export/scripts/run_upstream_tests.py            # tests/ at the pin
-python3 export/scripts/run_upstream_tests.py --skip-build tests/unit
+python3 export/scripts/run_upstream_tests.py                    # tests/ at the pin
+python3 export/scripts/run_upstream_tests.py tests/unit/prompts # part of it
+python3 export/scripts/run_upstream_tests.py --reuse-reference  # keep the last reference run
 ```
 
-- The tests come from the export of the pinned commit (§8), not from the
-  checkout. Paths are relative to the upstream root.
-- `maturin develop` runs with `VIRTUAL_ENV` set to the gate venv
-  (`.venv-isolated` by default, created with `uv` when missing).
-- A source-shape test is left out by its file and qualified name
-  (`export/scripts/_gate_plugin.py`), never by a `-k` substring, so a
-  namesake in another file still runs. An exception that matches no test
-  fails the gate.
-- A test the wheel cannot load — a test file that fails to import, a test
-  that imports a module the wheel does not export, a test that needs a
-  fixture of a conftest the wheel cannot import — is listed and counted, and
-  fails the gate. `--allow-missing` turns that into a report for a run that
-  knows the export is partial.
-- The run ends with one block: the upstream commit, passed, failed, errors,
-  deselected, skipped, missing tests, unimportable files and stale
-  exceptions, then PASS or FAIL. The exit code follows that line.
+- The tests come from the git checkout of the pinned commit (§8). Paths are
+  relative to the upstream root.
+- The reference (the pinned package, installed from that checkout) and the
+  wheel run in two fresh venvs built from `export/gate/requirements.lock` on
+  the interpreter of `export/gate/reference_env.toml`. On the whole suite
+  the reference must give 4 776 passed, 139 skipped, 0 failed, 0 errors;
+  otherwise the wheel is not compared.
+- Before the suite, the runner checks what the wheel venv imports: the
+  wheel's `protocore`, its `_rs` shared object (sha256 against the wheel's
+  RECORD), no `_native*.so`, the facade's `protocore._native`, every facade
+  module. `_gate_plugin.py` checks again at the start and end of the
+  session that no `protocore` module came from the pinned checkout.
+- Every reference node gets one wheel outcome — passed, failed, error,
+  skipped, `stub` (an `UnbuiltError` in the exception's chain, or in the
+  collection error of its file or directory) or missing; the two sets of
+  node ids are compared, and the results are grouped by the areas of
+  `export/gate/subsets.d`.
+- The run ends with one block and `PASS`, `RED` (the wheel does not pass yet,
+  but nothing is missing or extra, every module imports and every collection
+  error is an `UnbuiltError`) or `FAIL`; the exit code is 0, 3 or 1.
 
 ---
 
@@ -302,7 +305,7 @@ This is the whole point of the map.
 
 The scripts never read the upstream checkout's working tree. `export/UPSTREAM`
 names the checkout (`path=`) and the pin (`commit=`); every generator and the
-test gate read an export of exactly that commit, made with `git archive` into
+test gate read a git checkout of exactly that commit, a detached worktree at
 `export/pinned/<sha>/` (ignored by git), whatever the checkout has checked out.
 `PROTOCORE_UPSTREAM=<dir>` points at another checkout and
 `PROTOCORE_UPSTREAM_REV=<sha>` reads another commit for one run — the way to
@@ -398,8 +401,13 @@ This workspace image does not currently provide `rustc` / `cargo` /
 until a toolchain is installed (`rust-toolchain.toml` pins 1.98.0).
 
 ```bash
-# regenerate correspondence after an upstream file appears
+# regenerate the Python facade from the pin, and the map that freezes module kinds
+python3 export/scripts/gen_facade.py --write
 python3 export/scripts/gen_source_map.py --write
+
+# the gate's per-area fragments, and what is left of the previous translation
+python3 export/scripts/_subsets.py --check
+python3 export/scripts/check_legacy.py
 
 # regenerate the 524-field catalog
 python3 export/scripts/extract_rc_catalog.py --write

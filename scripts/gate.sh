@@ -4,27 +4,29 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 #
 # Local gate: formatting, clippy, the Rust tests, the runtime crate's
-# dependency boundary, the upstream test suite at the pinned commit, every
-# generated file against its generator (THIRD_PARTY_LICENSES included) and
-# the wheel's surface against the upstream declarations.
+# dependency boundary, the layout checks (facade, source map, gate
+# fragments, legacy inventory, third-party notices), and the upstream test
+# suite at the pin on the reference package and on the wheel.
 # Every step writes its full output to $GATE_LOG_DIR/<step>.log (default
-# target/gate) and the run ends with one block of results; the exit code is
-# non-zero when any enforced step failed.
+# target/gate) and the run ends with one block of results.
 #
-#   scripts/gate.sh                  # everything, building the wheel
-#   GATE_SKIP_BUILD=1 scripts/gate.sh  # reuse the installed extension, if it
-#                                      # was built from this tree as it is now
-#   GATE_FMT=report scripts/gate.sh  # report rustfmt differences, do not fail
+#   scripts/gate.sh                     # everything
+#   GATE_REUSE_REFERENCE=1 scripts/gate.sh  # reuse the reference run of an
+#                                       # earlier gate with the same pin, lock and interpreter
+#   GATE_FMT=report scripts/gate.sh     # report rustfmt differences, do not fail
 #
-# Formatting is enforced: the whole tree is laid out by rustfmt, so any
-# difference is a change that skipped it.
+# Exit status: 0 when every step passes; 3 when the only thing that does not
+# pass is that the wheel does not pass the upstream suite yet and the run says
+# so honestly (see export/scripts/run_upstream_tests.py), with the checks of
+# generated files that wait for their module's port listed as deferred; 1
+# otherwise.
 set -u
 
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
-# The pinned export is compared file by file with the commit, so nothing the
-# gate runs may leave bytecode in it or read bytecode for it from a pycache
-# prefix the comparison does not see; git ignores `git replace` for the pin.
+# The pinned checkout must stay the commit's tree, so nothing the gate runs
+# may leave bytecode in it or read bytecode for it from a pycache prefix the
+# comparison does not see; git ignores `git replace` for the pin.
 export PYTHONDONTWRITEBYTECODE=1
 unset PYTHONPYCACHEPREFIX
 export GIT_NO_REPLACE_OBJECTS=1
@@ -50,6 +52,7 @@ fi
 CLIPPY_WARNING_CEILING=7
 
 failed=0
+red=0
 declare -a summary
 
 note() { summary+=("$(printf '%-16s %s' "$1" "$2")"); }
@@ -88,7 +91,15 @@ else
     note "clippy" "PASS (0 errors, $clippy_warnings warnings, ceiling $CLIPPY_WARNING_CEILING)"
 fi
 
-# --- cargo test -----------------------------------------------------------
+# --- cargo check / test ---------------------------------------------------
+run check cargo check --workspace --all-targets
+check_rc=$?
+if [ "$check_rc" -eq 0 ]; then
+    note "cargo check" "PASS"
+else
+    note "cargo check" "FAIL (exit $check_rc)"
+    failed=1
+fi
 run test cargo test --workspace
 test_rc=$?
 read -r test_passed test_failed < <(
@@ -102,67 +113,66 @@ else
     failed=1
 fi
 
-# --- the runtime crate has no Python in it --------------------------------
-run tree cargo tree -p protocore
+# --- the runtime crate has neither Python nor HTTP in it ------------------
+run tree cargo tree -p protocore -e normal,build,dev
 tree_rc=$?
-pyo3_lines=$(grep -c 'pyo3' "$LOG_DIR/tree.log")
+bound_lines=$(grep -cE ' (pyo3|reqwest) v' "$LOG_DIR/tree.log")
 if [ "$tree_rc" -ne 0 ]; then
-    note "pyo3 boundary" "FAIL (cargo tree exit $tree_rc)"
+    note "boundary" "FAIL (cargo tree exit $tree_rc)"
     failed=1
-elif [ "$pyo3_lines" -ne 0 ]; then
-    note "pyo3 boundary" "FAIL (cargo tree -p protocore names pyo3 $pyo3_lines times)"
+elif [ "$bound_lines" -ne 0 ]; then
+    note "boundary" "FAIL (cargo tree -p protocore names pyo3 or reqwest $bound_lines times)"
     failed=1
 else
-    note "pyo3 boundary" "PASS (no pyo3 in cargo tree -p protocore)"
+    note "boundary" "PASS (no pyo3, no reqwest in cargo tree -p protocore)"
 fi
+
+# --- layout checks --------------------------------------------------------
+check() {
+    local name=$1
+    shift
+    run "$name" "$@"
+    local rc=$?
+    local last
+    last=$(grep -v '^[[:space:]]*$' "$LOG_DIR/$name.log" | tail -n 1 | cut -c1-110)
+    if [ "$rc" -eq 0 ]; then
+        note "$name" "PASS ($last)"
+    else
+        note "$name" "FAIL (exit $rc: $last)"
+        failed=1
+    fi
+}
+check facade python3 export/scripts/gen_facade.py --check
+check source_map python3 export/scripts/gen_source_map.py --check
+check subsets python3 export/scripts/_subsets.py --check
+check legacy python3 export/scripts/check_legacy.py
+check third_party python3 scripts/gen_third_party_licenses.py --check
+
+# Checks of files generated for the previous translation. Their generators
+# read the pin, but the files they write moved to legacy-a3/ and come back
+# with their module's port, which reruns them; until then they are listed,
+# not run.
+deferred() { note "$1" "DEFERRED ($2)"; red=1; }
+deferred rc_catalog "extract_rc_catalog.py reads RuntimeConstants; the pin calls it LoopConstants; area rc"
+deferred runtime_consts "gen_runtime_constants.py writes contracts/runtime_constants.rs, in legacy-a3 until area rc ports it"
+deferred html_entities "gen_html_entities.py writes into runtime/terminal_payload_normalize.rs, a module the pin does not have"
+deferred model_meta "gen_model_meta.py writes the binding's model catalog, in legacy-a3 until area types ports it"
+deferred surface "check_surface.py compares the a3 extension's surface; area facade rewrites it for the pin"
+deferred source_shape "check_source_shape.py and its exceptions describe the a3 tests; area gate rescans them"
 
 # --- the upstream suite at the pin ----------------------------------------
 upstream_args=()
-if [ -n "${GATE_SKIP_BUILD:-}" ]; then
-    upstream_args+=(--skip-build)
+if [ -n "${GATE_REUSE_REFERENCE:-}" ]; then
+    upstream_args+=(--reuse-reference)
 fi
 run upstream env -u VIRTUAL_ENV python3 export/scripts/run_upstream_tests.py "${upstream_args[@]}"
 upstream_rc=$?
 upstream_block=$(sed -n '/^== upstream gate ==$/,$p' "$LOG_DIR/upstream.log")
-if [ "$upstream_rc" -eq 0 ]; then
-    note "upstream tests" "PASS"
-else
-    note "upstream tests" "FAIL (exit $upstream_rc)"
-    failed=1
-fi
-
-# --- generated files and the exported surface ----------------------------
-# Run with the gate venv's interpreter: the stub and surface checks import the
-# wheel the upstream step installed there, and the character tables come from
-# the standard library of the Python the wheel is built for.
-gate_py=.venv-isolated/bin/python
-check() {
-    local name=$1
-    shift
-    if [ ! -x "$gate_py" ]; then
-        note "$name" "FAIL (no $gate_py; the upstream step creates it)"
-        failed=1
-        return
-    fi
-    run "$name" env -u VIRTUAL_ENV "$gate_py" "$@"
-    local rc=$?
-    local last
-    last=$(grep -v '^[[:space:]]*$' "$LOG_DIR/$name.log" | tail -n 1 | cut -c1-90)
-    if [ "$rc" -eq 0 ]; then
-        note "$name" "PASS ($last)"
-    else
-        note "$name" "FAIL (exit $rc, see $LOG_DIR/$name.log)"
-        failed=1
-    fi
-}
-check rc_catalog export/scripts/extract_rc_catalog.py --check
-check runtime_consts export/scripts/gen_runtime_constants.py --check
-check html_entities export/scripts/gen_html_entities.py --check
-check source_map export/scripts/gen_source_map.py --check
-check model_meta export/scripts/gen_model_meta.py --check
-check surface export/scripts/check_surface.py ''
-check source_shape export/scripts/check_source_shape.py
-check third_party scripts/gen_third_party_licenses.py --check
+case "$upstream_rc" in
+    0) note "upstream tests" "PASS" ;;
+    3) note "upstream tests" "RED, honest (the wheel does not pass the reference yet)"; red=1 ;;
+    *) note "upstream tests" "FAIL (exit $upstream_rc, see $LOG_DIR/upstream.log)"; failed=1 ;;
+esac
 
 echo "== gate =="
 echo "head             $(git rev-parse --short HEAD)$(git diff --quiet HEAD -- || echo ' (with uncommitted changes)')"
@@ -174,9 +184,12 @@ if [ -n "$upstream_block" ]; then
     echo "$upstream_block"
 fi
 echo
-if [ "$failed" -eq 0 ]; then
-    echo "gate             PASS"
-else
+if [ "$failed" -ne 0 ]; then
     echo "gate             FAIL"
+    exit 1
+elif [ "$red" -ne 0 ]; then
+    echo "gate             RED (honest: nothing is broken; the port has not landed yet)"
+    exit 3
 fi
-exit "$failed"
+echo "gate             PASS"
+exit 0

@@ -147,12 +147,51 @@ def _pytest(py: Path, env: dict[str, str], root: Path, mode: str, tests: list[st
     cmd = [str(py), *(["-P"] if mode == "wheel" else []), "-m", "pytest", "-q", "-p", "_gate_plugin",
            "-p", "no:cacheprovider", "--no-cov", "--continue-on-collection-errors", *tests]
     log("+ (cd " + str(root) + " && " + " ".join(cmd) + ")")
-    status = subprocess.call(cmd, cwd=str(root), env=run_env)
+    proc = subprocess.run(cmd, cwd=str(root), env=run_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True)
+    sys.stdout.write(proc.stdout)
+    sys.stdout.flush()
+    status = proc.returncode
     if not summary.exists():
+        # A conftest of a directory named on the command line is loaded before
+        # the session starts, and pytest stops when it does not import. That
+        # directory is then one collection error, like any other.
+        marker = "ImportError while loading conftest '"
+        if mode == "wheel" and marker in proc.stdout:
+            conftest = Path(proc.stdout.split(marker, 1)[1].split("'", 1)[0])
+            where = conftest.parent.relative_to(root).as_posix()
+            unbuilt = "protocore._rs.UnbuiltError" in proc.stdout
+            return {"mode": mode, "status": status, "collected": [], "outcomes": {}, "touched_stub": [],
+                    "problems": [], "unbuilt_hits": 0,
+                    "collection_errors": {where: {"unbuilt": unbuilt, "error": f"conftest {conftest.name} does not import"}}}
         raise SystemExit(f"pytest exited {status} on the {mode} without a summary")
     data = json.loads(summary.read_text(encoding="utf-8"))
     data["status"] = status
     return data
+
+
+def _pytest_all(py: Path, env: dict[str, str], root: Path, mode: str, tests: list[str], extra: dict) -> dict:
+    """``_pytest``, run again without the paths under a conftest that stopped pytest."""
+    merged: dict | None = None
+    remaining = list(tests)
+    while remaining:
+        data = _pytest(py, env, root, mode, remaining, extra)
+        if merged is None:
+            merged = data
+        else:
+            for key in ("collected", "touched_stub", "problems"):
+                merged[key] = merged[key] + data[key]
+            for key in ("outcomes", "collection_errors"):
+                merged[key] = {**merged[key], **data[key]}
+        if data["collected"] or len(data["collection_errors"]) != 1 or data.get("outcomes"):
+            break
+        (stopped,) = data["collection_errors"]
+        left = [t for t in remaining if not (t == stopped or t.startswith(stopped.rstrip("/") + "/"))]
+        if left == remaining:
+            break
+        remaining = left
+    assert merged is not None
+    return merged
 
 
 def _check_wheel(py: Path, env: dict[str, str], wheel: Path, site: Path) -> dict:
@@ -163,22 +202,20 @@ def _check_wheel(py: Path, env: dict[str, str], wheel: Path, site: Path) -> dict
         so_entries = [line.split(",") for line in record.splitlines() if line.startswith("protocore/_rs.")]
         so_bytes = {name: archive.read(name) for name, _, _ in so_entries}
     probe = r'''
-import importlib, json, pkgutil, sys
+import importlib, json, sys
 import protocore, protocore._rs as rs, protocore._native as native
-modules, failures = [], {}
-for info in pkgutil.walk_packages(protocore.__path__, "protocore."):
-    if info.name == "protocore._rs":
-        continue
-    modules.append(info.name)
+modules, failures = sys.argv[1:], {}
+for name in modules:
     try:
-        importlib.import_module(info.name)
+        importlib.import_module(name)
     except BaseException as exc:
-        failures[info.name] = f"{type(exc).__name__}: {exc}"
+        failures[name] = f"{type(exc).__name__}: {exc}"
 print(json.dumps({"package": protocore.__file__, "extension": rs.__file__, "native": native.__file__,
-                  "modules": sorted(modules), "failures": failures, "stubs": rs.unbuilt_names(),
+                  "modules": modules, "failures": failures, "stubs": rs.unbuilt_names(),
                   "version": protocore.__version__}))
 '''
-    out = subprocess.run([str(py), "-P", "-c", probe], capture_output=True, text=True, env=env, cwd=str(GATE_DIR))
+    wanted = sorted(_source_map()[0])
+    out = subprocess.run([str(py), "-P", "-c", probe, *wanted], capture_output=True, text=True, env=env, cwd=str(GATE_DIR))
     if out.returncode != 0:
         raise SystemExit(f"the wheel venv cannot import protocore:\n{out.stderr}")
     facts = json.loads(out.stdout.strip().splitlines()[-1])
@@ -363,7 +400,7 @@ def main() -> int:
 
     # 3. wheel run -----------------------------------------------------------
     t0 = time.monotonic()
-    wheel = _pytest(wheel_py, wheel_env, root, "wheel", tests,
+    wheel = _pytest_all(wheel_py, wheel_env, root, "wheel", tests,
                     {"site_packages": str(site), "pinned_root": str(root)})
     wheel_seconds = round(time.monotonic() - t0, 1)
     changed = tree_differences(root, sha)
@@ -434,7 +471,7 @@ def main() -> int:
     log(f"reference   py={env_spec['python']} lock={env_spec['lock_sha256'][:16]}  {ref_line}  "
         f"({reference.get('seconds', '?')} s)")
     log(f"wheel       {wheel_file.name} _rs sha256={facts['extension_sha256'][:16]} "
-        f"modules imported={len(facts['modules']) - len(facts['failures'])}/{len(facts['modules'])} "
+        f"modules imported={len(facts['modules']) - len(facts['failures'])}/{len(facts['modules'])} (pin's 169 and protocore._native) "
         f"checks={'OK' if not facts['problems'] else 'FAIL'} binding_tests={'OK' if binding.returncode == 0 else 'FAIL'} "
         f"({build_seconds} s)")
     log(f"wheel run   collected={len(wheel['collected'])} collection_errors={len(collection_errors)} "
