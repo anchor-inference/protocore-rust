@@ -4,9 +4,11 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 #
 # Local gate: formatting, clippy, the Rust tests, the runtime crate's
-# dependency boundary, the layout checks (facade, source map, gate
-# fragments, legacy inventory, third-party notices), and the upstream test
-# suite at the pin on the reference package and on the wheel.
+# dependency boundary, the checks every area declares in
+# export/gate/gate.d/<area>.toml (facade, source map, ownership, gate
+# fragments, legacy inventory, third-party notices, lock lint, catalogues),
+# and the upstream test suite at the pin on the reference package and on the
+# wheel.
 # Every step writes its full output to $GATE_LOG_DIR/<step>.log (default
 # target/gate) and the run ends with one block of results.
 #
@@ -127,38 +129,21 @@ else
     note "boundary" "PASS (no pyo3, no reqwest in cargo tree -p protocore)"
 fi
 
-# --- layout checks --------------------------------------------------------
-check() {
-    local name=$1
-    shift
-    run "$name" "$@"
-    local rc=$?
-    local last
-    last=$(grep -v '^[[:space:]]*$' "$LOG_DIR/$name.log" | tail -n 1 | cut -c1-110)
-    if [ "$rc" -eq 0 ]; then
-        note "$name" "PASS ($last)"
-    else
-        note "$name" "FAIL (exit $rc: $last)"
-        failed=1
-    fi
-}
-check facade python3 export/scripts/gen_facade.py --check
-check source_map python3 export/scripts/gen_source_map.py --check
-check subsets python3 export/scripts/_subsets.py --check
-check legacy python3 export/scripts/check_legacy.py
-check third_party python3 scripts/gen_third_party_licenses.py --check
-check model_meta python3 export/scripts/gen_model_meta.py --check
-
-# Checks of files generated for the previous translation. Their generators
-# read the pin, but the files they write moved to legacy-a3/ and come back
-# with their module's port, which reruns them; until then they are listed,
-# not run.
-deferred() { note "$1" "DEFERRED ($2)"; red=1; }
-deferred rc_catalog "extract_rc_catalog.py reads RuntimeConstants; the pin calls it LoopConstants; area rc"
-deferred runtime_consts "gen_runtime_constants.py writes contracts/runtime_constants.rs, in legacy-a3 until area rc ports it"
-deferred html_entities "gen_html_entities.py writes into runtime/terminal_payload_normalize.rs, a module the pin does not have"
-deferred surface "check_surface.py compares the a3 extension's surface; area facade rewrites it for the pin"
-deferred source_shape "check_source_shape.py and its exceptions describe the a3 tests; area gate rescans them"
+# --- the areas' checks ------------------------------------------------------
+# Every area adds the checks of its own files (the facade and the source map,
+# the gate fragments and the ownership table, the legacy inventory, generated
+# catalogues) in export/gate/gate.d/<area>.toml; this script is not edited
+# for them. A deferred check is listed and keeps the gate RED.
+checks_out=$(python3 export/scripts/_gate_checks.py --log-dir "$LOG_DIR")
+checks_rc=$?
+while IFS= read -r line; do
+    [ -n "$line" ] && summary+=("$line")
+done <<< "$checks_out"
+case "$checks_rc" in
+    0) ;;
+    3) red=1 ;;
+    *) failed=1 ;;
+esac
 
 # --- the upstream suite at the pin ----------------------------------------
 upstream_args=()

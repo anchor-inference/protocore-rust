@@ -1,0 +1,15 @@
+# Checks the gate runs for the integration area (export/scripts/_gate_checks.py).
+
+area = "integration"
+
+[[check]]
+name = "legacy"
+run = ["python3", "export/scripts/check_legacy.py"]
+
+[[check]]
+name = "third_party"
+run = ["python3", "scripts/gen_third_party_licenses.py", "--check"]
+
+[[check]]
+name = "lock_lint"
+run = ["python3", "export/scripts/check_lock_lint.py"]

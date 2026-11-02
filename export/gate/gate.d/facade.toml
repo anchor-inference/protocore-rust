@@ -1,0 +1,15 @@
+# Checks the gate runs for the facade area (export/scripts/_gate_checks.py).
+
+area = "facade"
+
+[[check]]
+name = "facade"
+run = ["python3", "export/scripts/gen_facade.py", "--check"]
+
+[[check]]
+name = "source_map"
+run = ["python3", "export/scripts/gen_source_map.py", "--check"]
+
+[[check]]
+name = "surface"
+deferred = "check_surface.py compares the a3 extension's surface; to be rewritten for the pin"

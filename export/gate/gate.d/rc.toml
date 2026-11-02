@@ -1,0 +1,11 @@
+# Checks the gate runs for the rc area (export/scripts/_gate_checks.py).
+
+area = "rc"
+
+[[check]]
+name = "rc_catalog"
+deferred = "extract_rc_catalog.py reads RuntimeConstants; the pin calls it LoopConstants"
+
+[[check]]
+name = "runtime_consts"
+deferred = "gen_runtime_constants.py writes contracts/runtime_constants.rs, in legacy-a3 until it is ported"

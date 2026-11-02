@@ -1,0 +1,7 @@
+# Checks the gate runs for the types area (export/scripts/_gate_checks.py).
+
+area = "types"
+
+[[check]]
+name = "model_meta"
+run = ["python3", "export/scripts/gen_model_meta.py", "--check"]
