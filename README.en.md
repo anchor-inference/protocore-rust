@@ -81,4 +81,6 @@ allowed; that is the compatibility lane.
 ## License
 
 Mozilla Public License 2.0. A translation of an MPL file is a
-Modification; see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).
+Modification; see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE). The crates the
+extension links keep their own licenses:
+[`THIRD_PARTY_LICENSES`](THIRD_PARTY_LICENSES).

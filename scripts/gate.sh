@@ -5,8 +5,8 @@
 #
 # Local gate: formatting, clippy, the Rust tests, the runtime crate's
 # dependency boundary, the upstream test suite at the pinned commit, every
-# generated file against its generator and the wheel's surface against the
-# upstream declarations.
+# generated file against its generator (THIRD_PARTY_LICENSES included) and
+# the wheel's surface against the upstream declarations.
 # Every step writes its full output to $GATE_LOG_DIR/<step>.log (default
 # target/gate) and the run ends with one block of results; the exit code is
 # non-zero when any enforced step failed.
@@ -162,6 +162,7 @@ check model_meta export/scripts/gen_model_meta.py --check
 check native_stubs export/scripts/gen_native_stubs.py --check
 check surface export/scripts/check_surface.py ''
 check source_shape export/scripts/check_source_shape.py
+check third_party scripts/gen_third_party_licenses.py --check
 
 echo "== gate =="
 echo "head             $(git rev-parse --short HEAD)$(git diff --quiet HEAD -- || echo ' (with uncommitted changes)')"

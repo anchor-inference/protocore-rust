@@ -9,6 +9,10 @@ description = "Rust translation of the protocore core (github.com/anchor-inferen
 readme = "README.en.md"
 requires-python = ">=3.12"
 license = "MPL-2.0"
+# THIRD_PARTY_LICENSES carries the notices of the crates the extension links
+# (scripts/gen_third_party_licenses.py); MIT and Apache-2.0 ask for them to
+# travel with the binary, so the wheel and the sdist both carry it.
+license-files = ["LICENSE", "NOTICE", "THIRD_PARTY_LICENSES"]
 authors = [{ name = "Aleksandr Tikhonov" }]
 classifiers = [
     "Development Status :: 3 - Alpha",

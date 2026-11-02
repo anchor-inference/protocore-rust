@@ -80,4 +80,6 @@ compatibility-полоса.
 ## Лицензия
 
 Mozilla Public License 2.0. Перевод MPL-файла — Modification;
-см. [`LICENSE`](LICENSE) и [`NOTICE`](NOTICE).
+см. [`LICENSE`](LICENSE) и [`NOTICE`](NOTICE). Крейты, которые линкуются в
+расширение, остаются под своими лицензиями:
+[`THIRD_PARTY_LICENSES`](THIRD_PARTY_LICENSES).
