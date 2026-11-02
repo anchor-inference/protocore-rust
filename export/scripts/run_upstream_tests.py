@@ -329,14 +329,18 @@ def _upstream_location(nodeid: str) -> tuple[str, str]:
     return rel, name
 
 
-def _outcome_check(summary: dict) -> tuple[list[tuple[str, str]], list[str]]:
+def _outcome_check(
+    summary: dict, selected: list[Path] | None = None
+) -> tuple[list[tuple[str, str]], list[str]]:
     """Outcomes nothing allows, and allowed outcomes that no longer happen.
 
     Every skipped, xfailed and xpassed test must be named for that outcome in
     ``export/allowed_skips.toml``; each one that is not is returned as
     ``(outcome, node id)``. An entry is stale when its test is no longer
     collected at all, or when it says ``always`` and the run did not take it;
-    each stale entry is returned as a line naming it.
+    each stale entry is returned as a line naming it. Only entries for a file
+    inside ``selected`` (default: the whole suite) can be stale, so a run of
+    part of the suite does not fail on the rest.
     """
     allowed = _allowed_outcomes()
     unexpected: list[tuple[str, str]] = []
@@ -352,6 +356,10 @@ def _outcome_check(summary: dict) -> tuple[list[tuple[str, str]], list[str]]:
     stale: list[str] = []
     for key, when in sorted(allowed.items()):
         outcome, path, name = key
+        if selected is not None:
+            target = (UPSTREAM_ROOT / path).resolve()
+            if not any(target == item or target.is_relative_to(item) for item in selected):
+                continue
         if (path, name) not in collected:
             stale.append(f"{outcome} {path}::{name} (no such test is collected)")
         elif when == "always" and key not in taken:
@@ -642,7 +650,8 @@ def main() -> int:
     for line in changed[:20]:
         print(f"the export changed during the run: {line}", flush=True)
     return _report(
-        sha, status, summary_path, missing, named, args.allow_missing, changed, wheel
+        sha, status, summary_path, missing, named, args.allow_missing, changed, wheel,
+        [item.resolve() for item in selected],
     )
 
 
@@ -655,6 +664,7 @@ def _report(
     allow_missing: bool,
     export_changed: list[str],
     wheel: str = "",
+    selected: list[Path] | None = None,
 ) -> int:
     if not summary_path.exists():
         print(f"pytest exited {status} without a summary", flush=True)
@@ -672,7 +682,7 @@ def _report(
     for entry in unmatched:
         where = f"{entry['path']}::{entry['name']}" if entry["name"] else entry["path"]
         print(f"deselection matched no test ({entry['reason']}): {where}")
-    unexpected_outcomes, stale_outcomes = _outcome_check(summary)
+    unexpected_outcomes, stale_outcomes = _outcome_check(summary, selected)
     not_allowed = set(unexpected_outcomes)
     for outcome in _OUTCOME_TABLES.values():
         for nodeid in summary.get(outcome, []):
