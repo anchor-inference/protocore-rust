@@ -567,6 +567,11 @@ def main() -> int:
     # Neither the test files nor the modules they import leave bytecode in
     # the export, which must stay byte-for-byte the commit's tree.
     env["PYTHONDONTWRITEBYTECODE"] = "1"
+    # Nor may they read bytecode kept outside it: under a pycache prefix the
+    # interpreter takes `.pyc` files for the export from another directory,
+    # which the comparison with the commit never sees, and a stale one there
+    # still matches the export's timestamps.
+    env.pop("PYTHONPYCACHEPREFIX", None)
     _refuse_upstream_on_path(env)
     _check_wheel_is_imported(py, env)
     sha = tree_commit(UPSTREAM_ROOT)

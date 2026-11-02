@@ -24,8 +24,10 @@ set -u
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
 # The pinned export is compared file by file with the commit, so nothing the
-# gate runs may leave bytecode in it; git ignores `git replace` for the pin.
+# gate runs may leave bytecode in it or read bytecode for it from a pycache
+# prefix the comparison does not see; git ignores `git replace` for the pin.
 export PYTHONDONTWRITEBYTECODE=1
+unset PYTHONPYCACHEPREFIX
 export GIT_NO_REPLACE_OBJECTS=1
 LOG_DIR=${GATE_LOG_DIR:-target/gate}
 mkdir -p "$LOG_DIR"
