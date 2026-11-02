@@ -14,8 +14,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _upstream import upstream_checkout  # noqa: E402
-UPSTREAM_ROOT = upstream_checkout()
+from _upstream import pinned_tree  # noqa: E402
+UPSTREAM_ROOT = pinned_tree()
 EXCEPTIONS = REPO_ROOT / "export" / "source_shape_exceptions.toml"
 
 

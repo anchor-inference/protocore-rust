@@ -39,8 +39,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _upstream import upstream_checkout  # noqa: E402
-UPSTREAM = upstream_checkout()
+from _upstream import pinned_tree  # noqa: E402
+UPSTREAM = pinned_tree()
 FACADE = REPO_ROOT / "python" / "protocore"
 STUB_ROOT = FACADE / "_native"
 

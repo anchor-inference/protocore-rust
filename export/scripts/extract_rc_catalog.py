@@ -19,8 +19,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _upstream import upstream_checkout  # noqa: E402
-DEFAULT_SRC = upstream_checkout() / "protocore" / "contracts" / "runtime_constants.py"
+from _upstream import pinned_tree  # noqa: E402
+RC_MODULE = Path("protocore") / "contracts" / "runtime_constants.py"
 
 
 def _const(node: ast.AST | None) -> object:
@@ -143,14 +143,17 @@ def extract(src: Path) -> dict[str, object]:
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--src", type=Path, default=DEFAULT_SRC)
+    parser.add_argument(
+        "--src", type=Path, default=None,
+        help="runtime_constants.py to read (default: the pinned upstream tree)",
+    )
     parser.add_argument(
         "--write",
         action="store_true",
         help="Write export/generated/runtime_constants_catalog.json",
     )
     args = parser.parse_args(argv)
-    src = args.src.resolve()
+    src = (args.src or pinned_tree() / RC_MODULE).resolve()
     if not src.is_file():
         print(f"error: missing {src}", file=sys.stderr)
         return 2

@@ -42,8 +42,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _upstream import upstream_checkout  # noqa: E402
-UPSTREAM = upstream_checkout()
+from _upstream import pinned_tree  # noqa: E402
+UPSTREAM = pinned_tree()
 RUST_OUT = REPO_ROOT / "crates" / "protocore-py" / "src" / "model_catalog.rs"
 
 # Answered from the field catalog instead, where its defaults and bounds

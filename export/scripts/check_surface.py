@@ -47,8 +47,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _upstream import upstream_checkout  # noqa: E402
-DEFAULT_UPSTREAM = upstream_checkout()
+from _upstream import pinned_tree  # noqa: E402
 
 BUILTIN_NAMES = set(dir(builtins))
 
@@ -451,10 +450,15 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("subtree", nargs="?", default="contracts",
                         help="upstream subtree under protocore/ to check, '' for all")
-    parser.add_argument("--upstream", type=Path, default=DEFAULT_UPSTREAM)
+    parser.add_argument(
+        "--upstream", type=Path, default=None,
+        help="upstream tree to read (default: the pinned commit)",
+    )
     parser.add_argument("--skip-unimported", action="store_true",
                         help="report a module the wheel cannot import as skipped, not failed")
     args = parser.parse_args()
+    if args.upstream is None:
+        args.upstream = pinned_tree()
 
     problems: list[str] = []
     skipped: list[str] = []

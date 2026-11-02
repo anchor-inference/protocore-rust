@@ -263,9 +263,17 @@ module its conftest imports is exported.
 
 This is the whole point of the map.
 
+The scripts never read the upstream checkout's working tree. `export/UPSTREAM`
+names the checkout (`path=`) and the pin (`commit=`); every generator and the
+test gate read an export of exactly that commit, made with `git archive` into
+`export/pinned/<sha>/` (ignored by git), whatever the checkout has checked out.
+`PROTOCORE_UPSTREAM=<dir>` points at another checkout and
+`PROTOCORE_UPSTREAM_REV=<sha>` reads another commit for one run — the way to
+check the commit a replay step is about to absorb.
+
 1. `python3 export/scripts/upstream_status.py`
-   prints `pin..HEAD` and tags every touched file with its SOURCE_MAP
-   kind.
+   prints `pin..HEAD` of the checkout, with renames detected, and tags every
+   touched file with its SOURCE_MAP kind.
 2. Apply commits **in order**, one upstream commit per replay commit
    here, so `git log` stays comparable.
 3. Per kind:

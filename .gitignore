@@ -41,3 +41,6 @@ htmlcov/
 *.swp
 .DS_Store
 Thumbs.db
+
+# --- Upstream tree exported at the pin (export/scripts/_upstream.py) ---
+/export/pinned/

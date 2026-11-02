@@ -4,10 +4,12 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 """Show upstream commits not yet absorbed into this checkout's pin.
 
-Prints the pin, HEAD of the sibling upstream checkout, and `git log`
-between them. Classify each commit by the SOURCE_MAP kinds of the files
-it touches so a replay knows whether it is a catalog regeneration, a
-Python-shim copy, or a native translation.
+Prints the pin, HEAD of the upstream checkout named in export/UPSTREAM, and
+`git log` between them. Classify each commit by the SOURCE_MAP kinds of the
+files it touches so a replay knows whether it is a catalog regeneration, a
+Python-shim copy, or a native translation. Renames are detected (`-M`), so a
+moved file shows as `R old -> new` with the kind of its mapped source rather
+than as an unmapped addition plus a silent deletion.
 """
 from __future__ import annotations
 
@@ -75,7 +77,8 @@ def main(argv: list[str]) -> int:
         upstream,
         "log",
         "--reverse",
-        "--name-only",
+        "--name-status",
+        "-M",
         "--pretty=format:COMMIT %H %s",
         f"{pin}..{head}",
     )
@@ -85,15 +88,18 @@ def main(argv: list[str]) -> int:
     current_subject = ""
     current_hash = ""
     paths: list[str] = []
+    changes: list[tuple[str, str, str]] = []
 
     def flush() -> None:
         if not current_hash:
             return
         tags = ",".join(sorted(classify(paths, kinds))) or "empty"
         print(f"{current_hash[:12]}  [{tags}]  {current_subject}")
-        for path in paths:
-            kind = kinds.get(path, "unmapped")
-            print(f"            {kind:16} {path}")
+        for status, old, new in changes:
+            # A renamed file keeps the mapping of the source it came from.
+            kind = kinds.get(new) or kinds.get(old, "unmapped")
+            shown = f"{old} -> {new}" if old != new else new
+            print(f"            {status:5} {kind:16} {shown}")
 
     for line in log.splitlines():
         if line.startswith("COMMIT "):
@@ -101,8 +107,15 @@ def main(argv: list[str]) -> int:
             rest = line[len("COMMIT ") :]
             current_hash, _, current_subject = rest.partition(" ")
             paths = []
+            changes = []
         elif line.strip():
-            paths.append(line.strip())
+            fields = line.strip().split("\t")
+            status = fields[0]
+            old = fields[1]
+            new = fields[-1]
+            changes.append((status, old, new))
+            # The kind of a rename is the kind of the mapped source it renames.
+            paths.append(old if status.startswith(("R", "D")) else new)
     flush()
     return 0
 
