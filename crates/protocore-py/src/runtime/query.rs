@@ -597,10 +597,66 @@ fn count_terminal_answer_cited_refs_py(tool_call: Bound<'_, PyAny>) -> PyResult<
     ))
 }
 
+/// How many compiled `$regex` patterns are kept before the cache starts over.
+const HOOK_PATTERN_CACHE_LIMIT: usize = 512;
+
+/// The compiled hook patterns: pattern text -> compiled `re.Pattern`, or
+/// `None` for a pattern `re` refuses. A Python dict, so it is read and written
+/// under the GIL with no lock of its own.
+static HOOK_PATTERN_CACHE: pyo3::sync::PyOnceLock<Py<PyDict>> = pyo3::sync::PyOnceLock::new();
+
+/// A hook's `$regex` answered by Python's own `re`, exactly as the reference
+/// answers it: `re.compile(f"^(?:{pattern})$").match(name)`, a pattern that
+/// raises `re.error` matching nothing, and anything else `re` raises
+/// (`RecursionError`, `OverflowError`, ...) raised to the caller.
+pub(crate) struct PythonRePatterns<'py> {
+    py: Python<'py>,
+}
+
+impl<'py> PythonRePatterns<'py> {
+    pub(crate) fn new(py: Python<'py>) -> Self {
+        Self { py }
+    }
+
+    /// The compiled pattern, once per pattern; `None` when `re` refuses it.
+    fn compiled(&self, pattern: &str) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let py = self.py;
+        let cache = HOOK_PATTERN_CACHE
+            .get_or_init(py, || PyDict::new(py).unbind())
+            .bind(py);
+        if let Some(found) = cache.get_item(pattern)? {
+            return Ok((!found.is_none()).then_some(found));
+        }
+        let re = py.import("re")?;
+        let compiled = match re.call_method1("compile", (format!("^(?:{pattern})$"),)) {
+            Ok(compiled) => Some(compiled),
+            Err(err) if err.is_instance(py, &re.getattr("error")?) => None,
+            Err(err) => return Err(err),
+        };
+        if cache.len() >= HOOK_PATTERN_CACHE_LIMIT {
+            cache.clear();
+        }
+        cache.set_item(pattern, compiled.as_ref().map_or_else(|| py.None().into_bound(py), Clone::clone))?;
+        Ok(compiled)
+    }
+}
+
+impl loop_decisions::ToolNamePatterns for PythonRePatterns<'_> {
+    type Error = PyErr;
+
+    fn tool_name_matches(&self, pattern: &str, name: &str) -> PyResult<bool> {
+        match self.compiled(pattern)? {
+            Some(compiled) => Ok(!compiled.call_method1("match", (name,))?.is_none()),
+            None => Ok(false),
+        }
+    }
+}
+
 /// Whether these matchers could match a payload naming this tool.
 #[pyfunction]
 #[pyo3(name = "_hook_matchers_could_match_tool")]
 fn hook_matchers_could_match_tool_py(
+    py: Python<'_>,
     matchers: Bound<'_, PyAny>,
     tool_name: &str,
 ) -> PyResult<bool> {
@@ -608,7 +664,11 @@ fn hook_matchers_could_match_tool_py(
         Value::Object(map) => map.into_iter().collect(),
         _ => IndexMap::new(),
     };
-    Ok(loop_decisions::hook_matchers_could_match_tool(&read, tool_name))
+    loop_decisions::hook_matchers_could_match_tool_with(
+        &read,
+        tool_name,
+        &PythonRePatterns::new(py),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -6047,13 +6107,17 @@ pub(crate) struct HookMatchPredicate {
 
 #[pymethods]
 impl HookMatchPredicate {
-    fn __call__(&self, tool_name: &str) -> bool {
+    fn __call__(&self, py: Python<'_>, tool_name: &str) -> PyResult<bool> {
         let Some(matchers) = &self.matchers else {
-            return true;
+            return Ok(true);
         };
-        matchers
-            .iter()
-            .any(|declared| loop_decisions::hook_matchers_could_match_tool(declared, tool_name))
+        let patterns = PythonRePatterns::new(py);
+        for declared in matchers {
+            if loop_decisions::hook_matchers_could_match_tool_with(declared, tool_name, &patterns)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }
 
