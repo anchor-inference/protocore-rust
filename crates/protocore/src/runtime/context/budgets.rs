@@ -53,6 +53,22 @@ fn scale(max_context: i64, ratio: f64) -> i64 {
     (max_context as f64 * ratio) as i64
 }
 
+/// What is left of the window after the fixed-overhead layers.
+///
+/// Each layer is a fraction of the window and the ratios sum below one, but
+/// near i64::MAX the float products can round past the window. Summed in i128
+/// the difference is exact, as the reference's ints are, and a value outside
+/// i64 is held at the end of the range on its own side.
+///
+/// At that edge `history + fixed_overhead_tokens()` need not equal the window:
+/// this difference is taken from the exact sum, while
+/// [`TokenBudgets::fixed_overhead_tokens`] saturates its own.
+fn history_budget(max_context: i64, layers: &[i64]) -> i64 {
+    let fixed_overhead: i128 = layers.iter().copied().map(i128::from).sum();
+    (i128::from(max_context) - fixed_overhead).clamp(i128::from(i64::MIN), i128::from(i64::MAX))
+        as i64
+}
+
 /// Compute [`TokenBudgets`] from a snapshot.
 ///
 /// The single source of truth for every derived value: the dashboard edits
@@ -66,16 +82,16 @@ pub fn derive_budgets(rc: &RuntimeConstants) -> TokenBudgets {
     let tool_definitions_budget_tokens = scale(max_context, rc.tool_definitions_ratio);
     let user_context_budget_tokens = scale(max_context, rc.user_context_ratio);
 
-    // Each layer is a fraction of the window and the ratios sum below one, but
-    // near i64::MAX the float products can round past the window. Summed in
-    // i128 the history budget is exact, as the reference's ints are.
-    let fixed_overhead = i128::from(system_prompt_max_tokens)
-        + i128::from(skill_index_budget_tokens)
-        + i128::from(loaded_skills_budget_tokens)
-        + i128::from(tool_definitions_budget_tokens)
-        + i128::from(user_context_budget_tokens);
-    let history_budget_tokens =
-        i64::try_from(i128::from(max_context) - fixed_overhead).unwrap_or(i64::MIN);
+    let history_budget_tokens = history_budget(
+        max_context,
+        &[
+            system_prompt_max_tokens,
+            skill_index_budget_tokens,
+            loaded_skills_budget_tokens,
+            tool_definitions_budget_tokens,
+            user_context_budget_tokens,
+        ],
+    );
 
     TokenBudgets {
         max_context,
@@ -128,5 +144,13 @@ mod tests {
         assert!(budgets.history_budget_tokens >= 0);
         assert!(budgets.fixed_overhead_tokens() > 0);
         assert!(budgets.fixed_overhead_tokens() < budgets.max_context);
+    }
+
+    #[test]
+    fn a_history_budget_outside_i64_keeps_its_sign() {
+        assert_eq!(history_budget(i64::MAX, &[-1, -1]), i64::MAX);
+        assert_eq!(history_budget(i64::MIN, &[1]), i64::MIN);
+        assert_eq!(history_budget(0, &[i64::MAX; 5]), i64::MIN);
+        assert_eq!(history_budget(100, &[10, 20]), 70);
     }
 }

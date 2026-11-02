@@ -53,6 +53,10 @@ pub fn next_seq(rows: &[UsageRow]) -> i64 {
 }
 
 /// Every token this session has spent.
+///
+/// Summed saturating, which is the reference's answer for non-negative rows;
+/// a negative row after the sum has saturated would land below it, and a row
+/// records counts a provider reported, which are not negative.
 pub fn session_total(rows: &[UsageRow]) -> i64 {
     rows.iter()
         .map(UsageRow::total_tokens)

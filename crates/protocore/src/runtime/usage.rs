@@ -34,7 +34,12 @@ impl TokenUsage {
         cache_creation_tokens: i64,
     ) {
         // Saturating: the counts are what a provider reported, and a running
-        // total that would pass i64::MAX stays at the top of the range.
+        // total that would pass i64::MAX stays at the top of the range. With
+        // non-negative counts that is the reference's answer wherever it is
+        // compared. A negative count added after a total has saturated lands
+        // below the reference's unbounded sum (`MAX, 1, -10` gives `MAX - 10`,
+        // not `MAX - 9`); an i64 cannot hold the sum it would need, and
+        // providers report counts, which are not negative.
         self.input_tokens = self.input_tokens.saturating_add(input_tokens);
         self.output_tokens = self.output_tokens.saturating_add(output_tokens);
         self.cache_read_tokens = self.cache_read_tokens.saturating_add(cache_read_tokens);

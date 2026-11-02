@@ -485,6 +485,10 @@ pub async fn run_tier1_truncation(
     let preview_cap = rc.compaction_placeholder_preview_chars;
     let tool_names = _tool_name_by_call_id(history);
 
+    // Summed saturating. A step may free a negative amount (a placeholder
+    // longer than what it replaced); after the sum has saturated, such a step
+    // lands below the reference's unbounded sum. Reaching i64::MAX needs that
+    // many estimated tokens in one history, which no history in memory has.
     let mut tokens_freed = 0i64;
     let mut refs_created: Vec<String> = Vec::new();
     let mut modified = 0i64;
