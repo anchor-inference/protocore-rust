@@ -1943,9 +1943,10 @@ pub mod policies {
                     )))
                 })
             }),
-            has_preserved_answer: Arc::new(|_, _| {
-                Err(not_built("_preserve_completed_answer_on_stream_error"))
-            }),
+            has_preserved_answer: {
+                let engine = engine.clone();
+                Arc::new(move |_, _| preserve_completed_answer_on_stream_error(&engine))
+            },
             has_terminal_tool_result: Arc::new(move |_, _| {
                 Ok(super::has_tool_result(&e1.history()))
             }),
@@ -2002,6 +2003,69 @@ pub mod policies {
             current_rung: None,
             draw_retry: Some(Arc::new(|_, _| Err(not_built("_draw_transient_retry")))),
         })
+    }
+
+    /// `_this_round_messages` (`query.py:7630`): the history after the last
+    /// genuine user message.
+    fn this_round_messages(
+        history: &crate::ports::history::HistorySnapshot,
+    ) -> Vec<&crate::contracts::types::Message> {
+        use crate::contracts::types::{
+            MessageOrigin, MessageRole, SYNTHETIC_RECOVERY_METADATA_KEY,
+        };
+        let mut start = 0;
+        for (index, message) in history.iter().enumerate() {
+            let synthetic = message
+                .metadata
+                .get(SYNTHETIC_RECOVERY_METADATA_KEY)
+                .is_some_and(|v| {
+                    !matches!(v, serde_json::Value::Null | serde_json::Value::Bool(false))
+                        && v != ""
+                });
+            if message.role == MessageRole::User
+                && !synthetic
+                && message.origin() != MessageOrigin::Compaction
+            {
+                start = index + 1;
+            }
+        }
+        history.iter().skip(start).collect()
+    }
+
+    /// `_preserve_completed_answer_on_stream_error` (`query.py:8478`).
+    fn preserve_completed_answer_on_stream_error(
+        engine: &QueryEngine,
+    ) -> Result<bool, crate::ports::PortError> {
+        use crate::contracts::types::{
+            ContentBlock, MessageRole, PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY,
+            SYNTHETIC_RECOVERY_METADATA_KEY,
+        };
+        let rc = engine.rc();
+        if !rc.preserve_completed_answer_on_stream_error {
+            return Ok(false);
+        }
+        let floor = rc.finalize_prose_gate_min_chars.max(1) as usize;
+        let history = engine.history();
+        let answered_in_round = this_round_messages(&history).into_iter().any(|m| {
+            let synthetic = m
+                .metadata
+                .get(SYNTHETIC_RECOVERY_METADATA_KEY)
+                .is_some_and(|v| {
+                    !matches!(v, serde_json::Value::Null | serde_json::Value::Bool(false))
+                        && v != ""
+                });
+            m.role == MessageRole::Assistant
+                && !synthetic
+                && m.metadata.get(PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY)
+                    != Some(&serde_json::Value::Bool(true))
+                && m.content_blocks.iter().any(|b| {
+                    matches!(b, ContentBlock::Text(t) if t.text.trim().chars().count() >= floor)
+                })
+        });
+        if !answered_in_round {
+            return Ok(false);
+        }
+        Err(not_built("_has_visible_assistant_prose_after_work"))
     }
 
     /// `_append_empty_completion_redrive_nudge` (`query.py:8671`).

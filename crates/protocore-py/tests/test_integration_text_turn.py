@@ -94,3 +94,42 @@ async def test_a_long_history_built_in_python_is_sized_as_it_is_appended() -> No
         pass
     assert len(engine.history) == 3002
     assert engine.history[-1].content_blocks[0].text == "done"
+
+
+async def test_a_host_provider_error_reaches_the_terminal_with_its_verdict() -> None:
+    from protocore.contracts.llm import LLMProviderError, ProviderFailure, ProviderFailureReason
+
+    class Failing(InMemoryLLMProvider):
+        async def stream_with_tools(self, request):  # type: ignore[override]
+            raise LLMProviderError(
+                "bad gateway",
+                retryable=False,
+                classified=ProviderFailure(reason=ProviderFailureReason.auth, retryable=False),
+            )
+            yield  # pragma: no cover
+
+    engine, _ = _engine()
+    engine.llm = Failing()
+    events = [event async for event in engine.run(_user("hello"))]
+    error, stop = events[-2], events[-1]
+    # The pin's payloads for the same provider error.
+    assert error.payload == {
+        "kind": "llm_provider_error",
+        "message": "bad gateway",
+        "classified_reason": "auth",
+        "retryable": False,
+        "should_fallback": False,
+    }
+    assert stop.payload["outcome"] == "failed"
+    assert stop.payload["cause"] == {
+        "kind": "llm_provider_error",
+        "detail": "bad gateway",
+        "failure": {
+            "reason": "auth",
+            "retryable": False,
+            "should_fallback": False,
+            "retry_after_seconds": None,
+            "provider_message": "",
+        },
+    }
+    assert stop.payload["recoverable_after"] is None
