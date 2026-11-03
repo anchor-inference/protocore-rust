@@ -16,7 +16,7 @@ publish = false
 # ones it uses with `workspace = true` and adds features only where it needs
 # more than these.
 protocore = { path = "crates/protocore" }
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.229", features = ["derive", "rc"] }
 serde_json = { version = "1.0.151", features = ["preserve_order", "unbounded_depth"] }
 sha2 = "0.10.9"
 thiserror = "2.0.20"
