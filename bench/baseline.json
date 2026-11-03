@@ -1,0 +1,97 @@
+{
+ "config": {
+  "pin": "5e0f07377fd0f2868db300d162e7be5cbe1a7e47",
+  "recorded_from": "acf2572fa27143fdfbc0700d249a67a74114c2b4",
+  "recorded": "2026-11-03",
+  "command": "taskset -c 2-5 python3 bench/record_baseline.py --reference-python <reference venv python>",
+  "turn_bench": {
+   "impl": "reference",
+   "lane": "-",
+   "python": "3.12.13",
+   "machine": "x86_64",
+   "cpus": 16,
+   "affinity": 4,
+   "version": "2.0.0a26",
+   "extension": null,
+   "governor": "schedutil",
+   "native_drives": null
+  },
+  "components": {
+   "impl": "reference",
+   "python": "3.12.13",
+   "repeat": 7,
+   "quick": false,
+   "sizes": [
+    0,
+    1000,
+    3000,
+    8000
+   ],
+   "message_chars": 400,
+   "result_chars": 6000,
+   "result_every": 3
+  },
+  "history_sizes": [
+   0,
+   1000,
+   3000
+  ],
+  "memory_turns": 20,
+  "affinity": [
+   2,
+   3,
+   4,
+   5
+  ],
+  "unit": "milliseconds unless the name says otherwise (rss: MiB; snapshot json: bytes; async for: events/s)"
+ },
+ "targets": {
+  "approved": "2026-11-03",
+  "turn_ms_max": 5.0,
+  "loop_hold_ms_max": 2.0,
+  "snapshot_repeat_ms_max": 5.0,
+  "memory_growth_max": 0.1
+ },
+ "reference": {
+  "turn_bench": {
+   "turn text h=0": 3.497,
+   "turn one tool call h=0": 4.789,
+   "turn text h=1000": 149.352,
+   "turn one tool call h=1000": 174.899,
+   "turn text h=3000": 442.657,
+   "turn one tool call h=3000": 549.679,
+   "async for 10000 deltas": 84731.485,
+   "8 x python async sleep 50 ms": 56.512,
+   "8 x no-op python tool": 709.275,
+   "ticker lag max h=3000": 425.668,
+   "ticker lag p99 h=3000": 430.495,
+   "loop hold max h=3000": 386.698,
+   "snapshot first h=3000": 20.242,
+   "snapshot repeated h=3000": 21.346,
+   "snapshot json h=3000": 1883804.0,
+   "rss after history h=3000": 54.715,
+   "rss after 20 turns h=3000": 250.406
+  },
+  "components": {
+   "request build h=0": 0.007,
+   "estimate history h=0": 0.001,
+   "request build h=1000": 0.437,
+   "estimate history h=1000": 0.304,
+   "request build h=3000": 1.302,
+   "estimate history h=3000": 0.932,
+   "request build h=8000": 2981.964,
+   "estimate history h=8000": 2999.708,
+   "trim stale results h=0": 0.002,
+   "trim stale results h=1000": 164.235,
+   "trim stale results h=3000": 507.682,
+   "trim stale results h=8000": 1385.636,
+   "migrate snapshot v11": 0.001,
+   "migrate snapshot v10": 1.259,
+   "migrate snapshot v1": 2.516,
+   "model_dump h=3000": 22.712,
+   "model_validate h=3000": 20.667,
+   "render prompts (214 cases)": 2.689,
+   "render leader_system (30 cases)": 0.976
+  }
+ }
+}

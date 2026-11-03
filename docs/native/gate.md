@@ -204,10 +204,10 @@ every `matrix` version and prints one block; exit 0 / 3 / 1 as the runner.
 At the pin the reference reproduces 4 915 / 4 776 / 139 / 0 / 0 on 3.12.13,
 3.13.12 and 3.14.3, and the wheel (abi3) gives the same counts on all three.
 
-## Benchmarks: `bench/turn_bench.py`
+## Benchmarks: `bench/`
 
-Before/after: the same scenarios on the reference (`R`) and on the wheel
-(`N`, `C`), run with that implementation's interpreter:
+`bench/turn_bench.py` runs the same scenarios on the reference (`R`) and on
+the wheel (`N`, `C`), each with that implementation's interpreter:
 
 ```sh
 taskset -c 2-5 target/gate/venv-reference/bin/python bench/turn_bench.py --impl reference --json R.json
@@ -216,18 +216,38 @@ taskset -c 2-5 target/gate/venv-wheel/bin/python bench/turn_bench.py --impl whee
 
 Scenarios: turn latency at 0/1k/3k messages (text, one tool call), 10 000
 deltas through `async for`, 8 parallel Python async tools (50 ms sleep and
-no-op), a 1 ms ticker's lag during the 3k turn, the first and a repeated
-`snapshot()` at 3k and its JSON size, RSS after the 3k history and after
-20 runs (`rearm()` between them) in a fresh interpreter. A scenario that
-reaches a stand-in prints `unavailable` with the name. The last block lists
-eight criteria (`history_growth`, `faster_than_reference`, `loop_lag`,
-`delta_throughput`, `parallel_tools`, `python_tool_cost`, `repeated_snapshot`,
-`memory`) with what was measured beside a proposed target, which the owner has
-not approved: the script measures, it does not judge. Not in it yet: `drive()`
-and the native provider (`delta_throughput`), native and CPU tools
-(`parallel_tools`), the compat lane's
-own adapters (C runs the Python ones), the Rust host (X,
-`crates/protocore/benches/`, needs `criterion` in the workspace manifest).
+no-op), during the 3k turn a 1 ms ticker's lag and the longest time one
+callback held the loop (the time the kernel kept the loop's thread off the CPU
+left out, from `/proc/thread-self/schedstat`), the first and a repeated
+`snapshot()` at 3k and its JSON size, RSS after the 3k history and after 20
+runs (`rearm()` between them) in a fresh interpreter. A scenario that reaches
+a stand-in prints `unavailable` with the name; the wheel's run records how
+many turns the native loop drove (`native_drives`).
+
+`bench/components.py` measures the parts of a turn one by one on either
+implementation: `build_llm_request` with `estimate_request_prompt_tokens`
+and the warm `estimate_history_tokens_uncalibrated` at 0/1k/3k/8k, the stale
+result trim (switched on) at the same sizes, `migrate_snapshot` of a 3k
+engine snapshot at versions 11, 10 and 1, `model_dump`/`model_validate` of
+3k messages, and the render of every recorded bundled-template case of the
+prompt goldens.
+
+`bench/baseline.json` holds the owner's four approved targets (turn <= 5 ms
+at every history size; no callback holds the loop > 2 ms during a turn at
+3k; a repeated snapshot at 3k <= 5 ms; RSS after 20 runs within +-10% of RSS
+after the history) and the reference's numbers at the pin with the
+configuration they were taken in; `bench/record_baseline.py` records it
+again (pinned to cores 2-5).
+
+`bench/bench_gate.py` judges the wheel: the four targets from the turn
+scenarios, each `pass`, `miss` or `not yet native` (a scenario that reached a
+stand-in, or a run whose runtime drove no native turn - a fast Python loop
+does not count), and the components, the wheel's median against the pin's,
+a part slower than the pin named (no approved target; the verdict does not
+change). Exit 0 PASS, 3 RED (a target not native yet), 1 FAIL (a native target
+missed, or a part could not run). `scripts/gate.sh` runs it with `--quick`
+(fewer repeats, no 8k history; under a minute) as its `bench` check after the
+upstream step, on the venvs that step left.
 
 ## CI: `.github/workflows/gate.yml`
 

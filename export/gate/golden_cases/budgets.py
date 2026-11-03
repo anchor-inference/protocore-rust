@@ -5,10 +5,10 @@
 """Golden cases of the two delegation budgets, recorded on the reference.
 
 The two modules of the pin import only the standard library, so they are
-loaded straight from the pinned checkout (``PROTOCORE_PINNED_TREE``, else the
-checkout of ``export/UPSTREAM``'s commit under ``export/pinned/``). It writes
-``export/gate/golden/budgets.jsonl``: one JSON object
-per line, ``{"case", "kind", "args", "ops", "observed"}``. Each case is a
+loaded straight from the pinned checkout (``PROTOCORE_PINNED_TREE``, else
+``export/scripts/_upstream.pinned_tree()``, which honours
+``PROTOCORE_PINNED_DIR``). It writes ``export/gate/golden/budgets.jsonl``: one
+JSON object per line, ``{"case", "kind", "args", "ops", "observed"}``. Each case is a
 script of operations on one object of the pin and what the pin answered
 after every operation; ``crates/protocore/tests/golden_budgets.rs`` replays
 the same scripts on the crate and compares every answer.
@@ -46,11 +46,12 @@ OUT = ROOT / "export" / "gate" / "golden" / "budgets.jsonl"
 def _pinned_tree() -> Path:
     if os.environ.get("PROTOCORE_PINNED_TREE"):
         return Path(os.environ["PROTOCORE_PINNED_TREE"])
-    fields = dict(
-        line.split("=", 1) for line in (ROOT / "export" / "UPSTREAM").read_text().splitlines()
-        if "=" in line and not line.startswith("#")
-    )
-    return ROOT / "export" / "pinned" / fields["commit"].strip()
+    # The gate's own lookup: honours PROTOCORE_PINNED_DIR and checks the tree
+    # out when it is missing or differs from the commit.
+    sys.path.insert(0, str(ROOT / "export" / "scripts"))
+    import _upstream  # noqa: PLC0415
+
+    return _upstream.pinned_tree()
 
 
 def _load(relative: str):

@@ -115,6 +115,26 @@ jobs:
               *) echo "::error::gate FAIL (exit $rc)"; exit 1 ;;
           esac
 
+      - name: Bench
+        # scripts/gate.sh runs bench/bench_gate.py --quick as its `bench`
+        # check (its verdict is in the gate's); this puts the block in the
+        # summary of its own. Only gate.sh's interpreter runs it.
+        if: always()
+        working-directory: protocore-rust
+        run: |
+          set -u
+          if [ -f target/gate/bench.log ]; then
+              {
+                echo "## bench, python ${{ matrix.python }}"
+                echo '```'
+                sed -n '/^== bench ==$/,$p' target/gate/bench.log
+                echo '```'
+              } >> "$GITHUB_STEP_SUMMARY"
+              sed -n '/^== bench ==$/,$p' target/gate/bench.log
+          else
+              echo "no bench run on this interpreter (scripts/gate_matrix.sh does not run it)"
+          fi
+
       - name: Logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -123,6 +143,7 @@ jobs:
           path: |
             protocore-rust/target/gate-run.log
             protocore-rust/target/gate/*.log
+            protocore-rust/target/gate/bench.json
             protocore-rust/target/upstream-gate*/comparison.json
             protocore-rust/target/upstream-gate*/gate-trace.jsonl
           retention-days: 14

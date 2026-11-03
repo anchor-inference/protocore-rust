@@ -1,0 +1,269 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+"""The parts of a turn that are measurable one by one, on the reference and on the wheel.
+
+Run with the interpreter of the implementation it measures (the reference:
+the pinned checkout on ``PYTHONPATH``; the wheel: its venv):
+
+    python bench/components.py --json out.json [--repeat 7] [--quick]
+
+Components (the same inputs on both; every number is milliseconds per call,
+median and p95 of ``--repeat`` runs after one warm-up):
+
+* ``request build h=N``: ``build_llm_request`` over a history of N messages
+  and ``estimate_request_prompt_tokens`` of what it built, N in 0 / 1k / 3k /
+  8k - what a turn does before every provider call;
+* ``estimate history h=N``: ``estimate_history_tokens_uncalibrated`` of the
+  same history, warm (the estimator's cache filled by the warm-up), the part
+  of the request budget the wheel has built;
+* ``trim stale results h=N``: ``trim_stale_results`` (switched on) over a
+  history whose every third message is a tool result longer than the stale
+  limit, and how many results it cut (``note``);
+* ``migrate snapshot vK``: ``migrate_snapshot`` of an engine snapshot with
+  3 000 messages at version 11 (as written), 10 and 1 (the whole chain);
+* ``model_dump h=3000`` / ``model_validate h=3000``: every message of a
+  3 000-message history dumped as JSON, and validated back;
+* ``render prompts``: every recorded case of the pin's prompt goldens that
+  renders a bundled template (``export/gate/golden/prompts.jsonl``), and
+  ``render leader_system`` the system prompt's cases alone.
+
+A component that reaches a part of the wheel not built yet is
+``unavailable`` with the stand-in that stopped it. The snapshot payload is
+the reference's own ``engine.snapshot()`` (``bench/turn_bench.py``'s engine),
+written once to ``target/bench-snapshot-payload-<pin>.json`` by a reference run;
+the wheel reads it. ``--quick`` measures fewer repeats and drops h=8k.
+"""
+from __future__ import annotations
+
+import argparse
+import copy
+import json
+import logging
+import platform
+import statistics
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+sys.path.insert(0, str(HERE))
+import turn_bench  # noqa: E402
+
+HISTORY_SIZES = (0, 1_000, 3_000, 8_000)
+QUICK_SIZES = (0, 1_000, 3_000)
+MESSAGE_CHARS = turn_bench.MESSAGE_CHARS
+RESULT_EVERY = 3
+#: Longer than the default stale limit, so a trim has something to cut.
+RESULT_CHARS = 6_000
+SNAPSHOT_HISTORY = 3_000
+_PIN = dict(line.split("=", 1) for line in (ROOT / "export" / "UPSTREAM").read_text().splitlines()
+            if "=" in line and not line.startswith("#"))["commit"].strip()
+#: Keyed by the pin: another pin's engine writes another snapshot.
+PAYLOAD = ROOT / "target" / f"bench-snapshot-payload-{_PIN[:12]}.json"
+PROMPTS = ROOT / "export" / "gate" / "golden" / "prompts.jsonl"
+
+
+def is_wheel() -> bool:
+    try:
+        import protocore._rs  # noqa: F401, PLC0415
+    except ImportError:
+        return False
+    return True
+
+
+def _history(size: int) -> list:
+    from protocore.contracts.types import (Message, MessageRole, TextBlock, ToolResultBlock,  # noqa: PLC0415
+                                           ToolUseBlock)
+
+    out = []
+    for i in range(size):
+        if i % RESULT_EVERY == 1:
+            out.append(Message(role=MessageRole.assistant,
+                               content_blocks=[ToolUseBlock(tool_call_id=f"c{i}", name="Read",
+                                                            arguments_json=json.dumps({"path": f"f{i}.txt"}))]))
+        elif i % RESULT_EVERY == 2:
+            out.append(Message(role=MessageRole.tool,
+                               content_blocks=[ToolResultBlock(tool_call_id=f"c{i - 1}",
+                                                               content=f"line {i}\n" * (RESULT_CHARS // 8))]))
+        else:
+            out.append(Message(role=MessageRole.user, content_blocks=[TextBlock(text=f"m{i} " + "x" * MESSAGE_CHARS)],
+                               metadata={"k": i, "nested": {"a": [1, 2, 3]}}))
+    return out
+
+
+def _measure(name: str, repeat: int, call) -> dict:
+    row: dict[str, Any] = {"name": name, "unit": "ms"}
+    try:
+        call()
+        samples = []
+        for _ in range(repeat):
+            started = time.perf_counter()
+            call()
+            samples.append((time.perf_counter() - started) * 1e3)
+    except BaseException as exc:  # noqa: BLE001 - a component that cannot run says why
+        if isinstance(exc, KeyboardInterrupt):
+            raise
+        row["unavailable"] = turn_bench._why(exc)
+        return row
+    samples.sort()
+    row.update(median=statistics.median(samples), p95=samples[max(0, round(0.95 * len(samples)) - 1)],
+               n=len(samples))
+    return row
+
+
+def _request_rows(repeat: int, sizes: tuple[int, ...]) -> list[dict]:
+    from protocore.contracts.runtime_constants import LoopConstants  # noqa: PLC0415
+    from protocore.runtime.context.compaction import estimate_history_tokens_uncalibrated  # noqa: PLC0415
+    from protocore.runtime.query import build_llm_request  # noqa: PLC0415
+    from protocore.runtime.request_budget import estimate_request_prompt_tokens  # noqa: PLC0415
+
+    rc = LoopConstants(model_context_window=turn_bench.CONTEXT_WINDOW)
+    rows = []
+    for size in sizes:
+        history = _history(size)
+
+        def build(history=history) -> None:
+            request = build_llm_request(model="bench-model", messages=history, max_tokens=1024)
+            estimate_request_prompt_tokens(request, rc)
+
+        rows.append(_measure(f"request build h={size}", repeat, build))
+        rows.append(_measure(f"estimate history h={size}", repeat,
+                             lambda history=history: estimate_history_tokens_uncalibrated(history, rc)))
+    return rows
+
+
+def _trim_rows(repeat: int, sizes: tuple[int, ...]) -> list[dict]:
+    from protocore.contracts.runtime_constants import LoopConstants  # noqa: PLC0415
+    from protocore.prompts import bundled_prompt_provider  # noqa: PLC0415
+    from protocore.runtime.stale_result_trim import trim_stale_results  # noqa: PLC0415
+
+    # The trim is off by default; on, every stale result over the limit is cut.
+    rc = LoopConstants(model_context_window=turn_bench.CONTEXT_WINDOW, tool_result_stale_trim_enabled=True)
+    prompts = bundled_prompt_provider()
+    rows = []
+    for size in sizes:
+        history = _history(size)
+        row = _measure(f"trim stale results h={size}", repeat,
+                       lambda history=history: trim_stale_results(history, rc, prompts))
+        if "unavailable" not in row:
+            row["note"] = f"cut {len(trim_stale_results(history, rc, prompts)[1])} results"
+        rows.append(row)
+    return rows
+
+
+def snapshot_payload() -> dict:
+    if PAYLOAD.exists():
+        return json.loads(PAYLOAD.read_text(encoding="utf-8"))
+    if is_wheel():
+        raise RuntimeError(f"{PAYLOAD.relative_to(ROOT)} is missing: run the reference first")
+    api = turn_bench._api()
+    engine, _ = turn_bench._engine(api, SNAPSHOT_HISTORY)
+    snapshot = engine.snapshot()
+    for index, message in enumerate(snapshot["history"]):
+        if index % RESULT_EVERY == 0:
+            message["role"] = "tool"
+            message["content_blocks"] = [{"kind": "tool_result", "tool_call_id": f"c{index}",
+                                          "content": "r" * 200, "canonical_ref": None,
+                                          "path": None, "images": []}]
+    PAYLOAD.parent.mkdir(parents=True, exist_ok=True)
+    PAYLOAD.write_text(json.dumps(snapshot), encoding="utf-8")
+    return snapshot
+
+
+def _snapshot_rows(repeat: int) -> list[dict]:
+    from protocore.contracts.snapshot import migrate_snapshot  # noqa: PLC0415
+
+    try:
+        payload = snapshot_payload()
+    except RuntimeError as exc:
+        return [{"name": f"migrate snapshot v{v}", "unit": "ms", "unavailable": str(exc)} for v in (11, 10, 1)]
+    v10 = {**copy.deepcopy(payload), "schema_version": 10}
+    for message in v10["history"]:
+        for block in message["content_blocks"]:
+            block.pop("images", None)
+    v1 = copy.deepcopy(v10)
+    del v1["schema_version"]
+    return [_measure("migrate snapshot v11", repeat, lambda: migrate_snapshot(payload)),
+            _measure("migrate snapshot v10", repeat, lambda: migrate_snapshot(v10)),
+            _measure("migrate snapshot v1", repeat, lambda: migrate_snapshot(v1))]
+
+
+def _model_rows(repeat: int) -> list[dict]:
+    from protocore.contracts.types import Message  # noqa: PLC0415
+
+    history = _history(SNAPSHOT_HISTORY)
+    dumped = [m.model_dump(mode="json") for m in history]
+    return [_measure(f"model_dump h={SNAPSHOT_HISTORY}", repeat,
+                     lambda: [m.model_dump(mode="json") for m in history]),
+            _measure(f"model_validate h={SNAPSHOT_HISTORY}", repeat,
+                     lambda: [Message.model_validate(d) for d in dumped])]
+
+
+def _prompt_rows(repeat: int) -> list[dict]:
+    from protocore.prompts import bundled_prompt_provider  # noqa: PLC0415
+
+    cases = []
+    for line in PROMPTS.read_text(encoding="utf-8").splitlines():
+        case = json.loads(line)
+        if case.get("corpus") == "recorded" and case.get("files") is None and case.get("registry") is None \
+                and "ok" in (case.get("expect") or {}):
+            cases.append((case["name"], case.get("context") or {}))
+    provider = bundled_prompt_provider()
+    leader = [c for c in cases if c[0] == "leader_system"]
+
+    def render(chosen) -> None:
+        for name, context in chosen:
+            provider.render(name, copy.copy(context))
+
+    return [_measure(f"render prompts ({len(cases)} cases)", repeat, lambda: render(cases)),
+            _measure(f"render leader_system ({len(leader)} cases)", repeat, lambda: render(leader))]
+
+
+def run(repeat: int, quick: bool) -> list[dict]:
+    sizes = QUICK_SIZES if quick else HISTORY_SIZES
+    rows: list[dict] = []
+    for part in (lambda: _request_rows(repeat, sizes), lambda: _trim_rows(repeat, sizes),
+                 lambda: _snapshot_rows(repeat), lambda: _model_rows(repeat), lambda: _prompt_rows(repeat)):
+        started = time.perf_counter()
+        try:
+            got = part()
+        except BaseException as exc:  # noqa: BLE001 - an import of a stand-in module
+            if isinstance(exc, KeyboardInterrupt):
+                raise
+            got = [{"name": "?", "unit": "ms", "unavailable": turn_bench._why(exc)}]
+        rows += got
+        print(f"progress    {', '.join(r['name'] for r in got)[:90]} in {time.perf_counter() - started:.1f} s",
+              flush=True)
+    return rows
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--repeat", type=int, default=7)
+    parser.add_argument("--quick", action="store_true")
+    parser.add_argument("--json", help="write every number here")
+    args = parser.parse_args()
+    logging.disable(logging.WARNING)
+    impl = "wheel" if is_wheel() else "reference"
+    config = {"impl": impl, "python": platform.python_version(), "repeat": args.repeat, "quick": args.quick,
+              "sizes": list(QUICK_SIZES if args.quick else HISTORY_SIZES), "message_chars": MESSAGE_CHARS,
+              "result_chars": RESULT_CHARS, "result_every": RESULT_EVERY}
+    print("== components " + impl + " ==")
+    print("config      " + " ".join(f"{k}={v}" for k, v in config.items()))
+    rows = run(args.repeat, args.quick)
+    for row in rows:
+        if "unavailable" in row:
+            print(f"  {row['name']:<34} unavailable: {row['unavailable']}")
+        else:
+            print(f"  {row['name']:<34} median={row['median']:10.3f} p95={row['p95']:10.3f} ms n={row['n']} "
+                  f"{row.get('note', '')}")
+    if args.json:
+        Path(args.json).write_text(json.dumps({"config": config, "results": rows}, indent=1), encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
