@@ -9,6 +9,11 @@ Written by this area only (`export/owners.d/engine-surface.toml`); the shared in
 
 - Nothing of this area is translated yet: its modules are doc lines naming their source,
   and the facade binds stand-ins for its names.
+- Its modules in `export/SOURCE_MAP.toml` are `runtime/query` and `runtime/query_engine`
+  (their facade files `python/protocore/runtime/{query,query_engine}.py` are this area's):
+  the stand-ins the engine's subset runs into are this area's own, so its verdict is NOT
+  DONE while one is left, whatever passes. Their Rust is split between the integrator's
+  skeleton (`crates/protocore/src/runtime/{query,query_engine}/`) and the turn's areas.
 
 ## Files
 

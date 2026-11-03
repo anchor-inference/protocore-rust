@@ -13,6 +13,8 @@ area = "engine-surface"
 role = "QueryEngine as a Python object and its surface"
 files = [
     "crates/protocore-py/src/engine/**",
+    "python/protocore/runtime/query.py",
+    "python/protocore/runtime/query_engine.py",
     "crates/protocore-py/src/surface/engine*.rs",
     "export/surface/query_private.toml",
     "export/surface/host_attrs.toml",

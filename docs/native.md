@@ -16,7 +16,7 @@ generated facade `python/protocore` over the extension `protocore._rs`.
 Each area keeps its own page and edits no other; this index does not change
 when an area does.
 
-- [`integration`](native/integration.md) — the integrator: shared files (workspace manifests, every mod.rs that is not an area's package, lib.rs, #[pymodule]), the turn's skeleton (runtime/query, runtime/query_engine), the source map, the legacy tree.
+- [`integration`](native/integration.md) — the integrator: shared files (workspace manifests, every mod.rs that is not an area's package, lib.rs, #[pymodule]), the turn's Rust skeleton (runtime/query, runtime/query_engine), the source map, the legacy tree.
 - [`ports`](native/ports.md) — ports and execution: crates/protocore/src/{ports,exec}/**, the lock discipline.
 - [`contracts-core`](native/contracts-core.md) — data contracts of the core in Rust (25 modules); their Python objects are the types area's.
 - [`contracts-stores`](native/contracts-stores.md) — data contracts of the stores in Rust (9 modules); their Python objects are the types area's.

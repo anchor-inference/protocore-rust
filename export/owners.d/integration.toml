@@ -10,7 +10,7 @@
 # crates/protocore-py/tests/test_integration_*.py.
 
 area = "integration"
-role = "the integrator: shared files (workspace manifests, every mod.rs that is not an area's package, lib.rs, #[pymodule]), the turn's skeleton (runtime/query, runtime/query_engine), the source map, the legacy tree"
+role = "the integrator: shared files (workspace manifests, every mod.rs that is not an area's package, lib.rs, #[pymodule]), the turn's Rust skeleton (runtime/query, runtime/query_engine), the source map, the legacy tree"
 files = [
     ".gitignore",
     "Cargo.toml",
@@ -57,8 +57,6 @@ files = [
     "python/protocore/__init__.py",
     "python/protocore/contracts/__init__.py",
     "python/protocore/runtime/__init__.py",
-    "python/protocore/runtime/query.py",
-    "python/protocore/runtime/query_engine.py",
     "export/owners.d/integration.toml",
     "crates/protocore/tests/integration_*.rs",
     "crates/protocore/tests/integration/**",

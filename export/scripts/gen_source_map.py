@@ -57,7 +57,7 @@ BIND = {
     for area in ("leaves", "rc", "prompts", "snapshot", "tools", "context", "window", "hooks", "providers")
 }
 BIND["contracts-core"] = BIND["contracts-stores"] = "crates/protocore-py/src/types/mod.rs"
-BIND["integration"] = "crates/protocore-py/src/engine/mod.rs"
+BIND["integration"] = BIND["engine-surface"] = "crates/protocore-py/src/engine/mod.rs"
 
 _C, _R = "contracts/", "runtime/"
 
@@ -88,7 +88,11 @@ AREAS: dict[str, list[str]] = {
     "providers": [*_many("providers/", "__init__ chain context_window spend text_tool_calls"),
                   *_many("tests_support/", "__init__ adapters runtime")],
     "context-manager": _many(_R + "context/", "__init__ manager session_compaction session_memory"),
-    "integration": ["__init__", _C + "__init__", _R + "__init__", _R + "query", _R + "query_engine"],
+    "integration": ["__init__", _C + "__init__", _R + "__init__"],
+    # The turn's Python surface: the area that builds QueryEngine as a Python
+    # object answers for the stand-ins of both modules (their Rust is split
+    # between the integrator's skeleton and the areas of the turn).
+    "engine-surface": [_R + "query", _R + "query_engine"],
     "policies": _many(_R, "loop_strategies loop_guard deadline_clock usage usage_ledger telemetry lanes "
                           "execution_profile correctness_bind"),
     "stream": [_R + "llm/__init__", _R + "llm/delta_bridge", _R + "resilience"],

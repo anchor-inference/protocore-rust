@@ -5,7 +5,9 @@
 """The gate's per-area fragments, merged.
 
 ``export/gate/subsets.d/<area>.toml`` names the upstream test files whose
-results answer for an area; ``native_exceptions.d/<area>.toml`` and
+results answer for an area, and in ``waits_on`` the other areas whose
+stand-ins its nodes may still run into (an area's verdict is DONE only when
+every stub node of its subset waits for one of them); ``native_exceptions.d/<area>.toml`` and
 ``log_messages.d/<area>.toml`` carry the area's native exceptions and the
 log records its tests assert on. Each area edits its own fragments only.
 
@@ -33,6 +35,7 @@ class Subsets:
     areas: list[str]
     exceptions: dict[str, tuple[str, str, str]]  # node id -> (area, reason, substitute)
     log_messages: list[dict]
+    waits_on: dict[str, list[str]]  # area -> the areas whose stand-ins its subset may wait for
 
 
 def _fragments(kind: str) -> list[tuple[str, dict]]:
@@ -53,8 +56,10 @@ def load(upstream: Path | None = None) -> Subsets:
     owner: dict[str, str] = {}
     problems: list[str] = []
     areas: list[str] = []
+    waits_on: dict[str, list[str]] = {}
     for area, data in _fragments("subsets.d"):
         areas.append(area)
+        waits_on[area] = list(data.get("waits_on", []))
         for rel in data.get("files", []):
             if rel in owner:
                 problems.append(f"{rel} is in both {owner[rel]} and {area}")
@@ -75,6 +80,9 @@ def load(upstream: Path | None = None) -> Subsets:
     messages: list[dict] = []
     for area, data in _fragments("log_messages.d"):
         messages.extend({**entry, "area": area} for entry in data.get("messages", []))
+    for area, waited in waits_on.items():
+        problems += [f"subsets.d/{area}.toml: waits_on names {other!r}, which is no area or the area itself"
+                     for other in waited if other not in areas or other == area]
     if upstream is not None:
         present = pin_test_files(upstream)
         problems += [f"{rel} is a test file of the pin in no fragment" for rel in sorted(present - set(owner))]
@@ -83,7 +91,7 @@ def load(upstream: Path | None = None) -> Subsets:
         for line in problems:
             print(f"FAIL  {line}", file=sys.stderr)
         raise SystemExit(f"the gate fragments do not merge: {len(problems)} problems")
-    return Subsets(owner, areas, exceptions, messages)
+    return Subsets(owner, areas, exceptions, messages, waits_on)
 
 
 def main() -> int:

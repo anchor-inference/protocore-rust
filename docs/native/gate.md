@@ -78,18 +78,22 @@ unit        DONE | NOT DONE (honest: …) | FAIL (…)
   `UnbuiltError`, the checkout changed, a dirty tree), or a node of the subset
   is `missing`/`extra`, `failed`/`error` without touching a stand-in, skipped
   where the reference ran it, or a must-run node (the 139 of
-  `test_token_counting_parity.py`) is neither `passed` nor `stub`.
+  `test_token_counting_parity.py`) did not pass (`stub` included).
 - **NOT DONE** (exit 3): nothing fails, but the area's own modules still hold
   stand-ins (`_rs.unbuilt_names()` by `SOURCE_MAP.toml` area), a `stub` node
   ran into one of them, a `source_shape`/`spawned_python` pass is not
   accounted for (a source-shape exception names it; `spawned_python` never is),
-  or the subset has nodes and none of them passed: then nothing of the area is
-  verified on the wheel, whichever areas' stand-ins hold the nodes (an area
-  whose modules `SOURCE_MAP.toml` gives to another, such as engine-surface's
-  engine, has no own stand-ins to count, and its subset is all it has).
-- **DONE** (exit 0): none of that. `stub` nodes may remain; each is listed with
-  the stand-ins, and so the areas, that hold it: that list is what the area
-  reports as waiting for others. An area with an empty subset (above) is judged
+  a `stub` node waits for an area the subset does not declare in `waits_on`
+  (`subsets.d/<area>.toml`; a stand-in the run cannot name counts as
+  undeclared), or the subset has nodes and none of them passed: then nothing
+  of the area is verified on the wheel, whichever areas' stand-ins hold the
+  nodes. `SOURCE_MAP.toml` gives each module to the area that builds its
+  Python surface - `runtime/query` and `runtime/query_engine` to
+  engine-surface - so the stand-ins of the engine count as engine-surface's
+  own.
+- **DONE** (exit 0): none of that. `stub` nodes may remain, each waiting for an
+  area of `waits_on`; each is listed with the stand-ins, and so the areas,
+  that hold it: that list is what the area reports as waiting for others. An area with an empty subset (above) is judged
   by its Rust and binding tests alone.
 
 "Blocked by" is as exact as the run can be: an `UnbuiltError` names its

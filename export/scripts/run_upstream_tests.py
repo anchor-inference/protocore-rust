@@ -580,21 +580,23 @@ def _blocking(nodeid: str, wheel: dict, collection_errors: dict, stubs: list[str
 def _unit_verdict(area: str, *, result: dict[str, str], extra: list[str], reference: dict, wheel: dict,
                   facts: dict, honest_problems: list[str], must_run: list[str], touched: set[str],
                   exceptions: dict, areas_of_module: dict[str, str], tests: list[str],
-                  native_path: dict | None = None) -> int:
+                  native_path: dict | None = None, waits_on: list[str] | None = None) -> int:
     """The verdict on one area's subset (``scripts/unit_gate.sh``).
 
     FAIL: the run is not honest (any of the whole gate's reasons), or a node
     of the subset is missing, extra, failed or an error without touching a
-    stand-in, skipped where the reference ran it, or a must-run node is not
-    passed (a stand-in may hold it). DONE: no FAIL, the area's own modules
-    hold no stand-in, no ``stub`` node ran into a stand-in of the area,
+    stand-in, skipped where the reference ran it, or a must-run node did
+    not pass (a stand-in holding it does not excuse it). DONE: no FAIL, the
+    area's own modules hold no stand-in, no ``stub`` node ran into a stand-in of the area,
     every ``source_shape`` / ``spawned_python`` node is accounted for (a
-    source-shape exception names it; ``spawned_python`` never is), and a
-    subset with nodes has at least one that passed - a subset none of whose
-    nodes passes has verified nothing of the area on the wheel, whoever's
-    stand-ins hold it. NOT DONE otherwise: what is left is listed, ``stub``
-    nodes with the areas whose stand-ins hold them. Exit 0 DONE, 3 NOT DONE,
-    1 FAIL.
+    source-shape exception names it; ``spawned_python`` never is), every
+    ``stub`` node waits for an area the subset declares in ``waits_on`` (a
+    stand-in of an undeclared area, or one the run cannot name, is not
+    accounted for), and a subset with nodes has at least one that passed - a
+    subset none of whose nodes passes has verified nothing of the area on the
+    wheel, whoever's stand-ins hold it. NOT DONE otherwise: what is left is
+    listed, ``stub`` nodes with the areas whose stand-ins hold them. Exit 0
+    DONE, 3 NOT DONE, 1 FAIL.
     """
     def area_of_name(qualname: str) -> str:
         return areas_of_module.get(_module_of(qualname, areas_of_module), "?")
@@ -634,7 +636,7 @@ def _unit_verdict(area: str, *, result: dict[str, str], extra: list[str], refere
         if reference["outcomes"].get(nodeid) != "skipped" or nodeid in must_run:
             failing.append(f"skipped on the wheel, the reference ran it or it must run: {nodeid}")
     for nodeid in must_run:
-        if result.get(nodeid) not in ("passed", "stub"):
+        if result.get(nodeid) != "passed":
             failing.append(f"must run, {result.get(nodeid)}: {nodeid}")
     native_path = native_path or {}
     mine = set(nodes)
@@ -669,6 +671,12 @@ def _unit_verdict(area: str, *, result: dict[str, str], extra: list[str], refere
         left.append(f"{len(shape_open)} source_shape passes without a source-shape exception")
     if groups["spawned_python"]:
         left.append(f"{len(groups['spawned_python'])} spawned_python passes")
+    declared = set(waits_on or ())
+    undeclared = {a: n for a, n in blocked_by.items()
+                  if a != area and a != "(source-shape substitute waits)" and a not in declared}
+    if undeclared:
+        left.append("stub nodes wait for areas the subset does not declare in waits_on: "
+                    + " ".join(f"{a}={n}" for a, n in sorted(undeclared.items())))
     if nodes and not groups["passed"]:
         left.append(f"none of the {len(nodes)} nodes of the subset passed, so nothing of the area is "
                     f"verified on the wheel")
@@ -1021,7 +1029,7 @@ def main() -> int:
         return _unit_verdict(args.area, result=result, extra=extra, reference=reference, wheel=wheel, facts=facts,
                              honest_problems=honest_problems, must_run=must_run, touched=touched,
                              exceptions=subsets.exceptions, areas_of_module=areas_of_module, tests=tests,
-                             native_path=native_path)
+                             native_path=native_path, waits_on=subsets.waits_on.get(args.area, []))
     verdict = "PASS" if passing else ("RED (honest: " + "the wheel does not pass the reference yet" + ")"
                                       if not honest_problems else "FAIL (" + "; ".join(honest_problems) + ")")
     if not at_pin:

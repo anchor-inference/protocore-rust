@@ -1,6 +1,6 @@
 # Native port: area `integration`
 
-The integrator: shared files (workspace manifests, every mod.rs that is not an area's package, lib.rs, #[pymodule]), the turn's skeleton (runtime/query, runtime/query_engine), the source map, the legacy tree.
+The integrator: shared files (workspace manifests, every mod.rs that is not an area's package, lib.rs, #[pymodule]), the turn's Rust skeleton (runtime/query, runtime/query_engine), the source map, the legacy tree.
 
 Written by this area only (`export/owners.d/integration.toml`); the shared index is
 [`docs/native.md`](../native.md).

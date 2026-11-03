@@ -964,7 +964,7 @@ kind = "native"
 rust = "crates/protocore/src/runtime/query/"
 py = "python/protocore/runtime/query.py"
 bind = "crates/protocore-py/src/engine/mod.rs"
-area = "integration"
+area = "engine-surface"
 
 [[files]]
 src = "protocore/runtime/query_engine.py"
@@ -972,7 +972,7 @@ kind = "native"
 rust = "crates/protocore/src/runtime/query_engine/"
 py = "python/protocore/runtime/query_engine.py"
 bind = "crates/protocore-py/src/engine/mod.rs"
-area = "integration"
+area = "engine-surface"
 
 [[files]]
 src = "protocore/runtime/request_budget.py"
