@@ -1,0 +1,187 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Translation of protocore/providers/openai_compat/tokenize.py @ 5e0f073:
+//! counting a chat-completions body on the server that will serve it (vLLM's
+//! `/tokenize`, llama.cpp's `/apply-template` then `/tokenize`).
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use bytes::Bytes;
+use protocore::contracts::llm::{
+    LlmError, LlmErrorKind, ProviderFailure, ProviderFailureReason as R,
+};
+use reqwest::header::HeaderMap;
+use serde_json::{Map, Value, json};
+
+use crate::http::transport_error;
+use crate::spec::TokenizeDialect;
+use crate::util::{as_int, head, json_loads, truthy};
+
+/// Statuses that mean the route is not there, as opposed to a request it
+/// refused.
+const NO_ROUTE: &[u16] = &[404, 405, 501];
+
+/// Body fields that change what the template renders.
+const RENDERING_FIELDS: &[&str] = &["tools", "chat_template_kwargs"];
+
+/// `TokenizeCounter`.
+pub struct TokenizeCounter {
+    client: reqwest::Client,
+    root: String,
+    dialect: TokenizeDialect,
+    headers: HeaderMap,
+    endpoint_name: String,
+    unavailable: AtomicBool,
+}
+
+impl TokenizeCounter {
+    pub fn new(
+        client: reqwest::Client,
+        root: &str,
+        dialect: TokenizeDialect,
+        headers: HeaderMap,
+        endpoint_name: &str,
+    ) -> Self {
+        Self {
+            client,
+            root: root.trim_end_matches('/').to_owned(),
+            dialect,
+            headers,
+            endpoint_name: endpoint_name.to_owned(),
+            unavailable: AtomicBool::new(false),
+        }
+    }
+
+    /// `available`: `false` once the server has said it has no counting route.
+    pub fn available(&self) -> bool {
+        !self.unavailable.load(Ordering::Relaxed)
+    }
+
+    /// `count`: the prompt tokens `body` renders to, or `None` when the
+    /// server cannot count.
+    pub async fn count(&self, body: &Map<String, Value>) -> Result<Option<i64>, LlmError> {
+        if !self.available() {
+            return Ok(None);
+        }
+        let mut rendering = Map::new();
+        for key in RENDERING_FIELDS {
+            if let Some(value) = body.get(*key).filter(|value| truthy(value)) {
+                rendering.insert((*key).to_owned(), value.clone());
+            }
+        }
+        let messages = body
+            .get("messages")
+            .filter(|value| truthy(value))
+            .cloned()
+            .unwrap_or_else(|| json!([]));
+        if self.dialect == TokenizeDialect::Vllm {
+            let mut payload = Map::new();
+            payload.insert(
+                "model".into(),
+                body.get("model").cloned().unwrap_or(Value::Null),
+            );
+            payload.insert("messages".into(), messages);
+            payload.insert("add_generation_prompt".into(), Value::Bool(true));
+            payload.extend(rendering);
+            let Some(data) = self.post("/tokenize", &payload).await? else {
+                return Ok(None);
+            };
+            if let Some(count) = data
+                .get("count")
+                .filter(|count| !count.is_boolean())
+                .and_then(as_int)
+            {
+                return Ok(Some(count));
+            }
+            return Ok(token_list_length(&data));
+        }
+        let mut payload = Map::new();
+        payload.insert("messages".into(), messages);
+        payload.extend(rendering);
+        let Some(rendered) = self.post("/apply-template", &payload).await? else {
+            return Ok(None);
+        };
+        let Some(Value::String(prompt)) = rendered.get("prompt") else {
+            return Err(self.failure("the template route returned no prompt"));
+        };
+        let mut payload = Map::new();
+        payload.insert("content".into(), Value::String(prompt.clone()));
+        payload.insert("add_special".into(), Value::Bool(true));
+        let Some(counted) = self.post("/tokenize", &payload).await? else {
+            return Ok(None);
+        };
+        Ok(token_list_length(&counted))
+    }
+
+    async fn post(
+        &self,
+        path: &str,
+        payload: &Map<String, Value>,
+    ) -> Result<Option<Map<String, Value>>, LlmError> {
+        let body = Bytes::from(serde_json::to_vec(payload).unwrap_or_default());
+        let response = self
+            .client
+            .post(format!("{}{path}", self.root))
+            .headers(self.headers.clone())
+            .body(body)
+            .send()
+            .await
+            .map_err(|error| transport_error(&self.endpoint_name, &error))?;
+        let status = response.status().as_u16();
+        let text = response
+            .bytes()
+            .await
+            .map_err(|error| transport_error(&self.endpoint_name, &error))?;
+        let text = String::from_utf8_lossy(&text).into_owned();
+        if NO_ROUTE.contains(&status) {
+            self.unavailable.store(true, Ordering::Relaxed);
+            tracing::info!(
+                "{} has no {path} route (HTTP {status}); exact request counts are off for it",
+                self.root
+            );
+            return Ok(None);
+        }
+        if status >= 400 {
+            return Err(self.failure(&format!("HTTP {status} from {path}: {}", head(&text, 200))));
+        }
+        match json_loads(&text) {
+            None => Err(self.failure(&format!("{path} answered with something that is not JSON"))),
+            Some(Value::Object(map)) => Ok(Some(map)),
+            Some(other) => Err(self.failure(&format!(
+                "{path} answered with a JSON {}, not an object",
+                json_type_name(&other)
+            ))),
+        }
+    }
+
+    fn failure(&self, detail: &str) -> LlmError {
+        LlmError::new(
+            LlmErrorKind::Provider,
+            format!("token count at {}: {detail}", self.root),
+            None,
+            Some(ProviderFailure::new(R::ServerError, true, detail)),
+        )
+    }
+}
+
+/// `type(data).__name__` of a parsed JSON value.
+fn json_type_name(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "NoneType",
+        Value::Bool(_) => "bool",
+        Value::Number(number) if number.is_f64() => "float",
+        Value::Number(_) => "int",
+        Value::String(_) => "str",
+        Value::Array(_) => "list",
+        Value::Object(_) => "dict",
+    }
+}
+
+fn token_list_length(data: &Map<String, Value>) -> Option<i64> {
+    match data.get("tokens") {
+        Some(Value::Array(tokens)) => i64::try_from(tokens.len()).ok(),
+        _ => None,
+    }
+}

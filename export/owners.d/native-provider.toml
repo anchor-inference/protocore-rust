@@ -29,6 +29,7 @@ files = [
     "crates/protocore/tests/native_provider_*.rs",
     "crates/protocore/tests/native_provider/**",
     "crates/protocore-py/tests/test_native_provider_*.py",
+    "crates/protocore-openai/tests/**",
 ]
 
 # Paths this area's next files are expected at (checked, not required to exist).
