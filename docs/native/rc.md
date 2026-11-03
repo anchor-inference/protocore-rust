@@ -85,8 +85,6 @@ Built and answering the pin:
 
 Not built, by design:
 
-- The facade's `protocore.constants` names are still the leaves area's stand-ins; the
-  module reads the crate's constants, not them.
 - A document nested past 5 000 levels is `RecursionError` natively (CPython reaches
   some tens of thousands before its stack runs out); the module's own bound is 200.
 - A `max_depth` past `i64` is clamped (the refusal's message shows the clamped value);

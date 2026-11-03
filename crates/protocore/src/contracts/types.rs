@@ -36,15 +36,10 @@ pub use timestamp::{Timestamp, TimestampError};
 pub use crate::contracts::attempt_ledger::{AttemptLedger, DeliverableDeclaration};
 
 use crate::constants::MAX_DATA_NESTING_DEPTH;
-
-/// The largest inline image a tool result may carry, in bytes; a bigger one
-/// is stored and referenced by `blob_ref`.
-///
-/// Stated here until `crate::constants` carries the reference's
-/// `MAX_INLINE_TOOL_IMAGE_BYTES`; the value is the reference's.
-pub const MAX_INLINE_TOOL_IMAGE_BYTES: usize = 20 * 1024 * 1024;
-/// The most images one tool result may carry (`MAX_TOOL_RESULT_IMAGES`).
-pub const MAX_TOOL_RESULT_IMAGES: usize = 16;
+/// The image caps of a tool result live with the other memory caps, in
+/// `crate::constants`; they are named here too because the contract models
+/// check them.
+pub use crate::constants::{MAX_INLINE_TOOL_IMAGE_BYTES, MAX_TOOL_RESULT_IMAGES};
 
 /// A contract model: read from JSON as Pydantic's lax mode reads it, then
 /// checked as the reference's validators check it.
