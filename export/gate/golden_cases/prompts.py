@@ -149,25 +149,39 @@ def _files(provider):
 def _render(self, name, context=None):
     _STATS["calls"] += 1
     ctx = dict(context or {})
-    if self._inject_current_date and "current_date" not in ctx:
-        ctx["current_date"] = datetime.date.today().isoformat()
+    injected = self._inject_current_date and "current_date" not in ctx
+    if injected:
+        # The day the suite runs on must not reach the recording: the case is
+        # rendered once more with a fixed date, while the test keeps its own.
+        ctx["current_date"] = _golden.FIXED_DATE
     try:
         encoded = _golden.encode(ctx)
     except _golden.Unencodable as exc:
         key = str(exc)
         _STATS["unencodable"][key] = _STATS["unencodable"].get(key, 0) + 1
         encoded = None
+    if injected and encoded is not None:
+        try:
+            recorded = {"ok": _ORIG(self, name, ctx)}
+        except Exception as exc:
+            recorded = _expect_error(exc)
+        _write(self, name, encoded, recorded)
+        encoded = None
     try:
         result = _ORIG(self, name, context)
     except Exception as exc:
-        cls = type(exc)
-        expect = {"error": cls.__qualname__ if cls.__module__ == "builtins" else f"{cls.__module__}.{cls.__qualname__}", "message": str(exc)}
         if encoded is not None:
-            _write(self, name, encoded, expect)
+            _write(self, name, encoded, _expect_error(exc))
         raise
     if encoded is not None:
         _write(self, name, encoded, {"ok": result})
     return result
+
+
+def _expect_error(exc):
+    cls = type(exc)
+    return {"error": cls.__qualname__ if cls.__module__ == "builtins" else f"{cls.__module__}.{cls.__qualname__}",
+            "message": str(exc)}
 
 
 def _write(self, name, encoded, expect):
