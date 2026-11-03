@@ -11,6 +11,7 @@
 //! leaves out takes its default, and a name the class does not declare is
 //! refused (`extra="forbid"`).
 
+use std::borrow::Cow;
 use std::fmt;
 
 use serde_json::{Map, Value};
@@ -83,6 +84,9 @@ pub(crate) trait Literal: Sized + Copy + 'static {
     const VALUES: &'static [(&'static str, Self)];
 }
 
+/// Up to this many entries a document is searched entry by entry.
+const SHORT_DOCUMENT: usize = 8;
+
 /// The fields of one document, taken out one by one.
 ///
 /// A taken field is marked rather than removed: removing a key from the front
@@ -90,22 +94,36 @@ pub(crate) trait Literal: Sized + Copy + 'static {
 /// document quadratic in its length.
 pub(crate) struct Reader {
     /// The document's entries in its order; `None` once taken.
-    entries: Vec<(String, Option<Value>)>,
+    entries: Vec<(Cow<'static, str>, Option<Value>)>,
     /// Where the next field is looked for first: a document in the order
     /// the class declares its fields is read front to back.
     cursor: usize,
     /// Every entry by name, built the first time the cursor misses.
     position: Option<std::collections::HashMap<String, usize>>,
+    /// How many entries are not taken yet: none left, nothing is looked up.
+    left: usize,
     pub(crate) errors: Vec<FieldError>,
 }
 
 impl Reader {
     pub(crate) fn new(document: Map<String, Value>) -> Self {
-        let entries: Vec<(String, Option<Value>)> = document
+        Self::from_entries(
+            document
+                .into_iter()
+                .map(|(name, value)| (Cow::Owned(name), value))
+                .collect(),
+        )
+    }
+
+    /// A reader of `entries`, a document's fields in its order (each name
+    /// once), without a map built over them first.
+    pub(crate) fn from_entries(entries: Vec<(Cow<'static, str>, Value)>) -> Self {
+        let entries: Vec<(Cow<'static, str>, Option<Value>)> = entries
             .into_iter()
             .map(|(name, value)| (name, Some(value)))
             .collect();
         Self {
+            left: entries.len(),
             entries,
             cursor: 0,
             position: None,
@@ -127,6 +145,9 @@ impl Reader {
     }
 
     fn find(&mut self, name: &str) -> Option<usize> {
+        if self.left == 0 {
+            return None;
+        }
         if self
             .entries
             .get(self.cursor)
@@ -135,12 +156,17 @@ impl Reader {
             return Some(self.cursor);
         }
         let entries = &self.entries;
+        // A short document (the few fields an update names) is looked
+        // through: cheaper than hashing every declared name to miss.
+        if entries.len() <= SHORT_DOCUMENT {
+            return entries.iter().position(|(key, _)| key == name);
+        }
         self.position
             .get_or_insert_with(|| {
                 entries
                     .iter()
                     .enumerate()
-                    .map(|(index, (key, _))| (key.clone(), index))
+                    .map(|(index, (key, _))| (key.to_string(), index))
                     .collect()
             })
             .get(name)
@@ -159,6 +185,7 @@ impl Reader {
         }) else {
             return default;
         };
+        self.left -= 1;
         match read(&value) {
             Ok(read) => read,
             Err(error) => {

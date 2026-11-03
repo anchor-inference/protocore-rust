@@ -270,12 +270,11 @@ def test_the_answer_models_are_mutable_and_the_panel_is_frozen() -> None:
     assert hash(option) == hash(ask_user.AskUserOption(label="L"))
 
 
-def test_the_subclassed_inputs_wait_for_python_subclasses() -> None:
+def test_the_subclassed_inputs_are_the_native_classes() -> None:
     """The pin's hosts subclass RememberInput and RecallInput with fields of
-    their own, which the model base does not take yet; the facade keeps the
-    stand-ins until it does, and the native classes are checked here under the
-    extension's names."""
-    assert type(memory.RememberInput).__name__ == "_Unbuilt"
-    assert type(memory.RecallInput).__name__ == "_Unbuilt"
+    their own, which the model base takes: the facade publishes the native
+    classes (``test_tools_memory_inputs.py`` asks their subclasses)."""
+    assert memory.RememberInput is _rs.tools.memory.RememberInput
+    assert memory.RecallInput is _rs.tools.memory.RecallInput
     assert _rs.tools.memory.RememberInput(text="t", kind="  ").kind == "fact"
     assert _rs.tools.memory.RecallInput(kind="").kind == "fact"

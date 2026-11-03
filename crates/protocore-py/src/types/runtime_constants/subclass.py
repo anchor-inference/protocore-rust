@@ -116,7 +116,9 @@ def validate(cls: type, data: Any, json: bool = False, **kwargs: Any) -> Any:
 
 
 def _instance(cls: type, validated: BaseModel) -> Any:
-    instance = _FROM_VALUES(cls, dict(validated.__dict__), set(validated.model_fields_set))
+    # The validated model is not kept: its dictionary is handed over as the
+    # instance's own rather than copied.
+    instance = _FROM_VALUES(cls, validated.__dict__, set(validated.model_fields_set))
     private = getattr(validated, "__pydantic_private__", None)
     if private:
         # Pydantic's private attributes (``PrivateAttr``, what
@@ -233,7 +235,11 @@ def _model_dump_json(self: Any, **kwargs: Any) -> Any:
 
 
 def _model_copy(self: Any, *, update: Any = None, deep: bool = False) -> Any:
-    return _instance(type(self), _as_model(self).model_copy(update=update, deep=deep))
+    # Pydantic's copy, unvalidated: the dictionary (private attributes
+    # included) copied, the update written in, the fields set extended. The
+    # extension's own copy does exactly that and writes the update over the
+    # snapshot, of the instance's own class.
+    return _NATIVE.model_copy(self, update=update, deep=deep)
 
 
 def _eq(self: Any, other: Any) -> Any:

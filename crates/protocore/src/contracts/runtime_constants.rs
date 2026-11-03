@@ -68,6 +68,22 @@ impl LoopConstants {
         }
     }
 
+    /// [`Self::read_document`] of a document given as its entries in order,
+    /// each name once (a mapping read field by field, with no map built
+    /// over it).
+    pub fn read_entries(
+        entries: Vec<(std::borrow::Cow<'static, str>, Value)>,
+    ) -> Result<Self, LoopConstantsError> {
+        let mut reader = document::Reader::from_entries(entries);
+        let value = Self::read_fields(&mut reader);
+        let errors = reader.finish();
+        if errors.is_empty() {
+            Ok(value)
+        } else {
+            Err(LoopConstantsError(errors))
+        }
+    }
+
     /// The snapshot as a document: every field, in declaration order.
     pub fn to_document(&self) -> Map<String, Value> {
         match serde_json::to_value(self) {
@@ -81,10 +97,35 @@ impl LoopConstants {
 
     /// This snapshot with `update` written over it, unchecked, as
     /// `model_copy(update=...)` does.
+    ///
+    /// Only the updated fields are read; every other one is this snapshot's.
     pub fn with_update(&self, update: Map<String, Value>) -> Result<Self, LoopConstantsError> {
-        let mut document = self.to_document();
-        document.extend(update);
-        Self::read_document(document)
+        let mut reader = document::Reader::new(update);
+        let value = Self::read_fields_over(&mut reader, self);
+        let errors = reader.finish();
+        if errors.is_empty() {
+            Ok(value)
+        } else {
+            Err(LoopConstantsError(errors))
+        }
+    }
+
+    /// Whether every field `update` names takes the value it gives (its type
+    /// only, as [`Self::with_update`] reads it), without building a snapshot.
+    pub fn check_update(update: &Map<String, Value>) -> Result<(), LoopConstantsError> {
+        let mut reader = document::Reader::new(update.clone());
+        // In declaration order, as the whole document would report them.
+        let mut named: Vec<&str> = update.keys().map(String::as_str).collect();
+        named.sort_by_key(|name| FIELD_NAMES.iter().position(|field| field == name));
+        for name in named {
+            Self::read_type_of(&mut reader, name);
+        }
+        let errors = reader.finish();
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(LoopConstantsError(errors))
+        }
     }
 
     /// Constants for runs of hundreds of turns: [`long_run_loop_guard`]

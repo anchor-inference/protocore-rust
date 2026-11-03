@@ -30,12 +30,65 @@ use crate::types::model::Given;
 use crate::types::pydantic::{json_from_py, json_to_py};
 
 /// The snapshot a Python `LoopConstants` holds: shared, never copied.
-#[derive(Clone, Debug, PartialEq)]
-pub struct LoopConstantsValue(pub Arc<LoopConstants>);
+///
+/// A `model_copy` with an update holds the snapshot it was copied from and
+/// the update, whose types it has checked, and writes the update over the
+/// snapshot the first time the Rust value is asked for: a copy that is only
+/// read from Python never builds a snapshot of its own.
+#[derive(Clone, Debug)]
+pub struct LoopConstantsValue {
+    base: Arc<LoopConstants>,
+    update: Option<Arc<Map<String, Value>>>,
+    written: std::sync::OnceLock<Arc<LoopConstants>>,
+}
+
+impl LoopConstantsValue {
+    pub fn new(snapshot: Arc<LoopConstants>) -> Self {
+        Self {
+            base: snapshot,
+            update: None,
+            written: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// `base` with `update` over it; the update's types were checked
+    /// (`LoopConstants::check_update`).
+    fn updated(base: Arc<LoopConstants>, update: Map<String, Value>) -> Self {
+        Self {
+            base,
+            update: Some(Arc::new(update)),
+            written: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// The snapshot.
+    pub fn snapshot(&self) -> &Arc<LoopConstants> {
+        let Some(update) = &self.update else {
+            return &self.base;
+        };
+        if self.written.get().is_none() {
+            // The types were checked when the update was taken, so the
+            // write cannot fail; were it to, the snapshot stays as it was.
+            // Two threads writing at once write the same snapshot.
+            let written = match self.base.with_update((**update).clone()) {
+                Ok(written) => Arc::new(written),
+                Err(_) => self.base.clone(),
+            };
+            let _ = self.written.set(written);
+        }
+        self.written.get().unwrap_or(&self.base)
+    }
+}
+
+impl PartialEq for LoopConstantsValue {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(self.snapshot(), other.snapshot()) || self.snapshot() == other.snapshot()
+    }
+}
 
 impl Serialize for LoopConstantsValue {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.0.serialize(serializer)
+        self.snapshot().serialize(serializer)
     }
 }
 
@@ -45,7 +98,7 @@ impl<'de> Deserialize<'de> for LoopConstantsValue {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let document = Map::<String, Value>::deserialize(deserializer)?;
         LoopConstants::read_document(document)
-            .map(|value| Self(Arc::new(value)))
+            .map(|value| Self::new(Arc::new(value)))
             .map_err(serde::de::Error::custom)
     }
 }
@@ -55,14 +108,17 @@ impl<'de> Deserialize<'de> for LoopConstantsValue {
 fn load(document: Value) -> Result<LoopConstantsValue, String> {
     match document {
         Value::Object(document) => LoopConstants::read_document(document)
-            .map(|value| LoopConstantsValue(Arc::new(value)))
+            .map(|value| LoopConstantsValue::new(Arc::new(value)))
             .map_err(|error| error.to_string()),
         other => crate::types::pydantic::load_value(other),
     }
 }
 
 fn checks(value: &LoopConstantsValue) -> Result<(), String> {
-    value.0.validate().map_err(|error| error.to_string())
+    value
+        .snapshot()
+        .validate()
+        .map_err(|error| error.to_string())
 }
 
 frozen_py_model!(
@@ -151,6 +207,78 @@ impl crate::types::model::ModelHooks<PyLoopConstants> for LoopConstantsHooks {
         Ok(made.cast_into::<PyLoopConstants>()?.unbind())
     }
 
+    /// A mapping of plain values read field by field, without a document
+    /// map over it, the record of what it supplied kept as its names. An
+    /// input the snapshot refuses or cannot hold is the shared reading's,
+    /// which reports it as Pydantic does.
+    fn build(py: Python<'_>, kwargs: &Bound<'_, PyDict>) -> Option<PyResult<PyLoopConstants>> {
+        let keys = field_keys(py);
+        let mut entries = Vec::with_capacity(kwargs.len());
+        let mut names = Vec::with_capacity(kwargs.len());
+        let mut next = 0;
+        for (key, value) in kwargs.iter() {
+            let key = key.cast_into::<pyo3::types::PyString>().ok()?;
+            // A mapping in declaration order finds each name where the last
+            // one left off; a name the class does not declare is refused by
+            // the shared reading.
+            let index = match keys.get(next) {
+                Some(expected)
+                    if expected.as_ptr() == key.as_ptr()
+                        || expected.bind(py).to_str().ok()? == key.to_str().ok()? =>
+                {
+                    next
+                }
+                _ => {
+                    let name = key.to_str().ok()?;
+                    FIELD_NAMES.iter().position(|field| *field == name)?
+                }
+            };
+            next = index + 1;
+            let name = std::borrow::Cow::Borrowed(FIELD_NAMES[index]);
+            entries.push((name.clone(), plain_value(&value)?));
+            names.push(name);
+        }
+        let snapshot = LoopConstants::read_entries(entries).ok()?;
+        snapshot.validate().ok()?;
+        Some(Ok(PyLoopConstants {
+            inner: Arc::new(LoopConstantsValue::new(Arc::new(snapshot))),
+            given: crate::types::pydantic::GivenFields::flat(names),
+            host: crate::types::model::HostFields::default(),
+            pristine: false,
+            assigned: Default::default(),
+        }))
+    }
+
+    /// The snapshot with the update written over it, read field by field
+    /// rather than through a document of every field; anything it cannot
+    /// take as it stands (a value no field type reads, a number the snapshot
+    /// cannot hold) goes the shared way.
+    fn copy_with(
+        this: &PyLoopConstants,
+        update: &Bound<'_, PyDict>,
+    ) -> Option<PyResult<PyLoopConstants>> {
+        if !this.host.names().is_empty() {
+            return None;
+        }
+        let mut document = Map::new();
+        for (key, value) in update.iter() {
+            let name = key.extract::<String>().ok()?;
+            if unrepresentable(&value).unwrap_or(true) {
+                return None;
+            }
+            document.insert(name, json_from_py(&value).ok()?);
+        }
+        LoopConstants::check_update(&document).ok()?;
+        let updated = LoopConstantsValue::updated(this.inner.snapshot().clone(), document);
+        Some(Ok(PyLoopConstants {
+            inner: Arc::new(updated),
+            given: this.given.clone(),
+            host: this.host.clone(),
+            pristine: false,
+            assigned: Default::default(),
+        }))
+    }
+
     /// A field the snapshot cannot hold (an integer past 64 bits, a
     /// non-finite float) is written by Pydantic's model, which writes it as
     /// the reference does.
@@ -199,10 +327,7 @@ fn snapshot_of_values<'py>(
     let py = values.py();
     // The declared fields' objects, by identity: the snapshot depends on
     // nothing else, so the same objects make the same snapshot.
-    let held: Vec<Option<Bound<'py, PyAny>>> = FIELD_NAMES
-        .iter()
-        .map(|name| values.get_item(name))
-        .collect::<PyResult<_>>()?;
+    let held = held_values(values)?;
     if let Some((snapshot, diverged)) = LAST_SNAPSHOT.with(|slot| {
         let slot = slot.borrow();
         let last = slot.as_ref()?;
@@ -241,6 +366,29 @@ fn snapshot_of_values<'py>(
     Ok((snapshot, diverged))
 }
 
+/// The declared fields' values in `values`, in `FIELD_NAMES` order, looked
+/// up by their interned names.
+fn held_values<'py>(values: &Bound<'py, PyDict>) -> PyResult<Vec<Option<Bound<'py, PyAny>>>> {
+    let py = values.py();
+    field_keys(py)
+        .iter()
+        .map(|key| values.get_item(key.bind(py)))
+        .collect()
+}
+
+/// The declared field names as interned Python strings, in `FIELD_NAMES`
+/// order: a lookup by one of them reuses its cached hash, where a name made
+/// afresh for every lookup is allocated and hashed each time.
+fn field_keys(py: Python<'_>) -> &'static [Py<pyo3::types::PyString>] {
+    static KEYS: PyOnceLock<Vec<Py<pyo3::types::PyString>>> = PyOnceLock::new();
+    KEYS.get_or_init(py, || {
+        FIELD_NAMES
+            .iter()
+            .map(|name| pyo3::types::PyString::intern(py, name).unbind())
+            .collect()
+    })
+}
+
 /// The snapshot `snapshot_of_values` made last on this thread, with the
 /// objects it was made of. A subclass's validation reads its values twice -
 /// the relationship check, then the instance - and the second read takes the
@@ -259,6 +407,19 @@ thread_local! {
 /// The snapshot of the declared fields' values (`held`, in `FIELD_NAMES`
 /// order), and the fields it cannot hold.
 fn read_snapshot<'py>(held: &[Option<Bound<'py, PyAny>>]) -> PyResult<(LoopConstants, Given<'py>)> {
+    // Every value one the snapshot holds as it is (the commonest case, a
+    // mapping Pydantic validated): read field by field, nothing set aside.
+    let plain: Option<Vec<(std::borrow::Cow<'static, str>, Value)>> = FIELD_NAMES
+        .iter()
+        .zip(held)
+        .filter_map(|(name, value)| value.as_ref().map(|value| (name, value)))
+        .map(|(name, value)| Some((std::borrow::Cow::Borrowed(*name), plain_value(value)?)))
+        .collect();
+    if let Some(entries) = plain
+        && let Ok(snapshot) = LoopConstants::read_entries(entries)
+    {
+        return Ok((snapshot, Vec::new()));
+    }
     let mut set_aside: Vec<usize> = Vec::new();
     for _ in 0..=FIELD_NAMES.len() {
         let mut diverged: Given<'py> = Vec::new();
@@ -339,6 +500,42 @@ fn read_snapshot<'py>(held: &[Option<Bound<'py, PyAny>>]) -> PyResult<(LoopConst
     ))
 }
 
+/// `value` as the document holds it, where it is what a field of the
+/// snapshot holds as it is: a number the snapshot can hold, a bool, text,
+/// nothing, or a list or tuple of text. Anything else is the shared reading's.
+fn plain_value(value: &Bound<'_, PyAny>) -> Option<Value> {
+    use pyo3::types::{PyBool, PyFloat, PyInt, PyList, PyString, PyTuple};
+    if value.is_none() {
+        return Some(Value::Null);
+    }
+    if value.is_exact_instance_of::<PyBool>() {
+        return Some(Value::Bool(value.is_truthy().ok()?));
+    }
+    if value.is_exact_instance_of::<PyInt>() {
+        return value.extract::<i64>().ok().map(Value::from);
+    }
+    if let Ok(number) = value.cast_exact::<PyFloat>() {
+        return serde_json::Number::from_f64(number.value()).map(Value::Number);
+    }
+    if let Ok(text) = value.cast_exact::<PyString>() {
+        return Some(Value::String(text.to_str().ok()?.to_string()));
+    }
+    let items: Vec<Bound<'_, PyAny>> = match (value.cast::<PyList>(), value.cast::<PyTuple>()) {
+        (Ok(list), _) => list.iter().collect(),
+        (_, Ok(tuple)) => tuple.iter().collect(),
+        _ => return None,
+    };
+    items
+        .iter()
+        .map(|item| {
+            item.cast_exact::<PyString>()
+                .ok()
+                .and_then(|text| Some(Value::String(text.to_str().ok()?.to_string())))
+        })
+        .collect::<Option<Vec<Value>>>()
+        .map(Value::Array)
+}
+
 /// Whether `value` is a number the snapshot cannot hold: an integer past 64
 /// bits or a non-finite float.
 fn unrepresentable(value: &Bound<'_, PyAny>) -> PyResult<bool> {
@@ -359,11 +556,28 @@ fn unrepresentable(value: &Bound<'_, PyAny>) -> PyResult<bool> {
 #[pyfunction]
 fn relationship_error(values: &Bound<'_, PyDict>) -> PyResult<Option<String>> {
     let (snapshot, _) = snapshot_of_values(values)?;
-    Ok(snapshot
+    // A snapshot never changes, so neither does its verdict: the last one is
+    // kept with it (the same defaults validated again give the same snapshot).
+    if let Some(verdict) = LAST_VERDICT.with(|slot| {
+        let slot = slot.borrow();
+        let (known, verdict) = slot.as_ref()?;
+        Arc::ptr_eq(known, &snapshot).then(|| verdict.clone())
+    }) {
+        return Ok(verdict);
+    }
+    let verdict = snapshot
         .validate()
         .err()
         .and_then(|errors| errors.0.into_iter().find(|error| error.field.is_none()))
-        .map(|error| error.message))
+        .map(|error| error.message);
+    LAST_VERDICT.with(|slot| *slot.borrow_mut() = Some((snapshot, verdict.clone())));
+    Ok(verdict)
+}
+
+thread_local! {
+    /// The snapshot `relationship_error` judged last on this thread, and its verdict.
+    static LAST_VERDICT: std::cell::RefCell<Option<(Arc<LoopConstants>, Option<String>)>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// An instance of `cls` (`LoopConstants` or a Python subclass) holding
@@ -386,7 +600,7 @@ fn from_values<'py>(
         }
     }
     let value = PyLoopConstants {
-        inner: std::sync::Arc::new(LoopConstantsValue(snapshot)),
+        inner: std::sync::Arc::new(LoopConstantsValue::new(snapshot)),
         given: crate::types::pydantic::GivenFields::from_py(supplied.as_any())?,
         host: crate::types::model::HostFields::default().with(py, diverged),
         pristine: false,
@@ -399,7 +613,9 @@ fn from_values<'py>(
         .and_then(|new| new.call1((cls,)));
     PREPARED.with(|slot| slot.borrow_mut().take());
     let made = made?;
-    crate::types::model::fill_from(&made, values)?;
+    // The mapping is the caller's to hand over (a fresh one, or a validated
+    // model's own that nothing else reads): it becomes the dictionary.
+    crate::types::model::replace_dict(&made, values)?;
     Ok(made)
 }
 
@@ -626,7 +842,7 @@ pub(crate) fn snapshot_of(obj: &Bound<'_, PyAny>) -> PyResult<Arc<LoopConstants>
                 )));
             }
         }
-        return Ok(this.inner.0.clone());
+        return Ok(this.inner.snapshot().clone());
     }
     let mut document = Map::new();
     for name in FIELD_NAMES {

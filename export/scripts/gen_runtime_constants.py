@@ -266,6 +266,35 @@ def render(catalog: dict) -> str:
     out.append("        }")
     out.append("    }")
     out.append("")
+    out.append("    /// Every field read out of `reader`; a field the document leaves out")
+    out.append("    /// keeps the value it has in `base`.")
+    out.append("    pub(super) fn read_fields_over(reader: &mut Reader, base: &Self) -> Self {")
+    out.append("        Self {")
+    for field in fields:
+        method = "literal" if field.kind == "literal" else field.kind
+        owned = "String" in field.rust_type or "Vec" in field.rust_type
+        kept = f"base.{field.name}.clone()" if owned else f"base.{field.name}"
+        out.append(f"            {field.name}: reader.{method}({rust_str(field.name)}, {kept}),")
+    out.append("        }")
+    out.append("    }")
+    out.append("")
+    out.append("    /// Read the field `name` out of `reader` for its type alone, keeping")
+    out.append("    /// nothing; `false` when the class declares no such field.")
+    out.append("    pub(super) fn read_type_of(reader: &mut Reader, name: &str) -> bool {")
+    out.append("        match name {")
+    placeholders = {"int": "0", "float": "0.0", "boolean": "false", "string": "String::new()",
+                    "strings": "Vec::new()", "opt_int": "None", "opt_float": "None"}
+    for field in fields:
+        method = "literal" if field.kind == "literal" else field.kind
+        placeholder = field.default_expr() if field.kind == "literal" else placeholders[field.kind]
+        out.append(f"            {rust_str(field.name)} => {{")
+        out.append(f"                reader.{method}({rust_str(field.name)}, {placeholder});")
+        out.append("            }")
+    out.append("            _ => return false,")
+    out.append("        }")
+    out.append("        true")
+    out.append("    }")
+    out.append("")
     out.append("    /// The constraints each field declares on its own value, in")
     out.append("    /// declaration order; one error per field at most.")
     out.append("    pub(super) fn check_fields(&self, errors: &mut Vec<FieldError>) {")

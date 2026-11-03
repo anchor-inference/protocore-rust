@@ -48,6 +48,11 @@ pub(crate) struct Layout {
 }
 
 impl Layout {
+    /// Whether the model declares a field `name`.
+    pub(crate) fn declares(&self, name: &str) -> bool {
+        self.position.contains_key(name)
+    }
+
     /// The position of `name`, looked for at `hint` first: a value
     /// serialises its fields in the order the catalog declares them, mostly.
     fn find(&self, name: &str, hint: usize) -> Option<usize> {

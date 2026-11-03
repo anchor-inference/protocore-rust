@@ -683,6 +683,12 @@ fn py_to_value_at(obj: &Bound<'_, PyAny>, path: &Path<'_>, depth: usize) -> PyRe
     // Past plain data: what a caller handed over may carry a record of its
     // own (a model's fields set), which the document does not.
     PLAIN_ONLY.with(|plain| plain.set(false));
+    // A model of this package's own classes: its document is its Rust value's.
+    if let Some(read) =
+        crate::types::model::native_read(obj, crate::types::model::NativePart::Document)
+    {
+        return read;
+    }
     if let Ok(b) = obj.extract::<bool>()
         && obj.is_instance_of::<pyo3::types::PyBool>()
     {
@@ -1466,7 +1472,43 @@ impl DumpOptions {
 /// true answer to what a caller left unset on it — asking for one says so
 /// rather than inventing it.
 #[derive(Clone, Debug, Default)]
-pub struct GivenFields(Option<std::sync::Arc<Value>>);
+pub struct GivenFields(Option<std::sync::Arc<Kept>>);
+
+/// A record as it was kept: written out, or the names of a flat input (every
+/// value whole), written out the first time a reader asks for the record.
+#[derive(Debug)]
+enum Kept {
+    Shaped(Value),
+    Flat(
+        Vec<std::borrow::Cow<'static, str>>,
+        std::sync::OnceLock<Value>,
+    ),
+}
+
+/// What an unwritten record reads as (never reached: a record is written
+/// before it is read).
+static NO_RECORD: Value = Value::Null;
+
+impl Kept {
+    fn value(&self) -> &Value {
+        match self {
+            Kept::Shaped(value) => value,
+            Kept::Flat(names, written) => {
+                // Written once; the write takes no lock and runs no Python,
+                // and a second writer's value is the same one.
+                if written.get().is_none() {
+                    let _ = written.set(Value::Object(
+                        names
+                            .iter()
+                            .map(|name| (name.to_string(), Value::Bool(true)))
+                            .collect(),
+                    ));
+                }
+                written.get().unwrap_or(&NO_RECORD)
+            }
+        }
+    }
+}
 
 impl GivenFields {
     /// No record: nobody supplied this value field by field.
@@ -1476,14 +1518,23 @@ impl GivenFields {
 
     /// The record a caller's input makes.
     pub fn of(value: Value) -> Self {
-        Self(Some(std::sync::Arc::new(value)))
+        Self(Some(std::sync::Arc::new(Kept::Shaped(value))))
+    }
+
+    /// The record of an input that supplied `names`, each value whole (no
+    /// model under any of them).
+    pub fn flat(names: Vec<std::borrow::Cow<'static, str>>) -> Self {
+        Self(Some(std::sync::Arc::new(Kept::Flat(
+            names,
+            std::sync::OnceLock::new(),
+        ))))
     }
 
     /// The record the keywords of a constructor call make.
     pub fn from_kwargs(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
         match kwargs {
             Some(dict) => Ok(Self::of(shape_of_py(dict.as_any())?)),
-            None => Ok(Self::of(Value::Object(serde_json::Map::new()))),
+            None => Ok(Self::flat(Vec::new())),
         }
     }
 
@@ -1502,7 +1553,27 @@ impl GivenFields {
         let Some(update) = update else {
             return Ok(self.clone());
         };
-        let Some(Value::Object(base)) = self.0.as_deref().cloned() else {
+        // A flat record stays flat under an update of whole values.
+        if let Some(Kept::Flat(names, _)) = self.0.as_deref()
+            && update.iter().all(|(key, value)| {
+                key.is_instance_of::<pyo3::types::PyString>()
+                    && (value.is_none()
+                        || value.is_instance_of::<pyo3::types::PyString>()
+                        || value.is_instance_of::<pyo3::types::PyBool>()
+                        || value.is_instance_of::<pyo3::types::PyInt>()
+                        || value.is_instance_of::<PyFloat>())
+            })
+        {
+            let mut names = names.clone();
+            for key in update.keys() {
+                let key: String = key.extract()?;
+                if !names.iter().any(|name| *name == key) {
+                    names.push(std::borrow::Cow::Owned(key));
+                }
+            }
+            return Ok(Self::flat(names));
+        }
+        let Some(Value::Object(base)) = self.record().cloned() else {
             return Ok(self.clone());
         };
         let mut base = base;
@@ -1515,7 +1586,12 @@ impl GivenFields {
     }
 
     fn record(&self) -> Option<&Value> {
-        self.0.as_deref()
+        self.0.as_deref().map(Kept::value)
+    }
+
+    /// The record itself (`None`: no record was kept).
+    pub fn record_value(&self) -> Option<&Value> {
+        self.record()
     }
 
     /// Whether a record of the supplied fields was kept.
@@ -1526,6 +1602,9 @@ impl GivenFields {
     /// `model_fields_set`: the names the record says a caller supplied (none
     /// when no record was kept).
     pub fn names(&self) -> Vec<String> {
+        if let Some(Kept::Flat(names, _)) = self.0.as_deref() {
+            return names.iter().map(|name| name.to_string()).collect();
+        }
         match self.record() {
             Some(Value::Object(fields)) => fields.keys().cloned().collect(),
             _ => Vec::new(),
@@ -1578,6 +1657,11 @@ fn shape_of_py(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
     }
     // A model keeps its own record; read it by asking the model what a caller
     // left unset, which is the record itself.
+    if let Some(read) =
+        crate::types::model::native_read(obj, crate::types::model::NativePart::Record)
+    {
+        return read;
+    }
     if obj.hasattr("model_dump")? {
         let kwargs = unset_only(obj.py())?;
         return while_reading_back(|| match obj.call_method("model_dump", (), Some(kwargs)) {
@@ -1718,7 +1802,14 @@ enum Seg {
 /// defaults out leaves it out. Serde cannot decode the block without the tag,
 /// so the probe that measures every other field against its default has to be
 /// told about this one.
-const VARIANT_TAGS: [(&str, &str); 1] = [("ContentBlock", "kind")];
+const VARIANT_TAGS: [(&str, &str); 6] = [
+    ("ContentBlock", "kind"),
+    ("TextBlock", "kind"),
+    ("ThinkingBlock", "kind"),
+    ("ImageRefBlock", "kind"),
+    ("ToolUseBlock", "kind"),
+    ("ToolResultBlock", "kind"),
+];
 
 /// Fields the reference validates the default of before storing it.
 ///
@@ -1979,7 +2070,19 @@ fn build_plan<T: Serialize + DeserializeOwned>(
             if is_model && ctx.opts.exclude_unset && matches!(given, Some(Value::Null)) {
                 return Err(unrecorded_error());
             }
-            let names: Vec<String> = entries.iter().map(|(key, _)| key.clone()).collect();
+            // A computed field is in the dump without being a field: nobody
+            // sets it and it has no default, so only the selections and
+            // `exclude_none` reach it.
+            let declared = model
+                .map(crate::types::model_meta::declared)
+                .unwrap_or_default();
+            let computed =
+                |name: &str| !declared.is_empty() && !declared.iter().any(|(f, _, _)| *f == name);
+            let names: Vec<String> = entries
+                .iter()
+                .map(|(key, _)| key.clone())
+                .filter(|key| !computed(key))
+                .collect();
             let defaults = match (is_model, ctx.opts.exclude_defaults, &ctx.probe) {
                 (true, true, Some(probe)) => Some(probe.defaults_at(path, &names)),
                 _ => None,
@@ -2004,6 +2107,7 @@ fn build_plan<T: Serialize + DeserializeOwned>(
                 }
                 if is_model
                     && ctx.opts.exclude_unset
+                    && !computed(name)
                     && matches!(given, Some(Value::Object(map)) if !map.contains_key(name))
                 {
                     plan.drop_keys.push(name.clone());
@@ -2017,6 +2121,7 @@ fn build_plan<T: Serialize + DeserializeOwned>(
                 // holds: what a default is measured against is the model's own
                 // value, and the serialiser is what decides the answer.
                 if let Some(defaults) = &defaults
+                    && !computed(name)
                     && !is_validated_default(model, name)
                     && !(path.is_empty() && ctx.respelled.iter().any(|field| field == name))
                     && matches!(defaults.get(name), Some(Some(value)) if *value == node_value(child))

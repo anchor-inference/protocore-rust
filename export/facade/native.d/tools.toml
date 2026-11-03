@@ -126,6 +126,8 @@ names = [
     "protocore.tools.memory.DEFAULT_MEMORY_KIND",
     "protocore.tools.memory._normalise_kind",
     "protocore.tools.memory._EMPTY_ALLOWLIST_FALLBACK",
+    "protocore.tools.memory.RememberInput",
+    "protocore.tools.memory.RecallInput",
     "protocore.tools.memory.ForgetInput",
     "protocore.tools.memory._scannable_strings",
     "protocore.tools.tool_search.TOOL_SEARCH_TOOL_NAME",
