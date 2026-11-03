@@ -12,6 +12,7 @@ use std::sync::OnceLock;
 
 pub mod env;
 pub mod jinja_provider;
+pub mod port;
 pub mod value;
 
 pub use env::{dict, tuple};
@@ -21,6 +22,7 @@ pub use jinja_provider::{
 };
 pub use minijinja::value::{Tuple, ValueKind};
 pub use minijinja::{Error as TemplateError, ErrorKind as TemplateErrorKind, Value};
+pub use port::{BundledPromptProvider, class_chain, context_from_json, from_json};
 pub use value::{HostObject, HostValue, OrderedMap, float_repr, py_repr, py_str, str_repr};
 
 static BUNDLED: OnceLock<JinjaPromptTemplateProvider> = OnceLock::new();

@@ -43,6 +43,12 @@ Written by this area only (`export/owners.d/prompts.toml`); the shared index is
     `repr(float)`, strings with Python's quoting and escapes).
   - `mod.rs` — `bundled_prompt_provider()`, the process-wide provider over the compiled
     templates.
+  - `port.rs` — the provider as the turn's `ports::prompts::PromptTemplateProvider`
+    (and `BundledPromptProvider`, the bundled one as a port value): a JSON context
+    becomes the render context in its order; an error leaves as `PortError::Exception`
+    with the class chain the reference raises (`PromptTemplateRenderError` →
+    `PromptTemplateError` → `Exception`, `jinja2.exceptions.TemplateSyntaxError` →
+    `TemplateError`, `ZeroDivisionError` → `ArithmeticError`, ...).
 - The binding is `crates/protocore-py/src/bind/prompts.rs` (+ `prompts/host.rs`): the
   Python `JinjaPromptTemplateProvider` reads from `BUNDLED_TEMPLATE_DIR` (the package's
   `prompts/templates`) as the reference does; `_AllowlistedFileSystemLoader` keeps the
@@ -88,11 +94,13 @@ None of these touches a bundled template or a context the pin's suite renders.
 
 ## Where it stopped
 
-- The port trait `PromptTemplateProvider` (`ports/prompts.rs`) and the contract errors
-  (`contracts/prompts.rs`) are other areas' files and are empty at the base; the crate's
-  provider has the inherent `render(name, Option<OrderedMap>)` and its own
-  `PromptTemplateError`. Implementing the port for it is one `impl` once the trait
-  exists.
+- `PromptTemplateError` lives in `prompts/jinja_provider.rs`: the contract module
+  `contracts/prompts.rs` (another area's) has no Rust error type for it. Over the port
+  the errors are `PortError`s with the contract's class names, so nothing above the
+  provider depends on where the enum lives.
+- Not provided: the `striptags` and `wordwrap` filters, the implicit `varargs` / `kwargs`
+  of macros, Jinja2's `lipsum`, `cycler` and `joiner` globals (a template using one fails
+  loudly, never renders differently).
 
 ## Files
 
