@@ -267,7 +267,10 @@ impl QueryEngineCore {
         compaction_providers = None,
         tool_outcome_store = None,
     ))]
-    #[allow(clippy::too_many_arguments, reason = "the pin's constructor, keyword for keyword")]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the pin's constructor, keyword for keyword"
+    )]
     fn new(
         py: Python<'_>,
         config: Bound<'_, PyAny>,
@@ -339,10 +342,14 @@ impl QueryEngineCore {
         engine.put(PROVIDER_CHAIN, provider_chain.as_ref().unwrap_or(&none))?;
         engine.put(BACKGROUND_POOL, background_pool.as_ref().unwrap_or(&none))?;
         engine.put(LIFECYCLE_HOOKS, lifecycle_hooks.as_ref().unwrap_or(&none))?;
-        engine.put(TOOL_OUTCOME_STORE, tool_outcome_store.as_ref().unwrap_or(&none))?;
+        engine.put(
+            TOOL_OUTCOME_STORE,
+            tool_outcome_store.as_ref().unwrap_or(&none),
+        )?;
         let policies = match tool_safety_policies {
-            Some(p) if !p.is_none() => PyTuple::new(py, p.try_iter()?.collect::<PyResult<Vec<_>>>()?)?
-                .into_any(),
+            Some(p) if !p.is_none() => {
+                PyTuple::new(py, p.try_iter()?.collect::<PyResult<Vec<_>>>()?)?.into_any()
+            }
             _ => none.clone(),
         };
         engine.put(TOOL_SAFETY_POLICIES, &policies)?;
@@ -449,7 +456,11 @@ impl QueryEngineCore {
 
     /// The native turn of `run(initial_message)`, as the bridge's stream.
     #[pyo3(signature = (initial_message = None))]
-    fn _open_turn(&self, py: Python<'_>, initial_message: Option<Py<PyAny>>) -> PyResult<Py<TurnStream>> {
+    fn _open_turn(
+        &self,
+        py: Python<'_>,
+        initial_message: Option<Py<PyAny>>,
+    ) -> PyResult<Py<TurnStream>> {
         let body = EngineTurn::new(self.cell.clone(), initial_message);
         Py::new(py, TurnStream::new(Box::new(body)))
     }
@@ -467,7 +478,10 @@ impl QueryEngineCore {
     ) -> PyResult<()> {
         generic_setattr(slf.as_any(), &name, Some(&value))?;
         if let Some(bit) = mask_bit(name.to_str()?) {
-            slf.get().cell.host_mask.fetch_or(1 << bit, Ordering::AcqRel);
+            slf.get()
+                .cell
+                .host_mask
+                .fetch_or(1 << bit, Ordering::AcqRel);
         }
         Ok(())
     }
@@ -475,7 +489,10 @@ impl QueryEngineCore {
     fn __delattr__(slf: &Bound<'_, Self>, name: Bound<'_, PyString>) -> PyResult<()> {
         generic_setattr(slf.as_any(), &name, None)?;
         if let Some(bit) = mask_bit(name.to_str()?) {
-            slf.get().cell.host_mask.fetch_and(!(1 << bit), Ordering::AcqRel);
+            slf.get()
+                .cell
+                .host_mask
+                .fetch_and(!(1 << bit), Ordering::AcqRel);
         }
         Ok(())
     }

@@ -14,6 +14,7 @@ and after a cancellation.
 """
 
 import asyncio
+import dataclasses
 
 
 def build(core):
@@ -37,6 +38,25 @@ def build(core):
     QueryEngine.__qualname__ = "QueryEngine"
     QueryEngine.run.__qualname__ = "QueryEngine.run"
     return QueryEngine
+
+
+def build_config(core):
+    class QueryEngineConfig(core):
+        """Immutable per-conversation config bound at engine construction."""
+
+        __slots__ = ()
+
+        # The frozen dataclass's own methods: assignment and deletion refuse,
+        # ``object.__setattr__`` reaches the field's native setter.
+        def __setattr__(self, name, value):
+            raise dataclasses.FrozenInstanceError(f"cannot assign to field {name!r}")
+
+        def __delattr__(self, name):
+            raise dataclasses.FrozenInstanceError(f"cannot delete field {name!r}")
+
+    QueryEngineConfig.__module__ = "protocore.runtime.query_engine"
+    QueryEngineConfig.__qualname__ = "QueryEngineConfig"
+    return QueryEngineConfig
 
 
 async def _event_wait(event):

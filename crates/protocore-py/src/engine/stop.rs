@@ -89,7 +89,9 @@ impl StopEvent {
     /// `await event.wait()`: `True` once the flag is set.
     fn wait(slf: &Bound<'_, Self>) -> PyResult<Py<PyAny>> {
         let py = slf.py();
-        let helper = py.import("protocore._rs_query_engine")?.getattr("_event_wait")?;
+        let helper = py
+            .import("protocore._rs_query_engine")?
+            .getattr("_event_wait")?;
         Ok(helper.call1((slf,))?.unbind())
     }
 

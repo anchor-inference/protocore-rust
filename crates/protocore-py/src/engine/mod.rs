@@ -59,9 +59,15 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
     m.add_class::<core::QueryEngineCore>()?;
     m.add_class::<stop::StopEvent>()?;
-    publish(m, MODULE, "QueryEngineConfig", py.get_type::<config::QueryEngineConfig>())?;
+    m.add_class::<config::QueryEngineConfig>()?;
+    m.add_function(wrap_pyfunction!(config::_rebuild_query_engine_config, m)?)?;
     publish(m, MODULE, "RUN_MODES", config::run_modes(py)?)?;
-    publish(m, MODULE, "REASONING_EFFORTS", config::reasoning_efforts(py)?)?;
+    publish(
+        m,
+        MODULE,
+        "REASONING_EFFORTS",
+        config::reasoning_efforts(py)?,
+    )?;
     let source = std::ffi::CString::new(WRAPPER)
         .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
     let wrapper = PyModule::from_code(
@@ -75,5 +81,9 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         .getattr("build")?
         .call1((py.get_type::<core::QueryEngineCore>(),))?;
     publish(m, MODULE, "QueryEngine", class)?;
+    let config_class = wrapper
+        .getattr("build_config")?
+        .call1((py.get_type::<config::QueryEngineConfig>(),))?;
+    publish(m, MODULE, "QueryEngineConfig", config_class)?;
     Ok(())
 }

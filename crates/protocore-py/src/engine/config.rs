@@ -2,7 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `QueryEngineConfig`: the pin's frozen dataclass as a native class.
+//! `QueryEngineConfig`: the pin's frozen dataclass as a native class (and
+//! the one-method Python subclass that makes it frozen, `wrapper.py`).
 //!
 //! The constructor binds arguments as the dataclass `__init__` does (the
 //! catalog's fields, defaults and factories), then runs the pin's
@@ -42,7 +43,19 @@ pub(crate) fn reasoning_efforts(py: Python<'_>) -> PyResult<Bound<'_, PyTuple>> 
     PyTuple::new(py, REASONING_EFFORTS)
 }
 
-#[pyclass(frozen, weakref, module = "protocore.runtime.query_engine", name = "QueryEngineConfig")]
+/// The native base of `QueryEngineConfig`. The class the facade binds is a
+/// Python subclass made in `wrapper.py` whose only body is the frozen
+/// dataclass's `__setattr__`/`__delattr__`: a native `tp_setattro` would make
+/// CPython refuse `object.__setattr__(cfg, ...)` ("can't apply this
+/// __setattr__"), which the pin's `__post_init__` and tests rely on, while a
+/// Python-level one is skipped by that check, as for the pin's dataclass.
+#[pyclass(
+    frozen,
+    weakref,
+    subclass,
+    module = "protocore._rs",
+    name = "QueryEngineConfigCore"
+)]
 pub(crate) struct QueryEngineConfig {
     values: LevelLock<Vec<Py<PyAny>>>,
 }
@@ -67,7 +80,9 @@ impl QueryEngineConfig {
     pub(crate) fn replace(&self, index: usize, value: Py<PyAny>) {
         // The previous value is released after the lock: its finaliser must
         // not find the lock held.
-        let previous = self.values.with(|v| std::mem::replace(&mut v[index], value));
+        let previous = self
+            .values
+            .with(|v| std::mem::replace(&mut v[index], value));
         drop(previous);
     }
 
@@ -81,7 +96,8 @@ impl QueryEngineConfig {
     }
 
     fn snapshot(&self, py: Python<'_>) -> Vec<Py<PyAny>> {
-        self.values.with(|v| v.iter().map(|x| x.clone_ref(py)).collect())
+        self.values
+            .with(|v| v.iter().map(|x| x.clone_ref(py)).collect())
     }
 }
 
@@ -104,7 +120,9 @@ fn in_tuple(value: &Bound<'_, PyAny>, allowed: &[&str]) -> PyResult<bool> {
 fn post_init(py: Python<'_>, cfg: &QueryEngineConfig) -> PyResult<()> {
     let run_id = cfg.field(py, "run_id");
     if padded_or_empty(&run_id)? {
-        return Err(PyValueError::new_err("run_id must be a non-padded, non-empty identifier"));
+        return Err(PyValueError::new_err(
+            "run_id must be a non-padded, non-empty identifier",
+        ));
     }
     let cache_key = cfg.field(py, "cache_key");
     if !cache_key.is_none() && padded_or_empty(&cache_key)? {
@@ -117,7 +135,9 @@ fn post_init(py: Python<'_>, cfg: &QueryEngineConfig) -> PyResult<()> {
     let root = cfg.field(py, "root_run_id");
     if !root.is_truthy()? {
         if !parent.is_none() || !subagent.is_none() {
-            return Err(PyValueError::new_err("child run config requires root_run_id"));
+            return Err(PyValueError::new_err(
+                "child run config requires root_run_id",
+            ));
         }
         cfg.set("root_run_id", run_id.clone().unbind());
     } else if !root.call_method0("strip")?.eq(&root)? {
@@ -159,7 +179,9 @@ fn post_init(py: Python<'_>, cfg: &QueryEngineConfig) -> PyResult<()> {
     }
     if is_root {
         if !depth.eq(0)? {
-            return Err(PyValueError::new_err("root run config must declare run_depth 0"));
+            return Err(PyValueError::new_err(
+                "root run config must declare run_depth 0",
+            ));
         }
     } else if depth.eq(0)? {
         return Err(PyValueError::new_err(
@@ -238,7 +260,9 @@ fn post_init(py: Python<'_>, cfg: &QueryEngineConfig) -> PyResult<()> {
         let entry = entry?;
         let tool = entry.getattr("tool")?;
         if !tool.is_truthy()? {
-            return Err(PyValueError::new_err("tool_preconditions entry has an empty tool name"));
+            return Err(PyValueError::new_err(
+                "tool_preconditions entry has an empty tool name",
+            ));
         }
         let calls = entry.getattr("calls")?;
         if calls.gt(&max_calls)? {
@@ -283,15 +307,6 @@ impl QueryEngineConfig {
         .unbind())
     }
 
-    /// `cfg.x = v` on a frozen dataclass.
-    fn __setattr__(&self, py: Python<'_>, name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
-        Err(frozen(py, name, false))
-    }
-
-    fn __delattr__(&self, py: Python<'_>, name: &str) -> PyResult<()> {
-        Err(frozen(py, name, true))
-    }
-
     /// The fields by name, as a dataclass instance's `__dict__` holds them.
     #[getter(__dict__)]
     fn dict<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
@@ -317,7 +332,11 @@ impl QueryEngineConfig {
         let mine = dataclass::compared(py, spec(), &slf.get().snapshot(py))?;
         let theirs = dataclass::compared(py, spec(), &other.get().snapshot(py))?;
         let equal = mine.eq(theirs)?;
-        let answer = if matches!(op, CompareOp::Eq) { equal } else { !equal };
+        let answer = if matches!(op, CompareOp::Eq) {
+            equal
+        } else {
+            !equal
+        };
         Ok(PyBool::new(py, answer).to_owned().into_any().unbind())
     }
 
@@ -348,27 +367,33 @@ impl QueryEngineConfig {
         Ok(slf.get_type().call((), Some(&kwargs))?.unbind())
     }
 
-    /// Pickling and copying: the class called again with the init fields
-    /// (`functools.partial(cls, **fields)`), the checks of which hold for
-    /// values they once accepted.
+    /// Pickling and copying: `_rebuild_query_engine_config(cls, fields)`.
+    /// The fields travel as arguments, so a deep copy copies them (and,
+    /// as on the pin, fails on the `mappingproxy` of `tool_group_loads`).
     fn __reduce__<'py>(
         slf: &Bound<'py, Self>,
     ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyTuple>)> {
         let py = slf.py();
-        let kwargs = PyDict::new(py);
+        let fields = PyDict::new(py);
         for (field, value) in spec().fields.iter().zip(slf.get().snapshot(py)) {
             if field.init {
-                kwargs.set_item(field.name, value)?;
+                fields.set_item(field.name, value)?;
             }
         }
-        let partial = py
-            .import("functools")?
-            .getattr("partial")?
-            .call((slf.get_type(),), Some(&kwargs))?;
-        Ok((partial, PyTuple::empty(py)))
+        let rebuild = wrap_pyfunction!(_rebuild_query_engine_config, py)?.into_any();
+        Ok((
+            rebuild,
+            PyTuple::new(py, [slf.get_type().into_any(), fields.into_any()])?,
+        ))
     }
 }
 
-fn frozen(py: Python<'_>, name: &str, delete: bool) -> PyErr {
-    dataclass::frozen_error(py, spec(), name, delete)
+/// What a pickled or copied config is rebuilt with: the class called with
+/// its fields.
+#[pyfunction]
+pub(crate) fn _rebuild_query_engine_config(
+    class: &Bound<'_, PyAny>,
+    fields: &Bound<'_, PyDict>,
+) -> PyResult<Py<PyAny>> {
+    Ok(class.call((), Some(fields))?.unbind())
 }
