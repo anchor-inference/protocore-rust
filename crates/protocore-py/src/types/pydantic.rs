@@ -444,8 +444,22 @@ pub fn intern_enum_hash(py: Python<'_>, wire: &str) -> PyResult<isize> {
     pyo3::types::PyString::new(py, wire).hash()
 }
 
-pub fn frozen_error(py: Python<'_>, title: &str) -> PyErr {
-    pydantic_validation_error(py, title, "Instance is frozen")
+/// What assigning `field` of a frozen model raises: Pydantic's
+/// `frozen_instance` error against the field, with the value as its input.
+pub fn frozen_error(py: Python<'_>, title: &str, field: &str, input: &Bound<'_, PyAny>) -> PyErr {
+    let result = (|| -> PyResult<PyErr> {
+        let line = PyDict::new(py);
+        line.set_item("type", "frozen_instance")?;
+        line.set_item("loc", PyTuple::new(py, [field])?)?;
+        line.set_item("input", input)?;
+        let lines = PyList::new(py, [line])?;
+        let exc = py
+            .import("pydantic")?
+            .getattr("ValidationError")?
+            .call_method1("from_exception_data", (title, lines))?;
+        Ok(PyErr::from_value(exc))
+    })();
+    result.unwrap_or_else(|error| error)
 }
 
 pub fn forbid_unknown_value_keys(
@@ -1421,6 +1435,15 @@ impl GivenFields {
 
     fn record(&self) -> Option<&Value> {
         self.0.as_deref()
+    }
+
+    /// `model_fields_set`: the names the record says a caller supplied (none
+    /// when no record was kept).
+    pub fn names(&self) -> Vec<String> {
+        match self.record() {
+            Some(Value::Object(fields)) => fields.keys().cloned().collect(),
+            _ => Vec::new(),
+        }
     }
 }
 

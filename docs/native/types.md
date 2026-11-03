@@ -66,7 +66,17 @@ Written by this area only (`export/owners.d/types.toml`); the shared index is
       value of the wrong type the way Pydantic v2 does (Python reads the
       value given; the Rust value keeps the previous one);
     - `extends = Parent` makes the class a subclass of another model's
-      class (one level), so `issubclass(GroupInvariant, _Invariant)` holds.
+      class (one level), so `issubclass(GroupInvariant, _Invariant)` holds;
+    - `hooks = T` (`ModelHooks`) is what a model answers for itself: a value
+      prepared for the constructor (an instance of a Python subclass built from
+      validated values), the answer for an input the native reading refused,
+      its own JSON dump, and what a Python subclass is. Without hooks a Python
+      subclass of a native model raises `TypeError` at its `class` statement —
+      its fields would not be read. Every model raises Pydantic's
+      `frozen_instance` error (titled with the instance's class, `loc` the
+      field, `input` the value) and refuses positional arguments as
+      `BaseModel.__init__` does; `model_fields_set` reads the record of what
+      the caller supplied.
 
   `crates/protocore-py/tests/test_model_base.py` checks the catalog against
   the pin's classes model by model (schemas, field declarations, annotations)

@@ -170,3 +170,134 @@ def test_a_copy_shares_the_snapshot_and_an_update_reaches_the_native_value() -> 
     tuned = rc.model_copy(update={"model_context_window": 32768})
     assert derive_budgets(tuned).max_context == 32768
     assert derive_budgets(rc).max_context == rc.model_context_window
+
+
+# --------------------------------------------------------------------------
+# Subclasses, validation errors and values the snapshot cannot hold, side by
+# side with the pin (the same program in a child interpreter on each)
+# --------------------------------------------------------------------------
+
+BEHAVIOUR = r"""
+import copy, json, sys
+if sys.argv[1]:
+    sys.path.insert(0, sys.argv[1])
+from pydantic import BaseModel, Field, ValidationError, model_validator
+from protocore.contracts.runtime_constants import LoopConstants as L
+
+out = {}
+def t(label, f):
+    try:
+        out[label] = ["ok", repr(f())]
+    except ValidationError as e:
+        out[label] = ["ValidationError", e.title, json.loads(json.dumps(e.errors(include_url=False), default=repr))]
+    except Exception as e:
+        out[label] = [type(e).__name__, str(e)]
+
+class H(L):
+    request_context_safety_tokens: int = Field(default=2048, ge=0)
+    host_only: int = Field(default=7, ge=0)
+
+class V(H):
+    a: int = 1
+    b: int = 2
+
+    @model_validator(mode="after")
+    def _ab(self):
+        if self.a > self.b:
+            raise ValueError("a must be <= b")
+        return self
+
+class M(BaseModel):
+    rc: L
+
+t("sub default", lambda: H().host_only)
+t("sub keyword", lambda: H(host_only=9).host_only)
+t("sub override", lambda: H().request_context_safety_tokens)
+t("sub validate type", lambda: type(H.model_validate({})).__name__)
+t("sub validate json", lambda: H.model_validate_json('{"host_only": "4"}').host_only)
+t("sub own error", lambda: H(host_only=-1))
+t("sub two errors", lambda: H(host_only="x", model_context_window=0))
+t("sub extra", lambda: H(nope=1))
+t("sub dump tail", lambda: list(H(host_only=3).model_dump().items())[-1])
+t("sub dump json tail", lambda: H(host_only=3).model_dump_json()[-16:])
+t("sub fields set", lambda: sorted(H(host_only=3).model_fields_set))
+t("sub exclude unset", lambda: H(host_only=3).model_dump(exclude_unset=True))
+t("sub copy", lambda: (type(H().model_copy(update={"host_only": 11})).__name__, H().model_copy(update={"host_only": 11}).host_only))
+t("sub deepcopy", lambda: copy.deepcopy(H(host_only=4)).host_only)
+t("sub eq", lambda: (H() == H(), H() == H(host_only=8), H() == L()))
+t("sub fields", lambda: (len(H.model_fields), H.model_fields["host_only"].default))
+t("sub repr", lambda: repr(H())[:40])
+t("sub schema", lambda: (H.model_json_schema()["title"], "host_only" in H.model_json_schema()["properties"]))
+t("sub setattr", lambda: setattr(H(), "host_only", 1))
+t("sub is base", lambda: isinstance(H(), L))
+t("validator ok", lambda: V(a=1, b=3).b)
+t("validator refuses", lambda: V(a=5))
+t("in a model", lambda: type(M(rc={}).rc).__name__)
+t("in a model dump", lambda: M(rc=L()).model_dump()["rc"]["model_context_window"])
+t("extra", lambda: L(foo=1))
+t("int parsing", lambda: L(model_context_window="abc"))
+t("nan bounded", lambda: L(compaction_trigger_ratio=float("nan")))
+t("inf int", lambda: L(model_context_window=float("inf")))
+t("fraction", lambda: L(model_context_window=4096.5))
+t("relationship", lambda: L(compaction_trigger_ratio=0.99, compaction_emergency_ratio=0.5))
+t("json number", lambda: L.model_validate_json('{"model_context_window": 1e400}'))
+t("json extra", lambda: L.model_validate_json('{"foo": 1}'))
+t("frozen", lambda: setattr(L(), "model_context_window", 5))
+t("positional", lambda: L(1))
+t("big int", lambda: L(model_context_window=10**30).model_context_window)
+t("big int dump", lambda: L(model_context_window=10**30).model_dump()["model_context_window"])
+t("big int json", lambda: L(model_context_window=10**30).model_dump_json()[:45])
+t("big int json in", lambda: L.model_validate_json('{"model_context_window": 100000000000000000000000000000}').model_context_window)
+t("nan unbounded", lambda: repr(L.model_validate({"llm_output_max_tokens_ratio": float("nan")}).llm_output_max_tokens_ratio))
+t("fields set", lambda: sorted(L(model_context_window=4096, loop_guard_enabled=True).model_fields_set))
+t("fields set validate", lambda: sorted(L.model_validate({"model_context_window": 4096}).model_fields_set))
+print(json.dumps(out))
+"""
+
+
+def _behaviour(pinned: str) -> dict:
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    out = subprocess.run([sys.executable, "-P", "-c", BEHAVIOUR, pinned],
+                         capture_output=True, text=True, env=env, check=True)
+    return json.loads(out.stdout)
+
+
+@pytest.fixture(scope="module")
+def behaviours() -> tuple[dict, dict]:
+    tree = _pinned_tree()
+    if not (tree / "protocore").is_dir():
+        pytest.skip(f"no pinned checkout at {tree}")
+    return _behaviour(str(tree)), _behaviour("")
+
+
+@pytest.mark.parametrize("label", [line.split('"')[1] for line in BEHAVIOUR.splitlines() if line.startswith('t("')])
+def test_loop_constants_and_its_subclasses_answer_as_the_pin(label: str, behaviours: tuple[dict, dict]) -> None:
+    pin, wheel = behaviours
+    assert wheel[label] == pin[label]
+
+
+def test_a_value_the_snapshot_cannot_hold_refuses_the_native_reader() -> None:
+    # Pydantic takes an integer past 64 bits; the instance reads it back as
+    # given, and a native reader that would compute with another number
+    # refuses rather than use the nearest bound.
+    rc = LoopConstants(model_context_window=10**30)
+    assert rc.model_context_window == 10**30
+    with pytest.raises(OverflowError, match="model_context_window"):
+        derive_budgets(rc)
+
+
+class NotABaseModel(AssertionError):
+    """The class is the extension's, not a subclass of pydantic.BaseModel."""
+
+
+@pytest.mark.xfail(
+    reason="LoopConstants is the extension's class; it answers Pydantic's protocol (validation, dumps, "
+           "copies, subclasses, fields of other models) but is not a pydantic.BaseModel subclass - the model "
+           "base of the types area is what can make it one",
+    raises=NotABaseModel, strict=True,
+)
+def test_loop_constants_is_a_pydantic_model() -> None:
+    from pydantic import BaseModel
+
+    if not isinstance(LoopConstants(), BaseModel):
+        raise NotABaseModel()

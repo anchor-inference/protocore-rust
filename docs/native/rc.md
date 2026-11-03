@@ -28,6 +28,30 @@ Built and answering the pin:
   and extras the crate carries (`DECLARED_CONSTRAINTS`, `DECLARED_EXTRAS`), so reflection
   (`group_from_model`) reads `metadata`, `json_schema_extra` and `get_default()` as on the
   pin. `model_json_schema`, repr, pickling come from the model base.
+- **Pydantic's own model** (`types/runtime_constants/subclass.py`, loaded by the
+  extension as `protocore.contracts._loop_constants_model`) answers where the snapshot
+  cannot:
+  - an input the crate refuses is validated by a Pydantic model with the class's
+    `model_fields`, `frozen=True, extra="forbid"` and the crate's relationships as its
+    model validator, so the `ValidationError` is the pin's — types, `loc`, `input`,
+    `ctx`, title; a value Pydantic takes and the snapshot cannot hold (an integer past
+    64 bits, a non-finite float) is taken: the instance reads, dumps and compares the
+    value given, the snapshot holds the nearest bound or the default, and a native
+    reader (`derive_budgets`, a turn) refuses it with `OverflowError` rather than
+    compute with another number;
+  - a Python subclass (`class HostConstants(LoopConstants)`: fields, overridden
+    defaults and constraints, model validators, methods, class keywords) has its body
+    taken off it at its `class` statement and replayed onto a Pydantic model whose base
+    is its parent's model. That model validates, dumps, copies, describes
+    (`model_fields`, `model_json_schema`) and compares for the subclass; the instance
+    is the extension's object, holding the snapshot of the base fields for the crate
+    and every value in its dictionary. The enterprise's `HostConstants` (655 fields and
+    a model validator) answers 19 probes as on the pin.
+  - a field typed `LoopConstants` in another model validates through `model_validate`
+    and dumps through `model_dump`.
+  Not the pin's: `isinstance(rc, pydantic.BaseModel)` is false (a strict expected
+  failure in `test_rc_loop_constants.py`), and reading a field off the subclass itself
+  raises `AttributeError` with Python's message, not Pydantic's.
 - **Token estimate** (`runtime/token_counting.rs`): the partition of the pin, equal to
   `estimate_tokens_python` for every text and tuning. `protocore._native.estimate_tokens`
   (`bind/rc/estimator.rs`, published through `python/protocore/_native.py`) is the native

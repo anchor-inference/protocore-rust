@@ -482,8 +482,10 @@ impl PyConstantGroup {
         Ok(copy)
     }
 
-    fn __setattr__(&self, py: Python<'_>, _name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
-        Err(crate::types::pydantic::frozen_error(py, TITLE))
+    fn __setattr__(&self, py: Python<'_>, name: &str, value: Bound<'_, PyAny>) -> PyResult<()> {
+        Err(crate::types::pydantic::frozen_error(
+            py, TITLE, name, &value,
+        ))
     }
 
     fn __eq__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<bool> {

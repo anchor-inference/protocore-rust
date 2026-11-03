@@ -543,6 +543,60 @@ pub fn copy_update<'py>(
     Ok((document, kept, rewritten))
 }
 
+/// What a model's constructor or validator was handed.
+pub enum ModelInput<'a, 'py> {
+    /// Keywords or a mapping (`None`: a constructor called with none).
+    Python(Option<&'a Bound<'py, PyAny>>),
+    /// The text of `model_validate_json`.
+    Json(&'a str),
+}
+
+/// What a model class may answer for itself beyond the shared base: the value
+/// a constructor was prepared to build (an instance of a Python subclass made
+/// from values already validated), the answer for an input the native reading
+/// refused, and what a Python subclass of it is.
+pub trait ModelHooks<T: pyo3::PyClass> {
+    /// A value prepared for the next constructor call on this thread.
+    fn prepared() -> Option<T> {
+        None
+    }
+
+    /// The answer for `input`, which the native reading refused with `err`.
+    fn refused(py: Python<'_>, input: ModelInput<'_, '_>, err: PyErr) -> PyResult<Py<T>> {
+        let _ = (py, input);
+        Err(err)
+    }
+
+    /// The JSON dump of `obj` when the model writes it itself (`None`: the
+    /// shared dump writes it).
+    fn dump_json(
+        obj: &Bound<'_, PyAny>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> Option<PyResult<String>> {
+        let _ = (obj, kwargs);
+        None
+    }
+
+    /// A Python subclass of the model was created.
+    fn init_subclass(
+        cls: &Bound<'_, pyo3::types::PyType>,
+        model: &str,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<()> {
+        let _ = kwargs;
+        Err(pyo3::exceptions::PyTypeError::new_err(format!(
+            "{} cannot subclass {model}: the native model has no Python subclasses \
+             (a subclass's fields would not be read)",
+            cls.name()?
+        )))
+    }
+}
+
+/// The hooks of a model that has none of its own.
+pub struct NoHooks;
+
+impl<T: pyo3::PyClass> ModelHooks<T> for NoHooks {}
+
 #[macro_export]
 macro_rules! frozen_py_model {
     ($pystruct:ident, $pyname:literal, $module:literal, $ty:ty) => {
@@ -553,18 +607,19 @@ macro_rules! frozen_py_model {
         interned = [$(($field:literal, $enum_module:literal, $enum_class:literal)),* $(,)?] $(,)?
     ) => {
         $crate::frozen_py_model!(@model $pystruct, $pyname, $module, $ty,
-            [$(($field, $enum_module, $enum_class)),*], [], (), root);
+            [$(($field, $enum_module, $enum_class)),*], [], (), [], root);
     };
     (
         $pystruct:ident, $pyname:literal, $module:literal, $ty:ty,
         interned = [$(($field:literal, $enum_module:literal, $enum_class:literal)),* $(,)?],
         host = [$($host:literal),* $(,)?]
         $(, validate = $validate:path)?
+        $(, hooks = $hooks:ty)?
         $(, extends = $parent:ident)? $(,)?
     ) => {
         $crate::frozen_py_model!(@model $pystruct, $pyname, $module, $ty,
             [$(($field, $enum_module, $enum_class)),*], [$($host),*], ($($validate)?),
-            $(extends $parent)? root);
+            [$($hooks)?], $(extends $parent)? root);
     };
 
     // ---- the struct: a root class, or a subclass of another model ----------
@@ -604,6 +659,9 @@ macro_rules! frozen_py_model {
         }
     };
 
+    (@hooks) => { $crate::types::model::NoHooks };
+    (@hooks $hooks:ty) => { $hooks };
+
     (@checks $ty:ty, ()) => { None::<fn(&$ty) -> Result<(), String>> };
     (@checks $ty:ty, ($validate:path)) => { Some::<fn(&$ty) -> Result<(), String>>($validate) };
 
@@ -611,7 +669,7 @@ macro_rules! frozen_py_model {
     (
         @model $pystruct:ident, $pyname:literal, $module:literal, $ty:ty,
         [$(($field:literal, $enum_module:literal, $enum_class:literal)),*],
-        [$($host:literal),*], $checks:tt, $($base:tt)+
+        [$($host:literal),*], $checks:tt, [$($hooks:ty)?], $($base:tt)+
     ) => {
         $crate::frozen_py_model!(@struct $pystruct, $pyname, $module, $ty, $($base)+);
 
@@ -691,15 +749,56 @@ macro_rules! frozen_py_model {
         #[pymethods]
         impl $pystruct {
             #[new]
-            #[pyo3(signature = (**kwargs))]
-            fn new(py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<pyo3::PyClassInitializer<Self>> {
-                let (document, host) = $crate::types::model::split_host(py, $pyname, Self::HOST, kwargs.map(|k| k.as_any()))?;
-                let given = $crate::types::pydantic::GivenFields::from_kwargs(kwargs)?;
-                Self::from_document(py, document, host, given, true)?.initializer(py)
+            #[pyo3(signature = (*args, **kwargs))]
+            fn new(
+                py: Python<'_>,
+                args: &Bound<'_, pyo3::types::PyTuple>,
+                kwargs: Option<&Bound<'_, PyDict>>,
+            ) -> PyResult<pyo3::PyClassInitializer<Self>> {
+                type Hooks = $crate::frozen_py_model!(@hooks $($hooks)?);
+                if !args.is_empty() {
+                    return Err(pyo3::exceptions::PyTypeError::new_err(format!(
+                        "BaseModel.__init__() takes 1 positional argument but {} were given",
+                        args.len() + 1
+                    )));
+                }
+                if let Some(prepared) = <Hooks as $crate::types::model::ModelHooks<Self>>::prepared() {
+                    return prepared.initializer(py);
+                }
+                let built = (|| -> PyResult<Self> {
+                    let (document, host) = $crate::types::model::split_host(py, $pyname, Self::HOST, kwargs.map(|k| k.as_any()))?;
+                    let given = $crate::types::pydantic::GivenFields::from_kwargs(kwargs)?;
+                    Self::from_document(py, document, host, given, true)
+                })();
+                match built {
+                    Ok(value) => value.initializer(py),
+                    Err(err) => {
+                        let input = $crate::types::model::ModelInput::Python(kwargs.map(|k| k.as_any()));
+                        let made = <Hooks as $crate::types::model::ModelHooks<Self>>::refused(py, input, err)?;
+                        let value = made.bind(py).get().clone();
+                        value.initializer(py)
+                    }
+                }
             }
 
-            fn __setattr__(&self, py: Python<'_>, _name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
-                Err($crate::types::pydantic::frozen_error(py, $pyname))
+            #[classmethod]
+            #[pyo3(signature = (**kwargs))]
+            fn __init_subclass__(cls: &Bound<'_, pyo3::types::PyType>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
+                type Hooks = $crate::frozen_py_model!(@hooks $($hooks)?);
+                <Hooks as $crate::types::model::ModelHooks<Self>>::init_subclass(cls, $pyname, kwargs)
+            }
+
+            /// The fields the caller supplied, as Pydantic records them.
+            #[getter]
+            fn model_fields_set<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, pyo3::types::PySet>> {
+                pyo3::types::PySet::new(py, self.given.names())
+            }
+
+            /// Pydantic's `frozen_instance` error, titled with the class of the
+            /// instance (a Python subclass included).
+            fn __setattr__(slf: &Bound<'_, Self>, name: &str, value: Bound<'_, PyAny>) -> PyResult<()> {
+                let title = slf.get_type().name()?.to_string();
+                Err($crate::types::pydantic::frozen_error(slf.py(), &title, name, &value))
             }
 
             /// Called only when the instance dictionary does not have `name`:
@@ -736,6 +835,10 @@ macro_rules! frozen_py_model {
                 args: &Bound<'_, pyo3::types::PyTuple>,
                 kwargs: Option<&Bound<'_, PyDict>>,
             ) -> PyResult<String> {
+                type Hooks = $crate::frozen_py_model!(@hooks $($hooks)?);
+                if let Some(text) = <Hooks as $crate::types::model::ModelHooks<Self>>::dump_json((&slf).into_pyobject(slf.py())?.as_any(), kwargs) {
+                    return text;
+                }
                 let py = slf.py();
                 let host = slf.host.clone();
                 let dumped = $crate::types::pydantic::model_dump_json(
@@ -795,25 +898,43 @@ macro_rules! frozen_py_model {
 
             #[classmethod]
             fn model_validate(cls: &Bound<'_, pyo3::types::PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
+                type Hooks = $crate::frozen_py_model!(@hooks $($hooks)?);
                 if let Ok(own) = obj.cast::<Self>() {
                     return Ok(own.clone().unbind());
                 }
                 let py = cls.py();
-                let (document, host) = $crate::types::model::split_host(py, $pyname, Self::HOST, Some(&obj))?;
-                let given = $crate::types::pydantic::GivenFields::from_py(&obj)?;
-                Self::instantiate(py, Self::from_document(py, document, host, given, true)?)
+                let built = (|| -> PyResult<Self> {
+                    let (document, host) = $crate::types::model::split_host(py, $pyname, Self::HOST, Some(&obj))?;
+                    let given = $crate::types::pydantic::GivenFields::from_py(&obj)?;
+                    Self::from_document(py, document, host, given, true)
+                })();
+                match built {
+                    Ok(value) => Self::instantiate(py, value),
+                    Err(err) => <Hooks as $crate::types::model::ModelHooks<Self>>::refused(
+                        py, $crate::types::model::ModelInput::Python(Some(&obj)), err,
+                    ),
+                }
             }
 
             /// Read one of these back out of the text it was written as.
             #[classmethod]
             fn model_validate_json(cls: &Bound<'_, pyo3::types::PyType>, text: &str) -> PyResult<Py<Self>> {
+                type Hooks = $crate::frozen_py_model!(@hooks $($hooks)?);
                 let py = cls.py();
-                let document: serde_json::Value = serde_json::from_str(text)
-                    .map_err(|e| $crate::types::pydantic::pydantic_validation_error(py, $pyname, &e.to_string()))?;
-                let given = $crate::types::pydantic::GivenFields::from_value(&document);
-                let mapping = $crate::types::pydantic::json_to_py(py, &document)?;
-                let (document, host) = $crate::types::model::split_host(py, $pyname, Self::HOST, Some(mapping.bind(py)))?;
-                Self::instantiate(py, Self::from_document(py, document, host, given, true)?)
+                let built = (|| -> PyResult<Self> {
+                    let document: serde_json::Value = serde_json::from_str(text)
+                        .map_err(|e| $crate::types::pydantic::pydantic_validation_error(py, $pyname, &e.to_string()))?;
+                    let given = $crate::types::pydantic::GivenFields::from_value(&document);
+                    let mapping = $crate::types::pydantic::json_to_py(py, &document)?;
+                    let (document, host) = $crate::types::model::split_host(py, $pyname, Self::HOST, Some(mapping.bind(py)))?;
+                    Self::from_document(py, document, host, given, true)
+                })();
+                match built {
+                    Ok(value) => Self::instantiate(py, value),
+                    Err(err) => <Hooks as $crate::types::model::ModelHooks<Self>>::refused(
+                        py, $crate::types::model::ModelInput::Json(text), err,
+                    ),
+                }
             }
 
             /// A copy with named fields replaced, without validation, as

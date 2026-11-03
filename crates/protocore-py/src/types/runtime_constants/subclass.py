@@ -1,0 +1,276 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+"""Pydantic's own model for ``LoopConstants`` and for each Python subclass of it.
+
+The extension's ``LoopConstants`` holds the crate's snapshot; Pydantic is
+not in its way on the fast path. Two things need Pydantic itself:
+
+- an input the crate refuses (or cannot hold: an integer past 64 bits, a
+  non-finite float) is validated by a Pydantic model with the class's own
+  fields, so the error is the one Pydantic raises - its types, locations,
+  inputs and contexts - and a value Pydantic accepts is accepted;
+- a Python subclass (``class HostConstants(LoopConstants)`` with fields and
+  validators of its own) is a Pydantic model in everything a program sees.
+  Its body is replayed, as written, onto a Pydantic model whose base is the
+  model of its parent, and that model validates, dumps, copies, describes
+  and compares; the instance stays the extension's object, carrying the
+  snapshot the crate reads and every field value in its dictionary.
+
+The extension loads this file as a module of its own and calls ``install``.
+"""
+
+from __future__ import annotations
+
+import sys
+import threading
+from typing import Any
+
+import pydantic
+import pydantic._internal._decorators
+from pydantic import BaseModel, ConfigDict, model_validator
+
+#: The extension's class, the native relationship check and the builder of
+#: an instance from validated values; set by ``install``.
+_NATIVE: Any = None
+_RELATIONSHIP_ERROR: Any = None
+_FROM_VALUES: Any = None
+
+#: A Python subclass's body as written (everything ``class`` put in its
+#: namespace), taken off the class when it is created.
+_BODIES: dict[type, dict[str, Any]] = {}
+#: The Pydantic model of the extension's class and of each subclass.
+_MODELS: dict[type, type[BaseModel]] = {}
+#: The keywords a subclass's ``class`` statement passed (Pydantic's config).
+_KEYWORDS: dict[type, dict[str, Any]] = {}
+_LOCK = threading.RLock()
+
+#: Names ``class`` puts in a namespace that are not part of the body.
+_NOT_BODY = frozenset({"__module__", "__qualname__", "__dict__", "__weakref__", "__firstlineno__",
+                       "__static_attributes__", "__classcell__", "__orig_bases__"})
+#: What the replayed class body may not override: the instance protocol the
+#: subclass takes from here.
+_INSTALLED = ("__new__", "model_validate", "model_validate_json", "model_validate_strings", "model_construct",
+              "model_dump", "model_dump_json", "model_copy", "__eq__", "__hash__", "__repr__", "__str__",
+              "__copy__", "__deepcopy__", "__reduce__", "model_fields", "model_computed_fields", "model_config",
+              "model_json_schema", "model_fields_set", "__get_pydantic_core_schema__",
+              "__get_pydantic_json_schema__", "__repr_args__", "__rich_repr__", "__pretty__")
+
+
+def install(native: type, relationship_error: Any, from_values: Any) -> None:
+    global _NATIVE, _RELATIONSHIP_ERROR, _FROM_VALUES
+    _NATIVE, _RELATIONSHIP_ERROR, _FROM_VALUES = native, relationship_error, from_values
+
+
+def _base_model() -> type[BaseModel]:
+    """The reference's ``LoopConstants``: the declared fields (``model_fields``),
+    ``frozen=True, extra="forbid"`` and the relationships between fields."""
+    fields = dict(_NATIVE.model_fields.items())
+    namespace: dict[str, Any] = {
+        "__module__": _NATIVE.__module__,
+        "__qualname__": _NATIVE.__qualname__,
+        "__doc__": _NATIVE.__doc__,
+        "__annotations__": {name: info.annotation for name, info in fields.items()},
+        "model_config": ConfigDict(frozen=True, extra="forbid"),
+    }
+    namespace.update(fields)
+
+    def _validate_relationships(self: Any) -> Any:
+        message = _RELATIONSHIP_ERROR(self.__dict__)
+        if message is not None:
+            raise ValueError(message)
+        return self
+
+    namespace["_validate_relationships"] = model_validator(mode="after")(_validate_relationships)
+    return type(BaseModel)(_NATIVE.__name__, (BaseModel,), namespace)
+
+
+def model_of(cls: type) -> type[BaseModel]:
+    """The Pydantic model that answers for ``cls`` (the extension's class or a subclass)."""
+    with _LOCK:
+        model = _MODELS.get(cls)
+        if model is not None:
+            return model
+        if cls is _NATIVE:
+            model = _base_model()
+        else:
+            bases = tuple(model_of(base) if isinstance(base, type) and issubclass(base, _NATIVE) else base
+                          for base in cls.__bases__)
+            namespace = dict(_BODIES[cls])
+            namespace["__module__"] = cls.__module__
+            namespace["__qualname__"] = cls.__qualname__
+            model = type(bases[0])(cls.__name__, bases, namespace, **_KEYWORDS.get(cls, {}))
+            module = sys.modules.get(cls.__module__)
+            if module is not None:
+                model.model_rebuild(_types_namespace=dict(vars(module)))
+        _MODELS[cls] = model
+        return model
+
+
+def validate(cls: type, data: Any, json: bool = False, **kwargs: Any) -> Any:
+    """``cls``'s validation of ``data`` by Pydantic, as an instance of ``cls``."""
+    model = model_of(cls)
+    validated = model.model_validate_json(data, **kwargs) if json else model.model_validate(data, **kwargs)
+    return _instance(cls, validated)
+
+
+def _instance(cls: type, validated: BaseModel) -> Any:
+    return _FROM_VALUES(cls, dict(validated.__dict__), set(validated.model_fields_set))
+
+
+def _as_model(self: Any) -> BaseModel:
+    if not self.__dict__:
+        # The extension writes the fields into the dictionary on first read.
+        getattr(self, next(iter(_NATIVE.model_fields)))
+    return model_of(type(self)).model_construct(_fields_set=set(self.model_fields_set), **self.__dict__)
+
+
+def dump_json(self: Any, **kwargs: Any) -> str:
+    """The JSON dump of an instance holding a value the snapshot cannot."""
+    return _as_model(self).model_dump_json(**kwargs)
+
+
+class _ClassAttribute:
+    """A class attribute answered by the subclass's model (``model_fields``, ...)."""
+
+    def __init__(self, name: str) -> None:
+        self._name = name
+
+    def __get__(self, obj: Any, owner: type) -> Any:
+        return getattr(model_of(owner), self._name)
+
+
+def init_subclass(cls: type, **kwargs: Any) -> None:
+    """Take a new subclass's body off it and give it the model's protocol."""
+    body = {name: value for name, value in vars(cls).items() if name not in _NOT_BODY}
+    clashes = sorted(name for name in body if name in _INSTALLED and name != "model_config")
+    if clashes:
+        raise TypeError(f"{cls.__qualname__} redefines {', '.join(clashes)} of the native "
+                        f"{_NATIVE.__name__}; a subclass may declare fields, validators and methods")
+    with _LOCK:
+        _BODIES[cls] = body
+        _KEYWORDS[cls] = kwargs
+        _MODELS.pop(cls, None)
+    # What Pydantic takes off a model class: the field defaults and the
+    # validator declarations, which live on in the model.
+    own = {name for name, annotation in body.get("__annotations__", {}).items()
+           if "ClassVar" not in str(annotation)}
+    for name, value in body.items():
+        if name in own or isinstance(value, pydantic._internal._decorators.PydanticDescriptorProxy) \
+                or name == "model_config":
+            try:
+                delattr(cls, name)
+            except AttributeError:
+                pass
+    for name, value in _PROTOCOL.items():
+        setattr(cls, name, value)
+
+
+def _new(cls: type, /, **data: Any) -> Any:
+    return validate(cls, data)
+
+
+def _model_validate(cls: type, obj: Any, **kwargs: Any) -> Any:
+    if isinstance(obj, cls):
+        return obj
+    return validate(cls, obj, **kwargs)
+
+
+def _model_validate_json(cls: type, json_data: Any, **kwargs: Any) -> Any:
+    return validate(cls, json_data, json=True, **kwargs)
+
+
+def _model_validate_strings(cls: type, obj: Any, **kwargs: Any) -> Any:
+    return _instance(cls, model_of(cls).model_validate_strings(obj, **kwargs))
+
+
+def _model_construct(cls: type, _fields_set: set[str] | None = None, **values: Any) -> Any:
+    return _instance(cls, model_of(cls).model_construct(_fields_set, **values))
+
+
+def _model_dump(self: Any, **kwargs: Any) -> Any:
+    return _as_model(self).model_dump(**kwargs)
+
+
+def _model_dump_json(self: Any, **kwargs: Any) -> Any:
+    return _as_model(self).model_dump_json(**kwargs)
+
+
+def _model_copy(self: Any, *, update: Any = None, deep: bool = False) -> Any:
+    return _instance(type(self), _as_model(self).model_copy(update=update, deep=deep))
+
+
+def _eq(self: Any, other: Any) -> Any:
+    if not isinstance(other, _NATIVE):
+        return NotImplemented
+    return type(self) is type(other) and self.__dict__ == other.__dict__
+
+
+def _hash(self: Any) -> int:
+    return hash(type(self)) + hash(tuple(self.__dict__.values()))
+
+
+def _repr(self: Any) -> str:
+    return repr(_as_model(self))
+
+
+def _str(self: Any) -> str:
+    return str(_as_model(self))
+
+
+def _copy(self: Any) -> Any:
+    return _model_copy(self)
+
+
+def _deepcopy(self: Any, memo: Any = None) -> Any:
+    return _model_copy(self, deep=True)
+
+
+def _model_json_schema(cls: type, *args: Any, **kwargs: Any) -> Any:
+    return model_of(cls).model_json_schema(*args, **kwargs)
+
+
+_PROTOCOL: dict[str, Any] = {
+    "__new__": staticmethod(_new),
+    "model_validate": classmethod(_model_validate),
+    "model_validate_json": classmethod(_model_validate_json),
+    "model_validate_strings": classmethod(_model_validate_strings),
+    "model_construct": classmethod(_model_construct),
+    "model_dump": _model_dump,
+    "model_dump_json": _model_dump_json,
+    "model_copy": _model_copy,
+    "__eq__": _eq,
+    "__hash__": _hash,
+    "__repr__": _repr,
+    "__str__": _str,
+    "__copy__": _copy,
+    "__deepcopy__": _deepcopy,
+    "model_json_schema": classmethod(_model_json_schema),
+    "model_fields": _ClassAttribute("model_fields"),
+    "model_computed_fields": _ClassAttribute("model_computed_fields"),
+    "model_config": _ClassAttribute("model_config"),
+}
+
+
+def core_schema(cls: type) -> Any:
+    """A field typed ``cls`` in another model: an instance as it is, anything else
+    through ``cls.model_validate``; dumped by the instance's ``model_dump``."""
+    from pydantic_core import core_schema as cs
+
+    def check(value: Any) -> Any:
+        return value if isinstance(value, cls) else cls.model_validate(value)
+
+    def dump(value: Any, info: Any) -> Any:
+        return value.model_dump(mode=info.mode)
+
+    return cs.no_info_plain_validator_function(
+        check, serialization=cs.plain_serializer_function_ser_schema(dump, info_arg=True))
+
+
+def json_schema(cls: type) -> Any:
+    return model_of(cls).model_json_schema()
+
+
+def refused(native: type, data: Any, json: bool) -> Any:
+    """The extension's class could not take ``data``: Pydantic's answer for it."""
+    return validate(native, data, json=json)

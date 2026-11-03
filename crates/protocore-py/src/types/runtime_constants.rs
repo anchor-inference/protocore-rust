@@ -12,6 +12,7 @@
 //! the crate's value; the checks are the crate's `validate()` - each field's
 //! constraints, then the relationships between fields.
 
+use std::ffi::CString;
 use std::sync::Arc;
 
 use pyo3::prelude::*;
@@ -25,6 +26,7 @@ use protocore::contracts::runtime_constants::{
 };
 
 use crate::frozen_py_model;
+use crate::types::model::Given;
 use crate::types::pydantic::{json_from_py, json_to_py};
 
 /// The snapshot a Python `LoopConstants` holds: shared, never copied.
@@ -60,7 +62,243 @@ frozen_py_model!(
     interned = [],
     host = [],
     validate = checks,
+    hooks = LoopConstantsHooks,
 );
+
+// ---- Pydantic's model: refused inputs and Python subclasses ------------------
+
+/// The Python half of the class (`runtime_constants/subclass.py`): Pydantic's
+/// model of `LoopConstants` and of each Python subclass.
+const SUBCLASS_SOURCE: &str = include_str!("runtime_constants/subclass.py");
+
+static SUBCLASS_MODULE: PyOnceLock<Py<PyModule>> = PyOnceLock::new();
+
+fn subclass_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
+    let module = SUBCLASS_MODULE.get_or_try_init(py, || -> PyResult<Py<PyModule>> {
+        let source = CString::new(SUBCLASS_SOURCE)
+            .map_err(|error| pyo3::exceptions::PyValueError::new_err(error.to_string()))?;
+        let module = PyModule::from_code(
+            py,
+            &source,
+            c"protocore/contracts/_loop_constants_model.py",
+            c"protocore.contracts._loop_constants_model",
+        )?;
+        module.call_method1(
+            "install",
+            (
+                py.get_type::<PyLoopConstants>(),
+                wrap_pyfunction!(relationship_error, py)?,
+                wrap_pyfunction!(from_values, py)?,
+            ),
+        )?;
+        Ok(module.unbind())
+    })?;
+    Ok(module.bind(py).clone())
+}
+
+thread_local! {
+    /// The value the next `LoopConstants.__new__` on this thread builds:
+    /// `from_values` sets it to make an instance of a subclass.
+    static PREPARED: std::cell::RefCell<Option<PyLoopConstants>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// `LoopConstants`' own answers beyond the model base.
+struct LoopConstantsHooks;
+
+impl crate::types::model::ModelHooks<PyLoopConstants> for LoopConstantsHooks {
+    fn prepared() -> Option<PyLoopConstants> {
+        PREPARED.with(|slot| slot.borrow_mut().take())
+    }
+
+    /// Pydantic's own model validates what the crate refused or cannot hold:
+    /// the error is Pydantic's, and a value it accepts is accepted.
+    fn refused(
+        py: Python<'_>,
+        input: crate::types::model::ModelInput<'_, '_>,
+        err: PyErr,
+    ) -> PyResult<Py<PyLoopConstants>> {
+        let _ = err;
+        let module = subclass_module(py)?;
+        let native = py.get_type::<PyLoopConstants>();
+        let made = match input {
+            crate::types::model::ModelInput::Python(data) => {
+                let data = match data {
+                    Some(data) => data.clone(),
+                    None => PyDict::new(py).into_any(),
+                };
+                module.call_method1("refused", (native, data, false))?
+            }
+            crate::types::model::ModelInput::Json(text) => {
+                module.call_method1("refused", (native, text, true))?
+            }
+        };
+        Ok(made.cast_into::<PyLoopConstants>()?.unbind())
+    }
+
+    /// A field the snapshot cannot hold (an integer past 64 bits, a
+    /// non-finite float) is written by Pydantic's model, which writes it as
+    /// the reference does.
+    fn dump_json(
+        obj: &Bound<'_, PyAny>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> Option<PyResult<String>> {
+        let native = obj.cast::<PyLoopConstants>().ok()?;
+        let py = obj.py();
+        let this = native.get();
+        let held = this.host.names().into_iter().any(|name| {
+            this.host
+                .get(py, &name)
+                .is_some_and(|value| unrepresentable(&value).unwrap_or(false))
+        });
+        if !held {
+            return None;
+        }
+        Some(subclass_module(py).and_then(|module| {
+            module
+                .getattr("dump_json")?
+                .call((obj,), kwargs)?
+                .extract::<String>()
+        }))
+    }
+
+    fn init_subclass(
+        cls: &Bound<'_, PyType>,
+        _model: &str,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<()> {
+        let module = subclass_module(cls.py())?;
+        module.call_method("init_subclass", (cls,), kwargs)?;
+        Ok(())
+    }
+}
+
+/// The crate's snapshot of validated `values` (a field per name), with the
+/// fields it cannot hold - an integer past 64 bits, a non-finite float, a
+/// value a `model_construct` or `model_copy` wrote unvalidated - kept as the
+/// Python objects they are. An integer past 64 bits stands in the snapshot at
+/// the nearest bound, so an ordering between fields still holds there.
+fn snapshot_of_values<'py>(values: &Bound<'py, PyDict>) -> PyResult<(LoopConstants, Given<'py>)> {
+    let mut document = Map::new();
+    let mut diverged: Given<'py> = Vec::new();
+    for name in FIELD_NAMES {
+        let Some(value) = values.get_item(name)? else {
+            continue;
+        };
+        let is_int = value.is_instance_of::<pyo3::types::PyInt>()
+            && !value.is_instance_of::<pyo3::types::PyBool>();
+        if is_int && value.extract::<i64>().is_err() {
+            let saturated = if value.lt(0)? { i64::MIN } else { i64::MAX };
+            document.insert(name.to_string(), Value::from(saturated));
+            diverged.push((name.to_string(), value));
+            continue;
+        }
+        if value.is_instance_of::<pyo3::types::PyFloat>() && !value.extract::<f64>()?.is_finite() {
+            diverged.push((name.to_string(), value));
+            continue;
+        }
+        match json_from_py(&value) {
+            Ok(json) => {
+                document.insert(name.to_string(), json);
+            }
+            Err(_) => diverged.push((name.to_string(), value)),
+        }
+    }
+    for _ in 0..=FIELD_NAMES.len() {
+        match LoopConstants::read_document(document.clone()) {
+            Ok(snapshot) => return Ok((snapshot, diverged)),
+            Err(errors) => {
+                let mut moved = false;
+                for error in &errors.0 {
+                    let Some(field) = error.field.as_deref() else {
+                        continue;
+                    };
+                    let name = field.split('.').next().unwrap_or(field);
+                    if document.shift_remove(name).is_some() {
+                        moved = true;
+                        if !diverged.iter().any(|(held, _)| held == name)
+                            && let Some(value) = values.get_item(name)?
+                        {
+                            diverged.push((name.to_string(), value));
+                        }
+                    }
+                }
+                if !moved {
+                    return Err(pyo3::exceptions::PyTypeError::new_err(errors.to_string()));
+                }
+            }
+        }
+    }
+    Err(pyo3::exceptions::PyTypeError::new_err(
+        "LoopConstants: the values do not make a snapshot",
+    ))
+}
+
+/// Whether `value` is a number the snapshot cannot hold: an integer past 64
+/// bits or a non-finite float.
+fn unrepresentable(value: &Bound<'_, PyAny>) -> PyResult<bool> {
+    if value.is_instance_of::<pyo3::types::PyBool>() {
+        return Ok(false);
+    }
+    if value.is_instance_of::<pyo3::types::PyInt>() {
+        return Ok(value.extract::<i64>().is_err());
+    }
+    if value.is_instance_of::<pyo3::types::PyFloat>() {
+        return Ok(!value.extract::<f64>()?.is_finite());
+    }
+    Ok(false)
+}
+
+/// The broken relationship between `values` (validated fields), as the
+/// reference's `_validate_relationships` names it, or `None`.
+#[pyfunction]
+fn relationship_error(values: &Bound<'_, PyDict>) -> PyResult<Option<String>> {
+    let (snapshot, _) = snapshot_of_values(values)?;
+    Ok(snapshot
+        .validate()
+        .err()
+        .and_then(|errors| errors.0.into_iter().find(|error| error.field.is_none()))
+        .map(|error| error.message))
+}
+
+/// An instance of `cls` (`LoopConstants` or a Python subclass) holding
+/// `values`, which Pydantic validated (or a `model_construct` / `model_copy`
+/// wrote): the crate's snapshot of the declared fields, every value in the
+/// instance dictionary, and `fields_set` as the record of what was supplied.
+#[pyfunction]
+fn from_values<'py>(
+    cls: &Bound<'py, PyType>,
+    values: &Bound<'py, PyDict>,
+    fields_set: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = cls.py();
+    let (snapshot, diverged) = snapshot_of_values(values)?;
+    let supplied = PyDict::new(py);
+    for name in fields_set.try_iter()? {
+        let name = name?;
+        if let Some(value) = values.get_item(&name)? {
+            supplied.set_item(name, value)?;
+        }
+    }
+    let value = PyLoopConstants {
+        inner: LoopConstantsValue(Arc::new(snapshot)),
+        given: crate::types::pydantic::GivenFields::from_py(supplied.as_any())?,
+        host: crate::types::model::HostFields::default().with(py, diverged),
+    };
+    PREPARED.with(|slot| *slot.borrow_mut() = Some(value));
+    let made = py
+        .get_type::<PyLoopConstants>()
+        .getattr("__new__")
+        .and_then(|new| new.call1((cls,)));
+    PREPARED.with(|slot| slot.borrow_mut().take());
+    let made = made?;
+    let pairs = values
+        .iter()
+        .map(|(name, value)| Ok((name.extract::<String>()?, value.unbind())))
+        .collect::<PyResult<Vec<_>>>()?;
+    crate::types::model::fill_fields(&made, pairs)?;
+    Ok(made)
+}
 
 crate::model_class_schema!(PyLoopConstants, "LoopConstants");
 crate::model_class_text!(PyLoopConstants, "LoopConstants");
@@ -204,6 +442,29 @@ impl PyLoopConstants {
 
 #[pymethods]
 impl PyLoopConstants {
+    /// A field of another Pydantic model typed `LoopConstants` (or a
+    /// subclass): validated by the class's `model_validate`, dumped by its
+    /// `model_dump`.
+    #[classmethod]
+    fn __get_pydantic_core_schema__<'py>(
+        cls: &Bound<'py, PyType>,
+        source: &Bound<'py, PyAny>,
+        handler: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let _ = (source, handler);
+        subclass_module(cls.py())?.call_method1("core_schema", (cls,))
+    }
+
+    #[classmethod]
+    fn __get_pydantic_json_schema__<'py>(
+        cls: &Bound<'py, PyType>,
+        core_schema: &Bound<'py, PyAny>,
+        handler: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let _ = (core_schema, handler);
+        subclass_module(cls.py())?.call_method1("json_schema", (cls,))
+    }
+
     /// Constants for runs of hundreds of turns: `LONG_RUN_LOOP_GUARD` over
     /// the defaults, `overrides` over both, validated as a constructor is.
     #[classmethod]
@@ -242,7 +503,27 @@ pub(crate) fn loop_constants_class(py: Python<'_>) -> Bound<'_, PyType> {
 /// carries the fields the callee reads.
 pub(crate) fn snapshot_of(obj: &Bound<'_, PyAny>) -> PyResult<Arc<LoopConstants>> {
     if let Ok(native) = obj.cast::<PyLoopConstants>() {
-        return Ok(native.get().inner.0.clone());
+        let this = native.get();
+        let py = obj.py();
+        // A field Pydantic took and the snapshot cannot hold stands in it at
+        // the nearest bound or the default; a turn reading it would compute
+        // with another number than the reference, so it refuses instead.
+        for name in this.host.names() {
+            let Some(value) = this.host.get(py, &name) else {
+                continue;
+            };
+            if !FIELD_NAMES.contains(&name.as_str()) {
+                continue;
+            }
+            if unrepresentable(&value)? {
+                return Err(pyo3::exceptions::PyOverflowError::new_err(format!(
+                    "LoopConstants.{name}={} does not fit the native snapshot \
+                     (a 64-bit integer, a finite float)",
+                    value.repr()?
+                )));
+            }
+        }
+        return Ok(this.inner.0.clone());
     }
     let mut document = Map::new();
     for name in FIELD_NAMES {
