@@ -2,7 +2,30 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/query_engine.py @ 5e0f073.
+//! Translation of protocore/runtime/query_engine.py @ 5e0f073: the engine.
+//!
+//! [`QueryEngine`] is a handle (`Arc<EngineShared>`); cloning it is the same
+//! engine. What the reference keeps as attributes is here as:
+//!
+//! * the ports — `ArcSwap<Ports>`, read at the point of each call, so an
+//!   assignment of `engine.llm` mid-turn is seen by the next call;
+//! * the config — `ArcSwap<QueryEngineConfig>`;
+//! * the state — one [`state::StateCell`]: the [`state::EngineState`]
+//!   behind the engine's lock, the stop flag (`_stop_requested`, an
+//!   `asyncio.Event`: flag + waiters) and "a drive is running"
+//!   (`_current_turn_task is not None`);
+//! * the private attributes of other modules — [`EngineSlots`];
+//! * what the host may put on the engine or replace on it — an
+//!   [`EngineHost`] (the binding's: `_persist_snapshot` replaced on the
+//!   instance, `persist_history_delta` attached, `_current_turn_task`);
+//! * what other areas of the crate plug into the turn — [`EngineSeams`].
+//!
+//! A drive is [`QueryEngine::admit`] (sync, `run`'s admission,
+//! `:2018-2091`) and then [`QueryEngine::drive`] (`await
+//! _persist_snapshot()`, `driving_turn`, `_query_raw`), or both at once,
+//! [`QueryEngine::run`]. The drive runs on whatever task polls it — a tokio
+//! task of the binding's runtime, a Rust host's task — and hands its events
+//! to its [`DriveScope`] one at a time (lockstep).
 
 pub mod config;
 pub mod history;
@@ -11,3 +34,721 @@ pub mod rearm;
 pub mod resume;
 pub mod snapshot;
 pub mod state;
+
+use std::sync::Arc;
+
+use arc_swap::{ArcSwap, ArcSwapOption};
+use futures::future::BoxFuture;
+use serde_json::{Map, Value};
+
+use crate::runtime::usage::TokenUsage;
+pub use config::{ConfigError, QueryEngineConfig};
+pub use history::AdmissionError;
+pub use state::{EngineState, StateCell, StopFlag};
+
+use crate::contracts::interrupt::PendingInterrupt;
+use crate::contracts::runtime_constants::SharedLoopConstants;
+use crate::contracts::types::Message;
+use crate::exec::cancel::{CancelSignal, Cancelled};
+use crate::exec::clock::Clock;
+use crate::exec::emitter::Closed;
+use crate::exec::lock::{Level, LevelLock};
+use crate::ports::drive::{CallCx, DriveId, DriveScope, TurnScope};
+use crate::ports::engine_view::EngineSlots;
+use crate::ports::history::HistorySnapshot;
+use crate::ports::{HostValue, PortError, PortFuture, Ports};
+use crate::runtime::loop_state::{self, InvalidStateTransition, LoopState};
+use crate::runtime::turn_policies::{PolicyStop, TurnPolicyRegistry};
+
+/// How a drive ended when it did not end normally.
+#[derive(Clone, Debug, thiserror::Error)]
+pub enum TurnError {
+    /// A cancellation reached a cancellable await of the drive
+    /// (`CancelledError`): no events, no state change after it (§2.4.3).
+    #[error("the drive was cancelled")]
+    Cancelled,
+    /// The consumer closed the stream (`aclose`, `GeneratorExit`).
+    #[error("the consumer closed the stream")]
+    Closed,
+    /// A port raised; the host's exception travels on as itself.
+    #[error("{0}")]
+    Port(PortError),
+    /// `ValueError` of `run()`'s admission.
+    #[error("{0}")]
+    Admission(#[from] AdmissionError),
+    /// `InvalidStateTransitionError`.
+    #[error("{0}")]
+    InvalidTransition(InvalidStateTransition),
+    /// The drive reached a part of the turn no area has built yet. Raised
+    /// loudly rather than answered differently.
+    #[error("not built yet: {what} (area {area})")]
+    Unbuilt { area: &'static str, what: String },
+    /// A native error (a panic of the turn, a broken invariant).
+    #[error("{0}")]
+    Internal(String),
+}
+
+impl TurnError {
+    pub fn unbuilt(area: &'static str, what: impl Into<String>) -> Self {
+        TurnError::Unbuilt {
+            area,
+            what: what.into(),
+        }
+    }
+
+    /// Whether `except Exception` of the reference catches it
+    /// (`_query_raw`, `query.py:2346`): not a cancellation, not a close, not
+    /// another `BaseException` of the host.
+    pub fn is_exception(&self) -> bool {
+        match self {
+            TurnError::Cancelled | TurnError::Closed => false,
+            TurnError::Port(e) => matches!(e, PortError::Exception(_)),
+            _ => true,
+        }
+    }
+}
+
+impl From<PortError> for TurnError {
+    fn from(e: PortError) -> Self {
+        TurnError::Port(e)
+    }
+}
+
+impl From<Cancelled> for TurnError {
+    fn from(_: Cancelled) -> Self {
+        TurnError::Cancelled
+    }
+}
+
+impl From<Closed> for TurnError {
+    fn from(_: Closed) -> Self {
+        TurnError::Closed
+    }
+}
+
+impl From<PolicyStop> for TurnError {
+    fn from(e: PolicyStop) -> Self {
+        match e {
+            PolicyStop::Closed => TurnError::Closed,
+            PolicyStop::Port(p) => TurnError::Port(p),
+        }
+    }
+}
+
+impl From<InvalidStateTransition> for TurnError {
+    fn from(e: InvalidStateTransition) -> Self {
+        TurnError::InvalidTransition(e)
+    }
+}
+
+/// What the host may put on the engine or replace on it. The crate asks;
+/// the binding answers from the instance (its mask of host attributes).
+/// Every method has the answer of an engine the host left alone.
+pub trait EngineHost: Send + Sync {
+    /// Whether the host set (or replaced) the attribute `name` on the
+    /// instance — `getattr(engine, name, None) is not None` where the
+    /// reference asks (`persist_history_delta`, `persist_session_history`,
+    /// …).
+    fn has_attr(&self, name: &str) -> bool {
+        let _ = name;
+        false
+    }
+
+    /// `await engine.<name>(*args)` of an attribute [`has_attr`] reported.
+    /// The arguments are JSON values; the result is the host's object.
+    fn call_attr<'a>(
+        &'a self,
+        cx: &CallCx,
+        name: &str,
+        args: Vec<Value>,
+    ) -> PortFuture<'a, HostValue> {
+        let _ = (cx, args);
+        crate::ports::ready(Err(PortError::exception(
+            ["builtins.AttributeError", "builtins.Exception"],
+            format!("'QueryEngine' object has no attribute '{name}'"),
+        )))
+    }
+
+    /// `await self._persist_snapshot()` when the host replaced the method on
+    /// the instance or the class (a test double that intercepts it); `None`
+    /// runs the native one.
+    fn persist_snapshot<'a>(&'a self, cx: &CallCx) -> Option<PortFuture<'a, ()>> {
+        let _ = cx;
+        None
+    }
+
+    /// `driving_turn` entered (`query_engine.py:2137`):
+    /// `self._current_turn_task = asyncio.current_task()` — on the task
+    /// that consumes the drive.
+    fn enter_drive(&self, cx: &CallCx) -> Result<(), PortError> {
+        let _ = cx;
+        Ok(())
+    }
+
+    /// The first statement of `driving_turn.finally` (`:2141`):
+    /// `self._current_turn_task = None`.
+    fn leave_drive(&self, cx: &CallCx) {
+        let _ = cx;
+    }
+}
+
+/// `engine.snapshot()` (`query_engine.py:3164`), which the resume area
+/// ports: the JSON the native `_persist_snapshot` emits.
+pub trait SnapshotSource: Send + Sync {
+    fn snapshot(&self, engine: &QueryEngine) -> Result<Value, TurnError>;
+}
+
+/// What other areas of the crate plug into the turn. An empty seam is a
+/// part not built yet: the drive raises [`TurnError::Unbuilt`] when it
+/// needs it, never answers differently.
+#[derive(Clone, Default)]
+pub struct EngineSeams {
+    /// `engine.snapshot()` (resume area).
+    pub snapshot: Option<Arc<dyn SnapshotSource>>,
+    /// `_CORE_TURN_POLICIES` (`query.py:13710`): the core's own policy set,
+    /// which `_effective_policies` (`query.py:1003`) merges the engine's
+    /// `turn_policies` into by name.
+    pub core_policies: Option<Arc<TurnPolicyRegistry>>,
+}
+
+/// The drive running on the engine now, for a Rust host's `stop()`.
+struct ActiveDrive {
+    id: DriveId,
+    scope: Arc<dyn DriveScope>,
+}
+
+/// The engine: everything one `QueryEngine` instance holds.
+pub struct EngineShared {
+    ports: Arc<ArcSwap<Ports>>,
+    config: ArcSwap<QueryEngineConfig>,
+    cell: StateCell,
+    slots: EngineSlots,
+    host: ArcSwapOption<Box<dyn EngineHost>>,
+    seams: ArcSwap<EngineSeams>,
+    clock: ArcSwap<Box<dyn Clock>>,
+    active: LevelLock<Option<ActiveDrive>>,
+}
+
+/// `QueryEngine` (`query_engine.py:907`): a handle; clones are the same
+/// engine.
+#[derive(Clone)]
+pub struct QueryEngine(Arc<EngineShared>);
+
+/// A run admitted by [`QueryEngine::admit`]: `run()` up to its first await.
+#[derive(Debug)]
+#[must_use = "an admitted run does nothing until it is driven"]
+pub struct Admitted {
+    _private: (),
+}
+
+impl QueryEngine {
+    /// `QueryEngine(config=…, llm_provider=…, …)` (`:1130`): the config is
+    /// validated (`__post_init__`) unless it already was.
+    pub fn new(mut config: QueryEngineConfig, ports: Ports) -> Result<Self, ConfigError> {
+        config.validate()?;
+        Ok(Self(Arc::new(EngineShared {
+            ports: Arc::new(ArcSwap::from_pointee(ports)),
+            config: ArcSwap::from_pointee(config),
+            cell: StateCell::default(),
+            slots: EngineSlots::new(),
+            host: ArcSwapOption::empty(),
+            seams: ArcSwap::from_pointee(EngineSeams::default()),
+            clock: ArcSwap::from_pointee(Box::new(crate::exec::clock::SystemClock)),
+            active: LevelLock::new(Level::Cell, None),
+        })))
+    }
+
+    pub fn shared(&self) -> &Arc<EngineShared> {
+        &self.0
+    }
+
+    pub fn from_shared(shared: Arc<EngineShared>) -> Self {
+        Self(shared)
+    }
+
+    /// Whether two handles are the same engine (`is`).
+    pub fn same(&self, other: &QueryEngine) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    // --- collaborators -------------------------------------------------
+
+    /// The ports, shared with every drive's [`CallCx`].
+    pub fn ports_cell(&self) -> &Arc<ArcSwap<Ports>> {
+        &self.0.ports
+    }
+
+    /// The ports as they are now.
+    pub fn ports(&self) -> Arc<Ports> {
+        self.0.ports.load_full()
+    }
+
+    /// Replace the ports (`engine.llm = …` and the like).
+    pub fn set_ports(&self, ports: Ports) {
+        self.0.ports.store(Arc::new(ports));
+    }
+
+    pub fn config(&self) -> Arc<QueryEngineConfig> {
+        self.0.config.load_full()
+    }
+
+    /// `engine.config = …` (the reference allows it; the turn reads the
+    /// config at the point of use).
+    pub fn set_config(&self, config: QueryEngineConfig) {
+        self.0.config.store(Arc::new(config));
+    }
+
+    /// `engine.rc` (`:2361`): the same object as `config.rc`.
+    pub fn rc(&self) -> SharedLoopConstants {
+        self.0.config.load().rc.clone()
+    }
+
+    pub fn set_host(&self, host: Box<dyn EngineHost>) {
+        self.0.host.store(Some(Arc::new(host)));
+    }
+
+    pub fn host(&self) -> Option<Arc<Box<dyn EngineHost>>> {
+        self.0.host.load_full()
+    }
+
+    pub fn seams(&self) -> Arc<EngineSeams> {
+        self.0.seams.load_full()
+    }
+
+    pub fn set_seams(&self, seams: EngineSeams) {
+        self.0.seams.store(Arc::new(seams));
+    }
+
+    /// `time.monotonic()` / `time.time()` as the engine reads them: the
+    /// binding installs one that reads the host's (patchable) functions.
+    pub fn clock(&self) -> Arc<Box<dyn Clock>> {
+        self.0.clock.load_full()
+    }
+
+    pub fn set_clock(&self, clock: Box<dyn Clock>) {
+        self.0.clock.store(Arc::new(clock));
+    }
+
+    pub fn slots(&self) -> &EngineSlots {
+        &self.0.slots
+    }
+
+    // --- state -----------------------------------------------------------
+
+    pub fn cell(&self) -> &StateCell {
+        &self.0.cell
+    }
+
+    /// Run `f` on the state with a drive's witness (no port call inside).
+    pub fn with_state<R>(&self, cx: &mut CallCx, f: impl FnOnce(&mut EngineState) -> R) -> R {
+        self.0.cell.with_state(cx, f)
+    }
+
+    /// The host's side: a property read or written, no port called.
+    pub fn with_state_host<R>(&self, f: impl FnOnce(&mut EngineState) -> R) -> R {
+        self.0.cell.with_state_host(f)
+    }
+
+    /// `engine.history`: shared, not copied.
+    pub fn history(&self) -> HistorySnapshot {
+        self.0.cell.history()
+    }
+
+    /// `engine.history = …`.
+    pub fn set_history(&self, history: HistorySnapshot) {
+        self.with_state_host(|s| s.history = history);
+    }
+
+    /// `engine.state`.
+    pub fn state(&self) -> LoopState {
+        self.0.cell.loop_state()
+    }
+
+    /// `engine.turn_count`.
+    pub fn turn_count(&self) -> i64 {
+        self.with_state_host(|s| s.turn_count)
+    }
+
+    pub fn total_usage(&self) -> TokenUsage {
+        self.with_state_host(|s| s.total_usage)
+    }
+
+    /// `engine.is_terminal` (`:4469`).
+    pub fn is_terminal(&self) -> bool {
+        loop_state::is_terminal(self.state())
+    }
+
+    /// `engine.has_final_answer` (`:2441`).
+    pub fn has_final_answer(&self) -> bool {
+        history::run_has_final_answer(&self.history())
+    }
+
+    /// `engine.latest_user_message` (`:4320`).
+    pub fn latest_user_message(&self) -> Option<Arc<Message>> {
+        history::latest_user_message(&self.history())
+    }
+
+    /// `engine.turn_id()` (`:2713`).
+    pub fn turn_id(&self) -> String {
+        let run_id = self.config().run_id.clone();
+        self.with_state_host(|s| s.turn_id(&run_id))
+    }
+
+    /// `engine.effective_model_name` (`:4327`).
+    pub fn effective_model_name(&self) -> String {
+        let live = self.with_state_host(|s| s.live_model_name.clone());
+        match live {
+            Some(name) if !name.is_empty() => name,
+            _ => self.config().model_name.clone(),
+        }
+    }
+
+    /// `engine.pending_interrupts` (`:2824`).
+    pub fn pending_interrupts(&self) -> Vec<PendingInterrupt> {
+        self.with_state_host(|s| s.pending_interrupts.clone())
+    }
+
+    /// `transition_to(new_state)` (`:2697`) on a state already locked.
+    pub fn transition_in(state: &mut EngineState, new_state: LoopState) -> Result<(), TurnError> {
+        loop_state::assert_transition(state.state, new_state)?;
+        loop_state::assert_awaiting_is_witnessed(new_state, state.pending_interrupts.len() as i64)
+            .map_err(|e| TurnError::Internal(e.to_string()))?;
+        state.state = new_state;
+        // `reset_reasoning_recovery()` on a terminal state: the reasoning
+        // overrides are the recovery area's slots.
+        Ok(())
+    }
+
+    /// `transition_to(new_state)` from the host's side.
+    pub fn transition_to(&self, new_state: LoopState) -> Result<(), TurnError> {
+        self.with_state_host(|s| Self::transition_in(s, new_state))
+    }
+
+    // --- stop ------------------------------------------------------------
+
+    /// `engine.stop_requested` (`:2357`).
+    pub fn stop_requested(&self) -> bool {
+        self.0.cell.stop.is_set()
+    }
+
+    /// `_stop_requested` itself.
+    pub fn stop_flag(&self) -> &StopFlag {
+        &self.0.cell.stop
+    }
+
+    /// Whether a drive is in `driving_turn` (`_current_turn_task is not
+    /// None`).
+    pub fn drive_active(&self) -> bool {
+        self.0.cell.drive_active()
+    }
+
+    /// `stop()` (`query_engine.py:2333-2354`) for a Rust host: the flag,
+    /// and — unless called from the drive's own code ([`TurnScope`]) — one
+    /// cancellation request on the running drive. The binding implements
+    /// `stop()` itself with `task.cancel()` on `_current_turn_task`.
+    pub fn stop(&self) {
+        self.0.cell.stop.set();
+        let target = self
+            .0
+            .active
+            .with(|a| a.as_ref().map(|a| (a.id, a.scope.clone())));
+        let Some((id, scope)) = target else {
+            return;
+        };
+        if TurnScope::current() == Some(id) {
+            return;
+        }
+        scope.cancel().request();
+    }
+
+    // --- a run -----------------------------------------------------------
+
+    /// `run(initial_message)` up to its first await (`:2018-2091`), on the
+    /// caller's thread: the continuation check, the append, the turn count,
+    /// the per-turn reset with the carried forcing, the run clock.
+    pub fn admit(&self, initial_message: Option<Message>) -> Result<Admitted, AdmissionError> {
+        let clock = self.clock();
+        self.with_state_host(|s| {
+            let continuation = initial_message.is_none();
+            match initial_message {
+                None => history::check_continuation(&s.history)?,
+                Some(message) => {
+                    s.history.push(message);
+                    // `run_tool_preconditions.observe_injected_result_message`
+                    // (`:2041`) is the preconditions area's; it changes
+                    // nothing while the run carries no preconditions, the
+                    // only runs the skeleton drives.
+                }
+            }
+            s.turn_count += 1;
+            let carried = continuation.then(|| rearm::take_forcing(s));
+            rearm::reset_per_turn_state(s);
+            if let Some(carried) = carried {
+                rearm::restore_forcing(s, carried);
+            }
+            if s.run_started_monotonic == 0.0 {
+                s.run_started_monotonic = clock.monotonic();
+            }
+            if s.run_started_epoch == 0.0 {
+                s.run_started_epoch = clock.time();
+            }
+            Ok(Admitted { _private: () })
+        })
+    }
+
+    /// Drive an admitted run on `cx`: `await self._persist_snapshot()`,
+    /// `driving_turn`, `_query_raw`, the closing snapshot.
+    pub fn drive(
+        &self,
+        cx: CallCx,
+        admitted: Admitted,
+    ) -> BoxFuture<'static, Result<(), TurnError>> {
+        let engine = self.clone();
+        let _ = admitted;
+        Box::pin(async move { crate::runtime::query::drive_run(engine, cx).await })
+    }
+
+    /// [`admit`](Self::admit) and [`drive`](Self::drive).
+    pub fn run(
+        &self,
+        cx: CallCx,
+        initial_message: Option<Message>,
+    ) -> Result<BoxFuture<'static, Result<(), TurnError>>, AdmissionError> {
+        let admitted = self.admit(initial_message)?;
+        Ok(self.drive(cx, admitted))
+    }
+
+    /// A [`CallCx`] for a new drive on `scope`.
+    pub fn call_cx(&self, scope: Arc<dyn DriveScope>, drive: DriveId) -> CallCx {
+        let config = self.config();
+        CallCx::new(
+            scope,
+            self.0.ports.clone(),
+            drive,
+            config.run_id.clone(),
+            config.tenant_id.clone(),
+        )
+    }
+
+    pub(crate) fn set_active(&self, cx: &CallCx, active: bool) {
+        self.0.cell.set_drive_active(active);
+        let entry = active.then(|| ActiveDrive {
+            id: cx.drive(),
+            scope: cx.scope().clone(),
+        });
+        self.0.active.with(|a| *a = entry);
+    }
+
+    /// The drive's cancellation signal, when a drive is running.
+    pub fn active_cancel(&self) -> Option<Arc<dyn DriveScope>> {
+        self.0.active.with(|a| a.as_ref().map(|a| a.scope.clone()))
+    }
+
+    /// `rearm()` (`:2595`), the skeleton's share: refuses a run in flight,
+    /// rebuilds the state but what survives, clears the slots and lowers the
+    /// stop flag.
+    pub fn rearm(&self) -> Result<(), TurnError> {
+        let state = self.state();
+        if !loop_state::is_terminal(state) {
+            return Err(TurnError::InvalidTransition(InvalidStateTransition {
+                from_state: state,
+                to_state: LoopState::Pending,
+            }));
+        }
+        self.with_state_host(rearm::rearm_state);
+        self.0.slots.clear();
+        self.0.cell.stop.clear();
+        Ok(())
+    }
+
+    /// The payload of the `state_snapshot` event of the native
+    /// `_persist_snapshot` (`:4274-4318`).
+    pub fn snapshot_payload(&self, snapshot: Value) -> Map<String, Value> {
+        let mut payload = Map::new();
+        payload.insert(
+            "tenant_id".into(),
+            Value::from(self.config().tenant_id.clone()),
+        );
+        payload.insert("snapshot".into(), snapshot);
+        payload
+    }
+}
+
+impl std::fmt::Debug for QueryEngine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("QueryEngine")
+            .field("run_id", &self.config().run_id)
+            .field("state", &self.state())
+            .finish_non_exhaustive()
+    }
+}
+
+impl QueryEngine {
+    /// `engine.prompt_text(name, /, **context)` (`:2383`): the config's
+    /// provider, or the bundled one.
+    pub fn prompt_text(
+        &self,
+        cx: &CallCx,
+        name: &str,
+        context: Map<String, Value>,
+    ) -> Result<String, PortError> {
+        match self.config().prompt_provider.clone() {
+            Some(provider) => provider.render(cx, name, Some(&context)),
+            None => crate::prompts::bundled_prompt_provider().render_json(name, Some(&context)),
+        }
+    }
+
+    /// `engine.needs_compaction()` / `needs_emergency_compaction()`
+    /// (`:4601-4611`) while nothing anchors the prompt on a provider count:
+    /// the calibrated estimate of the history against the trigger and the
+    /// cliff. The context-manager area answers with the anchor.
+    pub fn needs_compaction_estimate(&self) -> (bool, bool) {
+        let rc = self.rc();
+        let history = crate::runtime::query::request::shared_messages(&self.history());
+        let estimate = crate::runtime::query::HistoryEstimate::of(&history, &rc);
+        let budgets = crate::runtime::context::budgets::derive_budgets(&rc);
+        (
+            estimate.calibrated > budgets.compaction_trigger_tokens,
+            estimate.calibrated > budgets.compaction_emergency_tokens,
+        )
+    }
+
+    /// The engine as a turn policy sees it (`ITurnState`).
+    pub fn turn_state(&self) -> Arc<dyn crate::ports::policy::TurnState> {
+        Arc::new(EngineTurnState(self.clone()))
+    }
+}
+
+/// `NotImplementedError` for a member whose area is not built yet.
+pub fn unbuilt_port_error(area: &str, what: &str) -> PortError {
+    PortError::exception(
+        [
+            "builtins.NotImplementedError",
+            "builtins.RuntimeError",
+            "builtins.Exception",
+        ],
+        format!("not built yet: {what} (area {area})"),
+    )
+}
+
+fn turn_error_to_port(e: TurnError) -> PortError {
+    match e {
+        TurnError::Port(p) => p,
+        TurnError::Cancelled => PortError::cancelled(),
+        other => PortError::exception(
+            ["builtins.RuntimeError", "builtins.Exception"],
+            other.to_string(),
+        ),
+    }
+}
+
+/// [`QueryEngine`] as `ITurnState` (`contracts/turn_policy.py:110`).
+pub struct EngineTurnState(pub QueryEngine);
+
+impl crate::ports::policy::TurnState for EngineTurnState {
+    fn history(&self, _cx: &CallCx) -> Result<HistorySnapshot, PortError> {
+        Ok(self.0.history())
+    }
+    fn set_history(&self, _cx: &CallCx, history: HistorySnapshot) -> Result<(), PortError> {
+        self.0.set_history(history);
+        Ok(())
+    }
+    fn state(&self, _cx: &CallCx) -> Result<LoopState, PortError> {
+        Ok(self.0.state())
+    }
+    fn set_state(&self, _cx: &CallCx, state: LoopState) -> Result<(), PortError> {
+        self.0.with_state_host(|s| s.state = state);
+        Ok(())
+    }
+    fn compaction_backoff_left(&self, _cx: &CallCx) -> Result<i64, PortError> {
+        Ok(self.0.with_state_host(|s| s.compaction_backoff_left))
+    }
+    fn set_compaction_backoff_left(&self, _cx: &CallCx, value: i64) -> Result<(), PortError> {
+        self.0
+            .with_state_host(|s| s.compaction_backoff_left = value);
+        Ok(())
+    }
+    fn compaction_backoff_prompt_tokens(&self, _cx: &CallCx) -> Result<i64, PortError> {
+        Ok(self
+            .0
+            .with_state_host(|s| s.compaction_backoff_prompt_tokens))
+    }
+    fn set_compaction_backoff_prompt_tokens(
+        &self,
+        _cx: &CallCx,
+        value: i64,
+    ) -> Result<(), PortError> {
+        self.0
+            .with_state_host(|s| s.compaction_backoff_prompt_tokens = value);
+        Ok(())
+    }
+    fn rc(&self, _cx: &CallCx) -> Result<SharedLoopConstants, PortError> {
+        Ok(self.0.rc())
+    }
+    fn stop_requested(&self, _cx: &CallCx) -> Result<bool, PortError> {
+        Ok(self.0.stop_requested())
+    }
+    fn is_terminal(&self, _cx: &CallCx) -> Result<bool, PortError> {
+        Ok(self.0.is_terminal())
+    }
+    fn total_usage(&self, _cx: &CallCx) -> Result<TokenUsage, PortError> {
+        Ok(self.0.total_usage())
+    }
+    fn transition_to(&self, _cx: &CallCx, new_state: LoopState) -> Result<(), PortError> {
+        self.0.transition_to(new_state).map_err(turn_error_to_port)
+    }
+    fn turn_id(&self, _cx: &CallCx) -> Result<String, PortError> {
+        Ok(self.0.turn_id())
+    }
+    fn prompt_text(
+        &self,
+        cx: &CallCx,
+        name: &str,
+        context: Map<String, Value>,
+    ) -> Result<String, PortError> {
+        self.0.prompt_text(cx, name, context)
+    }
+    fn persist_snapshot<'a>(&'a self, cx: &CallCx) -> PortFuture<'a, ()> {
+        let engine = self.0.clone();
+        let cx = cx.fork();
+        crate::ports::native(async move {
+            crate::runtime::query::persist_snapshot(&engine, &cx)
+                .await
+                .map_err(turn_error_to_port)
+        })
+    }
+    fn mark_pending_approval(
+        &self,
+        _cx: &CallCx,
+        _tool_call_id: &str,
+        _tool_name: &str,
+        _payload: Option<Map<String, Value>>,
+    ) -> Result<PendingInterrupt, PortError> {
+        Err(unbuilt_port_error("dispatch", "mark_pending_approval"))
+    }
+    fn needs_compaction(&self, _cx: &CallCx) -> Result<bool, PortError> {
+        Ok(self.0.needs_compaction_estimate().0)
+    }
+    fn needs_emergency_compaction(&self, _cx: &CallCx) -> Result<bool, PortError> {
+        Ok(self.0.needs_compaction_estimate().1)
+    }
+    fn forget_tool_name(&self, _cx: &CallCx, _tool_call_id: &str) -> Result<(), PortError> {
+        Err(unbuilt_port_error("dispatch", "forget_tool_name"))
+    }
+    fn release_interrupt(&self, _cx: &CallCx, interrupt_id: &str) -> Result<(), PortError> {
+        self.0.with_state_host(|s| {
+            s.pending_interrupts = crate::contracts::interrupt::release_interrupt(
+                &s.pending_interrupts,
+                Some(interrupt_id),
+                None,
+            );
+        });
+        Ok(())
+    }
+}
+
+/// A cancellation signal no drive uses: for code that needs one outside a
+/// drive.
+pub fn detached_signal() -> CancelSignal {
+    CancelSignal::new()
+}
