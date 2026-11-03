@@ -95,6 +95,8 @@ def unqualified(text: str) -> str:
     # PyO3 words an argument error of a function a little differently from CPython: it does not say
     # "keyword-only" and pluralises "1 positional arguments". The count, names and class are compared.
     text = text.replace("required keyword-only argument", "required keyword argument")
+    # A mirrored metadata holding an object JSON cannot write: the base words the error with a prefix.
+    text = text.replace("Error serializing to JSON: PydanticSerializationError: ", "")
     return re.sub(r"takes (\d+) positional arguments? but", r"takes \1 positional argument(s) but", text)
 
 
@@ -1199,6 +1201,136 @@ def _error_of(fn):
     return [type(error).__name__, str(error)]
 
 
+def tools_matrix(out: dict[str, Any]) -> None:
+    import copy
+    import datetime
+    import pickle
+    import types
+
+    from protocore.contracts import tools as tl
+    from protocore.contracts.evidence import RunTreeOrigin, ToolEvidenceContext
+    from protocore.contracts.run_state import RunScopedState
+
+    T = tl.ToolContext
+    out["tl.consts"] = call(lambda: (sorted(tl.CORE_TOOL_CONTEXT_METADATA_KEYS), sorted(tl.CORE_STAMPED_TOOL_CONTEXT_METADATA_KEYS),
+                                     type(tl.CORE_TOOL_CONTEXT_METADATA_KEYS).__name__, type(tl.CORE_STAMPED_TOOL_CONTEXT_METADATA_KEYS).__name__))
+    out["tl.fields"] = call(lambda: [(n, f.is_required(), plain(None if f.is_required() else f.get_default(call_default_factory=True)))
+                                     for n, f in T.model_fields.items()])
+    state = RunScopedState(root_run_id="r")
+    permit = object()
+    when = datetime.datetime(2026, 1, 2, tzinfo=datetime.timezone.utc)
+    ev = ToolEvidenceContext(origin=RunTreeOrigin(run_id="r", root_run_id="r", depth=0), admission_deferred=True)
+    base = dict(tenant_id="t", run_id="r", session_id="s")
+    meta = {"tool_call_id": "c1", "memory_enabled": True, "protocore.subagent_tree_permit": permit, "when": when, "nested": {"a": [1, {"b": 2}]}}
+    cases = {
+        "min": base, "scope": {**base, "work_scope": "w"}, "evidence": {**base, "evidence": ev}, "state": {**base, "run_state": state},
+        "meta": {**base, "metadata": meta}, "all": {**base, "work_scope": "w", "evidence": ev, "run_state": state, "metadata": meta},
+        "empty_meta": {**base, "metadata": {}}, "none_state": {**base, "run_state": None}, "none_evidence": {**base, "evidence": None},
+    }
+    for name, kw in cases.items():
+        k = f"tl.{name}"
+        made = call(lambda kw=kw: T(**kw))
+        ctx = T(**kw)
+        out[f"{k}.fields"] = call(lambda: {f: plain(getattr(ctx, f)) for f in T.model_fields if f not in ("run_state", "metadata", "evidence")})
+        out[f"{k}.state_identity"] = call(lambda: (ctx.run_state is kw.get("run_state"), ctx.metadata is not kw.get("metadata") or kw.get("metadata") is None))
+        out[f"{k}.metadata"] = call(lambda: {key: ("same" if value is meta.get(key) else plain(value)) for key, value in ctx.metadata.items()})
+        out[f"{k}.metadata.type"] = call(lambda: type(ctx.metadata).__name__)
+        out[f"{k}.evidence"] = call(lambda: None if ctx.evidence is None else [type(ctx.evidence).__name__, ctx.evidence.admission_deferred, ctx.evidence.origin is not None])
+        out[f"{k}.dump"] = call(lambda: {f: ("state" if f == "run_state" and v is not None else plain(v)) for f, v in ctx.model_dump().items() if f != "metadata"})
+        out[f"{k}.dump.meta"] = call(lambda: sorted(ctx.model_dump()["metadata"]))
+        out[f"{k}.dump_json"] = call(lambda: ctx.model_dump_json(exclude={"run_state", "metadata"}))
+        out[f"{k}.dump_json.state"] = refusal(lambda: ctx.model_dump_json()) if ctx.run_state is None and "meta" not in name and name != "all" else call(lambda: ctx.model_dump_json())
+        if name in ("all", "meta"):
+            out[f"{k}.dump_json.state"] = refusal(lambda: ctx.model_dump_json())
+        out[f"{k}.dump.exclude"] = call(lambda: sorted(ctx.model_dump(exclude={"run_state", "metadata", "evidence"})))
+        out[f"{k}.dump.include"] = call(lambda: sorted(ctx.model_dump(include={"tenant_id", "work_scope"})))
+        out[f"{k}.eq"] = call(lambda: (ctx == T(**kw), ctx == T(**{**kw, "tenant_id": "x"}), ctx != T(**kw), ctx == object()))
+        out[f"{k}.hash"] = call(lambda: hash(ctx) == hash(T(**kw)))
+        out[f"{k}.setattr"] = call(lambda: setattr(ctx, "tenant_id", "x"))
+        out[f"{k}.setattr.state"] = call(lambda: setattr(ctx, "run_state", None))
+        out[f"{k}.setattr.unknown"] = call(lambda: setattr(ctx, "zz", 1))
+        out[f"{k}.copy"] = call(lambda: (lambda c: (c == ctx, c.run_state is ctx.run_state, c.metadata == ctx.metadata))(ctx.model_copy()))
+        out[f"{k}.copy.update"] = call(lambda: (lambda c: (c.run_id, c.tenant_id, c.run_state is ctx.run_state, sorted(c.model_fields_set)))(ctx.model_copy(update={"run_id": "z"})))
+        out[f"{k}.copy.update_state"] = call(lambda: (lambda c: c.run_state is state)(ctx.model_copy(update={"run_state": state})))
+        out[f"{k}.copy.update_meta"] = call(lambda: ctx.model_copy(update={"metadata": {"k": 1}}).metadata)
+        out[f"{k}.copy.deep"] = call(lambda: (lambda c: (c == ctx, c.run_state is ctx.run_state if ctx.run_state is not None else None))(ctx.model_copy(deep=True)))
+        out[f"{k}.fields_set"] = call(lambda: sorted(ctx.model_fields_set))
+        out[f"{k}.repr.head"] = call(lambda: repr(ctx).split("(")[0])
+        out[f"{k}.pickle"] = call(lambda: pickle.loads(pickle.dumps(ctx)) == ctx)
+        out[f"{k}.copy.copy"] = call(lambda: (copy.copy(ctx) == ctx, copy.deepcopy(ctx) == ctx))
+        out[f"{k}.validate"] = call(lambda: T.model_validate(kw).run_id)
+        out[f"{k}.validate.model"] = call(lambda: T.model_validate(ctx) is ctx)
+        out[f"{k}.validate_json"] = call(lambda: T.model_validate_json(json_text(kw)).run_id)
+    bad = {
+        "empty": {}, "missing_run": {"tenant_id": "t", "session_id": "s"}, "tenant_int": {**base, "tenant_id": 5}, "scope_none": {**base, "work_scope": None},
+        "meta_list": {**base, "metadata": []}, "meta_int_keys": {**base, "metadata": {1: 2}}, "meta_none": {**base, "metadata": None},
+        "extra": {**base, "zz": 1}, "evidence_bad": {**base, "evidence": 5}, "evidence_dict": {**base, "evidence": {"admission_deferred": True}},
+        "state_dict": {**base, "run_state": {}}, "state_int": {**base, "run_state": 5}, "state_obj": {**base, "run_state": object()},
+        "evidence_extra": {**base, "evidence": {"zz": 1}},
+    }
+    for name, kw in bad.items():
+        out[f"tl.bad.{name}"] = refusal(lambda kw=kw: T(**kw))
+        out[f"tl.bad.{name}.validate"] = refusal(lambda kw=kw: T.model_validate(kw))
+    out["tl.dict_evidence"] = call(lambda: [type(T(**{**base, "evidence": {"admission_deferred": True}}).evidence).__name__ if True else 0])
+    out["tl.positional"] = call(lambda: T("t", "r", "s"))
+    out["tl.construct"] = call(lambda: (lambda c: (c.tenant_id, c.work_scope, c.metadata, c.run_state))(T.model_construct(tenant_id="t", run_id="r", session_id="s")))
+    out["tl.json_schema"] = call(lambda: sorted(T.model_json_schema().get("properties", {})))
+    out["tl.in_place"] = call(lambda: (lambda c: (c.metadata.__setitem__("added", 1), c.metadata.get("added"), c.model_dump()["metadata"].get("added"))[1:])(T(**{**base, "metadata": {}})))
+    out["tl.mirror_independent"] = call(lambda: (lambda src: (lambda c: (src.__setitem__("late", 1), "late" in c.metadata)[1])(T(**{**base, "metadata": src})))({}))
+    out["tl.subclass"] = call(lambda: (lambda C: (type(C(**base)).__name__, C(**base).run_id, isinstance(C(**base), T)))(type("Sub", (T,), {})))
+    out["tl.subclass.fields"] = call(lambda: (lambda C: (C(**base, extra_field="x").extra_field, C.model_fields.keys() >= T.model_fields.keys()))(
+        type("Sub2", (T,), {"__annotations__": {"extra_field": str}})))
+
+    ctx = T(**cases["all"])
+    for key in sorted(tl.CORE_TOOL_CONTEXT_METADATA_KEYS) + ["nope", "", "protocore.subagent_tree_permit", None, 5]:
+        out[f"tl.read.{key!r}"] = call(lambda key=key: plain(tl.read_metadata(ctx, key)))
+        out[f"tl.read.default.{key!r}"] = call(lambda key=key: plain(tl.read_metadata(ctx, key, "dflt")))
+        out[f"tl.read.empty.{key!r}"] = call(lambda key=key: plain(tl.read_metadata(T(**base), key, "dflt")))
+        out[f"tl.has.{key!r}"] = call(lambda key=key: tl.has_metadata(ctx, key))
+        out[f"tl.has.empty.{key!r}"] = call(lambda key=key: tl.has_metadata(T(**base), key))
+    out["tl.read.keyword"] = call(lambda: tl.read_metadata(context=ctx, key="tool_call_id", default=1))
+    out["tl.read.none_value"] = call(lambda: (lambda c: (tl.read_metadata(c, "tool_call_id", "d"), tl.has_metadata(c, "tool_call_id")))(T(**{**base, "metadata": {"tool_call_id": None}})))
+    out["tl.read.duck"] = call(lambda: tl.read_metadata(types.SimpleNamespace(metadata={"tool_call_id": "x"}), "tool_call_id"))
+    out["tl.read.duck_none"] = call(lambda: tl.read_metadata(types.SimpleNamespace(metadata=None), "tool_call_id", "d"))
+    out["tl.read.duck_missing"] = call(lambda: tl.read_metadata(object(), "tool_call_id"))
+    out["tl.has.duck_none"] = call(lambda: tl.has_metadata(types.SimpleNamespace(metadata=None), "tool_call_id"))
+    out["tl.read.unhashable_key"] = refusal(lambda: tl.read_metadata(ctx, ["x"]))
+    cp = tl.copy_metadata(ctx)
+    out["tl.copy"] = call(lambda: (type(cp).__name__, sorted(cp), cp is not ctx.metadata, cp["protocore.subagent_tree_permit"] is permit, cp["nested"] is ctx.metadata["nested"]))
+    out["tl.copy.mutable"] = call(lambda: (cp.__setitem__("z", 1), "z" in ctx.metadata)[1])
+    out["tl.copy.duck"] = call(lambda: tl.copy_metadata(types.SimpleNamespace(metadata={"a": 1})))
+    out["tl.copy.duck_none"] = call(lambda: tl.copy_metadata(types.SimpleNamespace(metadata=None)))
+    out["tl.copy.missing"] = call(lambda: tl.copy_metadata(object()))
+
+    class Plain:
+        pass
+
+    class Untrusted:
+        output_trust = "untrusted"
+
+    class Trusted:
+        output_trust = "trusted"
+
+    class Odd:
+        output_trust = "UNTRUSTED"
+
+    class Prop:
+        @property
+        def output_trust(self):
+            raise ValueError("boom")
+
+    for name, tool in {"plain": Plain(), "untrusted": Untrusted(), "trusted": Trusted(), "odd": Odd(), "none": None, "int": 5, "prop": Prop(), "cls": Untrusted,
+                       "ns": types.SimpleNamespace(output_trust="untrusted"), "ns_none": types.SimpleNamespace(output_trust=None)}.items():
+        out[f"tl.untrusted.{name}"] = call(lambda t=tool: tl.is_untrusted_tool(t))
+    out["tl.untrusted.keyword"] = call(lambda: tl.is_untrusted_tool(tool=Untrusted()))
+
+
+def json_text(kw):
+    import json
+
+    return json.dumps({k: v for k, v in kw.items() if k in ("tenant_id", "run_id", "session_id", "work_scope")})
+
+
 def run_state_matrix(out: dict[str, Any]) -> None:
     """``RunScopedState`` and its record dataclasses: a mutable dataclass shared by reference."""
     import asyncio
@@ -1378,6 +1510,7 @@ def main() -> None:
     observability_matrix(out)
     dataclass_matrix(out)
     functions_matrix(out)
+    tools_matrix(out)
     run_state_matrix(out)
     print(json.dumps(out, sort_keys=True, default=repr))
 

@@ -13,6 +13,8 @@ Where the wheel differs from the pin, the difference is loud and listed here:
 * ``KNOWN_LOUD``: ``model_construct`` with a value the native field does not
   hold as given (a list for a set field) raises ``TypeError`` naming
   ``model_construct`` (the base's rule, ``docs/native/types.md``).
+* a JSON dump of a mirrored ``metadata`` holding an object JSON cannot write is a
+  ``PydanticSerializationError`` worded with an extra prefix (the base; same on ``Message``).
 * ``del dc.<field>`` on a native dataclass raises ``AttributeError`` (property has no deleter) and
   ``frozen_dc.<unknown> = 1`` raises ``TypeError: super(type, obj)`` instead of ``FrozenInstanceError``
   (the dataclass base; same on ``llm.CacheBreakpoint``).

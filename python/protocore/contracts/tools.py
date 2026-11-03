@@ -13,7 +13,6 @@ protocol itself: ``AskUser``, the memory tools and ``ToolSearch`` (see
 host-side adapters.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from abc import ABC, abstractmethod
 from typing import Any, Final, Literal
 from pydantic import BaseModel, ConfigDict, Field
@@ -23,8 +22,8 @@ from protocore.contracts.types import ToolDefinition, ToolResult
 from protocore._rs.contracts.tools import SUBAGENT_DISPATCH_ORDER_METADATA_KEY as SUBAGENT_DISPATCH_ORDER_METADATA_KEY
 from protocore._rs.contracts.tools import SUBAGENT_DISPATCH_GROUP_METADATA_KEY as SUBAGENT_DISPATCH_GROUP_METADATA_KEY
 from protocore._rs.contracts.tools import SUBAGENT_TREE_PERMIT_METADATA_KEY as SUBAGENT_TREE_PERMIT_METADATA_KEY
-CORE_TOOL_CONTEXT_METADATA_KEYS = _Unbuilt("protocore.contracts.tools.CORE_TOOL_CONTEXT_METADATA_KEYS")
-CORE_STAMPED_TOOL_CONTEXT_METADATA_KEYS = _Unbuilt("protocore.contracts.tools.CORE_STAMPED_TOOL_CONTEXT_METADATA_KEYS")
+from protocore._rs.contracts.tools import CORE_TOOL_CONTEXT_METADATA_KEYS as CORE_TOOL_CONTEXT_METADATA_KEYS
+from protocore._rs.contracts.tools import CORE_STAMPED_TOOL_CONTEXT_METADATA_KEYS as CORE_STAMPED_TOOL_CONTEXT_METADATA_KEYS
 ToolOutputTrust = Literal["trusted", "untrusted"]
 from protocore._rs.contracts.tools import TOOL_OUTPUT_UNTRUSTED_METADATA_KEY as TOOL_OUTPUT_UNTRUSTED_METADATA_KEY
 
@@ -41,7 +40,7 @@ class ToolPolicyDenied(ToolError):
     """Tool invocation blocked by safety policy."""
 
 
-ToolContext = _Unbuilt("protocore.contracts.tools.ToolContext")
+from protocore._rs.contracts.tools import ToolContext as ToolContext
 
 
 class Tool(ABC):
@@ -97,10 +96,10 @@ class Tool(ABC):
         """
 
 
-is_untrusted_tool = _Unbuilt("protocore.contracts.tools.is_untrusted_tool")
-read_metadata = _Unbuilt("protocore.contracts.tools.read_metadata")
-has_metadata = _Unbuilt("protocore.contracts.tools.has_metadata")
-copy_metadata = _Unbuilt("protocore.contracts.tools.copy_metadata")
+from protocore._rs.contracts.tools import is_untrusted_tool as is_untrusted_tool
+from protocore._rs.contracts.tools import read_metadata as read_metadata
+from protocore._rs.contracts.tools import has_metadata as has_metadata
+from protocore._rs.contracts.tools import copy_metadata as copy_metadata
 __all__ = [
     "CORE_STAMPED_TOOL_CONTEXT_METADATA_KEYS",
     "CORE_TOOL_CONTEXT_METADATA_KEYS",
