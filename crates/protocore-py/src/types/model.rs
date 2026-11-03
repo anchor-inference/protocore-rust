@@ -277,6 +277,24 @@ const FINITE_ONLY: &[(&str, &str)] = &[
     ("Event", "payload"),
 ];
 
+thread_local! {
+    /// Whether the last input `split_host` read without host fields was a
+    /// mapping of plain data.
+    static LAST_PLAIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The record of what a caller supplied in `input`, which `split_host` just
+/// read into `document`: off the document when the input was plain data.
+pub fn given_of(
+    input: &Bound<'_, PyAny>,
+    document: &Value,
+) -> PyResult<crate::types::pydantic::GivenFields> {
+    if LAST_PLAIN.with(|last| last.replace(false)) {
+        return Ok(crate::types::pydantic::GivenFields::from_plain(document));
+    }
+    crate::types::pydantic::GivenFields::from_py(input)
+}
+
 /// [`split_host`], with the `mirror` fields kept in both: the document holds
 /// them for the Rust value, and the Python objects given for them are held
 /// as they were given, so a read hands back the caller's own objects (a
@@ -300,29 +318,44 @@ pub fn split_host_mirrored<'py>(
         // Only what is already the declared models: anything else is read
         // as the field declares it, from the Rust value.
         if let Some(value) = mapping.get_item(name)?
-            && already_models(&value)?
+            && let Some(held) = mirrored(&value)?
         {
-            kept.push((name.to_string(), value));
+            kept.push((name.to_string(), held));
         }
     }
     Ok((document, held.with(py, kept)))
 }
 
-/// A model, or a list or tuple of nothing but models.
-fn already_models(value: &Bound<'_, PyAny>) -> PyResult<bool> {
-    let items: Vec<Bound<'_, PyAny>> = match value.cast::<pyo3::types::PyList>() {
+/// What a mirrored field holds for `value`, as Pydantic would: a model as
+/// it is; a list or tuple of nothing but models as a new one of the same
+/// models; a mapping as a new mapping of the same values (an `Any` value
+/// is kept as the object it is). Anything else is read from the Rust value.
+fn mirrored<'py>(value: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyAny>>> {
+    if let Ok(mapping) = value.cast::<PyDict>() {
+        return Ok(Some(mapping.copy()?.into_any()));
+    }
+    let items: Vec<Bound<'py, PyAny>> = match value.cast::<pyo3::types::PyList>() {
         Ok(list) => list.iter().collect(),
         Err(_) => match value.cast::<pyo3::types::PyTuple>() {
             Ok(tuple) => tuple.iter().collect(),
-            Err(_) => return is_model_type(&value.get_type()),
+            Err(_) => {
+                return Ok(is_model_type(&value.get_type())?.then(|| value.clone()));
+            }
         },
     };
     for item in &items {
         if !is_model_type(&item.get_type())? {
-            return Ok(false);
+            return Ok(None);
         }
     }
-    Ok(true)
+    match value.is_instance_of::<pyo3::types::PyList>() {
+        true => Ok(Some(
+            pyo3::types::PyList::new(value.py(), items)?.into_any(),
+        )),
+        false => Ok(Some(
+            pyo3::types::PyTuple::new(value.py(), items)?.into_any(),
+        )),
+    }
 }
 
 pub fn split_host<'py>(
@@ -338,6 +371,7 @@ pub fn split_host<'py>(
             }
         }
     }
+    LAST_PLAIN.with(|last| last.set(false));
     let Some(input) = input else {
         return Ok((
             Value::Object(serde_json::Map::new()),
@@ -345,10 +379,9 @@ pub fn split_host<'py>(
         ));
     };
     if host.is_empty() {
-        return Ok((
-            crate::types::pydantic::py_to_value(input)?,
-            HostFields::default(),
-        ));
+        let (document, plain) = crate::types::pydantic::py_to_value_plain(input)?;
+        LAST_PLAIN.with(|last| last.set(plain && input.is_instance_of::<PyDict>()));
+        return Ok((document, HostFields::default()));
     }
     let Ok(mapping) = input.cast::<PyDict>() else {
         return Ok((
@@ -1404,7 +1437,7 @@ macro_rules! frozen_py_model {
                 let py = cls.py();
                 let built = (|| -> PyResult<Self> {
                     let (document, host) = $crate::types::model::split_host_mirrored(py, $pyname, Self::HOST, Self::MIRROR, Some(&obj))?;
-                    let given = $crate::types::pydantic::GivenFields::from_py(&obj)?;
+                    let given = $crate::types::model::given_of(&obj, &document)?;
                     Self::from_document(py, document, host, given, true)
                 })();
                 match built {

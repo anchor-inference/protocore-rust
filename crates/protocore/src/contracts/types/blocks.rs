@@ -557,6 +557,31 @@ impl<'de> Deserialize<'de> for ContentBlock {
                 "content block: Input should be a valid dictionary or instance",
             ));
         };
+        // Every member pins its `kind` with a literal, so only the member
+        // the input names can validate it: read that one alone, and try them
+        // all only to report why none fits.
+        let named = match map.get("kind") {
+            Some(Value::String(kind)) => match kind.as_str() {
+                "text" => from_block_value::<TextBlock>(&value).map(Self::Text).ok(),
+                "thinking" => from_block_value::<ThinkingBlock>(&value)
+                    .map(Self::Thinking)
+                    .ok(),
+                "image_ref" => from_block_value::<ImageRefBlock>(&value)
+                    .map(Self::ImageRef)
+                    .ok(),
+                "tool_use" => from_block_value::<ToolUseBlock>(&value)
+                    .map(Self::ToolUse)
+                    .ok(),
+                "tool_result" => from_block_value::<ToolResultBlock>(&value)
+                    .map(Self::ToolResult)
+                    .ok(),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(block) = named {
+            return Ok(block);
+        }
         let attempts: [Result<ContentBlock, String>; 5] = [
             from_block_value::<TextBlock>(&value).map(Self::Text),
             from_block_value::<ThinkingBlock>(&value).map(Self::Thinking),
