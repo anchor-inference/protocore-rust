@@ -1,15 +1,138 @@
 # Native port: area `ports`
 
-Ports and execution: crates/protocore/src/{ports,exec}/**, the lock discipline.
+Ports and execution: `crates/protocore/src/{ports,exec}/**`, the lock discipline.
 
 Written by this area only (`export/owners.d/ports.toml`); the shared index is
 [`docs/native.md`](../native.md).
 
-## Current state
+The area has no upstream test file of its own (`export/gate/subsets.d/ports.toml`
+is empty): it answers with its Rust tests, and the bridge and the turn build on
+it. The contracts below are what they build on; a change to them is additive
+only and is announced to their owners.
 
-- `exec::lock::LevelLock` is the one way to take a native lock (`clippy.toml` denies every
-  other: std, parking_lot/lock_api raw and guarded, tokio and futures async locks, watch
-  borrows); `locks_held()` is what the bridge's `py_enter` asks before taking the GIL.
+## Execution (`exec/`)
+
+| Module | What it is | Reference behaviour it keeps |
+|---|---|---|
+| `lock.rs` | `LevelLock` (levels `Engine` < `Turn` < `Cell`), `locks_held()` | the only place a native lock is taken (`clippy.toml`, `check_lock_lint.py`); a lock at or below a held level panics; the value is reached in a sync closure |
+| `cancel.rs` | `CancelSignal`, `Cancelled`, `cancellable`, `Interruptible`, `cancellable_task`, `Native`, `Settled`, `shield`, `Detach` | `Task.cancel()`: one request, consumed by the first cancellable await the drive *stands on*; an operation that completes without suspending completes and leaves the request pending |
+| `timeout.rs` | `timeout`, `timeout_task` → `Timed`, `Elapsed` | `wait_for`/`timeout` of 3.12: cancel, **wait**, then `TimeoutError`; a value returned after swallowing the cancellation is the result; zero delay does not start a native operation; an outer cancellation is not turned into a timeout |
+| `join.rs` | `gather`, `gather_fail_fast`, `GatherError`, `BranchOutcome` | branches polled in the awaiting task (no `tokio::spawn`), results in branch order; `return_exceptions=True` waits for all; fail-fast returns the first failure *in time* and hands the rest to `Detach` uncancelled; a cancellation interrupts every running branch and waits for all |
+| `emitter.rs` | `channel() -> (Emitter, EventPull)`, `Closed` | `yield` of an async generator: `emit` resolves when the consumer asks for the **next** event; no buffer, no prefetch; `close()` (aclose) fails the waiting and every later `emit` with `Closed` |
+| `clock.rs` | `Clock` (`monotonic`, `time`), `Timer` (`now`, `sleep_until`), `SystemClock`, `TokioTimer`, `ManualTimer`, `sleep` | `time.monotonic/time.time` and `loop.time/loop.call_at`, replaceable by the host (the bridge provides `PyClock` / `PyLoopTimer`) |
+
+Two ways to cancel an await:
+
+* **native future** — `cancellable(sig, f)`: on a request `f` is dropped (a
+  synchronous cancel-and-wait) and the await is `Err(Cancelled)`;
+* **operation with its own teardown** (a host task, a timeout over one, a
+  `PortFuture`) — `cancellable_task(sig, t)`: `t.interrupt()` is called for
+  each request and `t` is awaited to its end. `Err(Cancelled)` when it ended
+  cancelled; `Ok(outcome)` when it ended otherwise (a value although
+  cancelled, or another error raised while winding down). A cancellation that
+  the host delivered straight into its coroutine (the trampoline path, no
+  `request()`) comes back as `Ok(Err(PortError::Cancelled(_)))`; the turn
+  treats `PortError::Cancelled` as `Cancelled`.
+
+Awaits the reference does not let a cancellation interrupt *again* (the
+closing snapshot, drains) are ordinary cancellable awaits: the first request
+is already consumed, a new one is delivered, as a second `cancel()` interrupts
+a `finally` in Python. `shield` is `asyncio.shield(ensure_future(...))`.
+
+## Ports (`ports/`)
+
+| Module | Pinned Protocols |
+|---|---|
+| `mod.rs` | `PortError` / `Raised` / `HostValue`, `PortFuture`, `native`, `ready`, `Ports` (the 14 constructor ports of `QueryEngine` + `turn_policies`) |
+| `drive.rs` | `DriveScope`, `CallCx`, `PortsRef`, `DriveId`, `TurnScope`, `NativeDrive`, `CancelEventPort`, `IEventStream`, `PortStream` (async iterator: `next`, `aclose`) |
+| `llm.rs` | `ILLMProvider` (+ `IRequestTokenCounter`, `IVisionCapability` as capabilities), `IProviderChain`, `Summariser`, `StreamItem`, `UniformStream` |
+| `tools.rs` | `Tool`, `IToolRegistry`, `IToolRetriever`, `IToolSafetyPolicy`, `IToolOutcomeStore`, `IDelegationTool`, `IToolTransport` |
+| `hooks.rs` | `IHookManager`, `ILifecycleRegistry`, `AroundNext` (`Fn`, may be called repeatedly), `LifecycleHandler`, `AroundHandler`, `Disposer` |
+| `policy.rs` | `ITurnPolicy`, `ITurnState`, `AgentLoop`, `IResilienceClassifier`, `CacheObserverProtocol`, `IRequestManifestSink`, `IReasoningEffortClassifier`, `ITurnContextProvider` |
+| `stores.rs` | `ISkillStore`, `IBlobStore`, `IRunStore`, `IRunToolErrorCounter`, `ISessionStore`, `ITodoStorage`, `ISearchIndex`, `IMemory`/`IProvenanceMemory`, `IMemoryWritePolicy`, `IMemoryContentScanner`, `IWorkspace`, `IAgentDispatch`, `RuntimeConstantsProvider`/`ICoreConstantsProvider` |
+| `background.rs` | `IBackgroundTaskPool`, `IWorkPool`, `WorkHandle`, `StartWork`, `TerminalObserver` |
+| `prompts.rs` | `IPromptTemplateProvider` |
+| `mcp.rs` | `McpTransport` |
+| `engine_view.rs` | `EngineView` (public members of `QueryEngine` read by `soft_stop`, `tool_deferral`, `session_compaction`, `run_tool_preconditions`, `forced_terminal`, `loop_strategies`) and `EngineSlots` (each module's private attributes on the engine as the module's own state type) |
+| `contract.rs` | stand-ins for the data types the signatures name (below) |
+
+Each method's doc names the pinned `file:line` it mirrors. Not ported as
+ports, on purpose: `IConstantsRegistry` (a registry of the constants area,
+not called by the turn), `ISpendAdmission`, `TextToolCallGrammar` (internal
+to the providers), `ClassifiedLike`, `RefusalLike` (shapes, not
+collaborators), `BackgroundTaskView` (a trait of `contracts::background`,
+contracts-stores' area).
+
+### The rules every port keeps
+
+1. **Witness.** Every method takes `cx: &CallCx`; the returned future does not
+   borrow it. The engine's state is reached through a closure that borrows the
+   drive's `CallCx` mutably (`EngineSlots::with(&mut cx, …)`, the engine's
+   `with_state`), so a port call under a native lock does not compile.
+   `CallCx` is not `Clone`; a branch gets one through `fork()`.
+2. **Sync stays sync, async stays async**, as the pin declares the method:
+   `render`, `get`/`list_*`/`compute_effective_surface`, `count_tokens`,
+   `evaluate`, `classify_error_text`, `record_run_cache_hit_rate` are sync and
+   are called between the snapshot of a stretch and its commit, never under a
+   lock; `TurnPolicy::{name, coordinates}` are read once when the turn
+   assembles its policies; `stream_with_tools`, stores and `IEventStream.emit`
+   are async. A sync method of a host object may block the calling worker
+   until the host's loop has run it in the consumer's task (the trampoline);
+   it is never called on the loop's thread.
+3. **Async methods return `PortFuture`** (`Pin<Box<dyn Interruptible<Output =
+   Result<T, PortError>> + Send>>`), awaited through `cancellable_task`,
+   `timeout_task` or `join`; dropping one unfinished elsewhere is a
+   programming error (the binding asserts it in debug builds).
+4. **Ports are read at the point of the call**: `cx.ports().llm` loads the
+   engine's `ArcSwap<Ports>` now; `engine.llm = …` mid-turn is seen by the
+   next call.
+5. **Exceptions keep their identity**: `PortError::{Cancelled, Exception,
+   Base}(Raised)` — the class chain (mro qualnames), the message and the
+   original object (`HostValue`). `except Exception` matches `Exception`
+   only; `Cancelled` and `Base` (`KeyboardInterrupt`, `SystemExit`) pass
+   through it. The binding's `HostError` converts to and from it.
+6. **Provider streams** (`query.py:13639-13665`): the future of
+   `stream_with_tools` covers a host returning a coroutine; `UniformStream`
+   fixes the kind by the first item and drops items of the other kind.
+
+### Stand-in data types
+
+`ports/contract.rs` holds one named stand-in (a JSON value under the type's
+own name) for every contract type a signature names — `Message`, `TurnEvent`,
+`LLMRequest`, `ToolResult`, … (`STAND_INS` lists them with their pinned
+module). They exist because the contracts areas are built at the same time;
+bringing a real type in is replacing its `stand_in!` line with `pub use`, and
+no trait changes. The swap is this area's to make as each type lands in
+`main` (or the integrator's, on a merge).
+
+## Lock discipline
+
+* `LevelLock` (above) and `clippy.toml` deny every other lock.
+* `crates/protocore/tests/lock_discipline.rs` scans `crates/protocore/src`:
+  inside a closure given to `with` / `try_with` / `with_state` /
+  `with_unwitnessed` there is no `.await`, no `cx`, no `.ports()` / `.emit()`
+  / `.scope()` / `.host()`, no `py_enter`; WARN-or-above log records there
+  must be listed in `BUFFERED_LOGS` (none today). It proves itself on
+  fixtures of each breach.
+
+## Tests
+
+`cargo test -p protocore --test exec_cancel --test exec_timeout --test exec_join
+--test exec_emitter --test ports_contracts --test lock_discipline`, plus the
+unit tests of `exec::lock` and `exec::clock`. Shared doubles:
+`crates/protocore/tests/ports/fake.rs` (a pretend host task that lets a
+cancellation through, swallows it or fails in its teardown; manual polling).
+
+## Where it stops
+
+* The stand-ins of `contract.rs` are waiting for contracts-core,
+  contracts-stores, leaves and rc to land their types.
+* `EngineView` has no `context_manager` yet: it joins the view with the
+  context manager's native type.
+* The binding's side of every contract — the trampoline behind
+  `DriveScope::host`, `PyClock` / `PyLoopTimer`, `HostError` ↔ `PortError`,
+  the debug assertion on a dropped host call, the log buffer under a lock —
+  is the bridge's.
 
 ## Files
 
