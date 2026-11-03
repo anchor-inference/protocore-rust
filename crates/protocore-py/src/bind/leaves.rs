@@ -23,7 +23,7 @@ mod chain_parser;
 
 pub(crate) use chain_parser::slotted_frozen_error;
 mod constants;
-mod coro;
+pub(crate) mod coro;
 mod events;
 mod loop_state;
 mod tool_arguments;

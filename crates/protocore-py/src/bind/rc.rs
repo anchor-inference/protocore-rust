@@ -8,7 +8,7 @@
 mod budgets;
 mod config;
 mod estimator;
-mod json_utils;
+pub(crate) mod json_utils;
 mod provider;
 mod registry;
 
