@@ -1,0 +1,345 @@
+{"case": "render/0/SNAPSHOT", "kind": "render", "ref": {"blob_ref": "blob-1", "original_tokens": 42, "sha256": "ab12", "label": "tool_result", "tool_name": "", "preview": ""}, "variant": "SNAPSHOT", "observed": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|blob-1|ab12|42|tool_result||"}
+{"case": "render/0/RERUN", "kind": "render", "ref": {"blob_ref": "blob-1", "original_tokens": 42, "sha256": "ab12", "label": "tool_result", "tool_name": "", "preview": ""}, "variant": "RERUN", "observed": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:RERUN|blob-1|ab12|42|tool_result||"}
+{"case": "render/1/SNAPSHOT", "kind": "render", "ref": {"blob_ref": "b", "original_tokens": 0, "sha256": "", "label": "", "tool_name": "Read", "preview": "x"}, "variant": "SNAPSHOT", "observed": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|b||0||UmVhZA==|eA=="}
+{"case": "render/1/RERUN", "kind": "render", "ref": {"blob_ref": "b", "original_tokens": 0, "sha256": "", "label": "", "tool_name": "Read", "preview": "x"}, "variant": "RERUN", "observed": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:RERUN|b||0||UmVhZA==|eA=="}
+{"case": "render/2/SNAPSHOT", "kind": "render", "ref": {"blob_ref": "mem://t/1", "original_tokens": 1000000000000, "sha256": "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF", "label": "reference_block", "tool_name": "Привет|мир", "preview": "line one\nline two | ünï ✓ 𝄞"}, "variant": "SNAPSHOT", "observed": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|mem://t/1|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF|1000000000000|reference_block|0J_RgNC40LLQtdGCfNC80LjRgA==|bGluZSBvbmUKbGluZSB0d28gfCDDvG7DryDinJMg8J2Eng=="}
+{"case": "render/2/RERUN", "kind": "render", "ref": {"blob_ref": "mem://t/1", "original_tokens": 1000000000000, "sha256": "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF", "label": "reference_block", "tool_name": "Привет|мир", "preview": "line one\nline two | ünï ✓ 𝄞"}, "variant": "RERUN", "observed": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:RERUN|mem://t/1|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF|1000000000000|reference_block|0J_RgNC40LLQtdGCfNC80LjRgA==|bGluZSBvbmUKbGluZSB0d28gfCDDvG7DryDinJMg8J2Eng=="}
+{"case": "render/3/SNAPSHOT", "kind": "render", "ref": {"blob_ref": "r", "original_tokens": 7, "sha256": "0", "label": "tool_result", "tool_name": "a", "preview": "ab"}, "variant": "SNAPSHOT", "observed": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|r|0|7|tool_result|YQ==|YWI="}
+{"case": "render/3/RERUN", "kind": "render", "ref": {"blob_ref": "r", "original_tokens": 7, "sha256": "0", "label": "tool_result", "tool_name": "a", "preview": "ab"}, "variant": "RERUN", "observed": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:RERUN|r|0|7|tool_result|YQ==|YWI="}
+{"case": "render/4/SNAPSHOT", "kind": "render", "ref": {"blob_ref": "r", "original_tokens": 7, "sha256": "0", "label": "tool_result", "tool_name": "abc", "preview": "abcd"}, "variant": "SNAPSHOT", "observed": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|r|0|7|tool_result|YWJj|YWJjZA=="}
+{"case": "render/4/RERUN", "kind": "render", "ref": {"blob_ref": "r", "original_tokens": 7, "sha256": "0", "label": "tool_result", "tool_name": "abc", "preview": "abcd"}, "variant": "RERUN", "observed": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:RERUN|r|0|7|tool_result|YWJj|YWJjZA=="}
+{"case": "parse/0", "kind": "parse", "text": "", "observed": {"is": false, "parsed": null}}
+{"case": "parse/1", "kind": "parse", "text": "   ", "observed": {"is": false, "parsed": null}}
+{"case": "parse/2", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1", "observed": {"is": false, "parsed": null}}
+{"case": "parse/3", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:", "observed": {"is": true, "parsed": null}}
+{"case": "parse/4", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|7|tool_result", "observed": {"is": true, "parsed": {"ref": {"blob_ref": "b", "original_tokens": 7, "sha256": "ff", "label": "tool_result", "tool_name": "", "preview": ""}, "variant": "SNAPSHOT"}}}
+{"case": "parse/5", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:RERUN|b|ff|7|tool_result||", "observed": {"is": true, "parsed": {"ref": {"blob_ref": "b", "original_tokens": 7, "sha256": "ff", "label": "tool_result", "tool_name": "", "preview": ""}, "variant": "RERUN"}}}
+{"case": "parse/6", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:OTHER|b|ff|7|l||", "observed": {"is": true, "parsed": null}}
+{"case": "parse/7", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT||ff|7|l||", "observed": {"is": true, "parsed": null}}
+{"case": "parse/8", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|b|zz|7|l||", "observed": {"is": true, "parsed": null}}
+{"case": "parse/9", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|-7|l||", "observed": {"is": true, "parsed": null}}
+{"case": "parse/10", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|٤٢|l||", "observed": {"is": true, "parsed": {"ref": {"blob_ref": "b", "original_tokens": 42, "sha256": "ff", "label": "l", "tool_name": "", "preview": ""}, "variant": "SNAPSHOT"}}}
+{"case": "parse/11", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|7|l|YQ|", "observed": {"is": true, "parsed": {"error": "Error"}}}
+{"case": "parse/12", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|7|l|YQ==|YWI=", "observed": {"is": true, "parsed": {"ref": {"blob_ref": "b", "original_tokens": 7, "sha256": "ff", "label": "l", "tool_name": "a", "preview": "ab"}, "variant": "SNAPSHOT"}}}
+{"case": "parse/13", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|7|l|Y|", "observed": {"is": true, "parsed": {"error": "Error"}}}
+{"case": "parse/14", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|7|l|YW=Jj|", "observed": {"is": true, "parsed": {"ref": {"blob_ref": "b", "original_tokens": 7, "sha256": "ff", "label": "l", "tool_name": "abc", "preview": ""}, "variant": "SNAPSHOT"}}}
+{"case": "parse/15", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|7|l|Y!Q=*=|", "observed": {"is": true, "parsed": {"ref": {"blob_ref": "b", "original_tokens": 7, "sha256": "ff", "label": "l", "tool_name": "a", "preview": ""}, "variant": "SNAPSHOT"}}}
+{"case": "parse/16", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|7|l|_-8=|", "observed": {"is": true, "parsed": {"error": "UnicodeDecodeError"}}}
+{"case": "parse/17", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|7|l|YWJj====|", "observed": {"is": true, "parsed": {"ref": {"blob_ref": "b", "original_tokens": 7, "sha256": "ff", "label": "l", "tool_name": "abc", "preview": ""}, "variant": "SNAPSHOT"}}}
+{"case": "parse/18", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|7|l|YWJjZA==ZQ==|", "observed": {"is": true, "parsed": {"ref": {"blob_ref": "b", "original_tokens": 7, "sha256": "ff", "label": "l", "tool_name": "abcd", "preview": ""}, "variant": "SNAPSHOT"}}}
+{"case": "parse/19", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|7|l|/w==|", "observed": {"is": true, "parsed": {"error": "UnicodeDecodeError"}}}
+{"case": "parse/20", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|7|l|a|b|c", "observed": {"is": true, "parsed": null}}
+{"case": "parse/21", "kind": "parse", "text": "  \t PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|7|l||\nsecond line\n", "observed": {"is": true, "parsed": {"ref": {"blob_ref": "b", "original_tokens": 7, "sha256": "ff", "label": "l", "tool_name": "", "preview": ""}, "variant": "SNAPSHOT"}}}
+{"case": "parse/22", "kind": "parse", "text": "\u001cPROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|7|l||\u001f", "observed": {"is": true, "parsed": {"ref": {"blob_ref": "b", "original_tokens": 7, "sha256": "ff", "label": "l", "tool_name": "", "preview": ""}, "variant": "SNAPSHOT"}}}
+{"case": "parse/23", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|7|l||\r\n", "observed": {"is": true, "parsed": {"ref": {"blob_ref": "b", "original_tokens": 7, "sha256": "ff", "label": "l", "tool_name": "", "preview": ""}, "variant": "SNAPSHOT"}}}
+{"case": "parse/24", "kind": "parse", "text": "xPROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|7|l||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/25", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|blob-1|ab12|42|tool_result||", "observed": {"is": true, "parsed": {"ref": {"blob_ref": "blob-1", "original_tokens": 42, "sha256": "ab12", "label": "tool_result", "tool_name": "", "preview": ""}, "variant": "SNAPSHOT"}}}
+{"case": "parse/26", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:RERUN|blob-1|ab12|42|tool_result||", "observed": {"is": true, "parsed": {"ref": {"blob_ref": "blob-1", "original_tokens": 42, "sha256": "ab12", "label": "tool_result", "tool_name": "", "preview": ""}, "variant": "RERUN"}}}
+{"case": "parse/27", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|b||0||UmVhZA==|eA==", "observed": {"is": true, "parsed": {"ref": {"blob_ref": "b", "original_tokens": 0, "sha256": "", "label": "", "tool_name": "Read", "preview": "x"}, "variant": "SNAPSHOT"}}}
+{"case": "parse/28", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:RERUN|b||0||UmVhZA==|eA==", "observed": {"is": true, "parsed": {"ref": {"blob_ref": "b", "original_tokens": 0, "sha256": "", "label": "", "tool_name": "Read", "preview": "x"}, "variant": "RERUN"}}}
+{"case": "parse/29", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|mem://t/1|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF|1000000000000|reference_block|0J_RgNC40LLQtdGCfNC80LjRgA==|bGluZSBvbmUKbGluZSB0d28gfCDDvG7DryDinJMg8J2Eng==", "observed": {"is": true, "parsed": {"ref": {"blob_ref": "mem://t/1", "original_tokens": 1000000000000, "sha256": "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF", "label": "reference_block", "tool_name": "Привет|мир", "preview": "line one\nline two | ünï ✓ 𝄞"}, "variant": "SNAPSHOT"}}}
+{"case": "parse/30", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:RERUN|mem://t/1|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF|1000000000000|reference_block|0J_RgNC40LLQtdGCfNC80LjRgA==|bGluZSBvbmUKbGluZSB0d28gfCDDvG7DryDinJMg8J2Eng==", "observed": {"is": true, "parsed": {"ref": {"blob_ref": "mem://t/1", "original_tokens": 1000000000000, "sha256": "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF", "label": "reference_block", "tool_name": "Привет|мир", "preview": "line one\nline two | ünï ✓ 𝄞"}, "variant": "RERUN"}}}
+{"case": "parse/31", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|r|0|7|tool_result|YQ==|YWI=", "observed": {"is": true, "parsed": {"ref": {"blob_ref": "r", "original_tokens": 7, "sha256": "0", "label": "tool_result", "tool_name": "a", "preview": "ab"}, "variant": "SNAPSHOT"}}}
+{"case": "parse/32", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:RERUN|r|0|7|tool_result|YQ==|YWI=", "observed": {"is": true, "parsed": {"ref": {"blob_ref": "r", "original_tokens": 7, "sha256": "0", "label": "tool_result", "tool_name": "a", "preview": "ab"}, "variant": "RERUN"}}}
+{"case": "parse/33", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|r|0|7|tool_result|YWJj|YWJjZA==", "observed": {"is": true, "parsed": {"ref": {"blob_ref": "r", "original_tokens": 7, "sha256": "0", "label": "tool_result", "tool_name": "abc", "preview": "abcd"}, "variant": "SNAPSHOT"}}}
+{"case": "parse/34", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:RERUN|r|0|7|tool_result|YWJj|YWJjZA==", "observed": {"is": true, "parsed": {"ref": {"blob_ref": "r", "original_tokens": 7, "sha256": "0", "label": "tool_result", "tool_name": "abc", "preview": "abcd"}, "variant": "RERUN"}}}
+{"case": "parse/35", "kind": "parse", "text": "PRO!TOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|7|l|a|b|c", "observed": {"is": false, "parsed": null}}
+{"case": "parse/36", "kind": "parse", "text": "PROTOCOéL_COMPACTED_TOOL_RESULT_V1:RERUN|r|0|7|tool_result|YWJj|YWJjZA==", "observed": {"is": false, "parsed": null}}
+{"case": "parse/37", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:RERUN|r|0|7|tool_resu\nlt|YQ==|YWI=", "observed": {"is": true, "parsed": {"ref": {"blob_ref": "r", "original_tokens": 7, "sha256": "0", "label": "tool_resu", "tool_name": "", "preview": ""}, "variant": "RERUN"}}}
+{"case": "parse/38", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RES=ULT_V1:SNAPSHOT|b|ff|7|tool_result", "observed": {"is": false, "parsed": null}}
+{"case": "parse/39", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNASHOT||ff|7|l||", "observed": {"is": true, "parsed": null}}
+{"case": "parse/40", "kind": "parse", "text": "PR|OCOL_COMPACTED_-OOL_RESULT_V1:", "observed": {"is": false, "parsed": null}}
+{"case": "parse/41", "kind": "parse", "text": "PROTOCOL_CO=PACTED_aTOOL_RESULT_V1:SNAPSOT|b|ff|-7|l||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/42", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSOT|b|!ff|7|l|YQ==|YWI=", "observed": {"is": true, "parsed": null}}
+{"case": "parse/43", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESLT|V1:SNAPSHOT|b|ff|7|l|Y|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/44", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|mem://t/1|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF|1000000000000|reference_block|0J_RgNC40LLQtdGCfNC80LjRgA==|bGluZSBvbmUKbGluZSB0d28gfC*DDvG7DryDinJMg8J2Eng==", "observed": {"is": true, "parsed": {"ref": {"blob_ref": "mem://t/1", "original_tokens": 1000000000000, "sha256": "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF", "label": "reference_block", "tool_name": "Привет|мир", "preview": "line one\nline two | ünï ✓ 𝄞"}, "variant": "SNAPSHOT"}}}
+{"case": "parse/45", "kind": "parse", "text": "PROTCOL_COMPACTED_TOOL_RESU_LT_éV1:RERUN|b|ff|7|tool_result||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/46", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_\nV1:SNAPSHO!T||ff|7l||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/47", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPHOT|b|ff|7|l||b|c", "observed": {"is": true, "parsed": null}}
+{"case": "parse/48", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|mem://t/1|FFFFFFFFFFFFFFFF-FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF|1000000000000|reference_block|0J_RgNC40LLQtdGCfNC80LjRgA==|bGluZSBvbmUKbGluZSB0d28gfCDDvG7DryDinJMg8J2Eng==", "observed": {"is": true, "parsed": null}}
+{"case": "parse/49", "kind": "parse", "text": "PROTOCOL_COMPACTED_|OOL_RESULT_V1:SNAPSHOT|b|ff|7|tool_result", "observed": {"is": false, "parsed": null}}
+{"case": "parse/50", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESUL T_V1:RERUN|b||0||UmVhZA==|e_==", "observed": {"is": false, "parsed": null}}
+{"case": "parse/51", "kind": "parse", "text": "PRO-TOCOA_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|٤٢|l|||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/52", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:RRUN|b|ff|7|tool_result||", "observed": {"is": true, "parsed": null}}
+{"case": "parse/53", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|7|l|YWJ|====|", "observed": {"is": true, "parsed": null}}
+{"case": "parse/54", "kind": "parse", "text": "PROTOCOL_=OMPACTED_TOO_RSULT_V1:SNAPSHOT|b|ff|7|l|YWJj====|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/55", "kind": "parse", "text": "PROTOCOL_COMPA=CTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|7|l|YQ|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/56", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SN=APSOT|r|0|7|tool_result|YQ==|Y WI=", "observed": {"is": true, "parsed": null}}
+{"case": "parse/57", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPS=OT|||zz|7l||", "observed": {"is": true, "parsed": null}}
+{"case": "parse/58", "kind": "parse", "text": "PROTOCO_COMP|ACTED_TOOL_RESULT_V1:SNAPSHOT|blob-1|ab12|42|tool_result||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/59", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESUAT_V1:SNAPSHOT|b|ff|7|l|YQ==|YWI=", "observed": {"is": false, "parsed": null}}
+{"case": "parse/60", "kind": "parse", "text": "PROTOCL_CaOMPACTED_TOOL_RESULT_V1:SNAPSHOT||ff|7|l||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/61", "kind": "parse", "text": "PROTCOL_COMPACTED_TOOL_RESULT_V1:OTHER|-|ff|7|l||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/62", "kind": "parse", "text": "PROTOCO!L_COMPACTED_TOOZL_RES-LT_V1:SNAPSHOT|b|ff|-7|l||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/63", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RE9SULT_V1:RERUN|mem://t/1|FFFFFFFFFFFFFFFF|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF|1000000000000|reference_block|0J_RgNC40LLQtdGCfNC80LjRgA==|bGluZSBvbmUKbGluZSB0d28gfCDDvG7DryDinJMg8J2Eng==", "observed": {"is": false, "parsed": null}}
+{"case": "parse/64", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1_ é:SNAPSHOT|b|ff|٤٢|l||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/65", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOA_RESULT_V1_RERUN|b|ff|7|tol_result||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/66", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_ESULT_V1:RERUN|r|0|7|tool_rAsult|YQ==|YWI=", "observed": {"is": false, "parsed": null}}
+{"case": "parse/67", "kind": "parse", "text": "P/ROTOCOL_COMPAC-TED_TOOL_RESULT_V1:SNAPSHOT|b|f|7|l|YQ==|YWI=", "observed": {"is": false, "parsed": null}}
+{"case": "parse/68", "kind": "parse", "text": "\u001cPROTOCOL_COMPACTED_TOO=_RESULT_V1:SNAPSHOT|b|_f|7|l||\u001f", "observed": {"is": false, "parsed": null}}
+{"case": "parse/69", "kind": "parse", "text": "PROTOCOL_COM PACTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|7|l|YW=Jj|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/70", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSOT|b|ff|7|l|Y|", "observed": {"is": true, "parsed": null}}
+{"case": "parse/71", "kind": "parse", "text": "PROTOCOL_COM-ACTED_TOOL_/RE_ULT_V1:RERUN|b|ff|7|tool_result||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/72", "kind": "parse", "text": "PROTOCOL=_COMPACTED_TOOL_R9ESULT_V1:RERUN|b|ff|A|tool_result||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/73", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPHOT|_|ff|-7|A||", "observed": {"is": true, "parsed": null}}
+{"case": "parse/74", "kind": "parse", "text": "POTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|b|ff0é|-7|l||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/75", "kind": "parse", "text": "PROTOCOL_COMA_ACTED_TOOL_RESULT_V1:SNAPSHOT|b|zz|7|l||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/76", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:RERUN|r_0|7|tool_result|YQ==|YWI=", "observed": {"is": true, "parsed": null}}
+{"case": "parse/77", "kind": "parse", "text": "PROTOCO__COMPACTED_TOOL_RESULT_V1:RERUN|r|0|7|tool_result|YWJj|YWJ-ZA==", "observed": {"is": false, "parsed": null}}
+{"case": "parse/78", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:RERUN|r|0|7|tool_result|YQ==|YWI", "observed": {"is": true, "parsed": {"error": "Error"}}}
+{"case": "parse/79", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL|RESULT_V1:RERUN|r|0|7|tool_result|YQ==|YWI=", "observed": {"is": false, "parsed": null}}
+{"case": "parse/80", "kind": "parse", "text": "Z", "observed": {"is": false, "parsed": null}}
+{"case": "parse/81", "kind": "parse", "text": "PROTOC|L_COMPACTED_TOOL_RESULTV1:SNAPSHOT|a|ff|7|l||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/82", "kind": "parse", "text": "PR/OTOCOL_COMPACTED_TOOL_RESULT_V1:", "observed": {"is": false, "parsed": null}}
+{"case": "parse/83", "kind": "parse", "text": "POTO-OL_COMPACTED_TOOL_RESULT_V1Z:OTHER|b|ff|7|l||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/84", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:RERUN|r|0|7|tool_resultYQ==|YWI=", "observed": {"is": true, "parsed": null}}
+{"case": "parse/85", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_R-SULT_V1RERUN|r|0|7|tool_result|YQ==|YAI=", "observed": {"is": false, "parsed": null}}
+{"case": "parse/86", "kind": "parse", "text": "PROTOCOL_COMPAC\nTED_TOOL_RESU LT_V1:SNAPSHOT|b|zz|7|l||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/87", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|7|ool_result", "observed": {"is": true, "parsed": {"ref": {"blob_ref": "b", "original_tokens": 7, "sha256": "ff", "label": "ool_result", "tool_name": "", "preview": ""}, "variant": "SNAPSHOT"}}}
+{"case": "parse/88", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHO_||ff|7|l||", "observed": {"is": true, "parsed": null}}
+{"case": "parse/89", "kind": "parse", "text": "PROTOC-L_COMPACTED_TOOL_RESULA_V1:SNAPSHOT|b|ff|-7|l||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/90", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESUAT_V1:SNAPSHOT|r|0|7|tool_result|YQ==|YWI=", "observed": {"is": false, "parsed": null}}
+{"case": "parse/91", "kind": "parse", "text": "P_OTOCOL_COMPACTED_T!OOL_REULT_V1:SNAPSHOT|b||0||UmVhZA==|eA==", "observed": {"is": false, "parsed": null}}
+{"case": "parse/92", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|mem://t/1|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF_FFFFFFFFFFFFFFFFFF|1000000000000|reference_block|0J_RgNC40LLQtdGCfNC80LjRgA==|bGluZSBvbmUKbGluZSB0d28gfCDDvG7DryDinJMg8J2Eng==", "observed": {"is": true, "parsed": null}}
+{"case": "parse/93", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULéT_V1:RERUN|r|0|7|tool_result|YQ==|YWI=", "observed": {"is": false, "parsed": null}}
+{"case": "parse/94", "kind": "parse", "text": "PRéOTOCOL_COMPACTED_TOOL_RESULT_V1:OTHER|b|ff|7|l||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/95", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|_|ff|7|l|-Q|", "observed": {"is": true, "parsed": {"error": "Error"}}}
+{"case": "parse/96", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|blob-1|ab12|42|tool_reult||", "observed": {"is": true, "parsed": {"ref": {"blob_ref": "blob-1", "original_tokens": 42, "sha256": "ab12", "label": "tool_reult", "tool_name": "", "preview": ""}, "variant": "SNAPSHOT"}}}
+{"case": "parse/97", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL-RESULT_V1:==NAPSHOT|r|0|7|tool_result|YQ==|YWI=", "observed": {"is": false, "parsed": null}}
+{"case": "parse/98", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:RERUN|b|ff|7|tool_re-!sult||", "observed": {"is": true, "parsed": {"ref": {"blob_ref": "b", "original_tokens": 7, "sha256": "ff", "label": "tool_re-!sult", "tool_name": "", "preview": ""}, "variant": "RERUN"}}}
+{"case": "parse/99", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|mem://t/1|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF|1000000000000|reference\n_block|0J_RgNC40LLQtdGCfNC80LjRgA==|bGluZSBvbmUKbGluZSB0d28gfCDDvG7DryDinJMg8J2Eng==", "observed": {"is": true, "parsed": {"ref": {"blob_ref": "mem://t/1", "original_tokens": 1000000000000, "sha256": "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF", "label": "reference", "tool_name": "", "preview": ""}, "variant": "SNAPSHOT"}}}
+{"case": "parse/100", "kind": "parse", "text": "PROTOCO*L_COMPACTED_TOO-L_RESULT_V19:SNAPSHOT|b|ff|7|l|YWJj====|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/101", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOO/L_RESULT_V01:SNAPSHOT|b|ff|-7|l|/w==|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/102", "kind": "parse", "text": "9  ", "observed": {"is": false, "parsed": null}}
+{"case": "parse/103", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:RERUN|r|0|7|tool_resut!|YQ==|YWI=", "observed": {"is": true, "parsed": {"ref": {"blob_ref": "r", "original_tokens": 7, "sha256": "0", "label": "tool_resut!", "tool_name": "a", "preview": "ab"}, "variant": "RERUN"}}}
+{"case": "parse/104", "kind": "parse", "text": "PROTOCOL_COMPACTE\nD_TOOL_RES-ULT_V1:SNAPSHOT|r|0|7|t|ol_result|YQ==|YWI=", "observed": {"is": false, "parsed": null}}
+{"case": "parse/105", "kind": "parse", "text": "=PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|7|l||\u001f", "observed": {"is": false, "parsed": null}}
+{"case": "parse/106", "kind": "parse", "text": "PROTO0COL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|7|l|_-|=|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/107", "kind": "parse", "text": "_PROTOCOL_COMPACTED_TOL_RESULT_V1:SNA=PSHOT|b|ff|7|l|YWJjZA==ZQ==|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/108", "kind": "parse", "text": "PROTOCOL_COMPACTED_-TOOL_RESULT_V1:S_APSHOT|b|ff|7|l||\r\n", "observed": {"is": false, "parsed": null}}
+{"case": "parse/109", "kind": "parse", "text": "\u001cPROTOCOL_COMPACTED_TOOL!_RESULT_V1:SNAPSHOT|b|ff|7|l||\u001f", "observed": {"is": false, "parsed": null}}
+{"case": "parse/110", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:RERUN|mem://t/1|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF|1000000000000|reference_block|0J_RgNC40LLQtdGCfNC80LjRgA==|bGluZSBvbmUKbGluZSB0d28gf=CDDvG7DryDinJMg8J2Eng==", "observed": {"is": true, "parsed": {"ref": {"blob_ref": "mem://t/1", "original_tokens": 1000000000000, "sha256": "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF", "label": "reference_block", "tool_name": "Привет|мир", "preview": "line one\nline two | ünï ✓ 𝄞"}, "variant": "RERUN"}}}
+{"case": "parse/111", "kind": "parse", "text": "PROTOCOL_-OMPACTED_TOOL_RSULT_V1:RERUN|b|ff|7|tool_result||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/112", "kind": "parse", "text": " ! ", "observed": {"is": false, "parsed": null}}
+{"case": "parse/113", "kind": "parse", "text": "PROTOCOL__OMPACTED_T9OOL_RESULT_V1:SNAPSHOT|b|ff|-7|l||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/114", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|b||f|-7|l||", "observed": {"is": true, "parsed": null}}
+{"case": "parse/115", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_VA:SNAPSHOT|b||0||UmVZA==|eA==", "observed": {"is": false, "parsed": null}}
+{"case": "parse/116", "kind": "parse", "text": "  ", "observed": {"is": false, "parsed": null}}
+{"case": "parse/117", "kind": "parse", "text": "xPROTOCOL_COMPACTED_TOOL_RESULT_V10:SNAPSOT|b|ff|7|l||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/118", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESUL/T_V1:SNAPSHOT|b|ff|7|l|Y!Q=*=a|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/119", "kind": "parse", "text": "PROTOCOLCOMPACTED_TOOL_RESULT_V1:RERUN|r|0|7|tool_result|YWJj|YWJjZA==", "observed": {"is": false, "parsed": null}}
+{"case": "parse/120", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:RERUN|mem://t/1|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF|1000000000000|reference_block|0J_RgNC40LLQtdGCfNC80LjRgA==|bGluZSBvbmUKbGluZSB-0d28gfCDDvG7DryDinJMg8J_Eng==", "observed": {"is": true, "parsed": {"error": "UnicodeDecodeError"}}}
+{"case": "parse/121", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_ESUL_V1:SNAPSHOT|b|_ff|7|l|YW=Jj|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/122", "kind": "parse", "text": "PROTOCOL_ COMACTED_ZTOOL_RESULT_V1", "observed": {"is": false, "parsed": null}}
+{"case": "parse/123", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_1:SNAPSHOT|b|zz|7|l||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/124", "kind": "parse", "text": "PROTOCOL_COMP0ACTED_TOOL_RESUT_V1:SNAPSHOT|bff|7|l|YWJj====|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/125", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOéOL_RESULT_V1:SNAPSHOT|mem://t/1|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF|1000000000000|referencA_block|0J_RgNC40LLQtdGCfNC80LjRgA==|bGluZSBvbmUKbGluZSB0d28gfCDDvG7DryDinJMg8J2Eng==", "observed": {"is": false, "parsed": null}}
+{"case": "parse/126", "kind": "parse", "text": "PROTOCOL_COMPACTED_+TOOL_RESULT_V1:RERUN|mem://t/1|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF|1000000000000|reference_block|0J_RgNC40LLQtdGCfNC80LjRgA==|bGluZSBvbmUKbGluZSB0d28gfCDDvG7DryDinJMg8J2Eng==", "observed": {"is": false, "parsed": null}}
+{"case": "parse/127", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RE=ULT_V1:RERUN|r|0|7|tooA_result|YQ==|YWI=", "observed": {"is": false, "parsed": null}}
+{"case": "parse/128", "kind": "parse", "text": "PROTOCOL_COMPACT_D_TOOL_RESULT_V1:RERUN|b|ff|7|tool_result||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/129", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_\nV_:SNAPSHOT|b|_z|7|l||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/130", "kind": "parse", "text": "   0", "observed": {"is": false, "parsed": null}}
+{"case": "parse/131", "kind": "parse", "text": "PROTOCOL_\nCOMPACTED_!TOOL_RESULT_V1:RERUN|b||0||UmVhZA==|eA==", "observed": {"is": false, "parsed": null}}
+{"case": "parse/132", "kind": "parse", "text": "  \t PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPS+HOT|b|ff|7|l||\nsecond line\n", "observed": {"is": true, "parsed": null}}
+{"case": "parse/133", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_R=SULT_V1:SNAPSHOT|blob-1|ab12|42|tool_result||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/134", "kind": "parse", "text": "PROTOCOL__OMPACTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|7|\nl|YWJjZA==ZQ==|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/135", "kind": "parse", "text": "PROTOCOL_COMPACTE=_TOOL_RESULT_V1:SNAPSHOT_|b||0||UmVhZA==|eA==", "observed": {"is": false, "parsed": null}}
+{"case": "parse/136", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RES|LT_V1:SNAPSHOT|b|ff|-7|l||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/137", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|7|-|a|b|c", "observed": {"is": true, "parsed": null}}
+{"case": "parse/138", "kind": "parse", "text": " ", "observed": {"is": false, "parsed": null}}
+{"case": "parse/139", "kind": "parse", "text": "PROTOCOL_COMPACT*ED_TOOL_RESULT_V1:SNAPSHOTb|ff|7|l|YWJjZA==ZQ==|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/140", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1\n:SNASHOT|b|ff|7|l|YWJjZA==ZQ==|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/141", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULTV1:RERUN|me!m://t/1|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF|1000000000000|reference_block|0J_RgNC40LLQtdGCfNC80LjRgA==|bGluZSBvbmUKbGluZSB0d28gfCDDvG7Dr|yDinJMg8J2Eng==", "observed": {"is": false, "parsed": null}}
+{"case": "parse/142", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SAPSHOT|b|ff|-|l|YW=Jj|", "observed": {"is": true, "parsed": null}}
+{"case": "parse/143", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOaOL_RESULT_V1:SNAPSHOT|b|ff|7|l|YQ==|YWI=", "observed": {"is": false, "parsed": null}}
+{"case": "parse/144", "kind": "parse", "text": "PROTOCOL_COMPACT/ED_TOOL_RESULT_V1:RERUN|b|ff|7|tool_reslt||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/145", "kind": "parse", "text": "| --", "observed": {"is": false, "parsed": null}}
+{"case": "parse/146", "kind": "parse", "text": "PROTOCOL|COMP=CTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|7||YWJj====|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/147", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHO|T|b|ff|7|l|YWJj====|", "observed": {"is": true, "parsed": null}}
+{"case": "parse/148", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RES9ULT_V1:SNAPSHOT|b||0||UmVhZA==|eA==", "observed": {"is": false, "parsed": null}}
+{"case": "parse/149", "kind": "parse", "text": "PROTOCOL_COMPACTEDTOOL_RESULT_V1:RERUN|mem://t/1|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF|A000000000000|reference_block|0J_RgNC40LLQtdGCfNC80LjRgA==|bGluZSBvbmUKbGluZSB0d28gfCDDvG7DryDinJaMg8J2Eng==", "observed": {"is": false, "parsed": null}}
+{"case": "parse/150", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V10:OTHER|b|ff|7|l||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/151", "kind": "parse", "text": "PROTOCOL-_COMPACTED_TOOL_RESULT_V1:OTHER|b|ff|7|l-=|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/152", "kind": "parse", "text": "PROTOCO_COMPACTED_TOOL_RESLT_V1", "observed": {"is": false, "parsed": null}}
+{"case": "parse/153", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:OTH-ER|b|ff|7|l||", "observed": {"is": true, "parsed": null}}
+{"case": "parse/154", "kind": "parse", "text": "xPROTOCOL_COMPACTED|_TOOL_RESULT_V1:SNA=PSHOT|b|ff|7|l||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/155", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1-:SNAPSHOT|b|ff|7|l|YWJj===|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/156", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|b|_f|7|l|Y!Q=*=|", "observed": {"is": true, "parsed": null}}
+{"case": "parse/157", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RE!SULT_V1:", "observed": {"is": false, "parsed": null}}
+{"case": "parse/158", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOLRESULT_V1:SNAPSHOT|b|ff|7|l|_-8=|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/159", "kind": "parse", "text": "PROTOCOL_COMPACTED_TO9OL_RESULT_V1:SNAPSHOTb|ff|7|l|YW=Jj|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/160", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNA9PSHOT|blob-1|ab12|42|tool_result||", "observed": {"is": true, "parsed": null}}
+{"case": "parse/161", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_R_ESULT_V1:RERUN|r|0|7|tool_result|YQ==|YWI=", "observed": {"is": false, "parsed": null}}
+{"case": "parse/162", "kind": "parse", "text": "PROTOCOL_COMPACTD_TOOL_RESULT_V1:SNAPSHOT|b|ff|7|l|YQ==|YWI=", "observed": {"is": false, "parsed": null}}
+{"case": "parse/163", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|7|l|YWJjZA==ZQ=||", "observed": {"is": true, "parsed": null}}
+{"case": "parse/164", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOTb|ff|7|l|YQ|", "observed": {"is": true, "parsed": null}}
+{"case": "parse/165", "kind": "parse", "text": "PRO*TOCOL_\nCOMPACTED_TOOL_R=ESULT_V1:", "observed": {"is": false, "parsed": null}}
+{"case": "parse/166", "kind": "parse", "text": "PROTOCOL_COMPACTED_TO_L_RESULT_V1:SNAPSH=T|blob-1|ab12|42|tool_result||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/167", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1SNAPSHOT|b|ff|7|l|YQ==|YWI=", "observed": {"is": false, "parsed": null}}
+{"case": "parse/168", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|mem://t/1|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF|1000000000000|reference_block|0J_RgNC40LLQtdGCfNC80LjRgA==|bGluZSBv\nbmUKbGluZSB0d28gfCDDvG7DryDinJMg8J2Eng==", "observed": {"is": true, "parsed": {"ref": {"blob_ref": "mem://t/1", "original_tokens": 1000000000000, "sha256": "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF", "label": "reference_block", "tool_name": "Привет|мир", "preview": "line o"}, "variant": "SNAPSHOT"}}}
+{"case": "parse/169", "kind": "parse", "text": "PROTOCL_COMPACTED!_TOOL_RESULT_V1:SNAPSHOT|b|ff|7|l||\r\n", "observed": {"is": false, "parsed": null}}
+{"case": "parse/170", "kind": "parse", "text": "\u001cPROTOC|L_COM-ACTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|7|l||\u001f", "observed": {"is": false, "parsed": null}}
+{"case": "parse/171", "kind": "parse", "text": "\u001cPROTOCOL_COMPACTED_TOOL_RE=UL-T_V1:SNAPSHOT|b|ff|7|l||\u001f", "observed": {"is": false, "parsed": null}}
+{"case": "parse/172", "kind": "parse", "text": "PROTOCOL_COM_ACED_TOOL_RESULT=_V1:SNAPSHOT|b|ff|7|l||\r\n", "observed": {"is": false, "parsed": null}}
+{"case": "parse/173", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|blob-1|ab12|42|t!ool_result||", "observed": {"is": true, "parsed": {"ref": {"blob_ref": "blob-1", "original_tokens": 42, "sha256": "ab12", "label": "t!ool_result", "tool_name": "", "preview": ""}, "variant": "SNAPSHOT"}}}
+{"case": "parse/174", "kind": "parse", "text": "PROTéOCOL_COMPACTED_TOO_RESULT_V1:", "observed": {"is": false, "parsed": null}}
+{"case": "parse/175", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPS=OT|b|9ff|7|l|YWJj====|", "observed": {"is": true, "parsed": null}}
+{"case": "parse/176", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|b|f/f|7||a|b|c", "observed": {"is": true, "parsed": null}}
+{"case": "parse/177", "kind": "parse", "text": "PROTOC-L_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|7|tool_result", "observed": {"is": false, "parsed": null}}
+{"case": "parse/178", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|mem://t/1|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF-FFFFFF|100000000*0000|reference_block|0J_RgNC40LLQtdGCfNC80LjRgA==|bGluZSBvbmUKbGluZSB0d28gfCDDvG7DryDinJMg8J2Eng==", "observed": {"is": true, "parsed": null}}
+{"case": "parse/179", "kind": "parse", "text": "Z|!", "observed": {"is": false, "parsed": null}}
+{"case": "parse/180", "kind": "parse", "text": "PROTOCOL_COMPACTED_T-OOL_RESULT_V1:RERUN|r|0|7|tool_result|YQ==|YWI=", "observed": {"is": false, "parsed": null}}
+{"case": "parse/181", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:RERUN|blob-1|ab12|42|tool_rsult||", "observed": {"is": true, "parsed": {"ref": {"blob_ref": "blob-1", "original_tokens": 42, "sha256": "ab12", "label": "tool_rsult", "tool_name": "", "preview": ""}, "variant": "RERUN"}}}
+{"case": "parse/182", "kind": "parse", "text": "PROTOCOL__COMPACTED_TOOL_RESULT_V1:RERUN|r|0|7|tool_reséult|YWJj|YWJjZA==", "observed": {"is": false, "parsed": null}}
+{"case": "parse/183", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_9V1:RERUN|b|ff|7|tool_result||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/184", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RE|SULT_V1:RERUN|b||0||UmVhZA==|eA==", "observed": {"is": false, "parsed": null}}
+{"case": "parse/185", "kind": "parse", "text": "PROTOCO_COMPACTED__OOL_RESULT_V1:SNAPSHOT|b|ff|7l|Y!Q=*=|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/186", "kind": "parse", "text": "PROTOCOL_COMPACT9ED_TOOL_RES-U*LT_V1:SNAPSHOT|b|ff|7|l|YWJj====|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/187", "kind": "parse", "text": "PROTOCOL\n_COPACTED_TOOL_RESULTa_V1:SNAPSHOT|b|ff|7|l|YWJjZA==ZQ==|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/188", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|mem://t/1|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF|100é0000000000|reference_block|0J_RgNC40LLQtdGCfNC80LjRgA==|bGluZSBvbmUKbGluZSB0d28gfCDDvG7DryDinJMg8J2Eng==", "observed": {"is": true, "parsed": null}}
+{"case": "parse/189", "kind": "parse", "text": "PR_-TOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|7|l|YW=Jj|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/190", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|7|l|YQ=*=|YWI=", "observed": {"is": true, "parsed": {"ref": {"blob_ref": "b", "original_tokens": 7, "sha256": "ff", "label": "l", "tool_name": "a", "preview": "ab"}, "variant": "SNAPSHOT"}}}
+{"case": "parse/191", "kind": "parse", "text": "PROTOC|L_COMPACTED_TOOA_RESULT_V1:RERUN|b||0||UmV0hZA==|eA==", "observed": {"is": false, "parsed": null}}
+{"case": "parse/192", "kind": "parse", "text": "PR|OTOCOL_COMPACTED_TOOL_RESULT_V1", "observed": {"is": false, "parsed": null}}
+{"case": "parse/193", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RE_ULT_V1:SNAPSHOT|b|ff|7|l|Y|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/194", "kind": "parse", "text": "PROTOC/OL_COMP=ACTED_TOOL_RESULT_V1:-NAPSHOT|b|ff|7|l|YQ|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/195", "kind": "parse", "text": "PROTOCOL_COMPACTED_T\nOOL_RESULT_V1:SNAPSHOT|blob-1|a12|42|tool_resul||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/196", "kind": "parse", "text": "PROTOC_OL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|b-f|7|l|YWJjZA==ZQ==|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/197", "kind": "parse", "text": "PROTOCOL_CMP=CTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|7|l|YQ==|YWI=", "observed": {"is": false, "parsed": null}}
+{"case": "parse/198", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_R|SULT_V1:SNAPSHOT|b||0||UmVhZA==|eA==", "observed": {"is": false, "parsed": null}}
+{"case": "parse/199", "kind": "parse", "text": "PROTOCOL=0COMPACTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|7|l||\r\n", "observed": {"is": false, "parsed": null}}
+{"case": "parse/200", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|blob1|ab12|42|tool_result||", "observed": {"is": true, "parsed": {"ref": {"blob_ref": "blob1", "original_tokens": 42, "sha256": "ab12", "label": "tool_result", "tool_name": "", "preview": ""}, "variant": "SNAPSHOT"}}}
+{"case": "parse/201", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:RE*RUN|r|0|7|tool_result|YQ==|YWI=", "observed": {"is": true, "parsed": null}}
+{"case": "parse/202", "kind": "parse", "text": "PROTOCOL_COMP-CTED_TOOL_RESULT_V1:SNAPSHOT|r|0|7|tool_result|YWJj|YWJjZA==", "observed": {"is": false, "parsed": null}}
+{"case": "parse/203", "kind": "parse", "text": "PROTOéCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|r|0|7|tool_result|YQ==|YWI=", "observed": {"is": false, "parsed": null}}
+{"case": "parse/204", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:RERUN|mem://t/1|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF|1000000000000|reference_block|0J_RgNC40LLQtdGCf\nNC80LjRgA==|bGluZSBZvbmUKbGluZSB0d28gfCDDvG7DryDinJMg8J2Eng==", "observed": {"is": true, "parsed": null}}
+{"case": "parse/205", "kind": "parse", "text": "PROTOCOL_COMPA|TED_TOOL_RESULT*_V1:SNAPSHOT|b|ff|٤٢|l|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/206", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1*:SNAPSHOT|b|ff|7|l|Y|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/207", "kind": "parse", "text": "xPROTOCOL_CO=PA9CTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|7|l||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/208", "kind": "parse", "text": "PROTOCO-_COMPACTED_OL_RESULT_V1", "observed": {"is": false, "parsed": null}}
+{"case": "parse/209", "kind": "parse", "text": "PROTOCOL_COPACTED_TOOL|_RESULT_V1:SNAPSHOT|b|ff|7|l|Y!Q=*=|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/210", "kind": "parse", "text": "  ", "observed": {"is": false, "parsed": null}}
+{"case": "parse/211", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|mem://t/1|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF|1000000000000|reference_block|0J_RgNC40LQtdGCfNC80LjRgA==|bGluZSBvbmUKbGluZSB0d28gfCDDvG7DryDinJMg8J2Eng==", "observed": {"is": true, "parsed": {"error": "Error"}}}
+{"case": "parse/212", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|mem://t/1|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF=FFFFFFFFFFFFFF|1000000000000|reference_block|0J_RgNC40LLQtdGCfNC80LjRgA==|bGluZSBvbmUKbGluZSB0d28gfCDDvG7DryDinJMg8J2Eng==", "observed": {"is": true, "parsed": null}}
+{"case": "parse/213", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL!_RESULT_V1:SNAPSHOT|b|ff|7|tool_result", "observed": {"is": false, "parsed": null}}
+{"case": "parse/214", "kind": "parse", "text": "PRTOCOL_!COMPACTED_T|OL_RESULT_V1:RERUN|b||0||UmVhZA==|eA==", "observed": {"is": false, "parsed": null}}
+{"case": "parse/215", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:RERUN|b|ff|7|tool_resul-||", "observed": {"is": true, "parsed": {"ref": {"blob_ref": "b", "original_tokens": 7, "sha256": "ff", "label": "tool_resul-", "tool_name": "", "preview": ""}, "variant": "RERUN"}}}
+{"case": "parse/216", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPS=OT|b|zz|7|l||", "observed": {"is": true, "parsed": null}}
+{"case": "parse/217", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT__1:SNAPSHOT|b|ff|7|l|YQ==|YWI=", "observed": {"is": false, "parsed": null}}
+{"case": "parse/218", "kind": "parse", "text": "PROTOCOL_COMPA=TED_TOOL_RESULT_V1:SNAPS__OT|b|ff|٤٢|l||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/219", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|mem://t/1|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF|1000-000000000|reference_block|0J_RgNC40LLQtdGCfNC80LjRgA==|bGluZSBvbmUKbGluZSB0d28gfCDDvG7DryDinJMg8J2Eng==", "observed": {"is": true, "parsed": null}}
+{"case": "parse/220", "kind": "parse", "text": "PROTOCOL_COM*PACTED_TOL_RESULT_V1:SNAPSHT|b|ff|7|l|_-8=|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/221", "kind": "parse", "text": "PRO_OCOL_COMPACT=D_TOOL_*RESULT_V1:SNAPSHOT|b|ff|7|l|YWJj====|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/222", "kind": "parse", "text": "PROTOC_L_COMPACTED_TOOL_RESULT_V1:RERUN|-||0|UmVhZA==|eA==", "observed": {"is": false, "parsed": null}}
+{"case": "parse/223", "kind": "parse", "text": "PROTOCOL_COMPACTED_TO/OLZ_RESULT_V1:SNAPSHOT|b|ff|7|l||\r\n", "observed": {"is": false, "parsed": null}}
+{"case": "parse/224", "kind": "parse", "text": "PROTOCOL_COMPACTED|TOOL_RESULT_V1:RERUN9|b|ff|7|tool_result||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/225", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOTb|ff|7|l|_-8|", "observed": {"is": true, "parsed": null}}
+{"case": "parse/226", "kind": "parse", "text": "PR-OTOCOL_COMPACTED_TOOL_RESULT_1:SNAP0SHOT|b|ff|7|l|a|b|c", "observed": {"is": false, "parsed": null}}
+{"case": "parse/227", "kind": "parse", "text": "PROTOCOL_COMPAZCTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|7|l||\r\n", "observed": {"is": false, "parsed": null}}
+{"case": "parse/228", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOO_L_RESULT_V1", "observed": {"is": false, "parsed": null}}
+{"case": "parse/229", "kind": "parse", "text": "PROTOCOL_COMPA\nCTED_TOOZL_RESULT_V1:OTER|b|ff|7|l||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/230", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:RERUN|mem://t/1|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF|1000000000000|reference_block|0J_RgNC40LLQtdGCfNC80LjRgA==|bGluZSBvbmUKbGluZSB0d28gfCDDvG7-DryDinJMg8J2Eng==", "observed": {"is": true, "parsed": {"error": "UnicodeDecodeError"}}}
+{"case": "parse/231", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSH*OT|b|ff|-_|l||", "observed": {"is": true, "parsed": null}}
+{"case": "parse/232", "kind": "parse", "text": "PROTOCO|_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|blob-1|ab12|4||tool_result||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/233", "kind": "parse", "text": "PROTO=OL_COMPACTED_TOL_RESULT_V1:SNAPSHOT|r|0|7|too_result|YWJj|YWJjZA==", "observed": {"is": false, "parsed": null}}
+{"case": "parse/234", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|7!|l|YQ|", "observed": {"is": true, "parsed": null}}
+{"case": "parse/235", "kind": "parse", "text": "", "observed": {"is": false, "parsed": null}}
+{"case": "parse/236", "kind": "parse", "text": "PROTOCOL_COMPACTED_0TOOL_RESULT_V1:SNAPSHOT|b|ff|7|l|YQ|9", "observed": {"is": false, "parsed": null}}
+{"case": "parse/237", "kind": "parse", "text": "*", "observed": {"is": false, "parsed": null}}
+{"case": "parse/238", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHO=T|b|ff|7|l|YW=Jj|", "observed": {"is": true, "parsed": null}}
+{"case": "parse/239", "kind": "parse", "text": "PROTOCOL_COMPACTE|_TOOL_RESULT_V1:SNAPSHOT||_f|7|l||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/240", "kind": "parse", "text": "P*ROTOCOL_COMPACTED_TOOL_RESULT_V1_SNAPSHOT|b||0||UmVhZA==|eéA==", "observed": {"is": false, "parsed": null}}
+{"case": "parse/241", "kind": "parse", "text": "PROTOCOL_COMAACTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|7|l|_-8=|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/242", "kind": "parse", "text": "PROTOCOL_COMPACTED_TO|L_RESULT_V1:SNAPSHOT|b|ff|7|l|a|b|c", "observed": {"is": false, "parsed": null}}
+{"case": "parse/243", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSH|T|b|ff|7|l|YQ=*=|", "observed": {"is": true, "parsed": null}}
+{"case": "parse/244", "kind": "parse", "text": "PRO\nTOCOL_COMPACTED_TOOL_RE-U|T_V1:SNAPSHOT|r|0|7|tool_result|YWJj|YWJjZA==", "observed": {"is": false, "parsed": null}}
+{"case": "parse/245", "kind": "parse", "text": "PROTOCZOL_=OMPACTED_TOAL_RESULT_V1:SNAPSHOT|b|ff|7|tool_result", "observed": {"is": false, "parsed": null}}
+{"case": "parse/246", "kind": "parse", "text": "9   ", "observed": {"is": false, "parsed": null}}
+{"case": "parse/247", "kind": "parse", "text": "PROT-COL_COM|ACTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|7|toolZ_result", "observed": {"is": false, "parsed": null}}
+{"case": "parse/248", "kind": "parse", "text": "PROTOCO=L_COMPACTED_TOOL_RESULT_V1:OTHER|b|ff|7|l||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/249", "kind": "parse", "text": "PROTOC/OL_COM_ACTED|_TOOL_RESULT_V1", "observed": {"is": false, "parsed": null}}
+{"case": "parse/250", "kind": "parse", "text": "POTOCOL_COMPACTED_=TOOL_RESULT_V1:SNAPSHOT|b|ff|7|l|a|b|c", "observed": {"is": false, "parsed": null}}
+{"case": "parse/251", "kind": "parse", "text": "PROTOCOL_COMPACTEDTOOL_RESULT_V1:SNAP|HOT|b|ff|7|l||\r\n", "observed": {"is": false, "parsed": null}}
+{"case": "parse/252", "kind": "parse", "text": "   ", "observed": {"is": false, "parsed": null}}
+{"case": "parse/253", "kind": "parse", "text": "PROTOCOL_COZMPACTED_T-OL__RESULT_V1:RERUN|r|0|7|tool_result|YWJj|YWJjZA==", "observed": {"is": false, "parsed": null}}
+{"case": "parse/254", "kind": "parse", "text": "PROTOC|OL_COMPACTED_TOOL_RESULT_V1:", "observed": {"is": false, "parsed": null}}
+{"case": "parse/255", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNPSHOT|b|ff|7|l|Y|", "observed": {"is": true, "parsed": null}}
+{"case": "parse/256", "kind": "parse", "text": "PROTOCO_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|bAff|٤٢|l||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/257", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:RERUN|_|ff|7|tool_result||", "observed": {"is": true, "parsed": {"ref": {"blob_ref": "_", "original_tokens": 7, "sha256": "ff", "label": "tool_result", "tool_name": "", "preview": ""}, "variant": "RERUN"}}}
+{"case": "parse/258", "kind": "parse", "text": "\u001cPROTOCOL_COMPACTED_TOOL_ESULT_V1:SNAPSHOT|b|ff|7|l||\u001f", "observed": {"is": false, "parsed": null}}
+{"case": "parse/259", "kind": "parse", "text": "P_OTOCOL_COMPACT\nED_TOOL_RESULT_V1:RERUN|b|ff|7|tool_result||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/260", "kind": "parse", "text": "PROT OCOL_COMPACTED_TOOL_RESUL|T_V1:RERUN|r|0|7|tool_result|YWJj|YJjZA==", "observed": {"is": false, "parsed": null}}
+{"case": "parse/261", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESUL|T_V1:SNAPSHOT|b|ff-7|l||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/262", "kind": "parse", "text": "PROTOCOL_COM_PACTED_TO|OL_RESULT_V1:SNAPSHOT||ff|7|l|_-8=|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/263", "kind": "parse", "text": "PROTOCOL_COMPAC_ED_TOO_RESULT_V1:SNAPSAOT|b|ff|7|l|/w==|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/264", "kind": "parse", "text": "PROTOCOL_COM_PACTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|٤٢|l||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/265", "kind": "parse", "text": "PROTOCAL_COMPACTED_TOOL_RESULT_V1:OTHER|b|ff|7|l||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/266", "kind": "parse", "text": "xPROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|7_l||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/267", "kind": "parse", "text": "PROTOC0OL_COMPACTAD_TOOL_RESULT_V1:SNAPSHOT|b|ff|7|l|/w==|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/268", "kind": "parse", "text": "xPROTOCOL_COMPACTED_TOOL_+RESULT_V1:SNAPSHOTAb|ff|7|l||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/269", "kind": "parse", "text": "PR*OTOCOL_COMPACTED_TOOL_RESULT_V1:RERUN|r|0|7|tool=_re|ult|YQ==|YWI=", "observed": {"is": false, "parsed": null}}
+{"case": "parse/270", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESUL_V1:RERUN|blob-1|ab12|42|tool_result||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/271", "kind": "parse", "text": "PROTOCOL_COMPAC-ED_TOOL_RES ULT_V1:SNAPSHOT|!b|ff|7|l|YQ|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/272", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT-V1:SNAPSHOT|b|ff|٤٢|l||\n", "observed": {"is": false, "parsed": null}}
+{"case": "parse/273", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOLRESULT_V1:SNAPSHOT=r|0|7|tool_result|YWéJj|YWJjZA==", "observed": {"is": false, "parsed": null}}
+{"case": "parse/274", "kind": "parse", "text": "PROTOCOL_COMP*ACTED_TOOL_RESULT_V1:OTHER|b|ff|7|l||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/275", "kind": "parse", "text": "PROTOCOL_COMPCTED_TOOL_RESULT_V1=SNAPSHOT|b|ff|7|l|YQZ==|YWI=", "observed": {"is": false, "parsed": null}}
+{"case": "parse/276", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|*b|ffé||7|l||\r\n", "observed": {"is": true, "parsed": null}}
+{"case": "parse/277", "kind": "parse", "text": "PROT\nOCOL_COMPACTED_TOO=_\nRESULT_V1:SNAPSHOT||ff|7|l||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/278", "kind": "parse", "text": "PROTOCOL_COMPCTED_TOOL_RESULT_V1:RERUN|blob-|ab12|4a2|tool_result||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/279", "kind": "parse", "text": "PROTOCOL_CMPACTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|7|!l|YW=Jj|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/280", "kind": "parse", "text": "PROTOCOL_ COMPACTED_TOOL_RESULT_V1:SNAPSHOT|b|f|7|l|YQ==|YWI=", "observed": {"is": false, "parsed": null}}
+{"case": "parse/281", "kind": "parse", "text": "PROTOCOL_COMPACT-D_TOOL_RESUL_T_V1:RERUN|blob-1|ab12|42|tool_result||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/282", "kind": "parse", "text": "/xPROTOCOL_COMPAC_ED_TOOL_RE0SULT_V1:SNAPSHOT|b|ff|7|l||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/283", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT|_V1:SNAPSOT|b|ff|7|l|Y!Q=* =|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/284", "kind": "parse", "text": "PRO=OCOL_COMPACTED_TAOL_RESULT_V1:SNAPSHOT|b|ff|-7|l||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/285", "kind": "parse", "text": "POTOCOL_COMPACTED_TOOL_RESLT_V1:SNAPSHOT|r|0|7|tool_result|YWJj|YWJjZA==", "observed": {"is": false, "parsed": null}}
+{"case": "parse/286", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAP!SHOT|b|ff||7|too_result", "observed": {"is": true, "parsed": null}}
+{"case": "parse/287", "kind": "parse", "text": "\u001cPROTOCOL_COMPACTED_TOOL_/RESULT_V1:SNAPSHOT|b|ff|7|l||\u001f", "observed": {"is": false, "parsed": null}}
+{"case": "parse/288", "kind": "parse", "text": "PROTOCOL_COPACTED_TOOL_RESULT_V1:RERUN|r|0|7|tool_result|YWJj|YWJjZA==", "observed": {"is": false, "parsed": null}}
+{"case": "parse/289", "kind": "parse", "text": "PROTOCOL_COMPCTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|7|l|/w==|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/290", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|r|0|7|tool_re=ult|YWJj|YWJjZA==", "observed": {"is": true, "parsed": {"ref": {"blob_ref": "r", "original_tokens": 7, "sha256": "0", "label": "tool_re=ult", "tool_name": "abc", "preview": "abcd"}, "variant": "SNAPSHOT"}}}
+{"case": "parse/291", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_aV1:SNAPSHOT||ff|7|l|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/292", "kind": "parse", "text": "PROTOCOL_OMPACT-D_TOOL_RESULT_V1:", "observed": {"is": false, "parsed": null}}
+{"case": "parse/293", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNPSHOT|b|ff٤٢|l|| ", "observed": {"is": true, "parsed": null}}
+{"case": "parse/294", "kind": "parse", "text": "PROTOCOL_OMPACTED_TOOL_RESULT_V1:SNAPSHOT|r|0|07|tool_resul t|YQ==|YWI=", "observed": {"is": false, "parsed": null}}
+{"case": "parse/295", "kind": "parse", "text": "  ", "observed": {"is": false, "parsed": null}}
+{"case": "parse/296", "kind": "parse", "text": "PRATOCOL_COMPACTED_TOOL_RESULT_V1:OTHER|A|ff|7|l|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/297", "kind": "parse", "text": "  \t PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT_b|ff|7|l||\nsecond line\n", "observed": {"is": true, "parsed": null}}
+{"case": "parse/298", "kind": "parse", "text": "PROTOCOL_COMP+ACTED_TOOL_RESULT_V1:RERUN|mem://t/1|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF\nFFFFFFFFFFFFFFFFFFFFFFFFFF|1000000000000|reference_block|0J_RgNC40LLQtdGCfNC80LjRgA==|bGluZSBvbmUKbGluZSB0d28gfCDDvG7DryDinJMg8J2Eng==", "observed": {"is": false, "parsed": null}}
+{"case": "parse/299", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:+SNAPSHOT|b|ff|7|l|YWJjZA==ZQ=\n=|", "observed": {"is": true, "parsed": null}}
+{"case": "parse/300", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:RERUN|9r|0|7|tool_result|YQ==|=WI=", "observed": {"is": true, "parsed": {"error": "Error"}}}
+{"case": "parse/301", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHT|b|ff|7|l|/w==|", "observed": {"is": true, "parsed": null}}
+{"case": "parse/302", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:RéERUN|b|ff|7|tool_result||", "observed": {"is": true, "parsed": null}}
+{"case": "parse/303", "kind": "parse", "text": "=PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|blob-1|a12|42|toZol_result||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/304", "kind": "parse", "text": "PROTO-COL_COMPACTED_TOOL_|ESU0LT_V1:", "observed": {"is": false, "parsed": null}}
+{"case": "parse/305", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|7|l|YQ", "observed": {"is": true, "parsed": null}}
+{"case": "parse/306", "kind": "parse", "text": "_ROTOCOL_COMPACTED_TOOL_RESULT_V1", "observed": {"is": false, "parsed": null}}
+{"case": "parse/307", "kind": "parse", "text": "PR OTOCOL_COMPACTED_TOOL_RESULT_V1:S0NAPSHOT|b|ff|7|l|_-8=|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/308", "kind": "parse", "text": "PRTOCOL_COMPACTED_TOOL_RES|LT_V1:", "observed": {"is": false, "parsed": null}}
+{"case": "parse/309", "kind": "parse", "text": "PROTOCOL_COMPACTED_OOL_RESULT_V1:SNAPSHOT|blob-1Z|ab12|42|tool_result||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/310", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOL_RESULT_V1:RERUN|mem://t/1|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF|1000000000000|reference_block|0J_RgNC40LLQtdGCfNC80LjRgA==|bGluZSBvbmUKbGluZSB0d28gfCDDvG7DryDinJMg8J2Eng==", "observed": {"is": false, "parsed": null}}
+{"case": "parse/311", "kind": "parse", "text": "=PROTOCL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|-7|l|=", "observed": {"is": false, "parsed": null}}
+{"case": "parse/312", "kind": "parse", "text": "P_ROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHOT|b|ff|7|l|Y|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/313", "kind": "parse", "text": "PROTOCOL_CO=PACTED_TOOL_RESULT_V1:SNAPSHOT|b|ff9|7|l|Y!Q=*=|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/314", "kind": "parse", "text": "PRO=OCOL_COMPACTED|TOOL_RESUL__V1:SNAPSHOT|b|ff|-7|l||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/315", "kind": "parse", "text": "\n", "observed": {"is": false, "parsed": null}}
+{"case": "parse/316", "kind": "parse", "text": "PROTOCOL_C-MPACTED_TOL_RESULT_V1:SNAPSHOT|b|ff|7|l|/w==|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/317", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULTAV1:SNAPSHO*T|b|ff|7|l!||\r\n", "observed": {"is": false, "parsed": null}}
+{"case": "parse/318", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:RERUN|bl_b-1|ab12|42|to_ol_result||", "observed": {"is": true, "parsed": {"ref": {"blob_ref": "bl_b-1", "original_tokens": 42, "sha256": "ab12", "label": "to_ol_result", "tool_name": "", "preview": ""}, "variant": "RERUN"}}}
+{"case": "parse/319", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:SNAPSHO|b|ff|7|l|YWJj====|", "observed": {"is": true, "parsed": null}}
+{"case": "parse/320", "kind": "parse", "text": " A\t PROTOCOL_COMPACTED_TOOL_RESLT_V1:SAPSHOT|b|ff|7|l||\nsecond line\n", "observed": {"is": false, "parsed": null}}
+{"case": "parse/321", "kind": "parse", "text": "xPROTOCOL_COMP-CTED_TOOL_RESULT_V1:SNASHOT|b|ff|7|l||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/322", "kind": "parse", "text": "PROTOOL_COMPACTED_/TOOL_RESULT_V1_:SNAPSHOT|b|ff|7|l|YWJjZA==ZQ==|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/323", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_1:SNAPSHOT|b|ff|-7||||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/324", "kind": "parse", "text": "\u001cPR0OTOCOL_COAPACTED_TOOL_RESULT_V1:|SNAPSHOT|b|ff|7|l||\u001f", "observed": {"is": false, "parsed": null}}
+{"case": "parse/325", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V|:SNAPSHOT|blob-1-ab12|42|tool_result||", "observed": {"is": false, "parsed": null}}
+{"case": "parse/326", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1:RERUN|r|0|7tool_result|YWJj|YWJjZA==", "observed": {"is": true, "parsed": null}}
+{"case": "parse/327", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT_V1é:SNAPSHOT|b|ff|7|tool_result", "observed": {"is": false, "parsed": null}}
+{"case": "parse/328", "kind": "parse", "text": "PROTOCOL_COMP-ACTED_TOOL_RESULT_VZ1:SNAPSHOT|b|ff|79|l|_-8=|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/329", "kind": "parse", "text": "PROTOCOL_COMPACTED_OOL_RESULT_V1:SNAPSHOT|b|f|7|l|YWJjZA==ZQ==|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/330", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOOL_RESULT__1:SNAPSHOT|b|ff|7|l|Y!Q=*=|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/331", "kind": "parse", "text": "PROTOCOL_COMPACTED_TZOOL_RESULT_V1:OTHER|b|ff|7|l|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/332", "kind": "parse", "text": "!   |", "observed": {"is": false, "parsed": null}}
+{"case": "parse/333", "kind": "parse", "text": "PROTOCOL_COMPACTE-_TOOL_RESU/LT_V1:SNAPSHOT|b|ff|7|l|Y|", "observed": {"is": false, "parsed": null}}
+{"case": "parse/334", "kind": "parse", "text": "PROTOCOL_COMPACTED_TOAL_=ESULT_V1:SNAPSHOT|b|zz|7|l||", "observed": {"is": false, "parsed": null}}

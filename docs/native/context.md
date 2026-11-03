@@ -7,8 +7,117 @@ Written by this area only (`export/owners.d/context.toml`); the shared index is
 
 ## Current state
 
-- Nothing of this area is translated yet: its modules are doc lines naming their source,
-  and the facade binds stand-ins for its names.
+Translated in `crates/protocore`, each checked against the pin by a golden file:
+
+| Module | Rust | Golden |
+|---|---|---|
+| `runtime/wire_format.py` | `runtime/wire_format.rs` (base64 tails decoded as the non-strict decoder does) | `wire_format.jsonl` |
+| `runtime/result_eviction.py` | `runtime/result_eviction.rs` | `context_core.jsonl` (`eviction`, `apply_line_cap`) |
+| `runtime/tool_image_retention.py` | `runtime/tool_image_retention.rs` | `request_budget.jsonl` (`evicted_image_tokens`), `ctx_outbound.rs` |
+| `runtime/context/carrier.py` | `runtime/context/carrier.rs` | `context_core.jsonl` (`carrier`, `carrier_header`, `summary_budget`) |
+| `runtime/context/ledger.py` | `runtime/context/ledger.rs` | `context_core.jsonl` (`identifiers`, `ledger`) |
+| `compaction.py` estimation | `runtime/context/compaction/estimate.rs` | `request_budget.jsonl` |
+| `compaction.py` tier 1 | `runtime/context/compaction.rs` | `context_core.jsonl` (`tiers`), `ctx_tier1_name_walks.rs` |
+| `compaction.py` units, operator turns, span rendering (`:1134-1615`) | `compaction/units.rs` | `context_core.jsonl` (`tiers`, `clip_middle`) |
+| `compaction.py` summariser exchange (`:1420-1860`) | `compaction/summariser.rs` | `context_core.jsonl` (`tiers`), `ctx_compaction.rs` |
+| `compaction.py` tier 2 (`:1862-2361`) | `compaction/tier2.rs` | `context_core.jsonl` (`tiers`), `ctx_compaction.rs` |
+| `compaction.py` tier 2b, the fold (`:2364-2744`) | `compaction/fold.rs` | `context_core.jsonl` (`tiers`), `ctx_compaction.rs` |
+| `compaction.py` floor, ledger placement, event payload (`:2747-3081`) | `compaction/floor.rs` | `context_core.jsonl` (`tiers`, `floor`) |
+| `runtime/request_budget.py` | `runtime/request_budget.rs`, over `tool_surface` | `request_budget.jsonl` |
+| `query.py:1693` `build_llm_request` | `runtime/query/request.rs` | `ctx_outbound.rs` |
+
+The tiers' golden cases (`kind` `tiers`, `floor`, `clip_middle`) are recorded
+on the pin with a scripted summariser (its reply is a function of the request:
+markers in the span choose a transport error, a context-window refusal, a
+timeout, an empty, JSON, truncated, unheaded or verbose reply) and a
+content-addressed blob store (a tenant `down` refuses writes); each case runs
+tier 1, tier 2, a forced retry, the fold, the floor, the ledger's placement and
+the event payload in sequence over one seeded session, and
+`tests/ctx_golden_tiers.rs` replays them over the same scripts as ports,
+comparing every history, result, state, request and stored blob.
+
+Ports: the summariser is `CompactionModel.llm` (`LlmProvider::complete_text`),
+its deadline `exec::timeout::timeout_task` on the loop's timer (a ladder's
+`deadline_for` replaces the per-call seconds), a batch is a fail-fast
+`gather` over `Detach` (the first raise ends the pass with nothing committed,
+as `asyncio.gather` does), a cancelled drive cancels the batch. The originals
+go through `CompactionStore.blob_store`.
+
+Bound to Python (`export/facade/native.d/context.toml`): `Carrier`
+and the carrier's functions; the ledger's identifier and line readers and
+ranks; the placeholder frame (`render_/parse_/is_compacted_placeholder`);
+result eviction (`tool_names_by_call_id`, `tool_name_for_result`,
+`pins_invalidated_by_writes`, `is_pinned_result`, `evict_history_for_llm`,
+`apply_line_cap`, `evictable_tool_names`); tool image retention;
+`TokenEstimator` and the module estimates; `render_span_for_summary`,
+`summariser_input_cap`, `_strip_injection_patterns`,
+`_message_text_for_estimation`; `near_limit`, `worst_case_ratio`. A model
+crosses through its JSON dump (`model_dump(mode="json")` in,
+`model_validate` out, `bind/context/models.rs`), because the types area's
+classes keep their crate value private; a message the crate hands back
+unchanged is the caller's own object. `TokenEstimator` keys by
+`id(message)` and checks identity as the reference does, but holds the
+message strongly: the facade's `Message` takes no weak reference.
+
+The tiers (`run_tier1_truncation`, `run_tier2_summarisation`,
+`run_tier3_fold`, `run_floor`) are native coroutines over the bridge's
+trampoline (`bind/context/tiers.rs`, `rt::host_awaitable`): the host's
+summariser, blob store, template provider and `record_request` reach the
+tier through the compat adapters (`compat::detect`), in the awaiting task;
+the history list is rewritten in place, `CompactionState` and `Ledger` are
+written back when the tier returns. The result classes are the pin's
+dataclasses (`dataclass_python`). A tier that raises leaves the ledger as it
+was; the reference keeps what earlier batches absorbed.
+
+What still waits: `LLMRequest`, `LLMResponse` and `BlobMetadata` have no
+Python class yet (types area), so a summariser call of the host fails with
+`UnbuiltError` and the tier counts it as a transport failure; and a native
+coroutine of the bridge counts in `drives_total` without `drives_native`,
+so the gate reads every tier call as a turn that was not native.
+
+## The hot path
+
+- A request is built from the engine's `HistorySnapshot` without copying a
+  message: `LLMRequest.messages` holds the history's `Arc<Message>`s.
+- `OutboundPipeline` (`runtime/query/request.rs`) runs every per-message view
+  pass (eviction, image retention, and the window's passes as they land) in one
+  walk. A pass decides once over the whole history (`ViewStage::plan`), reports
+  per message whether and how it would rewrite (`decision`, no render, no copy),
+  and only then rewrites, each pass seeing the previous one's message as a
+  `Cow`. A message no pass rewrites is the history's own `Arc`.
+- `ViewCache` keeps the previous view's rewrites keyed by the source message and
+  the passes' decisions, so a result evicted on one request is not rendered
+  and copied again on the next. It holds exactly one view's rewrites. It must be
+  cleared when the template provider changes.
+- Token estimates (`TokenEstimator`), request digests (`message_digest`) and the
+  path arguments of tool calls (`pins_invalidated_by_writes`) are memoised per
+  message allocation under a weak reference: an address seen again is the same
+  immutable message, and a memo never keeps a history alive.
+- What is still O(n) per request: the eviction plan (the tool-name map and the
+  pin invalidation pass) and the estimate sum. These are about 0.8 µs per message.
+
+Measured with `cargo test --release -p protocore --test ctx_outbound -- --ignored --nocapture`.
+
+The estimate memo holds `MAX_TOKEN_ESTIMATE_CACHE_ENTRIES` (4096, the pin's
+value) messages. Past that a warm estimate of the whole history misses on
+every message it evicted (least recently used first: a walk from the oldest message evicts each entry just before it is needed again), so a warm build
+at 5k messages costs ~17 ms and at 8k ~33 ms, against ~2.6 ms at 3k; the
+tiers' planning (`tier2_has_work`) pays the same.
+
+## Native exceptions
+
+`export/gate/native_exceptions.d/context.toml`:
+`test_eviction_walks_the_transcript_for_names_once_per_pass` patches
+`result_eviction.tool_names_by_call_id` to count walks. The crate counts them
+itself with `tool_name_walks()`, and `tests/ctx_tool_name_walks.rs` asserts one
+walk per pass. Its tier-1 twin, `test_tier1_walks_the_transcript_for_names_once_per_pass`,
+is answered by `tests/ctx_tier1_name_walks.rs`.
+`test_request_fitting_wires_default_margin_into_the_hard_ceiling` patches
+`request_budget.estimate_request_prompt_tokens`; the crate fits through
+`fit_request_to_prompt_tokens`, which takes the estimate as an argument
+(`tests/ctx_request_fit.rs`). The patches of `context.manager.run_tier*` /
+`run_floor` and of `estimate_request_prompt_tokens` inside a turn are in the
+subsets of the areas that own those tests (context-manager, stream).
 
 ## Files
 
@@ -16,5 +125,7 @@ Every file this area owns matches a pattern of `export/owners.d/context.toml`, w
 adds its new files.
 Its gate fragments: `export/gate/subsets.d/context.toml` (the upstream tests that answer
 for it), `export/gate/native_exceptions.d/context.toml`, `export/gate/log_messages.d/context.toml`,
-`export/gate/gate.d/context.toml` (its checks) and `export/facade/native.d/context.toml` (the
-names the extension builds for its modules).
+`export/gate/gate.d/context.toml` (its checks: the three golden files asked of the pin again)
+and `export/facade/native.d/context.toml` (the names the extension builds for its modules).
+The golden generators are `export/gate/golden_cases/{context_core,request_budget,wire_format}.py`,
+with their shared helpers in `_context_golden.py`.

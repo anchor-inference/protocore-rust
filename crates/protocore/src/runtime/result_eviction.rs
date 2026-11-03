@@ -62,6 +62,16 @@ pub fn is_compacted_placeholder(content: &str) -> bool {
     content.contains(PROTOCOL_COMPACTED_TOOL_RESULT_V1)
 }
 
+/// How many times [`tool_names_by_call_id`] has walked a history in this
+/// process: the property a per-block lookup would break is "one walk per
+/// pass", and this is how a test asks for it.
+static TOOL_NAME_WALKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The number of history walks [`tool_names_by_call_id`] has made.
+pub fn tool_name_walks() -> u64 {
+    TOOL_NAME_WALKS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Every call id in `history` mapped to the name of the tool it called, in
 /// one forward pass; the first block for an id wins
 /// (`tool_names_by_call_id`). Borrowed from the history, nothing copied.
@@ -69,6 +79,7 @@ pub fn tool_names_by_call_id<'a, I>(history: I) -> HashMap<&'a str, &'a str>
 where
     I: IntoIterator<Item = &'a Message>,
 {
+    TOOL_NAME_WALKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut names: HashMap<&'a str, &'a str> = HashMap::new();
     for message in history {
         for block in &message.content_blocks {
@@ -146,6 +157,60 @@ fn call_path(block: &ToolUseBlock, roles: &ToolRoleMap, spellings: &[String]) ->
     normalised_path(string_argument(&arguments, ToolArgumentSlot::Path, roles))
 }
 
+/// The normalised path argument of every tool call of one message, by block
+/// index, remembered per message allocation and spelling list: a message is
+/// immutable, so its arguments are parsed once for the life of the message,
+/// not on every request build.
+fn message_call_paths(
+    message: &Arc<Message>,
+    roles: &ToolRoleMap,
+    spellings: &[String],
+    spellings_key: u64,
+) -> Arc<[(usize, String)]> {
+    use crate::exec::lock::{Level, LevelLock};
+    use std::sync::{OnceLock, Weak};
+    type Memo = HashMap<(usize, u64), (Weak<Message>, Arc<[(usize, String)]>)>;
+    type Order = std::collections::VecDeque<(usize, u64)>;
+    static MEMO: OnceLock<LevelLock<(Memo, Order)>> = OnceLock::new();
+    const MAX_ENTRIES: usize = 16_384;
+    let memo = MEMO.get_or_init(|| LevelLock::with_default(Level::Cell));
+    let key = (Arc::as_ptr(message) as usize, spellings_key);
+    if let Some(found) = memo.with(|(entries, _)| {
+        entries
+            .get(&key)
+            .filter(|(source, _)| Weak::as_ptr(source) == Arc::as_ptr(message))
+            .map(|(_, paths)| paths.clone())
+    }) {
+        return found;
+    }
+    let paths: Arc<[(usize, String)]> = message
+        .content_blocks
+        .iter()
+        .enumerate()
+        .filter_map(|(index, block)| match block {
+            ContentBlock::ToolUse(call) => {
+                call_path(call, roles, spellings).map(|path| (index, path))
+            }
+            _ => None,
+        })
+        .collect();
+    memo.with(|(entries, order)| {
+        if entries
+            .insert(key, (Arc::downgrade(message), paths.clone()))
+            .is_none()
+        {
+            order.push_back(key);
+        }
+        while entries.len() > MAX_ENTRIES {
+            let Some(old) = order.pop_front() else {
+                break;
+            };
+            entries.remove(&old);
+        }
+    });
+    paths
+}
+
 /// Call ids whose pinned result the run has since made untrue
 /// (`pins_invalidated_by_writes`): a result carrying a path is invalidated by
 /// any later successful write - counted from where the write's own result
@@ -174,14 +239,37 @@ pub fn pins_invalidated_by_writes(
             }
         }
     }
+    let spellings_key = {
+        use std::hash::{Hash, Hasher};
+        let mut state = std::collections::hash_map::DefaultHasher::new();
+        spellings.hash(&mut state);
+        state.finish()
+    };
     let mut results_by_path: HashMap<String, Vec<&str>> = HashMap::new();
     let mut call_paths: HashMap<&str, String> = HashMap::new();
     let mut writing_calls: HashSet<&str> = HashSet::new();
-    for message in history.iter() {
-        for block in &message.content_blocks {
+    for position in 0..history.len() {
+        let Some(shared) = history.get_shared(position) else {
+            continue;
+        };
+        let message: &Message = shared;
+        let has_use = message
+            .content_blocks
+            .iter()
+            .any(|b| matches!(b, ContentBlock::ToolUse(_)));
+        let paths = if has_use {
+            message_call_paths(shared, roles, &spellings, spellings_key)
+        } else {
+            Arc::from(Vec::new())
+        };
+        for (block_index, block) in message.content_blocks.iter().enumerate() {
             match block {
                 ContentBlock::ToolUse(block) => {
-                    let Some(path) = call_path(block, roles, &spellings) else {
+                    let Some(path) = paths
+                        .iter()
+                        .find(|(index, _)| *index == block_index)
+                        .map(|(_, path)| path.clone())
+                    else {
                         continue;
                     };
                     let id = block.tool_call_id.as_str();
@@ -319,6 +407,43 @@ impl<'h> EvictionPlan<'h> {
             content_blocks,
             ..message.clone_without_blocks()
         }))
+    }
+
+    /// Whether [`apply`](Self::apply) would rewrite `message`, and a digest of
+    /// what it would decide: the call ids it evicts, hashed into `state`.
+    /// Cheap - no render, no copy - so a caller can reuse an earlier rewrite.
+    pub fn decision(&self, message: &Message, state: &mut impl std::hash::Hasher) -> bool {
+        use std::hash::Hash;
+        let mut any = false;
+        for (index, block) in message.content_blocks.iter().enumerate() {
+            if let ContentBlock::ToolResult(result) = block
+                && self.would_evict(result)
+            {
+                index.hash(state);
+                any = true;
+            }
+        }
+        any
+    }
+
+    /// The call ids [`apply`](Self::apply) evicts from `message`, appended.
+    pub fn evicted_ids(&self, message: &Message, evicted: &mut Vec<String>) {
+        for block in &message.content_blocks {
+            if let ContentBlock::ToolResult(result) = block
+                && self.would_evict(result)
+            {
+                evicted.push(result.tool_call_id.clone());
+            }
+        }
+    }
+
+    fn would_evict(&self, block: &ToolResultBlock) -> bool {
+        !is_compacted_placeholder(&block.content)
+            && self
+                .tool_names
+                .get(block.tool_call_id.as_str())
+                .is_some_and(|name| self.evictable.contains(*name))
+            && !is_pinned_result(block, &self.pinned, self.keep_marked, &self.invalidated)
     }
 
     fn evict(

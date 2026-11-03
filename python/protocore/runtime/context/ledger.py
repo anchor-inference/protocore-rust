@@ -82,33 +82,33 @@ _OPEN_ITEM_MAX_CHARS = _Unbuilt("protocore.runtime.context.ledger._OPEN_ITEM_MAX
 _IDENTIFIER_MAX_CHARS = _Unbuilt("protocore.runtime.context.ledger._IDENTIFIER_MAX_CHARS")
 _DISTINCT_LINES_READ = _Unbuilt("protocore.runtime.context.ledger._DISTINCT_LINES_READ")
 _CONTEXT_MAX_CHARS = _Unbuilt("protocore.runtime.context.ledger._CONTEXT_MAX_CHARS")
-RANK_OPERATOR = _Unbuilt("protocore.runtime.context.ledger.RANK_OPERATOR")
-RANK_STATED = _Unbuilt("protocore.runtime.context.ledger.RANK_STATED")
-RANK_CALL = _Unbuilt("protocore.runtime.context.ledger.RANK_CALL")
+from protocore._rs.runtime.context.ledger import RANK_OPERATOR as RANK_OPERATOR
+from protocore._rs.runtime.context.ledger import RANK_STATED as RANK_STATED
+from protocore._rs.runtime.context.ledger import RANK_CALL as RANK_CALL
 _SHAPES = _Unbuilt("protocore.runtime.context.ledger._SHAPES")
 _FILE_SUFFIXES = _Unbuilt("protocore.runtime.context.ledger._FILE_SUFFIXES")
 _PATH_KEYS = _Unbuilt("protocore.runtime.context.ledger._PATH_KEYS")
 _ROLE_ACTIONS = _Unbuilt("protocore.runtime.context.ledger._ROLE_ACTIONS")
 _clip = _Unbuilt("protocore.runtime.context.ledger._clip")
 _is_noise = _Unbuilt("protocore.runtime.context.ledger._is_noise")
-extract_identifiers = _Unbuilt("protocore.runtime.context.ledger.extract_identifiers")
+from protocore._rs.runtime.context.ledger import extract_identifiers as extract_identifiers
 _SIGNATURE_RE = _Unbuilt("protocore.runtime.context.ledger._SIGNATURE_RE")
-distinct_lines = _Unbuilt("protocore.runtime.context.ledger.distinct_lines")
+from protocore._rs.runtime.context.ledger import distinct_lines as distinct_lines
 _context = _Unbuilt("protocore.runtime.context.ledger._context")
 _tool_action = _Unbuilt("protocore.runtime.context.ledger._tool_action")
 _arguments = _Unbuilt("protocore.runtime.context.ledger._arguments")
 _path_argument = _Unbuilt("protocore.runtime.context.ledger._path_argument")
 _first_line = _Unbuilt("protocore.runtime.context.ledger._first_line")
-OperatorQuote = _Unbuilt("protocore.runtime.context.ledger.OperatorQuote")
-operator_words = _Unbuilt("protocore.runtime.context.ledger.operator_words")
+from protocore._rs.runtime.context.ledger import OperatorQuote as OperatorQuote
+from protocore._rs.runtime.context.ledger import operator_words as operator_words
 _cut_to_tokens = _Unbuilt("protocore.runtime.context.ledger._cut_to_tokens")
-Ledger = _Unbuilt("protocore.runtime.context.ledger.Ledger")
+from protocore._rs.runtime.context.ledger import Ledger as Ledger
 _quote_line = _Unbuilt("protocore.runtime.context.ledger._quote_line")
 _cut_marker = _Unbuilt("protocore.runtime.context.ledger._cut_marker")
 _identifier_lines = _Unbuilt("protocore.runtime.context.ledger._identifier_lines")
-is_ledger = _Unbuilt("protocore.runtime.context.ledger.is_ledger")
-ledger_from_history = _Unbuilt("protocore.runtime.context.ledger.ledger_from_history")
-ledger_message = _Unbuilt("protocore.runtime.context.ledger.ledger_message")
+from protocore._rs.runtime.context.ledger import is_ledger as is_ledger
+from protocore._rs.runtime.context.ledger import ledger_from_history as ledger_from_history
+from protocore._rs.runtime.context.ledger import ledger_message as ledger_message
 __all__ = [
     "LEDGER_METADATA_KEY",
     "RANK_CALL",

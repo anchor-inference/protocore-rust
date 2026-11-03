@@ -1,0 +1,1173 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The compaction tiers as coroutines of the host, and their state.
+//!
+//! `await run_tier2_summarisation(...)` is a native coroutine over the
+//! bridge's trampoline (`rt::host_awaitable`): the tier runs on the runtime,
+//! and every call it makes into the host's summariser, blob store, template
+//! provider or request recorder goes through the compat adapters, in the
+//! awaiting task. The arguments are read when the coroutine is first
+//! stepped; the history list, the state and the ledger are written back
+//! when the tier returns, the history in place (`history[:] = ...`) with the
+//! caller's own objects for the messages the tier left alone.
+//!
+//! The result classes are the pin's dataclasses (`dataclass_python` in the
+//! area's facade fragment); `CompactionState` is a native class whose
+//! fields hold the Python objects assigned to them, as the slotted
+//! dataclass does.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use arc_swap::ArcSwap;
+use futures::future::BoxFuture;
+use pyo3::exceptions::{PyAttributeError, PyRuntimeError, PyValueError};
+use pyo3::prelude::*;
+use pyo3::pyclass::CompareOp;
+use pyo3::types::{PyBool, PyDict, PyFrozenSet, PyList, PySet, PyTuple};
+use serde_json::Value;
+
+use protocore::contracts::llm::{LLMObservabilityContext, LLMRequest};
+use protocore::contracts::runtime_constants::LoopConstants;
+use protocore::contracts::tool_roles::ToolRoleMap;
+use protocore::contracts::types::Message;
+use protocore::exec::cancel::Detach;
+use protocore::ports::drive::DriveScope;
+use protocore::ports::llm::LlmProvider;
+use protocore::ports::stores::BlobStore;
+use protocore::ports::{CallCx, PortError, PortFuture, Ports};
+use protocore::runtime::context::compaction::{
+    self as cp, CompactionError, CompactionModel, CompactionState, CompactionStore, DeadlineFor,
+    FloorOptions, FoldOptions, RequestRecorder, Tier1Options, Tier2Options,
+};
+use protocore::runtime::context::ledger::Ledger;
+
+use super::ledger::PyLedger;
+use super::models::{History, py_model};
+use crate::bind::leaves::{add_function, facade_attr};
+use crate::compat::detect;
+use crate::compat::host::drive_of;
+use crate::rt::drive::{Drive, DriveResult, EventToPy, IntoPy, TurnBody, TurnFailure};
+use crate::rt::host_awaitable::host_awaitable;
+use crate::rt::host_error::port_error_from_py;
+use crate::rt::py_clock::PyLoopTimer;
+use crate::surface::namespace;
+use crate::types::pydantic::{json_to_py, py_to_value};
+use crate::types::runtime_constants::snapshot_of;
+use crate::types::tool_roles::PyToolRoleMap;
+
+const COMPACTION: &str = "protocore.runtime.context.compaction";
+
+const STATE_FIELDS: &[&str] = &[
+    "retry_count",
+    "reactive_retry_count",
+    "summarised_turn_ids",
+    "blob_refs_created",
+    "failed_anchor_keys",
+];
+
+// ---- CompactionState ---------------------------------------------------------
+
+/// Per-engine compaction state: counts retries, tracks summarised ids.
+#[pyclass(
+    name = "CompactionState",
+    module = "protocore.runtime.context.compaction"
+)]
+pub(crate) struct PyCompactionState {
+    values: [Py<PyAny>; 5],
+}
+
+impl PyCompactionState {
+    fn index(name: &str) -> Option<usize> {
+        STATE_FIELDS.iter().position(|f| *f == name)
+    }
+
+    /// The crate's state read off the Python objects the fields hold.
+    fn to_core(&self, py: Python<'_>) -> PyResult<CompactionState> {
+        let mut state = CompactionState {
+            retry_count: self.values[0].bind(py).extract()?,
+            reactive_retry_count: self.values[1].bind(py).extract()?,
+            ..CompactionState::default()
+        };
+        for id in self.values[2].bind(py).try_iter()? {
+            state.summarised_turn_ids.insert(id?.extract()?);
+        }
+        for r in self.values[3].bind(py).try_iter()? {
+            state.blob_refs_created.push(r?.extract()?);
+        }
+        let failed = self.values[4].bind(py).cast::<PyDict>()?.clone();
+        for (k, v) in failed.iter() {
+            state.failed_anchor_keys.insert(k.extract()?, v.extract()?);
+        }
+        Ok(state)
+    }
+}
+
+#[pymethods]
+impl PyCompactionState {
+    #[new]
+    #[pyo3(signature = (retry_count=None, reactive_retry_count=None, summarised_turn_ids=None, blob_refs_created=None, failed_anchor_keys=None))]
+    fn new(
+        py: Python<'_>,
+        retry_count: Option<Py<PyAny>>,
+        reactive_retry_count: Option<Py<PyAny>>,
+        summarised_turn_ids: Option<Py<PyAny>>,
+        blob_refs_created: Option<Py<PyAny>>,
+        failed_anchor_keys: Option<Py<PyAny>>,
+    ) -> PyResult<Self> {
+        let zero = || -> PyResult<Py<PyAny>> { Ok(0i64.into_pyobject(py)?.into_any().unbind()) };
+        Ok(Self {
+            values: [
+                match retry_count {
+                    Some(v) => v,
+                    None => zero()?,
+                },
+                match reactive_retry_count {
+                    Some(v) => v,
+                    None => zero()?,
+                },
+                summarised_turn_ids.unwrap_or(PySet::empty(py)?.into_any().unbind()),
+                blob_refs_created.unwrap_or(PyList::empty(py).into_any().unbind()),
+                failed_anchor_keys.unwrap_or(PyDict::new(py).into_any().unbind()),
+            ],
+        })
+    }
+
+    #[classattr]
+    fn __match_args__(py: Python<'_>) -> PyResult<Py<PyTuple>> {
+        Ok(PyTuple::new(py, STATE_FIELDS)?.unbind())
+    }
+
+    fn __getattr__(&self, py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
+        match Self::index(name) {
+            Some(i) => Ok(self.values[i].clone_ref(py)),
+            None => Err(PyAttributeError::new_err(format!(
+                "'CompactionState' object has no attribute '{name}'"
+            ))),
+        }
+    }
+
+    fn __setattr__(&mut self, name: &str, value: Py<PyAny>) -> PyResult<()> {
+        match Self::index(name) {
+            Some(i) => {
+                self.values[i] = value;
+                Ok(())
+            }
+            None => Err(PyAttributeError::new_err(format!(
+                "'CompactionState' object has no attribute '{name}'"
+            ))),
+        }
+    }
+
+    /// Clear both retry budgets.
+    fn reset_retries(&mut self, py: Python<'_>) -> PyResult<()> {
+        self.values[0] = 0i64.into_pyobject(py)?.into_any().unbind();
+        self.values[1] = 0i64.into_pyobject(py)?.into_any().unbind();
+        Ok(())
+    }
+
+    fn __richcmp__(
+        slf: &Bound<'_, Self>,
+        other: &Bound<'_, PyAny>,
+        op: CompareOp,
+    ) -> PyResult<Py<PyAny>> {
+        let py = slf.py();
+        if !matches!(op, CompareOp::Eq | CompareOp::Ne) || !other.get_type().is(slf.get_type()) {
+            return Ok(py.NotImplemented());
+        }
+        let Ok(other) = other.cast::<Self>() else {
+            return Ok(py.NotImplemented());
+        };
+        let mine = PyTuple::new(py, slf.borrow().values.iter().map(|v| v.bind(py)))?;
+        let theirs = PyTuple::new(py, other.borrow().values.iter().map(|v| v.bind(py)))?;
+        let equal = mine.eq(theirs)?;
+        let answer = if matches!(op, CompareOp::Eq) {
+            equal
+        } else {
+            !equal
+        };
+        Ok(PyBool::new(py, answer).to_owned().into_any().unbind())
+    }
+
+    #[classattr]
+    #[allow(non_upper_case_globals)]
+    const __hash__: Option<Py<PyAny>> = None;
+
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        let parts = STATE_FIELDS
+            .iter()
+            .zip(&self.values)
+            .map(|(name, value)| Ok(format!("{name}={}", value.bind(py).repr()?)))
+            .collect::<PyResult<Vec<_>>>()?;
+        Ok(format!("CompactionState({})", parts.join(", ")))
+    }
+}
+
+// ---- results -----------------------------------------------------------------
+
+fn counts<'py>(
+    py: Python<'py>,
+    map: &indexmap::IndexMap<String, i64>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    for (k, v) in map {
+        out.set_item(k, v)?;
+    }
+    Ok(out)
+}
+
+fn result_class<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
+    facade_attr(py, COMPACTION, name)
+}
+
+enum Outcome {
+    Tier1(cp::Tier1Result),
+    Tier2(cp::Tier2Result),
+    Tier3(cp::Tier3Result),
+    Floor(cp::FloorResult),
+}
+
+impl Outcome {
+    fn to_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let kwargs = PyDict::new(py);
+        let class = match self {
+            Outcome::Tier1(r) => {
+                kwargs.set_item("tokens_freed", r.tokens_freed)?;
+                kwargs.set_item("blob_refs_created", PyTuple::new(py, &r.blob_refs_created)?)?;
+                kwargs.set_item("messages_modified", r.messages_modified)?;
+                kwargs.set_item("masked_by_age", r.masked_by_age)?;
+                "Tier1Result"
+            }
+            Outcome::Tier2(r) => {
+                kwargs.set_item("turns_summarised", r.turns_summarised)?;
+                kwargs.set_item("tokens_freed", r.tokens_freed)?;
+                kwargs.set_item("units_attempted", r.units_attempted)?;
+                kwargs.set_item("failures", counts(py, &r.failures)?)?;
+                kwargs.set_item("recovered", counts(py, &r.recovered)?)?;
+                "Tier2Result"
+            }
+            Outcome::Tier3(r) => {
+                kwargs.set_item("spans_folded", r.spans_folded)?;
+                kwargs.set_item("messages_folded", r.messages_folded)?;
+                kwargs.set_item("tokens_freed", r.tokens_freed)?;
+                kwargs.set_item("spans_attempted", r.spans_attempted)?;
+                kwargs.set_item("failures", counts(py, &r.failures)?)?;
+                "Tier3Result"
+            }
+            Outcome::Floor(r) => {
+                kwargs.set_item("messages_dropped", r.messages_dropped)?;
+                kwargs.set_item("tokens_freed", r.tokens_freed)?;
+                kwargs.set_item("reached", r.reached)?;
+                "FloorResult"
+            }
+        };
+        Ok(result_class(py, class)?.call((), Some(&kwargs))?.unbind())
+    }
+}
+
+/// How a tier's state goes back into the Python object.
+enum StateWrite {
+    None,
+    /// Tier 2: new `summarised_turn_ids` and `failed_anchor_keys` objects.
+    Replace(CompactionState),
+    /// The fold: ids added to the set the state holds.
+    AddIds(Vec<String>),
+}
+
+/// Everything a tier hands back, made Python objects on the loop's thread.
+struct Done {
+    history: Py<PyAny>,
+    originals: Vec<(Arc<Message>, Py<PyAny>)>,
+    view: Vec<Arc<Message>>,
+    state: Option<Py<PyCompactionState>>,
+    write: StateWrite,
+    ledger: Option<(Py<PyLedger>, Ledger)>,
+    outcome: Outcome,
+}
+
+impl IntoPy for Done {
+    fn into_py(self: Box<Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let at: HashMap<*const Message, &Py<PyAny>> = self
+            .originals
+            .iter()
+            .map(|(m, o)| (Arc::as_ptr(m), o))
+            .collect();
+        let items = self
+            .view
+            .iter()
+            .map(|m| match at.get(&Arc::as_ptr(m)) {
+                Some(obj) => Ok((*obj).clone_ref(py)),
+                None => py_model(py, "protocore.contracts.types", "Message", m.as_ref()),
+            })
+            .collect::<PyResult<Vec<_>>>()?;
+        let changed = self.view.len() != self.originals.len()
+            || self
+                .view
+                .iter()
+                .zip(&self.originals)
+                .any(|(a, (b, _))| !Arc::ptr_eq(a, b));
+        if changed {
+            let slice = pyo3::types::PySlice::full(py);
+            self.history
+                .bind(py)
+                .set_item(slice, PyList::new(py, items)?)?;
+        }
+        if let Some(state) = &self.state {
+            let mut state = state.bind(py).borrow_mut();
+            match self.write {
+                StateWrite::None => {}
+                StateWrite::Replace(core) => {
+                    let ids = PySet::new(py, &core.summarised_turn_ids)?;
+                    state.values[2] = ids.into_any().unbind();
+                    state.values[4] = counts(py, &core.failed_anchor_keys)?.into_any().unbind();
+                }
+                StateWrite::AddIds(ids) => {
+                    let held = state.values[2].bind(py);
+                    for id in ids {
+                        held.call_method1("add", (id,))?;
+                    }
+                }
+            }
+        }
+        if let Some((obj, ledger)) = self.ledger {
+            obj.bind(py).borrow_mut().inner = ledger;
+        }
+        self.outcome.to_py(py)
+    }
+}
+
+fn no_events(
+    _py: Python<'_>,
+    _event: protocore::ports::contract::TurnEvent,
+) -> PyResult<Py<PyAny>> {
+    Err(PyRuntimeError::new_err("a compaction tier emits no events"))
+}
+
+/// Where the calls of a batch go when one of them raised: on the runtime,
+/// to their end.
+struct OnRuntime;
+
+impl Detach for OnRuntime {
+    fn detach(&self, work: BoxFuture<'static, ()>) {
+        let _ = crate::rt::runtime::spawn(work);
+    }
+}
+
+fn tier_error(error: CompactionError) -> TurnFailure {
+    match error {
+        CompactionError::Port(e) => TurnFailure::Port(e),
+        CompactionError::Value(message) => {
+            TurnFailure::Raise(Box::new(move |_py| PyValueError::new_err(message)))
+        }
+        CompactionError::Pattern { message, .. } => {
+            TurnFailure::Raise(Box::new(move |py| {
+                match py
+                    .import("re")
+                    .and_then(|re| re.getattr("error"))
+                    .and_then(|e| e.call1((message.clone(),)))
+                {
+                    Ok(error) => PyErr::from_value(error),
+                    Err(error) => error,
+                }
+            }))
+        }
+        CompactionError::Exhausted(message) => TurnFailure::Raise(Box::new(move |py| {
+            match facade_attr(py, COMPACTION, "CompactionExhaustedError")
+                .and_then(|c| c.call1((message.clone(),)))
+            {
+                Ok(error) => PyErr::from_value(error),
+                Err(error) => error,
+            }
+        })),
+    }
+}
+
+/// A placeholder for the ports a tier never calls.
+fn unused_ports(py: Python<'_>, llm: Arc<dyn LlmProvider>, blobs: Arc<dyn BlobStore>) -> Ports {
+    let none = py.None().into_bound(py);
+    Ports::new(
+        llm,
+        detect::tool_registry(&none),
+        detect::event_stream(&none),
+        detect::hook_manager(&none),
+        detect::skill_store(&none),
+        blobs,
+    )
+}
+
+fn cx_of(drive: &Drive, ports: Ports, tenant: &str) -> CallCx {
+    let scope: Arc<dyn DriveScope> = drive.clone();
+    CallCx::new(
+        scope,
+        Arc::new(ArcSwap::from_pointee(ports)),
+        drive.id(),
+        "",
+        tenant,
+    )
+}
+
+/// The host's `record_request` as the crate's recorder.
+fn recorder(callable: Arc<Py<PyAny>>) -> RequestRecorder {
+    Arc::new(
+        move |cx: &CallCx, request: LLMRequest| -> PortFuture<'static, ()> {
+            let Some(drive) = drive_of(cx) else {
+                return protocore::ports::ready(Err(PortError::exception(
+                    [
+                        "builtins.RuntimeError",
+                        "builtins.Exception",
+                        "builtins.BaseException",
+                    ],
+                    "record_request is awaited only in a drive of the binding",
+                )));
+            };
+            let callable = callable.clone();
+            Box::pin(drive.inline(
+                move |py| {
+                    let request = py_model(py, "protocore.contracts.llm", "LLMRequest", &request)?;
+                    Ok(callable.bind(py).call1((request,))?.unbind())
+                },
+                |_py, _value| Ok(()),
+            ))
+        },
+    )
+}
+
+/// `compaction_llm.deadline_for(seconds)`, a sync call into the host.
+fn deadline_for(method: Arc<Py<PyAny>>, drive: Drive) -> DeadlineFor {
+    Arc::new(move |seconds: f64| {
+        let method = method.clone();
+        drive.inline_blocking(
+            move |py| Ok(method.bind(py).call1((seconds,))?.unbind()),
+            |py, value| {
+                py.import("builtins")
+                    .and_then(|b| b.getattr("float"))
+                    .and_then(|float| float.call1((value,)))
+                    .and_then(|v| v.extract::<f64>())
+                    .map_err(|e| port_error_from_py(py, e))
+            },
+        )
+    })
+}
+
+// ---- the coroutine body ------------------------------------------------------
+
+/// The keyword arguments of a tier, as the host passed them.
+struct Args {
+    history: Py<PyAny>,
+    rc: Py<PyAny>,
+    llm: Option<Py<PyAny>>,
+    state: Option<Py<PyCompactionState>>,
+    blob_store: Option<Py<PyAny>>,
+    tenant_id: String,
+    ledger: Option<Py<PyLedger>>,
+    roles: ToolRoleMap,
+    model_name: String,
+    observability: Option<Py<PyAny>>,
+    record_request: Option<Py<PyAny>>,
+    prompts: Option<Py<PyAny>>,
+    keep_recent_turns: Option<i64>,
+    protect_tail_from_index: Option<i64>,
+    free_target_tokens: Option<i64>,
+    compact_seeded_history: bool,
+    retry_failed_units: bool,
+    truncation_threshold_tokens: i64,
+    mask_by_age: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Tier {
+    One,
+    Two,
+    Fold,
+    Floor,
+}
+
+/// What `admit` read, for the runtime.
+struct Read {
+    originals: Vec<(Arc<Message>, Py<PyAny>)>,
+    rc: Arc<LoopConstants>,
+    state: CompactionState,
+    ledger: Option<Ledger>,
+    llm: Arc<dyn LlmProvider>,
+    deadline: Option<Arc<Py<PyAny>>>,
+    recorder: Option<Arc<Py<PyAny>>>,
+    ports: Ports,
+    blobs: Option<Arc<dyn BlobStore>>,
+    observability: Option<LLMObservabilityContext>,
+    prompts: Option<Arc<dyn protocore::ports::prompts::PromptTemplateProvider>>,
+}
+
+struct TierCall {
+    tier: Tier,
+    args: Args,
+    read: Option<Read>,
+}
+
+impl TurnBody for TierCall {
+    fn admit(&mut self, py: Python<'_>) -> PyResult<()> {
+        let a = &self.args;
+        let history = History::read(a.history.bind(py))?;
+        let originals = history
+            .messages
+            .iter()
+            .cloned()
+            .zip(history.objects.iter().map(|o| o.clone().unbind()))
+            .collect();
+        let state = match &a.state {
+            Some(s) => s.bind(py).borrow().to_core(py)?,
+            None => CompactionState::default(),
+        };
+        let observability = match &a.observability {
+            Some(o) if !o.bind(py).is_none() => Some(
+                serde_json::from_value(py_dump(o.bind(py))?)
+                    .map_err(|e| PyValueError::new_err(e.to_string()))?,
+            ),
+            _ => None,
+        };
+        let none = py.None().into_bound(py);
+        let llm_obj = a.llm.as_ref().map(|o| o.bind(py).clone());
+        let llm = detect::llm_provider(llm_obj.as_ref().unwrap_or(&none));
+        let deadline = match &llm_obj {
+            Some(obj) => match obj.getattr("deadline_for") {
+                Ok(method) if method.is_callable() => Some(Arc::new(method.unbind())),
+                _ => None,
+            },
+            None => None,
+        };
+        let blobs = a
+            .blob_store
+            .as_ref()
+            .filter(|b| !b.bind(py).is_none())
+            .map(|b| detect::blob_store(b.bind(py)));
+        self.read = Some(Read {
+            originals,
+            rc: snapshot_of(a.rc.bind(py))?,
+            state,
+            ledger: a.ledger.as_ref().map(|l| l.bind(py).borrow().inner.clone()),
+            llm: llm.clone(),
+            deadline,
+            recorder: a
+                .record_request
+                .as_ref()
+                .filter(|r| !r.bind(py).is_none())
+                .map(|r| Arc::new(r.clone_ref(py))),
+            ports: unused_ports(
+                py,
+                llm,
+                blobs
+                    .clone()
+                    .unwrap_or_else(|| detect::blob_store(&py.None().into_bound(py))),
+            ),
+            blobs,
+            observability,
+            prompts: a
+                .prompts
+                .as_ref()
+                .filter(|p| !p.bind(py).is_none())
+                .map(|p| detect::prompt_provider(p.bind(py)).0),
+        });
+        Ok(())
+    }
+
+    fn events(&self) -> EventToPy {
+        no_events
+    }
+
+    fn is_turn(&self) -> bool {
+        false
+    }
+
+    fn run(self: Box<Self>, drive: Drive) -> BoxFuture<'static, DriveResult> {
+        let TierCall { tier, args, read } = *self;
+        // Everything of the host was read in `admit`, on the loop's thread.
+        let read = read.expect("admitted");
+        Box::pin(async move {
+            let ports = read.ports.clone();
+            let cx = cx_of(&drive, ports, &args.tenant_id);
+            let store = CompactionStore {
+                blob_store: read.blobs.clone(),
+                tenant_id: args.tenant_id.clone(),
+            };
+            let model = CompactionModel {
+                llm: read.llm.clone(),
+                deadline_for: read
+                    .deadline
+                    .clone()
+                    .map(|m| deadline_for(m, drive.clone())),
+                model_name: args.model_name.clone(),
+                observability: read.observability.clone(),
+                record_request: read.recorder.clone().map(recorder),
+                prompts: read.prompts.clone(),
+                timer: Arc::new(PyLoopTimer::new(drive.clone())),
+                detach: Arc::new(OnRuntime),
+            };
+            let mut history: Vec<Arc<Message>> =
+                read.originals.iter().map(|(m, _)| m.clone()).collect();
+            let mut state = read.state.clone();
+            let mut ledger = read.ledger.clone();
+            let rc = read.rc.clone();
+            let (outcome, write) = match tier {
+                Tier::One => {
+                    let blobs = read.blobs.clone().expect("tier 1 takes a blob store");
+                    let r = cp::run_tier1_truncation(
+                        &cx,
+                        &mut history,
+                        blobs.as_ref(),
+                        &args.tenant_id,
+                        &rc,
+                        args.truncation_threshold_tokens,
+                        &Tier1Options {
+                            keep_recent_turns: args.keep_recent_turns,
+                            protect_tail_from_index: args.protect_tail_from_index,
+                            mask_by_age: args.mask_by_age,
+                            free_target_tokens: args.free_target_tokens,
+                        },
+                        ledger.as_mut(),
+                    )
+                    .await
+                    .map_err(tier_error)?;
+                    (Outcome::Tier1(r), StateWrite::None)
+                }
+                Tier::Two => {
+                    let r = cp::run_tier2_summarisation(
+                        &cx,
+                        &mut history,
+                        &model,
+                        &mut state,
+                        &rc,
+                        &Tier2Options {
+                            keep_recent_turns: args.keep_recent_turns,
+                            protect_tail_from_index: args.protect_tail_from_index,
+                            free_target_tokens: args.free_target_tokens,
+                            compact_seeded_history: args.compact_seeded_history,
+                            retry_failed_units: args.retry_failed_units,
+                        },
+                        &store,
+                        ledger.as_mut(),
+                        &args.roles,
+                    )
+                    .await
+                    .map_err(tier_error)?;
+                    (Outcome::Tier2(r), StateWrite::Replace(state.clone()))
+                }
+                Tier::Fold => {
+                    let before = state.summarised_turn_ids.clone();
+                    let r = cp::run_tier3_fold(
+                        &cx,
+                        &mut history,
+                        &model,
+                        &mut state,
+                        &rc,
+                        &FoldOptions {
+                            keep_recent_turns: args.keep_recent_turns,
+                            protect_tail_from_index: args.protect_tail_from_index,
+                            compact_seeded_history: args.compact_seeded_history,
+                        },
+                        &store,
+                        ledger.as_mut(),
+                        &args.roles,
+                    )
+                    .await
+                    .map_err(tier_error)?;
+                    let added = state
+                        .summarised_turn_ids
+                        .iter()
+                        .filter(|id| !before.contains(*id))
+                        .cloned()
+                        .collect();
+                    (Outcome::Tier3(r), StateWrite::AddIds(added))
+                }
+                Tier::Floor => {
+                    let r = cp::run_floor(
+                        &cx,
+                        &mut history,
+                        &rc,
+                        args.free_target_tokens.unwrap_or(0),
+                        &FloorOptions {
+                            keep_recent_turns: args.keep_recent_turns,
+                            protect_tail_from_index: args.protect_tail_from_index,
+                            compact_seeded_history: args.compact_seeded_history,
+                        },
+                        ledger.as_mut(),
+                        &args.roles,
+                        &store,
+                    )
+                    .await
+                    .map_err(tier_error)?;
+                    (Outcome::Floor(r), StateWrite::None)
+                }
+            };
+            Ok(Some(Box::new(Done {
+                history: args.history,
+                originals: read.originals,
+                view: history,
+                state: args.state,
+                write,
+                ledger: args.ledger.zip(ledger),
+                outcome,
+            }) as Box<dyn IntoPy>))
+        })
+    }
+}
+
+fn py_dump(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
+    let kwargs = PyDict::new(obj.py());
+    kwargs.set_item("mode", "json")?;
+    py_to_value(&obj.call_method("model_dump", (), Some(&kwargs))?)
+}
+
+fn awaitable(py: Python<'_>, tier: Tier, args: Args) -> PyResult<Py<PyAny>> {
+    Ok(host_awaitable(
+        py,
+        Box::new(TierCall {
+            tier,
+            args,
+            read: None,
+        }),
+    )?
+    .into_any())
+}
+
+fn roles(roles: Option<PyRef<'_, PyToolRoleMap>>) -> ToolRoleMap {
+    roles.map(|r| r.inner.clone()).unwrap_or_default()
+}
+
+fn defaults(history: Py<PyAny>, rc: Py<PyAny>) -> Args {
+    Args {
+        history,
+        rc,
+        llm: None,
+        state: None,
+        blob_store: None,
+        tenant_id: String::new(),
+        ledger: None,
+        roles: ToolRoleMap::default(),
+        model_name: String::new(),
+        observability: None,
+        record_request: None,
+        prompts: None,
+        keep_recent_turns: None,
+        protect_tail_from_index: None,
+        free_target_tokens: None,
+        compact_seeded_history: false,
+        retry_failed_units: false,
+        truncation_threshold_tokens: 0,
+        mask_by_age: false,
+    }
+}
+
+/// `await run_tier1_truncation(history, blob_store, tenant_id, rc, truncation_threshold_tokens, ...)`.
+#[pyfunction]
+#[pyo3(signature = (history, blob_store, tenant_id, rc, truncation_threshold_tokens, *, keep_recent_turns=None, protect_tail_from_index=None, mask_by_age=false, free_target_tokens=None, ledger=None))]
+#[allow(clippy::too_many_arguments)]
+fn run_tier1_truncation(
+    py: Python<'_>,
+    history: Py<PyAny>,
+    blob_store: Py<PyAny>,
+    tenant_id: String,
+    rc: Py<PyAny>,
+    truncation_threshold_tokens: i64,
+    keep_recent_turns: Option<i64>,
+    protect_tail_from_index: Option<i64>,
+    mask_by_age: bool,
+    free_target_tokens: Option<i64>,
+    ledger: Option<Py<PyLedger>>,
+) -> PyResult<Py<PyAny>> {
+    let mut args = defaults(history, rc);
+    args.blob_store = Some(blob_store);
+    args.tenant_id = tenant_id;
+    args.truncation_threshold_tokens = truncation_threshold_tokens;
+    args.keep_recent_turns = keep_recent_turns;
+    args.protect_tail_from_index = protect_tail_from_index;
+    args.mask_by_age = mask_by_age;
+    args.free_target_tokens = free_target_tokens;
+    args.ledger = ledger;
+    awaitable(py, Tier::One, args)
+}
+
+/// `await run_tier2_summarisation(history, compaction_llm, state, rc, *, model_name, ...)`.
+#[pyfunction]
+#[pyo3(signature = (history, compaction_llm, state, rc, *, model_name, observability=None, protect_tail_from_index=None, free_target_tokens=None, record_request=None, prompts=None, keep_recent_turns=None, compact_seeded_history=false, retry_failed_units=false, blob_store=None, tenant_id=String::new(), ledger=None, roles=None))]
+#[allow(clippy::too_many_arguments)]
+fn run_tier2_summarisation(
+    py: Python<'_>,
+    history: Py<PyAny>,
+    compaction_llm: Py<PyAny>,
+    state: Py<PyCompactionState>,
+    rc: Py<PyAny>,
+    model_name: String,
+    observability: Option<Py<PyAny>>,
+    protect_tail_from_index: Option<i64>,
+    free_target_tokens: Option<i64>,
+    record_request: Option<Py<PyAny>>,
+    prompts: Option<Py<PyAny>>,
+    keep_recent_turns: Option<i64>,
+    compact_seeded_history: bool,
+    retry_failed_units: bool,
+    blob_store: Option<Py<PyAny>>,
+    tenant_id: String,
+    ledger: Option<Py<PyLedger>>,
+    roles: Option<PyRef<'_, PyToolRoleMap>>,
+) -> PyResult<Py<PyAny>> {
+    let mut args = defaults(history, rc);
+    args.llm = Some(compaction_llm);
+    args.state = Some(state);
+    args.model_name = model_name;
+    args.observability = observability;
+    args.protect_tail_from_index = protect_tail_from_index;
+    args.free_target_tokens = free_target_tokens;
+    args.record_request = record_request;
+    args.prompts = prompts;
+    args.keep_recent_turns = keep_recent_turns;
+    args.compact_seeded_history = compact_seeded_history;
+    args.retry_failed_units = retry_failed_units;
+    args.blob_store = blob_store;
+    args.tenant_id = tenant_id;
+    args.ledger = ledger;
+    args.roles = self::roles(roles);
+    awaitable(py, Tier::Two, args)
+}
+
+/// `await run_tier3_fold(history, compaction_llm, state, rc, *, model_name, ...)`.
+#[pyfunction]
+#[pyo3(signature = (history, compaction_llm, state, rc, *, model_name, observability=None, protect_tail_from_index=None, record_request=None, prompts=None, keep_recent_turns=None, compact_seeded_history=false, blob_store=None, tenant_id=String::new(), ledger=None, roles=None))]
+#[allow(clippy::too_many_arguments)]
+fn run_tier3_fold(
+    py: Python<'_>,
+    history: Py<PyAny>,
+    compaction_llm: Py<PyAny>,
+    state: Py<PyCompactionState>,
+    rc: Py<PyAny>,
+    model_name: String,
+    observability: Option<Py<PyAny>>,
+    protect_tail_from_index: Option<i64>,
+    record_request: Option<Py<PyAny>>,
+    prompts: Option<Py<PyAny>>,
+    keep_recent_turns: Option<i64>,
+    compact_seeded_history: bool,
+    blob_store: Option<Py<PyAny>>,
+    tenant_id: String,
+    ledger: Option<Py<PyLedger>>,
+    roles: Option<PyRef<'_, PyToolRoleMap>>,
+) -> PyResult<Py<PyAny>> {
+    let mut args = defaults(history, rc);
+    args.llm = Some(compaction_llm);
+    args.state = Some(state);
+    args.model_name = model_name;
+    args.observability = observability;
+    args.protect_tail_from_index = protect_tail_from_index;
+    args.record_request = record_request;
+    args.prompts = prompts;
+    args.keep_recent_turns = keep_recent_turns;
+    args.compact_seeded_history = compact_seeded_history;
+    args.blob_store = blob_store;
+    args.tenant_id = tenant_id;
+    args.ledger = ledger;
+    args.roles = self::roles(roles);
+    awaitable(py, Tier::Fold, args)
+}
+
+/// `await run_floor(history, rc, *, free_target_tokens, ...)`.
+#[pyfunction]
+#[pyo3(signature = (history, rc, *, free_target_tokens, keep_recent_turns=None, protect_tail_from_index=None, compact_seeded_history=false, ledger=None, roles=None, blob_store=None, tenant_id=String::new()))]
+#[allow(clippy::too_many_arguments)]
+fn run_floor(
+    py: Python<'_>,
+    history: Py<PyAny>,
+    rc: Py<PyAny>,
+    free_target_tokens: i64,
+    keep_recent_turns: Option<i64>,
+    protect_tail_from_index: Option<i64>,
+    compact_seeded_history: bool,
+    ledger: Option<Py<PyLedger>>,
+    roles: Option<PyRef<'_, PyToolRoleMap>>,
+    blob_store: Option<Py<PyAny>>,
+    tenant_id: String,
+) -> PyResult<Py<PyAny>> {
+    let mut args = defaults(history, rc);
+    args.free_target_tokens = Some(free_target_tokens);
+    args.keep_recent_turns = keep_recent_turns;
+    args.protect_tail_from_index = protect_tail_from_index;
+    args.compact_seeded_history = compact_seeded_history;
+    args.ledger = ledger;
+    args.roles = self::roles(roles);
+    args.blob_store = blob_store;
+    args.tenant_id = tenant_id;
+    awaitable(py, Tier::Floor, args)
+}
+
+// ---- the sync tier helpers ---------------------------------------------------
+
+fn messages(history: &Bound<'_, PyAny>) -> PyResult<Vec<Arc<Message>>> {
+    Ok(History::read(history)?.messages)
+}
+
+/// `tier1_has_work(history, rc, truncation_threshold_tokens, *, ...)`.
+#[pyfunction]
+#[pyo3(signature = (history, rc, truncation_threshold_tokens, *, keep_recent_turns=None, protect_tail_from_index=None, mask_by_age=false))]
+fn tier1_has_work(
+    py: Python<'_>,
+    history: &Bound<'_, PyAny>,
+    rc: &Bound<'_, PyAny>,
+    truncation_threshold_tokens: i64,
+    keep_recent_turns: Option<i64>,
+    protect_tail_from_index: Option<i64>,
+    mask_by_age: bool,
+) -> PyResult<bool> {
+    let rc = snapshot_of(rc)?;
+    cp::tier1_has_work(
+        &messages(history)?,
+        &rc,
+        truncation_threshold_tokens,
+        keep_recent_turns,
+        protect_tail_from_index,
+        mask_by_age,
+    )
+    .map_err(|e| match tier_error(e) {
+        TurnFailure::Raise(make) => make(py),
+        TurnFailure::Port(e) => crate::rt::host_error::port_error_into_py(py, &e),
+        _ => PyRuntimeError::new_err("tier 1 failed"),
+    })
+}
+
+/// `tier2_has_work(history, state, rc, *, ...)`.
+#[pyfunction]
+#[pyo3(signature = (history, state, rc, *, keep_recent_turns=None, protect_tail_from_index=None, compact_seeded_history=false, retry_failed_units=false))]
+#[allow(clippy::too_many_arguments)]
+fn tier2_has_work(
+    py: Python<'_>,
+    history: &Bound<'_, PyAny>,
+    state: PyRef<'_, PyCompactionState>,
+    rc: &Bound<'_, PyAny>,
+    keep_recent_turns: Option<i64>,
+    protect_tail_from_index: Option<i64>,
+    compact_seeded_history: bool,
+    retry_failed_units: bool,
+) -> PyResult<bool> {
+    let rc = snapshot_of(rc)?;
+    Ok(cp::tier2_has_work(
+        &messages(history)?,
+        &state.to_core(py)?,
+        &rc,
+        &Tier2Options {
+            keep_recent_turns,
+            protect_tail_from_index,
+            free_target_tokens: None,
+            compact_seeded_history,
+            retry_failed_units,
+        },
+    ))
+}
+
+/// `tier3_has_work(history, rc, *, ...)`.
+#[pyfunction]
+#[pyo3(signature = (history, rc, *, protect_tail_from_index=None, keep_recent_turns=None, compact_seeded_history=false))]
+fn tier3_has_work(
+    history: &Bound<'_, PyAny>,
+    rc: &Bound<'_, PyAny>,
+    protect_tail_from_index: Option<i64>,
+    keep_recent_turns: Option<i64>,
+    compact_seeded_history: bool,
+) -> PyResult<bool> {
+    let rc = snapshot_of(rc)?;
+    Ok(cp::tier3_has_work(
+        &messages(history)?,
+        &rc,
+        &FoldOptions {
+            keep_recent_turns,
+            protect_tail_from_index,
+            compact_seeded_history,
+        },
+    ))
+}
+
+fn floor_options(
+    keep_recent_turns: Option<i64>,
+    protect_tail_from_index: Option<i64>,
+    compact_seeded_history: bool,
+) -> FloorOptions {
+    FloorOptions {
+        keep_recent_turns,
+        protect_tail_from_index,
+        compact_seeded_history,
+    }
+}
+
+/// `floor_has_work(history, rc, *, ...)`.
+#[pyfunction]
+#[pyo3(signature = (history, rc, *, keep_recent_turns=None, protect_tail_from_index=None, compact_seeded_history=false))]
+fn floor_has_work(
+    history: &Bound<'_, PyAny>,
+    rc: &Bound<'_, PyAny>,
+    keep_recent_turns: Option<i64>,
+    protect_tail_from_index: Option<i64>,
+    compact_seeded_history: bool,
+) -> PyResult<bool> {
+    let rc = snapshot_of(rc)?;
+    Ok(cp::floor_has_work(
+        &messages(history)?,
+        &rc,
+        &floor_options(
+            keep_recent_turns,
+            protect_tail_from_index,
+            compact_seeded_history,
+        ),
+    ))
+}
+
+/// `removable_indices(history, rc, *, ...)`.
+#[pyfunction]
+#[pyo3(signature = (history, rc, *, keep_recent_turns=None, protect_tail_from_index=None, compact_seeded_history=false))]
+fn removable_indices<'py>(
+    py: Python<'py>,
+    history: &Bound<'py, PyAny>,
+    rc: &Bound<'py, PyAny>,
+    keep_recent_turns: Option<i64>,
+    protect_tail_from_index: Option<i64>,
+    compact_seeded_history: bool,
+) -> PyResult<Bound<'py, PyFrozenSet>> {
+    let rc = snapshot_of(rc)?;
+    PyFrozenSet::new(
+        py,
+        cp::removable_indices(
+            &messages(history)?,
+            &rc,
+            &floor_options(
+                keep_recent_turns,
+                protect_tail_from_index,
+                compact_seeded_history,
+            ),
+        ),
+    )
+}
+
+/// `place_ledger(history, ledger, rc, *, protect_tail_from_index=None)`.
+#[pyfunction]
+#[pyo3(signature = (history, ledger, rc, *, protect_tail_from_index=None))]
+fn place_ledger(
+    py: Python<'_>,
+    history: &Bound<'_, PyAny>,
+    ledger: PyRef<'_, PyLedger>,
+    rc: &Bound<'_, PyAny>,
+    protect_tail_from_index: Option<i64>,
+) -> PyResult<i64> {
+    let rc = snapshot_of(rc)?;
+    let read = History::read(history)?;
+    let mut view = read.messages.clone();
+    let tokens = cp::place_ledger(&mut view, &ledger.inner, &rc, protect_tail_from_index);
+    let changed = view.len() != read.messages.len()
+        || view
+            .iter()
+            .zip(&read.messages)
+            .any(|(a, b)| !Arc::ptr_eq(a, b));
+    if changed {
+        let items = read.answer(py, &view)?;
+        history.set_item(pyo3::types::PySlice::full(py), PyList::new(py, items)?)?;
+    }
+    Ok(tokens)
+}
+
+/// `current_tool_batch_protect_index(history)`.
+#[pyfunction]
+fn current_tool_batch_protect_index(history: &Bound<'_, PyAny>) -> PyResult<Option<usize>> {
+    Ok(cp::current_tool_batch_protect_index(&messages(history)?))
+}
+
+/// `compaction_event_payload(attempt, *, reason)`: the attempt read by
+/// attribute, as the reference reads it.
+#[pyfunction]
+#[pyo3(signature = (attempt, *, reason))]
+fn compaction_event_payload(
+    py: Python<'_>,
+    attempt: &Bound<'_, PyAny>,
+    reason: &str,
+) -> PyResult<Py<PyAny>> {
+    let int = |name: &str| -> PyResult<i64> { attempt.getattr(name)?.extract() };
+    let part = |name: &str| -> PyResult<Option<Bound<'_, PyAny>>> {
+        let v = attempt.getattr(name)?;
+        Ok((!v.is_none()).then_some(v))
+    };
+    let dict_counts =
+        |obj: &Bound<'_, PyAny>, name: &str| -> PyResult<indexmap::IndexMap<String, i64>> {
+            let mut out = indexmap::IndexMap::new();
+            for (k, v) in obj.getattr(name)?.cast::<PyDict>()?.iter() {
+                out.insert(k.extract()?, v.extract()?);
+            }
+            Ok(out)
+        };
+    let mut core = cp::CompactionAttempt {
+        tokens_before: int("tokens_before")?,
+        tokens_after: int("tokens_after")?,
+        prompt_before: int("prompt_before")?,
+        prompt_after: int("prompt_after")?,
+        trigger_tokens: int("trigger_tokens")?,
+        configured_trigger_tokens: int("configured_trigger_tokens")?,
+        trigger_limited_by: attempt.getattr("trigger_limited_by")?.extract()?,
+        target_tokens: int("target_tokens")?,
+        fixed_tokens: int("fixed_tokens")?,
+        ledger_tokens: int("ledger_tokens")?,
+        outcome: attempt.getattr("outcome")?.extract()?,
+        ..cp::CompactionAttempt::default()
+    };
+    if let Some(t) = part("tier1")? {
+        core.tier1 = Some(cp::Tier1Result {
+            tokens_freed: t.getattr("tokens_freed")?.extract()?,
+            blob_refs_created: t.getattr("blob_refs_created")?.extract()?,
+            messages_modified: t.getattr("messages_modified")?.extract()?,
+            masked_by_age: t.getattr("masked_by_age")?.extract()?,
+        });
+    }
+    if let Some(t) = part("tier2")? {
+        core.tier2 = Some(cp::Tier2Result {
+            turns_summarised: t.getattr("turns_summarised")?.extract()?,
+            tokens_freed: t.getattr("tokens_freed")?.extract()?,
+            units_attempted: t.getattr("units_attempted")?.extract()?,
+            failures: dict_counts(&t, "failures")?,
+            recovered: dict_counts(&t, "recovered")?,
+        });
+    }
+    if let Some(t) = part("tier3")? {
+        core.tier3 = Some(cp::Tier3Result {
+            spans_folded: t.getattr("spans_folded")?.extract()?,
+            messages_folded: t.getattr("messages_folded")?.extract()?,
+            tokens_freed: t.getattr("tokens_freed")?.extract()?,
+            spans_attempted: t.getattr("spans_attempted")?.extract()?,
+            failures: dict_counts(&t, "failures")?,
+        });
+    }
+    if let Some(f) = part("floor")? {
+        core.floor = Some(cp::FloorResult {
+            messages_dropped: f.getattr("messages_dropped")?.extract()?,
+            tokens_freed: f.getattr("tokens_freed")?.extract()?,
+            reached: f.getattr("reached")?.extract()?,
+        });
+    }
+    json_to_py(
+        py,
+        &Value::Object(cp::compaction_event_payload(&core, reason)),
+    )
+}
+
+pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    let ns = namespace::module(m, COMPACTION)?;
+    ns.add_class::<PyCompactionState>()?;
+    for f in [
+        wrap_pyfunction!(run_tier1_truncation, &ns)?,
+        wrap_pyfunction!(run_tier2_summarisation, &ns)?,
+        wrap_pyfunction!(run_tier3_fold, &ns)?,
+        wrap_pyfunction!(run_floor, &ns)?,
+        wrap_pyfunction!(tier1_has_work, &ns)?,
+        wrap_pyfunction!(tier2_has_work, &ns)?,
+        wrap_pyfunction!(tier3_has_work, &ns)?,
+        wrap_pyfunction!(floor_has_work, &ns)?,
+        wrap_pyfunction!(removable_indices, &ns)?,
+        wrap_pyfunction!(place_ledger, &ns)?,
+        wrap_pyfunction!(current_tool_batch_protect_index, &ns)?,
+        wrap_pyfunction!(compaction_event_payload, &ns)?,
+    ] {
+        add_function(&ns, COMPACTION, f)?;
+    }
+    Ok(())
+}
