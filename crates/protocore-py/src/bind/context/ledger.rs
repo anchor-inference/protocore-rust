@@ -264,6 +264,11 @@ impl PyLedger {
         Ok(this)
     }
 
+    #[classattr]
+    fn __match_args__(py: Python<'_>) -> PyResult<Py<PyTuple>> {
+        Ok(PyTuple::new(py, LEDGER_FIELDS)?.unbind())
+    }
+
     #[getter]
     fn operator(&self, py: Python<'_>) -> PyResult<Py<PyList>> {
         let quotes = self
