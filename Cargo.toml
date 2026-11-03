@@ -52,7 +52,6 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 
 # The native provider.
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "http2", "stream", "json"] }
-eventsource-stream = "0.2.3"
 # The native provider reads bodies as bytes and dates of Retry-After headers.
 bytes = "1.12.1"
 httpdate = "1.0.3"
