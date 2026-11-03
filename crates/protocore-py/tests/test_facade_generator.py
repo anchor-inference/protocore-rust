@@ -1,0 +1,132 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+"""The facade generator's rules for dataclasses and the fragments that choose them.
+
+A dataclass of the pin is a stand-in until the extension builds it; an area
+may instead have the facade copy a field-only one verbatim by listing it under
+``dataclass_python`` in its fragment of ``export/facade/native.d/``. These
+tests run the generator's own functions against the pinned tree and a
+fragment directory of their own, so they change nothing in the repository.
+"""
+from __future__ import annotations
+
+import ast
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO_ROOT / "export" / "scripts"))
+
+import gen_facade  # noqa: E402
+from _owners import load as load_owners  # noqa: E402
+
+FIELD_ONLY = "protocore.contracts.background.AgentRef"
+WITH_METHODS = "protocore.contracts.background.TaskRecord"
+REQUIRED = "protocore.contracts.run_state.RunScopedState"
+
+
+@pytest.fixture(scope="module")
+def modules() -> dict[str, gen_facade.Module]:
+    if os.environ.get("PROTOCORE_PINNED_TREE"):
+        root = Path(os.environ["PROTOCORE_PINNED_TREE"])
+    else:
+        from _upstream import pinned_tree
+
+        root = pinned_tree()
+    return gen_facade.load_modules(root)
+
+
+def _area_of(qualname: str) -> str:
+    module = qualname.rpartition(".")[0][len("protocore."):].replace(".", "/")
+    return load_owners().owner_of(f"python/protocore/{module}.py")
+
+
+def _fragments(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **lists: list[str]) -> None:
+    """Point the generator at one fragment, of the area that owns the names' module."""
+    area = _area_of(next(iter(lists.values()))[0])
+    body = [f'area = "{area}"'] + [f"{key} = {value!r}".replace("'", '"') for key, value in lists.items()]
+    (tmp_path / f"{area}.toml").write_text("\n".join(body) + "\n", encoding="utf-8")
+    monkeypatch.setattr(gen_facade, "NATIVE_FRAGMENTS", tmp_path)
+
+
+def _render(modules: dict[str, gen_facade.Module], qualname: str, copied: dict[str, set[str]]) -> gen_facade.Rendered:
+    path = qualname.rpartition(".")[0][len("protocore."):].replace(".", "/")
+    classifier = gen_facade.Classifier(modules, set())
+    return gen_facade.render(modules[path], classifier, set(), "0000000", {}, copied)
+
+
+def test_a_dataclass_is_a_stand_in_by_default(modules: dict[str, gen_facade.Module]) -> None:
+    rendered = _render(modules, FIELD_ONLY, {})
+    assert 'AgentRef = _Unbuilt("protocore.contracts.background.AgentRef")' in rendered.text
+    assert "AgentRef" in rendered.stubs
+
+
+def test_a_listed_field_only_dataclass_is_copied_verbatim(
+    modules: dict[str, gen_facade.Module], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fragments(tmp_path, monkeypatch, dataclass_python=[FIELD_ONLY])
+    built, copied = gen_facade.load_fragments(modules)
+    assert built == {} and copied == {"contracts/background": {"AgentRef"}}
+    rendered = _render(modules, FIELD_ONLY, copied)
+    pin_class = modules["contracts/background"].classes["AgentRef"]
+    copies = [n for n in ast.parse(rendered.text).body if isinstance(n, ast.ClassDef) and n.name == "AgentRef"]
+    assert len(copies) == 1 and ast.dump(copies[0]) == ast.dump(pin_class)
+    assert "AgentRef" in rendered.verbatim and "AgentRef" not in rendered.stubs
+    assert rendered.kind == "hybrid"
+
+
+@pytest.mark.parametrize(
+    ("name", "why"),
+    [
+        (WITH_METHODS, "with functions"),
+        (REQUIRED, "native_required"),
+        ("protocore.contracts.background.NoSuchClass", "binds no"),
+        ("protocore.contracts.background.__all__", "no @dataclass"),
+    ],
+)
+def test_a_fragment_cannot_copy_what_is_not_a_field_only_dataclass(
+    modules: dict[str, gen_facade.Module], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, why: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _fragments(tmp_path, monkeypatch, dataclass_python=[name])
+    with pytest.raises(SystemExit):
+        gen_facade.load_fragments(modules)
+    assert why in capsys.readouterr().err
+
+
+def test_a_name_cannot_be_both_built_and_copied(
+    modules: dict[str, gen_facade.Module], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _fragments(tmp_path, monkeypatch, names=[FIELD_ONLY], dataclass_python=[FIELD_ONLY])
+    with pytest.raises(SystemExit):
+        gen_facade.load_fragments(modules)
+    assert "is in both" in capsys.readouterr().err
+
+
+def test_a_fragment_of_another_area_is_refused_and_names_owners_d(
+    modules: dict[str, gen_facade.Module], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    owner = _area_of(FIELD_ONLY)
+    other = "facade" if owner != "facade" else "gate"
+    (tmp_path / f"{other}.toml").write_text(f'area = "{other}"\ndataclass_python = ["{FIELD_ONLY}"]\n', encoding="utf-8")
+    monkeypatch.setattr(gen_facade, "NATIVE_FRAGMENTS", tmp_path)
+    with pytest.raises(SystemExit):
+        gen_facade.load_fragments(modules)
+    err = capsys.readouterr().err
+    assert f"belongs to area {owner}" in err and "export/owners.d/" in err
+
+
+def test_the_installed_stub_types_the_stand_in() -> None:
+    import protocore
+
+    stub = Path(protocore.__file__).with_name("_rs.pyi")
+    assert stub.is_file(), "the wheel carries protocore/_rs.pyi"
+    tree = ast.parse(stub.read_text(encoding="utf-8"))
+    declared = {n.name for n in tree.body if isinstance(n, (ast.ClassDef, ast.FunctionDef))}
+    assert {"_Unbuilt", "UnbuiltError", "unbuilt_names", "unbuilt_hits", "__getattr__"} <= declared
