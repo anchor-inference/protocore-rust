@@ -1,0 +1,34 @@
+# Nodes of the pin's provider tests that cannot answer for the native provider
+# (export/gate/native_provider/run_pin_tests.py).
+#
+#   [[exceptions]]            # the test asks for something the native provider has no counterpart of
+#   tests  = ["tests/...::test_name"]
+#   reason = "what the test reads or does, and why that cannot hold natively"
+#
+#   [[blocked]]               # fails with UnbuiltError of a module another area has not built
+#   tests    = ["tests/...::test_name"]
+#   waits_on = "the area"
+#
+# An exception that passes now, a blocked node that passes or fails for another
+# reason, and a node that is gone fail the check; at most a tenth of the nodes
+# may be excepted. Blocked nodes keep the check RED (exit 3), they are not exceptions.
+
+[[exceptions]]
+tests = ["tests/unit/providers/test_openai_provider.py::test_a_request_that_got_no_answer_carries_a_verdict[exc3-LLMProviderError-unknown]"]
+reason = "The handler raises httpx.DecodingError, an error of httpx's own decoder after the bytes arrived. The native client has no decoder to fail and a socket cannot carry the exception: the nearest thing a fake server can do is cut the connection, which is a connection failure, not the unknown one the test asserts. The same classification is covered by the Rust unit tests of failures.rs."
+
+[[exceptions]]
+tests = ["tests/unit/providers/test_openai_provider.py::test_an_owned_client_is_closed_and_a_borrowed_one_is_not"]
+reason = "Asserts on provider._client.is_closed, the httpx.AsyncClient the Python adapter owns. The native provider has no httpx client; its connections are closed when a stream is closed or dropped, which tests/test_native_provider_openai.py and the Rust test a_stream_dropped_without_aclose_closes_its_connection check."
+
+[[blocked]]
+tests = ["tests/unit/providers/test_openai_tokenize.py::test_the_core_uses_the_count_and_falls_back_to_its_estimate"]
+waits_on = "rc"
+
+[[blocked]]
+tests = [
+    "tests/scenarios/test_openai_compat_run.py::test_a_tool_round_trip_through_the_adapter",
+    "tests/scenarios/test_openai_compat_run.py::test_a_dead_endpoint_moves_the_run_to_the_next_rung",
+    "tests/scenarios/test_openai_compat_run.py::test_a_fallback_too_small_for_the_prompt_is_passed_over",
+]
+waits_on = "engine-surface"

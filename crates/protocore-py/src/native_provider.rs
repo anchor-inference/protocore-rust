@@ -447,10 +447,24 @@ fn stop() -> Failed {
     })))
 }
 
+/// The class a native provider is an instance of, and the one whose methods
+/// a subclass is compared with: the facade's `NativeOpenAICompatibleProvider`
+/// (its `complete_text`, ... are coroutine functions, as the contract declares
+/// them, and call the extension's), once the module is imported; an object of
+/// the extension's own class before that.
+fn provider_class(py: Python<'_>) -> Bound<'_, pyo3::types::PyType> {
+    py.import("sys")
+        .and_then(|sys| sys.getattr("modules"))
+        .and_then(|modules| modules.get_item("protocore.native.openai"))
+        .and_then(|module| module.getattr("NativeOpenAICompatibleProvider"))
+        .and_then(|class| Ok(class.cast_into::<pyo3::types::PyType>()?))
+        .unwrap_or_else(|_| py.get_type::<PyOpenAiCompat>())
+}
+
 /// The provider as an `ILLMProvider` implementation of the extension.
 static NATIVE_CLASS: NativeClass = NativeClass {
     protocol: "protocore.contracts.llm.ILLMProvider",
-    class: |py| py.get_type::<PyOpenAiCompat>(),
+    class: provider_class,
     methods: LLM_METHODS,
     native: |obj| {
         let this = obj.cast::<PyOpenAiCompat>().ok()?;

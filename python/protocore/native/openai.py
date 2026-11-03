@@ -40,6 +40,7 @@ from enum import Enum
 from typing import Any
 
 from protocore._rs import native as _ext
+from protocore.contracts.llm import LLMRequest, LLMResponse
 
 __all__ = ["HttpOptions", "NativeOpenAICompatibleProvider"]
 
@@ -134,6 +135,15 @@ class NativeOpenAICompatibleProvider(_ext._OpenAICompat):
         http: HttpOptions | None = None,
     ) -> None:
         self.endpoint = endpoint
+
+    async def complete_text(self, request: LLMRequest) -> LLMResponse:
+        return await super().complete_text(request)
+
+    async def complete_structured(self, request: LLMRequest, response_schema: dict[str, Any]) -> LLMResponse:
+        return await super().complete_structured(request, response_schema)
+
+    async def count_request_tokens(self, request: LLMRequest) -> int | None:
+        return await super().count_request_tokens(request)
 
     async def aclose(self) -> None:
         return None
