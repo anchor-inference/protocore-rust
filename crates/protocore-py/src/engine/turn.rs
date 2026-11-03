@@ -113,6 +113,7 @@ impl TurnBody for EngineTurn {
 
     fn run(self: Box<Self>, drive: Drive) -> BoxFuture<'static, DriveResult> {
         let this = *self;
+        crate::rt::counters::note_native_turn();
         Box::pin(async move {
             let Some(admitted) = this.admitted else {
                 return Err(TurnFailure::Raise(Box::new(|_py| {

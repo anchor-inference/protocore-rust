@@ -430,10 +430,12 @@ impl QueryEngineCore {
         self.engine.with_state_host(|s| s.turn_count = value);
     }
 
+    #[getter]
     fn is_terminal(&self) -> bool {
         self.engine.is_terminal()
     }
 
+    #[getter]
     fn has_final_answer(&self) -> bool {
         self.engine.has_final_answer()
     }
