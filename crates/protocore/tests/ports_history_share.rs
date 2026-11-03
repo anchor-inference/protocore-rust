@@ -8,26 +8,27 @@
 //! `cargo test --release -p protocore --test ports_history_share -- --ignored --nocapture`
 //! prints what one read costs over 1 000 and 3 000 messages, shared and copied.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Instant;
 
 use protocore::contracts::types::{Message, MessageRole};
+use protocore::exec::lock::{Level, LevelLock};
 use protocore::ports::engine_view::HistorySnapshot;
 use serde_json::{Value, json};
 
 /// The engine's side of the port: the current list behind a lock, as the
 /// engine keeps it.
 struct Engine {
-    history: Mutex<HistorySnapshot>,
+    history: LevelLock<HistorySnapshot>,
 }
 
 impl Engine {
     fn read(&self) -> HistorySnapshot {
-        self.history.lock().unwrap().clone()
+        self.history.with(|history| history.clone())
     }
 
     fn write(&self, history: HistorySnapshot) {
-        *self.history.lock().unwrap() = history;
+        self.history.with(|held| *held = history);
     }
 }
 
@@ -59,7 +60,7 @@ fn conversation(n: usize) -> Vec<Message> {
 #[test]
 fn a_read_shares_the_list_and_a_write_replaces_it() {
     let engine = Engine {
-        history: Mutex::new(conversation(3).into()),
+        history: LevelLock::new(Level::Engine, conversation(3).into()),
     };
     let first = engine.read();
     let second = engine.read();
@@ -94,12 +95,12 @@ fn what_a_read_costs_shared_and_copied() {
     for n in [1_000usize, 3_000] {
         let messages = conversation(n);
         let shared: HistorySnapshot = messages.clone().into();
-        let owned = Mutex::new(messages);
+        let owned = LevelLock::new(Level::Engine, messages);
         let engine = Engine {
-            history: Mutex::new(shared),
+            history: LevelLock::new(Level::Engine, shared),
         };
         // Before: the port returned `Vec<Message>`, a copy of every message.
-        let copied = per_read(50, || owned.lock().unwrap().clone().len());
+        let copied = per_read(50, || owned.with(|messages| messages.clone()).len());
         // Now: the port returns the engine's `Arc<[Message]>`.
         let arc = per_read(200_000, || engine.read().len());
         println!(
