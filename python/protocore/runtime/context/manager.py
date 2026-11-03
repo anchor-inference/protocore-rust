@@ -47,24 +47,7 @@ from protocore.runtime.context.compaction import (
 from protocore.runtime.context.ledger import Ledger, is_ledger, ledger_from_history
 from protocore.runtime.token_counting import LanguageProfile, detect_profile, estimate_tokens
 _logger = _Unbuilt("protocore.runtime.context.manager._logger")
-
-
-@dataclass(frozen=True, slots=True)
-class ContextBundle:
-    """Output of :meth:`ContextManager.build_context`.
-
-    The bundle is what the loop forwards to
-    :meth:`ILLMProvider.stream_with_tools`. ``system_prompt_sections`` is
-    the assembled prefix; ``messages`` is the (possibly compacted) history.
-    """
-
-    system_prompt_sections: tuple[str, ...]
-    tools: tuple[ToolDefinition, ...]
-    messages: tuple[Message, ...]
-    active_language: str
-    budgets: TokenBudgets
-
-
+from protocore._rs.runtime.context.manager import ContextBundle as ContextBundle
 from protocore._rs.runtime.context.manager import detect_active_language as detect_active_language
 from protocore._rs.runtime.context.manager import ContextManager as ContextManager
 __all__ = [

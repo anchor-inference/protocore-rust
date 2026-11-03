@@ -289,3 +289,50 @@ impl HostModel {
         }
     }
 }
+
+/// `==` of two objects of one class by a tuple of their fields, as a
+/// dataclass's generated `__eq__` compares them; `NotImplemented` for another
+/// class.
+pub(crate) fn fields_richcmp<T: pyo3::PyClass>(
+    slf: &Bound<'_, T>,
+    other: &Bound<'_, PyAny>,
+    op: pyo3::pyclass::CompareOp,
+    fields: impl Fn(&T, Python<'_>) -> Vec<Py<PyAny>>,
+) -> PyResult<Py<PyAny>> {
+    use pyo3::pyclass::CompareOp;
+    let py = slf.py();
+    if !matches!(op, CompareOp::Eq | CompareOp::Ne) || !other.get_type().is(slf.as_any().get_type())
+    {
+        return Ok(py.NotImplemented());
+    }
+    let Ok(other) = other.cast::<T>() else {
+        return Ok(py.NotImplemented());
+    };
+    let mine = pyo3::types::PyTuple::new(py, fields(&slf.borrow(), py))?;
+    let theirs = pyo3::types::PyTuple::new(py, fields(&other.borrow(), py))?;
+    let equal = mine.eq(theirs)?;
+    let answer = if matches!(op, CompareOp::Eq) {
+        equal
+    } else {
+        !equal
+    };
+    Ok(pyo3::types::PyBool::new(py, answer)
+        .to_owned()
+        .into_any()
+        .unbind())
+}
+
+/// `Name(a=..., b=...)`, the repr a dataclass generates.
+pub(crate) fn fields_repr(
+    py: Python<'_>,
+    class: &str,
+    names: &[&str],
+    values: &[Py<PyAny>],
+) -> PyResult<String> {
+    let parts = names
+        .iter()
+        .zip(values)
+        .map(|(n, v)| Ok(format!("{n}={}", v.bind(py).repr()?)))
+        .collect::<PyResult<Vec<_>>>()?;
+    Ok(format!("{class}({})", parts.join(", ")))
+}

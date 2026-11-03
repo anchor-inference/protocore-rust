@@ -329,18 +329,16 @@ impl PyContextManager {
                 .collect();
             sections.extend(cm::loaded_skill_sections(&pairs, &budgets, &rc));
         }
-        let kwargs = PyDict::new(py);
-        kwargs.set_item("system_prompt_sections", PyTuple::new(py, sections)?)?;
-        kwargs.set_item(
-            "tools",
-            PyTuple::new(py, tools.try_iter()?.collect::<PyResult<Vec<_>>>()?)?,
-        )?;
-        kwargs.set_item("messages", messages)?;
-        kwargs.set_item("active_language", language)?;
-        kwargs.set_item("budgets", budgets_obj)?;
-        Ok(facade_attr(py, MODULE, "ContextBundle")?
-            .call((), Some(&kwargs))?
-            .unbind())
+        let bundle = PyContextBundle {
+            system_prompt_sections: PyTuple::new(py, sections)?.into_any().unbind(),
+            tools: PyTuple::new(py, tools.try_iter()?.collect::<PyResult<Vec<_>>>()?)?
+                .into_any()
+                .unbind(),
+            messages: messages.into_any().unbind(),
+            active_language: PyString::new(py, language).into_any().unbind(),
+            budgets: budgets_obj.unbind(),
+        };
+        Ok(Py::new(py, bundle)?.into_any())
     }
 
     // ---- gates --------------------------------------------------------------
@@ -485,6 +483,88 @@ impl PyContextManager {
             read: None,
         };
         Ok(host_awaitable(py, Box::new(body))?.into_any())
+    }
+}
+
+// ---- ContextBundle ------------------------------------------------------------
+
+const BUNDLE_FIELDS: [&str; 5] = [
+    "system_prompt_sections",
+    "tools",
+    "messages",
+    "active_language",
+    "budgets",
+];
+
+/// Output of `ContextManager.build_context`: a frozen record.
+#[pyclass(
+    name = "ContextBundle",
+    module = "protocore.runtime.context.manager",
+    frozen
+)]
+pub(crate) struct PyContextBundle {
+    #[pyo3(get)]
+    system_prompt_sections: Py<PyAny>,
+    #[pyo3(get)]
+    tools: Py<PyAny>,
+    #[pyo3(get)]
+    messages: Py<PyAny>,
+    #[pyo3(get)]
+    active_language: Py<PyAny>,
+    #[pyo3(get)]
+    budgets: Py<PyAny>,
+}
+
+impl PyContextBundle {
+    fn fields(&self, py: Python<'_>) -> Vec<Py<PyAny>> {
+        vec![
+            self.system_prompt_sections.clone_ref(py),
+            self.tools.clone_ref(py),
+            self.messages.clone_ref(py),
+            self.active_language.clone_ref(py),
+            self.budgets.clone_ref(py),
+        ]
+    }
+}
+
+#[pymethods]
+impl PyContextBundle {
+    #[new]
+    fn new(
+        system_prompt_sections: Py<PyAny>,
+        tools: Py<PyAny>,
+        messages: Py<PyAny>,
+        active_language: Py<PyAny>,
+        budgets: Py<PyAny>,
+    ) -> Self {
+        Self {
+            system_prompt_sections,
+            tools,
+            messages,
+            active_language,
+            budgets,
+        }
+    }
+
+    #[classattr]
+    fn __match_args__(py: Python<'_>) -> PyResult<Py<PyTuple>> {
+        Ok(PyTuple::new(py, BUNDLE_FIELDS)?.unbind())
+    }
+
+    fn __hash__(&self, py: Python<'_>) -> PyResult<isize> {
+        PyTuple::new(py, self.fields(py))?.hash()
+    }
+
+    fn __richcmp__(
+        slf: &Bound<'_, Self>,
+        other: &Bound<'_, PyAny>,
+        op: pyo3::pyclass::CompareOp,
+    ) -> PyResult<Py<PyAny>> {
+        super::common::fields_richcmp(slf, other, op, |s, py| s.fields(py))
+    }
+
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        super::common::fields_repr(py, "ContextBundle", &BUNDLE_FIELDS, &self.fields(py))
     }
 }
 
@@ -915,6 +995,7 @@ fn detect_active_language(latest_message: Option<&Bound<'_, PyAny>>) -> PyResult
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let ns = namespace::module(m, MODULE)?;
     ns.add_class::<PyContextManager>()?;
+    ns.add_class::<PyContextBundle>()?;
     crate::bind::leaves::add_function(&ns, MODULE, wrap_pyfunction!(detect_active_language, &ns)?)?;
     Ok(())
 }

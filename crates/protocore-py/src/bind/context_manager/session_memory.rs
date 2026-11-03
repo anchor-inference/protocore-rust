@@ -394,6 +394,75 @@ impl PySessionMemory {
     }
 }
 
+// ---- FoldResult ---------------------------------------------------------------
+
+const FOLD_FIELDS: [&str; 3] = ["memory", "summary_updated", "notes"];
+
+/// Outcome of `fold_run` (assembly only).
+#[pyclass(
+    name = "FoldResult",
+    module = "protocore.runtime.context.session_memory",
+    subclass
+)]
+pub(crate) struct PyFoldResult {
+    #[pyo3(get, set)]
+    memory: Py<PyAny>,
+    #[pyo3(get, set)]
+    summary_updated: Py<PyAny>,
+    #[pyo3(get, set)]
+    notes: Py<PyAny>,
+}
+
+impl PyFoldResult {
+    fn fields(&self, py: Python<'_>) -> Vec<Py<PyAny>> {
+        vec![
+            self.memory.clone_ref(py),
+            self.summary_updated.clone_ref(py),
+            self.notes.clone_ref(py),
+        ]
+    }
+}
+
+#[pymethods]
+impl PyFoldResult {
+    #[new]
+    #[pyo3(signature = (memory, summary_updated=None, notes=None))]
+    fn new(
+        py: Python<'_>,
+        memory: Py<PyAny>,
+        summary_updated: Option<Py<PyAny>>,
+        notes: Option<Py<PyAny>>,
+    ) -> Self {
+        Self {
+            memory,
+            summary_updated: summary_updated
+                .unwrap_or_else(|| PyBool::new(py, false).to_owned().into_any().unbind()),
+            notes: notes.unwrap_or_else(|| PyDict::new(py).into_any().unbind()),
+        }
+    }
+
+    #[classattr]
+    fn __match_args__(py: Python<'_>) -> PyResult<Py<PyTuple>> {
+        Ok(PyTuple::new(py, FOLD_FIELDS)?.unbind())
+    }
+
+    #[classattr]
+    #[allow(non_upper_case_globals)]
+    const __hash__: Option<Py<PyAny>> = None;
+
+    fn __richcmp__(
+        slf: &Bound<'_, Self>,
+        other: &Bound<'_, PyAny>,
+        op: CompareOp,
+    ) -> PyResult<Py<PyAny>> {
+        super::common::fields_richcmp(slf, other, op, |s, py| s.fields(py))
+    }
+
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        super::common::fields_repr(py, "FoldResult", &FOLD_FIELDS, &self.fields(py))
+    }
+}
+
 // ---- functions ----------------------------------------------------------------
 
 #[pyfunction]
@@ -519,6 +588,7 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let ns = namespace::module(m, MODULE)?;
     ns.add_class::<PyArtifactLedger>()?;
     ns.add_class::<PySessionMemory>()?;
+    ns.add_class::<PyFoldResult>()?;
     ns.add("END_OF_SUMMARY_MARKER", sm::END_OF_SUMMARY_MARKER)?;
     ns.add("SUMMARY_SYSTEM", sm::SUMMARY_SYSTEM)?;
     ns.add("_MAX_FILES", sm::MAX_FILES)?;

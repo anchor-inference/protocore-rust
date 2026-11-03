@@ -128,24 +128,7 @@ _parse_args = _Unbuilt("protocore.runtime.context.session_memory._parse_args")
 _is_file_write_tool = _Unbuilt("protocore.runtime.context.session_memory._is_file_write_tool")
 from protocore._rs.runtime.context.session_memory import extract_artifacts as extract_artifacts
 from protocore._rs.runtime.context.session_memory import render_ledger as render_ledger
-
-
-@dataclass(slots=True)
-class FoldResult:
-    """Outcome of a pure :func:`fold_run` (assembly only).
-
-    ``summary_updated`` is True when ``new_summary_text`` replaced the prior
-    running summary; False when the prior summary was kept (no new text /
-    the host LLM call was skipped, timed out, or failed — the host logs the
-    reason). The artifact ledger always updates and ``turn_index`` always
-    advances regardless.
-    """
-
-    memory: SessionMemory
-    summary_updated: bool = False
-    notes: dict[str, Any] = field(default_factory=dict)
-
-
+from protocore._rs.runtime.context.session_memory import FoldResult as FoldResult
 _cap_running_summary = _Unbuilt("protocore.runtime.context.session_memory._cap_running_summary")
 from protocore._rs.runtime.context.session_memory import fold_run as fold_run
 from protocore._rs.runtime.context.session_memory import summary_fold_threshold_tokens as summary_fold_threshold_tokens
