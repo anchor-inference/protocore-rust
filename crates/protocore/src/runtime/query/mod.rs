@@ -1727,23 +1727,43 @@ pub mod policies {
                 Ok(crate::runtime::query::has_tool_result(&e1.history()))
             }),
             has_final_answer: Arc::new(move |_, _| Ok(e2.has_final_answer())),
+            // `_empty_completion_redrives_spent` (`query.py:835`).
             redrives_spent: Arc::new(move |_, _| {
-                Ok(e3.with_state_host(|s| s.per_turn.empty_completion_redrive_count))
+                let budget = e3.ensure_recovery_budget();
+                let spent = e3.with_state_host(|s| s.per_turn.empty_completion_redrive_count);
+                if !budget.permits(Some(e3.clock().time()), 0.0) {
+                    return Ok(spent.max(e3.rc().empty_completion_guard_max_redrives));
+                }
+                Ok(spent)
             }),
+            // `_charge_empty_completion_redrive` (`query.py:850`).
             charge_redrive: Arc::new(move |_, _| {
                 e4.with_state_host(|s| s.per_turn.empty_completion_redrive_count += 1);
+                e4.ensure_recovery_budget();
+                let now = e4.clock().time();
+                let bounds = e4.recovery_bounds();
+                e4.run_state().with(|d| {
+                    d.ensure_recovery_budget(&bounds).draw(
+                        crate::contracts::recovery::RecoveryKind::EmptyResponse.as_str(),
+                        Some(now),
+                    )
+                });
                 Ok(())
             }),
-            append_redrive_nudge: Arc::new(|_, _| {
-                Err(not_built("_append_empty_completion_redrive_nudge"))
-            }),
-            empty_terminal: event_source(|_, _, _| {
-                Box::pin(async {
-                    Err(PolicyStop::Port(not_built(
-                        "_emit_empty_completion_terminal",
-                    )))
+            append_redrive_nudge: {
+                let engine = engine.clone();
+                Arc::new(move |_, _| {
+                    append_empty_completion_redrive_nudge(&engine);
+                    Ok(())
                 })
-            }),
+            },
+            empty_terminal: {
+                let engine = engine.clone();
+                event_source(move |_, _, out| {
+                    let engine = engine.clone();
+                    Box::pin(async move { empty_completion_terminal(&engine, out).await })
+                })
+            },
             voluntary_completion: event_source(move |_, _, out| {
                 let engine = e5.clone();
                 Box::pin(async move {
@@ -1982,6 +2002,67 @@ pub mod policies {
             current_rung: None,
             draw_retry: Some(Arc::new(|_, _| Err(not_built("_draw_transient_retry")))),
         })
+    }
+
+    /// `_append_empty_completion_redrive_nudge` (`query.py:8671`).
+    fn append_empty_completion_redrive_nudge(engine: &QueryEngine) {
+        use crate::contracts::types::{Message, MessageRole, SYNTHETIC_RECOVERY_METADATA_KEY};
+        let rc = engine.rc();
+        let marker = serde_json::Value::from(SYNTHETIC_RECOVERY_POST_TOOL_EMPTY_NUDGE);
+        let mut assistant = Message::text_message(
+            MessageRole::Assistant,
+            rc.post_tool_empty_nudge_assistant_text.clone(),
+        );
+        assistant
+            .metadata
+            .insert(SYNTHETIC_RECOVERY_METADATA_KEY.into(), marker.clone());
+        let mut user = Message::text_message(MessageRole::User, rc.continue_prompt_text.clone());
+        user.metadata
+            .insert(SYNTHETIC_RECOVERY_METADATA_KEY.into(), marker);
+        engine.with_state_host(|s| {
+            s.history.push(assistant);
+            s.history.push(user);
+        });
+    }
+
+    /// `_emit_empty_completion_terminal` (`query.py:8710`).
+    async fn empty_completion_terminal(
+        engine: &QueryEngine,
+        out: &mut dyn EventSink,
+    ) -> Result<(), PolicyStop> {
+        super::synthesize_missing_tool_results(engine)
+            .map_err(|e| PolicyStop::Port(not_built(&e.to_string())))?;
+        let from = engine.state();
+        let reason = "no_answer_empty_completion";
+        engine
+            .transition_to(crate::runtime::loop_state::LoopState::Failed)
+            .map_err(|e| PolicyStop::Port(not_built(&e.to_string())))?;
+        out.emit(super::state_change(
+            engine,
+            from,
+            crate::runtime::loop_state::LoopState::Failed,
+            reason,
+        ))
+        .await?;
+        out.emit(turn_event(
+            engine,
+            EventType::Error,
+            super::obj(serde_json::json!({
+                "kind": reason,
+                "message": "assistant ended the turn with no visible answer, no tool call and no reasoning, and the run produced no answer",
+            })),
+        ))
+        .await?;
+        out.emit(turn_event(
+            engine,
+            EventType::MessageStop,
+            super::obj(serde_json::json!({
+                "turn_id": engine.turn_id(),
+                "stop_reason": crate::contracts::types::StopReason::Error.as_str(),
+            })),
+        ))
+        .await?;
+        Ok(())
     }
 
     /// `_append_post_tool_empty_nudge` (`query.py:463`).
