@@ -13,7 +13,9 @@
 
 mod carrier;
 mod history;
+mod ledger;
 mod models;
+mod tiers;
 
 use pyo3::prelude::*;
 use pyo3::types::{PyFrozenSet, PyList, PyTuple};
@@ -146,6 +148,8 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     carrier::register(m)?;
     history::register(m)?;
+    ledger::register(m)?;
+    tiers::register(m)?;
 
     let ns = namespace::module(m, LEDGER)?;
     ns.add("RANK_OPERATOR", lg::RANK_OPERATOR)?;

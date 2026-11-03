@@ -99,16 +99,16 @@ _tool_action = _Unbuilt("protocore.runtime.context.ledger._tool_action")
 _arguments = _Unbuilt("protocore.runtime.context.ledger._arguments")
 _path_argument = _Unbuilt("protocore.runtime.context.ledger._path_argument")
 _first_line = _Unbuilt("protocore.runtime.context.ledger._first_line")
-OperatorQuote = _Unbuilt("protocore.runtime.context.ledger.OperatorQuote")
-operator_words = _Unbuilt("protocore.runtime.context.ledger.operator_words")
+from protocore._rs.runtime.context.ledger import OperatorQuote as OperatorQuote
+from protocore._rs.runtime.context.ledger import operator_words as operator_words
 _cut_to_tokens = _Unbuilt("protocore.runtime.context.ledger._cut_to_tokens")
-Ledger = _Unbuilt("protocore.runtime.context.ledger.Ledger")
+from protocore._rs.runtime.context.ledger import Ledger as Ledger
 _quote_line = _Unbuilt("protocore.runtime.context.ledger._quote_line")
 _cut_marker = _Unbuilt("protocore.runtime.context.ledger._cut_marker")
 _identifier_lines = _Unbuilt("protocore.runtime.context.ledger._identifier_lines")
-is_ledger = _Unbuilt("protocore.runtime.context.ledger.is_ledger")
-ledger_from_history = _Unbuilt("protocore.runtime.context.ledger.ledger_from_history")
-ledger_message = _Unbuilt("protocore.runtime.context.ledger.ledger_message")
+from protocore._rs.runtime.context.ledger import is_ledger as is_ledger
+from protocore._rs.runtime.context.ledger import ledger_from_history as ledger_from_history
+from protocore._rs.runtime.context.ledger import ledger_message as ledger_message
 __all__ = [
     "LEDGER_METADATA_KEY",
     "RANK_CALL",

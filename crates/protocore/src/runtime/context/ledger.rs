@@ -691,7 +691,8 @@ impl Ledger {
         self.operator_dropped += excess as i64;
     }
 
-    fn touch(&mut self, path: &str, action: &str) {
+    /// Record `path` as last seen with `action` (`_touch`).
+    pub fn touch(&mut self, path: &str, action: &str) {
         self.files.shift_remove(path);
         self.files.insert(path.to_string(), action.to_string());
         while self.files.len() > MAX_FILES {
@@ -699,7 +700,8 @@ impl Ledger {
         }
     }
 
-    fn identifier(&mut self, kind: &str, value: &str, rank: i64, context: &str) {
+    /// Record one identifier (`_identifier`).
+    pub fn identifier(&mut self, kind: &str, value: &str, rank: i64, context: &str) {
         let mut rank = rank;
         let mut context = context.to_string();
         if let Some(previous) = self.identifiers.shift_remove(value) {
@@ -724,7 +726,8 @@ impl Ledger {
         }
     }
 
-    fn error(&mut self, line: &str) {
+    /// Record one failure line (`_error`).
+    pub fn error(&mut self, line: &str) {
         if !line.is_empty() && !self.errors.iter().any(|held| held == line) {
             self.errors.push(line.to_string());
             let excess = self.errors.len().saturating_sub(MAX_ERRORS);

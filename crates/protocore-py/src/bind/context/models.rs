@@ -46,18 +46,29 @@ pub(crate) fn core_of<T: ContractModel>(obj: &Bound<'_, PyAny>, what: &str) -> P
     T::from_json(dump(obj)?).map_err(|e| PyTypeError::new_err(format!("not a {what}: {e}")))
 }
 
-/// The facade's `class_name` built from the crate's value.
-pub(crate) fn py_of<T: Serialize>(
+/// The facade's `class_name` of `module` built from the crate's value.
+pub(crate) fn py_model<T: Serialize>(
     py: Python<'_>,
+    module: &str,
     class_name: &str,
     value: &T,
 ) -> PyResult<Py<PyAny>> {
     let json = serde_json::to_value(value)
         .map_err(|e| PyTypeError::new_err(format!("{class_name} does not serialise: {e}")))?;
-    let class = facade_attr(py, TYPES, class_name)?;
+    let class = facade_attr(py, module, class_name)?;
     Ok(class
         .call_method1("model_validate", (json_to_py(py, &json)?,))?
         .unbind())
+}
+
+/// The facade's `class_name` of `protocore.contracts.types` built from the
+/// crate's value.
+pub(crate) fn py_of<T: Serialize>(
+    py: Python<'_>,
+    class_name: &str,
+    value: &T,
+) -> PyResult<Py<PyAny>> {
+    py_model(py, TYPES, class_name, value)
 }
 
 /// A history the crate can read, beside the caller's objects.
