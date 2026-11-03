@@ -43,6 +43,17 @@ import random
 import sys
 import warnings
 
+if __name__ == "__main__" and sys.argv[1:] == ["--check"]:
+    # Ask the pin again and compare with the file in the tree (the gate runs this).
+    sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[2] / "scripts"))
+    from _gate_golden import check
+
+    raise SystemExit(check("export/gate/golden_cases/json_utils.py", "json_utils.jsonl", ["{tree}"])
+                     or check("export/gate/golden_cases/json_utils.py", "json_utils-py313.jsonl", ["{tree}", "hand"],
+                              version="3.13.12")
+                     or check("export/gate/golden_cases/json_utils.py", "json_utils-py314.jsonl", ["{tree}", "hand"],
+                              version="3.14.3"))
+
 sys.path.insert(0, sys.argv[1])
 
 from protocore import json_utils as ju  # noqa: E402

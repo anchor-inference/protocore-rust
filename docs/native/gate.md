@@ -313,3 +313,17 @@ Its gate fragments: `export/gate/subsets.d/gate.toml` (the upstream tests that a
 for it), `export/gate/native_exceptions.d/gate.toml`, `export/gate/log_messages.d/gate.toml`,
 `export/gate/gate.d/gate.toml` (its checks) and `export/facade/native.d/gate.toml` (the
 names the extension builds for its modules).
+
+## Golden files against the pin
+
+Every file of `export/gate/golden/` is what the pinned package answered, and the
+Rust golden tests replay it on the crate; written from anything else, they would
+check the crate against itself. So the gate asks the pin again: each generator
+of `export/gate/golden_cases/` takes `--check` (a check of its area's
+`gate.d/<area>.toml`), runs on the pinned checkout in an interpreter with the
+gate's lock (`export/scripts/_gate_golden.py`), and the file must come out byte
+for byte: `contracts_core`, `contracts_stores`, `budgets`, `runtime_constants`,
+`json_utils` (and its 3.13 / 3.14 cases on the matrix interpreters of
+`reference_env.toml`), `prompts` (recorded again from the pin's whole suite,
+about two minutes). With `GATE_REUSE_REFERENCE=1` a check whose golden file,
+generator, lock and pin are those of a check that passed is not run again.

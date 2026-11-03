@@ -48,6 +48,14 @@ import sys
 import tempfile
 from pathlib import Path
 
+if __name__ == "__main__" and sys.argv[1:] == ["--check"]:
+    # Ask the pin again and compare with the file in the tree (the gate runs this).
+    sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[2] / "scripts"))
+    from _gate_golden import check
+
+    raise SystemExit(check("export/gate/golden_cases/prompts.py", "prompts.jsonl", ["--pinned", "{tree}", "--out", "{out}"],
+                           to_file=True))
+
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 OUT = REPO / "export" / "gate" / "golden" / "prompts.jsonl"

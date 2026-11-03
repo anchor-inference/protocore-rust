@@ -12,3 +12,14 @@ run = ["python3", "export/scripts/extract_rc_catalog.py", "--check"]
 [[check]]
 name = "runtime_consts"
 run = ["python3", "export/scripts/gen_runtime_constants.py", "--check"]
+
+# The golden answers of json_utils (at the reference's Python and at the two of
+# its matrix) and of LoopConstants are the pin's own: asked again of the pinned
+# checkout, they must come out the same.
+[[check]]
+name = "golden_json_utils"
+run = ["python3", "export/gate/golden_cases/json_utils.py", "--check"]
+
+[[check]]
+name = "golden_runtime_constants"
+run = ["python3", "export/gate/golden_cases/runtime_constants.py", "--check"]

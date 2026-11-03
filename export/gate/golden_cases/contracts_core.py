@@ -22,6 +22,14 @@ from __future__ import annotations
 
 import json
 import sys
+
+if __name__ == "__main__" and sys.argv[1:] == ["--check"]:
+    # Ask the pin again and compare with the file in the tree (the gate runs this).
+    sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[2] / "scripts"))
+    from _gate_golden import check
+
+    raise SystemExit(check("export/gate/golden_cases/contracts_core.py", "contracts_core.jsonl", ["--out", "{out}"],
+                           to_file=True))
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -1187,16 +1195,17 @@ def _more_call_cases() -> list[dict[str, Any]]:
 
 
 def main() -> int:
+    out = Path(sys.argv[sys.argv.index("--out") + 1]) if "--out" in sys.argv else OUT
     lines: list[dict[str, Any]] = []
     for model, inputs in (("datetime", DATETIME_INPUTS), ("int", INT_INPUTS), ("float", FLOAT_INPUTS), ("bool", BOOL_INPUTS)):
         lines.extend(_model_case(model, raw) for raw in inputs)
     lines.extend(_model_case(model, raw) for model, raw in MODEL_CASES + _lifecycle_cases())
     lines.extend(_call_cases())
-    OUT.parent.mkdir(parents=True, exist_ok=True)
-    with OUT.open("w", encoding="utf-8") as handle:
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with out.open("w", encoding="utf-8") as handle:
         for line in lines:
             handle.write(json.dumps(line, ensure_ascii=False, allow_nan=False) + "\n")
-    print(f"{len(lines)} cases -> {OUT}", file=sys.stderr)
+    print(f"{len(lines)} cases -> {out}", file=sys.stderr)
     return 0
 
 
