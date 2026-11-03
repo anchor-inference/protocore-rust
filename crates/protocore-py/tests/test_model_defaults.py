@@ -63,6 +63,11 @@ SAMPLES = {
     "protocore.contracts.config.ConstantGroup": lambda: dict(key="k", owner="o"),
     "protocore.contracts.config.SpecOverlay": lambda: {},
     "protocore.contracts.runtime_constants.LoopConstants": lambda: {},
+    "protocore.contracts.llm.LLMObservabilityContext": lambda: {},
+    "protocore.contracts.llm.LLMResponseUsage": lambda: {},
+    "protocore.contracts.llm.LLMStreamEvent": lambda: dict(name="message_stop"),
+    "protocore.contracts.llm.ProviderDelta": lambda: dict(kind="text"),
+    "protocore.contracts.llm.ProviderFailure": lambda: dict(reason="timeout", retryable=True),
 }
 
 
