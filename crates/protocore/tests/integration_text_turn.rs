@@ -340,3 +340,78 @@ async fn a_text_turn_leaves_the_engine_state_the_reference_snapshot_reads() {
         json!({"max_attempts": null, "max_seconds": null, "attempts": 0, "by_kind": {}, "started_at": null})
     );
 }
+
+/// `replace_history` with a live anchor and without one, against the pin
+/// (the same ten messages, the last four kept, overhead 40, anchor 5000).
+#[tokio::test]
+async fn replace_history_rescales_a_live_anchor_and_resets_as_the_reference() {
+    use protocore::ports::drive::{DriveId, NativeDrive};
+    use protocore::ports::history::HistorySnapshot;
+    use protocore::runtime::query_engine::state::PromptAnchor;
+    for (anchored, expected) in [
+        (
+            true,
+            json!({"payload": {"tenant_id": "t", "reason": "clear", "messages_before": 10, "messages_after": 4, "prompt_tokens_before": 5000, "prompt_tokens_after": 2024}, "anchor": ["m", 2024, 4], "backoff": [0, 0], "observed": 0, "epoch": 1, "len": 4, "now": 2024}),
+        ),
+        (
+            false,
+            json!({"payload": {"tenant_id": "t", "reason": "clear", "messages_before": 10, "messages_after": 4, "prompt_tokens_before": 1050, "prompt_tokens_after": 444}, "anchor": null, "backoff": [0, 0], "observed": 0, "epoch": 1, "len": 4, "now": 444}),
+        ),
+    ] {
+        let rig = rig();
+        let history: HistorySnapshot = (0..10)
+            .map(|i| {
+                let role = if i % 2 == 0 {
+                    MessageRole::User
+                } else {
+                    MessageRole::Assistant
+                };
+                Message::text_message(role, format!("m{i} {}", "x".repeat(400)))
+            })
+            .collect();
+        rig.engine.set_history(history.clone());
+        rig.engine.with_state_host(|s| {
+            s.request_overhead_tokens_raw = 40;
+            s.compaction_backoff_left = 3;
+            s.compaction_backoff_prompt_tokens = 7;
+            s.last_observed_prompt_tokens = 5000;
+            if anchored {
+                s.prompt_anchor = Some(PromptAnchor {
+                    model: "m".into(),
+                    prompt_tokens: 5000,
+                    prefix: history.clone(),
+                });
+            }
+        });
+        let epoch = rig.engine.with_state_host(|s| s.persisted_history_epoch);
+        let kept: HistorySnapshot = (6..10)
+            .map(|i| history.get_shared(i).unwrap().clone())
+            .collect();
+        let (drive, _pull) = NativeDrive::open();
+        let cx = rig.engine.call_cx(drive, DriveId::next());
+        let event = rig
+            .engine
+            .replace_history(&cx, kept, "clear")
+            .await
+            .unwrap();
+        let got = rig.engine.with_state_host(|s| {
+            json!({
+                "payload": Value::Object(event.payload.clone()),
+                "anchor": s.prompt_anchor.as_ref().map(|a| json!([a.model, a.prompt_tokens, a.prefix.len()])),
+                "backoff": [s.compaction_backoff_left, s.compaction_backoff_prompt_tokens],
+                "observed": s.last_observed_prompt_tokens,
+                "epoch": s.persisted_history_epoch - epoch,
+                "len": s.history.len(),
+            })
+        });
+        let mut got = got;
+        got["now"] = json!(rig.engine.prompt_tokens_now());
+        assert_eq!(got, expected, "anchored={anchored}");
+        assert!(
+            rig.engine
+                .with_state_host(|s| s.dispatched_history.is_none()
+                    && s.compact_checkpoint.is_none()
+                    && s.idle_compaction_probe.is_none())
+        );
+    }
+}
