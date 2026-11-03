@@ -7,8 +7,80 @@ Written by this area only (`export/owners.d/contracts-stores.toml`); the shared 
 
 ## Current state
 
-- Nothing of this area is translated yet: its modules are doc lines naming their source,
-  and the facade binds stand-ins for its names.
+The data of all nine modules is in `crates/protocore/src/contracts/`, at the pin:
+
+| Module | In Rust |
+|---|---|
+| `memory` | `MemoryScope` (`member_name()` gives `global_`), `DEFAULT_RECALL_SCOPES`, `ScopeRef` (`as_tuple`), `MEMORY_SOURCE_KINDS`, `MemoryProvenance`, `MemoryRecord`, `MEMORY_KINDS`, `MemoryWriteDecision`, `MemoryWriteResult`, `MemoryHit`, `MemoryWriteRequest`, `MemoryWriteVerdict` (its validator, `allow`, `refuse`), `MEMORY_BLOCKED_PLACEHOLDER`, `blocked_memory_placeholder`, `MemoryError` (the four classes) |
+| `workspace` | `WorkspaceScope`, `WorkspaceLifecycle`, `DEFAULT_WORKSPACE_LIFECYCLE`, `WorkspaceScopeRef`, `WorkspaceUnit` (the body as `base64:` in JSON, a bare string as UTF-8, the malformed-body error), `WorkspaceWriteDecision`, `WorkspaceWriteOutcome`, `WorkspaceHit`, `WorkspaceError` (six classes) |
+| `background` | `BACKGROUND_TERMINAL_STATUSES`, `TaskKind`, `AgentRef`, `BackgroundTaskView` (a trait: the read-only view the loop reads any pool's record through), `WorkSpec`, `TaskRecord` (`terminal`, `duration_seconds`, `minted`), `describe_finished_task` |
+| `search` | `IndexDoc`, `Hit`, `SearchError` |
+| `skills` | `SKILL_ENTRY_PATH`, `SKILL_ENTRY_MIME_TYPE`, `SkillIndexEntry`, `SkillUpsertInput`, `SkillFileRef`, `SkillStoreError` (three classes) |
+| `blob`, `session`, `todo` | the error hierarchies |
+| `agent_dispatch` | `SubagentNotFoundError` (`requested`, `available`, `suggestion`), `AgentDispatchError` |
+
+An error class of the reference is a variant of one enum per module;
+`lineage()` names its classes from itself up to the module's base, as the
+reference's `__mro__` does.
+
+### Reading a document: `contracts::memory::document`
+
+Every model reads a JSON document by the reference's rules: a `Document`
+impl declares the fields in the reference's order, and
+`document::validate` / `validate_json` (or the `StoreModel` trait's
+`from_json` / `from_value`, or serde's `Deserialize`) apply Pydantic's lax
+JSON-mode coercions (`"12"`, `true` and `1.0` as an int, numeric strings and
+`"inf"` as a float, `"yes"`/`"off"`/`0`/`1` as a bool), its constraints
+(`ge`, `le` - checked first, so `NaN` fails it - `min_length`, `max_length`),
+model validators, and report every failure at once as
+`ValidationError.errors()` does: `type`, `loc`, `msg`, `input`, `ctx`.
+`StoreModel::to_value` is what `model_dump_json()` writes; `validated()`
+checks a value built in Rust by the same rules.
+
+Dates go through one function, `document::datetime_from_json`, into
+`document::Timestamp` (wall-clock time to the microsecond, and the offset or
+none): RFC 3339 forms with `T`/`t`/space/`_`, `,` or `.` fractions, `Z` or
+`±HH[:]MM`; a bare date; a Unix timestamp in seconds, or milliseconds past
+2e10; and the reference's error for each form it refuses. **This is the seam
+to `contracts::types::Timestamp`** (contracts-core): when that type is in
+`main`, `Timestamp` here becomes it and `datetime_from_json` its reader -
+nothing else in the area names a date type.
+
+The module is the store contracts' for now; it is general (nothing in it is
+about memory) and may move to a shared place.
+
+### Golden
+
+`export/gate/golden_cases/contracts_stores.py --write` asks the pinned
+checkout, in the gate's interpreter, 326 questions - validation of every model
+(defaults, every field, coercions, every failure, ~80 date forms), constants,
+enumerations, error classes, `as_tuple`, `allow`/`refuse`,
+`blocked_memory_placeholder`, the dataclasses, `describe_finished_task` and
+`SubagentNotFoundError` - into `export/gate/golden/contracts_stores.jsonl`.
+`cargo test -p protocore --test golden_contracts_stores` asks the Rust side the
+same and compares the answers as JSON text (key order and `1` against `1.0`
+count), and checks that a dump reads back to itself exactly when the
+reference's does. The gate runs `--check` (`gate.d/contracts-stores.toml`).
+
+## Where this stops
+
+- **Python objects** of these contracts are the types area's (its model base
+  over these serde types); the facade still binds stand-ins for this area's
+  names, so the unit gate reports the area's own stand-ins until that lands.
+- **Ports**: `IMemory`, `IProvenanceMemory`, `IMemoryWritePolicy`,
+  `IMemoryContentScanner`, `IWorkspace`, `IBackgroundTaskPool`, `IWorkPool`,
+  `WorkHandle`, `StartWork`, `TerminalObserver`, `IBlobStore`, `ISearchIndex`,
+  `ISessionStore`, `ISkillStore`, `ITodoStorage`, `IAgentDispatch`,
+  `IDelegationTool` and the alias `SubagentHandle` are the ports area's.
+- **`SkillBundle`** holds a `SkillManifest` (`contracts::types`) and is built
+  when that type is in `main`.
+- **Out of JSON's reach**, handled by the binding: `NaN`/`Infinity` literals
+  in a document (the reference's parser reads them) and integers beyond
+  `i64` (the reference keeps Python ints; here `int_parsing_size`).
+  `model_dump()` in Python mode (bytes, `datetime` objects) is the binding's
+  from these values.
+- The dataclasses keep the types the reference annotates (`expected_seconds:
+  float | None` is `f64` here, where a Python caller may store an `int`).
 
 ## Files
 
