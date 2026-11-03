@@ -25,6 +25,7 @@
 //! is a task of its own; a host whose code the branch awaits uses the number
 //! to run that code in a task of the branch, not in the task of the drive.
 
+use std::cell::RefCell;
 use std::future::{Future, poll_fn};
 use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -34,6 +35,37 @@ use super::cancel::{CancelOutcome, CancelSignal, Cancelled, Detach, Interruptibl
 
 tokio::task_local! {
     static BRANCH: u64;
+    static ROUND: RefCell<Vec<Box<dyn FnOnce()>>>;
+}
+
+/// Run `f` once the branches of the gather being polled have all been
+/// polled this time round, or now outside a gather. `asyncio.gather` makes
+/// the tasks of all its branches before any of them runs; a host that starts
+/// a task per branch defers the start to here so that the tasks of one round
+/// start together.
+pub fn at_round_end(f: impl FnOnce() + 'static) {
+    let mut slot: Option<Box<dyn FnOnce()>> = Some(Box::new(f));
+    let _ = ROUND.try_with(|round| {
+        if let Some(f) = slot.take() {
+            round.borrow_mut().push(f);
+        }
+    });
+    if let Some(f) = slot {
+        f();
+    }
+}
+
+/// `poll` as one round of a gather: what is deferred to the round's end runs
+/// after it, whichever way it ended.
+fn in_round<R>(poll: impl FnOnce() -> R) -> R {
+    let (out, deferred) = ROUND.sync_scope(RefCell::new(Vec::new()), || {
+        let out = poll();
+        (out, ROUND.with(|round| round.take()))
+    });
+    for f in deferred {
+        f();
+    }
+    out
 }
 
 static NEXT_BRANCH: AtomicU64 = AtomicU64::new(1);
@@ -181,62 +213,64 @@ where
     let mut cancelling = false;
     let mut suspended = false;
     poll_fn(|cx| {
-        loop {
-            // A request found on resumption is delivered before the branches
-            // are looked at: asyncio cancels a gather that was cancelled
-            // before its awaiting task resumed, finished branches or not.
-            if suspended && !cancelling && sig.try_take() {
-                cancelling = true;
-                for branch in running.iter_mut().flatten() {
-                    Pin::new(branch).interrupt();
-                }
-            }
-            for index in 0..running.len() {
-                let Some(branch) = running[index].as_mut() else {
-                    continue;
-                };
-                let Poll::Ready(output) = Pin::new(branch).poll(cx) else {
-                    continue;
-                };
-                running[index] = None;
-                if !cancelling
-                    && let Some((hand_over, failed)) = fail_fast
-                    && failed(&output)
-                {
-                    for rest in running.iter_mut().filter_map(Option::take) {
-                        hand_over(rest);
+        in_round(|| {
+            loop {
+                // A request found on resumption is delivered before the branches
+                // are looked at: asyncio cancels a gather that was cancelled
+                // before its awaiting task resumed, finished branches or not.
+                if suspended && !cancelling && sig.try_take() {
+                    cancelling = true;
+                    for branch in running.iter_mut().flatten() {
+                        Pin::new(branch).interrupt();
                     }
-                    return Poll::Ready(Err(GatherError::Failed { index, output }));
                 }
-                done[index] = Some(output);
-            }
-            if running.iter().all(Option::is_none) {
-                if cancelling {
-                    return Poll::Ready(Err(GatherError::Cancelled));
+                for index in 0..running.len() {
+                    let Some(branch) = running[index].as_mut() else {
+                        continue;
+                    };
+                    let Poll::Ready(output) = Pin::new(branch).poll(cx) else {
+                        continue;
+                    };
+                    running[index] = None;
+                    if !cancelling
+                        && let Some((hand_over, failed)) = fail_fast
+                        && failed(&output)
+                    {
+                        for rest in running.iter_mut().filter_map(Option::take) {
+                            hand_over(rest);
+                        }
+                        return Poll::Ready(Err(GatherError::Failed { index, output }));
+                    }
+                    done[index] = Some(output);
                 }
-                let results = done
-                    .iter_mut()
-                    .map(|o| o.take().expect("every branch is done"))
-                    .collect();
-                return Poll::Ready(Ok(results));
-            }
-            let mut delivered = false;
-            while sig.try_take() {
-                cancelling = true;
-                delivered = true;
-                for branch in running.iter_mut().flatten() {
-                    Pin::new(branch).interrupt();
+                if running.iter().all(Option::is_none) {
+                    if cancelling {
+                        return Poll::Ready(Err(GatherError::Cancelled));
+                    }
+                    let results = done
+                        .iter_mut()
+                        .map(|o| o.take().expect("every branch is done"))
+                        .collect();
+                    return Poll::Ready(Ok(results));
                 }
+                let mut delivered = false;
+                while sig.try_take() {
+                    cancelling = true;
+                    delivered = true;
+                    for branch in running.iter_mut().flatten() {
+                        Pin::new(branch).interrupt();
+                    }
+                }
+                if delivered {
+                    continue;
+                }
+                if notified.as_mut().poll(cx).is_pending() {
+                    suspended = true;
+                    return Poll::Pending;
+                }
+                notified.set(sig.notify_handle().notified());
             }
-            if delivered {
-                continue;
-            }
-            if notified.as_mut().poll(cx).is_pending() {
-                suspended = true;
-                return Poll::Pending;
-            }
-            notified.set(sig.notify_handle().notified());
-        }
+        })
     })
     .await
 }
