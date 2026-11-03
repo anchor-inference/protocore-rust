@@ -51,18 +51,31 @@ def test_no_gate_script_builds_the_pinned_path_itself():
     assert offenders == []
 
 
-@pytest.mark.parametrize("generator", ["budgets.py", "text_tool_calls.py"])
-def test_a_golden_generator_finds_the_pin_under_protocore_pinned_dir(tmp_path, generator):
-    tree = _pinned_tree()
-    # Another directory of pinned checkouts holding the same tree.
-    (tmp_path / tree.name).symlink_to(tree, target_is_directory=True)
-    env = {k: v for k, v in os.environ.items() if k not in ("PROTOCORE_PINNED_TREE", "PYTHONPATH")}
+def test_protocore_pinned_dir_names_the_directory_of_pinned_checkouts(tmp_path):
+    probe = "import _upstream; print(_upstream.PINNED_DIR)"
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
     env["PROTOCORE_PINNED_DIR"] = str(tmp_path)
-    run = subprocess.run([sys.executable, str(ROOT / "export" / "gate" / "golden_cases" / generator), "--check"],
-                         capture_output=True, text=True, env=env, cwd=str(ROOT))
-    assert run.returncode == 0, run.stdout + run.stderr
-    # It took the lock of the tree in that directory, so it read the tree there.
-    assert (tmp_path / f"{tree.name}.lock").exists()
+    run = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, env=env,
+                         cwd=str(ROOT / "export" / "scripts"))
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.strip() == str(tmp_path.resolve())
+
+
+@pytest.mark.parametrize("generator", ["budgets.py", "text_tool_calls.py"])
+def test_a_golden_generator_asks_the_gate_where_the_pin_is(monkeypatch, generator):
+    # Without PROTOCORE_PINNED_TREE a generator takes the tree from
+    # _upstream.pinned_tree(), which honours PROTOCORE_PINNED_DIR (above), and
+    # does not build export/pinned/<sha> itself. A stand-in _upstream records
+    # the call and hands out the gate's tree; nothing is checked out.
+    tree = _pinned_tree()
+    asked = []
+    fake = type(sys)("_upstream")
+    fake.pinned_tree = lambda rev=None: asked.append(rev) or tree
+    monkeypatch.setitem(sys.modules, "_upstream", fake)
+    monkeypatch.delenv("PROTOCORE_PINNED_TREE", raising=False)
+    module = _load(f"export/gate/golden_cases/{generator}")
+    assert asked, "the generator did not ask _upstream.pinned_tree() for the pin"
+    assert module._pinned_tree() == tree
 
 
 def _repo_with(tmp_path: Path, files: list[str]) -> Path:
