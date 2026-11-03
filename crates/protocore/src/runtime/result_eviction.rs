@@ -321,6 +321,43 @@ impl<'h> EvictionPlan<'h> {
         }))
     }
 
+    /// Whether [`apply`](Self::apply) would rewrite `message`, and a digest of
+    /// what it would decide: the call ids it evicts, hashed into `state`.
+    /// Cheap - no render, no copy - so a caller can reuse an earlier rewrite.
+    pub fn decision(&self, message: &Message, state: &mut impl std::hash::Hasher) -> bool {
+        use std::hash::Hash;
+        let mut any = false;
+        for (index, block) in message.content_blocks.iter().enumerate() {
+            if let ContentBlock::ToolResult(result) = block
+                && self.would_evict(result)
+            {
+                index.hash(state);
+                any = true;
+            }
+        }
+        any
+    }
+
+    /// The call ids [`apply`](Self::apply) evicts from `message`, appended.
+    pub fn evicted_ids(&self, message: &Message, evicted: &mut Vec<String>) {
+        for block in &message.content_blocks {
+            if let ContentBlock::ToolResult(result) = block
+                && self.would_evict(result)
+            {
+                evicted.push(result.tool_call_id.clone());
+            }
+        }
+    }
+
+    fn would_evict(&self, block: &ToolResultBlock) -> bool {
+        !is_compacted_placeholder(&block.content)
+            && self
+                .tool_names
+                .get(block.tool_call_id.as_str())
+                .is_some_and(|name| self.evictable.contains(*name))
+            && !is_pinned_result(block, &self.pinned, self.keep_marked, &self.invalidated)
+    }
+
     fn evict(
         &self,
         block: &ToolResultBlock,

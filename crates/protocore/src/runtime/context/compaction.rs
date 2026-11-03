@@ -39,7 +39,7 @@ use crate::ports::PortError;
 use crate::ports::drive::CallCx;
 use crate::ports::stores::BlobStore;
 use crate::runtime::context::budgets::derive_budgets;
-use crate::runtime::context::carrier::{char_prefix, py_split_join};
+use crate::runtime::context::carrier::py_split_join;
 use crate::runtime::context::ledger::{Ledger, distinct_lines};
 use crate::runtime::result_eviction::{CloneWithout, tool_names_by_call_id};
 use crate::runtime::token_counting::estimate_tokens;
@@ -798,11 +798,6 @@ pub async fn run_tier1_truncation(
         messages_modified: pass.modified.len() as i64,
         masked_by_age,
     })
-}
-
-/// `char_prefix` re-exported for the tiers.
-pub(crate) fn chars_head(text: &str, n: usize) -> &str {
-    char_prefix(text, n)
 }
 
 #[cfg(test)]

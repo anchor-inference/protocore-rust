@@ -15,19 +15,21 @@
 //! message several stages rewrite is copied once.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet};
+use std::hash::Hasher;
+use std::sync::Weak;
 use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
-use crate::contracts::llm::{CacheBreakpoint, LLMObservabilityContext};
+use crate::contracts::llm::{CacheBreakpoint, LLMObservabilityContext, LLMRequest};
 use crate::contracts::runtime_constants::LoopConstants;
 use crate::contracts::tool_roles::ToolRoleMap;
 use crate::contracts::turn_context::VOLATILE_SUFFIX_MESSAGES_EXTRA_KEY;
 use crate::contracts::types::{Message, ToolDefinition};
 use crate::ports::PortError;
 use crate::ports::history::HistorySnapshot;
-use crate::runtime::request_budget::OutboundRequest;
 use crate::runtime::result_eviction::{EvictionPlan, Render};
 use crate::runtime::tool_image_retention::ImageRetentionPlan;
 
@@ -37,7 +39,7 @@ pub struct RequestArgs {
     pub model: String,
     pub messages: Vec<Arc<Message>>,
     pub max_tokens: i64,
-    pub tools: Arc<Vec<ToolDefinition>>,
+    pub tools: Vec<ToolDefinition>,
     pub temperature: Option<f64>,
     pub thinking_enabled: Option<bool>,
     pub reasoning_effort: Option<String>,
@@ -60,7 +62,7 @@ pub struct UnpairedThinking;
 /// (`build_llm_request`). Keys land in `extra` only when supplied; a named
 /// forced tool wins over `tool_choice_required`. The messages are moved in,
 /// not copied.
-pub fn build_llm_request(args: RequestArgs) -> Result<OutboundRequest, UnpairedThinking> {
+pub fn build_llm_request(args: RequestArgs) -> Result<LLMRequest, UnpairedThinking> {
     if args.thinking_enabled.is_some() != args.reasoning_effort.is_some() {
         return Err(UnpairedThinking);
     }
@@ -89,7 +91,7 @@ pub fn build_llm_request(args: RequestArgs) -> Result<OutboundRequest, UnpairedT
             Value::from(args.volatile_suffix_messages),
         );
     }
-    Ok(OutboundRequest {
+    Ok(LLMRequest {
         model: args.model,
         messages: args.messages,
         tools: args.tools,
@@ -112,6 +114,13 @@ pub trait ViewStage {
     /// stage writes reads only what that stage never changes (images, ids,
     /// roles). Return `false` when the stage has nothing to do.
     fn plan(&mut self, view: &[Arc<Message>]) -> bool;
+
+    /// Whether this stage rewrites message `index`, with a digest of what it
+    /// decides hashed into `state`; asked of the view's own message, before
+    /// any stage ran, and without rendering or copying. Two runs that decide
+    /// the same for the same message produce the same rewrite, which is what
+    /// lets [`OutboundPipeline::run`] reuse the previous run's copy.
+    fn decision(&mut self, index: usize, message: &Message, state: &mut DefaultHasher) -> bool;
 
     /// Message `index` of the view after this stage.
     fn rewrite(
@@ -149,14 +158,26 @@ impl ViewStage for EvictionStage<'_> {
         self.plan.is_some()
     }
 
+    fn decision(&mut self, _index: usize, message: &Message, state: &mut DefaultHasher) -> bool {
+        let Some(plan) = &self.plan else {
+            return false;
+        };
+        if !plan.decision(message, state) {
+            return false;
+        }
+        plan.evicted_ids(message, &mut self.evicted);
+        true
+    }
+
     fn rewrite(
         &mut self,
         _index: usize,
         message: &Message,
         render: &mut Render<'_>,
     ) -> Result<Option<Message>, PortError> {
+        let mut scratch = Vec::new();
         match &self.plan {
-            Some(plan) => plan.apply(message, render, &mut self.evicted),
+            Some(plan) => plan.apply(message, render, &mut scratch),
             None => Ok(None),
         }
     }
@@ -185,6 +206,10 @@ impl ViewStage for ImageRetentionStage<'_> {
         self.plan.is_some()
     }
 
+    fn decision(&mut self, index: usize, _message: &Message, state: &mut DefaultHasher) -> bool {
+        self.plan.as_ref().is_some_and(|plan| plan.decision(index, state))
+    }
+
     fn rewrite(
         &mut self,
         index: usize,
@@ -198,18 +223,51 @@ impl ViewStage for ImageRetentionStage<'_> {
     }
 }
 
+/// The rewrites of the previous view, reused when a message and every
+/// stage's decision about it are the same again. Held by whoever builds the
+/// requests of one engine, next to its template provider: a rewrite is only
+/// the same when the templates are. Each run keeps exactly the rewrites of
+/// its own view, so the cache is never larger than one view's rewrites.
+#[derive(Default)]
+pub struct ViewCache {
+    entries: HashMap<(usize, u64), (Weak<Message>, Arc<Message>)>,
+}
+
+impl ViewCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Forget every rewrite (the templates changed).
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
+
 /// The outbound view, built in one walk over the messages.
 #[derive(Default)]
 pub struct OutboundPipeline<'s> {
     stages: Vec<&'s mut dyn ViewStage>,
 }
 
-/// How many messages the last [`OutboundPipeline::run`] copied.
+/// What the last [`OutboundPipeline::run`] did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PipelineStats {
     pub messages: usize,
+    /// Messages of the view that are not the history's own.
     pub rewritten: usize,
+    /// Stage rewrites performed (several on one message are one copy).
     pub rewrites: usize,
+    /// Rewritten messages taken from the previous run.
+    pub reused: usize,
 }
 
 impl<'s> OutboundPipeline<'s> {
@@ -228,6 +286,7 @@ impl<'s> OutboundPipeline<'s> {
         &mut self,
         view: Vec<Arc<Message>>,
         render: &mut Render<'_>,
+        cache: &mut ViewCache,
     ) -> Result<(Vec<Arc<Message>>, PipelineStats), PortError> {
         let mut stats = PipelineStats {
             messages: view.len(),
@@ -237,13 +296,37 @@ impl<'s> OutboundPipeline<'s> {
             .filter(|i| self.stages[*i].plan(&view))
             .collect();
         if active.is_empty() {
+            cache.clear();
             return Ok((view, stats));
         }
+        let previous = std::mem::take(&mut cache.entries);
         let mut out = Vec::with_capacity(view.len());
         for (index, shared) in view.into_iter().enumerate() {
-            let mut current: Cow<'_, Message> = Cow::Borrowed(shared.as_ref());
+            let mut state = DefaultHasher::new();
+            let mut deciding = Vec::new();
             for stage in &active {
-                if let Some(rewritten) = self.stages[*stage].rewrite(index, &current, render)? {
+                state.write_usize(*stage);
+                if self.stages[*stage].decision(index, &shared, &mut state) {
+                    deciding.push(*stage);
+                }
+            }
+            if deciding.is_empty() {
+                out.push(shared);
+                continue;
+            }
+            let key = (Arc::as_ptr(&shared) as usize, state.finish());
+            if let Some((source, copy)) = previous.get(&key)
+                && Weak::as_ptr(source) == Arc::as_ptr(&shared)
+            {
+                stats.rewritten += 1;
+                stats.reused += 1;
+                cache.entries.insert(key, (source.clone(), copy.clone()));
+                out.push(copy.clone());
+                continue;
+            }
+            let mut current: Cow<'_, Message> = Cow::Borrowed(shared.as_ref());
+            for stage in deciding {
+                if let Some(rewritten) = self.stages[stage].rewrite(index, &current, render)? {
                     current = Cow::Owned(rewritten);
                     stats.rewrites += 1;
                 }
@@ -252,7 +335,11 @@ impl<'s> OutboundPipeline<'s> {
                 Cow::Borrowed(_) => out.push(shared),
                 Cow::Owned(message) => {
                     stats.rewritten += 1;
-                    out.push(Arc::new(message));
+                    let copy = Arc::new(message);
+                    cache
+                        .entries
+                        .insert(key, (Arc::downgrade(&shared), copy.clone()));
+                    out.push(copy);
                 }
             }
         }

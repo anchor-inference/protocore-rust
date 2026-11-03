@@ -133,6 +133,19 @@ impl ImageRetentionPlan {
         })
     }
 
+    /// Whether message `index` loses images, hashed into `state`.
+    pub fn decision(&self, index: usize, state: &mut impl std::hash::Hasher) -> bool {
+        use std::hash::Hash;
+        match self.by_message.get(&index) {
+            Some(blocks) => {
+                blocks.hash(state);
+                self.keep.hash(state);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Message `index` of the view with its oldest images taken out, or
     /// `None` when it loses none.
     pub fn apply(

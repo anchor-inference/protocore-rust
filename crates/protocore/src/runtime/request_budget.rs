@@ -8,7 +8,7 @@
 //! local and free; a provider that can count the rendered request is asked
 //! only near a limit, and its count is kept per request content.
 //!
-//! The functions read an [`OutboundRequest`], whose messages are the
+//! The functions read an [`LLMRequest`], whose messages are the
 //! history's shared messages, so sizing a request walks it once and copies
 //! nothing. Per-message digests are remembered per message allocation, as
 //! the estimates are.
@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
 
-use crate::contracts::llm::{LLMObservabilityContext, LLMRequest, LlmError};
+use crate::contracts::llm::{LLMRequest, LlmError};
 use crate::contracts::runtime_constants::LoopConstants;
 use crate::contracts::types::{Message, MessageRole, ToolDefinition};
 use crate::exec::lock::{Level, LevelLock};
@@ -43,48 +43,6 @@ const MAX_DIGEST_CACHE_ENTRIES: usize = 8192;
 /// hands its costing in, and the budget never computes it itself.
 pub type SurfaceTokens<'s> = &'s (dyn Fn(&[ToolDefinition], &LoopConstants) -> i64 + Sync);
 
-/// A request as the turn builds it: the [`LLMRequest`] fields with the
-/// messages shared with the history. [`OutboundRequest::to_llm_request`]
-/// copies them out where a port takes the contract model.
-#[derive(Clone, Debug, PartialEq)]
-pub struct OutboundRequest {
-    pub model: String,
-    pub messages: Vec<Arc<Message>>,
-    pub tools: Arc<Vec<ToolDefinition>>,
-    pub max_tokens: i64,
-    pub temperature: Option<f64>,
-    pub extra: Map<String, Value>,
-    pub observability: Option<LLMObservabilityContext>,
-}
-
-impl OutboundRequest {
-    /// The contract model the provider port takes: one copy of the messages.
-    pub fn to_llm_request(&self) -> LLMRequest {
-        LLMRequest {
-            model: self.model.clone(),
-            messages: self.messages.iter().map(|m| (**m).clone()).collect(),
-            tools: self.tools.as_ref().clone(),
-            max_tokens: self.max_tokens,
-            temperature: self.temperature,
-            extra: self.extra.clone(),
-            observability: self.observability.clone(),
-        }
-    }
-
-    /// The request of a contract model (a host's request handed in).
-    pub fn from_llm_request(request: LLMRequest) -> Self {
-        Self {
-            model: request.model,
-            messages: request.messages.into_iter().map(Arc::new).collect(),
-            tools: Arc::new(request.tools),
-            max_tokens: request.max_tokens,
-            temperature: request.temperature,
-            extra: request.extra,
-            observability: request.observability,
-        }
-    }
-}
-
 /// A refusal of the budget: `LLMContextWindowExceeded`, or a port's error.
 #[derive(Debug, thiserror::Error)]
 pub enum BudgetError {
@@ -101,7 +59,7 @@ fn exceeded(message: String) -> BudgetError {
 /// The complete request before adaptive calibration
 /// (`estimate_request_prompt_tokens_uncalibrated`).
 pub fn estimate_request_prompt_tokens_uncalibrated(
-    request: &OutboundRequest,
+    request: &LLMRequest,
     rc: &LoopConstants,
     surface: SurfaceTokens<'_>,
 ) -> i64 {
@@ -110,7 +68,7 @@ pub fn estimate_request_prompt_tokens_uncalibrated(
 
 /// System messages and tool definitions (`estimate_request_overhead_tokens_uncalibrated`).
 pub fn estimate_request_overhead_tokens_uncalibrated(
-    request: &OutboundRequest,
+    request: &LLMRequest,
     rc: &LoopConstants,
     surface: SurfaceTokens<'_>,
 ) -> i64 {
@@ -142,7 +100,7 @@ pub fn fit_max_tokens(
 
 /// The current prompt with adaptive calibration (`estimate_request_prompt_tokens`).
 pub fn estimate_request_prompt_tokens(
-    request: &OutboundRequest,
+    request: &LLMRequest,
     rc: &LoopConstants,
     surface: SurfaceTokens<'_>,
 ) -> i64 {
@@ -154,19 +112,19 @@ pub fn estimate_request_prompt_tokens(
 
 /// Clip one request so prompt and output fit the window (`fit_request_to_context`).
 pub fn fit_request_to_context(
-    request: OutboundRequest,
+    request: LLMRequest,
     rc: &LoopConstants,
     surface: SurfaceTokens<'_>,
-) -> Result<OutboundRequest, BudgetError> {
+) -> Result<LLMRequest, BudgetError> {
     let prompt_tokens = estimate_request_prompt_tokens(&request, rc, surface);
     fit_to_prompt_tokens(request, rc, prompt_tokens)
 }
 
 fn fit_to_prompt_tokens(
-    mut request: OutboundRequest,
+    mut request: LLMRequest,
     rc: &LoopConstants,
     prompt_tokens: i64,
-) -> Result<OutboundRequest, BudgetError> {
+) -> Result<LLMRequest, BudgetError> {
     let max_tokens = fit_max_tokens(
         prompt_tokens,
         request.max_tokens,
@@ -329,7 +287,7 @@ impl RequestDigests {
 
 /// The frame of a request: its dump without the messages and the
 /// size-independent fields, the render-neutral `extra` keys left out.
-fn frame_json(request: &OutboundRequest) -> String {
+fn frame_json(request: &LLMRequest) -> String {
     let mut extra = request.extra.clone();
     for key in RENDER_NEUTRAL_EXTRA_KEYS {
         extra.shift_remove(key);
@@ -338,7 +296,7 @@ fn frame_json(request: &OutboundRequest) -> String {
     frame.insert("model".into(), Value::String(request.model.clone()));
     frame.insert(
         "tools".into(),
-        serde_json::to_value(request.tools.as_ref()).unwrap_or(Value::Null),
+        serde_json::to_value(&request.tools).unwrap_or(Value::Null),
     );
     frame.insert("extra".into(), Value::Object(extra));
     debug_assert!(SIZE_INDEPENDENT_FIELDS.iter().all(|k| !frame.contains_key(*k)));
@@ -346,7 +304,7 @@ fn frame_json(request: &OutboundRequest) -> String {
 }
 
 /// Digest `request` once (`request_digests`).
-pub fn request_digests(request: &OutboundRequest) -> RequestDigests {
+pub fn request_digests(request: &LLMRequest) -> RequestDigests {
     RequestDigests {
         messages: request.messages.iter().map(message_digest).collect(),
         frame: sha256(&frame_json(request)),
@@ -354,7 +312,7 @@ pub fn request_digests(request: &OutboundRequest) -> RequestDigests {
 }
 
 /// Everything that decides the rendered size, in one digest (`request_content_key`).
-pub fn request_content_key(request: &OutboundRequest) -> String {
+pub fn request_content_key(request: &LLMRequest) -> String {
     request_digests(request).key()
 }
 
@@ -376,7 +334,7 @@ pub enum CountFailure {
 
 /// Ask the provider what `request` renders to (`count_request_tokens_exactly`).
 pub async fn count_request_tokens_exactly(
-    request: &OutboundRequest,
+    request: &LLMRequest,
     counter: Option<CountCall<'_>>,
     rc: &LoopConstants,
     mut cache: Option<&mut ExactTokenCountCache>,
@@ -403,7 +361,7 @@ pub async fn count_request_tokens_exactly(
     {
         return Ok(Some(cached));
     }
-    let measured = match counter(request.to_llm_request()).await {
+    let measured = match counter(request.clone()).await {
         Ok(measured) => measured,
         Err(CountFailure::Raised(error)) => return Err(error),
         Err(CountFailure::Failed(error)) => {
@@ -455,7 +413,7 @@ pub fn worst_case_ratio(rc: &LoopConstants) -> f64 {
 
 /// The heuristic's size of what the last count did not see (`unmeasured_raw_tokens`).
 pub fn unmeasured_raw_tokens(
-    request: &OutboundRequest,
+    request: &LLMRequest,
     digests: &RequestDigests,
     anchor: &CountAnchor,
     rc: &LoopConstants,
@@ -480,7 +438,7 @@ pub fn unmeasured_raw_tokens(
 }
 
 fn count_warranted(
-    request: &OutboundRequest,
+    request: &LLMRequest,
     digests: &RequestDigests,
     limit: i64,
     rc: &LoopConstants,
@@ -503,7 +461,7 @@ fn count_warranted(
 /// A request fitted to the window and the sizes the fit used (`FittedRequest`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct FittedRequest {
-    pub request: OutboundRequest,
+    pub request: LLMRequest,
     pub raw_estimate: i64,
     pub estimate: i64,
     pub measured: Option<i64>,
@@ -512,7 +470,7 @@ pub struct FittedRequest {
 /// [`fit_request_to_context`], sized by the provider near the edge
 /// (`fit_request_to_context_measured`).
 pub async fn fit_request_to_context_measured(
-    request: OutboundRequest,
+    request: LLMRequest,
     rc: &LoopConstants,
     counter: Option<CountCall<'_>>,
     mut cache: Option<&mut ExactTokenCountCache>,
