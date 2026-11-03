@@ -40,7 +40,7 @@ fn message(i: usize) -> Message {
              "arguments_json": json!({"path": format!("/w/f{i}.txt"), "limit": i}).to_string()}]}),
         2 => json!({"role": "user", "created_at": CREATED, "content_blocks": [
             {"kind": "tool_result", "tool_call_id": format!("toolu_{:04}", i - 1),
-             "content": format!("line {i}\n").repeat(3), "is_error": i % 2 == 0}]}),
+             "content": format!("line {i}\n").repeat(3), "is_error": i.is_multiple_of(2)}]}),
         3 => {
             json!({"role": "assistant", "created_at": CREATED, "reasoning_content": format!("r{i}"),
             "content_blocks": [{"kind": "thinking", "text": format!("hmm {i}")}, text(format!("answer {i}"))]})
