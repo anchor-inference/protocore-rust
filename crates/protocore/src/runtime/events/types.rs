@@ -2,4 +2,240 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/events/types.py @ 5e0f073.
+//! `EventType` — the taxonomy of per-turn streaming events.
+//!
+//! Translation of protocore/runtime/events/types.py @ 5e0f073. Wire
+//! compatible with Anthropic Messages streaming events plus the core's own
+//! extensions; each value is the string an SSE client reads on the `event:`
+//! line. `EventName` (`crate::events`) stays the in-process bus vocabulary.
+//!
+//! The pin also re-exports `BlockVisibility` (from `contracts.types`) and
+//! `TOOL_TRANSPORT_EVENT_FIELD` (from `events`) here; the second is re-exported
+//! below, the first lives with the contracts.
+
+use serde::{Deserialize, Serialize};
+
+pub use crate::events::TOOL_TRANSPORT_EVENT_FIELD;
+
+/// Per-turn streaming event taxonomy, in the pin's declaration order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EventType {
+    MessageStart,
+    MessageStop,
+    ContentBlockStart,
+    ContentBlockDelta,
+    ContentBlockStop,
+    ToolUseStart,
+    ToolUseInputDelta,
+    ToolUseStop,
+    ToolResult,
+    ToolSurfaceAdvertised,
+    ToolDiscovered,
+    ToolUnadvertisedCall,
+    ToolGroupLoaded,
+    Error,
+    ToolTransportStarting,
+    ToolTransportReady,
+    SubagentSpawn,
+    SubagentProgress,
+    SubagentComplete,
+    HookFired,
+    ToolCallPending,
+    InterruptParked,
+    StateChanged,
+    ReasoningStep,
+    RunStarted,
+    Heartbeat,
+    CompactionStarted,
+    CompactionCompleted,
+    HistoryReplaced,
+    RunSettled,
+    LoopGuardFired,
+    ToolResultEvicted,
+    SteerQueued,
+    FollowUpQueued,
+    QueueUpdate,
+    ModelChanged,
+    ThinkingChanged,
+    BackgroundTaskUpdated,
+    BackgroundWake,
+    ProfileChanged,
+    CompactCheckpoint,
+    RulesActivated,
+    PathDenied,
+    IntentCommitted,
+    UsageCommitted,
+    SessionForked,
+    LaneLocked,
+    RecoveryMarked,
+    StepSettings,
+    CandidateReady,
+    VerificationStarted,
+    VerificationReported,
+    RepairRequested,
+    ReleaseDecided,
+    CandidateReleased,
+}
+
+impl EventType {
+    /// Every member, in declaration order.
+    pub const ALL: [Self; 55] = [
+        Self::MessageStart,
+        Self::MessageStop,
+        Self::ContentBlockStart,
+        Self::ContentBlockDelta,
+        Self::ContentBlockStop,
+        Self::ToolUseStart,
+        Self::ToolUseInputDelta,
+        Self::ToolUseStop,
+        Self::ToolResult,
+        Self::ToolSurfaceAdvertised,
+        Self::ToolDiscovered,
+        Self::ToolUnadvertisedCall,
+        Self::ToolGroupLoaded,
+        Self::Error,
+        Self::ToolTransportStarting,
+        Self::ToolTransportReady,
+        Self::SubagentSpawn,
+        Self::SubagentProgress,
+        Self::SubagentComplete,
+        Self::HookFired,
+        Self::ToolCallPending,
+        Self::InterruptParked,
+        Self::StateChanged,
+        Self::ReasoningStep,
+        Self::RunStarted,
+        Self::Heartbeat,
+        Self::CompactionStarted,
+        Self::CompactionCompleted,
+        Self::HistoryReplaced,
+        Self::RunSettled,
+        Self::LoopGuardFired,
+        Self::ToolResultEvicted,
+        Self::SteerQueued,
+        Self::FollowUpQueued,
+        Self::QueueUpdate,
+        Self::ModelChanged,
+        Self::ThinkingChanged,
+        Self::BackgroundTaskUpdated,
+        Self::BackgroundWake,
+        Self::ProfileChanged,
+        Self::CompactCheckpoint,
+        Self::RulesActivated,
+        Self::PathDenied,
+        Self::IntentCommitted,
+        Self::UsageCommitted,
+        Self::SessionForked,
+        Self::LaneLocked,
+        Self::RecoveryMarked,
+        Self::StepSettings,
+        Self::CandidateReady,
+        Self::VerificationStarted,
+        Self::VerificationReported,
+        Self::RepairRequested,
+        Self::ReleaseDecided,
+        Self::CandidateReleased,
+    ];
+
+    fn spelling(self) -> (&'static str, &'static str) {
+        match self {
+            Self::MessageStart => ("MESSAGE_START", "message_start"),
+            Self::MessageStop => ("MESSAGE_STOP", "message_stop"),
+            Self::ContentBlockStart => ("CONTENT_BLOCK_START", "content_block_start"),
+            Self::ContentBlockDelta => ("CONTENT_BLOCK_DELTA", "content_block_delta"),
+            Self::ContentBlockStop => ("CONTENT_BLOCK_STOP", "content_block_stop"),
+            Self::ToolUseStart => ("TOOL_USE_START", "tool_use_start"),
+            Self::ToolUseInputDelta => ("TOOL_USE_INPUT_DELTA", "tool_use_input_delta"),
+            Self::ToolUseStop => ("TOOL_USE_STOP", "tool_use_stop"),
+            Self::ToolResult => ("TOOL_RESULT", "tool_result"),
+            Self::ToolSurfaceAdvertised => ("TOOL_SURFACE_ADVERTISED", "tool_surface_advertised"),
+            Self::ToolDiscovered => ("TOOL_DISCOVERED", "tool_discovered"),
+            Self::ToolUnadvertisedCall => ("TOOL_UNADVERTISED_CALL", "tool_unadvertised_call"),
+            Self::ToolGroupLoaded => ("TOOL_GROUP_LOADED", "tool_group_loaded"),
+            Self::Error => ("ERROR", "error"),
+            Self::ToolTransportStarting => ("TOOL_TRANSPORT_STARTING", "tool_transport_starting"),
+            Self::ToolTransportReady => ("TOOL_TRANSPORT_READY", "tool_transport_ready"),
+            Self::SubagentSpawn => ("SUBAGENT_SPAWN", "subagent_spawn"),
+            Self::SubagentProgress => ("SUBAGENT_PROGRESS", "subagent_progress"),
+            Self::SubagentComplete => ("SUBAGENT_COMPLETE", "subagent_complete"),
+            Self::HookFired => ("HOOK_FIRED", "hook_fired"),
+            Self::ToolCallPending => ("TOOL_CALL_PENDING", "tool_call_pending"),
+            Self::InterruptParked => ("INTERRUPT_PARKED", "interrupt_parked"),
+            Self::StateChanged => ("STATE_CHANGED", "state_changed"),
+            Self::ReasoningStep => ("REASONING_STEP", "reasoning_step"),
+            Self::RunStarted => ("RUN_STARTED", "run_started"),
+            Self::Heartbeat => ("HEARTBEAT", "heartbeat"),
+            Self::CompactionStarted => ("COMPACTION_STARTED", "compaction_started"),
+            Self::CompactionCompleted => ("COMPACTION_COMPLETED", "compaction_completed"),
+            Self::HistoryReplaced => ("HISTORY_REPLACED", "history_replaced"),
+            Self::RunSettled => ("RUN_SETTLED", "run_settled"),
+            Self::LoopGuardFired => ("LOOP_GUARD_FIRED", "loop_guard_fired"),
+            Self::ToolResultEvicted => ("TOOL_RESULT_EVICTED", "tool_result_evicted"),
+            Self::SteerQueued => ("STEER_QUEUED", "steer_queued"),
+            Self::FollowUpQueued => ("FOLLOW_UP_QUEUED", "follow_up_queued"),
+            Self::QueueUpdate => ("QUEUE_UPDATE", "queue_update"),
+            Self::ModelChanged => ("MODEL_CHANGED", "model_changed"),
+            Self::ThinkingChanged => ("THINKING_CHANGED", "thinking_changed"),
+            Self::BackgroundTaskUpdated => ("BACKGROUND_TASK_UPDATED", "background_task_updated"),
+            Self::BackgroundWake => ("BACKGROUND_WAKE", "background_wake"),
+            Self::ProfileChanged => ("PROFILE_CHANGED", "profile_changed"),
+            Self::CompactCheckpoint => ("COMPACT_CHECKPOINT", "compact_checkpoint"),
+            Self::RulesActivated => ("RULES_ACTIVATED", "rules_activated"),
+            Self::PathDenied => ("PATH_DENIED", "path_denied"),
+            Self::IntentCommitted => ("INTENT_COMMITTED", "intent_committed"),
+            Self::UsageCommitted => ("USAGE_COMMITTED", "usage_committed"),
+            Self::SessionForked => ("SESSION_FORKED", "session_forked"),
+            Self::LaneLocked => ("LANE_LOCKED", "lane_locked"),
+            Self::RecoveryMarked => ("RECOVERY_MARKED", "recovery_marked"),
+            Self::StepSettings => ("STEP_SETTINGS", "step_settings"),
+            Self::CandidateReady => ("CANDIDATE_READY", "candidate_ready"),
+            Self::VerificationStarted => ("VERIFICATION_STARTED", "verification_started"),
+            Self::VerificationReported => ("VERIFICATION_REPORTED", "verification_reported"),
+            Self::RepairRequested => ("REPAIR_REQUESTED", "repair_requested"),
+            Self::ReleaseDecided => ("RELEASE_DECIDED", "release_decided"),
+            Self::CandidateReleased => ("CANDIDATE_RELEASED", "candidate_released"),
+        }
+    }
+
+    /// Wire value.
+    pub fn as_str(self) -> &'static str {
+        self.spelling().1
+    }
+
+    /// Member name of the reference's `StrEnum`.
+    pub fn member_name(self) -> &'static str {
+        self.spelling().0
+    }
+
+    /// Resolve a wire value.
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|t| t.as_str() == value)
+    }
+}
+
+impl std::fmt::Display for EventType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_member_round_trips_and_serde_agrees() {
+        assert_eq!(EventType::ALL.len(), 55);
+        for kind in EventType::ALL {
+            assert_eq!(EventType::parse(kind.as_str()), Some(kind));
+            assert_eq!(
+                serde_json::to_value(kind).unwrap(),
+                serde_json::Value::String(kind.as_str().into())
+            );
+            assert_eq!(kind.member_name().to_ascii_lowercase(), kind.as_str());
+        }
+        assert_eq!(EventType::parse("sandbox_starting"), None);
+        assert_eq!(TOOL_TRANSPORT_EVENT_FIELD, "transport");
+    }
+}

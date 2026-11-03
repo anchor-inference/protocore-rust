@@ -2,25 +2,32 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! In-process typed pub/sub: the event taxonomy and the subscription table.
+//! In-process typed pub/sub: the event taxonomy, the subscription table and
+//! the bus.
 //!
-//! This is the sibling-handler signal inside one pod, not the durable
-//! cross-pod stream. `IEventStream` is the one that survives a reconnect and
-//! replays; this one exists so subsystems in the same process can tell each
-//! other something happened without knowing about each other.
+//! Translation of protocore/events.py @ 5e0f073. This is the sibling-handler
+//! signal inside one process, not the durable cross-pod stream
+//! (`IEventStream`, which survives a reconnect and replays).
 //!
-//! The fan-out itself stays out of this crate: a handler belongs to whatever
-//! is hosting the loop, and awaiting one is that host's business. What lives
-//! here is the taxonomy and the table — which handlers are registered for
-//! which name, in the order they were registered.
-//!
-//! Behind the pin: this is still the translation of protocore/events.py at
-//! 2.0.0a3 (`c326b1a`), and its tests check that version. The leaves area
-//! brings it up to `export/UPSTREAM` (see `legacy-a3/INVENTORY.md`).
+//! [`EventBus`] is generic over its handler so a host binds a handler to
+//! whatever it can call; the table is a native lock taken only to read or
+//! write the list, never while a handler runs. A bus of native handlers
+//! ([`EventHandler`]) publishes here; a binding that hosts handlers of its
+//! own reads the snapshot ([`EventBus::handlers`]) and calls them itself.
 
 use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
+use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
+
+use crate::exec::lock::{Level, LevelLock};
+
+/// Payload key on every `tool_transport_*` event: which transport the event
+/// is about, in the host's own vocabulary. Core neither supplies nor reads
+/// the value; it states the key so every host spells it the same way.
+pub const TOOL_TRANSPORT_EVENT_FIELD: &str = "transport";
 
 /// Typed event taxonomy.
 ///
@@ -88,11 +95,12 @@ pub enum EventName {
     HookFailed,
     HookModified,
 
-    // Sandbox
-    SandboxStarting,
-    SandboxReady,
-    SandboxFailed,
-    SandboxTeardown,
+    // Tool transport: whatever a host puts between a tool call and the place
+    // it runs. The payload names which one under [`TOOL_TRANSPORT_EVENT_FIELD`].
+    ToolTransportStarting,
+    ToolTransportReady,
+    ToolTransportFailed,
+    ToolTransportTeardown,
 
     // Subagent
     SubagentSpawn,
@@ -184,10 +192,10 @@ impl EventName {
         Self::HookDenied,
         Self::HookFailed,
         Self::HookModified,
-        Self::SandboxStarting,
-        Self::SandboxReady,
-        Self::SandboxFailed,
-        Self::SandboxTeardown,
+        Self::ToolTransportStarting,
+        Self::ToolTransportReady,
+        Self::ToolTransportFailed,
+        Self::ToolTransportTeardown,
         Self::SubagentSpawn,
         Self::SubagentComplete,
         Self::SubagentFailed,
@@ -260,10 +268,10 @@ impl EventName {
             Self::HookDenied => "hook_denied",
             Self::HookFailed => "hook_failed",
             Self::HookModified => "hook_modified",
-            Self::SandboxStarting => "sandbox_starting",
-            Self::SandboxReady => "sandbox_ready",
-            Self::SandboxFailed => "sandbox_failed",
-            Self::SandboxTeardown => "sandbox_teardown",
+            Self::ToolTransportStarting => "tool_transport_starting",
+            Self::ToolTransportReady => "tool_transport_ready",
+            Self::ToolTransportFailed => "tool_transport_failed",
+            Self::ToolTransportTeardown => "tool_transport_teardown",
             Self::SubagentSpawn => "subagent_spawn",
             Self::SubagentComplete => "subagent_complete",
             Self::SubagentFailed => "subagent_failed",
@@ -346,6 +354,133 @@ impl<H> Subscriptions<H> {
     }
 }
 
+/// The payload a native handler receives.
+pub type Payload = serde_json::Map<String, serde_json::Value>;
+
+/// Why a native handler failed. The bus logs it and goes on to the next
+/// handler: one handler's failure never stops the fan-out.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct HandlerError(pub String);
+
+/// A handler the crate can call: synchronous work and an awaited future are
+/// both a future here.
+pub trait EventHandler: Send + Sync {
+    /// Handle one published payload.
+    fn handle<'a>(&'a self, payload: &'a Payload) -> BoxFuture<'a, Result<(), HandlerError>>;
+
+    /// What the warning about a failed handler calls it.
+    fn describe(&self) -> String {
+        std::any::type_name::<Self>().to_string()
+    }
+}
+
+/// One registration: the handler and the id that names it on the table.
+#[derive(Debug, Clone)]
+struct Registration<H> {
+    id: u64,
+    handler: H,
+}
+
+/// In-process typed pub/sub. A handler is registered per event name; a
+/// publish fans out to a snapshot of the list taken when it starts, in
+/// registration order, and a handler's failure is isolated.
+///
+/// The table is keyed by the name's wire value, as the reference's
+/// dictionary keyed by `StrEnum` members is.
+pub struct EventBus<H> {
+    table: LevelLock<Subscriptions<Registration<H>>>,
+    next_id: AtomicU64,
+}
+
+impl<H> Default for EventBus<H> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<H> EventBus<H> {
+    pub fn new() -> Self {
+        Self {
+            table: LevelLock::new(Level::Cell, Subscriptions::new()),
+            next_id: AtomicU64::new(0),
+        }
+    }
+
+    /// Register a handler.
+    pub fn subscribe(&self, name: &str, handler: H) {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        self.table
+            .with(|table| table.subscribe(name, Registration { id, handler }));
+    }
+
+    /// Remove the registration `id`; whether it was there.
+    pub fn remove(&self, name: &str, id: u64) -> bool {
+        self.table
+            .with(|table| table.unsubscribe(name, |entry| entry.id == id))
+    }
+
+    /// Number of handlers registered for `name`.
+    pub fn subscriber_count(&self, name: &str) -> usize {
+        self.table.with(|table| table.subscriber_count(name))
+    }
+}
+
+impl<H: Clone> EventBus<H> {
+    /// The handlers registered for `name`, in order, as of now.
+    pub fn handlers(&self, name: &str) -> Vec<H> {
+        self.table.with(|table| {
+            table
+                .handlers(name)
+                .iter()
+                .map(|entry| entry.handler.clone())
+                .collect()
+        })
+    }
+
+    /// The registrations of `name` with their ids, as of now.
+    pub fn registrations(&self, name: &str) -> Vec<(u64, H)> {
+        self.table.with(|table| {
+            table
+                .handlers(name)
+                .iter()
+                .map(|entry| (entry.id, entry.handler.clone()))
+                .collect()
+        })
+    }
+
+    /// Remove the first handler `matches` accepts; whether one went. The
+    /// predicate runs on a snapshot, outside the table's lock (it may be a
+    /// host's comparison), and the registration it picked is removed by id.
+    pub fn unsubscribe(&self, name: &str, mut matches: impl FnMut(&H) -> bool) -> bool {
+        let found = self
+            .registrations(name)
+            .into_iter()
+            .find(|(_, handler)| matches(handler));
+        match found {
+            Some((id, _)) => self.remove(name, id),
+            None => false,
+        }
+    }
+}
+
+impl EventBus<Arc<dyn EventHandler>> {
+    /// Fan `payload` out to every handler of `name`; a handler's error is
+    /// logged and isolated.
+    pub async fn publish(&self, name: &str, payload: &Payload) {
+        for handler in self.handlers(name) {
+            if let Err(error) = handler.handle(payload).await {
+                tracing::warn!(
+                    "event handler raised for {} (handler={}); isolating: {}",
+                    name,
+                    handler.describe(),
+                    error
+                );
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -369,7 +504,7 @@ mod tests {
             "content_block_delta",
             "compaction_routine_start",
             "compaction_emergency_start",
-            "sandbox_starting",
+            "tool_transport_starting",
             "subagent_spawn",
             "hook_fired",
             "gc_started",
@@ -388,6 +523,62 @@ mod tests {
         assert_eq!(subs.subscriber_count("turn_start"), 2);
         assert_eq!(subs.subscriber_count("turn_end"), 0);
         assert!(subs.handlers("turn_end").is_empty());
+    }
+
+    struct Recorder {
+        seen: Arc<parking_lot::Mutex<Vec<String>>>,
+        tag: &'static str,
+        fail: bool,
+    }
+
+    impl EventHandler for Recorder {
+        #[allow(clippy::disallowed_methods)]
+        fn handle<'a>(&'a self, payload: &'a Payload) -> BoxFuture<'a, Result<(), HandlerError>> {
+            Box::pin(async move {
+                if self.fail {
+                    return Err(HandlerError("boom".into()));
+                }
+                self.seen
+                    .lock()
+                    .push(format!("{}:{}", self.tag, payload["v"]));
+                Ok(())
+            })
+        }
+    }
+
+    #[test]
+    fn a_failing_handler_does_not_stop_the_fan_out() {
+        let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let bus: EventBus<Arc<dyn EventHandler>> = EventBus::new();
+        for (tag, fail) in [("bad", true), ("a", false), ("b", false)] {
+            bus.subscribe(
+                EventName::Error.as_str(),
+                Arc::new(Recorder {
+                    seen: seen.clone(),
+                    tag,
+                    fail,
+                }),
+            );
+        }
+        let mut payload = Payload::new();
+        payload.insert("v".into(), 7.into());
+        futures::executor::block_on(bus.publish("error", &payload));
+        #[allow(clippy::disallowed_methods)]
+        let got = seen.lock().clone();
+        assert_eq!(got, ["a:7", "b:7"]);
+        assert_eq!(bus.subscriber_count("error"), 3);
+    }
+
+    #[test]
+    fn the_bus_removes_the_first_equal_handler_only() {
+        let bus: EventBus<&str> = EventBus::new();
+        bus.subscribe("session_start", "h");
+        bus.subscribe("session_start", "h");
+        assert!(bus.unsubscribe("session_start", |h| *h == "h"));
+        assert_eq!(bus.subscriber_count("session_start"), 1);
+        assert!(bus.unsubscribe("session_start", |h| *h == "h"));
+        assert!(!bus.unsubscribe("session_start", |h| *h == "h"));
+        assert_eq!(TOOL_TRANSPORT_EVENT_FIELD, "transport");
     }
 
     #[test]

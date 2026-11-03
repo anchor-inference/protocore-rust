@@ -8,11 +8,12 @@
 //! hot record): a `LoopState` transitions several times per persistent run.
 //!
 //! Legal transitions live in one table and [`assert_transition`] is the only
-//! way through it.
+//! way through it. `AWAITING` is the one phase that means nothing on its
+//! own: [`assert_awaiting_is_witnessed`] refuses it when no wait is recorded
+//! beside it, at the transition, where the caller that skipped the record is
+//! still on the stack.
 //!
-//! Behind the pin: this is still the translation of protocore/runtime/loop_state.py at
-//! 2.0.0a3 (`c326b1a`), and its tests check that version. The leaves area
-//! brings it up to `export/UPSTREAM` (see `legacy-a3/INVENTORY.md`).
+//! Translation of protocore/runtime/loop_state.py @ 5e0f073.
 
 use serde::{Deserialize, Serialize};
 
@@ -140,6 +141,43 @@ pub fn assert_transition(
     }
 }
 
+/// `AWAITING` entered with nothing recorded that could end the wait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnwitnessedAwait;
+
+/// The reference's message for [`UnwitnessedAwait`], word for word.
+pub const UNWITNESSED_AWAIT_MESSAGE: &str = "cannot enter AWAITING with no pending interrupt: the run would \
+stop with nothing recorded that could resume it. Park the typed \
+interrupt for the call being waited on first.";
+
+impl std::fmt::Display for UnwitnessedAwait {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(UNWITNESSED_AWAIT_MESSAGE)
+    }
+}
+
+impl std::error::Error for UnwitnessedAwait {}
+
+/// Refuse an `AWAITING` that names nothing it is waiting for.
+///
+/// `pending_interrupts` is how many open waits stand beside the state: any
+/// number above zero is legal (a batch parked together is one `AWAITING`
+/// carrying several interrupts); zero or less is not.
+pub fn assert_awaiting_is_witnessed(
+    to_state: LoopState,
+    pending_interrupts: i64,
+) -> Result<(), UnwitnessedAwait> {
+    if to_state == LoopState::Awaiting && pending_interrupts <= 0 {
+        return Err(UnwitnessedAwait);
+    }
+    Ok(())
+}
+
+/// The legal targets of `from_state`, in the reference's order.
+pub fn legal_targets(from_state: LoopState) -> &'static [LoopState] {
+    valid_transitions(from_state)
+}
+
 /// Whether `state` is a terminal phase.
 pub fn is_terminal(state: LoopState) -> bool {
     TERMINAL_STATES.contains(&state)
@@ -191,6 +229,22 @@ mod tests {
         ] {
             assert!(!is_terminal(state));
         }
+    }
+
+    #[test]
+    fn awaiting_needs_a_recorded_wait() {
+        assert_eq!(
+            assert_awaiting_is_witnessed(LoopState::Awaiting, 0),
+            Err(UnwitnessedAwait)
+        );
+        assert!(assert_awaiting_is_witnessed(LoopState::Awaiting, -1).is_err());
+        assert!(assert_awaiting_is_witnessed(LoopState::Awaiting, 3).is_ok());
+        assert!(assert_awaiting_is_witnessed(LoopState::Running, 0).is_ok());
+        assert!(
+            UnwitnessedAwait
+                .to_string()
+                .starts_with("cannot enter AWAITING with no pending interrupt: the run would stop")
+        );
     }
 
     #[test]
