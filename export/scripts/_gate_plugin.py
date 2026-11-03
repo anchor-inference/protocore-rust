@@ -167,7 +167,8 @@ _CURRENT: list[str] = []  # the node running, or the test file being collected
 class _SourceReads:
     """Audit hook that notes which test read the pin's or the facade's sources."""
 
-    def __init__(self, pinned_root: Path, site_packages: Path) -> None:
+    def __init__(self, pinned_root: Path, site_packages: Path, note_spawns: bool = True) -> None:
+        self.note_spawns = note_spawns
         self.pinned = str(pinned_root) + os.sep
         self.tests = str(pinned_root / "tests") + os.sep
         self.facade = str(site_packages / "protocore") + os.sep
@@ -216,7 +217,7 @@ class _SourceReads:
         return None
 
     def __call__(self, event: str, args: tuple) -> None:
-        if event in _SPAWN_EVENTS:
+        if event in _SPAWN_EVENTS and self.note_spawns:
             _note_spawn(event, args, sys._getframe(1))
             if event != "subprocess.Popen":
                 return
@@ -532,17 +533,120 @@ def pytest_collectreport(report) -> None:
             _COLLECT_TAINT[nodeid or "."] = why
 
 
+# --- the native path -------------------------------------------------------
+# On the reference, which nodes ran the turn: sys.monitoring (its own tool
+# id, PY_START, disabled at once for every other code object) notes the
+# functions below per node. On the wheel, how the extension's process
+# counters (``protocore._rs.runtime_info()``, when the extension has it)
+# moved per node. The runner compares the two.
+_TURN_TOOL = 5
+_TURN_FUNCTIONS = {
+    "protocore/runtime/query_engine.py": {"QueryEngine.run", "QueryEngine.answer_pending",
+                                          "QueryEngine.resume_from_snapshot"},
+    "protocore/runtime/query.py": {"_query", "_query_raw", "_drive_turn", "resume", "resume_interrupts",
+                                   "answer_pending", "resume_approved_tool"},
+}
+_TURNS: dict[str, list[str]] = {}  # node -> turn functions it ran (reference)
+_TRACE: dict[str, dict[str, int]] = {}  # node -> how the runtime counters moved (wheel)
+_INFO_AT: dict[str, dict[str, int]] = {}
+_RUNTIME_INFO = getattr(_rs, "runtime_info", None) if _rs is not None else None
+
+
+def _arm_turn_trace() -> None:
+    monitoring = sys.monitoring
+    try:
+        monitoring.use_tool_id(_TURN_TOOL, "protocore-gate-turns")
+    except ValueError:
+        _PROBLEMS.append(f"sys.monitoring tool {_TURN_TOOL} is taken: the reference's turn nodes are not traced")
+        return
+    wanted = {suffix: names for suffix, names in _TURN_FUNCTIONS.items()}
+
+    def on_start(code, offset):
+        filename = code.co_filename.replace(os.sep, "/")
+        names = next((n for suffix, n in wanted.items() if filename.endswith(suffix)), None)
+        if names is None or code.co_qualname not in names:
+            return monitoring.DISABLE
+        node = next((k for k in reversed(_CURRENT) if not k.startswith("file:")), None)
+        if node is not None:
+            seen = _TURNS.setdefault(node, [])
+            if code.co_qualname not in seen:
+                seen.append(code.co_qualname)
+        return None
+
+    monitoring.register_callback(_TURN_TOOL, monitoring.events.PY_START, on_start)
+    monitoring.set_events(_TURN_TOOL, monitoring.events.PY_START)
+
+
+if not _WHEEL and _SPEC.get("summary"):
+    _arm_turn_trace()
+    # Which nodes read the package's sources on the reference: the same
+    # audit hook as on the wheel, over the pinned checkout the reference runs
+    # from. The reference's outcomes stay what pytest says; the reads go to
+    # ``reference_source_reads`` (export/scripts/check_source_shape.py).
+    sys.addaudithook(_SourceReads(Path.cwd().resolve(), Path.cwd().resolve() / ".no-facade", note_spawns=False))
+
+
+def _runtime_info() -> dict[str, int]:
+    try:
+        return {k: int(v) for k, v in dict(_RUNTIME_INFO()).items()}  # type: ignore[misc]
+    except Exception as exc:  # noqa: BLE001 - a broken counter is a problem of the run
+        _PROBLEMS.append(f"protocore._rs.runtime_info() failed: {type(exc).__name__}: {exc}")
+        return {}
+
+
+def _reference_reads() -> dict[str, list[str]]:
+    """Per node of the reference, what it read of the pinned sources, or what
+    its file (collection, a helper of the tests) read on its behalf."""
+    out = {}
+    for nodeid in _COLLECTED:
+        reads = _SOURCE_READS.get(nodeid, []) + _COLLECT_READS.get(nodeid.split("::", 1)[0], [])
+        if reads:
+            out[nodeid] = reads
+    return out
+
+
+def _check_engine() -> dict:
+    """The wheel's ``QueryEngine`` is the native core's subclass, once it is built.
+
+    Read only when a test has imported the module: the plugin imports
+    nothing of the facade beyond ``protocore`` itself.
+    """
+    module = sys.modules.get("protocore.runtime.query_engine")
+    if module is None or _rs is None:
+        return {"seen": False}
+    if _SPEC.get("swap"):
+        # The identity rerun replaced every stand-in with None or deleted it:
+        # what the module holds then says nothing about the wheel's engine.
+        return {"seen": True, "swapped": _SPEC["swap"]}
+    engine = getattr(module, "QueryEngine", None)
+    if isinstance(engine, _rs._Unbuilt):
+        return {"seen": True, "built": False}
+    core = getattr(_rs, "QueryEngineCore", None)
+    in_mro = core is not None and core in getattr(engine, "__mro__", ())
+    if not in_mro:
+        _PROBLEMS.append("protocore.runtime.query_engine.QueryEngine is built but protocore._rs.QueryEngineCore "
+                         f"is not in its MRO ({getattr(engine, '__mro__', engine)!r})")
+    return {"seen": True, "built": True, "core_in_mro": in_mro}
+
+
 def pytest_runtest_logstart(nodeid: str, location) -> None:
     # Before the node's fixtures are set up: a stand-in used by a fixture is
     # used by the node.
     if _rs is not None:
         _NODE_WINDOW[nodeid] = _Window(nodeid)
+    if _RUNTIME_INFO is not None:
+        _INFO_AT[nodeid] = _runtime_info()
     _CURRENT.append(nodeid)
 
 
 def pytest_runtest_logfinish(nodeid: str, location) -> None:
     if _CURRENT and _CURRENT[-1] == nodeid:
         _CURRENT.pop()
+    if _RUNTIME_INFO is not None and nodeid in _INFO_AT:
+        before, now = _INFO_AT.pop(nodeid), _runtime_info()
+        moved = {k: v - before.get(k, 0) for k, v in now.items() if v != before.get(k, 0)}
+        if moved:
+            _TRACE[nodeid] = moved
 
 
 _NODE_WINDOW: dict[str, _Window] = {}
@@ -809,7 +913,9 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     if _TAMPERED_OUTSIDE:
         _PROBLEMS.append("the gate's tracing was changed outside any node (armed again): "
                          + "; ".join(_TAMPERED_OUTSIDE[:3]))
-    _mark_source_shape()
+    if _WHEEL:
+        _mark_source_shape()
+    engine = _check_engine() if _WHEEL else {}
     target = _SPEC.get("summary")
     if not target:
         return
@@ -825,6 +931,11 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         "params": _PARAMS,
         "stub_reasons": _REASONS,
         "stub_names": _STUB_NAMES,
+        "turns": _TURNS,
+        "reference_source_reads": {} if _WHEEL else _reference_reads(),
+        "trace": _TRACE,
+        "runtime_info": _RUNTIME_INFO is not None,
+        "engine": engine,
         "spawned_python": _SPAWNED,
         "collect_taint": _COLLECT_TAINT,
         "fixture_taint": sorted({label: why for label, why in _FIXTURE_TAINT.values()}.items()),

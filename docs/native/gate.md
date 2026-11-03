@@ -98,6 +98,151 @@ reference-cache-<hash>.json`) and reused when the pin, the lock, the
 interpreter, the plugin and the files are the same. Each worktree has its own
 `target/`; `PROTOCORE_PINNED_DIR` is shared or not as `_upstream.py` says.
 
+## The native path and the engine's class
+
+- The reference run notes per node which turn functions ran
+  (`sys.monitoring` tool 5, `PY_START`, disabled at once for any other code
+  object): `QueryEngine.run`, `QueryEngine.answer_pending`, `query._query`,
+  `_query_raw`, `_drive_turn`, `resume`, `resume_interrupts`, `answer_pending`,
+  `resume_approved_tool` (and `QueryEngine.resume_from_snapshot`, which is
+  noted but does not by itself make a turn node). At the pin, on the
+  engine-surface subset: 39 of 132 nodes are turn nodes.
+- The wheel run reads `protocore._rs.runtime_info()` (a dict of monotonic
+  process counters: `drives_native`, `drives_total`, `inline_host_calls`,
+  `branch_host_tasks`, `sync_direct_calls`, `py_enter_on_workers`) before
+  and after every node, when the extension has it, and keeps what moved.
+- FAIL when a turn node passes on the wheel without `drives_native` moving,
+  or when a node moved `drives_total` more than `drives_native`. The block's
+  `native_path` line gives the counts, `runtime_info=yes|absent` and whether
+  `QueryEngine` is built; `target/upstream-gate/gate-trace.jsonl` has, per
+  node, the reference's turn functions, the wheel's counters and the outcome.
+- `runtime_info()` itself is the bridge area's (`crates/protocore-py/src/rt/`):
+  the drive, the trampoline and `py_enter` are what count. Until it is
+  there, no turn node may pass - with the engine a stand-in, none does.
+- The wheel's `QueryEngine`, once it is not a stand-in, must have
+  `protocore._rs.QueryEngineCore` in its MRO: checked by the wheel probe
+  before the run (a wheel check) and by the plugin at the end of the session
+  when a test imported the module.
+
+## Tests that read source: `check_source_shape.py`
+
+Which nodes read the package's text is measured on the reference: the gate
+plugin runs the same audit hook there (`open` of the pin's files outside
+`tests/`, `git` run) and keeps `reference_source_reads` in the reference
+summary. `export/scripts/check_source_shape.py --write` writes
+`export/source_shape_exceptions.toml` from the last whole reference run: one
+entry per test file with its functions, what they read and the owning area;
+`reason` and `native_substitute` are written by hand and survive a rescan.
+
+- An entry excepts its nodes only while its `native_substitute` runs clean
+  (`check_source_shape.answered`): on the wheel they are still
+  `source_shape`, and `unit_gate.sh` accepts them. A substitute is
+  `check_source_shape.py::<fn>` (run by `--check`) or
+  `crates/<crate>/tests/<file>.rs::<fn>` (must exist; `cargo test` runs it).
+  A substitute asserts the test's own property on the wheel or this tree,
+  not a neighbouring one (declaration parity is not "every field has a
+  reader").
+- A substitute's property may wait for a port (`wait`: the module it
+  inspects is not translated yet): `--check` exits 3 and the nodes are not
+  excepted. An entry without a substitute is open: also exit 3.
+- When all a substitute waits for is other areas' ports (`wait(...,
+  on_others=True)`: the readers of a constant live in the turn's modules),
+  `unit_gate.sh` lists its nodes like `stub` nodes, `blocked by:
+  (source-shape substitute waits)`, and does not hold the owning area for
+  them. The whole gate stays RED until the substitute is clean.
+- A whole run of the gate fails when the file and the reference's reads
+  differ (a node reads sources and is not named, or a named function reads
+  nothing): rescan with `--write`.
+
+At the pin: 32 nodes, 27 functions in 10 files (rc 12, integration 8,
+types 2, gate 2, engine-surface 1, dispatch 1, tools 1). Substitutes:
+
+| Test file | Substitute | Asserts | Now |
+|---|---|---|---|
+| `test_core_import_boundary.py` | `check_import_boundary` | the facade's tracked modules (≥ 60) import no `protocore_*`; the runtime crate depends on no other workspace crate | clean |
+| `test_constant_readers.py` | `check_rc_readers` | every field of the crate's `LoopConstants` is read in `crates/protocore/src` outside its declaration (through the constants object or as a string key), except the pin's ledger `tests/host_owned_constants.txt`, which the crate must not read; the pin's floors (150 fields, 100 read) | waits on other areas: on the rc branch 19 of 264 fields have a reader |
+| `test_documented_constants.py` | `check_documented_constants` | the pin's own scan of its pages (`_claims`, `NOT_A_CONSTANT`) against the crate's fields; the pin's floors | waits for `LoopConstants` in main; clean on the rc branch |
+
+The other seven files wait for their areas.
+
+The HTML-entity tables of the a3 translation are gone with their
+generator: the pin has no terminal-answer normalizer
+(`terminal_payload_normalize` is not a module of a26).
+
+## Python 3.13 and 3.14: `scripts/gate_matrix.sh`
+
+`run_upstream_tests.py --python <version>` runs the reference and the wheel
+on another interpreter of `reference_env.toml` (`python` or `matrix`), in
+`target/gate/venv-{reference,wheel}-<version>` with results in
+`target/upstream-gate-<version>/`. `scripts/gate_matrix.sh [version…]` runs
+every `matrix` version and prints one block; exit 0 / 3 / 1 as the runner.
+At the pin the reference reproduces 4 915 / 4 776 / 139 / 0 / 0 on 3.12.13,
+3.13.12 and 3.14.3, and the wheel (abi3) gives the same counts on all three.
+
+## Benchmarks: `bench/turn_bench.py`
+
+Before/after: the same scenarios on the reference (`R`) and on the wheel
+(`N`, `C`), run with that implementation's interpreter:
+
+```sh
+taskset -c 2-5 target/gate/venv-reference/bin/python bench/turn_bench.py --impl reference --json R.json
+taskset -c 2-5 target/gate/venv-wheel/bin/python bench/turn_bench.py --impl wheel --lane native --json N.json
+```
+
+Scenarios: turn latency at 0/1k/3k messages (text, one tool call), 10 000
+deltas through `async for`, 8 parallel Python async tools (50 ms sleep and
+no-op), a 1 ms ticker's lag during the 3k turn, the first and a repeated
+`snapshot()` at 3k and its JSON size, RSS after the 3k history and after
+20 runs (`rearm()` between them) in a fresh interpreter. A scenario that
+reaches a stand-in prints `unavailable` with the name. The last block lists
+eight criteria (`history_growth`, `faster_than_reference`, `loop_lag`,
+`delta_throughput`, `parallel_tools`, `python_tool_cost`, `repeated_snapshot`,
+`memory`) with what was measured beside a proposed target, which the owner has
+not approved: the script measures, it does not judge. Not in it yet: `drive()`
+and the native provider (`delta_throughput`), native and CPU tools
+(`parallel_tools`), the compat lane's
+own adapters (C runs the Python ones), the Rust host (X,
+`crates/protocore/benches/`, needs `criterion` in the workspace manifest).
+
+## CI: `.github/workflows/gate.yml`
+
+The repository lives on GitHub; the workflow runs on every push to `main`
+and every pull request, one job per interpreter: `scripts/gate.sh` on
+`python`, `scripts/gate_matrix.sh <version>` on each `matrix` version. It
+installs the pinned `uv` (and the interpreter through it), `maturin` at the
+measured version, the toolchain of `rust-toolchain.toml`, and checks the
+upstream core out beside the repository (`export/UPSTREAM`'s `path`).
+Exit 3 is a green job with a warning and the gate's block in the step
+summary; exit 1 fails it; nothing is `allow_failure`. Logs,
+`comparison.json` and `gate-trace.jsonl` are uploaded. The workflow has not
+run on GitHub yet.
+
+## Patches the tests make: `scan_monkeypatch.py`
+
+`export/scripts/scan_monkeypatch.py --write` walks every test file of the pin
+for `monkeypatch.setattr`/`delattr`, `mock.patch`/`patch.object`,
+`setattr(...)` and assignments to attributes of imported `protocore` names,
+resolves each target through the file's imports and writes
+`export/gate/monkeypatch.toml`: per site its class, why, the scope (test,
+fixture, helper) and the node ids it reaches (after parametrization, from
+`pytest --collect-only` in the reference venv; the venv is built if missing).
+
+- `port` (a): an attribute of an object the test holds (`engine.*`,
+  `engine.context_manager.*`, `run.tools.*`) or the clock (`time.time`,
+  `time.monotonic`, `<module>.time`): the turn reaches it through Python;
+- `native` (b): a function, class, method or module reference of a `native`
+  or `hybrid` module: the native turn does not see the patch, and every node
+  needs an entry in the owning area's `native_exceptions.d/<area>.toml`;
+- `other` (c): the standard library, the tests' own code, `shim` modules.
+
+At the pin: 48 sites (port 22, native 22, other 4), 23 class (b) nodes of
+4 915 (ceiling 1 % = 49). The gate's `monkeypatch` check
+(`--check`) fails on a stale file and on a class (b) node without an
+exception whose target the extension already builds (a name of
+`export/facade/native.d`); while the target is still a stand-in it is RED
+(exit 3, "pending a port"). `_gate_checks.py` treats exit 3 of any check as
+RED.
+
 ## Who owns which file
 
 `export/owners.d/<area>.toml`, one fragment per area: `files` (paths and globs:
