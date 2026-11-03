@@ -9,7 +9,7 @@
 upstream_commit = "5e0f07377fd0f2868db300d162e7be5cbe1a7e47"
 upstream_path = "../protocore"
 file_count = 192
-# kinds: asset=23, barrel=10, generated=1, hybrid=53, native=81, shim=24
+# kinds: asset=23, barrel=10, generated=1, hybrid=54, native=80, shim=24
 
 [[files]]
 src = "protocore/__init__.py"
@@ -908,7 +908,7 @@ area = "dispatch"
 
 [[files]]
 src = "protocore/runtime/loop_guard.py"
-kind = "native"
+kind = "hybrid"
 rust = "crates/protocore/src/runtime/loop_guard.rs"
 py = "python/protocore/runtime/loop_guard.py"
 area = "policies"
