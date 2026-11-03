@@ -26,7 +26,9 @@ Scenarios (the in-memory adapters of the pin; the provider takes no time):
 3. ``parallel``: one batch of 8 parallel-safe Python ``async`` tools that
    sleep 50 ms, and of 8 no-op tools (cost per call);
 4. ``lag``: a 1 ms asyncio ticker on the same loop during the text turn on
-   3 000 messages: the largest and the 99th-percentile lateness;
+   3 000 messages: the largest and the 99th-percentile lateness; and the
+   longest time one callback held the loop, without the time the kernel kept
+   the loop's thread off the CPU (``LoopHold``; Linux);
 5. ``snapshot``: the first and a repeated ``engine.snapshot()`` on 3 000
    messages, and the size of its JSON;
 6. ``memory``: resident set after the 3 000-message history is built and
@@ -38,7 +40,8 @@ Pin the run to fixed cores (``taskset -c 2-5 …``) and use the
 the affinity and the governor it ran with.
 
 The block at the end lists eight criteria with what was measured beside a
-proposed target, marked as not approved: this script measures, the owner judges.
+target; four are the owner's (``APPROVED``), the rest proposals. This script
+measures; ``bench/bench_gate.py`` judges the approved ones.
 ``--json`` writes everything measured to a file.
 """
 from __future__ import annotations
@@ -67,16 +70,19 @@ MEMORY_TURNS = 20
 # A window large enough that no history of these sizes compacts: the turn,
 # not compaction, is what is measured.
 CONTEXT_WINDOW = 4_000_000
-# Proposed targets (not approved by the owner; printed beside the numbers).
+# Targets printed beside the numbers. The owner approved four of them
+# (APPROVED; bench/baseline.json holds them with the reference's numbers);
+# the others are proposals.
+APPROVED = ("history_growth", "loop_lag", "repeated_snapshot", "memory")
 TARGETS = {
-    "history_growth": "t(3k) - t(0) <= 2 ms for the text turn (N), <= 1 ms (X)",
+    "history_growth": "turn <= 5 ms at every history size: constant, not growing with the history",
     "faster_than_reference": "N faster than R at every history size; >= 5x at 3k",
-    "loop_lag": "ticker lag <= 2 ms max on N at 3k; R and C printed",
+    "loop_lag": "no callback holds the event loop longer than 2 ms during the turn at 3k",
     "delta_throughput": "drive() + native provider >= 100 000 deltas/s; Python async for on N >= R; C >= 0.5 x R",
     "parallel_tools": "8 x native sleep 50 ms <= 70 ms; 8 x Python async sleep 50 ms <= 70 ms; 8 x native CPU 20 ms on 4 workers <= 60 ms",
     "python_tool_cost": "no-op Python tool on C <= 100 us p50 per call",
-    "repeated_snapshot": "repeated snapshot at 3k <= 2 ms",
-    "memory": "RSS N <= RSS R at 3k",
+    "repeated_snapshot": "repeated snapshot at 3k <= 5 ms",
+    "memory": "RSS after 20 runs within +-10% of RSS after the history (no growth from run to run)",
 }
 
 
@@ -256,8 +262,56 @@ def scenario_parallel(api: dict, repeat: int) -> list[Result]:
     return out
 
 
+class LoopHold:
+    """The longest time one callback of the running loop held its thread.
+
+    From a callback's start to its end, minus the time the kernel kept the
+    thread waiting on a run queue (``run_delay`` in
+    ``/proc/thread-self/schedstat``): the loop's blocking, not the machine's
+    load. ``None`` where there is no schedstat.
+    """
+
+    PATH = "/proc/thread-self/schedstat"
+
+    def __init__(self) -> None:
+        self.worst_ns = 0
+        self._fd = os.open(self.PATH, os.O_RDONLY) if os.path.exists(self.PATH) else None
+        self._run = asyncio.events.Handle._run
+
+    def _queued(self) -> int:
+        os.lseek(self._fd, 0, os.SEEK_SET)
+        return int(os.read(self._fd, 128).split()[1])
+
+    def __enter__(self) -> "LoopHold":
+        if self._fd is None:
+            return self
+        run, queued, hold = self._run, self._queued, self
+
+        def timed(handle):
+            wall, waited = time.perf_counter_ns(), queued()
+            try:
+                return run(handle)
+            finally:
+                held = (time.perf_counter_ns() - wall) - (queued() - waited)
+                if held > hold.worst_ns:
+                    hold.worst_ns = held
+
+        asyncio.events.Handle._run = timed
+        return self
+
+    def __exit__(self, *exc) -> None:
+        asyncio.events.Handle._run = self._run
+        # The callback that leaves the block is still timed; the descriptor
+        # is closed when the object goes.
+
+    def __del__(self) -> None:
+        if self._fd is not None:
+            os.close(self._fd)
+
+
 def scenario_lag(api: dict, repeat: int) -> list[Result]:
     lags: list[float] = []
+    holds: list[float] = []
 
     def once() -> float:
         engine, llm = _engine(api, HISTORY_SIZES[-1])
@@ -274,10 +328,12 @@ def scenario_lag(api: dict, repeat: int) -> list[Result]:
                     late.append(max(0.0, time.perf_counter() - planned))
 
             task = asyncio.create_task(ticker())
-            await _drain(engine, _user(api))
+            with LoopHold() as hold:
+                await _drain(engine, _user(api))
             stop.set()
             await task
             lags.extend(late)
+            holds.append(hold.worst_ns / 1e6)
             return max(late) * 1e3 if late else 0.0
 
         return asyncio.run(main())
@@ -288,7 +344,14 @@ def scenario_lag(api: dict, repeat: int) -> list[Result]:
         p99.unavailable = worst.unavailable
     elif lags:
         p99.samples = [sorted(lags)[int(0.99 * (len(lags) - 1))] * 1e3]
-    return [worst, p99]
+    held = Result("loop hold max h=3000", "ms", note="longest callback, run-queue wait left out")
+    if worst.unavailable:
+        held.unavailable = worst.unavailable
+    elif not os.path.exists(LoopHold.PATH):
+        held.unavailable = "no /proc/thread-self/schedstat"
+    else:
+        held.samples = holds[1:] or holds  # the warm-up is the first
+    return [worst, p99, held]
 
 
 def scenario_snapshot(api: dict, repeat: int) -> list[Result]:
@@ -383,6 +446,18 @@ def _config(impl: str, lane: str) -> dict:
     return info
 
 
+def _native_drives() -> int | None:
+    """``drives_native`` of the wheel's runtime; ``None`` on the reference."""
+    try:
+        import protocore._rs as rs  # noqa: PLC0415
+    except ImportError:
+        return None
+    try:
+        return int(rs.runtime_info()["drives_native"])
+    except Exception:  # noqa: BLE001 - a runtime without the counter
+        return None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--impl", choices=("reference", "wheel"), required=False)
@@ -413,6 +488,7 @@ def main() -> int:
     # The runtime's diagnostics go to the log; printing them would be measured.
     logging.disable(logging.WARNING)
     api = _api()
+    drives_before = _native_drives()
     results: list[Result] = []
     for name in args.only or list(SCENARIOS):
         started = time.perf_counter()
@@ -420,6 +496,12 @@ def main() -> int:
         results += part
         print(f"progress    {name} done in {time.perf_counter() - started:.1f} s", flush=True)
     by_name = {r.name: r for r in results}
+    drives = _native_drives()
+    # How many turns of this process the native loop drove (the memory
+    # scenario's children are not counted): a turn measured on the wheel
+    # whose engine is not native yet measures the Python loop.
+    config["native_drives"] = None if drives is None or drives_before is None else drives - drives_before
+    print(f"config      native_drives={config['native_drives']}")
     print(f"\n== results {label} ==")
     for r in results:
         print(r.row())
@@ -435,18 +517,21 @@ def main() -> int:
     growth = (f"{t3.median() - t0.median():.3f} ms" if t0 and t3 and t0.median() is not None
               and t3.median() is not None else "unavailable")
     measured = {
-        "history_growth": f"t(3k) - t(0) = {growth}",
+        "history_growth": "turn text " + ", ".join(f"h={s}: {m(f'turn text h={s}')}" for s in HISTORY_SIZES)
+                          + f"; t(3k) - t(0) = {growth}",
         "faster_than_reference": "turn text " + ", ".join(f"h={s}: {m(f'turn text h={s}')}" for s in HISTORY_SIZES),
-        "loop_lag": f"lag max {m('ticker lag max h=3000')}, p99 {m('ticker lag p99 h=3000')}",
+        "loop_lag": f"hold max {m('loop hold max h=3000')}; ticker lag max {m('ticker lag max h=3000')}, "
+                    f"p99 {m('ticker lag p99 h=3000')}",
         "delta_throughput": f"async for {m(f'async for {STREAM_DELTAS} deltas')}; drive()/native provider: not in this lane yet",
         "parallel_tools": f"8 x python async sleep: {m('8 x python async sleep 50 ms')}; native tools: not in this lane yet",
         "python_tool_cost": f"no-op python tool {m('8 x no-op python tool')}",
         "repeated_snapshot": f"repeated snapshot {m('snapshot repeated h=3000')} (first {m('snapshot first h=3000')})",
         "memory": f"rss {m('rss after history h=3000')} after history, {m(f'rss after {MEMORY_TURNS} turns h=3000')} after turns",
     }
-    print(f"\n== criteria {label} (measured; the targets are proposals, not approved by the owner) ==")
+    print(f"\n== criteria {label} (measured; bench/bench_gate.py judges the approved ones) ==")
     for key in TARGETS:
-        print(f"  {key:<22} {measured[key]}\n  {'':<22} target: {TARGETS[key]}")
+        kind = "target (approved)" if key in APPROVED else "target (proposed)"
+        print(f"  {key:<22} {measured[key]}\n  {'':<22} {kind}: {TARGETS[key]}")
     if args.json:
         with open(args.json, "w", encoding="utf-8") as f:
             json.dump({"label": label, "config": config,

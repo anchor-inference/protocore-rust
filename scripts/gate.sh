@@ -8,8 +8,8 @@
 # dependency boundary, the checks every area declares in
 # export/gate/gate.d/<area>.toml (facade, source map, ownership, gate
 # fragments, legacy inventory, third-party notices, lock lint, catalogues),
-# and the upstream test suite at the pin on the reference package and on the
-# wheel.
+# the upstream test suite at the pin on the reference package and on the
+# wheel, and the owner's benchmark targets on that wheel (bench/bench_gate.py).
 # Every step writes its full output to $GATE_LOG_DIR/<step>.log (default
 # target/gate) and the run ends with one block of results.
 #
@@ -18,11 +18,11 @@
 #                                       # earlier gate with the same pin, lock and interpreter
 #   GATE_FMT=report scripts/gate.sh     # report rustfmt differences, do not fail
 #
-# Exit status: 0 when every step passes; 3 when the only thing that does not
-# pass is that the wheel does not pass the upstream suite yet and the run says
+# Exit status: 0 when every step passes; 3 when the only things that do not
+# pass are that the wheel does not pass the upstream suite yet and the run says
 # so honestly (see export/scripts/run_upstream_tests.py), with the checks of
-# generated files that wait for their module's port listed as deferred; 1
-# otherwise.
+# generated files that wait for their module's port listed as deferred, and
+# benchmark targets whose turn is not native yet; 1 otherwise.
 set -u
 
 cd "$(dirname "$0")/.."
@@ -190,6 +190,18 @@ case "$upstream_rc" in
     0) note "upstream tests" "PASS" ;;
     3) note "upstream tests" "RED, honest (the wheel does not pass the reference yet)"; red=1 ;;
     *) note "upstream tests" "FAIL (exit $upstream_rc, see $LOG_DIR/upstream.log)"; failed=1 ;;
+esac
+
+# --- the owner's benchmark targets: a smoke on the wheel the upstream step built
+# bench/bench_gate.py --quick (under a minute): a target is judged on a native
+# turn only; "not yet native" keeps the gate RED, a missed target fails it.
+run bench python3 bench/bench_gate.py --quick --json "$LOG_DIR/bench.json"
+bench_rc=$?
+bench_line=$(grep -E '^bench +' "$LOG_DIR/bench.log" | tail -n 1 | sed -E 's/^bench +//')
+case "$bench_rc" in
+    0) note "bench" "PASS" ;;
+    3) note "bench" "${bench_line:-RED}"; red=1 ;;
+    *) note "bench" "FAIL (exit $bench_rc: ${bench_line:-see $LOG_DIR/bench.log})"; failed=1 ;;
 esac
 
 echo "== gate =="
