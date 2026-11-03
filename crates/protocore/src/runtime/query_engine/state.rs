@@ -2,4 +2,313 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/query_engine.py @ 5e0f073.
+//! Translation of protocore/runtime/query_engine.py @ 5e0f073: the engine's
+//! mutable state (the attributes `QueryEngine.__init__` sets, `:1130-1903`)
+//! and the one lock it lives under.
+//!
+//! The state is reached only through [`EngineShared::with_state`], whose
+//! closure is synchronous and borrows the drive's [`CallCx`] mutably: no
+//! await and no port call can happen while it is held (a call does not
+//! compile). The host's side (the binding's properties) uses
+//! [`EngineShared::with_state_host`], which calls no port either.
+//!
+//! Only the attributes the turn's skeleton reads and writes are fields here;
+//! every module that keeps private attributes on the engine keeps them in its
+//! own [`crate::ports::engine_view::EngineSlots`] slot instead. A field is
+//! added here additively, by the area that ports the code reading it.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use tokio::sync::Notify;
+
+use crate::contracts::interrupt::PendingInterrupt;
+use crate::contracts::step_settings::StepSettings;
+use crate::contracts::types::Message;
+use crate::exec::lock::{Level, LevelLock};
+use crate::ports::drive::CallCx;
+use crate::ports::history::HistorySnapshot;
+use crate::runtime::loop_state::LoopState;
+use crate::runtime::tool_deferral::ToolDeferral;
+use crate::runtime::usage::TokenUsage;
+
+use super::rearm::PerTurnState;
+
+/// The engine's state: the attributes of `QueryEngine` the turn reads and
+/// writes between two awaits.
+#[derive(Clone)]
+pub struct EngineState {
+    /// `history` — shared, never copied ([`HistorySnapshot`]).
+    pub history: HistorySnapshot,
+    /// `state` (`LoopState.PENDING` at construction).
+    pub state: LoopState,
+    /// `turn_count`.
+    pub turn_count: i64,
+    /// `_block_idx`.
+    pub block_idx: i64,
+    /// `_wire_round_seq`.
+    pub wire_round_seq: i64,
+    /// `_run_started_monotonic` / `_run_started_epoch` (0.0 = not stamped).
+    pub run_started_monotonic: f64,
+    pub run_started_epoch: f64,
+    /// `total_usage`.
+    pub total_usage: TokenUsage,
+    /// `_live_model_name` (the provider chain's current rung), when set.
+    pub live_model_name: Option<String>,
+    /// `_restored_model_change`: `(from, to)` a restore left to announce.
+    pub restored_model_change: Option<(String, String)>,
+    /// `_pending_interrupts`.
+    pub pending_interrupts: Vec<PendingInterrupt>,
+    /// `compaction_backoff_left` / `compaction_backoff_prompt_tokens`.
+    pub compaction_backoff_left: i64,
+    pub compaction_backoff_prompt_tokens: i64,
+    /// The counters and latches `_reset_per_turn_state` puts back.
+    pub per_turn: PerTurnState,
+    /// `_terminal_only_active`: the terminal-only finalisation latch.
+    pub terminal_only_active: bool,
+    /// `_last_step_settings` (`note_step_settings`, `:4617`).
+    pub last_step_settings: Option<StepSettings>,
+    /// `_skill_catalog_block`: `None` until the run's catalogue is built.
+    pub skill_catalog_block: Option<String>,
+    /// `_tool_deferral`: decided on the first surface build.
+    pub tool_deferral: Option<ToolDeferral>,
+    /// `_restored_deferred_groups`: set only by a resume.
+    pub restored_deferred_groups: Option<Vec<String>>,
+    /// `_turns_since_last_byte_adding_mutation` (`:1710`).
+    pub turns_since_last_byte_adding_mutation: i64,
+    /// `_longfile_turn_added_bytes`: a byte-adding mutation landed this turn.
+    pub longfile_turn_added_bytes: bool,
+    /// `_request_overhead_tokens_raw` (written per request, `query.py:5342`).
+    pub request_overhead_tokens_raw: i64,
+    /// `last_observed_prompt_tokens`.
+    pub last_observed_prompt_tokens: i64,
+    /// `_dispatched_history` (`note_dispatched_history`, `:4476`): the
+    /// history the request being sent was built from.
+    pub dispatched_history: Option<HistorySnapshot>,
+    /// `_prompt_anchor` (`note_observed_prompt`, `:4480`).
+    pub prompt_anchor: Option<PromptAnchor>,
+    /// `_token_estimate_calibration_baseline` (`:1557`).
+    pub token_estimate_calibration_baseline: f64,
+    /// `_token_estimate_calibration_model` (`:1560`).
+    pub token_estimate_calibration_model: String,
+    /// `_tool_rules_mark` (`:1869`): computed once, at construction.
+    pub tool_rules_mark: String,
+    /// `_last_fitted_request_max_tokens` (`query.py:5339`).
+    pub last_fitted_request_max_tokens: Option<i64>,
+    /// `_last_dispatched_prompt` (`query.py:5340`): `(model, raw estimate)`.
+    pub last_dispatched_prompt: Option<(String, i64)>,
+}
+
+/// `PromptAnchor` (`query_engine.py`): the provider's count of a request,
+/// and the history it was built from.
+#[derive(Clone)]
+pub struct PromptAnchor {
+    pub model: String,
+    pub prompt_tokens: i64,
+    pub prefix: HistorySnapshot,
+}
+
+impl Default for EngineState {
+    fn default() -> Self {
+        Self {
+            history: HistorySnapshot::new(),
+            state: LoopState::Pending,
+            turn_count: 0,
+            block_idx: 0,
+            wire_round_seq: 0,
+            run_started_monotonic: 0.0,
+            run_started_epoch: 0.0,
+            total_usage: TokenUsage::default(),
+            live_model_name: None,
+            restored_model_change: None,
+            pending_interrupts: Vec::new(),
+            compaction_backoff_left: 0,
+            compaction_backoff_prompt_tokens: 0,
+            per_turn: PerTurnState::default(),
+            terminal_only_active: false,
+            last_step_settings: None,
+            skill_catalog_block: None,
+            tool_deferral: None,
+            restored_deferred_groups: None,
+            turns_since_last_byte_adding_mutation: 0,
+            longfile_turn_added_bytes: false,
+            request_overhead_tokens_raw: 0,
+            last_observed_prompt_tokens: 0,
+            dispatched_history: None,
+            prompt_anchor: None,
+            token_estimate_calibration_baseline: 1.0,
+            token_estimate_calibration_model: String::new(),
+            tool_rules_mark: String::new(),
+            last_fitted_request_max_tokens: None,
+            last_dispatched_prompt: None,
+        }
+    }
+}
+
+impl EngineState {
+    /// `latest_user_message` (`query_engine.py:4320`).
+    pub fn latest_user_message(&self) -> Option<Arc<Message>> {
+        super::history::latest_user_message(&self.history)
+    }
+
+    /// `turn_id()` (`query_engine.py:4713`).
+    pub fn turn_id(&self, run_id: &str) -> String {
+        if self.wire_round_seq <= 0 {
+            format!("turn-{run_id}-{}", self.turn_count)
+        } else {
+            format!("turn-{run_id}-{}-{}", self.turn_count, self.wire_round_seq)
+        }
+    }
+
+    /// `begin_wire_round()` (`:2730`).
+    pub fn begin_wire_round(&mut self) {
+        self.wire_round_seq += 1;
+        self.block_idx = 0;
+    }
+
+    /// `next_block_idx()` (`:2747`).
+    pub fn next_block_idx(&mut self) -> i64 {
+        let idx = self.block_idx;
+        self.block_idx += 1;
+        idx
+    }
+
+    /// `reset_block_idx()` (`:2753`).
+    pub fn reset_block_idx(&mut self) {
+        self.block_idx = 0;
+    }
+}
+
+/// `_stop_requested`: an `asyncio.Event` (`query_engine.py:1787`) — a flag
+/// and its waiters.
+#[derive(Default)]
+pub struct StopFlag {
+    set: AtomicBool,
+    notify: Notify,
+}
+
+impl StopFlag {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// `is_set()`.
+    pub fn is_set(&self) -> bool {
+        self.set.load(Ordering::Acquire)
+    }
+
+    /// `set()`: wakes every waiter.
+    pub fn set(&self) {
+        self.set.store(true, Ordering::Release);
+        self.notify.notify_waiters();
+    }
+
+    /// `clear()`.
+    pub fn clear(&self) {
+        self.set.store(false, Ordering::Release);
+    }
+
+    /// `await wait()`: returns at once when set.
+    pub async fn wait(&self) {
+        loop {
+            let notified = self.notify.notified();
+            if self.is_set() {
+                return;
+            }
+            notified.await;
+            if self.is_set() {
+                return;
+            }
+        }
+    }
+}
+
+/// The engine's state and the flags read outside its lock.
+pub struct StateCell {
+    state: LevelLock<EngineState>,
+    /// `_stop_requested`.
+    pub stop: StopFlag,
+    /// `_current_turn_task is not None`, as the crate sees it.
+    drive_active: AtomicBool,
+}
+
+impl Default for StateCell {
+    fn default() -> Self {
+        Self::new(EngineState::default())
+    }
+}
+
+impl StateCell {
+    pub fn new(state: EngineState) -> Self {
+        Self {
+            state: LevelLock::new(Level::Engine, state),
+            stop: StopFlag::new(),
+            drive_active: AtomicBool::new(false),
+        }
+    }
+
+    /// Run `f` on the state. `cx` is borrowed mutably for the call, so no
+    /// port can be called inside `f`, and `f` cannot await.
+    pub fn with_state<R>(&self, cx: &mut CallCx, f: impl FnOnce(&mut EngineState) -> R) -> R {
+        let _ = cx;
+        self.state.with(f)
+    }
+
+    /// [`with_state`](Self::with_state) for the host's side (a property of
+    /// the engine read or written by the host), which calls no port.
+    pub fn with_state_host<R>(&self, f: impl FnOnce(&mut EngineState) -> R) -> R {
+        self.state.with(f)
+    }
+
+    /// The history as it is now: three reference counts.
+    pub fn history(&self) -> HistorySnapshot {
+        self.state.with(|s| s.history.clone())
+    }
+
+    /// `state`.
+    pub fn loop_state(&self) -> LoopState {
+        self.state.with(|s| s.state)
+    }
+
+    pub fn drive_active(&self) -> bool {
+        self.drive_active.load(Ordering::Acquire)
+    }
+
+    pub fn set_drive_active(&self, active: bool) {
+        self.drive_active.store(active, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn stop_flag_wakes_a_waiter_and_stays_set() {
+        let flag = Arc::new(StopFlag::new());
+        let waiter = {
+            let flag = flag.clone();
+            tokio::spawn(async move { flag.wait().await })
+        };
+        tokio::task::yield_now().await;
+        flag.set();
+        waiter.await.unwrap();
+        assert!(flag.is_set());
+        flag.wait().await;
+        flag.clear();
+        assert!(!flag.is_set());
+    }
+
+    #[test]
+    fn turn_id_has_the_round_once_a_round_began() {
+        let mut s = EngineState {
+            turn_count: 1,
+            ..EngineState::default()
+        };
+        assert_eq!(s.turn_id("r"), "turn-r-1");
+        s.begin_wire_round();
+        assert_eq!(s.turn_id("r"), "turn-r-1-1");
+        assert_eq!(s.next_block_idx(), 0);
+        assert_eq!(s.next_block_idx(), 1);
+    }
+}
