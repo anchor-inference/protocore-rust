@@ -8,8 +8,10 @@ use pyo3::prelude::*;
 
 pub(crate) mod asyncdef;
 pub(crate) mod llm;
+pub(crate) mod stores;
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     llm::register(m)?;
+    stores::register(m)?;
     Ok(())
 }

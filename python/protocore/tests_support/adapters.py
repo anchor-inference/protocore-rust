@@ -127,7 +127,7 @@ from protocore.contracts.workspace import (
     WorkspaceWriteOutcome,
 )
 from protocore._rs.tests_support.adapters import InMemoryLLMProvider as InMemoryLLMProvider
-InMemoryBlobStore = _Unbuilt("protocore.tests_support.adapters.InMemoryBlobStore")
+from protocore._rs.tests_support.adapters import InMemoryBlobStore as InMemoryBlobStore
 InMemorySearchIndex = _Unbuilt("protocore.tests_support.adapters.InMemorySearchIndex")
 _normalise_memory_text = _Unbuilt("protocore.tests_support.adapters._normalise_memory_text")
 _token_jaccard = _Unbuilt("protocore.tests_support.adapters._token_jaccard")
@@ -140,8 +140,8 @@ InMemoryWorkHandle = _Unbuilt("protocore.tests_support.adapters.InMemoryWorkHand
 InMemoryWorkPool = _Unbuilt("protocore.tests_support.adapters.InMemoryWorkPool")
 InMemorySessionStore = _Unbuilt("protocore.tests_support.adapters.InMemorySessionStore")
 InMemoryRunStore = _Unbuilt("protocore.tests_support.adapters.InMemoryRunStore")
-InMemoryEventStream = _Unbuilt("protocore.tests_support.adapters.InMemoryEventStream")
-InMemoryHookManager = _Unbuilt("protocore.tests_support.adapters.InMemoryHookManager")
+from protocore._rs.tests_support.adapters import InMemoryEventStream as InMemoryEventStream
+from protocore._rs.tests_support.adapters import InMemoryHookManager as InMemoryHookManager
 InMemoryTodoStorage = _Unbuilt("protocore.tests_support.adapters.InMemoryTodoStorage")
 InMemoryToolRegistry = _Unbuilt("protocore.tests_support.adapters.InMemoryToolRegistry")
 

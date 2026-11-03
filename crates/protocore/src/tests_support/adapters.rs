@@ -8,5 +8,7 @@
 //! implements the port trait of `crate::ports` its reference class implements.
 
 pub mod llm;
+pub mod stores;
 
 pub use llm::{DefaultToolCall, InMemoryLLMProvider, RecordedCall};
+pub use stores::{InMemoryBlobStore, InMemoryEventStream, InMemoryHookManager};

@@ -5,6 +5,9 @@
 
 area = "providers"
 names = [
+    "protocore.tests_support.adapters.InMemoryBlobStore",
+    "protocore.tests_support.adapters.InMemoryEventStream",
+    "protocore.tests_support.adapters.InMemoryHookManager",
     "protocore.providers.context_window._SMALLEST_WINDOW",
     "protocore.providers.context_window._LARGEST_WINDOW",
     "protocore.providers.context_window._STATED_WINDOW",
