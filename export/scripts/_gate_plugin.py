@@ -155,6 +155,7 @@ _ORPHANS: list[dict] = []  # child reports that name no window
 _NODE_ITEMS: dict[str, object] = {}  # node -> item, for nodes settled again at the end
 _TAMPERED_OUTSIDE: list[str] = []
 _RAW: dict[str, str] = {}  # node -> pytest's own outcome (reruns)
+_STUB_NAMES: dict[str, list[str]] = {}  # node -> stand-ins its UnbuiltError named
 _ONLY: set[str] | None = set(_SPEC["only"]) if _SPEC.get("only") is not None else None
 # node id or test file -> what the test read of the sources
 _SOURCE_READS: dict[str, list[str]] = {}
@@ -308,7 +309,9 @@ def _note_spawn(event: str, args: tuple, frame) -> None:
                                           "maybe_python": maybe_python})
 
 
-def _is_unbuilt(exc: BaseException | None) -> bool:
+def _unbuilt_errors(exc: BaseException | None) -> list[BaseException]:
+    """Every ``protocore._rs.UnbuiltError`` in the chain of causes of ``exc``."""
+    found: list[BaseException] = []
     seen: set[int] = set()
     stack = [exc]
     while stack:
@@ -317,12 +320,28 @@ def _is_unbuilt(exc: BaseException | None) -> bool:
             continue
         seen.add(id(current))
         if type(current).__name__ == "UnbuiltError" and type(current).__module__ == "protocore._rs":
-            return True
+            found.append(current)
         stack.append(current.__cause__)
         stack.append(current.__context__)
         if isinstance(current, BaseExceptionGroup):
             stack.extend(current.exceptions)
-    return False
+    return found
+
+
+def _is_unbuilt(exc: BaseException | None) -> bool:
+    return bool(_unbuilt_errors(exc))
+
+
+def _unbuilt_names(exc: BaseException | None) -> list[str]:
+    """The qualified names of the stand-ins whose ``UnbuiltError`` is in the chain
+    (the message starts with the name: ``protocore.m.X is not built yet``)."""
+    names = []
+    for error in _unbuilt_errors(exc):
+        text = str(error)
+        name = text.split(" is not built yet", 1)[0] if " is not built yet" in text else ""
+        if name and name not in names:
+            names.append(name)
+    return names
 
 
 def _check_loaded(when: str) -> None:
@@ -609,9 +628,11 @@ def pytest_exception_interact(node, call, report) -> None:
         _COLLECT_ERRORS[report.nodeid or "."] = {
             "unbuilt": unbuilt,
             "error": f"{excinfo.typename}: {str(excinfo.value)[:300]}" if excinfo else str(report.longrepr)[:300],
+            "names": _unbuilt_names(excinfo.value) if excinfo is not None else [],
         }
     elif unbuilt:
         _OUTCOMES[report.nodeid] = "stub"
+        _note_stub_names(report.nodeid, excinfo.value)
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -627,6 +648,8 @@ def pytest_runtest_makereport(item: pytest.Item, call):
         _RAW[nodeid] = "error"
     if _OUTCOMES.get(nodeid) == "stub" or (call.excinfo is not None and _is_unbuilt(call.excinfo.value)):
         _OUTCOMES[nodeid] = "stub"
+        if call.excinfo is not None:
+            _note_stub_names(nodeid, call.excinfo.value)
         if report.when == "teardown":
             _stub_by_outcome(nodeid)
         return
@@ -659,6 +682,11 @@ def pytest_runtest_makereport(item: pytest.Item, call):
         elif seen["unaccounted"] and _OUTCOMES.get(nodeid) == "passed":
             _OUTCOMES[nodeid] = "spawned_python"
             _SPAWNED[nodeid] = seen["unaccounted"][:5]
+
+
+def _note_stub_names(nodeid: str, exc: BaseException | None) -> None:
+    names = _STUB_NAMES.setdefault(nodeid, [])
+    names.extend(n for n in _unbuilt_names(exc) if n not in names)
 
 
 def _stub_by_outcome(nodeid: str) -> None:
@@ -796,6 +824,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         "parametrized_by_stand_in": _PARAMETRIZED_BY_STAND_IN,
         "params": _PARAMS,
         "stub_reasons": _REASONS,
+        "stub_names": _STUB_NAMES,
         "spawned_python": _SPAWNED,
         "collect_taint": _COLLECT_TAINT,
         "fixture_taint": sorted({label: why for label, why in _FIXTURE_TAINT.values()}.items()),
