@@ -7,8 +7,11 @@
 Each crate keeps the sources of the previous translation that are not ported
 yet in ``crates/<crate>/legacy-a3/src/`` and one table row per file in
 ``crates/<crate>/legacy-a3/INVENTORY.md``. A file without a row has no owner;
-a row without a file was ported and its row not removed. Prints, per crate,
-the files left and how many have no counterpart at the pin (``a3-only``).
+a row without a file was ported and its row not removed. A file whose path
+in the crate's ``src/`` holds a port (code beyond comments, module
+declarations and re-exports - more than the empty module the pinned layout
+starts from) was ported without deleting the a3 copy. Prints, per crate, the
+files left and how many have no counterpart at the pin (``a3-only``).
 """
 from __future__ import annotations
 
@@ -18,6 +21,17 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ROW = re.compile(r"^\| `([^`]+)` \| ([^|]+) \|")
+#: Lines of an empty module of the layout: comments, attributes, module
+#: declarations and re-exports.
+SCAFFOLD = re.compile(r"^(?://|#!?\[|(?:pub(?:\([^)]*\))? )?(?:mod \w+;|use ))")
+
+
+def ported_lines(source: Path) -> int:
+    """Lines of code in ``source`` beyond an empty module's scaffolding."""
+    if not source.is_file():
+        return 0
+    return sum(1 for line in source.read_text(encoding="utf-8").splitlines()
+               if line.strip() and not SCAFFOLD.match(line.strip()))
 
 
 def main() -> int:
@@ -34,6 +48,11 @@ def main() -> int:
                 rows[match.group(1)] = match.group(2).strip()
         problems += [f"{crate}: legacy-a3/src/{f} has no row in INVENTORY.md" for f in sorted(files - set(rows))]
         problems += [f"{crate}: INVENTORY.md lists {f}, which legacy-a3/src does not have" for f in sorted(set(rows) - files)]
+        for f in sorted(files):
+            code = ported_lines(legacy.parent / "src" / f)
+            if code:
+                problems.append(f"{crate}: legacy-a3/src/{f} is ported (src/{f} has {code} lines of code); "
+                                "delete the a3 copy and its row")
         a3_only = sum(1 for f in files if rows.get(f, "").startswith("a3-only"))
         summary.append(f"{crate} {len(files)} files ({a3_only} a3-only)")
     for line in problems:

@@ -112,6 +112,21 @@ pub fn estimate_request_prompt_tokens(request: &LLMRequest, rc: &LoopConstants) 
     )
 }
 
+/// [`estimate_request_prompt_tokens`] of a request whose messages were sized
+/// already, `messages_uncalibrated` being their uncalibrated estimate (the
+/// second number of `estimate_history_tokens_both`): a caller that sizes
+/// the history for itself and then fits the request walks the history once.
+pub fn estimate_request_prompt_tokens_from(
+    request: &LLMRequest,
+    rc: &LoopConstants,
+    messages_uncalibrated: i64,
+) -> i64 {
+    py_round(
+        (messages_uncalibrated + request_surface_tokens(&request.tools, rc)) as f64
+            * rc.token_estimate_calibration,
+    )
+}
+
 /// Clip one request so prompt and output fit the window (`fit_request_to_context`).
 pub fn fit_request_to_context(
     request: LLMRequest,

@@ -17,6 +17,12 @@
 //!   consumer's task, so the task copies the consumer's context the way
 //!   `ensure_future` does. Interrupting it is `task.cancel()`.
 //!
+//! A call starts when it is first polled, as a coroutine of the host starts
+//! when it is awaited or made a task: an inline call first polled by code of
+//! a branch of a gather (`protocore::exec::join::current_branch`) becomes a
+//! task of the host for that branch, as the branch is a task in the
+//! reference; a call never polled never reaches the host.
+//!
 //! Both are [`Interruptible`]: `exec::cancel::cancellable_task`,
 //! `exec::timeout::timeout_task` and `exec::join` cancel *and wait* for them,
 //! and a value the host returns after swallowing the cancellation is the
@@ -30,10 +36,10 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::task::{Context, Poll};
 
+use super::handoff;
 use protocore::exec::cancel::Interruptible;
 use protocore::ports::PortError;
 use pyo3::prelude::*;
-use tokio::sync::oneshot;
 
 use super::drive::{CallCtl, Drive, WATCHDOG};
 
@@ -44,12 +50,17 @@ pub(crate) enum CallKind {
     Task,
 }
 
+/// What puts a call on its way at the first poll, given the branch of a
+/// gather that polls it; it says which kind of call it made.
+pub(crate) type Start = Box<dyn FnOnce(Option<u64>) -> CallKind + Send>;
+
 /// A call into the host the turn waits for.
 pub(crate) struct HostCall<T> {
     drive: Drive,
     ctl: Arc<CallCtl>,
-    rx: oneshot::Receiver<Result<T, PortError>>,
+    rx: handoff::Receiver<Result<T, PortError>>,
     kind: CallKind,
+    start: Option<Start>,
     watchdog: Pin<Box<tokio::time::Sleep>>,
     done: bool,
 }
@@ -58,14 +69,15 @@ impl<T> HostCall<T> {
     pub(crate) fn new(
         drive: Drive,
         ctl: Arc<CallCtl>,
-        rx: oneshot::Receiver<Result<T, PortError>>,
-        kind: CallKind,
+        rx: handoff::Receiver<Result<T, PortError>>,
+        start: Start,
     ) -> Self {
         Self {
             drive,
             ctl,
             rx,
-            kind,
+            kind: CallKind::Inline,
+            start: Some(start),
             watchdog: Box::pin(tokio::time::sleep(WATCHDOG)),
             done: false,
         }
@@ -109,6 +121,9 @@ impl<T> Future for HostCall<T> {
         if this.done {
             return Poll::Ready(Err(this.drive.gone().into_port()));
         }
+        if let Some(start) = this.start.take() {
+            this.kind = start(protocore::exec::join::current_branch());
+        }
         if let Poll::Ready(answer) = Pin::new(&mut this.rx).poll(cx) {
             this.done = true;
             return Poll::Ready(answer.unwrap_or_else(|_| Err(this.drive.gone().into_port())));
@@ -127,15 +142,22 @@ impl<T> Future for HostCall<T> {
 
 impl<T> Interruptible for HostCall<T> {
     fn interrupt(self: Pin<&mut Self>) {
-        if !self.done {
-            self.deliver_cancel();
+        if self.done {
+            return;
         }
+        if self.start.is_some() {
+            // Not started: the host's code, once it is asked for, is
+            // cancelled before it runs.
+            self.ctl.cancel_requested.store(true, Ordering::Release);
+            return;
+        }
+        self.deliver_cancel();
     }
 }
 
 impl<T> Drop for HostCall<T> {
     fn drop(&mut self) {
-        if self.done {
+        if self.done || self.start.is_some() {
             return;
         }
         if !std::thread::panicking() {

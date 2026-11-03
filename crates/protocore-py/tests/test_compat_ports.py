@@ -186,6 +186,35 @@ async def test_a_thread_safe_object_is_called_on_a_worker_in_a_copy_of_the_consu
     assert VAR.get() == "consumer value"
 
 
+async def test_drives_calling_one_thread_safe_object_at_once_keep_their_own_contexts():
+    from protocore import _rs
+
+    seen = []
+
+    class Counter:
+        def count_tokens(self, text, model=None):
+            seen.append((text, VAR.get()))
+            return 1
+
+    llm = native.thread_safe(Counter())
+
+    async def drive(tag):
+        VAR.set(tag)
+        script = []
+        for i in range(3):
+            script += [("count_tokens", f"{tag}{i}"), ("exists", "r")]
+        return await collect(engine(llm=llm, blobs=Blobs()), script)
+
+    before = _rs.runtime_info()["inline_host_calls"]
+    await asyncio.gather(drive("a"), drive("b"))
+    inline = _rs.runtime_info()["inline_host_calls"] - before
+    assert sorted(seen) == sorted([(f"{t}{i}", t) for t in "ab" for i in range(3)])
+    # Only the six `exists` calls go through the trampoline: neither drive
+    # takes its copy of the context there, nor again after the other drive
+    # called the object.
+    assert inline == 6
+
+
 def test_thread_safe_marks_a_class_and_returns_it():
     @native.thread_safe
     class Marked:

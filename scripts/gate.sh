@@ -3,12 +3,13 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 #
-# Local gate: formatting, clippy, the Rust tests, the runtime crate's
+# Local gate: compiled extensions an older build left in python/,
+# formatting, clippy, the Rust tests, the runtime crate's
 # dependency boundary, the checks every area declares in
 # export/gate/gate.d/<area>.toml (facade, source map, ownership, gate
 # fragments, legacy inventory, third-party notices, lock lint, catalogues),
-# and the upstream test suite at the pin on the reference package and on the
-# wheel.
+# the upstream test suite at the pin on the reference package and on the
+# wheel, and the owner's benchmark targets on that wheel (bench/bench_gate.py).
 # Every step writes its full output to $GATE_LOG_DIR/<step>.log (default
 # target/gate) and the run ends with one block of results.
 #
@@ -17,11 +18,11 @@
 #                                       # earlier gate with the same pin, lock and interpreter
 #   GATE_FMT=report scripts/gate.sh     # report rustfmt differences, do not fail
 #
-# Exit status: 0 when every step passes; 3 when the only thing that does not
-# pass is that the wheel does not pass the upstream suite yet and the run says
+# Exit status: 0 when every step passes; 3 when the only things that do not
+# pass are that the wheel does not pass the upstream suite yet and the run says
 # so honestly (see export/scripts/run_upstream_tests.py), with the checks of
-# generated files that wait for their module's port listed as deferred; 1
-# otherwise.
+# generated files that wait for their module's port listed as deferred, and
+# benchmark targets whose turn is not native yet; 1 otherwise.
 set -u
 
 cd "$(dirname "$0")/.."
@@ -64,6 +65,21 @@ run() {
     shift
     "$@" > "$LOG_DIR/$name.log" 2>&1
 }
+
+# --- extensions an older build left in python/ ------------------------------
+# git ignores compiled extensions, so a stale one (an earlier module name)
+# would otherwise sit unseen in the package and fail the facade check as
+# "not generated"; it is removed here and named.
+run stale_ext python3 export/scripts/clean_stale_extensions.py
+stale_rc=$?
+stale_line=$(tail -n 1 "$LOG_DIR/stale_ext.log")
+if [ "$stale_rc" -eq 0 ]; then
+    note "stale ext" "PASS ($stale_line)"
+else
+    note "stale ext" "FAIL ($stale_line; see $LOG_DIR/stale_ext.log)"
+    failed=1
+fi
+grep '^removed stale extension ' "$LOG_DIR/stale_ext.log"
 
 # --- rustfmt --------------------------------------------------------------
 run fmt cargo fmt --all --check
@@ -174,6 +190,18 @@ case "$upstream_rc" in
     0) note "upstream tests" "PASS" ;;
     3) note "upstream tests" "RED, honest (the wheel does not pass the reference yet)"; red=1 ;;
     *) note "upstream tests" "FAIL (exit $upstream_rc, see $LOG_DIR/upstream.log)"; failed=1 ;;
+esac
+
+# --- the owner's benchmark targets: a smoke on the wheel the upstream step built
+# bench/bench_gate.py --quick (under a minute): a target is judged on a native
+# turn only; "not yet native" keeps the gate RED, a missed target fails it.
+run bench python3 bench/bench_gate.py --quick --json "$LOG_DIR/bench.json"
+bench_rc=$?
+bench_line=$(grep -E '^bench +' "$LOG_DIR/bench.log" | tail -n 1 | sed -E 's/^bench +//')
+case "$bench_rc" in
+    0) note "bench" "PASS" ;;
+    3) note "bench" "${bench_line:-RED}"; red=1 ;;
+    *) note "bench" "FAIL (exit $bench_rc: ${bench_line:-see $LOG_DIR/bench.log})"; failed=1 ;;
 esac
 
 echo "== gate =="

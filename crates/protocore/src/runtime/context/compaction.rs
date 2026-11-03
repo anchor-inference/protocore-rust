@@ -49,9 +49,9 @@ use crate::runtime::wire_format::{
 };
 
 pub use estimate::{
-    TokenEstimator, estimate_history_tokens, estimate_history_tokens_uncalibrated,
-    estimate_message_tokens, message_text_for_estimation, py_round, reasoning_items_tokens,
-    shared_estimator,
+    TokenEstimator, estimate_history_tokens, estimate_history_tokens_both,
+    estimate_history_tokens_uncalibrated, estimate_message_tokens, message_text_for_estimation,
+    py_round, reasoning_items_tokens, shared_estimator,
 };
 pub use floor::{
     COMPACTION_FLOOR_METADATA_KEY, FloorOptions, compaction_event_payload, floor_digest,

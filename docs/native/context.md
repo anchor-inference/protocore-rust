@@ -55,9 +55,10 @@ result eviction (`tool_names_by_call_id`, `tool_name_for_result`,
 crosses through its JSON dump (`model_dump(mode="json")` in,
 `model_validate` out, `bind/context/models.rs`), because the types area's
 classes keep their crate value private; a message the crate hands back
-unchanged is the caller's own object. `TokenEstimator` keys by
-`id(message)` and checks identity as the reference does, but holds the
-message strongly: the facade's `Message` takes no weak reference.
+unchanged is the caller's own object. `TokenEstimator` is the crate's
+estimator: a native `Message` is read as its own allocation (no dump), keyed
+by its address and held by a weak reference, so no estimate keeps a message
+alive; every operation is O(1).
 
 The tiers (`run_tier1_truncation`, `run_tier2_summarisation`,
 `run_tier3_fold`, `run_floor`) are native coroutines over the bridge's
@@ -93,6 +94,17 @@ so the gate reads every tier call as a turn that was not native.
   path arguments of tool calls (`pins_invalidated_by_writes`) are memoised per
   message allocation under a weak reference: an address seen again is the same
   immutable message, and a memo never keeps a history alive.
+- `MAX_TOKEN_ESTIMATE_CACHE_ENTRIES` bounds the estimator's entries as in the
+  reference (`len()`), and past the bound the reference re-walks every message
+  of a pass. Beside the bounded entries the estimator keeps the estimate of
+  every message still alive (weakly; dead records are swept once they
+  outnumber the live ones), so an unchanged message is walked once while it
+  lives at any history length. An estimator bounded to zero remembers nothing.
+- `estimate_history_tokens_both` sizes a history once for both the calibrated
+  and the uncalibrated sum; with `estimate_request_prompt_tokens_from` and
+  `fit_request_to_prompt_tokens` a request build walks its history once.
+- `pins_invalidated_by_writes` adds a path's results to the invalidated set
+  once: a later write of the same path adds only the results after them.
 - What is still O(n) per request: the eviction plan (the tool-name map and the
   pin invalidation pass) and the estimate sum. These are about 0.8 µs per message.
 

@@ -494,6 +494,17 @@ impl PyToolResultImage {
     }
 }
 
+/// The crate's own allocation behind a native `Message` (shared, not
+/// copied); `None` for any other object. Its address is the message's
+/// identity for as long as the object, or anything sharing the allocation,
+/// lives.
+pub(crate) fn shared_message(message: &Bound<'_, PyAny>) -> Option<std::sync::Arc<core::Message>> {
+    message
+        .cast::<PyMessage>()
+        .ok()
+        .map(|native| native.get().inner.clone())
+}
+
 /// The crate's message behind a native `Message`.
 fn message_of(message: &Bound<'_, PyAny>) -> PyResult<core::Message> {
     match message.cast::<PyMessage>() {

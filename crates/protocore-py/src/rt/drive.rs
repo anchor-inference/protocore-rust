@@ -13,6 +13,18 @@
 //! and as its own `current_task()`. A separate host task is made only where
 //! the reference makes one ([`DriveShared::spawn_host`]).
 //!
+//! A branch of a `gather` (`protocore::exec::join`) is a task of its own in
+//! the reference. A call into the host that native code of a branch makes
+//! inline is therefore run as a task of the host too, made on the loop's
+//! thread in the branch's own context - a copy of the consumer's context
+//! taken at the branch's first call - so the branches of a batch wait on the
+//! host side by side and none of them waits behind the consumer's task.
+//!
+//! What the turn reads from the loop without the consumer - the loop's time,
+//! a copy of the consumer's context - is a job of the loop's queue
+//! ([`DriveShared::on_loop_blocking`]), which the loop runs even while the
+//! consumer is stepping a host coroutine that does not return.
+//!
 //! [`DriveShared`] is the binding's [`DriveScope`]: `emit` is the lockstep
 //! `yield`, `cancel` the drive's one-shot signal, and `host()` is the drive
 //! itself, which the adapters of host objects downcast to make their calls
@@ -23,11 +35,13 @@
 //! [`HostError::LoopClosed`] after at most [`WATCHDOG`], instead of hanging.
 
 use std::any::Any;
+use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use super::handoff;
 use crossbeam_queue::SegQueue;
 use futures::FutureExt;
 use futures::future::BoxFuture;
@@ -36,14 +50,15 @@ use protocore::exec::emitter::Closed;
 use protocore::exec::lock::{Level, LevelLock};
 use protocore::ports::contract::TurnEvent;
 use protocore::ports::{DriveId, DriveScope, PortError, TurnScope};
+use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
-use tokio::sync::oneshot;
+use pyo3::types::{PyCFunction, PyDict, PyTuple};
 
 use super::counters;
 use super::gil::py_try_enter;
-use super::host_call::{CallKind, HostCall};
-use super::host_error::{HostError, port_error_from_py};
-use super::loop_queue::{LoopJob, QueueCore};
+use super::host_call::{CallKind, HostCall, Start};
+use super::host_error::{HostError, new_cancelled, port_error_from_py};
+use super::loop_queue::{LoopJob, QueueCore, upgrade};
 use super::runtime::{self, on_runtime_thread};
 
 /// How long a wait for the host goes before it looks whether the host's loop
@@ -132,7 +147,7 @@ pub(crate) enum Request {
     /// the next one, `false` when it was refused (closed or cancelled).
     Event {
         event: Box<dyn IntoPy>,
-        ack: oneshot::Sender<bool>,
+        ack: handoff::Sender<bool>,
     },
     /// A call the consuming task runs itself.
     Inline {
@@ -159,6 +174,14 @@ pub(crate) struct LoopSlot {
     pub(crate) waiting: Option<Py<PyAny>>,
     /// The call being stepped inline and the future it waits on.
     pub(crate) inline: Option<(u64, Option<Py<PyAny>>)>,
+    /// The consumer's task (`asyncio.current_task()` at the first step).
+    pub(crate) task: Option<Py<PyAny>>,
+    /// The context of each branch of a gather that called into the host:
+    /// branch number -> `contextvars.Context`.
+    pub(crate) branch_contexts: HashMap<u64, Py<PyAny>>,
+    /// A copy of the consumer's context for the sync calls made right on a
+    /// worker (`thread_safe` objects), taken once per drive.
+    pub(crate) consumer_context: Option<Arc<Py<PyAny>>>,
 }
 
 /// The drive: the binding's [`DriveScope`].
@@ -176,7 +199,12 @@ pub(crate) struct DriveShared {
     /// A cancellation reached the native turn: events are refused from now.
     pub(crate) refuse_events: AtomicBool,
     pub(crate) slot: LevelLock<LoopSlot>,
+    /// Calls of gather branches not yet handed to the loop.
+    branch_starts: LevelLock<Vec<BranchStart>>,
 }
+
+/// The start of one call of a gather branch, on the loop's thread.
+type BranchStart = Box<dyn FnOnce(Python<'_>) + Send>;
 
 /// The turn's handle on its drive.
 pub(crate) type Drive = Arc<DriveShared>;
@@ -194,6 +222,7 @@ pub(crate) fn new_drive(queue: Arc<QueueCore>, events: EventToPy) -> Drive {
         orphaned: AtomicBool::new(false),
         refuse_events: AtomicBool::new(false),
         slot: LevelLock::new(Level::Cell, LoopSlot::default()),
+        branch_starts: LevelLock::new(Level::Cell, Vec::new()),
     })
 }
 
@@ -245,6 +274,12 @@ impl DriveShared {
         }
     }
 
+    /// Remember the consumer's task, on the loop's thread at the first step.
+    pub(crate) fn set_consumer_task(&self, task: Option<Py<PyAny>>) {
+        let previous = self.slot.with(|s| std::mem::replace(&mut s.task, task));
+        drop(previous);
+    }
+
     /// Drop every request not yet taken: whoever waits for one is failed.
     pub(crate) fn drain(&self) {
         while let Some(req) = self.requests.pop() {
@@ -286,7 +321,7 @@ impl DriveShared {
         None
     }
 
-    async fn wait_ack(&self, rx: oneshot::Receiver<bool>) -> bool {
+    async fn wait_ack(&self, rx: handoff::Receiver<bool>) -> bool {
         let mut rx = std::pin::pin!(rx);
         loop {
             tokio::select! {
@@ -314,7 +349,7 @@ impl DriveShared {
         if self.closed.load(Ordering::Acquire) || self.refuse_events.load(Ordering::Acquire) {
             return refused();
         }
-        let (ack, rx) = oneshot::channel();
+        let (ack, rx) = handoff::channel();
         self.push(Request::Event { event, ack });
         if self.wait_ack(rx).await {
             Ok(())
@@ -324,7 +359,7 @@ impl DriveShared {
     }
 
     fn finish_into<T: Send + 'static>(
-        tx: oneshot::Sender<Result<T, PortError>>,
+        tx: handoff::Sender<Result<T, PortError>>,
         convert: impl FnOnce(Python<'_>, Bound<'_, PyAny>) -> Result<T, PortError> + Send + 'static,
     ) -> FinishCall {
         Box::new(move |py, result| {
@@ -342,20 +377,40 @@ impl DriveShared {
     /// [`Interruptible`](protocore::exec::cancel::Interruptible): `interrupt`
     /// throws a `CancelledError` into the host's code, which is then awaited
     /// to its end.
+    ///
+    /// The call starts at its first poll. First polled by code of a branch of
+    /// a gather ([`current_branch`]), it is a task of the host in the
+    /// branch's context instead ([`Self::start_branch`]), as the branch is a
+    /// task in the reference.
+    ///
+    /// [`current_branch`]: protocore::exec::join::current_branch
     pub(crate) fn inline<T: Send + 'static>(
         &self,
         make: impl FnOnce(Python<'_>) -> PyResult<Py<PyAny>> + Send + 'static,
         convert: impl FnOnce(Python<'_>, Bound<'_, PyAny>) -> Result<T, PortError> + Send + 'static,
     ) -> HostCall<T> {
-        let (tx, rx) = oneshot::channel();
+        let (tx, rx) = handoff::channel();
         let ctl = CallCtl::new();
-        counters::INLINE_HOST_CALLS.bump();
-        self.push(Request::Inline {
-            make: Box::new(make),
-            finish: Self::finish_into(tx, convert),
-            ctl: ctl.clone(),
+        let finish = Self::finish_into(tx, convert);
+        let make: MakeCall = Box::new(make);
+        let me = self.me();
+        let call_ctl = ctl.clone();
+        let start: Start = Box::new(move |branch| match branch {
+            Some(branch) => {
+                me.start_branch(branch, make, finish, call_ctl);
+                CallKind::Task
+            }
+            None => {
+                counters::INLINE_HOST_CALLS.bump();
+                me.push(Request::Inline {
+                    make,
+                    finish,
+                    ctl: call_ctl,
+                });
+                CallKind::Inline
+            }
         });
-        HostCall::new(self.me(), ctl, rx, CallKind::Inline)
+        HostCall::new(self.me(), ctl, rx, start)
     }
 
     /// A separate host task, made in the consumer's context the way the
@@ -365,15 +420,206 @@ impl DriveShared {
         make: impl FnOnce(Python<'_>) -> PyResult<Py<PyAny>> + Send + 'static,
         convert: impl FnOnce(Python<'_>, Bound<'_, PyAny>) -> Result<T, PortError> + Send + 'static,
     ) -> HostCall<T> {
-        let (tx, rx) = oneshot::channel();
+        let (tx, rx) = handoff::channel();
         let ctl = CallCtl::new();
-        counters::BRANCH_HOST_TASKS.bump();
-        self.push(Request::Spawn {
-            make: Box::new(make),
-            finish: Self::finish_into(tx, convert),
-            ctl: ctl.clone(),
+        let finish = Self::finish_into(tx, convert);
+        let make: MakeCall = Box::new(make);
+        let me = self.me();
+        let call_ctl = ctl.clone();
+        let start: Start = Box::new(move |_branch| {
+            counters::BRANCH_HOST_TASKS.bump();
+            me.push(Request::Spawn {
+                make,
+                finish,
+                ctl: call_ctl,
+            });
+            CallKind::Task
         });
-        HostCall::new(self.me(), ctl, rx, CallKind::Task)
+        HostCall::new(self.me(), ctl, rx, start)
+    }
+
+    /// A call of code of branch `branch` of a gather: a task of the host,
+    /// made on the loop's thread (a job of the loop's queue, so it does not
+    /// wait for the consumer), in the branch's context. The call is made in
+    /// that context too, so a sync callable runs there. `interrupt` is
+    /// `task.cancel()`.
+    ///
+    /// The calls the branches of one gather start in one round of its polls
+    /// go to the loop as one job, so their tasks are made in one step of the
+    /// loop and start together, as the tasks `asyncio.gather` makes do.
+    fn start_branch(&self, branch: u64, make: MakeCall, finish: FinishCall, ctl: Arc<CallCtl>) {
+        counters::BRANCH_HOST_TASKS.bump();
+        let me = self.me();
+        let job: BranchStart =
+            Box::new(move |py| me.start_branch_call(py, branch, make, finish, ctl));
+        let first = self.branch_starts.with(|starts| {
+            starts.push(job);
+            starts.len() == 1
+        });
+        if first {
+            let me = self.me();
+            protocore::exec::join::at_round_end(move || me.flush_branch_starts());
+        }
+    }
+
+    /// Hand the branch starts gathered so far to the loop, in one job. A job
+    /// dropped with a gone queue drops the calls' `finish`: they fail as
+    /// calls to a gone host.
+    fn flush_branch_starts(&self) {
+        let starts = self.branch_starts.with(std::mem::take);
+        if starts.is_empty() {
+            return;
+        }
+        self.on_loop(move |py| {
+            for start in starts {
+                start(py);
+            }
+        });
+    }
+
+    /// The context of branch `branch`: a copy of the consumer task's context
+    /// at the branch's first call, kept for the branch's later calls.
+    fn branch_context(
+        &self,
+        py: Python<'_>,
+        branch: u64,
+        task: &Bound<'_, PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        if let Some(found) = self
+            .slot
+            .with(|s| s.branch_contexts.get(&branch).map(|c| c.clone_ref(py)))
+        {
+            return Ok(found);
+        }
+        let made = task
+            .call_method0("get_context")?
+            .call_method0("copy")?
+            .unbind();
+        let kept = made.clone_ref(py);
+        // Released after the lock (see `turn_stream::set_inline`).
+        let previous = self.slot.with(|s| s.branch_contexts.insert(branch, kept));
+        drop(previous);
+        Ok(made)
+    }
+
+    fn start_branch_call(
+        &self,
+        py: Python<'_>,
+        branch: u64,
+        make: MakeCall,
+        finish: FinishCall,
+        ctl: Arc<CallCtl>,
+    ) {
+        if ctl.cancel_requested.load(Ordering::Acquire) || self.orphaned.load(Ordering::Acquire) {
+            return finish(py, Err(new_cancelled(py)));
+        }
+        let task = self.slot.with(|s| s.task.as_ref().map(|t| t.clone_ref(py)));
+        let Some(task) = task else {
+            // No task whose context a branch copies (a drive stepped outside
+            // a task): the consumer makes the task, in its own context.
+            self.push(Request::Spawn { make, finish, ctl });
+            return;
+        };
+        let Some(event_loop) = upgrade(py, &self.queue.event_loop_ref()) else {
+            return finish(
+                py,
+                Err(PyRuntimeError::new_err("the drive's event loop is closed")),
+            );
+        };
+        let context = match self.branch_context(py, branch, task.bind(py)) {
+            Ok(c) => c,
+            Err(err) => return finish(py, Err(err)),
+        };
+        let context = context.bind(py);
+        let made = match run_in_context(py, context, make) {
+            Ok(made) => made.into_bound(py),
+            Err(err) => return finish(py, Err(err)),
+        };
+        let started = (|| -> PyResult<Option<Bound<'_, PyAny>>> {
+            let asyncio = py.import("asyncio")?;
+            if asyncio.call_method1("iscoroutine", (&made,))?.is_truthy()? {
+                let kwargs = PyDict::new(py);
+                kwargs.set_item("context", context)?;
+                return Ok(Some(event_loop.call_method(
+                    "create_task",
+                    (&made,),
+                    Some(&kwargs),
+                )?));
+            }
+            if made.hasattr("__await__")? {
+                return Ok(Some(asyncio.call_method1("ensure_future", (&made,))?));
+            }
+            Ok(None)
+        })();
+        match started {
+            Ok(Some(task)) => attach_task(py, &task, finish, &ctl),
+            Ok(None) => finish(py, Ok(made.unbind())),
+            Err(err) => finish(py, Err(err)),
+        }
+    }
+
+    /// Run `f` on the loop's thread as a job of its queue and wait for its
+    /// answer, the worker blocking (`block_in_place`). The loop runs the job
+    /// between two steps of its tasks, whatever the consumer is stepping;
+    /// `None` when the loop is gone. Off the runtime the job runs right here.
+    pub(crate) fn on_loop_blocking<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(Python<'_>) -> Option<T> + Send + 'static,
+    ) -> Option<T> {
+        if !on_runtime_thread() {
+            return py_try_enter(f).ok().flatten();
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.on_loop(move |py| {
+            let _ = tx.send(f(py));
+        });
+        tokio::task::block_in_place(|| {
+            loop {
+                match rx.recv_timeout(WATCHDOG) {
+                    Ok(answer) => return answer,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        if self.queue.loop_gone() {
+                            return None;
+                        }
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
+                }
+            }
+        })
+    }
+
+    /// A copy of the consumer's context, taken once per drive for the sync
+    /// calls a worker makes itself: the consumer task's context, read on the
+    /// loop's thread without waiting for the consumer; through the
+    /// trampoline (`copy_context()` in the consumer) when there is no task.
+    pub(crate) fn consumer_context(&self) -> Result<Arc<Py<PyAny>>, PortError> {
+        if let Some(found) = self.slot.with(|s| s.consumer_context.clone()) {
+            return Ok(found);
+        }
+        let me = self.me();
+        let read = self.on_loop_blocking(move |py| {
+            let task = me.slot.with(|s| s.task.as_ref().map(|t| t.clone_ref(py)))?;
+            task.bind(py)
+                .call_method0("get_context")
+                .and_then(|c| c.call_method0("copy"))
+                .ok()
+                .map(|c| Arc::new(c.unbind()))
+        });
+        let context = match read {
+            Some(context) => context,
+            None => Arc::new(self.inline_blocking(
+                |py| {
+                    Ok(py
+                        .import("contextvars")?
+                        .call_method0("copy_context")?
+                        .unbind())
+                },
+                |_py, value| Ok(value.unbind()),
+            )?),
+        };
+        Ok(self
+            .slot
+            .with(|s| s.consumer_context.get_or_insert(context).clone()))
     }
 
     /// A sync method of a host object: the worker blocks until the
@@ -433,6 +679,65 @@ impl DriveShared {
 
     fn finish(&self, result: DriveResult) {
         self.push(Request::Done(result));
+    }
+}
+
+/// `context.run(make)`: the call is made in `context`.
+pub(crate) fn run_in_context(
+    py: Python<'_>,
+    context: &Bound<'_, PyAny>,
+    make: MakeCall,
+) -> PyResult<Py<PyAny>> {
+    let cell = LevelLock::new(Level::Cell, Some(make));
+    let thunk = PyCFunction::new_closure(
+        py,
+        None,
+        None,
+        move |args: &Bound<'_, PyTuple>, _kw: Option<&Bound<'_, PyDict>>| {
+            let make = cell
+                .with(Option::take)
+                .ok_or_else(|| PyRuntimeError::new_err("called twice"))?;
+            make(args.py())
+        },
+    )?;
+    Ok(context.call_method1("run", (thunk,))?.unbind())
+}
+
+/// Report the end of host task `task` through `finish` and let `ctl` cancel
+/// it (`task.cancel()` at once when the turn already gave up on the call).
+pub(crate) fn attach_task(
+    py: Python<'_>,
+    task: &Bound<'_, PyAny>,
+    finish: FinishCall,
+    ctl: &CallCtl,
+) {
+    let finish = LevelLock::new(Level::Cell, Some(finish));
+    let callback = PyCFunction::new_closure(
+        py,
+        Some(c"_host_task_done"),
+        None,
+        move |args: &Bound<'_, PyTuple>, _kw: Option<&Bound<'_, PyDict>>| {
+            let py = args.py();
+            let Some(finish) = finish.with(Option::take) else {
+                return;
+            };
+            let result = match args.get_item(0) {
+                Ok(task) => task.call_method0("result").map(Bound::unbind),
+                Err(err) => Err(err),
+            };
+            finish(py, result);
+        },
+    );
+    match callback {
+        Ok(cb) => {
+            let _ = task.call_method1("add_done_callback", (cb,));
+        }
+        Err(err) => err.write_unraisable(py, Some(task)),
+    }
+    let task_ref = task.clone().unbind();
+    ctl.task.with(|t| *t = Some(task_ref));
+    if ctl.cancel_requested.load(Ordering::Acquire) {
+        let _ = task.call_method0("cancel");
     }
 }
 

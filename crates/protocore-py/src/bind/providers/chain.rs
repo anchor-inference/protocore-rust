@@ -504,8 +504,18 @@ impl Body for Advance {
         match std::mem::replace(&mut self.phase, Phase::Done) {
             Phase::Start | Phase::Done => Ok(()),
             Phase::Locking(iterator) => {
-                iterator.bind(py).call_method0("close")?;
-                Ok(())
+                let closed = iterator.bind(py).call_method0("close");
+                // `Lock.acquire` hands a released lock to its first waiter by
+                // resolving the waiter's future, and wakes the next waiter
+                // only when the handed-over wait ends in `CancelledError`. A
+                // close (`GeneratorExit`) between the two leaves the lock
+                // free with every other waiter asleep; wake the next one, as
+                // a release would.
+                let lock = self.chain.get().advance_lock.bind(py);
+                if !lock.call_method0("locked")?.is_truthy()? && lock.hasattr("_wake_up_first")? {
+                    lock.call_method0("_wake_up_first")?;
+                }
+                closed.map(|_| ())
             }
             Phase::Building(iterator) => {
                 let closed = iterator.bind(py).call_method0("close");

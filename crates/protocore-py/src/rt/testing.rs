@@ -25,6 +25,8 @@
 //! | `("host_sync", i, args, emit)` | `hosts[i](*args)` as a sync port method (worker blocks) |
 //! | `("task", i, args, emit)` | `hosts[i](*args)` as a separate host task |
 //! | `("timeout", secs, i, args)` | inline call under `timeout_task`; emits `"timeout"` on expiry |
+//! | `("loop_timeout", secs, i, args)` | the same on the host loop's timer |
+//! | `("gather", [(i, args), ...], secs)` | each call inline in a branch of `gather`, under the loop's timer when `secs` is not `None`; emits the list of values (`"timeout"` for an expired one) |
 //! | `("raise", msg)` | fail with `RuntimeError(msg)` |
 //! | `("panic", msg)` | panic |
 //! | `("log", logger, level, msg)` | a `tracing` record for `logger` |
@@ -39,8 +41,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::future::BoxFuture;
-use protocore::exec::cancel::{Cancelled, cancellable, cancellable_task};
+use protocore::exec::cancel::{Cancelled, Native, Settled, cancellable, cancellable_task};
 use protocore::exec::clock::{Clock, Timer, TokioTimer};
+use protocore::exec::join::gather;
 use protocore::exec::lock::{Level, LevelLock};
 use protocore::exec::timeout::{Timed, timeout_task};
 use protocore::ports::{DriveScope, PortError};
@@ -78,6 +81,25 @@ struct Float(f64);
 impl IntoPy for Float {
     fn into_py(self: Box<Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {
         Ok(self.0.into_pyobject(py)?.into_any().unbind())
+    }
+}
+
+/// Values of a gather: `"timeout"` for a call whose time ran out.
+struct Values(Vec<Option<Shared>>);
+
+impl IntoPy for Values {
+    fn into_py(self: Box<Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let items: Vec<Py<PyAny>> = self
+            .0
+            .into_iter()
+            .map(|v| match v {
+                Some(v) => v.0.clone_ref(py),
+                None => pyo3::types::PyString::new(py, "timeout")
+                    .into_any()
+                    .unbind(),
+            })
+            .collect();
+        Ok(PyList::new(py, items)?.into_any().unbind())
     }
 }
 
@@ -153,6 +175,11 @@ enum Step {
         limit: Duration,
         host: Shared,
         args: Shared,
+        loop_timer: bool,
+    },
+    Gather {
+        calls: Vec<(Shared, Shared)>,
+        limit: Option<Duration>,
     },
     Raise(String),
     Panic(String),
@@ -225,11 +252,31 @@ fn parse(py: Python<'_>, steps: &Bound<'_, PyAny>, hosts: &[Shared]) -> PyResult
                 args: args_at(2)?,
                 emit: emit_at(3)?,
             },
-            "timeout" => Step::Timeout {
+            "timeout" | "loop_timeout" => Step::Timeout {
                 limit: secs(&arg(1)?)?,
                 host: host(&arg(2)?)?,
                 args: args_at(3)?,
+                loop_timer: kind == "loop_timeout",
             },
+            "gather" => {
+                let mut calls = Vec::new();
+                for call in arg(1)?.try_iter()? {
+                    let call = call?;
+                    let call = call.cast::<PyTuple>()?;
+                    let args = PyTuple::new(
+                        py,
+                        call.get_item(1)?
+                            .try_iter()?
+                            .collect::<PyResult<Vec<_>>>()?,
+                    )?;
+                    calls.push((host(&call.get_item(0)?)?, shared(args.into_any())));
+                }
+                let limit = match t.get_item(2) {
+                    Ok(v) if !v.is_none() => Some(secs(&v)?),
+                    _ => None,
+                };
+                Step::Gather { calls, limit }
+            }
             "raise" => Step::Raise(arg(1)?.extract()?),
             "panic" => Step::Panic(arg(1)?.extract()?),
             "log" | "log_locked" => Step::Log {
@@ -363,13 +410,55 @@ async fn run_step(
                 emit(drive, Box::new(value)).await?;
             }
         }
-        Step::Timeout { limit, host, args } => {
+        Step::Timeout {
+            limit,
+            host,
+            args,
+            loop_timer,
+        } => {
             let call = drive.inline(call_make(host.clone(), args.clone()), keep);
-            let timer = TokioTimer::new();
-            match timeout_task(&timer, *limit, call).await {
+            let timer: Box<dyn Timer> = if *loop_timer {
+                Box::new(PyLoopTimer::new(drive.clone()))
+            } else {
+                Box::new(TokioTimer::new())
+            };
+            match timeout_task(timer.as_ref(), *limit, call).await {
                 Timed::Done(value) => emit(drive, Box::new(value?)).await?,
                 Timed::Elapsed => emit(drive, Box::new(Text("timeout"))).await?,
             }
+        }
+        Step::Gather { calls, limit } => {
+            let branches: Vec<_> = calls
+                .iter()
+                .map(|(host, args)| {
+                    let drive = drive.clone();
+                    let make = call_make(host.clone(), args.clone());
+                    let limit = *limit;
+                    Native::new(Box::pin(async move {
+                        let call = drive.inline(make, keep);
+                        match limit {
+                            None => call.await.map(Some),
+                            Some(limit) => {
+                                let timer = PyLoopTimer::new(drive.clone());
+                                match timeout_task(&timer, limit, call).await {
+                                    Timed::Done(value) => value.map(Some),
+                                    Timed::Elapsed => Ok(None),
+                                }
+                            }
+                        }
+                    })
+                        as BoxFuture<'static, Result<Option<Shared>, PortError>>)
+                })
+                .collect();
+            let outcomes = gather(sig, branches).await.map_err(cancelled)?;
+            let mut values = Vec::new();
+            for outcome in outcomes {
+                match outcome {
+                    Settled::Done(value) => values.push(value?),
+                    Settled::Cancelled => return Err(TurnFailure::Cancelled),
+                }
+            }
+            emit(drive, Box::new(Values(values))).await?;
         }
         Step::Raise(msg) => {
             let msg = msg.clone();

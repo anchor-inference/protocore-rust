@@ -14,27 +14,26 @@ pin at first, are ported to it now.
 
 Removed from here once their modules were ported in `src/`: the core and store
 contracts, the turn events, the two budgets, the runtime constants with their
-provider and budgets, token counting.
+provider and budgets, token counting; then the ingress parse (hooks), the history
+window's compact checkpoint, prompt caching and tool-result split (window), result
+eviction, the wire format and compaction (context), the tool registry, tool
+retrieval and the memory tools (tools), and the in-memory test adapters
+(providers), with the a3 module indexes of `tools/` and `tests_support/`.
 
 Owner is the area that ports the file (the same names as the gate fragments in
 `export/gate/subsets.d/` and the binding modules in `crates/protocore-py/src/bind/`).
 
-61 files, 32953 lines.
+48 files, 26221 lines.
 
 | Owner | Files | Lines |
 |---|---:|---:|
 | a3-only, not ported | 16 | 9808 |
-| context | 3 | 2348 |
 | context-manager | 3 | 1796 |
 | dispatch | 11 | 5391 |
-| hooks | 1 | 101 |
 | integration | 4 | 5736 |
 | policies | 8 | 1636 |
-| providers | 2 | 1891 |
 | resume | 3 | 699 |
 | stream | 3 | 1155 |
-| tools | 4 | 1877 |
-| window | 3 | 515 |
 
 | File (under `src/`) | Owner | Lines | Note |
 |---|---|---:|---|
@@ -45,13 +44,10 @@ Owner is the area that ports the file (the same names as the gate fragments in
 | `contracts/terminal_answer_validation.rs` | a3-only, not ported | 135 | no a26 module |
 | `contracts/tool_action_preconditions.rs` | a3-only, not ported | 129 | no a26 module |
 | `contracts/verification.rs` | a3-only, not ported | 2785 | no a26 module |
-| `ingress.rs` | hooks | 101 | translation of protocore/ingress.py |
 | `runtime/adaptive_safety_band.rs` | a3-only, not ported | 409 | no a26 module |
 | `runtime/answer_narration.rs` | dispatch | 390 | translation of protocore/runtime/answer_narration.py |
 | `runtime/background.rs` | a3-only, not ported | 416 | no a26 module |
 | `runtime/candidate_delivery.rs` | dispatch | 176 | translation of protocore/runtime/candidate_delivery.py |
-| `runtime/compact_checkpoint.rs` | window | 270 | translation of protocore/runtime/compact_checkpoint.py |
-| `runtime/context/compaction.rs` | context | 1811 | translation of protocore/runtime/context/compaction.py |
 | `runtime/context/manager.rs` | context-manager | 584 | translation of protocore/runtime/context/manager.py |
 | `runtime/context/mod.rs` | context-manager | 22 | a3 module index; the a26 tree has its own |
 | `runtime/context/session_memory.rs` | context-manager | 1190 | translation of protocore/runtime/context/session_memory.py |
@@ -71,12 +67,10 @@ Owner is the area that ports the file (the same names as the gate fragments in
 | `runtime/path_policy.rs` | a3-only, not ported | 420 | no a26 module |
 | `runtime/pending_reads.rs` | dispatch | 295 | translation of protocore/runtime/pending_reads.py |
 | `runtime/permission_widen.rs` | dispatch | 269 | translation of protocore/runtime/permission_widen.py |
-| `runtime/prompt_caching.rs` | window | 138 | translation of protocore/runtime/prompt_caching.py |
 | `runtime/query.rs` | integration | 3394 | a26 splits it into runtime/query/ (request: context; stream, recovery, compaction_round: stream; dispatch, terminal, helpers: dispatch; resume, background, skills: resume). The hook `$regex` matcher (`ToolNamePatterns`, `hook_matchers_could_match_tool*`) goes to dispatch |
 | `runtime/query_engine.rs` | integration | 2245 | a26 splits it into runtime/query_engine/ (snapshot, resume, live: resume) |
 | `runtime/read_dedup_cache.rs` | a3-only, not ported | 285 | no a26 module |
 | `runtime/resilience.rs` | stream | 770 | translation of protocore/runtime/resilience.py |
-| `runtime/result_eviction.rs` | context | 331 | translation of protocore/runtime/result_eviction.py |
 | `runtime/rules_activation.rs` | resume | 367 | translation of protocore/runtime/rules_activation.py |
 | `runtime/run_tool_preconditions.rs` | dispatch | 283 | translation of protocore/runtime/run_tool_preconditions.py |
 | `runtime/session_tree.rs` | a3-only, not ported | 106 | no a26 module |
@@ -88,14 +82,6 @@ Owner is the area that ports the file (the same names as the gate fragments in
 | `runtime/tool_permission.rs` | dispatch | 863 | translation of protocore/runtime/tool_permission.py |
 | `runtime/tool_pool.rs` | a3-only, not ported | 193 | no a26 module |
 | `runtime/tool_preconditions.rs` | dispatch | 573 | translation of protocore/runtime/tool_preconditions.py |
-| `runtime/tool_registry.rs` | tools | 399 | translation of protocore/runtime/tool_registry.py |
-| `runtime/tool_result_split.rs` | window | 107 | translation of protocore/runtime/tool_result_split.py |
-| `runtime/tool_retrieval.rs` | tools | 616 | translation of protocore/runtime/tool_retrieval.py |
 | `runtime/typed_hooks.rs` | a3-only, not ported | 150 | no a26 module |
 | `runtime/usage.rs` | policies | 169 | translation of protocore/runtime/usage.py |
 | `runtime/usage_ledger.rs` | policies | 115 | translation of protocore/runtime/usage_ledger.py |
-| `runtime/wire_format.rs` | context | 206 | translation of protocore/runtime/wire_format.py |
-| `tests_support/adapters.rs` | providers | 1880 | translation of protocore/tests_support/adapters.py |
-| `tests_support/mod.rs` | providers | 11 | a3 module index; the a26 tree has its own |
-| `tools/memory.rs` | tools | 855 | translation of protocore/tools/memory.py |
-| `tools/mod.rs` | tools | 7 | a3 module index; the a26 tree has its own |

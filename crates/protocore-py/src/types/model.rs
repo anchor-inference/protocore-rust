@@ -306,7 +306,17 @@ pub fn split_host_mirrored<'py>(
     mirror: &[&str],
     input: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<(Value, HostFields)> {
-    let (document, held) = split_host(py, model, host, input)?;
+    let (document, held) = match split_host(py, model, host, input) {
+        Ok(split) => split,
+        Err(error) => match lenient_mirrors(py, model, mirror, input)? {
+            // A mapping a mirrored field holds is a `dict[str, Any]` of the
+            // reference, which takes any object: the Rust value gets what of
+            // it is data (`None` for the rest), and the field reads back the
+            // caller's objects.
+            Some(lenient) => split_host(py, model, host, Some(&lenient))?,
+            None => return Err(error),
+        },
+    };
     if mirror.is_empty() {
         return Ok((document, held));
     }
@@ -318,6 +328,7 @@ pub fn split_host_mirrored<'py>(
         // Only what is already the declared models: anything else is read
         // as the field declares it, from the Rust value.
         if let Some(value) = mapping.get_item(name)?
+            && (!value.is_instance_of::<PyDict>() || declares_a_mapping(model, name))
             && let Some(held) = mirrored(&value)?
         {
             // A field the reference's validator turns into a tuple holds one.
@@ -332,6 +343,53 @@ pub fn split_host_mirrored<'py>(
         }
     }
     Ok((document, held.with(py, kept)))
+}
+
+/// Whether field `name` of `model` is declared a mapping (`dict[...]`): only
+/// then is a mapping given for it the field's value. A mapping given for a
+/// model field (`LLMResponse.message`) is read as that model.
+fn declares_a_mapping(model: &str, name: &str) -> bool {
+    crate::types::model_catalog::MODELS
+        .iter()
+        .find(|spec| spec.name == model)
+        .and_then(|spec| spec.fields.iter().find(|field| field.name == name))
+        .is_some_and(|field| field.annotation.starts_with("dict[") || field.annotation == "dict")
+}
+
+/// `input` with every mirrored mapping that is not data made data, or
+/// `None` when there is none such.
+fn lenient_mirrors<'py>(
+    py: Python<'py>,
+    model: &str,
+    mirror: &[&str],
+    input: Option<&Bound<'py, PyAny>>,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    let Some(mapping) = input.and_then(|i| i.cast::<PyDict>().ok()) else {
+        return Ok(None);
+    };
+    let mut lenient: Option<Bound<'py, PyDict>> = None;
+    for name in mirror {
+        let Some(value) = mapping.get_item(name)? else {
+            continue;
+        };
+        let Ok(inner) = value.cast::<PyDict>() else {
+            continue;
+        };
+        if !declares_a_mapping(model, name) {
+            continue;
+        }
+        if crate::types::pydantic::py_to_value(inner.as_any()).is_ok() {
+            continue;
+        }
+        let data = Value::Object(crate::types::pydantic::lenient_map(inner)?);
+        let copy = match &lenient {
+            Some(copy) => copy.clone(),
+            None => mapping.copy()?,
+        };
+        copy.set_item(name, crate::types::pydantic::json_to_py(py, &data)?)?;
+        lenient = Some(copy);
+    }
+    Ok(lenient.map(Bound::into_any))
 }
 
 /// What a mirrored field holds for `value`, as Pydantic would: a model as
@@ -1348,7 +1406,7 @@ macro_rules! frozen_py_model {
 
     // ---- the struct: a root class, or a subclass of another model ----------
     (@struct $pystruct:ident, $pyname:literal, $module:literal, $ty:ty, root) => {
-        #[pyclass(frozen, subclass, dict, skip_from_py_object, name = $pyname, module = $module)]
+        #[pyclass(frozen, subclass, dict, weakref, skip_from_py_object, name = $pyname, module = $module)]
         #[derive(Clone)]
         struct $pystruct {
             inner: std::sync::Arc<$ty>,

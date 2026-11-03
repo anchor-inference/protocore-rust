@@ -166,10 +166,10 @@ fn message_call_paths(
     roles: &ToolRoleMap,
     spellings: &[String],
     spellings_key: u64,
-) -> Arc<[(usize, String)]> {
+) -> Arc<[(usize, Arc<str>)]> {
     use crate::exec::lock::{Level, LevelLock};
     use std::sync::{OnceLock, Weak};
-    type Memo = HashMap<(usize, u64), (Weak<Message>, Arc<[(usize, String)]>)>;
+    type Memo = HashMap<(usize, u64), (Weak<Message>, Arc<[(usize, Arc<str>)]>)>;
     type Order = std::collections::VecDeque<(usize, u64)>;
     static MEMO: OnceLock<LevelLock<(Memo, Order)>> = OnceLock::new();
     const MAX_ENTRIES: usize = 16_384;
@@ -183,13 +183,13 @@ fn message_call_paths(
     }) {
         return found;
     }
-    let paths: Arc<[(usize, String)]> = message
+    let paths: Arc<[(usize, Arc<str>)]> = message
         .content_blocks
         .iter()
         .enumerate()
         .filter_map(|(index, block)| match block {
             ContentBlock::ToolUse(call) => {
-                call_path(call, roles, spellings).map(|path| (index, path))
+                call_path(call, roles, spellings).map(|path| (index, Arc::from(path)))
             }
             _ => None,
         })
@@ -245,8 +245,17 @@ pub fn pins_invalidated_by_writes(
         spellings.hash(&mut state);
         state.finish()
     };
-    let mut results_by_path: HashMap<String, Vec<&str>> = HashMap::new();
-    let mut call_paths: HashMap<&str, String> = HashMap::new();
+    // The results that read each path, in order, and how many of them are in
+    // `invalidated` already: a later write adds only the ones after those,
+    // so a history that writes the same files over and over is one pass, not
+    // one pass per write.
+    let mut results_by_path: HashMap<Arc<str>, (Vec<&str>, usize)> = HashMap::new();
+    let invalidate = |entry: &mut (Vec<&str>, usize), invalidated: &mut HashSet<String>| {
+        let (ids, done) = entry;
+        invalidated.extend(ids[*done..].iter().map(|id| (*id).to_string()));
+        *done = ids.len();
+    };
+    let mut call_paths: HashMap<&str, Arc<str>> = HashMap::new();
     let mut writing_calls: HashSet<&str> = HashSet::new();
     for position in 0..history.len() {
         let Some(shared) = history.get_shared(position) else {
@@ -279,17 +288,17 @@ pub fn pins_invalidated_by_writes(
                     }
                     if answered.contains_key(id) {
                         writing_calls.insert(id);
-                    } else if let Some(ids) = results_by_path.get(&path) {
-                        invalidated.extend(ids.iter().map(|id| (*id).to_string()));
+                    } else if let Some(entry) = results_by_path.get_mut(&*path) {
+                        invalidate(entry, &mut invalidated);
                     }
                     call_paths.insert(id, path);
                 }
                 ContentBlock::ToolResult(block) => {
                     let id = block.tool_call_id.as_str();
-                    let own = normalised_path(block.path.as_deref());
+                    let own = normalised_path(block.path.as_deref()).map(Arc::<str>::from);
                     let called = call_paths.get(id).cloned();
                     // A set of the two spellings: the same path once.
-                    let mut known: Vec<String> = Vec::with_capacity(2);
+                    let mut known: Vec<Arc<str>> = Vec::with_capacity(2);
                     for path in [own, called].into_iter().flatten() {
                         if !known.contains(&path) {
                             known.push(path);
@@ -297,13 +306,13 @@ pub fn pins_invalidated_by_writes(
                     }
                     if writing_calls.contains(id) && !block.is_error {
                         for path in &known {
-                            if let Some(ids) = results_by_path.get(path) {
-                                invalidated.extend(ids.iter().map(|id| (*id).to_string()));
+                            if let Some(entry) = results_by_path.get_mut(&**path) {
+                                invalidate(entry, &mut invalidated);
                             }
                         }
                     }
                     for path in known {
-                        results_by_path.entry(path).or_default().push(id);
+                        results_by_path.entry(path).or_default().0.push(id);
                     }
                 }
                 _ => {}

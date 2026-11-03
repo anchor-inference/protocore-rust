@@ -6,34 +6,34 @@
 //!
 //! A test that patches `time.monotonic` or `time.time`, or a loop that keeps
 //! virtual time, is seen by the turn only if the turn reads time from
-//! Python. [`PyClock`] reads `time.monotonic()` / `time.time()` through the
-//! trampoline (a sync call in the consuming task); [`PyLoopTimer`] reads
-//! `loop.time()` the same way and sleeps on `loop.call_at`, which the loop's
-//! thread arms without the consumer. Both are slower than the native clocks
-//! and are used only where the host asks for them.
+//! Python. [`PyClock`] reads `time.monotonic()` / `time.time()` and
+//! [`PyLoopTimer`] reads `loop.time()` as jobs of the loop's queue, on the
+//! loop's thread but not in the consuming task: a deadline is armed while the
+//! consumer is stepping a host coroutine that does not return, which is what
+//! the deadline is for. [`PyLoopTimer`] sleeps on `loop.call_at`, which the
+//! loop's thread arms without the consumer too. Both are slower than the
+//! native clocks and are used only where the host asks for them.
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::handoff;
 use futures::future::BoxFuture;
 use protocore::exec::clock::{Clock, SystemClock, Timer};
 use protocore::exec::lock::{Level, LevelLock};
 use pyo3::prelude::*;
 use pyo3::types::{PyCFunction, PyDict, PyTuple};
-use tokio::sync::oneshot;
 
 use super::drive::{Drive, WATCHDOG};
 
 fn read_f64(drive: &Drive, module: &'static str, func: &'static str) -> Option<f64> {
-    drive
-        .inline_blocking(
-            move |py| Ok(py.import(module)?.getattr(func)?.call0()?.unbind()),
-            |_py, v| {
-                v.extract::<f64>()
-                    .map_err(|e| super::host_error::port_error_from_py(v.py(), e))
-            },
-        )
-        .ok()
+    drive.on_loop_blocking(move |py| {
+        py.import(module)
+            .and_then(|m| m.getattr(func))
+            .and_then(|f| f.call0())
+            .and_then(|v| v.extract::<f64>())
+            .ok()
+    })
 }
 
 /// `time.monotonic()` and `time.time()` read from Python.
@@ -70,28 +70,22 @@ impl PyLoopTimer {
 
 impl Timer for PyLoopTimer {
     fn now(&self) -> Duration {
+        let event_loop = self.drive.queue.event_loop_ref();
         let secs = self
             .drive
-            .inline_blocking(
-                |py| {
-                    let asyncio = py.import("asyncio")?;
-                    Ok(asyncio
-                        .call_method0("get_running_loop")?
-                        .call_method0("time")?
-                        .unbind())
-                },
-                |_py, v| {
-                    v.extract::<f64>()
-                        .map_err(|e| super::host_error::port_error_from_py(v.py(), e))
-                },
-            )
+            .on_loop_blocking(move |py| {
+                super::loop_queue::upgrade(py, &event_loop)?
+                    .call_method0("time")
+                    .and_then(|v| v.extract::<f64>())
+                    .ok()
+            })
             .unwrap_or(0.0);
         Duration::from_secs_f64(secs.max(0.0))
     }
 
     fn sleep_until(&self, deadline: Duration) -> BoxFuture<'static, ()> {
         let drive = self.drive.clone();
-        let (tx, rx) = oneshot::channel::<()>();
+        let (tx, rx) = handoff::channel::<()>();
         let handle: Arc<LevelLock<Option<Py<PyAny>>>> = Arc::new(LevelLock::new(Level::Cell, None));
         let armed = handle.clone();
         let event_loop = drive.queue.event_loop_ref();
