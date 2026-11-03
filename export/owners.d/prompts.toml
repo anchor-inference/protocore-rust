@@ -1,0 +1,42 @@
+# Files of the prompts area.
+#
+# Every tracked file matches the patterns of exactly one fragment of
+# export/owners.d/ (export/scripts/check_owners.py, a step of scripts/gate.sh),
+# patterns of two areas never match a common path - tracked or not - and every
+# example below is owned by this area. An area adds a new file by adding a
+# pattern here, and edits no other area's fragment.
+# Patterns: `*` and `?` within one path segment, `**` any number of segments.
+# New tests of the area: crates/protocore/tests/prompts_*.rs or prompts/**,
+# crates/protocore-py/tests/test_prompts_*.py.
+
+area = "prompts"
+role = "prompts and templates (MiniJinja)"
+files = [
+    "crates/protocore-py/src/bind/prompts.rs",
+    "export/gate/golden_cases/prompts.py",
+    "export/gate/golden/prompts.jsonl",
+    "crates/protocore/tests/golden_prompts.rs",
+    "export/facade/native.d/prompts.toml",
+    "export/gate/subsets.d/prompts.toml",
+    "export/gate/native_exceptions.d/prompts.toml",
+    "export/gate/log_messages.d/prompts.toml",
+    "export/gate/gate.d/prompts.toml",
+    "docs/native/prompts.md",
+    "export/owners.d/prompts.toml",
+    "crates/protocore/src/prompts/**",
+    "python/protocore/prompts/*.py",
+    "crates/protocore/tests/prompts_*.rs",
+    "crates/protocore/tests/prompts/**",
+    "crates/protocore-py/tests/test_prompts_*.py",
+    "crates/protocore-py/src/bind/prompts/**",
+]
+
+# Paths this area's next files are expected at (checked, not required to exist).
+examples = [
+    "crates/protocore/src/prompts/render.rs",
+    "crates/protocore/src/prompts/templates/new.j2",
+    "python/protocore/prompts/render.py",
+    "crates/protocore-py/src/bind/prompts/render.rs",
+    "crates/protocore/tests/prompts_render.rs",
+    "crates/protocore-py/tests/test_prompts_x.py",
+]

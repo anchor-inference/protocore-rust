@@ -2,7 +2,7 @@
 
 The integrator: shared files (workspace manifests, every mod.rs that is not an area's package, lib.rs, #[pymodule]), the turn's skeleton (runtime/query, runtime/query_engine), the source map, the legacy tree.
 
-Written by this area only (`export/OWNERS.toml`); the shared index is
+Written by this area only (`export/owners.d/integration.toml`); the shared index is
 [`docs/native.md`](../native.md).
 
 ## Current state
@@ -22,7 +22,8 @@ Written by this area only (`export/OWNERS.toml`); the shared index is
 
 ## Files
 
-Every file this area owns is listed under `[areas.integration]` in `export/OWNERS.toml`.
+Every file this area owns matches a pattern of `export/owners.d/integration.toml`, where the area
+adds its new files.
 Its gate fragments: `export/gate/subsets.d/integration.toml` (the upstream tests that answer
 for it), `export/gate/native_exceptions.d/integration.toml`, `export/gate/log_messages.d/integration.toml`,
 `export/gate/gate.d/integration.toml` (its checks) and `export/facade/native.d/integration.toml` (the

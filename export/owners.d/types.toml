@@ -1,0 +1,78 @@
+# Files of the types area.
+#
+# Every tracked file matches the patterns of exactly one fragment of
+# export/owners.d/ (export/scripts/check_owners.py, a step of scripts/gate.sh),
+# patterns of two areas never match a common path - tracked or not - and every
+# example below is owned by this area. An area adds a new file by adding a
+# pattern here, and edits no other area's fragment.
+# Patterns: `*` and `?` within one path segment, `**` any number of segments.
+# New tests of the area: crates/protocore/tests/types_*.rs or types/**,
+# crates/protocore-py/tests/test_types_*.py.
+
+area = "types"
+role = "the binding's types: model base, Pydantic emulation, catalog, dataclass emulation, the Python objects of the contracts"
+files = [
+    "crates/protocore-py/src/types/mod.rs",
+    "crates/protocore-py/src/types/tool_roles.rs",
+    "crates/protocore-py/src/types/contracts/**",
+    "export/scripts/gen_model_meta.py",
+    "crates/protocore-py/tests/test_model_base.py",
+    "crates/protocore-py/tests/test_tool_roles.py",
+    "crates/protocore-py/tests/test_types_*.py",
+    "export/facade/native.d/types.toml",
+    "export/gate/subsets.d/types.toml",
+    "export/gate/native_exceptions.d/types.toml",
+    "export/gate/log_messages.d/types.toml",
+    "export/gate/gate.d/types.toml",
+    "docs/native/types.md",
+    "python/protocore/contracts/agent_dispatch.py",
+    "python/protocore/contracts/attempt_ledger.py",
+    "python/protocore/contracts/background.py",
+    "python/protocore/contracts/blob.py",
+    "python/protocore/contracts/events.py",
+    "python/protocore/contracts/evidence.py",
+    "python/protocore/contracts/hooks.py",
+    "python/protocore/contracts/interrupt.py",
+    "python/protocore/contracts/llm.py",
+    "python/protocore/contracts/memory.py",
+    "python/protocore/contracts/middleware.py",
+    "python/protocore/contracts/observability.py",
+    "python/protocore/contracts/outcome.py",
+    "python/protocore/contracts/prompts.py",
+    "python/protocore/contracts/reasoning_effort.py",
+    "python/protocore/contracts/recovery.py",
+    "python/protocore/contracts/resilience.py",
+    "python/protocore/contracts/run.py",
+    "python/protocore/contracts/run_state.py",
+    "python/protocore/contracts/search.py",
+    "python/protocore/contracts/session.py",
+    "python/protocore/contracts/skills.py",
+    "python/protocore/contracts/step_settings.py",
+    "python/protocore/contracts/todo.py",
+    "python/protocore/contracts/tool_chunking.py",
+    "python/protocore/contracts/tool_outcome.py",
+    "python/protocore/contracts/tool_registry.py",
+    "python/protocore/contracts/tool_retrieval.py",
+    "python/protocore/contracts/tool_roles.py",
+    "python/protocore/contracts/tools.py",
+    "python/protocore/contracts/turn_context.py",
+    "python/protocore/contracts/turn_policy.py",
+    "python/protocore/contracts/types.py",
+    "python/protocore/contracts/workspace.py",
+    "export/owners.d/types.toml",
+    "crates/protocore-py/src/types/model*.rs",
+    "crates/protocore-py/src/types/model/**",
+    "crates/protocore-py/src/types/dataclass*.rs",
+    "crates/protocore-py/src/types/dataclass/**",
+    "crates/protocore-py/src/types/pydantic*.rs",
+    "crates/protocore-py/src/types/pydantic/**",
+    "crates/protocore/tests/types_*.rs",
+    "crates/protocore/tests/types/**",
+]
+
+# Paths this area's next files are expected at (checked, not required to exist).
+examples = [
+    "crates/protocore-py/src/types/model_copy.rs",
+    "crates/protocore-py/src/types/dataclass/fields.rs",
+    "crates/protocore-py/tests/test_types_x.py",
+]

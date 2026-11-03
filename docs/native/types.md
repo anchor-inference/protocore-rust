@@ -2,7 +2,7 @@
 
 The binding's types: model base, Pydantic emulation, catalog, dataclass emulation, the Python objects of the contracts.
 
-Written by this area only (`export/OWNERS.toml`); the shared index is
+Written by this area only (`export/owners.d/types.toml`); the shared index is
 [`docs/native.md`](../native.md).
 
 ## Current state
@@ -84,7 +84,8 @@ Written by this area only (`export/OWNERS.toml`); the shared index is
 
 ## Files
 
-Every file this area owns is listed under `[areas.types]` in `export/OWNERS.toml`.
+Every file this area owns matches a pattern of `export/owners.d/types.toml`, where the area
+adds its new files.
 Its gate fragments: `export/gate/subsets.d/types.toml` (the upstream tests that answer
 for it), `export/gate/native_exceptions.d/types.toml`, `export/gate/log_messages.d/types.toml`,
 `export/gate/gate.d/types.toml` (its checks) and `export/facade/native.d/types.toml` (the

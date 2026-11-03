@@ -2,7 +2,7 @@
 
 Compaction, request building, wire format.
 
-Written by this area only (`export/OWNERS.toml`); the shared index is
+Written by this area only (`export/owners.d/context.toml`); the shared index is
 [`docs/native.md`](../native.md).
 
 ## Current state
@@ -12,7 +12,8 @@ Written by this area only (`export/OWNERS.toml`); the shared index is
 
 ## Files
 
-Every file this area owns is listed under `[areas.context]` in `export/OWNERS.toml`.
+Every file this area owns matches a pattern of `export/owners.d/context.toml`, where the area
+adds its new files.
 Its gate fragments: `export/gate/subsets.d/context.toml` (the upstream tests that answer
 for it), `export/gate/native_exceptions.d/context.toml`, `export/gate/log_messages.d/context.toml`,
 `export/gate/gate.d/context.toml` (its checks) and `export/facade/native.d/context.toml` (the

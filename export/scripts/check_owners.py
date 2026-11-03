@@ -2,9 +2,11 @@
 # This Source Code Form is subject to the terms of the Mozilla Public
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
-"""Check that every tracked file has exactly one owner (``export/OWNERS.toml``).
+"""Check that every tracked file has exactly one owner (``export/owners.d/<area>.toml``).
 
-    check_owners.py                       # every tracked file: one area, no more, no less
+    check_owners.py                       # every tracked file: one area, no more, no less;
+                                          # no two areas' patterns match a common path;
+                                          # every example path is its own area's
     check_owners.py --diff <base>         # the areas whose files changed since <base>
     check_owners.py --diff <base> --area <area>
                                           # ... and fail when a file of another area changed
@@ -14,6 +16,11 @@ changes since it left ``<base>``) plus what is not committed yet, untracked
 files included. A deleted file still counts for the area that owned it. The
 table itself must hold for the check to say anything, so ``--diff`` runs the
 plain check first.
+
+The patterns of two areas must not match one path, whether it is tracked or
+not (``_owners.overlaps``): otherwise both areas could add the same new file,
+and only a merge would show it. A fragment must own itself, and an area's
+``examples`` - the paths its next files are expected at - must be its own.
 """
 from __future__ import annotations
 
@@ -36,7 +43,7 @@ def _git(*args: str) -> list[str]:
 def check_table() -> int:
     owners = load()
     tracked = _git("ls-files")
-    problems: list[str] = []
+    problems: list[str] = list(owners.problems)
     per_area: dict[str, int] = {area: 0 for area in owners.areas}
     for path in tracked:
         found = owners.patterns_matching(path)
@@ -47,22 +54,36 @@ def check_table() -> int:
             problems.append(f"{path}: owned by {len(areas)} areas: " + ", ".join(f"{a} ({p})" for a, p in found))
         else:
             per_area[areas[0]] += 1
+    overlapping = owners.overlapping()
+    for area_a, a, area_b, b in overlapping:
+        problems.append(f"patterns of two areas match a common path: {area_a} {a!r} and {area_b} {b!r}")
+    examples = 0
+    for area in sorted(owners.areas):
+        own = f"export/owners.d/{area}.toml"
+        if owners.owners_of(own) != [area]:
+            problems.append(f"{own}: owned by {owners.owners_of(own) or 'no area'}, not by {area} itself")
+        for path in owners.examples.get(area, []):
+            examples += 1
+            if owners.owners_of(path) != [area]:
+                problems.append(f"example {path} of {area}: owned by {owners.owners_of(path) or 'no area'}")
     for line in problems[:60]:
         print(f"FAIL  {line}")
     if len(problems) > 60:
         print(f"FAIL  ... and {len(problems) - 60} more")
+    patterns = sum(len(p) for p in owners.areas.values())
     print("files by area: " + " ".join(f"{a}={n}" for a, n in sorted(per_area.items())))
     if problems:
-        print(f"{len(problems)} of {len(tracked)} tracked files do not have exactly one owner (export/OWNERS.toml)")
+        print(f"{len(problems)} problems with export/owners.d ({len(tracked)} tracked files, {patterns} patterns)")
         return 1
-    print(f"{len(tracked)} tracked files, each owned by exactly one of {len(owners.areas)} areas")
+    print(f"{len(tracked)} tracked files, each owned by exactly one of {len(owners.areas)} areas; "
+          f"{patterns} patterns, no two areas' overlap; {examples} examples owned as declared")
     return 0
 
 
 def check_diff(base: str, area: str | None) -> int:
     owners = load()
     if area is not None and area not in owners.areas:
-        raise SystemExit(f"no area {area!r} in export/OWNERS.toml")
+        raise SystemExit(f"no area {area!r} in export/owners.d")
     changed = set(_git("diff", "--name-only", f"{base}...HEAD"))
     changed |= set(_git("diff", "--name-only", "HEAD"))
     changed |= set(_git("ls-files", "--others", "--exclude-standard"))

@@ -2,7 +2,7 @@
 
 Streaming, recovery, resilience.
 
-Written by this area only (`export/OWNERS.toml`); the shared index is
+Written by this area only (`export/owners.d/stream.toml`); the shared index is
 [`docs/native.md`](../native.md).
 
 ## Current state
@@ -12,7 +12,8 @@ Written by this area only (`export/OWNERS.toml`); the shared index is
 
 ## Files
 
-Every file this area owns is listed under `[areas.stream]` in `export/OWNERS.toml`.
+Every file this area owns matches a pattern of `export/owners.d/stream.toml`, where the area
+adds its new files.
 Its gate fragments: `export/gate/subsets.d/stream.toml` (the upstream tests that answer
 for it), `export/gate/native_exceptions.d/stream.toml`, `export/gate/log_messages.d/stream.toml`,
 `export/gate/gate.d/stream.toml` (its checks) and `export/facade/native.d/stream.toml` (the

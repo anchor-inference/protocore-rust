@@ -2,7 +2,7 @@
 
 Hooks, safety, ingress.
 
-Written by this area only (`export/OWNERS.toml`); the shared index is
+Written by this area only (`export/owners.d/hooks.toml`); the shared index is
 [`docs/native.md`](../native.md).
 
 ## Current state
@@ -11,7 +11,8 @@ Written by this area only (`export/OWNERS.toml`); the shared index is
 
 ## Files
 
-Every file this area owns is listed under `[areas.hooks]` in `export/OWNERS.toml`.
+Every file this area owns matches a pattern of `export/owners.d/hooks.toml`, where the area
+adds its new files.
 Its gate fragments: `export/gate/subsets.d/hooks.toml` (the upstream tests that answer
 for it), `export/gate/native_exceptions.d/hooks.toml`, `export/gate/log_messages.d/hooks.toml`,
 `export/gate/gate.d/hooks.toml` (its checks) and `export/facade/native.d/hooks.toml` (the

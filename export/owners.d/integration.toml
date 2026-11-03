@@ -1,0 +1,67 @@
+# Files of the integration area.
+#
+# Every tracked file matches the patterns of exactly one fragment of
+# export/owners.d/ (export/scripts/check_owners.py, a step of scripts/gate.sh),
+# patterns of two areas never match a common path - tracked or not - and every
+# example below is owned by this area. An area adds a new file by adding a
+# pattern here, and edits no other area's fragment.
+# Patterns: `*` and `?` within one path segment, `**` any number of segments.
+# New tests of the area: crates/protocore/tests/integration_*.rs or integration/**,
+# crates/protocore-py/tests/test_integration_*.py.
+
+area = "integration"
+role = "the integrator: shared files (workspace manifests, every mod.rs that is not an area's package, lib.rs, #[pymodule]), the turn's skeleton (runtime/query, runtime/query_engine), the source map, the legacy tree"
+files = [
+    ".gitignore",
+    "Cargo.toml",
+    "Cargo.lock",
+    "rust-toolchain.toml",
+    "clippy.toml",
+    "crates/protocore/Cargo.toml",
+    "crates/protocore-py/Cargo.toml",
+    "crates/protocore-py/clippy.toml",
+    "crates/protocore-openai/Cargo.toml",
+    "crates/protocore-py/src/lib.rs",
+    "crates/protocore-py/src/bind/mod.rs",
+    "crates/protocore-py/src/surface/mod.rs",
+    "crates/protocore/legacy-a3/**",
+    "crates/protocore-py/legacy-a3/**",
+    "export/UPSTREAM",
+    "export/BASE",
+    "export/SOURCE_MAP.toml",
+    "export/scripts/check_legacy.py",
+    "export/scripts/check_lock_lint.py",
+    "export/facade/FROZEN",
+    "CHANGELOG.md",
+    "CONTRIBUTING.md",
+    "LICENSE",
+    "NOTICE",
+    "SECURITY.md",
+    "THIRD_PARTY_LICENSES",
+    "scripts/gen_third_party_licenses.py",
+    "scripts/third_party/**",
+    "export/facade/native.d/integration.toml",
+    "export/gate/subsets.d/integration.toml",
+    "export/gate/native_exceptions.d/integration.toml",
+    "export/gate/log_messages.d/integration.toml",
+    "export/gate/gate.d/integration.toml",
+    "docs/native/integration.md",
+    "crates/protocore/src/contracts/mod.rs",
+    "crates/protocore/src/lib.rs",
+    "crates/protocore/src/runtime/mod.rs",
+    "crates/protocore/src/runtime/query/mod.rs",
+    "crates/protocore/src/runtime/query_engine/config.rs",
+    "crates/protocore/src/runtime/query_engine/history.rs",
+    "crates/protocore/src/runtime/query_engine/mod.rs",
+    "crates/protocore/src/runtime/query_engine/rearm.rs",
+    "crates/protocore/src/runtime/query_engine/state.rs",
+    "python/protocore/__init__.py",
+    "python/protocore/contracts/__init__.py",
+    "python/protocore/runtime/__init__.py",
+    "python/protocore/runtime/query.py",
+    "python/protocore/runtime/query_engine.py",
+    "export/owners.d/integration.toml",
+    "crates/protocore/tests/integration_*.rs",
+    "crates/protocore/tests/integration/**",
+    "crates/protocore-py/tests/test_integration_*.py",
+]

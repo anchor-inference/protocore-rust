@@ -1,0 +1,49 @@
+# Files of the context area.
+#
+# Every tracked file matches the patterns of exactly one fragment of
+# export/owners.d/ (export/scripts/check_owners.py, a step of scripts/gate.sh),
+# patterns of two areas never match a common path - tracked or not - and every
+# example below is owned by this area. An area adds a new file by adding a
+# pattern here, and edits no other area's fragment.
+# Patterns: `*` and `?` within one path segment, `**` any number of segments.
+# New tests of the area: crates/protocore/tests/ctx_*.rs or ctx/**,
+# crates/protocore-py/tests/test_ctx_*.py.
+
+area = "context"
+role = "compaction, request building, wire format"
+files = [
+    "crates/protocore-py/src/bind/context.rs",
+    "export/facade/native.d/context.toml",
+    "export/gate/subsets.d/context.toml",
+    "export/gate/native_exceptions.d/context.toml",
+    "export/gate/log_messages.d/context.toml",
+    "export/gate/gate.d/context.toml",
+    "docs/native/context.md",
+    "crates/protocore/src/runtime/context/carrier.rs",
+    "crates/protocore/src/runtime/context/compaction.rs",
+    "crates/protocore/src/runtime/context/ledger.rs",
+    "crates/protocore/src/runtime/query/request.rs",
+    "crates/protocore/src/runtime/request_budget.rs",
+    "crates/protocore/src/runtime/result_eviction.rs",
+    "crates/protocore/src/runtime/tool_image_retention.rs",
+    "crates/protocore/src/runtime/wire_format.rs",
+    "python/protocore/runtime/context/carrier.py",
+    "python/protocore/runtime/context/compaction.py",
+    "python/protocore/runtime/context/ledger.py",
+    "python/protocore/runtime/request_budget.py",
+    "python/protocore/runtime/result_eviction.py",
+    "python/protocore/runtime/tool_image_retention.py",
+    "python/protocore/runtime/wire_format.py",
+    "export/owners.d/context.toml",
+    "crates/protocore/tests/ctx_*.rs",
+    "crates/protocore/tests/ctx/**",
+    "crates/protocore-py/tests/test_ctx_*.py",
+    "crates/protocore-py/src/bind/context/**",
+]
+
+# Paths this area's next files are expected at (checked, not required to exist).
+examples = [
+    "crates/protocore/tests/ctx_compaction.rs",
+    "crates/protocore-py/tests/test_ctx_wire.py",
+    "crates/protocore-py/src/bind/context/wire.rs",
+]

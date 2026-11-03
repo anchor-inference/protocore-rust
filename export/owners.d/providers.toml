@@ -1,0 +1,38 @@
+# Files of the providers area.
+#
+# Every tracked file matches the patterns of exactly one fragment of
+# export/owners.d/ (export/scripts/check_owners.py, a step of scripts/gate.sh),
+# patterns of two areas never match a common path - tracked or not - and every
+# example below is owned by this area. An area adds a new file by adding a
+# pattern here, and edits no other area's fragment.
+# Patterns: `*` and `?` within one path segment, `**` any number of segments.
+# New tests of the area: crates/protocore/tests/providers_*.rs or providers/**,
+# crates/protocore-py/tests/test_providers_*.py.
+
+area = "providers"
+role = "pure providers, provider chain, in-memory test adapters"
+files = [
+    "crates/protocore-py/src/bind/providers.rs",
+    "crates/protocore-py/src/bind/adapters.rs",
+    "export/facade/native.d/providers.toml",
+    "export/gate/subsets.d/providers.toml",
+    "export/gate/native_exceptions.d/providers.toml",
+    "export/gate/log_messages.d/providers.toml",
+    "export/gate/gate.d/providers.toml",
+    "docs/native/providers.md",
+    "python/protocore/providers/__init__.py",
+    "python/protocore/providers/chain.py",
+    "python/protocore/providers/context_window.py",
+    "python/protocore/providers/spend.py",
+    "python/protocore/providers/text_tool_calls.py",
+    "export/owners.d/providers.toml",
+    "crates/protocore/src/providers/**",
+    "crates/protocore/src/tests_support/**",
+    "python/protocore/providers/*.py",
+    "python/protocore/tests_support/**",
+    "crates/protocore/tests/providers_*.rs",
+    "crates/protocore/tests/providers/**",
+    "crates/protocore-py/tests/test_providers_*.py",
+    "crates/protocore-py/src/bind/providers/**",
+    "crates/protocore-py/src/bind/adapters/**",
+]

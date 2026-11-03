@@ -1,0 +1,39 @@
+# Files of the context-manager area.
+#
+# Every tracked file matches the patterns of exactly one fragment of
+# export/owners.d/ (export/scripts/check_owners.py, a step of scripts/gate.sh),
+# patterns of two areas never match a common path - tracked or not - and every
+# example below is owned by this area. An area adds a new file by adding a
+# pattern here, and edits no other area's fragment.
+# Patterns: `*` and `?` within one path segment, `**` any number of segments.
+# New tests of the area: crates/protocore/tests/context_manager_*.rs or context_manager/**,
+# crates/protocore-py/tests/test_context_manager_*.py.
+
+area = "context-manager"
+role = "the context manager and session compaction"
+files = [
+    "export/facade/native.d/context-manager.toml",
+    "export/gate/subsets.d/context-manager.toml",
+    "export/gate/native_exceptions.d/context-manager.toml",
+    "export/gate/log_messages.d/context-manager.toml",
+    "export/gate/gate.d/context-manager.toml",
+    "docs/native/context-manager.md",
+    "crates/protocore/src/runtime/context/manager.rs",
+    "crates/protocore/src/runtime/context/mod.rs",
+    "crates/protocore/src/runtime/context/session_compaction.rs",
+    "crates/protocore/src/runtime/context/session_memory.rs",
+    "python/protocore/runtime/context/__init__.py",
+    "python/protocore/runtime/context/manager.py",
+    "python/protocore/runtime/context/session_compaction.py",
+    "python/protocore/runtime/context/session_memory.py",
+    "export/owners.d/context-manager.toml",
+    "crates/protocore/tests/context_manager_*.rs",
+    "crates/protocore/tests/context_manager/**",
+    "crates/protocore-py/tests/test_context_manager_*.py",
+]
+
+# Paths this area's next files are expected at (checked, not required to exist).
+examples = [
+    "crates/protocore/tests/context_manager_x.rs",
+    "crates/protocore-py/tests/test_context_manager_x.py",
+]

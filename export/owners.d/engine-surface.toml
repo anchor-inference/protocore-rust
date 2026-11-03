@@ -1,0 +1,30 @@
+# Files of the engine-surface area.
+#
+# Every tracked file matches the patterns of exactly one fragment of
+# export/owners.d/ (export/scripts/check_owners.py, a step of scripts/gate.sh),
+# patterns of two areas never match a common path - tracked or not - and every
+# example below is owned by this area. An area adds a new file by adding a
+# pattern here, and edits no other area's fragment.
+# Patterns: `*` and `?` within one path segment, `**` any number of segments.
+# New tests of the area: crates/protocore/tests/engine_surface_*.rs or engine_surface/**,
+# crates/protocore-py/tests/test_engine_surface_*.py.
+
+area = "engine-surface"
+role = "QueryEngine as a Python object and its surface"
+files = [
+    "crates/protocore-py/src/engine/**",
+    "crates/protocore-py/src/surface/engine*.rs",
+    "export/surface/query_private.toml",
+    "export/surface/host_attrs.toml",
+    "export/scripts/scan_host_attrs.py",
+    "export/facade/native.d/engine-surface.toml",
+    "export/gate/subsets.d/engine-surface.toml",
+    "export/gate/native_exceptions.d/engine-surface.toml",
+    "export/gate/log_messages.d/engine-surface.toml",
+    "export/gate/gate.d/engine-surface.toml",
+    "docs/native/engine-surface.md",
+    "export/owners.d/engine-surface.toml",
+    "crates/protocore/tests/engine_surface_*.rs",
+    "crates/protocore/tests/engine_surface/**",
+    "crates/protocore-py/tests/test_engine_surface_*.py",
+]

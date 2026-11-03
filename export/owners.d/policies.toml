@@ -1,0 +1,50 @@
+# Files of the policies area.
+#
+# Every tracked file matches the patterns of exactly one fragment of
+# export/owners.d/ (export/scripts/check_owners.py, a step of scripts/gate.sh),
+# patterns of two areas never match a common path - tracked or not - and every
+# example below is owned by this area. An area adds a new file by adding a
+# pattern here, and edits no other area's fragment.
+# Patterns: `*` and `?` within one path segment, `**` any number of segments.
+# New tests of the area: crates/protocore/tests/policies_*.rs or policies/**,
+# crates/protocore-py/tests/test_policies_*.py.
+
+area = "policies"
+role = "turn policies and the loop strategies around them"
+files = [
+    "export/facade/native.d/policies.toml",
+    "export/gate/subsets.d/policies.toml",
+    "export/gate/native_exceptions.d/policies.toml",
+    "export/gate/log_messages.d/policies.toml",
+    "export/gate/gate.d/policies.toml",
+    "docs/native/policies.md",
+    "crates/protocore/src/runtime/correctness_bind.rs",
+    "crates/protocore/src/runtime/deadline_clock.rs",
+    "crates/protocore/src/runtime/execution_profile.rs",
+    "crates/protocore/src/runtime/lanes.rs",
+    "crates/protocore/src/runtime/loop_guard.rs",
+    "crates/protocore/src/runtime/loop_strategies.rs",
+    "crates/protocore/src/runtime/telemetry.rs",
+    "crates/protocore/src/runtime/usage.rs",
+    "crates/protocore/src/runtime/usage_ledger.rs",
+    "python/protocore/runtime/correctness_bind.py",
+    "python/protocore/runtime/deadline_clock.py",
+    "python/protocore/runtime/execution_profile.py",
+    "python/protocore/runtime/lanes.py",
+    "python/protocore/runtime/loop_guard.py",
+    "python/protocore/runtime/loop_strategies.py",
+    "python/protocore/runtime/telemetry.py",
+    "python/protocore/runtime/usage.py",
+    "python/protocore/runtime/usage_ledger.py",
+    "export/owners.d/policies.toml",
+    "crates/protocore/src/runtime/turn_policies/**",
+    "python/protocore/runtime/turn_policies/**",
+    "crates/protocore/tests/policies_*.rs",
+    "crates/protocore/tests/policies/**",
+    "crates/protocore-py/tests/test_policies_*.py",
+]
+
+# Paths this area's next files are expected at (checked, not required to exist).
+examples = [
+    "crates/protocore/src/runtime/turn_policies/new_policy.rs",
+]

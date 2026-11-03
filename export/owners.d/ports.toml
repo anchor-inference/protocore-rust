@@ -1,0 +1,38 @@
+# Files of the ports area.
+#
+# Every tracked file matches the patterns of exactly one fragment of
+# export/owners.d/ (export/scripts/check_owners.py, a step of scripts/gate.sh),
+# patterns of two areas never match a common path - tracked or not - and every
+# example below is owned by this area. An area adds a new file by adding a
+# pattern here, and edits no other area's fragment.
+# Patterns: `*` and `?` within one path segment, `**` any number of segments.
+# New tests of the area: crates/protocore/tests/ports_*.rs or ports/**,
+# crates/protocore-py/tests/test_ports_*.py.
+
+area = "ports"
+role = "ports and execution: crates/protocore/src/{ports,exec}/**, the lock discipline"
+files = [
+    "crates/protocore/src/ports/**",
+    "crates/protocore/src/exec/**",
+    "crates/protocore/tests/exec_*.rs",
+    "crates/protocore/tests/lock_discipline.rs",
+    "export/facade/native.d/ports.toml",
+    "export/gate/subsets.d/ports.toml",
+    "export/gate/native_exceptions.d/ports.toml",
+    "export/gate/log_messages.d/ports.toml",
+    "export/gate/gate.d/ports.toml",
+    "docs/native/ports.md",
+    "export/owners.d/ports.toml",
+    "crates/protocore/tests/ports_*.rs",
+    "crates/protocore/tests/ports/**",
+    "crates/protocore-py/tests/test_ports_*.py",
+]
+
+# Paths this area's next files are expected at (checked, not required to exist).
+examples = [
+    "crates/protocore/src/ports/llm/stream.rs",
+    "crates/protocore/src/exec/cancel.rs",
+    "crates/protocore/tests/ports_llm.rs",
+    "crates/protocore/tests/exec_cancel.rs",
+    "crates/protocore-py/tests/test_ports_llm.py",
+]

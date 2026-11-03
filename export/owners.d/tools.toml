@@ -1,0 +1,45 @@
+# Files of the tools area.
+#
+# Every tracked file matches the patterns of exactly one fragment of
+# export/owners.d/ (export/scripts/check_owners.py, a step of scripts/gate.sh),
+# patterns of two areas never match a common path - tracked or not - and every
+# example below is owned by this area. An area adds a new file by adding a
+# pattern here, and edits no other area's fragment.
+# Patterns: `*` and `?` within one path segment, `**` any number of segments.
+# New tests of the area: crates/protocore/tests/tools_*.rs or tools/**,
+# crates/protocore-py/tests/test_tools_*.py.
+
+area = "tools"
+role = "tool registry, retrieval, surface, deferral and the built-in tools"
+files = [
+    "crates/protocore-py/src/bind/tools.rs",
+    "export/facade/native.d/tools.toml",
+    "export/gate/subsets.d/tools.toml",
+    "export/gate/native_exceptions.d/tools.toml",
+    "export/gate/log_messages.d/tools.toml",
+    "export/gate/gate.d/tools.toml",
+    "docs/native/tools.md",
+    "crates/protocore/src/runtime/stemmers.rs",
+    "crates/protocore/src/runtime/text_analysis.rs",
+    "crates/protocore/src/runtime/tool_deferral.rs",
+    "crates/protocore/src/runtime/tool_registry.rs",
+    "crates/protocore/src/runtime/tool_retrieval.rs",
+    "crates/protocore/src/runtime/tool_retrieval_lexicon.json",
+    "crates/protocore/src/runtime/tool_surface.rs",
+    "python/protocore/runtime/stemmers.py",
+    "python/protocore/runtime/text_analysis.py",
+    "python/protocore/runtime/tool_deferral.py",
+    "python/protocore/runtime/tool_registry.py",
+    "python/protocore/runtime/tool_retrieval.py",
+    "python/protocore/runtime/tool_surface.py",
+    "python/protocore/tools/__init__.py",
+    "python/protocore/tools/ask_user.py",
+    "python/protocore/tools/memory.py",
+    "python/protocore/tools/tool_search.py",
+    "export/owners.d/tools.toml",
+    "crates/protocore/src/tools/**",
+    "crates/protocore/tests/tools_*.rs",
+    "crates/protocore/tests/tools/**",
+    "crates/protocore-py/tests/test_tools_*.py",
+    "crates/protocore-py/src/bind/tools/**",
+]

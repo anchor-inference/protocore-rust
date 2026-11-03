@@ -1,0 +1,86 @@
+# Files of the contracts-core area.
+#
+# Every tracked file matches the patterns of exactly one fragment of
+# export/owners.d/ (export/scripts/check_owners.py, a step of scripts/gate.sh),
+# patterns of two areas never match a common path - tracked or not - and every
+# example below is owned by this area. An area adds a new file by adding a
+# pattern here, and edits no other area's fragment.
+# Patterns: `*` and `?` within one path segment, `**` any number of segments.
+# New tests of the area: crates/protocore/tests/contracts_core_*.rs or contracts_core/**,
+# crates/protocore-py/tests/test_contracts_core_*.py.
+
+area = "contracts-core"
+role = "data contracts of the core in Rust (25 modules); their Python objects are the types area's"
+files = [
+    "export/gate/golden_cases/contracts_core.py",
+    "export/gate/golden/contracts_core.jsonl",
+    "crates/protocore/tests/golden_contracts_core.rs",
+    "export/facade/native.d/contracts-core.toml",
+    "export/gate/subsets.d/contracts-core.toml",
+    "export/gate/native_exceptions.d/contracts-core.toml",
+    "export/gate/log_messages.d/contracts-core.toml",
+    "export/gate/gate.d/contracts-core.toml",
+    "docs/native/contracts-core.md",
+    "crates/protocore/src/contracts/attempt_ledger.rs",
+    "crates/protocore/src/contracts/events.rs",
+    "crates/protocore/src/contracts/evidence.rs",
+    "crates/protocore/src/contracts/hooks.rs",
+    "crates/protocore/src/contracts/interrupt.rs",
+    "crates/protocore/src/contracts/llm.rs",
+    "crates/protocore/src/contracts/middleware.rs",
+    "crates/protocore/src/contracts/observability.rs",
+    "crates/protocore/src/contracts/outcome.rs",
+    "crates/protocore/src/contracts/prompts.rs",
+    "crates/protocore/src/contracts/reasoning_effort.rs",
+    "crates/protocore/src/contracts/recovery.rs",
+    "crates/protocore/src/contracts/resilience.rs",
+    "crates/protocore/src/contracts/run.rs",
+    "crates/protocore/src/contracts/run_state.rs",
+    "crates/protocore/src/contracts/step_settings.rs",
+    "crates/protocore/src/contracts/tool_chunking.rs",
+    "crates/protocore/src/contracts/tool_outcome.rs",
+    "crates/protocore/src/contracts/tool_registry.rs",
+    "crates/protocore/src/contracts/tool_retrieval.rs",
+    "crates/protocore/src/contracts/tool_roles.rs",
+    "crates/protocore/src/contracts/tools.rs",
+    "crates/protocore/src/contracts/turn_context.rs",
+    "crates/protocore/src/contracts/turn_policy.rs",
+    "crates/protocore/src/contracts/types.rs",
+    "export/owners.d/contracts-core.toml",
+    "crates/protocore/tests/contracts_core_*.rs",
+    "crates/protocore/tests/contracts_core/**",
+    "crates/protocore-py/tests/test_contracts_core_*.py",
+    "crates/protocore/src/contracts/attempt_ledger/**",
+    "crates/protocore/src/contracts/events/**",
+    "crates/protocore/src/contracts/evidence/**",
+    "crates/protocore/src/contracts/hooks/**",
+    "crates/protocore/src/contracts/interrupt/**",
+    "crates/protocore/src/contracts/llm/**",
+    "crates/protocore/src/contracts/middleware/**",
+    "crates/protocore/src/contracts/observability/**",
+    "crates/protocore/src/contracts/outcome/**",
+    "crates/protocore/src/contracts/prompts/**",
+    "crates/protocore/src/contracts/reasoning_effort/**",
+    "crates/protocore/src/contracts/recovery/**",
+    "crates/protocore/src/contracts/resilience/**",
+    "crates/protocore/src/contracts/run/**",
+    "crates/protocore/src/contracts/run_state/**",
+    "crates/protocore/src/contracts/step_settings/**",
+    "crates/protocore/src/contracts/tool_chunking/**",
+    "crates/protocore/src/contracts/tool_outcome/**",
+    "crates/protocore/src/contracts/tool_registry/**",
+    "crates/protocore/src/contracts/tool_retrieval/**",
+    "crates/protocore/src/contracts/tool_roles/**",
+    "crates/protocore/src/contracts/tools/**",
+    "crates/protocore/src/contracts/turn_context/**",
+    "crates/protocore/src/contracts/turn_policy/**",
+    "crates/protocore/src/contracts/types/**",
+]
+
+# Paths this area's next files are expected at (checked, not required to exist).
+examples = [
+    "crates/protocore/src/contracts/llm/mod.rs",
+    "crates/protocore/src/contracts/llm/request.rs",
+    "crates/protocore/tests/contracts_core_roundtrip.rs",
+    "crates/protocore-py/tests/test_contracts_core_llm.py",
+]

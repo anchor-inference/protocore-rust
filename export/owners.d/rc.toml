@@ -1,0 +1,68 @@
+# Files of the rc area.
+#
+# Every tracked file matches the patterns of exactly one fragment of
+# export/owners.d/ (export/scripts/check_owners.py, a step of scripts/gate.sh),
+# patterns of two areas never match a common path - tracked or not - and every
+# example below is owned by this area. An area adds a new file by adding a
+# pattern here, and edits no other area's fragment.
+# Patterns: `*` and `?` within one path segment, `**` any number of segments.
+# New tests of the area: crates/protocore/tests/rc_*.rs or rc/**,
+# crates/protocore-py/tests/test_rc_*.py.
+
+area = "rc"
+role = "LoopConstants, config, JSON helpers, token estimates, the RC generators"
+files = [
+    "crates/protocore-py/src/bind/rc.rs",
+    "crates/protocore-py/src/types/runtime_constants.rs",
+    "python/protocore/_native.py",
+    "export/scripts/extract_rc_catalog.py",
+    "export/scripts/gen_runtime_constants.py",
+    "export/generated/README.md",
+    "export/generated/runtime_constants_catalog.json",
+    "export/generated/runtime_constants*",
+    "export/generated/loop_constants*",
+    "export/gate/golden_cases/runtime_constants.py",
+    "export/gate/golden/runtime_constants.jsonl",
+    "export/gate/golden_cases/json_utils.py",
+    "export/gate/golden/json_utils.jsonl",
+    "export/gate/golden_cases/token_counting.py",
+    "export/gate/golden/token_counting.jsonl",
+    "crates/protocore/tests/golden_runtime_constants.rs",
+    "crates/protocore/tests/golden_json_utils.rs",
+    "crates/protocore/tests/golden_token_counting.rs",
+    "crates/protocore-py/tests/test_rc_*.py",
+    "export/facade/native.d/rc.toml",
+    "export/gate/subsets.d/rc.toml",
+    "export/gate/native_exceptions.d/rc.toml",
+    "export/gate/log_messages.d/rc.toml",
+    "export/gate/gate.d/rc.toml",
+    "docs/native/rc.md",
+    "crates/protocore/src/contracts/config.rs",
+    "crates/protocore/src/contracts/runtime_constants.rs",
+    "crates/protocore/src/json_utils.rs",
+    "crates/protocore/src/runtime/context/budgets.rs",
+    "crates/protocore/src/runtime/runtime_constants.rs",
+    "crates/protocore/src/runtime/token_counting.rs",
+    "python/protocore/contracts/config.py",
+    "python/protocore/contracts/runtime_constants.py",
+    "python/protocore/json_utils.py",
+    "python/protocore/runtime/context/budgets.py",
+    "python/protocore/runtime/runtime_constants.py",
+    "python/protocore/runtime/token_counting.py",
+    "export/owners.d/rc.toml",
+    "crates/protocore-py/src/types/runtime_constants/**",
+    "crates/protocore/tests/rc_*.rs",
+    "crates/protocore/tests/rc/**",
+    "crates/protocore-py/src/bind/rc/**",
+    "crates/protocore/src/contracts/config/**",
+    "crates/protocore/src/contracts/runtime_constants/**",
+]
+
+# Paths this area's next files are expected at (checked, not required to exist).
+examples = [
+    "crates/protocore-py/src/types/runtime_constants/fields.rs",
+    "crates/protocore-py/src/bind/rc/mod.rs",
+    "crates/protocore/src/contracts/runtime_constants/fields.rs",
+    "crates/protocore/tests/rc_defaults.rs",
+    "crates/protocore-py/tests/test_rc_loop_constants.py",
+]

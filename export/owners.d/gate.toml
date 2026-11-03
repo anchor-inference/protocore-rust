@@ -1,0 +1,74 @@
+# Files of the gate area.
+#
+# Every tracked file matches the patterns of exactly one fragment of
+# export/owners.d/ (export/scripts/check_owners.py, a step of scripts/gate.sh),
+# patterns of two areas never match a common path - tracked or not - and every
+# example below is owned by this area. An area adds a new file by adding a
+# pattern here, and edits no other area's fragment.
+# Patterns: `*` and `?` within one path segment, `**` any number of segments.
+# New tests of the area: crates/protocore/tests/gate_*.rs or gate/**,
+# crates/protocore-py/tests/test_gate_*.py.
+
+area = "gate"
+role = "the gate: scripts/gate.sh, the runner and its plugin, scanners, the reference environment, docs index"
+files = [
+    "scripts/gate.sh",
+    "scripts/unit_gate.sh",
+    "export/scripts/_upstream.py",
+    "export/scripts/upstream_status.py",
+    "export/scripts/run_upstream_tests.py",
+    "export/scripts/_gate_plugin.py",
+    "export/scripts/_gate_child.py",
+    "export/scripts/_gate_checks.py",
+    "export/scripts/_owners.py",
+    "export/scripts/check_owners.py",
+    "export/scripts/check_source_shape.py",
+    "export/scripts/scan_monkeypatch.py",
+    "export/scripts/scan_teardown_sites.py",
+    "export/scripts/gen_html_entities.py",
+    "export/scripts/_subsets.py",
+    "export/scripts/_generated.py",
+    "export/analysis/**",
+    "export/source_shape_exceptions.toml",
+    "export/surface/teardown_sites.toml",
+    "export/generated/upstream_snapshot.json",
+    "export/gate/reference_env.toml",
+    "export/gate/requirements.lock",
+    "export/gate/make_golden.py",
+    "export/gate/capture_traces.py",
+    "export/gate/differential.py",
+    "export/gate/traces/**",
+    "crates/protocore/tests/common/**",
+    "crates/protocore-py/tests/common/**",
+    "crates/protocore/tests/traces.rs",
+    "bench/**",
+    "crates/protocore/benches/**",
+    ".gitlab-ci.yml",
+    "docs/native.md",
+    "docs/native/design.md",
+    "docs/export.md",
+    "docs/substitution.md",
+    "README.md",
+    "README.en.md",
+    "export/facade/native.d/gate.toml",
+    "export/gate/subsets.d/gate.toml",
+    "export/gate/native_exceptions.d/gate.toml",
+    "export/gate/log_messages.d/gate.toml",
+    "export/gate/gate.d/gate.toml",
+    "docs/native/gate.md",
+    "export/owners.d/gate.toml",
+    "export/scripts/_gate_*.py",
+    "export/scripts/gate_*.py",
+    "scripts/gate_*.sh",
+    "crates/protocore/tests/gate_*.rs",
+    "crates/protocore/tests/gate/**",
+    "crates/protocore-py/tests/test_gate_*.py",
+]
+
+# Paths this area's next files are expected at (checked, not required to exist).
+examples = [
+    "export/scripts/_gate_reruns.py",
+    "crates/protocore-py/tests/test_gate_x.py",
+    "crates/protocore/tests/gate_x.rs",
+    "scripts/gate_matrix.sh",
+]

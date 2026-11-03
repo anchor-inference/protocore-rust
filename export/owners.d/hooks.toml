@@ -1,0 +1,33 @@
+# Files of the hooks area.
+#
+# Every tracked file matches the patterns of exactly one fragment of
+# export/owners.d/ (export/scripts/check_owners.py, a step of scripts/gate.sh),
+# patterns of two areas never match a common path - tracked or not - and every
+# example below is owned by this area. An area adds a new file by adding a
+# pattern here, and edits no other area's fragment.
+# Patterns: `*` and `?` within one path segment, `**` any number of segments.
+# New tests of the area: crates/protocore/tests/hooks_*.rs or hooks/**,
+# crates/protocore-py/tests/test_hooks_*.py.
+
+area = "hooks"
+role = "hooks, safety, ingress"
+files = [
+    "crates/protocore-py/src/bind/hooks.rs",
+    "export/facade/native.d/hooks.toml",
+    "export/gate/subsets.d/hooks.toml",
+    "export/gate/native_exceptions.d/hooks.toml",
+    "export/gate/log_messages.d/hooks.toml",
+    "export/gate/gate.d/hooks.toml",
+    "docs/native/hooks.md",
+    "crates/protocore/src/ingress.rs",
+    "python/protocore/ingress.py",
+    "export/owners.d/hooks.toml",
+    "crates/protocore/src/hooks/**",
+    "crates/protocore/src/safety/**",
+    "python/protocore/hooks/**",
+    "python/protocore/safety/**",
+    "crates/protocore/tests/hooks_*.rs",
+    "crates/protocore/tests/hooks/**",
+    "crates/protocore-py/tests/test_hooks_*.py",
+    "crates/protocore-py/src/bind/hooks/**",
+]

@@ -2,7 +2,7 @@
 
 Leaf modules: constants, events, runtime/events, budgets, chain parser, dispatch outcome.
 
-Written by this area only (`export/OWNERS.toml`); the shared index is
+Written by this area only (`export/owners.d/leaves.toml`); the shared index is
 [`docs/native.md`](../native.md).
 
 ## Current state
@@ -13,7 +13,8 @@ Written by this area only (`export/OWNERS.toml`); the shared index is
 
 ## Files
 
-Every file this area owns is listed under `[areas.leaves]` in `export/OWNERS.toml`.
+Every file this area owns matches a pattern of `export/owners.d/leaves.toml`, where the area
+adds its new files.
 Its gate fragments: `export/gate/subsets.d/leaves.toml` (the upstream tests that answer
 for it), `export/gate/native_exceptions.d/leaves.toml`, `export/gate/log_messages.d/leaves.toml`,
 `export/gate/gate.d/leaves.toml` (its checks) and `export/facade/native.d/leaves.toml` (the

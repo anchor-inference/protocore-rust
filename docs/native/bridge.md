@@ -2,7 +2,7 @@
 
 The bridge: the binding's runtime (rt/**), the log bridge, protocore.native.
 
-Written by this area only (`export/OWNERS.toml`); the shared index is
+Written by this area only (`export/owners.d/bridge.toml`); the shared index is
 [`docs/native.md`](../native.md).
 
 ## Current state
@@ -13,7 +13,8 @@ Written by this area only (`export/OWNERS.toml`); the shared index is
 
 ## Files
 
-Every file this area owns is listed under `[areas.bridge]` in `export/OWNERS.toml`.
+Every file this area owns matches a pattern of `export/owners.d/bridge.toml`, where the area
+adds its new files.
 Its gate fragments: `export/gate/subsets.d/bridge.toml` (the upstream tests that answer
 for it), `export/gate/native_exceptions.d/bridge.toml`, `export/gate/log_messages.d/bridge.toml`,
 `export/gate/gate.d/bridge.toml` (its checks) and `export/facade/native.d/bridge.toml` (the

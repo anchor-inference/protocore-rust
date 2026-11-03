@@ -1,0 +1,61 @@
+# Files of the leaves area.
+#
+# Every tracked file matches the patterns of exactly one fragment of
+# export/owners.d/ (export/scripts/check_owners.py, a step of scripts/gate.sh),
+# patterns of two areas never match a common path - tracked or not - and every
+# example below is owned by this area. An area adds a new file by adding a
+# pattern here, and edits no other area's fragment.
+# Patterns: `*` and `?` within one path segment, `**` any number of segments.
+# New tests of the area: crates/protocore/tests/leaves_*.rs or leaves/**,
+# crates/protocore-py/tests/test_leaves_*.py.
+
+area = "leaves"
+role = "leaf modules: constants, events, runtime/events, budgets, chain parser, dispatch outcome"
+files = [
+    "crates/protocore-py/src/bind/leaves.rs",
+    "export/gate/golden_cases/budgets.py",
+    "export/gate/golden/budgets.jsonl",
+    "crates/protocore/tests/golden_budgets.rs",
+    "crates/protocore/tests/chain_parser*.rs",
+    "export/facade/native.d/leaves.toml",
+    "export/gate/subsets.d/leaves.toml",
+    "export/gate/native_exceptions.d/leaves.toml",
+    "export/gate/log_messages.d/leaves.toml",
+    "export/gate/gate.d/leaves.toml",
+    "docs/native/leaves.md",
+    "crates/protocore/src/constants.rs",
+    "crates/protocore/src/events.rs",
+    "crates/protocore/src/runtime/chain_parser.rs",
+    "crates/protocore/src/runtime/error_kinds.rs",
+    "crates/protocore/src/runtime/loop_state.rs",
+    "crates/protocore/src/runtime/run_work_budget.rs",
+    "crates/protocore/src/runtime/subagent_budget.rs",
+    "crates/protocore/src/runtime/tool_arguments.rs",
+    "crates/protocore/src/runtime/tool_dispatch/outcome.rs",
+    "python/protocore/constants.py",
+    "python/protocore/events.py",
+    "python/protocore/runtime/chain_parser.py",
+    "python/protocore/runtime/error_kinds.py",
+    "python/protocore/runtime/loop_state.py",
+    "python/protocore/runtime/run_work_budget.py",
+    "python/protocore/runtime/subagent_budget.py",
+    "python/protocore/runtime/tool_arguments.py",
+    "export/owners.d/leaves.toml",
+    "crates/protocore/src/runtime/events/**",
+    "python/protocore/runtime/events/**",
+    "crates/protocore/tests/leaves_*.rs",
+    "crates/protocore/tests/leaves/**",
+    "crates/protocore-py/tests/test_leaves_*.py",
+    "crates/protocore-py/src/bind/leaves/**",
+]
+
+# Paths this area's next files are expected at (checked, not required to exist).
+examples = [
+    "crates/protocore/src/runtime/events/new.rs",
+    "crates/protocore/src/runtime/events/bus.rs",
+    "python/protocore/runtime/events/bus.py",
+    "crates/protocore-py/src/bind/leaves/events.rs",
+    "crates/protocore/tests/leaves_x.rs",
+    "crates/protocore/tests/leaves/main.rs",
+    "crates/protocore-py/tests/test_leaves_x.py",
+]

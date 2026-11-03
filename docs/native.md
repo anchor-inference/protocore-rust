@@ -7,8 +7,8 @@ generated facade `python/protocore` over the extension `protocore._rs`.
 - The design and its rules: [`native/design.md`](native/design.md).
 - How files are translated: [`export.md`](export.md). What the wheel still
   owes `import protocore`: [`substitution.md`](substitution.md).
-- Who owns which file: `export/OWNERS.toml`; the gate (`scripts/gate.sh`)
-  checks it, and `export/scripts/check_owners.py --diff <base> --area <area>`
+- Who owns which file: `export/owners.d/<area>.toml`, one fragment per area;
+  the gate (`scripts/gate.sh`) checks it, and `export/scripts/check_owners.py --diff <base> --area <area>`
   shows whether a branch stays inside its area.
 
 ## Where each area stands
