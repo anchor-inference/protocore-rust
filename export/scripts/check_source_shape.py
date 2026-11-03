@@ -131,11 +131,19 @@ RC_READ = re.compile(r"(?:\b(?:rc|_rc|[a-z0-9_]+_rc|constants|runtime_constants|
 RUST_STRING = re.compile(r'"([a-z][a-z0-9_]*)"')
 
 pending: list[str] = []
+# The pending notes that wait for other areas' ports, not the entry's own area.
+pending_on_others: list[str] = []
 
 
-def wait(check: str, message: str) -> None:
-    """Not a failure: the property waits for a port that has not landed."""
+def wait(check: str, message: str, *, on_others: bool = False) -> None:
+    """Not a failure: the property waits for a port that has not landed.
+
+    ``on_others``: what is missing is not the owning area's (the readers of
+    a field live in the modules of other areas).
+    """
     pending.append(f"{check}: {message}")
+    if on_others:
+        pending_on_others.append(pending[-1])
 
 
 def _crate_rc_fields() -> list[str] | None:
@@ -225,7 +233,7 @@ def check_rc_readers() -> None:
     unread = [f for f in fields if f not in read and f not in ledger]
     if unread:
         wait(name, f"{len(unread)} of {len(fields)} fields have no reader in the crate yet "
-                   f"(read: {len(read)}; first: {', '.join(unread[:6])})")
+                   f"(read: {len(read)}; first: {', '.join(unread[:6])})", on_others=True)
     elif len(read) < MIN_RC_READ_FIELDS:
         fail(name, f"only {len(read)} fields are read, fewer than {MIN_RC_READ_FIELDS}: the scan proves nothing")
 
@@ -274,29 +282,38 @@ SUBSTITUTES = {"check_import_boundary": check_import_boundary, "check_rc_readers
                "check_documented_constants": check_documented_constants}
 
 
-def answered(entries: list[dict]) -> set[str]:
-    """The test files whose substitute runs clean now: no failure, nothing pending.
-
-    A Rust substitute counts when its test exists (``cargo test`` runs it).
-    Only these entries except their nodes.
-    """
-    out = set()
+def status(entries: list[dict]) -> dict[str, str]:
+    """Per test file: ``clean`` (the substitute runs clean now: its nodes are
+    excepted), ``waits-on-others`` (it runs, nothing fails, and all it waits
+    for is other areas' ports), ``open`` (no substitute, or it waits for the
+    owning area) or ``fails``. A Rust substitute is clean when its test
+    exists (``cargo test`` runs it)."""
+    out: dict[str, str] = {}
     for entry in entries:
+        path = entry["upstream_test"]
         substitute = entry.get("native_substitute", "")
         script, _, function = substitute.partition("::")
         if script.endswith(".rs"):
-            if _rust_test_exists(substitute):
-                out.add(entry["upstream_test"])
+            out[path] = "clean" if _rust_test_exists(substitute) else "fails"
             continue
         if not script.endswith("check_source_shape.py") or function not in SUBSTITUTES:
+            out[path] = "open"
             continue
-        before_f, before_p = len(problems), len(pending)
+        before = (len(problems), len(pending), len(pending_on_others))
         SUBSTITUTES[function]()
-        if len(problems) == before_f and len(pending) == before_p:
-            out.add(entry["upstream_test"])
-        del problems[before_f:]
-        del pending[before_p:]
+        failed, waits = len(problems) > before[0], len(pending) - before[1]
+        on_others = len(pending_on_others) - before[2]
+        out[path] = ("fails" if failed else "clean" if not waits else
+                     "waits-on-others" if waits == on_others else "open")
+        del problems[before[0]:]
+        del pending[before[1]:]
+        del pending_on_others[before[2]:]
     return out
+
+
+def answered(entries: list[dict]) -> set[str]:
+    """The test files whose nodes are excepted now (``status`` is ``clean``)."""
+    return {path for path, state in status(entries).items() if state == "clean"}
 
 
 # ---------------------------------------------------------------------------

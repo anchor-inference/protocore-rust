@@ -636,7 +636,21 @@ def _unit_verdict(area: str, *, result: dict[str, str], extra: list[str], refere
     for nodeid in native_path.get("not_native", []):
         if nodeid in mine:
             failing.append(f"drove a turn that was not native: {nodeid}")
-    shape_open = [n for n in groups["source_shape"] if n not in shape_excepted]
+    from check_source_shape import load as load_shape, named_nodes, status as shape_status
+
+    shape_entries = load_shape()
+    shape_state = shape_status(shape_entries)
+    shape_named = named_nodes(shape_entries, nodes)
+    # A substitute that waits only for other areas' ports holds its nodes
+    # like a stand-in of those areas does: listed, not the area's to do.
+    shape_waiting = [n for n in groups["source_shape"] if n not in shape_excepted and n in shape_named
+                     and shape_state.get(shape_named[n]["upstream_test"]) == "waits-on-others"]
+    if shape_waiting:
+        blocked_by["(source-shape substitute waits)"] += len(shape_waiting)
+    for nodeid in shape_waiting:
+        stub_lines.append(f"{nodeid}  [source_shape]  blocked by: its substitute "
+                          f"{shape_named[nodeid]['native_substitute']}, waiting for other areas' ports")
+    shape_open = [n for n in groups["source_shape"] if n not in shape_excepted and n not in shape_waiting]
     left: list[str] = []
     if own_stubs:
         left.append(f"{len(own_stubs)} stand-ins left in the area's own modules")

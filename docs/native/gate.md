@@ -145,6 +145,11 @@ entry per test file with its functions, what they read and the owning area;
 - A substitute's property may wait for a port (`wait`: the module it
   inspects is not translated yet): `--check` exits 3 and the nodes are not
   excepted. An entry without a substitute is open: also exit 3.
+- When all a substitute waits for is other areas' ports (`wait(...,
+  on_others=True)`: the readers of a constant live in the turn's modules),
+  `unit_gate.sh` lists its nodes like `stub` nodes, `blocked by:
+  (source-shape substitute waits)`, and does not hold the owning area for
+  them. The whole gate stays RED until the substitute is clean.
 - A whole run of the gate fails when the file and the reference's reads
   differ (a node reads sources and is not named, or a named function reads
   nothing): rescan with `--write`.
@@ -155,7 +160,7 @@ types 2, gate 2, engine-surface 1, dispatch 1, tools 1). Substitutes:
 | Test file | Substitute | Asserts | Now |
 |---|---|---|---|
 | `test_core_import_boundary.py` | `check_import_boundary` | the facade's tracked modules (≥ 60) import no `protocore_*`; the runtime crate depends on no other workspace crate | clean |
-| `test_constant_readers.py` | `check_rc_readers` | every field of the crate's `LoopConstants` is read in `crates/protocore/src` outside its declaration (through the constants object or as a string key), except the pin's ledger `tests/host_owned_constants.txt`, which the crate must not read; the pin's floors (150 fields, 100 read) | waits: on the rc branch 19 of 264 fields have a reader |
+| `test_constant_readers.py` | `check_rc_readers` | every field of the crate's `LoopConstants` is read in `crates/protocore/src` outside its declaration (through the constants object or as a string key), except the pin's ledger `tests/host_owned_constants.txt`, which the crate must not read; the pin's floors (150 fields, 100 read) | waits on other areas: on the rc branch 19 of 264 fields have a reader |
 | `test_documented_constants.py` | `check_documented_constants` | the pin's own scan of its pages (`_claims`, `NOT_A_CONSTANT`) against the crate's fields; the pin's floors | waits for `LoopConstants` in main; clean on the rc branch |
 
 The other seven files wait for their areas.
