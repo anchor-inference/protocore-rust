@@ -384,6 +384,42 @@ pub fn equal_without_underscored(a: &Bound<'_, PyDict>, b: &Bound<'_, PyDict>) -
     }
 }
 
+/// What assigning `value` to `name` does when the class holds a property of
+/// that name, as Pydantic's `__setattr__` does it: the setter runs, and a
+/// property without one is an `AttributeError` titled with the class. `false`
+/// where the class has no such property; the caller goes on. The properties
+/// the extension gives its classes (`model_fields_set`, `model_extra`) are
+/// the pin's properties without a setter.
+pub fn assign_to_property(
+    obj: &Bound<'_, PyAny>,
+    title: &str,
+    name: &str,
+    value: &Bound<'_, PyAny>,
+) -> PyResult<bool> {
+    let py = obj.py();
+    let Ok(held) = obj.get_type().getattr(name) else {
+        return Ok(false);
+    };
+    if held.is_instance(&py.import("builtins")?.getattr("property")?)? {
+        let setter = held.getattr("fset")?;
+        if setter.is_none() {
+            return Err(no_setter(title, name));
+        }
+        setter.call1((obj, value))?;
+        return Ok(true);
+    }
+    if held.is_instance(&py.import("types")?.getattr("GetSetDescriptorType")?)? {
+        return Err(no_setter(title, name));
+    }
+    Ok(false)
+}
+
+fn no_setter(title: &str, name: &str) -> PyErr {
+    pyo3::exceptions::PyAttributeError::new_err(format!(
+        "property '{name}' of '{title}' object has no setter"
+    ))
+}
+
 /// `object.__setattr__(obj, name, value)` (the interpreter's generic
 /// assignment, past the class's own `__setattr__`): what Pydantic does with a
 /// name that is no field.
@@ -2491,6 +2527,9 @@ macro_rules! frozen_py_model {
                 }
                 if !Self::MUTABLE {
                     return Err($crate::types::pydantic::frozen_error(py, &title, name, &value));
+                }
+                if $crate::types::model::assign_to_property(slf.as_any(), &title, name, &value)? {
+                    return Ok(());
                 }
                 if !$crate::types::model_meta::declared($pyname).iter().any(|(field, _, _)| *field == name) {
                     return Err(pyo3::exceptions::PyValueError::new_err(format!(
