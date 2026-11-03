@@ -80,3 +80,14 @@ def test_the_gate_runs_the_bench_smoke_after_the_upstream_step():
     assert text.index("\nrun upstream ") < text.index(step) < text.index('echo "== gate =="')
     workflow = (ROOT / ".github" / "workflows" / "gate.yml").read_text(encoding="utf-8")
     assert "target/gate/bench.log" in workflow and "target/gate/bench.json" in workflow
+
+
+def test_a_part_is_named_slower_only_beyond_the_noise():
+    gate = _bench_gate()
+    pin = {"results": [{"name": "a", "median": 0.001}, {"name": "b", "median": 1.0}, {"name": "c", "median": 1.0},
+                       {"name": "d", "median": 1.0}]}
+    wheel = {"results": [{"name": "a", "median": 0.003}, {"name": "b", "median": 1.5}, {"name": "c", "median": 0.5},
+                         {"name": "d", "unavailable": "protocore.x is not built yet"}]}
+    states = {c["name"]: c["state"] for c in gate.compare_components(pin, wheel)}
+    assert states["a"] == "ok" and states["b"] == "slower than the pin" and states["c"] == "ok"
+    assert states["d"].startswith("not built")

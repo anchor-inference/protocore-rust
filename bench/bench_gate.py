@@ -53,8 +53,10 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 BASELINE = HERE / "baseline.json"
-#: A part of the wheel slower than the pin's by more than this is named.
+#: A part of the wheel slower than the pin's by more than this factor and
+#: by more than NOISE_MS is named (below it a microsecond part is all noise).
 SLOWER = 1.10
+NOISE_MS = 0.05
 
 
 def _child(python: str, script: str, args: list[str], env_extra: dict[str, str], out: Path, log: list[str]) -> dict:
@@ -146,7 +148,8 @@ def compare_components(reference: dict, wheel: dict) -> list[dict]:
             entry["state"] = f"pin unavailable ({ref.get('unavailable', 'not measured')[:80]})"
         else:
             entry["ratio"] = row["median"] / ref["median"]
-            entry["state"] = "slower than the pin" if entry["ratio"] > SLOWER else "ok"
+            slower = entry["ratio"] > SLOWER and row["median"] - ref["median"] > NOISE_MS
+            entry["state"] = "slower than the pin" if slower else "ok"
         rows.append(entry)
     return rows
 
