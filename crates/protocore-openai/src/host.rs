@@ -229,8 +229,10 @@ where
     E: IsCancelled + From<PortError> + 'a,
     F: Future<Output = Result<T, E>> + Send + 'a,
 {
+    type Work<'a, T, E> = Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
     struct Callback<'a, T, E> {
-        work: Option<Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>>,
+        work: Option<Work<'a, T, E>>,
     }
     impl<T, E: From<PortError>> Future for Callback<'_, T, E> {
         type Output = Result<T, E>;

@@ -517,7 +517,7 @@ impl OpenAiCompatProvider {
             return Ok(None);
         };
         let body = self.inner.build_body(host, request, false).await?;
-        Ok(counter.count(host, &body).await?)
+        counter.count(host, &body).await
     }
 }
 
@@ -1208,6 +1208,10 @@ enum Phase {
 }
 
 /// Where the lines of a response come from.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one per open response; boxing would add an allocation to every read"
+)]
 enum Source {
     Native {
         response: reqwest::Response,

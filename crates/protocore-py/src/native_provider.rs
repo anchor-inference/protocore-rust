@@ -185,7 +185,7 @@ impl TurnBody for Call {
             // `CancelledError`), and the call then runs what the reference
             // runs in its `finally` before it ends.
             let scope: Arc<dyn DriveScope> = drive.clone();
-            let call = host::call(Some(scope), move |host| work(host));
+            let call = host::call(Some(scope), work);
             match cancellable_task(drive.cancel(), call).await {
                 Ok(Ok(outcome)) => Ok(outcome),
                 Ok(Err(Failed(failure))) => Err(failure),
