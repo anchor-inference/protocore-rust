@@ -217,3 +217,53 @@ pub fn port_error(class: &str, message: &str) -> PortError {
         message,
     )
 }
+
+/// A wind-down entry: logs `wind_down:<cause>:<detail>:<failure reason>` and
+/// answers the events `events` holds (tags), refusing while it is empty.
+pub fn wind_down(
+    log: &Log,
+    events: &Cell<Vec<String>>,
+) -> protocore::runtime::turn_policies::run_ceilings::WindDownEntry {
+    let (log, events) = (log.clone(), events.clone());
+    Arc::new(move |_, _, cause, detail, failure| {
+        note(
+            &log,
+            format!(
+                "wind_down:{cause}:{}:{}",
+                detail.unwrap_or("-"),
+                failure.map_or("-".to_owned(), |f| format!("{:?}", f.reason))
+            ),
+        );
+        Ok(events.with(|e| e.iter().map(|t| tag_event(t)).collect()))
+    })
+}
+
+/// The wind-down's turn budget: logs and answers `budget`.
+pub fn wind_down_budget(
+    log: &Log,
+    budget: i64,
+) -> protocore::runtime::turn_policies::run_ceilings::WindDownBudget {
+    let log = log.clone();
+    Arc::new(move |_, _, idx| {
+        note(&log, format!("wind_down_budget:{idx}"));
+        Ok(budget)
+    })
+}
+
+/// A provider-failure terminal: logs `llm_terminal:<kind>:<message>` and emits
+/// one event tagged `llm_terminal:<kind>`.
+pub fn llm_terminal(log: &Log) -> protocore::runtime::turn_policies::LlmTerminal {
+    let log = log.clone();
+    protocore::runtime::turn_policies::llm_terminal(move |_, _, error, kind, out| {
+        let (log, kind, message) = (
+            log.clone(),
+            kind.to_owned(),
+            error.raised().message().to_owned(),
+        );
+        Box::pin(async move {
+            note(&log, format!("llm_terminal:{kind}:{message}"));
+            out.emit(tag_event(&format!("llm_terminal:{kind}"))).await?;
+            Ok(())
+        })
+    })
+}
