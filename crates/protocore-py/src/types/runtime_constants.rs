@@ -50,6 +50,17 @@ impl<'de> Deserialize<'de> for LoopConstantsValue {
     }
 }
 
+/// Read a document without serde's map in between (the `Deserialize` above
+/// gives the same answer).
+fn load(document: Value) -> Result<LoopConstantsValue, String> {
+    match document {
+        Value::Object(document) => LoopConstants::read_document(document)
+            .map(|value| LoopConstantsValue(Arc::new(value)))
+            .map_err(|error| error.to_string()),
+        other => crate::types::pydantic::load_value(other),
+    }
+}
+
 fn checks(value: &LoopConstantsValue) -> Result<(), String> {
     value.0.validate().map_err(|error| error.to_string())
 }
@@ -63,6 +74,7 @@ frozen_py_model!(
     host = [],
     validate = checks,
     hooks = LoopConstantsHooks,
+    load = load,
 );
 
 // ---- Pydantic's model: refused inputs and Python subclasses ------------------
@@ -181,34 +193,115 @@ impl crate::types::model::ModelHooks<PyLoopConstants> for LoopConstantsHooks {
 /// value a `model_construct` or `model_copy` wrote unvalidated - kept as the
 /// Python objects they are. An integer past 64 bits stands in the snapshot at
 /// the nearest bound, so an ordering between fields still holds there.
-fn snapshot_of_values<'py>(values: &Bound<'py, PyDict>) -> PyResult<(LoopConstants, Given<'py>)> {
-    let mut document = Map::new();
-    let mut diverged: Given<'py> = Vec::new();
-    for name in FIELD_NAMES {
-        let Some(value) = values.get_item(name)? else {
-            continue;
-        };
-        let is_int = value.is_instance_of::<pyo3::types::PyInt>()
-            && !value.is_instance_of::<pyo3::types::PyBool>();
-        if is_int && value.extract::<i64>().is_err() {
-            let saturated = if value.lt(0)? { i64::MIN } else { i64::MAX };
-            document.insert(name.to_string(), Value::from(saturated));
-            diverged.push((name.to_string(), value));
-            continue;
-        }
-        if value.is_instance_of::<pyo3::types::PyFloat>() && !value.extract::<f64>()?.is_finite() {
-            diverged.push((name.to_string(), value));
-            continue;
-        }
-        match json_from_py(&value) {
-            Ok(json) => {
-                document.insert(name.to_string(), json);
-            }
-            Err(_) => diverged.push((name.to_string(), value)),
-        }
+fn snapshot_of_values<'py>(
+    values: &Bound<'py, PyDict>,
+) -> PyResult<(Arc<LoopConstants>, Given<'py>)> {
+    let py = values.py();
+    // The declared fields' objects, by identity: the snapshot depends on
+    // nothing else, so the same objects make the same snapshot.
+    let held: Vec<Option<Bound<'py, PyAny>>> = FIELD_NAMES
+        .iter()
+        .map(|name| values.get_item(name))
+        .collect::<PyResult<_>>()?;
+    if let Some((snapshot, diverged)) = LAST_SNAPSHOT.with(|slot| {
+        let slot = slot.borrow();
+        let last = slot.as_ref()?;
+        let same = last.held.len() == held.len()
+            && last.held.iter().zip(&held).all(|(a, b)| match (a, b) {
+                (Some(a), Some(b)) => a.as_ptr() == b.as_ptr(),
+                (None, None) => true,
+                _ => false,
+            });
+        same.then(|| {
+            let diverged: Given<'py> = last
+                .diverged
+                .iter()
+                .map(|(name, value)| (name.clone(), value.bind(py).clone()))
+                .collect();
+            (last.snapshot.clone(), diverged)
+        })
+    }) {
+        return Ok((snapshot, diverged));
     }
+    let (snapshot, diverged) = read_snapshot(&held)?;
+    let snapshot = Arc::new(snapshot);
+    LAST_SNAPSHOT.with(|slot| {
+        *slot.borrow_mut() = Some(LastSnapshot {
+            held: held
+                .iter()
+                .map(|v| v.as_ref().map(|v| v.clone().unbind()))
+                .collect(),
+            snapshot: snapshot.clone(),
+            diverged: diverged
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone().unbind()))
+                .collect(),
+        });
+    });
+    Ok((snapshot, diverged))
+}
+
+/// The snapshot `snapshot_of_values` made last on this thread, with the
+/// objects it was made of. A subclass's validation reads its values twice -
+/// the relationship check, then the instance - and the second read takes the
+/// first one's snapshot when it is handed the same objects.
+struct LastSnapshot {
+    held: Vec<Option<Py<PyAny>>>,
+    snapshot: Arc<LoopConstants>,
+    diverged: Vec<(String, Py<PyAny>)>,
+}
+
+thread_local! {
+    static LAST_SNAPSHOT: std::cell::RefCell<Option<LastSnapshot>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The snapshot of the declared fields' values (`held`, in `FIELD_NAMES`
+/// order), and the fields it cannot hold.
+fn read_snapshot<'py>(held: &[Option<Bound<'py, PyAny>>]) -> PyResult<(LoopConstants, Given<'py>)> {
+    let mut set_aside: Vec<usize> = Vec::new();
     for _ in 0..=FIELD_NAMES.len() {
-        match LoopConstants::read_document(document.clone()) {
+        let mut diverged: Given<'py> = Vec::new();
+        let mut document = Map::new();
+        for (name, value) in FIELD_NAMES.iter().zip(held) {
+            let Some(value) = value else {
+                continue;
+            };
+            if set_aside.iter().any(|index| FIELD_NAMES[*index] == *name) {
+                continue;
+            }
+            let is_int = value.is_instance_of::<pyo3::types::PyInt>()
+                && !value.is_instance_of::<pyo3::types::PyBool>();
+            if is_int && value.extract::<i64>().is_err() {
+                let saturated = if value.lt(0)? { i64::MIN } else { i64::MAX };
+                document.insert(name.to_string(), Value::from(saturated));
+                diverged.push((name.to_string(), value.clone()));
+                continue;
+            }
+            if value.is_instance_of::<pyo3::types::PyFloat>()
+                && !value.extract::<f64>()?.is_finite()
+            {
+                diverged.push((name.to_string(), value.clone()));
+                continue;
+            }
+            match json_from_py(value) {
+                Ok(json) => {
+                    document.insert(name.to_string(), json);
+                }
+                Err(_) => diverged.push((name.to_string(), value.clone())),
+            }
+        }
+        // A field set aside after an earlier reading is held as given, after
+        // the ones this pass held.
+        for index in &set_aside {
+            let name = FIELD_NAMES[*index];
+            if let Some(value) = &held[*index]
+                && !diverged.iter().any(|(held, _)| held == name)
+            {
+                diverged.push((name.to_string(), value.clone()));
+            }
+        }
+        match LoopConstants::read_document(document) {
             Ok(snapshot) => return Ok((snapshot, diverged)),
             Err(errors) => {
                 let mut moved = false;
@@ -217,14 +310,23 @@ fn snapshot_of_values<'py>(values: &Bound<'py, PyDict>) -> PyResult<(LoopConstan
                         continue;
                     };
                     let name = field.split('.').next().unwrap_or(field);
-                    if document.shift_remove(name).is_some() {
-                        moved = true;
-                        if !diverged.iter().any(|(held, _)| held == name)
-                            && let Some(value) = values.get_item(name)?
-                        {
-                            diverged.push((name.to_string(), value));
-                        }
+                    let Some(index) = FIELD_NAMES.iter().position(|n| *n == name) else {
+                        continue;
+                    };
+                    // Only a field the document held can be set aside.
+                    if held[index].is_none() || set_aside.contains(&index) {
+                        continue;
                     }
+                    let in_document = FIELD_NAMES[index] == name
+                        && held[index].as_ref().is_some_and(|value| {
+                            !value.is_instance_of::<pyo3::types::PyFloat>()
+                                || value.extract::<f64>().is_ok_and(f64::is_finite)
+                        });
+                    if !in_document {
+                        continue;
+                    }
+                    set_aside.push(index);
+                    moved = true;
                 }
                 if !moved {
                     return Err(pyo3::exceptions::PyTypeError::new_err(errors.to_string()));
@@ -284,9 +386,10 @@ fn from_values<'py>(
         }
     }
     let value = PyLoopConstants {
-        inner: LoopConstantsValue(Arc::new(snapshot)),
+        inner: LoopConstantsValue(snapshot),
         given: crate::types::pydantic::GivenFields::from_py(supplied.as_any())?,
         host: crate::types::model::HostFields::default().with(py, diverged),
+        pristine: false,
     };
     PREPARED.with(|slot| *slot.borrow_mut() = Some(value));
     let made = py
@@ -295,11 +398,7 @@ fn from_values<'py>(
         .and_then(|new| new.call1((cls,)));
     PREPARED.with(|slot| slot.borrow_mut().take());
     let made = made?;
-    let pairs = values
-        .iter()
-        .map(|(name, value)| Ok((name.extract::<String>()?, value.unbind())))
-        .collect::<PyResult<Vec<_>>>()?;
-    crate::types::model::fill_fields(&made, pairs)?;
+    crate::types::model::fill_from(&made, values)?;
     Ok(made)
 }
 
