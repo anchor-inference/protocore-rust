@@ -1479,7 +1479,10 @@ pub struct GivenFields(Option<std::sync::Arc<Kept>>);
 #[derive(Debug)]
 enum Kept {
     Shaped(Value),
-    Flat(Vec<String>, std::sync::OnceLock<Value>),
+    Flat(
+        Vec<std::borrow::Cow<'static, str>>,
+        std::sync::OnceLock<Value>,
+    ),
 }
 
 impl Kept {
@@ -1490,7 +1493,7 @@ impl Kept {
                 Value::Object(
                     names
                         .iter()
-                        .map(|name| (name.clone(), Value::Bool(true)))
+                        .map(|name| (name.to_string(), Value::Bool(true)))
                         .collect(),
                 )
             }),
@@ -1511,7 +1514,7 @@ impl GivenFields {
 
     /// The record of an input that supplied `names`, each value whole (no
     /// model under any of them).
-    pub fn flat(names: Vec<String>) -> Self {
+    pub fn flat(names: Vec<std::borrow::Cow<'static, str>>) -> Self {
         Self(Some(std::sync::Arc::new(Kept::Flat(
             names,
             std::sync::OnceLock::new(),
@@ -1571,7 +1574,7 @@ impl GivenFields {
     /// when no record was kept).
     pub fn names(&self) -> Vec<String> {
         if let Some(Kept::Flat(names, _)) = self.0.as_deref() {
-            return names.clone();
+            return names.iter().map(|name| name.to_string()).collect();
         }
         match self.record() {
             Some(Value::Object(fields)) => fields.keys().cloned().collect(),

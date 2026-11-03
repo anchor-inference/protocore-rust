@@ -209,20 +209,30 @@ impl crate::types::model::ModelHooks<PyLoopConstants> for LoopConstantsHooks {
     /// input the snapshot refuses or cannot hold is the shared reading's,
     /// which reports it as Pydantic does.
     fn build(py: Python<'_>, kwargs: &Bound<'_, PyDict>) -> Option<PyResult<PyLoopConstants>> {
-        let _ = py;
+        let keys = field_keys(py);
         let mut entries = Vec::with_capacity(kwargs.len());
         let mut names = Vec::with_capacity(kwargs.len());
+        let mut next = 0;
         for (key, value) in kwargs.iter() {
-            let name = key
-                .cast::<pyo3::types::PyString>()
-                .ok()?
-                .to_str()
-                .ok()?
-                .to_string();
-            if unrepresentable(&value).unwrap_or(true) || !plain_scalar_or_strings(&value) {
-                return None;
-            }
-            entries.push((name.clone(), json_from_py(&value).ok()?));
+            let key = key.cast_into::<pyo3::types::PyString>().ok()?;
+            // A mapping in declaration order finds each name where the last
+            // one left off; a name the class does not declare is refused by
+            // the shared reading.
+            let index = match keys.get(next) {
+                Some(expected)
+                    if expected.as_ptr() == key.as_ptr()
+                        || expected.bind(py).to_str().ok()? == key.to_str().ok()? =>
+                {
+                    next
+                }
+                _ => {
+                    let name = key.to_str().ok()?;
+                    FIELD_NAMES.iter().position(|field| *field == name)?
+                }
+            };
+            next = index + 1;
+            let name = std::borrow::Cow::Borrowed(FIELD_NAMES[index]);
+            entries.push((name.clone(), plain_value(&value)?));
             names.push(name);
         }
         let snapshot = LoopConstants::read_entries(entries).ok()?;
@@ -467,26 +477,40 @@ fn read_snapshot<'py>(held: &[Option<Bound<'py, PyAny>>]) -> PyResult<(LoopConst
     ))
 }
 
-/// Whether `value` is what a field of the snapshot holds as it is: a
-/// number, a bool, text, nothing, or a list or tuple of text.
-fn plain_scalar_or_strings(value: &Bound<'_, PyAny>) -> bool {
+/// `value` as the document holds it, where it is what a field of the
+/// snapshot holds as it is: a number the snapshot can hold, a bool, text,
+/// nothing, or a list or tuple of text. Anything else is the shared reading's.
+fn plain_value(value: &Bound<'_, PyAny>) -> Option<Value> {
     use pyo3::types::{PyBool, PyFloat, PyInt, PyList, PyString, PyTuple};
-    if value.is_none()
-        || value.is_exact_instance_of::<PyBool>()
-        || value.is_exact_instance_of::<PyInt>()
-        || value.is_exact_instance_of::<PyFloat>()
-        || value.is_exact_instance_of::<PyString>()
-    {
-        return true;
+    if value.is_none() {
+        return Some(Value::Null);
+    }
+    if value.is_exact_instance_of::<PyBool>() {
+        return Some(Value::Bool(value.is_truthy().ok()?));
+    }
+    if value.is_exact_instance_of::<PyInt>() {
+        return value.extract::<i64>().ok().map(Value::from);
+    }
+    if let Ok(number) = value.cast_exact::<PyFloat>() {
+        return serde_json::Number::from_f64(number.value()).map(Value::Number);
+    }
+    if let Ok(text) = value.cast_exact::<PyString>() {
+        return Some(Value::String(text.to_str().ok()?.to_string()));
     }
     let items: Vec<Bound<'_, PyAny>> = match (value.cast::<PyList>(), value.cast::<PyTuple>()) {
         (Ok(list), _) => list.iter().collect(),
         (_, Ok(tuple)) => tuple.iter().collect(),
-        _ => return false,
+        _ => return None,
     };
     items
         .iter()
-        .all(|item| item.is_exact_instance_of::<PyString>())
+        .map(|item| {
+            item.cast_exact::<PyString>()
+                .ok()
+                .and_then(|text| Some(Value::String(text.to_str().ok()?.to_string())))
+        })
+        .collect::<Option<Vec<Value>>>()
+        .map(Value::Array)
 }
 
 /// Whether `value` is a number the snapshot cannot hold: an integer past 64
