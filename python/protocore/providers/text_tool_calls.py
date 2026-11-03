@@ -26,15 +26,21 @@ grammars in ``ProviderCapabilities.text_tool_calls``, and any other adapter
 can feed it its own text deltas.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import json
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
-DEFAULT_HOLD_LIMIT = _Unbuilt("protocore.providers.text_tool_calls.DEFAULT_HOLD_LIMIT")
-TextToolCall = _Unbuilt("protocore.providers.text_tool_calls.TextToolCall")
-ParsedText = _Unbuilt("protocore.providers.text_tool_calls.ParsedText")
+from protocore._rs.providers.text_tool_calls import DEFAULT_HOLD_LIMIT as DEFAULT_HOLD_LIMIT
+from protocore._rs.providers.text_tool_calls import TextToolCall as TextToolCall
+
+
+@dataclass(frozen=True, slots=True)
+class ParsedText:
+    """What held text turned out to be: prose to release, and the calls it encoded."""
+
+    prose: str
+    calls: tuple[TextToolCall, ...] = ()
 
 
 @runtime_checkable
@@ -60,21 +66,21 @@ class TextToolCallGrammar(Protocol):
     def parse(self, held: str) -> ParsedText | None: ...
 
 
-TextToolCallGuard = _Unbuilt("protocore.providers.text_tool_calls.TextToolCallGuard")
-_FULLWIDTH_BAR = _Unbuilt("protocore.providers.text_tool_calls._FULLWIDTH_BAR")
-_BARS = _Unbuilt("protocore.providers.text_tool_calls._BARS")
-_DSML_OPEN = _Unbuilt("protocore.providers.text_tool_calls._DSML_OPEN")
-_DSML_CLOSE = _Unbuilt("protocore.providers.text_tool_calls._DSML_CLOSE")
-_CANON_OPEN = _Unbuilt("protocore.providers.text_tool_calls._CANON_OPEN")
-_CANON_CLOSE = _Unbuilt("protocore.providers.text_tool_calls._CANON_CLOSE")
-_BLOCK = _Unbuilt("protocore.providers.text_tool_calls._BLOCK")
-_INVOKE = _Unbuilt("protocore.providers.text_tool_calls._INVOKE")
-_PARAMETER = _Unbuilt("protocore.providers.text_tool_calls._PARAMETER")
-_canonical = _Unbuilt("protocore.providers.text_tool_calls._canonical")
-DsmlGrammar = _Unbuilt("protocore.providers.text_tool_calls.DsmlGrammar")
-_dsml_arguments = _Unbuilt("protocore.providers.text_tool_calls._dsml_arguments")
-_looks_like_json = _Unbuilt("protocore.providers.text_tool_calls._looks_like_json")
-DSML = _Unbuilt("protocore.providers.text_tool_calls.DSML")
+from protocore._rs.providers.text_tool_calls import TextToolCallGuard as TextToolCallGuard
+from protocore._rs.providers.text_tool_calls import _FULLWIDTH_BAR as _FULLWIDTH_BAR
+from protocore._rs.providers.text_tool_calls import _BARS as _BARS
+from protocore._rs.providers.text_tool_calls import _DSML_OPEN as _DSML_OPEN
+from protocore._rs.providers.text_tool_calls import _DSML_CLOSE as _DSML_CLOSE
+from protocore._rs.providers.text_tool_calls import _CANON_OPEN as _CANON_OPEN
+from protocore._rs.providers.text_tool_calls import _CANON_CLOSE as _CANON_CLOSE
+from protocore._rs.providers.text_tool_calls import _BLOCK as _BLOCK
+from protocore._rs.providers.text_tool_calls import _INVOKE as _INVOKE
+from protocore._rs.providers.text_tool_calls import _PARAMETER as _PARAMETER
+from protocore._rs.providers.text_tool_calls import _canonical as _canonical
+from protocore._rs.providers.text_tool_calls import DsmlGrammar as DsmlGrammar
+from protocore._rs.providers.text_tool_calls import _dsml_arguments as _dsml_arguments
+from protocore._rs.providers.text_tool_calls import _looks_like_json as _looks_like_json
+from protocore._rs.providers.text_tool_calls import DSML as DSML
 __all__ = [
     "DEFAULT_HOLD_LIMIT",
     "DSML",

@@ -29,16 +29,7 @@ import check_surface  # noqa: E402
 # know it: any other difference from the pin fails the test, and a class that
 # has the pin's shape fails it too (the entry is stale), since the mark is
 # strict.
-KNOWN_DATACLASS_GAPS = {
-    "protocore.contracts.tool_roles.ToolRoleMap": "the types area binds it natively; the dataclass emulation "
-                                                  "(__dataclass_fields__, __dataclass_params__) is not built yet",
-    "protocore.runtime.chain_parser.CommandSegment": "the leaves area binds it natively as a frozen class; the "
-                                                     "dataclass emulation of the types area is not built yet",
-    "protocore.runtime.context.budgets.TokenBudgets": "•••"
-                                                      "dataclass emulation of the types area is not built yet",
-    "protocore.runtime.run_work_budget.ChildRunGrant": "the leaves area binds it natively as a frozen class; the "
-                                                       "dataclass emulation of the types area is not built yet",
-}
+KNOWN_DATACLASS_GAPS: dict[str, str] = {}
 
 
 class DataclassGap(AssertionError):
