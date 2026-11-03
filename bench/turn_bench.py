@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import inspect
 import json
 import logging
 import os
@@ -56,6 +57,7 @@ import statistics
 import subprocess
 import sys
 import time
+import types
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -93,13 +95,29 @@ class Result:
     samples: list[float] = field(default_factory=list)
     note: str = ""
     unavailable: str = ""
+    #: Turns the scenario ran for this row, the warm-up included, and how far
+    #: the runtime's ``drives_native`` / ``drives_total`` moved meanwhile
+    #: (``None`` on the reference). The row measured the native turn only
+    #: when both moved by exactly ``turns``.
+    turns: int = 0
+    drives_native: int | None = None
+    drives_total: int | None = None
+    #: A row that runs no turn (the snapshot): whether the call it measures
+    #: is the extension's code, not a Python function.
+    native_code: bool | None = None
+
+    def count_drives_of(self, other: "Result") -> None:
+        self.turns, self.drives_native, self.drives_total = other.turns, other.drives_native, other.drives_total
 
     def row(self) -> str:
         if self.unavailable:
             return f"  {self.name:<34} unavailable: {self.unavailable}"
         med = statistics.median(self.samples)
         p95 = sorted(self.samples)[max(0, round(0.95 * len(self.samples)) - 1)]
-        return f"  {self.name:<34} median={med:12.3f} p95={p95:12.3f} {self.unit:<10} n={len(self.samples)} {self.note}"
+        drives = "" if self.drives_native is None else \
+            f" drives native/total {self.drives_native}/{self.drives_total} of {self.turns} turns"
+        return (f"  {self.name:<34} median={med:12.3f} p95={p95:12.3f} {self.unit:<10} n={len(self.samples)}"
+                f"{drives} {self.note}")
 
     def median(self) -> float | None:
         return None if self.unavailable or not self.samples else statistics.median(self.samples)
@@ -200,16 +218,46 @@ async def _drain(engine, message) -> tuple[float, int]:
 # --- scenarios -------------------------------------------------------------------
 
 
-def _measure(name: str, unit: str, repeat: int, once, note: str = "") -> Result:
+def _drives() -> tuple[int, int] | None:
+    """``(drives_native, drives_total)`` of the wheel's runtime; ``None`` on the reference."""
+    try:
+        import protocore._rs as rs  # noqa: PLC0415
+    except ImportError:
+        return None
+    try:
+        info = rs.runtime_info()
+        return int(info["drives_native"]), int(info["drives_total"])
+    except Exception:  # noqa: BLE001 - a runtime without the counters
+        return None
+
+
+def _native_code(obj: Any, name: str) -> bool:
+    """Whether ``type(obj).name`` is the extension's method, not Python code."""
+    attr = inspect.getattr_static(type(obj), name, None)
+    return attr is not None and not isinstance(attr, (types.FunctionType, staticmethod, classmethod, property)) \
+        and type(attr).__name__ in ("method_descriptor", "builtin_function_or_method")
+
+
+def _measure(name: str, unit: str, repeat: int, once, note: str = "", turns_per_call: int = 1) -> Result:
+    """``once()`` after a warm-up, ``repeat`` times; each call runs
+    ``turns_per_call`` turns, which the drive counters must account for."""
     result = Result(name, unit, note=note)
+    before = _drives()
+    calls = 0
     try:
         once()  # warm-up
+        calls += 1
         for _ in range(repeat):
             result.samples.append(once())
+            calls += 1
     except BaseException as exc:  # noqa: BLE001 - a scenario that cannot run says why
         if isinstance(exc, KeyboardInterrupt):
             raise
         result.unavailable = _why(exc)
+    after = _drives()
+    result.turns = calls * turns_per_call
+    if before is not None and after is not None:
+        result.drives_native, result.drives_total = after[0] - before[0], after[1] - before[1]
     return result
 
 
@@ -340,11 +388,13 @@ def scenario_lag(api: dict, repeat: int) -> list[Result]:
 
     worst = _measure("ticker lag max h=3000", "ms", repeat, once)
     p99 = Result("ticker lag p99 h=3000", "ms")
+    p99.count_drives_of(worst)
     if worst.unavailable:
         p99.unavailable = worst.unavailable
     elif lags:
         p99.samples = [sorted(lags)[int(0.99 * (len(lags) - 1))] * 1e3]
     held = Result("loop hold max h=3000", "ms", note="longest callback, run-queue wait left out")
+    held.count_drives_of(worst)
     if worst.unavailable:
         held.unavailable = worst.unavailable
     elif not os.path.exists(LoopHold.PATH):
@@ -363,6 +413,7 @@ def scenario_snapshot(api: dict, repeat: int) -> list[Result]:
         snap = engine.snapshot()
         seconds = time.perf_counter() - started
         holder["engine"], holder["bytes"] = engine, len(json.dumps(snap, default=str))
+        holder["native"] = _native_code(engine, "snapshot")
         return seconds * 1e3
 
     def again() -> float:
@@ -371,9 +422,13 @@ def scenario_snapshot(api: dict, repeat: int) -> list[Result]:
         engine.snapshot()
         return (time.perf_counter() - started) * 1e3
 
-    out = [_measure("snapshot first h=3000", "ms", repeat, first)]
-    out.append(_measure("snapshot repeated h=3000", "ms", repeat, again) if "engine" in holder
+    # No turn runs here: the rows are native when the snapshot called is
+    # the extension's and nothing was driven meanwhile.
+    out = [_measure("snapshot first h=3000", "ms", repeat, first, turns_per_call=0)]
+    out.append(_measure("snapshot repeated h=3000", "ms", repeat, again, turns_per_call=0) if "engine" in holder
                else Result("snapshot repeated h=3000", "ms", unavailable=out[0].unavailable))
+    for row in out:
+        row.native_code = holder.get("native", False)
     size = Result("snapshot json h=3000", "bytes")
     if "bytes" in holder:
         size.samples = [float(holder["bytes"])]
@@ -391,7 +446,8 @@ def memory_child() -> None:
     """One fresh interpreter: RSS after the history, after the turns (JSON on stdout)."""
     logging.disable(logging.WARNING)
     api = _api()
-    out: dict[str, Any] = {}
+    out: dict[str, Any] = {"turns": MEMORY_TURNS}
+    before = _drives()
     try:
         engine, llm = _engine(api, HISTORY_SIZES[-1])
         out["after_history"] = _rss_bytes()
@@ -403,12 +459,16 @@ def memory_child() -> None:
         out["after_turns"] = _rss_bytes()
     except BaseException as exc:  # noqa: BLE001
         out["unavailable"] = _why(exc)
+    after = _drives()
+    if before is not None and after is not None:
+        out["drives"] = [after[0] - before[0], after[1] - before[1]]
     print(json.dumps(out))
 
 
 def scenario_memory(api: dict, repeat: int) -> list[Result]:
     a = Result("rss after history h=3000", "MiB")
     b = Result(f"rss after {MEMORY_TURNS} turns h=3000", "MiB")
+    counted: list[list[int] | None] = []
     for _ in range(max(1, min(repeat, 3))):
         proc = subprocess.run([sys.executable, __file__, "--memory-child"], capture_output=True, text=True)
         try:
@@ -420,6 +480,13 @@ def scenario_memory(api: dict, repeat: int) -> list[Result]:
             break
         a.samples.append(data["after_history"] / 2**20)
         b.samples.append(data["after_turns"] / 2**20)
+        a.turns += data["turns"]
+        counted.append(data.get("drives"))
+    # Each child counts its own turns; the parent's counters do not see them.
+    if counted and all(drives is not None for drives in counted):
+        a.drives_native = sum(drives[0] for drives in counted)
+        a.drives_total = sum(drives[1] for drives in counted)
+    b.count_drives_of(a)
     return [a, b]
 
 

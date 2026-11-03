@@ -113,6 +113,8 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         ns.add_class::<testing::TestTurn>()?;
         ns.add_class::<testing::TestState>()?;
         ns.add_function(wrap_pyfunction!(handoff::_hold_wake_relay, &ns)?)?;
+        ns.add_function(wrap_pyfunction!(handoff::_arm_wake_relay, &ns)?)?;
+        ns.add_function(wrap_pyfunction!(handoff::_armed_job_ran_in, &ns)?)?;
     }
     publish(
         m,
