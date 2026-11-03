@@ -18,7 +18,7 @@ mod outcome;
 mod reasoning_effort;
 mod recovery;
 mod resilience;
-mod run_state;
+pub(crate) mod run_state;
 mod step_settings;
 pub(crate) mod support;
 mod tool_chunking;
