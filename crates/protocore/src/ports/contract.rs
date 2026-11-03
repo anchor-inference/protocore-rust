@@ -64,6 +64,9 @@ pub type TaskView = Arc<dyn BackgroundTaskView + Send + Sync>;
 /// The engine's token accounting (`runtime/usage.py`).
 pub use crate::runtime::usage::TokenUsage;
 
+/// The engine's configuration dataclass (`runtime/query_engine.py:410`).
+pub use crate::runtime::query_engine::config::QueryEngineConfig;
+
 macro_rules! stand_in {
     ($($(#[$doc:meta])* $name:ident => $from:literal;)*) => {
         $(
@@ -80,7 +83,5 @@ macro_rules! stand_in {
 
 stand_in! {
     ToolPermissionDecision => "protocore.runtime.tool_permission.ToolPermissionDecision";
-    /// The engine's configuration dataclass (`runtime/query_engine.py:410`).
-    QueryEngineConfig => "protocore.runtime.query_engine.QueryEngineConfig";
     ContextBundle => "protocore.runtime.context.manager.ContextBundle";
 }
