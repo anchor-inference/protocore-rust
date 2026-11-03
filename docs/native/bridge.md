@@ -48,7 +48,7 @@ Files (`crates/protocore-py/src/`):
 | `rt/host_error.rs` | `HostError` (`Port`, `LoopClosed`, `Closed`, `LockOrder`); `PortError` <-> Python exception: the host's object travels as `Raised::origin` and is raised again as itself |
 | `rt/py_clock.rs` | `PyClock: exec::clock::Clock` (`time.monotonic`/`time.time` through the trampoline) and `PyLoopTimer: Timer` (`loop.time()`, `loop.call_at`) |
 | `rt/gil.rs` | `py_enter` (panics under a native lock) and `py_try_enter` (`HostError::LockOrder`); counts GIL entries on runtime threads (feature `count-gil`) |
-| `rt/counters.rs` | the process counters the gate reads per node, `protocore._rs.runtime_info()`: `drives_native` (turns the native engine executed: its turn body calls `counters::note_native_turn` as the turn starts), `drives_total` (every turn driven at all: each drive `launch` starts, whatever its body, and each Python turn of the facade, which calls `protocore._rs.note_python_drive()`; the bridge's own test turn counts only here), `inline_host_calls` (`inline`, `inline_blocking` through the queue), `branch_host_tasks` (`spawn_host`), `sync_direct_calls` (`inline_blocking` off the runtime), `py_enter_on_workers` (with `count-gil`) |
+| `rt/counters.rs` | the process counters the gate reads per node, `protocore._rs.runtime_info()`: `drives_native` (turns the native engine executed: its turn body calls `counters::note_native_turn` as the turn starts), `drives_total` (every turn driven at all: each drive `launch` starts, whatever its body, and each Python turn of the facade, which calls `protocore._rs.note_python_drive()`; the bridge's own test turn counts only here), `inline_host_calls` (`inline`, `inline_blocking` through the queue), `branch_host_tasks` (`spawn_host`, and the inline calls of a branch of `gather`), `sync_direct_calls` (`inline_blocking` off the runtime), `py_enter_on_workers` (with `count-gil`) |
 | `rt/sync_cell.rs` | `SyncCell<T>`: `&mut`-only cell, lets a pyclass keep one-shot callbacks |
 | `rt/testing.rs` | `_TestTurn` / `_TestState`: a scripted turn without an engine (feature `rt-testing`) |
 | `log_bridge.rs` | `tracing` -> `logging`: thresholds without the GIL, records in queue order before the next event, nothing delivered under a native lock |
@@ -97,6 +97,28 @@ so another process's load does not count; best of three turns).
   test harness), so the bridge is tested from Python only.
 - `drive(engine, msg)` and the engine's wrappers are the engine-surface
   area's; `thread_safe` and the port adapters are the compat area's.
-- Branch trampolines (a native branch of `gather` that needs an inline host
-  call gets its own host task) are not built: they belong with the parallel
-  batch.
+- Branches of `gather`: `exec::join` polls each branch as code of a branch of
+  its own (`current_branch()`), and an inline call into the host starts at its
+  first poll. Started by a branch, it is a task of the host made on the loop's
+  thread (a job of the loop queue, not a request of the consumer), in the
+  branch's context - a copy of the consumer task's context taken at the
+  branch's first call and kept for its later calls - so the branches of a
+  batch wait on the host side by side, and a timeout cancels the task. One
+  task per call, not one trampoline task per branch: `current_task()` differs
+  between two calls of one branch, and a nested branch copies the consumer's
+  context, not its parent branch's. A sync call of a branch still runs in the
+  consumer's task.
+- The loop's thread never wakes a task of the runtime itself (`rt/handoff.rs`):
+  an answer, an acknowledged event or the start of a turn is stored lock-free
+  and the wake goes to one relay thread of the process (`protocore-wake`,
+  started at import and again in a child of `fork()`), which schedules the
+  task. A remote schedule takes the scheduler's mutexes, and a worker
+  preempted while holding one kept the loop asleep for milliseconds under
+  load. What still stops the loop's thread under load is the kernel's page
+  migration (memory compaction: a page fault in `migration_entry_wait`), not
+  a lock of the process.
+- The loop's time (`PyLoopTimer::now`), `time.monotonic()`/`time.time()`
+  (`PyClock`) and the copy of the consumer's context for `thread_safe`
+  objects are read as jobs of the loop queue (`DriveShared::on_loop_blocking`),
+  never behind a host coroutine the consumer is stepping: a deadline is armed
+  while the call it bounds hangs.

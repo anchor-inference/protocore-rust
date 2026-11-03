@@ -118,7 +118,16 @@ where
     F: std::future::Future<Output = ()> + Send + 'static,
 {
     let built = current()?;
-    built.runtime.spawn(fut);
+    if on_runtime_thread() {
+        built.runtime.spawn(fut);
+        return Ok(());
+    }
+    // Scheduled from the loop's thread, the spawn would wait on the
+    // scheduler's mutexes; the relay thread makes it (see `handoff`).
+    let handle = built.runtime.handle().clone();
+    super::handoff::off_loop(Box::new(move || {
+        handle.spawn(fut);
+    }));
     Ok(())
 }
 

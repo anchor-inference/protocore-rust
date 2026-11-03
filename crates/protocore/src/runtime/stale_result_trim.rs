@@ -294,19 +294,44 @@ pub fn message_chars(message: &Message, sticky: &HashSet<String>, limit: i64) ->
     total
 }
 
-/// `stale_trim_batch_chars(rc)`: the batch, or the window's share, whichever
-/// is larger.
-pub fn stale_trim_batch_chars(rc: &LoopConstants) -> i64 {
+/// Why the window's share of [`stale_trim_batch_chars`] is no integer:
+/// the reference's `int(...)` of the product raises.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum BatchCharsError {
+    /// `OverflowError: cannot convert float infinity to integer`.
+    #[error("cannot convert float infinity to integer")]
+    Infinite,
+    /// `ValueError: cannot convert float NaN to integer`.
+    #[error("cannot convert float NaN to integer")]
+    NotANumber,
+}
+
+/// `stale_trim_batch_chars(rc)` as the reference computes it: the batch, or
+/// the window's share, whichever is larger; a share that is not a finite
+/// number fails as `int(...)` does there.
+pub fn checked_stale_trim_batch_chars(rc: &LoopConstants) -> Result<i64, BatchCharsError> {
     let by_window = (rc.tool_result_stale_trim_window_share
         * rc.model_context_window.max(0) as f64
         * rc.token_count_chars_per_token_latin)
         .trunc();
-    let by_window = if by_window.is_finite() {
-        by_window as i64
-    } else {
-        i64::MAX
-    };
-    rc.tool_result_stale_trim_batch_chars.max(by_window)
+    if by_window.is_nan() {
+        return Err(BatchCharsError::NotANumber);
+    }
+    if by_window.is_infinite() {
+        return Err(BatchCharsError::Infinite);
+    }
+    // A finite share past `i64::MAX` is a Python int larger than any batch;
+    // saturating keeps the comparison it takes part in.
+    Ok(rc.tool_result_stale_trim_batch_chars.max(by_window as i64))
+}
+
+/// `stale_trim_batch_chars(rc)`: the batch, or the window's share, whichever
+/// is larger. The validation of `LoopConstants` keeps the share finite
+/// (`tool_result_stale_trim_window_share` is at most 1, the ratios are
+/// finite); a share that is not is taken as no trim at all (`i64::MAX`)
+/// here, and [`checked_stale_trim_batch_chars`] is the reference's failure.
+pub fn stale_trim_batch_chars(rc: &LoopConstants) -> i64 {
+    checked_stale_trim_batch_chars(rc).unwrap_or(i64::MAX)
 }
 
 /// One block a build rewrites: where it is and its new text.
@@ -670,5 +695,30 @@ mod tests {
         );
         assert_eq!(py_strip("\u{1c} x \t"), "x");
         assert_eq!(protected_prefixes(" a, ,b,"), vec!["a", "b"]);
+    }
+
+    #[test]
+    fn a_share_that_is_no_number_fails_as_int_of_it_does() {
+        let mut rc = LoopConstants {
+            tool_result_stale_trim_batch_chars: 1000,
+            tool_result_stale_trim_window_share: 0.5,
+            model_context_window: 100,
+            ..LoopConstants::default()
+        };
+        rc.token_count_chars_per_token_latin = 4.0;
+        assert_eq!(checked_stale_trim_batch_chars(&rc), Ok(1000));
+        rc.token_count_chars_per_token_latin = f64::INFINITY;
+        assert_eq!(
+            checked_stale_trim_batch_chars(&rc),
+            Err(BatchCharsError::Infinite)
+        );
+        assert_eq!(stale_trim_batch_chars(&rc), i64::MAX);
+        rc.token_count_chars_per_token_latin = f64::NAN;
+        assert_eq!(
+            checked_stale_trim_batch_chars(&rc),
+            Err(BatchCharsError::NotANumber)
+        );
+        rc.token_count_chars_per_token_latin = 1e300;
+        assert_eq!(checked_stale_trim_batch_chars(&rc), Ok(i64::MAX));
     }
 }

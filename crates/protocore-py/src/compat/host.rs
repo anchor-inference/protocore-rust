@@ -25,9 +25,12 @@
 //!   worker waiting until the consumer's task has run the method
 //!   ([`DriveShared::inline_blocking`]). An object marked
 //!   `protocore.native.thread_safe(obj)` is called right on the worker
-//!   instead, in a copy of the consumer's context (`contextvars`) taken once
-//!   per drive through the trampoline; what such a method writes into a
-//!   context variable does not reach the consumer.
+//!   instead, in a copy of the consumer's context (`contextvars`) the drive
+//!   takes once, on the loop's thread without waiting for the consumer
+//!   ([`DriveShared::consumer_context`]); what such a method writes into a
+//!   context variable does not reach the consumer. The copy belongs to the
+//!   drive, so drives that call one object at once do not displace each
+//!   other's.
 //!
 //! What the host raises comes back as [`PortError`] carrying the exception
 //! object itself, so when the turn raises it again it is the same object
@@ -41,7 +44,6 @@ use protocore::ports::drive::CallCx;
 use protocore::ports::{PortError, PortFuture, ready};
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
 
 use super::convert::{Args, FromHost};
 use crate::rt::counters::SYNC_DIRECT_CALLS;
@@ -115,9 +117,6 @@ pub(crate) static SYNC_THREAD_SAFE_CALLS: AtomicU64 = AtomicU64::new(0);
 pub(crate) struct HostObj {
     obj: Arc<Py<PyAny>>,
     thread_safe: bool,
-    /// For a `thread_safe` object: the consumer's context of the last drive
-    /// that called it, `{drive id: context}` (read and written with the GIL).
-    contexts: Option<Arc<Py<PyDict>>>,
 }
 
 /// The name of the attribute `thread_safe(obj)` sets.
@@ -136,12 +135,9 @@ pub(crate) fn is_thread_safe(obj: &Bound<'_, PyAny>) -> bool {
 impl HostObj {
     /// Wrap `obj`; whether it is thread-safe is read now.
     pub(crate) fn new(obj: &Bound<'_, PyAny>) -> Self {
-        let py = obj.py();
-        let thread_safe = is_thread_safe(obj);
         Self {
             obj: Arc::new(obj.clone().unbind()),
-            thread_safe,
-            contexts: thread_safe.then(|| Arc::new(PyDict::new(py).unbind())),
+            thread_safe: is_thread_safe(obj),
         }
     }
 
@@ -245,43 +241,7 @@ impl HostObj {
         drive: &DriveShared,
         make: impl FnOnce(Python<'_>) -> PyResult<Py<PyAny>> + Send + 'static,
     ) -> Result<T, PortError> {
-        let contexts = self
-            .contexts
-            .clone()
-            .expect("a thread-safe object keeps its contexts");
-        let key = drive.id().get();
-        let cached: Option<Py<PyAny>> = py_try_enter(|py| {
-            contexts
-                .bind(py)
-                .get_item(key)
-                .ok()
-                .flatten()
-                .map(Bound::unbind)
-        })
-        .map_err(HostError::into_port)?;
-        let context = match cached {
-            Some(context) => context,
-            None => {
-                // The consumer's context, taken in the consumer's task.
-                let context: Py<PyAny> = drive.inline_blocking(
-                    |py| {
-                        Ok(py
-                            .import("contextvars")?
-                            .call_method0("copy_context")?
-                            .unbind())
-                    },
-                    |_py, value| Ok(value.unbind()),
-                )?;
-                let ctxs = contexts.clone();
-                py_try_enter(move |py| {
-                    let dict = ctxs.bind(py);
-                    dict.clear();
-                    let _ = dict.set_item(key, context.bind(py));
-                    context
-                })
-                .map_err(HostError::into_port)?
-            }
-        };
+        let context = drive.consumer_context()?;
         SYNC_DIRECT_CALLS.bump();
         SYNC_THREAD_SAFE_CALLS.fetch_add(1, Ordering::Relaxed);
         py_try_enter(move |py| {

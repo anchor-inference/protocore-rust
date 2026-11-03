@@ -22,12 +22,16 @@ use protocore::contracts::types::{
 };
 use protocore::ports::PortError;
 use protocore::ports::history::HistorySnapshot;
-use protocore::runtime::context::compaction::estimate_history_tokens;
+use protocore::runtime::context::compaction::{
+    estimate_history_tokens, estimate_history_tokens_both,
+};
 use protocore::runtime::query::request::{
     EvictionStage, ImageRetentionStage, OutboundPipeline, RequestArgs, ViewCache,
     build_llm_request, shared_messages,
 };
-use protocore::runtime::request_budget::fit_request_to_context;
+use protocore::runtime::request_budget::{
+    estimate_request_prompt_tokens_from, fit_request_to_context, fit_request_to_prompt_tokens,
+};
 use protocore::runtime::result_eviction::evict_history_for_llm;
 use protocore::runtime::tool_image_retention::retain_recent_tool_images;
 use serde_json::{Map, Value};
@@ -135,7 +139,9 @@ fn build_request(
         .stage(&mut images)
         .run(shared_messages(history), &mut render, cache)
         .expect("renders");
-    let _ = estimate_history_tokens(view.iter(), rc);
+    // The history is sized once: the calibrated number for the caller, the
+    // uncalibrated one for the fit.
+    let (_, raw) = estimate_history_tokens_both(view.iter(), rc);
     let request = build_llm_request(RequestArgs {
         model: "m".into(),
         messages: view,
@@ -143,7 +149,8 @@ fn build_request(
         ..RequestArgs::default()
     })
     .expect("paired");
-    let fitted = fit_request_to_context(request, rc).expect("fits");
+    let prompt = estimate_request_prompt_tokens_from(&request, rc, raw);
+    let fitted = fit_request_to_prompt_tokens(request, rc, prompt).expect("fits");
     (fitted, stats.rewritten)
 }
 
@@ -208,6 +215,32 @@ fn the_request_holds_the_view_without_copies() {
     assert_eq!(shared + rewritten, request.messages.len());
 }
 
+#[test]
+fn one_sizing_of_the_history_fits_the_request_as_the_fit_s_own_does() {
+    let rc = LoopConstants {
+        token_estimate_calibration: 1.37,
+        ..rc()
+    };
+    for n in [0usize, 50, 5000] {
+        let history = transcript(n);
+        let view = shared_messages(&history);
+        let (calibrated, raw) = estimate_history_tokens_both(view.iter(), &rc);
+        assert_eq!(calibrated, estimate_history_tokens(view.iter(), &rc));
+        let request = build_llm_request(RequestArgs {
+            model: "m".into(),
+            messages: view,
+            max_tokens: 1024,
+            ..RequestArgs::default()
+        })
+        .expect("paired");
+        let prompt = estimate_request_prompt_tokens_from(&request, &rc, raw);
+        assert_eq!(
+            fit_request_to_prompt_tokens(request.clone(), &rc, prompt).expect("fits"),
+            fit_request_to_context(request, &rc).expect("fits")
+        );
+    }
+}
+
 fn median(mut samples: Vec<f64>) -> f64 {
     samples.sort_by(f64::total_cmp);
     samples[samples.len() / 2]
@@ -256,39 +289,53 @@ fn request_build_cost_breakdown() {
         EvictionPlan, pins_invalidated_by_writes, tool_names_by_call_id,
     };
     let rc = rc();
-    let history = transcript(3000);
-    let roles = roles();
-    let pinned = HashSet::new();
-    let mut cache = ViewCache::new();
-    let _ = build_request(&history, &rc, &mut cache);
-    let time = |label: &str, f: &mut dyn FnMut()| {
-        let mut samples = Vec::new();
-        for _ in 0..30 {
-            let start = Instant::now();
-            f();
-            samples.push(start.elapsed().as_secs_f64() * 1e3);
-        }
-        println!("{label:<28} {:>8.3} ms", median(samples));
-    };
-    time("shared_messages", &mut || {
-        let _ = shared_messages(&history);
-    });
-    time("tool_names_by_call_id", &mut || {
-        let _ = tool_names_by_call_id(history.iter());
-    });
-    time("pins_invalidated_by_writes", &mut || {
-        let _ = pins_invalidated_by_writes(&history, &roles);
-    });
-    time("EvictionPlan::new", &mut || {
-        let _ = EvictionPlan::new(&history, &rc, &pinned, &roles);
-    });
-    let view = shared_messages(&history);
-    time("estimate_history_tokens", &mut || {
-        let _ = estimate_history_tokens(view.iter(), &rc);
-    });
-    time("build_request", &mut || {
+    for n in [3000usize, 8000] {
+        println!("history {n}");
+        let history = transcript(n);
+        let roles = roles();
+        let pinned = HashSet::new();
+        let mut cache = ViewCache::new();
         let _ = build_request(&history, &rc, &mut cache);
-    });
+        let time = |label: &str, f: &mut dyn FnMut()| {
+            let mut samples = Vec::new();
+            for _ in 0..30 {
+                let start = Instant::now();
+                f();
+                samples.push(start.elapsed().as_secs_f64() * 1e3);
+            }
+            println!("{label:<28} {:>8.3} ms", median(samples));
+        };
+        time("shared_messages", &mut || {
+            let _ = shared_messages(&history);
+        });
+        time("tool_names_by_call_id", &mut || {
+            let _ = tool_names_by_call_id(history.iter());
+        });
+        time("pins_invalidated_by_writes", &mut || {
+            let _ = pins_invalidated_by_writes(&history, &roles);
+        });
+        time("EvictionPlan::new", &mut || {
+            let _ = EvictionPlan::new(&history, &rc, &pinned, &roles);
+        });
+        let view = shared_messages(&history);
+        time("estimate_history_tokens", &mut || {
+            let _ = estimate_history_tokens(view.iter(), &rc);
+        });
+        let mut eviction_only = || {
+            let mut eviction = EvictionStage::new(&history, &rc, &pinned, &roles);
+            let mut images = ImageRetentionStage::new(&rc);
+            let mut render = render;
+            let _ = OutboundPipeline::new()
+                .stage(&mut eviction)
+                .stage(&mut images)
+                .run(shared_messages(&history), &mut render, &mut cache)
+                .expect("renders");
+        };
+        time("pipeline run", &mut eviction_only);
+        time("build_request", &mut || {
+            let _ = build_request(&history, &rc, &mut cache);
+        });
+    }
 }
 
 #[test]
