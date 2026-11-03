@@ -8,8 +8,12 @@ use pyo3::prelude::*;
 
 pub mod adapters;
 pub mod context;
+pub mod context_manager;
+pub mod contracts_core;
+pub mod contracts_stores;
 pub mod hooks;
 pub mod leaves;
+pub mod policies;
 pub mod prompts;
 pub mod providers;
 pub mod rc;
@@ -20,10 +24,14 @@ pub mod window;
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     leaves::register(m)?;
     rc::register(m)?;
+    contracts_core::register(m)?;
+    contracts_stores::register(m)?;
     prompts::register(m)?;
     snapshot::register(m)?;
     tools::register(m)?;
     context::register(m)?;
+    context_manager::register(m)?;
+    policies::register(m)?;
     window::register(m)?;
     hooks::register(m)?;
     providers::register(m)?;

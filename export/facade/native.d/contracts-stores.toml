@@ -1,0 +1,11 @@
+# Names of the pin that the extension builds, for the contracts-stores area. The facade
+# generator (export/scripts/gen_facade.py) imports each of them from protocore._rs
+# instead of binding a stand-in.
+
+area = "contracts-stores"
+names = [
+    "protocore.contracts.memory.MEMORY_BLOCKED_PLACEHOLDER",
+    "protocore.contracts.skills.SKILL_ENTRY_MIME_TYPE",
+    "protocore.contracts.skills.SKILL_ENTRY_PATH",
+    "protocore.contracts.workspace._WORKSPACE_CONTENT_B64_PREFIX",
+]
