@@ -22,9 +22,8 @@ same run can be resumed, replayed or compacted afterwards against a history
 that never lost anything.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from dataclasses import dataclass
 from protocore.contracts.runtime_constants import LoopConstants
-ResultProjection = _Unbuilt("protocore.runtime.tool_result_split.ResultProjection")
-project_result_content = _Unbuilt("protocore.runtime.tool_result_split.project_result_content")
+from protocore._rs.runtime.tool_result_split import ResultProjection as ResultProjection
+from protocore._rs.runtime.tool_result_split import project_result_content as project_result_content
 __all__ = ["ResultProjection", "project_result_content"]

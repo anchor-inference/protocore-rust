@@ -69,7 +69,6 @@ offers :meth:`OrderedHistoryPersister.flush` as the point at which the store is
 known to hold everything it was given.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Sequence
@@ -85,9 +84,41 @@ __all__ = [
     "history_rewrite",
     "persist_history",
 ]
-logger = _Unbuilt("protocore.runtime.history_persist.logger")
-HistoryDelta = _Unbuilt("protocore.runtime.history_persist.HistoryDelta")
-HistoryPersister = _Unbuilt("protocore.runtime.history_persist.HistoryPersister")
+from protocore._rs.runtime.history_persist import logger as logger
+
+
+@dataclass(frozen=True)
+class HistoryDelta:
+    """What changed in the working history since the store last saw it."""
+
+    history: tuple[Message, ...]
+    """The whole working history as it stands. Authoritative when
+    :attr:`rewritten`; otherwise it is context, and writing it again would be
+    the cost this delta exists to avoid."""
+
+    appended: tuple[Message, ...]
+    """The messages added since the last hand-over. Empty on a rewrite, because
+    a rewrite is not an addition to anything."""
+
+    persisted_through: int
+    """How many messages of :attr:`history` the store was last told about. The
+    store may use it as a positional check on its own tail; ``0`` on a rewrite,
+    where nothing that came before is still true."""
+
+    rewritten: bool
+    """The sequence changed rather than grew — a compaction replaced a span
+    with its summary, a checkpoint rebuilt it, a host evicted rows the engine
+    had been told were durable. The store replaces what it holds with
+    :attr:`history`."""
+
+    session_state_changed: bool = False
+    """Something durable about the session changed that the message sequence
+    does not carry — a checkpoint was taken. A delta may carry this with
+    nothing appended and no rewrite, which is a store being told "the run
+    changed, write down whatever else you keep about it"."""
+
+
+from protocore._rs.runtime.history_persist import HistoryPersister as HistoryPersister
 HistoryWrite = Callable[[HistoryDelta], Awaitable[None]]
 
 
@@ -103,7 +134,7 @@ class HistoryPersistError(RuntimeError):
     """
 
 
-OrderedHistoryPersister = _Unbuilt("protocore.runtime.history_persist.OrderedHistoryPersister")
-_whole = _Unbuilt("protocore.runtime.history_persist._whole")
-persist_history = _Unbuilt("protocore.runtime.history_persist.persist_history")
-history_rewrite = _Unbuilt("protocore.runtime.history_persist.history_rewrite")
+from protocore._rs.runtime.history_persist import OrderedHistoryPersister as OrderedHistoryPersister
+from protocore._rs.runtime.history_persist import _whole as _whole
+from protocore._rs.runtime.history_persist import persist_history as persist_history
+from protocore._rs.runtime.history_persist import history_rewrite as history_rewrite

@@ -65,10 +65,9 @@ Background:
  placement is measurable without any extra plumbing.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from typing import Literal
 from protocore.contracts.llm import CacheBreakpoint
 from protocore.contracts.types import Message, MessageRole
 __all__ = ["MAX_BREAKPOINTS", "apply_system_and_3"]
-MAX_BREAKPOINTS = _Unbuilt("protocore.runtime.prompt_caching.MAX_BREAKPOINTS")
-apply_system_and_3 = _Unbuilt("protocore.runtime.prompt_caching.apply_system_and_3")
+from protocore._rs.runtime.prompt_caching import MAX_BREAKPOINTS as MAX_BREAKPOINTS
+from protocore._rs.runtime.prompt_caching import apply_system_and_3 as apply_system_and_3

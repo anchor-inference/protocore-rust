@@ -84,7 +84,6 @@ the whole value, so the run can still be resumed, replayed or compacted against
 a transcript that lost nothing.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import Iterable, Sequence
 from protocore.contracts.prompts import IPromptTemplateProvider
 from protocore.contracts.runtime_constants import LoopConstants
@@ -95,12 +94,12 @@ from protocore.runtime.result_eviction import (
     is_pinned_result,
     pins_invalidated_by_writes,
 )
-_calls_of_the_latest_round = _Unbuilt("protocore.runtime.stale_result_trim._calls_of_the_latest_round")
-_protected_prefixes = _Unbuilt("protocore.runtime.stale_result_trim._protected_prefixes")
-_carried_lines = _Unbuilt("protocore.runtime.stale_result_trim._carried_lines")
-_shortened = _Unbuilt("protocore.runtime.stale_result_trim._shortened")
-_widest_rest = _Unbuilt("protocore.runtime.stale_result_trim._widest_rest")
-_message_chars = _Unbuilt("protocore.runtime.stale_result_trim._message_chars")
-stale_trim_batch_chars = _Unbuilt("protocore.runtime.stale_result_trim.stale_trim_batch_chars")
-trim_stale_results = _Unbuilt("protocore.runtime.stale_result_trim.trim_stale_results")
+from protocore._rs.runtime.stale_result_trim import _calls_of_the_latest_round as _calls_of_the_latest_round
+from protocore._rs.runtime.stale_result_trim import _protected_prefixes as _protected_prefixes
+from protocore._rs.runtime.stale_result_trim import _carried_lines as _carried_lines
+from protocore._rs.runtime.stale_result_trim import _shortened as _shortened
+from protocore._rs.runtime.stale_result_trim import _widest_rest as _widest_rest
+from protocore._rs.runtime.stale_result_trim import _message_chars as _message_chars
+from protocore._rs.runtime.stale_result_trim import stale_trim_batch_chars as stale_trim_batch_chars
+from protocore._rs.runtime.stale_result_trim import trim_stale_results as trim_stale_results
 __all__ = ["stale_trim_batch_chars", "trim_stale_results"]
