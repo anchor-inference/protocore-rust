@@ -3,3 +3,510 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Translation of protocore/runtime/result_eviction.py @ 5e0f073.
+//!
+//! Evict unmarked results of read-shaped tools from the next LLM request.
+//! Which tools count as read-shaped is a tenant policy
+//! (`LoopConstants.result_eviction_tool_names`), not a core invariant.
+//!
+//! The engine's history is never mutated: only the view a request is built
+//! from is rewritten, and compacted-tool-result placeholders are left as
+//! they are. Every function here reads a history in one pass (or a fixed
+//! number of passes), never once per block.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
+
+use serde_json::{Map, Value};
+
+use crate::constants::PROTOCOL_COMPACTED_TOOL_RESULT_V1;
+use crate::contracts::runtime_constants::LoopConstants;
+use crate::contracts::tool_roles::{
+    ToolArgumentSlot, ToolRole, ToolRoleMap, WORKSPACE_INSPECTION_ROLES, WORKSPACE_MUTATION_ROLES,
+};
+use crate::contracts::types::{ContentBlock, Message, ToolResultBlock, ToolUseBlock};
+use crate::json_utils::loads_lenient;
+use crate::ports::PortError;
+use crate::ports::history::HistorySnapshot;
+use crate::runtime::tool_arguments::{argument_names, string_argument};
+
+/// The roles whose call makes an earlier view of the same path untrue
+/// (`PATH_INVALIDATING_ROLES`): every role that changes a file, not only the
+/// one that rewrites it whole.
+pub const PATH_INVALIDATING_ROLES: [ToolRole; 4] = WORKSPACE_MUTATION_ROLES;
+
+/// The template that replaces an evicted result.
+pub const RESULT_EVICTION_TEMPLATE: &str = "result_eviction";
+
+/// Metadata key an evicted result is marked with.
+pub const EVICTED_METADATA_KEY: &str = "evicted";
+
+/// A template render, as the request pipeline hands it to the view rewrites:
+/// `IPromptTemplateProvider.render(name, context)` bound to the call's
+/// witness by the caller, so the rewrites never hold a port themselves.
+pub type Render<'r> = dyn FnMut(&str, &Map<String, Value>) -> Result<String, PortError> + 'r;
+
+/// Which tools' unmarked results may be dropped from the next request
+/// (`evictable_tool_names`): the configured names, or - when the list is
+/// empty - the host's workspace-inspection tools.
+pub fn evictable_tool_names(rc: &LoopConstants, roles: &ToolRoleMap) -> BTreeSet<String> {
+    let configured: BTreeSet<String> = rc.result_eviction_tool_names.iter().cloned().collect();
+    if !configured.is_empty() {
+        return configured;
+    }
+    roles.names_with(&WORKSPACE_INSPECTION_ROLES)
+}
+
+/// `is_compacted_placeholder(content)`: the marker anywhere in the text (the
+/// wire-format module's test of the same name asks for it at the start).
+pub fn is_compacted_placeholder(content: &str) -> bool {
+    content.contains(PROTOCOL_COMPACTED_TOOL_RESULT_V1)
+}
+
+/// Every call id in `history` mapped to the name of the tool it called, in
+/// one forward pass; the first block for an id wins
+/// (`tool_names_by_call_id`). Borrowed from the history, nothing copied.
+pub fn tool_names_by_call_id<'a, I>(history: I) -> HashMap<&'a str, &'a str>
+where
+    I: IntoIterator<Item = &'a Message>,
+{
+    let mut names: HashMap<&'a str, &'a str> = HashMap::new();
+    for message in history {
+        for block in &message.content_blocks {
+            if let ContentBlock::ToolUse(block) = block {
+                names
+                    .entry(block.tool_call_id.as_str())
+                    .or_insert(block.name.as_str());
+            }
+        }
+    }
+    names
+}
+
+/// The name of the tool whose `ToolUseBlock` carries `tool_call_id`
+/// (`tool_name_for_result`); `None` when the call is no longer there.
+pub fn tool_name_for_result<'a, I>(history: I, tool_call_id: &str) -> Option<&'a str>
+where
+    I: IntoIterator<Item = &'a Message>,
+{
+    history.into_iter().find_map(|message| {
+        message.content_blocks.iter().find_map(|block| match block {
+            ContentBlock::ToolUse(block) if block.tool_call_id == tool_call_id => {
+                Some(block.name.as_str())
+            }
+            _ => None,
+        })
+    })
+}
+
+/// `posixpath.normpath(path)`.
+pub fn posix_normpath(path: &str) -> String {
+    if path.is_empty() {
+        return ".".to_string();
+    }
+    let mut initial_slashes = usize::from(path.starts_with('/'));
+    if initial_slashes == 1 && path.starts_with("//") && !path.starts_with("///") {
+        initial_slashes = 2;
+    }
+    let mut comps: Vec<&str> = Vec::new();
+    for comp in path.split('/') {
+        if comp.is_empty() || comp == "." {
+            continue;
+        }
+        if comp != ".." || (initial_slashes == 0 && comps.is_empty()) || comps.last() == Some(&"..")
+        {
+            comps.push(comp);
+        } else if !comps.is_empty() {
+            comps.pop();
+        }
+    }
+    let joined = comps.join("/");
+    let out = format!("{}{}", "/".repeat(initial_slashes), joined);
+    if out.is_empty() { ".".to_string() } else { out }
+}
+
+/// One spelling for a path, so two names for one file compare equal
+/// (`_normalised_path`): pure text, no filesystem.
+fn normalised_path(path: Option<&str>) -> Option<String> {
+    match path {
+        None | Some("") => None,
+        Some(path) => Some(posix_normpath(path)),
+    }
+}
+
+/// The path argument of a call, read the way the runtime reads arguments
+/// (`_call_path`). The substring test first: most calls carry no path.
+fn call_path(block: &ToolUseBlock, roles: &ToolRoleMap, spellings: &[String]) -> Option<String> {
+    if !spellings
+        .iter()
+        .any(|name| block.arguments_json.contains(name.as_str()))
+    {
+        return None;
+    }
+    let arguments = loads_lenient(&block.arguments_json).ok()?;
+    normalised_path(string_argument(&arguments, ToolArgumentSlot::Path, roles))
+}
+
+/// Call ids whose pinned result the run has since made untrue
+/// (`pins_invalidated_by_writes`): a result carrying a path is invalidated by
+/// any later successful write - counted from where the write's own result
+/// lands - or still unanswered write, whose tool holds a path-changing role
+/// and whose path argument names the same file.
+pub fn pins_invalidated_by_writes(
+    history: &HistorySnapshot,
+    roles: &ToolRoleMap,
+) -> HashSet<String> {
+    let mut invalidated: HashSet<String> = HashSet::new();
+    if !roles.is_declared() {
+        return invalidated;
+    }
+    let writing_names = roles.names_with(&PATH_INVALIDATING_ROLES);
+    if writing_names.is_empty() {
+        return invalidated;
+    }
+    let spellings = argument_names(ToolArgumentSlot::Path, roles);
+    // Whether each answered call failed; the last answer for an id wins, as
+    // a dict comprehension keeps it.
+    let mut answered: HashMap<&str, bool> = HashMap::new();
+    for message in history.iter() {
+        for block in &message.content_blocks {
+            if let ContentBlock::ToolResult(block) = block {
+                answered.insert(block.tool_call_id.as_str(), block.is_error);
+            }
+        }
+    }
+    let mut results_by_path: HashMap<String, Vec<&str>> = HashMap::new();
+    let mut call_paths: HashMap<&str, String> = HashMap::new();
+    let mut writing_calls: HashSet<&str> = HashSet::new();
+    for message in history.iter() {
+        for block in &message.content_blocks {
+            match block {
+                ContentBlock::ToolUse(block) => {
+                    let Some(path) = call_path(block, roles, &spellings) else {
+                        continue;
+                    };
+                    let id = block.tool_call_id.as_str();
+                    if !writing_names.contains(&block.name) {
+                        call_paths.insert(id, path);
+                        continue;
+                    }
+                    if answered.contains_key(id) {
+                        writing_calls.insert(id);
+                    } else if let Some(ids) = results_by_path.get(&path) {
+                        invalidated.extend(ids.iter().map(|id| (*id).to_string()));
+                    }
+                    call_paths.insert(id, path);
+                }
+                ContentBlock::ToolResult(block) => {
+                    let id = block.tool_call_id.as_str();
+                    let own = normalised_path(block.path.as_deref());
+                    let called = call_paths.get(id).cloned();
+                    // A set of the two spellings: the same path once.
+                    let mut known: Vec<String> = Vec::with_capacity(2);
+                    for path in [own, called].into_iter().flatten() {
+                        if !known.contains(&path) {
+                            known.push(path);
+                        }
+                    }
+                    if writing_calls.contains(id) && !block.is_error {
+                        for path in &known {
+                            if let Some(ids) = results_by_path.get(path) {
+                                invalidated.extend(ids.iter().map(|id| (*id).to_string()));
+                            }
+                        }
+                    }
+                    for path in known {
+                        results_by_path.entry(path).or_default().push(id);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    invalidated
+}
+
+/// Whether this result must survive the next request build
+/// (`is_pinned_result`). An invalidated pin loses to nothing else.
+pub fn is_pinned_result(
+    block: &ToolResultBlock,
+    pinned_ids: &HashSet<String>,
+    keep_marked: bool,
+    invalidated_ids: &HashSet<String>,
+) -> bool {
+    if !keep_marked {
+        return false;
+    }
+    if invalidated_ids.contains(&block.tool_call_id) {
+        return false;
+    }
+    if pinned_ids.contains(&block.tool_call_id) {
+        return true;
+    }
+    if block.metadata.get("retention") == Some(&Value::String("pinned".to_string())) {
+        return true;
+    }
+    match block.metadata.get("keep") {
+        Some(Value::Bool(true)) => true,
+        Some(Value::String(text)) => text == "true",
+        _ => false,
+    }
+}
+
+/// What one request build decides about eviction, computed once over the
+/// history and then applied message by message ([`EvictionPlan::apply`]).
+pub struct EvictionPlan<'h> {
+    evictable: BTreeSet<String>,
+    pinned: HashSet<String>,
+    keep_marked: bool,
+    tool_names: HashMap<&'h str, &'h str>,
+    invalidated: HashSet<String>,
+}
+
+impl<'h> EvictionPlan<'h> {
+    /// The plan for `history`; `None` when eviction is off or no tool
+    /// qualifies (the view is then the history as it is).
+    pub fn new(
+        history: &'h HistorySnapshot,
+        rc: &LoopConstants,
+        pinned_ids: &HashSet<String>,
+        roles: &ToolRoleMap,
+    ) -> Option<Self> {
+        if !rc.result_eviction_enabled {
+            return None;
+        }
+        let evictable = evictable_tool_names(rc, roles);
+        if evictable.is_empty() {
+            return None;
+        }
+        Some(Self {
+            evictable,
+            pinned: pinned_ids.clone(),
+            keep_marked: rc.result_eviction_keep_marked,
+            tool_names: tool_names_by_call_id(history.iter()),
+            invalidated: pins_invalidated_by_writes(history, roles),
+        })
+    }
+
+    /// The message with its evictable results replaced, or `None` when it
+    /// keeps every block; the evicted call ids are appended to `evicted`.
+    pub fn apply(
+        &self,
+        message: &Message,
+        render: &mut Render<'_>,
+        evicted: &mut Vec<String>,
+    ) -> Result<Option<Message>, PortError> {
+        let mut new_blocks: Option<Vec<ContentBlock>> = None;
+        for (index, block) in message.content_blocks.iter().enumerate() {
+            let replacement = match block {
+                ContentBlock::ToolResult(result) => self.evict(result, render)?,
+                _ => None,
+            };
+            match replacement {
+                Some(result) => {
+                    evicted.push(result.tool_call_id.clone());
+                    let blocks =
+                        new_blocks.get_or_insert_with(|| message.content_blocks[..index].to_vec());
+                    blocks.push(ContentBlock::ToolResult(result));
+                }
+                None => {
+                    if let Some(blocks) = new_blocks.as_mut() {
+                        blocks.push(block.clone());
+                    }
+                }
+            }
+        }
+        Ok(new_blocks.map(|content_blocks| Message {
+            content_blocks,
+            ..message.clone_without_blocks()
+        }))
+    }
+
+    fn evict(
+        &self,
+        block: &ToolResultBlock,
+        render: &mut Render<'_>,
+    ) -> Result<Option<ToolResultBlock>, PortError> {
+        if is_compacted_placeholder(&block.content) {
+            return Ok(None);
+        }
+        let Some(name) = self.tool_names.get(block.tool_call_id.as_str()) else {
+            return Ok(None);
+        };
+        if !self.evictable.contains(*name) {
+            return Ok(None);
+        }
+        if is_pinned_result(block, &self.pinned, self.keep_marked, &self.invalidated) {
+            return Ok(None);
+        }
+        let mut context = Map::new();
+        context.insert(
+            "tool_call_id".to_string(),
+            Value::String(block.tool_call_id.clone()),
+        );
+        let placeholder = render(RESULT_EVICTION_TEMPLATE, &context)?;
+        let mut metadata = block.metadata.clone();
+        metadata.insert(EVICTED_METADATA_KEY.to_string(), Value::Bool(true));
+        Ok(Some(ToolResultBlock {
+            content: placeholder,
+            metadata,
+            ..block.clone_without_content()
+        }))
+    }
+}
+
+/// A shallow copy of a message without its blocks, for `model_copy(update=
+/// {"content_blocks": ...})`.
+pub(crate) trait CloneWithout {
+    fn clone_without_blocks(&self) -> Message;
+}
+
+impl CloneWithout for Message {
+    fn clone_without_blocks(&self) -> Message {
+        Message {
+            role: self.role,
+            content_blocks: Vec::new(),
+            reasoning_content: self.reasoning_content.clone(),
+            reasoning_items: self.reasoning_items.clone(),
+            created_at: self.created_at,
+            metadata: self.metadata.clone(),
+        }
+    }
+}
+
+/// A copy of a result without its text, for `model_copy(update=
+/// {"content": ...})`.
+pub(crate) trait CloneWithoutContent {
+    fn clone_without_content(&self) -> ToolResultBlock;
+}
+
+impl CloneWithoutContent for ToolResultBlock {
+    fn clone_without_content(&self) -> ToolResultBlock {
+        ToolResultBlock {
+            tool_call_id: self.tool_call_id.clone(),
+            content: String::new(),
+            is_error: self.is_error,
+            metadata: self.metadata.clone(),
+            canonical_ref: self.canonical_ref.clone(),
+            canonical_content: self.canonical_content.clone(),
+            path: self.path.clone(),
+            images: self.images.clone(),
+        }
+    }
+}
+
+/// A view message: the history's own shared message, or a rewritten copy.
+pub type ViewMessage = Arc<Message>;
+
+/// `evict_history_for_llm`: the view with unmarked read-shaped results
+/// replaced, and the evicted call ids. Unchanged messages are the history's
+/// own (shared, not copied).
+pub fn evict_history_for_llm(
+    history: &HistorySnapshot,
+    rc: &LoopConstants,
+    render: &mut Render<'_>,
+    pinned_ids: &HashSet<String>,
+    roles: &ToolRoleMap,
+) -> Result<(Vec<ViewMessage>, Vec<String>), PortError> {
+    let shared = || (0..history.len()).filter_map(|i| history.get_shared(i).cloned());
+    let Some(plan) = EvictionPlan::new(history, rc, pinned_ids, roles) else {
+        return Ok((shared().collect(), Vec::new()));
+    };
+    let mut evicted = Vec::new();
+    let mut view = Vec::with_capacity(history.len());
+    for message in shared() {
+        match plan.apply(&message, render, &mut evicted)? {
+            Some(rewritten) => view.push(Arc::new(rewritten)),
+            None => view.push(message),
+        }
+    }
+    Ok((view, evicted))
+}
+
+/// Cap tool output lines (`apply_line_cap`); `max_lines <= 0` is a no-op.
+pub fn apply_line_cap(content: &str, max_lines: i64) -> String {
+    let Ok(cap) = usize::try_from(max_lines) else {
+        return content.to_string();
+    };
+    if cap == 0 {
+        return content.to_string();
+    }
+    let lines = py_splitlines(content);
+    if lines.len() <= cap {
+        return content.to_string();
+    }
+    let mut kept: Vec<String> = lines[..cap]
+        .iter()
+        .map(|line| (*line).to_string())
+        .collect();
+    kept.push(format!("...[{} lines truncated]", lines.len() - cap));
+    kept.join("\n")
+}
+
+/// `str.splitlines()` (without the ends): the boundaries Python's `str`
+/// knows, `\r\n` as one.
+pub fn py_splitlines(text: &str) -> Vec<&str> {
+    let mut lines = Vec::new();
+    let mut start = 0;
+    let mut chars = text.char_indices().peekable();
+    while let Some((index, c)) = chars.next() {
+        let boundary = matches!(
+            c,
+            '\n' | '\r'
+                | '\u{0b}'
+                | '\u{0c}'
+                | '\u{1c}'
+                | '\u{1d}'
+                | '\u{1e}'
+                | '\u{85}'
+                | '\u{2028}'
+                | '\u{2029}'
+        );
+        if !boundary {
+            continue;
+        }
+        lines.push(&text[start..index]);
+        let mut next = index + c.len_utf8();
+        if c == '\r'
+            && let Some((_, '\n')) = chars.peek()
+        {
+            chars.next();
+            next += 1;
+        }
+        start = next;
+    }
+    if start < text.len() {
+        lines.push(&text[start..]);
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normpath_matches_posixpath() {
+        for (path, expected) in [
+            ("", "."),
+            ("./a/b/", "a/b"),
+            ("a//b/./c/..", "a/b"),
+            ("/../a", "/a"),
+            ("//x/../y", "//y"),
+            ("///x", "/x"),
+            ("../../a", "../../a"),
+            ("a/../..", ".."),
+            ("/", "/"),
+            (".", "."),
+        ] {
+            assert_eq!(posix_normpath(path), expected, "{path:?}");
+        }
+    }
+
+    #[test]
+    fn line_cap() {
+        assert_eq!(apply_line_cap("a\nb\nc", 2), "a\nb\n...[1 lines truncated]");
+        assert_eq!(apply_line_cap("a\nb", 0), "a\nb");
+        assert_eq!(apply_line_cap("a\r\nb\n", 2), "a\r\nb\n");
+        assert_eq!(py_splitlines("a\r\nb\x0bc\n"), ["a", "b", "c"]);
+    }
+}

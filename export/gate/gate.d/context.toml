@@ -1,0 +1,9 @@
+# Checks the gate runs for the context area (export/scripts/_gate_checks.py).
+
+area = "context"
+
+# The golden answers of the context area's history functions are the pin's
+# own: asked again of the pinned checkout, they must come out the same.
+[[check]]
+name = "golden_context_core"
+run = ["python3", "export/gate/golden_cases/context_core.py", "--check"]
