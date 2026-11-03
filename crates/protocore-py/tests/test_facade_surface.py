@@ -30,6 +30,10 @@ import check_surface  # noqa: E402
 KNOWN_DATACLASS_GAPS = {
     "protocore.contracts.tool_roles.ToolRoleMap": "the types area binds it natively; the dataclass emulation "
                                                   "(__dataclass_fields__, __dataclass_params__) is not built yet",
+    "protocore.runtime.chain_parser.CommandSegment": "the leaves area binds it natively as a frozen class; the "
+                                                     "dataclass emulation of the types area is not built yet",
+    "protocore.runtime.context.budgets.TokenBudgets": "the rc area binds it natively as a frozen class; the "
+                                                      "dataclass emulation of the types area is not built yet",
 }
 
 
