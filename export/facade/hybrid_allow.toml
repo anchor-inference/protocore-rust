@@ -1,0 +1,8 @@
+# Functions of the pin a hybrid facade module may keep as Python, because
+# they are a specification rather than logic (check_surface.py --kinds).
+# The generator copies no function today, so the list is empty; an entry
+# names the function and why:
+#
+#   [[function]]
+#   name = "protocore.<module>.<function>"
+#   reason = "..."

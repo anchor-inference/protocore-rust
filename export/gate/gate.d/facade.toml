@@ -1,4 +1,7 @@
 # Checks the gate runs for the facade area (export/scripts/_gate_checks.py).
+# What needs the installed wheel - the facade it carries against the pin, its
+# kinds, names, dataclasses and types - runs in the wheel venv as the
+# binding tests crates/protocore-py/tests/test_facade_*.py.
 
 area = "facade"
 
@@ -12,4 +15,12 @@ run = ["python3", "export/scripts/gen_source_map.py", "--check"]
 
 [[check]]
 name = "surface"
-deferred = "check_surface.py compares the a3 extension's surface; to be rewritten for the pin"
+run = ["python3", "export/scripts/check_surface.py", "--kinds", "--tree"]
+
+[[check]]
+name = "native_classes"
+run = ["python3", "export/scripts/check_surface.py", "--classes"]
+
+[[check]]
+name = "layout"
+run = ["python3", "export/scripts/check_layout.py"]
