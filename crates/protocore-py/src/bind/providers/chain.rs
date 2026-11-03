@@ -13,11 +13,11 @@
 
 use protocore::exec::lock::{Level, LevelLock};
 use protocore::providers::chain::{self as core, ChainError, ChainState, RungSpec, Walk};
-use pyo3::exceptions::{PyException, PyStopIteration, PyValueError};
+use pyo3::exceptions::{PyException, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyTuple};
 
-use super::support::{Field, declare_dataclass, frozen_error};
+use super::support::{Delegated, Field, declare_dataclass, delegate, frozen_error};
 use crate::bind::adapters::asyncdef::{AsyncMethod, Kind};
 use crate::bind::leaves::coro::{Body, Input, NativeCoroutine, Step};
 use crate::surface::namespace;
@@ -341,28 +341,6 @@ struct Advance {
     walk: Option<Walk>,
     phase: Phase,
     locked: bool,
-}
-
-/// What one send to a delegated `__await__` iterator gave.
-enum Delegated {
-    Yield(Py<PyAny>),
-    Return(Py<PyAny>),
-}
-
-fn delegate(py: Python<'_>, iterator: &Py<PyAny>, input: Input<'_>) -> PyResult<Delegated> {
-    let iterator = iterator.bind(py);
-    let outcome = match input {
-        Input::Send(value) => iterator.call_method1("send", (value,)),
-        Input::Throw(error) => iterator.call_method1("throw", (error.into_value(py),)),
-    };
-    match outcome {
-        Ok(value) => Ok(Delegated::Yield(value.unbind())),
-        Err(error) if error.is_instance_of::<PyStopIteration>(py) => {
-            let value = error.value(py).getattr("value")?;
-            Ok(Delegated::Return(value.unbind()))
-        }
-        Err(error) => Err(error),
-    }
 }
 
 impl Advance {

@@ -6,7 +6,10 @@
 //! native class carries so `dataclasses.fields`, `replace` and `is_dataclass` read
 //! it as the pin's dataclass.
 
+use pyo3::exceptions::PyStopIteration;
 use pyo3::prelude::*;
+
+use crate::bind::leaves::coro::Input;
 use pyo3::types::{PyDict, PyList, PyTuple, PyType};
 
 /// One field of a dataclass: its name, its annotation as the pin writes it
@@ -84,5 +87,32 @@ pub(crate) fn frozen_error(py: Python<'_>, name: &str) -> PyErr {
     {
         Ok(error) => PyErr::from_value(error),
         Err(error) => error,
+    }
+}
+
+/// What one send to a delegated `__await__` iterator gave (a native body
+/// awaiting a host awaitable hands each of its yields on to the task).
+pub(crate) enum Delegated {
+    Yield(Py<PyAny>),
+    Return(Py<PyAny>),
+}
+
+pub(crate) fn delegate(
+    py: Python<'_>,
+    iterator: &Py<PyAny>,
+    input: Input<'_>,
+) -> PyResult<Delegated> {
+    let iterator = iterator.bind(py);
+    let outcome = match input {
+        Input::Send(value) => iterator.call_method1("send", (value,)),
+        Input::Throw(error) => iterator.call_method1("throw", (error.into_value(py),)),
+    };
+    match outcome {
+        Ok(value) => Ok(Delegated::Yield(value.unbind())),
+        Err(error) if error.is_instance_of::<PyStopIteration>(py) => {
+            let value = error.value(py).getattr("value")?;
+            Ok(Delegated::Return(value.unbind()))
+        }
+        Err(error) => Err(error),
     }
 }

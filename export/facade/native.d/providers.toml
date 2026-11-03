@@ -5,6 +5,24 @@
 
 area = "providers"
 names = [
+    "protocore.providers.context_window._SMALLEST_WINDOW",
+    "protocore.providers.context_window._LARGEST_WINDOW",
+    "protocore.providers.context_window._STATED_WINDOW",
+    "protocore.providers.context_window.ENTRY_FIELDS",
+    "protocore.providers.context_window.plausible_window",
+    "protocore.providers.context_window.stated_window",
+    "protocore.providers.context_window.window_from_entry",
+    "protocore.providers.context_window.listing_rows",
+    "protocore.providers.context_window.entry_id",
+    "protocore.providers.context_window.find_entry",
+    "protocore.providers.context_window.normalized_model",
+    "protocore.providers.context_window.windows_from_catalogue",
+    "protocore.providers.context_window.decide",
+    "protocore.providers.context_window.WindowTable",
+    "protocore.providers.context_window.WindowCatalogue",
+    "protocore.providers.context_window.ContextWindowResolver",
+    "protocore.providers.context_window._logger",
+    "protocore.providers.context_window._Cached",
     "protocore.providers.chain.ChainRung",
     "protocore.providers.chain.ListProviderChain",
     "protocore.providers.chain._logger",
@@ -32,6 +50,8 @@ names = [
     "protocore.tests_support.adapters.InMemoryLLMProvider",
 ]
 dataclass_python = [
+    "protocore.providers.context_window.FoundWindow",
+    "protocore.providers.context_window.ResolvedWindow",
     "protocore.providers.spend.SpendEstimate",
     "protocore.providers.spend.SpendSettlement",
     "protocore.providers.text_tool_calls.ParsedText",

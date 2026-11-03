@@ -35,7 +35,6 @@ This module is pure Python and makes no request of its own; only the probe a
 host passes in does.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import asyncio
 import fnmatch
 import json
@@ -50,9 +49,9 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 from protocore.logging_utils import get_logger
-_logger = _Unbuilt("protocore.providers.context_window._logger")
-_SMALLEST_WINDOW = _Unbuilt("protocore.providers.context_window._SMALLEST_WINDOW")
-_LARGEST_WINDOW = _Unbuilt("protocore.providers.context_window._LARGEST_WINDOW")
+from protocore._rs.providers.context_window import _logger as _logger
+from protocore._rs.providers.context_window import _SMALLEST_WINDOW as _SMALLEST_WINDOW
+from protocore._rs.providers.context_window import _LARGEST_WINDOW as _LARGEST_WINDOW
 
 
 class WindowSource(StrEnum):
@@ -64,21 +63,36 @@ class WindowSource(StrEnum):
     refusal = "refusal"
 
 
-FoundWindow = _Unbuilt("protocore.providers.context_window.FoundWindow")
-ResolvedWindow = _Unbuilt("protocore.providers.context_window.ResolvedWindow")
-plausible_window = _Unbuilt("protocore.providers.context_window.plausible_window")
-_STATED_WINDOW = _Unbuilt("protocore.providers.context_window._STATED_WINDOW")
-stated_window = _Unbuilt("protocore.providers.context_window.stated_window")
-ENTRY_FIELDS = _Unbuilt("protocore.providers.context_window.ENTRY_FIELDS")
-window_from_entry = _Unbuilt("protocore.providers.context_window.window_from_entry")
-listing_rows = _Unbuilt("protocore.providers.context_window.listing_rows")
-entry_id = _Unbuilt("protocore.providers.context_window.entry_id")
-find_entry = _Unbuilt("protocore.providers.context_window.find_entry")
-normalized_model = _Unbuilt("protocore.providers.context_window.normalized_model")
-WindowTable = _Unbuilt("protocore.providers.context_window.WindowTable")
-windows_from_catalogue = _Unbuilt("protocore.providers.context_window.windows_from_catalogue")
-WindowCatalogue = _Unbuilt("protocore.providers.context_window.WindowCatalogue")
-decide = _Unbuilt("protocore.providers.context_window.decide")
+@dataclass(frozen=True, slots=True)
+class FoundWindow:
+    """A window one source reported, with a few words on where exactly it came from."""
+
+    tokens: int
+    detail: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedWindow:
+    """The window a model has, and which source decided it."""
+
+    tokens: int
+    source: WindowSource
+    detail: str = ""
+
+
+from protocore._rs.providers.context_window import plausible_window as plausible_window
+from protocore._rs.providers.context_window import _STATED_WINDOW as _STATED_WINDOW
+from protocore._rs.providers.context_window import stated_window as stated_window
+from protocore._rs.providers.context_window import ENTRY_FIELDS as ENTRY_FIELDS
+from protocore._rs.providers.context_window import window_from_entry as window_from_entry
+from protocore._rs.providers.context_window import listing_rows as listing_rows
+from protocore._rs.providers.context_window import entry_id as entry_id
+from protocore._rs.providers.context_window import find_entry as find_entry
+from protocore._rs.providers.context_window import normalized_model as normalized_model
+from protocore._rs.providers.context_window import WindowTable as WindowTable
+from protocore._rs.providers.context_window import windows_from_catalogue as windows_from_catalogue
+from protocore._rs.providers.context_window import WindowCatalogue as WindowCatalogue
+from protocore._rs.providers.context_window import decide as decide
 WindowProbe = Callable[[str], Awaitable[FoundWindow | None]]
 
 
@@ -96,8 +110,8 @@ class RefusalLike(Protocol):
     def body(self) -> str: ...
 
 
-_Cached = _Unbuilt("protocore.providers.context_window._Cached")
-ContextWindowResolver = _Unbuilt("protocore.providers.context_window.ContextWindowResolver")
+from protocore._rs.providers.context_window import _Cached as _Cached
+from protocore._rs.providers.context_window import ContextWindowResolver as ContextWindowResolver
 __all__ = [
     "ENTRY_FIELDS",
     "ContextWindowResolver",
