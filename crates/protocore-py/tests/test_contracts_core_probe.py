@@ -87,7 +87,11 @@ def plain(value: Any) -> Any:
 def unqualified(text: str) -> str:
     """A native class names itself ``module.Class`` where a Python class says ``Class`` in an
     ``AttributeError`` / ``TypeError`` of the interpreter's own; both are compared by the short name."""
-    return re.sub(r"'protocore(?:\.\w+)+\.(\w+)'", r"'\1'", text)
+    text = re.sub(r"'protocore(?:\.\w+)+\.(\w+)'", r"'\1'", text)
+    # PyO3 words an argument error of a function a little differently from CPython: it does not say
+    # "keyword-only" and pluralises "1 positional arguments". The count, names and class are compared.
+    text = text.replace("required keyword-only argument", "required keyword argument")
+    return re.sub(r"takes (\d+) positional arguments? but", r"takes \1 positional argument(s) but", text)
 
 
 def refusal(fn) -> Any:
@@ -432,6 +436,20 @@ MODELS.update({
 })
 
 
+MV = {"sha256": "a" * 64, "byte_length": 3, "inline": "[1]"}
+MANIFEST = {"attempt_id": "r/abc", "model": "m", "system_prompt": MV, "messages": {**MV, "inline": None, "blob_ref": "b1"}, "tools": MV, "extra": MV,
+            "max_tokens": 10, "temperature": None, "tool_count": 0, "message_count": 1, "constants_sha256": "c", "request_sha256": "q",
+            "identity": {"run_id": "r", "tenant_id": None}}
+MODELS.update({
+    "manifest_value": ("protocore.contracts.observability", "ManifestValue", [
+        MV, {"sha256": "s", "byte_length": 0}, {**MV, "blob_ref": "x", "inline": None},
+    ], [{}, {"sha256": "s"}, {**MV, "byte_length": "x"}, {**MV, "zz": 1}, 5]),
+    "request_manifest": ("protocore.contracts.observability", "RequestManifest", [
+        MANIFEST, {**MANIFEST, "temperature": 0.5, "provider_chain_position": 2, "provider_chain_model": "pm", "manifest_schema_version": 1, "identity": {}},
+    ], [{}, {**MANIFEST, "system_prompt": {}}, {**MANIFEST, "max_tokens": "x"}, {**MANIFEST, "identity": []}, {**MANIFEST, "zz": 1}, 5]),
+})
+
+
 def exc_chain() -> dict[str, Any]:
     """Exceptions for the verdict helpers, built the same on both sides."""
     import errno
@@ -715,6 +733,119 @@ def _raise_of(fn):
     return "no"
 
 
+def observability_matrix(out: dict[str, Any]) -> None:
+    import dataclasses
+    import hashlib
+
+    from protocore.contracts import observability as ob
+    from protocore.contracts.llm import LLMObservabilityContext, LLMRequest
+    from protocore.contracts.types import Message, MessageRole, TextBlock, ToolDefinition
+
+    out["ob.consts"] = call(lambda: (ob.MANIFEST_VALUE_SLOTS, ob.REQUEST_MANIFEST_SCHEMA_KEY, ob.REQUEST_MANIFEST_SCHEMA_VERSION,
+                                     type(ob._MODEL_VISIBLE_MESSAGE_FIELDS).__name__, sorted(ob._MODEL_VISIBLE_MESSAGE_FIELDS)))
+
+    @dataclasses.dataclass
+    class Point:
+        x: int
+
+    class Model(pydantic.BaseModel):
+        a: int = 1
+
+    class Weird:
+        pass
+
+    values = {"dict": {"b": 1, "a": [1, 2, {"z": None}]}, "unicode": {"k": "\u00e9\u4e2d"}, "float": [1.5, 1e20, -0.0], "nan": [float("nan")],
+              "inf": float("inf"), "set": {3, 1, 2}, "frozenset": frozenset({"b", "a"}), "tuple": (1, (2, 3)), "dataclass": Point(3),
+              "model": Model(), "model_in_list": [Model(a=2)], "weird": Weird(), "bytes": b"abc", "str": "plain", "none": None, "bool": True,
+              "int_keys": {1: "a", 2: "b"}, "mixed_keys": {"a": 1, 2: 2}, "nested_set": {"s": {2, 1}}, "datetime": __import__("datetime").date(2026, 1, 2),
+              "range": range(3), "empty": {}, "deep": [[[[[]]]]], "text_with_quote": 'a"b\n\\'}
+    for name, value in values.items():
+        out[f"ob.canonical_bytes.{name}"] = call(lambda v=value: ob.canonical_bytes(v))
+        out[f"ob.digest_of.{name}"] = call(lambda v=value: ob.digest_of(v))
+        out[f"ob.json_default.{name}"] = call(lambda v=value: ob._json_default(v))
+    out["ob.canonical_bytes.type"] = call(lambda: type(ob.canonical_bytes({})).__name__)
+    out["ob.digest.type"] = call(lambda: (type(ob.digest_of(1)).__name__, len(ob.digest_of(1)), ob.digest_of({}) == hashlib.sha256(b"{}").hexdigest()))
+    out["ob.constants_digest"] = call(lambda: (ob.constants_digest(Model()), ob.constants_digest(Model(a=2))))
+    out["ob.constants_digest.bad"] = call(lambda: ob.constants_digest({"a": 1}))
+
+    sys_msg = Message(role=MessageRole.system, content_blocks=[TextBlock(text="rules")], metadata={"m": 1})
+    user = Message(role=MessageRole.user, content_blocks=[TextBlock(text="hi")])
+    asst = Message(role=MessageRole.assistant, content_blocks=[TextBlock(text="ok")], reasoning_content="why")
+    out["ob.model_visible"] = call(lambda: [ob.model_visible(m) for m in (sys_msg, user, asst)])
+    out["ob.model_visible.bad"] = call(lambda: ob.model_visible("x"))
+    out["ob.system_payload"] = call(lambda: [ob._system_prompt_payload(c) for c in ([], [sys_msg], [sys_msg, sys_msg, user, sys_msg], [user, sys_msg], (sys_msg,))])
+    out["ob.system_payload.bad"] = call(lambda: ob._system_prompt_payload(5))
+
+    def tool(n):
+        return ToolDefinition(name=n, description="d", parameters={})
+
+    def request(**kw):
+        base = dict(model="m", messages=[sys_msg, user], tools=[tool("T")], max_tokens=50, extra={"k": [1, 2]})
+        base.update(kw)
+        return LLMRequest(**base)
+
+    reqs = {
+        "basic": request(), "temperature": request(temperature=0.25), "no_tools": request(tools=[]), "no_messages": request(messages=[]),
+        "extra_empty": request(extra={}), "observability": request(observability=LLMObservabilityContext(tenant_id="t", run_id="r")),
+        "obs_partial": request(observability=LLMObservabilityContext(run_id="r", cache_key="ck")), "obs_empty": request(observability=LLMObservabilityContext()),
+        "long": request(messages=[sys_msg, user, asst] * 30, tools=[tool(f"T{i}") for i in range(20)]),
+        "unicode": request(messages=[Message(role=MessageRole.user, content_blocks=[TextBlock(text="\u00e9\u4e2d\U0001f600")])]),
+    }
+    for name, req in reqs.items():
+        out[f"ob.request_digest.{name}"] = call(lambda r=req: ob.request_digest(r))
+        for limit in (0, 10, 100, 100000):
+            out[f"ob.build.{name}.{limit}"] = call(lambda r=req, lim=limit: (lambda m, b: [m.model_dump(mode="json"), m.manifest_id, {k: v.decode() for k, v in b.items()},
+                                                                                     type(b).__name__, [type(v).__name__ for v in b.values()]])(
+                *ob.build_request_manifest(request=r, attempt_scope="run/turn", constants_sha256="cs", inline_value_max_bytes=lim)))
+    out["ob.build.chain"] = call(lambda: ob.build_request_manifest(request=reqs["basic"], attempt_scope="s", constants_sha256="c", inline_value_max_bytes=5,
+                                                                   provider_chain_position=2, provider_chain_model="pm")[0].model_dump(mode="json"))
+    out["ob.build.negative"] = call(lambda: ob.build_request_manifest(request=reqs["basic"], attempt_scope="s", constants_sha256="c", inline_value_max_bytes=-1))
+    out["ob.build.positional"] = call(lambda: ob.build_request_manifest(reqs["basic"], "s", "c", 1))
+    out["ob.build.missing"] = call(lambda: ob.build_request_manifest(request=reqs["basic"]))
+    out["ob.build.type_of_manifest"] = call(lambda: type(ob.build_request_manifest(request=reqs["basic"], attempt_scope="s", constants_sha256="c",
+                                                                                   inline_value_max_bytes=5)[0]).__name__)
+    out["ob.build.identity_obj"] = call(lambda: type(ob.build_request_manifest(request=reqs["observability"], attempt_scope="s", constants_sha256="c",
+                                                                               inline_value_max_bytes=5)[0].identity).__name__)
+    out["ob.manifest_value"] = call(lambda: [ob._manifest_value(p, inline_max_bytes=lim) for p in ({"a": 1}, [], "x" * 20) for lim in (0, 5, 100)])
+    out["ob.manifest_value.bad"] = call(lambda: ob._manifest_value(Weird(), inline_max_bytes=5))
+    out["ob.manifest_value.positional"] = call(lambda: ob._manifest_value({}, 5))
+
+    man, _ = ob.build_request_manifest(request=reqs["observability"], attempt_scope="s", constants_sha256="c", inline_value_max_bytes=3)
+    out["ob.manifest_id"] = call(lambda: (man.manifest_id, hashlib.sha256(man.identity_bytes()).hexdigest() == man.manifest_id, type(man.identity_bytes()).__name__))
+    out["ob.manifest_id.assign"] = call(lambda: setattr(man, "manifest_id", "x"))
+    out["ob.is_inline"] = call(lambda: (man.system_prompt.is_inline, man.messages.is_inline, ob.ManifestValue(sha256="s", byte_length=0, inline="").is_inline))
+    refs = man.with_blob_refs({"messages": "blob://m", "tools": "blob://t"})
+    out["ob.with_blob_refs"] = call(lambda: (refs.messages.blob_ref, refs.tools.blob_ref, refs.system_prompt.blob_ref, refs.manifest_id == man.manifest_id,
+                                             refs == man, man.messages.blob_ref, type(refs).__name__, type(refs.messages).__name__))
+    out["ob.with_blob_refs.unknown"] = call(lambda: man.with_blob_refs({"nope": "x", "also": "y", "messages": "z"}))
+    out["ob.with_blob_refs.empty"] = call(lambda: man.with_blob_refs({}) == man)
+    out["ob.with_blob_refs.pairs"] = call(lambda: man.with_blob_refs([("messages", "x")]))
+    out["ob.with_blob_refs.nonstr"] = call(lambda: man.with_blob_refs({1: "x"}))
+    out["ob.with_blob_refs.fields_set"] = call(lambda: sorted(man.with_blob_refs({"messages": "z"}).model_fields_set))
+
+    for n, ref in enumerate([{"manifest_schema_version": 1}, {"manifest_schema_version": 0}, {"manifest_schema_version": 2}, {"manifest_schema_version": True},
+                             {"manifest_schema_version": "1"}, {"manifest_schema_version": 1.0}, {"manifest_schema_version": None}, {}, [], "x", None,
+                             {"manifest_schema_version": -3}, {"manifest_schema_version": 10**30}, man.model_dump(), types_mapping()]):
+        out[f"ob.schema.{n}"] = call(lambda r=ref: ob.read_manifest_schema_version(r))
+    out["ob.schema.error_class"] = call(lambda: (issubclass(ob.ManifestSchemaError, ValueError), _schema_error_type()))
+
+
+def types_mapping():
+    import types
+
+    return types.MappingProxyType({"manifest_schema_version": 1})
+
+
+def _schema_error_type():
+    from protocore.contracts import observability as ob
+
+    try:
+        ob.read_manifest_schema_version({})
+    except Exception as error:  # noqa: BLE001
+        return type(error).__name__, type(error).__module__ if False else None
+    return None
+
+
 def run_state_matrix(out: dict[str, Any]) -> None:
     """``RunScopedState`` and its record dataclasses: a mutable dataclass shared by reference."""
     import asyncio
@@ -891,6 +1022,7 @@ def main() -> None:
     calls_matrix(out)
     recovery_matrix(out)
     middleware_matrix(out)
+    observability_matrix(out)
     run_state_matrix(out)
     print(json.dumps(out, sort_keys=True, default=repr))
 

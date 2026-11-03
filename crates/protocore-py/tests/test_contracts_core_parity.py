@@ -20,6 +20,8 @@ Where the wheel differs from the pin, the difference is loud and listed here:
 * An ``AttributeError`` / ``TypeError`` the interpreter words with the class name says
   ``protocore.contracts.x.Class`` for a native class (its ``tp_name``) where the pin says ``Class``;
   the probe compares the short name.
+* the wording of an argument error of a native function (PyO3 omits "keyword-only" and pluralises
+  "1 positional arguments"); the probe compares the rest.
 * ``test_a_sequence_is_not_a_mapping`` is a strict ``xfail`` until the model
   base refuses a top-level sequence before serde reads it positionally.
 """
