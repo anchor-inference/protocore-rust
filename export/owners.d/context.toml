@@ -39,6 +39,17 @@ files = [
     "crates/protocore/tests/ctx/**",
     "crates/protocore-py/tests/test_ctx_*.py",
     "crates/protocore-py/src/bind/context/**",
+    "crates/protocore/src/runtime/context/compaction/**",
+    "export/gate/golden_cases/context_core.py",
+    "export/gate/golden/context_core.jsonl",
+    "crates/protocore/tests/golden_context_core.rs",
+    "export/gate/golden_cases/request_budget.py",
+    "export/gate/golden/request_budget.jsonl",
+    "crates/protocore/tests/golden_request_budget.rs",
+    "export/gate/golden_cases/wire_format.py",
+    "export/gate/golden/wire_format.jsonl",
+    "crates/protocore/tests/golden_wire_format.rs",
+    "export/gate/golden_cases/_context_golden.py",
 ]
 
 # Paths this area's next files are expected at (checked, not required to exist).
