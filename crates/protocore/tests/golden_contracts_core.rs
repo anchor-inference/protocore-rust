@@ -191,6 +191,12 @@ fn golden_contracts_core() {
             (true, Ok(actual)) => failures.push(format!("{label}\n    got {actual}")),
             (true, Err(error)) => failures.push(format!("{label}\n    refused: {error}")),
             (false, Ok(actual)) => failures.push(format!("{label}\n    accepted: {actual}")),
+            // A date-time refusal also states Pydantic's error type and text.
+            (false, Err(error))
+                if model == "datetime" && case["msg"].as_str() != Some(error.as_str()) =>
+            {
+                failures.push(format!("{label}\n    refused with {error:?}"));
+            }
             (false, Err(_)) => {}
         }
     }
