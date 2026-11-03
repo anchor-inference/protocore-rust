@@ -3,7 +3,8 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 #
-# Local gate: formatting, clippy, the Rust tests, the runtime crate's
+# Local gate: compiled extensions an older build left in python/,
+# formatting, clippy, the Rust tests, the runtime crate's
 # dependency boundary, the checks every area declares in
 # export/gate/gate.d/<area>.toml (facade, source map, ownership, gate
 # fragments, legacy inventory, third-party notices, lock lint, catalogues),
@@ -64,6 +65,21 @@ run() {
     shift
     "$@" > "$LOG_DIR/$name.log" 2>&1
 }
+
+# --- extensions an older build left in python/ ------------------------------
+# git ignores compiled extensions, so a stale one (an earlier module name)
+# would otherwise sit unseen in the package and fail the facade check as
+# "not generated"; it is removed here and named.
+run stale_ext python3 export/scripts/clean_stale_extensions.py
+stale_rc=$?
+stale_line=$(tail -n 1 "$LOG_DIR/stale_ext.log")
+if [ "$stale_rc" -eq 0 ]; then
+    note "stale ext" "PASS ($stale_line)"
+else
+    note "stale ext" "FAIL ($stale_line; see $LOG_DIR/stale_ext.log)"
+    failed=1
+fi
+grep '^removed stale extension ' "$LOG_DIR/stale_ext.log"
 
 # --- rustfmt --------------------------------------------------------------
 run fmt cargo fmt --all --check
