@@ -28,7 +28,24 @@ from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
-from protocore.contracts import attempt_ledger, evidence, types
+from protocore.contracts import (
+    attempt_ledger,
+    events,
+    evidence,
+    hooks,
+    interrupt,
+    llm,
+    middleware,
+    observability,
+    outcome,
+    recovery,
+    resilience,
+    step_settings,
+    tool_outcome,
+    tool_registry,
+    tool_retrieval,
+    types,
+)
 
 OUT = Path(__file__).resolve().parents[1] / "golden" / "contracts_core.jsonl"
 
@@ -117,6 +134,30 @@ MODELS: dict[str, type[BaseModel]] = {
                 "VerificationLifecycle",
             ],
         ),
+        (
+            llm,
+            [
+                "ProviderFailure",
+                "LLMObservabilityContext",
+                "LLMRequest",
+                "LLMResponseUsage",
+                "LLMStreamEvent",
+                "ProviderDelta",
+                "LLMResponse",
+                "VisionSupport",
+            ],
+        ),
+        (hooks, ["HookResult", "HookSpec", "HookInvocation"]),
+        (
+            middleware,
+            ["LifecycleScope", "LifecycleContext", "LifecycleDecision", "LifecycleFailure", "LifecycleOutcome"],
+        ),
+        (outcome, ["RunCause"]),
+        (resilience, ["ResilienceDecision", "RetryBudgetState", "TransportCallSpec"]),
+        (tool_outcome, ["ToolInvocationRecord"]),
+        (step_settings, ["StepSettings"]),
+        (observability, ["ManifestValue", "RequestManifest"]),
+        (tool_registry, ["ToolVisibilityPolicy", "ToolGroup"]),
     )
     for name in names
 }
@@ -588,6 +629,100 @@ MODEL_CASES: list[tuple[str, Any]] = [
     ("VerificationLifecycle", {"state": "released", "bogus": 1}),
 ]
 
+MSG = {"role": "system", "content_blocks": [{"text": "sys"}], "created_at": TS}
+MV = {"sha256": "s", "byte_length": 2, "inline": "[]"}
+MODEL_CASES += [
+    ("ProviderFailure", {"reason": "rate_limit", "retryable": True, "retry_after_seconds": "2.5", "provider_message": "slow"}),
+    ("ProviderFailure", {"reason": "rate_limit", "retryable": True, "retry_after_seconds": -1}),
+    ("ProviderFailure", {"reason": "nope", "retryable": True}),
+    ("ProviderFailure", {"reason": "timeout", "retryable": False, "extra": 1}),
+    ("LLMObservabilityContext", {"tenant_id": "t", "cache_key": "k"}),
+    ("LLMRequest", {"model": "m", "messages": [MSG]}),
+    (
+        "LLMRequest",
+        {
+            "model": "m",
+            "messages": [MSG, {"role": "user", "content_blocks": [{"text": "q"}], "created_at": TS}],
+            "tools": [{"name": "Read", "description": "d", "parameters": {}}],
+            "max_tokens": "100",
+            "temperature": 0.5,
+            "extra": {"a": 1},
+            "observability": {"run_id": "r"},
+        },
+    ),
+    ("LLMRequest", {"model": "m"}),
+    ("LLMResponseUsage", {"input_tokens": 3, "cached_tokens": 1, "response_cost_usd": 0.25}),
+    ("LLMStreamEvent", {"name": "message_stop"}),
+    ("ProviderDelta", {"kind": "text", "content": "hi"}),
+    (
+        "ProviderDelta",
+        {
+            "kind": "tool_use_stop",
+            "tool_call_id": "c",
+            "tool_input_final": {"a": 1},
+            "finish_reason": "length",
+            "is_block_end": 1,
+            "truncated_by_output_cap": True,
+            "args_partial_truncated": "true",
+            "reasoning_items": [{"id": "r"}],
+        },
+    ),
+    ("ProviderDelta", {"kind": "finish", "finish_reason": "done"}),
+    ("ProviderDelta", {"kind": "nope"}),
+    ("LLMResponse", {"message": {"role": "assistant", "created_at": TS}, "stop_reason": "end_turn"}),
+    ("VisionSupport", {"images": True, "max_images": 4}),
+    ("VisionSupport", {"max_images": -1}),
+    ("HookResult", {}),
+    ("HookResult", {"action": "deny", "reason": "r", "modifications": {"a": 1}, "raw_results": [{"x": 1}]}),
+    ("HookResult", {"action": "block"}),
+    ("HookSpec", {"id": "h", "tenant_id": "t", "event": "pre_tool_use", "executor": "http"}),
+    ("HookSpec", {"id": "h", "tenant_id": "t", "event": "pre_tool_use", "executor": "judge", "priority": "5", "failure_mode": "fail_run", "enabled": 0, "bundled": True, "name": "n"}),
+    ("HookSpec", {"id": "h", "tenant_id": "t", "event": "nowhere", "executor": "http"}),
+    ("HookInvocation", {"hook_id": "h", "hook_event": "turn_end", "outcome": "timeout", "duration_ms": 5}),
+    ("LifecycleScope", {"tenant_id": "t"}),
+    ("LifecycleContext", {"point": "run_start", "payload": {"a": [1]}}),
+    ("LifecycleDecision", {"verdict": "require_approval", "approval_token": "t", "replacement": {"a": 1}}),
+    ("LifecycleFailure", {"owner": "o", "point": "turn_end", "kind": "around", "error": "e", "isolated": False}),
+    ("LifecycleOutcome", {"verdict": "deny", "failures": [{"owner": "o", "point": "turn_end", "kind": "observe", "error": "e", "isolated": True}]}),
+    ("RunCause", {"kind": "llm_timeout", "failure": {"reason": "timeout", "retryable": True}}),
+    ("RunCause", {"kind": "x", "other": 1}),
+    ("ResilienceDecision", {"error_class": "rate_limited", "action": "backoff_and_retry", "backoff_seconds": 2}),
+    ("ResilienceDecision", {"error_class": "rate_limited", "action": "retry", "backoff_seconds": -0.5}),
+    ("RetryBudgetState", {"tokens": 5, "max_tokens": 10, "token_ratio": 0.1, "suppress_below_ratio": 0.5}),
+    ("RetryBudgetState", {"tokens": 5, "max_tokens": 0, "token_ratio": 0.1, "suppress_below_ratio": 0.5}),
+    ("RetryBudgetState", {"tokens": 5, "max_tokens": 10, "token_ratio": 0.1, "suppress_below_ratio": 1.5}),
+    ("TransportCallSpec", {}),
+    ("TransportCallSpec", {"host_key": "h", "timeout_ms": -1}),
+    ("ToolInvocationRecord", {"invocation_id": "i", "tenant_id": "t", "run_id": "r", "tool_call_id": "c", "tool_name": "n", "arguments_digest": "d"}),
+    ("ToolInvocationRecord", {"invocation_id": "i", "tenant_id": "t", "run_id": "r", "tool_call_id": "c", "tool_name": "n", "arguments_digest": "d", "state": "finished", "outcome": {"ok": True}}),
+    ("StepSettings", {"turn_id": "t", "model": "m"}),
+    ("StepSettings", {"turn_id": "t", "model": "m", "thinking_enabled": "on", "max_output_tokens": 5, "tool_timeout_seconds": 3, "changed": ["model"]}),
+    ("ManifestValue", MV),
+    (
+        "RequestManifest",
+        {
+            "attempt_id": "a",
+            "model": "m",
+            "system_prompt": MV,
+            "messages": MV,
+            "tools": MV,
+            "extra": MV,
+            "max_tokens": 5,
+            "temperature": None,
+            "tool_count": 0,
+            "message_count": 0,
+            "constants_sha256": "c",
+            "request_sha256": "r",
+            "identity": {"run_id": "r", "session_id": None},
+        },
+    ),
+    ("RequestManifest", {"attempt_id": "a", "model": "m"}),
+    ("ToolVisibilityPolicy", {"visible": ["b", "a"], "blocked": ["c"], "forced_pinned": ["z"]}),
+    ("ToolGroup", {"name": "g"}),
+    ("ToolGroup", {"name": "g", "load": "never"}),
+]
+
+
 LEDGER_FOR_DIGEST = {"ledger_id": "l", "attempt_owner": ROOT, "records": [RECORD]}
 
 
@@ -779,6 +914,274 @@ def _call_cases() -> list[dict[str, Any]]:
                 "input": raw,
                 "result": [ledger_model.compute_outcome(), ledger_model.unresolved_required_count()],
             }
+        )
+    out.extend(_more_call_cases())
+    return out
+
+
+def _call(call: str, raw: Any, fn: Any) -> dict[str, Any]:
+    try:
+        return {"kind": "call", "call": call, "input": raw, "result": fn()}
+    except (ValueError, KeyError) as exc:
+        return {"kind": "call", "call": call, "input": raw, "error": str(exc)}
+
+
+def _more_call_cases() -> list[dict[str, Any]]:
+    from types import SimpleNamespace
+
+    out: list[dict[str, Any]] = []
+    bounds = {
+        "budget_max_attempts": 5,
+        "budget_max_seconds": 100.0,
+        "overflow_redrive_max_attempts": 1,
+        "redrive_backoff_base_seconds": 2.0,
+        "redrive_backoff_max_seconds": 30.0,
+    }
+    rc = SimpleNamespace(
+        recovery_budget_max_attempts=bounds["budget_max_attempts"],
+        recovery_budget_max_seconds=bounds["budget_max_seconds"],
+        recovery_overflow_redrive_max_attempts=bounds["overflow_redrive_max_attempts"],
+        recovery_redrive_backoff_base_seconds=bounds["redrive_backoff_base_seconds"],
+        recovery_redrive_backoff_max_seconds=bounds["redrive_backoff_max_seconds"],
+    )
+    budgets = [
+        {"max_attempts": 5, "max_seconds": 100.0, "attempts": 0, "by_kind": {}, "started_at": None},
+        {"max_attempts": 5, "max_seconds": 100.0, "attempts": 2, "by_kind": {"redrive": 2}, "started_at": 1000.0},
+        {"max_attempts": 5, "max_seconds": 100.0, "attempts": 5, "by_kind": {"redrive": 5}, "started_at": 1000.0},
+        {"max_attempts": 5, "max_seconds": 100.0, "attempts": 1, "by_kind": {"overflow_redrive": 1}, "started_at": 1000.0},
+        {"max_attempts": None, "max_seconds": 10.0, "attempts": 4, "by_kind": {"redrive": 4}, "started_at": 1000.0},
+    ]
+    causes = [
+        None,
+        {"kind": "llm_timeout"},
+        {"kind": "llm_context_window_exceeded"},
+        {"kind": "other"},
+        {"kind": "x", "failure": {"reason": "rate_limit", "retryable": True, "retry_after_seconds": 40}},
+        {"kind": "x", "failure": {"reason": "rate_limit", "retryable": False}},
+        {"kind": "x", "failure": {"reason": "auth", "retryable": True}},
+        {"kind": "x", "failure": {"reason": "context_overflow", "retryable": False}},
+    ]
+    for outcome_value in ("failed", "completed"):
+        for budget in budgets:
+            for cause in causes:
+                raw = {"outcome": outcome_value, "cause": cause, "budget": budget, "bounds": bounds, "now": 1005.0}
+                restored = recovery.RecoveryBudget.from_dict(budget)
+                out.append(
+                    _call(
+                        "recoverable_after",
+                        raw,
+                        lambda restored=restored, cause=cause, outcome_value=outcome_value: recovery.recoverable_after(
+                            outcome.RunOutcome(outcome_value),
+                            None if cause is None else outcome.RunCause.model_validate(cause),
+                            restored,
+                            rc,
+                            now=1005.0,
+                        ),
+                    )
+                )
+    for payload in [
+        None,
+        [],
+        {},
+        {"max_attempts": True, "max_seconds": "5", "attempts": -1, "by_kind": {"a": 1, "b": -2, "c": 1.5, "d": True}, "started_at": 3},
+        {"max_attempts": 2, "max_seconds": 1.5, "attempts": 1, "by_kind": [], "started_at": None},
+    ]:
+        out.append(
+            _call(
+                "RecoveryBudget.from_dict",
+                payload,
+                lambda payload=payload: None
+                if (budget := recovery.RecoveryBudget.from_dict(payload)) is None
+                else budget.to_dict(),
+            )
+        )
+    pending = [
+        {"interrupt_id": "i1", "kind": "approval", "tool_call_id": "c1", "tool_name": "Bash", "payload": {"cmd": "ls"}, "created_at_ms": 10, "expires_at_ms": 100},
+        {"interrupt_id": "i2", "kind": "question", "tool_call_id": "c2"},
+    ]
+    for payload in [None, pending, "x", [1], [{"kind": "nope", "interrupt_id": "i", "tool_call_id": "c"}], [{"kind": "approval", "tool_call_id": "c"}], [{"kind": "approval", "interrupt_id": "i"}], [{"kind": "approval", "interrupt_id": "i", "tool_call_id": "c", "created_at_ms": True, "expires_at_ms": 5.0, "tool_name": 3}]]:
+        out.append(
+            _call(
+                "deserialise_interrupts",
+                payload,
+                lambda payload=payload: interrupt.serialise_interrupts(interrupt.deserialise_interrupts(payload)),
+            )
+        )
+    parsed = interrupt.deserialise_interrupts(pending)
+    resolution_maps = [
+        {"i1": {"interrupt_id": "i1", "decision": "approve"}, "i2": {"interrupt_id": "i2", "decision": "answer", "answer": "yes"}},
+        {"i1": {"interrupt_id": "i1", "decision": "approve"}},
+        {"i1": {"interrupt_id": "i2", "decision": "approve"}},
+        {"i9": {"interrupt_id": "i9", "decision": "approve"}},
+        {"i1": {"interrupt_id": "i1", "decision": "answer", "answer": "x"}},
+        {"i2": {"interrupt_id": "i2", "decision": "answer", "answer": "  "}},
+        {"i1": {"interrupt_id": "i1", "decision": "deny", "updated_input": {"a": 1}}},
+        {"i1": {"interrupt_id": "i1", "decision": "approve", "updated_input": {"a": 1}}, "i2": {"interrupt_id": "i2", "decision": "abandon"}},
+    ]
+    for allow_partial in (False, True):
+        for now_ms in (None, 200):
+            for mapping in resolution_maps:
+                raw = {"pending": pending, "resolutions": mapping, "allow_partial": allow_partial, "now_ms": now_ms}
+                out.append(
+                    _call(
+                        "plan_resolution",
+                        raw,
+                        lambda mapping=mapping, allow_partial=allow_partial, now_ms=now_ms: [
+                            [item.interrupt_id, resolution.to_dict()]
+                            for item, resolution in interrupt.plan_resolution(
+                                parsed,
+                                {key: interrupt.InterruptResolution.from_dict(value) for key, value in mapping.items()},
+                                allow_partial=allow_partial,
+                                now_ms=now_ms,
+                            )
+                        ],
+                    )
+                )
+    step_values = [
+        {"turn_id": "t1", "model": "m", "provider_rung": 0, "tool_count": 3, "tool_timeout_seconds": 30.0, "reasoning_effort": "h\u00f6ch"},
+        {"turn_id": "t1", "model": "m", "provider_rung": 1, "tool_count": 3, "tool_timeout_seconds": 30.5, "attempt": 9, "digest": "x"},
+        {"turn_id": "t2", "model": "m2", "max_output_tokens": 100, "thinking_enabled": True},
+    ]
+    previous = None
+    for values in step_values:
+        settled = step_settings.settle_step_settings(values, previous=previous)
+        out.append(
+            {
+                "kind": "call",
+                "call": "settle_step_settings",
+                "input": {"values": values, "previous": None if previous is None else json.loads(previous.model_dump_json())},
+                "result": json.loads(settled.model_dump_json()),
+            }
+        )
+        previous = settled
+    request_inputs = [
+        {"model": "m", "messages": [{"role": "system", "content_blocks": [{"text": "sys \u00e9"}], "created_at": TS, "metadata": {"x": 1}}, {"role": "user", "content_blocks": [{"text": "q"}], "created_at": TS}], "tools": [{"name": "Read", "description": "d", "parameters": {"properties": {"p": {"type": "string"}}}}], "max_tokens": 50, "temperature": 0.2, "extra": {"b": 1, "a": [1.5, True, None]}, "observability": {"run_id": "r", "tenant_id": "t"}},
+        {"model": "m", "messages": []},
+    ]
+    for raw in request_inputs:
+        for inline_max in (0, 60, 100000):
+            request = llm.LLMRequest.model_validate_json(json.dumps(raw))
+            manifest, bodies = observability.build_request_manifest(
+                request=request,
+                attempt_scope="run/1",
+                constants_sha256="c" * 64,
+                inline_value_max_bytes=inline_max,
+                provider_chain_position=1,
+                provider_chain_model="pm",
+            )
+            out.append(
+                {
+                    "kind": "call",
+                    "call": "build_request_manifest",
+                    "input": {"request": raw, "inline_value_max_bytes": inline_max},
+                    "result": {
+                        "manifest": json.loads(manifest.model_dump_json()),
+                        "manifest_id": manifest.manifest_id,
+                        "bodies": {key: value.decode("utf-8") for key, value in bodies.items()},
+                    },
+                }
+            )
+    for reference in [{"manifest_schema_version": 1}, {}, {"manifest_schema_version": True}, {"manifest_schema_version": 2}, {"manifest_schema_version": 1.0}, []]:
+        out.append(
+            _call("read_manifest_schema_version", reference, lambda reference=reference: observability.read_manifest_schema_version(reference))
+        )
+    for name, payload in [
+        ("tool_surface_advertised", {"tools": [{"name": "b"}, {"name": "a", "x": "\u00e9"}], "tool_surface_described": False}),
+        ("tool_surface_advertised", {"tools": {"a": 1}, "tool_surface_digest": "given"}),
+        ("tool_surface_advertised", {"tools": "x", "tool_surface_digest": ""}),
+        ("tool_surface_advertised", {"other": 1}),
+        ("other_event", {"tools": [1]}),
+    ]:
+        raw = {"name": name, "payload": payload}
+        out.append(
+            _call(
+                "payload_by_reference",
+                raw,
+                lambda name=name, payload=payload: None
+                if (ref := events.payload_by_reference(name, payload)) is None
+                else {"payload": ref.payload, "field": ref.field, "digest": ref.digest, "value": ref.value, "complete": ref.complete},
+            )
+        )
+    for name in ["content_block_delta", "turn_end"]:
+        out.append(_call("event_durability", name, lambda name=name: events.event_durability(name).value))
+    for rankings, limit, constant in [([["a", "b", "c"], ["c", "a"]], 3, 60), ([["a", "a", "b"], ["b"]], 5, 1), ([["x"]], 0, 60), ([["b", "a"], ["a", "b"]], 2, 60)]:
+        raw = {"rankings": rankings, "limit": limit, "rank_constant": constant}
+        out.append(
+            _call(
+                "reciprocal_rank_fusion",
+                raw,
+                lambda rankings=rankings, limit=limit, constant=constant: tool_retrieval.reciprocal_rank_fusion(rankings, limit=limit, rank_constant=constant),
+            )
+        )
+    for raw in [
+        {"name": "g", "description": "d", "dynamic": True, "prefix": "mcp_", "load": "lazy", "instructions": "  rules  "},
+        {"name": "", "description": "d"},
+        {"name": "g", "description": "d", "load": "never"},
+        {"name": "g", "description": "d", "instructions": "x" * 8001},
+        {"name": "g", "description": "d", "instructions": " " + "x" * 8000 + " "},
+    ]:
+        out.append(
+            _call(
+                "make_tool_group",
+                raw,
+                lambda raw=raw: tool_registry.make_tool_group(
+                    raw["name"], raw["description"], dynamic=raw.get("dynamic", False), prefix=raw.get("prefix"), load=raw.get("load", "auto"), instructions=raw.get("instructions", "")
+                ).model_dump(mode="json"),
+            )
+        )
+    policy = {"visible": ["a"], "blocked": ["b"], "pinned": ["p"], "forced_pinned": ["f"]}
+    for name in ["a", "b", "p", "f", "z"]:
+        for chosen in (None, policy, {"blocked": ["b"]}):
+            raw = {"policy": chosen, "name": name}
+            out.append(
+                _call(
+                    "policy_admits",
+                    raw,
+                    lambda chosen=chosen, name=name: tool_registry.policy_admits(
+                        None if chosen is None else tool_registry.ToolVisibilityPolicy.model_validate(chosen), name
+                    ),
+                )
+            )
+    groups = [{"name": "mcp", "prefix": "mcp_"}, {"name": "mcp_git", "prefix": "mcp_git_"}, {"name": "plain"}]
+    for name, explicit in [("mcp_git_log", None), ("mcp_x", None), ("other", None), ("mcp_x", "custom"), ("mcp_x", "")]:
+        raw = {"name": name, "explicit": explicit, "groups": groups}
+        tool = SimpleNamespace(name=name, tool_group=explicit if explicit is not None else "")
+        out.append(
+            _call(
+                "tool_group_of",
+                raw,
+                lambda tool=tool: tool_registry.tool_group_of(tool, [tool_registry.ToolGroup.model_validate(group) for group in groups]),
+            )
+        )
+    for group, instructions, mark in [("git", "  do x \n", ""), ("git", "y", "m1")]:
+        out.append(
+            _call("group_rules_text", [group, instructions, mark], lambda g=group, i=instructions, m=mark: tool_registry.group_rules_text(g, i, m))
+        )
+    for context in [{}, {"run_id": "r"}, {"run_id": "r", "session_id": "s"}, {"run_id": "r", "session_id": "", "cache_key": "k"}, {"cache_key": ""}]:
+        out.append(
+            _call("routing_key", context, lambda context=context: llm.LLMObservabilityContext.model_validate(context).routing_key())
+        )
+    for retryable, verdict in [
+        (True, {"reason": "rate_limit", "retry_after_seconds": "3"}),
+        (True, {"reason": "auth"}),
+        (False, {"reason": "weird", "retryable": True, "should_fallback": 1, "provider_message": 5}),
+        (True, {"reason": None}),
+        (True, {"reason": "timeout", "retryable": "yes", "retry_after_seconds": -2}),
+    ]:
+        raw = {"retryable": retryable, "verdict": verdict}
+
+        class _Error(Exception):
+            pass
+
+        error = _Error("boom")
+        error.retryable = retryable  # type: ignore[attr-defined]
+        error.classified = SimpleNamespace(**verdict)  # type: ignore[attr-defined]
+        out.append(
+            _call(
+                "lift_verdict",
+                raw,
+                lambda error=error: None if (failure := llm.provider_failure_of(error)) is None else json.loads(failure.model_dump_json()),
+            )
         )
     return out
 

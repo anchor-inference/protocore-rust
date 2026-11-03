@@ -7,15 +7,96 @@ Written by this area only (`export/owners.d/contracts-core.toml`); the shared in
 
 ## Current state
 
-- `protocore::contracts::tool_roles` (`crates/protocore/src/contracts/tool_roles.rs`) is the
-  whole module in Rust; its Python object is the types area's (see [types](types.md)).
-  A change of its Rust API changes `crates/protocore-py/src/types/tool_roles.rs` too: ask the types area.
+Every module of the area is translated from the pin. A model of the
+reference is a Rust struct whose serde form is the reference's JSON dump, and
+whose reading is Pydantic's JSON lax mode. A dataclass is a plain struct, a
+`StrEnum` is a Rust enum (`str_enum!`: `as_str`, `ALL`, `FromStr`, serde as
+the value), an exception is a `thiserror` type. The Protocols of these modules
+are port traits (`crate::ports`, see [ports](ports.md)), not types here.
+
+The whole area is checked against the pin by the golden test
+`crates/protocore/tests/golden_contracts_core.rs`. It replays
+`export/gate/golden/contracts_core.jsonl`, which
+`export/gate/golden_cases/contracts_core.py` records with the pinned package's
+interpreter (`<pinned python> export/gate/golden_cases/contracts_core.py`):
+
+- model cases: for every model of the area, input JSON → accepted or refused
+  as `Model.model_validate_json` did; when accepted, equal to
+  `model_dump_json()`. A value made by a default factory (uuid, now) is checked
+  for its shape only. A set field is compared sorted.
+- scalar cases: Pydantic's lax `int`, `float`, `bool` and `datetime`; for a
+  `datetime` refusal, the error type and text too;
+- call cases: digests, manifests, step settings, the recovery decision,
+  interrupt resolution, the verification transition table, the attempt-ledger
+  outcome, payload-by-reference, rank fusion, tool groups, the verdict lift.
+
+### Stable API other areas build on
+
+- `contracts::types::Timestamp`: a Python `datetime` as Pydantic reads and
+  writes it in JSON. `parse_str`, `from_json` and serde `Deserialize` accept
+  what Pydantic's lax `datetime` accepts. The parser is speedate 0.17.0's, the
+  version the pinned pydantic-core uses: RFC 3339 variants, a bare date
+  (naive midnight), a unix time in seconds or milliseconds as a number or a
+  numeric string. The bare-date fallback reports the date's error, and a JSON
+  integer of nineteen or more digits is a type error. `to_iso` and serde
+  `Serialize` write Pydantic's form: `.ffffff` only when not zero, `Z` for a
+  zero offset, `±HH:MM` otherwise, nothing for a naive value. Equality,
+  order and hashing are Python's: a naive value never equals an aware one, and
+  the two have no order between them. `TimestampError { kind, detail }`
+  carries Pydantic's error type and `ctx["error"]`; its `Display` is
+  Pydantic's `msg`.
+- `contracts::types::SkillManifest`: `id`, `name`, `description`,
+  `tenant_id: Option<String>`, `bundle_ref: Option<String>`,
+  `SkillManifest::new(id, name, description)`.
+- `contracts::types::ContractModel`: `from_json` / `from_json_str` (read, then
+  `validate()`), `to_json` (the dump). `validate() -> Result<(), String>` holds
+  the reference's validators and bounds, nested models included.
+- `contracts::types::lax`: `int`, `float`, `bool` coercions as serde
+  `deserialize_with` functions and as `*_from_value`.
+
+### Where the Rust form differs, and why
+
+- A JSON value cannot hold a non-finite float or a lone surrogate. The
+  metadata validators therefore keep only the depth check
+  (`reject_runaway_nesting`). `ToolCall.arguments` holds what the
+  reference's JSON dump of the call holds: a model's argument text goes
+  through a reader compatible with `json.loads`, where `NaN` and the
+  infinities become `null` and a lone surrogate becomes U+FFFD. That reader
+  belongs to `json_utils`.
+- An integer field is an `i64`. Pydantic takes a Python int of any size.
+- A set field (`ToolVisibilityPolicy`, `CandidateBundle.reader_capabilities`)
+  is kept sorted. Python iterates a set in an order that changes from process
+  to process.
+- `ToolResult.evidence_records` read from JSON must be empty. The reference
+  accepts only `EvidenceRecord` instances there.
+- `ToolContext.metadata`, `RunScopedState.run_metadata` and `.host` are
+  `MetaMap`s, in which a value is JSON or a `HostValue` of the host.
+- `RunScopedState` is a handle (`Arc`), and its equality is identity. Its data
+  is reached in `with(|data| ...)` under a `LevelLock` at `Level::Cell`.
+  `rc`, `tool_shared_state_lock`, `tool_error_counter`, `adaptive_safety_band`,
+  `session_grants` and the tree permit are `HostValue`s, and `cancel_event` is
+  a `CancelEventPort`. The run-tree ledger and the concurrency budget are
+  trait objects (`RunWorkLedgerState`, `SubagentTreeBudgetState`). They are
+  minted and restored through `RunAllowances`, which the types of
+  `runtime::{run_work_budget, subagent_budget}` implement.
+- `TurnContext`: `flags` and `outcome` are shared cells (`TurnFlagsCell`,
+  `TurnOutcomeCell`, `Level::Turn`), and a clone shares them. A callback the
+  loop does not offer is `None`.
+- `LLMError` and its subclasses are one `LlmError` with an `LlmErrorKind`.
+  `classify_transport_exception` reads a `Raised`, which has no cause chain
+  and no `errno`. The host side answers those cases.
+- `recoverable_after` / `mint_recovery_budget` take `RecoveryBounds` (the five
+  constants they read) instead of the whole constants object.
+- `RetrievalSettings::from_constants` is not here yet: it reads
+  `LoopConstants`, which the rc area brings.
+
+A change of `tool_roles`' Rust API changes `crates/protocore-py/src/types/tool_roles.rs` too: ask the types area.
 
 ## Files
 
 Every file this area owns matches a pattern of `export/owners.d/contracts-core.toml`, where the area
 adds its new files.
 Its gate fragments: `export/gate/subsets.d/contracts-core.toml` (the upstream tests that answer
-for it), `export/gate/native_exceptions.d/contracts-core.toml`, `export/gate/log_messages.d/contracts-core.toml`,
-`export/gate/gate.d/contracts-core.toml` (its checks) and `export/facade/native.d/contracts-core.toml` (the
-names the extension builds for its modules).
+for it: none, the Python tests of these modules belong to the binding), `export/gate/native_exceptions.d/contracts-core.toml`,
+`export/gate/log_messages.d/contracts-core.toml`, `export/gate/gate.d/contracts-core.toml` (its checks)
+and `export/facade/native.d/contracts-core.toml` (the names the extension builds for its modules).
