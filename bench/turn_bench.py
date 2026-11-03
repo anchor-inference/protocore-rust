@@ -30,7 +30,12 @@ Scenarios (the in-memory adapters of the pin; the provider takes no time):
 5. ``snapshot``: the first and a repeated ``engine.snapshot()`` on 3 000
    messages, and the size of its JSON;
 6. ``memory``: resident set after the 3 000-message history is built and
-   after 20 more turns (a fresh interpreter).
+   after 20 more turns, one run each (``engine.rearm()`` between them, as a
+   host starts the next run of a conversation), in a fresh interpreter.
+
+Pin the run to fixed cores (``taskset -c 2-5 …``) and use the
+``performance`` governor where there is one; the configuration block prints
+the affinity and the governor it ran with.
 
 The block at the end lists K1-K8 with what was measured and the target of the
 design, marked as not approved: this script measures, the owner judges.
@@ -41,6 +46,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import logging
 import os
 import platform
 import statistics
@@ -65,9 +71,9 @@ CONTEXT_WINDOW = 4_000_000
 TARGETS = {
     "K1": "t(3k) - t(0) <= 2 ms for the text turn (N), <= 1 ms (X)",
     "K2": "N faster than R at every history size; >= 5x at 3k",
-    "K3": "ticker lag <= 2 ms max on N at 3k",
-    "K4": "drive() + native provider >= 100 000 deltas/s; async for on N >= R; C >= 0.5 x R",
-    "K5": "8 x 50 ms sleep tools <= 70 ms (native and Python async)",
+    "K3": "ticker lag <= 2 ms max on N at 3k; R and C printed",
+    "K4": "drive() + native provider >= 100 000 deltas/s; Python async for on N >= R; C >= 0.5 x R",
+    "K5": "8 x native sleep 50 ms <= 70 ms; 8 x Python async sleep 50 ms <= 70 ms; 8 x native CPU 20 ms on 4 workers <= 60 ms",
     "K6": "no-op Python tool on C <= 100 us p50 per call",
     "K7": "repeated snapshot at 3k <= 2 ms",
     "K8": "RSS N <= RSS R at 3k",
@@ -320,12 +326,15 @@ def _rss_bytes() -> int:
 
 def memory_child() -> None:
     """One fresh interpreter: RSS after the history, after the turns (JSON on stdout)."""
+    logging.disable(logging.WARNING)
     api = _api()
     out: dict[str, Any] = {}
     try:
         engine, llm = _engine(api, HISTORY_SIZES[-1])
         out["after_history"] = _rss_bytes()
-        for _ in range(MEMORY_TURNS):
+        for turn in range(MEMORY_TURNS):
+            if turn:
+                engine.rearm()  # the next run of the same conversation, as a host starts it
             llm.queue_scripted_stream(_text_stream(api, TEXT_DELTAS))
             asyncio.run(_drain(engine, _user(api)))
         out["after_turns"] = _rss_bytes()
@@ -401,6 +410,8 @@ def main() -> int:
         print(f"config      {key}={value}")
     print(f"config      repeat={args.repeat} history={HISTORY_SIZES} message_chars={MESSAGE_CHARS} "
           f"text_deltas={TEXT_DELTAS} stream_deltas={STREAM_DELTAS}")
+    # The runtime's diagnostics go to the log; printing them would be measured.
+    logging.disable(logging.WARNING)
     api = _api()
     results: list[Result] = []
     for name in args.only or list(SCENARIOS):

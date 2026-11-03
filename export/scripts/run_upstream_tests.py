@@ -692,6 +692,9 @@ def main() -> int:
                         help="upstream test files or directories, relative to the upstream root (default: tests)")
     parser.add_argument("--reuse-reference", action="store_true",
                         help="reuse the reference result of an earlier run with the same pin, lock and interpreter")
+    parser.add_argument("--python", help="run on this interpreter of the matrix of export/gate/reference_env.toml "
+                                         "instead of its `python`; venvs and results get the version as a suffix "
+                                         "(target/gate/venv-*-<version>, target/upstream-gate-<version>)")
     parser.add_argument("--area", help="run the test files of one area (export/gate/subsets.d/<area>.toml) "
                                        "and judge that area (scripts/unit_gate.sh)")
     args = parser.parse_args()
@@ -719,11 +722,21 @@ def main() -> int:
             raise SystemExit(f"{item} is not a test path of the pinned checkout")
     whole = tests == ["tests"]
     env_spec = _environment()
+    suffix = ""
+    if args.python:
+        allowed = [env_spec["python"], *env_spec.get("matrix", [])]
+        if args.python not in allowed:
+            raise SystemExit(f"--python {args.python}: not in export/gate/reference_env.toml ({', '.join(allowed)})")
+        if args.python != env_spec["python"]:
+            suffix = f"-{args.python}"
+            env_spec["python"] = args.python
+            global GATE_DIR
+            GATE_DIR = REPO_ROOT / "target" / f"upstream-gate{suffix}"
     shown = f"area {args.area}: {len(tests)} files" if args.area else " ".join(tests)
     log(f"config: pin {sha}  python {env_spec['python']}  lock {env_spec['lock_sha256'][:16]}  tests {shown}")
 
     # 1. reference -----------------------------------------------------------
-    ref_venv = REPO_ROOT / "target" / "gate" / "venv-reference"
+    ref_venv = REPO_ROOT / "target" / "gate" / f"venv-reference{suffix}"
     # One cache per set of test paths: a unit gate's subset does not evict the
     # whole suite's result.
     ref_cache = GATE_DIR / ("reference-cache.json" if whole else
@@ -769,7 +782,7 @@ def main() -> int:
 
     # 2. wheel ---------------------------------------------------------------
     t0 = time.monotonic()
-    wheel_venv = REPO_ROOT / "target" / "gate" / "venv-wheel"
+    wheel_venv = REPO_ROOT / "target" / "gate" / f"venv-wheel{suffix}"
     build_py = _make_venv(wheel_venv, env_spec["python"], [])
     # The wheel answers for a commit only when it is built from that commit's
     # tree: a change not committed, or a file git does not track, makes the
