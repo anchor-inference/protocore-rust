@@ -17,6 +17,7 @@ mod bind;
 mod compat;
 mod engine;
 mod log_bridge;
+mod native_provider;
 mod rt;
 mod surface;
 mod types;
@@ -31,6 +32,7 @@ fn _rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     types::register(m)?;
     bind::register(m)?;
     engine::register(m)?;
+    native_provider::register(m)?;
     // Last: every class registered above that the pin declares gets the
     // annotations its class body states.
     types::model_meta::declare_annotations(m)?;

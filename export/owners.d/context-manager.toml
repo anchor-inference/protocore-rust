@@ -12,6 +12,8 @@
 area = "context-manager"
 role = "the context manager and session compaction"
 files = [
+    "crates/protocore-py/src/bind/context_manager.rs",
+    "crates/protocore-py/src/bind/context_manager/**",
     "export/facade/native.d/context-manager.toml",
     "export/gate/subsets.d/context-manager.toml",
     "export/gate/native_exceptions.d/context-manager.toml",

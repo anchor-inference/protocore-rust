@@ -12,6 +12,8 @@
 area = "policies"
 role = "turn policies and the loop strategies around them"
 files = [
+    "crates/protocore-py/src/bind/policies.rs",
+    "crates/protocore-py/src/bind/policies/**",
     "export/facade/native.d/policies.toml",
     "export/gate/subsets.d/policies.toml",
     "export/gate/native_exceptions.d/policies.toml",

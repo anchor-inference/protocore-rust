@@ -12,6 +12,17 @@
 area = "contracts-stores"
 role = "data contracts of the stores in Rust (9 modules); their Python objects are the types area's"
 files = [
+    "crates/protocore-py/src/bind/contracts_stores.rs",
+    "crates/protocore-py/src/bind/contracts_stores/**",
+    "python/protocore/contracts/agent_dispatch.py",
+    "python/protocore/contracts/background.py",
+    "python/protocore/contracts/blob.py",
+    "python/protocore/contracts/memory.py",
+    "python/protocore/contracts/search.py",
+    "python/protocore/contracts/session.py",
+    "python/protocore/contracts/skills.py",
+    "python/protocore/contracts/todo.py",
+    "python/protocore/contracts/workspace.py",
     "export/gate/golden_cases/contracts_stores.py",
     "export/gate/golden/contracts_stores.jsonl",
     "crates/protocore/tests/golden_contracts_stores.rs",
