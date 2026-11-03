@@ -135,7 +135,9 @@ pub fn rig_with(llm: Arc<dyn protocore::ports::llm::LlmProvider>, mem: InMemoryL
         Arc::new(NoSkills),
         Arc::new(InMemoryBlobStore::new()),
     );
-    let config = QueryEngineConfig::new("r", "t", "s", "m");
+    let mut config = QueryEngineConfig::new("r", "t", "s", "m");
+    // A fixed key, so the rules mark is the reference's for the same config.
+    config.tool_rules_mark_key = "bench-key".into();
     let engine = QueryEngine::new(config, ports).unwrap();
     let snapshots = Arc::new(CountingSnapshot::default());
     engine.set_seams(EngineSeams {

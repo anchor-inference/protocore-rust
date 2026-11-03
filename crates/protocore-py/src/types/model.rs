@@ -2189,6 +2189,9 @@ macro_rules! frozen_py_model {
                     return prepared.initializer(py);
                 }
                 let built = (|| -> PyResult<Self> {
+                    if let Some(given) = kwargs {
+                        $crate::types::model_input::check_nested(py, $crate::types::model_input::Title::Name($pyname), $pyname, given.as_any(), false)?;
+                    }
                     if let Some(given) = kwargs
                         && let Some(made) = <Hooks as $crate::types::model::ModelHooks<Self>>::build(py, given)
                     {
@@ -2591,14 +2594,25 @@ macro_rules! frozen_py_model {
             #[classmethod]
             fn model_validate(cls: &Bound<'_, pyo3::types::PyType>, obj: Bound<'_, PyAny>) -> PyResult<Py<Self>> {
                 type Hooks = $crate::frozen_py_model!(@hooks $($hooks)?);
-                if let Ok(own) = obj.cast::<Self>() {
+                if let Ok(own) = obj.cast::<Self>()
+                    && (obj.get_type().is(cls) || obj.is_instance(cls)?)
+                {
                     return Ok(own.clone().unbind());
                 }
                 let py = cls.py();
+                // Pydantic validates a model from a mapping or an instance of
+                // it and from nothing else: serde would read a sequence too.
+                let admitted = $crate::types::model_input::require_mapping(py, $crate::types::model_input::Title::Class(cls), &obj, false)
+                    .and_then(|()| $crate::types::model_input::check_nested(py, $crate::types::model_input::Title::Class(cls), $pyname, &obj, false));
+                if let Err(err) = admitted {
+                    return <Hooks as $crate::types::model::ModelHooks<Self>>::refused(
+                        py, $crate::types::model::ModelInput::Python(Some(&obj)), err,
+                    );
+                }
                 if let Ok(mapping) = obj.cast::<pyo3::types::PyDict>()
                     && let Some(made) = <Hooks as $crate::types::model::ModelHooks<Self>>::build(py, mapping)
                 {
-                    return Self::instantiate(py, made?);
+                    return Self::instantiate_as(cls, made?);
                 }
                 let built = (|| -> PyResult<Self> {
                     let (document, host) = $crate::types::model::split_host_mirrored(py, $pyname, Self::HOST, Self::MIRROR, Some(&obj))?;
@@ -2606,7 +2620,7 @@ macro_rules! frozen_py_model {
                     Self::from_document(py, document, host, given, true)
                 })();
                 match built {
-                    Ok(value) => Self::instantiate(py, value),
+                    Ok(value) => Self::instantiate_as(cls, value),
                     Err(err) => <Hooks as $crate::types::model::ModelHooks<Self>>::refused(
                         py, $crate::types::model::ModelInput::Python(Some(&obj)), err,
                     ),
@@ -2620,12 +2634,14 @@ macro_rules! frozen_py_model {
                 let py = cls.py();
                 let built = (|| -> PyResult<Self> {
                     let mapping = $crate::types::pydantic::json_text_to_py(py, $pyname, text)?;
+                    $crate::types::model_input::require_mapping(py, $crate::types::model_input::Title::Class(cls), mapping.bind(py), true)?;
+                    $crate::types::model_input::check_nested(py, $crate::types::model_input::Title::Class(cls), $pyname, mapping.bind(py), true)?;
                     let given = $crate::types::pydantic::GivenFields::from_py(mapping.bind(py))?;
                     let (document, host) = $crate::types::model::split_host_mirrored(py, $pyname, Self::HOST, Self::MIRROR, Some(mapping.bind(py)))?;
                     Self::from_document(py, document, host, given, true)
                 })();
                 match built {
-                    Ok(value) => Self::instantiate(py, value),
+                    Ok(value) => Self::instantiate_as(cls, value),
                     Err(err) => <Hooks as $crate::types::model::ModelHooks<Self>>::refused(
                         py, $crate::types::model::ModelInput::Json(text), err,
                     ),
