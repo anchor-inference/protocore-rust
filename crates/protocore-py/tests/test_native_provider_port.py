@@ -66,8 +66,9 @@ async def test_a_text_turn_of_the_engine_runs_through_the_native_provider() -> N
     assert server.seen[0]["stream"] is True and server.seen[0]["messages"][-1] == {"role": "user", "content": "hello"}
     assert after["drives_native"] == before["drives_native"] + 1
     assert after["drives_total"] == before["drives_total"] + 1
-    # The model was called from a worker: the GIL was not taken there.
-    assert after["py_enter_on_workers"] == before["py_enter_on_workers"]
+    # The model was called from a worker: the GIL was not taken there (counted
+    # only in a build with `count-gil`; the key is absent otherwise).
+    assert after.get("py_enter_on_workers") == before.get("py_enter_on_workers")
 
 
 async def test_the_callbacks_of_the_provider_run_in_the_engines_consumer_task() -> None:
@@ -87,12 +88,12 @@ async def test_the_callbacks_of_the_provider_run_in_the_engines_consumer_task() 
 
     provider = NativeOpenAICompatibleProvider(server.spec(), admission=Ledger())
     task = asyncio.current_task()
-    before = runtime_info()["py_enter_on_workers"]
+    before = runtime_info().get("py_enter_on_workers")
     events = await text_turn(provider)
     assert kinds(events)[-1] == "message_stop"
     assert [name for name, *_ in seen] == ["reserve", "settle"]
     assert all(thread == threading.get_ident() and at is task for _, thread, at in seen)
-    assert runtime_info()["py_enter_on_workers"] == before
+    assert runtime_info().get("py_enter_on_workers") == before
 
 
 async def test_a_subclass_that_overrides_a_port_method_is_a_partial_port() -> None:

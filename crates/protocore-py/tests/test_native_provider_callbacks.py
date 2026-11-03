@@ -138,13 +138,13 @@ async def test_the_callbacks_run_on_the_loop_in_the_task_that_awaits_the_provide
 
     provider = NativeOpenAICompatibleProvider(server.spec(), admission=ledger, on_usage=on_usage)
     var.set("mine")
-    before = runtime_info()["py_enter_on_workers"]
+    before = runtime_info().get("py_enter_on_workers")
     task = asyncio.current_task()
     await provider.complete_text(REQUEST)
     assert [w[1] for w in ledger.where] == [threading.get_ident()] * 2
     assert all(w[2] is task for w in ledger.where)
     assert usage_at == [(threading.get_ident(), task, "mine")]
-    assert runtime_info()["py_enter_on_workers"] == before, "a worker took the GIL"
+    assert runtime_info().get("py_enter_on_workers") == before, "a worker took the GIL"
 
 
 async def test_a_refusal_releases_as_refused_after_the_failure_observer() -> None:
