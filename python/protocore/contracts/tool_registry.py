@@ -16,7 +16,6 @@ fits, and name in the system prompt instead (see
 :mod:`protocore.runtime.tool_deferral`).
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import Sequence
 from typing import Final, Literal, Protocol, cast, runtime_checkable
 from pydantic import BaseModel, ConfigDict, Field
@@ -36,11 +35,11 @@ ToolGroupLoad = Literal["eager", "auto", "lazy"]
 from protocore._rs.contracts.tool_registry import TOOL_GROUP_LOADS as TOOL_GROUP_LOADS
 from protocore._rs.contracts.tool_registry import TOOL_GROUP_INSTRUCTIONS_MAX_CHARS as TOOL_GROUP_INSTRUCTIONS_MAX_CHARS
 from protocore._rs.contracts.tool_registry import ToolVisibilityPolicy as ToolVisibilityPolicy
-policy_admits = _Unbuilt("protocore.contracts.tool_registry.policy_admits")
+from protocore._rs.contracts.tool_registry import policy_admits as policy_admits
 from protocore._rs.contracts.tool_registry import ToolGroup as ToolGroup
-make_tool_group = _Unbuilt("protocore.contracts.tool_registry.make_tool_group")
-group_rules_text = _Unbuilt("protocore.contracts.tool_registry.group_rules_text")
-tool_group_of = _Unbuilt("protocore.contracts.tool_registry.tool_group_of")
+from protocore._rs.contracts.tool_registry import make_tool_group as make_tool_group
+from protocore._rs.contracts.tool_registry import group_rules_text as group_rules_text
+from protocore._rs.contracts.tool_registry import tool_group_of as tool_group_of
 
 
 @runtime_checkable

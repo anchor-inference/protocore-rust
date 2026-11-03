@@ -42,7 +42,6 @@ Ordering is ``priority`` ascending, then registration order — stable and
 declared, so a chain of five is debuggable.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -70,20 +69,20 @@ class LifecycleVerdict(StrEnum):
     fail_run = "fail_run"
 
 
-BLOCKING_VERDICTS = _Unbuilt("protocore.contracts.middleware.BLOCKING_VERDICTS")
-FAIL_CLOSED_KINDS = _Unbuilt("protocore.contracts.middleware.FAIL_CLOSED_KINDS")
-FAIL_ISOLATED_KINDS = _Unbuilt("protocore.contracts.middleware.FAIL_ISOLATED_KINDS")
-LifecycleScope = _Unbuilt("protocore.contracts.middleware.LifecycleScope")
-ANY_SCOPE = _Unbuilt("protocore.contracts.middleware.ANY_SCOPE")
-LifecycleContext = _Unbuilt("protocore.contracts.middleware.LifecycleContext")
-LifecycleDecision = _Unbuilt("protocore.contracts.middleware.LifecycleDecision")
-LifecycleFailure = _Unbuilt("protocore.contracts.middleware.LifecycleFailure")
-LifecycleOutcome = _Unbuilt("protocore.contracts.middleware.LifecycleOutcome")
+from protocore._rs.contracts.middleware import BLOCKING_VERDICTS as BLOCKING_VERDICTS
+from protocore._rs.contracts.middleware import FAIL_CLOSED_KINDS as FAIL_CLOSED_KINDS
+from protocore._rs.contracts.middleware import FAIL_ISOLATED_KINDS as FAIL_ISOLATED_KINDS
+from protocore._rs.contracts.middleware import LifecycleScope as LifecycleScope
+from protocore._rs.contracts.middleware import ANY_SCOPE as ANY_SCOPE
+from protocore._rs.contracts.middleware import LifecycleContext as LifecycleContext
+from protocore._rs.contracts.middleware import LifecycleDecision as LifecycleDecision
+from protocore._rs.contracts.middleware import LifecycleFailure as LifecycleFailure
+from protocore._rs.contracts.middleware import LifecycleOutcome as LifecycleOutcome
 LifecycleHandler = Callable[[LifecycleContext], Any]
 AroundNext = Callable[[LifecycleContext], Awaitable[Any]]
 AroundHandler = Callable[[LifecycleContext, AroundNext], Any]
-LifecycleDisposer = _Unbuilt("protocore.contracts.middleware.LifecycleDisposer")
-LifecycleRegistration = _Unbuilt("protocore.contracts.middleware.LifecycleRegistration")
+from protocore._rs.contracts.middleware import LifecycleDisposer as LifecycleDisposer
+from protocore._rs.contracts.middleware import LifecycleRegistration as LifecycleRegistration
 
 
 @runtime_checkable

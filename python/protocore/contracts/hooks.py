@@ -10,7 +10,6 @@ Spec lives in core; executor (HTTP POST URL / LLM-as-hook prompt) is the host.
 8 hook events — see :class:`~protocore.contracts.types.HookEvent`.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import Sequence
 from typing import Any, Final, Literal, Protocol, runtime_checkable
 from pydantic import BaseModel, ConfigDict, Field
@@ -18,10 +17,10 @@ from protocore.contracts.types import HookEvent
 HookActionLiteral = Literal["allow", "deny", "modify"]
 HookExecutorKind = Literal["http", "prompt", "judge"]
 HookFailureMode = Literal["continue", "fail_run"]
-HookActionKind = _Unbuilt("protocore.contracts.hooks.HookActionKind")
-HookResult = _Unbuilt("protocore.contracts.hooks.HookResult")
-HookSpec = _Unbuilt("protocore.contracts.hooks.HookSpec")
-HookInvocation = _Unbuilt("protocore.contracts.hooks.HookInvocation")
+from protocore._rs.contracts.hooks import HookActionKind as HookActionKind
+from protocore._rs.contracts.hooks import HookResult as HookResult
+from protocore._rs.contracts.hooks import HookSpec as HookSpec
+from protocore._rs.contracts.hooks import HookInvocation as HookInvocation
 
 
 @runtime_checkable

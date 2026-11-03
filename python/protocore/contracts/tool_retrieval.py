@@ -15,13 +15,12 @@ and a cosine similarity are on unrelated scales, while a rank means the same
 thing in both.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol, Self, runtime_checkable
 from protocore.contracts.runtime_constants import LoopConstants
-ToolDocument = _Unbuilt("protocore.contracts.tool_retrieval.ToolDocument")
-RetrievalSettings = _Unbuilt("protocore.contracts.tool_retrieval.RetrievalSettings")
+from protocore._rs.contracts.tool_retrieval import ToolDocument as ToolDocument
+from protocore._rs.contracts.tool_retrieval import RetrievalSettings as RetrievalSettings
 
 
 @runtime_checkable
@@ -44,7 +43,7 @@ class IToolRetriever(Protocol):
         ...
 
 
-reciprocal_rank_fusion = _Unbuilt("protocore.contracts.tool_retrieval.reciprocal_rank_fusion")
+from protocore._rs.contracts.tool_retrieval import reciprocal_rank_fusion as reciprocal_rank_fusion
 __all__ = [
     "IToolRetriever",
     "RetrievalSettings",

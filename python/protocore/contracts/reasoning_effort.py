@@ -26,11 +26,10 @@ and a snapshot carries it, so a turn resumed in another process runs at the
 effort it began at instead of asking a second time.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 from protocore.contracts.types import Message
-EffortRequest = _Unbuilt("protocore.contracts.reasoning_effort.EffortRequest")
+from protocore._rs.contracts.reasoning_effort import EffortRequest as EffortRequest
 
 
 @runtime_checkable
