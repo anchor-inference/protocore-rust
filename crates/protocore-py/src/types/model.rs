@@ -604,6 +604,7 @@ pub fn take_prepared_instance<T: 'static>() -> Option<T> {
 pub fn materialized<'py>(
     model: &str,
     obj: &Bound<'py, PyAny>,
+    exact: bool,
     values: impl FnOnce() -> PyResult<Vec<(&'static str, Py<PyAny>)>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let py = obj.py();
@@ -611,11 +612,16 @@ pub fn materialized<'py>(
         .getattr(pyo3::intern!(py, "__dict__"))?
         .cast_into::<PyDict>()?;
     let layout = crate::types::model_fields::layout(py, model);
-    let mut complete = true;
-    for key in &layout.keys {
-        if !dict.contains(key.bind(py))? {
-            complete = false;
-            break;
+    // The dictionary of an instance of the native class itself holds nothing
+    // but declared fields, so a full one holds them all.
+    let mut complete = exact && dict.len() >= layout.keys.len();
+    if !complete {
+        complete = true;
+        for key in &layout.keys {
+            if !dict.contains(key.bind(py))? {
+                complete = false;
+                break;
+            }
         }
     }
     if !complete {
@@ -762,6 +768,146 @@ pub fn construct_holds_as_given(
                 value.repr()?
             )));
         }
+    }
+    Ok(())
+}
+
+/// The models whose python-mode dump is not simply what their fields hold:
+/// a serialiser of the reference leaves a field out or respells it, or a
+/// computed field joins them.
+const DUMPS_OTHERWISE: &[&str] = &[
+    "TextBlock",
+    "ToolResultImage",
+    "ToolResultBlock",
+    "Message",
+    "RequirementsManifest",
+    "EvidenceRecord",
+];
+
+/// Whether a plain `model_dump()` of `model` is its fields as they are held.
+pub fn dumps_as_held(model: &str) -> bool {
+    !DUMPS_OTHERWISE.contains(&model) && crate::types::model_meta::excluded_fields(model).is_empty()
+}
+
+/// A plain python-mode dump read off a complete instance dictionary: every
+/// declared field in declaration order, a container copied (a caller editing
+/// the dump does not edit the model). `None` where a field holds something
+/// other than plain data - a model, an object of a type this does not know -
+/// which the full dump answers for.
+pub fn plain_dump(
+    py: Python<'_>,
+    model: &str,
+    dict: &Bound<'_, PyDict>,
+) -> PyResult<Option<Py<PyAny>>> {
+    let layout = crate::types::model_fields::layout(py, model);
+    let out = PyDict::new(py);
+    for key in &layout.keys {
+        let key = key.bind(py);
+        let Some(value) = dict.get_item(key)? else {
+            return Ok(None);
+        };
+        let Some(copy) = plain_copy(&value, 0)? else {
+            return Ok(None);
+        };
+        out.set_item(key, copy)?;
+    }
+    Ok(Some(out.into_any().unbind()))
+}
+
+fn plain_copy<'py>(value: &Bound<'py, PyAny>, depth: usize) -> PyResult<Option<Bound<'py, PyAny>>> {
+    use pyo3::types::{PyBool, PyBytes, PyDate, PyDelta, PyFloat, PyInt, PyList, PyTime, PyTuple};
+    if value.is_none()
+        || value.is_instance_of::<PyString>()
+        || value.is_instance_of::<PyBool>()
+        || value.is_instance_of::<PyInt>()
+        || value.is_instance_of::<PyFloat>()
+        || value.is_instance_of::<PyDate>()
+        || value.is_instance_of::<PyTime>()
+        || value.is_instance_of::<PyDelta>()
+        || value.is_instance_of::<PyBytes>()
+    {
+        return Ok(Some(value.clone()));
+    }
+    if depth >= CHANGE_SCAN_DEPTH {
+        return Ok(None);
+    }
+    let py = value.py();
+    if let Ok(list) = value.cast::<PyList>() {
+        let mut items = Vec::with_capacity(list.len());
+        for item in list.iter() {
+            let Some(copy) = plain_copy(&item, depth + 1)? else {
+                return Ok(None);
+            };
+            items.push(copy);
+        }
+        return Ok(Some(PyList::new(py, items)?.into_any()));
+    }
+    if let Ok(tuple) = value.cast::<PyTuple>() {
+        let mut items = Vec::with_capacity(tuple.len());
+        for item in tuple.iter() {
+            let Some(copy) = plain_copy(&item, depth + 1)? else {
+                return Ok(None);
+            };
+            items.push(copy);
+        }
+        return Ok(Some(PyTuple::new(py, items)?.into_any()));
+    }
+    if let Ok(mapping) = value.cast::<PyDict>() {
+        let out = PyDict::new(py);
+        for (key, item) in mapping.iter() {
+            let Some(copy) = plain_copy(&item, depth + 1)? else {
+                return Ok(None);
+            };
+            out.set_item(key, copy)?;
+        }
+        return Ok(Some(out.into_any()));
+    }
+    Ok(None)
+}
+
+/// How the document of an instance of one native class is read straight off
+/// its Rust value: the document, and the record of what its caller supplied
+/// (`None`: no record was kept). `None` overall leaves the instance to be
+/// read through its dump.
+pub type NativeRead = fn(&Bound<'_, PyAny>) -> Option<PyResult<(Value, Option<Value>)>>;
+
+static NATIVE_READS: std::sync::RwLock<Vec<(usize, NativeRead)>> =
+    std::sync::RwLock::new(Vec::new());
+
+/// Make instances of the class at `class` readable by [`native_read`].
+pub fn register_native_read(class: usize, read: NativeRead) {
+    if let Ok(mut all) = NATIVE_READS.write()
+        && !all.iter().any(|(known, _)| *known == class)
+    {
+        all.push((class, read));
+    }
+}
+
+/// The document and record of `obj` when it is an instance of a native
+/// class itself (not a Python subclass of one), read off its Rust value
+/// without asking the instance for a dump.
+pub fn native_read(obj: &Bound<'_, PyAny>) -> Option<PyResult<(Value, Option<Value>)>> {
+    let class = obj.get_type().as_ptr() as usize;
+    let read = NATIVE_READS
+        .read()
+        .ok()?
+        .iter()
+        .find(|(known, _)| *known == class)
+        .map(|(_, read)| *read)?;
+    read(obj)
+}
+
+/// Make `dict` the instance dictionary of `obj` (a new instance, nothing
+/// read from it yet), past the model's own `__setattr__`.
+pub fn replace_dict(obj: &Bound<'_, PyAny>, dict: &Bound<'_, PyDict>) -> PyResult<()> {
+    // SAFETY: both pointers are live objects held by the bound references
+    // for the duration of the call; the generic setter takes its own
+    // reference to `dict` and checks that it is a dictionary.
+    let rc = unsafe {
+        pyo3::ffi::PyObject_GenericSetDict(obj.as_ptr(), dict.as_ptr(), std::ptr::null_mut())
+    };
+    if rc != 0 {
+        return Err(PyErr::fetch(obj.py()));
     }
     Ok(())
 }
@@ -1099,6 +1245,15 @@ pub trait ModelHooks<T: pyo3::PyClass> {
         None
     }
 
+    /// The value a `model_copy` with `update` (fields the model declares,
+    /// none of them a host field) makes of `this`, where the model can write
+    /// the update over its value without serialising the rest of it; `None`
+    /// leaves it to the shared copy.
+    fn copy_with(this: &T, update: &Bound<'_, PyDict>) -> Option<PyResult<T>> {
+        let _ = (this, update);
+        None
+    }
+
     /// A Python subclass of the model was created: the fields it declares
     /// are validated, held, dumped, described and compared with the native
     /// ones (`model/subclass.py`).
@@ -1390,7 +1545,54 @@ macro_rules! frozen_py_model {
             /// A new instance with its fields already in its dictionary.
             /// Its fields are written on the first read (`read_field`).
             fn instantiate(py: Python<'_>, value: Self) -> PyResult<Py<Self>> {
+                Self::register_native_read(py);
                 Py::new(py, value.initializer(py)?)
+            }
+
+            /// Let a reader of nested values take an instance's document off
+            /// its Rust value ([`native_read`](crate::types::model::native_read)).
+            fn register_native_read(py: Python<'_>) {
+                static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                if !DONE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    $crate::types::model::register_native_read(
+                        py.get_type::<Self>().as_ptr() as usize,
+                        Self::native_document,
+                    );
+                }
+            }
+
+            /// The document of an instance of this class itself, and its
+            /// record, as its JSON dump would give them: the Rust value's
+            /// serialisation. A model holding host objects, or leaving fields
+            /// out of its dump, is read through its dump instead.
+            fn native_document(obj: &Bound<'_, PyAny>) -> Option<PyResult<(serde_json::Value, Option<serde_json::Value>)>> {
+                let own = obj.cast_exact::<Self>().ok()?;
+                let py = obj.py();
+                if !$crate::types::model_meta::excluded_fields($pyname).is_empty() {
+                    return None;
+                }
+                let value = match Self::current(own) {
+                    Ok(value) => value,
+                    Err(err) => return Some(Err(err)),
+                };
+                if !value.host.without(py, Self::MIRROR).names().is_empty() {
+                    return None;
+                }
+                let document = match $crate::types::pydantic::dump_value(&*value.inner) {
+                    Ok(document) => document,
+                    Err(err) => return Some(Err(err)),
+                };
+                let assigned = value.assigned.names();
+                let record = value.given.record_value().map(|record| {
+                    let mut record = record.clone();
+                    if let Some(map) = record.as_object_mut() {
+                        for name in assigned {
+                            map.entry(name).or_insert(serde_json::Value::Bool(true));
+                        }
+                    }
+                    record
+                });
+                Some(Ok((document, record)))
             }
 
             /// A new instance of `cls` - this class or a Python subclass of
@@ -1413,7 +1615,8 @@ macro_rules! frozen_py_model {
             /// The instance dictionary with every field in it.
             fn materialized<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
                 let py = slf.py();
-                $crate::types::model::materialized($pyname, slf.as_any(), || slf.get().field_values(py))
+                let exact = slf.get_type().is(&py.get_type::<Self>());
+                $crate::types::model::materialized($pyname, slf.as_any(), exact, || slf.get().field_values(py))
             }
 
             /// A copy of `slf` of its own class, its dictionary copied one
@@ -1425,14 +1628,17 @@ macro_rules! frozen_py_model {
                 memo: Option<Bound<'_, PyAny>>,
                 update: Option<&Bound<'_, pyo3::types::PyDict>>,
             ) -> PyResult<Py<Self>> {
+                type Hooks = $crate::frozen_py_model!(@hooks $($hooks)?);
                 let py = slf.py();
                 let source = Self::materialized(slf)?;
                 let values = match deep {
                     true => $crate::types::model::deep_copied(&source, memo)?,
                     false => source.copy()?,
                 };
-                let this = Self::current(slf)?;
-                let given = this.given.with(update)?;
+                // The copy shares the Rust value: what this instance has
+                // changed in place is in the copied dictionary, where the
+                // copy reads it back from as this instance does.
+                let this = slf.get();
                 // The Rust value takes the declared fields an update names;
                 // the fields a Python subclass declares live in the dictionary.
                 let layout = $crate::types::model_fields::layout(py, $pyname);
@@ -1448,9 +1654,21 @@ macro_rules! frozen_py_model {
                     }
                     _ => None,
                 };
-                let copy = match &declared_update {
-                    None => Self { inner: this.inner.clone(), given, host: this.host.clone(), pristine: false, assigned: this.assigned.clone() },
-                    Some(updated) => {
+                let quick = match &declared_update {
+                    Some(updated) if !updated.keys().iter().any(|k| k.extract::<String>().is_ok_and(|k| Self::HOST.contains(&k.as_str()))) => {
+                        <Hooks as $crate::types::model::ModelHooks<Self>>::copy_with(this, updated).transpose()?
+                    }
+                    _ => None,
+                };
+                let copy = match (&declared_update, quick) {
+                    (_, Some(mut quick)) => {
+                        quick.given = this.given.with(update)?;
+                        quick.assigned = this.assigned.clone();
+                        quick
+                    }
+                    (None, None) => Self { inner: this.inner.clone(), given: this.given.with(update)?, host: this.host.clone(), pristine: false, assigned: this.assigned.clone() },
+                    (Some(updated), None) => {
+                        let given = this.given.with(update)?;
                         let document = $crate::types::pydantic::dump_value(&*this.inner)?;
                         let (document, mut kept, rewritten) =
                             $crate::types::model::copy_update(py, document, Some(updated), Self::HOST)?;
@@ -1469,7 +1687,7 @@ macro_rules! frozen_py_model {
                 };
                 $crate::types::model::apply_update($pyname, &values, update)?;
                 let made = Self::instantiate_as(&slf.get_type(), copy)?;
-                $crate::types::model::fill_from(made.bind(py).as_any(), &values)?;
+                $crate::types::model::replace_dict(made.bind(py).as_any(), &values)?;
                 Ok(made)
             }
 
@@ -1492,6 +1710,7 @@ macro_rules! frozen_py_model {
                 kwargs: Option<&Bound<'_, pyo3::types::PyDict>>,
             ) -> PyResult<pyo3::PyClassInitializer<Self>> {
                 type Hooks = $crate::frozen_py_model!(@hooks $($hooks)?);
+                Self::register_native_read(py);
                 if let Some(prepared) = $crate::types::model::take_prepared_instance::<Self>() {
                     return prepared.initializer(py);
                 }
@@ -1579,7 +1798,22 @@ macro_rules! frozen_py_model {
                 kwargs: Option<&Bound<'_, pyo3::types::PyDict>>,
             ) -> PyResult<Py<PyAny>> {
                 let py = slf.py();
-                let current = Self::current(&(&slf).into_pyobject(py)?.to_owned())?;
+                let bound = (&slf).into_pyobject(py)?.to_owned();
+                // Nothing asked of the dump, and nothing in it that the
+                // model's serialisation writes otherwise than its fields
+                // hold: the fields, their containers copied.
+                if args.is_empty()
+                    && kwargs.is_none_or(|k| k.is_empty())
+                    && slf.host.names().is_empty()
+                    && $crate::types::model::dumps_as_held($pyname)
+                    && bound.get_type().is(&py.get_type::<Self>())
+                {
+                    let dict = Self::materialized(&bound)?;
+                    if let Some(dumped) = $crate::types::model::plain_dump(py, $pyname, &dict)? {
+                        return Ok(dumped);
+                    }
+                }
+                let current = Self::current(&bound)?;
                 let value = &current;
                 let host = value.host.without(py, Self::MIRROR);
                 let given = slf.given.clone();

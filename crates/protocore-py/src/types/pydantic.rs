@@ -683,6 +683,10 @@ fn py_to_value_at(obj: &Bound<'_, PyAny>, path: &Path<'_>, depth: usize) -> PyRe
     // Past plain data: what a caller handed over may carry a record of its
     // own (a model's fields set), which the document does not.
     PLAIN_ONLY.with(|plain| plain.set(false));
+    // A model of this package's own classes: its document is its Rust value's.
+    if let Some(read) = crate::types::model::native_read(obj) {
+        return read.map(|(document, _)| document);
+    }
     if let Ok(b) = obj.extract::<bool>()
         && obj.is_instance_of::<pyo3::types::PyBool>()
     {
@@ -1518,6 +1522,11 @@ impl GivenFields {
         self.0.as_deref()
     }
 
+    /// The record itself (`None`: no record was kept).
+    pub fn record_value(&self) -> Option<&Value> {
+        self.record()
+    }
+
     /// Whether a record of the supplied fields was kept.
     pub fn is_recorded(&self) -> bool {
         self.0.is_some()
@@ -1578,6 +1587,9 @@ fn shape_of_py(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
     }
     // A model keeps its own record; read it by asking the model what a caller
     // left unset, which is the record itself.
+    if let Some(read) = crate::types::model::native_read(obj) {
+        return read.map(|(_, record)| record.unwrap_or(Value::Null));
+    }
     if obj.hasattr("model_dump")? {
         let kwargs = unset_only(obj.py())?;
         return while_reading_back(|| match obj.call_method("model_dump", (), Some(kwargs)) {
