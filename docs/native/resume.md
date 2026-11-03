@@ -39,15 +39,22 @@ Written by this area only (`export/owners.d/resume.toml`); the shared index is
 
 ## Known differences
 
-- `RunAllowances` has no owner yet (`runtime/run_work_budget.rs`,
-  `runtime/subagent_budget.rs`: area leaves). `snapshot.rs` carries a TEMPORARY
-  adapter (`RcAllowances`, `SharedLedger` read-only) so that
-  `ensure_run_work_ledger(rc)` can mint the ledger; it charges nothing.
+- The ledger is minted with the crate's `run_work_budget::RcAllowances` (a
+  `SharedRunWorkLedger`).
 - `run_scoped_state` is composed outside the run state's lock:
   `RunScopedData::to_snapshot()` reads `SubagentTreeBudget::in_use()` (a
   `Level::Cell` lock) under the run state's own `Level::Cell` lock, a
   lock-order panic once a tree budget exists (reported to contracts-core).
-- `compaction.summarised_turn_ids` is listed sorted; the pin lists its set in iteration order, which depends on the string hash seed.
+- `compaction.summarised_turn_ids` is listed **sorted**. The pin writes
+  `list(self.compaction_state.summarised_turn_ids)` (`query_engine.py:3222`): the
+  iteration order of a `set[str]`, which follows the string hash and so changes with
+  `PYTHONHASHSEED` (random per process by default). The pin's own snapshot of the same
+  state therefore differs from process to process in this list's order alone, and no
+  byte-exact order exists to match. Sorting is safe for `from_snapshot`: the pin reads
+  the list back as `set(compaction.get("summarised_turn_ids", []))` (`:3760`), and
+  every reader of it uses membership only (`compaction.py:1983, 2237, 2337, 2726`). The
+  golden cases carry no summarised turn (a compaction is refused by the native turn), so
+  they do not depend on the hash seed.
 - `provider_chain_advances` is 0: only the stream area's recovery advances a chain.
 
 ## Checks
