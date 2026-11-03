@@ -24,7 +24,7 @@ import pytest
 
 from protocore.contracts.tool_roles import ToolRole
 from protocore.contracts.tools import Tool, ToolError
-from protocore.tools import ask_user
+from protocore.tools import ask_user, memory, tool_search
 
 CASES: list[tuple[str, dict]] = [
     ("AskUserOption", {"label": "Yes"}),
@@ -60,6 +60,41 @@ CASES: list[tuple[str, dict]] = [
     ("AskUserOutput", {}),
     ("AskUserOutput", {"answers": [{"question": "Q", "selected": []}], "source": "user"}),
     ("AskUserOutput", {"answers": [{"question": "Q", "selected": ["A", "B"], "custom": "c"}]}),
+    ("memory.RememberInput", {"text": "t"}),
+    ("memory.RememberInput", {"text": ""}),
+    ("memory.RememberInput", {"text": "x" * 8001}),
+    ("memory.RememberInput", {"text": "ж" * 8000, "kind": "  decision  ", "scope": "user", "scope_key": "u"}),
+    ("memory.RememberInput", {"text": "t", "kind": "   "}),
+    ("memory.RememberInput", {"text": "t", "kind": "k" * 64}),
+    ("memory.RememberInput", {"text": "t", "kind": "k" * 65}),
+    ("memory.RememberInput", {"text": "t", "kind": " " + "k" * 64}),
+    ("memory.RememberInput", {"text": "t", "tags": []}),
+    ("memory.RememberInput", {"text": 5}),
+    ("memory.RecallInput", {}),
+    ("memory.RecallInput", {"query": "q" * 2001}),
+    ("memory.RecallInput", {"kind": ""}),
+    ("memory.RecallInput", {"kind": None, "limit": 50}),
+    ("memory.RecallInput", {"limit": 0}),
+    ("memory.RecallInput", {"limit": 51}),
+    ("memory.RecallInput", {"limit": True}),
+    ("memory.RecallInput", {"limit": 5.0}),
+    ("memory.RecallInput", {"limit": 5.5}),
+    ("memory.RecallInput", {"limit": " 7 "}),
+    ("memory.RecallInput", {"limit": "x"}),
+    ("memory.RecallInput", {"scope": "global", "scope_key": "", "kind": " fact "}),
+    ("memory.ForgetInput", {"memory_id": "m"}),
+    ("memory.ForgetInput", {"memory_id": ""}),
+    ("memory.ForgetInput", {"memory_id": "m" * 129}),
+    ("memory.ForgetInput", {}),
+    ("tool_search.ToolSearchInput", {"query": "start a service"}),
+    ("tool_search.ToolSearchInput", {}),
+    ("tool_search.ToolSearchInput", {"query": "   ", "group": " "}),
+    ("tool_search.ToolSearchInput", {"select": "A, ,B ,"}),
+    ("tool_search.ToolSearchInput", {"select": ""}),
+    ("tool_search.ToolSearchInput", {"select": ["A", "B"], "group": "g"}),
+    ("tool_search.ToolSearchInput", {"group": "g" * 201}),
+    ("tool_search.ToolSearchInput", {"query": "q" * 1001}),
+    ("tool_search.ToolSearchInput", {"query": "q", "extra": 1}),
 ]
 
 
@@ -79,12 +114,14 @@ import json, sys, warnings
 warnings.simplefilter("ignore")
 sys.path.insert(0, sys.argv[1])
 import pydantic
-from protocore.tools import ask_user
+from protocore.tools import ask_user, memory, tool_search
+modules = {"memory": memory, "tool_search": tool_search}
 cases = json.loads(sys.stdin.read())
 verdicts = []
 for model, data in cases:
+    module, _, name = model.rpartition(".")
     try:
-        made = getattr(ask_user, model).model_validate(data)
+        made = getattr(modules.get(module, ask_user), name).model_validate(data)
     except pydantic.ValidationError:
         verdicts.append(None)
     else:
@@ -92,7 +129,10 @@ for model, data in cases:
                          "unset": made.model_dump(exclude_unset=True)})
 schema = ask_user._inline_json_schema(ask_user.AskUserInput.model_json_schema())
 tool = ask_user.AskUserTool
-print(json.dumps({"verdicts": verdicts, "schema": schema, "attrs": {
+schemas = {name: getattr(module, name).model_json_schema() for module, name in
+           ((memory, "RememberInput"), (memory, "RecallInput"), (memory, "ForgetInput"),
+            (tool_search, "ToolSearchInput"))}
+print(json.dumps({"verdicts": verdicts, "schema": schema, "schemas": schemas, "attrs": {
     "name_": tool.name_, "description_": tool.description_, "always_load": tool.always_load,
     "search_hint": tool.search_hint, "tool_roles": [str(r) for r in tool.tool_roles]}}))
 """
@@ -109,8 +149,10 @@ def pin() -> dict:
 
 
 def test_the_models_accept_and_refuse_what_the_pins_do(pin: dict) -> None:
+    modules = {"memory": memory, "tool_search": tool_search}
     for (model, data), expected in zip(CASES, pin["verdicts"], strict=True):
-        cls = getattr(ask_user, model)
+        module, _, name = model.rpartition(".")
+        cls = getattr(modules.get(module, ask_user), name)
         if expected is None:
             with pytest.raises(pydantic.ValidationError):
                 cls.model_validate(data)
@@ -186,3 +228,27 @@ def test_a_host_subclass_keeps_the_native_methods() -> None:
     assert tool.name == "AskUser"
     assert Hinted.always_load is True
     assert tool.search_hint == "extra words"
+
+
+def test_the_memory_and_search_schemas_are_the_pins(pin: dict) -> None:
+    for name, expected in pin["schemas"].items():
+        cls = getattr(memory, name, None) or getattr(tool_search, name)
+        assert cls.model_json_schema() == expected, name
+
+
+def test_the_memory_and_search_helpers() -> None:
+    assert memory._normalise_kind(None) is None
+    assert memory._normalise_kind("  ") == "fact"
+    assert memory._normalise_kind(" x ") == "x"
+    assert memory._scannable_strings({"a": "s", "b": ["t", 1], "c": ("u",), "d": 3}) == ["s", "t", "u"]
+    assert memory._EMPTY_ALLOWLIST_FALLBACK == frozenset({"session"})
+    assert memory.MEMORY_TOOL_NAMES == ("Remember", "Recall", "Forget")
+    assert tool_search._loaded_header(["A", "B"], frozenset({"B"})) == [
+        "Loaded, and callable from your next step: A.",
+        "Already in your tool list, nothing to load: B.",
+    ]
+    assert tool_search._loaded_header([], None) == ["Nothing was loaded."]
+    assert tool_search._advertised(["a", 1]) == frozenset({"a"}) and tool_search._advertised("a") is None
+    assert tool_search._allowlist([]) is None and tool_search._allowlist(("x",)) == frozenset({"x"})
+    assert tool_search._positive(True, 8) == 8 and tool_search._positive(3, 8) == 3
+    assert tool_search._non_negative(0, 3) == 0 and tool_search._non_negative(-1, 3) == 3

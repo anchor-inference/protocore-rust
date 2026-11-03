@@ -50,21 +50,21 @@ from protocore.contracts.tools import Tool, ToolContext, read_metadata
 from protocore.contracts.types import ToolDefinition, ToolParameterSchema, ToolResult
 from protocore.runtime.tool_deferral import group_load_overflow
 from protocore.runtime.tool_retrieval import tool_line
-TOOL_SEARCH_TOOL_NAME = _Unbuilt("protocore.tools.tool_search.TOOL_SEARCH_TOOL_NAME")
-SELECT_PREFIX = _Unbuilt("protocore.tools.tool_search.SELECT_PREFIX")
-GROUP_PREFIX = _Unbuilt("protocore.tools.tool_search.GROUP_PREFIX")
-_DEFAULT_MAX_RESULTS = _Unbuilt("protocore.tools.tool_search._DEFAULT_MAX_RESULTS")
-_DEFAULT_AUTOLOAD = _Unbuilt("protocore.tools.tool_search._DEFAULT_AUTOLOAD")
-_SUGGESTIONS = _Unbuilt("protocore.tools.tool_search._SUGGESTIONS")
-_SUGGESTION_CUTOFF = _Unbuilt("protocore.tools.tool_search._SUGGESTION_CUTOFF")
-ToolSearchInput = _Unbuilt("protocore.tools.tool_search.ToolSearchInput")
+from protocore._rs.tools.tool_search import TOOL_SEARCH_TOOL_NAME as TOOL_SEARCH_TOOL_NAME
+from protocore._rs.tools.tool_search import SELECT_PREFIX as SELECT_PREFIX
+from protocore._rs.tools.tool_search import GROUP_PREFIX as GROUP_PREFIX
+from protocore._rs.tools.tool_search import _DEFAULT_MAX_RESULTS as _DEFAULT_MAX_RESULTS
+from protocore._rs.tools.tool_search import _DEFAULT_AUTOLOAD as _DEFAULT_AUTOLOAD
+from protocore._rs.tools.tool_search import _SUGGESTIONS as _SUGGESTIONS
+from protocore._rs.tools.tool_search import _SUGGESTION_CUTOFF as _SUGGESTION_CUTOFF
+from protocore._rs.tools.tool_search import ToolSearchInput as ToolSearchInput
 ToolSearchTool = _Unbuilt("protocore.tools.tool_search.ToolSearchTool")
-_loaded_header = _Unbuilt("protocore.tools.tool_search._loaded_header")
-_advertised = _Unbuilt("protocore.tools.tool_search._advertised")
-_allowlist = _Unbuilt("protocore.tools.tool_search._allowlist")
+from protocore._rs.tools.tool_search import _loaded_header as _loaded_header
+from protocore._rs.tools.tool_search import _advertised as _advertised
+from protocore._rs.tools.tool_search import _allowlist as _allowlist
 _discovers_tools = _Unbuilt("protocore.tools.tool_search._discovers_tools")
-_positive = _Unbuilt("protocore.tools.tool_search._positive")
-_non_negative = _Unbuilt("protocore.tools.tool_search._non_negative")
+from protocore._rs.tools.tool_search import _positive as _positive
+from protocore._rs.tools.tool_search import _non_negative as _non_negative
 _retrieval_settings = _Unbuilt("protocore.tools.tool_search._retrieval_settings")
 __all__ = [
     "GROUP_PREFIX",

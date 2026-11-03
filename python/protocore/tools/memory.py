@@ -79,43 +79,43 @@ from protocore.contracts.types import (
     ToolParameterSchema,
     ToolResult,
 )
-REMEMBER_TOOL_NAME = _Unbuilt("protocore.tools.memory.REMEMBER_TOOL_NAME")
-RECALL_TOOL_NAME = _Unbuilt("protocore.tools.memory.RECALL_TOOL_NAME")
-FORGET_TOOL_NAME = _Unbuilt("protocore.tools.memory.FORGET_TOOL_NAME")
-MEMORY_TOOL_NAMES = _Unbuilt("protocore.tools.memory.MEMORY_TOOL_NAMES")
-MEMORY_SCOPE_CONTEXT_KEY = _Unbuilt("protocore.tools.memory.MEMORY_SCOPE_CONTEXT_KEY")
-MEMORY_SCOPE_KEY_CONTEXT_KEY = _Unbuilt("protocore.tools.memory.MEMORY_SCOPE_KEY_CONTEXT_KEY")
-MEMORY_ALLOWED_SCOPES_CONTEXT_KEY = _Unbuilt("protocore.tools.memory.MEMORY_ALLOWED_SCOPES_CONTEXT_KEY")
-MEMORY_SCOPE_KEYS_CONTEXT_KEY = _Unbuilt("protocore.tools.memory.MEMORY_SCOPE_KEYS_CONTEXT_KEY")
-MEMORY_ENABLED_CONTEXT_KEY = _Unbuilt("protocore.tools.memory.MEMORY_ENABLED_CONTEXT_KEY")
-MEMORY_WRITE_SIMILARITY_THRESHOLD_CONTEXT_KEY = _Unbuilt("protocore.tools.memory.MEMORY_WRITE_SIMILARITY_THRESHOLD_CONTEXT_KEY")
-MEMORY_MAX_RECORDS_PER_SCOPE_CONTEXT_KEY = _Unbuilt("protocore.tools.memory.MEMORY_MAX_RECORDS_PER_SCOPE_CONTEXT_KEY")
-TOOL_CALL_ID_CONTEXT_KEY = _Unbuilt("protocore.tools.memory.TOOL_CALL_ID_CONTEXT_KEY")
-REMEMBER_TEXT_MAX_LENGTH = _Unbuilt("protocore.tools.memory.REMEMBER_TEXT_MAX_LENGTH")
-RECALL_QUERY_MAX_LENGTH = _Unbuilt("protocore.tools.memory.RECALL_QUERY_MAX_LENGTH")
-RECALL_DEFAULT_LIMIT = _Unbuilt("protocore.tools.memory.RECALL_DEFAULT_LIMIT")
-RECALL_MAX_LIMIT = _Unbuilt("protocore.tools.memory.RECALL_MAX_LIMIT")
-DEFAULT_MEMORY_KIND = _Unbuilt("protocore.tools.memory.DEFAULT_MEMORY_KIND")
-_normalise_kind = _Unbuilt("protocore.tools.memory._normalise_kind")
+from protocore._rs.tools.memory import REMEMBER_TOOL_NAME as REMEMBER_TOOL_NAME
+from protocore._rs.tools.memory import RECALL_TOOL_NAME as RECALL_TOOL_NAME
+from protocore._rs.tools.memory import FORGET_TOOL_NAME as FORGET_TOOL_NAME
+from protocore._rs.tools.memory import MEMORY_TOOL_NAMES as MEMORY_TOOL_NAMES
+from protocore._rs.tools.memory import MEMORY_SCOPE_CONTEXT_KEY as MEMORY_SCOPE_CONTEXT_KEY
+from protocore._rs.tools.memory import MEMORY_SCOPE_KEY_CONTEXT_KEY as MEMORY_SCOPE_KEY_CONTEXT_KEY
+from protocore._rs.tools.memory import MEMORY_ALLOWED_SCOPES_CONTEXT_KEY as MEMORY_ALLOWED_SCOPES_CONTEXT_KEY
+from protocore._rs.tools.memory import MEMORY_SCOPE_KEYS_CONTEXT_KEY as MEMORY_SCOPE_KEYS_CONTEXT_KEY
+from protocore._rs.tools.memory import MEMORY_ENABLED_CONTEXT_KEY as MEMORY_ENABLED_CONTEXT_KEY
+from protocore._rs.tools.memory import MEMORY_WRITE_SIMILARITY_THRESHOLD_CONTEXT_KEY as MEMORY_WRITE_SIMILARITY_THRESHOLD_CONTEXT_KEY
+from protocore._rs.tools.memory import MEMORY_MAX_RECORDS_PER_SCOPE_CONTEXT_KEY as MEMORY_MAX_RECORDS_PER_SCOPE_CONTEXT_KEY
+from protocore._rs.tools.memory import TOOL_CALL_ID_CONTEXT_KEY as TOOL_CALL_ID_CONTEXT_KEY
+from protocore._rs.tools.memory import REMEMBER_TEXT_MAX_LENGTH as REMEMBER_TEXT_MAX_LENGTH
+from protocore._rs.tools.memory import RECALL_QUERY_MAX_LENGTH as RECALL_QUERY_MAX_LENGTH
+from protocore._rs.tools.memory import RECALL_DEFAULT_LIMIT as RECALL_DEFAULT_LIMIT
+from protocore._rs.tools.memory import RECALL_MAX_LIMIT as RECALL_MAX_LIMIT
+from protocore._rs.tools.memory import DEFAULT_MEMORY_KIND as DEFAULT_MEMORY_KIND
+from protocore._rs.tools.memory import _normalise_kind as _normalise_kind
 _memory_disabled = _Unbuilt("protocore.tools.memory._memory_disabled")
 _resolved_similarity_threshold = _Unbuilt("protocore.tools.memory._resolved_similarity_threshold")
 _resolved_max_records_per_scope = _Unbuilt("protocore.tools.memory._resolved_max_records_per_scope")
 _resolve_scope = _Unbuilt("protocore.tools.memory._resolve_scope")
-_EMPTY_ALLOWLIST_FALLBACK = _Unbuilt("protocore.tools.memory._EMPTY_ALLOWLIST_FALLBACK")
+from protocore._rs.tools.memory import _EMPTY_ALLOWLIST_FALLBACK as _EMPTY_ALLOWLIST_FALLBACK
 _allowed_scope_values = _Unbuilt("protocore.tools.memory._allowed_scope_values")
 _injected_scope_key = _Unbuilt("protocore.tools.memory._injected_scope_key")
-RememberInput = _Unbuilt("protocore.tools.memory.RememberInput")
+from protocore._rs.tools.memory import RememberInput as RememberInput
 RememberTool = _Unbuilt("protocore.tools.memory.RememberTool")
-RecallInput = _Unbuilt("protocore.tools.memory.RecallInput")
+from protocore._rs.tools.memory import RecallInput as RecallInput
 RecallTool = _Unbuilt("protocore.tools.memory.RecallTool")
-ForgetInput = _Unbuilt("protocore.tools.memory.ForgetInput")
+from protocore._rs.tools.memory import ForgetInput as ForgetInput
 ForgetTool = _Unbuilt("protocore.tools.memory.ForgetTool")
 _ambient_scope_keys = _Unbuilt("protocore.tools.memory._ambient_scope_keys")
 _allowed_recall_scopes = _Unbuilt("protocore.tools.memory._allowed_recall_scopes")
 _memory_disabled_error = _Unbuilt("protocore.tools.memory._memory_disabled_error")
 _blocked_write_error = _Unbuilt("protocore.tools.memory._blocked_write_error")
 memory_provenance = _Unbuilt("protocore.tools.memory.memory_provenance")
-_scannable_strings = _Unbuilt("protocore.tools.memory._scannable_strings")
+from protocore._rs.tools.memory import _scannable_strings as _scannable_strings
 _accepts_keyword = _Unbuilt("protocore.tools.memory._accepts_keyword")
 _call_id = _Unbuilt("protocore.tools.memory._call_id")
 _non_fatal_error = _Unbuilt("protocore.tools.memory._non_fatal_error")
