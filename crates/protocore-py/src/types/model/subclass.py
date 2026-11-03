@@ -12,6 +12,7 @@ Pydantic gives them: the parent's, then the subclass's.
 """
 from __future__ import annotations
 
+import inspect
 import typing
 from typing import Any
 
@@ -128,6 +129,13 @@ def _wire(cls: type, native: type, shadow: type) -> None:
         schema = dict(native.model_json_schema(*args, **kwargs))
         more = shadow.model_json_schema(*args, **kwargs)
         schema["title"] = kind.__name__
+        # Pydantic describes a model by its own docstring: a subclass without
+        # one has no description, whatever its parent says.
+        doc = kind.__dict__.get("__doc__")
+        if doc:
+            schema["description"] = inspect.cleandoc(doc)
+        else:
+            schema.pop("description", None)
         schema["properties"] = {**schema.get("properties", {}), **more.get("properties", {})}
         required = list(schema.get("required", [])) + list(more.get("required", []))
         if required:
