@@ -1,0 +1,825 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! `protocore.runtime.context.manager`: the native `ContextManager`.
+//!
+//! The manager keeps the objects it was built with (`_rc`,
+//! `_compaction_llm`, `_blob_store`, …) as the host gave them, beside the
+//! crate's manager. `_compaction_llm` may be reassigned; a pass reads it when
+//! it starts. `run_compaction` and `force_compaction` are native coroutines
+//! over the bridge's trampoline: the pass runs on the runtime, the host's
+//! summariser, blob store and recorder are called through the compat
+//! adapters, and when the pass ends the history list is rewritten in place
+//! (the caller's own objects for the messages left alone) and the
+//! compaction state's fields are written back.
+
+use std::sync::Arc;
+
+use futures::future::BoxFuture;
+use pyo3::exceptions::PyRuntimeError;
+use pyo3::prelude::*;
+use pyo3::types::{PyBool, PyDict, PyInt, PyList, PySlice, PyString, PyTuple};
+
+use protocore::contracts::tool_roles::ToolRoleMap;
+use protocore::ports::prompts::PromptTemplateProvider;
+use protocore::ports::stores::BlobStore;
+use protocore::runtime::context::compaction::{
+    CompactionAttempt, CompactionState, FloorResult, Tier1Result, Tier2Result, Tier3Result,
+};
+use protocore::runtime::context::manager::{
+    self as cm, ContextManager, PassError, PassRequest, RestoreRow, TierFailure,
+};
+
+use super::common::{HostHistory, HostModel, cx_of, message_of, messages_of, ports_with};
+use crate::bind::leaves::facade_attr;
+use crate::compat::detect;
+use crate::rt::drive::{Drive, DriveResult, EventToPy, IntoPy, TurnBody, TurnFailure};
+use crate::rt::host_awaitable::host_awaitable;
+use crate::rt::host_error::port_error_into_py;
+use crate::surface::namespace;
+use crate::types::runtime_constants::snapshot_of;
+use crate::types::tool_roles::PyToolRoleMap;
+
+pub(super) const MODULE: &str = "protocore.runtime.context.manager";
+const COMPACTION: &str = "protocore.runtime.context.compaction";
+const BUDGETS: &str = "protocore.runtime.context.budgets";
+
+/// Builds per-turn `ContextBundle`s and drives compaction.
+#[pyclass(
+    name = "ContextManager",
+    module = "protocore.runtime.context.manager",
+    dict,
+    weakref,
+    subclass
+)]
+pub(crate) struct PyContextManager {
+    pub(crate) core: Arc<ContextManager>,
+    rc: Py<PyAny>,
+    blob_store: Py<PyAny>,
+    compaction_llm: Py<PyAny>,
+    prompts: Py<PyAny>,
+    tool_roles: Py<PyAny>,
+    token_estimator: Py<PyAny>,
+}
+
+fn prompts_of(obj: &Bound<'_, PyAny>) -> Option<Arc<dyn PromptTemplateProvider>> {
+    if obj.is_none() {
+        None
+    } else {
+        Some(detect::prompt_provider(obj).0)
+    }
+}
+
+fn roles_of(obj: &Bound<'_, PyAny>) -> ToolRoleMap {
+    obj.cast::<PyToolRoleMap>()
+        .map(|r| r.borrow().inner.clone())
+        .unwrap_or_default()
+}
+
+fn row_of(row: &Bound<'_, PyAny>) -> PyResult<RestoreRow> {
+    if let Ok(name) = row.cast::<PyString>() {
+        return Ok(RestoreRow::Name(name.to_str()?.to_string()));
+    }
+    let Ok(row) = row.cast::<PyDict>() else {
+        return Ok(RestoreRow::Other);
+    };
+    let name = match row.get_item("name")? {
+        Some(v) if v.is_instance_of::<PyString>() => Some(v.extract::<String>()?),
+        _ => None,
+    };
+    let last_used = match row.get_item("last_used")? {
+        Some(v) if v.is_instance_of::<PyInt>() && !v.is_instance_of::<PyBool>() => {
+            v.extract::<i64>().ok()
+        }
+        _ => None,
+    };
+    let group = match row.get_item("group")? {
+        Some(v) if v.is_instance_of::<PyString>() => Some(v.extract::<String>()?),
+        _ => None,
+    };
+    let called = match row.get_item("called")? {
+        Some(v) if v.is(PyBool::new(row.py(), false)) => Some(false),
+        _ => None,
+    };
+    Ok(RestoreRow::Row {
+        name,
+        last_used,
+        group,
+        called,
+    })
+}
+
+#[pymethods]
+impl PyContextManager {
+    #[new]
+    #[pyo3(signature = (*, rc, blob_store, compaction_llm, prompts=None, tool_roles=None))]
+    fn new(
+        py: Python<'_>,
+        rc: Bound<'_, PyAny>,
+        blob_store: Bound<'_, PyAny>,
+        compaction_llm: Bound<'_, PyAny>,
+        prompts: Option<Bound<'_, PyAny>>,
+        tool_roles: Option<Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
+        let prompts = prompts.unwrap_or_else(|| py.None().into_bound(py));
+        let tool_roles = match tool_roles {
+            Some(roles) => roles,
+            None => facade_attr(py, "protocore.contracts.tool_roles", "EMPTY_TOOL_ROLE_MAP")?,
+        };
+        let llm = if compaction_llm.is_none() {
+            None
+        } else {
+            Some(detect::llm_provider(&compaction_llm))
+        };
+        let blobs: Arc<dyn BlobStore> = detect::blob_store(&blob_store);
+        let core = ContextManager::new(
+            snapshot_of(&rc)?,
+            blobs,
+            llm,
+            prompts_of(&prompts),
+            roles_of(&tool_roles),
+        );
+        let token_estimator = facade_attr(py, COMPACTION, "TokenEstimator")?.call0()?;
+        Ok(Self {
+            core: Arc::new(core),
+            rc: rc.unbind(),
+            blob_store: blob_store.unbind(),
+            compaction_llm: compaction_llm.unbind(),
+            prompts: prompts.unbind(),
+            tool_roles: tool_roles.unbind(),
+            token_estimator: token_estimator.unbind(),
+        })
+    }
+
+    /// The estimate cache belonging to this run.
+    #[getter]
+    fn token_estimator(&self, py: Python<'_>) -> Py<PyAny> {
+        self.token_estimator.clone_ref(py)
+    }
+
+    #[getter]
+    fn rc(&self, py: Python<'_>) -> Py<PyAny> {
+        self.rc.clone_ref(py)
+    }
+
+    #[getter(_rc)]
+    fn private_rc(&self, py: Python<'_>) -> Py<PyAny> {
+        self.rc.clone_ref(py)
+    }
+
+    #[getter(_blob_store)]
+    fn private_blob_store(&self, py: Python<'_>) -> Py<PyAny> {
+        self.blob_store.clone_ref(py)
+    }
+
+    #[getter(_prompts)]
+    fn private_prompts(&self, py: Python<'_>) -> Py<PyAny> {
+        self.prompts.clone_ref(py)
+    }
+
+    #[getter(_tool_roles)]
+    fn private_tool_roles(&self, py: Python<'_>) -> Py<PyAny> {
+        self.tool_roles.clone_ref(py)
+    }
+
+    #[getter(_compaction_llm)]
+    fn compaction_llm(&self, py: Python<'_>) -> Py<PyAny> {
+        self.compaction_llm.clone_ref(py)
+    }
+
+    #[setter(_compaction_llm)]
+    fn set_compaction_llm(&mut self, llm: Bound<'_, PyAny>) {
+        self.core.set_compaction_llm(if llm.is_none() {
+            None
+        } else {
+            Some(detect::llm_provider(&llm))
+        });
+        self.compaction_llm = llm.unbind();
+    }
+
+    /// Take a refreshed snapshot: the loop recalibrated the token estimate.
+    fn update_rc(&mut self, rc: Bound<'_, PyAny>) -> PyResult<()> {
+        self.core.update_rc(snapshot_of(&rc)?);
+        self.rc = rc.unbind();
+        Ok(())
+    }
+
+    // ---- discovered tools ---------------------------------------------------
+
+    #[pyo3(signature = (name, *, group=String::new()))]
+    fn discover_tool(&self, name: &str, group: String) -> bool {
+        self.core.discover_tool(name, &group)
+    }
+
+    fn note_tool_used(&self, name: &str) {
+        self.core.note_tool_used(name);
+    }
+
+    fn called_discovered_tool_names<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        PyTuple::new(py, self.core.called_discovered_tool_names())
+    }
+
+    fn discovered_tool_names<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        PyTuple::new(py, self.core.discovered_tool_names())
+    }
+
+    fn discovered_tool_last_used<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let out = PyDict::new(py);
+        for (name, tick) in self.core.discovered_tool_last_used() {
+            out.set_item(name, tick)?;
+        }
+        Ok(out)
+    }
+
+    fn discovered_tool_state<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        let rows = PyList::empty(py);
+        for row in self.core.discovered_tool_state() {
+            let item = PyDict::new(py);
+            item.set_item("name", row.name)?;
+            item.set_item("last_used", row.last_used)?;
+            item.set_item("called", row.called)?;
+            if let Some(group) = row.group {
+                item.set_item("group", group)?;
+            }
+            rows.append(item)?;
+        }
+        Ok(rows)
+    }
+
+    #[pyo3(signature = (rows, *, replace=false))]
+    fn restore_discovered_tools(&self, rows: &Bound<'_, PyAny>, replace: bool) -> PyResult<()> {
+        let mut parsed = Vec::new();
+        for row in rows.try_iter()? {
+            parsed.push(row_of(&row?)?);
+        }
+        self.core.restore_discovered_tools(&parsed, replace);
+        Ok(())
+    }
+
+    fn evict_discovered_tools<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        PyTuple::new(py, self.core.evict_discovered_tools())
+    }
+
+    fn discovered_tool_groups<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let out = PyDict::new(py);
+        for (name, group) in self.core.discovered_tool_groups() {
+            out.set_item(name, group)?;
+        }
+        Ok(out)
+    }
+
+    fn loaded_tool_group_names<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        PyTuple::new(py, self.core.loaded_tool_group_names())
+    }
+
+    // ---- assembly -----------------------------------------------------------
+
+    /// Assemble the context bundle.
+    #[pyo3(signature = (*, history, tools, skills_loaded=None, system_prompt_sections=None, skill_index_block=String::new()))]
+    fn build_context(
+        &self,
+        py: Python<'_>,
+        history: &Bound<'_, PyAny>,
+        tools: &Bound<'_, PyAny>,
+        skills_loaded: Option<&Bound<'_, PyAny>>,
+        system_prompt_sections: Option<&Bound<'_, PyAny>>,
+        skill_index_block: String,
+    ) -> PyResult<Py<PyAny>> {
+        let rc = self.core.rc();
+        let budgets_obj = facade_attr(py, BUDGETS, "derive_budgets")?.call1((self.rc.bind(py),))?;
+        let budgets = protocore::runtime::context::budgets::derive_budgets(&rc);
+        let messages = PyTuple::new(py, history.try_iter()?.collect::<PyResult<Vec<_>>>()?)?;
+        let language = match messages.len() {
+            0 => cm::detect_active_language(None),
+            n => cm::detect_active_language(Some(message_of(&messages.get_item(n - 1)?)?.as_ref())),
+        };
+        let mut sections: Vec<String> = match system_prompt_sections {
+            Some(s) => s
+                .try_iter()?
+                .map(|x| x.and_then(|x| x.extract::<String>()))
+                .collect::<PyResult<_>>()?,
+            None => Vec::new(),
+        };
+        if !skill_index_block.is_empty() {
+            sections.push(skill_index_block);
+        }
+        if let Some(skills) = skills_loaded {
+            let mut owned: Vec<(String, String)> = Vec::new();
+            for bundle in skills.try_iter()? {
+                let bundle = bundle?;
+                let name: String = bundle.getattr("manifest")?.getattr("name")?.extract()?;
+                let body = bundle.getattr("body")?;
+                let body: String = if body.is_truthy()? {
+                    body.extract()?
+                } else {
+                    String::new()
+                };
+                owned.push((name, body));
+            }
+            let pairs: Vec<(&str, &str)> = owned
+                .iter()
+                .map(|(n, b)| (n.as_str(), b.as_str()))
+                .collect();
+            sections.extend(cm::loaded_skill_sections(&pairs, &budgets, &rc));
+        }
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("system_prompt_sections", PyTuple::new(py, sections)?)?;
+        kwargs.set_item(
+            "tools",
+            PyTuple::new(py, tools.try_iter()?.collect::<PyResult<Vec<_>>>()?)?,
+        )?;
+        kwargs.set_item("messages", messages)?;
+        kwargs.set_item("active_language", language)?;
+        kwargs.set_item("budgets", budgets_obj)?;
+        Ok(facade_attr(py, MODULE, "ContextBundle")?
+            .call((), Some(&kwargs))?
+            .unbind())
+    }
+
+    // ---- gates --------------------------------------------------------------
+
+    /// Calibrated estimate of the history available to this gate.
+    fn current_prompt_tokens(&self, history: &Bound<'_, PyAny>) -> PyResult<i64> {
+        Ok(self.core.current_prompt_tokens(&messages_of(history)?))
+    }
+
+    #[pyo3(signature = (history, *, overhead_tokens=0, current_tokens=None))]
+    fn needs_compaction(
+        &self,
+        history: &Bound<'_, PyAny>,
+        overhead_tokens: i64,
+        current_tokens: Option<i64>,
+    ) -> PyResult<bool> {
+        let messages = match current_tokens {
+            Some(_) => Vec::new(),
+            None => messages_of(history)?,
+        };
+        Ok(self
+            .core
+            .needs_compaction(&messages, overhead_tokens, current_tokens))
+    }
+
+    #[pyo3(signature = (history, *, overhead_tokens=0, current_tokens=None))]
+    fn needs_emergency_compaction(
+        &self,
+        history: &Bound<'_, PyAny>,
+        overhead_tokens: i64,
+        current_tokens: Option<i64>,
+    ) -> PyResult<bool> {
+        let messages = match current_tokens {
+            Some(_) => Vec::new(),
+            None => messages_of(history)?,
+        };
+        Ok(self
+            .core
+            .needs_emergency_compaction(&messages, overhead_tokens, current_tokens))
+    }
+
+    #[pyo3(signature = (history, compaction_state, *, force, protect_tail_from_index=None, llm_tiers=true))]
+    fn has_proactive_work(
+        &self,
+        history: &Bound<'_, PyAny>,
+        compaction_state: &Bound<'_, PyAny>,
+        force: bool,
+        protect_tail_from_index: Option<i64>,
+        llm_tiers: bool,
+    ) -> PyResult<bool> {
+        let messages = messages_of(history)?;
+        let state = state_of(compaction_state)?;
+        self.core
+            .has_proactive_work(&messages, &state, force, protect_tail_from_index, llm_tiers)
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))
+    }
+
+    // ---- passes -------------------------------------------------------------
+
+    /// A routine pass: the cascade under the routine profile.
+    #[pyo3(signature = (*, history, compaction_state, tenant_id, model_name, observability=None, protect_tail_from_index=None, record_request=None, llm_tiers=true, overhead_tokens=0))]
+    #[allow(clippy::too_many_arguments)]
+    fn run_compaction(
+        &self,
+        py: Python<'_>,
+        history: Py<PyAny>,
+        compaction_state: Py<PyAny>,
+        tenant_id: String,
+        model_name: String,
+        observability: Option<Py<PyAny>>,
+        protect_tail_from_index: Option<i64>,
+        record_request: Option<Py<PyAny>>,
+        llm_tiers: bool,
+        overhead_tokens: i64,
+    ) -> PyResult<Py<PyAny>> {
+        self.pass(
+            py,
+            PassArgs {
+                history,
+                state: compaction_state,
+                model_name,
+                observability,
+                record_request,
+                request: PassRequest {
+                    tenant_id,
+                    protect_tail_from_index,
+                    llm_tiers,
+                    overhead_tokens,
+                    reactive: false,
+                },
+                forced: false,
+            },
+        )
+    }
+
+    /// An emergency pass: the same cascade, with units the census wrote off
+    /// retried.
+    #[pyo3(signature = (*, history, compaction_state, tenant_id, model_name, observability=None, protect_tail_from_index=None, record_request=None, reactive=false, llm_tiers=true, overhead_tokens=0))]
+    #[allow(clippy::too_many_arguments)]
+    fn force_compaction(
+        &self,
+        py: Python<'_>,
+        history: Py<PyAny>,
+        compaction_state: Py<PyAny>,
+        tenant_id: String,
+        model_name: String,
+        observability: Option<Py<PyAny>>,
+        protect_tail_from_index: Option<i64>,
+        record_request: Option<Py<PyAny>>,
+        reactive: bool,
+        llm_tiers: bool,
+        overhead_tokens: i64,
+    ) -> PyResult<Py<PyAny>> {
+        self.pass(
+            py,
+            PassArgs {
+                history,
+                state: compaction_state,
+                model_name,
+                observability,
+                record_request,
+                request: PassRequest {
+                    tenant_id,
+                    protect_tail_from_index,
+                    llm_tiers,
+                    overhead_tokens,
+                    reactive,
+                },
+                forced: true,
+            },
+        )
+    }
+}
+
+impl PyContextManager {
+    fn pass(&self, py: Python<'_>, args: PassArgs) -> PyResult<Py<PyAny>> {
+        let body = PassCall {
+            core: self.core.clone(),
+            llm: self.compaction_llm.clone_ref(py),
+            prompts: self.core.prompts().cloned(),
+            args,
+            read: None,
+        };
+        Ok(host_awaitable(py, Box::new(body))?.into_any())
+    }
+}
+
+// ---- the compaction state of the host -----------------------------------------
+
+/// The crate's state read off the host's `CompactionState` (any object with
+/// its five fields).
+pub(crate) fn state_of(obj: &Bound<'_, PyAny>) -> PyResult<CompactionState> {
+    let mut state = CompactionState {
+        retry_count: obj.getattr("retry_count")?.extract()?,
+        reactive_retry_count: obj.getattr("reactive_retry_count")?.extract()?,
+        ..CompactionState::default()
+    };
+    for id in obj.getattr("summarised_turn_ids")?.try_iter()? {
+        state.summarised_turn_ids.insert(id?.extract()?);
+    }
+    for r in obj.getattr("blob_refs_created")?.try_iter()? {
+        state.blob_refs_created.push(r?.extract()?);
+    }
+    let failed = obj.getattr("failed_anchor_keys")?;
+    let failed = failed.cast::<PyDict>()?;
+    for (k, v) in failed.iter() {
+        state.failed_anchor_keys.insert(k.extract()?, v.extract()?);
+    }
+    Ok(state)
+}
+
+/// Write what a pass changed back into the host's state object: the counters
+/// assigned, the containers changed in place.
+fn write_state(
+    obj: &Bound<'_, PyAny>,
+    before: &CompactionState,
+    after: &CompactionState,
+) -> PyResult<()> {
+    let py = obj.py();
+    if after.retry_count != before.retry_count {
+        obj.setattr("retry_count", after.retry_count)?;
+    }
+    if after.reactive_retry_count != before.reactive_retry_count {
+        obj.setattr("reactive_retry_count", after.reactive_retry_count)?;
+    }
+    if after.blob_refs_created.len() > before.blob_refs_created.len() {
+        let added = &after.blob_refs_created[before.blob_refs_created.len()..];
+        obj.getattr("blob_refs_created")?
+            .call_method1("extend", (PyList::new(py, added)?,))?;
+    }
+    if after.summarised_turn_ids != before.summarised_turn_ids {
+        let held = obj.getattr("summarised_turn_ids")?;
+        let mut removed: Vec<&String> = before
+            .summarised_turn_ids
+            .difference(&after.summarised_turn_ids)
+            .collect();
+        removed.sort();
+        for id in removed {
+            held.call_method1("discard", (id,))?;
+        }
+        let mut added: Vec<&String> = after
+            .summarised_turn_ids
+            .difference(&before.summarised_turn_ids)
+            .collect();
+        added.sort();
+        for id in added {
+            held.call_method1("add", (id,))?;
+        }
+    }
+    if after.failed_anchor_keys != before.failed_anchor_keys {
+        let held = obj.getattr("failed_anchor_keys")?;
+        held.call_method0("clear")?;
+        for (k, v) in &after.failed_anchor_keys {
+            held.set_item(k, v)?;
+        }
+    }
+    Ok(())
+}
+
+// ---- results ------------------------------------------------------------------
+
+fn counts<'py>(
+    py: Python<'py>,
+    map: &indexmap::IndexMap<String, i64>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    for (k, v) in map {
+        out.set_item(k, v)?;
+    }
+    Ok(out)
+}
+
+fn result<'py>(
+    py: Python<'py>,
+    class: &str,
+    kwargs: &Bound<'py, PyDict>,
+) -> PyResult<Bound<'py, PyAny>> {
+    facade_attr(py, COMPACTION, class)?.call((), Some(kwargs))
+}
+
+fn tier1_py<'py>(py: Python<'py>, r: &Tier1Result) -> PyResult<Bound<'py, PyAny>> {
+    let k = PyDict::new(py);
+    k.set_item("tokens_freed", r.tokens_freed)?;
+    k.set_item("blob_refs_created", PyTuple::new(py, &r.blob_refs_created)?)?;
+    k.set_item("messages_modified", r.messages_modified)?;
+    k.set_item("masked_by_age", r.masked_by_age)?;
+    result(py, "Tier1Result", &k)
+}
+
+fn tier2_py<'py>(py: Python<'py>, r: &Tier2Result) -> PyResult<Bound<'py, PyAny>> {
+    let k = PyDict::new(py);
+    k.set_item("turns_summarised", r.turns_summarised)?;
+    k.set_item("tokens_freed", r.tokens_freed)?;
+    k.set_item("units_attempted", r.units_attempted)?;
+    k.set_item("failures", counts(py, &r.failures)?)?;
+    k.set_item("recovered", counts(py, &r.recovered)?)?;
+    result(py, "Tier2Result", &k)
+}
+
+fn tier3_py<'py>(py: Python<'py>, r: &Tier3Result) -> PyResult<Bound<'py, PyAny>> {
+    let k = PyDict::new(py);
+    k.set_item("spans_folded", r.spans_folded)?;
+    k.set_item("messages_folded", r.messages_folded)?;
+    k.set_item("tokens_freed", r.tokens_freed)?;
+    k.set_item("spans_attempted", r.spans_attempted)?;
+    k.set_item("failures", counts(py, &r.failures)?)?;
+    result(py, "Tier3Result", &k)
+}
+
+fn floor_py<'py>(py: Python<'py>, r: &FloorResult) -> PyResult<Bound<'py, PyAny>> {
+    let k = PyDict::new(py);
+    k.set_item("messages_dropped", r.messages_dropped)?;
+    k.set_item("tokens_freed", r.tokens_freed)?;
+    k.set_item("reached", r.reached)?;
+    result(py, "FloorResult", &k)
+}
+
+/// The facade's `CompactionAttempt` of the crate's.
+pub(crate) fn attempt_py(py: Python<'_>, a: &CompactionAttempt) -> PyResult<Py<PyAny>> {
+    let k = PyDict::new(py);
+    k.set_item(
+        "tier1",
+        a.tier1.as_ref().map(|r| tier1_py(py, r)).transpose()?,
+    )?;
+    k.set_item(
+        "tier2",
+        a.tier2.as_ref().map(|r| tier2_py(py, r)).transpose()?,
+    )?;
+    k.set_item(
+        "tier3",
+        a.tier3.as_ref().map(|r| tier3_py(py, r)).transpose()?,
+    )?;
+    k.set_item(
+        "floor",
+        a.floor.as_ref().map(|r| floor_py(py, r)).transpose()?,
+    )?;
+    k.set_item("tokens_before", a.tokens_before)?;
+    k.set_item("tokens_after", a.tokens_after)?;
+    k.set_item("prompt_before", a.prompt_before)?;
+    k.set_item("prompt_after", a.prompt_after)?;
+    k.set_item("trigger_tokens", a.trigger_tokens)?;
+    k.set_item("configured_trigger_tokens", a.configured_trigger_tokens)?;
+    k.set_item("trigger_limited_by", &a.trigger_limited_by)?;
+    k.set_item("target_tokens", a.target_tokens)?;
+    k.set_item("fixed_tokens", a.fixed_tokens)?;
+    k.set_item("ledger_tokens", a.ledger_tokens)?;
+    k.set_item("outcome", &a.outcome)?;
+    Ok(result(py, "CompactionAttempt", &k)?.unbind())
+}
+
+/// `CompactionExhaustedError(message)`, chained to the tier's exception.
+fn exhausted(py: Python<'_>, message: &str, cause: Option<&TierFailure>) -> PyErr {
+    let error = match facade_attr(py, COMPACTION, "CompactionExhaustedError")
+        .and_then(|c| c.call1((message,)))
+    {
+        Ok(error) => error,
+        Err(error) => return error,
+    };
+    if let Some(cause) = cause {
+        let cause = match cause {
+            TierFailure::Port(e) => port_error_into_py(py, e),
+            TierFailure::Crate(class, text) => {
+                let (module, name) = class.rsplit_once('.').unwrap_or(("builtins", "Exception"));
+                match py
+                    .import(module)
+                    .and_then(|m| m.getattr(name))
+                    .and_then(|c| c.call1((text.as_str(),)))
+                {
+                    Ok(v) => PyErr::from_value(v),
+                    Err(e) => e,
+                }
+            }
+        };
+        let _ = error.setattr("__cause__", cause.value(py));
+    }
+    PyErr::from_value(error)
+}
+
+// ---- the coroutine ------------------------------------------------------------
+
+struct PassArgs {
+    history: Py<PyAny>,
+    state: Py<PyAny>,
+    model_name: String,
+    observability: Option<Py<PyAny>>,
+    record_request: Option<Py<PyAny>>,
+    request: PassRequest,
+    forced: bool,
+}
+
+struct PassRead {
+    history: HostHistory,
+    state: CompactionState,
+    model: Option<HostModel>,
+    ports: protocore::ports::Ports,
+}
+
+struct PassCall {
+    core: Arc<ContextManager>,
+    llm: Py<PyAny>,
+    prompts: Option<Arc<dyn PromptTemplateProvider>>,
+    args: PassArgs,
+    read: Option<PassRead>,
+}
+
+/// What the pass hands back, made Python objects on the loop's thread.
+struct PassDone {
+    history_obj: Py<PyAny>,
+    history: HostHistory,
+    view: Vec<Arc<protocore::contracts::types::Message>>,
+    state_obj: Py<PyAny>,
+    before: CompactionState,
+    after: CompactionState,
+    outcome: Result<CompactionAttempt, (String, Option<TierFailure>)>,
+}
+
+impl IntoPy for PassDone {
+    fn into_py(self: Box<Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        if self.history.changed(&self.view) {
+            let items = self.history.answer(py, &self.view)?;
+            self.history_obj
+                .bind(py)
+                .set_item(PySlice::full(py), PyList::new(py, items)?)?;
+        }
+        write_state(self.state_obj.bind(py), &self.before, &self.after)?;
+        match self.outcome {
+            Ok(attempt) => attempt_py(py, &attempt),
+            Err((message, cause)) => Err(exhausted(py, &message, cause.as_ref())),
+        }
+    }
+}
+
+fn no_events(
+    _py: Python<'_>,
+    _event: protocore::ports::contract::TurnEvent,
+) -> PyResult<Py<PyAny>> {
+    Err(PyRuntimeError::new_err("a compaction pass emits no events"))
+}
+
+impl TurnBody for PassCall {
+    fn admit(&mut self, py: Python<'_>) -> PyResult<()> {
+        let a = &self.args;
+        let history = HostHistory::read(a.history.bind(py))?;
+        let state = state_of(a.state.bind(py))?;
+        let llm = self.llm.bind(py);
+        let model = if llm.is_none() {
+            None
+        } else {
+            Some(HostModel::read(
+                llm,
+                a.record_request.as_ref().map(|r| r.bind(py)),
+                a.observability.as_ref().map(|o| o.bind(py)),
+                self.prompts.clone(),
+                a.model_name.clone(),
+            )?)
+        };
+        let port_llm = match &model {
+            Some(m) => m.llm.clone(),
+            None => detect::llm_provider(&py.None().into_bound(py)),
+        };
+        let ports = ports_with(py, port_llm, self.core.blob_store().clone());
+        self.read = Some(PassRead {
+            history,
+            state,
+            model,
+            ports,
+        });
+        Ok(())
+    }
+
+    fn events(&self) -> EventToPy {
+        no_events
+    }
+
+    fn is_turn(&self) -> bool {
+        false
+    }
+
+    fn run(self: Box<Self>, drive: Drive) -> BoxFuture<'static, DriveResult> {
+        let PassCall {
+            core, args, read, ..
+        } = *self;
+        let read = read.expect("admitted");
+        Box::pin(async move {
+            let cx = cx_of(&drive, read.ports.clone(), &args.request.tenant_id);
+            let model = read.model.as_ref().map(|m| m.for_drive(&drive));
+            let mut view = read.history.messages.clone();
+            let mut state = read.state.clone();
+            let result = if args.forced {
+                core.force_compaction(&cx, &mut view, &mut state, model.as_ref(), &args.request)
+                    .await
+            } else {
+                core.run_compaction(&cx, &mut view, &mut state, model.as_ref(), &args.request)
+                    .await
+            };
+            let outcome = match result {
+                Ok(attempt) => Ok(attempt),
+                Err(PassError::Exhausted { message, cause }) => Err((message, cause)),
+                Err(PassError::Port(error)) => return Err(TurnFailure::Port(error)),
+            };
+            Ok(Some(Box::new(PassDone {
+                history_obj: args.history,
+                history: read.history,
+                view,
+                state_obj: args.state,
+                before: read.state,
+                after: state,
+                outcome,
+            }) as Box<dyn IntoPy>))
+        })
+    }
+}
+
+/// `detect_active_language(latest_message)`.
+#[pyfunction]
+fn detect_active_language(latest_message: Option<&Bound<'_, PyAny>>) -> PyResult<&'static str> {
+    match latest_message {
+        Some(m) if !m.is_none() => Ok(cm::detect_active_language(Some(message_of(m)?.as_ref()))),
+        _ => Ok(cm::detect_active_language(None)),
+    }
+}
+
+pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    let ns = namespace::module(m, MODULE)?;
+    ns.add_class::<PyContextManager>()?;
+    crate::bind::leaves::add_function(&ns, MODULE, wrap_pyfunction!(detect_active_language, &ns)?)?;
+    Ok(())
+}
