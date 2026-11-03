@@ -1472,7 +1472,31 @@ impl DumpOptions {
 /// true answer to what a caller left unset on it — asking for one says so
 /// rather than inventing it.
 #[derive(Clone, Debug, Default)]
-pub struct GivenFields(Option<std::sync::Arc<Value>>);
+pub struct GivenFields(Option<std::sync::Arc<Kept>>);
+
+/// A record as it was kept: written out, or the names of a flat input (every
+/// value whole), written out the first time a reader asks for the record.
+#[derive(Debug)]
+enum Kept {
+    Shaped(Value),
+    Flat(Vec<String>, std::sync::OnceLock<Value>),
+}
+
+impl Kept {
+    fn value(&self) -> &Value {
+        match self {
+            Kept::Shaped(value) => value,
+            Kept::Flat(names, written) => written.get_or_init(|| {
+                Value::Object(
+                    names
+                        .iter()
+                        .map(|name| (name.clone(), Value::Bool(true)))
+                        .collect(),
+                )
+            }),
+        }
+    }
+}
 
 impl GivenFields {
     /// No record: nobody supplied this value field by field.
@@ -1482,7 +1506,16 @@ impl GivenFields {
 
     /// The record a caller's input makes.
     pub fn of(value: Value) -> Self {
-        Self(Some(std::sync::Arc::new(value)))
+        Self(Some(std::sync::Arc::new(Kept::Shaped(value))))
+    }
+
+    /// The record of an input that supplied `names`, each value whole (no
+    /// model under any of them).
+    pub fn flat(names: Vec<String>) -> Self {
+        Self(Some(std::sync::Arc::new(Kept::Flat(
+            names,
+            std::sync::OnceLock::new(),
+        ))))
     }
 
     /// The record the keywords of a constructor call make.
@@ -1508,7 +1541,7 @@ impl GivenFields {
         let Some(update) = update else {
             return Ok(self.clone());
         };
-        let Some(Value::Object(base)) = self.0.as_deref().cloned() else {
+        let Some(Value::Object(base)) = self.record().cloned() else {
             return Ok(self.clone());
         };
         let mut base = base;
@@ -1521,7 +1554,7 @@ impl GivenFields {
     }
 
     fn record(&self) -> Option<&Value> {
-        self.0.as_deref()
+        self.0.as_deref().map(Kept::value)
     }
 
     /// The record itself (`None`: no record was kept).
@@ -1537,6 +1570,9 @@ impl GivenFields {
     /// `model_fields_set`: the names the record says a caller supplied (none
     /// when no record was kept).
     pub fn names(&self) -> Vec<String> {
+        if let Some(Kept::Flat(names, _)) = self.0.as_deref() {
+            return names.clone();
+        }
         match self.record() {
             Some(Value::Object(fields)) => fields.keys().cloned().collect(),
             _ => Vec::new(),

@@ -2008,6 +2008,11 @@ macro_rules! frozen_py_model {
                     return Ok(own.clone().unbind());
                 }
                 let py = cls.py();
+                if let Ok(mapping) = obj.cast::<pyo3::types::PyDict>()
+                    && let Some(made) = <Hooks as $crate::types::model::ModelHooks<Self>>::build(py, mapping)
+                {
+                    return Self::instantiate(py, made?);
+                }
                 let built = (|| -> PyResult<Self> {
                     let (document, host) = $crate::types::model::split_host_mirrored(py, $pyname, Self::HOST, Self::MIRROR, Some(&obj))?;
                     let given = $crate::types::model::given_of(&obj, &document)?;
