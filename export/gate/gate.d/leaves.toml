@@ -1,0 +1,7 @@
+# Checks the gate runs for the leaves area (export/scripts/_gate_checks.py).
+
+area = "leaves"
+
+[[check]]
+name = "golden_budgets"
+run = ["python3", "export/gate/golden_cases/budgets.py", "--check"]

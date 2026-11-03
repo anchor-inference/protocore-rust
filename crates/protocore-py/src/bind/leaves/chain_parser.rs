@@ -182,8 +182,8 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
     let ns = crate::surface::namespace::module(m, MODULE)?;
     ns.add_class::<PyCommandSegment>()?;
-    ns.add("_TWO_CHAR_OPS", PyFrozenSet::new(py, ["&&", "||"])?)?;
-    ns.add("_ONE_CHAR_OPS", PyFrozenSet::new(py, ["|", ";"])?)?;
+    ns.add("_TWO_CHAR_OPS", PyFrozenSet::new(py, core::TWO_CHAR_OPS)?)?;
+    ns.add("_ONE_CHAR_OPS", PyFrozenSet::new(py, core::ONE_CHAR_OPS)?)?;
     add_function(&ns, MODULE, wrap_pyfunction!(parse_chain, &ns)?)?;
     Ok(())
 }

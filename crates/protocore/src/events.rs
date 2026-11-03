@@ -526,21 +526,20 @@ mod tests {
     }
 
     struct Recorder {
-        seen: Arc<parking_lot::Mutex<Vec<String>>>,
+        seen: std::sync::mpsc::Sender<String>,
         tag: &'static str,
         fail: bool,
     }
 
     impl EventHandler for Recorder {
-        #[allow(clippy::disallowed_methods)]
         fn handle<'a>(&'a self, payload: &'a Payload) -> BoxFuture<'a, Result<(), HandlerError>> {
             Box::pin(async move {
                 if self.fail {
                     return Err(HandlerError("boom".into()));
                 }
                 self.seen
-                    .lock()
-                    .push(format!("{}:{}", self.tag, payload["v"]));
+                    .send(format!("{}:{}", self.tag, payload["v"]))
+                    .expect("the receiver lives");
                 Ok(())
             })
         }
@@ -548,7 +547,7 @@ mod tests {
 
     #[test]
     fn a_failing_handler_does_not_stop_the_fan_out() {
-        let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let (seen, got) = std::sync::mpsc::channel();
         let bus: EventBus<Arc<dyn EventHandler>> = EventBus::new();
         for (tag, fail) in [("bad", true), ("a", false), ("b", false)] {
             bus.subscribe(
@@ -563,9 +562,7 @@ mod tests {
         let mut payload = Payload::new();
         payload.insert("v".into(), 7.into());
         futures::executor::block_on(bus.publish("error", &payload));
-        #[allow(clippy::disallowed_methods)]
-        let got = seen.lock().clone();
-        assert_eq!(got, ["a:7", "b:7"]);
+        assert_eq!(got.try_iter().collect::<Vec<_>>(), ["a:7", "b:7"]);
         assert_eq!(bus.subscriber_count("error"), 3);
     }
 

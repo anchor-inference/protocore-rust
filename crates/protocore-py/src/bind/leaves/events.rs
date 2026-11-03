@@ -15,7 +15,7 @@
 //! are the same key, as in the reference's dictionary.
 //!
 //! `TurnEvent` is the model base (`frozen_py_model!`) over the crate's
-//! `TurnEvent`, with `type` read back as the facade's `EventType` member and
+//! `TurnEvent`, with `type` read back as the facade's `EventType` member (by value) and
 //! `payload` kept as the Python object given. `to_event` builds the durable
 //! `protocore.contracts.types.Event` through the facade.
 
@@ -253,7 +253,9 @@ frozen_py_model!(
     "TurnEvent",
     "protocore.runtime.events.envelope",
     TurnEvent,
-    interned = [("type", "protocore.runtime.events.types", "EventType")],
+    // `type` reads back through the catalog's annotation as `EventType(value)`
+    // (member names are not the values here, so it is not an interned field).
+    interned = [],
     host = ["payload"],
 );
 
