@@ -131,9 +131,11 @@ impl TreeBuilder for PyTree<'_> {
         Ok(if is_object {
             container.cast::<PyDict>()?.copy()?.into_any().unbind()
         } else {
-            PyList::new(self.py, container.cast::<PyList>()?.iter())?
-                .into_any()
-                .unbind()
+            // `list(container)`: one slice of the whole list, which CPython
+            // copies as a block (the item pointers and their references)
+            // rather than item by item through the iterator protocol.
+            let list = container.cast::<PyList>()?;
+            list.get_slice(0, list.len()).into_any().unbind()
         })
     }
 
