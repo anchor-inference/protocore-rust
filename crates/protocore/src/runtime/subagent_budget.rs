@@ -294,6 +294,17 @@ impl SubagentTreeBudget {
     }
 }
 
+/// The tree budget as the run state states it (`capacity`, `in_use`).
+impl crate::contracts::run_state::SubagentTreeBudgetState for SubagentTreeBudget {
+    fn capacity(&self) -> i64 {
+        SubagentTreeBudget::capacity(self)
+    }
+
+    fn in_use(&self) -> i64 {
+        SubagentTreeBudget::in_use(self)
+    }
+}
+
 impl std::fmt::Debug for SubagentTreeBudget {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SubagentTreeBudget")
