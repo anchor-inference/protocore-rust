@@ -19,7 +19,7 @@ does under that test. A node that does not is one of
   socket (an ``httpx.DecodingError``); it names the node and says why, and
   at most a tenth of the nodes may be excepted;
 * *blocked*: the node fails with ``UnbuiltError`` of a module another area
-  has not built yet (the engine, the request budget); it counts as red, not as
+  has not built yet (context, tools, policies, the engine); it counts as red, not as
   an exception, and passes by itself when that port lands. A blocked node that
   passes, or fails for another reason, fails this check.
 
@@ -122,7 +122,7 @@ def judge(nodes: dict[str, tuple[str, str]], mode: str) -> int:
         elif node in excepted:
             continue
         elif node in blocked:
-            if "is not built yet" not in message:
+            if "not built yet" not in message:
                 problems.append(f"WRONG   {node}: blocked on {blocked[node]} but fails for another reason: {message[:160]}")
         else:
             problems.append(f"FAILED  {node}: {message[:200]}")

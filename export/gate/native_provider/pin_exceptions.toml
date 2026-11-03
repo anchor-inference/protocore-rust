@@ -21,16 +21,24 @@ reason = "The handler raises httpx.DecodingError, an error of httpx's own decode
 
 [[exceptions]]
 tests = ["tests/unit/providers/test_openai_provider.py::test_an_owned_client_is_closed_and_a_borrowed_one_is_not"]
-reason = "Asserts on provider._client.is_closed, the httpx.AsyncClient the Python adapter owns. The native provider has no httpx client; its connections are closed when a stream is closed or dropped, which tests/test_native_provider_openai.py and the Rust test a_stream_dropped_without_aclose_closes_its_connection check."
+reason = "Asserts on provider._client.is_closed, the httpx.AsyncClient the Python adapter owns. The native provider has no httpx client; its connections are closed when a stream is closed or dropped, which tests/test_native_provider_openai.py and the Rust test a_stream_dropped_without_aclose_closes_its_connection check, and a borrowed client (client=) is never closed, which test_native_provider_client.py checks."
 
 [[blocked]]
 tests = ["tests/unit/providers/test_openai_tokenize.py::test_the_core_uses_the_count_and_falls_back_to_its_estimate"]
-waits_on = "rc"
+waits_on = "context"
+reason = "calls count_request_tokens_exactly (runtime/request_budget.py), the context area's port"
 
 [[blocked]]
-tests = [
-    "tests/scenarios/test_openai_compat_run.py::test_a_tool_round_trip_through_the_adapter",
-    "tests/scenarios/test_openai_compat_run.py::test_a_dead_endpoint_moves_the_run_to_the_next_rung",
-    "tests/scenarios/test_openai_compat_run.py::test_a_fallback_too_small_for_the_prompt_is_passed_over",
-]
+tests = ["tests/scenarios/test_openai_compat_run.py::test_a_tool_round_trip_through_the_adapter"]
+waits_on = "tools"
+reason = "the engine builds its tool surface from registered tools (build_tool_surface)"
+
+[[blocked]]
+tests = ["tests/scenarios/test_openai_compat_run.py::test_a_dead_endpoint_moves_the_run_to_the_next_rung"]
+waits_on = "policies"
+reason = "the engine advances a provider chain (_advance_provider_chain)"
+
+[[blocked]]
+tests = ["tests/scenarios/test_openai_compat_run.py::test_a_fallback_too_small_for_the_prompt_is_passed_over"]
 waits_on = "engine-surface"
+reason = "QueryEngine.prompt_tokens_now"
