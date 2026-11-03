@@ -7,13 +7,140 @@ Written by this area only (`export/owners.d/engine-surface.toml`); the shared in
 
 ## Current state
 
-- Nothing of this area is translated yet: its modules are doc lines naming their source,
-  and the facade binds stand-ins for its names.
-- Its modules in `export/SOURCE_MAP.toml` are `runtime/query` and `runtime/query_engine`
-  (their facade files `python/protocore/runtime/{query,query_engine}.py` are this area's):
-  the stand-ins the engine's subset runs into are this area's own, so its verdict is NOT
-  DONE while one is left, whatever passes. Their Rust is split between the integrator's
-  skeleton (`crates/protocore/src/runtime/{query,query_engine}/`) and the turn's areas.
+- The facade's `QueryEngine`, `QueryEngineConfig`, `RUN_MODES` and
+  `REASONING_EFFORTS` come from the extension
+  (`export/facade/native.d/engine-surface.toml`). Every other name of
+  `runtime/query_engine` and every name of `runtime/query` is still a stand-in.
+- Under the object is the crate's engine (`protocore::runtime::query_engine::QueryEngine`):
+  its ports, config, state, stop flag and turn. Of the state, `state`, `turn_count`
+  (read and write), `is_terminal()`, `has_final_answer()` and `turn_id()` are
+  bound; every other member of the pin's `QueryEngine` (`history`, `snapshot`,
+  `rearm`, `transition_to`, …) raises `UnbuiltError` naming it
+  (`QueryEngine.history is not built yet…`), so a test that needs one is a
+  `stub`, not a failure.
+- `engine.run(msg)` is a real async generator over the bridge's `TurnStream`
+  whose body is the crate's drive: admission (`QueryEngine::admit`, the
+  continuation `ValueError`, the append, `turn_count += 1`) on the loop's
+  thread at the first `__anext__`, then `QueryEngine::drive` on a worker. The
+  drive's opening `_persist_snapshot` needs `engine.snapshot()`, the resume
+  area's `SnapshotSource` (`EngineSeams::snapshot`), so until it lands a run
+  ends there with `UnbuiltError` ("engine.snapshot() is not built yet").
+
+## How the engine object is built
+
+| Piece | Where | What it does |
+|---|---|---|
+| `QueryEngineCore` | `crates/protocore-py/src/engine/core.rs` | the native engine object (`protocore._rs.QueryEngineCore`, `frozen, dict, weakref, subclass`): ports, host-attribute mask, `stop()`, `_current_turn_task`, `_stop_requested`, `run_state`, `config`, `rc` |
+| `QueryEngine` | `crates/protocore-py/src/engine/wrapper.py` | `class QueryEngine(QueryEngineCore)` made by the extension at import, `__module__ = "protocore.runtime.query_engine"`, published in `protocore._rs.runtime.query_engine`; the facade re-exports it (kind stays `native`, the generator and the source map are unchanged). Its only Python is `run`, a real async generator: `inspect.isasyncgenfunction`, `athrow`/`aclose` are the language's own |
+| `QueryEngineConfigCore` / `QueryEngineConfig` | `engine/config.rs`, `wrapper.py` | the pin's frozen dataclass: the native base binds the constructor from the catalog (`types::dataclass::bind_init`), runs the pin's `__post_init__` checks and normalisations, and has a getter and a setter per field (`pin_surface.rs`). The Python subclass carries only the frozen `__setattr__`/`__delattr__` (see below) |
+| `StopEvent` | `engine/stop.rs` | `_stop_requested`: the crate engine's `StopFlag` for the turn, the `asyncio.Event` API for Python (`is_set`, `set`, `clear`, `await wait()`) |
+| `EngineTurn` | `engine/turn.rs` | the `TurnBody` a `run()` opens: the crate config made again from the Python one, `admit`, then `drive`; a `TurnError` becomes the consumer's exception (`Unbuilt` → `UnbuiltError`, admission → `ValueError`, a transition → `InvalidStateTransitionError`) |
+| `BindingHost` | `engine/host.rs` | the crate's `EngineHost`: `has_attr` is the mask bit, `call_attr` and a replaced `_persist_snapshot` run through the trampoline in the consumer's task, `enter_drive`/`leave_drive` set and clear `_current_turn_task` on the loop's thread, in order with the drive's events |
+| `config_to_native` | `engine/convert.rs` | the Python config as the crate's (collaborators through the port detector, the Python object kept as `host`), validated by the crate |
+| `pin_surface.rs` | generated | the mask names and bits, the names only a host sets, the pin's 259 `QueryEngine` members, the config's fields in order |
+
+### Ports are reassignable
+
+The constructor's collaborators are kept twice: the Python object itself
+(`engine.llm is provider`) and the port made of it
+(`compat::detect::*`), in the crate engine's `ports_cell()` (`ArcSwap<Ports>`). A setter
+classifies the new object and swaps it in (`ports.rcu`); a running turn reads
+`ports.load()` at each call and so sees an assignment at its next call, as
+the pin reads `self.llm` at request time. Reassignable: `llm`, `tools`,
+`events`, `hooks`, `skills`, `blobs`, `provider_chain`, `background_pool`,
+`lifecycle_hooks`, `tool_outcome_store`, `tool_safety_policies`,
+`compaction_llm`, `turn_policies`, `config`, `run_state`.
+
+`tool_safety_policies=None` (the core's defaults) and `()` (none) are told
+apart by the object kept; the crate's `Ports::tool_safety_policies` holds a
+slice and cannot tell them apart. `engine.config = cfg` stores the crate's
+config made from `cfg`. `turn_policies` and `run_state` are held as the
+host's objects: the crate's engine state has no run-scoped state field yet,
+and the policy registry does not take a Python registry yet.
+`compaction_providers=[…]` raises `UnbuiltError`: the pin wraps them in a
+`SummariserLadder` that is not built yet.
+
+### Host attributes
+
+`export/scripts/scan_host_attrs.py` reads off the pin every name the package
+reads or writes on an engine with `getattr`/`hasattr`/`setattr` (a literal or
+a module's string constant) and every method the pin's tests replace on an
+instance, into `export/surface/host_attrs.toml` (name, kind, readers
+`file:line`, the calls made through the value, the `getattr` default,
+writers). At the pin: 36 names — 17 state fields, 3 ports, 13 names only a host
+sets (`persist_history_delta`, `persist_session_history`,
+`persist_live_control`, `reload_live_control`, `persist_correctness`,
+`list_rule_files`, `rule_files`, `rule_project_roots`, `_tool_dispatcher`,
+`_outbound_system_normalized_warned`, `_deep_plan_reasoning`,
+`_longfile_*` ×3) and 3 seams (`_persist_snapshot`, `needs_compaction`,
+`needs_emergency_compaction`). The host-only names and the seams get a bit
+each (17 of 64).
+
+The object has a real `__dict__`; `__setattr__`/`__delattr__` call
+`PyObject_GenericSetAttr` (so properties and `__dict__` behave as on any
+object) and then set or clear the name's bit in `EngineCell::host_mask`. The
+turn tests the bit without the GIL where the pin calls `getattr(engine,
+name, None)` (`EngineCell::host_has`). A name only a host sets raises
+`AttributeError` while it is not set, as on the pin.
+
+The same scan writes `export/surface/query_private.toml`: the 79 private
+names of `protocore.runtime.query` the pin's tests reach (60 functions, 9
+coroutines, 8 async generators, 1 class, 1 value), for the glue of the
+turn's modules. The gate checks all three files are the pin's
+(`export/gate/gate.d/engine-surface.toml`).
+
+### `stop()` and `_current_turn_task`
+
+`stop()` is the pin's word for word: set `_stop_requested`; if
+`_current_turn_task` is a live task other than `asyncio.current_task()`,
+`task.cancel()`. On the native turn the driving task is the consumer of the
+`TurnStream`, so that cancellation is thrown into `TurnNext.throw` and reaches
+the turn as its `CancelSignal` (or the host coroutine being stepped), the path
+the bridge already has. `_current_turn_task` is a real read/write attribute
+(`EngineCell::current_task`, plus `driving: AtomicBool` for the crate); the
+turn sets it after its opening snapshot and clears it first in its closing
+part: the crate calls `EngineHost::enter_drive` after its opening snapshot
+and `leave_drive` first in its closing part; the binding sets the consumer's
+task there (the drive's `LoopSlot::task`) by a job on the loop's queue, so
+the consumer sees it before the drive's first event and sees `None` before
+the drive's end.
+
+### `RunScopedState` is made on first read
+
+The pin's constructor builds `RunScopedState(rc=config.rc)`. Here
+`engine.run_state` makes it on first read when nobody assigned one, so an
+engine can be built while `contracts.run_state` is not native; assigning
+`engine.run_state = X` keeps `X` itself (by reference). Agreed with the
+leader for this wave; it goes eager when `RunScopedState` is native.
+
+### Why the config's frozen `__setattr__` is Python
+
+A native `tp_setattro` makes CPython refuse `object.__setattr__(cfg, …)`
+("can't apply this __setattr__ to … object"), which the pin's own
+`__post_init__` and two of its tests use. CPython's check skips a class whose
+`tp_setattro` is the Python-level slot, so the frozen methods live in the
+one-class Python subclass (what `@dataclass(frozen=True)` generates on the
+pin), and `object.__setattr__` reaches the field's native setter.
+`cfg.__dict__` is a dict of the fields. Copying goes through
+`_rebuild_query_engine_config(cls, fields)`: `copy.copy` works, and
+`copy.deepcopy`/`pickle` fail on the `mappingproxy` of `tool_group_loads`,
+as on the pin.
+
+## The inventory test that reads source
+
+`test_rearm_state_inventory.py::test_every_attached_attribute_is_classified`
+reads the package's text, and `::test_every_constructor_attribute_is_classified`
+reads `inspect.getsource(QueryEngine.__init__)`; neither can run on a native
+class. Their property is asked of the native engine by
+`crates/protocore/tests/engine_surface_rearm_inventory.rs`: the state is
+destructured field by field (a new field does not compile until it is
+classified), a re-arm keeps exactly the preserved fields and starts every
+other over, and what other modules attach (`EngineSlots`) is dropped with the
+stop flag. The first test's entry in `export/source_shape_exceptions.toml`
+names it; the second is not in that file (the reference run recorded no read
+for it), so it fails on the wheel until the gate's scan lists it. The full
+rearm inventory (the pin's ~150 constructor attributes, `_REARM_PRESERVED_ATTRS`
+and `rearm()` itself) comes with the rest of the engine's state.
 
 ## Files
 
@@ -22,4 +149,5 @@ adds its new files.
 Its gate fragments: `export/gate/subsets.d/engine-surface.toml` (the upstream tests that answer
 for it), `export/gate/native_exceptions.d/engine-surface.toml`, `export/gate/log_messages.d/engine-surface.toml`,
 `export/gate/gate.d/engine-surface.toml` (its checks) and `export/facade/native.d/engine-surface.toml` (the
-names the extension builds for its modules).
+names the extension builds for its modules). The binding's own tests:
+`crates/protocore-py/tests/test_engine_surface_object.py`.

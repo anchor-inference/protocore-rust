@@ -1,0 +1,10 @@
+# Checks the gate runs for the engine-surface area (export/scripts/_gate_checks.py).
+
+area = "engine-surface"
+
+# The tables of what the engine answers for (host attributes, the private
+# names of runtime.query the tests reach) and their Rust side
+# (crates/protocore-py/src/engine/pin_surface.rs) are what the pin gives.
+[[check]]
+name = "engine_host_attrs"
+run = ["python3", "export/scripts/scan_host_attrs.py", "--check"]

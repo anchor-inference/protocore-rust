@@ -172,8 +172,8 @@ reads = [
     "read protocore/conformance/request_manifest.py",
     "read protocore/conformance/suite.py",
 ]
-reason = "reads the package's own text on the reference; to be answered by a substitute"
-native_substitute = ""
+reason = """finds the attributes the package attaches to an engine by reading the package's text (and the constructor's source); the native engine declares its state as a type, whose fields are classified at compile time"""
+native_substitute = "crates/protocore/tests/engine_surface_rearm_inventory.rs::what_other_modules_attach_is_dropped_by_a_rearm"
 
 [[exceptions]]
 upstream_test = "tests/unit/runtime/test_tool_retrieval.py"

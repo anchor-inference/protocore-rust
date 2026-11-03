@@ -45,6 +45,9 @@ pub(crate) struct DataclassSpec {
     pub order: bool,
     pub unsafe_hash: bool,
     pub frozen: bool,
+    /// `slots=True`: assignment to a name that is no field is the
+    /// `TypeError` of the generated method's `super()` call.
+    pub slots: bool,
     pub fields: &'static [DataclassField],
 }
 
@@ -78,6 +81,7 @@ pub(crate) fn emulate(class: &Bound<'_, PyType>, module: &str, name: &str) -> Py
     keywords.set_item("order", spec.order)?;
     keywords.set_item("unsafe_hash", spec.unsafe_hash)?;
     keywords.set_item("frozen", spec.frozen)?;
+    keywords.set_item("slots", spec.slots)?;
     let probe = dataclasses.call_method(
         "make_dataclass",
         (name, pyo3::types::PyList::empty(py)),
@@ -522,16 +526,17 @@ macro_rules! native_dataclass {
 }
 
 /// What assigning to or deleting an attribute of a frozen, slotted dataclass
-/// raises: `FrozenInstanceError` for a field, and for any other name the
-/// `TypeError` of its `super(cls, self)` call (`slots=True` rebuilds the class
-/// the generated method still names).
+/// raises: `FrozenInstanceError` for a field, and for any other name on a
+/// class declared `slots=True` the `TypeError` of its `super(cls, self)` call
+/// (`slots=True` rebuilds the class the generated method still names); a class
+/// without slots refuses every name with `FrozenInstanceError`.
 pub(crate) fn frozen_error(
     py: Python<'_>,
     spec: &DataclassSpec,
     name: &str,
     delete: bool,
 ) -> PyErr {
-    if !spec.fields.iter().any(|f| f.name == name) {
+    if spec.slots && !spec.fields.iter().any(|f| f.name == name) {
         return pyo3::exceptions::PyTypeError::new_err(
             "super(type, obj): obj must be an instance or subtype of type",
         );

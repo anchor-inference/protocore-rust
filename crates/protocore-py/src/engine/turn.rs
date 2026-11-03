@@ -1,0 +1,134 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The turn `engine.run(msg)` opens on the bridge: the crate's drive.
+//!
+//! The consumer's first `await turn.next()` admits the run on the loop's
+//! thread, in the consumer's task (`QueryEngine::admit`: the continuation
+//! check, the append, `turn_count += 1`, the per-turn reset), with the
+//! crate's config made again from the Python object first, so what
+//! `object.__setattr__` changed before the run is what the turn reads. Then
+//! the drive runs on a worker of the binding's runtime and hands its events
+//! to the consumer one at a time.
+
+use futures::future::BoxFuture;
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::prelude::*;
+
+use protocore::ports::DriveScope;
+use protocore::ports::contract::{Message, TurnEvent};
+use protocore::runtime::query_engine::{Admitted, QueryEngine, TurnError};
+
+use crate::bind::leaves::events::turn_event_to_py;
+use crate::compat::convert::FromHost;
+use crate::rt::drive::{Drive, DriveResult, EventToPy, TurnBody, TurnFailure};
+use crate::surface::unbuilt::UnbuiltError;
+
+use super::convert::config_to_native;
+
+pub(crate) struct EngineTurn {
+    engine: QueryEngine,
+    config: Py<PyAny>,
+    message: Option<Py<PyAny>>,
+    admitted: Option<Admitted>,
+}
+
+impl EngineTurn {
+    pub(crate) fn new(engine: QueryEngine, config: Py<PyAny>, message: Option<Py<PyAny>>) -> Self {
+        Self {
+            engine,
+            config,
+            message,
+            admitted: None,
+        }
+    }
+}
+
+/// The crate's event as the facade's `TurnEvent`: the leaves area's native
+/// model holding the event itself, no JSON on the way.
+fn event_to_py(py: Python<'_>, event: TurnEvent) -> PyResult<Py<PyAny>> {
+    turn_event_to_py(py, event)
+}
+
+/// `InvalidStateTransitionError(from_state, to_state)` of the facade.
+fn invalid_transition(py: Python<'_>, from: String, to: String) -> PyErr {
+    let made = py.import("protocore.runtime.loop_state").and_then(|m| {
+        let state = m.getattr("LoopState")?;
+        let from = state.call1((from,))?;
+        let to = state.call1((to,))?;
+        m.getattr("InvalidStateTransitionError")?.call1((from, to))
+    });
+    match made {
+        Ok(err) => PyErr::from_value(err),
+        Err(err) => err,
+    }
+}
+
+/// How a drive's error reaches the consumer.
+fn failure(error: TurnError) -> TurnFailure {
+    match error {
+        TurnError::Cancelled => TurnFailure::Cancelled,
+        TurnError::Closed => TurnFailure::Closed,
+        TurnError::Port(e) => TurnFailure::Port(e),
+        TurnError::Admission(e) => {
+            let text = e.to_string();
+            TurnFailure::Raise(Box::new(move |_py| PyValueError::new_err(text)))
+        }
+        TurnError::InvalidTransition(e) => {
+            let (from, to) = (
+                e.from_state.as_str().to_string(),
+                e.to_state.as_str().to_string(),
+            );
+            TurnFailure::Raise(Box::new(move |py| invalid_transition(py, from, to)))
+        }
+        TurnError::Unbuilt { area, what } => TurnFailure::Raise(Box::new(move |_py| {
+            UnbuiltError::new_err(format!(
+                "{what} is not built yet: its native translation (area {area}) has not \
+                 landed in this wheel"
+            ))
+        })),
+        TurnError::Internal(text) => {
+            TurnFailure::Raise(Box::new(move |_py| PyRuntimeError::new_err(text)))
+        }
+    }
+}
+
+impl TurnBody for EngineTurn {
+    fn admit(&mut self, py: Python<'_>) -> PyResult<()> {
+        self.engine
+            .set_config(config_to_native(self.config.bind(py))?);
+        let message = match self.message.take() {
+            Some(m) => Some(Message::from_host(m.bind(py))?),
+            None => None,
+        };
+        let admitted = self
+            .engine
+            .admit(message)
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        self.admitted = Some(admitted);
+        Ok(())
+    }
+
+    fn events(&self) -> EventToPy {
+        event_to_py
+    }
+
+    fn run(self: Box<Self>, drive: Drive) -> BoxFuture<'static, DriveResult> {
+        let this = *self;
+        crate::rt::counters::note_native_turn();
+        Box::pin(async move {
+            let Some(admitted) = this.admitted else {
+                return Err(TurnFailure::Raise(Box::new(|_py| {
+                    PyRuntimeError::new_err("the native turn was driven without admission")
+                })));
+            };
+            let scope: std::sync::Arc<dyn DriveScope> = drive.clone();
+            let cx = this.engine.call_cx(scope, drive.id());
+            match this.engine.drive(cx, admitted).await {
+                Ok(()) => Ok(None),
+                Err(error) => Err(failure(error)),
+            }
+        })
+    }
+}

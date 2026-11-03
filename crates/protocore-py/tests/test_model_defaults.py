@@ -137,6 +137,8 @@ SAMPLES = {
     "protocore.contracts.observability.ManifestValue": lambda: {'sha256': 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'byte_length': 3, 'inline': '[1]'},
     "protocore.contracts.observability.RequestManifest": lambda: {'attempt_id': 'r/abc', 'model': 'm', 'system_prompt': {'sha256': 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'byte_length': 3, 'inline': '[1]'}, 'messages': {'sha256': 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'byte_length': 3, 'inline': None, 'blob_ref': 'b1'}, 'tools': {'sha256': 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'byte_length': 3, 'inline': '[1]'}, 'extra': {'sha256': 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'byte_length': 3, 'inline': '[1]'}, 'max_tokens': 10, 'temperature': None, 'tool_count': 0, 'message_count': 1, 'constants_sha256': 'c', 'request_sha256': 'q', 'identity': {'run_id': 'r', 'tenant_id': None}},
 
+    "protocore.contracts.tools.ToolContext": lambda: dict(tenant_id="t", run_id="r", session_id="s"),
+    "protocore.contracts.attempt_ledger.AttemptLedger": lambda: dict(run_id="r"),
     "protocore.tools.ask_user.AskUserOption": lambda: dict(label="L"),
     "protocore.tools.ask_user.AskUserQuestion": lambda: dict(question="Q", allow_custom=True),
     "protocore.tools.ask_user.AskUserInput": lambda: dict(questions=[dict(question="Q", allow_custom=True)]),

@@ -151,7 +151,7 @@ def test_hits_count_refusals(stub: _Unbuilt) -> None:
 
 
 def test_facade_names_are_stand_ins() -> None:
-    from protocore.runtime.query_engine import QueryEngine
+    from protocore.runtime.query import _dispatch_tool
 
-    assert isinstance(QueryEngine, _Unbuilt)
-    assert "protocore.runtime.query_engine.QueryEngine" in _rs.unbuilt_names()
+    assert isinstance(_dispatch_tool, _Unbuilt)
+    assert "protocore.runtime.query._dispatch_tool" in _rs.unbuilt_names()
