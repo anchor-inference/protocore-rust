@@ -24,6 +24,7 @@ import importlib
 import json
 import pickle
 import sys
+import re
 import warnings
 from pathlib import Path
 from typing import Any
@@ -76,6 +77,12 @@ def plain(value: Any) -> Any:
     return ["repr", repr(value)]
 
 
+def unqualified(text: str) -> str:
+    """A native class names itself ``module.Class`` where a Python class says ``Class`` in an
+    ``AttributeError`` / ``TypeError`` of the interpreter's own; both are compared by the short name."""
+    return re.sub(r"'protocore(?:\.\w+)+\.(\w+)'", r"'\1'", text)
+
+
 def refusal(fn) -> Any:
     """What a refused input answers: the exception class, and for a Pydantic
     ``ValidationError`` how many errors. The wheel's ``errors()`` list is one
@@ -87,7 +94,7 @@ def refusal(fn) -> Any:
     except pydantic.ValidationError:
         return ["raised", "ValidationError"]
     except BaseException as error:  # noqa: BLE001
-        return ["raised", type(error).__name__, str(error)]
+        return ["raised", type(error).__name__, unqualified(str(error))]
 
 
 def call(fn) -> Any:
@@ -96,7 +103,7 @@ def call(fn) -> Any:
     except pydantic.ValidationError as error:
         return ["raised", "ValidationError", error.error_count(), plain(error.errors(include_url=False, include_context=False))]
     except BaseException as error:  # noqa: BLE001 - the matrix records every refusal
-        return ["raised", type(error).__name__, str(error)]
+        return ["raised", type(error).__name__, unqualified(str(error))]
 
 
 DUMP_KEYWORDS: list[dict[str, Any]] = [
@@ -158,7 +165,7 @@ def ask_model(out: dict[str, Any], key: str, cls, valid: list[dict[str, Any]], r
         out[f"{k}.validate.json"] = call(lambda: dumped_of(cls.model_validate_json(json.dumps(redump)), volatile))
         out[f"{k}.validate.self"] = call(lambda: cls.model_validate(model) is model)
         out[f"{k}.validate.fields_set"] = call(lambda: sorted(cls.model_validate(redump).model_fields_set))
-        out[f"{k}.validate.strict_off_extra"] = call(lambda: cls.model_validate({**redump, "zz_extra": 1}).model_dump().keys().__len__())
+        out[f"{k}.validate.strict_off_extra"] = refusal(lambda: cls.model_validate({**redump, "zz_extra": 1}).model_dump().keys().__len__())
         shallow, deep = model.model_copy(), model.model_copy(deep=True)
         out[f"{k}.copy.eq"] = call(lambda: (shallow == model, deep == model, type(shallow).__name__))
         out[f"{k}.copy.fields_set"] = call(lambda: (sorted(shallow.model_fields_set), sorted(deep.model_fields_set)))
@@ -221,6 +228,14 @@ MODELS: dict[str, tuple[str, str, list[dict[str, Any]], list[Any]]] = {
     ], [
         {"visible": "abc"}, {"visible": [1]}, {"blocked": 3}, {"forced_pinned": None}, {"extra": 1}, 5, None,
         {"visible": {"a": 1}},
+    ]),
+    "run_cause": ("protocore.contracts.outcome", "RunCause", [
+        {"kind": "k"}, {"kind": "llm_rate_limit", "detail": "slow"},
+        {"kind": "k", "failure": {"reason": "timeout", "retryable": True, "retry_after_seconds": 2.5}},
+        {"kind": "k", "failure": None},
+    ], [
+        {}, {"kind": 1}, {"kind": "k", "extra": 1}, {"kind": "k", "failure": {"reason": "nonsense", "retryable": True}},
+        {"kind": "k", "failure": {"reason": "timeout"}}, {"kind": "k", "detail": None}, 5, None,
     ]),
     "tool_group": ("protocore.contracts.tool_registry", "ToolGroup", [
         {"name": "n"}, {"name": "n", "description": "d", "dynamic": True, "prefix": "Mcp_", "load": "lazy",
@@ -334,6 +349,260 @@ def calls_matrix(out: dict[str, Any]) -> None:
     out["tool_registry.TOOL_GROUP_LOADS"] = call(lambda: (tr.TOOL_GROUP_LOADS, type(tr.TOOL_GROUP_LOADS).__name__))
 
 
+def recovery_matrix(out: dict[str, Any]) -> None:
+    """``RecoveryBudget`` (a mutable slotted dataclass) and the re-drive decision."""
+    import dataclasses
+    import pickle
+
+    from protocore.contracts import recovery as rc
+    from protocore.contracts.llm import ProviderFailure
+    from protocore.contracts.outcome import RunCause, RunOutcome
+
+    B = rc.RecoveryBudget
+    out["rc.fields"] = call(lambda: [(f.name, f.init, f.default is dataclasses.MISSING,
+                                      f.default_factory is dataclasses.MISSING) for f in dataclasses.fields(B)])
+    out["rc.params"] = call(lambda: (B.__dataclass_params__.frozen, B.__dataclass_params__.eq))
+    out["rc.default"] = call(lambda: dataclasses.asdict(B()))
+    out["rc.slots"] = call(lambda: tuple(B.__slots__))
+    out["rc.no_new_attr"] = call(lambda: setattr(B(), "other", 1))
+    out["rc.kw"] = call(lambda: dataclasses.asdict(B(max_attempts=3, max_seconds=60.0)))
+    out["rc.bad_kw"] = call(lambda: B(nope=1))
+    out["rc.hash"] = call(lambda: hash(B()))
+    out["rc.eq"] = call(lambda: (B() == B(), B(max_attempts=1) == B(), B() == object()))
+    out["rc.repr"] = call(lambda: repr(B(max_attempts=2)))
+    out["rc.pickle"] = call(lambda: pickle.loads(pickle.dumps(B(max_attempts=2, attempts=1, by_kind={"a": 1}))) ==
+                            B(max_attempts=2, attempts=1, by_kind={"a": 1}))
+    out["rc.remaining"] = call(lambda: (B().remaining_attempts, B(max_attempts=3).remaining_attempts,
+                                        B(max_attempts=3, attempts=5).remaining_attempts,
+                                        B(max_attempts=3, attempts=1).remaining_attempts))
+    out["rc.elapsed"] = call(lambda: (B().elapsed(100.0), B(started_at=10.0).elapsed(25.5), B(started_at=10.0).elapsed(5.0)))
+    out["rc.permits"] = call(lambda: (
+        B().permits(), B(max_attempts=1).permits(), B(max_attempts=1, attempts=1).permits(0.0),
+        B(max_seconds=10.0, started_at=0.0).permits(5.0), B(max_seconds=10.0, started_at=0.0).permits(11.0),
+        B(max_seconds=10.0, started_at=0.0).permits(5.0, wait_seconds=6.0),
+        B(max_seconds=10.0, started_at=0.0).permits(5.0, wait_seconds=5.0), B(max_seconds=10.0).permits(99.0)))
+    b = B(max_attempts=2)
+    out["rc.draw"] = call(lambda: [b.draw("transient_retry", 100.0), b.draw(rc.RecoveryKind.chain_advance, 101.0),
+                                   b.draw("x", 102.0), dataclasses.asdict(b), b.spent_on("transient_retry"),
+                                   b.spent_on(rc.RecoveryKind.chain_advance), b.spent_on("none")])
+    b.settle()
+    out["rc.settle"] = call(lambda: dataclasses.asdict(b))
+    out["rc.draw_unbounded"] = call(lambda: (lambda x: [x.draw("a", 1.0) for _ in range(5)] + [x.attempts])(B()))
+    out["rc.draw_wall"] = call(lambda: (lambda x: [x.draw("a", 0.0), x.draw("a", 5.0), x.draw("a", 11.0), x.attempts])(
+        B(max_seconds=10.0)))
+    out["rc.draw_now_none"] = call(lambda: (lambda x: (x.draw("a"), x.started_at is not None))(B()))
+    out["rc.to_dict"] = call(lambda: B(max_attempts=2, attempts=1, by_kind={"a": 1}, started_at=5.0).to_dict())
+    out["rc.to_dict.copy"] = call(lambda: (lambda x: x.to_dict()["by_kind"] is not x.by_kind)(B(by_kind={"a": 1})))
+    for n, raw in enumerate([None, 5, "x", [], {}, {"max_attempts": 3, "max_seconds": 4, "attempts": 2,
+                                                     "by_kind": {"a": 1, "b": -1, "c": True, 5: 2}, "started_at": 9},
+                             {"max_attempts": True, "max_seconds": -1, "attempts": "x", "by_kind": []},
+                             {"max_attempts": 2.0, "max_seconds": float("inf"), "attempts": 1.5},
+                             {"max_attempts": -1, "started_at": 0}]):
+        out[f"rc.from_dict.{n}"] = call(lambda r=raw: (lambda x: None if x is None else dataclasses.asdict(x))(B.from_dict(r)))
+    for v in (None, 0, 3, -1, True, 2.5, 3.0, "4", 10**20, float("nan")):
+        out[f"rc.optional_count.{v!r}"] = call(lambda v=v: rc._optional_count(v))
+        out[f"rc.optional_seconds.{v!r}"] = call(lambda v=v: rc._optional_seconds(v))
+        out[f"rc.is_count.{v!r}"] = call(lambda v=v: rc._is_count(v))
+    out["rc.now"] = call(lambda: (rc._now(5.0), isinstance(rc._now(None), float)))
+
+    class Rc:
+        recovery_budget_max_attempts = 4
+        recovery_budget_max_seconds = 30
+        recovery_overflow_redrive_max_attempts = 1
+        recovery_redrive_backoff_base_seconds = 2.0
+        recovery_redrive_backoff_max_seconds = 20.0
+
+    out["rc.mint"] = call(lambda: dataclasses.asdict(rc.mint_recovery_budget(Rc())))
+    out["rc.mint.empty"] = call(lambda: dataclasses.asdict(rc.mint_recovery_budget(object())))
+    out["rc.mint.bad"] = call(lambda: dataclasses.asdict(rc.mint_recovery_budget(type("R", (), {
+        "recovery_budget_max_attempts": True, "recovery_budget_max_seconds": -1})())))
+    out["rc.consts"] = call(lambda: (sorted(rc.OUTAGE_FAILURE_REASONS), sorted(rc._OUTAGE_KINDS), rc._OVERFLOW_KIND,
+                                     type(rc.OUTAGE_FAILURE_REASONS).__name__))
+    pf = ProviderFailure
+    causes = {
+        "none": None,
+        "overflow_kind": RunCause(kind="llm_context_window_exceeded"),
+        "overflow_reason": RunCause(kind="x", failure=pf(reason="context_overflow", retryable=False)),
+        "rate_kind": RunCause(kind="llm_rate_limit"), "timeout_kind": RunCause(kind="llm_timeout"),
+        "idle_kind": RunCause(kind="llm_stream_idle"), "other_kind": RunCause(kind="internal_error"),
+        "rate_failure": RunCause(kind="x", failure=pf(reason="rate_limit", retryable=True)),
+        "rate_not_retryable": RunCause(kind="x", failure=pf(reason="rate_limit", retryable=False)),
+        "auth": RunCause(kind="x", failure=pf(reason="auth", retryable=True)),
+        "retry_after": RunCause(kind="x", failure=pf(reason="overloaded", retryable=True, retry_after_seconds=17.5)),
+        "retry_after_small": RunCause(kind="x", failure=pf(reason="timeout", retryable=True, retry_after_seconds=0.5)),
+        "connection": RunCause(kind="x", failure=pf(reason="connection", retryable=True)),
+        "budget": RunCause(kind="x", failure=pf(reason="budget", retryable=True)),
+    }
+    for name, cause in causes.items():
+        for outcome in (RunOutcome.failed, RunOutcome.completed, RunOutcome.wound_down):
+            out[f"rc.recoverable.{name}.{outcome.value}"] = call(lambda c=cause, o=outcome: rc.recoverable_after(
+                o, c, B(max_attempts=4, max_seconds=30.0), Rc(), now=1.0))
+        out[f"rc.recoverable.{name}.spent"] = call(lambda c=cause: rc.recoverable_after(
+            RunOutcome.failed, c, (lambda x: (x.draw("redrive", 0.0), x.draw("redrive", 0.0), x)[2])(B()), Rc(), now=1.0))
+        out[f"rc.recoverable.{name}.overflow_spent"] = call(lambda c=cause: rc.recoverable_after(
+            RunOutcome.failed, c, (lambda x: (x.draw("overflow_redrive", 0.0), x)[1])(B()), Rc(), now=1.0))
+        out[f"rc.recoverable.{name}.wall"] = call(lambda c=cause: rc.recoverable_after(
+            RunOutcome.failed, c, B(max_seconds=5.0, started_at=0.0), Rc(), now=3.0))
+        out[f"rc.recoverable.{name}.exhausted"] = call(lambda c=cause: rc.recoverable_after(
+            RunOutcome.failed, c, B(max_attempts=1, attempts=1), Rc(), now=1.0))
+        out[f"rc.recoverable.{name}.bare_rc"] = call(lambda c=cause: rc.recoverable_after(
+            RunOutcome.failed, c, B(), object(), now=1.0))
+        out[f"rc.recoverable.{name}.no_now"] = call(lambda c=cause: rc.recoverable_after(
+            RunOutcome.failed, c, B(), Rc()))
+
+
+def run_state_matrix(out: dict[str, Any]) -> None:
+    """``RunScopedState`` and its record dataclasses: a mutable dataclass shared by reference."""
+    import asyncio
+    import dataclasses
+
+    from protocore.contracts import run_state as rs
+
+    S = rs.RunScopedState
+
+    class Constants:
+        max_subagent_runs_per_tree = 7
+        max_total_tokens_per_tree = 900
+        max_concurrent_subagents_per_tree = 3
+
+    out["rs.fields"] = call(lambda: [(f.name, f.init, f.repr, f.compare, f.kw_only,
+                                      f.default is dataclasses.MISSING, f.default_factory is dataclasses.MISSING)
+                                     for f in dataclasses.fields(S)])
+    out["rs.params"] = call(lambda: (S.__dataclass_params__.frozen, S.__dataclass_params__.eq, S.__dataclass_params__.order))
+    out["rs.is_dataclass"] = call(lambda: (dataclasses.is_dataclass(S), dataclasses.is_dataclass(S())))
+    out["rs.match_args"] = call(lambda: S.__match_args__)
+    out["rs.module"] = call(lambda: (S.__module__, S.__name__, S.__qualname__))
+    s = S()
+    out["rs.default.dump"] = call(lambda: {f.name: plain(getattr(s, f.name)) for f in dataclasses.fields(S)
+                                           if f.name != "tool_call_soft_cap_state"})
+    out["rs.default.soft_state"] = call(lambda: dataclasses.asdict(s.tool_call_soft_cap_state))
+    out["rs.default.soft_state_type"] = call(lambda: type(s.tool_call_soft_cap_state).__name__)
+    out["rs.default.independent"] = call(lambda: (S().host is not S().host, S().satisfied_preconditions is not
+                                                  S().satisfied_preconditions,
+                                                  S().tool_call_soft_cap_state is not S().tool_call_soft_cap_state))
+    event, lock, host = asyncio.Event(), object(), {"k": 1}
+    t = S(cancel_event=event, tool_shared_state_lock=lock, host=host, root_run_id="r", rc="rc",
+          satisfied_preconditions={"a"}, session_grants=[1])
+    out["rs.identity"] = call(lambda: (t.cancel_event is event, t.tool_shared_state_lock is lock, t.host is host,
+                                       t.rc == "rc"))
+    out["rs.positional"] = call(lambda: (S("rc", "root").rc, S("rc", "root").root_run_id))
+    out["rs.too_many_args"] = call(lambda: S(*range(21)))
+    out["rs.unknown_kw"] = call(lambda: S(nope=1))
+    out["rs.dup_kw"] = call(lambda: S("rc", rc="x"))
+    t.host["added"] = 2
+    out["rs.container_live"] = call(lambda: (host, t.host is host))
+    t.satisfied_preconditions.add("b")
+    out["rs.set_live"] = call(lambda: sorted(t.satisfied_preconditions))
+    t.root_run_id = "other"
+    t.new_attribute = 5
+    out["rs.assign"] = call(lambda: (t.root_run_id, t.new_attribute))
+    out["rs.assign_any"] = call(lambda: setattr(t, "cancel_event", None) or t.cancel_event)
+    out["rs.delattr_field"] = call(lambda: delattr(S(), "rc"))
+    out["rs.eq"] = call(lambda: (S(root_run_id="a") == S(root_run_id="a"), S(root_run_id="a") == S(root_run_id="b"),
+                                 S() != S(), S() == object()))
+    out["rs.hash"] = call(lambda: hash(S()))
+    out["rs.repr.head"] = call(lambda: repr(S(root_run_id="x")).split("(")[0])
+    out["rs.repr.fields"] = call(lambda: repr(S(root_run_id="x", host={"a": 1}))[:80])
+    out["rs.pickle"] = call(lambda: (lambda r: (r == S(root_run_id="p", host={"a": 1}), type(r).__name__))(
+        __import__("pickle").loads(__import__("pickle").dumps(S(root_run_id="p", host={"a": 1})))))
+    out["rs.copy"] = call(lambda: (lambda c: (c == t, c is not t, c.host is t.host))(__import__("copy").copy(t)))
+    out["rs.deepcopy"] = call(lambda: (lambda c: (c.root_run_id, c.host == t.host, c.host is not t.host))(
+        __import__("copy").deepcopy(S(root_run_id="d", host={"a": 1}))))
+    out["rs.replace"] = call(lambda: dataclasses.replace(S(root_run_id="a"), root_run_id="b").root_run_id)
+    out["rs.pydantic_field"] = call(lambda: (lambda M: (M(state=s).state is s, M.model_validate({"state": s}).state is s,
+                                                        str(_refusal(lambda: M(state={}))) ))(_state_model()))
+    out["rs.subclass"] = call(lambda: (lambda C: (type(C()).__name__, isinstance(C(), S), C(root_run_id="q").root_run_id))(
+        type("Sub", (S,), {})))
+    # the record dataclasses
+    out["rs.streaks"] = call(lambda: (rs.ConsecutiveErrorStreak(), rs.SignatureStreak("s", 2), rs.ToolStreak("t", 3)))
+    out["rs.streak.mutable"] = call(lambda: (lambda x: (setattr(x, "count", 5), x.count)[1])(rs.ToolStreak()))
+    out["rs.copy_streak"] = call(lambda: (lambda a: (rs._copy_streak(a) == a, rs._copy_streak(a) is not a,
+                                                     rs._copy_streak(None)))(rs.SignatureStreak("s", 2)))
+    for value in (0, 1, -1, True, False, 3.0, "1", None, 10**20):
+        out[f"rs.is_count.{value!r}"] = call(lambda v=value: rs._is_count(v))
+    # methods
+    u = S()
+    led = u.ensure_run_work_ledger(Constants())
+    out["rs.ledger"] = call(lambda: (u.ensure_run_work_ledger(Constants()) is led, u.run_work_ledger is led))
+    out["rs.budget_none"] = call(lambda: S().subagent_tree_budget)
+    b = u.ensure_subagent_tree_budget(4)
+    out["rs.budget"] = call(lambda: (b.capacity, u.ensure_subagent_tree_budget(9) is b, u.subagent_tree_budget is b))
+    out["rs.recovery_none"] = call(lambda: S().recovery_budget)
+    v = S(consecutive_error=rs.ConsecutiveErrorStreak(tool_name="Write", count=3),
+          transport_down=rs.SignatureStreak(signature="B", count=2), transport_down_injection_pending=True,
+          string_type=rs.ToolStreak(tool_name="Write", count=2))
+    alock = asyncio.Lock()
+    v.tool_call_soft_cap_state.lock = alock
+    v.tool_call_soft_cap_state.counts["Write"] = 5
+    ledger, budget = v.ensure_run_work_ledger(Constants()), v.ensure_subagent_tree_budget(2)
+    v.clear_run_scoped_streaks()
+    out["rs.clear"] = call(lambda: (v.consecutive_error, v.transport_down, v.transport_down_injection_pending,
+                                    v.string_type, v.tool_call_soft_cap_state.counts,
+                                    v.tool_call_soft_cap_state.lock is alock, v.run_work_ledger is ledger,
+                                    v.subagent_tree_budget is budget, type(v.tool_call_soft_cap_state).__name__))
+    w = S(consecutive_error=rs.ConsecutiveErrorStreak(tool_name="Bash", count=1), satisfied_preconditions={"A:r"})
+    w.tool_call_soft_cap_state.counts["Bash"] = 1
+    saved = w.transcript_state()
+    out["rs.saved"] = call(lambda: dataclasses.asdict(saved))
+    out["rs.saved.type"] = call(lambda: type(saved).__name__)
+    w.consecutive_error = rs.ConsecutiveErrorStreak(tool_name="Bash", count=9)
+    w.satisfied_preconditions.add("A:o")
+    w.tool_call_soft_cap_state.counts["Bash"] = 9
+    w.transport_down_injection_pending = True
+    w.restore_transcript_state(saved)
+    out["rs.restored"] = call(lambda: (w.consecutive_error, sorted(w.satisfied_preconditions),
+                                       w.tool_call_soft_cap_state.counts, w.transport_down_injection_pending))
+    out["rs.restore.copies"] = call(lambda: (w.consecutive_error is not saved.consecutive_error,
+                                             w.satisfied_preconditions is not saved.satisfied_preconditions))
+    x = S()
+    xl = x.ensure_run_work_ledger(Constants())
+    xl.charge_tokens(input_tokens=10, output_tokens=5)
+    x.ensure_subagent_tree_budget(3)
+    out["rs.snapshot"] = call(lambda: x.to_snapshot())
+    out["rs.snapshot.empty"] = call(lambda: S().to_snapshot())
+    y = S()
+    y.apply_snapshot(x.to_snapshot())
+    out["rs.apply"] = call(lambda: (y.run_work_ledger.to_snapshot()["tokens_charged"], y.subagent_tree_budget.capacity,
+                                    y.subagent_tree_budget.in_use, type(y.run_work_ledger).__name__,
+                                    type(y.subagent_tree_budget).__name__))
+    live = S()
+    live_budget = live.ensure_subagent_tree_budget(5)
+    live.apply_snapshot({"subagent_tree_budget": {"capacity": 2, "in_use": 1}})
+    out["rs.apply.live_kept"] = call(lambda: (live.subagent_tree_budget is live_budget, live.subagent_tree_budget.capacity))
+    for n, payload in enumerate([None, "not a mapping", {}, {"run_work_ledger": None, "subagent_tree_budget": None},
+                                 {"subagent_tree_budget": {"capacity": True, "in_use": 0}},
+                                 {"subagent_tree_budget": {"capacity": -1, "in_use": 0}},
+                                 {"subagent_tree_budget": {"capacity": 2.0}}, {"subagent_tree_budget": []},
+                                 {"run_work_ledger": []}, {"recovery_budget": 5}]):
+        z = S()
+        out[f"rs.apply.nothing.{n}"] = call(lambda z=z, p=payload: (z.apply_snapshot(p), z.run_work_ledger,
+                                                                   z.subagent_tree_budget, z.recovery_budget)[1:])
+    z = S()
+    z.apply_snapshot({"run_work_ledger": {"max_child_runs": 2, "max_tokens": 3},
+                      "subagent_tree_budget": {"capacity": 1, "in_use": 0}})
+    out["rs.apply.types"] = call(lambda: (type(z.run_work_ledger).__name__, type(z.subagent_tree_budget).__name__))
+    out["rs.inventory"] = call(lambda: sorted(set(S().to_snapshot()) - {f.name for f in dataclasses.fields(S)}))
+
+
+def _refusal(fn):
+    try:
+        fn()
+    except pydantic.ValidationError as error:
+        return ["ValidationError", error.error_count(), error.errors(include_url=False)[0]["type"]]
+    except BaseException as error:  # noqa: BLE001
+        return [type(error).__name__]
+    return "accepted"
+
+
+def _state_model():
+    from protocore.contracts.run_state import RunScopedState
+
+    class Holder(pydantic.BaseModel):
+        state: RunScopedState
+
+    return Holder
+
+
 def check_origin() -> None:
     import protocore
 
@@ -356,6 +625,8 @@ def main() -> None:
         ask_model(out, key, model_class(module, name), valid, refused)
         sequence_inputs(out, key, model_class(module, name))
     calls_matrix(out)
+    recovery_matrix(out)
+    run_state_matrix(out)
     print(json.dumps(out, sort_keys=True, default=repr))
 
 

@@ -43,6 +43,9 @@ files = [
     "python/protocore/runtime/turn_policies/**",
     "crates/protocore/tests/policies_*.rs",
     "crates/protocore/tests/policies/**",
+    "crates/protocore/tests/golden_policies.rs",
+    "export/gate/golden/policies.jsonl",
+    "export/gate/golden_cases/policies.py",
     "crates/protocore-py/tests/test_policies_*.py",
 ]
 
