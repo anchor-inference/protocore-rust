@@ -26,6 +26,8 @@ fancy-regex = "0.20.0"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std", "serde"] }
 uuid = { version = "1.25.0", features = ["v4", "serde"] }
 base64 = "0.22"
+speedate = "=0.17.0"
+strum = "0.27"
 
 # The turn: async over ports on tokio, without a multi-threaded runtime of
 # its own; the binding decides how the runtime is built.

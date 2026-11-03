@@ -34,8 +34,10 @@ interpreter (`<pinned python> export/gate/golden_cases/contracts_core.py`):
 
 - `contracts::types::Timestamp`: a Python `datetime` as Pydantic reads and
   writes it in JSON. `parse_str`, `from_json` and serde `Deserialize` accept
-  what Pydantic's lax `datetime` accepts. The parser is speedate 0.17.0's, the
-  version the pinned pydantic-core uses: RFC 3339 variants, a bare date
+  what Pydantic's lax `datetime` accepts. The parser is the `speedate` crate,
+  pinned at `=0.17.0`, the version the pinned pydantic-core uses, called in
+  pydantic-core's configuration (fractions past the microsecond cut, unix
+  time read as UTC with its unit inferred): RFC 3339 variants, a bare date
   (naive midnight), a unix time in seconds or milliseconds as a number or a
   numeric string. The bare-date fallback reports the date's error, and a JSON
   integer of nineteen or more digits is a type error. `to_iso` and serde

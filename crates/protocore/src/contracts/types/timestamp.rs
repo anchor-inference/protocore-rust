@@ -1,10 +1,6 @@
 // This Source Code Form is subject to the terms of the Mozilla Public
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
-//
-// The parser follows speedate 0.17.0 (MIT, Copyright (c) 2022 Samuel
-// Colvin), the date-time parser of the Pydantic version the reference pins;
-// its notice is in THIRD_PARTY_LICENSES.
 
 //! A `datetime` field of a contract model, as the reference's Pydantic reads
 //! and writes it in JSON.
@@ -23,6 +19,14 @@
 //! time, as a JSON number or a numeric string, in seconds or - beyond
 //! 2·10¹⁰ in magnitude - milliseconds, read as an aware UTC value.
 //!
+//! The text is read by speedate 0.17.0, the parser of the pydantic-core the
+//! reference pins (2.46.4), in the configuration pydantic-core gives it:
+//! fractions past the microsecond cut, a unix time read as UTC, its unit
+//! inferred. What pydantic-core adds around it is here: a string that is no
+//! date-time is read as a bare date, whose error then stands; a JSON integer
+//! of nineteen digits or more is no date-time; a NaN float is refused; year 0
+//! is the error Python's `datetime` raises.
+//!
 //! Writing ([`Timestamp::to_iso`], serde `Serialize`) is Pydantic's JSON form:
 //! `YYYY-MM-DDTHH:MM:SS`, `.ffffff` only when the microsecond is not zero, then
 //! `Z` for a zero offset, `±HH:MM` for another and nothing for a naive value.
@@ -35,36 +39,17 @@ use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, NaiveTime, Timelike, 
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
+use strum::EnumMessage;
 
 /// The smallest magnitude of a JSON integer Pydantic's parser (jiter) reads
 /// as a big int rather than an `i64`: nineteen digits.
 const JSON_BIG_INT_MAGNITUDE: u64 = 1_000_000_000_000_000_000;
-/// A unix time whose magnitude is above this many units is in milliseconds.
-const MS_WATERSHED: i64 = 20_000_000_000;
-/// The same bound, for a timestamp that arrives as a float.
-const MS_WATERSHED_F64: f64 = 20_000_000_000.0;
-/// 9999-12-31T23:59:59 as a unix time: the latest second a timestamp may name.
-const UNIX_9999: i64 = 253_402_300_799;
-/// 0000-01-01T00:00:00 as a unix time: the earliest second a timestamp may name.
-const UNIX_0000: i64 = -62_167_219_200;
 const MICROS_PER_SECOND: u32 = 1_000_000;
 const MICROS_PER_SECOND_I64: i64 = 1_000_000;
 const MICROS_PER_SECOND_F64: f64 = 1_000_000.0;
-const MICROS_PER_MILLI_I64: i64 = 1_000;
-const MICROS_PER_MILLI_F64: f64 = 1_000.0;
-const MILLIS_PER_SECOND_I64: i64 = 1_000;
-const MILLIS_PER_SECOND_F64: f64 = 1_000.0;
 const SECONDS_PER_MINUTE: i32 = 60;
 const SECONDS_PER_HOUR: i32 = 3_600;
 const SECONDS_PER_DAY: i32 = 86_400;
-/// Digits of the fraction a parsed time keeps; more are cut, not rounded.
-const FRACTION_DIGITS: u32 = 6;
-/// The length of `YYYY-MM-DD`.
-const DATE_LEN: usize = 10;
-/// The shortest time part, `HH:MM`.
-const TIME_MIN_LEN: usize = 5;
-/// The second byte and third byte of U+2212 MINUS SIGN in UTF-8 (the first is 0xE2).
-const UNICODE_MINUS: [u8; 3] = [0xE2, 0x88, 0x92];
 
 /// Why a value is not a date-time; the text is Pydantic's.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,34 +100,13 @@ impl fmt::Display for TimestampError {
 
 impl std::error::Error for TimestampError {}
 
-// The explanations speedate gives, word for word.
-const E_TOO_SHORT: &str = "input is too short";
-const E_YEAR: &str = "invalid character in year";
-const E_MONTH: &str = "invalid character in month";
-const E_DAY: &str = "invalid character in day";
-const E_DATE_SEP: &str = "invalid date separator, expected `-`";
-const E_DATETIME_SEP: &str = "invalid datetime separator, expected `T`, `t`, `_` or space";
-const E_HOUR: &str = "invalid character in hour";
-const E_MINUTE: &str = "invalid character in minute";
-const E_SECOND: &str = "invalid character in second";
-const E_TIME_SEP: &str = "invalid time separator, expected `:`";
-const E_FRACTION_MISSING: &str = "second fraction digits missing after `.`";
-const E_TZ_SIGN: &str = "invalid timezone sign";
-const E_TZ_HOUR: &str = "invalid timezone hour";
-const E_TZ_MINUTE: &str = "invalid timezone minute";
-const E_MONTH_RANGE: &str = "month value is outside expected range of 1-12";
-const E_DAY_RANGE: &str = "day value is outside expected range";
-const E_HOUR_RANGE: &str = "hour value is outside expected range of 0-23";
-const E_MINUTE_RANGE: &str = "minute value is outside expected range of 0-59";
-const E_SECOND_RANGE: &str = "second value is outside expected range of 0-59";
-const E_TZ_MINUTE_RANGE: &str = "timezone minute value is outside expected range of 0-59";
-const E_TZ_RANGE: &str = "timezone offset must be less than 24 hours";
-const E_EXTRA: &str = "unexpected extra characters at the end of the input";
-const E_TOO_LARGE: &str = "dates after 9999 are not supported as unix timestamps";
-const E_TOO_SMALL: &str = "dates before 0000 are not supported as unix timestamps";
-const E_TIME_TOO_LARGE: &str = "numeric times may not exceed 86,399 seconds";
+/// Python's `datetime` refuses year 0, which speedate reads.
 const E_YEAR_ZERO: &str = "year 0 is out of range";
-const E_NOT_EXACT: &str = "Timestamp is not an exact date";
+/// What a parsed value out of Python's range reads as (unreachable from
+/// speedate's own checks, kept so a failed conversion is never a panic).
+const E_DAY_RANGE: &str = "day value is outside expected range";
+/// pydantic-core refuses a NaN timestamp before speedate sees it.
+const E_NAN: &str = "NaN values not permitted";
 
 /// A Python `datetime` as Pydantic reads and writes it in JSON.
 #[derive(Clone, Copy, Debug)]
@@ -307,394 +271,80 @@ impl Timestamp {
     /// Read a string: RFC 3339, else a unix time, else a bare date.
     pub fn parse_str(text: &str) -> Result<Self, TimestampError> {
         let bytes = text.as_bytes();
-        let parsed = match parse_rfc3339(bytes) {
-            Ok(parts) => Ok(parts),
-            Err(error) => match parse_number(bytes) {
-                Number::Int(int) => timestamp_parts(int, 0),
-                Number::Float(float) => {
-                    let in_millis = float.abs() > MS_WATERSHED_F64;
-                    let normalised = if in_millis {
-                        float / MILLIS_PER_SECOND_F64
-                    } else {
-                        float
-                    };
-                    let seconds = normalised.floor() as i64;
-                    let micros =
-                        ((normalised - seconds as f64) * MICROS_PER_SECOND_F64).round() as u32;
-                    timestamp_parts(seconds, micros)
-                }
-                Number::Err => Err(error),
-            },
-        };
-        match parsed {
-            Ok(parts) => parts.into_timestamp(),
-            Err(_) => match parse_date(bytes) {
-                Ok((year, month, day)) => Parts::midnight(year, month, day).into_timestamp(),
-                Err(date_error) => Err(TimestampError::from_date(date_error)),
+        match speedate::DateTime::parse_bytes_with_config(bytes, &config()) {
+            Ok(parsed) => from_speedate(parsed),
+            // pydantic-core's lax fallback: the string as a date, at naive
+            // midnight; its error replaces the date-time error.
+            Err(_) => match speedate::Date::parse_bytes(bytes) {
+                Ok(date) => from_speedate(speedate::DateTime {
+                    date,
+                    time: speedate::Time {
+                        hour: 0,
+                        minute: 0,
+                        second: 0,
+                        microsecond: 0,
+                        tz_offset: None,
+                    },
+                }),
+                Err(error) => Err(TimestampError::from_date(explanation(&error))),
             },
         }
     }
 
     /// A unix time given as an integer, in seconds or milliseconds.
     pub fn from_unix_int(timestamp: i64) -> Result<Self, TimestampError> {
-        timestamp_parts(timestamp, 0)
-            .map_err(TimestampError::parsing)
-            .and_then(Parts::into_timestamp)
+        speedate::DateTime::from_timestamp_with_config(timestamp, 0, &config())
+            .map_err(|error| TimestampError::parsing(explanation(&error)))
+            .and_then(from_speedate)
     }
 
     /// A unix time given as a float, in seconds or milliseconds.
     pub fn from_unix_float(timestamp: f64) -> Result<Self, TimestampError> {
         if timestamp.is_nan() {
-            return Err(TimestampError::parsing("NaN values not permitted"));
+            return Err(TimestampError::parsing(E_NAN));
         }
-        let scale = if timestamp.abs() <= MS_WATERSHED_F64 {
-            MICROS_PER_SECOND_F64
-        } else {
-            MICROS_PER_MILLI_F64
-        };
-        let micros = (timestamp.fract().abs() * scale).round() as u32;
-        timestamp_parts(timestamp.floor() as i64, micros)
-            .map_err(TimestampError::parsing)
-            .and_then(Parts::into_timestamp)
+        speedate::DateTime::from_float_with_config(timestamp, &config())
+            .map_err(|error| TimestampError::parsing(explanation(&error)))
+            .and_then(from_speedate)
     }
 }
 
-/// What the parser found, before Python's own range check (year 0).
-struct Parts {
-    year: u16,
-    month: u8,
-    day: u8,
-    hour: u8,
-    minute: u8,
-    second: u8,
-    micro: u32,
-    offset: Option<i32>,
-}
-
-impl Parts {
-    fn midnight(year: u16, month: u8, day: u8) -> Self {
-        Self {
-            year,
-            month,
-            day,
-            hour: 0,
-            minute: 0,
-            second: 0,
-            micro: 0,
-            offset: None,
-        }
-    }
-
-    fn into_timestamp(self) -> Result<Timestamp, TimestampError> {
-        if self.year == 0 {
-            return Err(TimestampError::parsing(E_YEAR_ZERO));
-        }
-        Timestamp::from_parts(
-            i32::from(self.year),
-            u32::from(self.month),
-            u32::from(self.day),
-            u32::from(self.hour),
-            u32::from(self.minute),
-            u32::from(self.second),
-            self.micro,
-            self.offset,
-        )
-        .ok_or(TimestampError::parsing(E_DAY_RANGE))
+/// The configuration pydantic-core reads a `datetime` with: a fraction past
+/// the microsecond is cut, a unix time is UTC, its unit inferred.
+fn config() -> speedate::DateTimeConfig {
+    speedate::DateTimeConfig {
+        timestamp_unit: speedate::TimestampUnit::Infer,
+        time_config: speedate::TimeConfig {
+            microseconds_precision_overflow_behavior:
+                speedate::MicrosecondsPrecisionOverflowBehavior::Truncate,
+            unix_timestamp_offset: Some(0),
+        },
     }
 }
 
-fn digit(bytes: &[u8], index: usize, error: &'static str) -> Result<u8, &'static str> {
-    match bytes.get(index) {
-        Some(byte) if byte.is_ascii_digit() => Ok(byte - b'0'),
-        _ => Err(error),
-    }
+/// speedate's explanation of a failure, word for word (Pydantic's
+/// `ctx["error"]`).
+fn explanation(error: &speedate::ParseError) -> &'static str {
+    error.get_documentation().unwrap_or_default()
 }
 
-/// `YYYY-MM-DD` at the start of `bytes`; nothing is said about what follows.
-fn parse_date_prefix(bytes: &[u8]) -> Result<(u16, u8, u8), &'static str> {
-    if bytes.len() < DATE_LEN {
-        return Err(E_TOO_SHORT);
+/// What speedate read, as a Python `datetime` holds it.
+fn from_speedate(parsed: speedate::DateTime) -> Result<Timestamp, TimestampError> {
+    let (date, time) = (parsed.date, parsed.time);
+    if date.year == 0 {
+        return Err(TimestampError::parsing(E_YEAR_ZERO));
     }
-    let mut year: u16 = 0;
-    for index in 0..4 {
-        year = year * 10 + u16::from(digit(bytes, index, E_YEAR)?);
-    }
-    if bytes.get(4) != Some(&b'-') {
-        return Err(E_DATE_SEP);
-    }
-    let month = digit(bytes, 5, E_MONTH)? * 10 + digit(bytes, 6, E_MONTH)?;
-    if bytes.get(7) != Some(&b'-') {
-        return Err(E_DATE_SEP);
-    }
-    let day = digit(bytes, 8, E_DAY)? * 10 + digit(bytes, 9, E_DAY)?;
-    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
-    let max_day = match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if leap => 29,
-        2 => 28,
-        _ => return Err(E_MONTH_RANGE),
-    };
-    if day < 1 || day > max_day {
-        return Err(E_DAY_RANGE);
-    }
-    Ok((year, month, day))
-}
-
-/// A bare date, the lax fallback of a `datetime` field (speedate's
-/// `Date::parse_bytes`): `YYYY-MM-DD` and nothing after it, or a string of
-/// an integer that is a unix time at exact midnight. Its error replaces the
-/// date-time error whenever the date-time could not be read.
-fn parse_date(bytes: &[u8]) -> Result<(u16, u8, u8), &'static str> {
-    let error = match parse_date_prefix(bytes) {
-        Ok(date) if bytes.len() == DATE_LEN => return Ok(date),
-        Ok(_) => E_EXTRA,
-        Err(error) => error,
-    };
-    let Number::Int(timestamp) = parse_number(bytes) else {
-        return Err(error);
-    };
-    let parts = timestamp_parts(timestamp, 0)?;
-    if parts.hour != 0 || parts.minute != 0 || parts.second != 0 || parts.micro != 0 {
-        return Err(E_NOT_EXACT);
-    }
-    Ok((parts.year, parts.month, parts.day))
-}
-
-fn parse_rfc3339(bytes: &[u8]) -> Result<Parts, &'static str> {
-    let (year, month, day) = parse_date_prefix(bytes)?;
-    match bytes.get(DATE_LEN) {
-        Some(b'T' | b't' | b' ' | b'_') => {}
-        _ => return Err(E_DATETIME_SEP),
-    }
-    let start = DATE_LEN + 1;
-    if bytes.len().saturating_sub(start) < TIME_MIN_LEN {
-        return Err(E_TOO_SHORT);
-    }
-    let hour = digit(bytes, start, E_HOUR)? * 10 + digit(bytes, start + 1, E_HOUR)?;
-    if bytes.get(start + 2) != Some(&b':') {
-        return Err(E_TIME_SEP);
-    }
-    let minute = digit(bytes, start + 3, E_MINUTE)? * 10 + digit(bytes, start + 4, E_MINUTE)?;
-    if hour > 23 {
-        return Err(E_HOUR_RANGE);
-    }
-    if minute > 59 {
-        return Err(E_MINUTE_RANGE);
-    }
-    let mut position = start + TIME_MIN_LEN;
-    let mut second = 0;
-    let mut micro: u32 = 0;
-    if bytes.get(position) == Some(&b':') {
-        second = digit(bytes, position + 1, E_SECOND)? * 10 + digit(bytes, position + 2, E_SECOND)?;
-        if second > 59 {
-            return Err(E_SECOND_RANGE);
-        }
-        position += 3;
-        if matches!(bytes.get(position), Some(b'.' | b',')) {
-            position += 1;
-            let mut count: u32 = 0;
-            while let Some(byte) = bytes.get(position) {
-                if !byte.is_ascii_digit() {
-                    break;
-                }
-                if count < FRACTION_DIGITS {
-                    micro = micro * 10 + u32::from(byte - b'0');
-                }
-                count += 1;
-                position += 1;
-            }
-            if count == 0 {
-                return Err(E_FRACTION_MISSING);
-            }
-            if count < FRACTION_DIGITS {
-                micro *= 10_u32.pow(FRACTION_DIGITS - count);
-            }
-        }
-    }
-    let mut offset = None;
-    if let Some(&sign_byte) = bytes.get(position) {
-        position += 1;
-        if sign_byte == b'Z' || sign_byte == b'z' {
-            offset = Some(0);
-        } else {
-            let sign = match sign_byte {
-                b'+' => 1,
-                b'-' => -1,
-                byte if byte == UNICODE_MINUS[0] => {
-                    if bytes.get(position) != Some(&UNICODE_MINUS[1])
-                        || bytes.get(position + 1) != Some(&UNICODE_MINUS[2])
-                    {
-                        return Err(E_TZ_SIGN);
-                    }
-                    position += 2;
-                    -1
-                }
-                _ => return Err(E_TZ_SIGN),
-            };
-            let h1 = i32::from(digit(bytes, position, E_TZ_HOUR)?);
-            let h2 = i32::from(digit(bytes, position + 1, E_TZ_HOUR)?);
-            let m1 = match bytes.get(position + 2) {
-                Some(b':') => {
-                    position += 3;
-                    i32::from(digit(bytes, position, E_TZ_MINUTE)?)
-                }
-                Some(byte) if byte.is_ascii_digit() => {
-                    position += 2;
-                    i32::from(byte - b'0')
-                }
-                _ => return Err(E_TZ_MINUTE),
-            };
-            let m2 = i32::from(digit(bytes, position + 1, E_TZ_MINUTE)?);
-            let minute_seconds = (m1 * 10 + m2) * SECONDS_PER_MINUTE;
-            if minute_seconds >= SECONDS_PER_HOUR {
-                return Err(E_TZ_MINUTE_RANGE);
-            }
-            let value = sign * ((h1 * 10 + h2) * SECONDS_PER_HOUR + minute_seconds);
-            if value.abs() >= SECONDS_PER_DAY {
-                return Err(E_TZ_RANGE);
-            }
-            offset = Some(value);
-            position += 2;
-        }
-    }
-    if bytes.len() > position {
-        return Err(E_EXTRA);
-    }
-    Ok(Parts {
-        year,
-        month,
-        day,
-        hour,
-        minute,
-        second,
-        micro,
-        offset,
-    })
-}
-
-enum Number {
-    Int(i64),
-    Float(f64),
-    Err,
-}
-
-/// speedate's number reading: an integer of ASCII digits with an optional
-/// sign; when the first byte that is not a digit is `.`, a float in the
-/// standard decimal grammar.
-fn parse_number(bytes: &[u8]) -> Number {
-    let (negative, digits) = match bytes {
-        [b'-', rest @ ..] if !rest.is_empty() => (true, rest),
-        [b'+', rest @ ..] if !rest.is_empty() => (false, rest),
-        [] => return Number::Err,
-        _ => (false, bytes),
-    };
-    let mut value: i64 = 0;
-    for &byte in digits {
-        if !byte.is_ascii_digit() {
-            return if byte == b'.' {
-                parse_float(bytes)
-            } else {
-                Number::Err
-            };
-        }
-        value = value.wrapping_mul(10).wrapping_add(i64::from(byte - b'0'));
-        if value < 0 {
-            return Number::Err;
-        }
-    }
-    Number::Int(if negative { -value } else { value })
-}
-
-/// `[+-]? digits* ('.' digits*)? ([eE] [+-]? digits+)?` with a digit in the mantissa.
-fn parse_float(bytes: &[u8]) -> Number {
-    let mut index = 0;
-    if matches!(bytes.first(), Some(b'+' | b'-')) {
-        index += 1;
-    }
-    let mut mantissa_digits = 0;
-    while bytes.get(index).is_some_and(u8::is_ascii_digit) {
-        index += 1;
-        mantissa_digits += 1;
-    }
-    if bytes.get(index) == Some(&b'.') {
-        index += 1;
-        while bytes.get(index).is_some_and(u8::is_ascii_digit) {
-            index += 1;
-            mantissa_digits += 1;
-        }
-    }
-    if mantissa_digits == 0 {
-        return Number::Err;
-    }
-    if matches!(bytes.get(index), Some(b'e' | b'E')) {
-        index += 1;
-        if matches!(bytes.get(index), Some(b'+' | b'-')) {
-            index += 1;
-        }
-        let start = index;
-        while bytes.get(index).is_some_and(u8::is_ascii_digit) {
-            index += 1;
-        }
-        if index == start {
-            return Number::Err;
-        }
-    }
-    if index != bytes.len() {
-        return Number::Err;
-    }
-    match std::str::from_utf8(bytes)
-        .ok()
-        .and_then(|text| text.parse::<f64>().ok())
-    {
-        Some(value) => Number::Float(value),
-        None => Number::Err,
-    }
-}
-
-/// speedate's `from_timestamp_with_config` in its inferring mode, UTC.
-fn timestamp_parts(timestamp: i64, micro: u32) -> Result<Parts, &'static str> {
-    let magnitude = timestamp.checked_abs().ok_or(E_TOO_SMALL)?;
-    let (mut seconds, extra) = if magnitude <= MS_WATERSHED {
-        (timestamp, 0)
-    } else {
-        let mut seconds = timestamp / MILLIS_PER_SECOND_I64;
-        let mut micros = timestamp % MILLIS_PER_SECOND_I64 * MICROS_PER_MILLI_I64;
-        if micros < 0 {
-            seconds -= 1;
-            micros += MICROS_PER_SECOND_I64;
-        }
-        (seconds, micros as u32)
-    };
-    let mut total = micro.checked_add(extra).ok_or(E_TIME_TOO_LARGE)?;
-    if total >= MICROS_PER_SECOND {
-        seconds = seconds
-            .checked_add(i64::from(total / MICROS_PER_SECOND))
-            .ok_or(E_TIME_TOO_LARGE)?;
-        total %= MICROS_PER_SECOND;
-    }
-    if seconds < UNIX_0000 {
-        return Err(E_TOO_SMALL);
-    }
-    if seconds > UNIX_9999 {
-        return Err(E_TOO_LARGE);
-    }
-    let days = seconds.div_euclid(i64::from(SECONDS_PER_DAY));
-    let second_of_day = seconds.rem_euclid(i64::from(SECONDS_PER_DAY)) as i32;
-    let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).ok_or(E_TOO_SMALL)?;
-    let date = epoch
-        .checked_add_signed(chrono::TimeDelta::days(days))
-        .ok_or(E_TOO_SMALL)?;
-    Ok(Parts {
-        year: u16::try_from(date.year()).map_err(|_| E_TOO_SMALL)?,
-        month: date.month() as u8,
-        day: date.day() as u8,
-        hour: (second_of_day / SECONDS_PER_HOUR) as u8,
-        minute: (second_of_day % SECONDS_PER_HOUR / SECONDS_PER_MINUTE) as u8,
-        second: (second_of_day % SECONDS_PER_MINUTE) as u8,
-        micro: total,
-        offset: Some(0),
-    })
+    Timestamp::from_parts(
+        i32::from(date.year),
+        u32::from(date.month),
+        u32::from(date.day),
+        u32::from(time.hour),
+        u32::from(time.minute),
+        u32::from(time.second),
+        time.microsecond,
+        time.tz_offset,
+    )
+    .ok_or(TimestampError::parsing(E_DAY_RANGE))
 }
 
 impl PartialEq for Timestamp {
