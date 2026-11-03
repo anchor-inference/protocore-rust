@@ -468,4 +468,53 @@ mod tests {
         assert!(!chain.advance_to("again").await);
         assert_eq!(chain.ruled_out().len(), 2);
     }
+
+    #[tokio::test]
+    async fn an_advance_dropped_while_a_factory_waits_frees_the_turn() {
+        use crate::tests_support::adapters::InMemoryLLMProvider;
+        let built = |name: &str| ChainRung {
+            name: name.into(),
+            model: format!("model-{name}"),
+            source: RungSource::Built(Arc::new(InMemoryLLMProvider::new())),
+            context_window: None,
+            max_output_tokens: None,
+        };
+        // The factory never finishes: the walk waits in it with the turn held.
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = calls.clone();
+        let stuck: ProviderFactory = Arc::new(move || {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(std::future::pending())
+        });
+        let mut slow = built("b");
+        slow.source = RungSource::Factory(stuck);
+        let chain =
+            ListProviderChain::new(vec![built("a"), slow, built("c")], None, None, None).unwrap();
+        {
+            let first = chain.advance_to("stalled");
+            tokio::pin!(first);
+            // Poll it into the factory, then drop it there: a cancellation.
+            assert!(futures::poll!(first.as_mut()).is_pending());
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+            assert_eq!(chain.advance_turn.available_permits(), 0);
+            assert_eq!(
+                crate::exec::lock::locks_held(),
+                0,
+                "no native lock is held across the factory"
+            );
+        }
+        // The turn was released with the dropped walk; nothing was recorded.
+        assert_eq!(chain.position(), 0);
+        assert!(chain.ruled_out().is_empty());
+        let second = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            futures::poll!(Box::pin(chain.advance_to("again")))
+        })
+        .await
+        .expect("the second advance is not stuck behind the first");
+        // It took the turn and reached the factory again (one blocked on the
+        // turn would never call it), and was dropped in turn.
+        assert!(second.is_pending());
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(chain.advance_turn.available_permits(), 1);
+    }
 }

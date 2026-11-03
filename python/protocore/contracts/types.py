@@ -108,44 +108,44 @@ class StopReason(StrEnum):
     cancelled = "cancelled"
 
 
-TERMINAL_TOOL_METADATA_KEY = _Unbuilt("protocore.contracts.types.TERMINAL_TOOL_METADATA_KEY")
-TERMINAL_REFUSAL_NEEDS_WORK_METADATA_KEY = _Unbuilt("protocore.contracts.types.TERMINAL_REFUSAL_NEEDS_WORK_METADATA_KEY")
-TOOL_RESULT_COUNT_AS_ERROR_METADATA_KEY = _Unbuilt("protocore.contracts.types.TOOL_RESULT_COUNT_AS_ERROR_METADATA_KEY")
-TOOL_RESULT_CONSECUTIVE_CAP_ELIGIBLE_METADATA_KEY = _Unbuilt("protocore.contracts.types.TOOL_RESULT_CONSECUTIVE_CAP_ELIGIBLE_METADATA_KEY")
-PENDING_READS_METADATA_KEY = _Unbuilt("protocore.contracts.types.PENDING_READS_METADATA_KEY")
-TERMINAL_TOOL_STATUS_METADATA_KEY = _Unbuilt("protocore.contracts.types.TERMINAL_TOOL_STATUS_METADATA_KEY")
-TERMINAL_TOOL_STATUS_COMPLETED = _Unbuilt("protocore.contracts.types.TERMINAL_TOOL_STATUS_COMPLETED")
-PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY = _Unbuilt("protocore.contracts.types.PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY")
-SYNTHETIC_RECOVERY_METADATA_KEY = _Unbuilt("protocore.contracts.types.SYNTHETIC_RECOVERY_METADATA_KEY")
-SYNTHETIC_RECOVERY_SOFT_STOP = _Unbuilt("protocore.contracts.types.SYNTHETIC_RECOVERY_SOFT_STOP")
-SYNTHETIC_RECOVERY_POST_TOOL_EMPTY_NUDGE = _Unbuilt("protocore.contracts.types.SYNTHETIC_RECOVERY_POST_TOOL_EMPTY_NUDGE")
-SYNTHETIC_RECOVERY_TRUNCATION_CONTINUE = _Unbuilt("protocore.contracts.types.SYNTHETIC_RECOVERY_TRUNCATION_CONTINUE")
-SYNTHETIC_RECOVERY_MAX_OUTPUT_CONTINUE = _Unbuilt("protocore.contracts.types.SYNTHETIC_RECOVERY_MAX_OUTPUT_CONTINUE")
-SYNTHETIC_RECOVERY_THINKING_CONTINUE = _Unbuilt("protocore.contracts.types.SYNTHETIC_RECOVERY_THINKING_CONTINUE")
-SYNTHETIC_RECOVERY_REASONING_CUT = _Unbuilt("protocore.contracts.types.SYNTHETIC_RECOVERY_REASONING_CUT")
-SYNTHETIC_RECOVERY_PRE_TERMINAL_SELF_VERIFY = _Unbuilt("protocore.contracts.types.SYNTHETIC_RECOVERY_PRE_TERMINAL_SELF_VERIFY")
-SYNTHETIC_RECOVERY_LONGFILE_CONTINUE = _Unbuilt("protocore.contracts.types.SYNTHETIC_RECOVERY_LONGFILE_CONTINUE")
-SYNTHETIC_RECOVERY_TERMINAL_REPAIR = _Unbuilt("protocore.contracts.types.SYNTHETIC_RECOVERY_TERMINAL_REPAIR")
-SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR = _Unbuilt("protocore.contracts.types.SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR")
-SYNTHETIC_RECOVERY_PRE_DISPATCH_TERMINAL_VERIFY = _Unbuilt("protocore.contracts.types.SYNTHETIC_RECOVERY_PRE_DISPATCH_TERMINAL_VERIFY")
-SYNTHETIC_RECOVERY_CIRCUIT_BREAKER = _Unbuilt("protocore.contracts.types.SYNTHETIC_RECOVERY_CIRCUIT_BREAKER")
-SYNTHETIC_RECOVERY_BACKGROUND_WAKE = _Unbuilt("protocore.contracts.types.SYNTHETIC_RECOVERY_BACKGROUND_WAKE")
-SYNTHETIC_RECOVERY_GUARANTEED_TERMINAL = _Unbuilt("protocore.contracts.types.SYNTHETIC_RECOVERY_GUARANTEED_TERMINAL")
-SYNTHETIC_RECOVERY_TERMINAL_TOOL_NUDGE = _Unbuilt("protocore.contracts.types.SYNTHETIC_RECOVERY_TERMINAL_TOOL_NUDGE")
-SYNTHETIC_RECOVERY_LONGFILE_SALVAGE = _Unbuilt("protocore.contracts.types.SYNTHETIC_RECOVERY_LONGFILE_SALVAGE")
-SYNTHETIC_RECOVERY_LONGFILE_TERMINAL_SEAL = _Unbuilt("protocore.contracts.types.SYNTHETIC_RECOVERY_LONGFILE_TERMINAL_SEAL")
-OPERATOR_WORDS_METADATA_KEY = _Unbuilt("protocore.contracts.types.OPERATOR_WORDS_METADATA_KEY")
-IMAGE_REFS_METADATA_KEY = _Unbuilt("protocore.contracts.types.IMAGE_REFS_METADATA_KEY")
-TOOL_IMAGES_ELIDED_METADATA_KEY = _Unbuilt("protocore.contracts.types.TOOL_IMAGES_ELIDED_METADATA_KEY")
-QUEUED_ITEMS_METADATA_KEY = _Unbuilt("protocore.contracts.types.QUEUED_ITEMS_METADATA_KEY")
-ORIGIN_METADATA_KEY = _Unbuilt("protocore.contracts.types.ORIGIN_METADATA_KEY")
+from protocore._rs.contracts.types import TERMINAL_TOOL_METADATA_KEY as TERMINAL_TOOL_METADATA_KEY
+from protocore._rs.contracts.types import TERMINAL_REFUSAL_NEEDS_WORK_METADATA_KEY as TERMINAL_REFUSAL_NEEDS_WORK_METADATA_KEY
+from protocore._rs.contracts.types import TOOL_RESULT_COUNT_AS_ERROR_METADATA_KEY as TOOL_RESULT_COUNT_AS_ERROR_METADATA_KEY
+from protocore._rs.contracts.types import TOOL_RESULT_CONSECUTIVE_CAP_ELIGIBLE_METADATA_KEY as TOOL_RESULT_CONSECUTIVE_CAP_ELIGIBLE_METADATA_KEY
+from protocore._rs.contracts.types import PENDING_READS_METADATA_KEY as PENDING_READS_METADATA_KEY
+from protocore._rs.contracts.types import TERMINAL_TOOL_STATUS_METADATA_KEY as TERMINAL_TOOL_STATUS_METADATA_KEY
+from protocore._rs.contracts.types import TERMINAL_TOOL_STATUS_COMPLETED as TERMINAL_TOOL_STATUS_COMPLETED
+from protocore._rs.contracts.types import PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY as PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY
+from protocore._rs.contracts.types import SYNTHETIC_RECOVERY_METADATA_KEY as SYNTHETIC_RECOVERY_METADATA_KEY
+from protocore._rs.contracts.types import SYNTHETIC_RECOVERY_SOFT_STOP as SYNTHETIC_RECOVERY_SOFT_STOP
+from protocore._rs.contracts.types import SYNTHETIC_RECOVERY_POST_TOOL_EMPTY_NUDGE as SYNTHETIC_RECOVERY_POST_TOOL_EMPTY_NUDGE
+from protocore._rs.contracts.types import SYNTHETIC_RECOVERY_TRUNCATION_CONTINUE as SYNTHETIC_RECOVERY_TRUNCATION_CONTINUE
+from protocore._rs.contracts.types import SYNTHETIC_RECOVERY_MAX_OUTPUT_CONTINUE as SYNTHETIC_RECOVERY_MAX_OUTPUT_CONTINUE
+from protocore._rs.contracts.types import SYNTHETIC_RECOVERY_THINKING_CONTINUE as SYNTHETIC_RECOVERY_THINKING_CONTINUE
+from protocore._rs.contracts.types import SYNTHETIC_RECOVERY_REASONING_CUT as SYNTHETIC_RECOVERY_REASONING_CUT
+from protocore._rs.contracts.types import SYNTHETIC_RECOVERY_PRE_TERMINAL_SELF_VERIFY as SYNTHETIC_RECOVERY_PRE_TERMINAL_SELF_VERIFY
+from protocore._rs.contracts.types import SYNTHETIC_RECOVERY_LONGFILE_CONTINUE as SYNTHETIC_RECOVERY_LONGFILE_CONTINUE
+from protocore._rs.contracts.types import SYNTHETIC_RECOVERY_TERMINAL_REPAIR as SYNTHETIC_RECOVERY_TERMINAL_REPAIR
+from protocore._rs.contracts.types import SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR as SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR
+from protocore._rs.contracts.types import SYNTHETIC_RECOVERY_PRE_DISPATCH_TERMINAL_VERIFY as SYNTHETIC_RECOVERY_PRE_DISPATCH_TERMINAL_VERIFY
+from protocore._rs.contracts.types import SYNTHETIC_RECOVERY_CIRCUIT_BREAKER as SYNTHETIC_RECOVERY_CIRCUIT_BREAKER
+from protocore._rs.contracts.types import SYNTHETIC_RECOVERY_BACKGROUND_WAKE as SYNTHETIC_RECOVERY_BACKGROUND_WAKE
+from protocore._rs.contracts.types import SYNTHETIC_RECOVERY_GUARANTEED_TERMINAL as SYNTHETIC_RECOVERY_GUARANTEED_TERMINAL
+from protocore._rs.contracts.types import SYNTHETIC_RECOVERY_TERMINAL_TOOL_NUDGE as SYNTHETIC_RECOVERY_TERMINAL_TOOL_NUDGE
+from protocore._rs.contracts.types import SYNTHETIC_RECOVERY_LONGFILE_SALVAGE as SYNTHETIC_RECOVERY_LONGFILE_SALVAGE
+from protocore._rs.contracts.types import SYNTHETIC_RECOVERY_LONGFILE_TERMINAL_SEAL as SYNTHETIC_RECOVERY_LONGFILE_TERMINAL_SEAL
+from protocore._rs.contracts.types import OPERATOR_WORDS_METADATA_KEY as OPERATOR_WORDS_METADATA_KEY
+from protocore._rs.contracts.types import IMAGE_REFS_METADATA_KEY as IMAGE_REFS_METADATA_KEY
+from protocore._rs.contracts.types import TOOL_IMAGES_ELIDED_METADATA_KEY as TOOL_IMAGES_ELIDED_METADATA_KEY
+from protocore._rs.contracts.types import QUEUED_ITEMS_METADATA_KEY as QUEUED_ITEMS_METADATA_KEY
+from protocore._rs.contracts.types import ORIGIN_METADATA_KEY as ORIGIN_METADATA_KEY
 _ORIGIN_BY_RECOVERY_KIND = _Unbuilt("protocore.contracts.types._ORIGIN_BY_RECOVERY_KIND")
 _ORIGIN_VALUES = _Unbuilt("protocore.contracts.types._ORIGIN_VALUES")
-synthetic_recovery_origin = _Unbuilt("protocore.contracts.types.synthetic_recovery_origin")
-COMPACTION_SUMMARY_METADATA_KEY = _Unbuilt("protocore.contracts.types.COMPACTION_SUMMARY_METADATA_KEY")
-COMPACTION_LEDGER_METADATA_KEY = _Unbuilt("protocore.contracts.types.COMPACTION_LEDGER_METADATA_KEY")
-COMPACTION_REFERENCE_METADATA_KEY = _Unbuilt("protocore.contracts.types.COMPACTION_REFERENCE_METADATA_KEY")
-SESSION_HISTORY_SEED_METADATA_KEY = _Unbuilt("protocore.contracts.types.SESSION_HISTORY_SEED_METADATA_KEY")
+from protocore._rs.contracts.types import synthetic_recovery_origin as synthetic_recovery_origin
+from protocore._rs.contracts.types import COMPACTION_SUMMARY_METADATA_KEY as COMPACTION_SUMMARY_METADATA_KEY
+from protocore._rs.contracts.types import COMPACTION_LEDGER_METADATA_KEY as COMPACTION_LEDGER_METADATA_KEY
+from protocore._rs.contracts.types import COMPACTION_REFERENCE_METADATA_KEY as COMPACTION_REFERENCE_METADATA_KEY
+from protocore._rs.contracts.types import SESSION_HISTORY_SEED_METADATA_KEY as SESSION_HISTORY_SEED_METADATA_KEY
 
 
 class RunStatus(StrEnum):
@@ -283,25 +283,25 @@ class BlockVisibility(StrEnum):
     DEBUG = "debug"
 
 
-_utcnow = _Unbuilt("protocore.contracts.types._utcnow")
-TextBlock = _Unbuilt("protocore.contracts.types.TextBlock")
-ThinkingBlock = _Unbuilt("protocore.contracts.types.ThinkingBlock")
-ImageRefBlock = _Unbuilt("protocore.contracts.types.ImageRefBlock")
-ToolResultImage = _Unbuilt("protocore.contracts.types.ToolResultImage")
+from protocore._rs.contracts.types import _utcnow as _utcnow
+from protocore._rs.contracts.types import TextBlock as TextBlock
+from protocore._rs.contracts.types import ThinkingBlock as ThinkingBlock
+from protocore._rs.contracts.types import ImageRefBlock as ImageRefBlock
+from protocore._rs.contracts.types import ToolResultImage as ToolResultImage
 _cap_tool_images = _Unbuilt("protocore.contracts.types._cap_tool_images")
-ToolUseBlock = _Unbuilt("protocore.contracts.types.ToolUseBlock")
-ToolResultBlock = _Unbuilt("protocore.contracts.types.ToolResultBlock")
+from protocore._rs.contracts.types import ToolUseBlock as ToolUseBlock
+from protocore._rs.contracts.types import ToolResultBlock as ToolResultBlock
 ContentBlock = TextBlock | ThinkingBlock | ImageRefBlock | ToolUseBlock | ToolResultBlock
-Message = _Unbuilt("protocore.contracts.types.Message")
-message_image_refs = _Unbuilt("protocore.contracts.types.message_image_refs")
-message_tool_images = _Unbuilt("protocore.contracts.types.message_tool_images")
-ToolCall = _Unbuilt("protocore.contracts.types.ToolCall")
-ToolResult = _Unbuilt("protocore.contracts.types.ToolResult")
-ToolPrecondition = _Unbuilt("protocore.contracts.types.ToolPrecondition")
-Event = _Unbuilt("protocore.contracts.types.Event")
-Run = _Unbuilt("protocore.contracts.types.Run")
-RunState = _Unbuilt("protocore.contracts.types.RunState")
-Session = _Unbuilt("protocore.contracts.types.Session")
+from protocore._rs.contracts.types import Message as Message
+from protocore._rs.contracts.types import message_image_refs as message_image_refs
+from protocore._rs.contracts.types import message_tool_images as message_tool_images
+from protocore._rs.contracts.types import ToolCall as ToolCall
+from protocore._rs.contracts.types import ToolResult as ToolResult
+from protocore._rs.contracts.types import ToolPrecondition as ToolPrecondition
+from protocore._rs.contracts.types import Event as Event
+from protocore._rs.contracts.types import Run as Run
+from protocore._rs.contracts.types import RunState as RunState
+from protocore._rs.contracts.types import Session as Session
 
 
 class TodoStatus(StrEnum):
@@ -311,11 +311,11 @@ class TodoStatus(StrEnum):
     blocked = "blocked"
 
 
-Todo = _Unbuilt("protocore.contracts.types.Todo")
-SkillManifest = _Unbuilt("protocore.contracts.types.SkillManifest")
-SubagentDef = _Unbuilt("protocore.contracts.types.SubagentDef")
-SubagentResult = _Unbuilt("protocore.contracts.types.SubagentResult")
-BlobMetadata = _Unbuilt("protocore.contracts.types.BlobMetadata")
+from protocore._rs.contracts.types import Todo as Todo
+from protocore._rs.contracts.types import SkillManifest as SkillManifest
+from protocore._rs.contracts.types import SubagentDef as SubagentDef
+from protocore._rs.contracts.types import SubagentResult as SubagentResult
+from protocore._rs.contracts.types import BlobMetadata as BlobMetadata
 
 
 class EnvelopeKind(StrEnum):
@@ -325,14 +325,14 @@ class EnvelopeKind(StrEnum):
     error = "error"
 
 
-AgentEnvelope = _Unbuilt("protocore.contracts.types.AgentEnvelope")
-LLMCallRecord = _Unbuilt("protocore.contracts.types.LLMCallRecord")
-ToolCallRecord = _Unbuilt("protocore.contracts.types.ToolCallRecord")
-ExecutionReport = _Unbuilt("protocore.contracts.types.ExecutionReport")
-CompactionSourceRef = _Unbuilt("protocore.contracts.types.CompactionSourceRef")
-ToolParameterSchema = _Unbuilt("protocore.contracts.types.ToolParameterSchema")
-ToolDefinition = _Unbuilt("protocore.contracts.types.ToolDefinition")
-SubagentTask = _Unbuilt("protocore.contracts.types.SubagentTask")
+from protocore._rs.contracts.types import AgentEnvelope as AgentEnvelope
+from protocore._rs.contracts.types import LLMCallRecord as LLMCallRecord
+from protocore._rs.contracts.types import ToolCallRecord as ToolCallRecord
+from protocore._rs.contracts.types import ExecutionReport as ExecutionReport
+from protocore._rs.contracts.types import CompactionSourceRef as CompactionSourceRef
+from protocore._rs.contracts.types import ToolParameterSchema as ToolParameterSchema
+from protocore._rs.contracts.types import ToolDefinition as ToolDefinition
+from protocore._rs.contracts.types import SubagentTask as SubagentTask
 __all__ = [
     "COMPACTION_LEDGER_METADATA_KEY",
     "COMPACTION_SUMMARY_METADATA_KEY",

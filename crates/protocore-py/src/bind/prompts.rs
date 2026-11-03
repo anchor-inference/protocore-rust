@@ -172,60 +172,149 @@ fn raise(py: Python<'_>, err: PromptTemplateError) -> PyErr {
     built().unwrap_or_else(|e| e)
 }
 
-/// Where the template `source` (and what it includes) uses each of `names`:
-/// `context_uses` of `prompts/environment.py`, `None` when it cannot tell.
-fn analyse<'py>(
-    py: Python<'py>,
-    env: &Bound<'py, PyAny>,
-    source: &Bound<'py, PyAny>,
-    names: &[String],
-) -> PyResult<Option<Bound<'py, PyDict>>> {
-    let found =
-        environment_module(py)?
-            .getattr("context_uses")?
-            .call1((env, source, names.to_vec()))?;
-    if found.is_none() {
-        return Ok(None);
+/// Whether the host changed the provider's `_env` (`customised()` of
+/// `prompts/environment.py`), read without running Python code.
+fn customised(env: &Bound<'_, PyAny>) -> PyResult<bool> {
+    let py = env.py();
+    if env
+        .getattr(pyo3::intern!(py, "_native_customised"))?
+        .is_truthy()?
+    {
+        return Ok(true);
     }
-    Ok(Some(found.cast_into::<PyDict>()?))
+    let loader = env.getattr(pyo3::intern!(py, "_native_loader"))?;
+    Ok(match loader.cast::<PyAllowlistedLoader>() {
+        Ok(own) => own.borrow().changed,
+        Err(_) => env.call_method0("customised")?.is_truthy()?,
+    })
 }
 
-/// The uses `context_uses` reports under `key` of `found` (a list of
-/// `[kind, line, what]`).
-fn uses_in(list: Option<Bound<'_, PyAny>>) -> PyResult<host::Uses> {
-    let mut uses = host::Uses::default();
-    if let Some(list) = list {
-        for item in list.try_iter()? {
-            let (kind, line, what): (String, usize, String) = item?.extract()?;
-            uses.add(&kind, line, &what);
+/// Readings of a provider's templates (`context_uses` of
+/// `prompts/environment.py`), by what was read (a template file, or the
+/// source of a body) and the context names read for, with the loader's
+/// up-to-date checks of every file the reading read. Kept in a Python dict
+/// (reached under the GIL) on the provider: what a reading sees depends on
+/// the provider's loader.
+#[pyclass(frozen, name = "_Reading", module = "protocore.prompts.jinja_provider")]
+struct Reading {
+    table: Arc<host::UseTable>,
+    uptodate: Vec<Py<PyAny>>,
+}
+
+/// Readings a provider keeps before it forgets them all.
+const READINGS_LIMIT: usize = 256;
+
+/// The reading of `what` (a file name, with `source` its text, or a body)
+/// for the context names `names`: from `cache` while every file it read is
+/// up to date, else read again and kept. `source` gives the text and the
+/// up-to-date check of the template itself (`None` for a body, which is
+/// read from `body`).
+fn reading<'py>(
+    py: Python<'py>,
+    cache: &Bound<'py, PyDict>,
+    env: &Bound<'py, PyAny>,
+    key: (&str, &str),
+    names: &[String],
+    source: impl FnOnce() -> PyResult<Option<(Bound<'py, PyAny>, Option<Bound<'py, PyAny>>)>>,
+) -> PyResult<Arc<host::UseTable>> {
+    let cache_key = PyTuple::new(
+        py,
+        [
+            PyString::new(py, key.0).into_any(),
+            PyString::new(py, key.1).into_any(),
+            PyTuple::new(py, names)?.into_any(),
+        ],
+    )?;
+    if let Some(found) = cache.get_item(&cache_key)? {
+        let found = found.cast_into::<Reading>()?;
+        let found = found.get();
+        let mut fresh = true;
+        for check in &found.uptodate {
+            let check = check.bind(py);
+            let current = match check.cast::<UpToDate>() {
+                Ok(own) => own.get().fresh(),
+                Err(_) => check.call0()?.is_truthy()?,
+            };
+            if !current {
+                fresh = false;
+                break;
+            }
+        }
+        if fresh {
+            return Ok(Arc::clone(&found.table));
         }
     }
-    Ok(uses)
+    let (text, own) = match source()? {
+        Some(found) => found,
+        // The template cannot be read; the render reports it.
+        None => return Ok(Arc::new(host::UseTable::default())),
+    };
+    let label = if key.0 == "file" { key.1 } else { "" };
+    let (summary, uptodate): (Bound<'py, PyDict>, Vec<Bound<'py, PyAny>>) = environment_module(py)?
+        .getattr("context_uses")?
+        .call1((env, text, names.to_vec(), label))?
+        .extract()?;
+    let mut table = host::UseTable::default();
+    if let Some(uses) = summary.get_item("uses")? {
+        for (origin, pair) in uses.cast_into::<PyDict>()?.iter() {
+            let origin: String = origin.extract()?;
+            let (object, value): (Option<String>, Option<String>) = pair.extract()?;
+            table.insert(&origin, host::Uses { object, value });
+        }
+    }
+    if let Some(refused) = summary.get_item("refused")?
+        && !refused.is_none()
+    {
+        table.refused = Some(refused.extract()?);
+    }
+    if let Some(concat) = summary.get_item("concat")?
+        && !concat.is_none()
+    {
+        table.concat = Some(concat.extract()?);
+    }
+    let table = Arc::new(table);
+    let mut checks: Vec<Py<PyAny>> = uptodate.into_iter().map(Bound::unbind).collect();
+    if let Some(own) = own {
+        checks.push(own.unbind());
+    }
+    if cache.len() >= READINGS_LIMIT {
+        cache.clear();
+    }
+    cache.set_item(
+        cache_key,
+        Reading {
+            table: Arc::clone(&table),
+            uptodate: checks,
+        },
+    )?;
+    Ok(table)
 }
 
 /// The render context as template values, and the [`host::UseTable`] the
 /// render needs (set it for the render with [`host::set_uses`]).
 ///
 /// A value that is plain data converts as it is ([`host::to_value`]). For
-/// the others the template is read first (`analyse`, only then), and the form
-/// that answers every use of the value as the reference does is picked:
+/// the others the template is read first (`read`, only then), and the form
+/// that answers every use of the value as the reference does is picked
+/// ([`host::form_for`]):
 ///
 /// - a subclass of `str` / `int` / `float` that is not its value (a
 ///   `(str, Enum)` member): the Python object, unless the template uses its
 ///   value (an operator, a filter, an argument), where the object's answer
 ///   would differ - then `TypeError`, naming the use;
 /// - an enumeration member (natively its value): its value, unless the
-///   template reads an attribute or an item of it (`.value`, `.name`) or
-///   formats it with `str.format`, which the object answers - and
-///   `TypeError` when it does both;
+///   template needs the object (`.value`, `.name`, a format) - and
+///   `TypeError` when it needs both, or hands it where the reading does not
+///   follow;
 /// - a Python object, or a container holding one or one of the above: as it
 ///   is, and what it hands out converts by the same rule, by how the template
-///   uses the attribute, the item or the loop variable it comes out as.
+///   uses what the attribute, the item, the iteration or the call it comes
+///   out of gives.
 fn context_values<'py>(
-    py: Python<'py>,
     ctx: &Bound<'py, PyDict>,
-    analyse: impl FnOnce(&[String]) -> PyResult<Option<Bound<'py, PyDict>>>,
-) -> PyResult<(OrderedMap, Option<host::UseTable>)> {
+    read: impl FnOnce(&[String]) -> PyResult<Arc<host::UseTable>>,
+) -> PyResult<(OrderedMap, Option<Arc<host::UseTable>>)> {
+    host::begin_render();
     let mut entries = Vec::with_capacity(ctx.len());
     let mut special = Vec::new();
     for (key, value) in ctx.iter() {
@@ -233,77 +322,43 @@ fn context_values<'py>(
             return Err(PyTypeError::new_err("keywords must be strings"));
         };
         let scalar = host::classify(&value)?;
-        if !matches!(scalar, host::Scalar::Plain) {
+        // A float `~` would join otherwise than Python: the template is read
+        // for a `~` (only then).
+        let odd = match scalar {
+            host::Scalar::Plain => host::find_odd_float(&value, 0),
+            _ => None,
+        };
+        if !matches!(scalar, host::Scalar::Plain) || odd.is_some() {
             special.push(key.clone());
         }
-        entries.push((key, value, scalar));
+        entries.push((key, value, scalar, odd));
     }
-    let found = match special.is_empty() {
+    let table = match special.is_empty() {
         true => None,
-        false => analyse(&special)?,
+        false => Some(read(&special)?),
     };
-    let table = match &found {
-        None => None,
-        Some(found) => {
-            let mut table = host::UseTable {
-                item: uses_in(found.get_item("item")?)?,
-                iter: uses_in(found.get_item("iter")?)?,
-                ..host::UseTable::default()
-            };
-            if let Some(attrs) = found.get_item("attrs")? {
-                for (name, list) in attrs.cast_into::<PyDict>()?.iter() {
-                    table.attrs.insert(name.extract()?, uses_in(Some(list))?);
-                }
-            }
-            Some(table)
-        }
-    };
-    let names = match &found {
-        Some(found) => found.get_item("names")?,
-        None => None,
-    };
-    let uses_of = |name: &str| -> PyResult<Option<host::Uses>> {
-        match &names {
-            None => Ok(None),
-            Some(names) => uses_in(names.get_item(name).ok()).map(Some),
-        }
-    };
+    let unused = host::Uses::default();
     let mut map = OrderedMap::new();
-    for (key, value, scalar) in entries {
-        let converted = match scalar {
-            host::Scalar::Plain | host::Scalar::Deep => host::to_value(&value)?,
-            host::Scalar::Unfaithful(err) => {
-                let refused = match uses_of(&key)? {
-                    None => {
-                        Some("the template could not be read to see how it uses it".to_string())
-                    }
-                    Some(uses) => uses
-                        .value
-                        .map(|value| format!("the template has {key:?} {value}")),
-                };
-                match refused {
-                    Some(why) => {
-                        return Err(PyTypeError::new_err(format!("{}; {why}", err.value(py))));
-                    }
-                    None => host::as_object(&value)?,
+    for (key, value, scalar, odd) in entries {
+        if let (Some(odd), Some(table)) = (odd, &table)
+            && let Some(concat) = &table.concat
+        {
+            return Err(host::odd_float_error(
+                odd,
+                &format!("in the context name {key:?}"),
+                concat,
+            ));
+        }
+        let converted = match (&scalar, &table) {
+            (host::Scalar::Unfaithful | host::Scalar::Member, Some(table)) => {
+                let uses = table.names.get(&key).unwrap_or(&unused);
+                let place = format!("the context name {key:?}");
+                match host::form_for(&value, Some(uses), table.refused.as_deref(), &place)? {
+                    Some(converted) => converted,
+                    None => host::to_value(&value)?,
                 }
             }
-            host::Scalar::Member => match uses_of(&key)? {
-                None => host::to_value(&value)?,
-                Some(uses) => match (uses.object, uses.value) {
-                    (None, _) => host::to_value(&value)?,
-                    (Some(_), None) => host::as_object(&value)?,
-                    (Some(object), Some(valued)) => {
-                        return Err(PyTypeError::new_err(format!(
-                            "the native template engine cannot render the enumeration member {key:?} ({}): \
-                             the template has it {object} and {valued}; natively a member is either its \
-                             value or the Python object, and neither answers both as Python does; pass \
-                             the member's value and its attribute separately",
-                            value.repr()?
-                        )));
-                    }
-                },
-            },
+            _ => host::to_value(&value)?,
         };
         map.insert(key, converted);
     }
@@ -324,12 +379,17 @@ pub(crate) struct PyJinjaPromptTemplateProvider {
     registry: Py<PyAny>,
     /// The reference's `self._env`, built on first read.
     env: PyOnceLock<Py<PyAny>>,
+    /// This provider's readings of its templates ([`reading`]).
+    readings: Py<PyDict>,
 }
 
 /// The Python half of `_env` (`prompts/environment.py`).
 const ENVIRONMENT_SOURCE: &str = include_str!("prompts/environment.py");
 
 static ENVIRONMENT_MODULE: PyOnceLock<Py<PyModule>> = PyOnceLock::new();
+
+/// The loader class of `_env` (`environment_loader` of `prompts/environment.py`).
+static ENVIRONMENT_LOADER: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
 
 fn environment_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     let module = ENVIRONMENT_MODULE.get_or_try_init(py, || -> PyResult<Py<PyModule>> {
@@ -358,6 +418,8 @@ fn environment_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
 )]
 struct BodyRenderer {
     inner: Arc<JinjaPromptTemplateProvider>,
+    /// The provider's readings ([`reading`]).
+    readings: Py<PyDict>,
 }
 
 #[pymethods]
@@ -376,8 +438,12 @@ impl BodyRenderer {
         context: Bound<'_, PyDict>,
         env: Bound<'_, PyAny>,
     ) -> PyResult<String> {
-        let source = PyString::new(py, body).into_any();
-        let (map, table) = context_values(py, &context, |names| analyse(py, &env, &source, names))?;
+        let readings = self.readings.bind(py);
+        let (map, table) = context_values(&context, |names| {
+            reading(py, readings, &env, ("body", body), names, || {
+                Ok(Some((PyString::new(py, body).into_any(), None)))
+            })
+        })?;
         host::clear_pending();
         let outer = host::set_uses(table);
         let rendered = self.inner.render_body(body, Some(map));
@@ -445,6 +511,7 @@ impl PyJinjaPromptTemplateProvider {
             template_dir: template_dir.unbind(),
             registry: registry.unbind(),
             env: PyOnceLock::new(),
+            readings: PyDict::new(py).unbind(),
         })
     }
 
@@ -482,18 +549,36 @@ impl PyJinjaPromptTemplateProvider {
             .get(&name)
             .cloned()
             .unwrap_or_default();
-        let (map, table) = context_values(py, &ctx, |names| {
+        // A host that changed `_env` renders with it, as the reference does.
+        if let Some(env) = self.env.get(py) {
+            let env = env.bind(py);
+            if customised(env)? {
+                return environment_module(py)?
+                    .getattr("reference_render")?
+                    .call1((
+                        env,
+                        name.as_str(),
+                        file_name.as_str(),
+                        &ctx,
+                        self.inner.inject_current_date(),
+                    ))?
+                    .extract();
+            }
+        }
+        let (map, table) = context_values(&ctx, |names| {
             let env = self.env(py)?;
             let env = env.bind(py);
-            let source = match env
-                .getattr("loader")?
-                .call_method1("get_source", (env, file_name.as_str()))
-            {
-                Ok(found) => found.get_item(0)?,
-                // The render reports it.
-                Err(_) => return Ok(None),
-            };
-            analyse(py, env, &source, names)
+            let readings = self.readings.bind(py);
+            reading(py, readings, env, ("file", &file_name), names, || {
+                match env
+                    .getattr("loader")?
+                    .call_method1("get_source", (env, file_name.as_str()))
+                {
+                    Ok(found) => Ok(Some((found.get_item(0)?, Some(found.get_item(2)?)))),
+                    // The render reports it.
+                    Err(_) => Ok(None),
+                }
+            })
         })?;
         host::clear_pending();
         let outer = host::set_uses(table);
@@ -532,10 +617,26 @@ impl PyJinjaPromptTemplateProvider {
     #[getter(_env)]
     fn env(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let env = self.env.get_or_try_init(py, || -> PyResult<Py<PyAny>> {
-            let loader = module_global(py, MODULE, "_AllowlistedFileSystemLoader", || {
-                Ok(py.get_type::<PyAllowlistedLoader>().into_any())
-            })?
-            .call1((self.template_dir.bind(py),))?;
+            let own = py.get_type::<PyAllowlistedLoader>().into_any();
+            let class = module_global(py, MODULE, "_AllowlistedFileSystemLoader", || {
+                Ok(own.clone())
+            })?;
+            // The extension's own class: an instance that is also a
+            // `jinja2.FileSystemLoader`, as the reference's loader is.
+            let class = if class.is(&own) {
+                ENVIRONMENT_LOADER
+                    .get_or_try_init(py, || -> PyResult<Py<PyAny>> {
+                        Ok(environment_module(py)?
+                            .getattr("environment_loader")?
+                            .call1((&own,))?
+                            .unbind())
+                    })?
+                    .bind(py)
+                    .clone()
+            } else {
+                class
+            };
+            let loader = class.call1((self.template_dir.bind(py),))?;
             let allowed: Vec<&str> = self
                 .inner
                 .include_allowlist()
@@ -545,10 +646,14 @@ impl PyJinjaPromptTemplateProvider {
             loader.setattr("_allowed_for_include", PyFrozenSet::new(py, &allowed)?)?;
             let entries: Vec<&str> = self.inner.registry().values().map(String::as_str).collect();
             loader.setattr("_entry_point_names", PyFrozenSet::new(py, &entries)?)?;
+            if let Ok(own) = loader.cast::<PyAllowlistedLoader>() {
+                own.borrow_mut().changed = false;
+            }
             let renderer = Py::new(
                 py,
                 BodyRenderer {
                     inner: Arc::clone(&self.inner),
+                    readings: self.readings.clone_ref(py),
                 },
             )?;
             Ok(environment_module(py)?
@@ -566,19 +671,25 @@ impl PyJinjaPromptTemplateProvider {
 #[pyclass(
     name = "_AllowlistedFileSystemLoader",
     module = "protocore.prompts.jinja_provider",
-    subclass
+    subclass,
+    weakref
 )]
 pub(crate) struct PyAllowlistedLoader {
-    #[pyo3(get, set)]
+    #[pyo3(get)]
     searchpath: Vec<String>,
-    #[pyo3(get, set)]
+    #[pyo3(get)]
     encoding: String,
-    #[pyo3(get, set)]
+    #[pyo3(get)]
     followlinks: bool,
-    #[pyo3(get, set, name = "_allowed_for_include")]
+    #[pyo3(get, name = "_allowed_for_include")]
     allowed_for_include: Py<PyAny>,
-    #[pyo3(get, set, name = "_entry_point_names")]
+    #[pyo3(get, name = "_entry_point_names")]
     entry_point_names: Py<PyAny>,
+    /// Set by any change of the above after the provider set it up: the
+    /// native renderer reads its own copy of them, so a provider whose
+    /// loader changed renders with Jinja2.
+    #[pyo3(get, name = "_changed")]
+    changed: bool,
 }
 
 #[pymethods]
@@ -596,7 +707,64 @@ impl PyAllowlistedLoader {
             followlinks: false,
             allowed_for_include: allowed.unbind(),
             entry_point_names: PyFrozenSet::new(py, &entries)?.into_any().unbind(),
+            changed: false,
         })
+    }
+
+    #[setter]
+    fn set_searchpath(&mut self, value: Vec<String>) {
+        self.searchpath = value;
+        self.changed = true;
+    }
+
+    #[setter]
+    fn set_encoding(&mut self, value: String) {
+        self.encoding = value;
+        self.changed = true;
+    }
+
+    #[setter]
+    fn set_followlinks(&mut self, value: bool) {
+        self.followlinks = value;
+        self.changed = true;
+    }
+
+    #[setter(_allowed_for_include)]
+    fn set_allowed_for_include(&mut self, value: Py<PyAny>) {
+        self.allowed_for_include = value;
+        self.changed = true;
+    }
+
+    #[setter(_entry_point_names)]
+    fn set_entry_point_names(&mut self, value: Py<PyAny>) {
+        self.entry_point_names = value;
+        self.changed = true;
+    }
+
+    /// Jinja2's `BaseLoader.load`: the template compiled by `environment`
+    /// from [`Self::get_source`] (what `get_template` calls).
+    #[pyo3(signature = (environment, name, globals=None))]
+    fn load<'py>(
+        slf: &Bound<'py, Self>,
+        environment: Bound<'py, PyAny>,
+        name: Bound<'py, PyAny>,
+        globals: Option<Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let py = slf.py();
+        py.import("jinja2.loaders")?
+            .getattr("BaseLoader")?
+            .getattr("load")?
+            .call1((slf, environment, name, globals))
+    }
+
+    /// Jinja2's `FileSystemLoader.list_templates`: every file under the
+    /// search path.
+    fn list_templates<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        let py = slf.py();
+        py.import("jinja2")?
+            .getattr("FileSystemLoader")?
+            .getattr("list_templates")?
+            .call1((slf,))
     }
 
     /// `(source, filename, uptodate)` of `template`, or `TemplateNotFound`.
@@ -654,12 +822,11 @@ impl PyAllowlistedLoader {
             let text = contents.call_method0("read");
             contents.call_method0("close")?;
             let text = text?;
-            let mtime = os_path.call_method1("getmtime", (&filename,))?;
             let uptodate = Bound::new(
                 py,
                 UpToDate {
-                    filename: filename.clone().unbind(),
-                    mtime: mtime.unbind(),
+                    modified: std::fs::metadata(&path).and_then(|m| m.modified()).ok(),
+                    path: path.clone(),
                 },
             )?;
             return PyTuple::new(py, [text, filename, uptodate.into_any()]);
@@ -678,20 +845,28 @@ impl PyAllowlistedLoader {
     }
 }
 
-/// The `uptodate` callable of a loaded source: the file's mtime unchanged.
+/// The `uptodate` callable of a loaded source: the file's mtime unchanged
+/// (`os.path.getmtime(filename) == mtime`, read without calling Python).
 #[pyclass(frozen)]
 struct UpToDate {
-    filename: Py<PyAny>,
-    mtime: Py<PyAny>,
+    path: PathBuf,
+    modified: Option<std::time::SystemTime>,
+}
+
+impl UpToDate {
+    fn fresh(&self) -> bool {
+        self.modified.is_some()
+            && std::fs::metadata(&self.path)
+                .and_then(|m| m.modified())
+                .ok()
+                == self.modified
+    }
 }
 
 #[pymethods]
 impl UpToDate {
-    fn __call__(&self, py: Python<'_>) -> bool {
-        py.import("os.path")
-            .and_then(|p| p.call_method1("getmtime", (self.filename.bind(py),)))
-            .and_then(|now| now.eq(self.mtime.bind(py)))
-            .unwrap_or(false)
+    fn __call__(&self) -> bool {
+        self.fresh()
     }
 }
 
@@ -709,8 +884,51 @@ fn bundled_prompt_provider(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
     Ok(made)
 }
 
+/// The protocol the native provider implements as a port.
+const PROMPT_PROTOCOL: &str = "protocore.contracts.prompts.IPromptTemplateProvider";
+
+/// The native provider as an implementation of the prompts port: an
+/// instance is the crate's provider, unless its host changed `_env` (then it
+/// renders with Jinja2 and is taken as a host object).
+static NATIVE_PROVIDER: crate::compat::native::NativeClass = crate::compat::native::NativeClass {
+    protocol: PROMPT_PROTOCOL,
+    class: |py| py.get_type::<PyJinjaPromptTemplateProvider>(),
+    methods: crate::compat::native::PROMPT_METHODS,
+    native: |obj| {
+        let this = obj.cast::<PyJinjaPromptTemplateProvider>().ok()?;
+        let py = obj.py();
+        if let Some(env) = this.get().env.get(py)
+            && customised(env.bind(py)).unwrap_or(true)
+        {
+            return None;
+        }
+        let port: Arc<dyn protocore::ports::prompts::PromptTemplateProvider> =
+            this.get().inner.clone();
+        Some(Box::new(port))
+    },
+    // Frozen, without a `__dict__`: a Python subclass's overrides are read
+    // when it becomes a port.
+    watch: |_| None,
+};
+
+/// The lane a prompt provider takes as a port (`native`, `partial`), `None`
+/// for a host object: what the binding's tests check the registration by.
+#[cfg(feature = "rt-testing")]
+#[pyfunction]
+fn _prompt_provider_lane(obj: &Bound<'_, PyAny>) -> Option<&'static str> {
+    crate::compat::native::routed::<dyn protocore::ports::prompts::PromptTemplateProvider, ()>(
+        obj,
+        PROMPT_PROTOCOL,
+        |_| (),
+    )
+    .map(|(_, lane)| lane.as_str())
+}
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
+    crate::compat::native::register_native(&NATIVE_PROVIDER);
+    #[cfg(feature = "rt-testing")]
+    m.add_function(wrap_pyfunction!(_prompt_provider_lane, m)?)?;
     let provider = py.get_type::<PyJinjaPromptTemplateProvider>();
     let loader = py.get_type::<PyAllowlistedLoader>();
     let entries: Vec<&str> = BUNDLED_INCLUDE_ALLOWLIST.to_vec();

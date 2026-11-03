@@ -136,12 +136,29 @@ impl HostFields {
 /// fields it names are returned as objects, the rest as the document serde
 /// reads. A host field the input leaves out takes the catalog's default; one
 /// without a default is the error Pydantic gives for a missing field.
+/// The fields that refuse a non-finite float anywhere under them, as the
+/// reference's validators do (JSON would write it as `null`).
+const FINITE_ONLY: &[(&str, &str)] = &[
+    ("ToolResultImage", "metadata"),
+    ("ToolResultBlock", "metadata"),
+    ("Message", "metadata"),
+    ("ToolResult", "ui_payload"),
+    ("Event", "payload"),
+];
+
 pub fn split_host<'py>(
     py: Python<'py>,
     model: &str,
     host: &[&str],
     input: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<(Value, HostFields)> {
+    if let Some(input) = input {
+        for (owner, field) in FINITE_ONLY {
+            if *owner == model {
+                crate::types::pydantic::reject_non_finite_in(py, model, field, input)?;
+            }
+        }
+    }
     let Some(input) = input else {
         return Ok((
             Value::Object(serde_json::Map::new()),
@@ -766,6 +783,21 @@ macro_rules! frozen_py_model {
                 Ok(Self { inner, given, host, pristine: false })
             }
 
+            /// A Python instance holding `inner`, a value the crate built
+            /// (nobody supplied its fields).
+            #[allow(dead_code)]
+            pub(crate) fn wrap(py: Python<'_>, inner: $ty) -> PyResult<Py<Self>> {
+                Self::instantiate(
+                    py,
+                    Self {
+                        inner,
+                        given: $crate::types::pydantic::GivenFields::unrecorded(),
+                        host: $crate::types::model::HostFields::default(),
+                        pristine: false,
+                    },
+                )
+            }
+
             /// This model built from parts, unchecked: for a subclass that
             /// builds its parent part.
             #[allow(dead_code)]
@@ -812,7 +844,7 @@ macro_rules! frozen_py_model {
             fn instantiate(py: Python<'_>, value: Self) -> PyResult<Py<Self>> {
                 let values = value.field_values(py)?;
                 let made = Py::new(py, value.initializer(py)?)?;
-                let dict = made.bind(py).as_any().getattr(pyo3::intern!(py, "__dict__"))?.cast_into::<PyDict>()?;
+                let dict = made.bind(py).as_any().getattr(pyo3::intern!(py, "__dict__"))?.cast_into::<pyo3::types::PyDict>()?;
                 $crate::types::model_fields::fill(&dict, $pyname, values)?;
                 Ok(made)
             }
@@ -833,7 +865,7 @@ macro_rules! frozen_py_model {
             fn new(
                 py: Python<'_>,
                 args: &Bound<'_, pyo3::types::PyTuple>,
-                kwargs: Option<&Bound<'_, PyDict>>,
+                kwargs: Option<&Bound<'_, pyo3::types::PyDict>>,
             ) -> PyResult<pyo3::PyClassInitializer<Self>> {
                 type Hooks = $crate::frozen_py_model!(@hooks $($hooks)?);
                 if !args.is_empty() {
@@ -866,7 +898,7 @@ macro_rules! frozen_py_model {
 
             #[classmethod]
             #[pyo3(signature = (**kwargs))]
-            fn __init_subclass__(cls: &Bound<'_, pyo3::types::PyType>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
+            fn __init_subclass__(cls: &Bound<'_, pyo3::types::PyType>, kwargs: Option<&Bound<'_, pyo3::types::PyDict>>) -> PyResult<()> {
                 type Hooks = $crate::frozen_py_model!(@hooks $($hooks)?);
                 <Hooks as $crate::types::model::ModelHooks<Self>>::init_subclass(cls, $pyname, kwargs)
             }
@@ -896,7 +928,7 @@ macro_rules! frozen_py_model {
             fn model_dump(
                 slf: PyRef<'_, Self>,
                 args: &Bound<'_, pyo3::types::PyTuple>,
-                kwargs: Option<&Bound<'_, PyDict>>,
+                kwargs: Option<&Bound<'_, pyo3::types::PyDict>>,
             ) -> PyResult<Py<PyAny>> {
                 let py = slf.py();
                 let host = slf.host.clone();
@@ -917,7 +949,7 @@ macro_rules! frozen_py_model {
             fn model_dump_json(
                 slf: PyRef<'_, Self>,
                 args: &Bound<'_, pyo3::types::PyTuple>,
-                kwargs: Option<&Bound<'_, PyDict>>,
+                kwargs: Option<&Bound<'_, pyo3::types::PyDict>>,
             ) -> PyResult<String> {
                 type Hooks = $crate::frozen_py_model!(@hooks $($hooks)?);
                 if let Some(text) = <Hooks as $crate::types::model::ModelHooks<Self>>::dump_json((&slf).into_pyobject(slf.py())?.as_any(), kwargs) {
@@ -1007,10 +1039,8 @@ macro_rules! frozen_py_model {
                 type Hooks = $crate::frozen_py_model!(@hooks $($hooks)?);
                 let py = cls.py();
                 let built = (|| -> PyResult<Self> {
-                    let document: serde_json::Value = serde_json::from_str(text)
-                        .map_err(|e| $crate::types::pydantic::pydantic_validation_error(py, $pyname, &e.to_string()))?;
-                    let given = $crate::types::pydantic::GivenFields::from_value(&document);
-                    let mapping = $crate::types::pydantic::json_to_py(py, &document)?;
+                    let mapping = $crate::types::pydantic::json_text_to_py(py, $pyname, text)?;
+                    let given = $crate::types::pydantic::GivenFields::from_py(mapping.bind(py))?;
                     let (document, host) = $crate::types::model::split_host(py, $pyname, Self::HOST, Some(mapping.bind(py)))?;
                     Self::from_document(py, document, host, given, true)
                 })();
@@ -1026,7 +1056,7 @@ macro_rules! frozen_py_model {
             /// Pydantic v2 does (see the module documentation): the copy's
             /// dictionary is this one's with the updates written in as given.
             #[pyo3(signature = (*, update=None, deep=false))]
-            fn model_copy(slf: &Bound<'_, Self>, update: Option<&Bound<'_, PyDict>>, deep: bool) -> PyResult<Py<Self>> {
+            fn model_copy(slf: &Bound<'_, Self>, update: Option<&Bound<'_, pyo3::types::PyDict>>, deep: bool) -> PyResult<Py<Self>> {
                 // Every field is content rather than a shared container, so a
                 // deep copy and a shallow one are the same copy.
                 let _ = deep;
@@ -1058,6 +1088,85 @@ macro_rules! frozen_py_model {
                 let made = Py::new(py, copy.initializer(py)?)?;
                 $crate::types::model::fill_from(made.bind(py).as_any(), &values)?;
                 Ok(made)
+            }
+        }
+    };
+}
+
+/// What makes a native model a field type of a Pydantic model written in
+/// Python: a value of the class as it is, anything else through the class's
+/// `model_validate`; dumped by the instance's `model_dump` in the dump's mode;
+/// the class's own `model_json_schema` as its schema.
+const FIELD_SCHEMA_SOURCE: &str = r#"
+def core_schema(cls):
+    from pydantic_core import core_schema as cs
+
+    def check(value):
+        return value if isinstance(value, cls) else cls.model_validate(value)
+
+    def dump(value, info):
+        return value.model_dump(mode=info.mode)
+
+    return cs.no_info_plain_validator_function(
+        check, serialization=cs.plain_serializer_function_ser_schema(dump, info_arg=True))
+
+
+def json_schema(cls):
+    return cls.model_json_schema()
+"#;
+
+static FIELD_SCHEMA_MODULE: pyo3::sync::PyOnceLock<Py<pyo3::types::PyModule>> =
+    pyo3::sync::PyOnceLock::new();
+
+/// The helper module of [`model_pydantic_schema!`].
+pub fn field_schema_module(py: Python<'_>) -> PyResult<Bound<'_, pyo3::types::PyModule>> {
+    let module = FIELD_SCHEMA_MODULE.get_or_try_init(py, || -> PyResult<_> {
+        let source = std::ffi::CString::new(FIELD_SCHEMA_SOURCE)
+            .map_err(|error| pyo3::exceptions::PyValueError::new_err(error.to_string()))?;
+        let module = pyo3::types::PyModule::from_code(
+            py,
+            &source,
+            c"<protocore._rs: model field schema>",
+            c"protocore._rs_model_field_schema",
+        )?;
+        module.delattr("__file__")?;
+        Ok(module.unbind())
+    })?;
+    Ok(module.bind(py).clone())
+}
+
+/// Give a native model `__get_pydantic_core_schema__` and
+/// `__get_pydantic_json_schema__`, so a Pydantic model can declare a field of
+/// its type.
+#[macro_export]
+macro_rules! model_pydantic_schema {
+    ($pystruct:ident) => {
+        #[pyo3::pymethods]
+        impl $pystruct {
+            #[classmethod]
+            fn __get_pydantic_core_schema__<'py>(
+                cls: &pyo3::Bound<'py, pyo3::types::PyType>,
+                source: &pyo3::Bound<'py, pyo3::PyAny>,
+                handler: &pyo3::Bound<'py, pyo3::PyAny>,
+            ) -> pyo3::PyResult<pyo3::Bound<'py, pyo3::PyAny>> {
+                use pyo3::types::PyAnyMethods;
+                let _ = (source, handler);
+                $crate::types::model::field_schema_module(cls.py())?
+                    .getattr("core_schema")?
+                    .call1((cls,))
+            }
+
+            #[classmethod]
+            fn __get_pydantic_json_schema__<'py>(
+                cls: &pyo3::Bound<'py, pyo3::types::PyType>,
+                core_schema: &pyo3::Bound<'py, pyo3::PyAny>,
+                handler: &pyo3::Bound<'py, pyo3::PyAny>,
+            ) -> pyo3::PyResult<pyo3::Bound<'py, pyo3::PyAny>> {
+                use pyo3::types::PyAnyMethods;
+                let _ = (core_schema, handler);
+                $crate::types::model::field_schema_module(cls.py())?
+                    .getattr("json_schema")?
+                    .call1((cls,))
             }
         }
     };

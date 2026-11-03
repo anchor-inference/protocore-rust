@@ -9,7 +9,6 @@
 Defensive parse for cross-component messaging. Enforces :data:`MAX_ENVELOPE_PAYLOAD_CHARS`.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import json
 from pydantic import ValidationError
 from protocore.contracts.types import AgentEnvelope
@@ -20,6 +19,6 @@ class EnvelopeParseError(Exception):
     """Failed to parse an :class:`AgentEnvelope` from input."""
 
 
-parse_envelope = _Unbuilt("protocore.ingress.parse_envelope")
-serialize_envelope = _Unbuilt("protocore.ingress.serialize_envelope")
+from protocore._rs.ingress import parse_envelope as parse_envelope
+from protocore._rs.ingress import serialize_envelope as serialize_envelope
 __all__ = ["EnvelopeParseError", "parse_envelope", "serialize_envelope"]

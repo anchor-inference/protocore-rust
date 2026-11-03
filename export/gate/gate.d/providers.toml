@@ -1,0 +1,7 @@
+# Checks the gate runs for the providers area (export/scripts/_gate_checks.py).
+
+area = "providers"
+
+[[check]]
+name = "golden_text_tool_calls"
+run = ["python3", "export/gate/golden_cases/text_tool_calls.py", "--check"]

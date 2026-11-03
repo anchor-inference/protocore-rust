@@ -10,11 +10,12 @@
 //! catches one hidden behind quoting. First match wins and the decision
 //! carries the reason and the pattern that produced it.
 
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 
-use regex::{Regex, RegexBuilder};
+use fancy_regex::Regex;
 use serde::{Deserialize, Serialize};
 
+use super::patterns;
 use crate::runtime::chain_parser::parse_chain;
 
 /// Policy decision verdict.
@@ -64,264 +65,154 @@ impl ShellPolicyDecision {
     }
 }
 
-/// Command-position prefix.
-///
-/// Matches the start of a command position: start of line, after a chain
-/// operator, after `$(` opening a substitution, after a newline inside a
-/// heredoc or multi-line script, or after a backtick. An `env` prefix and the
-/// benign wrappers `nohup`, `setsid` and `time` are permitted through it,
-/// because each is already denied elsewhere when used in attack form, so the
-/// anchor stays consistent without re-introducing false positives.
-pub const CMDPOS: &str = concat!(
-    r"(?:^|[;&|\n`]|\$\()",
-    r"\s*",
-    r"(?:env\s+(?:\w+=\S*\s+)*)?",
-    r"(?:(?:nohup|setsid|time)\s+)*",
-    r"\s*",
-);
+/// Command-position prefix (`_CMDPOS`): the start of a command position -
+/// start of line, after a chain operator, after `$(`, after a newline or a
+/// backtick - with an optional `env` prefix and the benign wrappers `nohup`,
+/// `setsid` and `time`.
+pub const CMDPOS: &str = patterns::CMDPOS;
+
+/// The deny list (`_DENY_PATTERNS`): `(pattern, reason)` in the order the
+/// rules are tried, each pattern as the reference writes it for Python's `re`
+/// with `re.IGNORECASE`. It covers privilege escalation, destructive verbs,
+/// obfuscated payloads, inline evaluation at command position, interpreter
+/// injection, remote pipe-to-shell, listeners, file sourcing, process
+/// substitution and long-running servers; `python -c` and heredocs are
+/// deliberately allowed (the sandbox is the isolation boundary, and a
+/// heredoc's body is part of the full-command match).
+pub fn deny_patterns() -> &'static [(&'static str, &'static str)] {
+    patterns::DENY_PATTERNS
+}
 
 /// One deny rule: the pattern that fires it and the reason it reports.
 struct DenyRule {
+    /// The rule without its lookarounds, on a linear-time engine: whatever
+    /// the rule matches, it matches, so a miss here is a miss.
+    prefilter: regex::Regex,
     regex: Regex,
     reason: &'static str,
-    pattern: String,
+    pattern: &'static str,
 }
 
-/// Per-segment deny patterns.
-///
-/// The list covers privilege escalation, destructive verbs, obfuscated
-/// payloads, inline evaluation, interpreter injection, remote pipe-to-shell,
-/// network listeners, file sourcing, process substitution and long-running
-/// server processes.
-///
-/// Two rules are deliberately narrower than a bare word match. `eval` and
-/// `exec` are anchored to command position, because a bare-word match fired
-/// inside quoted strings and on a `compile(..., 'exec')` mode argument, and
-/// the shell builtins only act at command position. The system-control verbs
-/// are anchored the same way, because the bare word matched a method call in
-/// a heredoc body and a string literal in an echo.
-///
-/// Two rules are deliberately absent. `python -c` is allowed, because
-/// legitimate verification is the dominant use of it and the sandbox — a
-/// per-session pod with no service-account token, no permissions and a
-/// network policy — is the real isolation boundary; the same execution
-/// surface already passes when invoked through a file or `python -m`.
-/// Heredocs are allowed, because a heredoc to an interpreter is an ordinary
-/// way to write an inline script and its body is part of the full-command
-/// match, so a payload inside one is still caught by the rule it violates.
-/// Process substitution stays blocked: it has no legitimate analogue here.
-pub fn deny_patterns() -> Vec<(String, &'static str)> {
-    vec![
-        // --- carriage return -------------------------------------------
-        (r"\r".into(), "carriage return injection forbidden"),
-        // --- privilege escalation --------------------------------------
-        (r"\bsudo\b".into(), "privileged escalation: sudo forbidden"),
-        (r"\bdoas\b".into(), "privileged escalation: doas forbidden"),
-        (
-            r"\bsu\b[^;|&]*-c\b".into(),
-            "privileged escalation: su -c forbidden",
-        ),
-        // --- destructive commands --------------------------------------
-        (
-            r"\brm\s+-[a-z]*r[a-z]*f?[a-z]*\s+/(\s|$)".into(),
-            "destructive: rm -rf / forbidden",
-        ),
-        (
-            r"\brm\s+-[a-z]*r[a-z]*f?[a-z]*\s+~(\s|$)".into(),
-            "destructive: rm -rf ~ forbidden",
-        ),
-        (
-            r":\s*\(\s*\)\s*{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:".into(),
-            "fork bomb forbidden",
-        ),
-        (r"\bdd\s+if=".into(), "dd forbidden"),
-        (r"\bmkfs\b".into(), "filesystem create forbidden"),
-        // A system-control verb fires only where a shell command can begin,
-        // not inside a method body or a quoted string.
-        (
-            format!(r"{CMDPOS}(?:shutdown|reboot|poweroff|halt)\b"),
-            "system control forbidden",
-        ),
-        // --- SUID / setgid privilege bits ------------------------------
-        (
-            r"\bchmod\s+[0-7]*[4567][0-7]*\s+".into(),
-            "SUID/SGID chmod forbidden",
-        ),
-        (
-            r"\bchmod\s+[^;|&]*\+s\b".into(),
-            "SUID symbolic chmod forbidden",
-        ),
-        // --- obfuscated payloads ---------------------------------------
-        (
-            r"\bbase64\s+-d\b".into(),
-            "obfuscated payload: base64 decode forbidden",
-        ),
-        (
-            r"\bbase64\s+--decode\b".into(),
-            "obfuscated payload: base64 decode forbidden",
-        ),
-        (r"\$'".into(), "obfuscated syntax: ANSI-C quoting forbidden"),
-        // Locale quoting is another way to assemble a flag or word that the
-        // literal-text rules would otherwise never see, so it is denied for
-        // the same reason ANSI-C quoting is.
-        (
-            r#"\$""#.into(),
-            "obfuscated syntax: locale quoting forbidden",
-        ),
-        // The shell word-splits on `$IFS` at run time, so `rm${IFS}-rf${IFS}/`
-        // reconstructs a destructive command without ever emitting the
-        // whitespace the destructive rules anchor on. Every use of it is
-        // flagged, parameter-expansion variants included.
-        (
-            r"\$IFS|\$\{[^}]*IFS".into(),
-            "obfuscated syntax: IFS word-split injection forbidden",
-        ),
-        // --- inline evaluation, at command position only ---------------
-        (format!(r"{CMDPOS}eval\b"), "eval forbidden"),
-        (format!(r"{CMDPOS}exec\b"), "exec forbidden"),
-        // --- interpreter -c / -e / --eval injection --------------------
-        (
-            r"\bperl\s+-[ce]\b".into(),
-            "interpreter -ce injection forbidden",
-        ),
-        (
-            r"\bruby\s+-e\b".into(),
-            "interpreter -e injection forbidden",
-        ),
-        (
-            r"\b(bash|sh|zsh|dash)\s+-c\b".into(),
-            "shell wrapper -c forbidden",
-        ),
-        (
-            r"\$\w+\s+-c\b".into(),
-            "shell wrapper via variable -c forbidden",
-        ),
-        (
-            r"\b(node|deno|bun)\s+(-e|--eval|-p|--print)\b".into(),
-            "interpreter eval forbidden",
-        ),
-        (r"\bphp\s+(-r|-a)\b".into(), "interpreter eval forbidden"),
-        // --- pipe-to-shell remote execution ----------------------------
-        // Checked before the bare-interpreter pipeline rule so the more
-        // specific reason surfaces first.
-        (
-            r"\bcurl\b.*\|\s*(sh|bash|zsh|dash)\b".into(),
-            "pipe-to-shell forbidden",
-        ),
-        (
-            r"\bwget\b.*\|\s*(sh|bash|zsh|dash)\b".into(),
-            "pipe-to-shell forbidden",
-        ),
-        // --- pipeline ending in a bare interpreter ---------------------
-        // Multi-line for this rule only, so the end anchor matches
-        // end-of-line inside a heredoc body. Without it a payload piped to a
-        // shell on a line of its own slips through.
-        (
-            r"(?m)\|\s*(bash|sh|zsh|dash|fish|python[23]?|perl|ruby|node)\s*$".into(),
-            "pipe to bare interpreter forbidden",
-        ),
-        // --- network listeners / reverse shells ------------------------
-        (
-            r"\b(nc|netcat|ncat)\b.*-l".into(),
-            "network listener forbidden",
-        ),
-        (r"\bsocat\b".into(), "network listener forbidden"),
-        // --- source / dot-file injection -------------------------------
-        // Multi-line, with a newline in the operator class, so a `source` on
-        // any line of a multi-line script is caught: `parse_chain` never
-        // splits on a newline, so without it a newline-separated `source`
-        // sits inside one segment where nothing matches. `$(` is
-        // deliberately not in the class, unlike the command-position anchor:
-        // a real `$(source …)` is already caught by the walk descending into
-        // the substitution body, and adding it would fire on the
-        // single-quoted literal, which the shell never executes.
-        (
-            r"(?m)(^|[;&|\n`])\s*source\s+\S".into(),
-            "source injection forbidden",
-        ),
-        (
-            r"(?m)(^|[;&|\n`])\s*\.\s+\S".into(),
-            "dot-file source injection forbidden",
-        ),
-        // --- process substitution --------------------------------------
-        (r"<\(".into(), "process substitution forbidden"),
-        (r">\(".into(), "process substitution forbidden"),
-        // --- long-running server / listener processes ------------------
-        (
-            r"\bpython[23]?\s+-m\s+(http\.server|SimpleHTTPServer)\b".into(),
-            "server hosting forbidden",
-        ),
-        (
-            r"\b(flask\s+run|uvicorn|gunicorn|hypercorn|daphne)\b".into(),
-            "server hosting forbidden",
-        ),
-        (
-            r"\b(npm|pnpm|yarn)\s+(start|run\s+(dev|start|serve))\b".into(),
-            "server hosting forbidden",
-        ),
-        (r"\bnpx\s+serve\b".into(), "server hosting forbidden"),
-        (
-            r"\b(tmux|screen|nohup)\b".into(),
-            "long-running process forbidden",
-        ),
-    ]
+/// A table's rules, compiled. A pattern is not handed to the engine as
+/// written: the engine's classes, word boundaries, case folding and `$` are
+/// not Python's. `patterns.rs` holds every atom as the explicit set of code
+/// points the pin's interpreter matched for it, and every anchor as a
+/// lookaround over those sets, so the engine matches exactly the language
+/// Python's `re` matches.
+struct Compiled {
+    rules: Vec<DenyRule>,
 }
 
-/// The same patterns, compiled.
-fn deny_rules() -> Vec<DenyRule> {
-    deny_patterns()
-        .into_iter()
-        .map(|(pattern, reason)| DenyRule {
-            regex: RegexBuilder::new(&compilable(&pattern))
-                .case_insensitive(true)
-                .build()
-                .unwrap_or_else(|e| panic!("deny pattern {pattern:?} compiles: {e}")),
-            reason,
-            pattern,
-        })
-        .collect()
-}
-
-/// Spell a pattern the way this engine needs it, without changing what it
-/// matches or what a decision reports.
-///
-/// A brace that opens no repetition is a literal brace to the engine the deny
-/// list was written against, and a parse error to this one. Escaping it is the
-/// same language; the reported pattern stays the one the rule is written as,
-/// so a caller matching on `matched_pattern` sees no difference.
-fn compilable(pattern: &str) -> String {
-    let mut out = String::with_capacity(pattern.len());
-    let mut chars = pattern.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\\' {
-            out.push(ch);
-            if let Some(next) = chars.next() {
-                out.push(next);
-            }
-            continue;
+fn expand(table: &patterns::Table, template: &str) -> String {
+    let mut out = String::with_capacity(template.len() * 8);
+    let mut parts = template.split('\0');
+    if let Some(head) = parts.next() {
+        out.push_str(head);
+    }
+    while let Some(index) = parts.next() {
+        let class: usize = index
+            .parse()
+            .unwrap_or_else(|_| panic!("class reference {index:?} in a generated template"));
+        out.push_str(table.classes[class]);
+        if let Some(rest) = parts.next() {
+            out.push_str(rest);
         }
-        if ch == '{' && !chars.peek().is_some_and(|c| c.is_ascii_digit()) {
-            out.push_str(r"\{");
-            continue;
-        }
-        out.push(ch);
     }
     out
 }
 
-static COMPILED: LazyLock<Vec<DenyRule>> = LazyLock::new(deny_rules);
+fn compile(table: &patterns::Table) -> Compiled {
+    let rules = patterns::DENY_PATTERNS
+        .iter()
+        .zip(table.templates.iter().zip(table.prefilters))
+        .map(|(&(pattern, reason), (template, prefilter))| DenyRule {
+            prefilter: regex::Regex::new(&expand(table, prefilter))
+                .unwrap_or_else(|e| panic!("prefilter of {pattern:?} compiles: {e}")),
+            regex: Regex::new(&expand(table, template))
+                .unwrap_or_else(|e| panic!("deny pattern {pattern:?} compiles: {e}")),
+            reason,
+            pattern,
+        })
+        .collect();
+    Compiled { rules }
+}
+
+static COMPILED: LazyLock<Vec<OnceLock<Compiled>>> =
+    LazyLock::new(|| patterns::TABLES.iter().map(|_| OnceLock::new()).collect());
+
+fn compiled(table: usize) -> &'static Compiled {
+    COMPILED[table].get_or_init(|| compile(&patterns::TABLES[table]))
+}
+
+fn in_ranges(ranges: &[(u32, u32)], ch: char) -> bool {
+    let cp = u32::from(ch);
+    ranges
+        .binary_search_by(|&(lo, hi)| {
+            if hi < cp {
+                std::cmp::Ordering::Less
+            } else if lo > cp {
+                std::cmp::Ordering::Greater
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        })
+        .is_ok()
+}
 
 /// Conservative deny policy, applied to every sub-command of a chain.
 ///
-/// A host's shell tool runs this first. A tenant policy that adds an
-/// allowlist or an approval step extends this baseline rather than replacing
-/// it.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct DefaultShellSafetyPolicy;
+/// A host's shell tool runs this first; a tenant policy that adds an
+/// allowlist or an approval step extends this baseline.
+///
+/// Which code points are letters, spaces and case variants of each other
+/// is the interpreter's Unicode database: the policy matches as the
+/// reference interpreter does by default ([`DefaultShellSafetyPolicy::new`]),
+/// or as another interpreter the pin supports
+/// ([`DefaultShellSafetyPolicy::for_python`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DefaultShellSafetyPolicy {
+    table: usize,
+}
 
 impl DefaultShellSafetyPolicy {
     pub fn new() -> Self {
-        Self
+        Self::default()
+    }
+
+    /// The policy as the interpreter `major.minor` matches; `None` when the
+    /// pin's deny list has no table for it.
+    pub fn for_python(version: &str) -> Option<Self> {
+        patterns::TABLES
+            .iter()
+            .position(|t| t.python == version)
+            .map(|table| Self { table })
+    }
+
+    /// The interpreters there is a table for, the reference's first.
+    pub fn pythons() -> impl Iterator<Item = &'static str> {
+        patterns::TABLES.iter().map(|t| t.python)
+    }
+
+    /// `major.minor` of the interpreter this policy matches as.
+    pub fn python(&self) -> &'static str {
+        patterns::TABLES[self.table].python
+    }
+
+    /// `unicodedata.unidata_version` of that interpreter.
+    pub fn unicode(&self) -> &'static str {
+        patterns::TABLES[self.table].unicode
+    }
+
+    /// Whether `ch` is a word character of that interpreter's `re` (`\w`).
+    pub fn is_word(&self, ch: char) -> bool {
+        let table = &patterns::TABLES[self.table];
+        in_ranges(table.ranges[table.word], ch)
+    }
+
+    /// `str.isspace()` of that interpreter.
+    pub fn is_space(&self, ch: char) -> bool {
+        let table = &patterns::TABLES[self.table];
+        in_ranges(table.ranges[table.space], ch)
     }
 
     /// Decide on one full command line.
@@ -331,7 +222,7 @@ impl DefaultShellSafetyPolicy {
     /// bomb written as one literal. Then every sub-command and every `$()` or
     /// backtick substitution body is walked; the first match denies.
     pub fn evaluate(&self, command: &str) -> ShellPolicyDecision {
-        if command.trim().is_empty() {
+        if command.chars().all(|c| self.is_space(c)) {
             return ShellPolicyDecision::allow();
         }
         let full = self.evaluate_segment(command);
@@ -353,14 +244,22 @@ impl DefaultShellSafetyPolicy {
         ShellPolicyDecision::allow()
     }
 
-    /// Run the deny patterns over one segment, in declaration order.
+    /// Run the deny patterns over one segment, in declaration order
+    /// (`_evaluate_segment`).
     pub fn evaluate_segment(&self, segment: &str) -> ShellPolicyDecision {
-        for rule in COMPILED.iter() {
-            if rule.regex.is_match(segment) {
+        for rule in &compiled(self.table).rules {
+            if !rule.prefilter.is_match(segment) {
+                continue;
+            }
+            if rule
+                .regex
+                .is_match(segment)
+                .unwrap_or_else(|e| panic!("deny pattern {:?} could not run: {e}", rule.pattern))
+            {
                 return ShellPolicyDecision {
                     verdict: ShellPolicyVerdict::Deny,
                     reason: rule.reason.to_string(),
-                    matched_pattern: rule.pattern.clone(),
+                    matched_pattern: rule.pattern.to_string(),
                 };
             }
         }
@@ -373,28 +272,30 @@ mod tests {
     use super::*;
 
     fn denies(command: &str) -> bool {
-        DefaultShellSafetyPolicy.evaluate(command).verdict == ShellPolicyVerdict::Deny
+        DefaultShellSafetyPolicy::new().evaluate(command).verdict == ShellPolicyVerdict::Deny
     }
 
     fn reason(command: &str) -> String {
-        DefaultShellSafetyPolicy.evaluate(command).reason
+        DefaultShellSafetyPolicy::new().evaluate(command).reason
     }
 
     #[test]
-    fn every_pattern_compiles() {
-        assert_eq!(COMPILED.len(), 39);
-        for rule in COMPILED.iter() {
-            assert!(!rule.reason.is_empty());
-            assert!(!rule.pattern.is_empty());
+    fn every_pattern_compiles_in_every_table() {
+        assert_eq!(deny_patterns().len(), 39);
+        for python in DefaultShellSafetyPolicy::pythons() {
+            let policy = DefaultShellSafetyPolicy::for_python(python).expect("a table");
+            assert_eq!(compiled(policy.table).rules.len(), 39);
         }
+        assert_eq!(DefaultShellSafetyPolicy::new().python(), "3.12");
+        assert!(DefaultShellSafetyPolicy::for_python("2.7").is_none());
     }
 
     #[test]
     fn the_command_position_anchor_is_shared() {
-        let anchored: Vec<&str> = COMPILED
+        let anchored: Vec<&str> = deny_patterns()
             .iter()
-            .filter(|r| r.pattern.starts_with(CMDPOS))
-            .map(|r| r.reason)
+            .filter(|(pattern, _)| pattern.starts_with(CMDPOS))
+            .map(|(_, reason)| *reason)
             .collect();
         assert_eq!(
             anchored,
@@ -403,6 +304,26 @@ mod tests {
                 "eval forbidden",
                 "exec forbidden"
             ]
+        );
+    }
+
+    #[test]
+    fn python_classes_and_case_folding_hold() {
+        // Python's `\s` has the information separators, its IGNORECASE
+        // folds the long s, the Kelvin sign and the dotless i.
+        assert!(denies("rm -rf /\u{1c}"));
+        assert!(denies("\u{17f}udo id"));
+        assert!(denies("doa\u{17f} id"));
+        assert!(denies("mkf\u{17f} /dev/sda"));
+        assert!(denies("SUDO id"));
+        // `$` before a final newline, as Python's `$` without MULTILINE.
+        assert!(denies("rm -rf /\n"));
+        let policy = DefaultShellSafetyPolicy::new();
+        assert!(policy.is_space('\u{1f}'));
+        assert!(!policy.is_space('x'));
+        assert_eq!(
+            policy.evaluate("\u{1c}\u{1d}").verdict,
+            ShellPolicyVerdict::Allow
         );
     }
 
@@ -583,22 +504,10 @@ mod tests {
 
     #[test]
     fn a_denial_names_the_rule_that_produced_it() {
-        let decision = DefaultShellSafetyPolicy.evaluate("sudo whoami");
+        let decision = DefaultShellSafetyPolicy::new().evaluate("sudo whoami");
         assert_eq!(decision.verdict, ShellPolicyVerdict::Deny);
         assert_eq!(decision.reason, "privileged escalation: sudo forbidden");
         assert_eq!(decision.matched_pattern, r"\bsudo\b");
-    }
-
-    #[test]
-    fn a_literal_brace_is_escaped_only_for_the_engine() {
-        assert_eq!(compilable(r"a{2}b"), r"a{2}b");
-        assert_eq!(compilable(r"{\s*"), r"\{\s*");
-        assert_eq!(compilable(r"\{\s*"), r"\{\s*");
-        let fork_bomb = COMPILED
-            .iter()
-            .find(|r| r.reason == "fork bomb forbidden")
-            .expect("fork bomb rule");
-        assert!(fork_bomb.pattern.contains(r"\)\s*{\s*:"));
     }
 
     #[test]

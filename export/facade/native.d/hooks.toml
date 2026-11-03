@@ -1,0 +1,25 @@
+# Names of the pin that the extension builds, for the hooks area (the
+# lifecycle registry, the shell safety policy, the ingress parse). The facade
+# generator (export/scripts/gen_facade.py) imports each of them from
+# protocore._rs.<module> instead of binding a stand-in.
+
+area = "hooks"
+names = [
+    "protocore.hooks.manager.HookManager",
+    "protocore.hooks.manager._failure",
+    "protocore.hooks.manager._logger",
+    "protocore.hooks.manager._read_decision",
+    "protocore.hooks.manager._unreadable",
+    "protocore.hooks.manager.point_payload_unchanged",
+    "protocore.hooks.manager.refuse_lifecycle_when_disabled",
+    "protocore.ingress.parse_envelope",
+    "protocore.ingress.serialize_envelope",
+    "protocore.safety.shell.DefaultShellSafetyPolicy",
+    "protocore.safety.shell._CMDPOS",
+    "protocore.safety.shell._COMPILED",
+    "protocore.safety.shell._DENY_PATTERNS",
+]
+# The pin's frozen decision, copied: the native turn reads the crate's.
+dataclass_python = [
+    "protocore.safety.shell.ShellPolicyDecision",
+]

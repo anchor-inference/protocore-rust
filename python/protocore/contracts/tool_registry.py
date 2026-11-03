@@ -23,18 +23,18 @@ from pydantic import BaseModel, ConfigDict, Field
 from protocore.contracts.tool_retrieval import RetrievalSettings
 from protocore.contracts.tools import Tool
 from protocore.contracts.types import ToolDefinition
-TOOL_VISIBILITY_POLICY_METADATA_KEY = _Unbuilt("protocore.contracts.tool_registry.TOOL_VISIBILITY_POLICY_METADATA_KEY")
-TOOL_ALLOWLIST_METADATA_KEY = _Unbuilt("protocore.contracts.tool_registry.TOOL_ALLOWLIST_METADATA_KEY")
-TOOLS_LOADED_METADATA_KEY = _Unbuilt("protocore.contracts.tool_registry.TOOLS_LOADED_METADATA_KEY")
-ADVERTISED_TOOLS_METADATA_KEY = _Unbuilt("protocore.contracts.tool_registry.ADVERTISED_TOOLS_METADATA_KEY")
-TOOLS_LOADED_THIS_STEP_METADATA_KEY = _Unbuilt("protocore.contracts.tool_registry.TOOLS_LOADED_THIS_STEP_METADATA_KEY")
-TOOL_GROUP_RULES_GIVEN_METADATA_KEY = _Unbuilt("protocore.contracts.tool_registry.TOOL_GROUP_RULES_GIVEN_METADATA_KEY")
-TOOL_GROUP_RULES_MARK_METADATA_KEY = _Unbuilt("protocore.contracts.tool_registry.TOOL_GROUP_RULES_MARK_METADATA_KEY")
-TOOL_GROUPS_LOADED_METADATA_KEY = _Unbuilt("protocore.contracts.tool_registry.TOOL_GROUPS_LOADED_METADATA_KEY")
-TOOL_GROUP_RULES_METADATA_KEY = _Unbuilt("protocore.contracts.tool_registry.TOOL_GROUP_RULES_METADATA_KEY")
+from protocore._rs.contracts.tool_registry import TOOL_VISIBILITY_POLICY_METADATA_KEY as TOOL_VISIBILITY_POLICY_METADATA_KEY
+from protocore._rs.contracts.tool_registry import TOOL_ALLOWLIST_METADATA_KEY as TOOL_ALLOWLIST_METADATA_KEY
+from protocore._rs.contracts.tool_registry import TOOLS_LOADED_METADATA_KEY as TOOLS_LOADED_METADATA_KEY
+from protocore._rs.contracts.tool_registry import ADVERTISED_TOOLS_METADATA_KEY as ADVERTISED_TOOLS_METADATA_KEY
+from protocore._rs.contracts.tool_registry import TOOLS_LOADED_THIS_STEP_METADATA_KEY as TOOLS_LOADED_THIS_STEP_METADATA_KEY
+from protocore._rs.contracts.tool_registry import TOOL_GROUP_RULES_GIVEN_METADATA_KEY as TOOL_GROUP_RULES_GIVEN_METADATA_KEY
+from protocore._rs.contracts.tool_registry import TOOL_GROUP_RULES_MARK_METADATA_KEY as TOOL_GROUP_RULES_MARK_METADATA_KEY
+from protocore._rs.contracts.tool_registry import TOOL_GROUPS_LOADED_METADATA_KEY as TOOL_GROUPS_LOADED_METADATA_KEY
+from protocore._rs.contracts.tool_registry import TOOL_GROUP_RULES_METADATA_KEY as TOOL_GROUP_RULES_METADATA_KEY
 ToolGroupLoad = Literal["eager", "auto", "lazy"]
 TOOL_GROUP_LOADS = _Unbuilt("protocore.contracts.tool_registry.TOOL_GROUP_LOADS")
-TOOL_GROUP_INSTRUCTIONS_MAX_CHARS = _Unbuilt("protocore.contracts.tool_registry.TOOL_GROUP_INSTRUCTIONS_MAX_CHARS")
+from protocore._rs.contracts.tool_registry import TOOL_GROUP_INSTRUCTIONS_MAX_CHARS as TOOL_GROUP_INSTRUCTIONS_MAX_CHARS
 ToolVisibilityPolicy = _Unbuilt("protocore.contracts.tool_registry.ToolVisibilityPolicy")
 policy_admits = _Unbuilt("protocore.contracts.tool_registry.policy_admits")
 ToolGroup = _Unbuilt("protocore.contracts.tool_registry.ToolGroup")

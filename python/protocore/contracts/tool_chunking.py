@@ -32,8 +32,8 @@ from protocore.contracts.tool_roles import (
     EMPTY_TOOL_ROLE_MAP,
     ToolRoleMap,
 )
-CHUNKABLE_CONTENT_FIELD = _Unbuilt("protocore.contracts.tool_chunking.CHUNKABLE_CONTENT_FIELD")
-CHUNKABLE_CONTENT_MUTATION_SCHEMA_KEY = _Unbuilt("protocore.contracts.tool_chunking.CHUNKABLE_CONTENT_MUTATION_SCHEMA_KEY")
+from protocore._rs.contracts.tool_chunking import CHUNKABLE_CONTENT_FIELD as CHUNKABLE_CONTENT_FIELD
+from protocore._rs.contracts.tool_chunking import CHUNKABLE_CONTENT_MUTATION_SCHEMA_KEY as CHUNKABLE_CONTENT_MUTATION_SCHEMA_KEY
 chunkable_content_mutation_names = _Unbuilt("protocore.contracts.tool_chunking.chunkable_content_mutation_names")
 is_chunkable_content_mutation = _Unbuilt("protocore.contracts.tool_chunking.is_chunkable_content_mutation")
 __all__ = [

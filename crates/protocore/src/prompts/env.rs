@@ -121,10 +121,31 @@ pub(crate) fn environment() -> Environment<'static> {
     env.add_filter("forceescape", filter_escape);
     env.add_filter("tojson", filter_tojson);
     env.add_filter("format", filter_format);
-    env.add_test("callable", |v: Value| {
-        v.as_object().is_some_and(|o| {
+    env.add_filter("striptags", super::text::filter_striptags);
+    env.add_filter("wordwrap", super::text::filter_wordwrap);
+    env.add_filter("map", super::filters::filter_map);
+    env.add_filter("sort", super::filters::filter_sort);
+    env.add_filter("unique", super::filters::filter_unique);
+    env.add_filter("min", super::filters::filter_min);
+    env.add_filter("max", super::filters::filter_max);
+    env.add_filter("sum", super::filters::filter_sum);
+    env.add_filter("groupby", super::filters::filter_groupby);
+    env.add_filter("selectattr", super::filters::filter_selectattr);
+    env.add_filter("rejectattr", super::filters::filter_rejectattr);
+    env.add_test("callable", |v: Value| -> Result<bool, Error> {
+        // A Python method named without a call (`s.upper`) is no value in
+        // the engine: it arrives undefined, where Jinja2 has the method.
+        // Neither answer is known to be the reference's, so it is refused.
+        if v.is_undefined() {
+            return Err(type_error(
+                "'is callable' of an undefined value: the native template engine has no value for \
+                 a method of a str, list or dict named without a call, so it cannot answer as Jinja2"
+                    .to_string(),
+            ));
+        }
+        Ok(v.as_object().is_some_and(|o| {
             o.repr() == minijinja::value::ObjectRepr::Plain && v.kind() == ValueKind::Plain
-        })
+        }))
     });
     // An attribute the sandbox refused is an undefined in Jinja2.
     env.add_test("defined", |v: Value| !v.is_undefined() && !Invalid::is(&v));
@@ -227,7 +248,11 @@ fn format_value(value: &Value) -> Result<String, Error> {
 
 /// Positional and keyword arguments bound to `names` the way a Python
 /// function binds them.
-fn bind(func: &str, args: &[Value], names: &[&str]) -> Result<Vec<Option<Value>>, Error> {
+pub(crate) fn bind(
+    func: &str,
+    args: &[Value],
+    names: &[&str],
+) -> Result<Vec<Option<Value>>, Error> {
     let mut bound: Vec<Option<Value>> = vec![None; names.len()];
     let (positional, kwargs) = match args.last() {
         Some(last) if last.is_kwargs() => (&args[..args.len() - 1], Some(last)),
@@ -266,7 +291,7 @@ fn opt_bool(value: &Option<Value>) -> bool {
     value.as_ref().is_some_and(Value::is_true)
 }
 
-fn int_of(value: &Value) -> Result<i64, Error> {
+pub(crate) fn int_of(value: &Value) -> Result<i64, Error> {
     if value.kind() == ValueKind::Bool {
         return Ok(i64::from(value.is_true()));
     }
@@ -293,7 +318,7 @@ fn py_iter(value: &Value) -> Result<Vec<Value>, Error> {
     Ok(value.try_iter()?.collect())
 }
 
-fn filter_join(state: &State, value: Value, args: Rest<ValueOrKwargs>) -> Result<Value, Error> {
+fn filter_join(_state: &State, value: Value, args: Rest<ValueOrKwargs>) -> Result<Value, Error> {
     let args = args.into_values();
     let bound = bind("join", &args, &["d", "attribute"])?;
     let joiner = match &bound[0] {
@@ -302,10 +327,11 @@ fn filter_join(state: &State, value: Value, args: Rest<ValueOrKwargs>) -> Result
     };
     let mut items = py_iter(&value)?;
     if let Some(attribute) = &bound[1] {
-        items = items
-            .into_iter()
-            .map(|item| attr_path(state, &item, attribute))
-            .collect::<Result<_, _>>()?;
+        let mut found = Vec::with_capacity(items.len());
+        for item in &items {
+            found.push(super::filters::attrgetter(item, attribute, None)??);
+        }
+        items = found;
     }
     let mut out = String::new();
     for (idx, item) in items.iter().enumerate() {
@@ -315,22 +341,6 @@ fn filter_join(state: &State, value: Value, args: Rest<ValueOrKwargs>) -> Result
         out.push_str(&format_value(item)?);
     }
     Ok(Value::from(out))
-}
-
-/// Jinja2's `make_attrgetter`: a dotted path of attributes or integer
-/// indexes.
-fn attr_path(_state: &State, item: &Value, path: &Value) -> Result<Value, Error> {
-    if let Some(index) = path.as_i64() {
-        return item.get_item(&Value::from(index));
-    }
-    let mut current = item.clone();
-    for part in py_str(path)?.split('.') {
-        current = match part.parse::<i64>() {
-            Ok(index) => current.get_item(&Value::from(index))?,
-            Err(_) => current.get_attr(part)?,
-        };
-    }
-    Ok(current)
 }
 
 fn filter_string(value: Value) -> Result<Value, Error> {

@@ -31,8 +31,8 @@ from __future__ import annotations
 from protocore._rs import _Unbuilt
 from dataclasses import dataclass
 from typing import Final, Protocol, runtime_checkable
-VOLATILE_SUFFIX_MESSAGES_EXTRA_KEY = _Unbuilt("protocore.contracts.turn_context.VOLATILE_SUFFIX_MESSAGES_EXTRA_KEY")
-TURN_CONTEXT_METADATA_KEY = _Unbuilt("protocore.contracts.turn_context.TURN_CONTEXT_METADATA_KEY")
+from protocore._rs.contracts.turn_context import VOLATILE_SUFFIX_MESSAGES_EXTRA_KEY as VOLATILE_SUFFIX_MESSAGES_EXTRA_KEY
+from protocore._rs.contracts.turn_context import TURN_CONTEXT_METADATA_KEY as TURN_CONTEXT_METADATA_KEY
 TurnContextRequest = _Unbuilt("protocore.contracts.turn_context.TurnContextRequest")
 
 

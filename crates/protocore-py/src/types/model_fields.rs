@@ -162,6 +162,11 @@ pub(crate) fn field_values<T: Serialize>(
             continue;
         }
         let Some(raw) = slot else {
+            // A field the value's serialisation leaves out (a default it
+            // omits) reads as the field's default, as the reference holds it.
+            if let Some(default) = omitted_default(py, model, name)? {
+                out.push((name, default));
+            }
             continue;
         };
         let raw = raw.into_bound(py);
@@ -173,17 +178,50 @@ pub(crate) fn field_values<T: Serialize>(
             out.push((name, raw.unbind()));
             continue;
         }
-        out.push((
-            name,
+        let read = crate::types::model_meta::reading_fields(|| {
             crate::types::model_meta::as_declared_value(
                 py,
                 raw.unbind(),
                 layout.annotations[index],
                 layout.module,
-            )?,
-        ));
+            )
+        })?;
+        out.push((name, frozen_sequence(py, model, name, read)?));
     }
     Ok(out)
+}
+
+/// The default of a declared field that is not required, made as Pydantic
+/// makes it for a caller who leaves the field out.
+fn omitted_default(py: Python<'_>, model: &str, name: &str) -> PyResult<Option<Py<PyAny>>> {
+    let declared = crate::types::model_meta::declared_fields(py, model)?;
+    let Some(info) = declared.bind(py).get_item(name)? else {
+        return Ok(None);
+    };
+    if info.call_method0("is_required")?.is_truthy()? {
+        return Ok(None);
+    }
+    let keywords = PyDict::new(py);
+    keywords.set_item("call_default_factory", true)?;
+    Ok(Some(
+        info.call_method("get_default", (), Some(&keywords))?
+            .unbind(),
+    ))
+}
+
+fn frozen_sequence(
+    py: Python<'_>,
+    model: &str,
+    field: &str,
+    value: Py<PyAny>,
+) -> PyResult<Py<PyAny>> {
+    if !crate::types::model_meta::FROZEN_SEQUENCES.contains(&(model, field)) {
+        return Ok(value);
+    }
+    match value.bind(py).cast::<PyList>() {
+        Ok(items) => Ok(items.to_tuple().into_any().unbind()),
+        Err(_) => Ok(value),
+    }
 }
 
 /// Write `values` into an instance dictionary under the interned keys of

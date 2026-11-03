@@ -6,6 +6,13 @@
 
 use pyo3::prelude::*;
 
-pub(crate) fn register(_m: &Bound<'_, PyModule>) -> PyResult<()> {
+mod ingress;
+mod manager;
+mod shell;
+
+pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    shell::register(m)?;
+    manager::register(m)?;
+    ingress::register(m)?;
     Ok(())
 }

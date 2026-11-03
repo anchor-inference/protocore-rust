@@ -48,8 +48,8 @@ class EventDurability(StrEnum):
 
 LIVE_ONLY_EVENT_NAMES = _Unbuilt("protocore.contracts.events.LIVE_ONLY_EVENT_NAMES")
 event_durability = _Unbuilt("protocore.contracts.events.event_durability")
-TOOL_SURFACE_DIGEST_FIELD = _Unbuilt("protocore.contracts.events.TOOL_SURFACE_DIGEST_FIELD")
-TOOL_SURFACE_DESCRIBED_FIELD = _Unbuilt("protocore.contracts.events.TOOL_SURFACE_DESCRIBED_FIELD")
+from protocore._rs.contracts.events import TOOL_SURFACE_DIGEST_FIELD as TOOL_SURFACE_DIGEST_FIELD
+from protocore._rs.contracts.events import TOOL_SURFACE_DESCRIBED_FIELD as TOOL_SURFACE_DESCRIBED_FIELD
 ByReferenceField = _Unbuilt("protocore.contracts.events.ByReferenceField")
 BY_REFERENCE_EVENTS = _Unbuilt("protocore.contracts.events.BY_REFERENCE_EVENTS")
 PayloadReference = _Unbuilt("protocore.contracts.events.PayloadReference")
