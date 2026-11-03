@@ -37,19 +37,38 @@ why) when, between the start of its setup and the end of its teardown:
   or reached (the setup ran in an earlier node; its value is shared);
 * its test file, or a ``conftest.py`` above it, used a stand-in while it was
   imported (``CASES = {STAND_IN: 1}`` hashes one at collection);
-* a Python it started used or reached a stand-in (its report says so).
+* a Python it started used or reached a stand-in (its report says so);
+* it, or a Python it started, tampered with the gate's ``sys.monitoring``
+  tool (freed it, took its id, replaced a callback, changed its events): the
+  tracing is armed again and the reason starts with ``tampered``.
 
 A failure or error with one of those is listed in ``touched_stub``; a pass
 turned ``stub`` in ``passed_touching_stub``.
 
-``spawned_python`` is a pass that started a Python interpreter (seen by an
-audit hook: ``subprocess.Popen`` of a ``python*`` or of ``sys.executable``,
-``os.posix_spawn``, ``os.exec*``, ``os.fork``) and holds fewer reports from
-children than interpreters it started: what the child did with stand-ins is
-unknown, so the pass says nothing. Every interpreter of the wheel venv
-writes a report at exit (``_gate_child.py``, installed there by the runner),
-whatever environment the test gave it, and refuses ``protocore`` from
-anywhere but the wheel.
+``spawned_python`` is a pass that started a process that may be a Python
+(seen by an audit hook: ``subprocess.Popen`` of a ``python*``, of
+``sys.executable`` or of a shell - ``shell=True``, ``os.popen``,
+``create_subprocess_shell`` - ``os.system``, ``os.posix_spawn``,
+``os.spawn*``, ``os.exec*``, ``os.fork``) that no report accounts for: what
+the child did with stand-ins is unknown, so the pass says nothing. Every
+interpreter of the wheel venv writes a report at exit (``_gate_child.py``,
+installed there by the runner), whatever environment the test gave it, and
+refuses ``protocore`` from anywhere but the wheel. A report names the node
+that started it (``PROTOCORE_GATE_NODE``, inherited, else the runner's
+``current-node`` file when the child started) and its chain of parent pids:
+it belongs to that node, even when it arrives after the node ended (the
+nodes are settled again at the end of the session), and a ``Popen`` is
+accounted for by a report whose chain holds the ``Popen``'s pid. Spawns
+without a pid the runner can see (``os.system``, ``os.posix_spawn``,
+``os.spawn*``) need a report each from distinct direct children of the
+runner that no ``Popen`` claims. Counting is never across kinds, so one
+child without a report is not made good by another that was not counted.
+
+With ``swap`` in the spec (``none`` or ``absent``) and ``only`` (node ids)
+the run is a rerun of those nodes with every stand-in replaced (see
+``_gate_child.swap_stand_ins``); the summary then carries ``raw`` - pytest's
+own outcome of each node - and ``swapped`` - how many names were replaced.
+The runner turns a pass whose outcome changes into ``stub``.
 
 A file or directory that fails to collect is recorded with whether its error
 is an ``UnbuiltError``. ``params`` records, per parametrized node, its
@@ -97,6 +116,7 @@ _WHEEL = _SPEC.get("mode") == "wheel"
 _REACH = None
 _CHILD_DIR: Path | None = None
 _EARLY_PROBLEMS: list[str] = []
+_child = None
 if _WHEEL:
     try:
         import _protocore_gate_child as _child  # imported at start-up by the venv's .pth
@@ -110,6 +130,11 @@ if _WHEEL:
         _EARLY_PROBLEMS.append("the gate's child hook is not active in this interpreter (no .pth or no pointer file)")
     import protocore  # noqa: F401  (from the wheel, before the upstream root is on sys.path)
     import protocore._rs as _rs
+    if _SPEC.get("swap"):
+        swapped = _child.SWAPPED if _child is not None else {}
+        if swapped.get("mode") != _SPEC["swap"]:
+            _EARLY_PROBLEMS.append(f"the stand-ins were not swapped ({_SPEC['swap']!r} asked, "
+                                   f"{swapped.get('mode')!r} done)")
 else:
     _rs = None
 
@@ -123,7 +148,14 @@ _SPAWNED: dict[str, list[str]] = {}  # node -> interpreters started without a re
 _COLLECT_TAINT: dict[str, list[str]] = {}  # test file or directory -> stand-ins used while importing it
 _FIXTURE_TAINT: dict[int, tuple[str, list[str]]] = {}  # id(FixtureDef) -> (name, why)
 _PARAMS: dict[str, dict] = {}
-_SPAWNS = [0]  # Python interpreters started so far
+_SPAWNS = [0]  # processes started so far that may be a Python
+_SPAWN_LOG: dict[str, list[dict]] = {}  # window key -> what it started: kind, argv, Popen
+_REPORTS: dict[str, list[dict]] = {}  # window key -> child reports that name it
+_ORPHANS: list[dict] = []  # child reports that name no window
+_NODE_ITEMS: dict[str, object] = {}  # node -> item, for nodes settled again at the end
+_TAMPERED_OUTSIDE: list[str] = []
+_RAW: dict[str, str] = {}  # node -> pytest's own outcome (reruns)
+_ONLY: set[str] | None = set(_SPEC["only"]) if _SPEC.get("only") is not None else None
 # node id or test file -> what the test read of the sources
 _SOURCE_READS: dict[str, list[str]] = {}
 _COLLECT_READS: dict[str, list[str]] = {}  # test file -> reads that mark all its passes
@@ -184,8 +216,7 @@ class _SourceReads:
 
     def __call__(self, event: str, args: tuple) -> None:
         if event in _SPAWN_EVENTS:
-            if _spawns_python(event, args):
-                _SPAWNS[0] += 1
+            _note_spawn(event, args, sys._getframe(1))
             if event != "subprocess.Popen":
                 return
         if event != "open" and event != "subprocess.Popen":
@@ -211,13 +242,18 @@ class _SourceReads:
             reads.append(what)
 
 
-_SPAWN_EVENTS = frozenset({"subprocess.Popen", "os.posix_spawn", "os.exec", "os.fork", "os.forkpty", "os.spawn"})
+_SPAWN_EVENTS = frozenset({"subprocess.Popen", "os.posix_spawn", "os.exec", "os.fork", "os.forkpty", "os.spawn",
+                           "os.system"})
+# A shell may start any program, a Python too: a shell counts as one.
+_SHELLS = frozenset({"sh", "bash", "dash", "zsh", "ksh", "mksh", "ash", "busybox", "fish", "csh", "tcsh"})
 
 
-def _spawns_python(event: str, args: tuple) -> bool:
-    """Whether the process an audit event starts is a Python interpreter."""
+def _spawn_kind(event: str, args: tuple) -> tuple[str, list[str]]:
+    """What an audit event starts: ``python``, ``shell``, ``fork`` or ``other``, and its argv."""
     if event in ("os.fork", "os.forkpty"):
-        return True  # the child is this interpreter
+        return "fork", []  # the child is this interpreter
+    if event == "os.system":
+        return "shell", ["/bin/sh", "-c", os.fsdecode(args[0])[:200] if args and args[0] else ""]
     try:
         if event == "subprocess.Popen":
             executable, argv = args[0], args[1]
@@ -233,15 +269,43 @@ def _spawns_python(event: str, args: tuple) -> bool:
         if argv and os.path.basename(argv[0]) == "env":
             names += [a for a in argv[1:] if "=" not in a and not a.startswith("-")][:1]
     except (TypeError, ValueError, IndexError):
-        return True  # cannot tell: count it, a missing report then says so
+        return "python", []  # cannot tell: count it, a missing report then says so
     me = os.path.realpath(sys.executable)
     for name in names:
         base = os.path.basename(name)
         if base.startswith("python") and base[6:].replace(".", "").isdigit() or base == "python":
-            return True
+            return "python", argv[:4]
         if os.sep in name and os.path.realpath(name) == me:
-            return True
-    return False
+            return "python", argv[:4]
+    for name in names:
+        if os.path.basename(name) in _SHELLS:
+            return "shell", argv[:4]
+    return "other", argv[:4]
+
+
+def _spawns_python(event: str, args: tuple) -> bool:
+    """Whether the process an audit event starts may be a Python interpreter."""
+    return _spawn_kind(event, args)[0] != "other"
+
+
+def _note_spawn(event: str, args: tuple, frame) -> None:
+    """Record a process the window started; ``frame`` is the code that raised the event."""
+    if event == "os.posix_spawn" and frame is not None and frame.f_code.co_filename.endswith("subprocess.py"):
+        return  # subprocess.Popen spawning: its own event has been counted
+    kind, argv = _spawn_kind(event, args)
+    popen = None
+    if event == "subprocess.Popen" and frame is not None:
+        candidate = frame.f_locals.get("self")
+        if type(candidate).__name__ == "Popen":
+            popen = candidate
+    # A Popen is accounted for by its pid; without one a spawn of anything
+    # may be the Python a report comes from, so it counts as one.
+    maybe_python = kind != "other" or popen is None
+    if maybe_python:
+        _SPAWNS[0] += 1
+    key = _CURRENT[-1] if _CURRENT else ""
+    _SPAWN_LOG.setdefault(key, []).append({"event": event, "kind": kind, "argv": argv, "popen": popen,
+                                          "maybe_python": maybe_python})
 
 
 def _is_unbuilt(exc: BaseException | None) -> bool:
@@ -289,12 +353,17 @@ class _Window:
     """What happened between two points: stand-in hits less the import base,
     reaches, Pythons started and the reports they wrote back."""
 
-    def __init__(self) -> None:
+    def __init__(self, key: str) -> None:
+        self.key = key
+        _KEYS.add(key)
         self.hits = _rs.unbuilt_hits()
         self.imports = _REACH.import_hits if _REACH is not None else 0
         self.spawns = _SPAWNS[0]
+        _set_current(key)
         if _REACH is not None:
-            _REACH.window()
+            outside = _REACH.window()
+            if outside:
+                _TAMPERED_OUTSIDE.extend(f"before {key}: {line}" for line in outside)
 
     def close(self, module_code_only: bool = False) -> dict:
         """``module_code_only``: leave the hits out (a collection window: pytest
@@ -305,22 +374,103 @@ class _Window:
         else:
             own = (_rs.unbuilt_hits() - self.hits) - ((_REACH.import_hits if _REACH is not None else 0) - self.imports)
         reached = _REACH.settle() if _REACH is not None else []
-        children = _child_reports()
-        spawned = _SPAWNS[0] - self.spawns
-        return {"own_hits": own, "reached": reached, "children": children, "spawned": spawned}
+        tampered = list(_REACH.tampered) if _REACH is not None else []
+        _set_current(None)
+        _gather_reports()
+        return {"own_hits": own, "reached": reached, "tampered": tampered,
+                "children": _REPORTS.get(self.key, []), "unaccounted": _unaccounted(self.key),
+                "spawned": _SPAWNS[0] - self.spawns}
 
 
-def _child_reports() -> list[dict]:
+_KEYS: set[str] = set()  # every window opened: a node id, or "file:" and a test file
+
+
+def _set_current(key: str | None) -> None:
+    """Tell the Pythons started from now on which window started them."""
+    if key is None:
+        os.environ.pop(_child.NODE_ENV if _child is not None else "PROTOCORE_GATE_NODE", None)
+    elif _child is not None:
+        os.environ[_child.NODE_ENV] = key
+    if _CHILD_DIR is None or _child is None:
+        return
+    target = _CHILD_DIR / _child.CURRENT_NODE
+    tmp = target.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"node": key, "runner": os.getpid()}), encoding="utf-8")
+    tmp.replace(target)
+
+
+def _gather_reports() -> None:
+    """Read the reports children wrote and file each under the window it names."""
     if _CHILD_DIR is None or not _CHILD_DIR.is_dir():
-        return []
-    found = []
+        return
     for path in sorted(_CHILD_DIR.glob("*.json")):
         try:
-            found.append(json.loads(path.read_text(encoding="utf-8")))
+            report = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
         path.unlink(missing_ok=True)
-    return found
+        key = report.get("node")
+        if isinstance(key, str) and key in _KEYS:
+            _REPORTS.setdefault(key, []).append(report)
+        else:
+            _ORPHANS.append(report)
+
+
+def _unaccounted(key: str) -> list[str]:
+    """The processes a window started that may be a Python and that no report accounts for.
+
+    A ``Popen`` is accounted for by a report whose pid or chain of parents
+    holds its pid (a shell's Python has the shell for a parent); one of a
+    program that is neither a Python nor a shell needs none. A spawn without
+    a pid the runner can see (``os.system``, ``os.posix_spawn``,
+    ``os.spawn*``, ``os.fork``) needs a report from a direct child of the
+    runner of its own: one that no ``Popen`` claims and no other such spawn
+    has counted.
+    """
+    spawns = _SPAWN_LOG.get(key, [])
+    if not spawns:
+        return []
+    reports = _REPORTS.get(key, [])
+    me = os.getpid()
+    claimed: set[int] = set()
+    missing: list[str] = []
+    for spawn in spawns:
+        popen = spawn["popen"]
+        if popen is None:
+            continue
+        pid = getattr(popen, "pid", None)
+        if pid is None:
+            continue  # it never started
+        mine = [i for i, r in enumerate(reports) if r.get("pid") == pid or pid in (r.get("ancestors") or [])]
+        claimed.update(mine)
+        if spawn["kind"] != "other" and not mine:
+            missing.append(f"{spawn['kind']} {spawn['argv'][:3]} (pid {pid}) sent no report")
+    pidless = [s for s in spawns if s["popen"] is None and s["maybe_python"]]
+    if pidless:
+        tops: set[int] = set()
+        for i, report in enumerate(reports):
+            if i in claimed:
+                continue
+            chain = [report.get("pid")] + list(report.get("ancestors") or [])
+            if me in chain and chain.index(me) > 0:
+                tops.add(chain[chain.index(me) - 1])
+        if len(tops) < len(pidless):
+            events = ", ".join(sorted({f"{s['event']} ({s['kind']})" for s in pidless}))
+            missing.append(f"{len(pidless)} started without a pid the runner sees ({events}), "
+                           f"{len(tops)} distinct children reported")
+    return missing
+
+
+def _child_why(children: list[dict]) -> list[str]:
+    why: list[str] = []
+    for child in children:
+        label = f"python {child.get('argv', [])[:2]}"
+        own = child.get("hits", 0) - child.get("import_hits", 0)
+        if own > 0:
+            why.append(f"{label} used a stand-in {own} times")
+        why += [f"{label} reached {line}" for line in child.get("reached", [])[:3]]
+        why += [f"{label} tampered with the gate's tracing: {line}" for line in child.get("tampered", [])[:2]]
+    return why
 
 
 def _why(seen: dict) -> list[str]:
@@ -328,12 +478,9 @@ def _why(seen: dict) -> list[str]:
     why: list[str] = []
     if seen["own_hits"] > 0:
         why.append(f"used a stand-in {seen['own_hits']} times")
+    why += [f"tampered with the gate's tracing: {line}" for line in seen.get("tampered", [])[:3]]
     why += [f"reached {line}" for line in seen["reached"][:5]]
-    for child in seen["children"]:
-        own = child.get("hits", 0) - child.get("import_hits", 0)
-        if own > 0:
-            why.append(f"python {child.get('argv', [])[:2]} used a stand-in {own} times")
-        why += [f"python {child.get('argv', [])[:2]} reached {line}" for line in child.get("reached", [])[:3]]
+    why += _child_why(seen["children"])
     return why
 
 
@@ -344,7 +491,16 @@ def pytest_collectstart(collector) -> None:
     if isinstance(collector, pytest.Module):
         _CURRENT.append("file:" + collector.nodeid)
     if _rs is not None and isinstance(collector, pytest.Module):
-        _COLLECTING.append((collector.nodeid, _Window()))
+        _COLLECTING.append((collector.nodeid, _Window("file:" + collector.nodeid)))
+
+
+def _collect_why(seen: dict) -> list[str]:
+    # A reach at module level only marks what the module computed from it
+    # (the nodes that read that are caught when they run); a hit at import,
+    # a Python started at import, or tampering marks every pass under it.
+    why = [w for w in _why({**seen, "reached": []}) if w]
+    why += [f"started while collected: {line}" for line in seen["unaccounted"][:3]]
+    return why
 
 
 def pytest_collectreport(report) -> None:
@@ -352,13 +508,7 @@ def pytest_collectreport(report) -> None:
         _CURRENT.pop()
     if _COLLECTING and _COLLECTING[-1][0] == report.nodeid:
         nodeid, window = _COLLECTING.pop()
-        seen = window.close(module_code_only=True)
-        # A reach at module level only marks what the module computed from
-        # it (the nodes that read that are caught when they run); a hit at
-        # import, or a Python started at import, marks every pass under it.
-        why = [w for w in _why({**seen, "reached": []}) if w]
-        if seen["spawned"] > len(seen["children"]):
-            why.append(f"started {seen['spawned']} Pythons while collected, {len(seen['children'])} reported")
+        why = _collect_why(window.close(module_code_only=True))
         if why:
             _COLLECT_TAINT[nodeid or "."] = why
 
@@ -367,7 +517,7 @@ def pytest_runtest_logstart(nodeid: str, location) -> None:
     # Before the node's fixtures are set up: a stand-in used by a fixture is
     # used by the node.
     if _rs is not None:
-        _NODE_WINDOW[nodeid] = _Window()
+        _NODE_WINDOW[nodeid] = _Window(nodeid)
     _CURRENT.append(nodeid)
 
 
@@ -469,6 +619,12 @@ def pytest_runtest_makereport(item: pytest.Item, call):
     outcome = yield
     report = outcome.get_result()
     nodeid = item.nodeid
+    if report.when == "call":
+        _RAW[nodeid] = ("xpassed" if report.passed else "xfailed") if hasattr(report, "wasxfail") else report.outcome
+    elif report.when == "setup" and not report.passed:
+        _RAW[nodeid] = "skipped" if report.skipped else "error"
+    elif report.when == "teardown" and report.failed:
+        _RAW[nodeid] = "error"
     if _OUTCOMES.get(nodeid) == "stub" or (call.excinfo is not None and _is_unbuilt(call.excinfo.value)):
         _OUTCOMES[nodeid] = "stub"
         if report.when == "teardown":
@@ -500,9 +656,9 @@ def pytest_runtest_makereport(item: pytest.Item, call):
                 _PASSED_TOUCHING.add(nodeid)
             elif _OUTCOMES.get(nodeid) in ("failed", "error"):
                 _TOUCHED.add(nodeid)
-        elif seen["spawned"] > len(seen["children"]) and _OUTCOMES.get(nodeid) == "passed":
+        elif seen["unaccounted"] and _OUTCOMES.get(nodeid) == "passed":
             _OUTCOMES[nodeid] = "spawned_python"
-            _SPAWNED[nodeid] = [f"started {seen['spawned']} Pythons, {len(seen['children'])} reported back"]
+            _SPAWNED[nodeid] = seen["unaccounted"][:5]
 
 
 def _stub_by_outcome(nodeid: str) -> None:
@@ -532,6 +688,12 @@ def _holds_stand_in(value: object, depth: int = 0) -> bool:
 
 
 def pytest_collection_modifyitems(session: pytest.Session, config: pytest.Config, items: list[pytest.Item]) -> None:
+    if _ONLY is not None:
+        # A rerun: the nodes the runner names, nothing else of the files.
+        dropped = [item for item in items if item.nodeid not in _ONLY]
+        items[:] = [item for item in items if item.nodeid in _ONLY]
+        if dropped:
+            config.hook.pytest_deselected(items=dropped)
     _COLLECTED[:] = [item.nodeid for item in items]
     for item in items:
         callspec = getattr(item, "callspec", None)
@@ -557,12 +719,68 @@ def _mark_source_shape() -> None:
             _SOURCE_SHAPE[nodeid] = reads
 
 
+def _settle_children() -> None:
+    """Settle again every window that started a process or got a report.
+
+    A child may report after its node ended (a ``Popen`` nobody waited for):
+    its report still names the node, and what it says counts there. A pass
+    whose children used or reached a stand-in becomes ``stub``; one with a
+    spawn no report accounts for, ``spawned_python``; a ``spawned_python``
+    whose missing report came late and says nothing becomes a pass again.
+    """
+    _gather_reports()
+    for key in sorted(set(_SPAWN_LOG) | set(_REPORTS)):
+        if not key:
+            continue
+        children = _REPORTS.get(key, [])
+        why = _child_why(children)
+        missing = _unaccounted(key)
+        if key.startswith("file:"):
+            where = key[len("file:"):] or "."
+            extra = why + [f"started while collected: {line}" for line in missing[:3]]
+            if not extra:
+                continue
+            _COLLECT_TAINT[where] = list(dict.fromkeys(_COLLECT_TAINT.get(where, []) + extra))
+            for nodeid, outcome in list(_OUTCOMES.items()):
+                if nodeid.split("::", 1)[0] == where and outcome in ("passed", "spawned_python"):
+                    _OUTCOMES[nodeid] = "stub"
+                    _PASSED_TOUCHING.add(nodeid)
+                    _SPAWNED.pop(nodeid, None)
+                    _REASONS[nodeid] = (_REASONS.get(nodeid, []) + [f"while {where} was imported: {extra[0]}"])[:8]
+            continue
+        outcome = _OUTCOMES.get(key)
+        if why:
+            if outcome in ("passed", "spawned_python"):
+                _OUTCOMES[key] = "stub"
+                _PASSED_TOUCHING.add(key)
+                _SPAWNED.pop(key, None)
+            elif outcome in ("failed", "error"):
+                _TOUCHED.add(key)
+            _REASONS[key] = list(dict.fromkeys(_REASONS.get(key, []) + why))[:8]
+        elif missing:
+            if outcome == "passed":
+                _OUTCOMES[key] = "spawned_python"
+                _SPAWNED[key] = missing[:5]
+        elif outcome == "spawned_python" and not _REASONS.get(key):
+            _OUTCOMES[key] = "passed"
+            _SPAWNED.pop(key, None)
+
+
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     _check_loaded("session finish")
     _note_module_hits()
-    left = _child_reports()
-    if left:
-        _PROBLEMS.append(f"{len(left)} child reports arrived outside any node")
+    if _rs is not None:
+        _settle_children()
+        if _REACH is not None:
+            outside = _REACH.check()
+            if outside:
+                _TAMPERED_OUTSIDE.extend(f"after the last node: {line}" for line in outside)
+    if _ORPHANS:
+        _PROBLEMS.append(f"{len(_ORPHANS)} child reports name no node of this session: "
+                         + "; ".join(f"{r.get('argv', [])[:2]} node={r.get('node')!r}" for r in _ORPHANS[:3]))
+    if _TAMPERED_OUTSIDE:
+        _PROBLEMS.append("the gate's tracing was changed outside any node (armed again): "
+                         + "; ".join(_TAMPERED_OUTSIDE[:3]))
     _mark_source_shape()
     target = _SPEC.get("summary")
     if not target:
@@ -584,5 +802,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         "collection_errors": _COLLECT_ERRORS,
         "problems": _PROBLEMS,
         "unbuilt_hits": _rs.unbuilt_hits() if _rs is not None else 0,
+        "raw": _RAW,
+        "swapped": dict(_child.SWAPPED) if _child is not None and _SPEC.get("swap") else None,
     }
     Path(target).write_text(json.dumps(out, indent=1), encoding="utf-8")

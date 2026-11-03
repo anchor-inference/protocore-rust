@@ -38,6 +38,13 @@ from this tree and nothing else of protocore.
    that the venv gets ``_gate_child.py`` with a ``.pth``, so every Python a
    test starts reports and imports ``protocore`` from the wheel only. The
    block counts these per area; they are not passes of the differential.
+   Then every pass is run again twice, with every stand-in of the facade
+   bound to ``None`` and with every stand-in deleted (``_identity_rerun``):
+   a pass that does not pass then, and passes on a control rerun without
+   the swap, depended on a stand-in by identity (``hasattr``,
+   ``getattr(m, "x", None)``, ``sys.modules[...]``, a default argument, a
+   class attribute, a value computed at import) and is ``stub``. The block
+   says how many and how long the reruns took.
 4. **Comparison.** The wheel's node ids against the reference's, as sets:
    a reference node the wheel neither ran nor accounted for is ``missing``, a
    wheel node the reference does not have is ``extra``. Results are grouped by
@@ -144,11 +151,12 @@ def _versions(py: Path, env: dict[str, str]) -> str:
     return subprocess.check_output([str(py), "-P", "-c", probe], text=True, env=env).strip()
 
 
-def _pytest(py: Path, env: dict[str, str], root: Path, mode: str, tests: list[str], extra: dict) -> dict:
+def _pytest(py: Path, env: dict[str, str], root: Path, mode: str, tests: list[str], extra: dict,
+            name: str | None = None) -> dict:
     """Run the suite from ``root`` with the gate plugin; return its summary."""
     GATE_DIR.mkdir(parents=True, exist_ok=True)
-    summary = GATE_DIR / f"{mode}-summary.json"
-    spec = GATE_DIR / f"{mode}-spec.json"
+    summary = GATE_DIR / f"{name or mode}-summary.json"
+    spec = GATE_DIR / f"{name or mode}-spec.json"
     summary.unlink(missing_ok=True)
     spec.write_text(json.dumps({"mode": mode, "summary": str(summary), **extra}, indent=1), encoding="utf-8")
     run_env = dict(env)
@@ -186,20 +194,21 @@ def _pytest(py: Path, env: dict[str, str], root: Path, mode: str, tests: list[st
     return data
 
 
-def _pytest_all(py: Path, env: dict[str, str], root: Path, mode: str, tests: list[str], extra: dict) -> dict:
+def _pytest_all(py: Path, env: dict[str, str], root: Path, mode: str, tests: list[str], extra: dict,
+                name: str | None = None) -> dict:
     """``_pytest``, run again without the paths under a conftest that stopped pytest."""
     merged: dict | None = None
     remaining = list(tests)
     while remaining:
-        data = _pytest(py, env, root, mode, remaining, extra)
+        data = _pytest(py, env, root, mode, remaining, extra, name)
         if merged is None:
             merged = data
         else:
             for key in ("collected", "touched_stub", "passed_touching_stub", "parametrized_by_stand_in", "problems"):
                 merged[key] = merged[key] + data[key]
             for key in ("outcomes", "collection_errors", "source_reads", "params", "stub_reasons",
-                        "spawned_python", "collect_taint"):
-                merged[key] = {**merged[key], **data[key]}
+                        "spawned_python", "collect_taint", "raw"):
+                merged[key] = {**merged.get(key, {}), **data.get(key, {})}
         if data["collected"] or len(data["collection_errors"]) != 1 or data.get("outcomes"):
             break
         (stopped,) = data["collection_errors"]
@@ -268,11 +277,13 @@ print(json.dumps({"package": protocore.__file__, "extension": rs.__file__, "nati
     return facts
 
 
-def _install_child_hook(site: Path, root: Path, venv: Path) -> Path:
+def _install_child_hook(site: Path, root: Path, venv: Path, swap: str | None = None) -> Path:
     """Put the child hook into the wheel venv and return its pointer file.
 
     The pointer names where children report and which code is observed: the
-    pinned ``tests/`` and the facade's verbatim modules (kind ``shim``).
+    pinned ``tests/`` and the facade's verbatim modules (kind ``shim``);
+    with ``swap``, how every interpreter replaces the stand-ins as the
+    ``protocore`` modules are imported.
     """
     shutil.copyfile(CHILD_HOOK, site / "_protocore_gate_child.py")
     (site / "_protocore_gate_child.pth").write_text("import _protocore_gate_child\n", encoding="utf-8")
@@ -289,8 +300,68 @@ def _install_child_hook(site: Path, root: Path, venv: Path) -> Path:
         "observed_dirs": [str(root / "tests")],
         "observed_files": shims,
         "facade_dir": str(site / "protocore"),
+        "swap": swap,
     }, indent=1), encoding="utf-8")
     return pointer
+
+
+SWAPS = ("none", "absent")
+
+
+def _identity_rerun(py: Path, env: dict[str, str], root: Path, site: Path, venv: Path,
+                    passes: list[str]) -> dict:
+    """Run the wheel's passes again with every stand-in swapped; return what changed.
+
+    A pass that reads a stand-in without using it (``x is not None``,
+    ``hasattr(m, "x")``, ``getattr(m, "x", None)``, ``sys.modules[...]``, a
+    default argument, a class attribute, a value computed at import,
+    ``exec`` of compiled text) is not seen by the counter or the tracing, but
+    it does not pass when the stand-ins are ``None`` (swap ``none``) or are
+    not there (swap ``absent``). Each swap reruns the passes alone, from the
+    files they are in; a node that does not pass under a swap is run once
+    more without one, and only a node that passes then is ``stub`` - one
+    that fails without the swap too depends on the nodes around it, not on a
+    stand-in, and keeps its outcome (listed as ``unattributed``). A node a
+    swap could not collect (its file binds a stand-in by name and does not
+    import without it) says nothing under that swap.
+    """
+    found = {"passes": len(passes), "changed": {}, "flipped": {}, "unattributed": [], "not_collected": {},
+             "replaced": {}, "problems": []}
+    if not passes:
+        return found
+    files = sorted({_file_of(n) for n in passes})
+    common = {"site_packages": str(site), "pinned_root": str(root)}
+    run_env = {**env, "PYTHONSAFEPATH": "1"}
+    for swap in SWAPS:
+        pointer = _install_child_hook(site, root, venv, swap=swap)
+        try:
+            data = _pytest_all(py, run_env, root, "wheel", files, {**common, "swap": swap, "only": passes},
+                               name=f"identity-{swap}")
+        finally:
+            pointer.unlink(missing_ok=True)
+        raw = data.get("raw", {})
+        found["replaced"][swap] = (data.get("swapped") or {}).get("replaced", 0)
+        found["problems"] += [f"swap {swap}: {line}" for line in data.get("problems", [])]
+        found["not_collected"][swap] = sorted(n for n in passes if n not in raw)
+        for nodeid in passes:
+            outcome = raw.get(nodeid)
+            if outcome is not None and outcome != "passed":
+                found["changed"].setdefault(nodeid, []).append(f"{outcome} with the stand-ins swapped to {swap}")
+    if found["changed"]:
+        changed = sorted(found["changed"])
+        pointer = _install_child_hook(site, root, venv)
+        try:
+            control = _pytest_all(py, run_env, root, "wheel", sorted({_file_of(n) for n in changed}),
+                                  {**common, "only": changed}, name="identity-control")
+        finally:
+            pointer.unlink(missing_ok=True)
+        raw = control.get("raw", {})
+        for nodeid in changed:
+            if raw.get(nodeid) == "passed":
+                found["flipped"][nodeid] = ["depends on a stand-in by identity: " + "; ".join(found["changed"][nodeid])]
+            else:
+                found["unattributed"].append(f"{nodeid}: {raw.get(nodeid, 'not run')} without a swap too")
+    return found
 
 
 def _tree_state() -> tuple[str, list[str]]:
@@ -498,6 +569,16 @@ def main() -> int:
     finally:
         pointer.unlink(missing_ok=True)
     wheel_seconds = round(time.monotonic() - t0, 1)
+
+    # 3b. identity rerun -----------------------------------------------------
+    t0 = time.monotonic()
+    passes = sorted(n for n, o in wheel["outcomes"].items() if o == "passed")
+    identity = _identity_rerun(wheel_py, wheel_env, root, site, wheel_venv, passes)
+    for nodeid, why in identity["flipped"].items():
+        wheel["outcomes"][nodeid] = "stub"
+        wheel["stub_reasons"][nodeid] = why
+        wheel["passed_touching_stub"].append(nodeid)
+    identity_seconds = round(time.monotonic() - t0, 1)
     changed = tree_differences(root, sha)
 
     # 4. comparison ----------------------------------------------------------
@@ -542,6 +623,10 @@ def main() -> int:
         honest_problems.append("the pinned checkout changed during the run")
     if binding.returncode != 0:
         honest_problems.append("the binding tests fail")
+    if identity["problems"]:
+        honest_problems.append(f"{len(identity['problems'])} problems in the identity rerun")
+    for line in identity["problems"]:
+        log(f"identity: {line}")
     if dirty:
         honest_problems.append(f"the wheel was built from a tree with {len(dirty)} uncommitted paths")
     passing = (not honest_problems and not regressions and must_run_passed == len(must_run)
@@ -559,7 +644,8 @@ def main() -> int:
               "passed_touching_stub": sorted(passed_touching), "source_reads": wheel["source_reads"],
               "stub_reasons": wheel.get("stub_reasons", {}), "spawned_python": wheel.get("spawned_python", {}),
               "collect_taint": wheel.get("collect_taint", {}), "fixture_taint": wheel.get("fixture_taint", []),
-              "collection_errors": collection_errors, "stubs": facts["stubs"]}
+              "collection_errors": collection_errors, "stubs": facts["stubs"],
+              "identity": identity}
     (GATE_DIR / "comparison.json").write_text(json.dumps(report, indent=0), encoding="utf-8")
 
     def row(name: str, c: Counter) -> str:
@@ -593,6 +679,15 @@ def main() -> int:
     shape_by_area = {a: c["source_shape"] for a, c in sorted(per_area.items()) if c["source_shape"]}
     log(f"source_shape {counts['source_shape']} passes read the pin's or the facade's sources, not the wheel's code"
         + (": " + " ".join(f"{a}={n}" for a, n in shape_by_area.items()) if shape_by_area else ""))
+    not_collected = " ".join(f"{s}={len(identity['not_collected'].get(s, []))}" for s in SWAPS)
+    replaced = " ".join(f"{s}={identity['replaced'].get(s, 0)}" for s in SWAPS)
+    log(f"identity    {identity['passes']} passes rerun with the stand-ins swapped (names replaced: {replaced}): "
+        f"{len(identity['flipped'])} depend on a stand-in by identity, counted as stub; "
+        f"{len(identity['unattributed'])} changed without a swap too (left as they were); "
+        f"not collected under a swap: {not_collected}  ({identity_seconds} s)"
+        + (": " + " ".join(sorted(identity["flipped"]))[:300] if identity["flipped"] else ""))
+    for line in identity["unattributed"][:10]:
+        log(f"identity    unattributed: {line}")
     spawned = wheel.get("spawned_python", {})
     log(f"spawned     {len(spawned)} passes started a Python that sent no report back"
         + (": " + " ".join(sorted(spawned))[:300] if spawned else ""))

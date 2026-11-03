@@ -23,11 +23,27 @@ exists (it is written before the upstream suite and removed after), it:
 * **separates the import base**: hits made while a module of the facade is
   being imported (``<module>`` code of ``site-packages/protocore``) are the
   import's, not the test's (:attr:`Reach.import_hits`);
+* **keeps its tracing**: a test that frees the gate's ``sys.monitoring`` tool,
+  takes its id, replaces a callback or changes its events is seen at the
+  next check (:meth:`Reach.check`, at the start and the end of every
+  window); the tracing is armed again and the window says it was tampered
+  with, so the node is not a pass;
+* **swaps the stand-ins** when the pointer names ``swap``: as each
+  ``protocore`` module is imported, every stand-in bound in a ``protocore``
+  module is replaced by ``None`` (``swap = "none"``) or deleted (``swap =
+  "absent"``), see :func:`swap_stand_ins`. A test whose
+  outcome changes then depended on a stand-in by identity (``x is not
+  None``, ``hasattr``, ``getattr(m, "x", None)``, a default argument, a class
+  attribute, a value a module computed at import) without using it;
 * in a child (any interpreter but the pytest process, which calls
   :func:`become_runner`): writes ``<report_dir>/<pid>.json`` at exit with its
-  stand-in hits, the import base, and its reaches. A child that does not
-  write one (killed, ``-S``, another interpreter) leaves its parent node
-  without data, and the gate does not count it as passed.
+  stand-in hits, the import base, its reaches, the node that started it (the
+  ``PROTOCORE_GATE_NODE`` it inherited, else the runner's
+  ``<report_dir>/current-node`` when it started) and its chain of parent
+  pids, so the runner matches it with the node and the process it came from.
+  A child that does not write one (killed, ``-S``, another interpreter)
+  leaves its parent node without data, and the gate does not count it as
+  passed.
 """
 from __future__ import annotations
 
@@ -42,6 +58,9 @@ from pathlib import Path
 
 POINTER = Path(sys.prefix) / "protocore-gate.json"
 TOOL = 4  # sys.monitoring tool id; 0-2 and 5 are named by the standard library
+TOOL_NAME = "protocore-gate"
+NODE_ENV = "PROTOCORE_GATE_NODE"
+CURRENT_NODE = "current-node"  # file in the report directory: the window open now
 _MISSING = object()
 _LOADS_GLOBAL = frozenset({"LOAD_GLOBAL", "LOAD_NAME", "LOAD_FROM_DICT_OR_GLOBALS"})
 _LOADS_LOCAL = frozenset({"LOAD_FAST", "LOAD_FAST_CHECK", "LOAD_DEREF", "LOAD_FAST_AND_CLEAR"})
@@ -59,23 +78,143 @@ def _stand_in_type():
 
 
 class ImportGuard:
-    """``sys.meta_path`` entry: ``protocore`` comes from site-packages or not at all."""
+    """``sys.meta_path`` entry: ``protocore`` comes from site-packages or not at all.
 
-    def __init__(self, site_packages: Path) -> None:
+    With ``swap``, every ``protocore`` module it finds gets a loader that
+    swaps the stand-ins as soon as the module has run (:func:`swap_stand_ins`).
+    """
+
+    def __init__(self, site_packages: Path, swap: str | None = None) -> None:
         self.site = str(site_packages) + os.sep
+        self.swap = swap
 
     def find_spec(self, name, path=None, target=None):
-        if name != "protocore":
+        if name != "protocore" and not (self.swap is not None and name.startswith("protocore.")):
             return None
         spec = importlib.machinery.PathFinder.find_spec(name, path)
-        origin = (spec.origin or "") if spec is not None else ""
-        locations = list(spec.submodule_search_locations or []) if spec is not None else []
-        if spec is None or not origin.startswith(self.site) or any(not loc.startswith(self.site) for loc in locations):
-            raise ImportError(
-                f"the gate's wheel venv imports protocore from {self.site} only, not from "
-                f"{origin or locations or 'nowhere'} (sys.path[0:3]={sys.path[:3]})"
-            )
+        if name == "protocore":
+            origin = (spec.origin or "") if spec is not None else ""
+            locations = list(spec.submodule_search_locations or []) if spec is not None else []
+            if spec is None or not origin.startswith(self.site) or any(not loc.startswith(self.site) for loc in locations):
+                raise ImportError(
+                    f"the gate's wheel venv imports protocore from {self.site} only, not from "
+                    f"{origin or locations or 'nowhere'} (sys.path[0:3]={sys.path[:3]})"
+                )
+        if self.swap is not None and spec is not None and spec.loader is not None:
+            spec.loader = _SwappingLoader(spec.loader, self.swap)
         return spec
+
+
+class _SwappingLoader:
+    """The loader of a ``protocore`` module that swaps the stand-ins once it has run."""
+
+    def __init__(self, loader, mode: str) -> None:
+        self._loader = loader
+        self._mode = mode
+
+    def __getattr__(self, name):
+        return getattr(self._loader, name)
+
+    def create_module(self, spec):
+        return self._loader.create_module(spec)
+
+    def exec_module(self, module) -> None:
+        # The facade's own module code runs on the stand-ins (``X | None`` in
+        # an annotation, ``from m import X``); the test's code sees them
+        # swapped. So an import puts them back while any protocore module
+        # runs, and swaps them again when the outermost import is done.
+        if not _RUNNING:
+            _restore_stand_ins()
+        _RUNNING.append(module.__name__)
+        try:
+            self._loader.exec_module(module)
+        finally:
+            _RUNNING.remove(module.__name__)
+            if not _RUNNING:
+                swap_stand_ins(self._mode)
+
+
+SWAPPED = {"mode": None, "replaced": 0}
+_RUNNING: list[str] = []  # protocore modules whose code is running now
+_TAKEN: list[tuple[dict, str, object]] = []  # (module namespace, name, stand-in) swapped out
+
+
+def _restore_stand_ins() -> None:
+    for namespace, key, value in _TAKEN:
+        namespace[key] = value
+        hook = namespace.get("__getattr__")
+        if isinstance(hook, _AbsentGetattr):
+            hook.gone.discard(key)
+    _TAKEN.clear()
+_IMPORTING_OPS = frozenset({"IMPORT_FROM", "CALL_INTRINSIC_1"})  # ``from m import x`` / ``import *``
+
+
+class _AbsentGetattr:
+    """A module ``__getattr__`` for swap ``absent``: a deleted stand-in is not there.
+
+    ``hasattr``, ``getattr`` and attribute reads find nothing; an import
+    statement (``from m import x``, ``import *``) still binds the name, to
+    ``None``, so a test file that imports a stand-in by name is still
+    collected, and its tests see ``None`` where the stand-in was.
+    """
+
+    def __init__(self, module: str, previous) -> None:
+        self.module = module
+        self.gone: set[str] = set()
+        self.previous = previous
+
+    def __call__(self, name: str):
+        if name in self.gone:
+            frame = sys._getframe(1)
+            try:
+                op = dis.opname[frame.f_code.co_code[frame.f_lasti]]
+            except (IndexError, AttributeError):
+                op = ""
+            if op in _IMPORTING_OPS:
+                return None
+            raise AttributeError(f"module {self.module!r} has no attribute {name!r} (stand-in swapped out)")
+        if self.previous is not None:
+            return self.previous(name)
+        raise AttributeError(f"module {self.module!r} has no attribute {name!r}")
+
+
+def swap_stand_ins(mode: str) -> int:
+    """Replace every stand-in bound in a ``protocore`` module.
+
+    ``mode`` ``none`` binds ``None`` in its place, ``absent`` deletes the
+    name (:class:`_AbsentGetattr`). It runs each time an outermost import of
+    a ``protocore`` module is done, so nothing is imported that the test
+    would not have imported itself; the stand-ins are back while the next
+    import runs (:class:`_SwappingLoader`). Returns how many names are
+    swapped out now.
+    """
+    if mode not in ("none", "absent"):
+        raise ValueError(f"unknown swap mode {mode!r}")
+    stand_in = _stand_in_type()
+    replaced = 0
+    if stand_in is not None:
+        for name, module in list(sys.modules.items()):
+            if module is None or name in _RUNNING or not (name == "protocore" or name.startswith("protocore.")):
+                continue
+            namespace = getattr(module, "__dict__", None)
+            if not isinstance(namespace, dict):
+                continue
+            for key, value in list(namespace.items()):
+                if not isinstance(value, stand_in):
+                    continue
+                _TAKEN.append((namespace, key, value))
+                if mode == "none":
+                    namespace[key] = None
+                else:
+                    hook = namespace.get("__getattr__")
+                    if not isinstance(hook, _AbsentGetattr):
+                        hook = namespace["__getattr__"] = _AbsentGetattr(name, hook)
+                    del namespace[key]
+                    hook.gone.add(key)
+                replaced += 1
+    SWAPPED["mode"] = mode
+    SWAPPED["replaced"] = len(_TAKEN)
+    return len(_TAKEN)
 
 
 class Reach:
@@ -100,15 +239,20 @@ class Reach:
         self._tainted: dict[int, set[str]] = {}  # id(module globals) -> names computed from a stand-in
         self._analysis: dict[types.CodeType, list] = {}
         self.enabled = False
+        mon = sys.monitoring
+        # Bound once, so a check can tell its own callbacks from another's.
+        self._callbacks = {mon.events.PY_START: self._start, mon.events.PY_RETURN: self._return,
+                           mon.events.PY_UNWIND: self._unwind}
+        self._events = mon.events.PY_START | mon.events.PY_UNWIND
+        self.tampered: list[str] = []  # what a check found since the window opened
 
     # -- monitoring ----------------------------------------------------------
     def enable(self) -> None:
         mon = sys.monitoring
-        mon.use_tool_id(TOOL, "protocore-gate")
-        mon.register_callback(TOOL, mon.events.PY_START, self._start)
-        mon.register_callback(TOOL, mon.events.PY_RETURN, self._return)
-        mon.register_callback(TOOL, mon.events.PY_UNWIND, self._unwind)
-        mon.set_events(TOOL, mon.events.PY_START | mon.events.PY_UNWIND)
+        mon.use_tool_id(TOOL, TOOL_NAME)
+        for event, callback in self._callbacks.items():
+            mon.register_callback(TOOL, event, callback)
+        mon.set_events(TOOL, self._events)
         self.enabled = True
 
     def disable(self) -> None:
@@ -117,19 +261,57 @@ class Reach:
             sys.monitoring.free_tool_id(TOOL)
             self.enabled = False
 
-    def window(self) -> None:
+    def check(self) -> list[str]:
+        """Whether the tracing is still the gate's; arm it again when it is not.
+
+        Returns what was found changed (empty when nothing was): the tool id
+        freed or taken under another name, a callback replaced, the events
+        changed. Registering a callback returns the one it replaces, so the
+        check itself puts the gate's callbacks back.
+        """
+        if not self.enabled:
+            return []
+        mon = sys.monitoring
+        found: list[str] = []
+        name = mon.get_tool(TOOL)
+        if name != TOOL_NAME:
+            found.append(f"sys.monitoring tool {TOOL} is {name!r}, not {TOOL_NAME!r}")
+            if name is not None:
+                mon.set_events(TOOL, 0)
+                mon.free_tool_id(TOOL)
+            mon.use_tool_id(TOOL, TOOL_NAME)
+        for event, callback in self._callbacks.items():
+            previous = mon.register_callback(TOOL, event, callback)
+            if previous != callback and name == TOOL_NAME:
+                found.append(f"the callback of event {event} was replaced by {previous!r}"[:160])
+        events = mon.get_events(TOOL)
+        if events != self._events:
+            if name == TOOL_NAME:
+                found.append(f"the events of tool {TOOL} were set to {events}, not {self._events}")
+            mon.set_events(TOOL, self._events)
+        if found:
+            mon.restart_events()
+            self.tampered.extend(found)
+        return found
+
+    def window(self) -> list[str]:
         """Start a new window: every code object reports its next start again.
 
         Module code that ran since the last window (outside any) is still
-        read for what it computed from a stand-in.
+        read for what it computed from a stand-in. Returns what the check of
+        the tracing found changed outside any window (the tracing is armed
+        again either way).
         """
         if self._modules:
             self._taint_modules(self._modules)
         self.reached = []
         self._modules = []
         self._deferred = []
+        outside = self.check()
+        self.tampered = []
         if self.enabled:
             sys.monitoring.restart_events()
+        return outside
 
     def observed(self, filename: str) -> bool:
         return filename in self.files or filename.startswith(self.dirs) or filename in self.main_names
@@ -331,6 +513,7 @@ class Reach:
         code that later reads it is the reach. The module code of a child's
         ``__main__`` is the exception: it is the test's own code.
         """
+        self.check()
         reached = list(self.reached)
         modules = list(self._modules)
         self._taint_modules(modules)
@@ -378,6 +561,31 @@ def _short(filename: str) -> str:
 REACH: Reach | None = None
 _RUNNER = False
 _CONFIG: dict = {}
+_STARTED: dict = {}  # node and parent pids, read when the interpreter started
+
+
+def ancestors(pid: int) -> list[int]:
+    """The parent pids of ``pid``, nearest first, up to init (from ``/proc``)."""
+    chain: list[int] = []
+    while pid > 1 and len(chain) < 64:
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+            pid = int(stat.rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            break
+        chain.append(pid)
+    return chain
+
+
+def _starting_node(report_dir: Path) -> str | None:
+    """The node that started this interpreter: the inherited variable, else the runner's file."""
+    node = os.environ.get(NODE_ENV)
+    if node:
+        return node
+    try:
+        return json.loads((report_dir / CURRENT_NODE).read_text(encoding="utf-8")).get("node")
+    except (OSError, ValueError, AttributeError):
+        return None
 
 
 def become_runner() -> Reach | None:
@@ -395,11 +603,14 @@ def _report() -> None:
     data = {
         "pid": os.getpid(),
         "ppid": os.getppid(),
+        "ancestors": _STARTED.get("ancestors", []),
+        "node": _STARTED.get("node"),
         "argv": sys.argv[:6],
         "protocore": "protocore" in sys.modules,
         "hits": _hits(),
         "import_hits": REACH.import_hits,
         "reached": reached[:20],
+        "tampered": REACH.tampered[:5],
     }
     tmp = out.with_suffix(".tmp")
     tmp.write_text(json.dumps(data), encoding="utf-8")
@@ -412,7 +623,9 @@ def _install() -> None:
         _CONFIG = json.loads(POINTER.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return
-    sys.meta_path.insert(0, ImportGuard(Path(_CONFIG["site_packages"])))
+    _STARTED["ancestors"] = ancestors(os.getpid())
+    _STARTED["node"] = _starting_node(Path(_CONFIG["report_dir"]))
+    sys.meta_path.insert(0, ImportGuard(Path(_CONFIG["site_packages"]), _CONFIG.get("swap")))
     REACH = Reach(_CONFIG["observed_dirs"], _CONFIG["observed_files"], _CONFIG["facade_dir"])
     main = sys.argv[0] if sys.argv and sys.argv[0] not in ("", "-c", "-m") else None
     if main:
