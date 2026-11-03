@@ -1,0 +1,52 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+"""The Python side of the engine object, run once when the extension loads.
+
+``build(core)`` makes ``QueryEngine``, a subclass of the native
+``QueryEngineCore`` whose only Python is what must be Python: ``run`` is a
+real async generator (``inspect.isasyncgenfunction`` holds, ``athrow`` and
+``aclose`` behave as the reference's), one loop over the native turn. ``await
+turn.next()`` is the trampoline that runs the turn's calls into the host in
+the task iterating the generator; the ``finally`` closes the stream, so the
+turn's own closing part runs on ``aclose()``, on a generator dropped half-way
+and after a cancellation.
+"""
+
+import asyncio
+
+
+def build(core):
+    class QueryEngine(core):
+        """Per-conversation engine instance: the native engine object."""
+
+        async def run(self, initial_message=None):
+            """Run one turn end-to-end. Yields events as they happen."""
+            turn = self._open_turn(initial_message)
+            try:
+                while True:
+                    try:
+                        event = await turn.next()
+                    except StopAsyncIteration:
+                        return
+                    yield event
+            finally:
+                await turn.close()
+
+    QueryEngine.__module__ = "protocore.runtime.query_engine"
+    QueryEngine.__qualname__ = "QueryEngine"
+    QueryEngine.run.__qualname__ = "QueryEngine.run"
+    return QueryEngine
+
+
+async def _event_wait(event):
+    """``await engine._stop_requested.wait()``."""
+    if event.is_set():
+        return True
+    fut = asyncio.get_running_loop().create_future()
+    event._add_waiter(fut)
+    try:
+        await fut
+        return True
+    finally:
+        event._remove_waiter(fut)

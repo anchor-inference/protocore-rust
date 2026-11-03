@@ -148,8 +148,8 @@ from protocore.runtime.request_budget import ExactTokenCountCache
 from protocore.runtime.tool_deferral import ToolDeferral, tool_rules_mark, tool_rules_scope
 from protocore.runtime.usage import TokenUsage
 _logger = _Unbuilt("protocore.runtime.query_engine._logger")
-RUN_MODES = _Unbuilt("protocore.runtime.query_engine.RUN_MODES")
-REASONING_EFFORTS = _Unbuilt("protocore.runtime.query_engine.REASONING_EFFORTS")
+from protocore._rs.runtime.query_engine import RUN_MODES as RUN_MODES
+from protocore._rs.runtime.query_engine import REASONING_EFFORTS as REASONING_EFFORTS
 _READER_TURN_INTERIOR_EVENT_TYPES = _Unbuilt("protocore.runtime.query_engine._READER_TURN_INTERIOR_EVENT_TYPES")
 _as_snapshot_count = _Unbuilt("protocore.runtime.query_engine._as_snapshot_count")
 _REQUIRED_CONTINUITY_FIELDS = _Unbuilt("protocore.runtime.query_engine._REQUIRED_CONTINUITY_FIELDS")
@@ -159,8 +159,8 @@ _RunContinuity = _Unbuilt("protocore.runtime.query_engine._RunContinuity")
 _parse_request_manifest_reference = _Unbuilt("protocore.runtime.query_engine._parse_request_manifest_reference")
 _parse_step_settings = _Unbuilt("protocore.runtime.query_engine._parse_step_settings")
 _parse_run_continuity = _Unbuilt("protocore.runtime.query_engine._parse_run_continuity")
-QueryEngineConfig = _Unbuilt("protocore.runtime.query_engine.QueryEngineConfig")
-QueryEngine = _Unbuilt("protocore.runtime.query_engine.QueryEngine")
+from protocore._rs.runtime.query_engine import QueryEngineConfig as QueryEngineConfig
+from protocore._rs.runtime.query_engine import QueryEngine as QueryEngine
 __all__ = [
     "REASONING_EFFORTS",
     "RUN_MODES",
