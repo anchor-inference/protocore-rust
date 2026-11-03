@@ -19,6 +19,7 @@ adapters from ``config`` (the fields that differ from the defaults) and
 - ``admit``: ``run(message)`` up to its first await - the state the turn-start
   ``_persist_snapshot`` sees (the message is ``message``);
 - ``stop``: ``engine.stop()`` outside a drive;
+- ``rearm``: ``engine.rearm()`` after a terminal run;
 - ``turn``: a whole text turn (``reply`` queued on the provider); the native
   engine refuses the snapshot after it, and the case records what the pin
   answers so the test can name every field that moved.
@@ -47,6 +48,7 @@ from typing import Any
 
 import protocore.runtime.query_engine as qe_module
 from protocore.contracts.evidence import VerificationDelivery
+from protocore.contracts.llm import LLMStreamEvent
 from protocore.contracts.runtime_constants import LoopConstants
 from protocore.contracts.types import Message
 from protocore.runtime.query_engine import QueryEngine, QueryEngineConfig
@@ -113,6 +115,17 @@ CASES: list[dict[str, Any]] = [
      "message": _msg("user", _text("and now?"))},
     {"name": "after_text_turn", "actions": ["turn"], "message": _msg("user", _text("hi")),
      "reply": "hello there"},
+    {"name": "after_text_turn_rearmed", "actions": ["turn", "rearm"], "message": _msg("user", _text("hi")),
+     "reply": "hello there"},
+    {"name": "after_text_turn_with_usage", "actions": ["turn"], "message": _msg("user", _text("hi")),
+     "script": [
+         {"name": "message_start", "payload": {}},
+         {"name": "content_block_start", "payload": {"kind": "text"}},
+         {"name": "content_block_delta", "payload": {"text": "counted answer"}},
+         {"name": "content_block_stop", "payload": {}},
+         {"name": "usage", "payload": {"input_tokens": 120, "output_tokens": 7}},
+         {"name": "message_stop", "payload": {"stop_reason": "end_turn"}},
+     ]},
 ]
 
 
@@ -176,8 +189,13 @@ async def _case(case: dict[str, Any]) -> dict[str, Any]:
             await _admit_only(engine, Message.model_validate(case["message"]))
         elif action == "stop":
             engine.stop()
+        elif action == "rearm":
+            engine.rearm()
         elif action == "turn":
-            llm.queue_response(text=case["reply"])
+            if "script" in case:
+                llm.queue_scripted_stream([LLMStreamEvent(**e) for e in case["script"]])
+            else:
+                llm.queue_response(text=case["reply"])
             async for _ in engine.run(Message.model_validate(case["message"])):
                 pass
         else:

@@ -39,6 +39,7 @@ files = [
     "export/gate/golden_cases/contracts_core.py",
     "export/gate/golden/contracts_core.jsonl",
     "crates/protocore/tests/golden_contracts_core.rs",
+    "crates/protocore/tests/contracts_core_run_state.rs",
     "export/facade/native.d/contracts-core.toml",
     "export/gate/subsets.d/contracts-core.toml",
     "export/gate/native_exceptions.d/contracts-core.toml",

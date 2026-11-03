@@ -1,0 +1,20 @@
+# Names of the pin that the extension builds, for the policies area. The facade
+# generator (export/scripts/gen_facade.py) imports each of them from
+# protocore._rs.<module> instead of binding a stand-in.
+
+area = "policies"
+names = [
+    "protocore.runtime.deadline_clock.consumed_deadline_seconds",
+    "protocore.runtime.deadline_clock.parse_deadline_seconds",
+    "protocore.runtime.deadline_clock.restore_deadline_clock",
+    "protocore.runtime.loop_guard._normalize_passage",
+    "protocore.runtime.loop_guard.canonical_tool_fingerprint",
+    "protocore.runtime.loop_guard.identical_tool_should_block",
+    "protocore.runtime.loop_guard.inspect_stream_repeat",
+    "protocore.runtime.loop_guard.repeating_tail_cut",
+]
+# Field-only dataclasses the native code only builds: the facade copies the pin's.
+dataclass_python = [
+    "protocore.runtime.deadline_clock.DeadlineClockRestore",
+    "protocore.runtime.loop_guard.LoopGuardHit",
+]

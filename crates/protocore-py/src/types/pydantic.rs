@@ -662,6 +662,17 @@ fn py_to_value_at(obj: &Bound<'_, PyAny>, path: &Path<'_>, depth: usize) -> PyRe
         }
         return Ok(Value::Array(arr));
     }
+    // A read-only view of a mapping (what a frozen field holds) is the
+    // mapping it views.
+    if obj
+        .get_type()
+        .name()
+        .is_ok_and(|name| name == "mappingproxy")
+        && let Ok(viewed) = obj.call_method0("copy")
+        && viewed.is_instance_of::<PyDict>()
+    {
+        return py_to_value_at(&viewed, path, depth);
+    }
     if let Ok(tuple) = obj.cast::<PyTuple>() {
         let mut arr = Vec::with_capacity(tuple.len());
         for (i, item) in tuple.iter().enumerate() {
@@ -1868,6 +1879,40 @@ const VALIDATED_DEFAULTS: [(&str, &str); 2] = [
     ("EvidenceRecord", "metadata"),
 ];
 
+/// The models that declare fields with a serialiser of their own
+/// (`serialized = [...]` of the model base), by name. Read without a lock;
+/// a class adds its entry once, when it is made.
+type SerializedFields = Vec<(&'static str, &'static [&'static str])>;
+
+static SERIALIZED: arc_swap::ArcSwapOption<SerializedFields> =
+    arc_swap::ArcSwapOption::const_empty();
+
+/// Record that `model` has a serialiser over each of `fields`.
+pub fn register_serialized(model: &'static str, fields: &'static [&'static str]) {
+    if fields.is_empty() {
+        return;
+    }
+    SERIALIZED.rcu(|held| {
+        let mut all: SerializedFields = held.as_deref().cloned().unwrap_or_default();
+        if !all.iter().any(|(known, _)| *known == model) {
+            all.push((model, fields));
+        }
+        Some(std::sync::Arc::new(all))
+    });
+}
+
+/// Whether a serialiser is declared over `name` of `model`: pydantic measures
+/// no such field against its default, at any depth of a dump.
+fn is_serialized(model: Option<&str>, name: &str) -> bool {
+    let Some(model) = model else {
+        return false;
+    };
+    SERIALIZED.load().as_deref().is_some_and(|all| {
+        all.iter()
+            .any(|(known, fields)| *known == model && fields.contains(&name))
+    })
+}
+
 fn is_validated_default(model: Option<&'static str>, name: &str) -> bool {
     let Some(model) = model else {
         return false;
@@ -2189,6 +2234,7 @@ fn build_plan<T: Serialize + DeserializeOwned>(
                 if let Some(defaults) = &defaults
                     && !computed(name)
                     && !is_validated_default(model, name)
+                    && !is_serialized(model, name)
                     && !(path.is_empty() && ctx.respelled.iter().any(|field| field == name))
                     && matches!(defaults.get(name), Some(Some(value)) if *value == node_value(child))
                 {

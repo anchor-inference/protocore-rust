@@ -1,0 +1,532 @@
+# What the engine's Python object answers for, read off the pin by
+# export/scripts/scan_host_attrs.py; do not edit (--write rewrites it).
+#
+# kind: host (only when the host set it), lazy (set outside __init__),
+# state (set in __init__), port (a constructor collaborator), seam (a method
+# the tests replace on an instance). `bit` is the name's bit in the engine's
+# host-attribute mask (host, lazy and seam names). `absent` is what the reader
+# takes when the attribute is missing (the getattr default as written);
+# `writes` are the setattr calls of the package that put it on the engine.
+pin = "5e0f07377fd0f2868db300d162e7be5cbe1a7e47"
+
+[[attr]]
+name = "_deep_plan_reasoning"
+kind = "host"
+bit = 0
+absent = [
+    "''",
+]
+reads = [
+    "protocore/runtime/loop_strategies.py:811",
+    "protocore/runtime/loop_strategies.py:814",
+]
+writes = [
+    "protocore/runtime/loop_strategies.py:468",
+    "protocore/runtime/loop_strategies.py:624",
+]
+calls = []
+replaced_in = []
+
+[[attr]]
+name = "_finalize_prose_gate_used"
+kind = "state"
+absent = [
+    "False",
+]
+reads = [
+    "protocore/runtime/query.py:8927",
+    "protocore/runtime/query.py:9034",
+]
+writes = []
+calls = []
+replaced_in = []
+
+[[attr]]
+name = "_follow_up_queue"
+kind = "state"
+absent = [
+    "[]",
+]
+reads = [
+    "protocore/runtime/live_control.py:193",
+]
+writes = []
+calls = []
+replaced_in = []
+
+[[attr]]
+name = "_longfile_force_next_tool"
+kind = "host"
+bit = 1
+absent = [
+    "None",
+]
+reads = [
+    "protocore/runtime/longfile_convergence.py:805",
+    "protocore/runtime/longfile_convergence.py:820",
+]
+writes = [
+    "protocore/runtime/longfile_convergence.py:788",
+    "protocore/runtime/longfile_convergence.py:822",
+]
+calls = []
+replaced_in = []
+
+[[attr]]
+name = "_longfile_roles_warned"
+kind = "host"
+bit = 2
+absent = [
+    "False",
+]
+reads = [
+    "protocore/runtime/longfile_convergence.py:113",
+]
+writes = [
+    "protocore/runtime/longfile_convergence.py:115",
+]
+calls = []
+replaced_in = []
+
+[[attr]]
+name = "_longfile_turn_added_bytes"
+kind = "host"
+bit = 3
+absent = [
+    "False",
+]
+reads = [
+    "protocore/runtime/longfile_convergence.py:469",
+]
+writes = [
+    "protocore/runtime/longfile_convergence.py:358",
+    "protocore/runtime/longfile_convergence.py:470",
+]
+calls = []
+replaced_in = []
+
+[[attr]]
+name = "_outbound_system_normalized_warned"
+kind = "host"
+bit = 4
+absent = [
+    "False",
+]
+reads = [
+    "protocore/runtime/loop_strategies.py:330",
+    "protocore/runtime/query.py:5031",
+]
+writes = []
+calls = []
+replaced_in = []
+
+[[attr]]
+name = "_pending_rules_activated"
+kind = "state"
+absent = [
+    "[]",
+]
+reads = [
+    "protocore/runtime/query.py:12450",
+]
+writes = []
+calls = []
+replaced_in = []
+
+[[attr]]
+name = "_pre_dispatch_terminal_verify_used"
+kind = "state"
+absent = [
+    "False",
+]
+reads = [
+    "protocore/runtime/query.py:9507",
+]
+writes = []
+calls = []
+replaced_in = []
+
+[[attr]]
+name = "_pre_terminal_self_verify_used"
+kind = "state"
+absent = [
+    "False",
+]
+reads = [
+    "protocore/runtime/query.py:8066",
+]
+writes = []
+calls = []
+replaced_in = []
+
+[[attr]]
+name = "_queue_sync"
+kind = "state"
+absent = [
+    "None",
+]
+reads = [
+    "protocore/runtime/live_control.py:286",
+]
+writes = []
+calls = []
+replaced_in = []
+
+[[attr]]
+name = "_run_started_monotonic"
+kind = "state"
+absent = [
+    "0.0",
+]
+reads = [
+    "protocore/runtime/query.py:8026",
+    "protocore/runtime/query.py:8578",
+]
+writes = []
+calls = []
+replaced_in = []
+
+[[attr]]
+name = "_self_verify_extra_turns_used"
+kind = "state"
+absent = [
+    "0",
+]
+reads = [
+    "protocore/runtime/query.py:8069",
+    "protocore/runtime/query.py:8089",
+    "protocore/runtime/query.py:9510",
+    "protocore/runtime/query.py:11994",
+]
+writes = []
+calls = []
+replaced_in = []
+
+[[attr]]
+name = "_soft_stop_cause"
+kind = "state"
+absent = [
+    "None",
+]
+reads = [
+    "protocore/runtime/soft_stop.py:133",
+    "protocore/runtime/soft_stop.py:137",
+]
+writes = []
+calls = []
+replaced_in = []
+
+[[attr]]
+name = "_soft_stop_stage"
+kind = "state"
+absent = [
+    "STAGE_NONE",
+]
+reads = [
+    "protocore/runtime/soft_stop.py:141",
+]
+writes = []
+calls = []
+replaced_in = []
+
+[[attr]]
+name = "_steer_queue"
+kind = "state"
+absent = [
+    "[]",
+]
+reads = [
+    "protocore/runtime/live_control.py:192",
+]
+writes = []
+calls = []
+replaced_in = []
+
+[[attr]]
+name = "_terminal_call_forced"
+kind = "state"
+absent = [
+    "False",
+]
+reads = [
+    "protocore/runtime/forced_terminal.py:96",
+]
+writes = []
+calls = []
+replaced_in = []
+
+[[attr]]
+name = "_terminal_call_forced_attempts"
+kind = "state"
+absent = [
+    "0",
+]
+reads = [
+    "protocore/runtime/forced_terminal.py:141",
+]
+writes = []
+calls = []
+replaced_in = []
+
+[[attr]]
+name = "_terminal_call_forced_mode"
+kind = "state"
+absent = [
+    "None",
+]
+reads = [
+    "protocore/runtime/forced_terminal.py:107",
+]
+writes = []
+calls = []
+replaced_in = []
+
+[[attr]]
+name = "_terminal_only_active"
+kind = "state"
+absent = [
+    "False",
+]
+reads = [
+    "protocore/runtime/query.py:7863",
+    "protocore/runtime/query.py:10447",
+    "protocore/runtime/query.py:7913",
+]
+writes = []
+calls = []
+replaced_in = []
+
+[[attr]]
+name = "_tool_dispatcher"
+kind = "host"
+bit = 5
+absent = [
+    "None",
+]
+reads = [
+    "protocore/runtime/query.py:13582",
+]
+writes = []
+calls = []
+replaced_in = []
+
+[[attr]]
+name = "compact_checkpoint"
+kind = "state"
+absent = [
+    "None",
+]
+reads = [
+    "protocore/runtime/query.py:1170",
+]
+writes = []
+calls = []
+replaced_in = []
+
+[[attr]]
+name = "hooks"
+kind = "port"
+absent = [
+    "None",
+]
+reads = [
+    "protocore/runtime/query.py:6739",
+]
+writes = []
+calls = []
+replaced_in = []
+
+[[attr]]
+name = "lifecycle_hooks"
+kind = "port"
+absent = [
+    "None",
+]
+reads = [
+    "protocore/runtime/correctness_bind.py:63",
+]
+writes = []
+calls = []
+replaced_in = []
+
+[[attr]]
+name = "list_rule_files"
+kind = "host"
+bit = 6
+absent = [
+    "None",
+]
+reads = [
+    "protocore/runtime/query.py:1397",
+]
+writes = []
+calls = [
+    "loader()",
+]
+replaced_in = []
+
+[[attr]]
+name = "persist_correctness"
+kind = "host"
+bit = 7
+absent = [
+    "None",
+]
+reads = [
+    "protocore/runtime/correctness_bind.py:17",
+]
+writes = []
+calls = [
+    "writer(engine)",
+]
+replaced_in = []
+
+[[attr]]
+name = "persist_history_delta"
+kind = "host"
+bit = 8
+absent = [
+    "None",
+]
+reads = [
+    "protocore/runtime/history_persist.py:325",
+]
+writes = []
+calls = [
+    "incremental(engine, HistoryDelta(history=history, appended=appended, persisted_through=0 if rewritten else len(known), rewritten=rewritten, session_state_changed=state_changed))",
+]
+replaced_in = []
+
+[[attr]]
+name = "persist_live_control"
+kind = "host"
+bit = 9
+absent = [
+    "None",
+]
+reads = [
+    "protocore/runtime/query.py:1594",
+]
+writes = []
+calls = [
+    "await persister(engine)",
+]
+replaced_in = []
+
+[[attr]]
+name = "persist_session_history"
+kind = "host"
+bit = 10
+absent = [
+    "None",
+]
+reads = [
+    "protocore/runtime/history_persist.py:326",
+]
+writes = []
+calls = [
+    "persister(engine)",
+]
+replaced_in = []
+
+[[attr]]
+name = "reload_live_control"
+kind = "host"
+bit = 11
+absent = [
+    "None",
+]
+reads = [
+    "protocore/runtime/query.py:1587",
+]
+writes = []
+calls = [
+    "await reloader(engine)",
+]
+replaced_in = []
+
+[[attr]]
+name = "rule_files"
+kind = "host"
+bit = 12
+absent = [
+    "None",
+]
+reads = [
+    "protocore/runtime/query.py:1378",
+]
+writes = []
+calls = []
+replaced_in = []
+
+[[attr]]
+name = "rule_project_roots"
+kind = "host"
+bit = 13
+absent = [
+    "()",
+]
+reads = [
+    "protocore/runtime/query.py:1373",
+]
+writes = []
+calls = []
+replaced_in = []
+
+[[attr]]
+name = "tools"
+kind = "port"
+absent = [
+    "None",
+]
+reads = [
+    "protocore/runtime/query.py:8838",
+    "protocore/runtime/query.py:9586",
+    "protocore/runtime/query.py:9711",
+]
+writes = []
+calls = []
+replaced_in = []
+
+[[attr]]
+name = "_persist_snapshot"
+kind = "seam"
+bit = 14
+absent = []
+reads = []
+writes = []
+calls = []
+replaced_in = [
+    "tests/scenarios/test_cold_resume.py:322",
+    "tests/unit/runtime/test_durable_tool_intent.py:579",
+    "tests/unit/runtime/test_durable_tool_intent.py:598",
+    "tests/unit/runtime/test_query_hardening.py:3928",
+]
+
+[[attr]]
+name = "needs_compaction"
+kind = "seam"
+bit = 15
+absent = []
+reads = []
+writes = []
+calls = []
+replaced_in = [
+    "tests/unit/runtime/test_query_hardening.py:4224",
+    "tests/unit/runtime/test_query_tool_pairing_repair.py:1315",
+]
+
+[[attr]]
+name = "needs_emergency_compaction"
+kind = "seam"
+bit = 16
+absent = []
+reads = []
+writes = []
+calls = []
+replaced_in = [
+    "tests/unit/runtime/test_query_hardening.py:807",
+    "tests/unit/runtime/test_query_hardening.py:3920",
+    "tests/unit/runtime/test_query_hardening.py:4018",
+    "tests/unit/runtime/test_query_hardening.py:4225",
+]

@@ -50,6 +50,101 @@ frozen_py_model!(
 
 crate::model_class_meta!(PyModelProbe, "ToolCallRecord");
 
+fn zero(py: Python<'_>) -> PyResult<Py<PyAny>> {
+    Ok(0_i64.into_pyobject(py)?.into_any().unbind())
+}
+
+// The same record with two private attributes, frozen and mutable: a
+// `PrivateAttr(default_factory=dict)` and one with a plain default.
+frozen_py_model!(
+    PyPrivateProbe,
+    "ToolCallRecord",
+    "protocore._rs",
+    ToolCallRecord,
+    interned = [],
+    host = [],
+    private = [("_log", crate::types::model::empty_dict), ("_count", zero)],
+);
+
+crate::model_class_meta!(PyPrivateProbe, "ToolCallRecord");
+
+// The same record, mutable, with no private attribute.
+frozen_py_model!(
+    PyMutableProbe,
+    "ToolCallRecord",
+    "protocore._rs",
+    ToolCallRecord,
+    interned = [],
+    host = [],
+    mutable = true,
+);
+
+crate::model_class_meta!(PyMutableProbe, "ToolCallRecord");
+
+frozen_py_model!(
+    PyPrivateMutableProbe,
+    "ToolCallRecord",
+    "protocore._rs",
+    ToolCallRecord,
+    interned = [],
+    host = [],
+    mutable = true,
+    private = [("_log", crate::types::model::empty_dict), ("_count", zero)],
+);
+
+crate::model_class_meta!(PyPrivateMutableProbe, "ToolCallRecord");
+
+// `Event` with its `payload` frozen the way a pin's `freeze_json` validator
+// freezes a field.
+frozen_py_model!(
+    PyFrozenJsonProbe,
+    "Event",
+    "protocore._rs",
+    protocore::contracts::types::Event,
+    interned = [],
+    host = [],
+    frozen_json = ["payload"],
+);
+
+crate::model_class_meta!(PyFrozenJsonProbe, "Event");
+
+// A model with a field that has a serialiser of its own (`content`), and two
+// that hold it, for the dump keyword that measures fields against their
+// defaults.
+frozen_py_model!(
+    PyWorkspaceUnitProbe,
+    "WorkspaceUnit",
+    "protocore._rs",
+    protocore::contracts::workspace::WorkspaceUnit,
+    interned = [],
+    host = [],
+    serialized = ["content"],
+);
+
+crate::model_class_meta!(PyWorkspaceUnitProbe, "WorkspaceUnit");
+
+frozen_py_model!(
+    PyWorkspaceHitProbe,
+    "WorkspaceHit",
+    "protocore._rs",
+    protocore::contracts::workspace::WorkspaceHit,
+    interned = [],
+    host = [],
+);
+
+crate::model_class_meta!(PyWorkspaceHitProbe, "WorkspaceHit");
+
+frozen_py_model!(
+    PyWorkspaceWriteOutcomeProbe,
+    "WorkspaceWriteOutcome",
+    "protocore._rs",
+    protocore::contracts::workspace::WorkspaceWriteOutcome,
+    interned = [],
+    host = [],
+);
+
+crate::model_class_meta!(PyWorkspaceWriteOutcomeProbe, "WorkspaceWriteOutcome");
+
 /// `LoopConstants` held as its document, for timing the model base on a
 /// model of 262 fields: every field is read off the document the
 /// constructor validated, so the probe measures the base, not a port of the
@@ -150,6 +245,25 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add(
         "_LoopConstantsProbe",
         m.py().get_type::<PyLoopConstantsProbe>(),
+    )?;
+    m.add("_FrozenJsonProbe", m.py().get_type::<PyFrozenJsonProbe>())?;
+    m.add(
+        "_WorkspaceUnitProbe",
+        m.py().get_type::<PyWorkspaceUnitProbe>(),
+    )?;
+    m.add(
+        "_WorkspaceHitProbe",
+        m.py().get_type::<PyWorkspaceHitProbe>(),
+    )?;
+    m.add(
+        "_WorkspaceWriteOutcomeProbe",
+        m.py().get_type::<PyWorkspaceWriteOutcomeProbe>(),
+    )?;
+    m.add("_MutableProbe", m.py().get_type::<PyMutableProbe>())?;
+    m.add("_PrivateProbe", m.py().get_type::<PyPrivateProbe>())?;
+    m.add(
+        "_PrivateMutableProbe",
+        m.py().get_type::<PyPrivateMutableProbe>(),
     )?;
     m.add("_InvariantProbe", m.py().get_type::<PyInvariantProbe>())?;
     m.add(

@@ -25,7 +25,6 @@ merely declares a ``content`` field — without the flag and without such a role
 — does NOT qualify, so it is never misrouted into the file-chunk protocol.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import Iterable
 from protocore.contracts.tool_roles import (
     BYTE_PRODUCING_ROLES,
@@ -34,8 +33,8 @@ from protocore.contracts.tool_roles import (
 )
 from protocore._rs.contracts.tool_chunking import CHUNKABLE_CONTENT_FIELD as CHUNKABLE_CONTENT_FIELD
 from protocore._rs.contracts.tool_chunking import CHUNKABLE_CONTENT_MUTATION_SCHEMA_KEY as CHUNKABLE_CONTENT_MUTATION_SCHEMA_KEY
-chunkable_content_mutation_names = _Unbuilt("protocore.contracts.tool_chunking.chunkable_content_mutation_names")
-is_chunkable_content_mutation = _Unbuilt("protocore.contracts.tool_chunking.is_chunkable_content_mutation")
+from protocore._rs.contracts.tool_chunking import chunkable_content_mutation_names as chunkable_content_mutation_names
+from protocore._rs.contracts.tool_chunking import is_chunkable_content_mutation as is_chunkable_content_mutation
 __all__ = [
     "CHUNKABLE_CONTENT_FIELD",
     "CHUNKABLE_CONTENT_MUTATION_SCHEMA_KEY",

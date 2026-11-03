@@ -1,0 +1,12 @@
+# Names of the pin that the extension builds, for the engine-surface area
+# (QueryEngine as a Python object). The facade generator
+# (export/scripts/gen_facade.py) imports each of them from protocore._rs
+# instead of binding a stand-in.
+
+area = "engine-surface"
+names = [
+    "protocore.runtime.query_engine.QueryEngine",
+    "protocore.runtime.query_engine.QueryEngineConfig",
+    "protocore.runtime.query_engine.REASONING_EFFORTS",
+    "protocore.runtime.query_engine.RUN_MODES",
+]

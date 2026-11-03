@@ -340,3 +340,350 @@ async fn a_text_turn_leaves_the_engine_state_the_reference_snapshot_reads() {
         json!({"max_attempts": null, "max_seconds": null, "attempts": 0, "by_kind": {}, "started_at": null})
     );
 }
+
+/// `replace_history` with a live anchor and without one, against the pin
+/// (the same ten messages, the last four kept, overhead 40, anchor 5000).
+#[tokio::test]
+async fn replace_history_rescales_a_live_anchor_and_resets_as_the_reference() {
+    use protocore::ports::drive::{DriveId, NativeDrive};
+    use protocore::ports::history::HistorySnapshot;
+    use protocore::runtime::query_engine::state::PromptAnchor;
+    for (anchored, expected) in [
+        (
+            true,
+            json!({"payload": {"tenant_id": "t", "reason": "clear", "messages_before": 10, "messages_after": 4, "prompt_tokens_before": 5000, "prompt_tokens_after": 2024}, "anchor": ["m", 2024, 4], "backoff": [0, 0], "observed": 0, "epoch": 1, "len": 4, "now": 2024}),
+        ),
+        (
+            false,
+            json!({"payload": {"tenant_id": "t", "reason": "clear", "messages_before": 10, "messages_after": 4, "prompt_tokens_before": 1050, "prompt_tokens_after": 444}, "anchor": null, "backoff": [0, 0], "observed": 0, "epoch": 1, "len": 4, "now": 444}),
+        ),
+    ] {
+        let rig = rig();
+        let history: HistorySnapshot = (0..10)
+            .map(|i| {
+                let role = if i % 2 == 0 {
+                    MessageRole::User
+                } else {
+                    MessageRole::Assistant
+                };
+                Message::text_message(role, format!("m{i} {}", "x".repeat(400)))
+            })
+            .collect();
+        rig.engine.set_history(history.clone());
+        rig.engine.with_state_host(|s| {
+            s.request_overhead_tokens_raw = 40;
+            s.compaction_backoff_left = 3;
+            s.compaction_backoff_prompt_tokens = 7;
+            s.last_observed_prompt_tokens = 5000;
+            if anchored {
+                s.prompt_anchor = Some(PromptAnchor {
+                    model: "m".into(),
+                    prompt_tokens: 5000,
+                    prefix: history.clone(),
+                });
+            }
+        });
+        let epoch = rig.engine.with_state_host(|s| s.persisted_history_epoch);
+        let kept: HistorySnapshot = (6..10)
+            .map(|i| history.get_shared(i).unwrap().clone())
+            .collect();
+        let (drive, _pull) = NativeDrive::open();
+        let cx = rig.engine.call_cx(drive, DriveId::next());
+        let event = rig
+            .engine
+            .replace_history(&cx, kept, "clear")
+            .await
+            .unwrap();
+        let got = rig.engine.with_state_host(|s| {
+            json!({
+                "payload": Value::Object(event.payload.clone()),
+                "anchor": s.prompt_anchor.as_ref().map(|a| json!([a.model, a.prompt_tokens, a.prefix.len()])),
+                "backoff": [s.compaction_backoff_left, s.compaction_backoff_prompt_tokens],
+                "observed": s.last_observed_prompt_tokens,
+                "epoch": s.persisted_history_epoch - epoch,
+                "len": s.history.len(),
+            })
+        });
+        let mut got = got;
+        got["now"] = json!(rig.engine.prompt_tokens_now());
+        assert_eq!(got, expected, "anchored={anchored}");
+        assert!(
+            rig.engine
+                .with_state_host(|s| s.dispatched_history.is_none()
+                    && s.compact_checkpoint.is_none()
+                    && s.idle_compaction_probe.is_none())
+        );
+    }
+}
+
+/// `test_stop_self_cancel_safe_inside_run_task` of the pin, natively: a
+/// provider with nothing queued answers an empty round, the stop flag is
+/// raised from the drive's own consumer at the first event, and the turn
+/// goes through `empty_model_turn` to the cancel checkpoint.
+#[tokio::test]
+async fn an_empty_round_after_a_self_stop_ends_at_the_cancel_checkpoint() {
+    let rig = rig();
+    let admitted = rig.engine.admit(Some(user("hi"))).unwrap();
+    let (mut pull, task) = start(&rig.engine, admitted);
+    let mut events = Vec::new();
+    while let Some(ev) = pull.next().await {
+        rig.engine.stop_flag().set();
+        events.push(ev);
+    }
+    task.await.unwrap().unwrap();
+    assert_eq!(
+        kinds(&events),
+        [
+            "state_changed",
+            "hook_fired",
+            "message_start",
+            "state_changed",
+            "message_stop"
+        ]
+    );
+    assert_eq!(events[3].payload["reason"], json!("stop_requested"));
+    assert_eq!(
+        events[4].payload["cause"],
+        json!({"kind": "cancelled", "detail": "", "failure": null})
+    );
+    assert_eq!(events[4].payload["has_final_answer"], json!(false));
+    assert_eq!(rig.engine.state(), LoopState::Cancelled);
+    assert_eq!(rig.engine.history().len(), 1);
+    assert!(!rig.engine.drive_active());
+}
+
+/// A usage envelope of the stream: the totals, the observed prompt, the
+/// anchor, the calibration and the tree's work ledger, as the reference
+/// folds it (`query.py:5470-5510`).
+#[tokio::test]
+async fn a_usage_envelope_is_folded_into_totals_anchor_calibration_and_ledger() {
+    use protocore::contracts::llm::LLMStreamEvent;
+    let rig = rig();
+    let ev = |name: &str, payload: Value| LLMStreamEvent {
+        name: name.into(),
+        payload: payload.as_object().cloned().unwrap_or_default(),
+    };
+    rig.llm.queue_scripted_stream(vec![
+        ev("message_start", json!({})),
+        ev("content_block_start", json!({"kind": "text"})),
+        ev(
+            "content_block_delta",
+            json!({"text": "answer", "kind": "text"}),
+        ),
+        ev("content_block_stop", json!({})),
+        ev(
+            "usage",
+            json!({"input_tokens": 40, "output_tokens": 5, "cache_read_input_tokens": 8}),
+        ),
+        ev("message_stop", json!({"stop_reason": "end_turn"})),
+    ]);
+    let admitted = rig.engine.admit(Some(user("hello"))).unwrap();
+    let (mut pull, task) = start(&rig.engine, admitted);
+    let events = collect(&mut pull).await;
+    task.await.unwrap().unwrap();
+    let stop = &events.last().unwrap().payload;
+    assert_eq!(
+        stop["tokens_used"],
+        json!({"input": 40, "output": 5, "total": 45, "cache_read": 8, "cache_creation": 0})
+    );
+    rig.engine.with_state_host(|s| {
+        assert_eq!(s.last_observed_prompt_tokens, 40);
+        let anchor = s.prompt_anchor.as_ref().unwrap();
+        assert_eq!(
+            (
+                anchor.model.as_str(),
+                anchor.prompt_tokens,
+                anchor.prefix.len()
+            ),
+            ("m", 40, 1)
+        );
+    });
+    let ledger = rig
+        .engine
+        .run_state()
+        .with(|d| d.run_work_ledger.clone())
+        .expect("minted at the first usage");
+    assert_eq!(
+        Value::Object(ledger.to_snapshot()),
+        json!({"max_child_runs": 24, "max_tokens": 20000000, "child_runs_started": 0, "tokens_charged": 45, "charged_call_ids": []})
+    );
+    assert_eq!(rig.engine.rc().token_estimate_calibration, 2.5);
+}
+
+/// A provider that raises `RuntimeError("boom")` when asked to stream.
+struct Boom;
+
+impl LlmProvider for Boom {
+    fn stream_with_tools<'a>(
+        &'a self,
+        _: &CallCx,
+        _: LLMRequest,
+    ) -> PortFuture<'a, ProviderStream> {
+        protocore::ports::ready(Err(PortError::exception(
+            ["builtins.RuntimeError", "builtins.Exception"],
+            "boom",
+        )))
+    }
+    fn complete_structured<'a>(
+        &'a self,
+        _: &CallCx,
+        _: LLMRequest,
+        _: serde_json::Map<String, Value>,
+    ) -> PortFuture<'a, LLMResponse> {
+        native(std::future::pending())
+    }
+    fn complete_text<'a>(&'a self, _: &CallCx, _: LLMRequest) -> PortFuture<'a, LLMResponse> {
+        native(std::future::pending())
+    }
+    fn count_tokens(&self, _: &CallCx, text: &str, _: Option<&str>) -> Result<i64, PortError> {
+        Ok(InMemoryLLMProvider::count_tokens(text))
+    }
+}
+
+/// A provider crash is not an upstream failure: `provider_failure` takes it
+/// to the internal-error terminal, as the pin (`ref_provider_error`).
+#[tokio::test]
+async fn a_provider_crash_ends_the_run_failed_with_an_internal_error() {
+    let rig = rig_with(Arc::new(Boom), InMemoryLLMProvider::new());
+    let admitted = rig.engine.admit(Some(user("hello"))).unwrap();
+    let (mut pull, task) = start(&rig.engine, admitted);
+    let events = collect(&mut pull).await;
+    task.await.unwrap().unwrap();
+    assert_eq!(
+        kinds(&events),
+        [
+            "state_changed",
+            "hook_fired",
+            "message_start",
+            "state_changed",
+            "error",
+            "message_stop"
+        ]
+    );
+    assert_eq!(
+        Value::Object(events[3].payload.clone()),
+        json!({"from": "running", "to": "failed", "reason": "internal_error"})
+    );
+    assert_eq!(
+        Value::Object(events[4].payload.clone()),
+        json!({"kind": "internal_error", "message": "boom"})
+    );
+    assert_eq!(
+        Value::Object(events[5].payload.clone()),
+        json!({"turn_id": "turn-r-1-1", "stop_reason": "error", "has_final_answer": false, "outcome": "failed",
+               "cause": {"kind": "internal_error", "detail": "boom", "failure": null},
+               "leftover_queued": [], "recoverable_after": null})
+    );
+    assert_eq!(rig.engine.state(), LoopState::Failed);
+    assert_eq!(rig.engine.history().len(), 1);
+}
+
+/// The request of a text turn, as the pin builds it (`ref_request`): the
+/// system section first, the cache breakpoints, the reasoning controls and
+/// the observability context.
+#[tokio::test]
+async fn the_request_carries_breakpoints_reasoning_and_observability_as_the_pin() {
+    use protocore::tests_support::adapters::RecordedCall;
+    let rig = rig();
+    let mut config = (*rig.engine.config()).clone();
+    config.system_prompt_sections = vec!["SYS".into()];
+    rig.engine.set_config(config);
+    rig.llm.queue_response("hi", StopReason::EndTurn, 0, 0);
+    let admitted = rig.engine.admit(Some(user("hello"))).unwrap();
+    let (mut pull, task) = start(&rig.engine, admitted);
+    collect(&mut pull).await;
+    task.await.unwrap().unwrap();
+    let calls = rig.llm.calls();
+    let RecordedCall::Native(request) = &calls[0] else {
+        panic!("a native request");
+    };
+    assert_eq!(request.model, "m");
+    assert_eq!(request.max_tokens, 12288);
+    let roles: Vec<&str> = request.messages.iter().map(|m| m.role.as_str()).collect();
+    assert_eq!(roles, ["system", "user"]);
+    assert_eq!(request.messages[0].text(), "SYS");
+    assert_eq!(
+        Value::Object(request.extra.clone()),
+        json!({
+            "cache_breakpoints": [
+                {"message_index": 0, "cache_control_type": "5m", "rationale": "system_prefix"},
+                {"message_index": 1, "cache_control_type": "5m", "rationale": "trailing_message"}
+            ],
+            "enable_thinking": false,
+            "reasoning_effort": "low"
+        })
+    );
+    assert_eq!(
+        serde_json::to_value(request.observability.as_ref().unwrap()).unwrap(),
+        json!({"tenant_id": "t", "run_id": "r", "parent_run_id": null, "session_id": "s",
+               "principal_id": null, "agent_id": null, "call_purpose": "run",
+               "call_category": "agent_call", "cache_key": null})
+    );
+}
+
+fn with_rc(rig: &harness::Rig, key: &str, value: Value) {
+    use protocore::contracts::runtime_constants::LoopConstants;
+    let mut config = (*rig.engine.config()).clone();
+    let mut update = serde_json::Map::new();
+    update.insert(key.into(), value);
+    config.rc = Arc::new(LoopConstants::default().with_update(update).unwrap());
+    rig.engine.set_config(config);
+}
+
+/// An empty finish with the re-drive budget at 0: the empty-completion
+/// terminal, as the pin (`ref_empty`, max_redrives=0).
+#[tokio::test]
+async fn an_empty_finish_without_redrives_fails_with_no_answer() {
+    let rig = rig();
+    with_rc(&rig, "empty_completion_guard_max_redrives", json!(0));
+    let admitted = rig.engine.admit(Some(user("hello"))).unwrap();
+    let (mut pull, task) = start(&rig.engine, admitted);
+    let events = collect(&mut pull).await;
+    task.await.unwrap().unwrap();
+    assert_eq!(
+        kinds(&events),
+        [
+            "state_changed",
+            "hook_fired",
+            "message_start",
+            "state_changed",
+            "error",
+            "message_stop"
+        ]
+    );
+    assert_eq!(
+        events[3].payload["reason"],
+        json!("no_answer_empty_completion")
+    );
+    assert_eq!(
+        Value::Object(events[5].payload.clone()),
+        json!({"turn_id": "turn-r-1-1", "stop_reason": "error", "has_final_answer": false, "outcome": "failed",
+               "cause": {"kind": "error", "detail": "", "failure": null}, "leftover_queued": [], "recoverable_after": null})
+    );
+    assert_eq!(rig.engine.state(), LoopState::Failed);
+}
+
+/// With a re-drive left the guard appends the pin's nudge pair and asks for
+/// a restart of the turn, which is not built yet: said loudly.
+#[tokio::test]
+async fn an_empty_finish_with_a_redrive_appends_the_nudge_and_names_the_restart() {
+    let rig = rig();
+    with_rc(&rig, "empty_completion_guard_max_redrives", json!(1));
+    let admitted = rig.engine.admit(Some(user("hello"))).unwrap();
+    let (mut pull, task) = start(&rig.engine, admitted);
+    let events = collect(&mut pull).await;
+    let out = task.await.unwrap();
+    assert!(matches!(out, Err(TurnError::Unbuilt { .. })), "{out:?}");
+    assert_eq!(
+        events.last().unwrap().payload["reason"],
+        json!("empty_completion_redrive")
+    );
+    let history = rig.engine.history();
+    assert_eq!(history.len(), 3);
+    assert_eq!(history.get(1).unwrap().text(), "(empty)");
+    assert_eq!(history.get(2).unwrap().text(), "Please continue.");
+    assert_eq!(
+        history.get(2).unwrap().metadata["protocore.synthetic_recovery"],
+        json!("post_tool_empty_nudge")
+    );
+}

@@ -15,7 +15,13 @@
 
 use std::collections::BTreeSet;
 
+use std::sync::Arc;
+
 use serde_json::{Map, Value, json};
+
+use crate::contracts::run_state::{RunAllowances, RunWorkLedgerState, SubagentTreeBudgetState};
+use crate::exec::lock::{Level, LevelLock};
+use crate::runtime::subagent_budget::SubagentTreeBudget;
 
 /// A cap of zero means unlimited for both budgets: the ledger still counts
 /// but never refuses.
@@ -273,6 +279,111 @@ pub fn mint_run_work_ledger(
         max_subagent_runs_per_tree.unwrap_or(UNLIMITED),
         max_total_tokens_per_tree.unwrap_or(UNLIMITED),
     )
+}
+
+/// A [`RunWorkLedger`] shared by reference down a run tree, behind a lock of
+/// its own (level `Cell`): every engine of the tree charges the same one.
+///
+/// The run state holds it as a [`RunWorkLedgerState`]. Its lock is at the
+/// run state's own level, so the run state's lock is never held while this
+/// one is taken (`RunScopedState::to_snapshot` reads the handle under its
+/// lock and the figures after).
+pub struct SharedRunWorkLedger {
+    inner: LevelLock<RunWorkLedger>,
+}
+
+impl SharedRunWorkLedger {
+    pub fn new(ledger: RunWorkLedger) -> Self {
+        Self {
+            inner: LevelLock::new(Level::Cell, ledger),
+        }
+    }
+
+    /// A shared handle on a fresh ledger with both caps captured.
+    pub fn shared(max_child_runs: i64, max_tokens: i64) -> Arc<Self> {
+        Arc::new(Self::new(RunWorkLedger::new(max_child_runs, max_tokens)))
+    }
+
+    /// Read or change the ledger, synchronously, under its lock.
+    pub fn with<R>(&self, f: impl FnOnce(&mut RunWorkLedger) -> R) -> R {
+        self.inner.with(f)
+    }
+
+    pub fn tokens_charged(&self) -> i64 {
+        self.with(|ledger| ledger.tokens_charged())
+    }
+
+    pub fn child_runs_started(&self) -> i64 {
+        self.with(|ledger| ledger.child_runs_started())
+    }
+
+    /// `reserve_child_runs`, under the ledger's lock.
+    pub fn reserve_child_runs(&self, requested: i64, call_id: Option<&str>) -> ChildRunGrant {
+        self.with(|ledger| ledger.reserve_child_runs(requested, call_id))
+    }
+}
+
+impl std::fmt::Debug for SharedRunWorkLedger {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SharedRunWorkLedger")
+            .finish_non_exhaustive()
+    }
+}
+
+impl RunWorkLedgerState for SharedRunWorkLedger {
+    fn to_snapshot(&self) -> Map<String, Value> {
+        match self.with(|ledger| ledger.to_snapshot()) {
+            Value::Object(map) => map,
+            _ => Map::new(),
+        }
+    }
+
+    fn charge_tokens(&self, input_tokens: i64, output_tokens: i64) {
+        self.with(|ledger| ledger.charge_tokens(input_tokens, output_tokens));
+    }
+}
+
+/// What mints and restores the tree-wide allowances of one run, from the two
+/// caps its constants state (`mint_run_work_ledger(rc)`); a cap the constants
+/// do not have reads as unlimited.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RcAllowances {
+    max_subagent_runs_per_tree: Option<i64>,
+    max_total_tokens_per_tree: Option<i64>,
+}
+
+impl RcAllowances {
+    pub fn new(
+        max_subagent_runs_per_tree: Option<i64>,
+        max_total_tokens_per_tree: Option<i64>,
+    ) -> Self {
+        Self {
+            max_subagent_runs_per_tree,
+            max_total_tokens_per_tree,
+        }
+    }
+}
+
+impl RunAllowances for RcAllowances {
+    fn mint_run_work_ledger(&self) -> Arc<dyn RunWorkLedgerState> {
+        Arc::new(SharedRunWorkLedger::new(mint_run_work_ledger(
+            self.max_subagent_runs_per_tree,
+            self.max_total_tokens_per_tree,
+        )))
+    }
+
+    fn run_work_ledger_from_snapshot(
+        &self,
+        payload: &Map<String, Value>,
+    ) -> Arc<dyn RunWorkLedgerState> {
+        Arc::new(SharedRunWorkLedger::new(RunWorkLedger::from_snapshot(
+            payload,
+        )))
+    }
+
+    fn subagent_tree_budget(&self, capacity: i64) -> Arc<dyn SubagentTreeBudgetState> {
+        SubagentTreeBudget::shared(capacity, 0)
+    }
 }
 
 #[cfg(test)]

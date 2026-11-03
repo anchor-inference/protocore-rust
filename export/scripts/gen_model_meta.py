@@ -171,7 +171,7 @@ for modname in names:
             dataclasses_.append({
                 "module": modname, "name": name,
                 "params": {k: bool(getattr(params, k)) for k in
-                           ("init", "repr", "eq", "order", "unsafe_hash", "frozen")},
+                           ("init", "repr", "eq", "order", "unsafe_hash", "frozen", "slots")},
                 "fields": [{"name": f.name, "init": f.init, "repr": f.repr, "compare": f.compare,
                             "kw_only": bool(f.kw_only) if f.kw_only is not dataclasses.MISSING else False,
                             "has_default": f.default is not dataclasses.MISSING,
@@ -511,7 +511,7 @@ def render(catalog: dict) -> str:
         lines.append("    DataclassSpec {")
         lines.append(f"        module: {rust_str(dc['module'])},")
         lines.append(f"        name: {rust_str(dc['name'])},")
-        for key in ("init", "repr", "eq", "order", "unsafe_hash", "frozen"):
+        for key in ("init", "repr", "eq", "order", "unsafe_hash", "frozen", "slots"):
             lines.append(f"        {key}: {'true' if params[key] else 'false'},")
         lines.append("        fields: &[")
         for f in dc["fields"]:

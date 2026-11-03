@@ -19,7 +19,6 @@ crosses run boundaries.
 
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from datetime import UTC, datetime
 from typing import Literal
 from pydantic import BaseModel, Field, PrivateAttr, field_validator
@@ -32,11 +31,11 @@ RuntimeAttemptStatus = Literal[
     "failed_other",
 ]
 LedgerOutcome = Literal["completed", "partial", "failed", "unknown"]
-_utc_now = _Unbuilt("protocore.contracts.attempt_ledger._utc_now")
-DeliverableDeclaration = _Unbuilt("protocore.contracts.attempt_ledger.DeliverableDeclaration")
-VerificationRecord = _Unbuilt("protocore.contracts.attempt_ledger.VerificationRecord")
-AttemptRecord = _Unbuilt("protocore.contracts.attempt_ledger.AttemptRecord")
-AttemptLedger = _Unbuilt("protocore.contracts.attempt_ledger.AttemptLedger")
+from protocore._rs.contracts.attempt_ledger import _utc_now as _utc_now
+from protocore._rs.contracts.attempt_ledger import DeliverableDeclaration as DeliverableDeclaration
+from protocore._rs.contracts.attempt_ledger import VerificationRecord as VerificationRecord
+from protocore._rs.contracts.attempt_ledger import AttemptRecord as AttemptRecord
+from protocore._rs.contracts.attempt_ledger import AttemptLedger as AttemptLedger
 __all__ = [
     "AttemptLedger",
     "AttemptRecord",

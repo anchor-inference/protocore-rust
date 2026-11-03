@@ -1,0 +1,28 @@
+# Names of the pin that the extension builds, for the context-manager area
+# (the context manager, session compaction, session memory). The facade
+# generator (export/scripts/gen_facade.py) imports each of them from
+# protocore._rs instead of binding a stand-in.
+
+area = "context-manager"
+names = [
+    "protocore.runtime.context.manager.ContextBundle",
+    "protocore.runtime.context.manager.ContextManager",
+    "protocore.runtime.context.manager.detect_active_language",
+    "protocore.runtime.context.session_memory.ArtifactLedger",
+    "protocore.runtime.context.session_memory.END_OF_SUMMARY_MARKER",
+    "protocore.runtime.context.session_memory.FoldResult",
+    "protocore.runtime.context.session_memory.SUMMARY_SYSTEM",
+    "protocore.runtime.context.session_memory.SessionMemory",
+    "protocore.runtime.context.session_memory._CONTENT_SNAPSHOT_MAX_CHARS",
+    "protocore.runtime.context.session_memory._MAX_FILES",
+    "protocore.runtime.context.session_memory._SERIALIZE_TOOL_ARGS_MAX_CHARS",
+    "protocore.runtime.context.session_memory._SERIALIZE_TOOL_RESULT_MAX_CHARS",
+    "protocore.runtime.context.session_memory.bound_catchup_source",
+    "protocore.runtime.context.session_memory.build_seed",
+    "protocore.runtime.context.session_memory.build_summary_user_message",
+    "protocore.runtime.context.session_memory.extract_artifacts",
+    "protocore.runtime.context.session_memory.fold_run",
+    "protocore.runtime.context.session_memory.render_ledger",
+    "protocore.runtime.context.session_memory.running_summary_needed",
+    "protocore.runtime.context.session_memory.summary_fold_threshold_tokens",
+]

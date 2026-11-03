@@ -16,7 +16,8 @@
 //! unhashable, like the reference's frozen dataclass over two mapping proxies.
 
 use protocore::contracts::tool_roles::{
-    ToolArgumentSlot, ToolRole, ToolRoleMap, narrow_tool_capabilities,
+    BYTE_PRODUCING_ROLES, REPEAT_SAFE_ROLES, STATE_CHANGING_ROLES, ToolArgumentSlot, ToolRole,
+    ToolRoleMap, WORKSPACE_INSPECTION_ROLES, WORKSPACE_MUTATION_ROLES, narrow_tool_capabilities,
 };
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -387,6 +388,74 @@ fn py_narrow_tool_capabilities<'py>(
     )
 }
 
+/// A set of roles as the reference states it: a `frozenset` of the facade's
+/// `ToolRole` members.
+fn role_set<'py>(py: Python<'py>, roles: &[ToolRole]) -> PyResult<Bound<'py, PyFrozenSet>> {
+    let members = roles
+        .iter()
+        .map(|role| role_member(py, *role))
+        .collect::<PyResult<Vec<_>>>()?;
+    PyFrozenSet::new(py, members)
+}
+
+/// `{str(name): frozenset(roles)}` behind a read-only view, as the reference's
+/// `_freeze_roles` does it.
+#[pyfunction]
+#[pyo3(name = "_freeze_roles")]
+fn py_freeze_roles<'py>(
+    py: Python<'py>,
+    declarations: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let frozen = PyDict::new(py);
+    for entry in declarations.call_method0("items")?.try_iter()? {
+        let (name, roles): (Bound<'_, PyAny>, Bound<'_, PyAny>) = entry?.extract()?;
+        frozen.set_item(
+            name.str()?,
+            PyFrozenSet::new(py, roles.try_iter()?.collect::<PyResult<Vec<_>>>()?)?,
+        )?;
+    }
+    py.import("types")?
+        .getattr("MappingProxyType")?
+        .call1((frozen,))
+}
+
+/// `{slot: tuple(dict.fromkeys(names))}` behind a read-only view, as the
+/// reference's `_freeze_aliases` does it.
+#[pyfunction]
+#[pyo3(name = "_freeze_aliases")]
+fn py_freeze_aliases<'py>(
+    py: Python<'py>,
+    declarations: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let frozen = PyDict::new(py);
+    let from_keys = py.get_type::<PyDict>().getattr("fromkeys")?;
+    for entry in declarations.call_method0("items")?.try_iter()? {
+        let (slot, names): (Bound<'_, PyAny>, Bound<'_, PyAny>) = entry?.extract()?;
+        let unique = from_keys.call1((names,))?;
+        frozen.set_item(
+            slot,
+            PyTuple::new(py, unique.try_iter()?.collect::<PyResult<Vec<_>>>()?)?,
+        )?;
+    }
+    py.import("types")?
+        .getattr("MappingProxyType")?
+        .call1((frozen,))
+}
+
+/// The role sets, which hold the facade's enumeration members and so are made
+/// on first access, once the module that defines the enumeration is loaded.
+fn lazy(py: Python<'_>, name: &str) -> PyResult<Option<Py<PyAny>>> {
+    let roles: &[ToolRole] = match name {
+        "WORKSPACE_MUTATION_ROLES" => &WORKSPACE_MUTATION_ROLES,
+        "BYTE_PRODUCING_ROLES" => &BYTE_PRODUCING_ROLES,
+        "WORKSPACE_INSPECTION_ROLES" => &WORKSPACE_INSPECTION_ROLES,
+        "REPEAT_SAFE_ROLES" => &REPEAT_SAFE_ROLES,
+        "STATE_CHANGING_ROLES" => &STATE_CHANGING_ROLES,
+        _ => return Ok(None),
+    };
+    Ok(Some(role_set(py, roles)?.into_any().unbind()))
+}
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let ns = crate::surface::namespace::module(m, MODULE)?;
     ns.add_class::<PyToolRoleMap>()?;
@@ -402,5 +471,13 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let narrow = wrap_pyfunction!(py_narrow_tool_capabilities, &ns)?;
     narrow.setattr("__module__", MODULE)?;
     ns.add_function(narrow)?;
+    for function in [
+        wrap_pyfunction!(py_freeze_roles, &ns)?,
+        wrap_pyfunction!(py_freeze_aliases, &ns)?,
+    ] {
+        function.setattr("__module__", MODULE)?;
+        ns.add_function(function)?;
+    }
+    crate::bind::leaves::publish_lazy(m, MODULE, lazy)?;
     Ok(())
 }

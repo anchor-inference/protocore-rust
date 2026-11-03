@@ -6,16 +6,46 @@
 
 use pyo3::prelude::*;
 
+mod attempt_ledger;
 pub(crate) mod dataclass;
+mod events;
+mod evidence;
+mod hooks;
 mod llm;
+mod middleware;
+mod observability;
 mod outcome;
+mod reasoning_effort;
 mod recovery;
-mod run_state;
+mod resilience;
+pub(crate) mod run_state;
+mod step_settings;
 pub(crate) mod support;
+mod tool_chunking;
+mod tool_outcome;
 mod tool_registry;
+mod tool_retrieval;
+mod tools;
+mod turn_context;
+mod turn_policy;
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     llm::register(m)?;
+    tools::register(m)?;
+    events::register(m)?;
+    tool_chunking::register(m)?;
+    reasoning_effort::register(m)?;
+    turn_context::register(m)?;
+    tool_retrieval::register(m)?;
+    turn_policy::register(m)?;
+    attempt_ledger::register(m)?;
+    evidence::register(m)?;
+    hooks::register(m)?;
+    middleware::register(m)?;
+    observability::register(m)?;
+    resilience::register(m)?;
+    step_settings::register(m)?;
+    tool_outcome::register(m)?;
     outcome::register(m)?;
     recovery::register(m)?;
     run_state::register(m)?;
