@@ -11,7 +11,6 @@ single-database deployment, or a dedicated search cluster where one is
 already available.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import Sequence
 from typing import Any, Protocol, runtime_checkable
 from pydantic import BaseModel, ConfigDict, Field
@@ -21,8 +20,8 @@ class SearchError(Exception):
     """Base for search-index domain errors."""
 
 
-IndexDoc = _Unbuilt("protocore.contracts.search.IndexDoc")
-Hit = _Unbuilt("protocore.contracts.search.Hit")
+from protocore._rs.contracts.search import IndexDoc as IndexDoc
+from protocore._rs.contracts.search import Hit as Hit
 
 
 @runtime_checkable

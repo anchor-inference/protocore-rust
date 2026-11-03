@@ -224,6 +224,31 @@ def validate_cases() -> list[tuple[str, str]]:
                  '{"manifest":{"id":1,"tenant_id":2},"body":3}', '{"manifest":"m"}', '{}',
                  '{"manifest":{"id":"s","name":"n","description":"d","tenant_id":null},"body":"b","extra":1}']:
         add("SkillBundle", text)
+    # The inputs the binding's parity matrix (crates/protocore-py/tests/
+    # test_contracts_stores_probe.py) asks of every model: not an object, a
+    # field of the wrong type, a bound broken, a nested model refused.
+    for model, texts in {
+        "IndexDoc": ['null', '[1]', '{"doc_id":"d"}', '{"doc_id":"d","tenant_id":"t","fields":[]}',
+                     '{"doc_id":"d","tenant_id":"t","embeddings":["x"]}', '{"doc_id":1,"tenant_id":2}'],
+        "Hit": ['null', '[1]', '{"doc_id":"d"}', '{"doc_id":"d","score":"high"}',
+                '{"doc_id":"d","score":1,"fields":1}', '{"doc_id":"d","score":3}'],
+        "SkillIndexEntry": ['null', '[1]', '{"id":"i"}', '{"id":"i","name":"n","description":"d","enabled":"x"}',
+                            '{"id":1,"name":2,"description":3}'],
+        "SkillUpsertInput": ['null', '{"name":"n"}', '{"name":"n","description":"d","body_md":4}',
+                             '{"name":"n","description":"d","body_md":"","enabled":false}'],
+        "SkillFileRef": ['null', '{"path":"p","size_bytes":-1,"mime_type":"m","content_hash":"h"}',
+                         '{"path":"p","size_bytes":"x","mime_type":"m","content_hash":"h"}', '{"path":1}'],
+        "SkillBundle": ['null', '{"manifest":{"id":"k"},"body":"b"}', '{"body":"b"}'],
+        "MemoryWriteResult": ['null', '{"record":{"id":"r"},"decision":"created"}'],
+        "MemoryHit": ['null', '{"record":' + obj(RECORD) + '}', '{"score":1.0}'],
+        "WorkspaceHit": ['null', '{"unit":1,"score":1}', '{"score":1}'],
+        "WorkspaceWriteOutcome": ['null', '{"unit":' + obj(UNIT) + ',"decision":"gone"}',
+                                  '{"unit":' + obj(UNIT) + ',"decision":"created","evicted_paths":[1]}'],
+        "WorkspaceUnit": [obj(UNIT, '"content":"base64:!!!"'), obj(UNIT, '"content":5'),
+                          obj(UNIT, '"embedding":"a"'), obj(UNIT, '"lifecycle":"x"'), obj(UNIT, '"scope_key":""')],
+    }.items():
+        for text in texts:
+            add(model, text)
     return cases
 
 
