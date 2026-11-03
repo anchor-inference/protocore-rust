@@ -29,7 +29,6 @@ reads raw arguments before any input model has resolved an alias, so it has to
 be told them rather than guess.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -102,13 +101,13 @@ class ToolArgumentSlot(StrEnum):
     answer = "answer"
 
 
-WORKSPACE_MUTATION_ROLES = _Unbuilt("protocore.contracts.tool_roles.WORKSPACE_MUTATION_ROLES")
-BYTE_PRODUCING_ROLES = _Unbuilt("protocore.contracts.tool_roles.BYTE_PRODUCING_ROLES")
-WORKSPACE_INSPECTION_ROLES = _Unbuilt("protocore.contracts.tool_roles.WORKSPACE_INSPECTION_ROLES")
-REPEAT_SAFE_ROLES = _Unbuilt("protocore.contracts.tool_roles.REPEAT_SAFE_ROLES")
-STATE_CHANGING_ROLES = _Unbuilt("protocore.contracts.tool_roles.STATE_CHANGING_ROLES")
-_freeze_roles = _Unbuilt("protocore.contracts.tool_roles._freeze_roles")
-_freeze_aliases = _Unbuilt("protocore.contracts.tool_roles._freeze_aliases")
+from protocore._rs.contracts.tool_roles import WORKSPACE_MUTATION_ROLES as WORKSPACE_MUTATION_ROLES
+from protocore._rs.contracts.tool_roles import BYTE_PRODUCING_ROLES as BYTE_PRODUCING_ROLES
+from protocore._rs.contracts.tool_roles import WORKSPACE_INSPECTION_ROLES as WORKSPACE_INSPECTION_ROLES
+from protocore._rs.contracts.tool_roles import REPEAT_SAFE_ROLES as REPEAT_SAFE_ROLES
+from protocore._rs.contracts.tool_roles import STATE_CHANGING_ROLES as STATE_CHANGING_ROLES
+from protocore._rs.contracts.tool_roles import _freeze_roles as _freeze_roles
+from protocore._rs.contracts.tool_roles import _freeze_aliases as _freeze_aliases
 from protocore._rs.contracts.tool_roles import ToolRoleMap as ToolRoleMap
 from protocore._rs.contracts.tool_roles import EMPTY_TOOL_ROLE_MAP as EMPTY_TOOL_ROLE_MAP
 from protocore._rs.contracts.tool_roles import narrow_tool_capabilities as narrow_tool_capabilities

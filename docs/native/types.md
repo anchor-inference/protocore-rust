@@ -171,6 +171,12 @@ What the base does now, beyond the description above (which it keeps):
   that is not declared is not a private attribute here: assignment to it is
   refused as to any other name that is no field (the pin stores it in
   `__dict__`).
+- **`tool_roles` constants.** `WORKSPACE_MUTATION_ROLES`, `BYTE_PRODUCING_ROLES`,
+  `WORKSPACE_INSPECTION_ROLES`, `REPEAT_SAFE_ROLES` and `STATE_CHANGING_ROLES`
+  are `frozenset`s of the facade's `ToolRole` members, made from the crate's
+  constants on first access (the enumeration is defined by the module that
+  imports them); `_freeze_roles` and `_freeze_aliases` build the read-only
+  mappings the pin's helpers do.
 - **Python subclasses with fields** (`model/subclass.py`): a subclass's own
   fields are validated by a Pydantic model of just those fields, held in the
   instance dictionary and recorded in `model_fields_set`; dumps,
