@@ -316,8 +316,21 @@ fn inline_refs(value: &mut Value, depth: usize) -> PyResult<()> {
     Ok(())
 }
 
-/// What one model declares, in the order it declared it.
+/// What one model declares, in the order it declared it: one dictionary of
+/// `FieldInfo` per model, built on first use and handed out after, as a
+/// Pydantic class hands out its own `model_fields`.
 pub(crate) fn declared_fields(py: Python<'_>, name: &str) -> PyResult<Py<PyDict>> {
+    static BUILT: pyo3::sync::PyOnceLock<Py<PyDict>> = pyo3::sync::PyOnceLock::new();
+    let built = BUILT.get_or_init(py, || PyDict::new(py).unbind()).bind(py);
+    if let Some(known) = built.get_item(name)? {
+        return Ok(known.cast_into::<PyDict>()?.unbind());
+    }
+    let made = build_declared_fields(py, name)?;
+    built.set_item(name, made.bind(py))?;
+    Ok(made)
+}
+
+fn build_declared_fields(py: Python<'_>, name: &str) -> PyResult<Py<PyDict>> {
     let Some(spec) = model(name) else {
         return Err(pyo3::exceptions::PyKeyError::new_err(name.to_string()));
     };

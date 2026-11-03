@@ -18,6 +18,7 @@ pub mod dataclass;
 pub mod model;
 #[allow(dead_code)]
 pub mod model_catalog;
+pub mod model_fields;
 #[allow(dead_code)]
 pub mod model_meta;
 pub mod model_probe;
