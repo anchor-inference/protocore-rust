@@ -104,6 +104,10 @@ pub struct Raised {
     classes: Arc<[Box<str>]>,
     message: Arc<str>,
     origin: Option<HostValue>,
+    /// What the host's object carries, read off it where it was raised
+    /// (the binding reads a provider error's attributes on the loop's
+    /// thread), for native code that must not touch the host's object.
+    native: Option<Arc<dyn std::any::Any + Send + Sync>>,
 }
 
 impl Raised {
@@ -116,7 +120,19 @@ impl Raised {
             classes: classes.into_iter().map(Into::into).collect(),
             message: message.into(),
             origin: None,
+            native: None,
         }
+    }
+
+    /// Attach a native reading of the exception (see [`Raised::native`]).
+    pub fn with_native(mut self, native: Arc<dyn std::any::Any + Send + Sync>) -> Self {
+        self.native = Some(native);
+        self
+    }
+
+    /// The native reading attached with [`Raised::with_native`], if any.
+    pub fn native(&self) -> Option<&(dyn std::any::Any + Send + Sync)> {
+        self.native.as_deref()
     }
 
     /// The exception object the host raised, to raise again as itself.
