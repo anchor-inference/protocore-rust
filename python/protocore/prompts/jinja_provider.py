@@ -40,7 +40,6 @@ merge a body string — the override either replaces the bundled template
 wholesale or is absent.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import datetime as _dt
 from collections.abc import Mapping
 from importlib import resources
@@ -54,11 +53,11 @@ from protocore.contracts.prompts import (
     PromptTemplateNotFoundError,
     PromptTemplateRenderError,
 )
-BUNDLED_TEMPLATE_DIR = _Unbuilt("protocore.prompts.jinja_provider.BUNDLED_TEMPLATE_DIR")
-BUNDLED_TEMPLATES = _Unbuilt("protocore.prompts.jinja_provider.BUNDLED_TEMPLATES")
-_BUNDLED_INCLUDE_ALLOWLIST = _Unbuilt("protocore.prompts.jinja_provider._BUNDLED_INCLUDE_ALLOWLIST")
-_AllowlistedFileSystemLoader = _Unbuilt("protocore.prompts.jinja_provider._AllowlistedFileSystemLoader")
-JinjaPromptTemplateProvider = _Unbuilt("protocore.prompts.jinja_provider.JinjaPromptTemplateProvider")
+from protocore._rs.prompts.jinja_provider import BUNDLED_TEMPLATE_DIR as BUNDLED_TEMPLATE_DIR
+from protocore._rs.prompts.jinja_provider import BUNDLED_TEMPLATES as BUNDLED_TEMPLATES
+from protocore._rs.prompts.jinja_provider import _BUNDLED_INCLUDE_ALLOWLIST as _BUNDLED_INCLUDE_ALLOWLIST
+from protocore._rs.prompts.jinja_provider import _AllowlistedFileSystemLoader as _AllowlistedFileSystemLoader
+from protocore._rs.prompts.jinja_provider import JinjaPromptTemplateProvider as JinjaPromptTemplateProvider
 __all__ = [
     "BUNDLED_TEMPLATES",
     "BUNDLED_TEMPLATE_DIR",

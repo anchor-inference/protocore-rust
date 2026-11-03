@@ -19,15 +19,14 @@ A host that needs per-tenant templates wraps this provider in an
 override layer of its own; core ships only the bundled-defaults path.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from protocore.contracts.prompts import IPromptTemplateProvider
 from protocore.prompts.jinja_provider import (
     BUNDLED_TEMPLATE_DIR,
     BUNDLED_TEMPLATES,
     JinjaPromptTemplateProvider,
 )
-_BUNDLED = _Unbuilt("protocore.prompts._BUNDLED")
-bundled_prompt_provider = _Unbuilt("protocore.prompts.bundled_prompt_provider")
+from protocore._rs.prompts import _BUNDLED as _BUNDLED
+from protocore._rs.prompts import bundled_prompt_provider as bundled_prompt_provider
 __all__ = [
     "BUNDLED_TEMPLATES",
     "BUNDLED_TEMPLATE_DIR",
