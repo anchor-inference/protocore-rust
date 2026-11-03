@@ -98,6 +98,32 @@ reference-cache-<hash>.json`) and reused when the pin, the lock, the
 interpreter, the plugin and the files are the same. Each worktree has its own
 `target/`; `PROTOCORE_PINNED_DIR` is shared or not as `_upstream.py` says.
 
+## The native path and the engine's class
+
+- The reference run notes per node which turn functions ran
+  (`sys.monitoring` tool 5, `PY_START`, disabled at once for any other code
+  object): `QueryEngine.run`, `QueryEngine.answer_pending`, `query._query`,
+  `_query_raw`, `_drive_turn`, `resume`, `resume_interrupts`, `answer_pending`,
+  `resume_approved_tool` (and `QueryEngine.resume_from_snapshot`, which is
+  noted but does not by itself make a turn node). At the pin, on the
+  engine-surface subset: 39 of 132 nodes are turn nodes.
+- The wheel run reads `protocore._rs.runtime_info()` (a dict of monotonic
+  process counters: `drives_native`, `drives_total`, `inline_host_calls`,
+  `branch_host_tasks`, `sync_direct_calls`, `py_enter_on_workers`) before
+  and after every node, when the extension has it, and keeps what moved.
+- FAIL when a turn node passes on the wheel without `drives_native` moving,
+  or when a node moved `drives_total` more than `drives_native`. The block's
+  `native_path` line gives the counts, `runtime_info=yes|absent` and whether
+  `QueryEngine` is built; `target/upstream-gate/gate-trace.jsonl` has, per
+  node, the reference's turn functions, the wheel's counters and the outcome.
+- `runtime_info()` itself is the bridge area's (`crates/protocore-py/src/rt/`):
+  the drive, the trampoline and `py_enter` are what count. Until it is
+  there, no turn node may pass - with the engine a stand-in, none does.
+- The wheel's `QueryEngine`, once it is not a stand-in, must have
+  `protocore._rs.QueryEngineCore` in its MRO: checked by the wheel probe
+  before the run (a wheel check) and by the plugin at the end of the session
+  when a test imported the module.
+
 ## Patches the tests make: `scan_monkeypatch.py`
 
 `export/scripts/scan_monkeypatch.py --write` walks every test file of the pin

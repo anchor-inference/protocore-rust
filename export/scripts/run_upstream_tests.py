@@ -45,7 +45,16 @@ from this tree and nothing else of protocore.
    ``getattr(m, "x", None)``, ``sys.modules[...]``, a default argument, a
    class attribute, a value computed at import) and is ``stub``. The block
    says how many and how long the reruns took.
-4. **Comparison.** The wheel's node ids against the reference's, as sets:
+   The wheel's ``QueryEngine``, once built, must have
+   ``protocore._rs.QueryEngineCore`` in its MRO.
+4. **Native path.** The reference run notes, per node, which turn functions
+   ran (``sys.monitoring``; ``_gate_plugin._TURN_FUNCTIONS``); the wheel run
+   notes how ``protocore._rs.runtime_info()`` moved, when the extension has
+   it. A node that drove a turn on the reference and passes on the wheel
+   must have moved ``drives_native``; a node that moved ``drives_total``
+   more than ``drives_native`` drove a turn that was not native. Either is a
+   failure. ``target/upstream-gate/gate-trace.jsonl`` has both per node.
+5. **Comparison.** The wheel's node ids against the reference's, as sets:
    a reference node the wheel neither ran nor accounted for is ``missing``, a
    wheel node the reference does not have is ``extra``. Results are grouped by
    area (``export/gate/subsets.d``).
@@ -207,7 +216,7 @@ def _pytest_all(py: Path, env: dict[str, str], root: Path, mode: str, tests: lis
             for key in ("collected", "touched_stub", "passed_touching_stub", "parametrized_by_stand_in", "problems"):
                 merged[key] = merged[key] + data[key]
             for key in ("outcomes", "collection_errors", "source_reads", "params", "stub_reasons", "stub_names",
-                        "spawned_python", "collect_taint", "raw"):
+                        "spawned_python", "collect_taint", "raw", "turns", "trace"):
                 merged[key] = {**merged.get(key, {}), **data.get(key, {})}
         if data["collected"] or len(data["collection_errors"]) != 1 or data.get("outcomes"):
             break
@@ -236,9 +245,15 @@ for name in modules:
         importlib.import_module(name)
     except BaseException as exc:
         failures[name] = f"{type(exc).__name__}: {exc}"
+qe = sys.modules.get("protocore.runtime.query_engine")
+engine = getattr(qe, "QueryEngine", None)
+core = getattr(rs, "QueryEngineCore", None)
 print(json.dumps({"package": protocore.__file__, "extension": rs.__file__, "native": native.__file__,
                   "modules": modules, "failures": failures, "stubs": rs.unbuilt_names(),
-                  "version": protocore.__version__}))
+                  "version": protocore.__version__, "runtime_info": hasattr(rs, "runtime_info"),
+                  "engine": {"built": engine is not None and not isinstance(engine, rs._Unbuilt),
+                             "core": core is not None,
+                             "core_in_mro": core is not None and core in getattr(engine, "__mro__", ())}}))
 '''
     wanted = sorted(_source_map()[0])
     out = subprocess.run([str(py), "-P", "-c", probe, *wanted], capture_output=True, text=True, env=env, cwd=str(GATE_DIR))
@@ -272,6 +287,9 @@ print(json.dumps({"package": protocore.__file__, "extension": rs.__file__, "nati
         problems.append(f"old extension files in the package: {strays}")
     for name, error in sorted(facts["failures"].items()):
         problems.append(f"facade module {name} does not import: {error[:200]}")
+    if facts["engine"]["built"] and not facts["engine"]["core_in_mro"]:
+        problems.append("protocore.runtime.query_engine.QueryEngine is built but protocore._rs.QueryEngineCore "
+                        "is not in its MRO")
     facts["problems"] = problems
     facts["extension_sha256"] = _sha256(extension)
     return facts
@@ -440,6 +458,36 @@ def _classify(reference: dict, wheel: dict) -> tuple[dict[str, str], list[str]]:
     return result, extra
 
 
+# Turn functions of the reference that do not drive a turn by themselves.
+NOT_A_DRIVE = {"QueryEngine.resume_from_snapshot"}
+
+
+def _native_path(reference: dict, wheel: dict, result: dict[str, str]) -> dict:
+    """Did the wheel drive natively where the reference drove a turn?
+
+    ``turn_nodes``: nodes during which the reference ran a turn function
+    (``_gate_plugin._TURN_FUNCTIONS``, less ``NOT_A_DRIVE``). A turn node that
+    passes on the wheel must have moved ``drives_native`` of
+    ``protocore._rs.runtime_info()``; a node during which ``drives_total``
+    moved more than ``drives_native`` drove a turn that was not native. Both
+    are failures. Also writes ``gate-trace.jsonl``: per node, the reference's
+    turn functions and the wheel's counters.
+    """
+    turns = reference.get("turns", {})
+    trace = wheel.get("trace", {})
+    turn_nodes = sorted(n for n, fns in turns.items() if set(fns) - NOT_A_DRIVE)
+    passed = [n for n in turn_nodes if result.get(n) == "passed"]
+    without = [n for n in passed if trace.get(n, {}).get("drives_native", 0) <= 0]
+    not_native = sorted(n for n, moved in trace.items()
+                        if moved.get("drives_total", 0) > moved.get("drives_native", 0))
+    with (GATE_DIR / "gate-trace.jsonl").open("w", encoding="utf-8") as out:
+        for nodeid in sorted(set(turns) | set(trace)):
+            out.write(json.dumps({"node": nodeid, "reference_turn": turns.get(nodeid, []),
+                                  "wheel": trace.get(nodeid, {}), "outcome": result.get(nodeid)}) + "\n")
+    return {"turn_nodes": turn_nodes, "passed": passed, "without_native_drive": without,
+            "not_native": not_native}
+
+
 def _module_of(qualname: str, areas: dict[str, str]) -> str:
     parts = qualname.split(".")
     while parts:
@@ -510,7 +558,8 @@ def _blocking(nodeid: str, wheel: dict, collection_errors: dict, stubs: list[str
 
 def _unit_verdict(area: str, *, result: dict[str, str], extra: list[str], reference: dict, wheel: dict,
                   facts: dict, honest_problems: list[str], must_run: list[str], touched: set[str],
-                  exceptions: dict, areas_of_module: dict[str, str], tests: list[str]) -> int:
+                  exceptions: dict, areas_of_module: dict[str, str], tests: list[str],
+                  native_path: dict | None = None) -> int:
     """The verdict on one area's subset (``scripts/unit_gate.sh``).
 
     FAIL: the run is not honest (any of the whole gate's reasons), or a node
@@ -563,6 +612,15 @@ def _unit_verdict(area: str, *, result: dict[str, str], extra: list[str], refere
     for nodeid in must_run:
         if result.get(nodeid) not in ("passed", "stub"):
             failing.append(f"must run, {result.get(nodeid)}: {nodeid}")
+    native_path = native_path or {}
+    mine = set(nodes)
+    turn_nodes = [n for n in native_path.get("turn_nodes", []) if n in mine]
+    for nodeid in native_path.get("without_native_drive", []):
+        if nodeid in mine:
+            failing.append(f"a turn node passed without a native drive: {nodeid}")
+    for nodeid in native_path.get("not_native", []):
+        if nodeid in mine:
+            failing.append(f"drove a turn that was not native: {nodeid}")
     shape_open = [n for n in groups["source_shape"] if n not in shape_excepted]
     left: list[str] = []
     if own_stubs:
@@ -595,6 +653,7 @@ def _unit_verdict(area: str, *, result: dict[str, str], extra: list[str], refere
     if must_run:
         log(f"must_run    {sum(1 for n in must_run if result.get(n) == 'passed')}/{len(must_run)} passed")
     log(f"exceptions  native={len(native_excepted)} source_shape={len(shape_excepted)}")
+    log(f"native_path turn_nodes={len(turn_nodes)} passed={sum(1 for n in turn_nodes if result.get(n) == 'passed')}")
     for line in stub_lines[:40]:
         log(f"stub        {line}")
     if len(stub_lines) > 40:
@@ -741,7 +800,7 @@ def main() -> int:
         wheel = {"collected": [], "outcomes": {}, "collection_errors": {}, "touched_stub": [],
                  "passed_touching_stub": [], "source_reads": {}, "parametrized_by_stand_in": [], "params": {},
                  "stub_reasons": {}, "stub_names": {}, "spawned_python": {}, "collect_taint": {},
-                 "problems": []}
+                 "problems": [], "turns": {}, "trace": {}}
     wheel_seconds = round(time.monotonic() - t0, 1)
 
     # 3b. identity rerun -----------------------------------------------------
@@ -757,6 +816,7 @@ def main() -> int:
 
     # 4. comparison ----------------------------------------------------------
     result, extra = _classify(reference, wheel)
+    native_path = _native_path(reference, wheel, result)
     counts = _counts(result)
     collection_errors = wheel["collection_errors"]
     not_unbuilt = {k: v for k, v in collection_errors.items() if not v["unbuilt"]}
@@ -803,6 +863,10 @@ def main() -> int:
         log(f"identity: {line}")
     if dirty:
         honest_problems.append(f"the wheel was built from a tree with {len(dirty)} uncommitted paths")
+    if native_path["without_native_drive"]:
+        honest_problems.append(f"{len(native_path['without_native_drive'])} turn nodes passed without a native drive")
+    if native_path["not_native"]:
+        honest_problems.append(f"{len(native_path['not_native'])} nodes drove a turn that was not native")
     passing = (not honest_problems and not regressions and must_run_passed == len(must_run)
                and not facts["stubs"] and not skipped_not_ref and counts["failed"] == counts["error"] == 0)
 
@@ -820,7 +884,7 @@ def main() -> int:
               "spawned_python": wheel.get("spawned_python", {}),
               "collect_taint": wheel.get("collect_taint", {}), "fixture_taint": wheel.get("fixture_taint", []),
               "collection_errors": collection_errors, "stubs": facts["stubs"],
-              "identity": identity}
+              "identity": identity, "native_path": native_path}
     (GATE_DIR / "comparison.json").write_text(json.dumps(report, indent=0), encoding="utf-8")
 
     def row(name: str, c: Counter) -> str:
@@ -851,6 +915,14 @@ def main() -> int:
     log(f"differential reference passed={ref_counts['passed']} of which wheel passed="
         f"{ref_counts['passed'] - len(regressions)}; skipped on the wheel only={len(skipped_not_ref)}")
     log(f"must_run    {must_run_passed}/{len(must_run)} passed ({MUST_RUN_FILE})")
+    log(f"native_path turn_nodes={len(native_path['turn_nodes'])} (the reference ran a turn) "
+        f"passed_on_wheel={len(native_path['passed'])} without_native_drive={len(native_path['without_native_drive'])} "
+        f"not_native_drives={len(native_path['not_native'])} "
+        f"runtime_info={'yes' if facts.get('runtime_info') else 'absent'} "
+        f"engine={'built' if facts['engine']['built'] else 'stand-in'}"
+        f"{' core_in_mro=' + str(facts['engine']['core_in_mro']) if facts['engine']['built'] else ''}"
+        + (": " + " ".join(native_path["without_native_drive"] + native_path["not_native"])[:300]
+           if native_path["without_native_drive"] or native_path["not_native"] else ""))
     shape_by_area = {a: c["source_shape"] for a, c in sorted(per_area.items()) if c["source_shape"]}
     log(f"source_shape {counts['source_shape']} passes read the pin's or the facade's sources, not the wheel's code"
         + (": " + " ".join(f"{a}={n}" for a, n in shape_by_area.items()) if shape_by_area else ""))
@@ -885,7 +957,8 @@ def main() -> int:
     if args.area and at_pin:
         return _unit_verdict(args.area, result=result, extra=extra, reference=reference, wheel=wheel, facts=facts,
                              honest_problems=honest_problems, must_run=must_run, touched=touched,
-                             exceptions=subsets.exceptions, areas_of_module=areas_of_module, tests=tests)
+                             exceptions=subsets.exceptions, areas_of_module=areas_of_module, tests=tests,
+                             native_path=native_path)
     verdict = "PASS" if passing else ("RED (honest: " + "the wheel does not pass the reference yet" + ")"
                                       if not honest_problems else "FAIL (" + "; ".join(honest_problems) + ")")
     if not at_pin:

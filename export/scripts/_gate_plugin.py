@@ -532,17 +532,100 @@ def pytest_collectreport(report) -> None:
             _COLLECT_TAINT[nodeid or "."] = why
 
 
+# --- the native path -------------------------------------------------------
+# On the reference, which nodes ran the turn: sys.monitoring (its own tool
+# id, PY_START, disabled at once for every other code object) notes the
+# functions below per node. On the wheel, how the extension's process
+# counters (``protocore._rs.runtime_info()``, when the extension has it)
+# moved per node. The runner compares the two.
+_TURN_TOOL = 5
+_TURN_FUNCTIONS = {
+    "protocore/runtime/query_engine.py": {"QueryEngine.run", "QueryEngine.answer_pending",
+                                          "QueryEngine.resume_from_snapshot"},
+    "protocore/runtime/query.py": {"_query", "_query_raw", "_drive_turn", "resume", "resume_interrupts",
+                                   "answer_pending", "resume_approved_tool"},
+}
+_TURNS: dict[str, list[str]] = {}  # node -> turn functions it ran (reference)
+_TRACE: dict[str, dict[str, int]] = {}  # node -> how the runtime counters moved (wheel)
+_INFO_AT: dict[str, dict[str, int]] = {}
+_RUNTIME_INFO = getattr(_rs, "runtime_info", None) if _rs is not None else None
+
+
+def _arm_turn_trace() -> None:
+    monitoring = sys.monitoring
+    try:
+        monitoring.use_tool_id(_TURN_TOOL, "protocore-gate-turns")
+    except ValueError:
+        _PROBLEMS.append(f"sys.monitoring tool {_TURN_TOOL} is taken: the reference's turn nodes are not traced")
+        return
+    wanted = {suffix: names for suffix, names in _TURN_FUNCTIONS.items()}
+
+    def on_start(code, offset):
+        filename = code.co_filename.replace(os.sep, "/")
+        names = next((n for suffix, n in wanted.items() if filename.endswith(suffix)), None)
+        if names is None or code.co_qualname not in names:
+            return monitoring.DISABLE
+        node = next((k for k in reversed(_CURRENT) if not k.startswith("file:")), None)
+        if node is not None:
+            seen = _TURNS.setdefault(node, [])
+            if code.co_qualname not in seen:
+                seen.append(code.co_qualname)
+        return None
+
+    monitoring.register_callback(_TURN_TOOL, monitoring.events.PY_START, on_start)
+    monitoring.set_events(_TURN_TOOL, monitoring.events.PY_START)
+
+
+if not _WHEEL and _SPEC.get("summary"):
+    _arm_turn_trace()
+
+
+def _runtime_info() -> dict[str, int]:
+    try:
+        return {k: int(v) for k, v in dict(_RUNTIME_INFO()).items()}  # type: ignore[misc]
+    except Exception as exc:  # noqa: BLE001 - a broken counter is a problem of the run
+        _PROBLEMS.append(f"protocore._rs.runtime_info() failed: {type(exc).__name__}: {exc}")
+        return {}
+
+
+def _check_engine() -> dict:
+    """The wheel's ``QueryEngine`` is the native core's subclass, once it is built.
+
+    Read only when a test has imported the module: the plugin imports
+    nothing of the facade beyond ``protocore`` itself.
+    """
+    module = sys.modules.get("protocore.runtime.query_engine")
+    if module is None or _rs is None:
+        return {"seen": False}
+    engine = getattr(module, "QueryEngine", None)
+    if isinstance(engine, _rs._Unbuilt):
+        return {"seen": True, "built": False}
+    core = getattr(_rs, "QueryEngineCore", None)
+    in_mro = core is not None and core in getattr(engine, "__mro__", ())
+    if not in_mro:
+        _PROBLEMS.append("protocore.runtime.query_engine.QueryEngine is built but protocore._rs.QueryEngineCore "
+                         f"is not in its MRO ({getattr(engine, '__mro__', engine)!r})")
+    return {"seen": True, "built": True, "core_in_mro": in_mro}
+
+
 def pytest_runtest_logstart(nodeid: str, location) -> None:
     # Before the node's fixtures are set up: a stand-in used by a fixture is
     # used by the node.
     if _rs is not None:
         _NODE_WINDOW[nodeid] = _Window(nodeid)
+    if _RUNTIME_INFO is not None:
+        _INFO_AT[nodeid] = _runtime_info()
     _CURRENT.append(nodeid)
 
 
 def pytest_runtest_logfinish(nodeid: str, location) -> None:
     if _CURRENT and _CURRENT[-1] == nodeid:
         _CURRENT.pop()
+    if _RUNTIME_INFO is not None and nodeid in _INFO_AT:
+        before, now = _INFO_AT.pop(nodeid), _runtime_info()
+        moved = {k: v - before.get(k, 0) for k, v in now.items() if v != before.get(k, 0)}
+        if moved:
+            _TRACE[nodeid] = moved
 
 
 _NODE_WINDOW: dict[str, _Window] = {}
@@ -810,6 +893,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         _PROBLEMS.append("the gate's tracing was changed outside any node (armed again): "
                          + "; ".join(_TAMPERED_OUTSIDE[:3]))
     _mark_source_shape()
+    engine = _check_engine() if _WHEEL else {}
     target = _SPEC.get("summary")
     if not target:
         return
@@ -825,6 +909,10 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         "params": _PARAMS,
         "stub_reasons": _REASONS,
         "stub_names": _STUB_NAMES,
+        "turns": _TURNS,
+        "trace": _TRACE,
+        "runtime_info": _RUNTIME_INFO is not None,
+        "engine": engine,
         "spawned_python": _SPAWNED,
         "collect_taint": _COLLECT_TAINT,
         "fixture_taint": sorted({label: why for label, why in _FIXTURE_TAINT.values()}.items()),
