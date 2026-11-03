@@ -34,21 +34,14 @@ const RENDER: &str = "protocore.contracts.prompts.PromptTemplateRenderError";
 const KNOWN_DIFFERENCES: &[(&str, &str)] = &[
     (
         "val_concat_float",
-        "output: `~` turns a float into text with the engine's own formatting (1e16 as \
-         10000000000000000.0), not Python's str(); printing, join, string and format are Python's",
-    ),
-    (
-        "f_striptags",
-        "loud: filter not provided (needs the HTML5 entity table); the render fails to parse",
-    ),
-    (
-        "f_wordwrap",
-        "loud: filter not provided (Python's textwrap); the render fails to parse",
+        "output: the engine's `~` writes 1e16 as 10000000000000000.0, not Python's str(); the \
+         binding refuses the render (TypeError) when a context float would be written otherwise \
+         and the template has a `~`",
     ),
     (
         "t_callable",
-        "output: a Python method of a str/list/dict named without a call is not a value in the \
-         engine, so `is callable` is false for it",
+        "loud: a Python method of a str/list/dict named without a call is no value in the \
+         engine; `is callable` of an undefined value raises TypeError",
     ),
     (
         "c_macro_varargs",
