@@ -742,8 +742,16 @@ impl ContextManager {
             reactive: false,
             ..request.clone()
         };
-        self.run_pass(cx, history, state, model, &request, false, "compaction")
-            .await
+        self.pass_with(
+            self.tiers.as_ref(),
+            cx,
+            history,
+            state,
+            model,
+            &request,
+            false,
+        )
+        .await
     }
 
     /// An emergency pass, units the census wrote off retried
@@ -756,12 +764,43 @@ impl ContextManager {
         model: Option<&CompactionModel>,
         request: &PassRequest,
     ) -> Result<CompactionAttempt, PassError> {
-        let label = if request.reactive {
-            "reactive force_compaction"
-        } else {
-            "force_compaction"
+        self.pass_with(
+            self.tiers.as_ref(),
+            cx,
+            history,
+            state,
+            model,
+            request,
+            true,
+        )
+        .await
+    }
+
+    /// One pass run with `tiers` in place of the manager's own: a routine
+    /// one ([`run_compaction`](Self::run_compaction)) or, `forced`, an
+    /// emergency one ([`force_compaction`](Self::force_compaction)). A
+    /// binding wraps the crate's tiers this way to see what each returned.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn pass_with(
+        &self,
+        tiers: &dyn PassTiers,
+        cx: &CallCx,
+        history: &mut CompactionHistory,
+        state: &mut CompactionState,
+        model: Option<&CompactionModel>,
+        request: &PassRequest,
+        forced: bool,
+    ) -> Result<CompactionAttempt, PassError> {
+        let label = match (forced, request.reactive) {
+            (false, _) => "compaction",
+            (true, true) => "reactive force_compaction",
+            (true, false) => "force_compaction",
         };
-        self.run_pass(cx, history, state, model, request, true, label)
+        let request = PassRequest {
+            reactive: forced && request.reactive,
+            ..request.clone()
+        };
+        self.run_pass(tiers, cx, history, state, model, &request, forced, label)
             .await
     }
 
@@ -826,6 +865,7 @@ impl ContextManager {
     #[allow(clippy::too_many_arguments)]
     async fn run_pass(
         &self,
+        tiers: &dyn PassTiers,
         cx: &CallCx,
         history: &mut CompactionHistory,
         state: &mut CompactionState,
@@ -918,8 +958,7 @@ impl ContextManager {
             mask_by_age: true,
             free_target_tokens: Some(0i64.max(need(history, &ledger))),
         };
-        match self
-            .tiers
+        match tiers
             .tier1(
                 &args,
                 history,
@@ -957,8 +996,7 @@ impl ContextManager {
                     compact_seeded_history,
                     retry_failed_units: forced,
                 };
-                match self
-                    .tiers
+                match tiers
                     .tier2(&args, history, model, state, &options, Some(&mut ledger))
                     .await
                 {
@@ -980,6 +1018,7 @@ impl ContextManager {
         if model_tiers && need(history, &ledger) > 0 {
             attempt.tier3 = self
                 .fold(
+                    tiers,
                     &args,
                     history,
                     state,
@@ -1002,8 +1041,7 @@ impl ContextManager {
                 protect_tail_from_index: protect,
                 compact_seeded_history,
             };
-            match self
-                .tiers
+            match tiers
                 .floor(&args, history, free, &options, Some(&mut ledger))
                 .await
             {
@@ -1046,6 +1084,7 @@ impl ContextManager {
     #[allow(clippy::too_many_arguments)]
     async fn fold(
         &self,
+        tiers: &dyn PassTiers,
         args: &TierArgs<'_>,
         history: &mut CompactionHistory,
         state: &mut CompactionState,
@@ -1066,8 +1105,7 @@ impl ContextManager {
             protect_tail_from_index: protect,
             compact_seeded_history,
         };
-        match self
-            .tiers
+        match tiers
             .fold(args, history, model, state, &options, Some(ledger))
             .await
         {

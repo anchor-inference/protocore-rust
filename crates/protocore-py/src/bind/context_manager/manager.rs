@@ -27,8 +27,14 @@ use protocore::ports::stores::BlobStore;
 use protocore::runtime::context::compaction::{
     CompactionAttempt, CompactionState, FloorResult, Tier1Result, Tier2Result, Tier3Result,
 };
+use protocore::runtime::context::compaction::{
+    CompactionError, CompactionHistory, CompactionModel, FloorOptions, FoldOptions, Tier1Options,
+    Tier2Options,
+};
+use protocore::runtime::context::ledger::Ledger;
 use protocore::runtime::context::manager::{
-    self as cm, ContextManager, PassError, PassRequest, RestoreRow, TierFailure,
+    self as cm, ContextManager, NativeTiers, PassError, PassRequest, PassTiers, RestoreRow,
+    TierArgs, TierFailure,
 };
 
 use super::common::{HostHistory, HostModel, cx_of, message_of, messages_of, ports_with};
@@ -508,10 +514,15 @@ pub(crate) fn state_of(obj: &Bound<'_, PyAny>) -> PyResult<CompactionState> {
 
 /// Write what a pass changed back into the host's state object: the counters
 /// assigned, the containers changed in place.
+///
+/// Tier 2 hands the state new `summarised_turn_ids` and `failed_anchor_keys`
+/// objects, as the pin's tier assigns them; without it the fold's ids are
+/// added to the set the state holds.
 fn write_state(
     obj: &Bound<'_, PyAny>,
     before: &CompactionState,
     after: &CompactionState,
+    tier2_ran: bool,
 ) -> PyResult<()> {
     let py = obj.py();
     if after.retry_count != before.retry_count {
@@ -524,6 +535,14 @@ fn write_state(
         let added = &after.blob_refs_created[before.blob_refs_created.len()..];
         obj.getattr("blob_refs_created")?
             .call_method1("extend", (PyList::new(py, added)?,))?;
+    }
+    if tier2_ran {
+        obj.setattr(
+            "summarised_turn_ids",
+            pyo3::types::PySet::new(py, &after.summarised_turn_ids)?,
+        )?;
+        obj.setattr("failed_anchor_keys", counts(py, &after.failed_anchor_keys)?)?;
+        return Ok(());
     }
     if after.summarised_turn_ids != before.summarised_turn_ids {
         let held = obj.getattr("summarised_turn_ids")?;
@@ -708,6 +727,7 @@ struct PassDone {
     state_obj: Py<PyAny>,
     before: CompactionState,
     after: CompactionState,
+    tier2_ran: bool,
     outcome: Result<CompactionAttempt, (String, Option<TierFailure>)>,
 }
 
@@ -719,7 +739,12 @@ impl IntoPy for PassDone {
                 .bind(py)
                 .set_item(PySlice::full(py), PyList::new(py, items)?)?;
         }
-        write_state(self.state_obj.bind(py), &self.before, &self.after)?;
+        write_state(
+            self.state_obj.bind(py),
+            &self.before,
+            &self.after,
+            self.tier2_ran,
+        )?;
         match self.outcome {
             Ok(attempt) => attempt_py(py, &attempt),
             Err((message, cause)) => Err(exhausted(py, &message, cause.as_ref())),
@@ -783,13 +808,19 @@ impl TurnBody for PassCall {
             let model = read.model.as_ref().map(|m| m.for_drive(&drive));
             let mut view = read.history.messages.clone();
             let mut state = read.state.clone();
-            let result = if args.forced {
-                core.force_compaction(&cx, &mut view, &mut state, model.as_ref(), &args.request)
-                    .await
-            } else {
-                core.run_compaction(&cx, &mut view, &mut state, model.as_ref(), &args.request)
-                    .await
-            };
+            let tiers = Recording::default();
+            let result = core
+                .pass_with(
+                    &tiers,
+                    &cx,
+                    &mut view,
+                    &mut state,
+                    model.as_ref(),
+                    &args.request,
+                    args.forced,
+                )
+                .await;
+            let tier2_ran = tiers.tier2_ran.load(std::sync::atomic::Ordering::SeqCst);
             let outcome = match result {
                 Ok(attempt) => Ok(attempt),
                 Err(PassError::Exhausted { message, cause }) => Err((message, cause)),
@@ -802,9 +833,73 @@ impl TurnBody for PassCall {
                 state_obj: args.state,
                 before: read.state,
                 after: state,
+                tier2_ran,
                 outcome,
             }) as Box<dyn IntoPy>))
         })
+    }
+}
+
+/// The crate's tiers, noting whether tier 2 returned.
+#[derive(Default)]
+struct Recording {
+    tier2_ran: std::sync::atomic::AtomicBool,
+}
+
+impl PassTiers for Recording {
+    fn tier1<'a>(
+        &'a self,
+        args: &'a TierArgs<'a>,
+        history: &'a mut CompactionHistory,
+        threshold: i64,
+        options: &'a Tier1Options,
+        ledger: Option<&'a mut Ledger>,
+    ) -> BoxFuture<'a, Result<Tier1Result, CompactionError>> {
+        NativeTiers.tier1(args, history, threshold, options, ledger)
+    }
+
+    fn tier2<'a>(
+        &'a self,
+        args: &'a TierArgs<'a>,
+        history: &'a mut CompactionHistory,
+        model: &'a CompactionModel,
+        state: &'a mut CompactionState,
+        options: &'a Tier2Options,
+        ledger: Option<&'a mut Ledger>,
+    ) -> BoxFuture<'a, Result<Tier2Result, CompactionError>> {
+        Box::pin(async move {
+            let result = NativeTiers
+                .tier2(args, history, model, state, options, ledger)
+                .await;
+            if result.is_ok() {
+                self.tier2_ran
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            result
+        })
+    }
+
+    fn fold<'a>(
+        &'a self,
+        args: &'a TierArgs<'a>,
+        history: &'a mut CompactionHistory,
+        model: &'a CompactionModel,
+        state: &'a mut CompactionState,
+        options: &'a FoldOptions,
+        ledger: Option<&'a mut Ledger>,
+    ) -> BoxFuture<'a, Result<Tier3Result, CompactionError>> {
+        NativeTiers.fold(args, history, model, state, options, ledger)
+    }
+
+    fn floor<'a>(
+        &'a self,
+        args: &'a TierArgs<'a>,
+        history: &'a mut CompactionHistory,
+        free_target_tokens: i64,
+        options: &'a FloorOptions,
+        ledger: Option<&'a mut Ledger>,
+    ) -> BoxFuture<'a, Result<FloorResult, CompactionError>> {
+        NativeTiers.floor(args, history, free_target_tokens, options, ledger)
     }
 }
 
