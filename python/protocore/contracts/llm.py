@@ -81,10 +81,10 @@ class ProviderFailureReason(StrEnum):
 
 
 _R = ProviderFailureReason
-PROVIDER_ADVANCE_REASONS = _Unbuilt("protocore.contracts.llm.PROVIDER_ADVANCE_REASONS")
-PERMANENT_FAILURE_REASONS = _Unbuilt("protocore.contracts.llm.PERMANENT_FAILURE_REASONS")
-SURFACE_INDEPENDENT_FAILURE_REASONS = _Unbuilt("protocore.contracts.llm.SURFACE_INDEPENDENT_FAILURE_REASONS")
-ProviderFailure = _Unbuilt("protocore.contracts.llm.ProviderFailure")
+from protocore._rs.contracts.llm import PROVIDER_ADVANCE_REASONS as PROVIDER_ADVANCE_REASONS
+from protocore._rs.contracts.llm import PERMANENT_FAILURE_REASONS as PERMANENT_FAILURE_REASONS
+from protocore._rs.contracts.llm import SURFACE_INDEPENDENT_FAILURE_REASONS as SURFACE_INDEPENDENT_FAILURE_REASONS
+from protocore._rs.contracts.llm import ProviderFailure as ProviderFailure
 
 
 class LLMError(Exception):
@@ -253,10 +253,10 @@ class MaxOutputTokensExhausted(LLMError):
     """
 
 
-LLMObservabilityContext = _Unbuilt("protocore.contracts.llm.LLMObservabilityContext")
+from protocore._rs.contracts.llm import LLMObservabilityContext as LLMObservabilityContext
 LLMRequest = _Unbuilt("protocore.contracts.llm.LLMRequest")
-LLMResponseUsage = _Unbuilt("protocore.contracts.llm.LLMResponseUsage")
-LLMStreamEvent = _Unbuilt("protocore.contracts.llm.LLMStreamEvent")
+from protocore._rs.contracts.llm import LLMResponseUsage as LLMResponseUsage
+from protocore._rs.contracts.llm import LLMStreamEvent as LLMStreamEvent
 
 
 class ProviderDeltaKind(StrEnum):
@@ -277,7 +277,7 @@ class ProviderDeltaKind(StrEnum):
     usage = "usage"
 
 
-ProviderDelta = _Unbuilt("protocore.contracts.llm.ProviderDelta")
+from protocore._rs.contracts.llm import ProviderDelta as ProviderDelta
 LLMResponse = _Unbuilt("protocore.contracts.llm.LLMResponse")
 CacheBreakpoint = _Unbuilt("protocore.contracts.llm.CacheBreakpoint")
 

@@ -412,6 +412,22 @@ SYNTHETIC = [
     ("f_wordwrap", "{{ 'aaa bbb ccc ddd'|wordwrap(7) }}"),
     ("f_filesizeformat", "{{ 1000000|filesizeformat }}"),
     ("f_xmlattr", "<a{{ {'href': 'x'}|xmlattr }}>"),
+    ("f_striptags_entities", "{{ '<!-- c <b> -->x<i>y</i>  &amp; &lt;b&gt; &copy &notit; &#65;&#x42;&#128;&#0;&#xD800; &NotEqualTilde; &zz;'|striptags }}"),
+    ("f_wordwrap_more", "{{ text|wordwrap(5) }}|{{ 'a-very-long-hyphenated-word and em--dash x'|wordwrap(8) }}|{{ 'abcdefghij'|wordwrap(3, false) }}|{{ 'one two three'|wordwrap(4, wrapstring='/') }}|{{ 'x-y-z abc'|wordwrap(3, break_on_hyphens=false) }}"),
+    ("f_attr_missing_map", "{{ people|map(attribute='zzz')|join(',') }}"),
+    ("f_attr_missing_map_default", "{{ people|map(attribute='zzz', default='D')|join(',') }}|{{ people|map(attribute='name')|join(',') }}|{{ [[1, 2], [3, 4]]|map(attribute=1)|join(',') }}"),
+    ("f_attr_missing_sort", "{{ words|sort(attribute='zzz')|join(',') }}"),
+    ("f_attr_missing_sort_one", "{{ ['b']|sort(attribute='zzz')|join(',') }}"),
+    ("f_attr_missing_sum", "{{ nums|sum(attribute='zzz') }}"),
+    ("f_attr_missing_unique", "{{ words|unique(attribute='zzz')|list }}"),
+    ("f_attr_missing_min", "{{ words|min(attribute='zzz') }}"),
+    ("f_attr_missing_groupby", "{% for g in words|groupby('zzz') %}{{ g.grouper }}{% endfor %}"),
+    ("f_attr_missing_groupby_default", "{% for g in words|groupby('zzz', default='Q') %}{{ g.grouper }}{{ g.list|length }}{% endfor %}"),
+    ("f_attr_missing_selectattr", "{{ people|selectattr('zzz', 'defined')|list|length }}|{{ people|rejectattr('zzz', 'undefined')|list|length }}"),
+    ("f_attr_missing_selectattr_truth", "{{ people|selectattr('zzz')|list|length }}"),
+    ("f_attr_missing_join", "{{ people|join(',', attribute='zzz') }}"),
+    ("f_attr_missing_dotted", "{{ people|map(attribute='name.zzz')|join(',') }}"),
+    ("f_attr_dotted", "{{ [{'a': {'b': 2}}, {'a': {'b': 1}}]|sort(attribute='a.b')|map(attribute='a.b')|join(',') }}|{{ people|max(attribute='age')|attr('name') }}|{{ people|sum(attribute='age') }}"),
     # Tests.
     ("t_basic", "{{ missing is defined }}|{{ s is defined }}|{{ missing is undefined }}|{{ none is none }}|{{ i is number }}|{{ s is string }}|{{ d is mapping }}|{{ lst is sequence }}|{{ s is iterable }}|{{ i is odd }}|{{ i is even }}|{{ i is divisibleby 6 }}"),
     ("t_compare", "{{ i is eq 42 }}|{{ i is gt 1 }}|{{ i is lt 1 }}|{{ 'a' is in s }}|{{ s is lower }}|{{ 'AB' is upper }}|{{ t is boolean }}|{{ fl is float }}|{{ i is integer }}|{{ t is true }}|{{ f is false }}|{{ none is sameas none }}"),
@@ -503,6 +519,12 @@ INCLUDES = [
     ("i_dotdot", {"main.j2": "{% include '../macros.j2' %}"}),
     ("i_missing_entry", {}),
     ("i_html_name", {"main.html": "<{{ '<&>' }}>"}),
+    ("i_import_without_context", {"macros.j2": "{% macro hello() %}[{{ s|default('N') }}]{% endmacro %}{% set top = i|default(0) %}",
+                                  "main.j2": "{% from 'macros.j2' import hello %}{{ hello() }}|{% import 'macros.j2' as m %}{{ m.top }}"
+                                             "|{% from 'macros.j2' import hello as h2 with context %}{{ h2() }}"
+                                             "|{% import 'macros.j2' as m2 with context %}{{ m2.top }}"}),
+    ("i_import_without_context_undefined", {"macros.j2": "{% macro hello() %}[{{ s }}]{% endmacro %}",
+                                            "main.j2": "{% from 'macros.j2' import hello %}{{ hello() }}"}),
 ]
 
 

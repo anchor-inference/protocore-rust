@@ -8,3 +8,9 @@ area = "prompts"
 [[check]]
 name = "golden_prompts"
 run = ["python3", "export/gate/golden_cases/prompts.py", "--check"]
+
+# The tables of `striptags` are Python's `html.unescape` tables, written by
+# their generator (stdlib only).
+[[check]]
+name = "html_entities"
+run = ["python3", "crates/protocore/src/prompts/gen_html_entities.py", "--check"]

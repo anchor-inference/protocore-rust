@@ -20,7 +20,7 @@ use std::ffi::CString;
 use std::sync::OnceLock;
 
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyFrozenSet, PyList, PyModule, PySet, PyTuple, PyType};
+use pyo3::types::{PyDict, PyFrozenSet, PyList, PyModule, PySet, PyString, PyTuple, PyType};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -710,7 +710,59 @@ pub(crate) fn as_declared(py: Python<'_>, dumped: Py<PyAny>, model: &str) -> PyR
             mapping.set_item(name, read)?;
         }
     }
+    for (owner, field) in FROZEN_SEQUENCES {
+        if *owner == model
+            && let Some(value) = mapping.get_item(field)?
+            && let Ok(items) = value.cast::<PyList>()
+        {
+            mapping.set_item(field, items.to_tuple())?;
+        }
+    }
+    for (owner, field, enumeration) in COMPUTED_MEMBERS {
+        if *owner == model
+            && let Some(value) = mapping.get_item(field)?
+            && value.is_instance_of::<PyString>()
+        {
+            let module = model_spec_module(model).unwrap_or_default();
+            mapping.set_item(
+                field,
+                self::enumeration(py, enumeration, module)?.call1((value,))?,
+            )?;
+        }
+    }
     Ok(dumped)
+}
+
+/// The fields a validator of the reference turns into a tuple whatever
+/// sequence it is given (`Message.content_blocks`).
+pub(crate) const FROZEN_SEQUENCES: &[(&str, &str)] = &[("Message", "content_blocks")];
+
+/// Computed fields whose value is a member of an enumeration: a python-mode
+/// dump holds the member.
+const COMPUTED_MEMBERS: &[(&str, &str, &str)] = &[("Message", "origin", "MessageOrigin")];
+
+fn model_spec_module(model: &str) -> Option<&'static str> {
+    MODELS
+        .iter()
+        .find(|spec| spec.name == model)
+        .map(|spec| spec.module)
+}
+
+thread_local! {
+    static READING_FIELDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Run `read` as a read of an instance's fields: a nested model the extension
+/// builds reads back as an instance of it (a dump keeps the dictionary).
+pub(crate) fn reading_fields<T>(read: impl FnOnce() -> PyResult<T>) -> PyResult<T> {
+    READING_FIELDS.with(|depth| depth.set(depth.get() + 1));
+    let out = read();
+    READING_FIELDS.with(|depth| depth.set(depth.get() - 1));
+    out
+}
+
+fn in_field_read() -> bool {
+    READING_FIELDS.with(|depth| depth.get() > 0)
 }
 
 /// One field of a dump read back as the type that field declares.
@@ -812,6 +864,16 @@ fn as_annotated(
             _ => Ok(None),
         };
     }
+    if text == "bytes" {
+        if !value.is_instance_of::<PyString>() {
+            return Ok(None);
+        }
+        return Ok(Some(
+            py.import("base64")?
+                .call_method1("b64decode", (value,))?
+                .unbind(),
+        ));
+    }
     if text == "datetime" {
         let Ok(iso) = value.extract::<String>() else {
             return Ok(None);
@@ -820,11 +882,48 @@ fn as_annotated(
             .map_err(pyo3::exceptions::PyValueError::new_err)?;
         return Ok(Some(crate::types::pydantic::datetime_to_py(py, moment)?));
     }
-    if MODELS.iter().any(|spec| spec.name == text) {
+    if let Some(spec) = MODELS.iter().find(|spec| spec.name == text) {
         if value.cast::<PyDict>().is_err() {
             return Ok(None);
         }
+        // A model the extension builds reads back as an instance of it, as
+        // the reference's field holds one; any other as its declared dump.
+        if in_field_read()
+            && let Some(class) = native_model_class(py, spec.module, text)?
+        {
+            return Ok(Some(
+                class.call_method1("model_validate", (value,))?.unbind(),
+            ));
+        }
         return Ok(Some(as_declared(py, value.clone().unbind(), text)?));
+    }
+    // A union alias of models (`ContentBlock`): the first of its members
+    // the extension builds that accepts the value.
+    if in_field_read()
+        && value.cast::<PyDict>().is_ok()
+        && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && let Ok(alias) = crate::bind::leaves::facade_attr(py, module, text)
+        && let Ok(members) = alias.getattr("__args__")
+        && !alias.is_instance_of::<PyType>()
+    {
+        for member in members.try_iter()? {
+            let member = member?;
+            let Ok(class) = member.cast::<PyType>() else {
+                continue;
+            };
+            let Ok(name) = class.name().and_then(|n| n.extract::<String>()) else {
+                continue;
+            };
+            let Ok(owner) = class.module().and_then(|m| m.extract::<String>()) else {
+                continue;
+            };
+            if native_model_class(py, &owner, &name)?.is_none() {
+                continue;
+            }
+            if let Ok(read) = class.call_method1("model_validate", (value,)) {
+                return Ok(Some(read.unbind()));
+            }
+        }
     }
     if ENUMS.iter().any(|spec| spec.name == text) {
         let Ok(member) = value.extract::<String>() else {
@@ -835,6 +934,22 @@ fn as_annotated(
         ));
     }
     Ok(None)
+}
+
+/// The facade's class `module.name` when the extension builds it (a stand-in
+/// is not a class).
+fn native_model_class<'py>(
+    py: Python<'py>,
+    module: &str,
+    name: &str,
+) -> PyResult<Option<Bound<'py, PyType>>> {
+    let Ok(found) = crate::bind::leaves::facade_attr(py, module, name) else {
+        return Ok(None);
+    };
+    match found.cast_into::<PyType>() {
+        Ok(class) if class.hasattr("model_validate")? => Ok(Some(class)),
+        _ => Ok(None),
+    }
 }
 
 /// The container a sequence annotation names.

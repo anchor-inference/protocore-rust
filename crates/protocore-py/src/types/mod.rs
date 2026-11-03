@@ -11,6 +11,7 @@
 
 use pyo3::prelude::*;
 
+pub mod contracts;
 pub mod dataclass;
 // The model base: the models of the areas use it as they land, and until
 // then most of it has no caller in this crate.
@@ -29,6 +30,7 @@ pub mod tool_roles;
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     tool_roles::register(m)?;
+    contracts::register(m)?;
     model_probe::register(m)?;
     Ok(())
 }

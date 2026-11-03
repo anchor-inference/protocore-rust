@@ -47,7 +47,6 @@ the approval makes that a decision rather than a denial followed by a retry
 the model has to be talked into.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -83,7 +82,7 @@ class InterruptDecision(StrEnum):
     abandon = "abandon"
 
 
-LEGAL_DECISIONS = _Unbuilt("protocore.contracts.interrupt.LEGAL_DECISIONS")
+from protocore._rs.contracts.interrupt import LEGAL_DECISIONS as LEGAL_DECISIONS
 
 
 class InterruptResolutionError(ValueError):
@@ -95,17 +94,17 @@ class InterruptResolutionError(ValueError):
     """
 
 
-new_interrupt_id = _Unbuilt("protocore.contracts.interrupt.new_interrupt_id")
-PendingInterrupt = _Unbuilt("protocore.contracts.interrupt.PendingInterrupt")
-InterruptResolution = _Unbuilt("protocore.contracts.interrupt.InterruptResolution")
-serialise_interrupts = _Unbuilt("protocore.contracts.interrupt.serialise_interrupts")
-deserialise_interrupts = _Unbuilt("protocore.contracts.interrupt.deserialise_interrupts")
-park_interrupt = _Unbuilt("protocore.contracts.interrupt.park_interrupt")
-release_interrupt = _Unbuilt("protocore.contracts.interrupt.release_interrupt")
-find_interrupt = _Unbuilt("protocore.contracts.interrupt.find_interrupt")
-find_interrupt_for_call = _Unbuilt("protocore.contracts.interrupt.find_interrupt_for_call")
-interrupts_of_kind = _Unbuilt("protocore.contracts.interrupt.interrupts_of_kind")
-plan_resolution = _Unbuilt("protocore.contracts.interrupt.plan_resolution")
+from protocore._rs.contracts.interrupt import new_interrupt_id as new_interrupt_id
+from protocore._rs.contracts.interrupt import PendingInterrupt as PendingInterrupt
+from protocore._rs.contracts.interrupt import InterruptResolution as InterruptResolution
+from protocore._rs.contracts.interrupt import serialise_interrupts as serialise_interrupts
+from protocore._rs.contracts.interrupt import deserialise_interrupts as deserialise_interrupts
+from protocore._rs.contracts.interrupt import park_interrupt as park_interrupt
+from protocore._rs.contracts.interrupt import release_interrupt as release_interrupt
+from protocore._rs.contracts.interrupt import find_interrupt as find_interrupt
+from protocore._rs.contracts.interrupt import find_interrupt_for_call as find_interrupt_for_call
+from protocore._rs.contracts.interrupt import interrupts_of_kind as interrupts_of_kind
+from protocore._rs.contracts.interrupt import plan_resolution as plan_resolution
 __all__ = [
     "LEGAL_DECISIONS",
     "InterruptDecision",

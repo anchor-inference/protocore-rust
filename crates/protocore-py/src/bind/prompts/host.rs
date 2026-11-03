@@ -16,11 +16,12 @@
 
 use std::any::Any;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use protocore::prompts::{
     HostObject, HostValue, OrderedMap, TemplateError as Error, TemplateErrorKind as ErrorKind,
-    Tuple, Value, ValueKind, str_repr,
+    Tuple, Value, ValueKind, float_repr, str_repr,
 };
 use pyo3::exceptions::{PyAttributeError, PyKeyError, PyLookupError, PyTypeError};
 use pyo3::prelude::*;
@@ -149,8 +150,50 @@ fn scalar_of_subclass(obj: &Bound<'_, PyAny>) -> PyResult<Option<(Value, bool)>>
         return Ok(None);
     };
     let ty = obj.get_type();
+    let key = ty.as_ptr() as usize;
+    let known = CLASS_CHECKS.with(|c| c.borrow().get(&key).cloned());
+    let verdict = match known {
+        Some(verdict) => verdict,
+        None => {
+            let verdict = class_verdict(&ty, &base)?;
+            CLASS_CHECKS.with(|c| c.borrow_mut().insert(key, verdict.clone()));
+            verdict
+        }
+    };
+    if let Some(why) = verdict {
+        return Err(unfaithful(obj, &base, &why));
+    }
+    let prints_alike = obj.str()?.to_str()? == plain.str()?.to_str()?
+        && obj
+            .call_method1("__format__", ("",))?
+            .eq(plain.call_method1("__format__", ("",))?)?;
+    if !prints_alike {
+        return Err(unfaithful(obj, &base, "it prints otherwise than its value"));
+    }
+    let own_repr = obj.repr()?.to_str()? != plain.repr()?.to_str()?;
+    Ok(Some((value, own_repr)))
+}
+
+thread_local! {
+    /// What [`class_verdict`] said of each class during the current render
+    /// (cleared by [`begin_render`]): a class does not change while a
+    /// template renders.
+    static CLASS_CHECKS: RefCell<HashMap<usize, Option<String>>> = RefCell::new(HashMap::new());
+}
+
+/// Forget the class checks of an earlier render.
+pub(crate) fn begin_render() {
+    CLASS_CHECKS.with(|c| c.borrow_mut().clear());
+}
+
+/// Why the classes between `ty` and the builtin `base` make its instances
+/// other than their value (`None`: nothing of their own).
+fn class_verdict(
+    ty: &Bound<'_, pyo3::types::PyType>,
+    base: &Bound<'_, pyo3::types::PyType>,
+) -> PyResult<Option<String>> {
     for cls in ty.mro().iter() {
-        if cls.is(&base) {
+        if cls.is(base) {
             break;
         }
         let module: String = cls.getattr("__module__")?.extract().unwrap_or_default();
@@ -165,7 +208,7 @@ fn scalar_of_subclass(obj: &Bound<'_, PyAny>) -> PyResult<Option<(Value, bool)>>
                     && name.starts_with('_')
                     && name.ends_with('_')
                     && !name.starts_with("__"))
-                || member.is_instance(&ty)?
+                || member.is_instance(ty)?
             {
                 continue;
             }
@@ -179,23 +222,21 @@ fn scalar_of_subclass(obj: &Bound<'_, PyAny>) -> PyResult<Option<(Value, bool)>>
                 .and_then(|m| m.extract::<String>().ok())
                 .is_some_and(|m| m == "enum");
             if !(inherited || from_enum) {
-                return Err(unfaithful(
-                    obj,
-                    &base,
-                    &format!("its class defines {name:?}"),
-                ));
+                return Ok(Some(format!("its class defines {name:?}")));
             }
         }
     }
-    let prints_alike = obj.str()?.to_str()? == plain.str()?.to_str()?
-        && obj
-            .call_method1("__format__", ("",))?
-            .eq(plain.call_method1("__format__", ("",))?)?;
-    if !prints_alike {
-        return Err(unfaithful(obj, &base, "it prints otherwise than its value"));
-    }
-    let own_repr = obj.repr()?.to_str()? != plain.repr()?.to_str()?;
-    Ok(Some((value, own_repr)))
+    Ok(None)
+}
+
+/// `enum.Enum`.
+fn enum_type(py: Python<'_>) -> PyResult<&Bound<'_, PyAny>> {
+    static ENUM: pyo3::sync::PyOnceLock<Py<PyAny>> = pyo3::sync::PyOnceLock::new();
+    Ok(ENUM
+        .get_or_try_init(py, || -> PyResult<Py<PyAny>> {
+            Ok(py.import("enum")?.getattr("Enum")?.unbind())
+        })?
+        .bind(py))
 }
 
 fn unfaithful(obj: &Bound<'_, PyAny>, base: &Bound<'_, pyo3::types::PyType>, why: &str) -> PyErr {
@@ -212,7 +253,7 @@ fn unfaithful(obj: &Bound<'_, PyAny>, base: &Bound<'_, pyo3::types::PyType>, why
 }
 
 /// What a value of the render context is, for the template's use of it to
-/// decide which form it takes ([`to_value`] or [`as_object`]).
+/// decide which form it takes ([`to_value`] or [`form_for`]).
 pub(crate) enum Scalar {
     /// Plain data all the way down: it converts one way only.
     Plain,
@@ -220,8 +261,8 @@ pub(crate) enum Scalar {
     /// that value, which has no `.value` or `.name`.
     Member,
     /// A subclass of `str`, `int` or `float` that is not its value (see
-    /// [`scalar_of_subclass`]): the error says why.
-    Unfaithful(PyErr),
+    /// [`scalar_of_subclass`]).
+    Unfaithful,
     /// A Python object the template reaches as it is, or a list, tuple or
     /// dict that holds one, a member or a subclass that is not its value:
     /// what its attributes, items and iteration hand out converts by how the
@@ -235,9 +276,9 @@ pub(crate) fn classify(obj: &Bound<'_, PyAny>) -> PyResult<Scalar> {
         return Ok(Scalar::Plain);
     }
     match scalar_of_subclass(obj) {
-        Err(err) => return Ok(Scalar::Unfaithful(err)),
+        Err(_) => return Ok(Scalar::Unfaithful),
         Ok(Some(_)) => {
-            let member = obj.is_instance(&obj.py().import("enum")?.getattr("Enum")?)?;
+            let member = obj.is_instance(enum_type(obj.py())?)?;
             return Ok(if member {
                 Scalar::Member
             } else {
@@ -275,7 +316,7 @@ fn is_plain(obj: &Bound<'_, PyAny>, stack: &mut Vec<usize>) -> PyResult<bool> {
         dict.iter().flat_map(|(k, v)| [k, v]).collect()
     } else {
         return Ok(match scalar_of_subclass(obj) {
-            Ok(Some(_)) => !obj.is_instance(&obj.py().import("enum")?.getattr("Enum")?)?,
+            Ok(Some(_)) => !obj.is_instance(enum_type(obj.py())?)?,
             _ => false,
         });
     };
@@ -295,52 +336,130 @@ fn is_plain(obj: &Bound<'_, PyAny>, stack: &mut Vec<usize>) -> PyResult<bool> {
     Ok(plain)
 }
 
-/// How a template uses one kind of expression: the first use of each kind
-/// (`object`: an attribute or item read, `str.format`; `value`: an operator,
-/// a filter, an argument), described for an error message.
+/// How a template uses what comes from one origin (a context name, an
+/// attribute by name, an item, an iteration, a call): the first use that needs
+/// the Python object and the first that needs the value, described for an
+/// error message (`prompts/environment.py` reads them; a use the reading cannot
+/// follow is both).
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Uses {
     pub(crate) object: Option<String>,
     pub(crate) value: Option<String>,
-    pub(crate) any: bool,
 }
 
-impl Uses {
-    /// Add a use `[kind, line, what]` as the template analysis reports it.
-    pub(crate) fn add(&mut self, kind: &str, line: usize, what: &str) {
-        self.any = true;
-        let text = format!("{what} on line {line}");
-        // `opaque`: handed where the analysis does not follow it, so neither
-        // form is known to answer as the reference.
-        if matches!(kind, "object" | "opaque") && self.object.is_none() {
-            self.object = Some(text.clone());
-        }
-        if matches!(kind, "value" | "opaque") && self.value.is_none() {
-            self.value = Some(text);
-        }
-    }
-}
-
-/// How the template of the current render uses what a Python object of its
-/// context hands out: by attribute name, by item, by iteration.
+/// How the template of the current render uses what its context holds and
+/// what a Python object of it hands out: by context name, by attribute name,
+/// by item, by iteration, by call. `refused` says why the reading cannot tell
+/// for any of them; then every value whose form depends on it is refused.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct UseTable {
-    pub(crate) attrs: std::collections::HashMap<String, Uses>,
-    pub(crate) item: Uses,
-    pub(crate) iter: Uses,
+    pub(crate) names: HashMap<String, Uses>,
+    pub(crate) attrs: HashMap<String, Uses>,
+    /// Uses of every attribute (a lookup by a name the reading cannot see).
+    pub(crate) any_attr: Option<Uses>,
+    pub(crate) item: Option<Uses>,
+    pub(crate) iter: Option<Uses>,
+    pub(crate) call: Option<Uses>,
+    pub(crate) refused: Option<String>,
+    /// The first `~` of the template, where it has one (see [`odd_float`]).
+    pub(crate) concat: Option<String>,
+}
+
+impl UseTable {
+    /// Add the uses `origin` (as `prompts/environment.py` names it) has.
+    pub(crate) fn insert(&mut self, origin: &str, uses: Uses) {
+        if let Some(name) = origin.strip_prefix("name:") {
+            self.names.insert(name.to_string(), uses);
+        } else if origin == "attr:*" {
+            self.any_attr = Some(uses);
+        } else if let Some(attr) = origin.strip_prefix("attr:") {
+            self.attrs.insert(attr.to_string(), uses);
+        } else {
+            match origin {
+                "item" => self.item = Some(uses),
+                "iter" => self.iter = Some(uses),
+                "call" => self.call = Some(uses),
+                _ => {
+                    // An origin this side does not know: nothing it gives can
+                    // be trusted to a form.
+                    self.refused.get_or_insert_with(|| {
+                        format!("the reading names an unknown origin {origin:?}")
+                    });
+                }
+            }
+        }
+    }
+
+    fn at(&self, key: Key<'_>) -> Option<&Uses> {
+        match key {
+            Key::Attr(name) => self.any_attr.as_ref().or_else(|| self.attrs.get(name)),
+            Key::Item => self.item.as_ref(),
+            Key::Iter => self.iter.as_ref(),
+            Key::Call => self.call.as_ref(),
+        }
+    }
 }
 
 thread_local! {
     /// The [`UseTable`] of the render running on this thread, when its
     /// context holds something whose form depends on it.
-    static USES: RefCell<Option<UseTable>> = const { RefCell::new(None) };
+    static USES: RefCell<Option<Arc<UseTable>>> = const { RefCell::new(None) };
 }
 
 /// Set (or, with `None`, clear) the [`UseTable`] of the render on this
 /// thread; the one it replaces comes back, for a render inside a render to
 /// put it back.
-pub(crate) fn set_uses(table: Option<UseTable>) -> Option<UseTable> {
+pub(crate) fn set_uses(table: Option<Arc<UseTable>>) -> Option<Arc<UseTable>> {
     USES.with(|slot| std::mem::replace(&mut *slot.borrow_mut(), table))
+}
+
+/// Whether the engine's `~` would join `value` with other text than
+/// Python's `str()` (it writes floats without an exponent and NaN as `NaN`:
+/// `1e16`, `1e-05`, `nan`).
+pub(crate) fn odd_float(value: f64) -> bool {
+    float_repr(value) != Value::from(value).to_string()
+}
+
+/// The first float of `obj` (itself, or inside an exact list, tuple or
+/// dict of it) that [`odd_float`] says `~` joins otherwise than Python.
+pub(crate) fn find_odd_float(obj: &Bound<'_, PyAny>, depth: usize) -> Option<f64> {
+    if obj.is_exact_instance_of::<PyFloat>() {
+        return obj.extract::<f64>().ok().filter(|f| odd_float(*f));
+    }
+    if depth >= ODD_FLOAT_DEPTH {
+        return None;
+    }
+    if let Ok(list) = obj.cast_exact::<PyList>() {
+        return list
+            .iter()
+            .find_map(|item| find_odd_float(&item, depth + 1));
+    }
+    if let Ok(tuple) = obj.cast_exact::<PyTuple>() {
+        return tuple
+            .iter()
+            .find_map(|item| find_odd_float(&item, depth + 1));
+    }
+    if let Ok(dict) = obj.cast_exact::<PyDict>() {
+        return dict.iter().find_map(|(k, v)| {
+            find_odd_float(&k, depth + 1).or_else(|| find_odd_float(&v, depth + 1))
+        });
+    }
+    None
+}
+
+/// How deep [`find_odd_float`] looks into containers (a cycle stops there).
+const ODD_FLOAT_DEPTH: usize = 64;
+
+/// The refusal of a float `~` would join otherwise than Python.
+pub(crate) fn odd_float_error(value: f64, place: &str, concat: &str) -> PyErr {
+    PyTypeError::new_err(format!(
+        "the native template engine cannot render the float {} ({place}): the template joins values \
+         with {concat}, and the engine's ~ writes such a float as {} where Python writes {}; pass the \
+         text you want instead",
+        float_repr(value),
+        Value::from(value),
+        float_repr(value)
+    ))
 }
 
 /// Where a value a Python object hands out comes from.
@@ -349,48 +468,58 @@ enum Key<'a> {
     Attr(&'a str),
     Item,
     Iter,
+    Call,
 }
 
-/// The template value of what a Python object handed out at `key`.
+/// What a value whose form depends on the template becomes, given the uses
+/// of the place it comes from (`place`, for the message): `None` when it
+/// converts as [`to_value`] converts it.
 ///
 /// A member of an enumeration becomes the Python object when the template
-/// reads an attribute or an item of what `key` gives, and only then (its
-/// `.value` and `.name` are the member's); a subclass that is not its value
-/// becomes the Python object unless the template uses what `key` gives as a
-/// value. Where neither form answers every use, `TypeError` names the uses.
-/// Without a [`UseTable`], or when the template has no use of `key`, the
-/// value converts as [`to_value`] converts it.
-fn to_value_at(obj: &Bound<'_, PyAny>, key: Key<'_>) -> PyResult<Value> {
-    if is_builtin_scalar(obj) {
-        return to_value(obj);
-    }
-    let uses = USES.with(|slot| {
-        slot.borrow().as_ref().and_then(|table| match key {
-            Key::Attr(name) => table.attrs.get(name).cloned(),
-            Key::Item => Some(table.item.clone()),
-            Key::Iter => Some(table.iter.clone()),
-        })
-    });
-    let Some(uses) = uses.filter(|u| u.any) else {
-        return to_value(obj);
-    };
-    let place = match key {
-        Key::Attr(name) => format!("attribute {}", str_repr(name)),
-        Key::Item => "an item".to_string(),
-        Key::Iter => "an iteration".to_string(),
-    };
+/// needs the object (`.value`, `.name`, a format) and only then; a subclass
+/// that is not its value becomes the Python object unless the template uses
+/// it as a value. Where neither form answers every use, or the reading could
+/// not tell (`refused`), `TypeError` names why.
+pub(crate) fn form_for(
+    obj: &Bound<'_, PyAny>,
+    uses: Option<&Uses>,
+    refused: Option<&str>,
+    place: &str,
+) -> PyResult<Option<Value>> {
+    let py = obj.py();
     match scalar_of_subclass(obj) {
-        Err(err) => match &uses.value {
-            None => host(obj),
-            Some(value) => Err(PyTypeError::new_err(format!(
-                "{}; it is {place} the template has {value}",
-                err.value(obj.py())
-            ))),
-        },
-        Ok(Some(_)) if obj.is_instance(&obj.py().import("enum")?.getattr("Enum")?)? => {
+        Err(err) => {
+            if let Some(why) = refused {
+                return Err(PyTypeError::new_err(format!(
+                    "{}; it is {place} of a template that cannot be read to see how it uses it: {why}",
+                    err.value(py)
+                )));
+            }
+            match uses.and_then(|u| u.value.as_ref()) {
+                // Unused, or used only as the object: the Python object.
+                None if uses.is_some() => Ok(Some(host(obj)?)),
+                None => Ok(None),
+                Some(value) => Err(PyTypeError::new_err(format!(
+                    "{}; it is {place} the template has {value}",
+                    err.value(py)
+                ))),
+            }
+        }
+        Ok(Some(_)) if obj.is_instance(enum_type(py)?)? => {
+            if let Some(why) = refused {
+                return Err(PyTypeError::new_err(format!(
+                    "the native template engine cannot render the enumeration member {} it reaches as \
+                     {place}: the template cannot be read to see how it uses it: {why}; natively a member \
+                     is either its value or the Python object, and neither is known to answer as Python does",
+                    obj.repr()?
+                )));
+            }
+            let Some(uses) = uses else {
+                return Ok(None);
+            };
             match (&uses.object, &uses.value) {
-                (None, _) => to_value(obj),
-                (Some(_), None) => host(obj),
+                (None, _) => Ok(None),
+                (Some(_), None) => Ok(Some(host(obj)?)),
                 (Some(object), Some(value)) => Err(PyTypeError::new_err(format!(
                     "the native template engine cannot render the enumeration member {} it reaches as \
                      {place}: the template has it {object} and {value}; natively a member is either its \
@@ -399,14 +528,39 @@ fn to_value_at(obj: &Bound<'_, PyAny>, key: Key<'_>) -> PyResult<Value> {
                 ))),
             }
         }
-        _ => to_value(obj),
+        _ => Ok(None),
     }
 }
 
-/// The Python object itself as a template value: printing, attributes,
-/// items and methods are the object's.
-pub(crate) fn as_object(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
-    host(obj)
+/// The template value of what a Python object handed out at `key`: the form
+/// [`form_for`] picks by the current render's [`UseTable`]. Without a table
+/// the value converts as [`to_value`] converts it.
+fn to_value_at(obj: &Bound<'_, PyAny>, key: Key<'_>) -> PyResult<Value> {
+    if is_builtin_scalar(obj) && !obj.is_exact_instance_of::<PyFloat>() {
+        return to_value(obj);
+    }
+    let Some(table) = USES.with(|slot| slot.borrow().clone()) else {
+        return to_value(obj);
+    };
+    let place = place_of(key);
+    if let Some(concat) = &table.concat
+        && let Some(odd) = find_odd_float(obj, 0)
+    {
+        return Err(odd_float_error(odd, &place, concat));
+    }
+    match form_for(obj, table.at(key), table.refused.as_deref(), &place)? {
+        Some(value) => Ok(value),
+        None => to_value(obj),
+    }
+}
+
+fn place_of(key: Key<'_>) -> String {
+    match key {
+        Key::Attr(name) => format!("attribute {}", str_repr(name)),
+        Key::Item => "an item".to_string(),
+        Key::Iter => "an iteration".to_string(),
+        Key::Call => "the result of a call".to_string(),
+    }
 }
 
 /// The template value of a Python object.
@@ -970,7 +1124,7 @@ impl HostObject for PyHost {
             check_callable(obj).map_err(keep)??;
             let (positional, kwargs) = call_args(py, args).map_err(keep)?;
             let rv = obj.call(positional, kwargs.as_ref()).map_err(keep)?;
-            to_value(&rv).map_err(keep)
+            to_value_at(&rv, Key::Call).map_err(keep)
         })
     }
 

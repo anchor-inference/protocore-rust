@@ -20,13 +20,13 @@ from pydantic import BaseModel, ConfigDict, Field
 from protocore.contracts.evidence import EvidenceProducerBinding, ToolEvidenceContext
 from protocore.contracts.run_state import RunScopedState
 from protocore.contracts.types import ToolDefinition, ToolResult
-SUBAGENT_DISPATCH_ORDER_METADATA_KEY = _Unbuilt("protocore.contracts.tools.SUBAGENT_DISPATCH_ORDER_METADATA_KEY")
-SUBAGENT_DISPATCH_GROUP_METADATA_KEY = _Unbuilt("protocore.contracts.tools.SUBAGENT_DISPATCH_GROUP_METADATA_KEY")
-SUBAGENT_TREE_PERMIT_METADATA_KEY = _Unbuilt("protocore.contracts.tools.SUBAGENT_TREE_PERMIT_METADATA_KEY")
+from protocore._rs.contracts.tools import SUBAGENT_DISPATCH_ORDER_METADATA_KEY as SUBAGENT_DISPATCH_ORDER_METADATA_KEY
+from protocore._rs.contracts.tools import SUBAGENT_DISPATCH_GROUP_METADATA_KEY as SUBAGENT_DISPATCH_GROUP_METADATA_KEY
+from protocore._rs.contracts.tools import SUBAGENT_TREE_PERMIT_METADATA_KEY as SUBAGENT_TREE_PERMIT_METADATA_KEY
 CORE_TOOL_CONTEXT_METADATA_KEYS = _Unbuilt("protocore.contracts.tools.CORE_TOOL_CONTEXT_METADATA_KEYS")
 CORE_STAMPED_TOOL_CONTEXT_METADATA_KEYS = _Unbuilt("protocore.contracts.tools.CORE_STAMPED_TOOL_CONTEXT_METADATA_KEYS")
 ToolOutputTrust = Literal["trusted", "untrusted"]
-TOOL_OUTPUT_UNTRUSTED_METADATA_KEY = _Unbuilt("protocore.contracts.tools.TOOL_OUTPUT_UNTRUSTED_METADATA_KEY")
+from protocore._rs.contracts.tools import TOOL_OUTPUT_UNTRUSTED_METADATA_KEY as TOOL_OUTPUT_UNTRUSTED_METADATA_KEY
 
 
 class ToolError(Exception):
