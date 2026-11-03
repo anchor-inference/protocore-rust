@@ -463,3 +463,86 @@ def test_allowlisted_loader_get_source(tmp_path):
     assert loader.get_source(None, "secret.j2")[0] == "S"
     with pytest.raises(jinja2.TemplateNotFound, match="not found in search path"):
         loader.get_source(None, "environment_manifest.j2")
+
+
+# --------------------------------------------------------------------------
+# The provider's `_env`, as a host that subclasses the provider uses it
+# --------------------------------------------------------------------------
+
+#: A host's override layer as it is written against the reference: a subclass
+#: of the provider that compiles a body of its own through ``self._env``,
+#: reads the bundled source through its loader and parses for ``jinja2.meta``.
+#: The same program runs on the pin (in a child interpreter with the pinned
+#: checkout first on ``sys.path``) and on the wheel.
+OVERRIDE_PROGRAM = r'''
+import json, sys
+if sys.argv[1] == "pin":
+    sys.path.insert(0, sys.argv[2])
+from jinja2 import meta
+from jinja2.exceptions import SecurityError, TemplateNotFound, TemplateSyntaxError, UndefinedError
+from protocore.prompts import JinjaPromptTemplateProvider
+
+
+class Overrides(JinjaPromptTemplateProvider):
+    __slots__ = ()
+
+    def render_body(self, body, context):
+        try:
+            template = self._env.from_string(body)
+        except TemplateSyntaxError as exc:
+            return ["parse", type(exc).__name__, str(exc)]
+        try:
+            return ["ok", template.render(**context)]
+        except (UndefinedError, SecurityError, TemplateNotFound) as exc:
+            return ["render", type(exc).__name__, str(exc)]
+        except Exception as exc:
+            return ["escaped", type(exc).__name__, str(exc)]
+
+
+env = Overrides(inject_current_date=False)
+ctx = {"who": "World", "d": {"a": 1, "b": [1, 2]}, "n": 3}
+bodies = [
+    "Hello {{ who }}", "{{ current_date is defined }}",
+    "{% from 'macros.j2' import section %}{{ section is defined }}",
+    "{% include 'environment_manifest.j2' ignore missing %}|",
+    "{% include 'secret.txt' %}", "{% include '../x.j2' %}", "{% include 'leader_system.j2' %}",
+    "{{ nope }}", "{{ who.nope }}", "{{ nope | default('D') }}", "{% if nope is defined %}Y{% else %}N{% endif %}",
+    "{% if %}", "{% for x in d %}", "{{ who | nosuchfilter }}", "{{ who is nosuchtest }}",
+    "{{ who.__class__ }}", "{{ ''.__class__.__mro__ }}", "{{ '{0.__class__}'.format(who) }}",
+    "{% for k, v in d.items() %}{{ k }}={{ v }};{% endfor %}", "{% if true %}\n  yes\n{% endif %}\nend",
+    "{{ d | tojson }}", "{{ n / 0 }}", "{% do d.update({}) %}", "trailing\n",
+]
+out = {"bodies": [env.render_body(body, ctx) for body in bodies]}
+out["same_env"] = env._env is env._env
+source = env._env.loader.get_source(env._env, "macros.j2")[0]
+out["macros"] = source[:60]
+try:
+    env._env.loader.get_source(env._env, "secret.txt")
+except TemplateNotFound as exc:
+    out["forbidden"] = str(exc)
+out["undeclared"] = sorted(meta.find_undeclared_variables(env._env.parse("{{ a }}{% set b = 1 %}{{ b }}{{ c.d }}")))
+out["referenced"] = [str(x) for x in meta.find_referenced_templates(env._env.parse("{% include 'macros.j2' %}"))]
+out["kwargs"] = env._env.from_string("{{ a }}-{{ b }}").render({"a": 1}, b=2)
+print(json.dumps(out))
+'''
+
+
+def test_a_host_override_layer_renders_through_env_as_on_the_pin():
+    import subprocess
+    import sys
+
+    root = Path(__file__).resolve().parents[3]
+    fields = dict(
+        line.split("=", 1) for line in (root / "export" / "UPSTREAM").read_text().splitlines()
+        if "=" in line and not line.startswith("#")
+    )
+    pin = os.environ.get("PROTOCORE_PINNED_TREE") or str(root / "export" / "pinned" / fields["commit"].strip())
+    answers = {}
+    for side in ("pin", "wheel"):
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        done = subprocess.run([sys.executable, "-P", "-c", OVERRIDE_PROGRAM, side, pin],
+                              capture_output=True, text=True, env=env)
+        assert done.returncode == 0, done.stderr[-3000:]
+        answers[side] = json.loads(done.stdout)
+    assert answers["wheel"] == answers["pin"]

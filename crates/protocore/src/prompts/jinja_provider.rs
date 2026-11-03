@@ -317,6 +317,96 @@ impl JinjaPromptTemplateProvider {
             .map_err(|err| self.render_error(name, file_name, &err, &ctx))
     }
 
+    /// Compile `body`, a template source handed in rather than read through
+    /// the loader, as [`Self::render_body`] would: a source the engine cannot
+    /// parse is Jinja2's `TemplateSyntaxError`, unwrapped.
+    pub fn check_body(&self, body: &str) -> Result<(), PromptTemplateError> {
+        let source = jinja2_source(body);
+        if uses_do_tag(&source) {
+            return Err(PromptTemplateError::Unwrapped {
+                class: "jinja2.exceptions.TemplateSyntaxError",
+                message: "Encountered unknown tag 'do'.".to_string(),
+                lineno: None,
+                filename: None,
+            });
+        }
+        match self.env.template_from_str(&source) {
+            Ok(_) => Ok(()),
+            Err(err) => {
+                let err = innermost(&err);
+                Err(unwrapped(
+                    "jinja2.exceptions.TemplateSyntaxError",
+                    syntax_message(err),
+                    err,
+                ))
+            }
+        }
+    }
+
+    /// Render `body` in this provider's environment - its loader (so the
+    /// body imports and includes what a bundled template may), filters and
+    /// sandbox - as the reference's `self._env.from_string(body).render(ctx)`
+    /// does: no `current_date` is added, and an error is the exception that
+    /// call raises, Jinja2's own (`UndefinedError`, `SecurityError`,
+    /// `TemplateNotFound`, ...) rather than the provider's wrapping.
+    pub fn render_body(
+        &self,
+        body: &str,
+        context: Option<OrderedMap>,
+    ) -> Result<String, PromptTemplateError> {
+        self.check_body(body)?;
+        LOAD_FAILURES.with(|f| f.borrow_mut().clear());
+        let source = jinja2_source(body);
+        let template = self.env.template_from_str(&source).map_err(|err| {
+            let err = innermost(&err);
+            unwrapped(
+                "jinja2.exceptions.TemplateSyntaxError",
+                syntax_message(err),
+                err,
+            )
+        })?;
+        let ctx = context.unwrap_or_default().into_value();
+        template
+            .render(ctx.clone())
+            .map_err(|err| self.body_error(&err, &ctx))
+    }
+
+    fn body_error(&self, err: &Error, ctx: &Value) -> PromptTemplateError {
+        let inner = innermost(err);
+        if unwrapped_load_error(inner).is_some() {
+            return self.render_error("", "", err, ctx);
+        }
+        match inner.kind() {
+            ErrorKind::UndefinedError | ErrorKind::UnknownMethod | ErrorKind::UnknownFunction => {
+                match self.undefined_message(inner, ctx) {
+                    Undefined::Security(message) => {
+                        unwrapped("jinja2.exceptions.SecurityError", message, inner)
+                    }
+                    Undefined::Missing(message) => {
+                        unwrapped("jinja2.exceptions.UndefinedError", message, inner)
+                    }
+                }
+            }
+            ErrorKind::TemplateNotFound => {
+                let included = included_name(inner.detail().unwrap_or_default());
+                let message = LOAD_FAILURES
+                    .with(|f| f.borrow().get(&included).cloned())
+                    .unwrap_or(included);
+                unwrapped("jinja2.exceptions.TemplateNotFound", message, inner)
+            }
+            ErrorKind::UnknownFilter | ErrorKind::UnknownTest => {
+                let what = if inner.kind() == ErrorKind::UnknownFilter {
+                    "filter"
+                } else {
+                    "test"
+                };
+                let message = format!("No {what} named {}.", str_repr(&unknown_name(inner)));
+                unwrapped("jinja2.exceptions.TemplateAssertionError", message, inner)
+            }
+            _ => self.render_error("", "", err, ctx),
+        }
+    }
+
     fn load_error(&self, name: &str, file_name: &str, err: &Error) -> PromptTemplateError {
         let err = innermost(err);
         if let Some(unwrapped) = unwrapped_load_error(err) {
@@ -1195,6 +1285,38 @@ mod tests {
         assert_eq!(jinja2_source("a\r\nb\rc\n"), "a\nb\nc");
         assert_eq!(jinja2_source("a\n\n"), "a\n");
         assert_eq!(jinja2_source("a"), "a");
+    }
+
+    #[test]
+    fn a_body_renders_in_the_providers_environment_and_raises_jinja2s_errors() {
+        let provider = JinjaPromptTemplateProvider::new(ProviderOptions::default());
+        let mut ctx = OrderedMap::new();
+        ctx.insert("who", Value::from("World"));
+        assert_eq!(
+            provider.render_body(
+                "{% from 'macros.j2' import section %}Hi {{ who }}\n",
+                Some(ctx)
+            ),
+            Ok("Hi World".to_string())
+        );
+        let class_of = |body: &str| match provider.render_body(body, None) {
+            Err(PromptTemplateError::Unwrapped { class, .. }) => class,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(class_of("{{ nope }}"), "jinja2.exceptions.UndefinedError");
+        assert_eq!(
+            class_of("{{ ''.__class__ }}"),
+            "jinja2.exceptions.SecurityError"
+        );
+        assert_eq!(
+            class_of("{% include 'x.j2' %}"),
+            "jinja2.exceptions.TemplateNotFound"
+        );
+        assert_eq!(
+            class_of("{% if %}"),
+            "jinja2.exceptions.TemplateSyntaxError"
+        );
+        assert!(provider.check_body("{% if %}").is_err());
     }
 
     #[test]

@@ -15,7 +15,9 @@
 //! reference lets through.
 
 use std::collections::BTreeSet;
+use std::ffi::CString;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use protocore::prompts::{
     BUNDLED_INCLUDE_ALLOWLIST, BUNDLED_TEMPLATES, JinjaPromptTemplateProvider, OrderedMap,
@@ -27,7 +29,7 @@ use pyo3::exceptions::{
 };
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyDict, PyFrozenSet, PyString, PyTuple};
+use pyo3::types::{PyDict, PyFrozenSet, PyModule, PyString, PyTuple};
 
 use crate::surface::namespace;
 
@@ -127,7 +129,13 @@ fn raise(py: Python<'_>, err: PromptTemplateError) -> PyErr {
                 jinja if jinja.starts_with("jinja2.exceptions.") => {
                     let name = &jinja["jinja2.exceptions.".len()..];
                     let class = py.import("jinja2.exceptions")?.getattr(name)?;
-                    let exc = if name == "FilterArgumentError" {
+                    let exc = if matches!(
+                        name,
+                        "FilterArgumentError"
+                            | "UndefinedError"
+                            | "SecurityError"
+                            | "TemplateNotFound"
+                    ) {
                         class.call1((message,))?
                     } else {
                         let exc = class.call1((
@@ -159,9 +167,69 @@ fn raise(py: Python<'_>, err: PromptTemplateError) -> PyErr {
     frozen
 )]
 pub(crate) struct PyJinjaPromptTemplateProvider {
-    inner: JinjaPromptTemplateProvider,
+    inner: Arc<JinjaPromptTemplateProvider>,
     template_dir: Py<PyAny>,
     registry: Py<PyAny>,
+    /// The reference's `self._env`, built on first read.
+    env: PyOnceLock<Py<PyAny>>,
+}
+
+/// The Python half of `_env` (`prompts/environment.py`).
+const ENVIRONMENT_SOURCE: &str = include_str!("prompts/environment.py");
+
+static ENVIRONMENT_MODULE: PyOnceLock<Py<PyModule>> = PyOnceLock::new();
+
+fn environment_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
+    let module = ENVIRONMENT_MODULE.get_or_try_init(py, || -> PyResult<Py<PyModule>> {
+        let source =
+            CString::new(ENVIRONMENT_SOURCE).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let module = PyModule::from_code(
+            py,
+            &source,
+            c"<protocore._rs: prompt environment>",
+            c"protocore.prompts._native_environment",
+        )?;
+        // Nothing on disk holds it: like a module built into the extension,
+        // it has no `__file__` (the name above is for tracebacks).
+        module.delattr("__file__")?;
+        Ok(module.unbind())
+    })?;
+    Ok(module.bind(py).clone())
+}
+
+/// What `_env.from_string` hands its templates: the provider's native
+/// environment, checking and rendering a body's source.
+#[pyclass(
+    frozen,
+    name = "_BodyRenderer",
+    module = "protocore.prompts.jinja_provider"
+)]
+struct BodyRenderer {
+    inner: Arc<JinjaPromptTemplateProvider>,
+}
+
+#[pymethods]
+impl BodyRenderer {
+    /// Compile `body`; Jinja2's `TemplateSyntaxError` when the engine cannot.
+    fn check(&self, py: Python<'_>, body: &str) -> PyResult<()> {
+        self.inner.check_body(body).map_err(|err| raise(py, err))
+    }
+
+    /// Render `body` with `context`, raising what Jinja2's render raises.
+    fn render(&self, py: Python<'_>, body: &str, context: Bound<'_, PyDict>) -> PyResult<String> {
+        let mut map = OrderedMap::new();
+        for (key, value) in context.iter() {
+            let Ok(key) = key.cast::<PyString>().map(|k| k.to_string()) else {
+                return Err(PyTypeError::new_err("keywords must be strings"));
+            };
+            map.insert(key, host::to_value(&value)?);
+        }
+        host::clear_pending();
+        let rendered = self.inner.render_body(body, Some(map));
+        let rendered = rendered.map_err(|err| raise(py, err));
+        host::clear_pending();
+        rendered
+    }
 }
 
 #[pymethods]
@@ -210,16 +278,17 @@ impl PyJinjaPromptTemplateProvider {
             _ => None,
         };
         let dir: String = template_dir.str()?.extract()?;
-        let inner = JinjaPromptTemplateProvider::new(ProviderOptions {
+        let inner = Arc::new(JinjaPromptTemplateProvider::new(ProviderOptions {
             root: TemplateRoot::Dir(PathBuf::from(dir)),
             registry: Some(pairs),
             include_allowlist,
             inject_current_date,
-        });
+        }));
         Ok(Self {
             inner,
             template_dir: template_dir.unbind(),
             registry: registry.unbind(),
+            env: PyOnceLock::new(),
         })
     }
 
@@ -284,6 +353,40 @@ impl PyJinjaPromptTemplateProvider {
     #[getter(_inject_current_date)]
     fn inject_current_date(&self) -> bool {
         self.inner.inject_current_date()
+    }
+
+    /// The reference's `self._env`: a `SandboxedEnvironment` with the
+    /// reference's options and an allowlisted loader over the same files,
+    /// whose `from_string` renders in this provider's native environment
+    /// (see `prompts/environment.py`).
+    #[getter(_env)]
+    fn env(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let env = self.env.get_or_try_init(py, || -> PyResult<Py<PyAny>> {
+            let loader = module_global(py, MODULE, "_AllowlistedFileSystemLoader", || {
+                Ok(py.get_type::<PyAllowlistedLoader>().into_any())
+            })?
+            .call1((self.template_dir.bind(py),))?;
+            let allowed: Vec<&str> = self
+                .inner
+                .include_allowlist()
+                .iter()
+                .map(String::as_str)
+                .collect();
+            loader.setattr("_allowed_for_include", PyFrozenSet::new(py, &allowed)?)?;
+            let entries: Vec<&str> = self.inner.registry().values().map(String::as_str).collect();
+            loader.setattr("_entry_point_names", PyFrozenSet::new(py, &entries)?)?;
+            let renderer = Py::new(
+                py,
+                BodyRenderer {
+                    inner: Arc::clone(&self.inner),
+                },
+            )?;
+            Ok(environment_module(py)?
+                .getattr("NativePromptEnvironment")?
+                .call1((loader, renderer))?
+                .unbind())
+        })?;
+        Ok(env.clone_ref(py))
     }
 }
 

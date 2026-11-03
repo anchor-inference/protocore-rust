@@ -69,6 +69,27 @@ Written by this area only (`export/owners.d/prompts.toml`); the shared index is
   A `Markup` string's format raises `SecurityError`: the reference escapes its arguments
   and the crate's formatter does not.
 
+## The provider's `_env`
+
+A host that subclasses the provider uses the reference's `self._env`: it compiles a body
+of its own with `self._env.from_string(body).render(**ctx)` (an operator's override,
+written against the bundled set: it imports `macros.j2` and includes partials), parses a
+source with `self._env.parse` for `jinja2.meta`, and reads a file with
+`self._env.loader.get_source(self._env, name)`. The native provider has the same
+attribute (`bind/prompts/environment.py`, built once per provider): a real
+`SandboxedEnvironment` with the reference's options and an `_AllowlistedFileSystemLoader`
+over the provider's directory, registry and include allowlist, so `parse`, `lex`, the
+loader and the syntax and filter checks of `compile` are Jinja2's own. `from_string`
+compiles the source with Jinja2 (a body the reference refuses is refused with the same
+exception, `TemplateSyntaxError` or `TemplateAssertionError`), then with the engine, and
+returns a template whose `render` runs in the provider's native environment
+(`JinjaPromptTemplateProvider::render_body` in the crate): the same loader, filters and
+sandbox as a bundled template, no `current_date` added, and Jinja2's exceptions
+(`UndefinedError`, `SecurityError`, `TemplateNotFound`, ...) raised unwrapped, as the
+reference's render raises them. The native renderer does not read the object's
+`globals`, `filters` or `tests`; `from_string(globals=..., template_class=...)` raises
+`TypeError`. `get_template` is Jinja2's and renders with Jinja2.
+
 ## How it is checked
 
 - `export/gate/golden_cases/prompts.py`, run in the reference environment, writes
@@ -99,6 +120,7 @@ None of these touches a bundled template or a context the pin's suite renders.
 | macro `varargs` / `kwargs` | not supported: the call raises `TypeError` (loud) |
 | `.value` / `.name` of a `StrEnum` / `IntEnum` member | natively the member is its value: the attribute is undefined and StrictUndefined raises (loud); `member.value is defined` is false |
 | `repr` of an enum member the template holds outside a context container | `'{!r}'.format(m)`, `m\|pprint`, a list the template builds (`{{ [m] }}`) show the value's repr (`'fast'`, not `<Mode.fast: 'fast'>`); a list or dict of the context that holds members stays the Python object and prints as Python does |
+| an undefined value under the sandbox | `{{ who.__class__ }}` with `who` undefined: `UndefinedError` (`'who' is undefined`), the reference `SecurityError` on `StrictUndefined`; the formatter names it `'Undefined'`, not `'StrictUndefined'`; `{{ who\|tojson }}`: `UndefinedError` (wrapped by the provider), the reference lets `TypeError` escape. Loud on both |
 | messages of some errors whose class agrees | parser text of syntax errors in included templates and of unknown tags inside a block; `TypeError` of mismatched operand kinds and of unpacking |
 
 ## Where it stopped
