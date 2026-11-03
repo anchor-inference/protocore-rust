@@ -308,15 +308,114 @@ impl Invalid {
     }
 }
 
+impl Invalid {
+    fn security(&self) -> Error {
+        Error::new(
+            ErrorKind::UndefinedError,
+            format!("{}{}", crate::prompts::env::SECURITY_TAG, self.message),
+        )
+    }
+}
+
 impl Object for Invalid {
     fn repr(self: &Arc<Self>) -> ObjectRepr {
         ObjectRepr::Plain
     }
 
-    fn get_value(self: &Arc<Self>, _key: &Value) -> Option<Value> {
-        None
+    fn get_value(self: &Arc<Self>, key: &Value) -> Option<Value> {
+        // The sandbox's getattr finds a dunder of the undefined itself,
+        // refuses it and hands back an undefined for that refusal.
+        let name = key.as_str()?;
+        STRICT_UNDEFINED_ATTRIBUTES.contains(&name).then(|| {
+            Value::from_object(Invalid {
+                message: format!(
+                    "access to attribute {} of 'StrictUndefined' object is unsafe.",
+                    str_repr(name)
+                ),
+            })
+        })
+    }
+
+    fn call(self: &Arc<Self>, _state: &mut State<'_, '_>, _args: &[Value]) -> Result<Value, Error> {
+        Err(self.security())
+    }
+
+    fn call_method(
+        self: &Arc<Self>,
+        _state: &mut State<'_, '_>,
+        _method: &str,
+        _args: &[Value],
+    ) -> Result<Value, Error> {
+        Err(self.security())
     }
 }
+
+/// The dunder names a `StrictUndefined` has: the sandbox's getattr finds
+/// them on the undefined it hands back for an unsafe attribute, refuses them
+/// in turn, and so hands back another one.
+pub(crate) const STRICT_UNDEFINED_ATTRIBUTES: &[&str] = &[
+    "__add__",
+    "__aiter__",
+    "__bool__",
+    "__call__",
+    "__class__",
+    "__complex__",
+    "__contains__",
+    "__delattr__",
+    "__dir__",
+    "__div__",
+    "__doc__",
+    "__eq__",
+    "__float__",
+    "__floordiv__",
+    "__format__",
+    "__ge__",
+    "__getattr__",
+    "__getattribute__",
+    "__getitem__",
+    "__getstate__",
+    "__gt__",
+    "__hash__",
+    "__init__",
+    "__init_subclass__",
+    "__int__",
+    "__iter__",
+    "__le__",
+    "__len__",
+    "__lt__",
+    "__mod__",
+    "__module__",
+    "__mul__",
+    "__ne__",
+    "__neg__",
+    "__new__",
+    "__pos__",
+    "__pow__",
+    "__radd__",
+    "__rdiv__",
+    "__reduce__",
+    "__reduce_ex__",
+    "__repr__",
+    "__rfloordiv__",
+    "__rmod__",
+    "__rmul__",
+    "__rpow__",
+    "__rsub__",
+    "__rtruediv__",
+    "__setattr__",
+    "__sizeof__",
+    "__slots__",
+    "__str__",
+    "__sub__",
+    "__subclasshook__",
+    "__truediv__",
+    "_fail_with_undefined_error",
+    "_undefined_exception",
+    "_undefined_hint",
+    "_undefined_message",
+    "_undefined_name",
+    "_undefined_obj",
+];
 
 /// Python's `str(value)`.
 pub fn py_str(value: &Value) -> Result<String, Error> {

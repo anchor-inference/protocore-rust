@@ -59,6 +59,15 @@ Written by this area only (`export/owners.d/prompts.toml`); the shared index is
   object behind `HostValue`, with the sandbox's `getattr` / `getitem`,
   `is_safe_attribute`, `is_safe_callable` and sandboxed `str.format`; an exception such
   an object raises leaves `render` as it is, as in the reference.
+- `wrap_str_format`: a bound `format` / `format_map` of a string that an attribute lookup
+  finds (`obj.fmt`, `obj|attr('fmt')`, `obj['fmt']` falling back to the attribute, a
+  `StrEnum` member's `format`) is replaced by the sandbox's formatter, exactly where
+  Jinja2 replaces it; an item of a container and a context variable are not, in either.
+  The formatter walks a field's chain as `SandboxedFormatter.get_field` does: past an
+  unsafe attribute it goes on with the sandbox's undefined, and the `SecurityError` names
+  the last refusal. A `str` subclass gets its own type back (`str_type(vformat(...))`).
+  A `Markup` string's format raises `SecurityError`: the reference escapes its arguments
+  and the crate's formatter does not.
 
 ## How it is checked
 

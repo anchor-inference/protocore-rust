@@ -197,6 +197,28 @@ class MyList(list):
     pass
 
 
+#: What a template must never reach through a bound `str.format`.
+SECRET = "never-rendered"
+
+
+class Formats:
+    """Bound `str.format` / `format_map` methods behind attributes: the
+    sandbox hands out its own formatter in their place."""
+
+    def __init__(self):
+        self.fmt = "{0.__class__.__init__.__globals__[SECRET]}".format
+        self.fmt_map = "{o.__init__.__globals__[SECRET]}".format_map
+        self.plain = "{0}-{1}".format
+
+    def __str__(self):
+        return "Formats!"
+
+
+class Template(enum.StrEnum):
+    LEAK = "{0.__init__.__globals__[SECRET]}"
+    FAST = "fast"
+
+
 class MyStr(str):
     pass
 
@@ -216,6 +238,10 @@ CONTEXT = {
     "boom": Boom(),
     "danger": Danger(),
     "self_ref": None,
+    "formats": Formats(),
+    "template": Template.LEAK,
+    "fast": Template.FAST,
+    "gen": (x for x in [1]),
 }
 _loop = [1]
 _loop.append(_loop)
@@ -242,6 +268,23 @@ OBJECT_TEMPLATES = {
     "str_subclass_format_unsafe": "{{ mystr.format(thing) }}|{{ '{0.__class__}'.format(thing) }}",
     "self_reference": "{{ self_ref }}",
     "defined_unsafe": "{{ thing._secret is defined }}",
+    "bound_format_attribute": "{{ formats.fmt(formats) }}",
+    "bound_format_set": "{% set f = formats.fmt %}{{ f(formats) }}",
+    "bound_format_item_fallback": "{{ formats['fmt'](formats) }}",
+    "bound_format_attr_filter": "{{ (formats|attr('fmt'))(formats) }}",
+    "bound_format_plain": "{{ formats.plain(1, 'x') }}",
+    "bound_format_map": "{{ formats.fmt_map({'o': formats}) }}",
+    "bound_format_map_arity": "{{ formats.fmt_map({}, {}) }}",
+    "bound_format_wrapped_globals": "{{ formats.fmt.__globals__ }}",
+    "strenum_format_set": "{% set f = template.format %}{{ f(formats) }}",
+    "strenum_format_member": "{{ fast.format() }}",
+    "format_chain_through_undefined": "{{ '{0.__class__.__init__.__globals__}'.format(formats) }}",
+    "format_repr_of_unsafe": "{{ '{0.__class__!r}'.format(formats) }}",
+    "format_map_literal": "{{ '{a}-{b}'.format_map({'a': 1, 'b': 'x'}) }}",
+    "unsafe_chain_on_undefined": "{{ thing.greet.__self__.__class__ }}",
+    "unsafe_call_through_item": "{{ thing['__init__']() }}",
+    "generator_frame": "{{ gen.gi_frame }}",
+    "generator_yieldfrom": "{{ gen.gi_yieldfrom }}",
 }
 
 

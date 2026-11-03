@@ -1285,6 +1285,7 @@ fn str_method(text: &str, method: &str, args: &[Value]) -> Result<Value, Error> 
     };
     let rv = match method {
         "format" => Value::from(format_str(text, args)?),
+        "format_map" => Value::from(format_map_str(text, args)?),
         "upper" => Value::from(text.to_uppercase()),
         "lower" => Value::from(text.to_lowercase()),
         "casefold" => Value::from(text.to_lowercase()),
@@ -1446,6 +1447,121 @@ pub fn format_str(text: &str, args: &[Value]) -> Result<String, Error> {
         Some(last) if last.is_kwargs() => (&args[..args.len() - 1], Some(last)),
         _ => (args, None),
     };
+    format_fields(text, positional, kwargs.map(Named::Kwargs))
+}
+
+/// Python's `str.format_map(mapping)` as the sandbox's formatter runs it:
+/// a named field is `mapping[name]`.
+pub fn format_map_str(text: &str, args: &[Value]) -> Result<String, Error> {
+    if args.last().is_some_and(Value::is_kwargs) {
+        return Err(type_error(
+            "format_map() takes no keyword arguments".to_string(),
+        ));
+    }
+    if args.len() != 1 {
+        return Err(type_error(format!(
+            "format_map() takes exactly one argument ({} given)",
+            args.len()
+        )));
+    }
+    format_fields(text, &[], Some(Named::Mapping(&args[0])))
+}
+
+/// Where a named replacement field is looked up.
+#[derive(Clone, Copy)]
+enum Named<'a> {
+    /// The keyword arguments of `str.format`.
+    Kwargs(&'a Value),
+    /// The mapping of `str.format_map`.
+    Mapping(&'a Value),
+}
+
+/// A replacement field on its way down its `.attr` / `[key]` chain.
+enum Field {
+    Value(Value),
+    /// The undefined the sandbox hands back for an unsafe attribute: using it
+    /// raises `SecurityError` with this message.
+    Unsafe(String),
+}
+
+fn unsafe_attribute(name: &str, class: &str) -> String {
+    format!(
+        "access to attribute {} of {} object is unsafe.",
+        super::value::str_repr(name),
+        super::value::str_repr(class)
+    )
+}
+
+fn security(message: &str) -> Error {
+    Error::new(
+        ErrorKind::UndefinedError,
+        format!("{SECURITY_TAG}{message}"),
+    )
+}
+
+/// `SandboxedFormatter.get_field` over one field's chain. The sandbox does not
+/// stop at an unsafe attribute: it goes on with an undefined, which fails on
+/// the first lookup it cannot answer or when it is formatted.
+fn field_chain(value: Value, mut rest: &str) -> Result<Field, Error> {
+    let value_error =
+        |m: &str| Error::new(ErrorKind::InvalidOperation, format!("\u{1}ValueError:{m}"));
+    let found = |next: Value| match next.downcast_object_ref::<Invalid>() {
+        Some(invalid) => Field::Unsafe(invalid.message.clone()),
+        None => Field::Value(next),
+    };
+    let mut field = Field::Value(value);
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix('.') {
+            let end = after.find(['.', '[']).unwrap_or(after.len());
+            let name = &after[..end];
+            rest = &after[end..];
+            field = match field {
+                Field::Unsafe(message) => {
+                    if super::value::STRICT_UNDEFINED_ATTRIBUTES.contains(&name) {
+                        Field::Unsafe(unsafe_attribute(name, "StrictUndefined"))
+                    } else {
+                        return Err(security(&message));
+                    }
+                }
+                Field::Value(current) => {
+                    let host = current
+                        .downcast_object_ref::<super::value::HostValue>()
+                        .is_some();
+                    if !host && name.starts_with('_') {
+                        Field::Unsafe(unsafe_attribute(
+                            name,
+                            &super::value::py_class_name(&current),
+                        ))
+                    } else {
+                        found(current.get_attr(name)?)
+                    }
+                }
+            };
+        } else if let Some(after) = rest.strip_prefix('[') {
+            let end = after
+                .find(']')
+                .ok_or_else(|| value_error("Missing ']' in format string"))?;
+            let key = &after[..end];
+            rest = &after[end + 1..];
+            field = match field {
+                Field::Unsafe(message) => return Err(security(&message)),
+                Field::Value(current) => found(match key.parse::<i64>() {
+                    Ok(i) => current.get_item(&Value::from(i))?,
+                    Err(_) => current.get_item(&Value::from(key))?,
+                }),
+            };
+        } else {
+            break;
+        }
+    }
+    Ok(field)
+}
+
+fn format_fields(
+    text: &str,
+    positional: &[Value],
+    named: Option<Named<'_>>,
+) -> Result<String, Error> {
     let value_error =
         |m: &str| Error::new(ErrorKind::InvalidOperation, format!("\u{1}ValueError:{m}"));
     let mut out = String::new();
@@ -1485,7 +1601,7 @@ pub fn format_str(text: &str, args: &[Value]) -> Result<String, Error> {
                 };
                 let head_end = field.find(['.', '[']).unwrap_or(field.len());
                 let (head, rest) = field.split_at(head_end);
-                let mut value = if head.is_empty() {
+                let value = if head.is_empty() {
                     let v = positional.get(auto).cloned().ok_or_else(|| {
                         Error::new(
                             ErrorKind::InvalidOperation,
@@ -1502,10 +1618,12 @@ pub fn format_str(text: &str, args: &[Value]) -> Result<String, Error> {
                         )
                     })?
                 } else {
-                    let found = kwargs
-                        .map(|kw| kw.get_attr(head))
-                        .transpose()?
-                        .filter(|v| !v.is_undefined());
+                    let found = match named {
+                        Some(Named::Kwargs(kw)) => Some(kw.get_attr(head)?),
+                        Some(Named::Mapping(map)) => Some(map.get_item(&Value::from(head))?),
+                        None => None,
+                    }
+                    .filter(|v| !v.is_undefined());
                     found.ok_or_else(|| {
                         Error::new(
                             ErrorKind::InvalidOperation,
@@ -1513,45 +1631,19 @@ pub fn format_str(text: &str, args: &[Value]) -> Result<String, Error> {
                         )
                     })?
                 };
-                let mut rest = rest;
-                while !rest.is_empty() {
-                    if let Some(after) = rest.strip_prefix('.') {
-                        let end = after.find(['.', '[']).unwrap_or(after.len());
-                        if after[..end].starts_with('_') {
-                            return Err(Error::new(
-                                ErrorKind::UndefinedError,
-                                format!(
-                                    "{SECURITY_TAG}access to attribute {} of {} object is unsafe.",
-                                    super::value::str_repr(&after[..end]),
-                                    super::value::str_repr(&super::value::py_class_name(&value))
-                                ),
-                            ));
-                        }
-                        value = value.get_attr(&after[..end])?;
-                        rest = &after[end..];
-                    } else if let Some(after) = rest.strip_prefix('[') {
-                        let end = after
-                            .find(']')
-                            .ok_or_else(|| value_error("Missing ']' in format string"))?;
-                        let key = &after[..end];
-                        value = match key.parse::<i64>() {
-                            Ok(i) => value.get_item(&Value::from(i))?,
-                            Err(_) => value.get_item(&Value::from(key))?,
-                        };
-                        rest = &after[end + 1..];
-                    } else {
-                        break;
-                    }
-                }
-                let value = match conversion.as_deref() {
-                    Some("r") => Value::from(py_repr(&value)?),
-                    Some("s") => Value::from(py_str(&value)?),
-                    Some(other) => {
+                let value = match (field_chain(value, rest)?, conversion.as_deref()) {
+                    // `repr()` of an undefined is `Undefined`; `str()` and
+                    // `format()` of one raise.
+                    (Field::Unsafe(_), Some("r")) => Value::from("Undefined"),
+                    (Field::Unsafe(message), None | Some("s")) => return Err(security(&message)),
+                    (Field::Value(value), Some("r")) => Value::from(py_repr(&value)?),
+                    (Field::Value(value), Some("s")) => Value::from(py_str(&value)?),
+                    (_, Some(other)) => {
                         return Err(value_error(&format!(
                             "Unknown conversion specifier {other}"
                         )));
                     }
-                    None => value,
+                    (Field::Value(value), None) => value,
                 };
                 out.push_str(&format_spec(&value, &spec)?);
             }
@@ -1740,6 +1832,46 @@ mod tests {
         );
         assert!(format_str("{5}", &args).is_err());
         assert!(format_str("{", &args).is_err());
+    }
+
+    #[test]
+    fn format_map_takes_one_mapping_and_no_keywords() {
+        let map = dict([("a", Value::from(1)), ("b", Value::from("x"))]);
+        assert_eq!(format_map_str("{a}-{b}", &[map.clone()]).unwrap(), "1-x");
+        for args in [vec![], vec![map.clone(), map]] {
+            let err = format_map_str("{a}", &args).unwrap_err();
+            assert!(
+                err.detail()
+                    .unwrap()
+                    .starts_with(super::super::value::TYPE_ERROR_TAG)
+            );
+        }
+    }
+
+    #[test]
+    fn a_format_chain_goes_on_through_the_sandbox_undefined() {
+        let args = [Value::from("x")];
+        let detail = |source: &str| {
+            format_str(source, &args)
+                .unwrap_err()
+                .detail()
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(
+            detail("{0.__class__}"),
+            format!("{SECURITY_TAG}access to attribute '__class__' of 'str' object is unsafe.")
+        );
+        // The undefined the sandbox hands back has an `__init__` of its own,
+        // which it refuses in turn; a lookup it cannot answer raises the last
+        // refusal.
+        assert_eq!(
+            detail("{0.__class__.__init__.__globals__[k]}"),
+            format!(
+                "{SECURITY_TAG}access to attribute '__init__' of 'StrictUndefined' object is unsafe."
+            )
+        );
+        assert_eq!(format_str("{0.__class__!r}", &args).unwrap(), "Undefined");
     }
 
     #[test]

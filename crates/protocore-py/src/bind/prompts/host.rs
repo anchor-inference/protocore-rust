@@ -301,10 +301,10 @@ fn is_safe_attribute(obj: &Bound<'_, PyAny>, attr: &str) -> PyResult<bool> {
     if is("CodeType")? || is("TracebackType")? || is("FrameType")? {
         return Ok(false);
     }
-    if is("GeneratorType")? && matches!(attr, "gi_frame" | "gi_code" | "gi_yieldfrom") {
+    if is("GeneratorType")? && matches!(attr, "gi_frame" | "gi_code") {
         return Ok(false);
     }
-    if is("CoroutineType")? && matches!(attr, "cr_frame" | "cr_code" | "cr_await") {
+    if is("CoroutineType")? && matches!(attr, "cr_frame" | "cr_code") {
         return Ok(false);
     }
     if is("AsyncGeneratorType")? && matches!(attr, "ag_code" | "ag_frame") {
@@ -330,6 +330,184 @@ fn check_callable(obj: &Bound<'_, PyAny>) -> PyResult<Result<(), Error>> {
     Ok(Ok(()))
 }
 
+/// Jinja2's `SandboxedEnvironment.wrap_str_format`: a bound `format` or
+/// `format_map` of a string (a method or a builtin method of that name whose
+/// `__self__` is a `str`), as the attribute lookups of the sandbox hand it
+/// out — a callable that formats with the sandbox's formatter, never the
+/// string's own method.
+fn wrap_str_format(value: &Bound<'_, PyAny>) -> PyResult<Option<Value>> {
+    let py = value.py();
+    let types = py.import("types")?;
+    let method = value.is_instance(&types.getattr("MethodType")?)?
+        || value.is_instance(&types.getattr("BuiltinMethodType")?)?;
+    if !method {
+        return Ok(None);
+    }
+    let name = match value.getattr("__name__") {
+        Ok(name) => name,
+        Err(_) => return Ok(None),
+    };
+    let map = match name.extract::<String>().as_deref() {
+        Ok("format") => false,
+        Ok("format_map") => true,
+        _ => return Ok(None),
+    };
+    let Ok(text) = value.getattr("__self__") else {
+        return Ok(None);
+    };
+    if !text.is_instance_of::<PyString>() {
+        return Ok(None);
+    }
+    // The reference escapes the arguments of a `Markup` string's format; the
+    // crate's formatter does not, so that call refuses rather than render
+    // something else.
+    let markup = match py.import("markupsafe").and_then(|m| m.getattr("Markup")) {
+        Ok(markup) => text.is_instance(&markup)?,
+        Err(_) => false,
+    };
+    Ok(Some(HostValue::value(Arc::new(SandboxedFormat {
+        text: text.unbind(),
+        method: value.clone().unbind(),
+        map,
+        markup,
+    }))))
+}
+
+/// The sandbox's replacement for a string's bound `format` / `format_map`.
+#[derive(Debug)]
+struct SandboxedFormat {
+    /// The string the method is bound to.
+    text: Py<PyAny>,
+    /// The bound method itself (its repr names the function).
+    method: Py<PyAny>,
+    map: bool,
+    markup: bool,
+}
+
+impl HostObject for SandboxedFormat {
+    fn py_str(&self) -> Result<String, Error> {
+        // `functools.update_wrapper` gives the wrapper the method's
+        // qualified name; the rest of a function's repr is its address.
+        py_enter(|py| {
+            let method = self.method.bind(py);
+            let qualname: String = method
+                .getattr("__qualname__")
+                .and_then(|q| q.extract())
+                .map_err(keep)?;
+            Ok(format!(
+                "<function {qualname} at {:#x}>",
+                method.as_ptr() as usize
+            ))
+        })
+    }
+
+    fn py_repr(&self) -> Result<String, Error> {
+        self.py_str()
+    }
+
+    fn type_name(&self) -> String {
+        "function object".to_string()
+    }
+
+    fn attr(&self, name: &str) -> Result<Option<Value>, Error> {
+        // A function's attributes are all dunders: the sandbox refuses the
+        // ones it has and finds nothing for the rest. `__wrapped__` is the
+        // bound method itself, which the sandbox wraps again before it looks
+        // at the name.
+        py_enter(|py| {
+            if name == "__wrapped__" {
+                return Ok(Some(HostValue::value(Arc::new(SandboxedFormat {
+                    text: self.text.clone_ref(py),
+                    method: self.method.clone_ref(py),
+                    map: self.map,
+                    markup: self.markup,
+                }))));
+            }
+            let function = py
+                .import("types")
+                .and_then(|t| t.getattr("FunctionType"))
+                .map_err(keep)?;
+            let has = name == "__dict__" || function.hasattr(name).map_err(keep)?;
+            if has {
+                Err(security(format!(
+                    "access to attribute {} of 'function' object is unsafe.",
+                    str_repr(name)
+                )))
+            } else {
+                Ok(None)
+            }
+        })
+    }
+
+    fn item(&self, key: &Value) -> Result<Option<Value>, Error> {
+        match key.as_str() {
+            Some(name) => self.attr(name),
+            None => Ok(None),
+        }
+    }
+
+    fn iterate(&self) -> Result<Option<Vec<Value>>, Error> {
+        Ok(None)
+    }
+
+    fn truthy(&self) -> bool {
+        true
+    }
+
+    fn call(&self, args: &[Value]) -> Result<Value, Error> {
+        if self.markup {
+            return Err(security(
+                "formatting a Markup string is not supported by the native sandbox".to_string(),
+            ));
+        }
+        let text = py_enter(|py| {
+            self.text
+                .bind(py)
+                .str()
+                .and_then(|s| s.to_str().map(str::to_owned))
+                .map_err(keep)
+        })?;
+        let formatted = if self.map {
+            protocore::prompts::env::format_map_str(&text, args)?
+        } else {
+            protocore::prompts::env::format_str(&text, args)?
+        };
+        // `str_type(vformat(...))`: a subclass of `str` gets its own type back.
+        py_enter(|py| {
+            let text = self.text.bind(py);
+            if text.is_exact_instance_of::<PyString>() {
+                return Ok(Value::from(formatted));
+            }
+            let rv = text.get_type().call1((formatted,)).map_err(keep)?;
+            to_value(&rv).map_err(keep)
+        })
+    }
+
+    fn call_method(&self, method: &str, _args: &[Value]) -> Result<Value, Error> {
+        self.attr(method)?;
+        Err(Error::new(
+            ErrorKind::UndefinedError,
+            format!(
+                "\u{1}Missing:{} has no attribute {}",
+                str_repr(&self.type_name()),
+                str_repr(method)
+            ),
+        ))
+    }
+
+    fn is_mapping(&self) -> bool {
+        false
+    }
+
+    fn is_iterable(&self) -> bool {
+        false
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
 impl PyHost {
     /// `SandboxedEnvironment.getattr(obj, name)`: the attribute (when safe),
     /// else the item, else nothing.
@@ -338,6 +516,9 @@ impl PyHost {
             let obj = self.obj.bind(py);
             match obj.getattr(name) {
                 Ok(value) => {
+                    if let Some(format) = wrap_str_format(&value).map_err(keep)? {
+                        return Ok(Some(format));
+                    }
                     if is_safe_attribute(obj, name).map_err(keep)? {
                         to_value(&value).map(Some).map_err(keep)
                     } else {
@@ -453,13 +634,8 @@ impl HostObject for PyHost {
     }
 
     fn call_method(&self, method: &str, args: &[Value]) -> Result<Value, Error> {
-        let is_str = py_enter(|py| self.obj.bind(py).is_instance_of::<PyString>());
-        if is_str && matches!(method, "format" | "format_map") {
-            // The sandbox formats strings with its own formatter; so does the
-            // crate, over the text of the string.
-            let text = self.py_str()?;
-            return protocore::prompts::env::format_str(&text, args).map(Value::from);
-        }
+        // Jinja2 compiles `obj.method(...)` to a sandboxed getattr and a call,
+        // so a string's `format` reaches here already wrapped.
         match self.sandbox_getattr(method)? {
             Some(callable) => {
                 if let Some(host) = callable.downcast_object_ref::<HostValue>() {
