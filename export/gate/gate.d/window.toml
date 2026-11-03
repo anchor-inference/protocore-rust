@@ -1,0 +1,9 @@
+# Checks the gate runs for the window area (export/scripts/_gate_checks.py).
+
+area = "window"
+
+# The golden answers of the history window are the pin's own: asked again of
+# the pinned checkout, they must come out the same.
+[[check]]
+name = "golden_window"
+run = ["python3", "export/gate/golden_cases/window.py", "--check"]

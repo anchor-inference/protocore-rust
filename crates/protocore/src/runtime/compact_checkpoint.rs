@@ -162,9 +162,9 @@ pub fn build_checkpoint(
     reason: &str,
     enabled: bool,
     tracked: &[String],
-) -> Option<CompactCheckpoint> {
+) -> Result<Option<CompactCheckpoint>, CheckpointError> {
     if !enabled {
-        return None;
+        return Ok(None);
     }
     let user_indexes: Vec<usize> = history
         .iter()
@@ -187,7 +187,7 @@ pub fn build_checkpoint(
             .ok()
             .and_then(|at| user_indexes.get(at))
             .copied()
-            .unwrap_or(0)
+            .ok_or(CheckpointError::IndexOutOfRange)?
     };
     let dropped = history.iter().take(retained);
     let mut summary = format!("compacted {retained} messages");
@@ -195,14 +195,22 @@ pub fn build_checkpoint(
         summary.push_str("; focus: ");
         summary.push_str(instructions);
     }
-    Some(CompactCheckpoint {
+    Ok(Some(CompactCheckpoint {
         entry_id: format!("ckpt_{}_{retained}", history.len()),
         summary,
         retained_from_index: i64::try_from(retained).unwrap_or(i64::MAX),
         file_op_facts: collect_file_op_facts(dropped, tracked),
         instructions: instructions.to_string(),
         reason: reason.to_string(),
-    })
+    }))
+}
+
+/// What `build_checkpoint` raises: a negative `keep_recent_turns` that
+/// reads past the user turns (`user_indexes[-keep_recent_turns]`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum CheckpointError {
+    #[error("IndexError: list index out of range")]
+    IndexOutOfRange,
 }
 
 /// The summary message a checkpoint puts in front of its retained tail.
@@ -287,7 +295,9 @@ mod tests {
         ]
         .into();
         let tracked = vec!["Write".to_string()];
-        let ckpt = build_checkpoint(&history, 2, "", "manual", true, &tracked).unwrap();
+        let ckpt = build_checkpoint(&history, 2, "", "manual", true, &tracked)
+            .unwrap()
+            .unwrap();
         assert_eq!(ckpt.retained_from_index, 2);
         assert_eq!(ckpt.entry_id, "ckpt_4_2");
         assert_eq!(ckpt.summary, "compacted 2 messages");
@@ -301,7 +311,10 @@ mod tests {
             view.get_shared(1).unwrap(),
             history.get_shared(2).unwrap()
         ));
-        assert!(build_checkpoint(&history, 2, "", "manual", false, &tracked).is_none());
+        assert_eq!(
+            build_checkpoint(&history, 2, "", "manual", false, &tracked),
+            Ok(None)
+        );
     }
 
     #[test]
