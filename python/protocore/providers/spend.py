@@ -25,7 +25,6 @@ Pure Python. The reference adapter takes both (``admission=``, ``pricing=``);
 another adapter calls the same three methods around its own transport.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -37,12 +36,48 @@ from protocore.contracts.llm import (
     ProviderFailure,
     ProviderFailureReason,
 )
-_PER_MILLION = _Unbuilt("protocore.providers.spend._PER_MILLION")
-ModelPricing = _Unbuilt("protocore.providers.spend.ModelPricing")
-_count = _Unbuilt("protocore.providers.spend._count")
+from protocore._rs.providers.spend import _PER_MILLION as _PER_MILLION
+from protocore._rs.providers.spend import ModelPricing as ModelPricing
+from protocore._rs.providers.spend import _count as _count
 PricingLookup = Callable[[str], ModelPricing | None]
-SpendEstimate = _Unbuilt("protocore.providers.spend.SpendEstimate")
-SpendSettlement = _Unbuilt("protocore.providers.spend.SpendSettlement")
+
+
+@dataclass(frozen=True, slots=True)
+class SpendEstimate:
+    """What a call is about to cost, as far as can be known before it is sent.
+
+    ``prompt_tokens`` is the adapter's estimate of the request, and
+    ``max_output_tokens`` the request's output cap. ``cost_usd`` is the
+    pricing's upper bound when the model's prices are known, else ``None``,
+    and the host prices it itself.
+    """
+
+    endpoint: str
+    model: str
+    purpose: str
+    prompt_tokens: int
+    max_output_tokens: int
+    cost_usd: float | None
+    observability: LLMObservabilityContext | None
+
+
+@dataclass(frozen=True, slots=True)
+class SpendSettlement:
+    """How much a call actually used.
+
+    ``usage`` is the normalised usage (the keys :meth:`ModelPricing.cost`
+    reads) and ``raw`` what the server sent. ``cost_usd`` is what the server
+    reported as the cost, else the pricing's price for the usage, else
+    ``None``. ``complete`` is ``False`` when the server reported no token
+    counts at all: the call was made and may have been billed, but the usage
+    says nothing about how much, so a host usually keeps the reservation as
+    spent rather than settle it at zero.
+    """
+
+    usage: Mapping[str, Any]
+    raw: Mapping[str, Any] = field(default_factory=dict)
+    cost_usd: float | None = None
+    complete: bool = True
 
 
 class SpendEnd(StrEnum):
@@ -93,7 +128,7 @@ class ISpendAdmission(Protocol):
         ...
 
 
-budget_error = _Unbuilt("protocore.providers.spend.budget_error")
+from protocore._rs.providers.spend import budget_error as budget_error
 __all__ = [
     "ISpendAdmission",
     "ModelPricing",

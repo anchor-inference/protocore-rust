@@ -25,16 +25,15 @@ Rungs may be built lazily: the contract makes :meth:`advance` asynchronous so a
 provider (and its connection pool) is created only when a run reaches it.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import asyncio
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from protocore.contracts.llm import ILLMProvider, IProviderChain
 from protocore.logging_utils import get_logger
-_logger = _Unbuilt("protocore.providers.chain._logger")
+from protocore._rs.providers.chain import _logger as _logger
 ProviderFactory = Callable[[], Awaitable[ILLMProvider]]
 RestingCheck = Callable[["ChainRung"], str | None]
 WindowLookup = Callable[["ChainRung"], int | None]
-ChainRung = _Unbuilt("protocore.providers.chain.ChainRung")
-ListProviderChain = _Unbuilt("protocore.providers.chain.ListProviderChain")
+from protocore._rs.providers.chain import ChainRung as ChainRung
+from protocore._rs.providers.chain import ListProviderChain as ListProviderChain
 __all__ = ["ChainRung", "ListProviderChain", "ProviderFactory", "RestingCheck", "WindowLookup"]
