@@ -156,6 +156,11 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// `hashlib.sha256(content).hexdigest()`.
+pub fn sha256_hex(content: &[u8]) -> String {
+    hex(&Sha256::digest(content))
+}
+
 /// `get_stream` reads the blob at its first item, as the reference's async
 /// generator does.
 struct BlobStream {

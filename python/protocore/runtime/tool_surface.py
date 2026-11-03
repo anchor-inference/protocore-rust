@@ -42,7 +42,6 @@ is a redundant description payload or a recomputed estimate — the caches are
 bounded and hold no state a run depends on.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import hashlib
 from collections import OrderedDict
 from collections.abc import Sequence
@@ -63,15 +62,15 @@ __all__ = [
     "surface_needs_describing",
     "tool_surface_tokens",
 ]
-ToolSurface = _Unbuilt("protocore.runtime.tool_surface.ToolSurface")
-_estimates = _Unbuilt("protocore.runtime.tool_surface._estimates")
-_descriptions = _Unbuilt("protocore.runtime.tool_surface._descriptions")
-_described = _Unbuilt("protocore.runtime.tool_surface._described")
-_serialise = _Unbuilt("protocore.runtime.tool_surface._serialise")
-read_tool_surface = _Unbuilt("protocore.runtime.tool_surface.read_tool_surface")
-tool_surface_tokens = _Unbuilt("protocore.runtime.tool_surface.tool_surface_tokens")
-_forget_claims_for = _Unbuilt("protocore.runtime.tool_surface._forget_claims_for")
-surface_needs_describing = _Unbuilt("protocore.runtime.tool_surface.surface_needs_describing")
-note_surface_described = _Unbuilt("protocore.runtime.tool_surface.note_surface_described")
-surface_descriptions = _Unbuilt("protocore.runtime.tool_surface.surface_descriptions")
-forget_tool_surfaces = _Unbuilt("protocore.runtime.tool_surface.forget_tool_surfaces")
+from protocore._rs.runtime.tool_surface import ToolSurface as ToolSurface
+from protocore._rs.runtime.tool_surface import _estimates as _estimates
+from protocore._rs.runtime.tool_surface import _descriptions as _descriptions
+from protocore._rs.runtime.tool_surface import _described as _described
+from protocore._rs.runtime.tool_surface import _serialise as _serialise
+from protocore._rs.runtime.tool_surface import read_tool_surface as read_tool_surface
+from protocore._rs.runtime.tool_surface import tool_surface_tokens as tool_surface_tokens
+from protocore._rs.runtime.tool_surface import _forget_claims_for as _forget_claims_for
+from protocore._rs.runtime.tool_surface import surface_needs_describing as surface_needs_describing
+from protocore._rs.runtime.tool_surface import note_surface_described as note_surface_described
+from protocore._rs.runtime.tool_surface import surface_descriptions as surface_descriptions
+from protocore._rs.runtime.tool_surface import forget_tool_surfaces as forget_tool_surfaces

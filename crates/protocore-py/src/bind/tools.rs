@@ -3,9 +3,23 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Binding of the tool registry, retrieval, surface and the built-in tools.
+//!
+//! Built: `runtime.stemmers`, `runtime.text_analysis`,
+//! `runtime.tool_retrieval`, `runtime.tool_surface`, `runtime.tool_registry`
+//! (over the crate's modules of the same names). The deferral and the
+//! built-in tools are still stand-ins (`docs/native/tools.md`).
 
 use pyo3::prelude::*;
 
-pub(crate) fn register(_m: &Bound<'_, PyModule>) -> PyResult<()> {
+mod registry;
+mod retrieval;
+mod surface;
+mod text;
+
+pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    text::register(m)?;
+    retrieval::register(m)?;
+    surface::register(m)?;
+    registry::register(m)?;
     Ok(())
 }

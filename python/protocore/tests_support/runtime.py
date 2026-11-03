@@ -15,7 +15,6 @@ Every loop test starts with::
 Zero host dependencies in core tests.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from dataclasses import dataclass
 from typing import Any
 from protocore.contracts.runtime_constants import LoopConstants
@@ -37,6 +36,6 @@ from protocore.tests_support.adapters import (
     InMemoryTodoStorage,
     InMemoryToolRegistry,
 )
-InMemoryRuntime = _Unbuilt("protocore.tests_support.runtime.InMemoryRuntime")
-build_in_memory_runtime = _Unbuilt("protocore.tests_support.runtime.build_in_memory_runtime")
+from protocore._rs.tests_support.runtime import InMemoryRuntime as InMemoryRuntime
+from protocore._rs.tests_support.runtime import build_in_memory_runtime as build_in_memory_runtime
 __all__ = ["InMemoryRuntime", "build_in_memory_runtime"]
