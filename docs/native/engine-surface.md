@@ -12,19 +12,30 @@ Written by this area only (`export/owners.d/engine-surface.toml`); the shared in
   (`export/facade/native.d/engine-surface.toml`). Every other name of
   `runtime/query_engine` and every name of `runtime/query` is still a stand-in.
 - Under the object is the crate's engine (`protocore::runtime::query_engine::QueryEngine`):
-  its ports, config, state, stop flag and turn. Of the state, `state`, `turn_count`
-  (read and write), `is_terminal()`, `has_final_answer()` and `turn_id()` are
-  bound; every other member of the pin's `QueryEngine` (`history`, `snapshot`,
-  `rearm`, `transition_to`, …) raises `UnbuiltError` naming it
-  (`QueryEngine.history is not built yet…`), so a test that needs one is a
-  `stub`, not a failure.
+  its ports, config, state, run-scoped state, stop flag and turn. Bound so far:
+  `history` (a live sequence, below), `state` (read and plain assignment),
+  `transition_to`, `turn_count` (read and write), `is_terminal`,
+  `has_final_answer`, `turn_id()`, `run_state`, `config`, `rc`, the ports,
+  `stop()`, `stop_requested`, `_stop_requested`, `_current_turn_task`. Every
+  other member of the pin's `QueryEngine` (`snapshot`, `rearm`,
+  `record_tool_call`, `begin_evidence_collection`, …) raises `UnbuiltError`
+  naming it, so a test that needs one is a `stub`, not a failure.
 - `engine.run(msg)` is a real async generator over the bridge's `TurnStream`
-  whose body is the crate's drive: admission (`QueryEngine::admit`, the
-  continuation `ValueError`, the append, `turn_count += 1`) on the loop's
-  thread at the first `__anext__`, then `QueryEngine::drive` on a worker. The
-  drive's opening `_persist_snapshot` needs `engine.snapshot()`, the resume
-  area's `SnapshotSource` (`EngineSeams::snapshot`), so until it lands a run
-  ends there with `UnbuiltError` ("engine.snapshot() is not built yet").
+  whose body is the crate's drive: admission (`QueryEngine::admit`) on the
+  loop's thread at the first `__anext__`, then `QueryEngine::drive` on a
+  worker, with the native snapshot (`EngineSnapshot::shared()` as the
+  engine's `EngineSeams::snapshot`). A text turn without tools gives the
+  pin's events payload for payload, less `tool_surface_advertised` (the
+  stream area's) — `crates/protocore-py/tests/test_engine_surface_turn.py`
+  runs the same turn on the pin and on the wheel and compares.
+- The in-memory provider, blob store, event stream and hook manager of
+  `tests_support.adapters` are taken as their native ports when the object is
+  exactly that class with nothing set on the instance; anything else (a
+  subclass, a method replaced on the instance, a host's own object) goes
+  through the compat lane. Without that a 3 000-message request was converted
+  to Python on every model call.
+- Events reach Python as the leaves area's native `TurnEvent` holding the
+  crate's event (`bind::leaves::events::turn_event_to_py`), without JSON.
 
 ## How the engine object is built
 
@@ -105,13 +116,32 @@ task there (the drive's `LoopSlot::task`) by a job on the loop's queue, so
 the consumer sees it before the drive's first event and sees `None` before
 the drive's end.
 
-### `RunScopedState` is made on first read
+### `run_state`
 
-The pin's constructor builds `RunScopedState(rc=config.rc)`. Here
-`engine.run_state` makes it on first read when nobody assigned one, so an
-engine can be built while `contracts.run_state` is not native; assigning
-`engine.run_state = X` keeps `X` itself (by reference). Agreed with the
-leader for this wave; it goes eager when `RunScopedState` is native.
+The constructor builds `RunScopedState(rc=config.rc)` as the pin's does.
+`engine.run_state = X` keeps `X` itself; a native `RunScopedState` is handed
+to the crate by `contracts_core::run_state::native_handle` (the same `Arc`
+while the Python object lives), so the turn and the host share one state.
+The pin's `run_state.tool_shared_state_lock = self._tool_shared_state_lock`
+is not done yet (the engine's lock is not built).
+
+### `engine.history`
+
+A live sequence (`engine/history.rs`, `EngineHistory`) over the crate's
+`HistorySnapshot`, one object per engine. `append`/`extend` push onto the
+persistent list and store it with `QueryEngine::set_history`, which sizes
+only what was added (a 3 000-message history built by `append` costs the
+turn nothing extra); `insert`, `pop`, `remove`, `sort`, `reverse`, slices,
+`__setitem__`/`__delitem__` rebuild the list once; `engine.history = […]`
+sets it whole. A message object put in is the object read back
+(`engine.history[-1] is msg`): the sequence keeps the Python object of each
+message allocation it holds and forgets those no longer in the history
+(amortised). A message the turn appended gets one Python object on its
+first read. Differences from the pin's `list`: the sequence is bound to the
+engine, so `h = engine.history; engine.history = []` leaves `h` reading the
+new history; `isinstance(engine.history, list)` is false; a message changed
+in place after it was put in reaches the turn only when the history is
+written again.
 
 ### Why the config's frozen `__setattr__` is Python
 

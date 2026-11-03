@@ -96,6 +96,9 @@ fn failure(error: TurnError) -> TurnFailure {
 
 impl TurnBody for EngineTurn {
     fn admit(&mut self, py: Python<'_>) -> PyResult<()> {
+        // The run starts here, as the reference's generator body does: an
+        // admission that refuses is still a run of the native engine.
+        crate::rt::counters::note_native_turn();
         self.engine
             .set_config(config_to_native(self.config.bind(py))?);
         let message = match self.message.take() {
@@ -116,7 +119,6 @@ impl TurnBody for EngineTurn {
 
     fn run(self: Box<Self>, drive: Drive) -> BoxFuture<'static, DriveResult> {
         let this = *self;
-        crate::rt::counters::note_native_turn();
         Box::pin(async move {
             let Some(admitted) = this.admitted else {
                 return Err(TurnFailure::Raise(Box::new(|_py| {
