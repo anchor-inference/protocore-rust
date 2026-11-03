@@ -118,7 +118,185 @@ def check_import_boundary() -> None:
                 fail(name, f"the runtime crate depends on workspace crates above it: {above}")
 
 
-SUBSTITUTES = {"check_import_boundary": check_import_boundary}
+CRATE_SRC = REPO_ROOT / "crates" / "protocore" / "src"
+# Where the crate declares LoopConstants (the rc area's module, or its package).
+RC_DECLARATION = ("contracts/runtime_constants.rs", "contracts/runtime_constants")
+# The same floors as the pin's guard (tests/test_constant_readers.py): a scan
+# that found nothing reads like a clean tree.
+MIN_RC_FIELDS = 150
+MIN_RC_READ_FIELDS = 100
+# A read of the constants object in the crate: `rc.x`, `self.rc.x`, `run_rc.x`,
+# `constants.x`, `runtime_constants.x`, `defaults.x`, `rc().x`, `.rc().x`.
+RC_READ = re.compile(r"(?:\b(?:rc|_rc|[a-z0-9_]+_rc|constants|runtime_constants|defaults)\b|\brc\(\))\s*\.\s*([a-z_][a-z0-9_]*)\b")
+RUST_STRING = re.compile(r'"([a-z][a-z0-9_]*)"')
+
+pending: list[str] = []
+
+
+def wait(check: str, message: str) -> None:
+    """Not a failure: the property waits for a port that has not landed."""
+    pending.append(f"{check}: {message}")
+
+
+def _crate_rc_fields() -> list[str] | None:
+    """The fields of the crate's LoopConstants, in declaration order; None when it is not declared."""
+    for rel in RC_DECLARATION:
+        root = CRATE_SRC / rel
+        files = [root] if root.is_file() else sorted(root.rglob("*.rs")) if root.is_dir() else []
+        for file in files:
+            text = file.read_text(encoding="utf-8")
+            match = re.search(r"pub struct LoopConstants\s*\{(.*?)\n\}", text, re.S)
+            if match:
+                return re.findall(r"^\s*pub\s+([a-z_][a-z0-9_]*)\s*:", match.group(1), re.M)
+    return None
+
+
+def _outside_declaration(file: Path) -> bool:
+    rel = file.relative_to(CRATE_SRC).as_posix()
+    return not any(rel == d or rel.startswith(d + "/") for d in RC_DECLARATION)
+
+
+def _pin_module(rel: str):
+    """A module of the pinned tests, loaded from the pinned checkout (read only)."""
+    import importlib.util
+    import types
+
+    from _upstream import pinned_tree
+
+    pin = pinned_tree()
+    if "pytest" not in sys.modules:
+        try:
+            import pytest  # noqa: F401
+        except ImportError:  # the decorators the guards use at import, as no-ops
+            stub = types.ModuleType("pytest")
+            identity = lambda *a, **k: (lambda f: f)  # noqa: E731
+            stub.mark = types.SimpleNamespace(parametrize=identity)
+            stub.fixture = identity
+            sys.modules["pytest"] = stub
+    spec = importlib.util.spec_from_file_location(f"_pin_{Path(rel).stem}", pin / rel)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)  # type: ignore[union-attr]
+    return pin, module
+
+
+def check_rc_readers() -> None:
+    """tests/test_constant_readers.py: every field of the constants model has a reader in the core.
+
+    The pin scans its own package text, so on the wheel it proves nothing
+    about the wheel. The property for the wheel's core: every field of the
+    crate's ``LoopConstants`` is read in ``crates/protocore/src`` outside the
+    module that declares it - an access through the constants object
+    (``RC_READ``) or the field's name as a string literal (a document key, a
+    metadata key) - except the fields of the pin's own ledger of host-owned
+    constants (``tests/host_owned_constants.txt``), which the crate must not
+    read either. The floors are the pin's. A field without a reader is
+    pending while the modules that read it on the pin are not ported; it is
+    a failure once nothing of the crate is left to port (the gate's DONE).
+    """
+    name = "rc_readers"
+    fields = _crate_rc_fields()
+    if fields is None:
+        wait(name, "the crate does not declare LoopConstants yet")
+        return
+    if len(fields) < MIN_RC_FIELDS:
+        fail(name, f"the crate's LoopConstants has {len(fields)} fields, fewer than {MIN_RC_FIELDS}")
+    from _upstream import pinned_tree
+
+    pin = pinned_tree()
+    ledger_text = (pin / "tests" / "host_owned_constants.txt").read_text(encoding="utf-8")
+    ledger = [line.strip() for line in ledger_text.split("\n") if line.strip() and not line.startswith("#")]
+    declared = set(fields)
+    read: dict[str, str] = {}
+    for file in sorted(CRATE_SRC.rglob("*.rs")):
+        if not _outside_declaration(file):
+            continue
+        text = file.read_text(encoding="utf-8")
+        rel = "crates/protocore/src/" + file.relative_to(CRATE_SRC).as_posix()
+        for pattern in (RC_READ, RUST_STRING):
+            for match in pattern.finditer(text):
+                if match.group(1) in declared:
+                    read.setdefault(match.group(1), f"{rel}:{text.count(chr(10), 0, match.start()) + 1}")
+    for field in ledger:
+        if field not in declared:
+            fail(name, f"the pin's ledger names {field}, which the crate's LoopConstants does not declare")
+        elif field in read:
+            fail(name, f"{field} is host-owned on the pin (its ledger) but the crate reads it at {read[field]}")
+    unread = [f for f in fields if f not in read and f not in ledger]
+    if unread:
+        wait(name, f"{len(unread)} of {len(fields)} fields have no reader in the crate yet "
+                   f"(read: {len(read)}; first: {', '.join(unread[:6])})")
+    elif len(read) < MIN_RC_READ_FIELDS:
+        fail(name, f"only {len(read)} fields are read, fewer than {MIN_RC_READ_FIELDS}: the scan proves nothing")
+
+
+def check_documented_constants() -> None:
+    """tests/test_documented_constants.py: a name the docs present as a constant is declared.
+
+    The pin compares its documentation with its own model's text. For the
+    wheel: the same claims - the pin's ``_claims()`` over the pin's pages,
+    less its ``NOT_A_CONSTANT`` - are all fields of the crate's
+    ``LoopConstants``, the scan finds more than 40 claims, Russian pages and
+    the architecture table included (the pin's floor), and every
+    ``NOT_A_CONSTANT`` entry is still named by the pages.
+    """
+    name = "documented_constants"
+    fields = _crate_rc_fields()
+    if fields is None:
+        wait(name, "the crate does not declare LoopConstants yet")
+        return
+    import os
+
+    pin, module = _pin_module("tests/test_documented_constants.py")
+    here = os.getcwd()
+    os.chdir(pin)
+    try:
+        module._REPO_ROOT = pin
+        claims = module._claims()
+    finally:
+        os.chdir(here)
+    if len(claims) <= 40 or not any(r.startswith("docs/ru/") for r, _, _ in claims) \
+            or not any(r == "docs/architecture.md" for r, _, _ in claims):
+        fail(name, f"the documentation scan collapsed ({len(claims)} claims)")
+    declared = set(fields)
+    for relative, number, token in claims:
+        if token not in declared and token not in module.NOT_A_CONSTANT:
+            fail(name, f"{relative}:{number} names `{token}`, which the crate's LoopConstants does not declare")
+    named = {token for _, _, token in claims}
+    for token in module.NOT_A_CONSTANT:
+        if token not in named:
+            fail(name, f"NOT_A_CONSTANT keeps {token}, which no page names any more")
+        elif token in declared:
+            fail(name, f"NOT_A_CONSTANT says {token} is not a constant, but the crate declares it")
+
+
+SUBSTITUTES = {"check_import_boundary": check_import_boundary, "check_rc_readers": check_rc_readers,
+               "check_documented_constants": check_documented_constants}
+
+
+def answered(entries: list[dict]) -> set[str]:
+    """The test files whose substitute runs clean now: no failure, nothing pending.
+
+    A Rust substitute counts when its test exists (``cargo test`` runs it).
+    Only these entries except their nodes.
+    """
+    out = set()
+    for entry in entries:
+        substitute = entry.get("native_substitute", "")
+        script, _, function = substitute.partition("::")
+        if script.endswith(".rs"):
+            if _rust_test_exists(substitute):
+                out.add(entry["upstream_test"])
+            continue
+        if not script.endswith("check_source_shape.py") or function not in SUBSTITUTES:
+            continue
+        before_f, before_p = len(problems), len(pending)
+        SUBSTITUTES[function]()
+        if len(problems) == before_f and len(pending) == before_p:
+            out.add(entry["upstream_test"])
+        del problems[before_f:]
+        del pending[before_p:]
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -205,7 +383,7 @@ def _rust_test_exists(spec: str) -> bool:
 
 
 def check(entries: list[dict], owner: dict[str, str]) -> int:
-    pending = []
+    open_entries = []
     for entry in entries:
         path = entry.get("upstream_test", "?")
         if not entry.get("tests"):
@@ -214,7 +392,7 @@ def check(entries: list[dict], owner: dict[str, str]) -> int:
             fail(path, f"area = {entry.get('area')!r}, but export/gate/subsets.d gives {owner.get(path)!r}")
         substitute = entry.get("native_substitute", "")
         if not substitute:
-            pending.append(f"{path} ({entry.get('area')}, {len(entry.get('tests', []))} tests)")
+            open_entries.append(f"{path} ({entry.get('area')}, {len(entry.get('tests', []))} tests)")
             continue
         script, _, function = substitute.partition("::")
         if script.endswith("check_source_shape.py"):
@@ -229,14 +407,17 @@ def check(entries: list[dict], owner: dict[str, str]) -> int:
             fail(path, f"a substitute is check_source_shape.py::<fn> or crates/…/tests/<file>.rs::<fn>, not {substitute!r}")
     for line in problems:
         print(f"FAIL  {line}")
-    for line in pending:
+    for line in open_entries:
         print(f"open  {line}: no substitute yet")
-    answered = len(entries) - len(pending)
+    for line in pending:
+        print(f"wait  {line}")
+    with_substitute = len(entries) - len(open_entries)
     print(f"source_shape: {len(entries)} test files, {sum(len(e.get('tests', [])) for e in entries)} test functions; "
-          f"{answered} answered by a substitute, {len(pending)} pending; {len(problems)} problems")
+          f"{with_substitute} with a substitute ({len(pending)} of their properties wait for a port), "
+          f"{len(open_entries)} without; {len(problems)} problems")
     if problems:
         return 1
-    return 3 if pending else 0
+    return 3 if open_entries or pending else 0
 
 
 def main() -> int:

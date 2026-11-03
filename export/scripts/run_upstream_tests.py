@@ -519,13 +519,17 @@ SOURCE_SHAPE_EXCEPTIONS = REPO_ROOT / "export" / "source_shape_exceptions.toml"
 def _source_shape_excepted(nodeids: list[str]) -> dict[str, str]:
     """The nodes ``export/source_shape_exceptions.toml`` names and answers, with the substitute.
 
-    A function stands for every parametrization of it; an entry whose
-    substitute is still empty answers nothing.
+    A function stands for every parametrization of it; an entry answers only
+    when its substitute runs clean now (``check_source_shape.answered``): an
+    empty one, a failing one or one whose property waits for a port answers
+    nothing.
     """
-    from check_source_shape import load as load_shape, named_nodes
+    from check_source_shape import answered, load as load_shape, named_nodes
 
-    return {n: e["native_substitute"] for n, e in named_nodes(load_shape(), nodeids).items()
-            if e.get("native_substitute")}
+    entries = load_shape()
+    clean = answered(entries)
+    return {n: e["native_substitute"] for n, e in named_nodes(entries, nodeids).items()
+            if e["upstream_test"] in clean}
 
 
 def _source_shape_drift(reference: dict) -> tuple[list[str], list[str]]:

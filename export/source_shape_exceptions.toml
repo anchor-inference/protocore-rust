@@ -31,8 +31,14 @@ reads = [
     "read protocore/contracts/__init__.py",
     "read protocore/contracts/agent_dispatch.py",
 ]
-reason = "reads the package's own text on the reference; to be answered by a substitute"
-native_substitute = ""
+reason = """AST-walks the pin's package text (tests/constant_reader_scan.py) for reads of each
+LoopConstants field; on the wheel it walks the pin again and proves nothing about the
+wheel. The property - every field of the model has a reader in the core, except the
+pin's ledger of host-owned fields, which the core must not read - is asserted on the
+crate: its LoopConstants against reads in crates/protocore/src, with the pin's floors.
+Declaration parity with the pin (extract_rc_catalog.py) is not this property: a field
+can be declared and never read."""
+native_substitute = "export/scripts/check_source_shape.py::check_rc_readers"
 
 [[exceptions]]
 upstream_test = "tests/test_core_import_boundary.py"
@@ -69,8 +75,11 @@ reads = [
     "read docs/architecture.md",
     "read docs/ru/architecture.md",
 ]
-reason = "reads the package's own text on the reference; to be answered by a substitute"
-native_substitute = ""
+reason = """Compares the pin's documentation with the pin's model text; on the wheel it reads the
+pin's text again. The property - every token the pages present as a constant is a field
+of the model - is asserted against the crate's LoopConstants, with the pin's own scan of
+the pages (_claims, NOT_A_CONSTANT) and its floors."""
+native_substitute = "export/scripts/check_source_shape.py::check_documented_constants"
 
 [[exceptions]]
 upstream_test = "tests/unit/contracts/test_evidence_retained_symbols.py"

@@ -134,25 +134,80 @@ summary. `export/scripts/check_source_shape.py --write` writes
 entry per test file with its functions, what they read and the owning area;
 `reason` and `native_substitute` are written by hand and survive a rescan.
 
-- An entry with a `native_substitute` excepts its nodes: on the wheel they are
-  still `source_shape`, and `unit_gate.sh` accepts them. A substitute is
+- An entry excepts its nodes only while its `native_substitute` runs clean
+  (`check_source_shape.answered`): on the wheel they are still
+  `source_shape`, and `unit_gate.sh` accepts them. A substitute is
   `check_source_shape.py::<fn>` (run by `--check`) or
   `crates/<crate>/tests/<file>.rs::<fn>` (must exist; `cargo test` runs it).
-- An entry without one is pending: `--check` exits 3 (RED) and lists it.
+  A substitute asserts the test's own property on the wheel or this tree,
+  not a neighbouring one (declaration parity is not "every field has a
+  reader").
+- A substitute's property may wait for a port (`wait`: the module it
+  inspects is not translated yet): `--check` exits 3 and the nodes are not
+  excepted. An entry without a substitute is open: also exit 3.
 - A whole run of the gate fails when the file and the reference's reads
   differ (a node reads sources and is not named, or a named function reads
   nothing): rescan with `--write`.
 
 At the pin: 32 nodes, 27 functions in 10 files (rc 12, integration 8,
-types 2, gate 2, engine-surface 1, dispatch 1, tools 1). Answered:
-`tests/test_core_import_boundary.py` by `check_import_boundary` (the
-facade's tracked modules - at least 60 - import no `protocore_*` package;
-the runtime crate depends on no other workspace crate). The other nine files
-wait for their areas.
+types 2, gate 2, engine-surface 1, dispatch 1, tools 1). Substitutes:
+
+| Test file | Substitute | Asserts | Now |
+|---|---|---|---|
+| `test_core_import_boundary.py` | `check_import_boundary` | the facade's tracked modules (≥ 60) import no `protocore_*`; the runtime crate depends on no other workspace crate | clean |
+| `test_constant_readers.py` | `check_rc_readers` | every field of the crate's `LoopConstants` is read in `crates/protocore/src` outside its declaration (through the constants object or as a string key), except the pin's ledger `tests/host_owned_constants.txt`, which the crate must not read; the pin's floors (150 fields, 100 read) | waits: on the rc branch 19 of 264 fields have a reader |
+| `test_documented_constants.py` | `check_documented_constants` | the pin's own scan of its pages (`_claims`, `NOT_A_CONSTANT`) against the crate's fields; the pin's floors | waits for `LoopConstants` in main; clean on the rc branch |
+
+The other seven files wait for their areas.
 
 The HTML-entity tables of the a3 translation are gone with their
 generator: the pin has no terminal-answer normalizer
 (`terminal_payload_normalize` is not a module of a26).
+
+## Python 3.13 and 3.14: `scripts/gate_matrix.sh`
+
+`run_upstream_tests.py --python <version>` runs the reference and the wheel
+on another interpreter of `reference_env.toml` (`python` or `matrix`), in
+`target/gate/venv-{reference,wheel}-<version>` with results in
+`target/upstream-gate-<version>/`. `scripts/gate_matrix.sh [version…]` runs
+every `matrix` version and prints one block; exit 0 / 3 / 1 as the runner.
+At the pin the reference reproduces 4 915 / 4 776 / 139 / 0 / 0 on 3.12.13,
+3.13.12 and 3.14.3, and the wheel (abi3) gives the same counts on all three.
+
+## Benchmarks: `bench/turn_bench.py`
+
+Before/after: the same scenarios on the reference (`R`) and on the wheel
+(`N`, `C`), run with that implementation's interpreter:
+
+```sh
+taskset -c 2-5 target/gate/venv-reference/bin/python bench/turn_bench.py --impl reference --json R.json
+taskset -c 2-5 target/gate/venv-wheel/bin/python bench/turn_bench.py --impl wheel --lane native --json N.json
+```
+
+Scenarios: turn latency at 0/1k/3k messages (text, one tool call), 10 000
+deltas through `async for`, 8 parallel Python async tools (50 ms sleep and
+no-op), a 1 ms ticker's lag during the 3k turn, the first and a repeated
+`snapshot()` at 3k and its JSON size, RSS after the 3k history and after
+20 runs (`rearm()` between them) in a fresh interpreter. A scenario that
+reaches a stand-in prints `unavailable` with the name. The last block lists
+K1-K8 with what was measured beside the design's targets, which the owner has
+not approved: the script measures, it does not judge. Not in it yet: `drive()`
+and the native provider (K4), native and CPU tools (K5), the compat lane's
+own adapters (C runs the Python ones), the Rust host (X,
+`crates/protocore/benches/`, needs `criterion` in the workspace manifest).
+
+## CI: `.github/workflows/gate.yml`
+
+The repository lives on GitHub; the workflow runs on every push to `main`
+and every pull request, one job per interpreter: `scripts/gate.sh` on
+`python`, `scripts/gate_matrix.sh <version>` on each `matrix` version. It
+installs the pinned `uv` (and the interpreter through it), `maturin` at the
+measured version, the toolchain of `rust-toolchain.toml`, and checks the
+upstream core out beside the repository (`export/UPSTREAM`'s `path`).
+Exit 3 is a green job with a warning and the gate's block in the step
+summary; exit 1 fails it; nothing is `allow_failure`. Logs,
+`comparison.json` and `gate-trace.jsonl` are uploaded. The workflow has not
+run on GitHub yet.
 
 ## Patches the tests make: `scan_monkeypatch.py`
 

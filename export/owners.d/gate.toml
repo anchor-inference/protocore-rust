@@ -45,6 +45,7 @@ files = [
     "bench/**",
     "crates/protocore/benches/**",
     ".gitlab-ci.yml",
+    ".github/workflows/gate.yml",
     "docs/native.md",
     "docs/native/design.md",
     "docs/export.md",
