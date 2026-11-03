@@ -17,8 +17,7 @@ use std::time::Instant;
 use protocore::contracts::runtime_constants::LoopConstants;
 use protocore::contracts::tool_roles::{ToolArgumentSlot, ToolRole, ToolRoleMap};
 use protocore::contracts::types::{
-    ContentBlock, Message, MessageRole, TextBlock, ToolResultBlock,
-    ToolResultImage, ToolUseBlock,
+    ContentBlock, Message, MessageRole, TextBlock, ToolResultBlock, ToolResultImage, ToolUseBlock,
 };
 use protocore::ports::PortError;
 use protocore::ports::history::HistorySnapshot;
@@ -64,17 +63,23 @@ fn transcript(n: usize) -> HistorySnapshot {
     let mut history = HistorySnapshot::new();
     let mut i = 0usize;
     while history.len() < n {
-        if history.len() % 20 == 0 {
+        if history.len().is_multiple_of(20) {
             history.push(Message::text_message(
                 MessageRole::User,
-                format!("Please look at module {i} and fix the failing test near line {}", i * 7),
+                format!(
+                    "Please look at module {i} and fix the failing test near line {}",
+                    i * 7
+                ),
             ));
             i += 1;
             continue;
         }
         let id = format!("call_{i}");
         let (name, args) = match i % 4 {
-            0 => ("Write", format!(r#"{{"path": "src/m{}.rs", "content": "x"}}"#, i % 13)),
+            0 => (
+                "Write",
+                format!(r#"{{"path": "src/m{}.rs", "content": "x"}}"#, i % 13),
+            ),
             1 => ("Shot", r#"{"url": "http://localhost:8080/"}"#.to_string()),
             _ => ("Read", format!(r#"{{"path": "./src/m{}.rs"}}"#, i % 13)),
         };
@@ -93,7 +98,10 @@ fn transcript(n: usize) -> HistorySnapshot {
         if name == "Shot" {
             result.images = vec![image()];
         }
-        history.push(Message::new(MessageRole::Tool, vec![ContentBlock::ToolResult(result)]));
+        history.push(Message::new(
+            MessageRole::Tool,
+            vec![ContentBlock::ToolResult(result)],
+        ));
         i += 1;
     }
     history
@@ -155,7 +163,11 @@ fn one_walk_matches_the_passes_one_after_another() {
     let (view, stats) = OutboundPipeline::new()
         .stage(&mut eviction)
         .stage(&mut images)
-        .run(shared_messages(&history), &mut render_b, &mut ViewCache::new())
+        .run(
+            shared_messages(&history),
+            &mut render_b,
+            &mut ViewCache::new(),
+        )
         .unwrap();
     assert_eq!(eviction.evicted, evicted_ids);
     assert_eq!(view.len(), sequential.len());
@@ -219,7 +231,10 @@ fn request_build_cost_by_history_length() {
         }
         let mut append = Vec::new();
         for k in 0..20 {
-            history.push(Message::text_message(MessageRole::User, format!("next {k}")));
+            history.push(Message::text_message(
+                MessageRole::User,
+                format!("next {k}"),
+            ));
             let start = Instant::now();
             let _ = build_request(&history, &rc, &mut cache);
             append.push(start.elapsed().as_secs_f64() * 1e3);
@@ -236,7 +251,9 @@ fn request_build_cost_by_history_length() {
 #[test]
 #[ignore = "timing; run in release with --ignored --nocapture"]
 fn request_build_cost_breakdown() {
-    use protocore::runtime::result_eviction::{EvictionPlan, pins_invalidated_by_writes, tool_names_by_call_id};
+    use protocore::runtime::result_eviction::{
+        EvictionPlan, pins_invalidated_by_writes, tool_names_by_call_id,
+    };
     let rc = rc();
     let history = transcript(3000);
     let roles = roles();
@@ -252,11 +269,23 @@ fn request_build_cost_breakdown() {
         }
         println!("{label:<28} {:>8.3} ms", median(samples));
     };
-    time("shared_messages", &mut || { let _ = shared_messages(&history); });
-    time("tool_names_by_call_id", &mut || { let _ = tool_names_by_call_id(history.iter()); });
-    time("pins_invalidated_by_writes", &mut || { let _ = pins_invalidated_by_writes(&history, &roles); });
-    time("EvictionPlan::new", &mut || { let _ = EvictionPlan::new(&history, &rc, &pinned, &roles); });
+    time("shared_messages", &mut || {
+        let _ = shared_messages(&history);
+    });
+    time("tool_names_by_call_id", &mut || {
+        let _ = tool_names_by_call_id(history.iter());
+    });
+    time("pins_invalidated_by_writes", &mut || {
+        let _ = pins_invalidated_by_writes(&history, &roles);
+    });
+    time("EvictionPlan::new", &mut || {
+        let _ = EvictionPlan::new(&history, &rc, &pinned, &roles);
+    });
     let view = shared_messages(&history);
-    time("estimate_history_tokens", &mut || { let _ = estimate_history_tokens(view.iter(), &rc); });
-    time("build_request", &mut || { let _ = build_request(&history, &rc, &mut cache); });
+    time("estimate_history_tokens", &mut || {
+        let _ = estimate_history_tokens(view.iter(), &rc);
+    });
+    time("build_request", &mut || {
+        let _ = build_request(&history, &rc, &mut cache);
+    });
 }

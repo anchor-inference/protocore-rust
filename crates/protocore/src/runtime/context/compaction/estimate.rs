@@ -53,7 +53,11 @@ pub fn message_text_for_estimation(message: &Message) -> String {
         .iter()
         .map(block_text_for_estimation)
         .collect();
-    if let Some(reasoning) = message.reasoning_content.as_deref().filter(|r| !r.is_empty()) {
+    if let Some(reasoning) = message
+        .reasoning_content
+        .as_deref()
+        .filter(|r| !r.is_empty())
+    {
         parts.push(std::borrow::Cow::Borrowed(reasoning));
     }
     parts
@@ -71,7 +75,8 @@ fn signature(rc: &LoopConstants) -> Signature {
     [
         rc.token_count_chars_per_token_latin.to_bits(),
         rc.token_count_chars_per_token_cyrillic.to_bits(),
-        rc.token_count_chars_per_token_cyrillic_json_escape.to_bits(),
+        rc.token_count_chars_per_token_cyrillic_json_escape
+            .to_bits(),
         rc.token_count_chars_per_token_cjk.to_bits(),
         rc.token_count_chars_per_token_json_struct.to_bits(),
         rc.token_count_image_tokens as u64,
@@ -106,7 +111,11 @@ pub fn estimate_message_tokens_uncached(message: &Message, rc: &LoopConstants) -
         }
         total += estimate_tokens(&block_text_for_estimation(block), rc);
     }
-    if let Some(reasoning) = message.reasoning_content.as_deref().filter(|r| !r.is_empty()) {
+    if let Some(reasoning) = message
+        .reasoning_content
+        .as_deref()
+        .filter(|r| !r.is_empty())
+    {
         total += estimate_tokens(reasoning, rc);
     }
     total + reasoning_items_tokens(message, rc)

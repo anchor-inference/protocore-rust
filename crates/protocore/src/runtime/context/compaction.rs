@@ -18,10 +18,6 @@
 
 pub mod estimate;
 
-
-
-
-
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
@@ -228,7 +224,11 @@ pub fn stable_turn_key(message: &Message) -> String {
             _ => {}
         }
     }
-    if let Some(reasoning) = message.reasoning_content.as_deref().filter(|r| !r.is_empty()) {
+    if let Some(reasoning) = message
+        .reasoning_content
+        .as_deref()
+        .filter(|r| !r.is_empty())
+    {
         digest.update(reasoning.as_bytes());
     }
     if let Some(items) = message.reasoning_items.as_ref().filter(|i| !i.is_empty()) {
@@ -340,8 +340,14 @@ pub fn content_preview(text: &str, max_chars: i64) -> String {
 fn tier1_sheds_reasoning(message: &Message, rc: &LoopConstants) -> bool {
     rc.compaction_shed_reasoning_enabled
         && message.role == MessageRole::Assistant
-        && (message.reasoning_content.as_deref().is_some_and(|r| !r.is_empty())
-            || message.reasoning_items.as_ref().is_some_and(|i| !i.is_empty()))
+        && (message
+            .reasoning_content
+            .as_deref()
+            .is_some_and(|r| !r.is_empty())
+            || message
+                .reasoning_items
+                .as_ref()
+                .is_some_and(|i| !i.is_empty()))
 }
 
 fn tier1_reference_candidate(message: &Message, rc: &LoopConstants) -> bool {
@@ -357,7 +363,8 @@ fn tier1_reference_candidate(message: &Message, rc: &LoopConstants) -> bool {
 fn tier1_sheds_result(block: &ContentBlock, rc: &LoopConstants, threshold: i64) -> bool {
     match block {
         ContentBlock::ToolResult(b) => {
-            !content_is_already_compacted(&b.content) && estimate_tokens(&b.content, rc) >= threshold
+            !content_is_already_compacted(&b.content)
+                && estimate_tokens(&b.content, rc) >= threshold
         }
         _ => false,
     }
@@ -371,10 +378,13 @@ fn has_tool_result(message: &Message) -> bool {
 }
 
 fn keep_reads_matcher(pattern: &str) -> Result<Arc<Regex>, CompactionError> {
-    static CACHE: OnceLock<LevelLock<Vec<(String, Arc<Regex>)>>> = OnceLock::new();
+    type Compiled = Vec<(String, Arc<Regex>)>;
+    static CACHE: OnceLock<LevelLock<Compiled>> = OnceLock::new();
     const CACHE_SIZE: usize = 8;
     let cache = CACHE.get_or_init(|| LevelLock::with_default(Level::Cell));
-    if let Some(found) = cache.with(|c| c.iter().find(|(p, _)| p == pattern).map(|(_, r)| r.clone())) {
+    if let Some(found) =
+        cache.with(|c| c.iter().find(|(p, _)| p == pattern).map(|(_, r)| r.clone()))
+    {
         return Ok(found);
     }
     let compiled = Arc::new(Regex::new(pattern).map_err(|e| CompactionError::Pattern {
@@ -391,7 +401,10 @@ fn keep_reads_matcher(pattern: &str) -> Result<Arc<Regex>, CompactionError> {
 }
 
 /// Call ids whose outputs the age pass leaves alone (`_kept_read_ids`).
-fn kept_read_ids(history: &[Arc<Message>], rc: &LoopConstants) -> Result<HashSet<String>, CompactionError> {
+fn kept_read_ids(
+    history: &[Arc<Message>],
+    rc: &LoopConstants,
+) -> Result<HashSet<String>, CompactionError> {
     let pattern = &rc.compaction_mask_keep_reads_pattern;
     let mut kept = HashSet::new();
     if pattern.is_empty() {
@@ -456,7 +469,11 @@ fn age_mask_candidates(
 /// `items[-n:]` for an int `n` (negative `n` cuts from the front).
 pub(crate) fn py_tail<T>(items: &[T], n: i64) -> &[T] {
     let len = items.len() as i64;
-    let start = if n >= 0 { (len - n).max(0) } else { (-n).min(len) };
+    let start = if n >= 0 {
+        (len - n).max(0)
+    } else {
+        (-n).min(len)
+    };
     &items[start as usize..]
 }
 
@@ -477,7 +494,10 @@ pub fn tier1_has_work(
     for message in &history[..eligible_upper] {
         if tier1_sheds_reasoning(message, rc)
             && (estimate_tokens(message.reasoning_content.as_deref().unwrap_or(""), rc) > 0
-                || message.reasoning_items.as_ref().is_some_and(|i| !i.is_empty()))
+                || message
+                    .reasoning_items
+                    .as_ref()
+                    .is_some_and(|i| !i.is_empty()))
         {
             return Ok(true);
         }
@@ -613,6 +633,8 @@ struct Tier1Pass<'a> {
 }
 
 impl Tier1Pass<'_> {
+    // The reference's keyword arguments, one each.
+    #[allow(clippy::too_many_arguments)]
     async fn mask_message(
         &mut self,
         cx: &CallCx,
@@ -636,7 +658,11 @@ impl Tier1Pass<'_> {
                 new_blocks.push(block.clone());
                 continue;
             }
-            let name = self.tool_names.get(&result.tool_call_id).cloned().unwrap_or_default();
+            let name = self
+                .tool_names
+                .get(&result.tool_call_id)
+                .cloned()
+                .unwrap_or_default();
             let (masked, freed, created) =
                 mask_result(cx, result, &name, blob_store, tenant_id, self.rc).await?;
             if let Some(ledger) = ledger.as_deref_mut() {
@@ -667,6 +693,8 @@ impl Tier1Pass<'_> {
 
 /// Mask tool outputs, shed aged reasoning and bound reference blocks, no
 /// model involved (`run_tier1_truncation`). Rewrites `history` in place.
+// The reference's keyword arguments, one each.
+#[allow(clippy::too_many_arguments)]
 pub async fn run_tier1_truncation(
     cx: &CallCx,
     history: &mut CompactionHistory,
@@ -680,7 +708,9 @@ pub async fn run_tier1_truncation(
     if history.is_empty() {
         return Ok(Tier1Result::default());
     }
-    let keep = options.keep_recent_turns.unwrap_or(rc.compaction_keep_recent_turns);
+    let keep = options
+        .keep_recent_turns
+        .unwrap_or(rc.compaction_keep_recent_turns);
     let eligible_upper =
         effective_eligible_upper(history, keep, options.protect_tail_from_index, rc);
     let preview_cap = rc.compaction_placeholder_preview_chars;
@@ -700,7 +730,12 @@ pub async fn run_tier1_truncation(
         if tier1_sheds_reasoning(&message, rc) {
             let freed = estimate_tokens(message.reasoning_content.as_deref().unwrap_or(""), rc)
                 + reasoning_items_tokens(&message, rc);
-            if freed > 0 || message.reasoning_items.as_ref().is_some_and(|i| !i.is_empty()) {
+            if freed > 0
+                || message
+                    .reasoning_items
+                    .as_ref()
+                    .is_some_and(|i| !i.is_empty())
+            {
                 let mut copy = (*message).clone();
                 copy.reasoning_content = None;
                 copy.reasoning_items = None;

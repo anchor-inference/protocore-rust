@@ -174,6 +174,124 @@ fn line_cap_case(case: &str, input: &Value, observed: &Value) {
     }
 }
 
+fn carrier_case(case: &str, input: &Value, observed: &Value) {
+    use protocore::runtime::context::carrier::read_carrier;
+    let rc = LoopConstants::default();
+    let reply = input["reply"].as_str().unwrap();
+    for expected in observed.as_array().unwrap() {
+        let instruction = if expected["instruction"].as_bool().unwrap() {
+            "Summarise the transcript below for a later turn of the same agent. Keep every exact value. Short."
+        } else {
+            ""
+        };
+        let carrier = read_carrier(
+            reply,
+            expected["budget"].as_i64().unwrap(),
+            &rc,
+            expected["truncated"].as_bool().unwrap(),
+            instruction,
+        );
+        let got = json!({
+            "budget": expected["budget"], "truncated": expected["truncated"],
+            "instruction": expected["instruction"], "text": carrier.text, "tokens": carrier.tokens,
+            "sections": carrier.sections, "headed": carrier.headed, "clamped": carrier.clamped,
+            "recovered": carrier.recovered, "echoed_lines": carrier.echoed_lines,
+        });
+        assert_eq!(&got, expected, "{case}");
+    }
+}
+
+fn identifiers_case(case: &str, input: &Value, observed: &Value) {
+    use protocore::runtime::context::ledger::{distinct_lines, extract_identifiers};
+    let text = input["text"].as_str().unwrap();
+    let pairs = |found: Vec<(&str, String)>| -> Value {
+        json!(
+            found
+                .into_iter()
+                .map(|(k, v)| json!([k, v]))
+                .collect::<Vec<_>>()
+        )
+    };
+    assert_eq!(
+        pairs(extract_identifiers(text, true)),
+        observed["tool"],
+        "{case}: tool"
+    );
+    assert_eq!(
+        pairs(extract_identifiers(text, false)),
+        observed["model"],
+        "{case}: model"
+    );
+    assert_eq!(
+        json!(distinct_lines(text, 3)),
+        observed["distinct"],
+        "{case}: distinct"
+    );
+}
+
+fn ledger_case(case: &str, history: &HistorySnapshot, input: &Value, observed: &Value) {
+    use protocore::runtime::context::ledger::Ledger;
+    let roles = role_map(&input["roles"]);
+    let rc = LoopConstants::default();
+    let mut ledger = Ledger::default();
+    ledger.absorb(
+        history.iter(),
+        &roles,
+        &|_| true,
+        &|_| false,
+        None,
+        "the session transcript",
+    );
+    assert_eq!(ledger.to_dict(), observed["state"], "{case}: state");
+    for (budget, expected) in observed["renders"].as_object().unwrap() {
+        let budget: i64 = budget.parse().unwrap();
+        assert_eq!(
+            ledger.render(&rc, Some(budget)),
+            expected.as_str().unwrap(),
+            "{case}: render {budget}"
+        );
+    }
+    assert_eq!(
+        ledger.render(&rc, None),
+        observed["default_render"].as_str().unwrap(),
+        "{case}: default"
+    );
+    let mut merged = Ledger::from_dict(&ledger.to_dict());
+    merged.merge(&Ledger::from_dict(
+        &json!({"files": {"z": "read"}, "errors": ["x: y"], "operator": ["old words"]}),
+    ));
+    assert_eq!(merged.to_dict(), observed["merged"], "{case}: merged");
+}
+
+fn small_case(case: &str, kind: &str, input: &Value, observed: &Value) {
+    use protocore::runtime::context::carrier::{
+        carrier_header, request_max_tokens, summary_output_budget,
+    };
+    match kind {
+        "carrier_header" => {
+            let kind = input["kind"].as_str().unwrap();
+            let got = json!([
+                carrier_header(3, kind, ""),
+                carrier_header(3, kind, "blob x")
+            ]);
+            assert_eq!(&got, observed, "{case}");
+        }
+        _ => {
+            let rc = LoopConstants::default();
+            for row in observed.as_array().unwrap() {
+                let (b, c) = (row[0].as_i64().unwrap(), row[1].as_i64().unwrap());
+                let got = json!([
+                    b,
+                    c,
+                    summary_output_budget(b, &rc, c),
+                    request_max_tokens(b)
+                ]);
+                assert_eq!(&got, row, "{case}");
+            }
+        }
+    }
+}
+
 #[test]
 fn every_case_answers_as_the_pin() {
     let mut last_history = HistorySnapshot::new();
@@ -189,12 +307,23 @@ fn every_case_answers_as_the_pin() {
         match kind {
             "eviction" => eviction_case(name, &last_history, input, &case["observed"]),
             "apply_line_cap" => line_cap_case(name, input, &case["observed"]),
+            "carrier" => carrier_case(name, input, &case["observed"]),
+            "identifiers" => identifiers_case(name, input, &case["observed"]),
+            "ledger" => ledger_case(name, &last_history, input, &case["observed"]),
+            "carrier_header" | "summary_budget" => small_case(name, kind, input, &case["observed"]),
             other => panic!("unknown kind {other}"),
         }
         *counts.entry(kind.to_string()).or_default() += 1;
     }
-    assert!(
-        counts.get("eviction").copied().unwrap_or(0) > 100,
-        "{counts:?}"
-    );
+    for (kind, least) in [
+        ("eviction", 100),
+        ("carrier", 14),
+        ("ledger", 10),
+        ("identifiers", 6),
+    ] {
+        assert!(
+            counts.get(kind).copied().unwrap_or(0) >= least,
+            "{kind}: {counts:?}"
+        );
+    }
 }

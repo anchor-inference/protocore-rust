@@ -18,8 +18,8 @@ use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::Hasher;
-use std::sync::Weak;
 use std::sync::Arc;
+use std::sync::Weak;
 
 use serde_json::{Map, Value};
 
@@ -207,7 +207,9 @@ impl ViewStage for ImageRetentionStage<'_> {
     }
 
     fn decision(&mut self, index: usize, _message: &Message, state: &mut DefaultHasher) -> bool {
-        self.plan.as_ref().is_some_and(|plan| plan.decision(index, state))
+        self.plan
+            .as_ref()
+            .is_some_and(|plan| plan.decision(index, state))
     }
 
     fn rewrite(

@@ -11,3 +11,7 @@ run = ["python3", "export/gate/golden_cases/context_core.py", "--check"]
 [[check]]
 name = "golden_wire_format"
 run = ["python3", "export/gate/golden_cases/wire_format.py", "--check"]
+
+[[check]]
+name = "golden_request_budget"
+run = ["python3", "export/gate/golden_cases/request_budget.py", "--check"]

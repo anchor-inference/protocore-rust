@@ -24,16 +24,19 @@ use crate::contracts::runtime_constants::LoopConstants;
 use crate::contracts::types::{Message, MessageRole, ToolDefinition};
 use crate::exec::lock::{Level, LevelLock};
 use crate::ports::PortError;
-use crate::runtime::context::compaction::{estimate_history_tokens_uncalibrated, py_round};
 use crate::runtime::context::compaction::hex;
+use crate::runtime::context::compaction::{estimate_history_tokens_uncalibrated, py_round};
 use crate::runtime::tool_surface::{read_tool_surface, tool_surface_tokens};
 
 /// Request fields a request's size does not depend on.
 const SIZE_INDEPENDENT_FIELDS: [&str; 3] = ["max_tokens", "temperature", "observability"];
 
 /// `extra` keys that move between iterations without changing the render.
-const RENDER_NEUTRAL_EXTRA_KEYS: [&str; 3] =
-    ["cache_breakpoints", "forced_tool_choice", "tool_choice_required"];
+const RENDER_NEUTRAL_EXTRA_KEYS: [&str; 3] = [
+    "cache_breakpoints",
+    "forced_tool_choice",
+    "tool_choice_required",
+];
 
 /// How many message digests a process remembers.
 const MAX_DIGEST_CACHE_ENTRIES: usize = 8192;
@@ -48,13 +51,15 @@ pub fn request_surface_tokens(tools: &[ToolDefinition], rc: &LoopConstants) -> i
 #[derive(Debug, thiserror::Error)]
 pub enum BudgetError {
     #[error("{0}")]
-    ContextWindowExceeded(LlmError),
+    ContextWindowExceeded(Box<LlmError>),
     #[error(transparent)]
     Port(#[from] PortError),
 }
 
 fn exceeded(message: String) -> BudgetError {
-    BudgetError::ContextWindowExceeded(LlmError::context_window_exceeded(message, None, None, None))
+    BudgetError::ContextWindowExceeded(Box::new(LlmError::context_window_exceeded(
+        message, None, None, None,
+    )))
 }
 
 /// The complete request before adaptive calibration
@@ -63,7 +68,8 @@ pub fn estimate_request_prompt_tokens_uncalibrated(
     request: &LLMRequest,
     rc: &LoopConstants,
 ) -> i64 {
-    estimate_history_tokens_uncalibrated(request.messages.iter(), rc) + request_surface_tokens(&request.tools, rc)
+    estimate_history_tokens_uncalibrated(request.messages.iter(), rc)
+        + request_surface_tokens(&request.tools, rc)
 }
 
 /// System messages and tool definitions (`estimate_request_overhead_tokens_uncalibrated`).
@@ -77,7 +83,8 @@ pub fn estimate_request_overhead_tokens_uncalibrated(
         .filter(|m| m.role == MessageRole::System)
         .cloned()
         .collect();
-    estimate_history_tokens_uncalibrated(system.iter(), rc) + request_surface_tokens(&request.tools, rc)
+    estimate_history_tokens_uncalibrated(system.iter(), rc)
+        + request_surface_tokens(&request.tools, rc)
 }
 
 /// The largest output cap after the safety margin (`fit_max_tokens`).
@@ -98,10 +105,7 @@ pub fn fit_max_tokens(
 }
 
 /// The current prompt with adaptive calibration (`estimate_request_prompt_tokens`).
-pub fn estimate_request_prompt_tokens(
-    request: &LLMRequest,
-    rc: &LoopConstants,
-) -> i64 {
+pub fn estimate_request_prompt_tokens(request: &LLMRequest, rc: &LoopConstants) -> i64 {
     py_round(
         estimate_request_prompt_tokens_uncalibrated(request, rc) as f64
             * rc.token_estimate_calibration,
@@ -296,7 +300,11 @@ fn frame_json(request: &LLMRequest) -> String {
         serde_json::to_value(&request.tools).unwrap_or(Value::Null),
     );
     frame.insert("extra".into(), Value::Object(extra));
-    debug_assert!(SIZE_INDEPENDENT_FIELDS.iter().all(|k| !frame.contains_key(*k)));
+    debug_assert!(
+        SIZE_INDEPENDENT_FIELDS
+            .iter()
+            .all(|k| !frame.contains_key(*k))
+    );
     compact_json(&Value::Object(frame))
 }
 
@@ -315,10 +323,12 @@ pub fn request_content_key(request: &LLMRequest) -> String {
 
 /// The provider's exact counter, as the caller binds it: the port call with
 /// the witness and the timeout applied (`asyncio.wait_for(counter(request))`).
-pub type CountCall<'c> = &'c mut (dyn FnMut(
+pub type CountCall<'c> = &'c mut (
+            dyn FnMut(
     LLMRequest,
 ) -> futures::future::BoxFuture<'c, Result<Option<i64>, CountFailure>>
-                + Send);
+                + Send
+        );
 
 /// How a count failed: an exception of the provider or the timeout.
 #[derive(Debug)]
@@ -345,7 +355,9 @@ pub async fn count_request_tokens_exactly(
         return Ok(None);
     };
     if let Some(cache) = cache.as_deref()
-        && cache.backoff_until.is_some_and(|until| Instant::now() < until)
+        && cache
+            .backoff_until
+            .is_some_and(|until| Instant::now() < until)
     {
         return Ok(None);
     }
@@ -365,7 +377,9 @@ pub async fn count_request_tokens_exactly(
             if let Some(cache) = cache.as_deref_mut() {
                 cache.backoff_until = Some(
                     Instant::now()
-                        + Duration::from_secs_f64(rc.exact_token_count_failure_backoff_seconds.max(0.0)),
+                        + Duration::from_secs_f64(
+                            rc.exact_token_count_failure_backoff_seconds.max(0.0),
+                        ),
                 );
             }
             tracing::warn!(
@@ -387,7 +401,7 @@ pub async fn count_request_tokens_exactly(
         );
         return Ok(None);
     }
-    if let Some(cache) = cache.as_deref_mut() {
+    if let Some(cache) = cache {
         let max = usize::try_from(rc.exact_token_count_cache_max_entries).unwrap_or(0);
         cache.put(&key, measured, max);
     }
@@ -396,7 +410,11 @@ pub async fn count_request_tokens_exactly(
             "DIAG request_budget.exact_count model={} estimate={estimate} measured={measured} \
              drift_ratio={:.3}",
             request.model,
-            if estimate > 0 { measured as f64 / estimate as f64 } else { 0.0 }
+            if estimate > 0 {
+                measured as f64 / estimate as f64
+            } else {
+                0.0
+            }
         );
     }
     Ok(Some(measured))
@@ -405,7 +423,11 @@ pub async fn count_request_tokens_exactly(
 /// The largest undercount the counting margin is sized to catch (`worst_case_ratio`).
 pub fn worst_case_ratio(rc: &LoopConstants) -> f64 {
     let margin = rc.exact_token_count_margin_ratio;
-    if margin >= 1.0 { f64::INFINITY } else { 1.0 / (1.0 - margin) }
+    if margin >= 1.0 {
+        f64::INFINITY
+    } else {
+        1.0 / (1.0 - margin)
+    }
 }
 
 /// The heuristic's size of what the last count did not see (`unmeasured_raw_tokens`).
@@ -474,7 +496,8 @@ pub async fn fit_request_to_context_measured(
     let estimate = estimate_request_prompt_tokens(&request, rc);
     let raw = py_round(estimate as f64 / rc.token_estimate_calibration);
     let mut measured = None;
-    let clip_limit = rc.model_context_window - rc.request_context_safety_tokens - request.max_tokens;
+    let clip_limit =
+        rc.model_context_window - rc.request_context_safety_tokens - request.max_tokens;
     if near_limit(estimate, clip_limit, rc) {
         let digests = request_digests(&request);
         if count_warranted(&request, &digests, clip_limit, rc, cache.as_deref()) {
@@ -487,7 +510,7 @@ pub async fn fit_request_to_context_measured(
                 Some(&digests),
             )
             .await?;
-            if let (Some(count), Some(cache)) = (measured, cache.as_deref_mut()) {
+            if let (Some(count), Some(cache)) = (measured, cache.as_mut()) {
                 cache.anchor = Some(CountAnchor {
                     model: request.model.clone(),
                     measured: count,

@@ -36,6 +36,7 @@ if __name__ == "__main__" and sys.argv[1:] == ["--check"]:
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from _context_golden import (  # noqa: E402
+    msg,
     dump_history,
     random_transcript,
     role_map,
@@ -46,7 +47,27 @@ from _context_golden import (  # noqa: E402
 )
 
 from protocore.prompts import bundled_prompt_provider  # noqa: E402
+from protocore.runtime.context import carrier as cr  # noqa: E402
+from protocore.runtime.context import ledger as lg  # noqa: E402
 from protocore.runtime import result_eviction as ev  # noqa: E402
+
+from protocore.contracts.types import TextBlock as _Text  # noqa: E402
+from protocore.contracts.types import ToolResultBlock as _Result  # noqa: E402
+from protocore.contracts.types import ToolUseBlock as _Use  # noqa: E402
+
+
+def lg_text(text):
+    return _Text(text=text)
+
+
+def lg_use(call_id, name, args):
+    import json
+    return _Use(tool_call_id=call_id, name=name, arguments_json=json.dumps(args))
+
+
+def lg_result(call_id, content, **fields):
+    return _Result(tool_call_id=call_id, content=content, **fields)
+
 
 OUT = Path(__file__).resolve().parents[1] / "golden" / "context_core.jsonl"
 
@@ -119,12 +140,96 @@ def line_cap_cases(cases: list[dict]) -> None:
         })
 
 
+REPLIES = [
+    "", "   ", "plain text with no heading\nsecond line",
+    "## Progress\nDid A.\n## Facts & values\n- port 8080 at 10.0.0.1:8080\n- path /srv/app/main.py\n## Open\nNothing.",
+    "**Progress**: half done\n__Failures__ - none\n# Decisions and constraints\nUse uv.\nOpen questions remain",
+    "<think>hidden</think>## Progress\nok",
+    "<think>never closed ## Progress\nlost",
+    "```markdown\n## Notes\nfenced\n```",
+    '{"summary": "## Progress\\nfrom json"}',
+    '{"progress": "a", "facts": "b", "empty": " "}',
+    '{"summary": "## Facts and values\\nhalf a val',
+    "## Progress\r\n" + "word " * 400 + "\n## Facts and values\n" + "\n".join(f"- id-{i} = v{i}.{i}.{i}" for i in range(80)),
+    "Summarise the transcript below for a later turn of the same agent.\n## Progress\nreal line",
+    "## Open\n" + "Ж" * 900,
+]
+
+INSTRUCTION = ("Summarise the transcript below for a later turn of the same agent. "
+               "Keep every exact value. Short.")
+
+
+def carrier_cases(cases: list[dict]) -> None:
+    for index, reply in enumerate(REPLIES):
+        answers = []
+        for budget in (8, 60, 400):
+            for truncated in (False, True):
+                rc = rc_with({})
+                c = cr.read_carrier(reply, budget_tokens=budget, rc=rc, truncated=truncated,
+                                    instruction=INSTRUCTION if index % 2 else "")
+                answers.append({"budget": budget, "truncated": truncated, "instruction": bool(index % 2),
+                                "text": c.text, "tokens": c.tokens, "sections": list(c.sections),
+                                "headed": c.headed, "clamped": c.clamped, "recovered": c.recovered,
+                                "echoed_lines": c.echoed_lines})
+        cases.append({"case": f"carrier/{index}", "kind": "carrier", "input": {"reply": reply},
+                      "observed": answers})
+    for kind in ("summary", "fold", "digest"):
+        cases.append({"case": f"carrier_header/{kind}", "kind": "carrier_header",
+                      "input": {"kind": kind},
+                      "observed": [cr.carrier_header(messages=3, kind=kind, pointer=p) for p in ("", "blob x")]})
+    cases.append({"case": "summary_budget", "kind": "summary_budget", "input": {},
+                  "observed": [[b, c, cr.summary_output_budget(b, rc_with({}), ceiling=c), cr.request_max_tokens(b)]
+                               for b in (0, 10, 999, 50_000) for c in (1, 300, 4000)]})
+
+
+TEXTS = [
+    "See https://example.com/a?b=1, then 10.0.0.1:8080 and v1.2.3-rc.1 or 2.0.0a26.",
+    "uuid 123e4567-e89b-12d3-a456-426614174000 hash 5e0f073 deadbeef01 at 2026-11-03T09:34:00Z",
+    "files ~/x/y.py ./a/b/c src/main.rs a.b.c.example.org @handle_x run-42 TICKET_9 12345 1999",
+    "path /etc/nginx/sites-available/default.conf: line one\nline two 77\nline three 78\nunique zebra",
+    "Привет /srv/данные/файл.txt id-15 ok",
+    "",
+]
+
+
+def ledger_cases(cases: list[dict]) -> None:
+    for index, text in enumerate(TEXTS):
+        cases.append({"case": f"identifiers/{index}", "kind": "identifiers", "input": {"text": text},
+                      "observed": {"tool": lg.extract_identifiers(text, from_tool_output=True),
+                                   "model": lg.extract_identifiers(text, from_tool_output=False),
+                                   "distinct": lg.distinct_lines(text, limit=3)}})
+    roles_spec = {"Read": ["reads_path"], "Write": ["writes_path"], "Plan": ["records_plan"], "Ask": ["asks_user"]}
+    roles = role_map(roles_spec, {})
+    for name, history, _pinned in scenario_transcripts() + [random_transcript(s) for s in range(6)]:
+        extra = [
+            msg(90, "user", [lg_text("Please deploy to 10.1.2.3:443 and keep /srv/app untouched.")]),
+            msg(91, "assistant", [lg_use("p1", "Plan", {"steps": ["a", "b"], "goal": "ship v2.1.0"}),
+                                  lg_use("q1", "Ask", {"question": "Which port, 8080 or 9090?"})]),
+            msg(92, "tool", [lg_result("q1", "9090 please", metadata={"protocore.operator_words": True}),
+                             lg_result("p1", "Traceback: boom at /srv/app/x.py:12", is_error=True)]),
+        ]
+        full = history + extra
+        ledger = lg.Ledger()
+        ledger.absorb(full, roles=roles, is_operator=lambda m: True,
+                      skip=lambda m: False, source="the session transcript")
+        renders = {str(b): ledger.render(rc_with({}), budget_tokens=b) for b in (40, 200, 2000)}
+        merged = lg.Ledger.from_dict(ledger.to_dict())
+        merged.merge(lg.Ledger.from_dict({"files": {"z": "read"}, "errors": ["x: y"], "operator": ["old words"]}))
+        cases.append({"case": f"ledger/{name}", "kind": "ledger",
+                      "input": {"history": dump_history(full), "roles": role_map_json(roles_spec, {})},
+                      "observed": {"state": ledger.to_dict(), "renders": renders,
+                                   "default_render": ledger.render(rc_with({})),
+                                   "merged": merged.to_dict()}})
+
+
 def main() -> int:
     out = OUT
     if "--out" in sys.argv:
         out = Path(sys.argv[sys.argv.index("--out") + 1])
     cases: list[dict] = []
     eviction_cases(cases)
+    carrier_cases(cases)
+    ledger_cases(cases)
     line_cap_cases(cases)
     write_cases(out, cases)
     return 0

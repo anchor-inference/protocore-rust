@@ -62,6 +62,16 @@ pub fn is_compacted_placeholder(content: &str) -> bool {
     content.contains(PROTOCOL_COMPACTED_TOOL_RESULT_V1)
 }
 
+/// How many times [`tool_names_by_call_id`] has walked a history in this
+/// process: the property a per-block lookup would break is "one walk per
+/// pass", and this is how a test asks for it.
+static TOOL_NAME_WALKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The number of history walks [`tool_names_by_call_id`] has made.
+pub fn tool_name_walks() -> u64 {
+    TOOL_NAME_WALKS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Every call id in `history` mapped to the name of the tool it called, in
 /// one forward pass; the first block for an id wins
 /// (`tool_names_by_call_id`). Borrowed from the history, nothing copied.
@@ -69,6 +79,7 @@ pub fn tool_names_by_call_id<'a, I>(history: I) -> HashMap<&'a str, &'a str>
 where
     I: IntoIterator<Item = &'a Message>,
 {
+    TOOL_NAME_WALKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut names: HashMap<&'a str, &'a str> = HashMap::new();
     for message in history {
         for block in &message.content_blocks {
@@ -159,8 +170,8 @@ fn message_call_paths(
     use crate::exec::lock::{Level, LevelLock};
     use std::sync::{OnceLock, Weak};
     type Memo = HashMap<(usize, u64), (Weak<Message>, Arc<[(usize, String)]>)>;
-    static MEMO: OnceLock<LevelLock<(Memo, std::collections::VecDeque<(usize, u64)>)>> =
-        OnceLock::new();
+    type Order = std::collections::VecDeque<(usize, u64)>;
+    static MEMO: OnceLock<LevelLock<(Memo, Order)>> = OnceLock::new();
     const MAX_ENTRIES: usize = 16_384;
     let memo = MEMO.get_or_init(|| LevelLock::with_default(Level::Cell));
     let key = (Arc::as_ptr(message) as usize, spellings_key);
