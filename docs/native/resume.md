@@ -64,10 +64,23 @@ Written by this area only (`export/owners.d/resume.toml`); the shared index is
 | byte parity (`python_compact_json`) and the gaps | `crates/protocore/tests/resume_snapshot_golden.rs` |
 | repeated snapshot over 1k / 3k messages | `crates/protocore/tests/resume_snapshot_bench.rs` (`--release -- --ignored`) |
 
-Measured (release, one core, shared host, medians of 51): native 1.0–1.1 ms (1k) and
-3.3–3.8 ms (3k) for the payload as a `serde_json::Value`, plus 0.6 / 1.8–2.1 ms to
-text; the pin's `snapshot()` 7.5 ms / 25 ms on the same history. The conversion
-of the payload to Python objects (the binding's) is not in these numbers.
+`EngineSnapshot` keeps the serialised history between snapshots
+(`HistoryJsonCache`: each message's `Arc` with its dump; the longest common prefix by
+pointer is reused, the rest dumped again). Holding the `Arc` keeps the pointer from
+being reused and makes an in-place change impossible (`make_mut` copies a shared
+message). The free `snapshot(&engine)` dumps everything.
+
+Measured (release, one core, shared host at load ~9, medians of 51; the history of the
+generator's shape):
+
+| | 1k | 3k |
+|---|---|---|
+| uncached `snapshot()` → `Value` | 1.0–1.5 ms | 3.3–5.6 ms |
+| repeated, one message more (the seam, cached) | 0.45 ms | 1.6 ms |
+| payload to JSON text | 0.6 ms | 2.4 ms |
+| pin `engine.snapshot()` | 7.5–8.1 ms | 25–27 ms |
+
+The conversion of the payload to Python objects (the binding's) is not in these numbers.
 
 ## Files
 

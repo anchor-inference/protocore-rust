@@ -266,10 +266,17 @@ pub trait StrategyEngine: Send + Sync {
     fn take_plan_reasoning(&self) -> Option<String>;
 }
 
-/// An [`LlmError`] out of a port error: the native one the exception carries,
-/// else the family member its class chain names (with no verdict).
+/// An [`LlmError`] out of a port error: the native one the exception carries
+/// (a native error, or the host's error read where it was raised), else the
+/// family member its class chain names (with no verdict).
 pub fn llm_error_of(error: &PortError) -> Option<LlmError> {
     let raised = error.raised();
+    if let Some(read) = raised
+        .native()
+        .and_then(|native| native.downcast_ref::<LlmError>())
+    {
+        return Some(read.clone());
+    }
     if let Some(native) = raised
         .origin()
         .and_then(|origin| origin.downcast_ref::<LlmError>())
