@@ -426,7 +426,10 @@ fn takes_data(py: Python<'_>, factory: &Bound<'_, PyAny>) -> PyResult<bool> {
 /// The namespace a default factory is read in: the shared one, then every
 /// name of the declaring module, its private helpers included (a factory is
 /// often one, `_utcnow_ms`).
-fn factory_namespace<'py>(py: Python<'py>, module: &str) -> PyResult<Bound<'py, PyDict>> {
+pub(crate) fn factory_namespace<'py>(
+    py: Python<'py>,
+    module: &str,
+) -> PyResult<Bound<'py, PyDict>> {
     let ns = namespace(py, module)?;
     ns.update(py.import(module)?.dict().as_mapping())?;
     Ok(ns)
@@ -484,7 +487,11 @@ fn constrained_namespace<'py>(py: Python<'py>, module: &str) -> PyResult<Bound<'
     Ok(ns)
 }
 
-fn evaluate(py: Python<'_>, ns: &Bound<'_, PyDict>, expression: &str) -> PyResult<Py<PyAny>> {
+pub(crate) fn evaluate(
+    py: Python<'_>,
+    ns: &Bound<'_, PyDict>,
+    expression: &str,
+) -> PyResult<Py<PyAny>> {
     let code = CString::new(expression)
         .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
     Ok(py.eval(code.as_c_str(), Some(ns), None)?.unbind())

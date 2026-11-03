@@ -110,28 +110,41 @@ pub fn may_have_changed(value: &Bound<'_, PyAny>, depth: usize) -> PyResult<bool
         }
         return Ok(false);
     }
-    // An enumeration member is a singleton nobody changes.
-    static ENUM: pyo3::sync::PyOnceLock<Py<PyAny>> = pyo3::sync::PyOnceLock::new();
-    let py = value.py();
-    let enumeration = ENUM.get_or_try_init(py, || -> PyResult<_> {
-        Ok(py.import("enum")?.getattr("Enum")?.unbind())
-    })?;
-    if value.is_instance(enumeration.bind(py))? {
+    // A nested model: what its own fields have handed out. Anything else
+    // (a member of an enumeration, a moment) holds nothing that changes.
+    if !is_model_type(&value.get_type())? {
         return Ok(false);
     }
-    // A nested model: what its own fields have handed out.
-    if let Ok(fields) = value.getattr(pyo3::intern!(value.py(), "__dict__"))
-        && let Ok(fields) = fields.cast::<PyDict>()
-        && !fields.is_empty()
-        && value.hasattr(pyo3::intern!(value.py(), "model_dump"))?
-    {
-        for item in fields.values().iter() {
-            if may_have_changed(&item, depth + 1)? {
-                return Ok(true);
-            }
+    let Ok(fields) = value.getattr(pyo3::intern!(value.py(), "__dict__")) else {
+        return Ok(false);
+    };
+    let Ok(fields) = fields.cast_into::<PyDict>() else {
+        return Ok(false);
+    };
+    for item in fields.values().iter() {
+        if may_have_changed(&item, depth + 1)? {
+            return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// Whether instances of `kind` are models (they have `model_dump`), asked
+/// once per type.
+fn is_model_type(kind: &Bound<'_, pyo3::types::PyType>) -> PyResult<bool> {
+    thread_local! {
+        static KNOWN: std::cell::RefCell<std::collections::HashMap<usize, bool>> =
+            std::cell::RefCell::new(std::collections::HashMap::new());
+    }
+    let key = kind.as_ptr() as usize;
+    if let Some(known) = KNOWN.with(|all| all.borrow().get(&key).copied()) {
+        return Ok(known);
+    }
+    let model = kind.hasattr(pyo3::intern!(kind.py(), "model_dump"))?;
+    // The type is kept alive with the entry, so its address is not reused.
+    std::mem::forget(kind.clone().unbind());
+    KNOWN.with(|all| all.borrow_mut().insert(key, model));
+    Ok(model)
 }
 
 /// How deep [`may_have_changed`] looks before it assumes a change.
@@ -893,29 +906,42 @@ macro_rules! frozen_py_model {
                     return Ok(this.clone());
                 }
                 let mut overlay = Vec::new();
-                for (name, _annotation, _module) in $crate::types::model_meta::declared($pyname) {
-                    let Some(value) = dict.get_item(name)? else { continue };
+                let layout = $crate::types::model_fields::layout(py, $pyname);
+                for (name, key) in layout.names.iter().zip(&layout.keys) {
+                    let Some(value) = dict.get_item(key.bind(py))? else { continue };
                     if Self::MUTABLE || $crate::types::model::may_have_changed(&value, 0)? {
-                        overlay.push((name, value));
+                        overlay.push((*name, value));
                     }
                 }
                 if overlay.is_empty() {
                     return Ok(this.clone());
                 }
-                let mut document = $crate::types::pydantic::dump_value(&this.inner)?;
+                // What the Rust value holds for those fields, without
+                // serialising the rest of it; a field it leaves out reads as
+                // absent.
+                let wanted: Vec<&str> = overlay.iter().map(|(name, _)| *name).filter(|n| !Self::HOST.contains(n)).collect();
+                let held = $crate::types::model_fields::picked_fields(&this.inner, &wanted);
                 let mut host = Vec::new();
-                let mut changed = false;
+                let mut replaced = Vec::new();
                 for (name, value) in overlay {
                     if Self::HOST.contains(&name) {
                         host.push((name.to_string(), value));
                         continue;
                     }
                     let read = $crate::types::pydantic::py_to_value(&value)?;
-                    if let Some(object) = document.as_object_mut()
-                        && object.get(name) != Some(&read)
-                    {
+                    let before = held.as_ref().and_then(|all| all.iter().find(|(n, _)| n == name).map(|(_, v)| v));
+                    if before != Some(&read) {
+                        replaced.push((name, read));
+                    }
+                }
+                let changed = !replaced.is_empty();
+                let mut document = match changed {
+                    true => $crate::types::pydantic::dump_value(&this.inner)?,
+                    false => serde_json::Value::Null,
+                };
+                if let Some(object) = document.as_object_mut() {
+                    for (name, read) in replaced {
                         object.insert(name.to_string(), read);
-                        changed = true;
                     }
                 }
                 let host = match host.is_empty() {
@@ -1168,6 +1194,13 @@ macro_rules! frozen_py_model {
                 let Ok(own) = other.cast::<Self>() else {
                     return Ok(false);
                 };
+                // Both read: their dictionaries are what they hold, compared
+                // as Pydantic compares two models.
+                let a = slf.as_any().getattr(pyo3::intern!(py, "__dict__"))?.cast_into::<pyo3::types::PyDict>()?;
+                let b = own.as_any().getattr(pyo3::intern!(py, "__dict__"))?.cast_into::<pyo3::types::PyDict>()?;
+                if !a.is_empty() && !b.is_empty() && slf.get().host.names().is_empty() && own.get().host.names().is_empty() {
+                    return a.eq(b);
+                }
                 let mine = Self::current(slf)?;
                 let theirs = Self::current(own)?;
                 let (this, own) = (&mine, &theirs);

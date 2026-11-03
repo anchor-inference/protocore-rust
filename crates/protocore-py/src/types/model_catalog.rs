@@ -13790,7 +13790,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
         ],
@@ -13829,7 +13829,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"command\""),
+                default: Some("'command'"),
                 factory: None,
             },
             DataclassField {
@@ -13838,7 +13838,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
             DataclassField {
@@ -13847,7 +13847,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"pending\""),
+                default: Some("'pending'"),
                 factory: None,
             },
             DataclassField {
@@ -13856,7 +13856,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
             DataclassField {
@@ -13865,7 +13865,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -13874,7 +13874,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -13883,7 +13883,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -13892,7 +13892,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
             DataclassField {
@@ -13901,7 +13901,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -13910,7 +13910,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -13919,7 +13919,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("false"),
+                default: Some("False"),
                 factory: None,
             },
             DataclassField {
@@ -13928,7 +13928,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
             DataclassField {
@@ -13937,7 +13937,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
         ],
@@ -13967,7 +13967,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"command\""),
+                default: Some("'command'"),
                 factory: None,
             },
             DataclassField {
@@ -13976,7 +13976,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
             DataclassField {
@@ -13985,7 +13985,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
             DataclassField {
@@ -13994,7 +13994,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("false"),
+                default: Some("False"),
                 factory: None,
             },
             DataclassField {
@@ -14003,7 +14003,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -14012,7 +14012,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -14021,7 +14021,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -14030,7 +14030,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
         ],
@@ -14060,7 +14060,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -14069,7 +14069,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
         ],
@@ -14165,7 +14165,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -14174,7 +14174,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -14183,7 +14183,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
         ],
@@ -14231,7 +14231,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
             DataclassField {
@@ -14258,7 +14258,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
         ],
@@ -14354,7 +14354,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: None,
+                default: Some("ANY_SCOPE"),
                 factory: None,
             },
             DataclassField {
@@ -14372,7 +14372,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -14477,7 +14477,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -14486,7 +14486,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -14513,7 +14513,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
         ],
@@ -14534,7 +14534,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -14543,7 +14543,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -14573,7 +14573,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -14582,7 +14582,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -14591,7 +14591,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -14600,7 +14600,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -14609,7 +14609,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -14618,7 +14618,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -14627,7 +14627,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -14636,7 +14636,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -14655,7 +14655,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 compare: true,
                 kw_only: false,
                 default: None,
-                factory: None,
+                factory: Some("ToolCallSoftCapState"),
             },
             DataclassField {
                 name: "consecutive_error",
@@ -14663,7 +14663,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -14672,7 +14672,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -14681,7 +14681,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("false"),
+                default: Some("False"),
                 factory: None,
             },
             DataclassField {
@@ -14690,7 +14690,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -14717,7 +14717,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -14726,7 +14726,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -14765,7 +14765,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -14813,7 +14813,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
         ],
@@ -14834,7 +14834,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -14864,7 +14864,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -14873,7 +14873,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -14882,7 +14882,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("false"),
+                default: Some("False"),
                 factory: None,
             },
             DataclassField {
@@ -14891,7 +14891,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -15041,7 +15041,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
             DataclassField {
@@ -15050,7 +15050,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
         ],
@@ -15072,7 +15072,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 compare: true,
                 kw_only: false,
                 default: None,
-                factory: None,
+                factory: Some("lambda: MappingProxyType({})"),
             },
             DataclassField {
                 name: "argument_aliases",
@@ -15081,7 +15081,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 compare: true,
                 kw_only: false,
                 default: None,
-                factory: None,
+                factory: Some("lambda: MappingProxyType({})"),
             },
         ],
     },
@@ -15186,7 +15186,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 compare: true,
                 kw_only: false,
                 default: None,
-                factory: None,
+                factory: Some("TurnPolicyOutcome"),
             },
             DataclassField {
                 name: "text_emitted",
@@ -15194,7 +15194,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("false"),
+                default: Some("False"),
                 factory: None,
             },
             DataclassField {
@@ -15203,7 +15203,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("false"),
+                default: Some("False"),
                 factory: None,
             },
             DataclassField {
@@ -15212,7 +15212,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("false"),
+                default: Some("False"),
                 factory: None,
             },
             DataclassField {
@@ -15230,7 +15230,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -15239,7 +15239,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("false"),
+                default: Some("False"),
                 factory: None,
             },
             DataclassField {
@@ -15248,7 +15248,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: None,
+                default: Some("()"),
                 factory: None,
             },
             DataclassField {
@@ -15257,7 +15257,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
             DataclassField {
@@ -15266,7 +15266,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -15284,7 +15284,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("false"),
+                default: Some("False"),
                 factory: None,
             },
             DataclassField {
@@ -15293,7 +15293,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: None,
+                default: Some("_do_nothing"),
                 factory: None,
             },
             DataclassField {
@@ -15302,7 +15302,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: None,
+                default: Some("_no_events"),
                 factory: None,
             },
             DataclassField {
@@ -15311,7 +15311,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: None,
+                default: Some("_nothing_repeated"),
                 factory: None,
             },
             DataclassField {
@@ -15320,7 +15320,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("false"),
+                default: Some("False"),
                 factory: None,
             },
         ],
@@ -15350,7 +15350,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("false"),
+                default: Some("False"),
                 factory: None,
             },
             DataclassField {
@@ -15359,7 +15359,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("false"),
+                default: Some("False"),
                 factory: None,
             },
             DataclassField {
@@ -15368,7 +15368,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("false"),
+                default: Some("False"),
                 factory: None,
             },
             DataclassField {
@@ -15377,7 +15377,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("false"),
+                default: Some("False"),
                 factory: None,
             },
             DataclassField {
@@ -15386,7 +15386,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("false"),
+                default: Some("False"),
                 factory: None,
             },
         ],
@@ -15407,7 +15407,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: None,
+                default: Some("TurnDirective.proceed"),
                 factory: None,
             },
             DataclassField {
@@ -15416,7 +15416,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("false"),
+                default: Some("False"),
                 factory: None,
             },
             DataclassField {
@@ -15425,7 +15425,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -15434,7 +15434,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("false"),
+                default: Some("False"),
                 factory: None,
             },
             DataclassField {
@@ -15443,7 +15443,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
             DataclassField {
@@ -15452,7 +15452,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
         ],
@@ -15491,7 +15491,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -15500,7 +15500,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -15509,7 +15509,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -15518,7 +15518,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
         ],
@@ -15548,7 +15548,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
         ],
@@ -15587,7 +15587,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
         ],
@@ -15638,7 +15638,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
             DataclassField {
@@ -15647,7 +15647,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
             DataclassField {
@@ -15656,7 +15656,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
             DataclassField {
@@ -15665,7 +15665,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
         ],
@@ -15845,7 +15845,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("false"),
+                default: Some("False"),
                 factory: None,
             },
             DataclassField {
@@ -15854,7 +15854,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: None,
+                default: Some("SpendEnd.interrupted"),
                 factory: None,
             },
         ],
@@ -15893,7 +15893,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: false,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
             DataclassField {
@@ -15912,7 +15912,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 compare: true,
                 kw_only: false,
                 default: None,
-                factory: None,
+                factory: Some("ProviderCapabilities"),
             },
             DataclassField {
                 name: "timeout_seconds",
@@ -15956,7 +15956,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -15965,7 +15965,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -15974,7 +15974,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -15992,7 +15992,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -16001,7 +16001,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
         ],
@@ -16022,7 +16022,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -16031,7 +16031,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -16040,7 +16040,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
         ],
@@ -16061,7 +16061,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: None,
+                default: Some("ThinkingDialect.openai"),
                 factory: None,
             },
             DataclassField {
@@ -16079,7 +16079,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -16088,7 +16088,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: None,
+                default: Some("ReasoningReplay.never"),
                 factory: None,
             },
             DataclassField {
@@ -16097,7 +16097,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("false"),
+                default: Some("False"),
                 factory: None,
             },
             DataclassField {
@@ -16106,7 +16106,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("true"),
+                default: Some("True"),
                 factory: None,
             },
             DataclassField {
@@ -16115,7 +16115,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("true"),
+                default: Some("True"),
                 factory: None,
             },
             DataclassField {
@@ -16124,7 +16124,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("true"),
+                default: Some("True"),
                 factory: None,
             },
             DataclassField {
@@ -16133,7 +16133,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("true"),
+                default: Some("True"),
                 factory: None,
             },
             DataclassField {
@@ -16142,7 +16142,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -16151,7 +16151,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("false"),
+                default: Some("False"),
                 factory: None,
             },
             DataclassField {
@@ -16160,7 +16160,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("false"),
+                default: Some("False"),
                 factory: None,
             },
             DataclassField {
@@ -16169,7 +16169,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("false"),
+                default: Some("False"),
                 factory: None,
             },
             DataclassField {
@@ -16178,7 +16178,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("true"),
+                default: Some("True"),
                 factory: None,
             },
             DataclassField {
@@ -16187,7 +16187,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"max_tokens\""),
+                default: Some("'max_tokens'"),
                 factory: None,
             },
             DataclassField {
@@ -16196,7 +16196,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("false"),
+                default: Some("False"),
                 factory: None,
             },
             DataclassField {
@@ -16205,7 +16205,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("true"),
+                default: Some("True"),
                 factory: None,
             },
             DataclassField {
@@ -16214,7 +16214,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: None,
+                default: Some("()"),
                 factory: None,
             },
         ],
@@ -16235,7 +16235,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("true"),
+                default: Some("True"),
                 factory: None,
             },
             DataclassField {
@@ -16244,7 +16244,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("false"),
+                default: Some("False"),
                 factory: None,
             },
             DataclassField {
@@ -16253,7 +16253,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: None,
+                default: Some("()"),
                 factory: None,
             },
             DataclassField {
@@ -16262,7 +16262,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -16271,7 +16271,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -16308,7 +16308,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 compare: true,
                 kw_only: false,
                 default: None,
-                factory: None,
+                factory: Some("lambda: uuid.uuid4().hex[:12]"),
             },
             DataclassField {
                 name: "_guard",
@@ -16316,7 +16316,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
         ],
@@ -16346,7 +16346,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
             DataclassField {
@@ -16355,7 +16355,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
             DataclassField {
@@ -16364,7 +16364,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("false"),
+                default: Some("False"),
                 factory: None,
             },
         ],
@@ -16433,7 +16433,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -16442,7 +16442,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -16451,7 +16451,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
         ],
@@ -16565,7 +16565,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -16574,7 +16574,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("true"),
+                default: Some("True"),
                 factory: None,
             },
         ],
@@ -16604,7 +16604,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: None,
+                default: Some("()"),
                 factory: None,
             },
         ],
@@ -16685,7 +16685,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -16694,7 +16694,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -16703,7 +16703,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
         ],
@@ -16742,7 +16742,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
         ],
@@ -16763,7 +16763,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: None,
+                default: Some("frozenset()"),
                 factory: None,
             },
             DataclassField {
@@ -16772,7 +16772,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
             DataclassField {
@@ -16790,7 +16790,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("true"),
+                default: Some("True"),
                 factory: None,
             },
         ],
@@ -16811,7 +16811,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: None,
+                default: Some("frozenset()"),
                 factory: None,
             },
             DataclassField {
@@ -16820,7 +16820,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
             DataclassField {
@@ -16886,7 +16886,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
             DataclassField {
@@ -16895,7 +16895,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"manual\""),
+                default: Some("'manual'"),
                 factory: None,
             },
         ],
@@ -17081,7 +17081,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
             DataclassField {
@@ -17111,7 +17111,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -17120,7 +17120,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -17129,7 +17129,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -17138,7 +17138,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -17201,7 +17201,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
             DataclassField {
@@ -17237,7 +17237,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
         ],
@@ -17573,7 +17573,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("false"),
+                default: Some("False"),
                 factory: None,
             },
             DataclassField {
@@ -17582,7 +17582,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
             DataclassField {
@@ -17591,7 +17591,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
             DataclassField {
@@ -17600,7 +17600,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
         ],
@@ -17744,7 +17744,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
             DataclassField {
@@ -17753,7 +17753,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
         ],
@@ -17897,7 +17897,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("21600.0"),
+                default: Some("6 * 3600.0"),
                 factory: None,
             },
             DataclassField {
@@ -17954,7 +17954,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
         ],
@@ -18029,7 +18029,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: None,
+                default: Some("()"),
                 factory: None,
             },
             DataclassField {
@@ -18056,7 +18056,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
             DataclassField {
@@ -18065,7 +18065,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"session\""),
+                default: Some("'session'"),
                 factory: None,
             },
         ],
@@ -18176,7 +18176,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: None,
+                default: Some("(5.0, 20.0)"),
                 factory: None,
             },
             DataclassField {
@@ -18269,7 +18269,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
         ],
@@ -18320,7 +18320,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: None,
+                default: Some("DEFAULT_SECTIONS"),
                 factory: None,
             },
             DataclassField {
@@ -18329,9 +18329,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some(
-                    "\"Markdown with exactly these level-2 sections, each once, in this order: {headings}. Instructions: every rule, preference and boundary the user stated that still applies, in the user's words. Facts: what stays true \\u2014 paths, hosts, commands that worked, decisions and their reasons. Progress: one entry per task or topic, with what was done, what is in progress and the exact next step. Open questions: what the transcript does not show; a missing result means the outcome is unknown, not that it happened. Identifiers: every path, id, URL, number or name later work may need, exactly as it appeared. Never write a secret value; name where it is kept instead.\"",
-                ),
+                default: Some("_DEFAULT_SECTION_RULES"),
                 factory: None,
             },
             DataclassField {
@@ -18341,7 +18339,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 compare: true,
                 kw_only: false,
                 default: Some(
-                    "\"You keep the working memory of a long conversation between a user and an agent, so the agent can continue in a fresh context without the user explaining anything again. Write it in {language} as {sections}\\n{base_rule}At most ~{max_words} words.\"",
+                    "'You keep the working memory of a long conversation between a user and an agent, so the agent can continue in a fresh context without the user explaining anything again. Write it in {language} as {sections}\\n{base_rule}At most ~{max_words} words.'",
                 ),
                 factory: None,
             },
@@ -18352,7 +18350,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 compare: true,
                 kw_only: false,
                 default: Some(
-                    "\"The text below is ONE PART (part {index} of {total}) of a longer conversation between a user and an agent. Write notes on this part only, in {language}, as {sections}\\nAt most ~{max_words} words.\"",
+                    "'The text below is ONE PART (part {index} of {total}) of a longer conversation between a user and an agent. Write notes on this part only, in {language}, as {sections}\\nAt most ~{max_words} words.'",
                 ),
                 factory: None,
             },
@@ -18363,7 +18361,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 compare: true,
                 kw_only: false,
                 default: Some(
-                    "\"Below are notes on consecutive parts of one conversation, oldest first. Merge them into one set of notes in {language}, keeping the latest state of each task and every instruction, fact and identifier, as {sections}\\nAt most ~{max_words} words.\"",
+                    "'Below are notes on consecutive parts of one conversation, oldest first. Merge them into one set of notes in {language}, keeping the latest state of each task and every instruction, fact and identifier, as {sections}\\nAt most ~{max_words} words.'",
                 ),
                 factory: None,
             },
@@ -18374,7 +18372,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 compare: true,
                 kw_only: false,
                 default: Some(
-                    "\"You keep the working memory of a long conversation between a user and an agent. Below are notes on consecutive parts of it, oldest first. Write the memory from them in {language} as {sections}\\n{base_rule}At most ~{max_words} words.\"",
+                    "'You keep the working memory of a long conversation between a user and an agent. Below are notes on consecutive parts of it, oldest first. Write the memory from them in {language} as {sections}\\n{base_rule}At most ~{max_words} words.'",
                 ),
                 factory: None,
             },
@@ -18385,7 +18383,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 compare: true,
                 kw_only: false,
                 default: Some(
-                    "\"The text starts with <previous-summary>: the memory of this conversation as it stood before the transcript that follows. It is the base you update, not material to condense again: carry every instruction and fact in it forward unless the transcript withdraws it, keep every task in it until the transcript shows it finished, and add what is new.\"",
+                    "'The text starts with <previous-summary>: the memory of this conversation as it stood before the transcript that follows. It is the base you update, not material to condense again: carry every instruction and fact in it forward unless the transcript withdraws it, keep every task in it until the transcript shows it finished, and add what is new.'",
                 ),
                 factory: None,
             },
@@ -18395,7 +18393,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\\n\\nThe user asks to focus on: {instructions}\""),
+                default: Some("'\\n\\nThe user asks to focus on: {instructions}'"),
                 factory: None,
             },
             DataclassField {
@@ -18405,7 +18403,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 compare: true,
                 kw_only: false,
                 default: Some(
-                    "\"\\n\\nYour previous attempt was rejected: {problem}. Write every section, each exactly once, in the given order.\"",
+                    "'\\n\\nYour previous attempt was rejected: {problem}. Write every section, each exactly once, in the given order.'",
                 ),
                 factory: None,
             },
@@ -18517,7 +18515,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
             DataclassField {
@@ -18586,7 +18584,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("false"),
+                default: Some("False"),
                 factory: None,
             },
             DataclassField {
@@ -18616,7 +18614,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
             DataclassField {
@@ -18626,7 +18624,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 compare: true,
                 kw_only: false,
                 default: None,
-                factory: None,
+                factory: Some("ArtifactLedger"),
             },
             DataclassField {
                 name: "turn_index",
@@ -18748,7 +18746,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("false"),
+                default: Some("False"),
                 factory: None,
             },
         ],
@@ -18814,7 +18812,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("false"),
+                default: Some("False"),
                 factory: None,
             },
             DataclassField {
@@ -18823,7 +18821,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"DISPATCHED\""),
+                default: Some("DISPATCHED"),
                 factory: None,
             },
             DataclassField {
@@ -18832,7 +18830,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"pending\""),
+                default: Some("'pending'"),
                 factory: None,
             },
             DataclassField {
@@ -18841,7 +18839,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -18850,7 +18848,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
             DataclassField {
@@ -18859,7 +18857,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -18868,7 +18866,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("false"),
+                default: Some("False"),
                 factory: None,
             },
             DataclassField {
@@ -18877,7 +18875,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: false,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
         ],
@@ -18934,7 +18932,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -18943,7 +18941,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("false"),
+                default: Some("False"),
                 factory: None,
             },
         ],
@@ -19225,7 +19223,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: None,
+                default: Some("()"),
                 factory: None,
             },
             DataclassField {
@@ -19234,7 +19232,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
         ],
@@ -19378,7 +19376,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
             DataclassField {
@@ -19387,7 +19385,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -19396,7 +19394,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -19405,7 +19403,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
             DataclassField {
@@ -19423,7 +19421,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -19442,7 +19440,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 compare: true,
                 kw_only: false,
                 default: None,
-                factory: None,
+                factory: Some("ToolVisibilityPolicy"),
             },
             DataclassField {
                 name: "pinned_skill_names",
@@ -19460,7 +19458,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 compare: true,
                 kw_only: false,
                 default: None,
-                factory: None,
+                factory: Some("LoopConstants"),
             },
             DataclassField {
                 name: "execution_profile",
@@ -19468,7 +19466,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"default\""),
+                default: Some("'default'"),
                 factory: None,
             },
             DataclassField {
@@ -19477,7 +19475,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"direct\""),
+                default: Some("'direct'"),
                 factory: None,
             },
             DataclassField {
@@ -19486,7 +19484,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("false"),
+                default: Some("False"),
                 factory: None,
             },
             DataclassField {
@@ -19495,7 +19493,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"low\""),
+                default: Some("'low'"),
                 factory: None,
             },
             DataclassField {
@@ -19504,7 +19502,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -19513,7 +19511,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -19522,7 +19520,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -19531,7 +19529,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -19540,7 +19538,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -19549,7 +19547,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -19558,7 +19556,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -19567,7 +19565,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -19577,7 +19575,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 compare: true,
                 kw_only: false,
                 default: None,
-                factory: None,
+                factory: Some("lambda: EMPTY_TOOL_ROLE_MAP"),
             },
             DataclassField {
                 name: "work_session_id",
@@ -19585,7 +19583,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
             DataclassField {
@@ -19603,7 +19601,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: None,
+                default: Some("()"),
                 factory: None,
             },
             DataclassField {
@@ -19612,7 +19610,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: None,
+                default: Some("()"),
                 factory: None,
             },
             DataclassField {
@@ -19621,7 +19619,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: false,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
             DataclassField {
@@ -19630,7 +19628,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -19639,7 +19637,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -19648,7 +19646,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: None,
+                default: Some("()"),
                 factory: None,
             },
             DataclassField {
@@ -19675,7 +19673,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
         ],
@@ -20098,7 +20096,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: None,
+                default: Some("()"),
                 factory: None,
             },
             DataclassField {
@@ -20107,7 +20105,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: None,
+                default: Some("frozenset()"),
                 factory: None,
             },
             DataclassField {
@@ -20116,7 +20114,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
             DataclassField {
@@ -20125,7 +20123,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: None,
+                default: Some("()"),
                 factory: None,
             },
             DataclassField {
@@ -20134,7 +20132,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: None,
+                default: Some("()"),
                 factory: None,
             },
             DataclassField {
@@ -20143,7 +20141,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: None,
+                default: Some("()"),
                 factory: None,
             },
         ],
@@ -20200,7 +20198,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -20209,7 +20207,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("false"),
+                default: Some("False"),
                 factory: None,
             },
             DataclassField {
@@ -20218,7 +20216,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -20227,7 +20225,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("false"),
+                default: Some("False"),
                 factory: None,
             },
             DataclassField {
@@ -20236,7 +20234,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -20254,7 +20252,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -20263,7 +20261,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: None,
+                default: Some("()"),
                 factory: None,
             },
             DataclassField {
@@ -20272,7 +20270,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -20281,7 +20279,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -20290,7 +20288,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -20299,7 +20297,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -20308,7 +20306,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -20317,7 +20315,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: None,
+                default: Some("()"),
                 factory: None,
             },
             DataclassField {
@@ -20326,7 +20324,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: false,
                 compare: false,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
         ],
@@ -20365,7 +20363,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: None,
+                default: Some("EMPTY_TOOL_ROLE_MAP"),
                 factory: None,
             },
         ],
@@ -20387,7 +20385,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 compare: true,
                 kw_only: false,
                 default: None,
-                factory: None,
+                factory: Some("DefaultShellSafetyPolicy"),
             },
             DataclassField {
                 name: "roles",
@@ -20395,7 +20393,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: None,
+                default: Some("EMPTY_TOOL_ROLE_MAP"),
                 factory: None,
             },
         ],
@@ -20425,7 +20423,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
             DataclassField {
@@ -20434,7 +20432,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: None,
+                default: Some("PermissionStage.default"),
                 factory: None,
             },
             DataclassField {
@@ -20443,7 +20441,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
             DataclassField {
@@ -20452,7 +20450,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("null"),
+                default: Some("None"),
                 factory: None,
             },
         ],
@@ -20482,7 +20480,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: None,
+                default: Some("EMPTY_TOOL_ROLE_MAP"),
                 factory: None,
             },
         ],
@@ -21049,7 +21047,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
             DataclassField {
@@ -21058,7 +21056,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
                 repr: true,
                 compare: true,
                 kw_only: false,
-                default: Some("\"\""),
+                default: Some("''"),
                 factory: None,
             },
         ],
