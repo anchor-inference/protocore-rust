@@ -1880,21 +1880,25 @@ const VALIDATED_DEFAULTS: [(&str, &str); 2] = [
 ];
 
 /// The models that declare fields with a serialiser of their own
-/// (`serialized = [...]` of the model base), by name.
-static SERIALIZED: std::sync::RwLock<Vec<(&'static str, &'static [&'static str])>> =
-    std::sync::RwLock::new(Vec::new());
+/// (`serialized = [...]` of the model base), by name. Read without a lock;
+/// a class adds its entry once, when it is made.
+type SerializedFields = Vec<(&'static str, &'static [&'static str])>;
+
+static SERIALIZED: arc_swap::ArcSwapOption<SerializedFields> =
+    arc_swap::ArcSwapOption::const_empty();
 
 /// Record that `model` has a serialiser over each of `fields`.
 pub fn register_serialized(model: &'static str, fields: &'static [&'static str]) {
     if fields.is_empty() {
         return;
     }
-    let Ok(mut all) = SERIALIZED.write() else {
-        return;
-    };
-    if !all.iter().any(|(known, _)| *known == model) {
-        all.push((model, fields));
-    }
+    SERIALIZED.rcu(|held| {
+        let mut all: SerializedFields = held.as_deref().cloned().unwrap_or_default();
+        if !all.iter().any(|(known, _)| *known == model) {
+            all.push((model, fields));
+        }
+        Some(std::sync::Arc::new(all))
+    });
 }
 
 /// Whether a serialiser is declared over `name` of `model`: pydantic measures
@@ -1903,7 +1907,7 @@ fn is_serialized(model: Option<&str>, name: &str) -> bool {
     let Some(model) = model else {
         return false;
     };
-    SERIALIZED.read().is_ok_and(|all| {
+    SERIALIZED.load().as_deref().is_some_and(|all| {
         all.iter()
             .any(|(known, fields)| *known == model && fields.contains(&name))
     })
