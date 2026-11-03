@@ -41,10 +41,14 @@ fn message(i: usize) -> Message {
         2 => json!({"role": "user", "created_at": CREATED, "content_blocks": [
             {"kind": "tool_result", "tool_call_id": format!("toolu_{:04}", i - 1),
              "content": format!("line {i}\n").repeat(3), "is_error": i % 2 == 0}]}),
-        3 => json!({"role": "assistant", "created_at": CREATED, "reasoning_content": format!("r{i}"),
-            "content_blocks": [{"kind": "thinking", "text": format!("hmm {i}")}, text(format!("answer {i}"))]}),
-        _ => json!({"role": "user", "created_at": CREATED, "metadata": {"k": i, "nested": {"a": [1, 2.5]}},
-            "content_blocks": [text(format!("follow-up {i}"))]}),
+        3 => {
+            json!({"role": "assistant", "created_at": CREATED, "reasoning_content": format!("r{i}"),
+            "content_blocks": [{"kind": "thinking", "text": format!("hmm {i}")}, text(format!("answer {i}"))]})
+        }
+        _ => {
+            json!({"role": "user", "created_at": CREATED, "metadata": {"k": i, "nested": {"a": [1, 2.5]}},
+            "content_blocks": [text(format!("follow-up {i}"))]})
+        }
     };
     Message::from_json(value).unwrap()
 }
@@ -103,7 +107,9 @@ fn repeated_snapshot_over_a_long_history() {
 fn the_bench_history_is_valid() {
     for i in 0..10 {
         let m = message(i);
-        assert_eq!(Message::from_json(m.to_json()).unwrap().to_json(), m.to_json());
+        assert_eq!(
+            Message::from_json(m.to_json()).unwrap().to_json(),
+            m.to_json()
+        );
     }
 }
-

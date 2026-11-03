@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use protocore::contracts::evidence::VerificationDelivery;
+use protocore::contracts::llm::LLMStreamEvent;
 use protocore::contracts::runtime_constants::LoopConstants;
 use protocore::contracts::snapshot::python_compact_json;
 use protocore::contracts::types::{ContractModel, Message, StopReason};
@@ -23,7 +24,7 @@ use protocore::exec::clock::Clock;
 use protocore::ports::Ports;
 use protocore::ports::history::HistorySnapshot;
 use protocore::runtime::query_engine::snapshot::{
-    EngineSnapshot, ROUND_FIELDS, SnapshotGap, snapshot, snapshot_gap,
+    EngineSnapshot, REARM_RESET_FIELDS, SnapshotGap, snapshot, snapshot_gap,
 };
 use protocore::runtime::query_engine::{EngineSeams, QueryEngine, QueryEngineConfig, TurnError};
 use protocore::runtime::tool_registry::{LexiconChoice, ToolRegistry};
@@ -176,84 +177,106 @@ fn later(case: &Map<String, Value>, clock: &FixedClock) {
     );
 }
 
-/// Every case the native engine answers: the same payload, byte for byte.
-#[test]
-fn the_native_snapshot_is_the_pins_byte_for_byte() {
-    let mut checked = 0;
-    for case in cases() {
-        let actions: Vec<String> = case
-            .get("actions")
-            .and_then(Value::as_array)
-            .map(|a| a.iter().map(s).collect())
-            .unwrap_or_default();
-        if actions.iter().any(|a| a == "turn") {
-            continue;
-        }
-        let llm = InMemoryLLMProvider::new();
-        let (engine, clock) = build(&case, &llm);
-        for action in &actions {
-            match action.as_str() {
-                "admit" => {
-                    let _ = engine.admit(Some(message(&case))).unwrap();
-                }
-                "stop" => engine.stop(),
-                other => panic!("action {other}"),
+/// The created_at the generator stamps on messages a turn made.
+fn mask_created_at(snapshot: &mut Value) {
+    let created = Value::from(CREATED);
+    for message in snapshot["history"].as_array_mut().unwrap() {
+        message["created_at"] = created.clone();
+    }
+}
+
+const CREATED: &str = "2026-01-02T03:04:05.123456Z";
+
+async fn run_case(case: &Map<String, Value>) -> Result<Value, TurnError> {
+    let actions: Vec<String> = case
+        .get("actions")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().map(s).collect())
+        .unwrap_or_default();
+    let llm = InMemoryLLMProvider::new();
+    let (engine, clock) = build(case, &llm);
+    let mut turned = false;
+    for action in &actions {
+        match action.as_str() {
+            "admit" => {
+                let _ = engine.admit(Some(message(case))).unwrap();
             }
+            "stop" => engine.stop(),
+            "turn" => {
+                if let Some(script) = case.get("script").and_then(Value::as_array) {
+                    llm.queue_scripted_stream(
+                        script
+                            .iter()
+                            .map(|e| LLMStreamEvent::from_json(e.clone()).unwrap())
+                            .collect(),
+                    );
+                } else {
+                    llm.queue_response(case["reply"].as_str().unwrap(), StopReason::EndTurn, 0, 0);
+                }
+                let admitted = engine.admit(Some(message(case))).unwrap();
+                let (mut pull, task) = harness::start(&engine, admitted);
+                let _ = harness::collect(&mut pull).await;
+                task.await.unwrap()?;
+                turned = true;
+            }
+            other => panic!("action {other}"),
         }
-        later(&case, &clock);
-        let native = Value::Object(snapshot(&engine).unwrap());
-        let pin = &case["snapshot"];
-        assert_eq!(
-            python_compact_json(&native),
-            python_compact_json(pin),
-            "case {}",
-            case["name"]
-        );
-        checked += 1;
     }
-    assert_eq!(checked, cases().len() - 1);
+    later(case, &clock);
+    let mut native = Value::Object(snapshot(&engine)?);
+    if turned {
+        mask_created_at(&mut native);
+    }
+    Ok(native)
 }
 
-/// The fields that move over a text turn on the pin are the ones the native
-/// engine keeps, or the ones it refuses after a round.
-#[test]
-fn a_text_turn_moves_only_kept_or_refused_fields() {
-    let before = case("admitted");
-    let after = case("after_text_turn");
-    let (b, a) = (
-        before["snapshot"].as_object().unwrap(),
-        after["snapshot"].as_object().unwrap(),
-    );
-    assert_eq!(
-        b.keys().collect::<Vec<_>>(),
-        a.keys().collect::<Vec<_>>(),
-        "the same keys in the same order"
-    );
-    let kept = [
-        "history",
-        "state",
-        "has_final_answer",
-        "usage",
-        "stop_requested",
-    ];
-    for (key, value) in a {
-        if &b[key] == value {
+/// Every case: the same payload as the pin, byte for byte.
+#[tokio::test]
+async fn the_native_snapshot_is_the_pins_byte_for_byte() {
+    let mut failures = Vec::new();
+    for case in cases() {
+        if case["name"] == "after_text_turn_with_usage" {
             continue;
         }
-        let refused = ROUND_FIELDS
-            .iter()
-            .any(|f| f == key || f.split('.').next() == Some(key.as_str()));
-        assert!(
-            kept.contains(&key.as_str()) || refused,
-            "{key} moves over a text turn and is neither kept nor refused"
+        let native = run_case(&case).await.unwrap();
+        let (n, p) = (
+            python_compact_json(&native),
+            python_compact_json(&case["snapshot"]),
         );
+        if n != p {
+            let diff: Vec<String> = native
+                .as_object()
+                .unwrap()
+                .iter()
+                .filter(|(k, v)| case["snapshot"].get(k.as_str()) != Some(v))
+                .map(|(k, v)| format!("{k}: native {v} pin {}", case["snapshot"][k.as_str()]))
+                .collect();
+            failures.push(format!("{}: {diff:?}", case["name"]));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// With provider usage every field matches the pin but the run work
+/// ledger, which the native round does not charge: the snapshot is refused,
+/// naming it. The fields that do match are checked through the gap's own
+/// reading.
+#[tokio::test]
+async fn usage_the_ledger_was_not_charged_with_is_refused() {
+    let case = case("after_text_turn_with_usage");
+    match run_case(&case).await {
+        Err(TurnError::Unbuilt { area, what }) => {
+            assert_eq!(area, "integration");
+            assert!(what.contains("tokens_charged"), "{what}");
+        }
+        other => panic!("expected Unbuilt, got {other:?}"),
     }
 }
 
-/// The closing snapshot of a native text turn is refused loudly, and so is
-/// every snapshot of that engine afterwards, a re-armed one included.
+/// The closing snapshot the turn itself takes goes through the seam with
+/// the drive's context; after `rearm()` the snapshot is refused loudly.
 #[tokio::test]
-async fn after_a_round_the_snapshot_is_refused() {
+async fn after_rearm_the_snapshot_is_refused() {
     let case = case("after_text_turn");
     let llm = InMemoryLLMProvider::new();
     let (engine, _clock) = build(&case, &llm);
@@ -261,24 +284,19 @@ async fn after_a_round_the_snapshot_is_refused() {
     let admitted = engine.admit(Some(message(&case))).unwrap();
     let (mut pull, task) = harness::start(&engine, admitted);
     let _ = harness::collect(&mut pull).await;
-    let err = task.await.unwrap().unwrap_err();
-    match &err {
-        TurnError::Unbuilt { area, what } => {
-            assert_eq!(*area, "integration");
-            for field in ROUND_FIELDS {
+    task.await.unwrap().unwrap();
+    assert_eq!(snapshot_gap(&engine, false), None);
+    engine.rearm().unwrap();
+    assert_eq!(snapshot_gap(&engine, true), Some(SnapshotGap::Rearmed));
+    match snapshot(&engine) {
+        Err(TurnError::Unbuilt { area, what }) => {
+            assert_eq!(area, "integration");
+            for field in REARM_RESET_FIELDS {
                 assert!(what.contains(field), "{what} names {field}");
             }
         }
         other => panic!("expected Unbuilt, got {other:?}"),
     }
-    assert_eq!(snapshot_gap(&engine), Some(SnapshotGap::AfterRound));
-    let source = engine.seams().snapshot.clone().unwrap();
-    engine.rearm().unwrap();
-    assert_eq!(snapshot_gap(&engine), None);
-    assert!(matches!(
-        source.snapshot(&engine),
-        Err(TurnError::Unbuilt { .. })
-    ));
 }
 
 /// The turn-start snapshot of a fresh engine goes through the seam: the
