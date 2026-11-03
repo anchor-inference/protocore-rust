@@ -26,7 +26,6 @@ eviction and persistence then treat it as the address of the value rather than
 storing it a second time.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import hashlib
 import logging
 from dataclasses import replace
@@ -35,11 +34,11 @@ from protocore.contracts.runtime_constants import LoopConstants
 from protocore.runtime.context.budgets import derive_budgets
 from protocore.runtime.token_counting import estimate_tokens
 from protocore.runtime.tool_dispatch import DispatchOutcome
-logger = _Unbuilt("protocore.runtime.tool_result_entry_cap.logger")
-TOOL_RESULT_CUT_ON_ENTRY_METADATA_KEY = _Unbuilt("protocore.runtime.tool_result_entry_cap.TOOL_RESULT_CUT_ON_ENTRY_METADATA_KEY")
-_pointer = _Unbuilt("protocore.runtime.tool_result_entry_cap._pointer")
-_middle_marker = _Unbuilt("protocore.runtime.tool_result_entry_cap._middle_marker")
-_head_within = _Unbuilt("protocore.runtime.tool_result_entry_cap._head_within")
-_tail_within = _Unbuilt("protocore.runtime.tool_result_entry_cap._tail_within")
-cap_fresh_result = _Unbuilt("protocore.runtime.tool_result_entry_cap.cap_fresh_result")
+from protocore._rs.runtime.tool_result_entry_cap import logger as logger
+from protocore._rs.runtime.tool_result_entry_cap import TOOL_RESULT_CUT_ON_ENTRY_METADATA_KEY as TOOL_RESULT_CUT_ON_ENTRY_METADATA_KEY
+from protocore._rs.runtime.tool_result_entry_cap import _pointer as _pointer
+from protocore._rs.runtime.tool_result_entry_cap import _middle_marker as _middle_marker
+from protocore._rs.runtime.tool_result_entry_cap import _head_within as _head_within
+from protocore._rs.runtime.tool_result_entry_cap import _tail_within as _tail_within
+from protocore._rs.runtime.tool_result_entry_cap import cap_fresh_result as cap_fresh_result
 __all__ = ["TOOL_RESULT_CUT_ON_ENTRY_METADATA_KEY", "cap_fresh_result"]
