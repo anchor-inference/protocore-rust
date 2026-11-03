@@ -597,7 +597,7 @@ waits! {
     c::ContextBundle => "protocore.runtime.context.manager.ContextBundle",
     c::TokenUsage => "protocore.runtime.usage.TokenUsage",
     c::ToolPermissionDecision => "protocore.runtime.tool_permission.ToolPermissionDecision",
-    c::TurnEvent => "protocore.runtime.events.types.TurnEvent",
+    c::TurnEvent => "protocore.runtime.events.envelope.TurnEvent",
     c::LifecycleFailure => "protocore.contracts.middleware.LifecycleFailure",
 }
 
