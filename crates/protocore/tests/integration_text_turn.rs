@@ -283,3 +283,60 @@ async fn a_stop_flag_raised_during_the_stream_ends_at_the_cancel_checkpoint() {
     assert_eq!(events[7].payload["outcome"], json!("stopped"));
     assert_eq!(rig.engine.state(), LoopState::Cancelled);
 }
+
+/// The engine's attributes after a text turn, as the reference leaves them
+/// (`ref_snapshot` of the pin: the same engine, provider and message).
+#[tokio::test]
+async fn a_text_turn_leaves_the_engine_state_the_reference_snapshot_reads() {
+    let rig = rig();
+    rig.llm
+        .queue_response("hi there", StopReason::EndTurn, 0, 0);
+    let admitted = rig.engine.admit(Some(user("hello"))).unwrap();
+    let (mut pull, task) = start(&rig.engine, admitted);
+    collect(&mut pull).await;
+    task.await.unwrap().unwrap();
+    let settings = rig
+        .engine
+        .with_state_host(|s| s.last_step_settings.clone())
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&settings).unwrap(),
+        json!({
+            "turn_id": "turn-r-1-1", "attempt": 1, "model": "m", "provider_model": null,
+            "provider_rung": 0, "thinking_enabled": false, "reasoning_effort": "low",
+            "forced_tool": null,
+            "tool_surface_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "tool_count": 0,
+            "tool_policy_digest": "a28cec3ba962a27d1c374d5a5c5b0ec118ef6ebcef8ef0d16815a717dd1609d8",
+            "rules_mark": "1269979c", "execution_profile": "default", "run_mode": "direct",
+            "max_output_tokens": 12288, "context_window": 49152, "max_turns_per_run": 200,
+            "tool_timeout_seconds": 90.0, "request_manifest_id": null,
+            "digest": "89907ce112ebf3fe23fe59206543d024cb2c907b3f32034c2cf9f89bee54e456",
+            "changed": [],
+        })
+    );
+    rig.engine.with_state_host(|s| {
+        assert_eq!(s.skill_catalog_block.as_deref(), Some(""));
+        assert_eq!(
+            s.tool_deferral.as_ref().map(|d| d.deferred_groups.clone()),
+            Some(Vec::<String>::new())
+        );
+        assert!(s.restored_deferred_groups.is_none());
+        assert_eq!(s.turns_since_last_byte_adding_mutation, 1);
+        assert_eq!(s.request_overhead_tokens_raw, 0);
+        assert_eq!(s.last_observed_prompt_tokens, 0);
+        assert!(s.prompt_anchor.is_none());
+        assert_eq!(s.token_estimate_calibration_model, "m");
+        assert_eq!(s.tool_rules_mark, "1269979c");
+    });
+    assert_eq!(rig.engine.rc().token_estimate_calibration, 1.0);
+    let budget = rig
+        .engine
+        .run_state()
+        .with(|d| d.recovery_budget.clone())
+        .expect("minted by the turn");
+    assert_eq!(
+        Value::Object(budget.to_dict()),
+        json!({"max_attempts": null, "max_seconds": null, "attempts": 0, "by_kind": {}, "started_at": null})
+    );
+}

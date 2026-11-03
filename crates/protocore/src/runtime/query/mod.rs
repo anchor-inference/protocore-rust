@@ -140,8 +140,11 @@ pub fn stamp_run_outcome(engine: &QueryEngine, mut event: TurnEvent) -> TurnEven
     payload.insert("outcome".into(), Value::from(outcome));
     payload.insert("cause".into(), cause.clone());
     payload.insert("leftover_queued".into(), Value::Array(Vec::new()));
-    // `recoverable_after` is `None` for every outcome but `failed` with a
-    // provider verdict, which only the stream area produces.
+    // `recoverable_after(outcome, cause, self.recovery_budget, rc)`: the
+    // budget is minted here if nothing minted it yet; the value is `None`
+    // for every outcome but `failed` with a provider verdict, which only the
+    // stream area produces.
+    engine.ensure_recovery_budget();
     payload.insert("recoverable_after".into(), Value::Null);
     event
 }
@@ -157,7 +160,7 @@ pub async fn persist_snapshot(engine: &QueryEngine, cx: &CallCx) -> Result<(), T
     let Some(source) = engine.seams().snapshot.clone() else {
         return Err(TurnError::unbuilt("resume", "engine.snapshot()"));
     };
-    let snapshot = source.snapshot(engine)?;
+    let snapshot = source.snapshot_with(cx, engine)?;
     let config = engine.config();
     let event = Event {
         id: crate::runtime::events::envelope::new_event_id(),
@@ -567,6 +570,14 @@ pub async fn drive_turn(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), Tur
     // 4. Context bundle: the skeleton's, for a run without tools, skills,
     // rules or anything the outbound view rewrites.
     guard_context_inputs(engine, cx)?;
+    let catalogue = run_catalogue_blocks(engine, cx).await?;
+    if !catalogue.is_empty() {
+        return Err(TurnError::unbuilt(
+            "resume",
+            "a run catalogue block in the system prompt",
+        ));
+    }
+    build_tool_surface(engine, cx)?;
     engine.with_state(cx, |s| s.begin_wire_round());
     if config.run_mode != "direct" {
         return Err(TurnError::unbuilt(
@@ -587,7 +598,12 @@ pub async fn drive_turn(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), Tur
             ));
         }
     }
-    text_round(engine, cx, &history, &estimate).await?;
+    let text = text_round(engine, cx, &history, &estimate).await?;
+    if !crate::runtime::query_engine::history::py_blank(&text) {
+        // The provider answered with something to act on, which ends the
+        // recovery stretch (`query.py:3913-3917`).
+        engine.settle_recovery_budget();
+    }
     let settled = policies::consult(
         engine,
         cx,
@@ -732,7 +748,7 @@ pub async fn text_round(
     cx: &mut CallCx,
     history: &[Arc<Message>],
     estimate: &HistoryEstimate,
-) -> Result<(), TurnError> {
+) -> Result<String, TurnError> {
     let config = engine.config();
     let rc = engine.rc();
     let model = engine.effective_model_name();
@@ -765,8 +781,26 @@ pub async fn text_round(
         messages.push(system);
     }
     messages.extend(history.iter().cloned());
-    let mut request = LLMRequest::from_shared(model.clone(), messages);
-    request.max_tokens = max_output_tokens;
+    // The calibration is bound to the model it was measured on
+    // (`query.py:5226-5231`).
+    let calibration_model = engine.with_state(cx, |s| s.token_estimate_calibration_model.clone());
+    if calibration_model != model {
+        let baseline = engine.with_state(cx, |s| s.token_estimate_calibration_baseline);
+        engine.set_token_estimate_calibration(baseline, &model);
+    }
+    let rc = engine.rc();
+    let request = request::build_llm_request(request::RequestArgs {
+        model: model.clone(),
+        messages,
+        max_tokens: max_output_tokens,
+        thinking_enabled: Some(engine.effective_thinking_enabled()),
+        reasoning_effort: Some(engine.effective_reasoning_effort()),
+        ..request::RequestArgs::default()
+    })
+    .map_err(|e| TurnError::Internal(e.to_string()))?;
+    let raw_estimate = estimate.uncalibrated
+        + system_tokens
+        + crate::runtime::request_budget::request_surface_tokens(&request.tools, &rc);
     let prompt_tokens =
         estimate_request_prompt_tokens_from(&request, &rc, estimate.uncalibrated + system_tokens);
     let request = fit_request_to_prompt_tokens(request, &rc, prompt_tokens).map_err(|e| {
@@ -775,6 +809,29 @@ pub async fn text_round(
             format!("a request that does not fit the window: {e}"),
         )
     })?;
+
+    // `_record_step_settings` (`query.py:5323`), after the fit.
+    let settings = record_step_settings(engine, cx, &request, EMPTY_SURFACE_DIGEST, None)?;
+    if rc.step_settings_event_enabled {
+        let evt = turn_event(
+            engine,
+            EventType::StepSettings,
+            obj(serde_json::to_value(&settings).unwrap_or(Value::Null)),
+        );
+        yield_event(engine, cx, evt).await?;
+    }
+    let overhead = crate::runtime::request_budget::estimate_request_overhead_tokens_uncalibrated(
+        &request, &rc,
+    );
+    let dispatched = engine.history();
+    let request_model = request.model.clone();
+    engine.with_state(cx, |s| {
+        s.last_fitted_request_max_tokens = Some(request.max_tokens);
+        s.last_dispatched_prompt = Some((request_model.clone(), raw_estimate));
+        s.dispatched_history = Some(dispatched);
+        s.request_overhead_tokens_raw = overhead;
+    });
+    let calibration_request = request.clone();
 
     let llm = cx.ports().llm.clone();
     let mut stream = cancellable_task(cx.cancel(), llm.stream_with_tools(cx, request)).await??;
@@ -807,7 +864,7 @@ pub async fn text_round(
                     let delta = ev.payload.get("text").and_then(Value::as_str).unwrap_or("");
                     text_delta(engine, cx, &mut open, &mut text, delta).await?;
                 }
-                "usage" => add_usage(engine, cx, &ev.payload),
+                "usage" => add_usage(engine, cx, &calibration_request, &ev.payload),
                 "message_stop" => {
                     stop_reason = ev
                         .payload
@@ -815,7 +872,7 @@ pub async fn text_round(
                         .and_then(Value::as_str)
                         .map(str::to_string);
                     if let Some(Value::Object(u)) = ev.payload.get("usage") {
-                        add_usage(engine, cx, u);
+                        add_usage(engine, cx, &calibration_request, u);
                     }
                 }
                 other => {
@@ -836,7 +893,7 @@ pub async fn text_round(
                     )
                     .await?;
                     if let Some(u) = &d.usage {
-                        add_usage(engine, cx, u);
+                        add_usage(engine, cx, &calibration_request, u);
                     }
                 }
                 ProviderDeltaKind::Finish => {
@@ -846,7 +903,7 @@ pub async fn text_round(
                         None => StopReason::EndTurn.as_str().to_string(),
                     });
                     if let Some(u) = &d.usage {
-                        add_usage(engine, cx, u);
+                        add_usage(engine, cx, &calibration_request, u);
                     }
                 }
                 other => return Err(TurnError::unbuilt("stream", format!("a {other:?} delta"))),
@@ -874,12 +931,13 @@ pub async fn text_round(
         );
         yield_event(engine, cx, stop).await?;
     }
+    let answer_text = text.clone();
     let answer = Message::new(
         MessageRole::Assistant,
         vec![ContentBlock::Text(TextBlock::new(text))],
     );
     engine.with_state(cx, |s| s.history.push(answer));
-    Ok(())
+    Ok(answer_text)
 }
 
 /// `_emit_voluntary_completion` (`query.py:1037`) while no wind-down is
@@ -909,7 +967,15 @@ pub fn tokens_used_payload(usage: &crate::runtime::usage::TokenUsage) -> Value {
     })
 }
 
-fn add_usage(engine: &QueryEngine, cx: &mut CallCx, usage: &Map<String, Value>) {
+/// A usage envelope of the stream (`query.py:5470-5510`): the totals, and
+/// when the provider reported the prompt, the observed size, the anchor and
+/// the calibration.
+fn add_usage(
+    engine: &QueryEngine,
+    cx: &mut CallCx,
+    request: &LLMRequest,
+    usage: &Map<String, Value>,
+) {
     let n = |k: &str| usage.get(k).and_then(Value::as_i64).unwrap_or(0);
     let (i, o, r, c) = (
         n("input_tokens"),
@@ -917,7 +983,203 @@ fn add_usage(engine: &QueryEngine, cx: &mut CallCx, usage: &Map<String, Value>) 
         n("cache_read_tokens"),
         n("cache_creation_tokens"),
     );
-    engine.with_state(cx, |s| s.total_usage.add(i, o, r, c));
+    engine.with_state(cx, |s| {
+        s.total_usage.add(i, o, r, c);
+        if i > 0 {
+            s.last_observed_prompt_tokens = i;
+            // `note_observed_prompt` (`query_engine.py:4480`).
+            if let Some(prefix) = s.dispatched_history.clone() {
+                s.prompt_anchor = Some(crate::runtime::query_engine::state::PromptAnchor {
+                    model: request.model.clone(),
+                    prompt_tokens: i,
+                    prefix,
+                });
+            }
+        }
+    });
+    if i > 0 {
+        calibrate_token_estimate(engine, request, i);
+    }
+}
+
+/// `_calibrate_token_estimate(engine, request, observed)` (`query.py:5771`)
+/// for a usage report (`exact=False`).
+fn calibrate_token_estimate(engine: &QueryEngine, request: &LLMRequest, observed: i64) {
+    if request.model != engine.effective_model_name() {
+        return;
+    }
+    let (bound, baseline) = engine.with_state_host(|s| {
+        (
+            s.token_estimate_calibration_model.clone(),
+            s.token_estimate_calibration_baseline,
+        )
+    });
+    if bound != request.model {
+        engine.set_token_estimate_calibration(baseline, &request.model);
+    }
+    let rc = engine.rc();
+    if !rc.token_estimate_calibration_enabled || observed <= 0 {
+        return;
+    }
+    let raw =
+        crate::runtime::request_budget::estimate_request_prompt_tokens_uncalibrated(request, &rc);
+    if raw <= 0 {
+        return;
+    }
+    let measured = (observed as f64 / raw as f64).clamp(1.0, 4.0);
+    let current = rc.token_estimate_calibration;
+    let smoothed = py_round3(current + (measured - current) * 0.5);
+    if (smoothed - current).abs() < 0.02 {
+        return;
+    }
+    engine.set_token_estimate_calibration(smoothed, &request.model);
+}
+
+/// `round(x, 3)`: to the nearest thousandth, ties to even.
+fn py_round3(x: f64) -> f64 {
+    (x * 1000.0).round_ties_even() / 1000.0
+}
+
+/// The digest of an empty tool surface: SHA-256 of nothing.
+pub const EMPTY_SURFACE_DIGEST: &str =
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+/// `_tool_policy_digest` (`query.py:1882`).
+fn tool_policy_digest(policy: &crate::contracts::tool_registry::ToolVisibilityPolicy) -> String {
+    crate::contracts::observability::digest_of(&json!({
+        "visible": policy.visible,
+        "blocked": policy.blocked,
+        "pinned": policy.pinned,
+        "forced_pinned": policy.forced_pinned,
+    }))
+}
+
+/// `_record_step_settings` (`query.py:1898`).
+fn record_step_settings(
+    engine: &QueryEngine,
+    cx: &mut CallCx,
+    request: &LLMRequest,
+    tool_surface_digest: &str,
+    forced_tool: Option<&str>,
+) -> Result<crate::contracts::step_settings::StepSettings, TurnError> {
+    let config = engine.config();
+    let rc = engine.rc();
+    let provider_model = match cx.ports().provider_chain.clone() {
+        Some(chain) => Some(chain.current_model_name(cx)?),
+        None => None,
+    };
+    let thinking = request
+        .extra
+        .get("enable_thinking")
+        .and_then(Value::as_bool);
+    let effort = request
+        .extra
+        .get("reasoning_effort")
+        .and_then(Value::as_str);
+    let (rules_mark, previous) = engine.with_state(cx, |s| {
+        (s.tool_rules_mark.clone(), s.last_step_settings.clone())
+    });
+    let values = obj(json!({
+        "turn_id": engine.turn_id(),
+        "model": request.model,
+        "provider_model": provider_model,
+        // `_provider_chain_advances`: the stream area's count; no chain
+        // advances on the skeleton's path.
+        "provider_rung": 0,
+        "thinking_enabled": thinking,
+        "reasoning_effort": effort,
+        "forced_tool": forced_tool,
+        "tool_surface_digest": tool_surface_digest,
+        "tool_count": request.tools.len(),
+        "tool_policy_digest": tool_policy_digest(&engine.effective_tool_policy()),
+        "rules_mark": rules_mark,
+        "execution_profile": config.execution_profile,
+        "run_mode": config.run_mode,
+        "max_output_tokens": request.max_tokens,
+        "context_window": rc.model_context_window,
+        "max_turns_per_run": rc.max_turns_per_run,
+        "tool_timeout_seconds": rc.tool_timeout_seconds as f64,
+        // `last_request_manifest`: the observability area's; `None` while
+        // no manifest sink is wired.
+        "request_manifest_id": Value::Null,
+    }));
+    if config.request_manifest_sink.is_some() {
+        return Err(TurnError::unbuilt(
+            "stream",
+            "_manifest_request with a manifest sink",
+        ));
+    }
+    let settings =
+        crate::contracts::step_settings::settle_step_settings(&values, previous.as_ref())
+            .map_err(TurnError::Internal)?;
+    engine.with_state(cx, |s| s.last_step_settings = Some(settings.clone()));
+    if !settings.changed.is_empty() {
+        tracing::info!(
+            target: "protocore.runtime.query",
+            "DIAG query.step_settings.changed run={} turn={} attempt={} changed={}",
+            config.run_id,
+            settings.turn_id,
+            settings.attempt,
+            settings.changed.join(",")
+        );
+    }
+    Ok(settings)
+}
+
+/// `_run_catalogue_blocks` (`query.py:13277`): the skill catalogue, built
+/// once per run, then the held-back tools' catalogue (empty on a surface
+/// with no tools).
+async fn run_catalogue_blocks(engine: &QueryEngine, cx: &mut CallCx) -> Result<String, TurnError> {
+    let rc = engine.rc();
+    let built = engine.with_state(cx, |s| s.skill_catalog_block.clone());
+    if let Some(block) = built
+        && !rc.skills_hot_reload_enabled
+    {
+        return Ok(block);
+    }
+    let config = engine.config();
+    let store = cx.ports().skills.clone();
+    let entries = match cancellable_task(cx.cancel(), store.list(cx, &config.account_id)).await? {
+        Ok(entries) => entries,
+        Err(crate::ports::PortError::Exception(_)) => {
+            tracing::warn!(
+                target: "protocore.runtime.query",
+                "DIAG skill_catalog.list_failed run_id={}",
+                config.run_id
+            );
+            Vec::new()
+        }
+        Err(other) => return Err(other.into()),
+    };
+    if !entries.is_empty() {
+        return Err(TurnError::unbuilt(
+            "resume",
+            "render_skills_catalog of enabled skills",
+        ));
+    }
+    // `render_skills_catalog([])` is "" (`skill_index.py:62`);
+    // `_report_skill_catalog_drift` has nothing to compare on a run not
+    // resumed from a snapshot that recorded a catalogue.
+    engine.with_state(cx, |s| s.skill_catalog_block = Some(String::new()));
+    Ok(String::new())
+}
+
+/// `build_tool_surface(engine)` (`tool_deferral.py:856`) on a registry with
+/// no tools: the deferral is decided once, and holds nothing back.
+fn build_tool_surface(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), TurnError> {
+    let restored = engine.with_state(cx, |s| s.restored_deferred_groups.clone());
+    if restored.is_some() {
+        return Err(TurnError::unbuilt(
+            "tools",
+            "replaying restored deferred tool groups",
+        ));
+    }
+    engine.with_state(cx, |s| {
+        if s.tool_deferral.is_none() {
+            s.tool_deferral = Some(crate::runtime::tool_deferral::ToolDeferral::default());
+        }
+    });
+    Ok(())
 }
 
 async fn text_delta(
@@ -979,6 +1241,7 @@ pub mod policies {
     use crate::runtime::turn_policies::empty_completion::{
         EmptyCompletionGuardArgs, EmptyCompletionGuardPolicy,
     };
+    use crate::runtime::turn_policies::longfile::{LongFileConvergencePolicy, long_file_drive};
     use crate::runtime::turn_policies::{
         EventSink, HostTurnPolicy, NativeTurnPolicy, PolicyStop, TurnPolicyRegistry, event_source,
     };
@@ -995,7 +1258,11 @@ pub mod policies {
     /// (`_CORE_TURN_POLICIES`, `query.py:13710`), by name. The others need
     /// loop primitives of areas not built yet; a run on the skeleton never
     /// reaches the seams where they would act differently for a text answer.
-    pub const SKELETON_POLICIES: [&str; 2] = ["cancellation", "empty_completion_guard"];
+    pub const SKELETON_POLICIES: [&str; 3] = [
+        "longfile_convergence",
+        "cancellation",
+        "empty_completion_guard",
+    ];
 
     /// Where a policy's events go: the drive, through the public delivery
     /// boundary, like every event of the turn.
@@ -1082,9 +1349,42 @@ pub mod policies {
                 Arc::new(move |_, _, reason| Ok(policy_state_change(&engine, reason)))
             },
         });
-        let set: Vec<Arc<dyn NativeTurnPolicy>> =
-            vec![Arc::new(CancellationPolicy::new(teardown)), Arc::new(guard)];
+        let longfile = {
+            let engine = engine.clone();
+            LongFileConvergencePolicy::new(
+                // `_maybe_seal_longfile_at_voluntary_finish`: a seal needs a
+                // file in flight, and a file is in flight only after a chunk
+                // tool ran; the skeleton dispatches none.
+                event_source(|_, _, _| Box::pin(async { Ok(()) })),
+                long_file_drive(move |_, _, _| {
+                    let engine = engine.clone();
+                    Box::pin(async move {
+                        register_completed_turn(&engine);
+                        // `decide_next_forced_tool`: no file in flight, no
+                        // forced tool.
+                        Ok(false)
+                    })
+                }),
+            )
+        };
+        let set: Vec<Arc<dyn NativeTurnPolicy>> = vec![
+            Arc::new(longfile),
+            Arc::new(CancellationPolicy::new(teardown)),
+            Arc::new(guard),
+        ];
         TurnPolicyRegistry::new(set).expect("the skeleton's policies are in TURN_POLICY_ORDER")
+    }
+
+    /// `longfile_convergence.register_completed_turn` (`:458`) and
+    /// `register_turn_byte_production` (`:444`).
+    fn register_completed_turn(engine: &QueryEngine) {
+        let enabled = engine.rc().longfile_convergence_enabled;
+        engine.with_state_host(|s| {
+            let added = std::mem::take(&mut s.longfile_turn_added_bytes);
+            if enabled && !added {
+                s.turns_since_last_byte_adding_mutation += 1;
+            }
+        });
     }
 
     /// `_emit_dispatch_cancel_teardown` (`query.py:3191`).
