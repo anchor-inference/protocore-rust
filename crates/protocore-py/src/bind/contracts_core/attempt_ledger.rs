@@ -205,7 +205,7 @@ impl PyAttemptLedger {
             }
             if latest
                 .getattr("valid_by_schema")?
-                .is(&pyo3::types::PyBool::new(slf.py(), false).to_owned())
+                .is(pyo3::types::PyBool::new(slf.py(), false).to_owned())
             {
                 return Ok(false);
             }
@@ -280,7 +280,7 @@ impl PyAttemptLedger {
                     && latest.getattr("exists")?.is_truthy()?
                     && !latest
                         .getattr("valid_by_schema")?
-                        .is(&pyo3::types::PyBool::new(slf.py(), false).to_owned());
+                        .is(pyo3::types::PyBool::new(slf.py(), false).to_owned());
                 if !found {
                     all = false;
                     break;
