@@ -29,7 +29,7 @@ use pyo3::pyclass::CompareOp;
 use pyo3::types::{PyBool, PyDict, PyInt, PyList, PySet, PyString, PyTuple, PyType};
 
 use super::add_function;
-use super::chain_parser::frozen;
+use super::chain_parser::slotted_frozen_error;
 use super::coro::{Body, FutureWaker, Input, NativeCoroutine, Ready, Step, loop_future};
 
 const WORK: &str = "protocore.runtime.run_work_budget";
@@ -42,6 +42,9 @@ fn as_int(value: &Bound<'_, PyAny>) -> PyResult<i64> {
 }
 
 // ---- ChildRunGrant ---------------------------------------------------------
+
+/// The dataclass fields of `ChildRunGrant`, in order.
+const GRANT_FIELDS: &[&str] = &["requested", "granted", "reason", "remaining"];
 
 /// The answer to "may this call start `requested` child runs?".
 #[pyclass(
@@ -106,7 +109,7 @@ impl PyChildRunGrant {
 
     #[classattr]
     fn __match_args__(py: Python<'_>) -> PyResult<Py<PyTuple>> {
-        Ok(PyTuple::new(py, ["requested", "granted", "reason", "remaining"])?.unbind())
+        Ok(PyTuple::new(py, GRANT_FIELDS)?.unbind())
     }
 
     #[getter]
@@ -141,11 +144,19 @@ impl PyChildRunGrant {
     }
 
     fn __setattr__(&self, py: Python<'_>, name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
-        Err(frozen(py, name))
+        Err(slotted_frozen_error(py, name, GRANT_FIELDS, false))
     }
 
     fn __delattr__(&self, py: Python<'_>, name: &str) -> PyResult<()> {
-        Err(frozen(py, name))
+        Err(slotted_frozen_error(py, name, GRANT_FIELDS, true))
+    }
+
+    /// Rebuilt from its fields, as `pickle` and `copy` rebuild the slotted
+    /// dataclass.
+    fn __reduce__<'py>(
+        slf: &Bound<'py, Self>,
+    ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyTuple>)> {
+        Ok((slf.get_type().into_any(), slf.get().fields(slf.py())?))
     }
 
     fn __richcmp__(

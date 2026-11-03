@@ -154,6 +154,10 @@ fn frozen_roles<'py>(
 }
 
 /// The host's statement of what its tools do, as the runtime sees it.
+
+/// The dataclass fields of `ToolRoleMap`, in order.
+const ROLE_MAP_FIELDS: [&str; 2] = ["roles", "argument_aliases"];
+
 #[pyclass(
     frozen,
     name = "ToolRoleMap",
@@ -298,9 +302,43 @@ impl PyToolRoleMap {
     }
 
     /// Unhashable, like the reference: a frozen dataclass hashes its fields,
-    /// and a mapping proxy has no hash.
+    /// and a mapping proxy hashes the dict it shows, which has no hash.
     fn __hash__(&self) -> PyResult<isize> {
-        Err(PyTypeError::new_err("unhashable type: 'mappingproxy'"))
+        Err(PyTypeError::new_err("unhashable type: 'dict'"))
+    }
+
+    fn __setattr__(&self, py: Python<'_>, name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
+        Err(crate::bind::leaves::slotted_frozen_error(
+            py,
+            name,
+            &ROLE_MAP_FIELDS,
+            false,
+        ))
+    }
+
+    fn __delattr__(&self, py: Python<'_>, name: &str) -> PyResult<()> {
+        Err(crate::bind::leaves::slotted_frozen_error(
+            py,
+            name,
+            &ROLE_MAP_FIELDS,
+            true,
+        ))
+    }
+
+    /// `copy.copy` keeps the two mappings, as the slotted dataclass's
+    /// `__reduce_ex__` state does.
+    fn __copy__(slf: &Bound<'_, Self>) -> Self {
+        Self {
+            inner: slf.get().inner.clone(),
+        }
+    }
+
+    /// Neither pickles nor deep-copies, like the reference: its fields are
+    /// mapping proxies, which `pickle` and `copy.deepcopy` refuse.
+    #[pyo3(signature = (memo=None))]
+    fn __deepcopy__(&self, memo: Option<&Bound<'_, PyAny>>) -> PyResult<()> {
+        let _ = memo;
+        Err(PyTypeError::new_err("cannot pickle 'mappingproxy' object"))
     }
 
     fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
@@ -311,25 +349,13 @@ impl PyToolRoleMap {
         ))
     }
 
-    /// Rebuilt from its two mappings, as plain dictionaries.
-    fn __reduce__(slf: &Bound<'_, Self>) -> PyResult<Py<PyAny>> {
-        let py = slf.py();
-        let roles = PyDict::new(py);
-        roles.update(slf.getattr("roles")?.cast::<pyo3::types::PyMapping>()?)?;
-        let aliases = PyDict::new(py);
-        aliases.update(
-            slf.getattr("argument_aliases")?
-                .cast::<pyo3::types::PyMapping>()?,
-        )?;
-        Ok((slf.get_type(), (roles, aliases))
-            .into_pyobject(py)?
-            .into_any()
-            .unbind())
+    fn __reduce__(&self) -> PyResult<()> {
+        Err(PyTypeError::new_err("cannot pickle 'mappingproxy' object"))
     }
 
     #[classattr]
     fn __match_args__() -> (&'static str, &'static str) {
-        ("roles", "argument_aliases")
+        (ROLE_MAP_FIELDS[0], ROLE_MAP_FIELDS[1])
     }
 }
 

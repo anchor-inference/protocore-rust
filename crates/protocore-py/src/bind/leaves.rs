@@ -20,6 +20,8 @@ use pyo3::types::{PyCFunction, PyDict, PyModule, PyTuple};
 
 mod budgets;
 mod chain_parser;
+
+pub(crate) use chain_parser::slotted_frozen_error;
 mod constants;
 mod coro;
 mod events;

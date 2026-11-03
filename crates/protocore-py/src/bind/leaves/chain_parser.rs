@@ -22,6 +22,9 @@ use super::{add_function, facade_attr};
 
 const MODULE: &str = "protocore.runtime.chain_parser";
 
+/// The dataclass fields of `CommandSegment`, in order.
+const FIELDS: &[&str] = &["raw", "substitutions", "leading_op"];
+
 /// A single sub-command in a chain.
 #[pyclass(
     frozen,
@@ -66,7 +69,7 @@ impl PyCommandSegment {
 
     #[classattr]
     fn __match_args__(py: Python<'_>) -> PyResult<Py<PyTuple>> {
-        Ok(PyTuple::new(py, ["raw", "substitutions", "leading_op"])?.unbind())
+        Ok(PyTuple::new(py, FIELDS)?.unbind())
     }
 
     #[getter]
@@ -85,11 +88,19 @@ impl PyCommandSegment {
     }
 
     fn __setattr__(&self, py: Python<'_>, name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
-        Err(frozen(py, name))
+        Err(slotted_frozen_error(py, name, FIELDS, false))
     }
 
     fn __delattr__(&self, py: Python<'_>, name: &str) -> PyResult<()> {
-        Err(frozen(py, name))
+        Err(slotted_frozen_error(py, name, FIELDS, true))
+    }
+
+    /// Rebuilt from its fields, as `pickle` and `copy` rebuild the slotted
+    /// dataclass.
+    fn __reduce__<'py>(
+        slf: &Bound<'py, Self>,
+    ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyTuple>)> {
+        Ok((slf.get_type().into_any(), slf.get().fields(slf.py())?))
     }
 
     fn __richcmp__(
@@ -131,12 +142,26 @@ impl PyCommandSegment {
     }
 }
 
-/// `dataclasses.FrozenInstanceError` for an assignment to `name`.
-pub(crate) fn frozen(py: Python<'_>, name: &str) -> PyErr {
+/// What the `__setattr__` / `__delattr__` of a frozen dataclass declared with
+/// `slots=True` raises: `FrozenInstanceError` for a field, and for any other
+/// name the `TypeError` of its `super(cls, self)` call, since `slots=True`
+/// rebuilds the class the generated method still names.
+pub(crate) fn slotted_frozen_error(
+    py: Python<'_>,
+    name: &str,
+    fields: &[&str],
+    delete: bool,
+) -> PyErr {
+    if !fields.contains(&name) {
+        return PyTypeError::new_err(
+            "super(type, obj): obj must be an instance or subtype of type",
+        );
+    }
+    let verb = if delete { "delete" } else { "assign to" };
     match py
         .import("dataclasses")
         .and_then(|m| m.getattr("FrozenInstanceError"))
-        .and_then(|kind| kind.call1((format!("cannot assign to field '{name}'"),)))
+        .and_then(|kind| kind.call1((format!("cannot {verb} field '{name}'"),)))
     {
         Ok(error) => PyErr::from_value(error),
         Err(error) => error,

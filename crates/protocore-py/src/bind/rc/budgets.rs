@@ -10,6 +10,8 @@
 //! `dataclasses.FrozenInstanceError`. This class answers the same.
 
 use pyo3::prelude::*;
+
+use crate::bind::leaves::slotted_frozen_error;
 use pyo3::types::{PyDict, PyModule, PyTuple};
 
 use protocore::runtime::context::budgets::{TokenBudgets, derive_budgets as derive};
@@ -248,11 +250,11 @@ impl PyTokenBudgets {
     }
 
     fn __setattr__(&self, py: Python<'_>, name: &str, _value: Bound<'_, PyAny>) -> PyResult<()> {
-        Err(frozen(py, name))
+        Err(slotted_frozen_error(py, name, &FIELDS, false))
     }
 
     fn __delattr__(&self, py: Python<'_>, name: &str) -> PyResult<()> {
-        Err(frozen(py, name))
+        Err(slotted_frozen_error(py, name, &FIELDS, true))
     }
 
     fn __eq__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
@@ -296,17 +298,6 @@ impl PyTokenBudgets {
     fn __deepcopy__(slf: &Bound<'_, Self>, memo: Option<Bound<'_, PyAny>>) -> Py<Self> {
         let _ = memo;
         slf.clone().unbind()
-    }
-}
-
-fn frozen(py: Python<'_>, name: &str) -> PyErr {
-    let built = py
-        .import("dataclasses")
-        .and_then(|m| m.getattr("FrozenInstanceError"))
-        .and_then(|kind| kind.call1((format!("cannot assign to field '{name}'"),)));
-    match built {
-        Ok(error) => PyErr::from_value(error),
-        Err(error) => error,
     }
 }
 
