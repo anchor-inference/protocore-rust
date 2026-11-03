@@ -2,4 +2,170 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Execution support of the turn; no upstream module of this name.
+//! `asyncio.gather` inside one task of the turn.
+//!
+//! The branches are polled by the awaiting future itself — no `tokio::spawn`
+//! — so they run concurrently on IO while every mutation of the parent's
+//! state between two awaits stays in a deterministic order. Results come
+//! back in the order of the branches.
+//!
+//! * [`gather`] — `gather(..., return_exceptions=True)`: every branch runs to
+//!   its end; a branch's error is its output.
+//! * [`gather_fail_fast`] — `gather(..., return_exceptions=False)`: the first
+//!   failure in time is the result at once; the other branches are **not**
+//!   cancelled — they are handed to a [`Detach`] and finish on their own.
+//!
+//! When the drive is cancelled while either waits, every branch still
+//! running is cancelled ([`Interruptible::interrupt`]) and awaited to its
+//! end, and the result is [`Cancelled`]. A further request that arrives
+//! meanwhile is delivered to the branches still running.
+
+use std::future::poll_fn;
+use std::pin::{Pin, pin};
+use std::task::Poll;
+
+use super::cancel::{CancelOutcome, CancelSignal, Cancelled, Detach, Interruptible, Settled};
+
+/// Whether a branch's output is a failure that ends a fail-fast gather.
+pub trait BranchOutcome {
+    fn is_failure(&self) -> bool;
+}
+
+impl<T, E> BranchOutcome for Result<T, E> {
+    fn is_failure(&self) -> bool {
+        self.is_err()
+    }
+}
+
+impl<T: BranchOutcome> BranchOutcome for Settled<T> {
+    fn is_failure(&self) -> bool {
+        match self {
+            Settled::Done(v) => v.is_failure(),
+            Settled::Cancelled => true,
+        }
+    }
+}
+
+/// Why a fail-fast gather ended without every result.
+#[derive(Debug, PartialEq, Eq)]
+pub enum GatherError<O> {
+    /// The drive was cancelled; every branch was cancelled and awaited.
+    Cancelled,
+    /// The first branch to fail, with its index and its output; the branches
+    /// still running were detached.
+    Failed { index: usize, output: O },
+}
+
+impl<O> From<Cancelled> for GatherError<O> {
+    fn from(_: Cancelled) -> Self {
+        GatherError::Cancelled
+    }
+}
+
+/// `await asyncio.gather(*branches, return_exceptions=True)`.
+pub async fn gather<T>(sig: &CancelSignal, branches: Vec<T>) -> Result<Vec<T::Output>, Cancelled>
+where
+    T: Interruptible,
+    T::Output: CancelOutcome,
+{
+    match run(
+        sig,
+        branches,
+        None::<(&dyn Fn(Pin<Box<T>>), fn(&T::Output) -> bool)>,
+    )
+    .await
+    {
+        Ok(v) => Ok(v),
+        Err(GatherError::Cancelled) => Err(Cancelled),
+        Err(GatherError::Failed { .. }) => unreachable!("gather does not stop at a failure"),
+    }
+}
+
+/// `await asyncio.gather(*branches)` (fail fast).
+pub async fn gather_fail_fast<T>(
+    sig: &CancelSignal,
+    detach: &dyn Detach,
+    branches: Vec<T>,
+) -> Result<Vec<T::Output>, GatherError<T::Output>>
+where
+    T: Interruptible + Send + 'static,
+    T::Output: CancelOutcome + BranchOutcome + Send + 'static,
+{
+    let hand_over = |branch: Pin<Box<T>>| {
+        detach.detach(Box::pin(async move {
+            branch.await;
+        }));
+    };
+    let failed: fn(&T::Output) -> bool = |o| o.is_failure();
+    run(sig, branches, Some((&hand_over, failed))).await
+}
+
+/// What a fail-fast gather does at the first failure: the test for a
+/// failure and where the branches still running go.
+type FailFast<'a, D, O> = (&'a D, fn(&O) -> bool);
+
+async fn run<T, D>(
+    sig: &CancelSignal,
+    branches: Vec<T>,
+    fail_fast: Option<FailFast<'_, D, T::Output>>,
+) -> Result<Vec<T::Output>, GatherError<T::Output>>
+where
+    T: Interruptible,
+    T::Output: CancelOutcome,
+    D: Fn(Pin<Box<T>>) + ?Sized,
+{
+    let mut running: Vec<Option<Pin<Box<T>>>> =
+        branches.into_iter().map(|b| Some(Box::pin(b))).collect();
+    let mut done: Vec<Option<T::Output>> = running.iter().map(|_| None).collect();
+    let mut notified = pin!(sig.notify_handle().notified());
+    let mut cancelling = false;
+    poll_fn(|cx| {
+        loop {
+            for index in 0..running.len() {
+                let Some(branch) = running[index].as_mut() else {
+                    continue;
+                };
+                let Poll::Ready(output) = branch.as_mut().poll(cx) else {
+                    continue;
+                };
+                running[index] = None;
+                if !cancelling
+                    && let Some((hand_over, failed)) = fail_fast
+                    && failed(&output)
+                {
+                    for rest in running.iter_mut().filter_map(Option::take) {
+                        hand_over(rest);
+                    }
+                    return Poll::Ready(Err(GatherError::Failed { index, output }));
+                }
+                done[index] = Some(output);
+            }
+            if running.iter().all(Option::is_none) {
+                if cancelling {
+                    return Poll::Ready(Err(GatherError::Cancelled));
+                }
+                let results = done
+                    .iter_mut()
+                    .map(|o| o.take().expect("every branch is done"))
+                    .collect();
+                return Poll::Ready(Ok(results));
+            }
+            let mut delivered = false;
+            while sig.try_take() {
+                cancelling = true;
+                delivered = true;
+                for branch in running.iter_mut().flatten() {
+                    branch.as_mut().interrupt();
+                }
+            }
+            if delivered {
+                continue;
+            }
+            if notified.as_mut().poll(cx).is_pending() {
+                return Poll::Pending;
+            }
+            notified.set(sig.notify_handle().notified());
+        }
+    })
+    .await
+}
