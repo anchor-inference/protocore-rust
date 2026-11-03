@@ -32,7 +32,6 @@ Written by this area only (`export/owners.d/resume.toml`); the shared index is
 
 | Gap | Area that closes it | Why |
 |---|---|---|
-| `Rearmed` (state's `tool_rules_mark` empty) | integration | native `rearm_state` resets attributes the pin keeps across `rearm()` (`_REARM_PRESERVED_ATTRS`): rules mark, skill catalogue, tool deferral, prompt anchor, last observed prompt, request overhead, calibration |
 | `UsageNotCharged` (`total_usage` input+output > 0) | integration (+ leaves for a chargeable ledger) | native `add_usage` does not run `_charge_run_work_tokens`, so `run_scoped_state.run_work_ledger.tokens_charged` would read 0 where the pin has the charge |
 | `BackgroundPool` / `ProviderChain` without a `CallCx` | — | `snapshot(&engine)` outside a drive cannot call the port; the turn uses `snapshot_with` |
 | `DiscoveredTools` | context-manager | `context_manager.discovered_tool_state()` of a config that seeds it |
@@ -48,13 +47,14 @@ Written by this area only (`export/owners.d/resume.toml`); the shared index is
   `RunScopedData::to_snapshot()` reads `SubagentTreeBudget::in_use()` (a
   `Level::Cell` lock) under the run state's own `Level::Cell` lock, a
   lock-order panic once a tree budget exists (reported to contracts-core).
+- `compaction.summarised_turn_ids` is listed sorted; the pin lists its set in iteration order, which depends on the string hash seed.
 - `provider_chain_advances` is 0: only the stream area's recovery advances a chain.
 
 ## Checks
 
 | What | Where |
 |---|---|
-| golden from the pin (10 cases: fresh, child/rc, gated, admitted, admitted+stop, answered history, 60- and 23-message histories, a text turn, a text turn with usage) | `export/gate/golden_cases/resume_snapshot.py` (`--check` in `gate.d/resume.toml`) → `export/gate/golden/resume_snapshot.jsonl` |
+| golden from the pin (11 cases: fresh, child/rc, gated, admitted, admitted+stop, answered history, 60- and 23-message histories, a text turn, a text turn then `rearm()`, a text turn with usage) | `export/gate/golden_cases/resume_snapshot.py` (`--check` in `gate.d/resume.toml`) → `export/gate/golden/resume_snapshot.jsonl` |
 | byte parity (`python_compact_json`) and the gaps | `crates/protocore/tests/resume_snapshot_golden.rs` |
 | repeated snapshot over 1k / 3k messages | `crates/protocore/tests/resume_snapshot_bench.rs` (`--release -- --ignored`) |
 
