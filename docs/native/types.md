@@ -147,8 +147,9 @@ What the base does now, beyond the description above (which it keeps):
   wrong scalar) is reported once these are fixed, as it is for every other
   error of the base. A constructor is not handed its class, so an error
   raised by a Python subclass's constructor carries the native class's name
-  as its title. `ConstantGroup` is a hand-written class of the rc area and
-  has its own reading.
+  as its title. `ConstantGroup` is a hand-written class of the rc area; it
+  makes the same two calls (`require_mapping`, `check_nested`) before its own
+  reading.
 - **A `bytes` field read back** from the dump (`as_annotated`) decodes standard
   base64, and a body that starts with `base64:` decodes what follows: the
   pin writes `WorkspaceUnit.content` so.

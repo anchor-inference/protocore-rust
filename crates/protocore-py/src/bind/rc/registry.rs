@@ -247,7 +247,15 @@ impl PyConstantGroup {
     #[pyo3(signature = (**kwargs))]
     fn new(py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
         let empty = PyDict::new(py);
-        Self::read(py, kwargs.unwrap_or(&empty).as_any())
+        let given = kwargs.unwrap_or(&empty).as_any();
+        crate::types::model_input::check_nested(
+            py,
+            crate::types::model_input::Title::Name(TITLE),
+            TITLE,
+            given,
+            false,
+        )?;
+        Self::read(py, given)
     }
 
     #[getter]
@@ -418,6 +426,19 @@ impl PyConstantGroup {
         if obj.is_instance(cls)? {
             return Ok(obj.clone().unbind());
         }
+        crate::types::model_input::require_mapping(
+            py,
+            crate::types::model_input::Title::Class(cls),
+            obj,
+            false,
+        )?;
+        crate::types::model_input::check_nested(
+            py,
+            crate::types::model_input::Title::Class(cls),
+            TITLE,
+            obj,
+            false,
+        )?;
         let read = Self::read(py, obj)?;
         Ok(Bound::new(py, read)?.into_any().unbind())
     }
@@ -440,6 +461,19 @@ impl PyConstantGroup {
         let document: Value = serde_json::from_str(&text)
             .map_err(|error| invalid(py, format!("Invalid JSON: {error}")))?;
         let mapping = json_to_py(py, &document)?;
+        crate::types::model_input::require_mapping(
+            py,
+            crate::types::model_input::Title::Class(cls),
+            mapping.bind(py),
+            true,
+        )?;
+        crate::types::model_input::check_nested(
+            py,
+            crate::types::model_input::Title::Class(cls),
+            TITLE,
+            mapping.bind(py),
+            true,
+        )?;
         let read = Self::read(py, mapping.bind(py))?;
         Ok(Bound::new(py, read)?.into_any().unbind())
     }
