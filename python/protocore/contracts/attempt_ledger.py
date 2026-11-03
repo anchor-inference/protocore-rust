@@ -32,10 +32,10 @@ RuntimeAttemptStatus = Literal[
     "failed_other",
 ]
 LedgerOutcome = Literal["completed", "partial", "failed", "unknown"]
-_utc_now = _Unbuilt("protocore.contracts.attempt_ledger._utc_now")
-DeliverableDeclaration = _Unbuilt("protocore.contracts.attempt_ledger.DeliverableDeclaration")
-VerificationRecord = _Unbuilt("protocore.contracts.attempt_ledger.VerificationRecord")
-AttemptRecord = _Unbuilt("protocore.contracts.attempt_ledger.AttemptRecord")
+from protocore._rs.contracts.attempt_ledger import _utc_now as _utc_now
+from protocore._rs.contracts.attempt_ledger import DeliverableDeclaration as DeliverableDeclaration
+from protocore._rs.contracts.attempt_ledger import VerificationRecord as VerificationRecord
+from protocore._rs.contracts.attempt_ledger import AttemptRecord as AttemptRecord
 AttemptLedger = _Unbuilt("protocore.contracts.attempt_ledger.AttemptLedger")
 __all__ = [
     "AttemptLedger",

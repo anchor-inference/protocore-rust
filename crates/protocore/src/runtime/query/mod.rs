@@ -466,8 +466,9 @@ pub async fn drive_turn(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), Tur
     }
 
     // 2. Compaction check, on one estimate of the history.
-    let history = request::shared_messages(&engine.history());
-    let estimate = HistoryEstimate::of(&history, &rc);
+    let snapshot = engine.history();
+    let estimate = engine.estimate_history(&snapshot);
+    let history = request::shared_messages(&snapshot);
     let budgets = derive_budgets(&rc);
     if rc.exact_token_count_enabled
         && !history.is_empty()

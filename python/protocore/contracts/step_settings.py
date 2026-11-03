@@ -22,14 +22,13 @@ change took effect. Nothing secret is in it — model names, digests and limits,
 never a prompt, a credential or a tool's arguments.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import hashlib
 import json
 from collections.abc import Mapping
 from typing import Any, Final
 from pydantic import BaseModel, ConfigDict
-SETTINGS_FIELDS = _Unbuilt("protocore.contracts.step_settings.SETTINGS_FIELDS")
-StepSettings = _Unbuilt("protocore.contracts.step_settings.StepSettings")
-_settings_digest = _Unbuilt("protocore.contracts.step_settings._settings_digest")
-settle_step_settings = _Unbuilt("protocore.contracts.step_settings.settle_step_settings")
+from protocore._rs.contracts.step_settings import SETTINGS_FIELDS as SETTINGS_FIELDS
+from protocore._rs.contracts.step_settings import StepSettings as StepSettings
+from protocore._rs.contracts.step_settings import _settings_digest as _settings_digest
+from protocore._rs.contracts.step_settings import settle_step_settings as settle_step_settings
 __all__ = ["SETTINGS_FIELDS", "StepSettings", "settle_step_settings"]
