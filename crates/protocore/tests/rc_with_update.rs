@@ -49,7 +49,9 @@ fn an_update_keeps_the_fields_it_does_not_name() {
         update(&[("max_turns_per_run", Value::from("9"))]),
     ];
     for update in updates {
-        let quick = base.with_update(update.clone()).expect("the types are right");
+        let quick = base
+            .with_update(update.clone())
+            .expect("the types are right");
         let whole = whole_document_answer(&base, &update).expect("the types are right");
         assert_eq!(quick, whole, "{update:?}");
     }
@@ -97,5 +99,8 @@ fn a_long_update_is_read_as_the_whole_document_reads_it() {
         long.insert((*name).to_string(), Value::from(10 + index as i64));
     }
     let quick = base.with_update(long.clone()).expect("valid types");
-    assert_eq!(quick, whole_document_answer(&base, &long).expect("valid types"));
+    assert_eq!(
+        quick,
+        whole_document_answer(&base, &long).expect("valid types")
+    );
 }
