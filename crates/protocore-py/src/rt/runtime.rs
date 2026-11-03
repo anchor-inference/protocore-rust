@@ -71,6 +71,7 @@ fn build() -> PyResult<Arc<Built>> {
         .worker_threads(workers)
         .thread_name(THREAD_NAME)
         .enable_time()
+        .enable_io()
         .on_thread_start(|| IS_WORKER.with(|w| w.set(true)))
         .build()
         .map_err(|e| PyRuntimeError::new_err(format!("cannot build the tokio runtime: {e}")))?;

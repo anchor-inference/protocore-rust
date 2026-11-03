@@ -215,3 +215,43 @@ async fn rearm_returns_a_settled_engine_to_pending_with_its_history() {
     );
     assert_eq!(rig.engine.history().len(), 4);
 }
+
+#[tokio::test]
+async fn the_engine_as_its_view_replaces_its_history_and_says_so() {
+    use protocore::ports::drive::{DriveId, NativeDrive};
+    use protocore::ports::history::HistorySnapshot;
+    let rig = rig();
+    rig.engine
+        .set_history([user("a"), user("b")].into_iter().collect());
+    let view = rig.engine.view();
+    assert_eq!(view.config().run_id, "r");
+    assert!(view.new_tool_call_id().starts_with("toolu_"));
+    assert_eq!(view.new_tool_call_id().len(), 18);
+    let (drive, _pull) = NativeDrive::open();
+    let cx = rig.engine.call_cx(drive, DriveId::next());
+    assert!(
+        view.effective_tool_policy(&cx)
+            .unwrap()
+            .forced_pinned
+            .contains("Agent")
+    );
+    assert!(view.effective_subagent_tool_allowlist().is_none());
+    let err = view
+        .replace_history(&cx, HistorySnapshot::new(), " ")
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("replace_history needs a reason"),
+        "{err}"
+    );
+    let replacement: HistorySnapshot = [user("c")].into_iter().collect();
+    let event = view
+        .replace_history(&cx, replacement, "clear")
+        .await
+        .unwrap();
+    assert_eq!(event.payload["messages_before"], json!(2));
+    assert_eq!(event.payload["messages_after"], json!(1));
+    assert_eq!(view.history(&cx).len(), 1);
+    let stream = rig.events.stream_for("t", "r");
+    assert_eq!(stream.last().unwrap().name, "history_replaced");
+}
