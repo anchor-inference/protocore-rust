@@ -367,7 +367,10 @@ async fn a_429_carries_the_wait_the_server_asked_for_and_is_not_resent() {
     let error = provider
         .complete_text_async(&request())
         .await
-        .expect_err("429");
+        .expect_err("429")
+        .llm()
+        .cloned()
+        .expect("an LLM error");
     assert_eq!(error.kind, LlmErrorKind::RateLimit);
     assert!(error.retryable);
     assert_eq!(
@@ -402,7 +405,10 @@ async fn a_500_is_a_retryable_server_error() {
     let error = provider(spec(&server))
         .complete_text_async(&request())
         .await
-        .expect_err("500");
+        .expect_err("500")
+        .llm()
+        .cloned()
+        .expect("an LLM error");
     assert_eq!(error.kind, LlmErrorKind::Provider);
     assert_eq!(
         verdict(&error),
@@ -420,7 +426,10 @@ async fn a_503_with_a_date_for_retry_after_waits_that_long() {
     let error = provider(spec(&server))
         .complete_text_async(&request())
         .await
-        .expect_err("503");
+        .expect_err("503")
+        .llm()
+        .cloned()
+        .expect("an LLM error");
     let (reason, retryable, wait) = verdict(&error);
     assert_eq!(
         (reason, retryable),
@@ -438,7 +447,10 @@ async fn a_400_is_not_retryable_and_a_constrained_one_may_fall_back() {
     let error = provider
         .complete_text_async(&request())
         .await
-        .expect_err("400");
+        .expect_err("400")
+        .llm()
+        .cloned()
+        .expect("an LLM error");
     assert!(!error.retryable);
     assert_eq!(
         verdict(&error),
@@ -478,12 +490,18 @@ async fn a_401_is_an_auth_failure_and_a_context_overflow_carries_its_sizes() {
     let auth = provider
         .complete_text_async(&request())
         .await
-        .expect_err("401");
+        .expect_err("401")
+        .llm()
+        .cloned()
+        .expect("an LLM error");
     assert_eq!(verdict(&auth), (ProviderFailureReason::Auth, false, None));
     let overflow = provider
         .complete_text_async(&request())
         .await
-        .expect_err("400");
+        .expect_err("400")
+        .llm()
+        .cloned()
+        .expect("an LLM error");
     assert_eq!(overflow.kind, LlmErrorKind::ContextWindowExceeded);
     assert_eq!(
         (
@@ -507,7 +525,10 @@ async fn a_server_that_never_answers_is_a_read_timeout() {
     let error = provider
         .complete_text_async(&request())
         .await
-        .expect_err("timeout");
+        .expect_err("timeout")
+        .llm()
+        .cloned()
+        .expect("an LLM error");
     assert!(began.elapsed() < Duration::from_secs(3));
     assert_eq!(error.kind, LlmErrorKind::Timeout);
     assert_eq!(
@@ -564,7 +585,10 @@ async fn a_connection_that_cannot_be_made_in_time_is_a_connect_timeout() {
     let error = provider
         .complete_text_async(&request())
         .await
-        .expect_err("timeout");
+        .expect_err("timeout")
+        .llm()
+        .cloned()
+        .expect("an LLM error");
     assert!(
         began.elapsed() < Duration::from_secs(3),
         "{:?}",
@@ -589,7 +613,10 @@ async fn nothing_listening_is_a_connection_error() {
     let error = provider(spec)
         .complete_text_async(&request())
         .await
-        .expect_err("refused");
+        .expect_err("refused")
+        .llm()
+        .cloned()
+        .expect("an LLM error");
     assert_eq!(error.kind, LlmErrorKind::Provider);
     assert_eq!(
         verdict(&error),
@@ -838,7 +865,10 @@ async fn a_structured_reply_is_validated_and_returned_as_json_text() {
     let refused = provider
         .complete_structured_async(&request(), &schema)
         .await
-        .expect_err("no object");
+        .expect_err("no object")
+        .llm()
+        .cloned()
+        .expect("an LLM error");
     let failure = refused.classified.unwrap();
     assert_eq!(failure.reason, ProviderFailureReason::FormatError);
     assert!(failure.should_fallback && !failure.retryable);

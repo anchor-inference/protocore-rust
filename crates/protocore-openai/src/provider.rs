@@ -10,22 +10,29 @@
 //! (`ProviderFailure.retryable`, `retry_after_seconds`) under its
 //! `LoopConstants`, so a retry here would double the attempts.
 //!
-//! **Cancellation** is dropping: a [`PortFuture`] made by
-//! [`native`] is dropped when the turn cancels it, which drops the
-//! `reqwest` request and with it the connection. The stream keeps its
-//! response between `next` calls; [`PortStream::aclose`] and `Drop` close
-//! it, and a reservation not settled is released from either.
+//! **Cancellation** is cooperative, as `asyncio`'s is: the future of a call
+//! ([`crate::host::run`]) counts the requests it is interrupted with, and the
+//! call consumes them at its waits - a request on the network drops the
+//! `reqwest` request and with it the connection, a request inside a callback
+//! of the host is thrown into the callback - then runs its `finally` part
+//! (the release of a reservation, with the callbacks it makes) and ends with
+//! `CancelledError`. The stream keeps its response between `next` calls;
+//! [`PortStream::aclose`] closes it and releases a reservation not settled.
+//! A stream or a call dropped without either (a Rust caller that gave up)
+//! releases from a task, with Rust callbacks only.
 //!
-//! No lock is held in this module, and nothing here touches the host's
-//! thread: the client lives on the runtime that polls the futures.
+//! The callbacks (`image_loader`, the observers, `admission`, `pricing`) are
+//! given the [`Host`] of the call: the drive the host's code runs them in. No
+//! lock is held in this module, and nothing here touches the host's thread:
+//! the client lives on the runtime that polls the futures.
 
 use std::collections::VecDeque;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use futures::future::BoxFuture;
 use protocore::contracts::llm::{
     LLMObservabilityContext, LLMRequest, LLMResponse, LLMResponseUsage, LlmError, LlmErrorKind,
     ProviderDelta, ProviderDeltaKind, ProviderFailure, ProviderFailureReason as R,
@@ -33,12 +40,13 @@ use protocore::contracts::llm::{
 };
 use protocore::contracts::runtime_constants::LoopConstants;
 use protocore::contracts::types::{ContentBlock, Message, MessageRole, StopReason, TextBlock};
+use protocore::exec::cancel::{Interruptible, IsCancelled};
 use protocore::json_utils::{
     DumpOptions, PyStr, Value as PyValue, dumps, structured_json_candidates,
 };
 use protocore::ports::drive::{CallCx, PortStream};
 use protocore::ports::llm::{LlmProvider, ProviderStream, RequestTokenCounter, StreamItem};
-use protocore::ports::{HostValue, PortError, PortFuture, Raised, native};
+use protocore::ports::{HostValue, PortError, PortFuture, Raised, ready};
 use protocore::providers::spend::{
     ModelPricing, SpendEnd, SpendEstimate, SpendRefused, SpendSettlement, budget_error,
 };
@@ -47,6 +55,7 @@ use reqwest::header::HeaderMap;
 use serde_json::{Map, Value, json};
 
 use crate::failures::{classify_failure, error_for_response, read_error_body, stream_error_status};
+use crate::host::{self, Host};
 use crate::http::{build_client, header_map, request_header_map, transport_error, with_headers};
 use crate::spec::{EndpointSpec, SpecError};
 use crate::stream::{
@@ -115,14 +124,56 @@ pub struct FailureObservation {
     pub observability: Option<LLMObservabilityContext>,
 }
 
-/// `UsageObserver`. An error it returns is logged, never raised.
+/// The future of a callback whose error is not a [`PortError`].
+pub type CallbackFuture<'a, T, E> = Pin<Box<dyn Interruptible<Output = Result<T, E>> + Send + 'a>>;
+
+/// `UsageObserver`. An `Exception` it raises is logged, never raised again;
+/// a cancellation or another `BaseException` passes through.
 pub type UsageObserver =
-    Arc<dyn Fn(UsageObservation) -> BoxFuture<'static, Result<(), String>> + Send + Sync>;
-/// `FailureObserver`. An error it returns is logged, never raised.
+    Arc<dyn Fn(Host, UsageObservation) -> PortFuture<'static, ()> + Send + Sync>;
+/// `FailureObserver`. An `Exception` it raises is logged, never raised again;
+/// a cancellation or another `BaseException` passes through.
 pub type FailureObserver =
-    Arc<dyn Fn(FailureObservation) -> BoxFuture<'static, Result<(), String>> + Send + Sync>;
-/// `PricingLookup`: the price of a model, if one is known.
-pub type PricingLookup = Arc<dyn Fn(&str) -> Option<ModelPricing> + Send + Sync>;
+    Arc<dyn Fn(Host, FailureObservation) -> PortFuture<'static, ()> + Send + Sync>;
+
+/// What a model's price says about one call (`ModelPricing.estimate` and
+/// `ModelPricing.cost`): a price table of the core, or any object of the host
+/// that answers the same two questions.
+pub trait Price: Send + Sync {
+    /// `estimate(prompt_tokens=, max_output_tokens=)`: the cost to reserve.
+    fn estimate(
+        &self,
+        host: &Host,
+        prompt_tokens: i64,
+        max_output_tokens: i64,
+    ) -> Result<f64, PortError>;
+    /// `cost(usage)`: the cost of the usage the server reported.
+    fn cost(&self, host: &Host, usage: &Map<String, Value>) -> Result<f64, PortError>;
+}
+
+impl Price for ModelPricing {
+    fn estimate(
+        &self,
+        _: &Host,
+        prompt_tokens: i64,
+        max_output_tokens: i64,
+    ) -> Result<f64, PortError> {
+        Ok(ModelPricing::estimate(
+            self,
+            prompt_tokens as f64,
+            max_output_tokens as f64,
+        ))
+    }
+
+    fn cost(&self, _: &Host, usage: &Map<String, Value>) -> Result<f64, PortError> {
+        Ok(self.cost_of(usage))
+    }
+}
+
+/// `PricingLookup`: the price of a model, if one is known. Sync, as the
+/// reference's is; what it raises propagates out of the call.
+pub type PricingLookup =
+    Arc<dyn Fn(&Host, &str) -> Result<Option<Arc<dyn Price>>, PortError> + Send + Sync>;
 
 /// Why a spend admission did not reserve.
 #[derive(Debug)]
@@ -133,23 +184,36 @@ pub enum ReserveError {
     Failed(PortError),
 }
 
+impl IsCancelled for ReserveError {
+    fn is_cancelled(&self) -> bool {
+        matches!(self, ReserveError::Failed(error) if error.is_cancelled())
+    }
+}
+
 /// `ISpendAdmission`: asked before every call and told how it ended.
 pub trait SpendAdmission: Send + Sync {
+    /// `await reserve(estimate)`: a reservation id, or `None` for a call that
+    /// needs no accounting.
     fn reserve(
         &self,
+        host: Host,
         estimate: SpendEstimate,
-    ) -> BoxFuture<'_, Result<Option<String>, ReserveError>>;
-    fn settle<'a>(
-        &'a self,
-        reservation: &'a str,
+    ) -> CallbackFuture<'static, Option<String>, ReserveError>;
+    /// `await settle(reservation, settlement)`.
+    fn settle(
+        &self,
+        host: Host,
+        reservation: String,
         settlement: SpendSettlement,
-    ) -> BoxFuture<'a, Result<(), String>>;
-    fn release<'a>(
-        &'a self,
-        reservation: &'a str,
+    ) -> PortFuture<'static, ()>;
+    /// `await release(reservation, outcome=, detail=)`.
+    fn release(
+        &self,
+        host: Host,
+        reservation: String,
         outcome: SpendEnd,
-        detail: &'a str,
-    ) -> BoxFuture<'a, Result<(), String>>;
+        detail: String,
+    ) -> PortFuture<'static, ()>;
 }
 
 /// What a provider is built with besides its endpoint.
@@ -160,6 +224,59 @@ pub struct ProviderOptions {
     pub on_failure: Option<FailureObserver>,
     pub admission: Option<Arc<dyn SpendAdmission>>,
     pub pricing: Option<PricingLookup>,
+}
+
+/// What a call ended with besides a value: the reference's `LLMError` (its
+/// verdict attached), or what the host's code raised (a callback's exception
+/// or a cancellation), which passes through the provider as it is.
+#[derive(Debug, Clone)]
+pub enum ProviderError {
+    Llm(LlmError),
+    Host(PortError),
+}
+
+impl From<LlmError> for ProviderError {
+    fn from(error: LlmError) -> Self {
+        ProviderError::Llm(error)
+    }
+}
+
+impl From<PortError> for ProviderError {
+    fn from(error: PortError) -> Self {
+        ProviderError::Host(error)
+    }
+}
+
+impl ProviderError {
+    /// The `LlmError`, when the error is one.
+    pub fn llm(&self) -> Option<&LlmError> {
+        match self {
+            ProviderError::Llm(error) => Some(error),
+            ProviderError::Host(error) => llm_error_of(error),
+        }
+    }
+
+    /// The error as the exception a port raises.
+    pub fn into_port(self) -> PortError {
+        match self {
+            ProviderError::Llm(error) => llm_port_error(&error),
+            ProviderError::Host(error) => error,
+        }
+    }
+
+    /// Whether the call was cancelled.
+    pub fn is_cancelled(&self) -> bool {
+        matches!(self, ProviderError::Host(error) if error.is_cancelled())
+    }
+}
+
+impl std::fmt::Display for ProviderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ProviderError::Llm(error) => f.write_str(&error.message),
+            ProviderError::Host(error) => write!(f, "{error}"),
+        }
+    }
 }
 
 /// Why a provider could not be built.
@@ -189,7 +306,8 @@ pub struct OpenAiCompatProvider {
 }
 
 impl OpenAiCompatProvider {
-    /// The stream of `request`, without the port's witness.
+    /// The stream of `request`, without the port's witness. Each call that
+    /// reads it takes the [`Host`] it runs in.
     pub fn stream(&self, request: LLMRequest) -> OpenAiStream {
         OpenAiStream::new(Arc::clone(&self.inner), request)
     }
@@ -236,9 +354,15 @@ impl OpenAiCompatProvider {
         &self.inner.endpoint
     }
 
-    /// `build_body`: the JSON body for `request`.
-    pub async fn build_body(&self, request: &LLMRequest, stream: bool) -> Map<String, Value> {
-        self.inner.build_body(request, stream).await
+    /// `build_body`: the JSON body for `request`. The image loader, when
+    /// there is one, runs in `host`.
+    pub async fn build_body(
+        &self,
+        host: &Host,
+        request: &LLMRequest,
+        stream: bool,
+    ) -> Result<Map<String, Value>, PortError> {
+        self.inner.build_body(host, request, stream).await
     }
 
     /// `request_headers`: the headers for `request` (`None` for a call
@@ -247,10 +371,25 @@ impl OpenAiCompatProvider {
         request_headers(&self.inner.endpoint, request)
     }
 
-    /// `complete_text`.
-    pub async fn complete_text_async(&self, request: &LLMRequest) -> Result<LLMResponse, LlmError> {
-        let body = self.inner.build_body(request, false).await;
-        self.inner.complete(request, body, CallPurpose::Text).await
+    /// `complete_text`, for a Rust caller (no host: its callbacks are Rust
+    /// closures).
+    pub async fn complete_text_async(
+        &self,
+        request: &LLMRequest,
+    ) -> Result<LLMResponse, ProviderError> {
+        self.complete_text_in(&Host::none(), request).await
+    }
+
+    /// `complete_text`, its callbacks run in `host`.
+    pub async fn complete_text_in(
+        &self,
+        host: &Host,
+        request: &LLMRequest,
+    ) -> Result<LLMResponse, ProviderError> {
+        let body = self.inner.build_body(host, request, false).await?;
+        self.inner
+            .complete(host, request, body, CallPurpose::Text)
+            .await
     }
 
     /// `complete_structured`: a JSON completion; the object is validated here
@@ -259,9 +398,20 @@ impl OpenAiCompatProvider {
         &self,
         request: &LLMRequest,
         response_schema: &Map<String, Value>,
-    ) -> Result<LLMResponse, LlmError> {
+    ) -> Result<LLMResponse, ProviderError> {
+        self.complete_structured_in(&Host::none(), request, response_schema)
+            .await
+    }
+
+    /// `complete_structured`, its callbacks run in `host`.
+    pub async fn complete_structured_in(
+        &self,
+        host: &Host,
+        request: &LLMRequest,
+        response_schema: &Map<String, Value>,
+    ) -> Result<LLMResponse, ProviderError> {
         let inner = &self.inner;
-        let mut body = inner.build_body(request, false).await;
+        let mut body = inner.build_body(host, request, false).await?;
         if inner.endpoint.capabilities.json_schema_response {
             body.insert(
                 "response_format".into(),
@@ -274,7 +424,7 @@ impl OpenAiCompatProvider {
             body.insert("response_format".into(), json!({"type": "json_object"}));
         }
         let response = inner
-            .complete(request, body, CallPurpose::Structured)
+            .complete(host, request, body, CallPurpose::Structured)
             .await?;
         // A reply the parser refuses (nesting too deep) holds no usable object.
         let candidates =
@@ -297,7 +447,8 @@ impl OpenAiCompatProvider {
                 ),
                 None,
                 Some(failure),
-            ));
+            )
+            .into());
         };
         let text = dumps(&PyValue::Dict(first), DumpOptions::default().utf8()).unwrap_or_default();
         let mut answer = response;
@@ -313,12 +464,21 @@ impl OpenAiCompatProvider {
     pub async fn count_request_tokens_async(
         &self,
         request: &LLMRequest,
-    ) -> Result<Option<i64>, LlmError> {
+    ) -> Result<Option<i64>, ProviderError> {
+        self.count_request_tokens_in(&Host::none(), request).await
+    }
+
+    /// `count_request_tokens`, its callbacks run in `host`.
+    pub async fn count_request_tokens_in(
+        &self,
+        host: &Host,
+        request: &LLMRequest,
+    ) -> Result<Option<i64>, ProviderError> {
         let Some(counter) = self.inner.counter.as_ref().filter(|c| c.available()) else {
             return Ok(None);
         };
-        let body = self.inner.build_body(request, false).await;
-        counter.count(&body).await
+        let body = self.inner.build_body(host, request, false).await?;
+        Ok(counter.count(host, &body).await?)
     }
 }
 
@@ -366,7 +526,12 @@ impl Inner {
         estimate_tokens(text, &self.constants)
     }
 
-    async fn build_body(&self, request: &LLMRequest, stream: bool) -> Map<String, Value> {
+    async fn build_body(
+        &self,
+        host: &Host,
+        request: &LLMRequest,
+        stream: bool,
+    ) -> Result<Map<String, Value>, PortError> {
         let caps = &self.endpoint.capabilities;
         let extra = &request.extra;
         let thinking = extra
@@ -380,9 +545,10 @@ impl Inner {
             thinking,
             &self.endpoint.name,
             &request.model,
+            host,
             self.options.image_loader.as_ref(),
         )
-        .await;
+        .await?;
         let mut body: Map<String, Value> = self.endpoint.extra_body.clone();
         body.insert("model".into(), json!(request.model));
         body.insert(
@@ -444,7 +610,7 @@ impl Inner {
         if caps.cache_prompt {
             body.insert("cache_prompt".into(), json!(true));
         }
-        body
+        Ok(body)
     }
 
     fn headers_for(&self, request: &LLMRequest) -> Result<HeaderMap, LlmError> {
@@ -461,10 +627,11 @@ impl Inner {
     /// `estimate_spend`.
     fn estimate_spend(
         &self,
+        host: &Host,
         request: &LLMRequest,
         body: &Map<String, Value>,
         purpose: CallPurpose,
-    ) -> SpendEstimate {
+    ) -> Result<SpendEstimate, PortError> {
         let empty = Value::Array(Vec::new());
         let falsy_to_empty = |value: Option<&Value>| match value {
             Some(v) if truthy(v) => v.clone(),
@@ -475,50 +642,44 @@ impl Inner {
             falsy_to_empty(body.get("tools")),
         ]));
         let prompt_tokens = self.estimate(&counted);
-        let pricing = self
-            .options
-            .pricing
-            .as_ref()
-            .and_then(|lookup| lookup(&request.model));
-        SpendEstimate {
+        let pricing = match &self.options.pricing {
+            Some(lookup) => lookup(host, &request.model)?,
+            None => None,
+        };
+        let cost_usd = match pricing {
+            Some(price) => Some(price.estimate(host, prompt_tokens, request.max_tokens)?),
+            None => None,
+        };
+        Ok(SpendEstimate {
             endpoint: self.endpoint.name.clone(),
             model: request.model.clone(),
             purpose: purpose.as_str().to_owned(),
             prompt_tokens,
             max_output_tokens: request.max_tokens,
-            cost_usd: pricing.map(|p| p.estimate(prompt_tokens as f64, request.max_tokens as f64)),
+            cost_usd,
             observability: request.observability.clone(),
-        }
+        })
     }
 
     /// `_reserve`.
     async fn reserve(
         &self,
+        host: &Host,
         request: &LLMRequest,
         body: &Map<String, Value>,
         purpose: CallPurpose,
-    ) -> Result<Option<String>, LlmError> {
+    ) -> Result<Option<String>, ProviderError> {
         let Some(admission) = &self.options.admission else {
             return Ok(None);
         };
-        let estimate = self.estimate_spend(request, body, purpose);
-        match admission.reserve(estimate).await {
+        let estimate = self.estimate_spend(host, request, body, purpose)?;
+        match host.call(admission.reserve(host.clone(), estimate)).await {
             Ok(reservation) => Ok(reservation),
             Err(ReserveError::Refused(refused)) => {
                 let (message, failure) = budget_error(&self.endpoint.name, &refused);
-                Err(LlmError::new(
-                    LlmErrorKind::Provider,
-                    message,
-                    None,
-                    Some(failure),
-                ))
+                Err(LlmError::new(LlmErrorKind::Provider, message, None, Some(failure)).into())
             }
-            Err(ReserveError::Failed(error)) => Err(LlmError::new(
-                LlmErrorKind::Provider,
-                error.to_string(),
-                None,
-                None,
-            )),
+            Err(ReserveError::Failed(error)) => Err(error.into()),
         }
     }
 
@@ -526,34 +687,36 @@ impl Inner {
     /// server reported none.
     fn priced(
         &self,
+        host: &Host,
         request: &LLMRequest,
         mut normalized: Map<String, Value>,
-    ) -> Map<String, Value> {
+    ) -> Result<Map<String, Value>, PortError> {
         if normalized.contains_key("cost_usd") || !reported_counts(&normalized) {
-            return normalized;
+            return Ok(normalized);
         }
-        if let Some(pricing) = self
-            .options
-            .pricing
-            .as_ref()
-            .and_then(|lookup| lookup(&request.model))
-            && let Some(cost) = serde_json::Number::from_f64(pricing.cost_of(&normalized))
+        let Some(lookup) = &self.options.pricing else {
+            return Ok(normalized);
+        };
+        if let Some(price) = lookup(host, &request.model)?
+            && let Some(cost) = serde_json::Number::from_f64(price.cost(host, &normalized)?)
         {
             normalized.insert("cost_usd".into(), Value::Number(cost));
         }
-        normalized
+        Ok(normalized)
     }
 
-    /// `_settle`.
+    /// `_settle`. An `Exception` of the ledger is logged; a cancellation
+    /// passes through.
     async fn settle(
         &self,
+        host: &Host,
         reservation: Option<&str>,
         ended: &SpendState,
         raw: &Map<String, Value>,
         normalized: &Map<String, Value>,
-    ) {
+    ) -> Result<(), PortError> {
         let (Some(reservation), Some(admission)) = (reservation, &self.options.admission) else {
-            return;
+            return Ok(());
         };
         ended.settled.store(true, Ordering::SeqCst);
         let settlement = SpendSettlement {
@@ -562,20 +725,31 @@ impl Inner {
             cost_usd: normalized.get("cost_usd").and_then(Value::as_f64),
             complete: reported_counts(normalized),
         };
-        if let Err(error) = admission.settle(reservation, settlement).await {
+        let call = admission.settle(host.clone(), reservation.to_owned(), settlement);
+        match host.call(call).await {
+            Err(error @ (PortError::Cancelled(_) | PortError::Base(_))) => Err(error),
             // The answer arrived and was paid for; a ledger that failed to
             // book it must not take the answer away from the run.
-            tracing::error!(target: LOGGER, exc = %error, "{}: the spend admission failed to settle {reservation}", self.endpoint.name);
+            Err(error) => {
+                tracing::error!(target: LOGGER, exc = %error, "{}: the spend admission failed to settle {reservation}", self.endpoint.name);
+                Ok(())
+            }
+            Ok(()) => Ok(()),
         }
     }
 
     /// `_release_unsettled`.
-    async fn release_unsettled(&self, reservation: Option<&str>, ended: &SpendState) {
+    async fn release_unsettled(
+        &self,
+        host: &Host,
+        reservation: Option<&str>,
+        ended: &SpendState,
+    ) -> Result<(), PortError> {
         let (Some(reservation), Some(admission)) = (reservation, &self.options.admission) else {
-            return;
+            return Ok(());
         };
-        if ended.settled.load(Ordering::SeqCst) {
-            return;
+        if ended.settled.load(Ordering::SeqCst) || ended.released.swap(true, Ordering::SeqCst) {
+            return Ok(());
         }
         let outcome = ended.outcome();
         let detail = if outcome == SpendEnd::Refused {
@@ -583,24 +757,36 @@ impl Inner {
         } else {
             "the request ended without a usage report"
         };
-        if let Err(error) = admission.release(reservation, outcome, detail).await {
+        let call = admission.release(
+            host.clone(),
+            reservation.to_owned(),
+            outcome,
+            detail.to_owned(),
+        );
+        match host.call(call).await {
+            Err(error @ (PortError::Cancelled(_) | PortError::Base(_))) => Err(error),
             // Runs while the call's own error or cancellation is in flight;
             // raising here would replace it.
-            tracing::error!(target: LOGGER, exc = %error, "{}: the spend admission failed to release {reservation}", self.endpoint.name);
+            Err(error) => {
+                tracing::error!(target: LOGGER, exc = %error, "{}: the spend admission failed to release {reservation}", self.endpoint.name);
+                Ok(())
+            }
+            Ok(()) => Ok(()),
         }
     }
 
     /// `_observe_usage`.
     async fn observe_usage(
         &self,
+        host: &Host,
         request: &LLMRequest,
         purpose: CallPurpose,
         raw: &Map<String, Value>,
         normalized: &Map<String, Value>,
         started: Instant,
-    ) {
+    ) -> Result<(), PortError> {
         let Some(observer) = &self.options.on_usage else {
-            return;
+            return Ok(());
         };
         let observation = UsageObservation {
             endpoint: self.endpoint.name.clone(),
@@ -611,9 +797,14 @@ impl Inner {
             duration_seconds: started.elapsed().as_secs_f64(),
             observability: request.observability.clone(),
         };
-        if let Err(error) = observer(observation).await {
+        match host.call(observer(host.clone(), observation)).await {
+            Err(error @ (PortError::Cancelled(_) | PortError::Base(_))) => Err(error),
             // A ledger that failed to record must not fail the answer it recorded.
-            tracing::error!(target: LOGGER, exc = %error, "{}: the usage observer raised", self.endpoint.name);
+            Err(error) => {
+                tracing::error!(target: LOGGER, exc = %error, "{}: the usage observer raised", self.endpoint.name);
+                Ok(())
+            }
+            Ok(()) => Ok(()),
         }
     }
 
@@ -621,12 +812,13 @@ impl Inner {
     /// heard it.
     async fn refused(
         &self,
+        host: &Host,
         request: &LLMRequest,
         body: &Map<String, Value>,
         status: i64,
         text: &str,
         headers: &std::collections::BTreeMap<String, String>,
-    ) -> LlmError {
+    ) -> ProviderError {
         let constrained = body
             .get("tool_choice")
             .is_some_and(|choice| !choice.is_null() && choice != "auto" && choice != "none")
@@ -661,62 +853,86 @@ impl Inner {
                     .collect(),
                 observability: request.observability.clone(),
             };
-            if let Err(error) = observer(observation).await {
+            match host.call(observer(host.clone(), observation)).await {
+                Err(error @ (PortError::Cancelled(_) | PortError::Base(_))) => {
+                    return ProviderError::Host(error);
+                }
                 // Observing is a side effect; the refusal stays the caller's error.
-                tracing::error!(target: LOGGER, exc = %error, "{}: the failure observer raised", self.endpoint.name);
+                Err(error) => {
+                    tracing::error!(target: LOGGER, exc = %error, "{}: the failure observer raised", self.endpoint.name);
+                }
+                Ok(()) => {}
             }
         }
-        error
+        ProviderError::Llm(error)
     }
 
     /// `_complete`.
     async fn complete(
         self: &Arc<Self>,
+        host: &Host,
         request: &LLMRequest,
         body: Map<String, Value>,
         purpose: CallPurpose,
-    ) -> Result<LLMResponse, LlmError> {
-        let reservation = self.reserve(request, &body, purpose).await?;
+    ) -> Result<LLMResponse, ProviderError> {
+        let reservation = self.reserve(host, request, &body, purpose).await?;
         let ended = Arc::new(SpendState::default());
         // The release must run on every way out, a dropped future included:
         // the guard releases from a task when this future is dropped.
         let mut guard = ReleaseGuard::new(self, reservation.clone(), &ended);
         let result = self
-            .complete_admitted(request, &body, purpose, &ended, reservation.as_deref())
+            .complete_admitted(
+                host,
+                request,
+                &body,
+                purpose,
+                &ended,
+                reservation.as_deref(),
+            )
             .await;
         guard.disarm();
-        self.release_unsettled(reservation.as_deref(), &ended).await;
+        // `finally`: runs after a cancellation too, and what it raises (a
+        // cancellation of its own) replaces the call's outcome.
+        self.release_unsettled(host, reservation.as_deref(), &ended)
+            .await?;
         result
     }
 
     async fn complete_admitted(
         &self,
+        host: &Host,
         request: &LLMRequest,
         body: &Map<String, Value>,
         purpose: CallPurpose,
         ended: &SpendState,
         reservation: Option<&str>,
-    ) -> Result<LLMResponse, LlmError> {
+    ) -> Result<LLMResponse, ProviderError> {
         let started = Instant::now();
         let payload = Bytes::from(serde_json::to_vec(body).unwrap_or_default());
-        let response = with_headers(
-            self.client.post(self.endpoint.url("/chat/completions")),
-            &self.headers_for(request)?,
-        )
-        .body(payload)
-        .send()
-        .await
-        .map_err(|error| transport_error(&self.endpoint.name, &error))?;
-        let status = i64::from(response.status().as_u16());
-        let headers = header_map(response.headers());
-        let bytes = response
-            .bytes()
-            .await
-            .map_err(|error| transport_error(&self.endpoint.name, &error))?;
+        let headers = self.headers_for(request)?;
+        let reply = host
+            .guarded(async {
+                let response = with_headers(
+                    self.client.post(self.endpoint.url("/chat/completions")),
+                    &headers,
+                )
+                .body(payload)
+                .send()
+                .await?;
+                let status = i64::from(response.status().as_u16());
+                let headers = header_map(response.headers());
+                let bytes = response.bytes().await?;
+                Ok::<_, reqwest::Error>((status, headers, bytes))
+            })
+            .await?;
+        let (status, headers, bytes) =
+            reply.map_err(|error| transport_error(&self.endpoint.name, &error))?;
         let text = String::from_utf8_lossy(&bytes).into_owned();
         if status >= 400 {
             ended.refused.store(true, Ordering::SeqCst);
-            return Err(self.refused(request, body, status, &text, &headers).await);
+            return Err(self
+                .refused(host, request, body, status, &text, &headers)
+                .await);
         }
         let Some(data) = json_loads(&text) else {
             return Err(LlmError::new(
@@ -724,7 +940,8 @@ impl Inner {
                 format!("{}: the reply is not JSON", self.endpoint.name),
                 None,
                 Some(ProviderFailure::new(R::ServerError, true, head(&text, 300))),
-            ));
+            )
+            .into());
         };
         let data = match data {
             Value::Object(map) => map,
@@ -736,6 +953,7 @@ impl Inner {
             let wrapped = json_dumps(&json!({ "error": error }));
             return Err(self
                 .refused(
+                    host,
                     request,
                     body,
                     stream_error_status(error),
@@ -759,11 +977,11 @@ impl Inner {
             Some(Value::Object(usage)) => usage.clone(),
             _ => Map::new(),
         };
-        let normalized = self.priced(request, normalize_usage(&raw_usage));
-        self.observe_usage(request, purpose, &raw_usage, &normalized, started)
-            .await;
-        self.settle(reservation, ended, &raw_usage, &normalized)
-            .await;
+        let normalized = self.priced(host, request, normalize_usage(&raw_usage))?;
+        self.observe_usage(host, request, purpose, &raw_usage, &normalized, started)
+            .await?;
+        self.settle(host, reservation, ended, &raw_usage, &normalized)
+            .await?;
         let finish = choice.get("finish_reason");
         let count = |key: &str| normalized.get(key).and_then(Value::as_i64).unwrap_or(0);
         Ok(LLMResponse {
@@ -795,6 +1013,8 @@ impl Inner {
 struct SpendState {
     settled: AtomicBool,
     refused: AtomicBool,
+    /// The reservation was handed back (or is being); once.
+    released: AtomicBool,
 }
 
 impl SpendState {
@@ -844,7 +1064,9 @@ impl Drop for ReleaseGuard {
         let inner = Arc::clone(&self.inner);
         let ended = Arc::clone(&self.ended);
         handle.spawn(async move {
-            inner.release_unsettled(Some(&reservation), &ended).await;
+            let _ = inner
+                .release_unsettled(&Host::none(), Some(&reservation), &ended)
+                .await;
         });
     }
 }
@@ -1001,34 +1223,37 @@ impl OpenAiStream {
 
     /// The generator ended with an exception: the `finally` of
     /// `stream_with_tools` releases what was not settled.
-    async fn fail(&mut self, error: LlmError) -> PortError {
+    async fn fail(&mut self, host: &Host, error: ProviderError) -> PortError {
         self.phase = Phase::Done;
         self.reading = None;
-        self.release().await;
-        llm_port_error(&error)
+        match self.release(host).await {
+            // What the `finally` raises replaces the error in flight.
+            Err(replaced) => replaced,
+            Ok(()) => error.into_port(),
+        }
     }
 
-    async fn release(&mut self) {
+    async fn release(&mut self, host: &Host) -> Result<(), PortError> {
         let reservation = self.reservation.take();
         self.inner
-            .release_unsettled(reservation.as_deref(), &self.ended)
-            .await;
+            .release_unsettled(host, reservation.as_deref(), &self.ended)
+            .await
     }
 
-    async fn step(&mut self) -> Result<(), LlmError> {
+    async fn step(&mut self, host: &Host) -> Result<(), ProviderError> {
         match self.phase {
             Phase::Fresh => {
                 self.started = Instant::now();
-                self.body = self.inner.build_body(&self.request, true).await;
+                self.body = self.inner.build_body(host, &self.request, true).await?;
                 self.payload = Bytes::from(serde_json::to_vec(&self.body).unwrap_or_default());
                 self.reservation = self
                     .inner
-                    .reserve(&self.request, &self.body, CallPurpose::Stream)
+                    .reserve(host, &self.request, &self.body, CallPurpose::Stream)
                     .await?;
                 self.phase = Phase::Opening { silent: 0 };
             }
-            Phase::Opening { silent } => self.open(silent).await?,
-            Phase::Reading => self.read_event().await?,
+            Phase::Opening { silent } => self.open(host, silent).await?,
+            Phase::Reading => self.read_event(host).await?,
             Phase::Tail => {
                 if !self.ended_cleanly && self.assembler.finish_reason.is_none() {
                     // The body ended with neither `[DONE]` nor a finish reason:
@@ -1046,7 +1271,8 @@ impl OpenAiStream {
                             true,
                             "stream closed before the response was complete",
                         )),
-                    ));
+                    )
+                    .into());
                 }
                 for delta in self.assembler.close() {
                     self.delta(delta);
@@ -1055,23 +1281,26 @@ impl OpenAiStream {
             }
             Phase::Settling => {
                 let raw = self.assembler.usage.clone().unwrap_or_default();
-                let normalized = self.inner.priced(&self.request, normalize_usage(&raw));
+                let normalized = self
+                    .inner
+                    .priced(host, &self.request, normalize_usage(&raw))?;
                 self.inner
                     .observe_usage(
+                        host,
                         &self.request,
                         CallPurpose::Stream,
                         &raw,
                         &normalized,
                         self.started,
                     )
-                    .await;
+                    .await?;
                 // Settled before the usage is yielded: the loop may stop
                 // reading at `finish`, and a settlement placed after the last
                 // yield would then never run.
                 let reservation = self.reservation.clone();
                 self.inner
-                    .settle(reservation.as_deref(), &self.ended, &raw, &normalized)
-                    .await;
+                    .settle(host, reservation.as_deref(), &self.ended, &raw, &normalized)
+                    .await?;
                 let mut usage = ProviderDelta::new(ProviderDeltaKind::Usage);
                 usage.usage = Some(normalized.clone());
                 self.delta(usage);
@@ -1091,7 +1320,7 @@ impl OpenAiStream {
                 finish.reasoning_items = kept;
                 self.delta(finish);
                 self.phase = Phase::Done;
-                self.release().await;
+                self.release(host).await?;
             }
             Phase::Done => {}
         }
@@ -1106,7 +1335,7 @@ impl OpenAiStream {
     /// request and sending the same one again is safe because nothing came
     /// back. A refusal (status 400 and up) is an answer, so its body is read
     /// with no deadline and it is never resent.
-    async fn open(&mut self, silent: i64) -> Result<(), LlmError> {
+    async fn open(&mut self, host: &Host, silent: i64) -> Result<(), ProviderError> {
         let inner = Arc::clone(&self.inner);
         let name = &inner.endpoint.name;
         let timeout = inner.endpoint.first_byte_timeout_seconds;
@@ -1151,14 +1380,14 @@ impl OpenAiStream {
             Ok(reading)
         };
         let outcome = if timeout > 0.0 {
-            tokio::time::timeout(
+            host.guarded(tokio::time::timeout(
                 Duration::try_from_secs_f64(timeout).unwrap_or(Duration::MAX),
                 attempt,
-            )
-            .await
+            ))
+            .await?
             .ok()
         } else {
-            Some(attempt.await)
+            Some(host.guarded(attempt).await?)
         };
         let Some(outcome) = outcome else {
             let heard = match answered_at {
@@ -1188,7 +1417,8 @@ impl OpenAiStream {
                         true,
                         "no response byte in time",
                     )),
-                ));
+                )
+                .into());
             }
             // Said before the next attempt waits its own window: the core's
             // idle watchdog counts from the last delta.
@@ -1208,15 +1438,14 @@ impl OpenAiStream {
         let status = i64::from(reading.response.status().as_u16());
         if status >= 400 {
             let headers = header_map(reading.response.headers());
-            let bytes = reading
-                .response
-                .bytes()
-                .await
+            let bytes = host
+                .guarded(reading.response.bytes())
+                .await?
                 .map_err(|error| transport_error(name, &error))?;
             let text = String::from_utf8_lossy(&bytes).into_owned();
             self.ended.refused.store(true, Ordering::SeqCst);
             return Err(inner
-                .refused(&self.request, &self.body, status, &text, &headers)
+                .refused(host, &self.request, &self.body, status, &text, &headers)
                 .await);
         }
         self.reading = Some(reading);
@@ -1226,7 +1455,7 @@ impl OpenAiStream {
 
     /// One event of the body: `sse_events` and the `async for data` of
     /// `_stream`.
-    async fn read_event(&mut self) -> Result<(), LlmError> {
+    async fn read_event(&mut self, host: &Host) -> Result<(), ProviderError> {
         let inner = Arc::clone(&self.inner);
         let name = &inner.endpoint.name;
         let Some(reading) = self.reading.as_mut() else {
@@ -1234,8 +1463,8 @@ impl OpenAiStream {
             return Ok(());
         };
         let item = loop {
-            match reading.next_line().await {
-                Err(error) => return Err(transport_error(name, &error)),
+            match host.guarded(reading.next_line()).await? {
+                Err(error) => return Err(transport_error(name, &error).into()),
                 Ok(Some(line)) => {
                     if let Some(item) = reading.sse.push_line(&line) {
                         break Some(item);
@@ -1276,6 +1505,7 @@ impl OpenAiStream {
             let wrapped = json_dumps(&json!({ "error": error }));
             return Err(inner
                 .refused(
+                    host,
                     &self.request,
                     &self.body,
                     stream_error_status(error),
@@ -1291,9 +1521,10 @@ impl OpenAiStream {
     }
 }
 
-/// What a cancelled `next` leaves behind: like a generator that took a
-/// `CancelledError`, the stream is over; its response is closed at once and
-/// its reservation, if still open, is released from a task.
+/// What a `next` dropped before it ended leaves behind (a Rust caller that
+/// gave up; a cancelled call of the host never drops, it unwinds): like a
+/// generator that was thrown into, the stream is over, its response is closed
+/// at once and its reservation, if still open, is released from a task.
 struct Abandon<'a> {
     stream: &'a mut OpenAiStream,
     armed: bool,
@@ -1312,7 +1543,8 @@ impl Drop for Abandon<'_> {
 
 impl OpenAiStream {
     /// Release the open reservation from a task: for the paths that cannot
-    /// await (a dropped future, a dropped stream).
+    /// await (a dropped future, a dropped stream). Only Rust callbacks can
+    /// run there; the host's are reached through its drive.
     fn release_from_task(&mut self) {
         let reservation = self.reservation.take();
         if reservation.is_none() || self.inner.options.admission.is_none() {
@@ -1324,8 +1556,8 @@ impl OpenAiStream {
         let inner = Arc::clone(&self.inner);
         let ended = Arc::clone(&self.ended);
         handle.spawn(async move {
-            inner
-                .release_unsettled(reservation.as_deref(), &ended)
+            let _ = inner
+                .release_unsettled(&Host::none(), reservation.as_deref(), &ended)
                 .await;
         });
     }
@@ -1333,8 +1565,8 @@ impl OpenAiStream {
 
 impl Drop for OpenAiStream {
     fn drop(&mut self) {
-        // A stream dropped without `aclose` (a cancelled drive): the response
-        // goes with `reading`; the reservation is released from a task.
+        // A stream dropped without `aclose`: the response goes with
+        // `reading`; the reservation is released from a task.
         self.release_from_task();
     }
 }
@@ -1356,8 +1588,9 @@ pub fn llm_error_of(error: &PortError) -> Option<&LlmError> {
 
 impl OpenAiStream {
     /// `await stream.__anext__()`: the next item, `None` at the end. For a
-    /// Rust host that has no [`CallCx`]; the port's `next` is this.
-    pub async fn next_item(&mut self) -> Result<Option<StreamItem>, PortError> {
+    /// caller that has no [`CallCx`]; the port's `next` is this. `host` is
+    /// the task the call's callbacks run in.
+    pub async fn next_item(&mut self, host: &Host) -> Result<Option<StreamItem>, PortError> {
         let mut guard = Abandon {
             stream: self,
             armed: true,
@@ -1369,8 +1602,8 @@ impl OpenAiStream {
             if matches!(guard.stream.phase, Phase::Done) {
                 break Ok(None);
             }
-            if let Err(error) = guard.stream.step().await {
-                break Err(guard.stream.fail(error).await);
+            if let Err(error) = guard.stream.step(host).await {
+                break Err(guard.stream.fail(host, error).await);
             }
         };
         guard.armed = false;
@@ -1378,24 +1611,26 @@ impl OpenAiStream {
     }
 
     /// `await stream.aclose()`: close the response, release what was not
-    /// settled; the stream yields nothing afterwards.
-    pub async fn close(&mut self) {
+    /// settled; the stream yields nothing afterwards. What the release raises
+    /// (a cancellation of the host) is returned.
+    pub async fn close(&mut self, host: &Host) -> Result<(), PortError> {
         self.phase = Phase::Done;
         self.reading = None;
         self.queue.clear();
-        self.release().await;
+        self.release(host).await
     }
 }
 
 impl PortStream<StreamItem> for OpenAiStream {
-    fn next<'a>(&'a mut self, _cx: &CallCx) -> PortFuture<'a, Option<StreamItem>> {
-        native(self.next_item())
+    fn next<'a>(&'a mut self, cx: &CallCx) -> PortFuture<'a, Option<StreamItem>> {
+        host::run(Some(Arc::clone(cx.scope())), move |host| async move {
+            self.next_item(&host).await
+        })
     }
 
-    fn aclose<'a>(&'a mut self, _cx: &CallCx) -> PortFuture<'a, ()> {
-        native(async move {
-            self.close().await;
-            Ok(())
+    fn aclose<'a>(&'a mut self, cx: &CallCx) -> PortFuture<'a, ()> {
+        host::run(Some(Arc::clone(cx.scope())), move |host| async move {
+            self.close(&host).await
         })
     }
 }
@@ -1406,35 +1641,33 @@ impl LlmProvider for OpenAiCompatProvider {
         _cx: &CallCx,
         request: LLMRequest,
     ) -> PortFuture<'a, ProviderStream> {
-        let inner = Arc::clone(&self.inner);
-        native(async move {
-            let stream: ProviderStream = Box::new(OpenAiStream::new(inner, request));
-            Ok(stream)
-        })
+        // An async generator: calling it does nothing yet.
+        let stream: ProviderStream = Box::new(OpenAiStream::new(Arc::clone(&self.inner), request));
+        ready(Ok(stream))
     }
 
     fn complete_structured<'a>(
         &'a self,
-        _cx: &CallCx,
+        cx: &CallCx,
         request: LLMRequest,
         response_schema: Map<String, Value>,
     ) -> PortFuture<'a, LLMResponse> {
-        native(async move {
-            self.complete_structured_async(&request, &response_schema)
+        host::run(Some(Arc::clone(cx.scope())), move |host| async move {
+            self.complete_structured_in(&host, &request, &response_schema)
                 .await
-                .map_err(|error| llm_port_error(&error))
+                .map_err(ProviderError::into_port)
         })
     }
 
     fn complete_text<'a>(
         &'a self,
-        _cx: &CallCx,
+        cx: &CallCx,
         request: LLMRequest,
     ) -> PortFuture<'a, LLMResponse> {
-        native(async move {
-            self.complete_text_async(&request)
+        host::run(Some(Arc::clone(cx.scope())), move |host| async move {
+            self.complete_text_in(&host, &request)
                 .await
-                .map_err(|error| llm_port_error(&error))
+                .map_err(ProviderError::into_port)
         })
     }
 
@@ -1464,13 +1697,13 @@ impl LlmProvider for OpenAiCompatProvider {
 impl RequestTokenCounter for OpenAiCompatProvider {
     fn count_request_tokens<'a>(
         &'a self,
-        _cx: &CallCx,
+        cx: &CallCx,
         request: LLMRequest,
     ) -> PortFuture<'a, Option<i64>> {
-        native(async move {
-            self.count_request_tokens_async(&request)
+        host::run(Some(Arc::clone(cx.scope())), move |host| async move {
+            self.count_request_tokens_in(&host, &request)
                 .await
-                .map_err(|error| llm_port_error(&error))
+                .map_err(ProviderError::into_port)
         })
     }
 }

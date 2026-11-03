@@ -11,6 +11,7 @@
 #![allow(clippy::result_large_err)]
 
 pub mod failures;
+pub mod host;
 pub mod http;
 pub mod provider;
 pub mod spec;
@@ -19,5 +20,6 @@ pub mod tokenize;
 pub mod util;
 pub mod wire;
 
-pub use provider::{CallPurpose, OpenAiCompatProvider, ProviderOptions};
+pub use host::Host;
+pub use provider::{CallPurpose, OpenAiCompatProvider, ProviderError, ProviderOptions};
 pub use spec::{EndpointSpec, HttpOptions, ProviderCapabilities};

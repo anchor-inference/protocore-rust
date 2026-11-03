@@ -12,11 +12,11 @@
 
 use std::sync::Arc;
 
-use futures::FutureExt;
 use protocore::contracts::llm::{LLMRequest, LLMResponse, LlmError, LlmErrorKind, ProviderDelta};
-use protocore::ports::PortError;
 use protocore::ports::llm::StreamItem;
-use protocore_openai::provider::{ProviderOptions, llm_error_of};
+use protocore::ports::{PortError, native};
+use protocore_openai::Host;
+use protocore_openai::provider::{ProviderError, ProviderOptions, llm_error_of};
 use protocore_openai::{EndpointSpec, OpenAiCompatProvider};
 use serde_json::{Map, Value, json};
 
@@ -47,6 +47,13 @@ fn error_json(error: &LlmError) -> Value {
         );
     }
     Value::Object(out)
+}
+
+fn provider_error_json(error: &ProviderError) -> Value {
+    match error {
+        ProviderError::Llm(llm) => error_json(llm),
+        ProviderError::Host(port) => port_error_json(port),
+    }
 }
 
 fn port_error_json(error: &PortError) -> Value {
@@ -97,14 +104,20 @@ async fn main() {
         serde_json::from_value(scenario["request"].clone()).expect("a request");
 
     // The loader both sides use: the blob reference is the content.
-    let loader: protocore_openai::wire::ImageLoader = Arc::new(|blob_ref: String| {
-        async move {
+    let loader: protocore_openai::wire::ImageLoader = Arc::new(|_host, blob_ref: String| {
+        native(async move {
             if blob_ref.contains("missing") {
-                return Err("no such blob".to_owned());
+                return Err(PortError::exception(
+                    [
+                        "builtins.KeyError",
+                        "builtins.LookupError",
+                        "builtins.Exception",
+                    ],
+                    "no such blob",
+                ));
             }
             Ok((blob_ref.into_bytes(), "image/png".to_owned()))
-        }
-        .boxed()
+        })
     });
     let options = ProviderOptions {
         image_loader: Some(loader),
@@ -118,6 +131,7 @@ async fn main() {
         }
     };
 
+    let host = Host::none();
     let kind = scenario["kind"].as_str().unwrap_or("stream");
     let out = match kind {
         "stream" => {
@@ -125,7 +139,7 @@ async fn main() {
             let mut deltas = Vec::new();
             let mut error = Value::Null;
             loop {
-                match stream.next_item().await {
+                match stream.next_item(&host).await {
                     Ok(Some(StreamItem::Delta(delta))) => deltas.push(delta_json(&delta)),
                     Ok(Some(StreamItem::Event(_))) => {}
                     Ok(None) => break,
@@ -135,23 +149,23 @@ async fn main() {
                     }
                 }
             }
-            stream.close().await;
+            let _ = stream.close(&host).await;
             json!({"deltas": deltas, "error": error})
         }
         "text" => match provider.complete_text_async(&request).await {
             Ok(response) => json!({"response": response_json(&response), "error": null}),
-            Err(error) => json!({"response": null, "error": error_json(&error)}),
+            Err(error) => json!({"response": null, "error": provider_error_json(&error)}),
         },
         "structured" => {
             let schema = scenario["schema"].as_object().cloned().unwrap_or_default();
             match provider.complete_structured_async(&request, &schema).await {
                 Ok(response) => json!({"response": response_json(&response), "error": null}),
-                Err(error) => json!({"response": null, "error": error_json(&error)}),
+                Err(error) => json!({"response": null, "error": provider_error_json(&error)}),
             }
         }
         "count" => match provider.count_request_tokens_async(&request).await {
             Ok(count) => json!({"count": count, "error": null}),
-            Err(error) => json!({"count": null, "error": error_json(&error)}),
+            Err(error) => json!({"count": null, "error": provider_error_json(&error)}),
         },
         other => json!({"build_error": format!("unknown kind {other}")}),
     };
