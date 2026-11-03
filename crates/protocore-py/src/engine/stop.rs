@@ -5,62 +5,39 @@
 //! `engine._stop_requested`: a native flag with the API of the
 //! `asyncio.Event` the pin keeps there.
 //!
-//! The flag is an `AtomicBool` the native turn reads without the GIL, and a
-//! `tokio::sync::Notify` it waits on; Python waits through futures of the
-//! waiting task's loop, resolved by `set()` as `asyncio.Event.set` resolves
-//! its waiters (on the thread that sets it, which is the loop's).
-
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+//! The flag is the crate engine's `StopFlag` (an atomic the turn reads
+//! without the GIL, and a `Notify` it waits on); Python waits through
+//! futures of the waiting task's loop, resolved by `set()` as
+//! `asyncio.Event.set` resolves its waiters (on the thread that sets it,
+//! which is the loop's).
 
 use pyo3::prelude::*;
 use pyo3::types::PyList;
 
-/// The flag the engine and its turn share.
-#[derive(Default)]
-pub(crate) struct StopFlag {
-    set: AtomicBool,
-    notify: tokio::sync::Notify,
-}
-
-impl StopFlag {
-    pub(crate) fn is_set(&self) -> bool {
-        self.set.load(Ordering::Acquire)
-    }
-
-    /// Wait until the flag is set (native waiters).
-    #[allow(dead_code, reason = "the native turn waits on it once it lands")]
-    pub(crate) async fn wait(&self) {
-        loop {
-            let notified = self.notify.notified();
-            if self.is_set() {
-                return;
-            }
-            notified.await;
-        }
-    }
-}
+use protocore::runtime::query_engine::QueryEngine;
 
 #[pyclass(frozen, module = "protocore._rs", name = "StopEvent")]
 pub(crate) struct StopEvent {
-    pub(crate) flag: Arc<StopFlag>,
+    /// The crate's engine, whose `StopFlag` this is.
+    engine: QueryEngine,
     /// Futures of Python waiters, resolved by `set()`.
     waiters: Py<PyList>,
 }
 
 impl StopEvent {
-    pub(crate) fn new(py: Python<'_>, flag: Arc<StopFlag>) -> Self {
+    pub(crate) fn new(py: Python<'_>, engine: QueryEngine) -> Self {
         Self {
-            flag,
+            engine,
             waiters: PyList::empty(py).unbind(),
         }
     }
 
     pub(crate) fn set_now(&self, py: Python<'_>) -> PyResult<()> {
-        if self.flag.set.swap(true, Ordering::AcqRel) {
+        let flag = self.engine.stop_flag();
+        if flag.is_set() {
             return Ok(());
         }
-        self.flag.notify.notify_waiters();
+        flag.set();
         let waiters = self.waiters.bind(py);
         let pending: Vec<_> = waiters.iter().collect();
         for fut in pending {
@@ -75,7 +52,7 @@ impl StopEvent {
 #[pymethods]
 impl StopEvent {
     fn is_set(&self) -> bool {
-        self.flag.is_set()
+        self.engine.stop_flag().is_set()
     }
 
     fn set(&self, py: Python<'_>) -> PyResult<()> {
@@ -83,7 +60,7 @@ impl StopEvent {
     }
 
     fn clear(&self) {
-        self.flag.set.store(false, Ordering::Release);
+        self.engine.stop_flag().clear();
     }
 
     /// `await event.wait()`: `True` once the flag is set.
@@ -108,7 +85,11 @@ impl StopEvent {
     }
 
     fn __repr__(&self) -> String {
-        let state = if self.flag.is_set() { "set" } else { "unset" };
+        let state = if self.engine.stop_flag().is_set() {
+            "set"
+        } else {
+            "unset"
+        };
         format!("<StopEvent [{state}]>")
     }
 }

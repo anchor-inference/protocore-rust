@@ -23,17 +23,11 @@ use pyo3::pyclass::CompareOp;
 use pyo3::types::{PyBool, PyDict, PyString, PyTuple};
 
 use protocore::exec::lock::{Level, LevelLock};
+use protocore::runtime::query_engine::config::{EXECUTION_PROFILES, REASONING_EFFORTS, RUN_MODES};
 
 use crate::types::dataclass::{self, DataclassSpec};
 
 use super::MODULE;
-
-/// The run modes a config may name (`RUN_MODES` of the pin's module).
-const RUN_MODES: &[&str] = &["direct", "deep"];
-/// The reasoning efforts a config may name (`REASONING_EFFORTS`).
-const REASONING_EFFORTS: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
-/// The execution profiles `__post_init__` accepts.
-const EXECUTION_PROFILES: &[&str] = &["default", "plan"];
 
 pub(crate) fn run_modes(py: Python<'_>) -> PyResult<Bound<'_, PyTuple>> {
     PyTuple::new(py, RUN_MODES)

@@ -169,12 +169,25 @@ async def test_stop_requested_wait_wakes_a_waiter() -> None:
     assert engine.stop_requested is False
 
 
-async def test_run_is_unbuilt_until_the_turn_lands() -> None:
+async def test_run_admits_natively() -> None:
     engine = _engine()
     gen = engine.run(None)
     assert inspect.isasyncgen(gen)
-    with pytest.raises(rs.UnbuiltError, match="QueryEngine.run"):
+    with pytest.raises(ValueError, match="non-empty history"):
         await gen.__anext__()
+    assert engine.turn_count == 0
+
+
+async def test_run_drives_until_the_snapshot_it_needs() -> None:
+    from protocore.contracts.types import Message, MessageRole, TextBlock
+
+    engine = _engine()
+    message = Message(role=MessageRole.user, content_blocks=[TextBlock(text="hi")])
+    gen = engine.run(message)
+    # The opening snapshot is the resume area's `engine.snapshot()`.
+    with pytest.raises(rs.UnbuiltError, match="snapshot"):
+        await gen.__anext__()
+    assert engine.turn_count == 1
     assert engine._current_turn_task is None
 
 

@@ -25,46 +25,43 @@
 //!   raises `AttributeError` while it is not set, as on the pin.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use arc_swap::ArcSwap;
 use pyo3::exceptions::{PyAttributeError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyString, PyTuple};
 
 use protocore::exec::lock::{Level, LevelLock};
 use protocore::ports::Ports;
+use protocore::runtime::query_engine::QueryEngine;
 
+use crate::compat::convert::ToHost;
 use crate::compat::detect;
 use crate::rt::turn_stream::TurnStream;
 use crate::surface::unbuilt::UnbuiltError;
 
+use super::convert::config_to_native;
+use super::host::BindingHost;
 use super::pin_surface::{HOST_ONLY, MASKED, PIN_MEMBERS};
-use super::stop::{StopEvent, StopFlag};
+use super::stop::StopEvent;
 use super::turn::EngineTurn;
 
-/// What the engine object and its turns share.
+/// What the binding keeps beside the crate's engine, shared with the
+/// engine's host seam ([`super::host::BindingHost`]).
 pub(crate) struct EngineCell {
-    pub(crate) ports: ArcSwap<Ports>,
     /// One bit per name of `MASKED` the host has set on the engine.
     pub(crate) host_mask: AtomicU64,
-    pub(crate) stop: Arc<StopFlag>,
-    /// A drive of this engine is running (`_current_turn_task is not None`
-    /// as the crate sees it).
-    pub(crate) driving: AtomicBool,
     /// `_current_turn_task`: the task driving the turn.
     pub(crate) current_task: LevelLock<Option<Py<PyAny>>>,
 }
 
 impl EngineCell {
     /// Whether the host set `name` on the engine (a name of `MASKED`).
-    #[allow(dead_code, reason = "the native turn tests the mask once it lands")]
     pub(crate) fn host_has(&self, name: &str) -> bool {
         mask_bit(name).is_some_and(|bit| self.host_mask.load(Ordering::Acquire) & (1 << bit) != 0)
     }
 
     pub(crate) fn set_current_task(&self, task: Option<Py<PyAny>>) {
-        self.driving.store(task.is_some(), Ordering::Release);
         // The previous task is released after the lock.
         let previous = self.current_task.with(|t| std::mem::replace(t, task));
         drop(previous);
@@ -101,6 +98,8 @@ const RUN_STATE: &str = "run_state";
     name = "QueryEngineCore"
 )]
 pub(crate) struct QueryEngineCore {
+    /// The crate's engine: ports, config, state, the stop flag, the turn.
+    pub(crate) engine: QueryEngine,
     pub(crate) cell: Arc<EngineCell>,
     objects: Py<PyDict>,
     stop_event: Py<StopEvent>,
@@ -117,7 +116,7 @@ impl QueryEngineCore {
     }
 
     fn rcu(&self, f: impl Fn(&mut Ports)) {
-        self.cell.ports.rcu(|cur| {
+        self.engine.ports_cell().rcu(|cur| {
             let mut next = (**cur).clone();
             f(&mut next);
             next
@@ -130,7 +129,9 @@ impl QueryEngineCore {
         match slot {
             LLM => {
                 let p = detect::llm_provider(obj);
-                self.cell.ports.rcu(|cur| Arc::new(cur.with_llm(p.clone())));
+                self.engine
+                    .ports_cell()
+                    .rcu(|cur| Arc::new(cur.with_llm(p.clone())));
             }
             TOOLS => {
                 let p = detect::tool_registry(obj);
@@ -185,9 +186,11 @@ impl QueryEngineCore {
                 let p = detect::llm_provider(obj);
                 self.rcu(|n| n.compaction_provider = Some(p.clone()));
             }
-            // Kept as the host's objects; the turn reads them through the
-            // crate's types once they land.
-            TURN_POLICIES | CONFIG | RUN_STATE => {}
+            CONFIG => self.engine.set_config(config_to_native(obj)?),
+            // Kept as the host's objects: the crate's engine state has no
+            // run-scoped state yet, and the turn's policy registry does not
+            // take a Python registry yet.
+            RUN_STATE | TURN_POLICIES => {}
             other => return Err(PyValueError::new_err(format!("no engine slot {other}"))),
         }
         self.objects.bind(py).set_item(slot, obj)
@@ -314,17 +317,16 @@ impl QueryEngineCore {
             detect::skill_store(&skill_store),
             detect::blob_store(&blob_store),
         );
-        let flag = Arc::new(StopFlag::default());
+        let native = QueryEngine::new(config_to_native(&config)?, ports)
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
         let engine = Self {
+            stop_event: Py::new(py, StopEvent::new(py, native.clone()))?,
+            engine: native,
             cell: Arc::new(EngineCell {
-                ports: ArcSwap::from_pointee(ports),
                 host_mask: AtomicU64::new(0),
-                stop: flag.clone(),
-                driving: AtomicBool::new(false),
                 current_task: LevelLock::new(Level::Cell, None),
             }),
             objects: PyDict::new(py).unbind(),
-            stop_event: Py::new(py, StopEvent::new(py, flag))?,
         };
         let objects = engine.objects.bind(py);
         for (slot, obj) in [
@@ -408,7 +410,36 @@ impl QueryEngineCore {
 
     #[getter]
     fn stop_requested(&self) -> bool {
-        self.cell.stop.is_set()
+        self.engine.stop_requested()
+    }
+
+    /// `engine.state`.
+    #[getter]
+    fn state(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        self.engine.state().to_host(py)
+    }
+
+    /// `engine.turn_count`.
+    #[getter]
+    fn turn_count(&self) -> i64 {
+        self.engine.turn_count()
+    }
+
+    #[setter]
+    fn set_turn_count(&self, value: i64) {
+        self.engine.with_state_host(|s| s.turn_count = value);
+    }
+
+    fn is_terminal(&self) -> bool {
+        self.engine.is_terminal()
+    }
+
+    fn has_final_answer(&self) -> bool {
+        self.engine.has_final_answer()
+    }
+
+    fn turn_id(&self) -> String {
+        self.engine.turn_id()
     }
 
     #[getter]
@@ -455,13 +486,24 @@ impl QueryEngineCore {
     }
 
     /// The native turn of `run(initial_message)`, as the bridge's stream.
+    /// The host seam is (re)bound to this object first: the crate asks it
+    /// for host attributes and tells it when the drive enters and leaves.
     #[pyo3(signature = (initial_message = None))]
     fn _open_turn(
-        &self,
-        py: Python<'_>,
+        slf: &Bound<'_, Self>,
         initial_message: Option<Py<PyAny>>,
     ) -> PyResult<Py<TurnStream>> {
-        let body = EngineTurn::new(self.cell.clone(), initial_message);
+        let py = slf.py();
+        let this = slf.get();
+        let weak = py
+            .import("weakref")?
+            .getattr("ref")?
+            .call1((slf,))?
+            .unbind();
+        this.engine
+            .set_host(Box::new(BindingHost::new(this.cell.clone(), weak)));
+        let config = this.object(py, CONFIG)?;
+        let body = EngineTurn::new(this.engine.clone(), config, initial_message);
         Py::new(py, TurnStream::new(Box::new(body)))
     }
 
