@@ -13,7 +13,6 @@ This module keeps a monotonic-independent consumed duration next to the epoch
 and re-anchors from the larger of that duration and observed wall elapsed.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import math
 from dataclasses import dataclass
 
@@ -22,7 +21,15 @@ class InvalidDeadlineSnapshot(ValueError):
     """Persisted deadline clock is not a finite nonnegative number."""
 
 
-DeadlineClockRestore = _Unbuilt("protocore.runtime.deadline_clock.DeadlineClockRestore")
-parse_deadline_seconds = _Unbuilt("protocore.runtime.deadline_clock.parse_deadline_seconds")
-consumed_deadline_seconds = _Unbuilt("protocore.runtime.deadline_clock.consumed_deadline_seconds")
-restore_deadline_clock = _Unbuilt("protocore.runtime.deadline_clock.restore_deadline_clock")
+@dataclass(frozen=True, slots=True)
+class DeadlineClockRestore:
+    """Validated epoch and the monotonic anchor that preserves consumed time."""
+
+    epoch: float
+    monotonic_anchor: float
+    elapsed_seconds: float
+
+
+from protocore._rs.runtime.deadline_clock import parse_deadline_seconds as parse_deadline_seconds
+from protocore._rs.runtime.deadline_clock import consumed_deadline_seconds as consumed_deadline_seconds
+from protocore._rs.runtime.deadline_clock import restore_deadline_clock as restore_deadline_clock
