@@ -14,3 +14,10 @@ run = ["python3", "export/scripts/gen_shell_patterns.py", "--check"]
 [[check]]
 name = "golden_shell_safety"
 run = ["python3", "export/gate/golden_cases/shell_safety.py", "--check"]
+
+# The lifecycle registry's scenarios (order, failure policy, timeouts,
+# cancellation, the around chain with `next` awaited twice) as the pin
+# played them.
+[[check]]
+name = "golden_hooks"
+run = ["python3", "export/gate/golden_cases/hooks.py", "--check"]
