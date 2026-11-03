@@ -13,9 +13,9 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value};
 
 use super::contract::{
-    BlobMetadata, Hit, IndexDoc, LoopConstants, MemoryHit, MemoryProvenance, MemoryRecord,
-    MemoryScope, MemoryWriteRequest, MemoryWriteResult, MemoryWriteVerdict, Message, Run,
-    RunStatus, Session, SkillBundle, SkillFileRef, SkillIndexEntry, SkillManifest,
+    BlobMetadata, Hit, IndexDoc, MemoryHit, MemoryProvenance, MemoryRecord, MemoryScope,
+    MemoryWriteRequest, MemoryWriteResult, MemoryWriteVerdict, Message, Run, RunStatus, Session,
+    SharedLoopConstants, SkillBundle, SkillFileRef, SkillIndexEntry, SkillManifest,
     SkillUpsertInput, SubagentDef, SubagentHandle, SubagentTask, Todo, WorkspaceHit,
     WorkspaceLifecycle, WorkspaceScope, WorkspaceUnit, WorkspaceWriteOutcome,
 };
@@ -561,5 +561,5 @@ pub trait AgentDispatch: Send + Sync {
 pub trait ConstantsProvider: Send + Sync {
     /// `async def get(tenant_id) -> LoopConstants` (`runtime_constants.py:3786`,
     /// `config.py:453`).
-    fn get<'a>(&'a self, cx: &CallCx, tenant_id: &str) -> PortFuture<'a, LoopConstants>;
+    fn get<'a>(&'a self, cx: &CallCx, tenant_id: &str) -> PortFuture<'a, SharedLoopConstants>;
 }

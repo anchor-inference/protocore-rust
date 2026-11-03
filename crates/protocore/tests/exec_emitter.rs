@@ -14,6 +14,7 @@ use fake::poll_once;
 use protocore::exec::emitter::{Closed, channel};
 use protocore::ports::contract::TurnEvent;
 use protocore::ports::{DriveScope, NativeDrive};
+use protocore::runtime::events::types::EventType;
 
 #[test]
 fn emit_resumes_only_on_the_next_request() {
@@ -113,7 +114,11 @@ fn a_native_drive_emits_to_its_pull_and_starts_uncancelled() {
     let (drive, mut pull) = NativeDrive::open();
     assert_eq!(drive.cancel().pending(), 0);
     assert!(drive.host().is_none());
-    let ev = TurnEvent(serde_json::json!({"type": "text_delta"}));
+    let ev = TurnEvent::new(
+        EventType::ContentBlockDelta,
+        "run-1",
+        serde_json::Map::new(),
+    );
     let mut emitting = drive.emit(ev.clone());
     assert!(poll_once(&mut emitting).is_pending());
     assert_eq!(poll_once(&mut Box::pin(pull.next())), Poll::Ready(Some(ev)));

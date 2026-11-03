@@ -10,9 +10,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use arc_swap::ArcSwap;
+use protocore::contracts::types::{MessageRole, StopReason};
 use protocore::ports::background::{BackgroundTaskPool, WorkHandle, WorkPool};
 use protocore::ports::contract::{
-    self, LLMRequest, LLMResponse, LLMStreamEvent, ProviderDelta, TurnEvent,
+    self, LLMRequest, LLMResponse, LLMStreamEvent, Message, ProviderDelta,
 };
 use protocore::ports::drive::{EventStream, PortStream};
 use protocore::ports::engine_view::{EngineSlots, EngineView};
@@ -133,7 +134,11 @@ impl LlmProvider for Scripted {
         _cx: &CallCx,
         _request: LLMRequest,
     ) -> PortFuture<'a, LLMResponse> {
-        ready(Ok(LLMResponse(serde_json::json!({"provider": self.name}))))
+        ready(Ok(LLMResponse {
+            message: Message::text_message(MessageRole::Assistant, self.name),
+            stop_reason: StopReason::EndTurn,
+            usage: Default::default(),
+        }))
     }
 
     fn count_tokens(
@@ -180,23 +185,13 @@ fn cx_for(ports: Ports) -> (CallCx, Arc<ArcSwap<Ports>>) {
 async fn the_witness_reads_the_port_at_the_point_of_the_call() {
     let first = scripted("first", vec![]);
     let (cx, cell) = cx_for(ports_with(first));
-    let answer = cx
-        .ports()
-        .llm
-        .complete_text(&cx, LLMRequest::default())
-        .await
-        .unwrap();
-    assert_eq!(answer.0["provider"], "first");
+    let answer = cx.ports().llm.complete_text(&cx, request()).await.unwrap();
+    assert_eq!(answer.message.text(), "first");
     // `engine.llm = …` in the middle of a turn: the next call sees it.
     let second = scripted("second", vec![]);
     cell.rcu(|p| p.with_llm(second.clone()));
-    let answer = cx
-        .ports()
-        .llm
-        .complete_text(&cx, LLMRequest::default())
-        .await
-        .unwrap();
-    assert_eq!(answer.0["provider"], "second");
+    let answer = cx.ports().llm.complete_text(&cx, request()).await.unwrap();
+    assert_eq!(answer.message.text(), "second");
     assert_eq!(cx.ports().llm.count_tokens(&cx, "four", None).unwrap(), 4);
     assert_eq!(second.counted.load(Ordering::SeqCst), 1);
 }
@@ -226,22 +221,26 @@ async fn the_turn_scope_tells_code_of_the_drive_from_other_code() {
     assert_ne!(DriveId::next(), id);
 }
 
+fn request() -> LLMRequest {
+    LLMRequest::new("model", Vec::new())
+}
+
 fn delta(n: i64) -> StreamItem {
-    StreamItem::Delta(ProviderDelta(serde_json::json!({ "n": n })))
+    StreamItem::Delta(ProviderDelta::text(n.to_string()))
 }
 
 fn event(n: i64) -> StreamItem {
-    StreamItem::Event(LLMStreamEvent(serde_json::json!({ "n": n })))
+    StreamItem::Event(LLMStreamEvent {
+        name: n.to_string(),
+        payload: serde_json::Map::new(),
+    })
 }
 
 #[tokio::test]
 async fn the_first_item_decides_the_kind_of_a_provider_stream() {
     let provider = scripted("p", vec![event(1), delta(2), event(3), delta(4)]);
     let (cx, _) = cx_for(ports_with(provider.clone()));
-    let stream = provider
-        .stream_with_tools(&cx, LLMRequest::default())
-        .await
-        .unwrap();
+    let stream = provider.stream_with_tools(&cx, request()).await.unwrap();
     let mut uniform = UniformStream::new(stream);
     let mut seen = Vec::new();
     while let Some(item) = uniform.next(&cx).await.unwrap() {
@@ -256,12 +255,7 @@ async fn the_first_item_decides_the_kind_of_a_provider_stream() {
 async fn an_empty_provider_stream_has_no_kind() {
     let provider = scripted("p", vec![]);
     let (cx, _) = cx_for(ports_with(provider.clone()));
-    let mut uniform = UniformStream::new(
-        provider
-            .stream_with_tools(&cx, LLMRequest::default())
-            .await
-            .unwrap(),
-    );
+    let mut uniform = UniformStream::new(provider.stream_with_tools(&cx, request()).await.unwrap());
     assert!(uniform.next(&cx).await.unwrap().is_none());
     assert_eq!(uniform.kind(), None);
 }
@@ -324,7 +318,7 @@ fn every_stand_in_names_the_type_it_stands_for() {
         assert!(from.starts_with("protocore."), "{name} -> {from}");
         assert!(from.ends_with(&format!(".{name}")), "{name} -> {from}");
     }
-    let _ = TurnEvent::default();
+    let _ = contract::TokenUsage::default();
 }
 
 mod stubs {

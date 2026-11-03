@@ -12,8 +12,8 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value};
 
 use super::contract::{
-    ContextBundle, EffortRequest, LoopConstants, LoopState, Message, PendingInterrupt,
-    RequestManifest, ResilienceErrorClass, TokenUsage, TurnContext, TurnContextRequest,
+    ContextBundle, EffortRequest, LoopState, Message, PendingInterrupt, RequestManifest,
+    ResilienceErrorClass, SharedLoopConstants, TokenUsage, TurnContext, TurnContextRequest,
     TurnCoordinate, TurnEvent,
 };
 use super::drive::{CallCx, PortStream};
@@ -60,7 +60,7 @@ pub trait TurnState: Send + Sync {
         value: i64,
     ) -> Result<(), PortError>;
     /// `rc` (`:131`).
-    fn rc(&self, cx: &CallCx) -> Result<LoopConstants, PortError>;
+    fn rc(&self, cx: &CallCx) -> Result<SharedLoopConstants, PortError>;
     /// `stop_requested` (`:135`).
     fn stop_requested(&self, cx: &CallCx) -> Result<bool, PortError>;
     /// `is_terminal` (`:139`).

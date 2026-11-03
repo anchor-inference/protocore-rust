@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use futures::future::BoxFuture;
 
-use super::contract::{BackgroundTaskView, TaskRecord, WorkSpec};
+use super::contract::{TaskRecord, TaskView, WorkSpec};
 use super::drive::CallCx;
 use super::{HostValue, PortError, PortFuture};
 
@@ -22,9 +22,9 @@ pub trait BackgroundTaskPool: Send + Sync {
     fn ensure_session_attached<'a>(&'a self, cx: &CallCx, session_id: &str)
     -> PortFuture<'a, bool>;
     /// `list(session_id) -> Sequence[BackgroundTaskView]` (`:300`) — sync.
-    fn list(&self, cx: &CallCx, session_id: &str) -> Result<Vec<BackgroundTaskView>, PortError>;
+    fn list(&self, cx: &CallCx, session_id: &str) -> Result<Vec<TaskView>, PortError>;
     /// `get(task_id) -> BackgroundTaskView | None` (`:303`) — sync.
-    fn get(&self, cx: &CallCx, task_id: &str) -> Result<Option<BackgroundTaskView>, PortError>;
+    fn get(&self, cx: &CallCx, task_id: &str) -> Result<Option<TaskView>, PortError>;
     /// `async def refresh(task_id) -> object` (`:306`).
     fn refresh<'a>(&'a self, cx: &CallCx, task_id: &str) -> PortFuture<'a, HostValue>;
     /// `drain_wakes(session_id) -> Sequence[str]` (`:309`) — sync.

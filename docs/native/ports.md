@@ -54,7 +54,7 @@ a `finally` in Python. `shield` is `asyncio.shield(ensure_future(...))`.
 | `prompts.rs` | `IPromptTemplateProvider` |
 | `mcp.rs` | `McpTransport` |
 | `engine_view.rs` | `EngineView` (public members of `QueryEngine` read by `soft_stop`, `tool_deferral`, `session_compaction`, `run_tool_preconditions`, `forced_terminal`, `loop_strategies`) and `EngineSlots` (each module's private attributes on the engine as the module's own state type) |
-| `contract.rs` | stand-ins for the data types the signatures name (below) |
+| `contract.rs` | the data types the signatures name, re-exported from their modules (below) |
 
 Each method's doc names the pinned `file:line` it mirrors. Not ported as
 ports, on purpose: `IConstantsRegistry` (a registry of the constants area,
@@ -95,15 +95,24 @@ contracts-stores' area).
    `stream_with_tools` covers a host returning a coroutine; `UniformStream`
    fixes the kind by the first item and drops items of the other kind.
 
-### Stand-in data types
+### Data types of the signatures
 
-`ports/contract.rs` holds one named stand-in (a JSON value under the type's
-own name) for every contract type a signature names — `Message`, `TurnEvent`,
-`LLMRequest`, `ToolResult`, … (`STAND_INS` lists them with their pinned
-module). They exist because the contracts areas are built at the same time;
-bringing a real type in is replacing its `stand_in!` line with `pub use`, and
-no trait changes. The swap is this area's to make as each type lands in
-`main` (or the integrator's, on a merge).
+`ports/contract.rs` re-exports every contract type a signature names from
+the module that ports it: `contracts::{types, llm, hooks, middleware, tools,
+tool_registry, tool_retrieval, evidence, tool_outcome, turn_policy,
+resilience, observability, reasoning_effort, turn_context, run_state,
+interrupt, memory, workspace, background, search, skills, runtime_constants}`
+and `runtime::{events::envelope::TurnEvent, loop_state::LoopState}`. Two are
+aliases, as in the pin: `SubagentHandle = Arc<dyn WorkHandle>` and
+`TaskView = Arc<dyn BackgroundTaskView + Send + Sync>` (what the task pool's
+`list` / `get` hand out). Constants travel as `SharedLoopConstants`
+(`Arc<LoopConstants>`; the snapshot is not `Clone`).
+
+Four types whose modules are not ported yet are still named stand-ins (a
+JSON value under the type's own name; `STAND_INS` lists them with their
+pinned module): `ToolPermissionDecision`, `QueryEngineConfig`, `TokenUsage`,
+`ContextBundle`. Bringing one in is replacing its `stand_in!` line with
+`pub use`; no trait changes.
 
 ## Lock discipline
 
@@ -125,8 +134,9 @@ cancellation through, swallows it or fails in its teardown; manual polling).
 
 ## Where it stops
 
-* The stand-ins of `contract.rs` are waiting for contracts-core,
-  contracts-stores, leaves and rc to land their types.
+* Four stand-ins of `contract.rs` wait for their modules:
+  `runtime::tool_permission`, `runtime::query_engine` (`QueryEngineConfig`),
+  `runtime::usage`, `runtime::context::manager`.
 * `EngineView` has no `context_manager` yet: it joins the view with the
   context manager's native type.
 * The binding's side of every contract — the trampoline behind
