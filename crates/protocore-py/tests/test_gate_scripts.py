@@ -105,3 +105,23 @@ def test_both_gates_clean_stale_extensions_before_anything_reads_python(script):
     step = "\nrun stale_ext python3 export/scripts/clean_stale_extensions.py\n"
     assert step in text
     assert text.index(step) < text.index("\nrun fmt cargo fmt --all --check\n")
+
+
+def test_the_unit_gate_block_names_the_failing_binding_tests(tmp_path, monkeypatch, capsys):
+    sys.path.insert(0, str(ROOT / "export" / "scripts"))
+    runner = _load("export/scripts/run_upstream_tests.py")
+    monkeypatch.setattr(runner, "GATE_DIR", tmp_path / "target" / "upstream-gate")
+    monkeypatch.setattr(runner, "REPO_ROOT", tmp_path)
+    runner.GATE_DIR.mkdir(parents=True)
+    wheel = ["FAILED test_rt_gil.py::test_a - AssertionError: assert 3 <= 2"]
+    release = ["ERROR test_types_models.py::test_b - ImportError"]
+    code = runner._unit_verdict(
+        "gate", result={}, extra=[], reference={"outcomes": {}}, wheel={}, facts={},
+        honest_problems=["the binding tests fail"], must_run=[], touched=set(), exceptions={},
+        areas_of_module={}, tests=[], binding_failing=(wheel, release))
+    out = capsys.readouterr().out
+    block = out[out.index("== unit gate gate =="):]
+    assert code == 1
+    assert f"binding     wheel: {wheel[0]}" in block
+    assert f"binding     release: {release[0]}" in block
+    assert "binding     wheel: output in target/upstream-gate/binding-wheel.log" in block
