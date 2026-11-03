@@ -15,7 +15,6 @@ Every loop test starts with::
 Zero host dependencies in core tests.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from dataclasses import dataclass
 from typing import Any
 from protocore.contracts.runtime_constants import LoopConstants
@@ -37,6 +36,32 @@ from protocore.tests_support.adapters import (
     InMemoryTodoStorage,
     InMemoryToolRegistry,
 )
-InMemoryRuntime = _Unbuilt("protocore.tests_support.runtime.InMemoryRuntime")
-build_in_memory_runtime = _Unbuilt("protocore.tests_support.runtime.build_in_memory_runtime")
+
+
+@dataclass(slots=True)
+class InMemoryRuntime:
+    """Fully-wired in-memory runtime bundle for tests.
+
+ All adapters are programmable mocks; the RC snapshot is fixed at
+ construction time. 's QueryEngine will consume this same bundle.
+ """
+
+    tenant_id: str
+    rc: LoopConstants
+    rc_provider: StaticRuntimeConstantsProvider
+    event_bus: EventBus
+    llm: InMemoryLLMProvider
+    blob: InMemoryBlobStore
+    search: InMemorySearchIndex
+    skills: InMemorySkillStore
+    agents: InMemoryAgentDispatch
+    sessions: InMemorySessionStore
+    runs: InMemoryRunStore
+    events: InMemoryEventStream
+    hooks: InMemoryHookManager
+    todos: InMemoryTodoStorage
+    tools: InMemoryToolRegistry
+
+
+from protocore._rs.tests_support.runtime import build_in_memory_runtime as build_in_memory_runtime
 __all__ = ["InMemoryRuntime", "build_in_memory_runtime"]

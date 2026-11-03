@@ -16,11 +16,10 @@ use std::collections::HashMap;
 
 use indexmap::IndexMap;
 use protocore::exec::lock::{Level, LevelLock};
-use protocore::tests_support::adapters::stores::py_head;
+use protocore::tests_support::adapters::stores::{py_head, sha256_hex};
 use pyo3::exceptions::{PyKeyError, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyList, PyTuple};
-use sha2::{Digest, Sha256};
 
 use super::asyncdef::{AsyncMethod, Kind};
 use super::llm::{MODULE, ready};
@@ -66,7 +65,10 @@ fn boolean(py: Python<'_>, value: bool) -> Py<PyAny> {
 /// `items[:limit]`.
 fn head(py: Python<'_>, items: &[Py<PyAny>], limit: i64) -> Vec<Py<PyAny>> {
     let indices: Vec<usize> = (0..items.len()).collect();
-    py_head(&indices, limit).into_iter().map(|i| items[i].clone_ref(py)).collect()
+    py_head(&indices, limit)
+        .into_iter()
+        .map(|i| items[i].clone_ref(py))
+        .collect()
 }
 
 fn clone_all(py: Python<'_>, items: &[Py<PyAny>]) -> Vec<Py<PyAny>> {
@@ -126,7 +128,11 @@ fn session_get(i: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>) -> PyResult<Py<PyAny
     let me = PyInMemorySessionStore::of(i)?;
     let (id, tenant) = (text(a, "session_id")?, text(a, "tenant_id")?);
     ready(i.py(), "InMemorySessionStore.get", move |py| {
-        let found = me.get().state.with(|s| s.sessions.get(&(tenant, id.clone())).map(|v| v.clone_ref(py)));
+        let found = me.get().state.with(|s| {
+            s.sessions
+                .get(&(tenant, id.clone()))
+                .map(|v| v.clone_ref(py))
+        });
         found.ok_or_else(|| error(py, SESSION, "SessionNotFoundError", &id))
     })
 }
@@ -144,7 +150,11 @@ fn session_append(i: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>) -> PyResult<Py<Py
             s.messages.entry(key).or_default().push(message);
             true
         });
-        if known { none(py) } else { Err(error(py, SESSION, "SessionNotFoundError", &id)) }
+        if known {
+            none(py)
+        } else {
+            Err(error(py, SESSION, "SessionNotFoundError", &id))
+        }
     })
 }
 
@@ -209,11 +219,18 @@ fn run_create(i: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>) -> PyResult<Py<PyAny>
 fn run_get(i: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>) -> PyResult<Py<PyAny>> {
     let me = PyInMemoryRunStore::of(i)?;
     let key = (text(a, "tenant_id")?, text(a, "run_id")?);
-    ready(i.py(), "InMemoryRunStore.get", move |py| run_lookup(py, &me, &key))
+    ready(i.py(), "InMemoryRunStore.get", move |py| {
+        run_lookup(py, &me, &key)
+    })
 }
 
 /// `run.model_copy(update={field: value})` stored back.
-fn run_update(i: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>, field: &'static str, given: &str) -> PyResult<Py<PyAny>> {
+fn run_update(
+    i: &Bound<'_, PyAny>,
+    a: &Bound<'_, PyDict>,
+    field: &'static str,
+    given: &str,
+) -> PyResult<Py<PyAny>> {
     let me = PyInMemoryRunStore::of(i)?;
     let key = (text(a, "tenant_id")?, text(a, "run_id")?);
     let value = arg(a, given)?.unbind();
@@ -223,7 +240,10 @@ fn run_update(i: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>, field: &'static str, 
         update.set_item(field, value)?;
         let kwargs = PyDict::new(py);
         kwargs.set_item("update", update)?;
-        let copied = run.bind(py).call_method("model_copy", (), Some(&kwargs))?.unbind();
+        let copied = run
+            .bind(py)
+            .call_method("model_copy", (), Some(&kwargs))?
+            .unbind();
         me.get().state.with(|s| s.runs.insert(key, copied));
         none(py)
     })
@@ -282,7 +302,10 @@ fn todo_read(i: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>) -> PyResult<Py<PyAny>>
     let me = PyInMemoryTodoStorage::of(i)?;
     let key = (text(a, "tenant_id")?, text(a, "session_id")?);
     ready(i.py(), "InMemoryTodoStorage.read", move |py| {
-        let items = me.get().state.with(|s| clone_all(py, s.store.get(&key).map_or(&[][..], Vec::as_slice)));
+        let items = me
+            .get()
+            .state
+            .with(|s| clone_all(py, s.store.get(&key).map_or(&[][..], Vec::as_slice)));
         list_of(py, items)
     })
 }
@@ -290,7 +313,10 @@ fn todo_read(i: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>) -> PyResult<Py<PyAny>>
 fn todo_write(i: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>) -> PyResult<Py<PyAny>> {
     let me = PyInMemoryTodoStorage::of(i)?;
     let key = (text(a, "tenant_id")?, text(a, "session_id")?);
-    let todos = arg(a, "todos")?.try_iter()?.map(|t| t.map(Bound::unbind)).collect::<PyResult<Vec<_>>>()?;
+    let todos = arg(a, "todos")?
+        .try_iter()?
+        .map(|t| t.map(Bound::unbind))
+        .collect::<PyResult<Vec<_>>>()?;
     ready(i.py(), "InMemoryTodoStorage.write", move |py| {
         me.get().state.with(|s| s.store.insert(key, todos));
         none(py)
@@ -321,7 +347,10 @@ fn search_delete(i: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>) -> PyResult<Py<PyA
     let me = PyInMemorySearchIndex::of(i)?;
     let key = (text(a, "tenant_id")?, text(a, "doc_id")?);
     ready(i.py(), "InMemorySearchIndex.delete", move |py| {
-        Ok(boolean(py, me.get().state.with(|s| s.docs.shift_remove(&key).is_some())))
+        Ok(boolean(
+            py,
+            me.get().state.with(|s| s.docs.shift_remove(&key).is_some()),
+        ))
     })
 }
 
@@ -386,7 +415,12 @@ store_class!(PyInMemorySkillStore, "InMemorySkillStore", Skills);
 const SKILLS: &str = "protocore.contracts.skills";
 const TYPES: &str = "protocore.contracts.types";
 
-fn build<'py>(py: Python<'py>, module: &str, class: &str, fields: &[(&str, Bound<'py, PyAny>)]) -> PyResult<Bound<'py, PyAny>> {
+fn build<'py>(
+    py: Python<'py>,
+    module: &str,
+    class: &str,
+    fields: &[(&str, Bound<'py, PyAny>)],
+) -> PyResult<Bound<'py, PyAny>> {
     let kwargs = PyDict::new(py);
     for (k, v) in fields {
         kwargs.set_item(*k, v)?;
@@ -394,22 +428,44 @@ fn build<'py>(py: Python<'py>, module: &str, class: &str, fields: &[(&str, Bound
     py.import(module)?.getattr(class)?.call((), Some(&kwargs))
 }
 
-fn index_entry<'py>(py: Python<'py>, id: Bound<'py, PyAny>, name: Bound<'py, PyAny>, description: Bound<'py, PyAny>, enabled: bool) -> PyResult<Bound<'py, PyAny>> {
-    build(py, SKILLS, "SkillIndexEntry", &[
-        ("id", id),
-        ("name", name),
-        ("description", description),
-        ("enabled", PyBool::new(py, enabled).to_owned().into_any()),
-    ])
+fn index_entry<'py>(
+    py: Python<'py>,
+    id: Bound<'py, PyAny>,
+    name: Bound<'py, PyAny>,
+    description: Bound<'py, PyAny>,
+    enabled: bool,
+) -> PyResult<Bound<'py, PyAny>> {
+    build(
+        py,
+        SKILLS,
+        "SkillIndexEntry",
+        &[
+            ("id", id),
+            ("name", name),
+            ("description", description),
+            ("enabled", PyBool::new(py, enabled).to_owned().into_any()),
+        ],
+    )
 }
 
 impl PyInMemorySkillStore {
-    fn entries(&self, py: Python<'_>, account: &str, names: Option<&[String]>, enabled_only: bool) -> PyResult<Py<PyAny>> {
+    fn entries(
+        &self,
+        py: Python<'_>,
+        account: &str,
+        names: Option<&[String]>,
+        enabled_only: bool,
+    ) -> PyResult<Py<PyAny>> {
         let rows: Vec<(Py<PyAny>, bool)> = self.state.with(|s| {
             s.store
                 .iter()
                 .filter(|((t, _), _)| t == account)
-                .map(|(key, (manifest, _))| (manifest.clone_ref(py), s.enabled.get(key).copied().unwrap_or(true)))
+                .map(|(key, (manifest, _))| {
+                    (
+                        manifest.clone_ref(py),
+                        s.enabled.get(key).copied().unwrap_or(true),
+                    )
+                })
                 .collect()
         });
         let mut out = Vec::new();
@@ -425,8 +481,14 @@ impl PyInMemorySkillStore {
                 continue;
             }
             out.push(
-                index_entry(py, manifest.getattr("id")?, manifest.getattr("name")?, manifest.getattr("description")?, enabled)?
-                    .unbind(),
+                index_entry(
+                    py,
+                    manifest.getattr("id")?,
+                    manifest.getattr("name")?,
+                    manifest.getattr("description")?,
+                    enabled,
+                )?
+                .unbind(),
             );
         }
         list_of(py, out)
@@ -438,7 +500,10 @@ impl PyInMemorySkillStore {
     /// Test helper: add a file to the bundle overlay.
     fn put_file(&self, account_id: String, skill_id: String, path: String, body: Vec<u8>) {
         self.state.with(|s| {
-            s.files.entry((account_id, skill_id)).or_default().insert(path, body);
+            s.files
+                .entry((account_id, skill_id))
+                .or_default()
+                .insert(path, body);
         });
     }
 }
@@ -446,14 +511,25 @@ impl PyInMemorySkillStore {
 fn skill_list(i: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>) -> PyResult<Py<PyAny>> {
     let me = PyInMemorySkillStore::of(i)?;
     let account = text(a, "account_id")?;
-    ready(i.py(), "InMemorySkillStore.list", move |py| me.get().entries(py, &account, None, true))
+    ready(i.py(), "InMemorySkillStore.list", move |py| {
+        me.get().entries(py, &account, None, true)
+    })
 }
 
-fn skill_subset(i: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>, enabled_only: bool) -> PyResult<Py<PyAny>> {
+fn skill_subset(
+    i: &Bound<'_, PyAny>,
+    a: &Bound<'_, PyDict>,
+    enabled_only: bool,
+) -> PyResult<Py<PyAny>> {
     let me = PyInMemorySkillStore::of(i)?;
     let account = text(a, "account_id")?;
-    let names = arg(a, "names")?.try_iter()?.map(|n| n?.extract::<String>()).collect::<PyResult<Vec<_>>>()?;
-    ready(i.py(), "InMemorySkillStore.list_subset", move |py| me.get().entries(py, &account, Some(&names), enabled_only))
+    let names = arg(a, "names")?
+        .try_iter()?
+        .map(|n| n?.extract::<String>())
+        .collect::<PyResult<Vec<_>>>()?;
+    ready(i.py(), "InMemorySkillStore.list_subset", move |py| {
+        me.get().entries(py, &account, Some(&names), enabled_only)
+    })
 }
 
 fn skill_list_subset(i: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>) -> PyResult<Py<PyAny>> {
@@ -468,12 +544,26 @@ fn skill_load(i: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>) -> PyResult<Py<PyAny>
     let me = PyInMemorySkillStore::of(i)?;
     let key = (text(a, "account_id")?, text(a, "skill_id")?);
     ready(i.py(), "InMemorySkillStore.load", move |py| {
-        let found = me.get().state.with(|s| s.store.get(&key).map(|(m, b)| (m.clone_ref(py), b.clone())));
+        let found = me
+            .get()
+            .state
+            .with(|s| s.store.get(&key).map(|(m, b)| (m.clone_ref(py), b.clone())));
         let Some((manifest, body)) = found else {
             // `self._store[key]`: the KeyError of the tuple.
-            return Err(PyKeyError::new_err((PyTuple::new(py, [&key.0, &key.1])?,)));
+            return Err(PyKeyError::new_err((
+                PyTuple::new(py, [&key.0, &key.1])?.unbind(),
+            )));
         };
-        Ok(build(py, SKILLS, "SkillBundle", &[("manifest", manifest.into_bound(py)), ("body", body.into_pyobject(py)?.into_any())])?.unbind())
+        Ok(build(
+            py,
+            SKILLS,
+            "SkillBundle",
+            &[
+                ("manifest", manifest.into_bound(py)),
+                ("body", body.into_pyobject(py)?.into_any()),
+            ],
+        )?
+        .unbind())
     })
 }
 
@@ -485,19 +575,32 @@ fn skill_upsert(i: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>) -> PyResult<Py<PyAn
     let manifest = manifest.unbind();
     let body = text(a, "body")?;
     ready(i.py(), "InMemorySkillStore.upsert", move |py| {
-        me.get().state.with(|s| s.store.insert((account, id), (manifest, body)));
+        me.get()
+            .state
+            .with(|s| s.store.insert((account, id), (manifest, body)));
         none(py)
     })
 }
 
 /// `create` and `update`: a manifest of the payload under `skill_id`.
-fn skill_write(py: Python<'_>, me: &Py<PyInMemorySkillStore>, account: String, skill_id: String, payload: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
-    let manifest = build(py, TYPES, "SkillManifest", &[
-        ("id", skill_id.clone().into_pyobject(py)?.into_any()),
-        ("name", payload.getattr("name")?),
-        ("description", payload.getattr("description")?),
-        ("tenant_id", account.clone().into_pyobject(py)?.into_any()),
-    ])?;
+fn skill_write(
+    py: Python<'_>,
+    me: &Py<PyInMemorySkillStore>,
+    account: String,
+    skill_id: String,
+    payload: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let manifest = build(
+        py,
+        TYPES,
+        "SkillManifest",
+        &[
+            ("id", skill_id.clone().into_pyobject(py)?.into_any()),
+            ("name", payload.getattr("name")?),
+            ("description", payload.getattr("description")?),
+            ("tenant_id", account.clone().into_pyobject(py)?.into_any()),
+        ],
+    )?;
     let body: String = attr(payload, "body_md")?;
     let enabled: bool = payload.getattr("enabled")?.extract()?;
     let key = (account, skill_id.clone());
@@ -505,7 +608,14 @@ fn skill_write(py: Python<'_>, me: &Py<PyInMemorySkillStore>, account: String, s
         s.store.insert(key.clone(), (manifest.unbind(), body));
         s.enabled.insert(key, enabled);
     });
-    Ok(index_entry(py, skill_id.into_pyobject(py)?.into_any(), payload.getattr("name")?, payload.getattr("description")?, enabled)?.unbind())
+    Ok(index_entry(
+        py,
+        skill_id.into_pyobject(py)?.into_any(),
+        payload.getattr("name")?,
+        payload.getattr("description")?,
+        enabled,
+    )?
+    .unbind())
 }
 
 fn skill_create(i: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>) -> PyResult<Py<PyAny>> {
@@ -524,9 +634,17 @@ fn skill_update(i: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>) -> PyResult<Py<PyAn
     let skill_id = text(a, "skill_id")?;
     let payload = arg(a, "payload")?.unbind();
     ready(i.py(), "InMemorySkillStore.update", move |py| {
-        let known = me.get().state.with(|s| s.store.contains_key(&(account.clone(), skill_id.clone())));
+        let known = me
+            .get()
+            .state
+            .with(|s| s.store.contains_key(&(account.clone(), skill_id.clone())));
         if !known {
-            return Err(error(py, SKILLS, "SkillNotFoundError", &format!("skill {skill_id} not found")));
+            return Err(error(
+                py,
+                SKILLS,
+                "SkillNotFoundError",
+                &format!("skill {skill_id} not found"),
+            ));
         }
         skill_write(py, &me, account, skill_id, payload.bind(py))
     })
@@ -554,14 +672,24 @@ fn skill_set_enabled(i: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>) -> PyResult<Py
     })
 }
 
-fn file_ref<'py>(py: Python<'py>, path: &str, body: &[u8], mime: Bound<'py, PyAny>) -> PyResult<Py<PyAny>> {
-    let hash: String = Sha256::digest(body).iter().map(|b| format!("{b:02x}")).collect();
-    Ok(build(py, SKILLS, "SkillFileRef", &[
-        ("path", path.into_pyobject(py)?.into_any()),
-        ("size_bytes", body.len().into_pyobject(py)?.into_any()),
-        ("mime_type", mime),
-        ("content_hash", hash.into_pyobject(py)?.into_any()),
-    ])?
+fn file_ref<'py>(
+    py: Python<'py>,
+    path: &str,
+    body: &[u8],
+    mime: Bound<'py, PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let hash = sha256_hex(body);
+    Ok(build(
+        py,
+        SKILLS,
+        "SkillFileRef",
+        &[
+            ("path", path.into_pyobject(py)?.into_any()),
+            ("size_bytes", body.len().into_pyobject(py)?.into_any()),
+            ("mime_type", mime),
+            ("content_hash", hash.into_pyobject(py)?.into_any()),
+        ],
+    )?
     .unbind())
 }
 
@@ -569,21 +697,26 @@ fn skill_list_files(i: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>) -> PyResult<Py<
     let me = PyInMemorySkillStore::of(i)?;
     let key = (text(a, "account_id")?, text(a, "skill_id")?);
     ready(i.py(), "InMemorySkillStore.list_files", move |py| {
-        let skills = py.import(SKILLS)?;
-        let entry_path: String = skills.getattr("SKILL_ENTRY_PATH")?.extract()?;
-        let entry_mime = skills.getattr("SKILL_ENTRY_MIME_TYPE")?;
         let (bundle, legacy) = me.get().state.with(|s| {
-            (s.files.get(&key).cloned(), s.store.get(&key).map(|(_, body)| body.clone()))
+            (
+                s.files.get(&key).cloned(),
+                s.store.get(&key).map(|(_, body)| body.clone()),
+            )
         });
+        if bundle.is_none() && legacy.is_none() {
+            return list_of(py, Vec::new());
+        }
+        let skills = py.import(SKILLS)?;
+        let entry_path = skills.getattr("SKILL_ENTRY_PATH")?;
+        let entry_mime = skills.getattr("SKILL_ENTRY_MIME_TYPE")?;
         let Some(bundle) = bundle else {
-            return match legacy {
-                None => list_of(py, Vec::new()),
-                Some(body) => list_of(py, vec![file_ref(py, &entry_path, body.as_bytes(), entry_mime)?]),
-            };
+            let body = legacy.unwrap_or_default();
+            let path: String = entry_path.extract()?;
+            return list_of(py, vec![file_ref(py, &path, body.as_bytes(), entry_mime)?]);
         };
         let mut out = Vec::new();
         for (path, body) in &bundle {
-            let mime = if *path == entry_path {
+            let mime = if entry_path.eq(path)? {
                 entry_mime.clone()
             } else {
                 "application/octet-stream".into_pyobject(py)?.into_any()
@@ -599,12 +732,23 @@ fn skill_load_file(i: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>) -> PyResult<Py<P
     let key = (text(a, "account_id")?, text(a, "skill_id")?);
     let path = text(a, "path")?;
     ready(i.py(), "InMemorySkillStore.load_file", move |py| {
-        let entry_path: String = py.import(SKILLS)?.getattr("SKILL_ENTRY_PATH")?.extract()?;
-        let found = me.get().state.with(|s| match s.files.get(&key) {
-            Some(bundle) => bundle.get(&path).cloned(),
-            None if path != entry_path => None,
-            None => s.store.get(&key).map(|(_, body)| body.as_bytes().to_vec()),
-        });
+        let bundle = me
+            .get()
+            .state
+            .with(|s| s.files.get(&key).map(|b| b.get(&path).cloned()));
+        let found = match bundle {
+            Some(found) => found,
+            None => {
+                let entry_path = py.import(SKILLS)?.getattr("SKILL_ENTRY_PATH")?;
+                if entry_path.ne(&path)? {
+                    None
+                } else {
+                    me.get()
+                        .state
+                        .with(|s| s.store.get(&key).map(|(_, body)| body.as_bytes().to_vec()))
+                }
+            }
+        };
         Ok(match found {
             Some(body) => PyBytes::new(py, &body).into_any().unbind(),
             None => py.None(),
@@ -617,35 +761,151 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let co = Kind::Coroutine;
     let sessions = py.get_type::<PyInMemorySessionStore>();
     AsyncMethod::install(&sessions, "create", "self, session", co, session_create)?;
-    AsyncMethod::install(&sessions, "get", "self, session_id, tenant_id", co, session_get)?;
-    AsyncMethod::install(&sessions, "append_message", "self, session_id, tenant_id, message", co, session_append)?;
-    AsyncMethod::install(&sessions, "list_messages", "self, session_id, tenant_id, *, since=None, limit=200", co, session_list_messages)?;
+    AsyncMethod::install(
+        &sessions,
+        "get",
+        "self, session_id, tenant_id",
+        co,
+        session_get,
+    )?;
+    AsyncMethod::install(
+        &sessions,
+        "append_message",
+        "self, session_id, tenant_id, message",
+        co,
+        session_append,
+    )?;
+    AsyncMethod::install(
+        &sessions,
+        "list_messages",
+        "self, session_id, tenant_id, *, since=None, limit=200",
+        co,
+        session_list_messages,
+    )?;
     let runs = py.get_type::<PyInMemoryRunStore>();
     AsyncMethod::install(&runs, "create", "self, run", co, run_create)?;
     AsyncMethod::install(&runs, "get", "self, run_id, tenant_id", co, run_get)?;
-    AsyncMethod::install(&runs, "update_status", "self, run_id, tenant_id, status", co, run_update_status)?;
-    AsyncMethod::install(&runs, "list", "self, tenant_id, *, filters=None, limit=100", co, run_list)?;
-    AsyncMethod::install(&runs, "flush_terminal", "self, run_id, tenant_id, detail_blob_ref", co, run_flush_terminal)?;
+    AsyncMethod::install(
+        &runs,
+        "update_status",
+        "self, run_id, tenant_id, status",
+        co,
+        run_update_status,
+    )?;
+    AsyncMethod::install(
+        &runs,
+        "list",
+        "self, tenant_id, *, filters=None, limit=100",
+        co,
+        run_list,
+    )?;
+    AsyncMethod::install(
+        &runs,
+        "flush_terminal",
+        "self, run_id, tenant_id, detail_blob_ref",
+        co,
+        run_flush_terminal,
+    )?;
     let todos = py.get_type::<PyInMemoryTodoStorage>();
     AsyncMethod::install(&todos, "read", "self, session_id, tenant_id", co, todo_read)?;
-    AsyncMethod::install(&todos, "write", "self, session_id, tenant_id, todos", co, todo_write)?;
+    AsyncMethod::install(
+        &todos,
+        "write",
+        "self, session_id, tenant_id, todos",
+        co,
+        todo_write,
+    )?;
     let search = py.get_type::<PyInMemorySearchIndex>();
     AsyncMethod::install(&search, "index", "self, doc", co, search_index)?;
-    AsyncMethod::install(&search, "search", "self, query, tenant_id, *, filters=None, limit=20", co, search_search)?;
-    AsyncMethod::install(&search, "delete", "self, doc_id, tenant_id", co, search_delete)?;
+    AsyncMethod::install(
+        &search,
+        "search",
+        "self, query, tenant_id, *, filters=None, limit=20",
+        co,
+        search_search,
+    )?;
+    AsyncMethod::install(
+        &search,
+        "delete",
+        "self, doc_id, tenant_id",
+        co,
+        search_delete,
+    )?;
     let skills = py.get_type::<PyInMemorySkillStore>();
     AsyncMethod::install(&skills, "list", "self, account_id", co, skill_list)?;
-    AsyncMethod::install(&skills, "load", "self, account_id, skill_id", co, skill_load)?;
-    AsyncMethod::install(&skills, "upsert", "self, account_id, manifest, body", co, skill_upsert)?;
-    AsyncMethod::install(&skills, "create", "self, account_id, payload", co, skill_create)?;
-    AsyncMethod::install(&skills, "update", "self, account_id, skill_id, payload", co, skill_update)?;
-    AsyncMethod::install(&skills, "delete", "self, account_id, skill_id", co, skill_delete)?;
-    AsyncMethod::install(&skills, "set_enabled", "self, account_id, skill_id, *, enabled", co, skill_set_enabled)?;
-    AsyncMethod::install(&skills, "list_subset", "self, account_id, names", co, skill_list_subset)?;
-    AsyncMethod::install(&skills, "list_enabled_subset", "self, account_id, names", co, skill_list_enabled_subset)?;
-    AsyncMethod::install(&skills, "list_files", "self, account_id, skill_id", co, skill_list_files)?;
-    AsyncMethod::install(&skills, "load_file", "self, account_id, skill_id, path", co, skill_load_file)?;
-    let publish = |name: &str, value: Bound<'_, PyAny>| crate::surface::namespace::publish(m, MODULE, name, value);
+    AsyncMethod::install(
+        &skills,
+        "load",
+        "self, account_id, skill_id",
+        co,
+        skill_load,
+    )?;
+    AsyncMethod::install(
+        &skills,
+        "upsert",
+        "self, account_id, manifest, body",
+        co,
+        skill_upsert,
+    )?;
+    AsyncMethod::install(
+        &skills,
+        "create",
+        "self, account_id, payload",
+        co,
+        skill_create,
+    )?;
+    AsyncMethod::install(
+        &skills,
+        "update",
+        "self, account_id, skill_id, payload",
+        co,
+        skill_update,
+    )?;
+    AsyncMethod::install(
+        &skills,
+        "delete",
+        "self, account_id, skill_id",
+        co,
+        skill_delete,
+    )?;
+    AsyncMethod::install(
+        &skills,
+        "set_enabled",
+        "self, account_id, skill_id, *, enabled",
+        co,
+        skill_set_enabled,
+    )?;
+    AsyncMethod::install(
+        &skills,
+        "list_subset",
+        "self, account_id, names",
+        co,
+        skill_list_subset,
+    )?;
+    AsyncMethod::install(
+        &skills,
+        "list_enabled_subset",
+        "self, account_id, names",
+        co,
+        skill_list_enabled_subset,
+    )?;
+    AsyncMethod::install(
+        &skills,
+        "list_files",
+        "self, account_id, skill_id",
+        co,
+        skill_list_files,
+    )?;
+    AsyncMethod::install(
+        &skills,
+        "load_file",
+        "self, account_id, skill_id, path",
+        co,
+        skill_load_file,
+    )?;
+    let publish = |name: &str, value: Bound<'_, PyAny>| {
+        crate::surface::namespace::publish(m, MODULE, name, value)
+    };
     publish("InMemorySessionStore", sessions.into_any())?;
     publish("InMemoryRunStore", runs.into_any())?;
     publish("InMemoryTodoStorage", todos.into_any())?;
