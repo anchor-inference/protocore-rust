@@ -24,17 +24,25 @@ sys.path.insert(0, str(SCRIPTS))
 import check_surface  # noqa: E402
 
 # Dataclasses of the pin an area binds natively without the dataclass
-# emulation yet, by name, with whose work closes the gap. A class here is
-# expected to fail the parity check; once it passes, the entry is stale and
-# shows as XPASS.
+# emulation yet, by name, with whose work closes the gap. Such a class is an
+# expected failure only while its one problem is that `dataclasses` does not
+# know it: any other difference from the pin fails the test, and a class that
+# has the pin's shape fails it too (the entry is stale), since the mark is
+# strict.
 KNOWN_DATACLASS_GAPS = {
     "protocore.contracts.tool_roles.ToolRoleMap": "the types area binds it natively; the dataclass emulation "
                                                   "(__dataclass_fields__, __dataclass_params__) is not built yet",
     "protocore.runtime.chain_parser.CommandSegment": "the leaves area binds it natively as a frozen class; the "
                                                      "dataclass emulation of the types area is not built yet",
-    "protocore.runtime.context.budgets.TokenBudgets": "the rc area binds it natively as a frozen class; the "
+    "protocore.runtime.context.budgets.TokenBudgets": "•••"
                                                       "dataclass emulation of the types area is not built yet",
+    "protocore.runtime.run_work_budget.ChildRunGrant": "the leaves area binds it natively as a frozen class; the "
+                                                       "dataclass emulation of the types area is not built yet",
 }
+
+
+class DataclassGap(AssertionError):
+    """The class's only difference from the pin is that it is not a dataclass."""
 
 
 def _pinned() -> Path:
@@ -75,18 +83,123 @@ def test_mypy_strict_reads_every_public_name_through_the_stubs() -> None:
 
 
 def _built_dataclasses() -> list[object]:
-    modules, table = check_surface.built_dataclasses(_pinned())
+    # Every module-level dataclass of the pin, not only the ones an `__all__`
+    # names: a class the extension binds is checked wherever the pin keeps it.
+    modules, table = check_surface.built_dataclasses(_pinned(), exported_only=False)
     params = []
     for entry, obj in table:
         if obj is None:
             continue
         marks = []
         if entry["name"] in KNOWN_DATACLASS_GAPS:
-            marks.append(pytest.mark.xfail(reason=KNOWN_DATACLASS_GAPS[entry["name"]], strict=False))
+            marks.append(pytest.mark.xfail(reason=KNOWN_DATACLASS_GAPS[entry["name"]], raises=DataclassGap, strict=True))
         params.append(pytest.param(entry, obj, modules, id=entry["name"], marks=marks))
     return params
 
 
+def test_every_known_gap_is_a_built_class() -> None:
+    built = {param.id for param in _built_dataclasses()}
+    assert set(KNOWN_DATACLASS_GAPS) <= built, sorted(set(KNOWN_DATACLASS_GAPS) - built)
+
+
 @pytest.mark.parametrize(("entry", "obj", "modules"), _built_dataclasses())
 def test_built_dataclass_has_the_pins_shape(entry: dict, obj: object, modules: dict) -> None:
-    assert check_surface.dataclass_problems(entry["name"], obj, modules, entry) == []
+    problems = check_surface.dataclass_problems(entry["name"], obj, modules, entry)
+    if entry["name"] in KNOWN_DATACLASS_GAPS and problems == [check_surface.not_a_dataclass(entry["name"])]:
+        raise DataclassGap(problems[0])
+    assert problems == []
+
+
+# --------------------------------------------------------------------------
+# Natively bound frozen classes: what a program does with them
+# --------------------------------------------------------------------------
+
+def _samples() -> dict[str, object]:
+    from protocore.contracts.runtime_constants import LoopConstants
+    from protocore.contracts.tool_roles import ToolRole, ToolRoleMap
+    from protocore.runtime.chain_parser import ChainOperator, CommandSegment
+    from protocore.runtime.context.budgets import derive_budgets
+    from protocore.runtime.run_work_budget import ChildRunGrant
+
+    return {
+        "CommandSegment": lambda: CommandSegment("ls -l", ("pwd",), ChainOperator.AND),
+        "CommandSegment_defaults": lambda: CommandSegment("ls"),
+        "TokenBudgets": lambda: derive_budgets(LoopConstants()),
+        "ToolRoleMap": lambda: ToolRoleMap(),
+        "ToolRoleMap_declared": lambda: ToolRoleMap.declare({"read": [list(ToolRole)[0]]}),
+        "ChildRunGrant": lambda: ChildRunGrant(3, 3, "", 5),
+    }
+
+
+_SLOTTED_SETATTR = "TypeError: super(type, obj): obj must be an instance or subtype of type"
+_MAPPINGPROXY = "TypeError: cannot pickle 'mappingproxy' object"
+
+#: The pin's answers (its interpreter, the same operations): `pickle` and
+#: `copy` rebuild an equal instance, a frozen field refuses assignment with
+#: `FrozenInstanceError`, any other name with the `TypeError` of a slotted
+#: dataclass's `super()` call, and a `ToolRoleMap` neither hashes nor pickles
+#: because its fields are mapping proxies.
+PIN_FROZEN_BEHAVIOUR = {
+    **{
+        name: {
+            "eq": True, "eq_other": False, "hash_eq": True, "pickle": True, "copy": True, "deepcopy": True,
+            "setattr_new": _SLOTTED_SETATTR, "delattr_field": "FrozenInstanceError: cannot delete field",
+        }
+        for name in ("CommandSegment", "CommandSegment_defaults", "TokenBudgets", "ChildRunGrant")
+    },
+    **{
+        name: {
+            "eq": True, "eq_other": False, "hash_eq": "TypeError: unhashable type: 'dict'",
+            "pickle": _MAPPINGPROXY, "copy": True, "deepcopy": _MAPPINGPROXY,
+            "setattr_new": _SLOTTED_SETATTR, "delattr_field": "FrozenInstanceError: cannot delete field",
+        }
+        for name in ("ToolRoleMap", "ToolRoleMap_declared")
+    },
+}
+
+
+def _outcome(fn):
+    try:
+        return fn()
+    except Exception as exc:  # noqa: BLE001 - the outcome is the record
+        return f"{type(exc).__name__}: {exc}"
+
+
+@pytest.mark.parametrize("name", sorted(PIN_FROZEN_BEHAVIOUR))
+def test_native_frozen_class_behaves_as_the_pins(name: str) -> None:
+    import copy
+    import pickle
+
+    make = _samples()[name]
+    a, b = make(), make()
+    first = type(a).__match_args__[0]
+    got = {
+        "eq": _outcome(lambda: a == b),
+        "eq_other": _outcome(lambda: a == object()),
+        "hash_eq": _outcome(lambda: hash(a) == hash(b)),
+        "pickle": _outcome(lambda: (lambda c: type(c) is type(a) and c == a)(pickle.loads(pickle.dumps(a)))),
+        "copy": _outcome(lambda: copy.copy(a) == a),
+        "deepcopy": _outcome(lambda: copy.deepcopy(a) == a),
+        "setattr_new": _outcome(lambda: setattr(a, "not_a_field", 1)),
+        "delattr_field": _outcome(lambda: delattr(a, first)).replace(f" {first!r}", ""),
+    }
+    assert got == PIN_FROZEN_BEHAVIOUR[name]
+
+
+class QualifiedTypeName(AssertionError):
+    """A message names the class by its qualified name."""
+
+
+@pytest.mark.xfail(
+    reason="a class the extension builds carries its module in tp_name, which CPython's operator errors "
+           "print ('protocore.runtime.chain_parser.CommandSegment', the pin: 'CommandSegment'); PyO3 sets "
+           "it from the class's module, and the types area's class factory is what can drop it",
+    raises=QualifiedTypeName, strict=True,
+)
+def test_native_frozen_class_is_named_in_operator_errors_as_the_pins() -> None:
+    a = _samples()["CommandSegment"]()
+    message = _outcome(lambda: a < a)
+    if message == ("TypeError: '<' not supported between instances of "
+                   "'protocore.runtime.chain_parser.CommandSegment' and 'protocore.runtime.chain_parser.CommandSegment'"):
+        raise QualifiedTypeName(message)
+    assert message == "TypeError: '<' not supported between instances of 'CommandSegment' and 'CommandSegment'"

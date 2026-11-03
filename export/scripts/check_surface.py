@@ -182,14 +182,16 @@ def _defaulted(node: ast.ClassDef) -> dict[str, bool]:
     return out
 
 
-def pin_dataclasses(modules: dict[str, Module]) -> list[dict]:
-    """Every ``@dataclass`` the pin names in a module's ``__all__``, in module order."""
+def pin_dataclasses(modules: dict[str, Module], *, exported_only: bool = True) -> list[dict]:
+    """Every ``@dataclass`` the pin names in a module's ``__all__``, in module order
+    (with ``exported_only=False``, every module-level ``@dataclass`` of the pin)."""
     table: list[dict] = []
     for path in sorted(modules):
         mod = modules[path]
         exported = set(pin_all(mod) or ())
         for node in mod.tree.body:
-            if isinstance(node, ast.ClassDef) and is_dataclass_node(node) and node.name in exported:
+            if isinstance(node, ast.ClassDef) and is_dataclass_node(node) \
+                    and (node.name in exported or not exported_only):
                 table.append({
                     "name": f"{dotted(path)}.{node.name}",
                     "frozen": bool(dataclass_params(node).get("frozen", False)),
@@ -428,13 +430,15 @@ def check_surface(root: Path) -> int:
     return 1 if problems else 0
 
 
-def built_dataclasses(root: Path) -> tuple[dict[str, Module], list[tuple[dict, object | None]]]:
-    """Every dataclass of the pin's table with what the installed package binds for it (None: a stand-in)."""
+def built_dataclasses(root: Path, *, exported_only: bool = True) -> tuple[dict[str, Module], list[tuple[dict, object | None]]]:
+    """Every dataclass of the pin's table with what the installed package binds for it (None: a stand-in
+    or not there). ``exported_only=False`` takes every module-level dataclass of the pin, not only
+    the ones its ``__all__`` names."""
     from protocore._rs import _Unbuilt
 
     modules = load_modules(root)
     out: list[tuple[dict, object | None]] = []
-    for entry in pin_dataclasses(modules):
+    for entry in pin_dataclasses(modules, exported_only=exported_only):
         module_name, _, attr = entry["name"].rpartition(".")
         obj = getattr(importlib.import_module(module_name), attr, None)
         out.append((entry, None if obj is None or isinstance(obj, _Unbuilt) else obj))
@@ -459,30 +463,75 @@ def check_dataclasses(root: Path) -> int:
     return 1 if problems else 0
 
 
+def not_a_dataclass(name: str) -> str:
+    """The one problem of a class bound natively before the dataclass emulation exists."""
+    return f"{name}: not a dataclass (dataclasses.is_dataclass is false)"
+
+
 def dataclass_problems(name: str, obj: object, modules: dict[str, Module], entry: dict) -> list[str]:
-    """``is_dataclass``, ``fields``, ``__dataclass_params__`` and ``replace`` as the pin has them."""
-    if not dataclasses.is_dataclass(obj):
-        return [f"{name}: not a dataclass (dataclasses.is_dataclass is false)"]
+    """``is_dataclass``, ``fields``, ``__dataclass_params__``, ``__match_args__``, frozen assignment and
+    ``replace`` as the pin has them. Every check runs: a class that is not a dataclass still has its
+    match arguments and its frozen assignment compared, so the list says everything that differs."""
     problems: list[str] = []
-    have = [f.name for f in dataclasses.fields(obj)]
-    if have != entry["fields"]:
-        problems.append(f"{name}: fields {have}, the pin has {entry['fields']}")
-    params = getattr(obj, "__dataclass_params__", None)
-    if params is None or bool(params.frozen) != entry["frozen"]:
-        problems.append(f"{name}: frozen={getattr(params, 'frozen', None)}, the pin has frozen={entry['frozen']}")
+    is_dc = dataclasses.is_dataclass(obj)
+    if not is_dc:
+        problems.append(not_a_dataclass(name))
+    else:
+        have = [f.name for f in dataclasses.fields(obj)]
+        if have != entry["fields"]:
+            problems.append(f"{name}: fields {have}, the pin has {entry['fields']}")
+        params = getattr(obj, "__dataclass_params__", None)
+        if params is None or bool(params.frozen) != entry["frozen"]:
+            problems.append(f"{name}: frozen={getattr(params, 'frozen', None)}, the pin has frozen={entry['frozen']}")
     path = name.rpartition(".")[0][len("protocore."):].replace(".", "/")
     mod = modules.get(path) or modules.get(path + "/__init__")
     node = mod.classes[name.rpartition(".")[2]] if mod else None
+    declared = dataclass_params(node) if node is not None else {}
+    if node is not None and declared.get("match_args", True) and not declared.get("kw_only", False):
+        match_args = list(getattr(obj, "__match_args__", ()))
+        init_fields = [f for f in entry["fields"] if _init_field(node, f)]
+        if match_args != init_fields:
+            problems.append(f"{name}: __match_args__ {match_args}, the pin has {init_fields}")
     if node is not None and entry["fields"] and all(_defaulted(node).get(f, False) for f in entry["fields"]):
         try:
             instance = obj()  # type: ignore[operator]
-            first = entry["fields"][0]
-            copy = dataclasses.replace(instance, **{first: getattr(instance, first)})
-            if type(copy) is not type(instance) or copy != instance:
-                problems.append(f"{name}: replace() of a default instance is not an equal instance of the class")
         except Exception as exc:  # noqa: BLE001
-            problems.append(f"{name}: replace() of a default instance raises {type(exc).__name__}: {exc}")
+            problems.append(f"{name}: the default instance raises {type(exc).__name__}: {exc}")
+        else:
+            first = entry["fields"][0]
+            problems += _frozen_problems(name, instance, first, entry["frozen"])
+            if is_dc:
+                try:
+                    copy = dataclasses.replace(instance, **{first: getattr(instance, first)})
+                    if type(copy) is not type(instance) or copy != instance:
+                        problems.append(f"{name}: replace() of a default instance is not an equal instance of the class")
+                except Exception as exc:  # noqa: BLE001
+                    problems.append(f"{name}: replace() of a default instance raises {type(exc).__name__}: {exc}")
     return problems
+
+
+def _init_field(node: ast.ClassDef, name: str) -> bool:
+    """Whether the pin's field ``name`` is an ``__init__`` parameter (``field(init=False)`` is not)."""
+    for stmt in node.body:
+        if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.target.id == name:
+            call = stmt.value
+            if isinstance(call, ast.Call) and ast.unparse(call.func) in ("field", "dataclasses.field"):
+                for kw in call.keywords:
+                    if kw.arg == "init" and isinstance(kw.value, ast.Constant):
+                        return bool(kw.value.value)
+            return True
+    return True
+
+
+def _frozen_problems(name: str, instance: object, first: str, frozen: bool) -> list[str]:
+    """Assigning a field of a frozen dataclass raises ``FrozenInstanceError``; of another, it works."""
+    try:
+        setattr(instance, first, getattr(instance, first))
+    except dataclasses.FrozenInstanceError:
+        return [] if frozen else [f"{name}: assigning {first!r} raises FrozenInstanceError, the pin's class is not frozen"]
+    except Exception as exc:  # noqa: BLE001
+        return [f"{name}: assigning {first!r} raises {type(exc).__name__}: {exc}"]
+    return [f"{name}: assigning {first!r} works, the pin's class is frozen"] if frozen else []
 
 
 def check_modules(base: Path, patterns: list[str], root: Path) -> int:
