@@ -3,3 +3,327 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Translation of protocore/runtime/usage.py @ 5e0f073.
+//!
+//! Per-engine token usage accumulator: a simple monotonic counter;
+//! `add_from_delta` consumes the `ProviderDelta(kind=usage)` envelope's
+//! payload. Includes the cache-stat fields - `cache_creation_tokens` and the
+//! per-turn cache counters - so `message_stop.tokens_used` can surface a
+//! real-time hit rate alongside the input/output totals.
+
+use serde_json::{Map, Number, Value};
+
+/// Cumulative + this-turn usage breakdown (`TokenUsage`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TokenUsage {
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_creation_tokens: i64,
+    pub this_turn_input: i64,
+    pub this_turn_output: i64,
+    pub this_turn_cache_read: i64,
+    pub this_turn_cache_creation: i64,
+}
+
+/// What `TokenUsage.from_dict` raises: `int(...)` of a value that is not a
+/// number or a numeric string.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum UsageDictError {
+    #[error("{0}")]
+    ValueError(String),
+    #[error("{0}")]
+    TypeError(String),
+}
+
+impl TokenUsage {
+    /// `add(*, input_tokens=0, output_tokens=0, cache_read_tokens=0,
+    /// cache_creation_tokens=0)`: the four counts, in that order.
+    pub fn add(
+        &mut self,
+        input_tokens: i64,
+        output_tokens: i64,
+        cache_read_tokens: i64,
+        cache_creation_tokens: i64,
+    ) {
+        self.input_tokens += input_tokens;
+        self.output_tokens += output_tokens;
+        self.cache_read_tokens += cache_read_tokens;
+        self.cache_creation_tokens += cache_creation_tokens;
+        self.this_turn_input += input_tokens;
+        self.this_turn_output += output_tokens;
+        self.this_turn_cache_read += cache_read_tokens;
+        self.this_turn_cache_creation += cache_creation_tokens;
+    }
+
+    /// Zero the four this-turn counters; the cumulative ones stay.
+    pub fn reset_turn(&mut self) {
+        self.this_turn_input = 0;
+        self.this_turn_output = 0;
+        self.this_turn_cache_read = 0;
+        self.this_turn_cache_creation = 0;
+    }
+
+    pub fn this_turn_total(&self) -> i64 {
+        self.this_turn_input + self.this_turn_output
+    }
+
+    /// Cache hit rate in [0, 1] for this turn.
+    ///
+    /// Computed as `cache_read / (cache_read + new_input_tokens)`. 0 when no
+    /// input tokens were observed (avoids ZeroDivisionError).
+    pub fn this_turn_cache_hit_rate(&self) -> f64 {
+        let total_input = self.this_turn_input + self.this_turn_cache_read;
+        if total_input <= 0 {
+            return 0.0;
+        }
+        self.this_turn_cache_read as f64 / total_input as f64
+    }
+
+    /// The eight counters, in field order.
+    pub fn to_dict(&self) -> Map<String, Value> {
+        let mut out = Map::new();
+        for (key, value) in [
+            ("input_tokens", self.input_tokens),
+            ("output_tokens", self.output_tokens),
+            ("cache_read_tokens", self.cache_read_tokens),
+            ("cache_creation_tokens", self.cache_creation_tokens),
+            ("this_turn_input", self.this_turn_input),
+            ("this_turn_output", self.this_turn_output),
+            ("this_turn_cache_read", self.this_turn_cache_read),
+            ("this_turn_cache_creation", self.this_turn_cache_creation),
+        ] {
+            out.insert(key.to_owned(), Value::Number(Number::from(value)));
+        }
+        out
+    }
+
+    /// Every key is optional and defaults to 0; each present value goes
+    /// through `int(...)`.
+    pub fn from_dict(data: &Map<String, Value>) -> Result<Self, UsageDictError> {
+        let get = |key: &str| -> Result<i64, UsageDictError> {
+            match data.get(key) {
+                None => Ok(0),
+                Some(value) => py_int(value),
+            }
+        };
+        Ok(Self {
+            input_tokens: get("input_tokens")?,
+            output_tokens: get("output_tokens")?,
+            cache_read_tokens: get("cache_read_tokens")?,
+            cache_creation_tokens: get("cache_creation_tokens")?,
+            this_turn_input: get("this_turn_input")?,
+            this_turn_output: get("this_turn_output")?,
+            this_turn_cache_read: get("this_turn_cache_read")?,
+            this_turn_cache_creation: get("this_turn_cache_creation")?,
+        })
+    }
+}
+
+/// `int(value)` for a JSON value: a bool is 0 or 1, a float is truncated, a
+/// string is read as a decimal integer (surrounding white space and
+/// underscores between digits allowed), anything else is a `TypeError`.
+pub fn py_int(value: &Value) -> Result<i64, UsageDictError> {
+    match value {
+        Value::Bool(flag) => Ok(i64::from(*flag)),
+        Value::Number(number) => {
+            if let Some(int) = number.as_i64() {
+                return Ok(int);
+            }
+            match number.as_f64() {
+                Some(float) if float.is_nan() => Err(UsageDictError::ValueError(
+                    "cannot convert float NaN to integer".to_owned(),
+                )),
+                Some(float) if float.is_infinite() => Err(UsageDictError::ValueError(
+                    "cannot convert float infinity to integer".to_owned(),
+                )),
+                Some(float) => Ok(float.trunc() as i64),
+                None => Err(UsageDictError::ValueError(format!(
+                    "integer {number} does not fit"
+                ))),
+            }
+        }
+        Value::String(text) => parse_int_text(text),
+        other => Err(UsageDictError::TypeError(format!(
+            "int() argument must be a string, a bytes-like object or a real number, not '{}'",
+            match other {
+                Value::Null => "NoneType",
+                Value::Array(_) => "list",
+                _ => "dict",
+            }
+        ))),
+    }
+}
+
+fn parse_int_text(text: &str) -> Result<i64, UsageDictError> {
+    let invalid = || {
+        UsageDictError::ValueError(format!(
+            "invalid literal for int() with base 10: {}",
+            crate::prompts::str_repr(text)
+        ))
+    };
+    let trimmed = text.trim_matches(|c: char| crate::json_utils::pystr::is_py_space(u32::from(c)));
+    let (negative, digits) = match trimmed.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
+    };
+    if digits.is_empty()
+        || digits.starts_with('_')
+        || digits.ends_with('_')
+        || digits.contains("__")
+        || !digits.chars().all(|c| c.is_ascii_digit() || c == '_')
+    {
+        return Err(invalid());
+    }
+    let clean: String = digits.chars().filter(|c| *c != '_').collect();
+    let magnitude: i64 = clean.parse().map_err(|_| invalid())?;
+    Ok(if negative { -magnitude } else { magnitude })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn map(value: Value) -> Map<String, Value> {
+        value.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn add_grows_the_totals_and_this_turn_alike() {
+        let mut usage = TokenUsage::default();
+        usage.add(10, 4, 3, 2);
+        usage.add(1, 1, 1, 1);
+        assert_eq!(
+            usage,
+            TokenUsage {
+                input_tokens: 11,
+                output_tokens: 5,
+                cache_read_tokens: 4,
+                cache_creation_tokens: 3,
+                this_turn_input: 11,
+                this_turn_output: 5,
+                this_turn_cache_read: 4,
+                this_turn_cache_creation: 3,
+            }
+        );
+    }
+
+    #[test]
+    fn reset_turn_zeroes_this_turn_only() {
+        let mut usage = TokenUsage::default();
+        usage.add(10, 4, 3, 2);
+        usage.reset_turn();
+        assert_eq!(usage.input_tokens, 10);
+        assert_eq!(usage.cache_creation_tokens, 2);
+        assert_eq!(usage.this_turn_input, 0);
+        assert_eq!(usage.this_turn_output, 0);
+        assert_eq!(usage.this_turn_cache_read, 0);
+        assert_eq!(usage.this_turn_cache_creation, 0);
+    }
+
+    #[test]
+    fn this_turn_total_leaves_the_cache_out() {
+        let mut usage = TokenUsage::default();
+        usage.add(10, 4, 3, 2);
+        assert_eq!(usage.this_turn_total(), 14);
+    }
+
+    #[test]
+    fn the_hit_rate_is_zero_without_input() {
+        assert_eq!(TokenUsage::default().this_turn_cache_hit_rate(), 0.0);
+    }
+
+    #[test]
+    fn the_hit_rate_is_read_over_read_plus_new_input() {
+        let mut usage = TokenUsage::default();
+        usage.add(25, 0, 75, 0);
+        assert_eq!(usage.this_turn_cache_hit_rate(), 0.75);
+        let mut all_hit = TokenUsage::default();
+        all_hit.add(0, 0, 5, 0);
+        assert_eq!(all_hit.this_turn_cache_hit_rate(), 1.0);
+    }
+
+    #[test]
+    fn a_negative_total_input_reads_as_zero() {
+        let mut usage = TokenUsage::default();
+        usage.add(-3, 0, 0, 0);
+        assert_eq!(usage.this_turn_cache_hit_rate(), 0.0);
+    }
+
+    #[test]
+    fn to_dict_keeps_the_field_order() {
+        let mut usage = TokenUsage::default();
+        usage.add(1, 2, 3, 4);
+        let dict = usage.to_dict();
+        assert_eq!(
+            dict.keys().map(String::as_str).collect::<Vec<_>>(),
+            [
+                "input_tokens",
+                "output_tokens",
+                "cache_read_tokens",
+                "cache_creation_tokens",
+                "this_turn_input",
+                "this_turn_output",
+                "this_turn_cache_read",
+                "this_turn_cache_creation",
+            ]
+        );
+        assert_eq!(dict["cache_creation_tokens"], json!(4));
+    }
+
+    #[test]
+    fn from_dict_defaults_the_missing_keys_to_zero() {
+        let usage = TokenUsage::from_dict(&map(json!({"output_tokens": 7}))).unwrap();
+        assert_eq!(usage.output_tokens, 7);
+        assert_eq!(usage.input_tokens, 0);
+        assert_eq!(
+            TokenUsage::from_dict(&Map::new()).unwrap(),
+            TokenUsage::default()
+        );
+    }
+
+    #[test]
+    fn from_dict_round_trips_to_dict() {
+        let mut usage = TokenUsage::default();
+        usage.add(1, 2, 3, 4);
+        assert_eq!(TokenUsage::from_dict(&usage.to_dict()).unwrap(), usage);
+    }
+
+    #[test]
+    fn from_dict_reads_values_through_int() {
+        let usage = TokenUsage::from_dict(&map(json!({
+            "input_tokens": 3.9,
+            "output_tokens": "12",
+            "cache_read_tokens": true,
+            "cache_creation_tokens": " 1_000 ",
+            "this_turn_input": -2.5,
+        })))
+        .unwrap();
+        assert_eq!(usage.input_tokens, 3);
+        assert_eq!(usage.output_tokens, 12);
+        assert_eq!(usage.cache_read_tokens, 1);
+        assert_eq!(usage.cache_creation_tokens, 1000);
+        assert_eq!(usage.this_turn_input, -2);
+    }
+
+    #[test]
+    fn from_dict_refuses_what_int_refuses() {
+        assert_eq!(
+            TokenUsage::from_dict(&map(json!({"input_tokens": "x"}))),
+            Err(UsageDictError::ValueError(
+                "invalid literal for int() with base 10: 'x'".to_owned()
+            ))
+        );
+        assert_eq!(
+            TokenUsage::from_dict(&map(json!({"input_tokens": null}))),
+            Err(UsageDictError::TypeError(
+                "int() argument must be a string, a bytes-like object or a real number, not \
+                 'NoneType'"
+                    .to_owned()
+            ))
+        );
+        assert!(TokenUsage::from_dict(&map(json!({"input_tokens": "1__0"}))).is_err());
+        assert!(TokenUsage::from_dict(&map(json!({"input_tokens": ""}))).is_err());
+        assert!(TokenUsage::from_dict(&map(json!({"input_tokens": "1.5"}))).is_err());
+    }
+}
