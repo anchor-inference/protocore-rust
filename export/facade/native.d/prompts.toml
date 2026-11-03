@@ -1,0 +1,15 @@
+# Names of the pin that the extension builds, for the prompts area (the
+# prompt template provider and its bundled registry). The facade generator
+# (export/scripts/gen_facade.py) imports each of them from protocore._rs
+# instead of binding a stand-in.
+
+area = "prompts"
+names = [
+    "protocore.prompts._BUNDLED",
+    "protocore.prompts.bundled_prompt_provider",
+    "protocore.prompts.jinja_provider.BUNDLED_TEMPLATE_DIR",
+    "protocore.prompts.jinja_provider.BUNDLED_TEMPLATES",
+    "protocore.prompts.jinja_provider._BUNDLED_INCLUDE_ALLOWLIST",
+    "protocore.prompts.jinja_provider._AllowlistedFileSystemLoader",
+    "protocore.prompts.jinja_provider.JinjaPromptTemplateProvider",
+]
