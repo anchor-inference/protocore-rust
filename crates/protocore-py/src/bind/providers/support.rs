@@ -2,57 +2,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Helpers the providers' bindings share: a parsed JSON value as the Python
-//! object `json.loads` returns, and the dataclass declarations a native
-//! class carries so `dataclasses.fields`, `replace` and `is_dataclass` read
+//! Helpers the providers' bindings share: the dataclass declarations a
+//! native class carries so `dataclasses.fields`, `replace` and `is_dataclass` read
 //! it as the pin's dataclass.
 
-use protocore::json_utils::bigint::Int;
-use protocore::json_utils::value::{Key, Value};
-use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyDict, PyFloat, PyList, PyTuple, PyType};
-
-fn py_int<'py>(py: Python<'py>, int: &Int) -> PyResult<Bound<'py, PyAny>> {
-    match int.as_i64() {
-        Some(small) => Ok(small.into_pyobject(py)?.into_any()),
-        None => py
-            .get_type::<pyo3::types::PyInt>()
-            .call1((int.decimal_digits(),)),
-    }
-}
-
-/// The object `json.loads` returns for a parsed value (`NaN` is the one
-/// object `json.decoder.NaN`).
-pub(crate) fn py_json<'py>(py: Python<'py>, value: &Value) -> PyResult<Bound<'py, PyAny>> {
-    Ok(match value {
-        Value::None => py.None().into_bound(py),
-        Value::Bool(flag) => PyBool::new(py, *flag).to_owned().into_any(),
-        Value::Int(int) => py_int(py, int)?,
-        Value::Float(number) if number.is_nan() => {
-            py.import("json.decoder")?.getattr("NaN")?
-        }
-        Value::Float(number) => PyFloat::new(py, *number).into_any(),
-        Value::Str(text) => text.to_string_lossy().into_pyobject(py)?.into_any(),
-        Value::List(items) => {
-            let list = PyList::empty(py);
-            for item in items {
-                list.append(py_json(py, item)?)?;
-            }
-            list.into_any()
-        }
-        Value::Dict(dict) => {
-            let out = PyDict::new(py);
-            for (key, item) in dict {
-                let Key::Str(text) = key else {
-                    return Err(PyTypeError::new_err("a JSON object key is a string"));
-                };
-                out.set_item(text.to_string_lossy(), py_json(py, item)?)?;
-            }
-            out.into_any()
-        }
-    })
-}
+use pyo3::types::{PyDict, PyList, PyTuple, PyType};
 
 /// One field of a dataclass: its name, its annotation as the pin writes it
 /// (the module uses `from __future__ import annotations`), and its default.
@@ -109,7 +64,11 @@ pub(crate) fn declare_dataclass(
         (class.name()?, PyList::new(py, specs)?),
         Some(&kwargs),
     )?;
-    for name in ["__dataclass_fields__", "__dataclass_params__", "__match_args__"] {
+    for name in [
+        "__dataclass_fields__",
+        "__dataclass_params__",
+        "__match_args__",
+    ] {
         class.setattr(name, model.getattr(name)?)?;
     }
     class.setattr("__annotations__", annotations)?;

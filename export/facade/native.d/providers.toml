@@ -5,5 +5,25 @@
 
 area = "providers"
 names = [
+    "protocore.providers.text_tool_calls.DEFAULT_HOLD_LIMIT",
+    "protocore.providers.text_tool_calls.DSML",
+    "protocore.providers.text_tool_calls.DsmlGrammar",
+    "protocore.providers.text_tool_calls.TextToolCall",
+    "protocore.providers.text_tool_calls.TextToolCallGuard",
+    "protocore.providers.text_tool_calls._BARS",
+    "protocore.providers.text_tool_calls._BLOCK",
+    "protocore.providers.text_tool_calls._CANON_CLOSE",
+    "protocore.providers.text_tool_calls._CANON_OPEN",
+    "protocore.providers.text_tool_calls._DSML_CLOSE",
+    "protocore.providers.text_tool_calls._DSML_OPEN",
+    "protocore.providers.text_tool_calls._FULLWIDTH_BAR",
+    "protocore.providers.text_tool_calls._INVOKE",
+    "protocore.providers.text_tool_calls._PARAMETER",
+    "protocore.providers.text_tool_calls._canonical",
+    "protocore.providers.text_tool_calls._dsml_arguments",
+    "protocore.providers.text_tool_calls._looks_like_json",
     "protocore.tests_support.adapters.InMemoryLLMProvider",
+]
+dataclass_python = [
+    "protocore.providers.text_tool_calls.ParsedText",
 ]

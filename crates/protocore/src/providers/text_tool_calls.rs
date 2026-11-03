@@ -117,7 +117,10 @@ fn last_chars(text: &str, n: usize) -> &str {
 impl<G: TextToolCallGrammar> TextToolCallGuard<G> {
     /// `TextToolCallGuard(grammars, *, hold_limit=DEFAULT_HOLD_LIMIT)`.
     /// `hold_limit` is Python's `int`: anything below one is refused.
-    pub fn new(grammars: Vec<G>, hold_limit: i64) -> Result<Result<Self, G::Error>, HoldLimitError> {
+    pub fn new(
+        grammars: Vec<G>,
+        hold_limit: i64,
+    ) -> Result<Result<Self, G::Error>, HoldLimitError> {
         if hold_limit < 1 {
             return Err(HoldLimitError);
         }
@@ -434,7 +437,13 @@ mod tests {
         let block = block();
         let rest = &block[format!("<{BAR}DSML{BAR}tool_calls>").len()..];
         let mut shown = String::new();
-        for piece in ["Checking", " now<", &format!("{BAR}DS"), &format!("ML{BAR}tool_calls>"), rest] {
+        for piece in [
+            "Checking",
+            " now<",
+            &format!("{BAR}DS"),
+            &format!("ML{BAR}tool_calls>"),
+            rest,
+        ] {
             shown += &guard.feed(piece).unwrap();
         }
         assert_eq!(shown, "Checking now");
