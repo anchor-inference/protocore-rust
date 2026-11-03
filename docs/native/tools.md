@@ -45,8 +45,29 @@ Built and answering the pin:
   so the binding works with the contracts' Python classes once the types area builds
   them. `ToolSurface` is made with `dataclasses.make_dataclass`. `_analyze_document`,
   `_stem`, `_bundled_lexicon` are callables with `cache_info()` / `cache_clear()`.
+- **Deferral** (`runtime/tool_deferral.rs`): `plan_tool_deferral` (the choice of
+  groups: restored floor, lazy, dynamic, token budget, count limit with the room for
+  loaded tools, eager groups yielding only to the count), `render_tool_catalogue`,
+  `tool_rules_scope` / `tool_rules_mark` (HMAC-SHA256 under the host's key or a
+  per-process random one), `group_load_overflow`, `held_call_text`, `group_states`,
+  and `DeferralSlots`, the module's private engine attributes as one slot type. Bound
+  in `bind/tools/deferral.rs`; `ToolDeferral` is a native frozen dataclass.
+- **Built-in tools** (`tools/{ask_user,memory,tool_search}.rs`): the input models on
+  the model base (`frozen_py_model!`) with the reference's bounds and validators as
+  check and load functions (`AskUser*`; `kind` coalesced; a lax-int `limit`; a
+  comma-separated `select`), `_inline_json_schema`, the constants and the helpers that
+  take no `ToolContext`. `AskUserTool` is a `Tool` subclass made with native methods on
+  first access (`bind/tools/native_class.rs`); `invoke` is a native coroutine that
+  validates and raises the facade's `AskUserPauseRequested`.
 
-Checks: `crates/protocore/tests/tools_golden_retrieval.rs` replays
+Checks: `crates/protocore/tests/tools_golden_deferral.rs` replays
+`export/gate/golden/tool_deferral.jsonl` (`export/gate/golden_cases/tool_deferral.py`,
+`gate.d` check `golden_tool_deferral`: 672 plans over four catalogues, three group sets,
+eight constant sets and seven argument sets, with the group states; 128 overflows; 10
+catalogues rendered directly; 96 held-call answers; 15 marks; 3 discovery sets), and
+`crates/protocore-py/tests/test_tools_deferral.py` the same through the facade;
+`test_tools_builtin.py` compares the built-in models' verdicts, dumps and schemas with
+the pin's. `crates/protocore/tests/tools_golden_retrieval.rs` replays
 `export/gate/golden/tool_retrieval.jsonl` (recorded on the pin by
 `export/gate/golden_cases/tool_retrieval.py`: ~10k stems, ~1.5k texts, tool lines,
 the lexicon and 4k expansions, 4k rank cases over six catalogues and three settings,
@@ -61,10 +82,19 @@ build 6–16×, a query 1.2–5×.
 
 ## Where it stops
 
-- `runtime.tool_deferral`, `tools.ask_user`, `tools.memory`, `tools.tool_search`
-  (110 names) are stand-ins. `ask_user`/`memory`/`tool_search` declare Pydantic
-  models (the model base is the types area's) and subclass `Tool`; the deferral
-  functions take the engine (`EngineView`).
+- Still stand-ins: the deferral functions that take the engine
+  (`ensure_tool_deferral`, `build_tool_surface`, `observe_dispatched_tool`,
+  `calls_held_for_rules`, `hold_call_for_rules`, `seed_tool_groups`,
+  `seed_group_events`, `tools_loaded_this_step`, `tool_catalogue_block`,
+  `note_prompt_prefix_restarted` and their private helpers): `EngineView` has no
+  native configuration (`QueryEngineConfig` is a stand-in) and no context manager
+  yet. `RememberTool`, `RecallTool`, `ForgetTool`, `build_memory_tools`,
+  `memory_provenance`, the scope resolution and `ToolSearchTool`: they read a
+  `ToolContext` and call `IMemory` / the registry, which are other areas' contracts.
+- Gaps of the model base, kept as they are: `AskUserAnswer` / `AskUserOutput` are
+  frozen and hashable (the pin's are mutable); a Python subclass of `RememberInput`
+  with new fields is refused; `ToolDeferral()` without arguments fails until the
+  dataclass catalog states the `()` / `frozenset()` defaults.
 - A tool is filed and sorted under the name it had when registered; the reference
   reads `tool.name` again on every sort.
 - The native classes cannot be patched through the module (the five native
