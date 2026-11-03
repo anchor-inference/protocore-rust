@@ -266,6 +266,18 @@ def render(catalog: dict) -> str:
     out.append("        }")
     out.append("    }")
     out.append("")
+    out.append("    /// Every field read out of `reader`; a field the document leaves out")
+    out.append("    /// keeps the value it has in `base`.")
+    out.append("    pub(super) fn read_fields_over(reader: &mut Reader, base: &Self) -> Self {")
+    out.append("        Self {")
+    for field in fields:
+        method = "literal" if field.kind == "literal" else field.kind
+        owned = "String" in field.rust_type or "Vec" in field.rust_type
+        kept = f"base.{field.name}.clone()" if owned else f"base.{field.name}"
+        out.append(f"            {field.name}: reader.{method}({rust_str(field.name)}, {kept}),")
+    out.append("        }")
+    out.append("    }")
+    out.append("")
     out.append("    /// The constraints each field declares on its own value, in")
     out.append("    /// declaration order; one error per field at most.")
     out.append("    pub(super) fn check_fields(&self, errors: &mut Vec<FieldError>) {")

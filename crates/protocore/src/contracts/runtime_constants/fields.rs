@@ -2144,6 +2144,892 @@ impl LoopConstants {
         }
     }
 
+    /// Every field read out of `reader`; a field the document leaves out
+    /// keeps the value it has in `base`.
+    pub(super) fn read_fields_over(reader: &mut Reader, base: &Self) -> Self {
+        Self {
+            model_context_window: reader.int("model_context_window", base.model_context_window),
+            compaction_trigger_ratio: reader
+                .float("compaction_trigger_ratio", base.compaction_trigger_ratio),
+            provider_reserves_output_in_context_window: reader.boolean(
+                "provider_reserves_output_in_context_window",
+                base.provider_reserves_output_in_context_window,
+            ),
+            compaction_trigger_turn_headroom_ratio: reader.float(
+                "compaction_trigger_turn_headroom_ratio",
+                base.compaction_trigger_turn_headroom_ratio,
+            ),
+            compaction_target_ratio: reader
+                .float("compaction_target_ratio", base.compaction_target_ratio),
+            compaction_emergency_ratio: reader.float(
+                "compaction_emergency_ratio",
+                base.compaction_emergency_ratio,
+            ),
+            compaction_min_gain_ratio: reader
+                .float("compaction_min_gain_ratio", base.compaction_min_gain_ratio),
+            compaction_no_gain_backoff_iterations: reader.int(
+                "compaction_no_gain_backoff_iterations",
+                base.compaction_no_gain_backoff_iterations,
+            ),
+            compaction_no_gain_backoff_growth_ratio: reader.float(
+                "compaction_no_gain_backoff_growth_ratio",
+                base.compaction_no_gain_backoff_growth_ratio,
+            ),
+            compaction_proactive_suspension_iterations: reader.int(
+                "compaction_proactive_suspension_iterations",
+                base.compaction_proactive_suspension_iterations,
+            ),
+            compaction_proactive_suspension_growth_ratio: reader.float(
+                "compaction_proactive_suspension_growth_ratio",
+                base.compaction_proactive_suspension_growth_ratio,
+            ),
+            token_estimate_calibration: reader.float(
+                "token_estimate_calibration",
+                base.token_estimate_calibration,
+            ),
+            token_estimate_calibration_enabled: reader.boolean(
+                "token_estimate_calibration_enabled",
+                base.token_estimate_calibration_enabled,
+            ),
+            exact_token_count_enabled: reader
+                .boolean("exact_token_count_enabled", base.exact_token_count_enabled),
+            exact_token_count_margin_ratio: reader.float(
+                "exact_token_count_margin_ratio",
+                base.exact_token_count_margin_ratio,
+            ),
+            exact_token_count_timeout_seconds: reader.float(
+                "exact_token_count_timeout_seconds",
+                base.exact_token_count_timeout_seconds,
+            ),
+            exact_token_count_failure_backoff_seconds: reader.float(
+                "exact_token_count_failure_backoff_seconds",
+                base.exact_token_count_failure_backoff_seconds,
+            ),
+            exact_token_count_cache_max_entries: reader.int(
+                "exact_token_count_cache_max_entries",
+                base.exact_token_count_cache_max_entries,
+            ),
+            compaction_per_iteration_enabled: reader.boolean(
+                "compaction_per_iteration_enabled",
+                base.compaction_per_iteration_enabled,
+            ),
+            compaction_emergency_proactive_enabled: reader.boolean(
+                "compaction_emergency_proactive_enabled",
+                base.compaction_emergency_proactive_enabled,
+            ),
+            tool_result_truncation_ratio: reader.float(
+                "tool_result_truncation_ratio",
+                base.tool_result_truncation_ratio,
+            ),
+            tool_result_entry_cap_tail_share: reader.float(
+                "tool_result_entry_cap_tail_share",
+                base.tool_result_entry_cap_tail_share,
+            ),
+            system_prompt_max_ratio: reader
+                .float("system_prompt_max_ratio", base.system_prompt_max_ratio),
+            skill_index_budget_ratio: reader
+                .float("skill_index_budget_ratio", base.skill_index_budget_ratio),
+            run_tool_precondition_max_entries: reader.int(
+                "run_tool_precondition_max_entries",
+                base.run_tool_precondition_max_entries,
+            ),
+            run_tool_precondition_max_calls: reader.int(
+                "run_tool_precondition_max_calls",
+                base.run_tool_precondition_max_calls,
+            ),
+            run_tool_precondition_max_attempts: reader.int(
+                "run_tool_precondition_max_attempts",
+                base.run_tool_precondition_max_attempts,
+            ),
+            run_tool_precondition_error_max_chars: reader.int(
+                "run_tool_precondition_error_max_chars",
+                base.run_tool_precondition_error_max_chars,
+            ),
+            pending_reads_enabled: reader
+                .boolean("pending_reads_enabled", base.pending_reads_enabled),
+            pending_reads_max_forced_attempts: reader.int(
+                "pending_reads_max_forced_attempts",
+                base.pending_reads_max_forced_attempts,
+            ),
+            pending_reads_max_paths: reader
+                .int("pending_reads_max_paths", base.pending_reads_max_paths),
+            token_count_chars_per_token_latin: reader.float(
+                "token_count_chars_per_token_latin",
+                base.token_count_chars_per_token_latin,
+            ),
+            token_count_chars_per_token_cyrillic: reader.float(
+                "token_count_chars_per_token_cyrillic",
+                base.token_count_chars_per_token_cyrillic,
+            ),
+            token_count_chars_per_token_cyrillic_json_escape: reader.float(
+                "token_count_chars_per_token_cyrillic_json_escape",
+                base.token_count_chars_per_token_cyrillic_json_escape,
+            ),
+            token_count_chars_per_token_cjk: reader.float(
+                "token_count_chars_per_token_cjk",
+                base.token_count_chars_per_token_cjk,
+            ),
+            token_count_chars_per_token_json_struct: reader.float(
+                "token_count_chars_per_token_json_struct",
+                base.token_count_chars_per_token_json_struct,
+            ),
+            token_count_image_tokens: reader
+                .int("token_count_image_tokens", base.token_count_image_tokens),
+            tool_retrieval_top_k: reader.int("tool_retrieval_top_k", base.tool_retrieval_top_k),
+            tool_deferral_mode: reader.literal("tool_deferral_mode", base.tool_deferral_mode),
+            max_advertised_tools: reader.int("max_advertised_tools", base.max_advertised_tools),
+            tool_search_max_results: reader
+                .int("tool_search_max_results", base.tool_search_max_results),
+            tool_search_autoload_count: reader.int(
+                "tool_search_autoload_count",
+                base.tool_search_autoload_count,
+            ),
+            tool_catalogue_max_listed_names: reader.int(
+                "tool_catalogue_max_listed_names",
+                base.tool_catalogue_max_listed_names,
+            ),
+            max_tool_calls_per_turn: reader
+                .int("max_tool_calls_per_turn", base.max_tool_calls_per_turn),
+            tool_retrieval_name_weight: reader.float(
+                "tool_retrieval_name_weight",
+                base.tool_retrieval_name_weight,
+            ),
+            tool_retrieval_search_hint_weight: reader.float(
+                "tool_retrieval_search_hint_weight",
+                base.tool_retrieval_search_hint_weight,
+            ),
+            tool_retrieval_summary_weight: reader.float(
+                "tool_retrieval_summary_weight",
+                base.tool_retrieval_summary_weight,
+            ),
+            tool_retrieval_description_weight: reader.float(
+                "tool_retrieval_description_weight",
+                base.tool_retrieval_description_weight,
+            ),
+            tool_retrieval_parameters_weight: reader.float(
+                "tool_retrieval_parameters_weight",
+                base.tool_retrieval_parameters_weight,
+            ),
+            tool_retrieval_bm25_k1: reader
+                .float("tool_retrieval_bm25_k1", base.tool_retrieval_bm25_k1),
+            tool_retrieval_bm25_b: reader
+                .float("tool_retrieval_bm25_b", base.tool_retrieval_bm25_b),
+            tool_retrieval_lexicon_weight: reader.float(
+                "tool_retrieval_lexicon_weight",
+                base.tool_retrieval_lexicon_weight,
+            ),
+            tool_retrieval_fusion_rank_constant: reader.int(
+                "tool_retrieval_fusion_rank_constant",
+                base.tool_retrieval_fusion_rank_constant,
+            ),
+            compaction_keep_recent_turns: reader.int(
+                "compaction_keep_recent_turns",
+                base.compaction_keep_recent_turns,
+            ),
+            compaction_keep_recent_max_ratio: reader.float(
+                "compaction_keep_recent_max_ratio",
+                base.compaction_keep_recent_max_ratio,
+            ),
+            compaction_force_keep_recent_turns: reader.int(
+                "compaction_force_keep_recent_turns",
+                base.compaction_force_keep_recent_turns,
+            ),
+            compaction_tracked_tool_names: reader.strings(
+                "compaction_tracked_tool_names",
+                base.compaction_tracked_tool_names.clone(),
+            ),
+            compaction_failed_max_retries: reader.int(
+                "compaction_failed_max_retries",
+                base.compaction_failed_max_retries,
+            ),
+            compaction_shed_reasoning_enabled: reader.boolean(
+                "compaction_shed_reasoning_enabled",
+                base.compaction_shed_reasoning_enabled,
+            ),
+            compaction_bound_reference_blocks_enabled: reader.boolean(
+                "compaction_bound_reference_blocks_enabled",
+                base.compaction_bound_reference_blocks_enabled,
+            ),
+            compaction_protect_first_user_turn: reader.boolean(
+                "compaction_protect_first_user_turn",
+                base.compaction_protect_first_user_turn,
+            ),
+            compaction_summariser_parallelism: reader.int(
+                "compaction_summariser_parallelism",
+                base.compaction_summariser_parallelism,
+            ),
+            compaction_summary_min_unit_tokens: reader.int(
+                "compaction_summary_min_unit_tokens",
+                base.compaction_summary_min_unit_tokens,
+            ),
+            compaction_summary_group_max_tokens: reader.int(
+                "compaction_summary_group_max_tokens",
+                base.compaction_summary_group_max_tokens,
+            ),
+            compaction_summary_failed_unit_max_attempts: reader.int(
+                "compaction_summary_failed_unit_max_attempts",
+                base.compaction_summary_failed_unit_max_attempts,
+            ),
+            compaction_fold_enabled: reader
+                .boolean("compaction_fold_enabled", base.compaction_fold_enabled),
+            compaction_fold_min_messages: reader.int(
+                "compaction_fold_min_messages",
+                base.compaction_fold_min_messages,
+            ),
+            compaction_fold_min_tokens: reader.int(
+                "compaction_fold_min_tokens",
+                base.compaction_fold_min_tokens,
+            ),
+            compaction_fold_keep_operator_turns: reader.int(
+                "compaction_fold_keep_operator_turns",
+                base.compaction_fold_keep_operator_turns,
+            ),
+            compaction_fold_max_spans_per_pass: reader.int(
+                "compaction_fold_max_spans_per_pass",
+                base.compaction_fold_max_spans_per_pass,
+            ),
+            compaction_mask_keep_recent_results: reader.int(
+                "compaction_mask_keep_recent_results",
+                base.compaction_mask_keep_recent_results,
+            ),
+            compaction_mask_keep_reads_pattern: reader.string(
+                "compaction_mask_keep_reads_pattern",
+                base.compaction_mask_keep_reads_pattern.clone(),
+            ),
+            compaction_mask_min_tokens: reader.int(
+                "compaction_mask_min_tokens",
+                base.compaction_mask_min_tokens,
+            ),
+            compaction_mask_distinct_lines: reader.int(
+                "compaction_mask_distinct_lines",
+                base.compaction_mask_distinct_lines,
+            ),
+            compaction_ledger_ratio: reader
+                .float("compaction_ledger_ratio", base.compaction_ledger_ratio),
+            compaction_ledger_min_tokens: reader.int(
+                "compaction_ledger_min_tokens",
+                base.compaction_ledger_min_tokens,
+            ),
+            compaction_ledger_max_tokens: reader.int(
+                "compaction_ledger_max_tokens",
+                base.compaction_ledger_max_tokens,
+            ),
+            compaction_placeholder_preview_chars: reader.int(
+                "compaction_placeholder_preview_chars",
+                base.compaction_placeholder_preview_chars,
+            ),
+            session_memory_running_summary_token_cap: reader.int(
+                "session_memory_running_summary_token_cap",
+                base.session_memory_running_summary_token_cap,
+            ),
+            session_memory_tail_budget_fraction: reader.float(
+                "session_memory_tail_budget_fraction",
+                base.session_memory_tail_budget_fraction,
+            ),
+            session_memory_head_protect_messages: reader.int(
+                "session_memory_head_protect_messages",
+                base.session_memory_head_protect_messages,
+            ),
+            session_memory_fold_min_tokens: reader.int(
+                "session_memory_fold_min_tokens",
+                base.session_memory_fold_min_tokens,
+            ),
+            max_turns_per_run: reader.int("max_turns_per_run", base.max_turns_per_run),
+            run_max_output_tokens_budget: reader.int(
+                "run_max_output_tokens_budget",
+                base.run_max_output_tokens_budget,
+            ),
+            max_data_nesting_depth: reader
+                .int("max_data_nesting_depth", base.max_data_nesting_depth),
+            leader_tool_call_soft_cap: reader
+                .int("leader_tool_call_soft_cap", base.leader_tool_call_soft_cap),
+            subagent_tool_call_soft_cap: reader.int(
+                "subagent_tool_call_soft_cap",
+                base.subagent_tool_call_soft_cap,
+            ),
+            soft_stop_enabled: reader.boolean("soft_stop_enabled", base.soft_stop_enabled),
+            soft_stop_max_turns: reader.int("soft_stop_max_turns", base.soft_stop_max_turns),
+            soft_stop_notice_text: reader
+                .string("soft_stop_notice_text", base.soft_stop_notice_text.clone()),
+            soft_stop_notice_text_provider_error: reader.string(
+                "soft_stop_notice_text_provider_error",
+                base.soft_stop_notice_text_provider_error.clone(),
+            ),
+            soft_stop_notice_text_deadline: reader.string(
+                "soft_stop_notice_text_deadline",
+                base.soft_stop_notice_text_deadline.clone(),
+            ),
+            soft_stop_notice_text_model_no_progress: reader.string(
+                "soft_stop_notice_text_model_no_progress",
+                base.soft_stop_notice_text_model_no_progress.clone(),
+            ),
+            run_tool_call_ledger_max_entries: reader.int(
+                "run_tool_call_ledger_max_entries",
+                base.run_tool_call_ledger_max_entries,
+            ),
+            tool_timeout_seconds: reader.int("tool_timeout_seconds", base.tool_timeout_seconds),
+            tool_cancel_drain_seconds: reader
+                .float("tool_cancel_drain_seconds", base.tool_cancel_drain_seconds),
+            loaded_skills_ratio: reader.float("loaded_skills_ratio", base.loaded_skills_ratio),
+            tool_definitions_ratio: reader
+                .float("tool_definitions_ratio", base.tool_definitions_ratio),
+            user_context_ratio: reader.float("user_context_ratio", base.user_context_ratio),
+            max_skills_per_run: reader.int("max_skills_per_run", base.max_skills_per_run),
+            compaction_summary_max_output_tokens: reader.int(
+                "compaction_summary_max_output_tokens",
+                base.compaction_summary_max_output_tokens,
+            ),
+            compaction_summary_ratio: reader
+                .float("compaction_summary_ratio", base.compaction_summary_ratio),
+            compaction_summary_min_output_tokens: reader.int(
+                "compaction_summary_min_output_tokens",
+                base.compaction_summary_min_output_tokens,
+            ),
+            compaction_summariser_input_max_tokens: reader.int(
+                "compaction_summariser_input_max_tokens",
+                base.compaction_summariser_input_max_tokens,
+            ),
+            compaction_summary_timeout_seconds: reader.float(
+                "compaction_summary_timeout_seconds",
+                base.compaction_summary_timeout_seconds,
+            ),
+            compaction_summary_temperature: reader.float(
+                "compaction_summary_temperature",
+                base.compaction_summary_temperature,
+            ),
+            compaction_fold_max_output_tokens: reader.int(
+                "compaction_fold_max_output_tokens",
+                base.compaction_fold_max_output_tokens,
+            ),
+            skill_body_chars_per_token: reader.int(
+                "skill_body_chars_per_token",
+                base.skill_body_chars_per_token,
+            ),
+            llm_output_max_tokens_ratio: reader.float(
+                "llm_output_max_tokens_ratio",
+                base.llm_output_max_tokens_ratio,
+            ),
+            llm_output_min_tokens: reader.int("llm_output_min_tokens", base.llm_output_min_tokens),
+            context_overflow_retry_output_ratio: reader.float(
+                "context_overflow_retry_output_ratio",
+                base.context_overflow_retry_output_ratio,
+            ),
+            context_overflow_retry_max_attempts: reader.int(
+                "context_overflow_retry_max_attempts",
+                base.context_overflow_retry_max_attempts,
+            ),
+            pinned_tool_max_count: reader.int("pinned_tool_max_count", base.pinned_tool_max_count),
+            tool_surface_forced_pins: reader.strings(
+                "tool_surface_forced_pins",
+                base.tool_surface_forced_pins.clone(),
+            ),
+            agent_deep_plan_include_summary: reader.boolean(
+                "agent_deep_plan_include_summary",
+                base.agent_deep_plan_include_summary,
+            ),
+            agent_finalize_tool_as_terminal: reader.boolean(
+                "agent_finalize_tool_as_terminal",
+                base.agent_finalize_tool_as_terminal,
+            ),
+            tool_dispatch_consecutive_error_cap: reader.int(
+                "tool_dispatch_consecutive_error_cap",
+                base.tool_dispatch_consecutive_error_cap,
+            ),
+            tool_dispatch_string_type_terminal_cap: reader.int(
+                "tool_dispatch_string_type_terminal_cap",
+                base.tool_dispatch_string_type_terminal_cap,
+            ),
+            sandbox_down_system_message_threshold: reader.int(
+                "sandbox_down_system_message_threshold",
+                base.sandbox_down_system_message_threshold,
+            ),
+            max_consecutive_tool_errors: reader.int(
+                "max_consecutive_tool_errors",
+                base.max_consecutive_tool_errors,
+            ),
+            max_output_recovery_rounds: reader.int(
+                "max_output_recovery_rounds",
+                base.max_output_recovery_rounds,
+            ),
+            tool_call_max_input_chunk_bytes: reader.int(
+                "tool_call_max_input_chunk_bytes",
+                base.tool_call_max_input_chunk_bytes,
+            ),
+            tool_call_max_truncation_recoveries_per_message: reader.int(
+                "tool_call_max_truncation_recoveries_per_message",
+                base.tool_call_max_truncation_recoveries_per_message,
+            ),
+            write_chunk_token_budget: reader
+                .int("write_chunk_token_budget", base.write_chunk_token_budget),
+            truncation_chunk_recovery_message_en: reader.string(
+                "truncation_chunk_recovery_message_en",
+                base.truncation_chunk_recovery_message_en.clone(),
+            ),
+            truncation_chunk_recovery_message_ru: reader.string(
+                "truncation_chunk_recovery_message_ru",
+                base.truncation_chunk_recovery_message_ru.clone(),
+            ),
+            truncation_chunk_recovery_mid_chunked_note_en: reader.string(
+                "truncation_chunk_recovery_mid_chunked_note_en",
+                base.truncation_chunk_recovery_mid_chunked_note_en.clone(),
+            ),
+            truncation_chunk_recovery_mid_chunked_note_ru: reader.string(
+                "truncation_chunk_recovery_mid_chunked_note_ru",
+                base.truncation_chunk_recovery_mid_chunked_note_ru.clone(),
+            ),
+            truncation_chunk_recovery_repeat_budget_divisor: reader.int(
+                "truncation_chunk_recovery_repeat_budget_divisor",
+                base.truncation_chunk_recovery_repeat_budget_divisor,
+            ),
+            truncation_chunk_recovery_min_chunk_token_budget: reader.int(
+                "truncation_chunk_recovery_min_chunk_token_budget",
+                base.truncation_chunk_recovery_min_chunk_token_budget,
+            ),
+            longfile_convergence_enabled: reader.boolean(
+                "longfile_convergence_enabled",
+                base.longfile_convergence_enabled,
+            ),
+            longfile_stall_turns: reader.int("longfile_stall_turns", base.longfile_stall_turns),
+            longfile_max_forced_appends: reader.int(
+                "longfile_max_forced_appends",
+                base.longfile_max_forced_appends,
+            ),
+            longfile_max_forced_finalizes: reader.int(
+                "longfile_max_forced_finalizes",
+                base.longfile_max_forced_finalizes,
+            ),
+            longfile_plateau_delta_fraction: reader.float(
+                "longfile_plateau_delta_fraction",
+                base.longfile_plateau_delta_fraction,
+            ),
+            longfile_plateau_min_mutations: reader.int(
+                "longfile_plateau_min_mutations",
+                base.longfile_plateau_min_mutations,
+            ),
+            longfile_expected_floor_bytes: reader.int(
+                "longfile_expected_floor_bytes",
+                base.longfile_expected_floor_bytes,
+            ),
+            longfile_min_finalize_fraction: reader.float(
+                "longfile_min_finalize_fraction",
+                base.longfile_min_finalize_fraction,
+            ),
+            longfile_tail_anchor_chars: reader.int(
+                "longfile_tail_anchor_chars",
+                base.longfile_tail_anchor_chars,
+            ),
+            longfile_max_appends_per_path: reader.int(
+                "longfile_max_appends_per_path",
+                base.longfile_max_appends_per_path,
+            ),
+            longfile_continue_message_en: reader.string(
+                "longfile_continue_message_en",
+                base.longfile_continue_message_en.clone(),
+            ),
+            longfile_continue_message_ru: reader.string(
+                "longfile_continue_message_ru",
+                base.longfile_continue_message_ru.clone(),
+            ),
+            llm_provider_chain_max_advances: reader.int(
+                "llm_provider_chain_max_advances",
+                base.llm_provider_chain_max_advances,
+            ),
+            llm_transient_error_retry_max_attempts: reader.int(
+                "llm_transient_error_retry_max_attempts",
+                base.llm_transient_error_retry_max_attempts,
+            ),
+            llm_transient_error_retry_backoff_base_seconds: reader.float(
+                "llm_transient_error_retry_backoff_base_seconds",
+                base.llm_transient_error_retry_backoff_base_seconds,
+            ),
+            llm_transient_error_retry_backoff_max_seconds: reader.float(
+                "llm_transient_error_retry_backoff_max_seconds",
+                base.llm_transient_error_retry_backoff_max_seconds,
+            ),
+            recovery_budget_max_attempts: reader.opt_int(
+                "recovery_budget_max_attempts",
+                base.recovery_budget_max_attempts,
+            ),
+            recovery_budget_max_seconds: reader.opt_float(
+                "recovery_budget_max_seconds",
+                base.recovery_budget_max_seconds,
+            ),
+            recovery_redrive_backoff_base_seconds: reader.float(
+                "recovery_redrive_backoff_base_seconds",
+                base.recovery_redrive_backoff_base_seconds,
+            ),
+            recovery_redrive_backoff_max_seconds: reader.float(
+                "recovery_redrive_backoff_max_seconds",
+                base.recovery_redrive_backoff_max_seconds,
+            ),
+            recovery_overflow_redrive_max_attempts: reader.int(
+                "recovery_overflow_redrive_max_attempts",
+                base.recovery_overflow_redrive_max_attempts,
+            ),
+            llm_stream_idle_timeout_seconds: reader.float(
+                "llm_stream_idle_timeout_seconds",
+                base.llm_stream_idle_timeout_seconds,
+            ),
+            llm_stream_stall_threshold_seconds: reader.float(
+                "llm_stream_stall_threshold_seconds",
+                base.llm_stream_stall_threshold_seconds,
+            ),
+            llm_stream_reasoning_idle_timeout_seconds: reader.float(
+                "llm_stream_reasoning_idle_timeout_seconds",
+                base.llm_stream_reasoning_idle_timeout_seconds,
+            ),
+            max_consecutive_empty_responses: reader.int(
+                "max_consecutive_empty_responses",
+                base.max_consecutive_empty_responses,
+            ),
+            continue_prompt_text: reader
+                .string("continue_prompt_text", base.continue_prompt_text.clone()),
+            reasoning_length_cut_retries: reader.int(
+                "reasoning_length_cut_retries",
+                base.reasoning_length_cut_retries,
+            ),
+            reasoning_length_cut_nudge_text: reader.string(
+                "reasoning_length_cut_nudge_text",
+                base.reasoning_length_cut_nudge_text.clone(),
+            ),
+            reasoning_length_cut_disable_thinking: reader.boolean(
+                "reasoning_length_cut_disable_thinking",
+                base.reasoning_length_cut_disable_thinking,
+            ),
+            skip_terminal_hooks_on_llm_error: reader.boolean(
+                "skip_terminal_hooks_on_llm_error",
+                base.skip_terminal_hooks_on_llm_error,
+            ),
+            finalization_gate_enabled: reader
+                .boolean("finalization_gate_enabled", base.finalization_gate_enabled),
+            tool_preconditions_enabled: reader.boolean(
+                "tool_preconditions_enabled",
+                base.tool_preconditions_enabled,
+            ),
+            adaptive_safety_band_enabled: reader.boolean(
+                "adaptive_safety_band_enabled",
+                base.adaptive_safety_band_enabled,
+            ),
+            approval_gate_web_enabled: reader
+                .boolean("approval_gate_web_enabled", base.approval_gate_web_enabled),
+            terminal_tool_nudge_enabled: reader.boolean(
+                "terminal_tool_nudge_enabled",
+                base.terminal_tool_nudge_enabled,
+            ),
+            preserve_completed_answer_on_stream_error: reader.boolean(
+                "preserve_completed_answer_on_stream_error",
+                base.preserve_completed_answer_on_stream_error,
+            ),
+            empty_completion_guard_enabled: reader.boolean(
+                "empty_completion_guard_enabled",
+                base.empty_completion_guard_enabled,
+            ),
+            empty_completion_guard_max_redrives: reader.int(
+                "empty_completion_guard_max_redrives",
+                base.empty_completion_guard_max_redrives,
+            ),
+            terminal_tool_nudge_write_first_enabled: reader.boolean(
+                "terminal_tool_nudge_write_first_enabled",
+                base.terminal_tool_nudge_write_first_enabled,
+            ),
+            terminal_tool_nudge_file_write_tool_names: reader.strings(
+                "terminal_tool_nudge_file_write_tool_names",
+                base.terminal_tool_nudge_file_write_tool_names.clone(),
+            ),
+            terminal_tool_forced_max_attempts: reader.int(
+                "terminal_tool_forced_max_attempts",
+                base.terminal_tool_forced_max_attempts,
+            ),
+            terminal_tool_nudge_write_first_before_forcing: reader.boolean(
+                "terminal_tool_nudge_write_first_before_forcing",
+                base.terminal_tool_nudge_write_first_before_forcing,
+            ),
+            terminal_tool_forced_thinking_enabled: reader.boolean(
+                "terminal_tool_forced_thinking_enabled",
+                base.terminal_tool_forced_thinking_enabled,
+            ),
+            finalize_prose_gate_enabled: reader.boolean(
+                "finalize_prose_gate_enabled",
+                base.finalize_prose_gate_enabled,
+            ),
+            finalize_prose_gate_min_chars: reader.int(
+                "finalize_prose_gate_min_chars",
+                base.finalize_prose_gate_min_chars,
+            ),
+            delegated_answer_narration_split_enabled: reader.boolean(
+                "delegated_answer_narration_split_enabled",
+                base.delegated_answer_narration_split_enabled,
+            ),
+            delegated_answer_narration_scan_chars: reader.int(
+                "delegated_answer_narration_scan_chars",
+                base.delegated_answer_narration_scan_chars,
+            ),
+            delegated_answer_narration_min_answer_chars: reader.int(
+                "delegated_answer_narration_min_answer_chars",
+                base.delegated_answer_narration_min_answer_chars,
+            ),
+            workspace_visible_to_user: reader
+                .boolean("workspace_visible_to_user", base.workspace_visible_to_user),
+            finalize_prose_gate_pointer_max_answer_fraction: reader.float(
+                "finalize_prose_gate_pointer_max_answer_fraction",
+                base.finalize_prose_gate_pointer_max_answer_fraction,
+            ),
+            finalize_prose_gate_pointer_min_written_chars: reader.int(
+                "finalize_prose_gate_pointer_min_written_chars",
+                base.finalize_prose_gate_pointer_min_written_chars,
+            ),
+            finalize_prose_gate_pointer_max_repair_attempts: reader.int(
+                "finalize_prose_gate_pointer_max_repair_attempts",
+                base.finalize_prose_gate_pointer_max_repair_attempts,
+            ),
+            agent_max_seconds: reader.float("agent_max_seconds", base.agent_max_seconds),
+            agent_deadline_finalize_slack_seconds: reader.float(
+                "agent_deadline_finalize_slack_seconds",
+                base.agent_deadline_finalize_slack_seconds,
+            ),
+            pre_terminal_self_verify_enabled: reader.boolean(
+                "pre_terminal_self_verify_enabled",
+                base.pre_terminal_self_verify_enabled,
+            ),
+            pre_terminal_self_verify_max_extra_turns: reader.int(
+                "pre_terminal_self_verify_max_extra_turns",
+                base.pre_terminal_self_verify_max_extra_turns,
+            ),
+            pre_dispatch_terminal_verify_enabled: reader.boolean(
+                "pre_dispatch_terminal_verify_enabled",
+                base.pre_dispatch_terminal_verify_enabled,
+            ),
+            parallel_read_tools_enabled: reader.boolean(
+                "parallel_read_tools_enabled",
+                base.parallel_read_tools_enabled,
+            ),
+            parallel_read_tools_max_fanout: reader.int(
+                "parallel_read_tools_max_fanout",
+                base.parallel_read_tools_max_fanout,
+            ),
+            parallel_subagents_enabled: reader.boolean(
+                "parallel_subagents_enabled",
+                base.parallel_subagents_enabled,
+            ),
+            max_concurrent_subagents: reader
+                .int("max_concurrent_subagents", base.max_concurrent_subagents),
+            max_concurrent_subagents_per_tree: reader.int(
+                "max_concurrent_subagents_per_tree",
+                base.max_concurrent_subagents_per_tree,
+            ),
+            max_subagent_runs_per_tree: reader.int(
+                "max_subagent_runs_per_tree",
+                base.max_subagent_runs_per_tree,
+            ),
+            max_total_tokens_per_tree: reader
+                .int("max_total_tokens_per_tree", base.max_total_tokens_per_tree),
+            terminal_candidate_preserve_enabled: reader.boolean(
+                "terminal_candidate_preserve_enabled",
+                base.terminal_candidate_preserve_enabled,
+            ),
+            terminal_answer_min_message_chars: reader.int(
+                "terminal_answer_min_message_chars",
+                base.terminal_answer_min_message_chars,
+            ),
+            terminal_synthesis_output_reserve_tokens: reader.int(
+                "terminal_synthesis_output_reserve_tokens",
+                base.terminal_synthesis_output_reserve_tokens,
+            ),
+            memory_enabled: reader.boolean("memory_enabled", base.memory_enabled),
+            memory_default_scope: reader.literal("memory_default_scope", base.memory_default_scope),
+            memory_allowed_scopes: reader
+                .string("memory_allowed_scopes", base.memory_allowed_scopes.clone()),
+            memory_write_similarity_threshold: reader.float(
+                "memory_write_similarity_threshold",
+                base.memory_write_similarity_threshold,
+            ),
+            memory_max_records_per_scope: reader.int(
+                "memory_max_records_per_scope",
+                base.memory_max_records_per_scope,
+            ),
+            resilience_enabled: reader.boolean("resilience_enabled", base.resilience_enabled),
+            resilience_backoff_base_seconds: reader.float(
+                "resilience_backoff_base_seconds",
+                base.resilience_backoff_base_seconds,
+            ),
+            resilience_backoff_max_seconds: reader.float(
+                "resilience_backoff_max_seconds",
+                base.resilience_backoff_max_seconds,
+            ),
+            resilience_deadline_reserve_seconds: reader.float(
+                "resilience_deadline_reserve_seconds",
+                base.resilience_deadline_reserve_seconds,
+            ),
+            resilience_post_tool_empty_nudge_enabled: reader.boolean(
+                "resilience_post_tool_empty_nudge_enabled",
+                base.resilience_post_tool_empty_nudge_enabled,
+            ),
+            post_tool_empty_nudge_assistant_text: reader.string(
+                "post_tool_empty_nudge_assistant_text",
+                base.post_tool_empty_nudge_assistant_text.clone(),
+            ),
+            post_tool_empty_nudge_user_text: reader.string(
+                "post_tool_empty_nudge_user_text",
+                base.post_tool_empty_nudge_user_text.clone(),
+            ),
+            request_manifest_inline_value_max_bytes: reader.int(
+                "request_manifest_inline_value_max_bytes",
+                base.request_manifest_inline_value_max_bytes,
+            ),
+            tool_result_unknown_outcome_placeholder: reader.string(
+                "tool_result_unknown_outcome_placeholder",
+                base.tool_result_unknown_outcome_placeholder.clone(),
+            ),
+            tool_result_unknown_outcome_repeatable_placeholder: reader.string(
+                "tool_result_unknown_outcome_repeatable_placeholder",
+                base.tool_result_unknown_outcome_repeatable_placeholder
+                    .clone(),
+            ),
+            tool_result_approval_denied_placeholder: reader.string(
+                "tool_result_approval_denied_placeholder",
+                base.tool_result_approval_denied_placeholder.clone(),
+            ),
+            pending_interrupt_ttl_seconds: reader.int(
+                "pending_interrupt_ttl_seconds",
+                base.pending_interrupt_ttl_seconds,
+            ),
+            tool_result_approval_abandoned_placeholder: reader.string(
+                "tool_result_approval_abandoned_placeholder",
+                base.tool_result_approval_abandoned_placeholder.clone(),
+            ),
+            loop_guard_enabled: reader.boolean("loop_guard_enabled", base.loop_guard_enabled),
+            loop_guard_nudge_max: reader.int("loop_guard_nudge_max", base.loop_guard_nudge_max),
+            loop_guard_repeat_window_tokens: reader.int(
+                "loop_guard_repeat_window_tokens",
+                base.loop_guard_repeat_window_tokens,
+            ),
+            loop_guard_repeat_min_chars: reader.int(
+                "loop_guard_repeat_min_chars",
+                base.loop_guard_repeat_min_chars,
+            ),
+            loop_guard_identical_tool_limit: reader.int(
+                "loop_guard_identical_tool_limit",
+                base.loop_guard_identical_tool_limit,
+            ),
+            result_eviction_enabled: reader
+                .boolean("result_eviction_enabled", base.result_eviction_enabled),
+            result_eviction_tool_names: reader.strings(
+                "result_eviction_tool_names",
+                base.result_eviction_tool_names.clone(),
+            ),
+            result_eviction_keep_marked: reader.boolean(
+                "result_eviction_keep_marked",
+                base.result_eviction_keep_marked,
+            ),
+            run_settled_enabled: reader.boolean("run_settled_enabled", base.run_settled_enabled),
+            steer_follow_up_enabled: reader
+                .boolean("steer_follow_up_enabled", base.steer_follow_up_enabled),
+            steer_default_mode: reader.literal("steer_default_mode", base.steer_default_mode),
+            follow_up_default_mode: reader
+                .literal("follow_up_default_mode", base.follow_up_default_mode),
+            max_queued_items: reader.int("max_queued_items", base.max_queued_items),
+            max_queued_chars: reader.int("max_queued_chars", base.max_queued_chars),
+            background_tasks_enabled: reader
+                .boolean("background_tasks_enabled", base.background_tasks_enabled),
+            child_run_retire_grace_seconds: reader.float(
+                "child_run_retire_grace_seconds",
+                base.child_run_retire_grace_seconds,
+            ),
+            execution_profile_plan_enabled: reader.boolean(
+                "execution_profile_plan_enabled",
+                base.execution_profile_plan_enabled,
+            ),
+            execution_profile_plan_tools: reader.string(
+                "execution_profile_plan_tools",
+                base.execution_profile_plan_tools.clone(),
+            ),
+            permission_widening_enabled: reader.boolean(
+                "permission_widening_enabled",
+                base.permission_widening_enabled,
+            ),
+            permission_widening_multiplexer_verbs: reader.string(
+                "permission_widening_multiplexer_verbs",
+                base.permission_widening_multiplexer_verbs.clone(),
+            ),
+            compaction_reserve_tokens: reader
+                .int("compaction_reserve_tokens", base.compaction_reserve_tokens),
+            request_context_safety_tokens: reader.int(
+                "request_context_safety_tokens",
+                base.request_context_safety_tokens,
+            ),
+            compaction_manual_enabled: reader
+                .boolean("compaction_manual_enabled", base.compaction_manual_enabled),
+            rules_discovery_enabled: reader
+                .boolean("rules_discovery_enabled", base.rules_discovery_enabled),
+            rules_max_body_bytes: reader.int("rules_max_body_bytes", base.rules_max_body_bytes),
+            rules_max_active: reader.int("rules_max_active", base.rules_max_active),
+            rules_workspace_trust: reader
+                .literal("rules_workspace_trust", base.rules_workspace_trust),
+            rules_skip_dir_names: reader
+                .string("rules_skip_dir_names", base.rules_skip_dir_names.clone()),
+            skills_hot_reload_enabled: reader
+                .boolean("skills_hot_reload_enabled", base.skills_hot_reload_enabled),
+            tool_result_split_enabled: reader
+                .boolean("tool_result_split_enabled", base.tool_result_split_enabled),
+            tool_result_content_max_chars: reader.int(
+                "tool_result_content_max_chars",
+                base.tool_result_content_max_chars,
+            ),
+            tool_result_stale_trim_enabled: reader.boolean(
+                "tool_result_stale_trim_enabled",
+                base.tool_result_stale_trim_enabled,
+            ),
+            tool_result_fresh_count: reader
+                .int("tool_result_fresh_count", base.tool_result_fresh_count),
+            tool_result_stale_max_chars: reader.int(
+                "tool_result_stale_max_chars",
+                base.tool_result_stale_max_chars,
+            ),
+            tool_result_stale_trim_batch_chars: reader.int(
+                "tool_result_stale_trim_batch_chars",
+                base.tool_result_stale_trim_batch_chars,
+            ),
+            tool_result_stale_trim_window_share: reader.float(
+                "tool_result_stale_trim_window_share",
+                base.tool_result_stale_trim_window_share,
+            ),
+            tool_result_image_keep: reader
+                .opt_int("tool_result_image_keep", base.tool_result_image_keep),
+            tool_result_image_evict_batch: reader.int(
+                "tool_result_image_evict_batch",
+                base.tool_result_image_evict_batch,
+            ),
+            tool_result_stale_trim_min_share: reader.float(
+                "tool_result_stale_trim_min_share",
+                base.tool_result_stale_trim_min_share,
+            ),
+            tool_result_stale_trim_protected_prefixes: reader.string(
+                "tool_result_stale_trim_protected_prefixes",
+                base.tool_result_stale_trim_protected_prefixes.clone(),
+            ),
+            step_settings_event_enabled: reader.boolean(
+                "step_settings_event_enabled",
+                base.step_settings_event_enabled,
+            ),
+            intent_settlement_enabled: reader
+                .boolean("intent_settlement_enabled", base.intent_settlement_enabled),
+            intent_never_replay_tools: reader.string(
+                "intent_never_replay_tools",
+                base.intent_never_replay_tools.clone(),
+            ),
+            intent_repeat_safe_tools: reader.string(
+                "intent_repeat_safe_tools",
+                base.intent_repeat_safe_tools.clone(),
+            ),
+            usage_ledger_enabled: reader.boolean("usage_ledger_enabled", base.usage_ledger_enabled),
+            lanes_enabled: reader.boolean("lanes_enabled", base.lanes_enabled),
+            lanes_max_per_session: reader.int("lanes_max_per_session", base.lanes_max_per_session),
+            typed_hooks_enabled: reader.boolean("typed_hooks_enabled", base.typed_hooks_enabled),
+            telemetry_spans_enabled: reader
+                .boolean("telemetry_spans_enabled", base.telemetry_spans_enabled),
+        }
+    }
+
     /// The constraints each field declares on its own value, in
     /// declaration order; one error per field at most.
     pub(super) fn check_fields(&self, errors: &mut Vec<FieldError>) {

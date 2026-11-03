@@ -83,6 +83,9 @@ pub(crate) trait Literal: Sized + Copy + 'static {
     const VALUES: &'static [(&'static str, Self)];
 }
 
+/// Up to this many entries a document is searched entry by entry.
+const SHORT_DOCUMENT: usize = 8;
+
 /// The fields of one document, taken out one by one.
 ///
 /// A taken field is marked rather than removed: removing a key from the front
@@ -96,6 +99,8 @@ pub(crate) struct Reader {
     cursor: usize,
     /// Every entry by name, built the first time the cursor misses.
     position: Option<std::collections::HashMap<String, usize>>,
+    /// How many entries are not taken yet: none left, nothing is looked up.
+    left: usize,
     pub(crate) errors: Vec<FieldError>,
 }
 
@@ -106,6 +111,7 @@ impl Reader {
             .map(|(name, value)| (name, Some(value)))
             .collect();
         Self {
+            left: entries.len(),
             entries,
             cursor: 0,
             position: None,
@@ -127,6 +133,9 @@ impl Reader {
     }
 
     fn find(&mut self, name: &str) -> Option<usize> {
+        if self.left == 0 {
+            return None;
+        }
         if self
             .entries
             .get(self.cursor)
@@ -135,6 +144,11 @@ impl Reader {
             return Some(self.cursor);
         }
         let entries = &self.entries;
+        // A short document (the few fields an update names) is looked
+        // through: cheaper than hashing every declared name to miss.
+        if entries.len() <= SHORT_DOCUMENT {
+            return entries.iter().position(|(key, _)| key == name);
+        }
         self.position
             .get_or_insert_with(|| {
                 entries
@@ -159,6 +173,7 @@ impl Reader {
         }) else {
             return default;
         };
+        self.left -= 1;
         match read(&value) {
             Ok(read) => read,
             Err(error) => {

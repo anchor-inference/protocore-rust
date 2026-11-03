@@ -81,10 +81,17 @@ impl LoopConstants {
 
     /// This snapshot with `update` written over it, unchecked, as
     /// `model_copy(update=...)` does.
+    ///
+    /// Only the updated fields are read; every other one is this snapshot's.
     pub fn with_update(&self, update: Map<String, Value>) -> Result<Self, LoopConstantsError> {
-        let mut document = self.to_document();
-        document.extend(update);
-        Self::read_document(document)
+        let mut reader = document::Reader::new(update);
+        let value = Self::read_fields_over(&mut reader, self);
+        let errors = reader.finish();
+        if errors.is_empty() {
+            Ok(value)
+        } else {
+            Err(LoopConstantsError(errors))
+        }
     }
 
     /// Constants for runs of hundreds of turns: [`long_run_loop_guard`]
