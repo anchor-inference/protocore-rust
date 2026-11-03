@@ -28,9 +28,10 @@ const MODULE: &str = "protocore.json_utils";
 static OUTPUT_PARSER_EXCEPTION: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
 static NESTING_DEPTH_EXCEEDED: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
 static JSON_DECODE_ERROR: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+static JSON_NAN: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
 
-/// A class of the facade module, read on first use (the module imports this
-/// extension, so it cannot be read at load time).
+/// An attribute of a module (a class of the facade module, which imports
+/// this extension, so it is read on first use rather than at load time).
 fn facade_class<'py>(
     py: Python<'py>,
     cell: &'static PyOnceLock<Py<PyAny>>,
@@ -143,13 +144,22 @@ pub(super) fn py_key<'py>(py: Python<'py>, key: &Key) -> PyResult<Bound<'py, PyA
     })
 }
 
+/// A float as `json.loads` returns it: `NaN` is the one object
+/// `json.decoder.NaN`, so a container holding it equals another that does.
+fn py_float(py: Python<'_>, value: f64) -> PyResult<Bound<'_, PyAny>> {
+    if value.is_nan() {
+        return facade_class(py, &JSON_NAN, "json.decoder", "NaN");
+    }
+    Ok(PyFloat::new(py, value).into_any())
+}
+
 /// The Python object of a parsed value.
 pub(super) fn py_value<'py>(py: Python<'py>, value: &Value) -> PyResult<Bound<'py, PyAny>> {
     Ok(match value {
         Value::None => py.None().into_bound(py),
         Value::Bool(flag) => PyBool::new(py, *flag).to_owned().into_any(),
         Value::Int(int) => py_int(py, int)?,
-        Value::Float(value) => PyFloat::new(py, *value).into_any(),
+        Value::Float(value) => py_float(py, *value)?,
         Value::Str(text) => py_text(py, text)?,
         Value::List(items) => {
             let _level = Recursion::enter(py, c" while converting a JSON array")?;

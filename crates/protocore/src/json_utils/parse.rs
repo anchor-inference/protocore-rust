@@ -620,7 +620,16 @@ impl PartialJSONParser {
     }
 
     /// `parse_with_flag`: `(value, was_repaired)`.
+    ///
+    /// A document that is JSON `null` reads as `None`, as in the reference,
+    /// where the parsed `None` and "nothing parsed" are one value: callers
+    /// that test the result for `None` treat both alike.
     pub fn parse_with_flag(&self, text: &PyStr) -> Result<(Option<Value>, bool), ParseError> {
+        self.parse_with_flag_any(text)
+            .map(|(value, repaired)| (value.filter(|value| !matches!(value, Value::None)), repaired))
+    }
+
+    fn parse_with_flag_any(&self, text: &PyStr) -> Result<(Option<Value>, bool), ParseError> {
         let stripped = strip_thinking(text);
         let prepared = PyStr::from_slice(py_strip(stripped.as_bytes()));
         if prepared.is_empty() {

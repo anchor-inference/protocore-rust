@@ -371,6 +371,9 @@
 {"case": "strip_thinking", "input": "[\"a\", \"b\"]", "expect": {"value": "[\"a\", \"b\"]"}}
 {"case": "strip_thinking", "input": "42", "expect": {"value": "42"}}
 {"case": "strip_thinking", "input": "\"foo\"", "expect": {"value": "\"foo\""}}
+{"case": "strip_thinking", "input": "null", "expect": {"value": "null"}}
+{"case": "strip_thinking", "input": " null ", "expect": {"value": " null "}}
+{"case": "strip_thinking", "input": "[null]", "expect": {"value": "[null]"}}
 {"case": "strip_thinking", "input": "  \n  ", "expect": {"value": "  \n  "}}
 {"case": "strip_thinking", "input": "\ufeff{}", "expect": {"value": "\ufeff{}"}}
 {"case": "strip_thinking", "input": "{\"a\": 1} trailing", "expect": {"value": "{\"a\": 1} trailing"}}
@@ -1012,6 +1015,21 @@
 {"case": "exceeds", "input": ["\"foo\"", 2], "expect": false}
 {"case": "exceeds", "input": ["\"foo\"", 5], "expect": false}
 {"case": "exceeds", "input": ["\"foo\"", 200], "expect": false}
+{"case": "exceeds", "input": ["null", 0], "expect": false}
+{"case": "exceeds", "input": ["null", 1], "expect": false}
+{"case": "exceeds", "input": ["null", 2], "expect": false}
+{"case": "exceeds", "input": ["null", 5], "expect": false}
+{"case": "exceeds", "input": ["null", 200], "expect": false}
+{"case": "exceeds", "input": [" null ", 0], "expect": false}
+{"case": "exceeds", "input": [" null ", 1], "expect": false}
+{"case": "exceeds", "input": [" null ", 2], "expect": false}
+{"case": "exceeds", "input": [" null ", 5], "expect": false}
+{"case": "exceeds", "input": [" null ", 200], "expect": false}
+{"case": "exceeds", "input": ["[null]", 0], "expect": true}
+{"case": "exceeds", "input": ["[null]", 1], "expect": false}
+{"case": "exceeds", "input": ["[null]", 2], "expect": false}
+{"case": "exceeds", "input": ["[null]", 5], "expect": false}
+{"case": "exceeds", "input": ["[null]", 200], "expect": false}
 {"case": "exceeds", "input": ["  \n  ", 0], "expect": false}
 {"case": "exceeds", "input": ["  \n  ", 1], "expect": false}
 {"case": "exceeds", "input": ["  \n  ", 2], "expect": false}
@@ -1382,6 +1400,9 @@
 {"case": "extract_slice", "input": "[\"a\", \"b\"]", "expect": {"value": "[\"a\", \"b\"]"}}
 {"case": "extract_slice", "input": "42", "expect": {"value": "42"}}
 {"case": "extract_slice", "input": "\"foo\"", "expect": {"value": "\"foo\""}}
+{"case": "extract_slice", "input": "null", "expect": {"value": "null"}}
+{"case": "extract_slice", "input": " null ", "expect": {"value": "null"}}
+{"case": "extract_slice", "input": "[null]", "expect": {"value": "[null]"}}
 {"case": "extract_slice", "input": "  \n  ", "expect": {"raise": "OutputParserException", "message": "empty_output", "cause": null}}
 {"case": "extract_slice", "input": "\ufeff{}", "expect": {"value": "{}"}}
 {"case": "extract_slice", "input": "{\"a\": 1} trailing", "expect": {"value": "{\"a\": 1}"}}
@@ -1713,6 +1734,9 @@
 {"case": "parse_complete_json_any", "input": "[\"a\", \"b\"]", "expect": {"value": ["a", "b"]}}
 {"case": "parse_complete_json_any", "input": "42", "expect": {"value": {"int": "42"}}}
 {"case": "parse_complete_json_any", "input": "\"foo\"", "expect": {"value": "foo"}}
+{"case": "parse_complete_json_any", "input": "null", "expect": {"value": null}}
+{"case": "parse_complete_json_any", "input": " null ", "expect": {"value": null}}
+{"case": "parse_complete_json_any", "input": "[null]", "expect": {"value": [null]}}
 {"case": "parse_complete_json_any", "input": "  \n  ", "expect": {"raise": "OutputParserException", "message": "empty_output", "cause": null}}
 {"case": "parse_complete_json_any", "input": "\ufeff{}", "expect": {"value": {"dict": []}}}
 {"case": "parse_complete_json_any", "input": "{\"a\": 1} trailing", "expect": {"value": {"dict": [["a", {"int": "1"}]]}}}
@@ -1929,6 +1953,9 @@
 {"case": "parse_complete_json", "input": "[\"a\", \"b\"]", "expect": {"raise": "OutputParserException", "message": "expected JSON object, got list", "cause": null}}
 {"case": "parse_complete_json", "input": "42", "expect": {"raise": "OutputParserException", "message": "expected JSON object, got int", "cause": null}}
 {"case": "parse_complete_json", "input": "\"foo\"", "expect": {"raise": "OutputParserException", "message": "expected JSON object, got str", "cause": null}}
+{"case": "parse_complete_json", "input": "null", "expect": {"raise": "OutputParserException", "message": "expected JSON object, got NoneType", "cause": null}}
+{"case": "parse_complete_json", "input": " null ", "expect": {"raise": "OutputParserException", "message": "expected JSON object, got NoneType", "cause": null}}
+{"case": "parse_complete_json", "input": "[null]", "expect": {"raise": "OutputParserException", "message": "expected JSON object, got list", "cause": null}}
 {"case": "parse_complete_json", "input": "  \n  ", "expect": {"raise": "OutputParserException", "message": "failed to parse JSON: Expecting value: line 1 column 1 (char 0)", "cause": "JSONDecodeError"}}
 {"case": "parse_complete_json", "input": "\ufeff{}", "expect": {"raise": "OutputParserException", "message": "failed to parse JSON: Unexpected UTF-8 BOM (decode using utf-8-sig): line 1 column 1 (char 0)", "cause": "JSONDecodeError"}}
 {"case": "parse_complete_json", "input": "{\"a\": 1} trailing", "expect": {"raise": "OutputParserException", "message": "failed to parse JSON: Extra data: line 1 column 10 (char 9)", "cause": "JSONDecodeError"}}
@@ -2145,6 +2172,9 @@
 {"case": "is_strict_json_text", "input": "[\"a\", \"b\"]", "expect": {"value": true}}
 {"case": "is_strict_json_text", "input": "42", "expect": {"value": true}}
 {"case": "is_strict_json_text", "input": "\"foo\"", "expect": {"value": true}}
+{"case": "is_strict_json_text", "input": "null", "expect": {"value": true}}
+{"case": "is_strict_json_text", "input": " null ", "expect": {"value": true}}
+{"case": "is_strict_json_text", "input": "[null]", "expect": {"value": true}}
 {"case": "is_strict_json_text", "input": "  \n  ", "expect": {"value": false}}
 {"case": "is_strict_json_text", "input": "\ufeff{}", "expect": {"value": false}}
 {"case": "is_strict_json_text", "input": "{\"a\": 1} trailing", "expect": {"value": false}}
@@ -2361,6 +2391,9 @@
 {"case": "structured_json_candidates", "input": "[\"a\", \"b\"]", "expect": {"value": []}}
 {"case": "structured_json_candidates", "input": "42", "expect": {"value": []}}
 {"case": "structured_json_candidates", "input": "\"foo\"", "expect": {"value": []}}
+{"case": "structured_json_candidates", "input": "null", "expect": {"value": []}}
+{"case": "structured_json_candidates", "input": " null ", "expect": {"value": []}}
+{"case": "structured_json_candidates", "input": "[null]", "expect": {"value": []}}
 {"case": "structured_json_candidates", "input": "  \n  ", "expect": {"value": []}}
 {"case": "structured_json_candidates", "input": "\ufeff{}", "expect": {"value": [{"dict": []}]}}
 {"case": "structured_json_candidates", "input": "{\"a\": 1} trailing", "expect": {"value": [{"dict": [["a", {"int": "1"}]]}]}}
@@ -2577,6 +2610,9 @@
 {"case": "structured_json_strings", "input": "[\"a\", \"b\"]", "expect": {"value": ["[\"a\", \"b\"]"]}}
 {"case": "structured_json_strings", "input": "42", "expect": {"value": ["42"]}}
 {"case": "structured_json_strings", "input": "\"foo\"", "expect": {"value": ["\"foo\""]}}
+{"case": "structured_json_strings", "input": "null", "expect": {"value": ["null"]}}
+{"case": "structured_json_strings", "input": " null ", "expect": {"value": ["null"]}}
+{"case": "structured_json_strings", "input": "[null]", "expect": {"value": ["[null]"]}}
 {"case": "structured_json_strings", "input": "  \n  ", "expect": {"value": []}}
 {"case": "structured_json_strings", "input": "\ufeff{}", "expect": {"value": ["\ufeff{}", "{}"]}}
 {"case": "structured_json_strings", "input": "{\"a\": 1} trailing", "expect": {"value": ["{\"a\": 1} trailing", "{\"a\": 1}"]}}
@@ -2933,6 +2969,9 @@
 {"case": "partial", "input": "[\"a\", \"b\"]", "expect": {"value": [["a", "b"], false]}}
 {"case": "partial", "input": "42", "expect": {"value": [{"int": "42"}, false]}}
 {"case": "partial", "input": "\"foo\"", "expect": {"value": ["foo", false]}}
+{"case": "partial", "input": "null", "expect": {"value": [null, false]}}
+{"case": "partial", "input": " null ", "expect": {"value": [null, false]}}
+{"case": "partial", "input": "[null]", "expect": {"value": [[null], false]}}
 {"case": "partial", "input": "  \n  ", "expect": {"value": [null, false]}}
 {"case": "partial", "input": "\ufeff{}", "expect": {"value": [{"dict": []}, false]}}
 {"case": "partial", "input": "{\"a\": 1} trailing", "expect": {"value": [{"dict": [["a", {"int": "1"}]]}, false]}}
@@ -3262,6 +3301,9 @@
 {"case": "repair", "input": "[\"a\", \"b\"]", "expect": {"value": "[\"a\", \"b\"]"}}
 {"case": "repair", "input": "42", "expect": {"value": ""}}
 {"case": "repair", "input": "\"foo\"", "expect": {"value": ""}}
+{"case": "repair", "input": "null", "expect": {"value": ""}}
+{"case": "repair", "input": " null ", "expect": {"value": ""}}
+{"case": "repair", "input": "[null]", "expect": {"value": "[null]"}}
 {"case": "repair", "input": "  \n  ", "expect": {"raise": "OutputParserException", "message": "empty_output", "cause": null}}
 {"case": "repair", "input": "\ufeff{}", "expect": {"value": "{}"}}
 {"case": "repair", "input": "{\"a\": 1} trailing", "expect": {"value": "{\"a\": 1}"}}
@@ -3372,6 +3414,9 @@
 {"case": "atomise", "input": "[\"a\", \"b\"]", "expect": [["char", "[", true], ["string", "\"a\"", true], ["char", ",", true], ["space", " ", true], ["string", "\"b\"", true], ["char", "]", true]]}
 {"case": "atomise", "input": "42", "expect": [["char", "4", true], ["char", "2", true]]}
 {"case": "atomise", "input": "\"foo\"", "expect": [["string", "\"foo\"", true]]}
+{"case": "atomise", "input": "null", "expect": [["char", "n", true], ["char", "u", true], ["char", "l", true], ["char", "l", true]]}
+{"case": "atomise", "input": " null ", "expect": [["space", " ", true], ["char", "n", true], ["char", "u", true], ["char", "l", true], ["char", "l", true], ["space", " ", true]]}
+{"case": "atomise", "input": "[null]", "expect": [["char", "[", true], ["char", "n", true], ["char", "u", true], ["char", "l", true], ["char", "l", true], ["char", "]", true]]}
 {"case": "atomise", "input": "  \n  ", "expect": [["space", "  \n  ", true]]}
 {"case": "atomise", "input": "\ufeff{}", "expect": [["char", "\ufeff", true], ["char", "{", true], ["char", "}", true]]}
 {"case": "atomise", "input": "{\"a\": 1} trailing", "expect": [["char", "{", true], ["string", "\"a\"", true], ["char", ":", true], ["space", " ", true], ["char", "1", true], ["char", "}", true], ["space", " ", true], ["char", "t", true], ["char", "r", true], ["char", "a", true], ["char", "i", true], ["char", "l", true], ["char", "i", true], ["char", "n", true], ["char", "g", true]]}
@@ -3474,6 +3519,24 @@
 {"case": "stream", "input": [["{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{1"], false], "expect": {"streaming": [{"raise": "JSONNestingDepthExceeded", "message": "json nesting exceeds 200 levels in the streamed payload \u2014 parser state reset", "cause": null}], "buffer": "", "robust": [{"raise": "JSONNestingDepthExceeded", "message": "json nesting exceeds 200 levels in the streamed payload \u2014 parser state reset", "cause": null}], "finalize": {"raise": "JSONNestingDepthExceeded", "message": "json nesting exceeds 200 levels \u2014 refusing to parse; a document this deep would exhaust the interpreter stack in the JSON scanner rather than fail as invalid input", "cause": null}}}
 {"case": "stream", "input": [["{\"deep\": [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[["], true], "expect": {"streaming": [{"raise": "JSONNestingDepthExceeded", "message": "json nesting exceeds 200 levels in the streamed payload \u2014 parser state reset", "cause": null}], "buffer": "", "robust": [{"raise": "JSONNestingDepthExceeded", "message": "json nesting exceeds 200 levels in the streamed payload \u2014 parser state reset", "cause": null}], "finalize": {"raise": "JSONNestingDepthExceeded", "message": "json nesting exceeds 200 levels \u2014 refusing to parse; a document this deep would exhaust the interpreter stack in the JSON scanner rather than fail as invalid input", "cause": null}}}
 {"case": "stream", "input": [["{\"deep\": [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[["], false], "expect": {"streaming": [{"raise": "JSONNestingDepthExceeded", "message": "json nesting exceeds 200 levels in the streamed payload \u2014 parser state reset", "cause": null}], "buffer": "", "robust": [{"raise": "JSONNestingDepthExceeded", "message": "json nesting exceeds 200 levels in the streamed payload \u2014 parser state reset", "cause": null}], "finalize": {"raise": "JSONNestingDepthExceeded", "message": "json nesting exceeds 200 levels \u2014 refusing to parse; a document this deep would exhaust the interpreter stack in the JSON scanner rather than fail as invalid input", "cause": null}}}
+{"case": "stream", "input": [["[NaN, ", " ", "1"], true], "expect": {"streaming": [{"value": null}, {"value": null}, {"value": null}], "buffer": "[NaN,  1", "robust": [{"value": [{"float": "nan"}]}, {"value": null}, {"value": [{"float": "nan"}, {"int": "1"}]}], "finalize": {"value": [{"float": "nan"}, {"int": "1"}]}}}
+{"case": "stream", "input": [["[NaN, ", " ", "1"], false], "expect": {"streaming": [{"value": null}, {"value": null}, {"value": null}], "buffer": "[NaN,  1", "robust": [{"value": null}, {"value": null}, {"value": null}], "finalize": {"value": [{"float": "nan"}, {"int": "1"}]}}}
+{"case": "stream", "input": [["{\"a\": [NaN", "]", ", \"b\"", ": 1"], true], "expect": {"streaming": [{"value": null}, {"value": null}, {"value": null}, {"value": null}], "buffer": "{\"a\": [NaN], \"b\": 1", "robust": [{"value": {"dict": [["a", [{"float": "nan"}]]]}}, {"value": {"dict": [["a", [{"float": "nan"}]]]}}, {"value": null}, {"value": {"dict": [["a", [{"float": "nan"}]], ["b", {"int": "1"}]]}}], "finalize": {"value": {"dict": [["a", [{"float": "nan"}]], ["b", {"int": "1"}]]}}}}
+{"case": "stream", "input": [["{\"a\": [NaN", "]", ", \"b\"", ": 1"], false], "expect": {"streaming": [{"value": null}, {"value": null}, {"value": null}, {"value": null}], "buffer": "{\"a\": [NaN], \"b\": 1", "robust": [{"value": null}, {"value": null}, {"value": null}, {"value": null}], "finalize": {"value": {"dict": [["a", [{"float": "nan"}]], ["b", {"int": "1"}]]}}}}
+{"case": "stream", "input": [["[NaN", "]x"], true], "expect": {"streaming": [{"value": null}, {"value": [{"float": "nan"}]}], "buffer": "", "robust": [{"value": [{"float": "nan"}]}, {"value": [{"float": "nan"}]}], "finalize": {"value": [{"float": "nan"}]}}}
+{"case": "stream", "input": [["[NaN", "]x"], false], "expect": {"streaming": [{"value": null}, {"value": [{"float": "nan"}]}], "buffer": "", "robust": [{"value": null}, {"value": [{"float": "nan"}]}], "finalize": {"value": [{"float": "nan"}]}}}
+{"case": "stream", "input": [["{\"n\": NaN", ", ", "\"m\": NaN", "}"], true], "expect": {"streaming": [{"value": null}, {"value": null}, {"value": null}, {"value": {"dict": [["n", {"float": "nan"}], ["m", {"float": "nan"}]]}}], "buffer": "", "robust": [{"value": {"dict": [["n", {"float": "nan"}]]}}, {"value": {"dict": [["n", {"float": "nan"}]]}}, {"value": {"dict": [["n", {"float": "nan"}], ["m", {"float": "nan"}]]}}, {"value": {"dict": [["n", {"float": "nan"}], ["m", {"float": "nan"}]]}}], "finalize": {"value": {"dict": [["n", {"float": "nan"}], ["m", {"float": "nan"}]]}}}}
+{"case": "stream", "input": [["{\"n\": NaN", ", ", "\"m\": NaN", "}"], false], "expect": {"streaming": [{"value": null}, {"value": null}, {"value": null}, {"value": {"dict": [["n", {"float": "nan"}], ["m", {"float": "nan"}]]}}], "buffer": "", "robust": [{"value": null}, {"value": null}, {"value": null}, {"value": {"dict": [["n", {"float": "nan"}], ["m", {"float": "nan"}]]}}], "finalize": {"value": {"dict": [["n", {"float": "nan"}], ["m", {"float": "nan"}]]}}}}
+{"case": "stream", "input": [["null"], true], "expect": {"streaming": [{"value": null}], "buffer": "", "robust": [{"value": null}], "finalize": {"raise": "OutputParserException", "message": "stream_parse_failed", "cause": null}}}
+{"case": "stream", "input": [["null"], false], "expect": {"streaming": [{"value": null}], "buffer": "", "robust": [{"value": null}], "finalize": {"raise": "OutputParserException", "message": "stream_parse_failed", "cause": null}}}
+{"case": "stream", "input": [["nu", "ll"], true], "expect": {"streaming": [{"value": null}, {"value": null}], "buffer": "", "robust": [{"value": null}, {"value": null}], "finalize": {"raise": "OutputParserException", "message": "stream_parse_failed", "cause": null}}}
+{"case": "stream", "input": [["nu", "ll"], false], "expect": {"streaming": [{"value": null}, {"value": null}], "buffer": "", "robust": [{"value": null}, {"value": null}], "finalize": {"raise": "OutputParserException", "message": "stream_parse_failed", "cause": null}}}
+{"case": "stream", "input": [["42"], true], "expect": {"streaming": [{"value": null}], "buffer": "", "robust": [{"value": null}], "finalize": {"value": {"int": "42"}}}}
+{"case": "stream", "input": [["42"], false], "expect": {"streaming": [{"value": null}], "buffer": "", "robust": [{"value": null}], "finalize": {"value": {"int": "42"}}}}
+{"case": "stream", "input": [["\"x\""], true], "expect": {"streaming": [{"value": null}], "buffer": "", "robust": [{"value": null}], "finalize": {"value": "x"}}}
+{"case": "stream", "input": [["\"x\""], false], "expect": {"streaming": [{"value": null}], "buffer": "", "robust": [{"value": null}], "finalize": {"value": "x"}}}
+{"case": "stream", "input": [[" true "], true], "expect": {"streaming": [{"value": null}], "buffer": "", "robust": [{"value": null}], "finalize": {"value": true}}}
+{"case": "stream", "input": [[" true "], false], "expect": {"streaming": [{"value": null}], "buffer": "", "robust": [{"value": null}], "finalize": {"value": true}}}
 {"case": "warnings", "input": "['\\d', '\\q']", "expect": [["invalid escape sequence '\\d'", 1], ["invalid escape sequence '\\q'", 1]]}
 {"case": "warnings", "input": "['\\d\\q']", "expect": [["invalid escape sequence '\\d'", 1]]}
 {"case": "warnings", "input": "[b'\\d']", "expect": [["invalid escape sequence '\\d'", 1]]}

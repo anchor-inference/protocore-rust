@@ -11,8 +11,10 @@
 //! as they are, so a key is a [`Key`] and compares the way Python's dict
 //! does: `1`, `1.0` and `True` are one key.
 //!
-//! `==` on [`Value`] is Python's `==` without the identity shortcut a
-//! container applies to its items (`nan` is never equal to itself here).
+//! `==` on [`Value`] is Python's `==` on the values `json.loads` returns:
+//! every `NaN` it returns is one object (`json.decoder.NaN`), so `nan == nan`
+//! is false while `[nan] == [nan]` is true - a container compares its items
+//! by identity first.
 
 use std::hash::{Hash, Hasher};
 
@@ -328,6 +330,15 @@ fn reals_equal(left: &RealRef<'_>, right: &RealRef<'_>) -> bool {
     }
 }
 
+/// An item of a container against another: the identity shortcut first,
+/// which for the shared `NaN` makes it equal to itself.
+fn items_equal(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Float(a), Value::Float(b)) if a.is_nan() && b.is_nan() => true,
+        _ => left == right,
+    }
+}
+
 impl PartialEq for Value {
     fn eq(&self, other: &Self) -> bool {
         if let (Some(left), Some(right)) = (self.real(), other.real()) {
@@ -336,12 +347,16 @@ impl PartialEq for Value {
         match (self, other) {
             (Self::None, Self::None) => true,
             (Self::Str(left), Self::Str(right)) => left == right,
-            (Self::List(left), Self::List(right)) => left == right,
+            (Self::List(left), Self::List(right)) => {
+                left.len() == right.len() && left.iter().zip(right).all(|(a, b)| items_equal(a, b))
+            }
             (Self::Dict(left), Self::Dict(right)) => {
                 left.len() == right.len()
-                    && left
-                        .iter()
-                        .all(|(key, value)| right.get(key).is_some_and(|other| other == value))
+                    && left.iter().all(|(key, value)| {
+                        right
+                            .get(key)
+                            .is_some_and(|other| items_equal(value, other))
+                    })
             }
             _ => false,
         }
@@ -377,6 +392,10 @@ mod tests {
         assert_eq!(Value::int(1), Value::Float(1.0));
         assert_eq!(Value::Bool(false), Value::int(0));
         assert_ne!(Value::Float(f64::NAN), Value::Float(f64::NAN));
+        assert_eq!(
+            Value::List(vec![Value::Float(f64::NAN)]),
+            Value::List(vec![Value::Float(f64::NAN)])
+        );
         assert_ne!(Value::str("1"), Value::int(1));
         let mut left = Dict::new();
         left.insert(Key::str("a"), Value::int(1));
