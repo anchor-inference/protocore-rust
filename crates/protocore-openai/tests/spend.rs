@@ -21,7 +21,7 @@ use protocore::exec::cancel::{CancelSignal, cancellable_task};
 use protocore::exec::lock::{Level, LevelLock};
 use protocore::ports::drive::CallCx;
 use protocore::ports::llm::{LlmProvider, StreamItem};
-use protocore::ports::{PortError, PortFuture, native};
+use protocore::ports::{PortError, PortFuture, native, ready};
 use protocore::providers::spend::{
     ModelPricing, SpendEnd, SpendEstimate, SpendRefused, SpendSettlement,
 };
@@ -891,7 +891,7 @@ fn pricing(log: &Log, raise: bool) -> PricingLookup {
     Arc::new(move |_host: &Host, model: &str| {
         note(&log, format!("pricing {model}"));
         if raise {
-            return Err(exception("builtins.KeyError", "no such model"));
+            return ready(Err(exception("builtins.KeyError", "no such model")));
         }
         let price: Arc<dyn Price> = Arc::new(ModelPricing {
             input: 1_000_000.0,
@@ -900,7 +900,7 @@ fn pricing(log: &Log, raise: bool) -> PricingLookup {
             cache_write: None,
             reasoning: None,
         });
-        Ok(Some(price))
+        ready(Ok(Some(price)))
     })
 }
 
@@ -993,11 +993,13 @@ async fn a_price_lookup_that_raises_propagates_before_and_after_the_request() {
             pricing: Some(Arc::new(|_: &Host, _: &str| {
                 static CALLS: std::sync::atomic::AtomicUsize =
                     std::sync::atomic::AtomicUsize::new(0);
-                if CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
-                    Ok(None)
-                } else {
-                    Err(exception("builtins.KeyError", "gone"))
-                }
+                ready(
+                    if CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                        Ok(None)
+                    } else {
+                        Err(exception("builtins.KeyError", "gone"))
+                    },
+                )
             })),
             ..ProviderOptions::default()
         },

@@ -124,40 +124,52 @@ impl Host {
 }
 
 /// The future of one call, made by [`run`].
-struct Call<'a, T> {
-    work: Pin<Box<dyn Future<Output = Result<T, PortError>> + Send + 'a>>,
+pub struct Call<'a, T, E> {
+    work: Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>,
     requests: Arc<Requests>,
 }
 
-impl<T> Future for Call<'_, T> {
-    type Output = Result<T, PortError>;
+impl<T, E> Future for Call<'_, T, E> {
+    type Output = Result<T, E>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         self.work.as_mut().poll(cx)
     }
 }
 
-impl<T> Interruptible for Call<'_, T> {
+impl<T, E: IsCancelled> Interruptible for Call<'_, T, E> {
     fn interrupt(self: Pin<&mut Self>) {
         self.requests.add();
     }
 }
 
-/// The [`PortFuture`] of a call made for `scope` (`None` for a Rust host):
-/// `work` gets the call's [`Host`] and awaits its waits through it.
-pub fn run<'a, T, F, Fut>(scope: Option<Arc<dyn DriveScope>>, work: F) -> PortFuture<'a, T>
+/// The future of a call made for `scope` (`None` for a Rust host): `work`
+/// gets the call's [`Host`] and awaits its waits through it. Its error type
+/// is the caller's own (a `PortError`, or what a binding turns one into).
+pub fn call<'a, T, E, F, Fut>(scope: Option<Arc<dyn DriveScope>>, work: F) -> Call<'a, T, E>
 where
     T: 'a,
+    E: IsCancelled + 'a,
     F: FnOnce(Host) -> Fut,
-    Fut: Future<Output = Result<T, PortError>> + Send + 'a,
+    Fut: Future<Output = Result<T, E>> + Send + 'a,
 {
     let host = Host {
         scope,
         requests: Arc::default(),
     };
     let requests = Arc::clone(&host.requests);
-    Box::pin(Call {
+    Call {
         work: Box::pin(work(host)),
         requests,
-    })
+    }
+}
+
+/// The [`PortFuture`] of a call made for `scope`: [`call`] with a `PortError`.
+pub fn run<'a, T, F, Fut>(scope: Option<Arc<dyn DriveScope>>, work: F) -> PortFuture<'a, T>
+where
+    T: 'a,
+    F: FnOnce(Host) -> Fut,
+    Fut: Future<Output = Result<T, PortError>> + Send + 'a,
+{
+    Box::pin(call(scope, work))
 }

@@ -38,6 +38,10 @@ pub enum ClientError {
     },
     #[error("proxy {url:?} is not usable: {source}")]
     Proxy { url: String, source: reqwest::Error },
+    #[error("{0}")]
+    Environment(#[from] crate::proxy::ProxyError),
+    #[error("SSL_CERT_FILE {path:?} could not be used: {detail}")]
+    CertFile { path: String, detail: String },
     #[error("the HTTP client could not be built: {0}")]
     Build(#[from] reqwest::Error),
 }
@@ -47,8 +51,22 @@ fn seconds(value: f64) -> Duration {
 }
 
 /// The client for `endpoint`: connect and read timeouts from the spec, the
-/// system's trust roots plus `ca_file`, HTTP/1.1 unless `http2` is asked for.
+/// trust roots, HTTP/1.1 unless `http2` is asked for, and the proxy.
+///
+/// The roots are the system's plus the bundle of `ca_file`; with `trust_env`
+/// `SSL_CERT_FILE`, or failing that `SSL_CERT_DIR`, replaces the system's, as
+/// it does `certifi`'s in `httpx`. The proxy is `http.proxy` for every
+/// request when given, else - with `trust_env` - the one `httpx` would pick
+/// from the environment for `base_url` ([`crate::proxy`]).
 pub fn build_client(endpoint: &EndpointSpec) -> Result<reqwest::Client, ClientError> {
+    build_client_in(endpoint, &crate::proxy::process_env())
+}
+
+/// [`build_client`] over an explicit environment.
+pub fn build_client_in(
+    endpoint: &EndpointSpec,
+    vars: &[(String, String)],
+) -> Result<reqwest::Client, ClientError> {
     let mut builder = reqwest::Client::builder()
         .connect_timeout(seconds(endpoint.connect_timeout_seconds))
         .read_timeout(seconds(endpoint.timeout_seconds))
@@ -56,12 +74,22 @@ pub fn build_client(endpoint: &EndpointSpec) -> Result<reqwest::Client, ClientEr
     if !endpoint.http.http2 {
         builder = builder.http1_only();
     }
-    if let Some(proxy) = endpoint.http.proxy.as_deref().filter(|p| !p.is_empty()) {
-        let proxy = reqwest::Proxy::all(proxy).map_err(|source| ClientError::Proxy {
-            url: proxy.to_owned(),
+    let proxy = match endpoint.http.proxy.as_deref().filter(|p| !p.is_empty()) {
+        Some(explicit) => Some(explicit.to_owned()),
+        None if endpoint.http.trust_env => crate::proxy::proxy_for(&endpoint.base_url, vars)?,
+        None => None,
+    };
+    if let Some(proxy) = proxy {
+        let made = reqwest::Proxy::all(&proxy).map_err(|source| ClientError::Proxy {
+            url: proxy.clone(),
             source,
         })?;
-        builder = builder.proxy(proxy);
+        builder = builder.proxy(made);
+    }
+    if endpoint.http.trust_env
+        && let Some(roots) = env_roots(vars)?
+    {
+        builder = builder.tls_certs_only(roots);
     }
     if let Some(path) = endpoint.http.ca_file.as_deref().filter(|p| !p.is_empty()) {
         let pem = std::fs::read(path).map_err(|source| ClientError::CaFile {
@@ -77,6 +105,44 @@ pub fn build_client(endpoint: &EndpointSpec) -> Result<reqwest::Client, ClientEr
         builder = builder.tls_certs_merge(certs);
     }
     Ok(builder.build()?)
+}
+
+/// The roots `SSL_CERT_FILE` (a PEM bundle) or `SSL_CERT_DIR` (a directory of
+/// them) name, which stand in for the default ones; `None` when neither is
+/// set.
+fn env_roots(vars: &[(String, String)]) -> Result<Option<Vec<reqwest::Certificate>>, ClientError> {
+    let get = |name: &str| {
+        vars.iter()
+            .rev()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+            .filter(|v| !v.is_empty())
+    };
+    if let Some(path) = get("SSL_CERT_FILE") {
+        let fail = |detail: String| ClientError::CertFile {
+            path: path.to_owned(),
+            detail,
+        };
+        let pem = std::fs::read(path).map_err(|e| fail(e.to_string()))?;
+        let certs = reqwest::Certificate::from_pem_bundle(&pem).map_err(|e| fail(e.to_string()))?;
+        return Ok(Some(certs));
+    }
+    if let Some(dir) = get("SSL_CERT_DIR") {
+        let mut certs = Vec::new();
+        let entries = std::fs::read_dir(dir).map_err(|e| ClientError::CertFile {
+            path: dir.to_owned(),
+            detail: e.to_string(),
+        })?;
+        for entry in entries.flatten() {
+            if let Ok(pem) = std::fs::read(entry.path())
+                && let Ok(found) = reqwest::Certificate::from_pem_bundle(&pem)
+            {
+                certs.extend(found);
+            }
+        }
+        return Ok(Some(certs));
+    }
+    Ok(None)
 }
 
 /// Whether a transport failure sits under `error`: `reqwest` reports a body

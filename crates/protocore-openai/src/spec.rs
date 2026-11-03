@@ -169,18 +169,36 @@ impl fmt::Debug for ApiKey {
 }
 
 /// How the native HTTP client is built. The Python adapter's `httpx` client
-/// has no such knob; the defaults reproduce it (HTTP/1.1, no proxy, a fresh
+/// has no such knob; the defaults reproduce it (HTTP/1.1, the environment's proxy, a fresh
 /// pool per provider), and `ca_file` adds a trust anchor on top of the
 /// system store.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct HttpOptions {
     /// A PEM bundle trusted besides the system roots.
     pub ca_file: Option<String>,
     /// Negotiate HTTP/2 over TLS. Off by default, as in `httpx`.
     pub http2: bool,
-    /// An explicit proxy URL for every request.
+    /// An explicit proxy URL for every request; the environment's proxies
+    /// are then not read, as with `httpx.AsyncClient(proxy=...)`.
     pub proxy: Option<String>,
+    /// Read the proxy (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`,
+    /// in `httpx`'s order of precedence, see [`crate::proxy`]) and the trust
+    /// roots (`SSL_CERT_FILE`, `SSL_CERT_DIR`) from the environment. On by
+    /// default: the reference's client is `httpx.AsyncClient()`, whose
+    /// `trust_env` is.
+    pub trust_env: bool,
+}
+
+impl Default for HttpOptions {
+    fn default() -> Self {
+        Self {
+            ca_file: None,
+            http2: false,
+            proxy: None,
+            trust_env: true,
+        }
+    }
 }
 
 /// `EndpointSpec`: one chat-completions endpoint.

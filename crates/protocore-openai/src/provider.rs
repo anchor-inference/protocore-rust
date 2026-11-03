@@ -146,9 +146,9 @@ pub trait Price: Send + Sync {
         host: &Host,
         prompt_tokens: i64,
         max_output_tokens: i64,
-    ) -> Result<f64, PortError>;
+    ) -> PortFuture<'static, f64>;
     /// `cost(usage)`: the cost of the usage the server reported.
-    fn cost(&self, host: &Host, usage: &Map<String, Value>) -> Result<f64, PortError>;
+    fn cost(&self, host: &Host, usage: &Map<String, Value>) -> PortFuture<'static, f64>;
 }
 
 impl Price for ModelPricing {
@@ -157,23 +157,23 @@ impl Price for ModelPricing {
         _: &Host,
         prompt_tokens: i64,
         max_output_tokens: i64,
-    ) -> Result<f64, PortError> {
-        Ok(ModelPricing::estimate(
+    ) -> PortFuture<'static, f64> {
+        ready(Ok(ModelPricing::estimate(
             self,
             prompt_tokens as f64,
             max_output_tokens as f64,
-        ))
+        )))
     }
 
-    fn cost(&self, _: &Host, usage: &Map<String, Value>) -> Result<f64, PortError> {
-        Ok(self.cost_of(usage))
+    fn cost(&self, _: &Host, usage: &Map<String, Value>) -> PortFuture<'static, f64> {
+        ready(Ok(self.cost_of(usage)))
     }
 }
 
-/// `PricingLookup`: the price of a model, if one is known. Sync, as the
-/// reference's is; what it raises propagates out of the call.
+/// `PricingLookup`: the price of a model, if one is known. What it raises
+/// propagates out of the call.
 pub type PricingLookup =
-    Arc<dyn Fn(&Host, &str) -> Result<Option<Arc<dyn Price>>, PortError> + Send + Sync>;
+    Arc<dyn Fn(&Host, &str) -> PortFuture<'static, Option<Arc<dyn Price>>> + Send + Sync>;
 
 /// Why a spend admission did not reserve.
 #[derive(Debug)]
@@ -363,6 +363,21 @@ impl OpenAiCompatProvider {
         stream: bool,
     ) -> Result<Map<String, Value>, PortError> {
         self.inner.build_body(host, request, stream).await
+    }
+
+    /// `count_tokens`: the core's estimate; the loop re-anchors on the size
+    /// the server reports.
+    pub fn count_text_tokens(&self, text: &str) -> i64 {
+        if text.is_empty() {
+            0
+        } else {
+            self.inner.estimate(text).max(1)
+        }
+    }
+
+    /// Whether an image loader was given (what `vision_support` reads).
+    pub fn has_image_loader(&self) -> bool {
+        self.inner.options.image_loader.is_some()
     }
 
     /// `request_headers`: the headers for `request` (`None` for a call
@@ -625,7 +640,7 @@ impl Inner {
     }
 
     /// `estimate_spend`.
-    fn estimate_spend(
+    async fn estimate_spend(
         &self,
         host: &Host,
         request: &LLMRequest,
@@ -643,11 +658,14 @@ impl Inner {
         ]));
         let prompt_tokens = self.estimate(&counted);
         let pricing = match &self.options.pricing {
-            Some(lookup) => lookup(host, &request.model)?,
+            Some(lookup) => host.call(lookup(host, &request.model)).await?,
             None => None,
         };
         let cost_usd = match pricing {
-            Some(price) => Some(price.estimate(host, prompt_tokens, request.max_tokens)?),
+            Some(price) => Some(
+                host.call(price.estimate(host, prompt_tokens, request.max_tokens))
+                    .await?,
+            ),
             None => None,
         };
         Ok(SpendEstimate {
@@ -672,7 +690,7 @@ impl Inner {
         let Some(admission) = &self.options.admission else {
             return Ok(None);
         };
-        let estimate = self.estimate_spend(host, request, body, purpose)?;
+        let estimate = self.estimate_spend(host, request, body, purpose).await?;
         match host.call(admission.reserve(host.clone(), estimate)).await {
             Ok(reservation) => Ok(reservation),
             Err(ReserveError::Refused(refused)) => {
@@ -685,7 +703,7 @@ impl Inner {
 
     /// `_priced`: the usage with `cost_usd` from the price table, when the
     /// server reported none.
-    fn priced(
+    async fn priced(
         &self,
         host: &Host,
         request: &LLMRequest,
@@ -697,10 +715,11 @@ impl Inner {
         let Some(lookup) = &self.options.pricing else {
             return Ok(normalized);
         };
-        if let Some(price) = lookup(host, &request.model)?
-            && let Some(cost) = serde_json::Number::from_f64(price.cost(host, &normalized)?)
-        {
-            normalized.insert("cost_usd".into(), Value::Number(cost));
+        if let Some(price) = host.call(lookup(host, &request.model)).await? {
+            let cost = host.call(price.cost(host, &normalized)).await?;
+            if let Some(cost) = serde_json::Number::from_f64(cost) {
+                normalized.insert("cost_usd".into(), Value::Number(cost));
+            }
         }
         Ok(normalized)
     }
@@ -977,7 +996,9 @@ impl Inner {
             Some(Value::Object(usage)) => usage.clone(),
             _ => Map::new(),
         };
-        let normalized = self.priced(host, request, normalize_usage(&raw_usage))?;
+        let normalized = self
+            .priced(host, request, normalize_usage(&raw_usage))
+            .await?;
         self.observe_usage(host, request, purpose, &raw_usage, &normalized, started)
             .await?;
         self.settle(host, reservation, ended, &raw_usage, &normalized)
@@ -1283,7 +1304,8 @@ impl OpenAiStream {
                 let raw = self.assembler.usage.clone().unwrap_or_default();
                 let normalized = self
                     .inner
-                    .priced(host, &self.request, normalize_usage(&raw))?;
+                    .priced(host, &self.request, normalize_usage(&raw))
+                    .await?;
                 self.inner
                     .observe_usage(
                         host,
@@ -1679,10 +1701,7 @@ impl LlmProvider for OpenAiCompatProvider {
         text: &str,
         _model: Option<&str>,
     ) -> Result<i64, PortError> {
-        if text.is_empty() {
-            return Ok(0);
-        }
-        Ok(self.inner.estimate(text).max(1))
+        Ok(self.count_text_tokens(text))
     }
 
     fn request_token_counter(&self) -> Option<&dyn RequestTokenCounter> {
@@ -1708,29 +1727,35 @@ impl RequestTokenCounter for OpenAiCompatProvider {
     }
 }
 
-impl protocore::ports::llm::VisionCapability for OpenAiCompatProvider {
-    /// What this endpoint does with images, read from its capabilities. An
-    /// endpoint takes images only when its capabilities say so and an image
-    /// loader was given.
-    fn vision_support(
-        &self,
-        _cx: &CallCx,
-        _model: Option<&str>,
-    ) -> Result<protocore::contracts::llm::VisionSupport, PortError> {
+impl OpenAiCompatProvider {
+    /// `vision_support`: what this endpoint does with images, read from its
+    /// capabilities. An endpoint takes images only when its capabilities say
+    /// so and an image loader was given.
+    pub fn vision(&self) -> protocore::contracts::llm::VisionSupport {
         let caps = &self.inner.endpoint.capabilities;
         let Some(limits) = caps
             .images
             .as_ref()
             .filter(|_| self.inner.options.image_loader.is_some())
         else {
-            return Ok(Default::default());
+            return Default::default();
         };
-        Ok(protocore::contracts::llm::VisionSupport {
+        protocore::contracts::llm::VisionSupport {
             images: true,
             tool_result_images: true,
             native_tool_result_images: caps.tool_result_images,
             max_images: limits.max_images,
-        })
+        }
+    }
+}
+
+impl protocore::ports::llm::VisionCapability for OpenAiCompatProvider {
+    fn vision_support(
+        &self,
+        _cx: &CallCx,
+        _model: Option<&str>,
+    ) -> Result<protocore::contracts::llm::VisionSupport, PortError> {
+        Ok(self.vision())
     }
 }
 

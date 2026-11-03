@@ -14,6 +14,7 @@ pub mod failures;
 pub mod host;
 pub mod http;
 pub mod provider;
+pub mod proxy;
 pub mod spec;
 pub mod stream;
 pub mod tokenize;
