@@ -153,11 +153,10 @@ fn frozen_roles<'py>(
     PyFrozenSet::new(py, &members)
 }
 
-/// The host's statement of what its tools do, as the runtime sees it.
-
 /// The dataclass fields of `ToolRoleMap`, in order.
 const ROLE_MAP_FIELDS: [&str; 2] = ["roles", "argument_aliases"];
 
+/// The host's statement of what its tools do, as the runtime sees it.
 #[pyclass(
     frozen,
     name = "ToolRoleMap",
