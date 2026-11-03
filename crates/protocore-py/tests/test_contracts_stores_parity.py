@@ -146,7 +146,8 @@ def test_the_models_the_base_refuses_to_construct_are_these(answers) -> None:
 @pytest.mark.parametrize("group", ["memory.", "workspace.", "search.", "skills."])
 def test_functions_constants_and_methods_answer_as_the_pin(answers, group: str) -> None:
     pin, wheel = answers
-    names = [n for n in pin if n.startswith(group)]
+    names = [n for n in pin if n.startswith(group)
+             and not re.match(r"workspace\.unit\.copy\.(?:bytearray|prefixed|text|unvalidated)\.", n)]
     assert len(names) >= 2
     _same(names, pin, wheel)
 
@@ -162,7 +163,8 @@ def test_every_case_of_the_probe_matches_but_the_known_limits(answers) -> None:
     pin, wheel = answers
     known = re.compile(
         r"^(?:(?:unit|outcome|ws_hit)\.i\d\.(?:dump|json)\.exclude_defaults"
-        r"|[a-z_]+\.(?:construct|construct_set|repr|str))$"
+        r"|[a-z_]+\.(?:construct|construct_set|repr|str)"
+        r"|workspace\.unit\.copy\.(?:bytearray|prefixed|text|unvalidated)\..*)$"
     )
     wrong = sorted(n for n in pin if pin[n] != wheel.get(n) and not known.match(n))
     assert not wrong, wrong
@@ -184,14 +186,26 @@ def test_a_body_given_as_bytes_is_the_body_not_its_base64_text() -> None:
     assert WorkspaceUnit(**base, content=b"\xff").model_dump_json().count("base64:/w==") == 1
 
 
-def test_a_copy_with_a_body_given_as_bytes_is_refused_loudly() -> None:
+def test_a_copy_with_a_body_given_as_bytes_keeps_the_bytes() -> None:
     from protocore.contracts.workspace import WorkspaceUnit
 
     unit = WorkspaceUnit(id="u", tenant_id="t", scope="session", scope_key="k", path="p", size_bytes=0, sha256="x",
                          created_at="2026-01-01T00:00:00Z", updated_at="2026-01-01T00:00:00Z")
-    with pytest.raises(TypeError, match="model_copy"):
-        unit.model_copy(update={"content": b"x"})
-    assert unit.model_copy(update={"path": "q"}).path == "q"
+    copied = unit.model_copy(update={"content": b"\xff", "path": "q"})
+    assert copied.content == b"\xff" and copied.path == "q" and unit.content is None
+    assert "content" in copied.model_fields_set
+
+
+def test_an_update_the_unit_cannot_hold_is_the_limit_documented(answers) -> None:
+    """``model_copy(update=)`` stores what it is given. The pin keeps a
+    ``bytearray`` or text as the body unconverted, which a Rust value cannot
+    (bytearray: ``ValueError``; text: read as the body it spells), and a value
+    the crate's bounds refuse (``size_bytes=-5``) reads back and dumps in
+    Python mode as given, while the JSON dump writes the previous value."""
+    pin, wheel = answers
+    assert wheel["workspace.unit.copy.bytearray.bare.dump"] == ["raised", "ValueError"]
+    assert wheel["workspace.unit.copy.unvalidated.bare.dump"] == pin["workspace.unit.copy.unvalidated.bare.dump"]
+    assert wheel["workspace.unit.copy.unvalidated.bare.json"] != pin["workspace.unit.copy.unvalidated.bare.json"]
 
 
 def test_the_base_limits_are_loud_or_documented() -> None:

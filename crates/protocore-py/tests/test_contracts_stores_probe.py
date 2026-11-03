@@ -373,6 +373,22 @@ def workspace_cases(out: dict[str, Any]) -> None:
     out["workspace.unit.content_exclude_unset"] = call(lambda: ws.WorkspaceUnit(**{**UNIT, "content": b"a"}).model_dump(exclude_unset=True).get("content"))
     out["workspace.unit.content_eq"] = call(lambda: ws.WorkspaceUnit(**{**UNIT, "content": b"a"}) == ws.WorkspaceUnit(**{**UNIT, "content": "a"}))
     out["workspace.unit.hash"] = hashed(unit, ws.WorkspaceUnit(**UNIT_FULL))
+    # an update is not validated, and a body given as bytes stays bytes
+    plain_unit = ws.WorkspaceUnit(**UNIT)
+    for name, update in [
+        ("bytes", {"content": b"zz"}), ("bytearray", {"content": bytearray(b"zz")}), ("prefixed", {"content": "base64:YWJj"}),
+        ("text", {"content": "text"}), ("none", {"content": None}), ("binary", {"content": b"\xff\x00"}),
+        ("with_fields", {"content": b"zz", "version": 3, "path": "q"}), ("unvalidated", {"size_bytes": -5, "scope_key": ""}),
+        ("other_only", {"path": "q"}),
+    ]:
+        for label, source in (("body", unit), ("bare", plain_unit)):
+            out[f"workspace.unit.copy.{name}.{label}.dump"] = call(lambda s=source, u=update: s.model_copy(update=u).model_dump())
+            out[f"workspace.unit.copy.{name}.{label}.json"] = call(lambda s=source, u=update: s.model_copy(update=u).model_dump_json())
+            out[f"workspace.unit.copy.{name}.{label}.content"] = call(lambda s=source, u=update: s.model_copy(update=u).content)
+            out[f"workspace.unit.copy.{name}.{label}.set"] = call(lambda s=source, u=update: sorted(s.model_copy(update=u).model_fields_set))
+            out[f"workspace.unit.copy.{name}.{label}.eq"] = call(lambda s=source, u=update: [s.model_copy(update=u) == s, s.model_copy(update=u) == s.model_copy(update=u)])
+        out[f"workspace.unit.copy.{name}.then_copy"] = call(lambda u=update: plain_unit.model_copy(update=u).model_copy(update={"access_count": 7}).model_dump())
+        out[f"workspace.unit.copy.{name}.pickle"] = call(lambda u=update: pickle.loads(pickle.dumps(plain_unit.model_copy(update=u))) == plain_unit.model_copy(update=u))
 
 
 def search_skills_cases(out: dict[str, Any]) -> None:
@@ -385,6 +401,12 @@ def search_skills_cases(out: dict[str, Any]) -> None:
 
 
 def background_cases(out: dict[str, Any]) -> None:
+    from protocore.contracts.background import BackgroundTaskView  # noqa: PLC0415
+
+    out["background.view.record"] = call(lambda: isinstance(bg.TaskRecord("t", "s"), BackgroundTaskView))
+    out["background.view.minted"] = call(lambda: isinstance(bg.TaskRecord.minted("t", bg.WorkSpec("s")), BackgroundTaskView))
+    out["background.view.spec"] = call(lambda: isinstance(bg.WorkSpec("s"), BackgroundTaskView))
+    out["background.view.class_has_fields"] = call(lambda: [hasattr(bg.TaskRecord, f.name) for f in dataclasses.fields(bg.TaskRecord)])
     out["background.BACKGROUND_TERMINAL_STATUSES"] = call(lambda: bg.BACKGROUND_TERMINAL_STATUSES)
     ref = bg.AgentRef("coder")
     spec = bg.WorkSpec(session_id="s", kind="agent", label="l", agent=ref, owner_scope="o", expected_seconds=1.5)

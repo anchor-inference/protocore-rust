@@ -269,6 +269,8 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ns.add_class::<PyAgentRef>()?;
     ns.add_class::<PyWorkSpec>()?;
     ns.add_class::<PyTaskRecord>()?;
+    let names: Vec<&'static str> = PyTaskRecord::spec().fields.iter().map(|f| f.name).collect();
+    super::mutable::install_fields(&ns.getattr("TaskRecord")?.cast_into()?, &names)?;
     add_function(&ns, MODULE, wrap_pyfunction!(describe_finished_task, &ns)?)?;
     publish_lazy(m, MODULE, lazy)?;
     Ok(())

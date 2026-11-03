@@ -69,24 +69,38 @@ fn bytes_of(_py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Option<Vec<u8
     Ok(None)
 }
 
-/// `model_copy(update=...)` is not validated, so a body given as bytes would
-/// reach the value as the text the shared reading makes of it.
-fn refuse_bytes_update<T>(
+/// `model_copy(update={"content": <bytes>})`: an update is not validated, and
+/// the shared copy would carry the bytes as the bare base64 text a UTF-8 body
+/// is read from. The copy is made with the body left out of the update, then
+/// the body is put into its value as the bytes it is.
+fn copy_with_body(
+    this: &PyWorkspaceUnit,
     update: &Bound<'_, PyDict>,
-    model: &str,
-    fields: &[&str],
-) -> Option<PyResult<T>> {
-    for field in fields {
-        if let Ok(Some(value)) = update.get_item(field)
-            && (value.is_instance_of::<PyBytes>() || value.is_instance_of::<PyByteArray>())
-        {
-            return Some(Err(pyo3::exceptions::PyTypeError::new_err(format!(
-                "{model}.model_copy(update={{'{field}': <bytes>}}) is not supported by the native \
-                 model: build a new {model} with the body instead"
-            ))));
-        }
-    }
-    None
+) -> Option<PyResult<PyWorkspaceUnit>> {
+    let py = update.py();
+    let body = match update.get_item("content") {
+        Ok(Some(body)) => body,
+        _ => return None,
+    };
+    // Only bytes: an update is stored as given, and the pin keeps anything
+    // else (a bytearray, text) unconverted, which no Rust value can.
+    let bytes = match body.cast::<PyBytes>() {
+        Ok(bytes) => bytes.as_bytes().to_vec(),
+        Err(_) => return None,
+    };
+    Some((|| {
+        let rest = update.copy()?;
+        rest.set_item("content", py.None())?;
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("update", rest)?;
+        let twin = Py::new(py, this.clone())?;
+        let copied = twin.bind(py).call_method("model_copy", (), Some(&kwargs))?;
+        let mut value = copied.cast::<PyWorkspaceUnit>()?.get().clone();
+        let mut unit = (*value.inner).clone();
+        unit.content = Some(bytes);
+        value.inner = std::sync::Arc::new(unit);
+        Ok(value)
+    })())
 }
 
 macro_rules! read_patched {
@@ -126,8 +140,7 @@ typed::store_hooks!(
         this: &PyWorkspaceUnit,
         update: &Bound<'_, PyDict>,
     ) -> Option<PyResult<PyWorkspaceUnit>> {
-        let _ = this;
-        refuse_bytes_update(update, "WorkspaceUnit", &["content"])
+        copy_with_body(this, update)
     },
 );
 typed::store_hooks!(

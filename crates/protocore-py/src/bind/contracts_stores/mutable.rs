@@ -83,6 +83,15 @@ macro_rules! mutable_dataclass {
                 .unbind())
             }
 
+            /// The value of a field, or the error a missing attribute is.
+            fn _protocore_field(
+                &self,
+                py: pyo3::Python<'_>,
+                name: &str,
+            ) -> pyo3::PyResult<pyo3::Py<pyo3::PyAny>> {
+                self.__getattr__(py, name)
+            }
+
             fn __getattr__(
                 &self,
                 py: pyo3::Python<'_>,
@@ -272,4 +281,37 @@ pub(crate) fn other_attr(
         format!("'{class}' object has no attribute '{name}'")
     };
     Err(pyo3::exceptions::PyAttributeError::new_err(message))
+}
+
+/// A property for each field on the class, so a field is found where Python
+/// looks for one without reading an instance (`inspect.getattr_static`, which a
+/// `runtime_checkable` Protocol of properties asks, and `hasattr` on the
+/// class). The read is the instance's own; assignment and deletion are the
+/// class's `__setattr__` and `__delattr__`, which never reach a property.
+pub(crate) fn install_fields(
+    cls: &Bound<'_, pyo3::types::PyType>,
+    names: &[&'static str],
+) -> PyResult<()> {
+    let py = cls.py();
+    let property = py.import("builtins")?.getattr("property")?;
+    for name in names {
+        let key = *name;
+        let getter = pyo3::types::PyCFunction::new_closure(
+            py,
+            None,
+            None,
+            move |args: &Bound<'_, pyo3::types::PyTuple>,
+                  _kwargs: Option<&Bound<'_, pyo3::types::PyDict>>|
+                  -> PyResult<Py<PyAny>> {
+                let instance = args.get_item(0)?;
+                Ok(instance
+                    .get_type()
+                    .getattr("_protocore_field")?
+                    .call1((&instance, key))?
+                    .unbind())
+            },
+        )?;
+        cls.setattr(key, property.call1((getter,))?)?;
+    }
+    Ok(())
 }

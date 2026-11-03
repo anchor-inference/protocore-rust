@@ -118,9 +118,19 @@ answer differs it is one of the known limits below, asserted as such.
   `write_result`, `ws_hit`. Loud.
 - **Base: the zone of a parsed stamp** is `datetime.timezone.utc` here and
   Pydantic's `TzInfo(0)` there: equal and hashing alike, shown apart in `repr`.
-- **`WorkspaceUnit.model_copy(update={"content": <bytes>})`** is refused with
-  `TypeError` (an update is not validated, so the bytes would reach the value as
-  base64 text). Any other update, and a copy without one, answer as the pin.
+- **`model_copy(update=)` stores what it is given, and a Rust value cannot hold
+  all of it.** `WorkspaceUnit.model_copy(update={"content": b"..."})` keeps the
+  bytes (the in-memory workspace of the test support writes bodies this way).
+  Where the pin keeps an unconverted value, the wheel differs: a `bytearray` as
+  the body raises `ValueError` (loud); text as the body is read as the body it
+  spells (the pin keeps the text, and its JSON dump then raises
+  `PydanticSerializationError`); a value the crate's bounds refuse
+  (`size_bytes=-5`) reads back and dumps in Python mode as given, while the JSON
+  dump writes the previous value. Tested in the matrix as a limit.
+- **`TaskRecord` fields are class-level properties** (so `isinstance(record,
+  BackgroundTaskView)` finds them as a `runtime_checkable` Protocol of properties
+  does); assignment and deletion are the class's own `__setattr__` and
+  `__delattr__`.
 - **Introspection of the class objects**: `type(MemoryWriteVerdict.__dict__["allow"])`
   is a `classmethod_descriptor`, not a `classmethod`, and a property of
   `TaskRecord` is a `getset_descriptor`; behaviour is the pin's.
