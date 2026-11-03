@@ -28,6 +28,7 @@ from typing import Any
 
 import pydantic
 import pydantic._internal._decorators
+import pydantic.fields
 from pydantic import BaseModel, ConfigDict, model_validator
 
 #: The extension's class, the native relationship check and the builder of
@@ -115,14 +116,43 @@ def validate(cls: type, data: Any, json: bool = False, **kwargs: Any) -> Any:
 
 
 def _instance(cls: type, validated: BaseModel) -> Any:
-    return _FROM_VALUES(cls, dict(validated.__dict__), set(validated.model_fields_set))
+    instance = _FROM_VALUES(cls, dict(validated.__dict__), set(validated.model_fields_set))
+    private = getattr(validated, "__pydantic_private__", None)
+    if private:
+        # Pydantic's private attributes (``PrivateAttr``, what
+        # ``model_post_init`` set) live on in the instance dictionary under
+        # their own names, where a field never is (a field name has no
+        # leading underscore).
+        instance.__dict__.update(private)
+    return instance
 
 
-def _as_model(self: Any) -> BaseModel:
+def _fields(self: Any) -> dict[str, Any]:
+    """The instance's field values (its dictionary without the private attributes)."""
     if not self.__dict__:
         # The extension writes the fields into the dictionary on first read.
         getattr(self, next(iter(_NATIVE.model_fields)))
-    return model_of(type(self)).model_construct(_fields_set=set(self.model_fields_set), **self.__dict__)
+    return {name: value for name, value in self.__dict__.items() if not name.startswith("_")}
+
+
+def _private(self: Any) -> dict[str, Any] | None:
+    """Pydantic's ``__pydantic_private__`` of the instance: ``None`` where the class declares none."""
+    names = model_of(type(self)).__private_attributes__
+    if not names:
+        return None
+    return {name: self.__dict__[name] for name in names if name in self.__dict__}
+
+
+def _as_model(self: Any) -> BaseModel:
+    """The instance as an instance of its Pydantic model, built as ``model_construct`` builds
+    one but without running ``model_post_init`` again: its private attributes are the instance's."""
+    model = model_of(type(self))
+    built = model.__new__(model)
+    object.__setattr__(built, "__dict__", _fields(self))
+    object.__setattr__(built, "__pydantic_fields_set__", set(self.model_fields_set))
+    object.__setattr__(built, "__pydantic_extra__", None)
+    object.__setattr__(built, "__pydantic_private__", _private(self))
+    return built
 
 
 def dump_json(self: Any, **kwargs: Any) -> str:
@@ -153,11 +183,17 @@ def init_subclass(cls: type, **kwargs: Any) -> None:
         _MODELS.pop(cls, None)
     # What Pydantic takes off a model class: the field defaults and the
     # validator declarations, which live on in the model.
+    # A decorated member (a validator, a serializer, a computed field) is put
+    # back as what it wraps, as Pydantic leaves it on a model class: the
+    # property of a computed field reads the instance's fields, a validator
+    # is the plain function or classmethod. A private attribute's default
+    # goes too: the value is the instance's.
     own = {name for name, annotation in body.get("__annotations__", {}).items()
            if "ClassVar" not in str(annotation)}
     for name, value in body.items():
-        if name in own or isinstance(value, pydantic._internal._decorators.PydanticDescriptorProxy) \
-                or name == "model_config":
+        if isinstance(value, pydantic._internal._decorators.PydanticDescriptorProxy):
+            setattr(cls, name, value.wrapped)
+        elif name in own or name == "model_config" or isinstance(value, pydantic.fields.ModelPrivateAttr):
             try:
                 delattr(cls, name)
             except AttributeError:
@@ -203,11 +239,53 @@ def _model_copy(self: Any, *, update: Any = None, deep: bool = False) -> Any:
 def _eq(self: Any, other: Any) -> Any:
     if not isinstance(other, _NATIVE):
         return NotImplemented
-    return type(self) is type(other) and self.__dict__ == other.__dict__
+    return type(self) is type(other) and _private(self) == _private(other) and _fields(self) == _fields(other)
 
 
 def _hash(self: Any) -> int:
-    return hash(type(self)) + hash(tuple(self.__dict__.values()))
+    return hash(type(self)) + hash(tuple(_fields(self).values()))
+
+
+def _setattr(self: Any, name: str, value: Any) -> None:
+    """A private attribute is assigned, as on a frozen Pydantic model; anything else is refused."""
+    if name in model_of(type(self)).__private_attributes__:
+        self.__dict__[name] = value
+        return
+    _NATIVE.__setattr__(self, name, value)
+
+
+def _delattr(self: Any, name: str) -> None:
+    if name in model_of(type(self)).__private_attributes__:
+        try:
+            del self.__dict__[name]
+        except KeyError:
+            raise AttributeError(name) from None
+        return
+    # Pydantic refuses to delete a field of a frozen model as it refuses to
+    # assign one: the same error, its input None.
+    _NATIVE.__setattr__(self, name, None)
+
+
+def _reduce(self: Any) -> Any:
+    """Pickle the instance as Pydantic does: its field values as they are (no
+    serializer applied, no computed field), the fields a caller supplied and
+    its private attributes; reading it back does not validate it again."""
+    return type(self)._model_restore, (_fields(self), set(self.model_fields_set), _private(self) or {})
+
+
+def _model_restore(cls: type, values: dict[str, Any], fields_set: set[str], private: dict[str, Any]) -> Any:
+    instance = _FROM_VALUES(cls, dict(values), set(fields_set))
+    instance.__dict__.update(private)
+    return instance
+
+
+class _PrivateView:
+    """``__pydantic_private__`` of an instance."""
+
+    def __get__(self, obj: Any, owner: type) -> Any:
+        if obj is None:
+            return self
+        return _private(obj)
 
 
 def _repr(self: Any) -> str:
@@ -230,6 +308,19 @@ def _model_json_schema(cls: type, *args: Any, **kwargs: Any) -> Any:
     return model_of(cls).model_json_schema(*args, **kwargs)
 
 
+# Pickle finds a bound classmethod by its function's name, and a reader of
+# the class sees the protocol's names: each function is named as installed.
+for _name, _function in (("__new__", _new), ("model_validate", _model_validate),
+                         ("model_validate_json", _model_validate_json),
+                         ("model_validate_strings", _model_validate_strings), ("model_construct", _model_construct),
+                         ("model_dump", _model_dump), ("model_dump_json", _model_dump_json),
+                         ("model_copy", _model_copy), ("__eq__", _eq), ("__hash__", _hash), ("__repr__", _repr),
+                         ("__str__", _str), ("__copy__", _copy), ("__deepcopy__", _deepcopy),
+                         ("model_json_schema", _model_json_schema), ("__setattr__", _setattr),
+                         ("__delattr__", _delattr), ("__reduce__", _reduce), ("_model_restore", _model_restore)):
+    _function.__name__ = _name
+    _function.__qualname__ = f"LoopConstants.{_name}"
+
 _PROTOCOL: dict[str, Any] = {
     "__new__": staticmethod(_new),
     "model_validate": classmethod(_model_validate),
@@ -249,6 +340,12 @@ _PROTOCOL: dict[str, Any] = {
     "model_fields": _ClassAttribute("model_fields"),
     "model_computed_fields": _ClassAttribute("model_computed_fields"),
     "model_config": _ClassAttribute("model_config"),
+    "__setattr__": _setattr,
+    "__delattr__": _delattr,
+    "__reduce__": _reduce,
+    "_model_restore": classmethod(_model_restore),
+    "__pydantic_private__": _PrivateView(),
+    "__private_attributes__": _ClassAttribute("__private_attributes__"),
 }
 
 

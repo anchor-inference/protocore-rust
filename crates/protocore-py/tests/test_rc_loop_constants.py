@@ -178,10 +178,11 @@ def test_a_copy_shares_the_snapshot_and_an_update_reaches_the_native_value() -> 
 # --------------------------------------------------------------------------
 
 BEHAVIOUR = r"""
-import copy, json, sys
+import copy, json, pickle, sys
 if sys.argv[1]:
     sys.path.insert(0, sys.argv[1])
-from pydantic import BaseModel, Field, ValidationError, model_validator
+from pydantic import (BaseModel, Field, PrivateAttr, ValidationError, computed_field, field_serializer,
+                      field_validator, model_validator)
 from protocore.contracts.runtime_constants import LoopConstants as L
 
 out = {}
@@ -210,6 +211,35 @@ class V(H):
 class M(BaseModel):
     rc: L
 
+class P(H):
+    _cache: dict = PrivateAttr(default_factory=dict)
+    _tag: str = PrivateAttr(default="t")
+
+    @computed_field
+    @property
+    def doubled(self) -> int:
+        return self.host_only * 2
+
+    @field_validator("host_only")
+    @classmethod
+    def _check(cls, v):
+        return v
+
+    @field_serializer("host_only")
+    def _shown(self, v):
+        return v * 10
+
+    def model_post_init(self, context):
+        self._cache["seen"] = True
+
+def mutated(x):
+    x._cache["z"] = 1
+    return x
+
+def assigned(x):
+    x._tag = "u"
+    return x
+
 t("sub default", lambda: H().host_only)
 t("sub keyword", lambda: H(host_only=9).host_only)
 t("sub override", lambda: H().request_context_safety_tokens)
@@ -232,6 +262,31 @@ t("sub setattr", lambda: setattr(H(), "host_only", 1))
 t("sub is base", lambda: isinstance(H(), L))
 t("validator ok", lambda: V(a=1, b=3).b)
 t("validator refuses", lambda: V(a=5))
+t("sub pickle", lambda: (type(pickle.loads(pickle.dumps(H(host_only=9)))).__name__,
+                         pickle.loads(pickle.dumps(H(host_only=9))).host_only))
+t("sub pickle eq", lambda: pickle.loads(pickle.dumps(H(host_only=9))) == H(host_only=9))
+t("sub pickle default", lambda: pickle.loads(pickle.dumps(H())) == H())
+t("sub pickle fields set", lambda: sorted(pickle.loads(pickle.dumps(H(host_only=9))).model_fields_set))
+t("sub pickle protocol 0", lambda: pickle.loads(pickle.dumps(H(host_only=2), protocol=0)).host_only)
+t("sub pickle subclass of sub", lambda: pickle.loads(pickle.dumps(V(a=1, b=2))) == V(a=1, b=2))
+t("computed field", lambda: P(host_only=3).doubled)
+t("computed field in dump", lambda: P(host_only=3).model_dump()["doubled"])
+t("computed field in json", lambda: json.loads(P(host_only=3).model_dump_json())["doubled"])
+t("computed after copy", lambda: P(host_only=3).model_copy(update={"host_only": 5}).doubled)
+t("computed fields", lambda: sorted(P.model_computed_fields))
+t("serializer", lambda: P(host_only=3).model_dump()["host_only"])
+t("validator function", lambda: P._check(4))
+t("private default", lambda: (P()._cache, P()._tag))
+t("private assigned", lambda: assigned(P())._tag)
+t("private kept by copy", lambda: mutated(P()).model_copy()._cache)
+t("private kept by deepcopy", lambda: copy.deepcopy(mutated(P()))._cache)
+t("private kept by pickle", lambda: pickle.loads(pickle.dumps(mutated(P())))._cache)
+t("private not dumped", lambda: "_cache" in P().model_dump())
+t("private in eq", lambda: (mutated(P()) == P(), P() == P()))
+t("private view", lambda: P().__pydantic_private__)
+t("private on a sub without any", lambda: H().__pydantic_private__)
+t("pickled computed", lambda: pickle.loads(pickle.dumps(P(host_only=3))).doubled)
+t("delete a field", lambda: delattr(H(), "host_only"))
 t("in a model", lambda: type(M(rc={}).rc).__name__)
 t("in a model dump", lambda: M(rc=L()).model_dump()["rc"]["model_context_window"])
 t("extra", lambda: L(foo=1))
