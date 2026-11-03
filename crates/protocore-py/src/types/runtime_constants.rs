@@ -151,6 +151,35 @@ impl crate::types::model::ModelHooks<PyLoopConstants> for LoopConstantsHooks {
         Ok(made.cast_into::<PyLoopConstants>()?.unbind())
     }
 
+    /// The snapshot with the update written over it, read field by field
+    /// rather than through a document of every field; anything it cannot
+    /// take as it stands (a value no field type reads, a number the snapshot
+    /// cannot hold) goes the shared way.
+    fn copy_with(
+        this: &PyLoopConstants,
+        update: &Bound<'_, PyDict>,
+    ) -> Option<PyResult<PyLoopConstants>> {
+        if !this.host.names().is_empty() {
+            return None;
+        }
+        let mut document = Map::new();
+        for (key, value) in update.iter() {
+            let name = key.extract::<String>().ok()?;
+            if unrepresentable(&value).unwrap_or(true) {
+                return None;
+            }
+            document.insert(name, json_from_py(&value).ok()?);
+        }
+        let updated = this.inner.0.with_update(document).ok()?;
+        Some(Ok(PyLoopConstants {
+            inner: Arc::new(LoopConstantsValue(Arc::new(updated))),
+            given: this.given.clone(),
+            host: this.host.clone(),
+            pristine: false,
+            assigned: Default::default(),
+        }))
+    }
+
     /// A field the snapshot cannot hold (an integer past 64 bits, a
     /// non-finite float) is written by Pydantic's model, which writes it as
     /// the reference does.
@@ -199,9 +228,9 @@ fn snapshot_of_values<'py>(
     let py = values.py();
     // The declared fields' objects, by identity: the snapshot depends on
     // nothing else, so the same objects make the same snapshot.
-    let held: Vec<Option<Bound<'py, PyAny>>> = FIELD_NAMES
+    let held: Vec<Option<Bound<'py, PyAny>>> = field_keys(py)
         .iter()
-        .map(|name| values.get_item(name))
+        .map(|key| values.get_item(key.bind(py)))
         .collect::<PyResult<_>>()?;
     if let Some((snapshot, diverged)) = LAST_SNAPSHOT.with(|slot| {
         let slot = slot.borrow();
@@ -239,6 +268,19 @@ fn snapshot_of_values<'py>(
         });
     });
     Ok((snapshot, diverged))
+}
+
+/// The declared field names as interned Python strings, in `FIELD_NAMES`
+/// order: a lookup by one of them reuses its cached hash, where a name made
+/// afresh for every lookup is allocated and hashed each time.
+fn field_keys(py: Python<'_>) -> &'static [Py<pyo3::types::PyString>] {
+    static KEYS: PyOnceLock<Vec<Py<pyo3::types::PyString>>> = PyOnceLock::new();
+    KEYS.get_or_init(py, || {
+        FIELD_NAMES
+            .iter()
+            .map(|name| pyo3::types::PyString::intern(py, name).unbind())
+            .collect()
+    })
 }
 
 /// The snapshot `snapshot_of_values` made last on this thread, with the
