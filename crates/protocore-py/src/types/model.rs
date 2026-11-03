@@ -863,19 +863,40 @@ pub trait ModelHooks<T: pyo3::PyClass> {
         None
     }
 
-    /// A Python subclass of the model was created.
+    /// A Python subclass of the model was created: the fields it declares
+    /// are validated, held, dumped, described and compared with the native
+    /// ones (`model/subclass.py`).
     fn init_subclass(
         cls: &Bound<'_, pyo3::types::PyType>,
         model: &str,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<()> {
-        let _ = kwargs;
-        Err(pyo3::exceptions::PyTypeError::new_err(format!(
-            "{} cannot subclass {model}: the native model has no Python subclasses \
-             (a subclass's fields would not be read)",
-            cls.name()?
-        )))
+        let _ = (kwargs, model);
+        let native = cls.py().get_type::<T>();
+        subclass_module(cls.py())?.call_method1("install", (cls, native))?;
+        Ok(())
     }
+}
+
+const SUBCLASS_SOURCE: &str = include_str!("model/subclass.py");
+
+static SUBCLASS_MODULE: pyo3::sync::PyOnceLock<Py<pyo3::types::PyModule>> =
+    pyo3::sync::PyOnceLock::new();
+
+fn subclass_module(py: Python<'_>) -> PyResult<Bound<'_, pyo3::types::PyModule>> {
+    let module = SUBCLASS_MODULE.get_or_try_init(py, || -> PyResult<_> {
+        let source = std::ffi::CString::new(SUBCLASS_SOURCE)
+            .map_err(|error| pyo3::exceptions::PyValueError::new_err(error.to_string()))?;
+        let module = pyo3::types::PyModule::from_code(
+            py,
+            &source,
+            c"<protocore._rs: model subclass>",
+            c"protocore._rs_model_subclass",
+        )?;
+        module.delattr("__file__")?;
+        Ok(module.unbind())
+    })?;
+    Ok(module.bind(py).clone())
 }
 
 /// The hooks of a model that has none of its own.

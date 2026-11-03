@@ -105,3 +105,24 @@ def test_a_nested_model_changed_through_its_container_is_what_the_parent_dumps()
     assert message.model_dump(mode="json")["metadata"] == {"k": 2}
     assert message != Message(role="user", content_blocks=[{"kind": "text", "text": "hi"}], metadata={"k": 1})
     assert message.model_copy().metadata == {"k": 2}
+
+
+def test_a_python_subclass_declares_fields_of_its_own() -> None:
+    import pydantic
+    from pydantic import Field
+
+    class Tagged(TextBlock):
+        topics: list[str] | None = Field(default=None, max_length=2, description="Short tags.")
+
+    made = Tagged(text="hi", topics=["a"])
+    assert isinstance(made, TextBlock) and made.text == "hi" and made.topics == ["a"]
+    assert Tagged(text="x").topics is None
+    assert made.model_dump()["topics"] == ["a"] and made.model_dump()["text"] == "hi"
+    assert '"topics":["a"]' in made.model_dump_json()
+    assert "topics" in Tagged.model_fields and "text" in Tagged.model_fields
+    schema = Tagged.model_json_schema()
+    assert schema["properties"]["topics"]["description"] == "Short tags."
+    assert Tagged.model_validate({"text": "v", "topics": ["b"]}).topics == ["b"]
+    assert made == Tagged(text="hi", topics=["a"]) and made != Tagged(text="hi", topics=["b"])
+    with pytest.raises(pydantic.ValidationError):
+        Tagged(text="hi", topics=["a", "b", "c"])

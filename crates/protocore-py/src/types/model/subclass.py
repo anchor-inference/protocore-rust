@@ -1,0 +1,151 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+"""A Python subclass of a native model that declares fields of its own.
+
+The native class keeps its own fields; the subclass's fields are validated by
+a Pydantic model of just those fields (``__protocore_fields__``), held in the
+instance dictionary, and dumped, compared, described and copied together with
+the native ones, in the order Pydantic gives them: the parent's, then the
+subclass's.
+"""
+from __future__ import annotations
+
+import typing
+from typing import Any
+
+
+def install(cls: type, native: type) -> None:
+    import pydantic
+    from pydantic.fields import FieldInfo
+
+    inherited = dict(native.model_fields)
+    for base in reversed(cls.__mro__[1:]):
+        shadow = base.__dict__.get("__protocore_fields__")
+        if shadow is not None:
+            inherited.update(shadow.model_fields)
+    stated = cls.__dict__.get("__annotations__", {})
+    own = {name: hint for name, hint in stated.items()
+           if name not in native.model_fields and not name.startswith("_")
+           and typing.get_origin(hint) is not typing.ClassVar and not str(hint).startswith("ClassVar")}
+    parents = [base.__dict__["__protocore_fields__"] for base in cls.__mro__[1:]
+               if "__protocore_fields__" in base.__dict__]
+    if not own and not parents:
+        return
+    module = __import__(cls.__module__, fromlist=["_"])
+    namespace = dict(vars(module))
+    definitions: dict[str, Any] = {}
+    for name, hint in own.items():
+        if isinstance(hint, str):
+            hint = eval(hint, namespace)  # noqa: S307 - the subclass's own annotation
+        default = cls.__dict__.get(name, ...)
+        if name in cls.__dict__:
+            delattr(cls, name)
+        definitions[name] = (hint, default if isinstance(default, FieldInfo) else pydantic.Field(default))
+    shadow = pydantic.create_model(
+        f"{cls.__name__}Fields", __base__=parents[0] if parents else None, __module__=cls.__module__,
+        **definitions)
+    cls.__protocore_fields__ = shadow
+    _wire(cls, native, shadow)
+
+
+def _split(shadow: type, data: Any) -> tuple[dict, dict]:
+    names = shadow.model_fields
+    data = dict(data)
+    mine = {k: data.pop(k) for k in list(data) if k in names}
+    return mine, data
+
+
+def _as_mapping(obj: Any) -> Any:
+    if isinstance(obj, dict):
+        return obj
+    if hasattr(obj, "model_dump"):
+        return obj.model_dump()
+    return obj
+
+
+def _wire(cls: type, native: type, shadow: type) -> None:
+    import json as _json
+
+    import pydantic_core
+
+    def make(kind: type, data: Any) -> Any:
+        mine, rest = _split(shadow, _as_mapping(data))
+        extra = shadow(**mine)
+        made = native.__new__(kind, **rest)
+        held = made.__dict__
+        for name in shadow.model_fields:
+            held[name] = getattr(extra, name)
+        return made
+
+    def __new__(kind, /, **data):
+        return make(kind, data)
+
+    def model_validate(kind, obj, **_kwargs):
+        if isinstance(obj, kind):
+            return obj
+        return make(kind, obj)
+
+    def model_validate_json(kind, json_data, **_kwargs):
+        return make(kind, _json.loads(json_data))
+
+    def extra_of(self):
+        held = self.__dict__
+        values = {name: held[name] for name in shadow.model_fields if name in held}
+        return shadow.model_construct(**values)
+
+    def model_dump(self, *, include=None, exclude=None, **kwargs):
+        own = set(shadow.model_fields)
+        def part(keys, selector):
+            if selector is None:
+                return None
+            if isinstance(selector, dict):
+                return {k: v for k, v in selector.items() if (k in own) == keys}
+            return {k for k in selector if (k in own) == keys}
+        dumped = native.model_dump(self, include=part(False, include), exclude=part(False, exclude), **kwargs)
+        dumped.update(extra_of(self).model_dump(include=part(True, include), exclude=part(True, exclude), **kwargs))
+        return dumped
+
+    def model_dump_json(self, *, indent=None, **kwargs):
+        dumped = model_dump(self, mode="json", **kwargs)
+        return pydantic_core.to_json(dumped, indent=indent).decode()
+
+    def model_json_schema(kind, *args, **kwargs):
+        schema = dict(native.model_json_schema(*args, **kwargs))
+        more = shadow.model_json_schema(*args, **kwargs)
+        schema["title"] = kind.__name__
+        schema["properties"] = {**schema.get("properties", {}), **more.get("properties", {})}
+        required = list(schema.get("required", [])) + list(more.get("required", []))
+        if required:
+            schema["required"] = required
+        if more.get("$defs"):
+            schema["$defs"] = {**schema.get("$defs", {}), **more["$defs"]}
+        return schema
+
+    def model_copy(self, *, update=None, deep=False):
+        data = {**model_dump(self), **(update or {})}
+        return make(type(self), data)
+
+    def __eq__(self, other):
+        if type(other) is not type(self):
+            return NotImplemented
+        return native.__eq__(self, other) and extra_of(self) == extra_of(other)
+
+    def __repr__(self):
+        text = native.__repr__(self)
+        own = ", ".join(f"{name}={self.__dict__.get(name)!r}" for name in shadow.model_fields)
+        head, _, _ = text.rpartition(")")
+        joined = f"{head}, {own})" if not head.endswith("(") else f"{head}{own})"
+        return joined.replace(native.__name__ + "(", cls.__name__ + "(", 1)
+
+    cls.__new__ = __new__
+    cls.model_validate = classmethod(model_validate)
+    cls.model_validate_json = classmethod(model_validate_json)
+    cls.model_dump = model_dump
+    cls.model_dump_json = model_dump_json
+    cls.model_json_schema = classmethod(model_json_schema)
+    cls.model_copy = model_copy
+    cls.__eq__ = __eq__
+    cls.__hash__ = None
+    cls.__repr__ = __repr__
+    cls.model_fields = {**native.model_fields, **shadow.model_fields}
