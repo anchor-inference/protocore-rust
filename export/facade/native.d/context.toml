@@ -1,0 +1,82 @@
+# Names of the pin that the extension builds, for the context area
+# (compaction, the carrier, the ledger, the request budget, result eviction,
+# the wire format). The facade generator (export/scripts/gen_facade.py)
+# imports each of them from protocore._rs instead of binding a stand-in.
+#
+# Bound: the names whose arguments and answers are plain values or the types
+# area's models (read through their JSON dump), the tiers as coroutines over
+# the host's ports, the ledger and the compaction state
+# (docs/native/context.md).
+
+area = "context"
+names = [
+    "protocore.runtime.context.carrier.Carrier",
+    "protocore.runtime.context.carrier.NOTES_SECTION",
+    "protocore.runtime.context.carrier.SECTIONS",
+    "protocore.runtime.context.carrier.carrier_header",
+    "protocore.runtime.context.carrier.instruction_sentences",
+    "protocore.runtime.context.carrier.read_carrier",
+    "protocore.runtime.context.carrier.request_max_tokens",
+    "protocore.runtime.context.carrier.summary_output_budget",
+    "protocore.runtime.context.compaction.COMPACTION_FLOOR_METADATA_KEY",
+    "protocore.runtime.context.compaction.COMPACTION_FOLD_METADATA_KEY",
+    "protocore.runtime.context.compaction.CompactionState",
+    "protocore.runtime.context.compaction.TokenEstimator",
+    "protocore.runtime.context.compaction._is_compaction_artefact",
+    "protocore.runtime.context.compaction._is_plain_operator_turn",
+    "protocore.runtime.context.compaction._message_text_for_estimation",
+    "protocore.runtime.context.compaction._strip_injection_patterns",
+    "protocore.runtime.context.compaction.compaction_event_payload",
+    "protocore.runtime.context.compaction.current_tool_batch_protect_index",
+    "protocore.runtime.context.compaction.estimate_history_tokens",
+    "protocore.runtime.context.compaction.estimate_history_tokens_uncalibrated",
+    "protocore.runtime.context.compaction.estimate_message_tokens",
+    "protocore.runtime.context.compaction.floor_has_work",
+    "protocore.runtime.context.compaction.place_ledger",
+    "protocore.runtime.context.compaction.removable_indices",
+    "protocore.runtime.context.compaction.render_span_for_summary",
+    "protocore.runtime.context.compaction.run_floor",
+    "protocore.runtime.context.compaction.run_tier1_truncation",
+    "protocore.runtime.context.compaction.run_tier2_summarisation",
+    "protocore.runtime.context.compaction.run_tier3_fold",
+    "protocore.runtime.context.compaction.summariser_input_cap",
+    "protocore.runtime.context.compaction.tier1_has_work",
+    "protocore.runtime.context.compaction.tier2_has_work",
+    "protocore.runtime.context.compaction.tier3_has_work",
+    "protocore.runtime.context.ledger.Ledger",
+    "protocore.runtime.context.ledger.OperatorQuote",
+    "protocore.runtime.context.ledger.RANK_CALL",
+    "protocore.runtime.context.ledger.RANK_OPERATOR",
+    "protocore.runtime.context.ledger.RANK_STATED",
+    "protocore.runtime.context.ledger.distinct_lines",
+    "protocore.runtime.context.ledger.extract_identifiers",
+    "protocore.runtime.context.ledger.is_ledger",
+    "protocore.runtime.context.ledger.ledger_from_history",
+    "protocore.runtime.context.ledger.ledger_message",
+    "protocore.runtime.context.ledger.operator_words",
+    "protocore.runtime.request_budget.near_limit",
+    "protocore.runtime.request_budget.worst_case_ratio",
+    "protocore.runtime.result_eviction.apply_line_cap",
+    "protocore.runtime.result_eviction.evict_history_for_llm",
+    "protocore.runtime.result_eviction.evictable_tool_names",
+    "protocore.runtime.result_eviction.is_compacted_placeholder",
+    "protocore.runtime.result_eviction.is_pinned_result",
+    "protocore.runtime.result_eviction.pins_invalidated_by_writes",
+    "protocore.runtime.result_eviction.tool_name_for_result",
+    "protocore.runtime.result_eviction.tool_names_by_call_id",
+    "protocore.runtime.tool_image_retention.evicted_image_count",
+    "protocore.runtime.tool_image_retention.evicted_image_tokens",
+    "protocore.runtime.tool_image_retention.retain_recent_tool_images",
+    "protocore.runtime.wire_format.is_compacted_placeholder",
+    "protocore.runtime.wire_format.parse_compacted_placeholder",
+    "protocore.runtime.wire_format.render_compacted_placeholder",
+]
+
+# The pin's field-only dataclasses of the area, copied verbatim by the facade.
+dataclass_python = [
+    "protocore.runtime.context.compaction.CompactionAttempt",
+    "protocore.runtime.context.compaction.FloorResult",
+    "protocore.runtime.context.compaction.Tier1Result",
+    "protocore.runtime.context.compaction.Tier2Result",
+    "protocore.runtime.context.compaction.Tier3Result",
+]

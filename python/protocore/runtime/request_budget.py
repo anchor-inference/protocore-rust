@@ -40,7 +40,7 @@ estimate_request_prompt_tokens = _Unbuilt("protocore.runtime.request_budget.esti
 fit_request_to_context = _Unbuilt("protocore.runtime.request_budget.fit_request_to_context")
 _fit_to_prompt_tokens = _Unbuilt("protocore.runtime.request_budget._fit_to_prompt_tokens")
 request_token_counter = _Unbuilt("protocore.runtime.request_budget.request_token_counter")
-near_limit = _Unbuilt("protocore.runtime.request_budget.near_limit")
+from protocore._rs.runtime.request_budget import near_limit as near_limit
 CountAnchor = _Unbuilt("protocore.runtime.request_budget.CountAnchor")
 ExactTokenCountCache = _Unbuilt("protocore.runtime.request_budget.ExactTokenCountCache")
 _sha256 = _Unbuilt("protocore.runtime.request_budget._sha256")
@@ -49,7 +49,7 @@ RequestDigests = _Unbuilt("protocore.runtime.request_budget.RequestDigests")
 request_digests = _Unbuilt("protocore.runtime.request_budget.request_digests")
 request_content_key = _Unbuilt("protocore.runtime.request_budget.request_content_key")
 count_request_tokens_exactly = _Unbuilt("protocore.runtime.request_budget.count_request_tokens_exactly")
-worst_case_ratio = _Unbuilt("protocore.runtime.request_budget.worst_case_ratio")
+from protocore._rs.runtime.request_budget import worst_case_ratio as worst_case_ratio
 unmeasured_raw_tokens = _Unbuilt("protocore.runtime.request_budget.unmeasured_raw_tokens")
 _count_warranted = _Unbuilt("protocore.runtime.request_budget._count_warranted")
 FittedRequest = _Unbuilt("protocore.runtime.request_budget.FittedRequest")

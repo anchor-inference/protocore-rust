@@ -30,16 +30,16 @@ from protocore.contracts.tool_roles import (
 from protocore.contracts.types import ContentBlock, Message, ToolResultBlock, ToolUseBlock
 from protocore.runtime.tool_arguments import argument_names, string_argument
 PATH_INVALIDATING_ROLES = WORKSPACE_MUTATION_ROLES
-evictable_tool_names = _Unbuilt("protocore.runtime.result_eviction.evictable_tool_names")
-is_compacted_placeholder = _Unbuilt("protocore.runtime.result_eviction.is_compacted_placeholder")
-tool_names_by_call_id = _Unbuilt("protocore.runtime.result_eviction.tool_names_by_call_id")
-tool_name_for_result = _Unbuilt("protocore.runtime.result_eviction.tool_name_for_result")
+from protocore._rs.runtime.result_eviction import evictable_tool_names as evictable_tool_names
+from protocore._rs.runtime.result_eviction import is_compacted_placeholder as is_compacted_placeholder
+from protocore._rs.runtime.result_eviction import tool_names_by_call_id as tool_names_by_call_id
+from protocore._rs.runtime.result_eviction import tool_name_for_result as tool_name_for_result
 _normalised_path = _Unbuilt("protocore.runtime.result_eviction._normalised_path")
 _call_path = _Unbuilt("protocore.runtime.result_eviction._call_path")
-pins_invalidated_by_writes = _Unbuilt("protocore.runtime.result_eviction.pins_invalidated_by_writes")
-is_pinned_result = _Unbuilt("protocore.runtime.result_eviction.is_pinned_result")
-evict_history_for_llm = _Unbuilt("protocore.runtime.result_eviction.evict_history_for_llm")
-apply_line_cap = _Unbuilt("protocore.runtime.result_eviction.apply_line_cap")
+from protocore._rs.runtime.result_eviction import pins_invalidated_by_writes as pins_invalidated_by_writes
+from protocore._rs.runtime.result_eviction import is_pinned_result as is_pinned_result
+from protocore._rs.runtime.result_eviction import evict_history_for_llm as evict_history_for_llm
+from protocore._rs.runtime.result_eviction import apply_line_cap as apply_line_cap
 __all__ = [
     "PATH_INVALIDATING_ROLES",
     "apply_line_cap",
