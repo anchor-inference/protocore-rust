@@ -19,12 +19,72 @@
 //! running is cancelled ([`Interruptible::interrupt`]) and awaited to its
 //! end, and the result is [`Cancelled`]. A further request that arrives
 //! meanwhile is delivered to the branches still running.
+//!
+//! Each branch is polled as code of its own branch ([`current_branch`]),
+//! a number fresh for every branch of every gather. In the reference a branch
+//! is a task of its own; a host whose code the branch awaits uses the number
+//! to run that code in a task of the branch, not in the task of the drive.
 
-use std::future::poll_fn;
+use std::future::{Future, poll_fn};
 use std::pin::{Pin, pin};
-use std::task::Poll;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::task::{Context, Poll};
 
 use super::cancel::{CancelOutcome, CancelSignal, Cancelled, Detach, Interruptible, Settled};
+
+tokio::task_local! {
+    static BRANCH: u64;
+}
+
+static NEXT_BRANCH: AtomicU64 = AtomicU64::new(1);
+
+/// The branch of a gather the running code belongs to, if any: the
+/// innermost one when gathers nest.
+pub fn current_branch() -> Option<u64> {
+    BRANCH.try_with(|b| *b).ok()
+}
+
+/// A branch, polled (and interrupted) as code of its branch.
+pub struct Branch<T> {
+    id: u64,
+    inner: Pin<Box<T>>,
+}
+
+impl<T> Branch<T> {
+    fn new(inner: T) -> Self {
+        Self {
+            id: NEXT_BRANCH.fetch_add(1, Ordering::Relaxed),
+            inner: Box::pin(inner),
+        }
+    }
+
+    /// The branch's number, as [`current_branch`] reads it inside.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+}
+
+impl<T: Future> Future for Branch<T> {
+    type Output = T::Output;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<T::Output> {
+        let this = &mut *self;
+        let inner = this.inner.as_mut();
+        BRANCH.sync_scope(this.id, || inner.poll(cx))
+    }
+}
+
+impl<T> Interruptible for Branch<T>
+where
+    T: Interruptible,
+    T::Output: CancelOutcome,
+{
+    fn interrupt(mut self: Pin<&mut Self>) {
+        let this = &mut *self;
+        let inner = this.inner.as_mut();
+        BRANCH.sync_scope(this.id, || inner.interrupt());
+    }
+}
 
 /// Whether a branch's output is a failure that ends a fail-fast gather.
 pub trait BranchOutcome {
@@ -71,7 +131,7 @@ where
     match run(
         sig,
         branches,
-        None::<(&dyn Fn(Pin<Box<T>>), fn(&T::Output) -> bool)>,
+        None::<(&(dyn Fn(Branch<T>) + Sync), fn(&T::Output) -> bool)>,
     )
     .await
     {
@@ -91,7 +151,7 @@ where
     T: Interruptible + Send + 'static,
     T::Output: CancelOutcome + BranchOutcome + Send + 'static,
 {
-    let hand_over = |branch: Pin<Box<T>>| {
+    let hand_over = |branch: Branch<T>| {
         detach.detach(Box::pin(async move {
             branch.await;
         }));
@@ -112,10 +172,10 @@ async fn run<T, D>(
 where
     T: Interruptible,
     T::Output: CancelOutcome,
-    D: Fn(Pin<Box<T>>) + ?Sized,
+    D: Fn(Branch<T>) + ?Sized,
 {
-    let mut running: Vec<Option<Pin<Box<T>>>> =
-        branches.into_iter().map(|b| Some(Box::pin(b))).collect();
+    let mut running: Vec<Option<Branch<T>>> =
+        branches.into_iter().map(|b| Some(Branch::new(b))).collect();
     let mut done: Vec<Option<T::Output>> = running.iter().map(|_| None).collect();
     let mut notified = pin!(sig.notify_handle().notified());
     let mut cancelling = false;
@@ -128,14 +188,14 @@ where
             if suspended && !cancelling && sig.try_take() {
                 cancelling = true;
                 for branch in running.iter_mut().flatten() {
-                    branch.as_mut().interrupt();
+                    Pin::new(branch).interrupt();
                 }
             }
             for index in 0..running.len() {
                 let Some(branch) = running[index].as_mut() else {
                     continue;
                 };
-                let Poll::Ready(output) = branch.as_mut().poll(cx) else {
+                let Poll::Ready(output) = Pin::new(branch).poll(cx) else {
                     continue;
                 };
                 running[index] = None;
@@ -165,7 +225,7 @@ where
                 cancelling = true;
                 delivered = true;
                 for branch in running.iter_mut().flatten() {
-                    branch.as_mut().interrupt();
+                    Pin::new(branch).interrupt();
                 }
             }
             if delivered {

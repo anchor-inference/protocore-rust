@@ -185,3 +185,54 @@ fn a_request_found_on_resumption_cancels_a_gather_whose_branches_all_finished() 
         Poll::Ready(Err(Cancelled))
     ));
 }
+
+#[test]
+fn each_branch_runs_as_code_of_a_branch_of_its_own() {
+    use protocore::exec::join::current_branch;
+    let sig = CancelSignal::new();
+    let seen = |nested: bool| {
+        Native::new(Box::pin(async move {
+            let outer = current_branch().expect("inside a branch");
+            if !nested {
+                return vec![outer];
+            }
+            let sig = CancelSignal::new();
+            let inner: Vec<BoxFuture<'static, Vec<u64>>> = vec![
+                Box::pin(async { vec![current_branch().expect("inside")] }),
+                Box::pin(async { vec![current_branch().expect("inside")] }),
+            ];
+            let inner = gather(&sig, inner.into_iter().map(Native::new).collect())
+                .await
+                .expect("not cancelled");
+            let mut out = vec![outer];
+            for o in inner {
+                match o {
+                    Settled::Done(v) => out.extend(v),
+                    Settled::Cancelled => panic!("not cancelled"),
+                }
+            }
+            // Back in the outer branch after the inner gather.
+            out.push(current_branch().expect("inside"));
+            out
+        }) as BoxFuture<'static, Vec<u64>>)
+    };
+    assert_eq!(current_branch(), None);
+    let mut waiting = Box::pin(gather(&sig, vec![seen(false), seen(true)]));
+    let results = match poll_once(&mut waiting) {
+        Poll::Ready(Ok(results)) => results,
+        other => panic!("expected every result, got {other:?}"),
+    };
+    let ids: Vec<Vec<u64>> = results
+        .into_iter()
+        .map(|r| match r {
+            Settled::Done(v) => v,
+            Settled::Cancelled => panic!("not cancelled"),
+        })
+        .collect();
+    let (a, b) = (ids[0][0], ids[1][0]);
+    assert_ne!(a, b, "two branches, two numbers");
+    let (x, y) = (ids[1][1], ids[1][2]);
+    assert!(x != y && x != b && y != b && x != a && y != a);
+    assert_eq!(ids[1][3], b, "the outer branch's number again");
+    assert_eq!(current_branch(), None, "nothing leaks out of the gather");
+}
