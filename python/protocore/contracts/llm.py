@@ -254,7 +254,7 @@ class MaxOutputTokensExhausted(LLMError):
 
 
 from protocore._rs.contracts.llm import LLMObservabilityContext as LLMObservabilityContext
-LLMRequest = _Unbuilt("protocore.contracts.llm.LLMRequest")
+from protocore._rs.contracts.llm import LLMRequest as LLMRequest
 from protocore._rs.contracts.llm import LLMResponseUsage as LLMResponseUsage
 from protocore._rs.contracts.llm import LLMStreamEvent as LLMStreamEvent
 
@@ -278,8 +278,8 @@ class ProviderDeltaKind(StrEnum):
 
 
 from protocore._rs.contracts.llm import ProviderDelta as ProviderDelta
-LLMResponse = _Unbuilt("protocore.contracts.llm.LLMResponse")
-CacheBreakpoint = _Unbuilt("protocore.contracts.llm.CacheBreakpoint")
+from protocore._rs.contracts.llm import LLMResponse as LLMResponse
+from protocore._rs.contracts.llm import CacheBreakpoint as CacheBreakpoint
 
 
 @runtime_checkable
@@ -376,7 +376,7 @@ class IRequestTokenCounter(Protocol):
         ...
 
 
-VisionSupport = _Unbuilt("protocore.contracts.llm.VisionSupport")
+from protocore._rs.contracts.llm import VisionSupport as VisionSupport
 
 
 @runtime_checkable
@@ -394,7 +394,7 @@ class IVisionCapability(Protocol):
         ...
 
 
-vision_support_of = _Unbuilt("protocore.contracts.llm.vision_support_of")
+from protocore._rs.contracts.llm import vision_support_of as vision_support_of
 
 
 @runtime_checkable

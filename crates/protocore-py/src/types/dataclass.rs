@@ -369,6 +369,7 @@ macro_rules! native_dataclass {
             }
 
             /// The value of field `name`.
+            #[allow(dead_code)]
             pub(crate) fn field<'py>(
                 &self,
                 py: pyo3::Python<'py>,

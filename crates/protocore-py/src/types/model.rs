@@ -131,7 +131,7 @@ pub fn may_have_changed(value: &Bound<'_, PyAny>, depth: usize) -> PyResult<bool
 
 /// Whether instances of `kind` are models (they have `model_dump`), asked
 /// once per type.
-fn is_model_type(kind: &Bound<'_, pyo3::types::PyType>) -> PyResult<bool> {
+pub(crate) fn is_model_type(kind: &Bound<'_, pyo3::types::PyType>) -> PyResult<bool> {
     thread_local! {
         static KNOWN: std::cell::RefCell<std::collections::HashMap<usize, bool>> =
             std::cell::RefCell::new(std::collections::HashMap::new());
@@ -297,11 +297,32 @@ pub fn split_host_mirrored<'py>(
     };
     let mut kept = Vec::new();
     for name in mirror {
-        if let Some(value) = mapping.get_item(name)? {
+        // Only what is already the declared models: anything else is read
+        // as the field declares it, from the Rust value.
+        if let Some(value) = mapping.get_item(name)?
+            && already_models(&value)?
+        {
             kept.push((name.to_string(), value));
         }
     }
     Ok((document, held.with(py, kept)))
+}
+
+/// A model, or a list or tuple of nothing but models.
+fn already_models(value: &Bound<'_, PyAny>) -> PyResult<bool> {
+    let items: Vec<Bound<'_, PyAny>> = match value.cast::<pyo3::types::PyList>() {
+        Ok(list) => list.iter().collect(),
+        Err(_) => match value.cast::<pyo3::types::PyTuple>() {
+            Ok(tuple) => tuple.iter().collect(),
+            Err(_) => return is_model_type(&value.get_type()),
+        },
+    };
+    for item in &items {
+        if !is_model_type(&item.get_type())? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 pub fn split_host<'py>(
@@ -420,17 +441,31 @@ pub fn read_field(
     model: &str,
     obj: &Bound<'_, PyAny>,
     name: &str,
-    values: impl FnOnce() -> PyResult<Vec<(&'static str, Py<PyAny>)>>,
+    values: impl Fn() -> PyResult<Vec<(&'static str, Py<PyAny>)>>,
 ) -> PyResult<Py<PyAny>> {
     let py = obj.py();
     let dict = obj
         .getattr(pyo3::intern!(py, "__dict__"))?
         .cast_into::<PyDict>()?;
-    if dict.is_empty() {
-        crate::types::model_fields::fill(&dict, model, values()?)?;
-    }
-    match dict.get_item(name)? {
-        Some(value) => Ok(value.unbind()),
+    let declared = crate::types::model_fields::layout(py, model)
+        .names
+        .contains(&name);
+    let found = match dict.is_empty() {
+        // The first read: every field nobody can change goes into the
+        // dictionary, and the one asked for.
+        true => crate::types::model_fields::fill_unheld(&dict, model, values()?, Some(name))?,
+        false => match dict.get_item(name)? {
+            Some(value) => return Ok(value.unbind()),
+            // A field held back until now: handed out from here on.
+            None if declared => {
+                let one = crate::types::model_fields::only_field(name, &values)?;
+                crate::types::model_fields::fill_unheld(&dict, model, one, Some(name))?
+            }
+            None => None,
+        },
+    };
+    match found {
+        Some(value) => Ok(value),
         None => Err(pyo3::exceptions::PyAttributeError::new_err(format!(
             "'{}' object has no attribute '{name}'",
             obj.get_type().name()?
@@ -449,9 +484,13 @@ pub fn current_fields(
     let dict = obj
         .getattr(pyo3::intern!(py, "__dict__"))?
         .cast_into::<PyDict>()?;
-    if dict.is_empty() {
-        crate::types::model_fields::fill(&dict, model, values()?)?;
-    }
+    // Everything, held-back fields included: they are handed out now.
+    let all = values()?;
+    let missing: Vec<_> = all
+        .into_iter()
+        .filter(|(name, _)| !dict.contains(*name).unwrap_or(true))
+        .collect();
+    crate::types::model_fields::fill(&dict, model, missing)?;
     dict.iter()
         .map(|(k, v)| Ok((k.extract::<String>()?, v.unbind())))
         .collect()
@@ -470,12 +509,20 @@ pub fn copied_fields<'py>(
         .getattr(pyo3::intern!(py, "__dict__"))?
         .cast_into::<PyDict>()?;
     if dict.is_empty() {
-        crate::types::model_fields::fill(&dict, model, values()?)?;
+        crate::types::model_fields::fill_unheld(&dict, model, values()?, None)?;
     }
+    // What this instance has handed out, shared with the copy as Pydantic's
+    // shallow copy shares it; what it has not, the copy reads from the
+    // Rust value they share.
     let copied = dict.copy()?;
     if let Some(update) = update {
+        let declared = &crate::types::model_fields::layout(py, model).names;
         for (key, value) in update.iter() {
-            if copied.contains(&key)? {
+            if copied.contains(&key)?
+                || key
+                    .extract::<String>()
+                    .is_ok_and(|k| declared.contains(&k.as_str()))
+            {
                 copied.set_item(key, value)?;
             }
         }
@@ -869,7 +916,7 @@ macro_rules! frozen_py_model {
         #[pyclass(frozen, subclass, dict, skip_from_py_object, name = $pyname, module = $module)]
         #[derive(Clone)]
         struct $pystruct {
-            inner: $ty,
+            inner: std::sync::Arc<$ty>,
             given: $crate::types::pydantic::GivenFields,
             host: $crate::types::model::HostFields,
             /// Built from no input at all: every field holds its default.
@@ -888,7 +935,7 @@ macro_rules! frozen_py_model {
         #[pyclass(frozen, subclass, extends = $parent, skip_from_py_object, name = $pyname, module = $module)]
         #[derive(Clone)]
         struct $pystruct {
-            inner: $ty,
+            inner: std::sync::Arc<$ty>,
             given: $crate::types::pydantic::GivenFields,
             host: $crate::types::model::HostFields,
             /// Built from no input at all: every field holds its default.
@@ -902,7 +949,7 @@ macro_rules! frozen_py_model {
             /// value's document without the parent's own checks (they ran on
             /// this input as this model's, or this is a copy).
             fn initializer(self, py: Python<'_>) -> PyResult<pyo3::PyClassInitializer<Self>> {
-                let document = $crate::types::pydantic::dump_value(&self.inner)?;
+                let document = $crate::types::pydantic::dump_value(&*self.inner)?;
                 let parent = $parent::from_parts(py, document, self.host.clone(), self.given.clone())?;
                 Ok(pyo3::PyClassInitializer::from(parent).add_subclass(self))
             }
@@ -970,7 +1017,7 @@ macro_rules! frozen_py_model {
                 // serialising the rest of it; a field it leaves out reads as
                 // absent.
                 let wanted: Vec<&str> = overlay.iter().map(|(name, _)| *name).filter(|n| !Self::HOST.contains(n)).collect();
-                let held = $crate::types::model_fields::picked_fields(&this.inner, &wanted);
+                let held = $crate::types::model_fields::picked_fields(&*this.inner, &wanted);
                 let mut host = Vec::new();
                 let mut replaced = Vec::new();
                 for (name, value) in overlay {
@@ -986,7 +1033,7 @@ macro_rules! frozen_py_model {
                 }
                 let changed = !replaced.is_empty();
                 let mut document = match changed {
-                    true => $crate::types::pydantic::dump_value(&this.inner)?,
+                    true => $crate::types::pydantic::dump_value(&*this.inner)?,
                     false => serde_json::Value::Null,
                 };
                 if let Some(object) = document.as_object_mut() {
@@ -1022,7 +1069,7 @@ macro_rules! frozen_py_model {
                 if checked && let Some(check) = $crate::frozen_py_model!(@checks $ty, $checks) {
                     check(&inner).map_err(|e| $crate::types::pydantic::pydantic_validation_error(py, $pyname, &e))?;
                 }
-                Ok(Self { inner, given, host, pristine: false, assigned: Default::default() })
+                Ok(Self { inner: std::sync::Arc::new(inner), given, host, pristine: false, assigned: Default::default() })
             }
 
             /// A Python instance holding `inner`, a value the crate built
@@ -1032,7 +1079,7 @@ macro_rules! frozen_py_model {
                 Self::instantiate(
                     py,
                     Self {
-                        inner,
+                        inner: std::sync::Arc::new(inner),
                         given: $crate::types::pydantic::GivenFields::unrecorded(),
                         host: $crate::types::model::HostFields::default(),
                         pristine: false,
@@ -1068,7 +1115,7 @@ macro_rules! frozen_py_model {
 
             /// Every declared field read off the Rust value.
             fn read_values(&self, py: Python<'_>) -> PyResult<Vec<(&'static str, Py<PyAny>)>> {
-                $crate::types::model::field_values(py, $pyname, &self.inner, &self.host, |name, raw| {
+                $crate::types::model::field_values(py, $pyname, &*self.inner, &self.host, |name, raw| {
                     // A field the reference types as an enumeration reads
                     // back as that enumeration's interned member, not as the
                     // text it serialises to: a caller comparing with `is`
@@ -1084,12 +1131,9 @@ macro_rules! frozen_py_model {
             }
 
             /// A new instance with its fields already in its dictionary.
+            /// Its fields are written on the first read (`read_field`).
             fn instantiate(py: Python<'_>, value: Self) -> PyResult<Py<Self>> {
-                let values = value.field_values(py)?;
-                let made = Py::new(py, value.initializer(py)?)?;
-                let dict = made.bind(py).as_any().getattr(pyo3::intern!(py, "__dict__"))?.cast_into::<pyo3::types::PyDict>()?;
-                $crate::types::model_fields::fill(&dict, $pyname, values)?;
-                Ok(made)
+                Py::new(py, value.initializer(py)?)
             }
 
             /// The Python objects this instance holds for its host fields,
@@ -1201,7 +1245,7 @@ macro_rules! frozen_py_model {
                 let given = slf.given.clone();
                 let dumped = $crate::types::pydantic::model_dump(
                     py,
-                    &value.inner,
+                    &*value.inner,
                     &slf.given,
                     $crate::types::pydantic::written_in_python(&slf),
                     args,
@@ -1227,7 +1271,7 @@ macro_rules! frozen_py_model {
                 let host = value.host.without(py, Self::MIRROR);
                 let given = slf.given.clone();
                 let dumped = $crate::types::pydantic::model_dump_json(
-                    &value.inner,
+                    &*value.inner,
                     &slf.given,
                     $crate::types::pydantic::written_in_python(&slf),
                     args,
@@ -1248,13 +1292,26 @@ macro_rules! frozen_py_model {
                 // as Pydantic compares two models.
                 let a = slf.as_any().getattr(pyo3::intern!(py, "__dict__"))?.cast_into::<pyo3::types::PyDict>()?;
                 let b = own.as_any().getattr(pyo3::intern!(py, "__dict__"))?.cast_into::<pyo3::types::PyDict>()?;
-                if !a.is_empty() && !b.is_empty() && slf.get().host.names().is_empty() && own.get().host.names().is_empty() {
+                if slf.is(own) {
+                    return Ok(true);
+                }
+                let complete = $crate::types::model_fields::layout(py, $pyname).names.len();
+                if a.len() == complete && b.len() == complete
+                    && slf.get().host.names().is_empty() && own.get().host.names().is_empty()
+                {
                     return a.eq(b);
                 }
                 let mine = Self::current(slf)?;
                 let theirs = Self::current(own)?;
+                // One Rust value behind both (a copy), and nothing read back
+                // over it: the same content.
+                if std::sync::Arc::ptr_eq(&mine.inner, &theirs.inner)
+                    && mine.host.names().is_empty() && theirs.host.names().is_empty()
+                {
+                    return Ok(true);
+                }
                 let (this, own) = (&mine, &theirs);
-                if $crate::types::pydantic::dump_value(&this.inner)? != $crate::types::pydantic::dump_value(&own.inner)? {
+                if $crate::types::pydantic::dump_value(&*this.inner)? != $crate::types::pydantic::dump_value(&*own.inner)? {
                     return Ok(false);
                 }
                 for name in this.host.names().into_iter().chain(own.host.names()) {
@@ -1279,7 +1336,7 @@ macro_rules! frozen_py_model {
                 }
                 let this = slf.get();
                 let mut hasher = DefaultHasher::new();
-                $crate::types::pydantic::dump_json(&this.inner)?.hash(&mut hasher);
+                $crate::types::pydantic::dump_json(&*this.inner)?.hash(&mut hasher);
                 for name in this.host.names() {
                     if let Some(value) = this.host.get(py, &name) {
                         value.hash()?.hash(&mut hasher);
@@ -1365,15 +1422,16 @@ macro_rules! frozen_py_model {
                 // deep copy and a shallow one are the same copy.
                 let _ = deep;
                 let py = slf.py();
-                let current = Self::current(slf)?;
-                let this = &current;
+                // What this instance has handed out travels in the copied
+                // dictionary, and the copy reads it back from there.
+                let this = slf.get();
                 let given = this.given.with(update)?;
                 let updated = update.filter(|u| !u.is_empty());
                 let copy = match updated {
                     // Nothing replaced: the copy holds the same value.
                     None => Self { inner: this.inner.clone(), given, host: this.host.clone(), pristine: this.pristine, assigned: this.assigned.clone() },
                     Some(_) => {
-                        let document = $crate::types::pydantic::dump_value(&this.inner)?;
+                        let document = $crate::types::pydantic::dump_value(&*this.inner)?;
                         let (document, mut kept, rewritten) =
                             $crate::types::model::copy_update(py, document, updated, Self::HOST)?;
                         let copy = match Self::from_document(py, document, this.host.clone(), given.clone(), false) {
