@@ -1,0 +1,29 @@
+# Names of the pin that the extension builds, for the snapshot area (the
+# schema version, the upcaster chain, migrate_snapshot). The facade generator
+# (export/scripts/gen_facade.py) imports each of them from
+# protocore._rs.<module> instead of binding a stand-in. SnapshotSchemaError
+# stays the facade's class, copied from the pin.
+
+area = "snapshot"
+names = [
+    "protocore.contracts.snapshot.PENDING_INTERRUPTS_SNAPSHOT_KEY",
+    "protocore.contracts.snapshot.RUN_SCOPED_STATE_SNAPSHOT_KEY",
+    "protocore.contracts.snapshot.SNAPSHOT_SCHEMA_KEY",
+    "protocore.contracts.snapshot.SNAPSHOT_SCHEMA_VERSION",
+    "protocore.contracts.snapshot.UPCASTERS",
+    "protocore.contracts.snapshot.UpcasterRegistry",
+    "protocore.contracts.snapshot._V5_PENDING_APPROVAL_STATE",
+    "protocore.contracts.snapshot._open_intent_for",
+    "protocore.contracts.snapshot._v10_to_v11",
+    "protocore.contracts.snapshot._v1_to_v2",
+    "protocore.contracts.snapshot._v2_to_v3",
+    "protocore.contracts.snapshot._v3_to_v4",
+    "protocore.contracts.snapshot._v4_to_v5",
+    "protocore.contracts.snapshot._v5_to_v6",
+    "protocore.contracts.snapshot._v6_to_v7",
+    "protocore.contracts.snapshot._v7_to_v8",
+    "protocore.contracts.snapshot._v8_to_v9",
+    "protocore.contracts.snapshot._v9_to_v10",
+    "protocore.contracts.snapshot.migrate_snapshot",
+    "protocore.contracts.snapshot.read_schema_version",
+]

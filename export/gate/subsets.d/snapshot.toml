@@ -5,6 +5,9 @@
 # or not (free).
 
 area = "snapshot"
+# test_pending_interrupt.py builds PendingInterrupt at import (a parametrize
+# list), so its nodes wait for the Python objects of contracts.interrupt.
+waits_on = ["contracts-core"]
 files = [
     "tests/unit/runtime/test_pending_interrupt.py",  # free
     "tests/unit/runtime/test_snapshot_upcasters.py",  # free

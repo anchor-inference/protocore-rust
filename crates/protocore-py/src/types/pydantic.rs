@@ -555,10 +555,28 @@ fn reading_back() -> bool {
 }
 
 pub fn py_to_value(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
-    py_to_value_at(obj, "$", 0)
+    py_to_value_at(obj, &Path::Root, 0)
 }
 
-fn py_to_value_at(obj: &Bound<'_, PyAny>, path: &str, depth: usize) -> PyResult<Value> {
+/// Where a value sits in what was handed over, written out only for an
+/// error.
+enum Path<'a> {
+    Root,
+    Key(&'a Path<'a>, &'a str),
+    Index(&'a Path<'a>, usize),
+}
+
+impl std::fmt::Display for Path<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Path::Root => f.write_str("$"),
+            Path::Key(parent, key) => write!(f, "{parent}.{key}"),
+            Path::Index(parent, index) => write!(f, "{parent}[{index}]"),
+        }
+    }
+}
+
+fn py_to_value_at(obj: &Bound<'_, PyAny>, path: &Path<'_>, depth: usize) -> PyResult<Value> {
     if obj.is_none() {
         return Ok(Value::Null);
     }
@@ -569,26 +587,45 @@ fn py_to_value_at(obj: &Bound<'_, PyAny>, path: &str, depth: usize) -> PyResult<
             &format!("nested deeper than {MAX_DATA_NESTING_DEPTH} levels — gave up at {path}"),
         ));
     }
+    // The commonest values, answered before anything is looked up on them.
+    if obj.is_exact_instance_of::<pyo3::types::PyBool>() {
+        return Ok(Value::Bool(obj.is_truthy()?));
+    }
+    if obj.is_exact_instance_of::<pyo3::types::PyInt>() {
+        if let Ok(value) = obj.extract::<i64>() {
+            return Ok(Value::from(value));
+        }
+        if let Ok(value) = obj.extract::<u64>() {
+            return Ok(Value::from(value));
+        }
+    }
+    if obj.is_exact_instance_of::<PyFloat>() {
+        let value: f64 = obj.extract()?;
+        return Ok(serde_json::Number::from_f64(value).map_or(Value::Null, Value::Number));
+    }
+    if let Ok(text) = obj.cast_exact::<pyo3::types::PyString>() {
+        return Ok(Value::String(text.to_str()?.to_string()));
+    }
     if let Ok(dict) = obj.cast::<PyDict>() {
         let mut map = serde_json::Map::new();
         for (k, v) in dict.iter() {
             let key: String = k.extract()?;
-            let child = format!("{path}.{key}");
-            map.insert(key, py_to_value_at(&v, &child, depth + 1)?);
+            let child = py_to_value_at(&v, &Path::Key(path, &key), depth + 1)?;
+            map.insert(key, child);
         }
         return Ok(Value::Object(map));
     }
     if let Ok(list) = obj.cast::<PyList>() {
         let mut arr = Vec::with_capacity(list.len());
         for (i, item) in list.iter().enumerate() {
-            arr.push(py_to_value_at(&item, &format!("{path}[{i}]"), depth + 1)?);
+            arr.push(py_to_value_at(&item, &Path::Index(path, i), depth + 1)?);
         }
         return Ok(Value::Array(arr));
     }
     if let Ok(tuple) = obj.cast::<PyTuple>() {
         let mut arr = Vec::with_capacity(tuple.len());
         for (i, item) in tuple.iter().enumerate() {
-            arr.push(py_to_value_at(&item, &format!("{path}[{i}]"), depth + 1)?);
+            arr.push(py_to_value_at(&item, &Path::Index(path, i), depth + 1)?);
         }
         return Ok(Value::Array(arr));
     }
@@ -599,7 +636,7 @@ fn py_to_value_at(obj: &Bound<'_, PyAny>, path: &str, depth: usize) -> PyResult<
     {
         let mut arr = Vec::new();
         for (i, item) in obj.try_iter()?.enumerate() {
-            arr.push(py_to_value_at(&item?, &format!("{path}[{i}]"), depth + 1)?);
+            arr.push(py_to_value_at(&item?, &Path::Index(path, i), depth + 1)?);
         }
         return Ok(Value::Array(arr));
     }
@@ -653,11 +690,12 @@ fn py_to_value_at(obj: &Bound<'_, PyAny>, path: &str, depth: usize) -> PyResult<
         let mut map = serde_json::Map::new();
         for name in names {
             let name: String = name?.extract()?;
-            let child = format!("{path}.{name}");
-            map.insert(
-                name.clone(),
-                py_to_value_at(&obj.getattr(name.as_str())?, &child, depth + 1)?,
-            );
+            let child = py_to_value_at(
+                &obj.getattr(name.as_str())?,
+                &Path::Key(path, &name),
+                depth + 1,
+            )?;
+            map.insert(name.clone(), child);
         }
         if !map.is_empty() {
             return Ok(Value::Object(map));

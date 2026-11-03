@@ -34,14 +34,13 @@ where refusal is not recoverable, since nothing later will accept the payload
 either.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import Callable
 from hashlib import sha256
 from typing import Any
-SNAPSHOT_SCHEMA_KEY = _Unbuilt("protocore.contracts.snapshot.SNAPSHOT_SCHEMA_KEY")
-SNAPSHOT_SCHEMA_VERSION = _Unbuilt("protocore.contracts.snapshot.SNAPSHOT_SCHEMA_VERSION")
-RUN_SCOPED_STATE_SNAPSHOT_KEY = _Unbuilt("protocore.contracts.snapshot.RUN_SCOPED_STATE_SNAPSHOT_KEY")
-PENDING_INTERRUPTS_SNAPSHOT_KEY = _Unbuilt("protocore.contracts.snapshot.PENDING_INTERRUPTS_SNAPSHOT_KEY")
+from protocore._rs.contracts.snapshot import SNAPSHOT_SCHEMA_KEY as SNAPSHOT_SCHEMA_KEY
+from protocore._rs.contracts.snapshot import SNAPSHOT_SCHEMA_VERSION as SNAPSHOT_SCHEMA_VERSION
+from protocore._rs.contracts.snapshot import RUN_SCOPED_STATE_SNAPSHOT_KEY as RUN_SCOPED_STATE_SNAPSHOT_KEY
+from protocore._rs.contracts.snapshot import PENDING_INTERRUPTS_SNAPSHOT_KEY as PENDING_INTERRUPTS_SNAPSHOT_KEY
 SnapshotUpcaster = Callable[[dict[str, Any]], dict[str, Any]]
 
 
@@ -54,19 +53,19 @@ class SnapshotSchemaError(ValueError):
     """
 
 
-read_schema_version = _Unbuilt("protocore.contracts.snapshot.read_schema_version")
-UpcasterRegistry = _Unbuilt("protocore.contracts.snapshot.UpcasterRegistry")
-UPCASTERS = _Unbuilt("protocore.contracts.snapshot.UPCASTERS")
-_v1_to_v2 = _Unbuilt("protocore.contracts.snapshot._v1_to_v2")
-_v2_to_v3 = _Unbuilt("protocore.contracts.snapshot._v2_to_v3")
-_v3_to_v4 = _Unbuilt("protocore.contracts.snapshot._v3_to_v4")
-_v4_to_v5 = _Unbuilt("protocore.contracts.snapshot._v4_to_v5")
-_V5_PENDING_APPROVAL_STATE = _Unbuilt("protocore.contracts.snapshot._V5_PENDING_APPROVAL_STATE")
-_open_intent_for = _Unbuilt("protocore.contracts.snapshot._open_intent_for")
-_v5_to_v6 = _Unbuilt("protocore.contracts.snapshot._v5_to_v6")
-_v6_to_v7 = _Unbuilt("protocore.contracts.snapshot._v6_to_v7")
-_v7_to_v8 = _Unbuilt("protocore.contracts.snapshot._v7_to_v8")
-_v8_to_v9 = _Unbuilt("protocore.contracts.snapshot._v8_to_v9")
-_v9_to_v10 = _Unbuilt("protocore.contracts.snapshot._v9_to_v10")
-_v10_to_v11 = _Unbuilt("protocore.contracts.snapshot._v10_to_v11")
-migrate_snapshot = _Unbuilt("protocore.contracts.snapshot.migrate_snapshot")
+from protocore._rs.contracts.snapshot import read_schema_version as read_schema_version
+from protocore._rs.contracts.snapshot import UpcasterRegistry as UpcasterRegistry
+from protocore._rs.contracts.snapshot import UPCASTERS as UPCASTERS
+from protocore._rs.contracts.snapshot import _v1_to_v2 as _v1_to_v2
+from protocore._rs.contracts.snapshot import _v2_to_v3 as _v2_to_v3
+from protocore._rs.contracts.snapshot import _v3_to_v4 as _v3_to_v4
+from protocore._rs.contracts.snapshot import _v4_to_v5 as _v4_to_v5
+from protocore._rs.contracts.snapshot import _V5_PENDING_APPROVAL_STATE as _V5_PENDING_APPROVAL_STATE
+from protocore._rs.contracts.snapshot import _open_intent_for as _open_intent_for
+from protocore._rs.contracts.snapshot import _v5_to_v6 as _v5_to_v6
+from protocore._rs.contracts.snapshot import _v6_to_v7 as _v6_to_v7
+from protocore._rs.contracts.snapshot import _v7_to_v8 as _v7_to_v8
+from protocore._rs.contracts.snapshot import _v8_to_v9 as _v8_to_v9
+from protocore._rs.contracts.snapshot import _v9_to_v10 as _v9_to_v10
+from protocore._rs.contracts.snapshot import _v10_to_v11 as _v10_to_v11
+from protocore._rs.contracts.snapshot import migrate_snapshot as migrate_snapshot
