@@ -161,3 +161,59 @@ def test_the_provider_answers_the_methods_of_the_protocol() -> None:
     assert provider.request_headers()["content-type"] == "application/json"
     assert isinstance(provider.endpoint, object) and provider.endpoint.name == "e"
     assert ProviderDelta and ProviderDeltaKind
+
+
+def _engine(llm: Any) -> Any:
+    from protocore.contracts.runtime_constants import LoopConstants
+    from protocore.runtime.query_engine import QueryEngine, QueryEngineConfig
+    from protocore.tests_support.adapters import (
+        InMemoryBlobStore,
+        InMemoryEventStream,
+        InMemoryHookManager,
+        InMemorySkillStore,
+        InMemoryToolRegistry,
+    )
+
+    return QueryEngine(
+        config=QueryEngineConfig(
+            run_id="r", tenant_id="t", account_id="a", session_id="s", model_name="m",
+            tool_rules_mark_key="k", rc=LoopConstants(),
+        ),
+        llm_provider=llm,
+        tool_registry=InMemoryToolRegistry(),
+        event_stream=InMemoryEventStream(),
+        hook_manager=InMemoryHookManager(),
+        skill_store=InMemorySkillStore(),
+        blob_store=InMemoryBlobStore(),
+    )
+
+
+async def test_the_python_engines_text_turn_takes_the_native_provider_as_its_model_port() -> None:
+    from protocore.contracts.types import Message, MessageRole, TextBlock
+
+    server = await make([STREAM])
+    seen: list[str] = []
+
+    class Ledger:
+        async def reserve(self, estimate: Any) -> str:
+            seen.append("reserve")
+            return "r"
+
+        async def settle(self, reservation: str, settlement: Any) -> None:
+            seen.append("settle")
+
+        async def release(self, reservation: str, *, outcome: SpendEnd, detail: str) -> None:
+            seen.append("release")
+
+    provider = NativeOpenAICompatibleProvider(server.spec(), admission=Ledger())
+    engine = _engine(provider)
+    before = runtime_info()
+    message = Message(role=MessageRole.user, content_blocks=[TextBlock(text="hello")])
+    events = [event async for event in engine.run(message)]
+    after = runtime_info()
+    assert after["drives_native"] == before["drives_native"] + 1
+    assert events[-1].type.value == "message_stop" and events[-1].payload["outcome"] == "completed"
+    assert engine.history[-1].content_blocks[0].text == "hi there"
+    assert server.seen and server.seen[0]["messages"][-1] == {"role": "user", "content": "hello"}
+    assert seen == ["reserve", "settle"]
+    assert after.get("py_enter_on_workers") == before.get("py_enter_on_workers")
