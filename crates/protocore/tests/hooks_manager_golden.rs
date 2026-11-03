@@ -14,11 +14,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use parking_lot::Mutex;
 use protocore::contracts::middleware::{
     LifecycleContext, LifecycleDecision, LifecycleScope, RegistrationKind,
 };
 use protocore::contracts::types::HookEvent;
+use protocore::exec::lock::{Level, LevelLock};
 use protocore::hooks::HookManager;
 use protocore::hooks::manager::{HandlerAnswer, capture_next_error, raise_through_next};
 use protocore::ports::hooks::{AroundNext, Handler, RegisterArgs};
@@ -27,7 +27,7 @@ use serde_json::{Map, Value, json};
 
 const GOLDEN: &str = include_str!("../../../export/gate/golden/hooks.jsonl");
 
-type Trace = Arc<Mutex<Vec<String>>>;
+type Trace = Arc<LevelLock<Vec<String>>>;
 
 fn error(class: &str) -> PortError {
     let message = "boom";
@@ -127,9 +127,10 @@ async fn play(
         let step = script[i].as_array().unwrap().clone();
         i += 1;
         match step[0].as_str().unwrap() {
-            "record" => trace
-                .lock()
-                .push(format!("{owner}:{}", py_json(&ctx.payload))),
+            "record" => {
+                let line = format!("{owner}:{}", py_json(&ctx.payload));
+                trace.with(|t| t.push(line));
+            }
             "sleep" => tokio::time::sleep(Duration::from_secs_f64(step[1].as_f64().unwrap())).await,
             "next" => {
                 let passed = match step.get(1) {
@@ -138,13 +139,15 @@ async fn play(
                 };
                 let next = next.as_ref().expect("an around handler");
                 match capture_next_error(next(passed)).await {
-                    Ok(out) => trace.lock().push(format!(
-                        "{owner}:next->{}",
-                        out["verdict"].as_str().unwrap()
-                    )),
+                    Ok(out) => trace.with(|t| {
+                        t.push(format!(
+                            "{owner}:next->{}",
+                            out["verdict"].as_str().unwrap()
+                        ))
+                    }),
                     Err((_, err)) => {
                         let err = err.expect("the error behind next");
-                        trace.lock().push(format!("{owner}:next!{}", short(&err)));
+                        trace.with(|t| t.push(format!("{owner}:next!{}", short(&err))));
                         if script.get(i).and_then(|s| s[0].as_str()) == Some("swallow") {
                             i += 1;
                             continue;
@@ -207,7 +210,7 @@ async fn every_scenario_plays_as_the_pin_played_it() {
         let case: Value = serde_json::from_str(line).unwrap();
         let name = case["case"].as_str().unwrap();
         let manager = HookManager::new();
-        let trace: Trace = Arc::default();
+        let trace: Trace = Arc::new(LevelLock::new(Level::Cell, Vec::new()));
         for reg in case["registrations"].as_array().unwrap() {
             let kind: RegistrationKind = reg["kind"].as_str().unwrap().parse().unwrap();
             let scope = reg
@@ -246,7 +249,11 @@ async fn every_scenario_plays_as_the_pin_played_it() {
             Err(err) => json!({ "raised": short(&err) }),
         };
         assert_eq!(result, case["result"], "{name}: outcome");
-        assert_eq!(json!(*trace.lock()), case["trace"], "{name}: trace");
+        assert_eq!(
+            json!(trace.with(|t| t.clone())),
+            case["trace"],
+            "{name}: trace"
+        );
         played += 1;
     }
     assert_eq!(played, 53);
