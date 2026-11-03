@@ -115,6 +115,10 @@ pub struct EngineState {
     pub persisted_history_epoch: i64,
     /// The running estimate of the history ([`HistoryEstimateMemo`]).
     pub history_estimate: Option<HistoryEstimateMemo>,
+    /// `_consecutive_empty_responses`.
+    pub consecutive_empty_responses: i64,
+    /// `_reasoning_length_cut_count`.
+    pub reasoning_length_cut_count: i64,
 }
 
 /// `_idle_compaction_probe` (`query_engine.py:1314`).
@@ -187,6 +191,8 @@ impl Default for EngineState {
             persisted_history: None,
             persisted_history_epoch: 0,
             history_estimate: None,
+            consecutive_empty_responses: 0,
+            reasoning_length_cut_count: 0,
         }
     }
 }

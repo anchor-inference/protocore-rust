@@ -23,9 +23,7 @@ use protocore::contracts::types::{ContractModel, Message, StopReason};
 use protocore::exec::clock::Clock;
 use protocore::ports::Ports;
 use protocore::ports::history::HistorySnapshot;
-use protocore::runtime::query_engine::snapshot::{
-    EngineSnapshot, REARM_RESET_FIELDS, SnapshotGap, snapshot, snapshot_gap,
-};
+use protocore::runtime::query_engine::snapshot::{EngineSnapshot, snapshot};
 use protocore::runtime::query_engine::{EngineSeams, QueryEngine, QueryEngineConfig, TurnError};
 use protocore::runtime::tool_registry::{LexiconChoice, ToolRegistry};
 use protocore::tests_support::adapters::{
@@ -202,6 +200,7 @@ async fn run_case(case: &Map<String, Value>) -> Result<Value, TurnError> {
                 let _ = engine.admit(Some(message(case))).unwrap();
             }
             "stop" => engine.stop(),
+            "rearm" => engine.rearm().unwrap(),
             "turn" => {
                 if let Some(script) = case.get("script").and_then(Value::as_array) {
                     llm.queue_scripted_stream(
@@ -235,9 +234,6 @@ async fn run_case(case: &Map<String, Value>) -> Result<Value, TurnError> {
 async fn the_native_snapshot_is_the_pins_byte_for_byte() {
     let mut failures = Vec::new();
     for case in cases() {
-        if case["name"] == "after_text_turn_with_usage" {
-            continue;
-        }
         let native = run_case(&case).await.unwrap();
         let (n, p) = (
             python_compact_json(&native),
@@ -255,48 +251,11 @@ async fn the_native_snapshot_is_the_pins_byte_for_byte() {
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");
-}
-
-/// With provider usage every field matches the pin but the run work
-/// ledger, which the native round does not charge: the snapshot is refused,
-/// naming it. The fields that do match are checked through the gap's own
-/// reading.
-#[tokio::test]
-async fn usage_the_ledger_was_not_charged_with_is_refused() {
-    let case = case("after_text_turn_with_usage");
-    match run_case(&case).await {
-        Err(TurnError::Unbuilt { area, what }) => {
-            assert_eq!(area, "integration");
-            assert!(what.contains("tokens_charged"), "{what}");
-        }
-        other => panic!("expected Unbuilt, got {other:?}"),
-    }
-}
-
-/// The closing snapshot the turn itself takes goes through the seam with
-/// the drive's context; after `rearm()` the snapshot is refused loudly.
-#[tokio::test]
-async fn after_rearm_the_snapshot_is_refused() {
-    let case = case("after_text_turn");
-    let llm = InMemoryLLMProvider::new();
-    let (engine, _clock) = build(&case, &llm);
-    llm.queue_response(case["reply"].as_str().unwrap(), StopReason::EndTurn, 0, 0);
-    let admitted = engine.admit(Some(message(&case))).unwrap();
-    let (mut pull, task) = harness::start(&engine, admitted);
-    let _ = harness::collect(&mut pull).await;
-    task.await.unwrap().unwrap();
-    assert_eq!(snapshot_gap(&engine, false), None);
-    engine.rearm().unwrap();
-    assert_eq!(snapshot_gap(&engine, true), Some(SnapshotGap::Rearmed));
-    match snapshot(&engine) {
-        Err(TurnError::Unbuilt { area, what }) => {
-            assert_eq!(area, "integration");
-            for field in REARM_RESET_FIELDS {
-                assert!(what.contains(field), "{what} names {field}");
-            }
-        }
-        other => panic!("expected Unbuilt, got {other:?}"),
-    }
+    assert_eq!(
+        cases().len(),
+        11,
+        "every case of the golden file is compared"
+    );
 }
 
 /// The turn-start snapshot of a fresh engine goes through the seam: the
