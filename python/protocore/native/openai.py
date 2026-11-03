@@ -4,11 +4,11 @@
 """The OpenAI-compatible provider that runs its HTTP client in the native runtime.
 
 ``NativeOpenAICompatibleProvider`` is chosen explicitly; nothing replaces
-``protocore.providers.openai_compat`` behind the caller's back, because that
-provider has extension points (``client=``, subclasses overriding
-``build_body``) a native one does not. It takes the same ``EndpointSpec`` and
-gives the same ``LLMResponse``, ``ProviderDelta`` and errors, so a turn can
-switch between the two by changing one line:
+``protocore.providers.openai_compat`` behind the caller's back. It takes the
+same ``EndpointSpec`` and the same arguments (``image_loader``, ``on_usage``,
+``on_failure``, ``admission``, ``pricing``, ``client``) and gives the same
+``LLMResponse``, ``ProviderDelta`` and errors, so a turn can switch between the
+two by changing one line:
 
 .. code-block:: python
 
@@ -19,26 +19,28 @@ switch between the two by changing one line:
         EndpointSpec(name="local", base_url="http://127.0.0.1:8000/v1")
     )
 
-The connection and read timeouts come from the spec, retries are the turn's
-(``LoopConstants``), TLS trusts the system roots plus ``HttpOptions.ca_file``.
-The requests are sent from the runtime of the extension: awaiting a call never
-blocks the event loop, and cancelling it closes the connection.
+It is an implementation of ``ILLMProvider`` of the extension itself: given to
+an engine, it is called without the GIL, and the callbacks are awaited in the
+task that awaits the provider, as the Python provider awaits them. A subclass
+that overrides a port method (``complete_text`` ...) has that method called
+instead, the others stay native; overriding ``build_body`` or ``estimate_spend``
+has no effect on the native calls.
 
-Not taken by this class: ``image_loader``, ``on_usage``, ``on_failure``,
-``admission`` and ``pricing`` (the callbacks of the Python adapter) and
-``client=``. Giving one raises ``ValueError``; use the Python provider for
-those.
+The connection and read timeouts come from the spec, retries are the turn's
+(``LoopConstants``), TLS trusts the system roots plus ``HttpOptions.ca_file``,
+the proxy and ``SSL_CERT_FILE``/``SSL_CERT_DIR`` are read from the environment
+as ``httpx.AsyncClient()`` reads them (``HttpOptions.trust_env``).
 """
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncGenerator, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
 from protocore._rs import native as _ext
-from protocore.contracts.llm import LLMRequest, LLMResponse, ProviderDelta
+from protocore.contracts.llm import LLMRequest, LLMResponse
 
 __all__ = ["HttpOptions", "NativeOpenAICompatibleProvider"]
 
@@ -51,8 +53,10 @@ class HttpOptions:
     ca_file: str | None = None
     #: Negotiate HTTP/2 over TLS (``httpx`` does not by default).
     http2: bool = False
-    #: An explicit proxy URL for every request.
+    #: An explicit proxy URL for every request (the environment's is then not read).
     proxy: str | None = None
+    #: Read the proxy and the trust roots from the environment, as ``httpx`` does.
+    trust_env: bool = True
 
 
 def _plain(value: Any) -> Any:
@@ -89,12 +93,35 @@ def _spec_document(endpoint: Any, http: HttpOptions) -> str:
     raw["capabilities"] = caps
     raw["headers"] = dict(endpoint.headers)
     raw["extra_body"] = dict(endpoint.extra_body)
-    raw["http"] = {"ca_file": http.ca_file, "http2": http.http2, "proxy": http.proxy}
+    raw["http"] = {"ca_file": http.ca_file, "http2": http.http2, "proxy": http.proxy, "trust_env": http.trust_env}
     return json.dumps(raw)
 
 
-class NativeOpenAICompatibleProvider:
+class NativeOpenAICompatibleProvider(_ext._OpenAICompat):
     """``ILLMProvider`` for chat-completions servers, over the native client."""
+
+    def __new__(
+        cls,
+        endpoint: Any,
+        *,
+        image_loader: Any = None,
+        on_usage: Any = None,
+        on_failure: Any = None,
+        admission: Any = None,
+        pricing: Any = None,
+        client: Any = None,
+        http: HttpOptions | None = None,
+    ) -> NativeOpenAICompatibleProvider:
+        return super().__new__(
+            cls,
+            _spec_document(endpoint, http or HttpOptions()),
+            image_loader=image_loader,
+            on_usage=on_usage,
+            on_failure=on_failure,
+            admission=admission,
+            pricing=pricing,
+            client=client,
+        )
 
     def __init__(
         self,
@@ -108,42 +135,17 @@ class NativeOpenAICompatibleProvider:
         client: Any = None,
         http: HttpOptions | None = None,
     ) -> None:
-        given = {
-            "image_loader": image_loader,
-            "on_usage": on_usage,
-            "on_failure": on_failure,
-            "admission": admission,
-            "pricing": pricing,
-            "client": client,
-        }
-        for name, value in given.items():
-            if value is not None:
-                raise ValueError(f"the native provider does not take {name}; use the Python provider for it")
         self.endpoint = endpoint
-        self._rs = _ext._OpenAICompat(_spec_document(endpoint, http or HttpOptions()))
-
-    async def stream_with_tools(self, request: LLMRequest) -> AsyncGenerator[ProviderDelta, None]:
-        stream = self._rs.stream(request)
-        try:
-            async for delta in stream:
-                yield delta
-        finally:
-            await stream.aclose()
+        self.client = client
 
     async def complete_text(self, request: LLMRequest) -> LLMResponse:
-        return await self._rs.complete_text(request)
+        return await super().complete_text(request)
 
     async def complete_structured(self, request: LLMRequest, response_schema: dict[str, Any]) -> LLMResponse:
-        return await self._rs.complete_structured(request, response_schema)
+        return await super().complete_structured(request, response_schema)
 
     async def count_request_tokens(self, request: LLMRequest) -> int | None:
-        return await self._rs.count_request_tokens(request)
-
-    async def build_body(self, request: LLMRequest, *, stream: bool = False) -> dict[str, Any]:
-        return await self._rs.build_body(request, stream)
-
-    def request_headers(self, request: LLMRequest | None = None) -> dict[str, str]:
-        return self._rs.request_headers(request)
+        return await super().count_request_tokens(request)
 
     async def aclose(self) -> None:
         return None

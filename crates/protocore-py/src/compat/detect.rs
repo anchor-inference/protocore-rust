@@ -78,6 +78,92 @@ impl PromptTemplateProvider for Routed<dyn PromptTemplateProvider, ev::PyPromptP
     }
 }
 
+/// `ILLMProvider`, `IRequestTokenCounter` and `IVisionCapability` of a native
+/// provider some of whose methods the host overrode: the indices are those of
+/// [`LLM_METHODS`].
+impl LlmProvider for Routed<dyn LlmProvider, lm::PyLlmProvider> {
+    fn stream_with_tools<'a>(
+        &'a self,
+        cx: &protocore::ports::drive::CallCx,
+        request: protocore::ports::contract::LLMRequest,
+    ) -> protocore::ports::PortFuture<'a, protocore::ports::llm::ProviderStream> {
+        match self.pick(0) {
+            Pick::Native(p) => p.stream_with_tools(cx, request),
+            Pick::Host(h) => h.stream_with_tools(cx, request),
+        }
+    }
+    fn complete_structured<'a>(
+        &'a self,
+        cx: &protocore::ports::drive::CallCx,
+        request: protocore::ports::contract::LLMRequest,
+        response_schema: serde_json::Map<String, serde_json::Value>,
+    ) -> protocore::ports::PortFuture<'a, protocore::ports::contract::LLMResponse> {
+        match self.pick(1) {
+            Pick::Native(p) => p.complete_structured(cx, request, response_schema),
+            Pick::Host(h) => h.complete_structured(cx, request, response_schema),
+        }
+    }
+    fn complete_text<'a>(
+        &'a self,
+        cx: &protocore::ports::drive::CallCx,
+        request: protocore::ports::contract::LLMRequest,
+    ) -> protocore::ports::PortFuture<'a, protocore::ports::contract::LLMResponse> {
+        match self.pick(2) {
+            Pick::Native(p) => p.complete_text(cx, request),
+            Pick::Host(h) => h.complete_text(cx, request),
+        }
+    }
+    fn count_tokens(
+        &self,
+        cx: &protocore::ports::drive::CallCx,
+        text: &str,
+        model: Option<&str>,
+    ) -> Result<i64, protocore::ports::PortError> {
+        match self.pick(3) {
+            Pick::Native(p) => p.count_tokens(cx, text, model),
+            Pick::Host(h) => h.count_tokens(cx, text, model),
+        }
+    }
+    fn request_token_counter(&self) -> Option<&dyn protocore::ports::llm::RequestTokenCounter> {
+        Some(self)
+    }
+    fn vision(&self) -> Option<&dyn protocore::ports::llm::VisionCapability> {
+        Some(self)
+    }
+}
+
+impl protocore::ports::llm::RequestTokenCounter for Routed<dyn LlmProvider, lm::PyLlmProvider> {
+    fn count_request_tokens<'a>(
+        &'a self,
+        cx: &protocore::ports::drive::CallCx,
+        request: protocore::ports::contract::LLMRequest,
+    ) -> protocore::ports::PortFuture<'a, Option<i64>> {
+        match self.pick(4) {
+            Pick::Native(p) => match p.request_token_counter() {
+                Some(counter) => counter.count_request_tokens(cx, request),
+                None => protocore::ports::ready(Ok(None)),
+            },
+            Pick::Host(h) => h.count_request_tokens(cx, request),
+        }
+    }
+}
+
+impl protocore::ports::llm::VisionCapability for Routed<dyn LlmProvider, lm::PyLlmProvider> {
+    fn vision_support(
+        &self,
+        cx: &protocore::ports::drive::CallCx,
+        model: Option<&str>,
+    ) -> Result<protocore::ports::contract::VisionSupport, protocore::ports::PortError> {
+        match self.pick(5) {
+            Pick::Native(p) => match p.vision() {
+                Some(vision) => vision.vision_support(cx, model),
+                None => Ok(Default::default()),
+            },
+            Pick::Host(h) => h.vision_support(cx, model),
+        }
+    }
+}
+
 impl McpTransport for Routed<dyn McpTransport, ev::PyMcpTransport> {
     fn open<'a>(
         &'a self,
@@ -160,6 +246,23 @@ pub(crate) fn mcp_transport(obj: &Bound<'_, PyAny>) -> (Arc<dyn McpTransport>, L
     )
 }
 
+/// `obj` as a model provider, and the lane it took.
+pub(crate) fn llm_provider_lane(obj: &Bound<'_, PyAny>) -> (Arc<dyn LlmProvider>, Lane) {
+    if let Some((routed, lane)) = routed::<dyn LlmProvider, _>(
+        obj,
+        "protocore.contracts.llm.ILLMProvider",
+        lm::PyLlmProvider::new,
+    ) {
+        return (Arc::new(routed), lane);
+    }
+    (compat(Arc::new(lm::PyLlmProvider::new(obj))), Lane::Compat)
+}
+
+/// A model provider: the native one without the GIL, any other through the host.
+pub(crate) fn llm_provider(obj: &Bound<'_, PyAny>) -> Arc<dyn LlmProvider> {
+    llm_provider_lane(obj).0
+}
+
 /// Ports with no native class yet: every object is a host object.
 macro_rules! compat_only {
     ($($(#[$doc:meta])* $name:ident -> $port:path = $make:expr;)*) => {$(
@@ -172,7 +275,6 @@ macro_rules! compat_only {
 }
 
 compat_only! {
-    llm_provider -> LlmProvider = |o| Arc::new(lm::PyLlmProvider::new(o));
     provider_chain -> ProviderChain = |o| Arc::new(lm::PyProviderChain(HostObj::new(o)));
     tool_registry -> ToolRegistry = |o| Arc::new(tl::PyToolRegistry(HostObj::new(o)));
     tool_retriever -> ToolRetriever = |o| Arc::new(tl::PyToolRetriever(HostObj::new(o)));
@@ -234,7 +336,7 @@ macro_rules! table {
 }
 
 table! {
-    "protocore.contracts.llm.ILLMProvider" => LlmProvider: |o| (llm_provider(o), Lane::Compat);
+    "protocore.contracts.llm.ILLMProvider" => LlmProvider: |o| llm_provider_lane(o);
     "protocore.contracts.llm.IProviderChain" => ProviderChain: |o| (provider_chain(o), Lane::Compat);
     "protocore.contracts.tools.Tool" => Tool: |o| (Arc::new(tl::PyTool(HostObj::new(o))), Lane::Compat);
     "protocore.contracts.tool_registry.IToolRegistry" => ToolRegistry: |o| (tool_registry(o), Lane::Compat);

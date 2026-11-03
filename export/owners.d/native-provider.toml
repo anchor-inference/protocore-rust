@@ -14,6 +14,8 @@ role = "the native OpenAI-compatible provider"
 files = [
     "crates/protocore-openai/src/**",
     "crates/protocore-py/src/native_provider.rs",
+    "crates/protocore-py/src/native_provider/**",
+    "python/protocore/native/openai_admission.py",
     "python/protocore/native/openai.py",
     "export/gate/native_provider/**",
     "export/gate/native_provider_exceptions.toml",

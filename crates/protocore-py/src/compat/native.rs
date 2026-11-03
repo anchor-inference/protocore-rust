@@ -271,5 +271,18 @@ pub(crate) fn routed<P: ?Sized + 'static, H>(
 #[allow(dead_code, reason = "the native prompt provider registers with it")]
 pub(crate) const PROMPT_METHODS: &[&str] = &["render"];
 
+/// `ILLMProvider` and the two capabilities a provider may add: `stream_with_tools`,
+/// `complete_structured`, `complete_text`, `count_tokens` (the Protocol's own
+/// methods), then `IRequestTokenCounter.count_request_tokens` and
+/// `IVisionCapability.vision_support`.
+pub(crate) const LLM_METHODS: &[&str] = &[
+    "stream_with_tools",
+    "complete_structured",
+    "complete_text",
+    "count_tokens",
+    "count_request_tokens",
+    "vision_support",
+];
+
 /// `McpTransport`: `open`, `send`, `receive`, `negotiated`, `close`.
 pub(crate) const MCP_METHODS: &[&str] = &["open", "send", "receive", "negotiated", "close"];
