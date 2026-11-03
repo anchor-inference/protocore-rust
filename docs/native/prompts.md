@@ -118,8 +118,8 @@ None of these touches a bundled template or a context the pin's suite renders.
 | `striptags`, `wordwrap` | not provided: the template fails to parse (loud) |
 | method of str/list/dict named without a call | not a value: `is callable` is false |
 | macro `varargs` / `kwargs` | not supported: the call raises `TypeError` (loud) |
-| `.value` / `.name` of a `StrEnum` / `IntEnum` member | natively the member is its value: the attribute is undefined and StrictUndefined raises (loud); `member.value is defined` is false |
-| `repr` of an enum member the template holds outside a context container | `'{!r}'.format(m)`, `m\|pprint`, a list the template builds (`{{ [m] }}`) show the value's repr (`'fast'`, not `<Mode.fast: 'fast'>`); a list or dict of the context that holds members stays the Python object and prints as Python does |
+| an enum member or a `str` / `int` / `float` subclass where neither native form answers every use | refused with `TypeError` naming the uses (loud); see "Values that are not their own value" below. Silent forms that the review found and that now answer as the reference: `m.value\|default(...)`, `m.name\|default(...)`, `m.value if m.value is defined else ...`, `m.value is defined`, `'{0.value}'.format(m)`, `'{!r}'.format(m)`, `m\|pprint`, the same through an attribute (`h.m.value\|default`), an item, a loop variable or a `set` alias |
+| a `str.format` field the sandbox's lookup leaves undefined | `'{0.value}'.format('x')` raises `UndefinedError` (`'str object' has no attribute 'value'`) as the reference does; it used to format as an empty string |
 | an undefined value under the sandbox | `{{ who.__class__ }}` with `who` undefined: `UndefinedError` (`'who' is undefined`), the reference `SecurityError` on `StrictUndefined`; the formatter names it `'Undefined'`, not `'StrictUndefined'`; `{{ who\|tojson }}`: `UndefinedError` (wrapped by the provider), the reference lets `TypeError` escape. Loud on both |
 | messages of some errors whose class agrees | parser text of syntax errors in included templates and of unknown tags inside a block; `TypeError` of mismatched operand kinds and of unpacking |
 
@@ -137,12 +137,57 @@ None of these touches a bundled template or a context the pin's suite renders.
 - Scalars of the host (`bind/prompts/host.rs`, `scalar_of_subclass`): a `StrEnum` /
   `IntEnum` / `IntFlag` member and a subclass of `str` / `int` / `float` with nothing of
   its own become their value, so `==`, `in`, `<`, `+`, dictionary keys, tests and
-  filters answer as Python's. A list or dict of the context holding such a member stays
-  the Python object (its items convert when taken out). A subclass that overrides a
-  member of the builtin, or prints otherwise than its value (`class C(str, Enum)`),
-  raises `TypeError` at render: as an object the engine's operators would not see its
-  value, as its value it would print otherwise, and neither may render differently
-  without an error. That holds whether or not the template uses it.
+  filters answer as Python's. A list or dict of the context holding a member stays the
+  Python object (its items convert when taken out). See the next section for where a
+  member becomes the Python object instead, and for subclasses that are not their value.
+
+## Values that are not their own value
+
+A member of a `(str, Enum)` class, or a subclass of `str` / `int` / `float` that overrides
+a method of the builtin or prints otherwise than its value, answers operators with its
+value and printing with its own text. A `StrEnum` / `IntEnum` member answers operators
+and printing with its value and `.value` / `.name` as a member. Natively such a value is
+either the Python object (printing, attributes, items, methods and `str.format` are
+Python's; the engine's operators do not see its value) or its value (operators and
+printing are Python's; there is no `.value` / `.name`). Neither form matches the
+reference everywhere. So when the context holds such a value, or a Python object or
+container that may hand one out, the provider first reads the template and the templates
+it includes (`context_uses` in `bind/prompts/environment.py`, cached by source). It
+records how the template uses each context name, each `x.attr` by attribute name, each
+`x[key]`, each loop variable and each lookup inside a literal `str.format` string. Each
+use is one of:
+
+- *neutral*: printed, joined with `~`, tested for truth or with `is defined` / `is none`,
+  `|string`, `|join`, a `str` method or an item read;
+- *object*: `.value` / `.name`, a sandboxed `.format` read, formatted by
+  `str.format` / `format_map`, `|pprint`;
+- *value*: an operator, a comparison, any other filter or test, an argument of a filter;
+- *opaque*: handed where the analysis does not follow it — a macro or method call, a
+  list / tuple / dict the template builds, a `set` of anything but a plain name (a
+  `set` of a plain name is followed).
+
+The conversion (`context_values` in `bind/prompts.rs` for a context name, `to_value_at`
+in `host.rs` for what an attribute, an item or an iteration hands out) then picks:
+
+| Value | Uses | Form |
+|---|---|---|
+| subclass that is not its value | only neutral / object | the Python object (prints as on the reference) |
+| subclass that is not its value | any value or opaque use | `TypeError` naming the use |
+| enum member | no object use | its value |
+| enum member | object uses, no value / opaque use | the Python object |
+| enum member | object and value use, or an opaque use | `TypeError` naming both uses |
+
+So a value that is only present in the context, or only printed, renders as on the
+reference. One the template uses in an operation where either form would answer
+differently is refused. What an attribute lookup on a Python object raises escapes the
+render even where the engine continued with the failed value (in a comparison), as it
+does on the reference. The analysis keys by attribute name, not by expression: a use of
+`a.color` counts for every `.color` in the template. That can refuse more than it
+needs to, but never less. Lookups the analysis cannot see — the result of a method
+call, `|attr(...)`, a template included by a computed name — fall back to the plain
+conversion: a member becomes its value, and a subclass that is not its value raises.
+The cost falls only on renders whose context holds something other than plain data; the
+pin's suite never passes one.
 
 ## Files
 

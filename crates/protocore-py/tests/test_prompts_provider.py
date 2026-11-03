@@ -318,13 +318,11 @@ OBJECT_TEMPLATES = {
 #: An object that is a subclass of str, int or float stays a Python object,
 #: so its attributes and str() are exact; the engine's operators do not see
 #: the number or the text in it.
-# A method of a native str named without a call is not a value (a StrEnum
-# member is its value natively): the reference hands out the sandbox's
-# formatter, the crate raises - an error either way.
-#
-# A list the template builds holds the member's value, so printing it - and
-# `!r`, `pprint` - shows the value's repr, not the member's.
-KNOWN_OBJECT_DIFFERENCES = {"strenum_format_set", "enum_in_a_template_list"}
+# A list the template builds holds what the template puts in it; an enum
+# member put there is refused loudly (as the value it would print the value's
+# repr, as the object it would compare otherwise), where the reference prints
+# the member's repr.
+KNOWN_OBJECT_DIFFERENCES = {"enum_in_a_template_list"}
 
 
 @pytest.mark.parametrize("name", sorted(OBJECT_TEMPLATES))
@@ -337,6 +335,7 @@ def test_python_objects_render_as_jinja2(name, tmp_path):
     got = _outcome(lambda: native.render(name, CONTEXT))
     if name in KNOWN_OBJECT_DIFFERENCES:
         assert got != want, "listed as a known difference but agrees now"
+        assert got.get("error") == "TypeError", got
     else:
         assert got == want
 
@@ -351,14 +350,81 @@ class Mixed(str, enum.Enum):
 
 
 @pytest.mark.parametrize(("value", "why"), [(Loud("x"), 'defines "upper"'), (Mixed.RED, "prints otherwise")])
-def test_a_str_subclass_that_is_not_its_value_is_refused_loudly(value, why, tmp_path):
+@pytest.mark.parametrize("source", ["{{ v == 'x' }}", "{{ v|length }}", "{{ v|upper }}", "{{ 'r' in v }}",
+                                    "{% for c in [v] %}{{ c }}{% endfor %}", "{% macro m(a) %}{{ a }}{% endmacro %}{{ m(v) }}",
+                                    "{{ h.v == 'x' }}", "{% for c in h.vs %}{{ c == 'x' }}{% endfor %}"])
+def test_a_str_subclass_that_is_not_its_value_is_refused_loudly_where_the_template_uses_its_value(
+        value, why, source, tmp_path):
     # As a Python object the engine's operators would not see its value; as
-    # its value it would print or answer otherwise. Either is a different
-    # render without an error, so the native provider refuses it.
-    _write(tmp_path, {"t.j2": "{{ v == 'x' }}"})
+    # its value it would print or answer otherwise. Where the template uses
+    # it as a value (an operator, a filter, an argument) either form would be
+    # a different render without an error, so the native provider refuses it.
+    _write(tmp_path, {"t.j2": source})
     native = JinjaPromptTemplateProvider(template_dir=tmp_path, registry={"t": "t.j2"}, inject_current_date=False)
+    holder = Holder([value], value)
     with pytest.raises(TypeError, match=why):
-        native.render("t", {"v": value})
+        native.render("t", {"v": value, "h": holder})
+
+
+@dataclasses.dataclass
+class Holder:
+    vs: list
+    v: object
+
+
+#: Where a member of a ``(str, Enum)`` class, a ``StrEnum`` / ``IntEnum``
+#: member or a str subclass that is not its value is only printed, tested or
+#: read through, the native render is the reference's - in the context, in a
+#: container of it, as an attribute or item of an object, in a loop.
+PRESENCE_TEMPLATES = {
+    "unused": "x",
+    "printed": "{{ mixed }}|{{ loud }}|{{ mixeds }}|{{ by_mixed }}",
+    "loop": "{% for c in mixeds %}{{ c }};{% endfor %}{{ mixeds|join(',') }}",
+    "attribute": "{{ holder.v }}|{% for c in holder.vs %}[{{ c }}]{% endfor %}",
+    "item": "{{ mixeds[0] }}|{{ by_mixed['c'] }}|{{ by_mixed.c }}",
+    "neutral": "{{ mixed ~ '!' }}|{{ mixed|string }}|{% if mixed %}T{% endif %}|{{ mixed is defined }}",
+    "own_attributes": "{{ mixed.value }}|{{ mixed.name }}|{{ holder.v.value }}",
+    "str_method": "{{ mixed.upper() }}|{{ color.upper() }}",
+    "format": "{{ '{0}'.format(mixed) }}|{{ '{0.value}'.format(mixed) }}|{{ '{0.value}'.format(color) }}"
+              "|{{ '{0.v.value}'.format(holder) }}|{{ '{!r}'.format(color) }}",
+    "member_attribute_default": "{{ color.value|default('NONE') }}|{{ color.name|default('NONE') }}"
+                                "|{{ level.value|default(0) }}",
+    "member_attribute_defined": "{{ color.value if color.value is defined else 'ND' }}|{{ color.value is defined }}",
+    "member_attribute_through_object": "{{ members.c.value|default('D') }}",
+    "member_attribute_in_loop": "{% for m in colors %}{{ m.value|default('D') }}{% endfor %}",
+    "member_attribute_through_set": "{% set x = color %}{{ x.value|default('D') }}",
+    "member_pprint": "{{ color|pprint }}",
+    "member_value": "{{ color == 'red' }}|{{ level > 2 }}|{{ color|upper }}|{{ level + 1 }}",
+}
+
+
+@pytest.mark.parametrize("name", sorted(PRESENCE_TEMPLATES))
+def test_enum_members_and_str_subclasses_render_as_jinja2_where_present_or_printed(name, tmp_path):
+    _write(tmp_path, {f"{name}.j2": PRESENCE_TEMPLATES[name]})
+    registry = {name: f"{name}.j2"}
+    native = JinjaPromptTemplateProvider(template_dir=tmp_path, registry=registry, inject_current_date=False)
+    reference = _Reference(tmp_path, registry)
+    context = dict(CONTEXT, mixed=Mixed.RED, loud=Loud("x"), mixeds=[Mixed.RED, Mixed.RED],
+                   by_mixed={"c": Mixed.RED}, holder=Holder([Mixed.RED], Mixed.RED),
+                   members={"c": CONTEXT["color"]})
+    assert _outcome(lambda: native.render(name, context)) == _outcome(lambda: reference.render(name, context))
+
+
+@pytest.mark.parametrize("source", [
+    "{{ color.value }}{{ color == 'red' }}",
+    "{% set x = holder.v %}{{ x.value|default('D') }}",
+    "{% macro f(v) %}{{ v.value|default('D') }}{% endmacro %}{{ f(color) }}",
+    "{{ [color] }}",
+])
+def test_an_enum_member_neither_form_answers_is_refused_loudly(source, tmp_path):
+    # Natively a member is its value (no `.value`) or the Python object (the
+    # engine's operators do not see its value): where the template needs
+    # both, or hands it where the analysis does not follow, the render is
+    # refused rather than answered otherwise.
+    _write(tmp_path, {"t.j2": source})
+    native = JinjaPromptTemplateProvider(template_dir=tmp_path, registry={"t": "t.j2"}, inject_current_date=False)
+    with pytest.raises(TypeError, match="enumeration member|cannot render"):
+        native.render("t", dict(CONTEXT, holder=Holder([], CONTEXT["color"])))
 
 
 @pytest.mark.parametrize("source", ["{{ lipsum(2) }}", "{{ cycler('a').next() }}", "{{ joiner() }}", "{{ lipsum }}"])
@@ -367,16 +433,6 @@ def test_the_jinja2_globals_the_engine_lacks_fail_loudly(source, tmp_path):
     native = JinjaPromptTemplateProvider(template_dir=tmp_path, registry={"t": "t.j2"}, inject_current_date=False)
     with pytest.raises(TypeError, match="does not provide"):
         native.render("t", {})
-
-
-@pytest.mark.parametrize("source", ["{{ color.value }}", "{{ level.name }}"])
-def test_an_enum_members_own_attributes_fail_loudly(source, tmp_path):
-    # Natively a member is its value; `.value` and `.name` are undefined,
-    # which StrictUndefined raises (only `is defined` answers otherwise).
-    _write(tmp_path, {"t.j2": source})
-    native = JinjaPromptTemplateProvider(template_dir=tmp_path, registry={"t": "t.j2"}, inject_current_date=False)
-    with pytest.raises(PromptTemplateRenderError, match="undefined"):
-        native.render("t", CONTEXT)
 
 
 # --------------------------------------------------------------------------

@@ -211,6 +211,204 @@ fn unfaithful(obj: &Bound<'_, PyAny>, base: &Bound<'_, pyo3::types::PyType>, why
     ))
 }
 
+/// What a value of the render context is, for the template's use of it to
+/// decide which form it takes ([`to_value`] or [`as_object`]).
+pub(crate) enum Scalar {
+    /// Plain data all the way down: it converts one way only.
+    Plain,
+    /// A member of an enumeration that behaves as its value: natively it is
+    /// that value, which has no `.value` or `.name`.
+    Member,
+    /// A subclass of `str`, `int` or `float` that is not its value (see
+    /// [`scalar_of_subclass`]): the error says why.
+    Unfaithful(PyErr),
+    /// A Python object the template reaches as it is, or a list, tuple or
+    /// dict that holds one, a member or a subclass that is not its value:
+    /// what its attributes, items and iteration hand out converts by how the
+    /// template uses them ([`UseTable`]).
+    Deep,
+}
+
+/// What `obj` is, as [`Scalar`] tells them apart.
+pub(crate) fn classify(obj: &Bound<'_, PyAny>) -> PyResult<Scalar> {
+    if is_builtin_scalar(obj) {
+        return Ok(Scalar::Plain);
+    }
+    match scalar_of_subclass(obj) {
+        Err(err) => return Ok(Scalar::Unfaithful(err)),
+        Ok(Some(_)) => {
+            let member = obj.is_instance(&obj.py().import("enum")?.getattr("Enum")?)?;
+            return Ok(if member {
+                Scalar::Member
+            } else {
+                Scalar::Plain
+            });
+        }
+        Ok(None) => {}
+    }
+    Ok(if is_plain(obj, &mut Vec::new())? {
+        Scalar::Plain
+    } else {
+        Scalar::Deep
+    })
+}
+
+fn is_builtin_scalar(obj: &Bound<'_, PyAny>) -> bool {
+    obj.is_none()
+        || obj.is_exact_instance_of::<PyString>()
+        || obj.is_exact_instance_of::<PyInt>()
+        || obj.is_exact_instance_of::<PyBool>()
+        || obj.is_exact_instance_of::<PyFloat>()
+}
+
+/// Whether `obj` is plain data: builtin scalars, faithful subclasses that are
+/// not enumeration members, and exact lists, tuples and dicts of them.
+fn is_plain(obj: &Bound<'_, PyAny>, stack: &mut Vec<usize>) -> PyResult<bool> {
+    if is_builtin_scalar(obj) {
+        return Ok(true);
+    }
+    let items: Vec<Bound<'_, PyAny>> = if let Ok(list) = obj.cast_exact::<PyList>() {
+        list.iter().collect()
+    } else if let Ok(tuple) = obj.cast_exact::<PyTuple>() {
+        tuple.iter().collect()
+    } else if let Ok(dict) = obj.cast_exact::<PyDict>() {
+        dict.iter().flat_map(|(k, v)| [k, v]).collect()
+    } else {
+        return Ok(match scalar_of_subclass(obj) {
+            Ok(Some(_)) => !obj.is_instance(&obj.py().import("enum")?.getattr("Enum")?)?,
+            _ => false,
+        });
+    };
+    let id = obj.as_ptr() as usize;
+    if stack.contains(&id) {
+        return Ok(true);
+    }
+    stack.push(id);
+    let mut plain = true;
+    for item in items {
+        if !is_plain(&item, stack)? {
+            plain = false;
+            break;
+        }
+    }
+    stack.pop();
+    Ok(plain)
+}
+
+/// How a template uses one kind of expression: the first use of each kind
+/// (`object`: an attribute or item read, `str.format`; `value`: an operator,
+/// a filter, an argument), described for an error message.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct Uses {
+    pub(crate) object: Option<String>,
+    pub(crate) value: Option<String>,
+    pub(crate) any: bool,
+}
+
+impl Uses {
+    /// Add a use `[kind, line, what]` as the template analysis reports it.
+    pub(crate) fn add(&mut self, kind: &str, line: usize, what: &str) {
+        self.any = true;
+        let text = format!("{what} on line {line}");
+        // `opaque`: handed where the analysis does not follow it, so neither
+        // form is known to answer as the reference.
+        if matches!(kind, "object" | "opaque") && self.object.is_none() {
+            self.object = Some(text.clone());
+        }
+        if matches!(kind, "value" | "opaque") && self.value.is_none() {
+            self.value = Some(text);
+        }
+    }
+}
+
+/// How the template of the current render uses what a Python object of its
+/// context hands out: by attribute name, by item, by iteration.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct UseTable {
+    pub(crate) attrs: std::collections::HashMap<String, Uses>,
+    pub(crate) item: Uses,
+    pub(crate) iter: Uses,
+}
+
+thread_local! {
+    /// The [`UseTable`] of the render running on this thread, when its
+    /// context holds something whose form depends on it.
+    static USES: RefCell<Option<UseTable>> = const { RefCell::new(None) };
+}
+
+/// Set (or, with `None`, clear) the [`UseTable`] of the render on this
+/// thread; the one it replaces comes back, for a render inside a render to
+/// put it back.
+pub(crate) fn set_uses(table: Option<UseTable>) -> Option<UseTable> {
+    USES.with(|slot| std::mem::replace(&mut *slot.borrow_mut(), table))
+}
+
+/// Where a value a Python object hands out comes from.
+#[derive(Clone, Copy)]
+enum Key<'a> {
+    Attr(&'a str),
+    Item,
+    Iter,
+}
+
+/// The template value of what a Python object handed out at `key`.
+///
+/// A member of an enumeration becomes the Python object when the template
+/// reads an attribute or an item of what `key` gives, and only then (its
+/// `.value` and `.name` are the member's); a subclass that is not its value
+/// becomes the Python object unless the template uses what `key` gives as a
+/// value. Where neither form answers every use, `TypeError` names the uses.
+/// Without a [`UseTable`], or when the template has no use of `key`, the
+/// value converts as [`to_value`] converts it.
+fn to_value_at(obj: &Bound<'_, PyAny>, key: Key<'_>) -> PyResult<Value> {
+    if is_builtin_scalar(obj) {
+        return to_value(obj);
+    }
+    let uses = USES.with(|slot| {
+        slot.borrow().as_ref().and_then(|table| match key {
+            Key::Attr(name) => table.attrs.get(name).cloned(),
+            Key::Item => Some(table.item.clone()),
+            Key::Iter => Some(table.iter.clone()),
+        })
+    });
+    let Some(uses) = uses.filter(|u| u.any) else {
+        return to_value(obj);
+    };
+    let place = match key {
+        Key::Attr(name) => format!("attribute {}", str_repr(name)),
+        Key::Item => "an item".to_string(),
+        Key::Iter => "an iteration".to_string(),
+    };
+    match scalar_of_subclass(obj) {
+        Err(err) => match &uses.value {
+            None => host(obj),
+            Some(value) => Err(PyTypeError::new_err(format!(
+                "{}; it is {place} the template has {value}",
+                err.value(obj.py())
+            ))),
+        },
+        Ok(Some(_)) if obj.is_instance(&obj.py().import("enum")?.getattr("Enum")?)? => {
+            match (&uses.object, &uses.value) {
+                (None, _) => to_value(obj),
+                (Some(_), None) => host(obj),
+                (Some(object), Some(value)) => Err(PyTypeError::new_err(format!(
+                    "the native template engine cannot render the enumeration member {} it reaches as \
+                     {place}: the template has it {object} and {value}; natively a member is either its \
+                     value or the Python object, and neither answers both as Python does",
+                    obj.repr()?
+                ))),
+            }
+        }
+        _ => to_value(obj),
+    }
+}
+
+/// The Python object itself as a template value: printing, attributes,
+/// items and methods are the object's.
+pub(crate) fn as_object(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
+    host(obj)
+}
+
 /// The template value of a Python object.
 pub(crate) fn to_value(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
     match convert(obj, &mut Vec::new()) {
@@ -244,11 +442,19 @@ fn convert(obj: &Bound<'_, PyAny>, stack: &mut Vec<usize>) -> Result<Value, Stop
             obj.cast::<PyString>().map_err(PyErr::from)?.to_str()?,
         ));
     }
-    if let Some((value, own_repr)) = scalar_of_subclass(obj)? {
-        if own_repr && !stack.is_empty() {
-            return Err(Stop::OwnRepr);
+    match scalar_of_subclass(obj) {
+        Ok(Some((value, own_repr))) => {
+            if own_repr && !stack.is_empty() {
+                return Err(Stop::OwnRepr);
+            }
+            return Ok(value);
         }
-        return Ok(value);
+        Ok(None) => {}
+        // Inside a container of the context: the container stays the
+        // Python object (printing it is Python's), and taking the item out
+        // raises.
+        Err(_) if !stack.is_empty() => return Err(Stop::OwnRepr),
+        Err(err) => return Err(Stop::Py(err)),
     }
     let id = obj.as_ptr() as usize;
     let is_container = obj.is_exact_instance_of::<PyList>()
@@ -646,7 +852,7 @@ impl HostObject for SandboxedFormat {
 impl PyHost {
     /// `SandboxedEnvironment.getattr(obj, name)`: the attribute (when safe),
     /// else the item, else nothing.
-    fn sandbox_getattr(&self, name: &str) -> Result<Option<Value>, Error> {
+    fn sandbox_getattr(&self, name: &str, key: Key<'_>) -> Result<Option<Value>, Error> {
         py_enter(|py| {
             let obj = self.obj.bind(py);
             match obj.getattr(name) {
@@ -655,7 +861,7 @@ impl PyHost {
                         return Ok(Some(format));
                     }
                     if is_safe_attribute(obj, name).map_err(keep)? {
-                        to_value(&value).map(Some).map_err(keep)
+                        to_value_at(&value, key).map(Some).map_err(keep)
                     } else {
                         let class = obj.get_type().name().map_err(keep)?.to_string();
                         Err(security(format!(
@@ -667,7 +873,7 @@ impl PyHost {
                 }
                 Err(err) if err.is_instance_of::<PyAttributeError>(py) => {
                     match obj.get_item(name) {
-                        Ok(value) => to_value(&value).map(Some).map_err(keep),
+                        Ok(value) => to_value_at(&value, key).map(Some).map_err(keep),
                         Err(err)
                             if err.is_instance_of::<PyTypeError>(py)
                                 || err.is_instance_of::<PyLookupError>(py) =>
@@ -707,7 +913,7 @@ impl HostObject for PyHost {
     }
 
     fn attr(&self, name: &str) -> Result<Option<Value>, Error> {
-        self.sandbox_getattr(name)
+        self.sandbox_getattr(name, Key::Attr(name))
     }
 
     fn item(&self, key: &Value) -> Result<Option<Value>, Error> {
@@ -715,7 +921,7 @@ impl HostObject for PyHost {
             let obj = self.obj.bind(py);
             let key_obj = to_py(py, key).map_err(keep)?;
             match obj.get_item(&key_obj) {
-                Ok(value) => to_value(&value).map(Some).map_err(keep),
+                Ok(value) => to_value_at(&value, Key::Item).map(Some).map_err(keep),
                 Err(err)
                     if err.is_instance_of::<PyTypeError>(py)
                         || err.is_instance_of::<PyLookupError>(py)
@@ -728,7 +934,7 @@ impl HostObject for PyHost {
         })?;
         match (found, key.as_str()) {
             (Some(found), _) => Ok(Some(found)),
-            (None, Some(name)) => self.sandbox_getattr(name),
+            (None, Some(name)) => self.sandbox_getattr(name, Key::Item),
             (None, None) => Ok(None),
         }
     }
@@ -742,7 +948,7 @@ impl HostObject for PyHost {
             let mut out = Vec::new();
             for item in iter {
                 let item = item.map_err(keep)?;
-                out.push(to_value(&item).map_err(keep)?);
+                out.push(to_value_at(&item, Key::Iter).map_err(keep)?);
             }
             Ok(Some(out))
         })
@@ -771,7 +977,7 @@ impl HostObject for PyHost {
     fn call_method(&self, method: &str, args: &[Value]) -> Result<Value, Error> {
         // Jinja2 compiles `obj.method(...)` to a sandboxed getattr and a call,
         // so a string's `format` reaches here already wrapped.
-        match self.sandbox_getattr(method)? {
+        match self.sandbox_getattr(method, Key::Attr(method))? {
             Some(callable) => {
                 if let Some(host) = callable.downcast_object_ref::<HostValue>() {
                     host.0.call(args)

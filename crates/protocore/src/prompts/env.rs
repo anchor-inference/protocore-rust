@@ -1574,6 +1574,23 @@ fn security(message: &str) -> Error {
     )
 }
 
+/// The `UndefinedError` formatting the undefined the sandbox's lookup of
+/// `key` on `value` hands back raises: `'str object' has no attribute 'x'`,
+/// `'list object' has no element 5`.
+fn missing_field(value: &Value, key: &Value) -> Error {
+    let what = match key.as_str() {
+        Some(name) => format!("attribute {}", super::value::str_repr(name)),
+        None => format!("element {key}"),
+    };
+    Error::new(
+        ErrorKind::UndefinedError,
+        format!(
+            "{MISSING_TAG}{} has no {what}",
+            super::value::str_repr(&super::value::py_type_name(value)),
+        ),
+    )
+}
+
 /// `SandboxedFormatter.get_field` over one field's chain. The sandbox does not
 /// stop at an unsafe attribute: it goes on with an undefined, which fails on
 /// the first lookup it cannot answer or when it is formatted.
@@ -1608,7 +1625,11 @@ fn field_chain(value: Value, mut rest: &str) -> Result<Field, Error> {
                             &super::value::py_class_name(&current),
                         ))
                     } else {
-                        found(current.get_attr(name)?)
+                        let next = current.get_attr(name)?;
+                        if next.is_undefined() {
+                            return Err(missing_field(&current, &Value::from(name)));
+                        }
+                        found(next)
                     }
                 }
             };
@@ -1620,10 +1641,17 @@ fn field_chain(value: Value, mut rest: &str) -> Result<Field, Error> {
             rest = &after[end + 1..];
             field = match field {
                 Field::Unsafe(message) => return Err(security(&message)),
-                Field::Value(current) => found(match key.parse::<i64>() {
-                    Ok(i) => current.get_item(&Value::from(i))?,
-                    Err(_) => current.get_item(&Value::from(key))?,
-                }),
+                Field::Value(current) => {
+                    let key = match key.parse::<i64>() {
+                        Ok(i) => Value::from(i),
+                        Err(_) => Value::from(key),
+                    };
+                    let next = current.get_item(&key)?;
+                    if next.is_undefined() {
+                        return Err(missing_field(&current, &key));
+                    }
+                    found(next)
+                }
             };
         } else {
             break;

@@ -97,6 +97,20 @@ fn bundled_template_dir(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
         .call_method1("joinpath", ("prompts", "templates"))
 }
 
+/// What a render gives the caller. An exception a Python object of the
+/// context raised escapes the render, as in the reference, even where the
+/// engine went on (it keeps the value of a failed attribute lookup until it
+/// is used, and a comparison does not use it).
+fn finish(py: Python<'_>, rendered: Result<String, PromptTemplateError>) -> PyResult<String> {
+    match rendered {
+        Ok(text) => match host::take_pending() {
+            Some(pending) => Err(pending),
+            None => Ok(text),
+        },
+        Err(err) => Err(raise(py, err)),
+    }
+}
+
 fn raise(py: Python<'_>, err: PromptTemplateError) -> PyErr {
     if let Some(pending) = host::take_pending() {
         return pending;
@@ -158,6 +172,144 @@ fn raise(py: Python<'_>, err: PromptTemplateError) -> PyErr {
     built().unwrap_or_else(|e| e)
 }
 
+/// Where the template `source` (and what it includes) uses each of `names`:
+/// `context_uses` of `prompts/environment.py`, `None` when it cannot tell.
+fn analyse<'py>(
+    py: Python<'py>,
+    env: &Bound<'py, PyAny>,
+    source: &Bound<'py, PyAny>,
+    names: &[String],
+) -> PyResult<Option<Bound<'py, PyDict>>> {
+    let found =
+        environment_module(py)?
+            .getattr("context_uses")?
+            .call1((env, source, names.to_vec()))?;
+    if found.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(found.cast_into::<PyDict>()?))
+}
+
+/// The uses `context_uses` reports under `key` of `found` (a list of
+/// `[kind, line, what]`).
+fn uses_in(list: Option<Bound<'_, PyAny>>) -> PyResult<host::Uses> {
+    let mut uses = host::Uses::default();
+    if let Some(list) = list {
+        for item in list.try_iter()? {
+            let (kind, line, what): (String, usize, String) = item?.extract()?;
+            uses.add(&kind, line, &what);
+        }
+    }
+    Ok(uses)
+}
+
+/// The render context as template values, and the [`host::UseTable`] the
+/// render needs (set it for the render with [`host::set_uses`]).
+///
+/// A value that is plain data converts as it is ([`host::to_value`]). For
+/// the others the template is read first (`analyse`, only then), and the form
+/// that answers every use of the value as the reference does is picked:
+///
+/// - a subclass of `str` / `int` / `float` that is not its value (a
+///   `(str, Enum)` member): the Python object, unless the template uses its
+///   value (an operator, a filter, an argument), where the object's answer
+///   would differ - then `TypeError`, naming the use;
+/// - an enumeration member (natively its value): its value, unless the
+///   template reads an attribute or an item of it (`.value`, `.name`) or
+///   formats it with `str.format`, which the object answers - and
+///   `TypeError` when it does both;
+/// - a Python object, or a container holding one or one of the above: as it
+///   is, and what it hands out converts by the same rule, by how the template
+///   uses the attribute, the item or the loop variable it comes out as.
+fn context_values<'py>(
+    py: Python<'py>,
+    ctx: &Bound<'py, PyDict>,
+    analyse: impl FnOnce(&[String]) -> PyResult<Option<Bound<'py, PyDict>>>,
+) -> PyResult<(OrderedMap, Option<host::UseTable>)> {
+    let mut entries = Vec::with_capacity(ctx.len());
+    let mut special = Vec::new();
+    for (key, value) in ctx.iter() {
+        let Ok(key) = key.cast::<PyString>().map(|k| k.to_string()) else {
+            return Err(PyTypeError::new_err("keywords must be strings"));
+        };
+        let scalar = host::classify(&value)?;
+        if !matches!(scalar, host::Scalar::Plain) {
+            special.push(key.clone());
+        }
+        entries.push((key, value, scalar));
+    }
+    let found = match special.is_empty() {
+        true => None,
+        false => analyse(&special)?,
+    };
+    let table = match &found {
+        None => None,
+        Some(found) => {
+            let mut table = host::UseTable {
+                item: uses_in(found.get_item("item")?)?,
+                iter: uses_in(found.get_item("iter")?)?,
+                ..host::UseTable::default()
+            };
+            if let Some(attrs) = found.get_item("attrs")? {
+                for (name, list) in attrs.cast_into::<PyDict>()?.iter() {
+                    table.attrs.insert(name.extract()?, uses_in(Some(list))?);
+                }
+            }
+            Some(table)
+        }
+    };
+    let names = match &found {
+        Some(found) => found.get_item("names")?,
+        None => None,
+    };
+    let uses_of = |name: &str| -> PyResult<Option<host::Uses>> {
+        match &names {
+            None => Ok(None),
+            Some(names) => uses_in(names.get_item(name).ok()).map(Some),
+        }
+    };
+    let mut map = OrderedMap::new();
+    for (key, value, scalar) in entries {
+        let converted = match scalar {
+            host::Scalar::Plain | host::Scalar::Deep => host::to_value(&value)?,
+            host::Scalar::Unfaithful(err) => {
+                let refused = match uses_of(&key)? {
+                    None => {
+                        Some("the template could not be read to see how it uses it".to_string())
+                    }
+                    Some(uses) => uses
+                        .value
+                        .map(|value| format!("the template has {key:?} {value}")),
+                };
+                match refused {
+                    Some(why) => {
+                        return Err(PyTypeError::new_err(format!("{}; {why}", err.value(py))));
+                    }
+                    None => host::as_object(&value)?,
+                }
+            }
+            host::Scalar::Member => match uses_of(&key)? {
+                None => host::to_value(&value)?,
+                Some(uses) => match (uses.object, uses.value) {
+                    (None, _) => host::to_value(&value)?,
+                    (Some(_), None) => host::as_object(&value)?,
+                    (Some(object), Some(valued)) => {
+                        return Err(PyTypeError::new_err(format!(
+                            "the native template engine cannot render the enumeration member {key:?} ({}): \
+                             the template has it {object} and {valued}; natively a member is either its \
+                             value or the Python object, and neither answers both as Python does; pass \
+                             the member's value and its attribute separately",
+                            value.repr()?
+                        )));
+                    }
+                },
+            },
+        };
+        map.insert(key, converted);
+    }
+    Ok((map, table))
+}
+
 /// Sandboxed prompt template provider: the reference's
 /// `JinjaPromptTemplateProvider` over the crate's renderer.
 #[pyclass(
@@ -215,18 +367,22 @@ impl BodyRenderer {
         self.inner.check_body(body).map_err(|err| raise(py, err))
     }
 
-    /// Render `body` with `context`, raising what Jinja2's render raises.
-    fn render(&self, py: Python<'_>, body: &str, context: Bound<'_, PyDict>) -> PyResult<String> {
-        let mut map = OrderedMap::new();
-        for (key, value) in context.iter() {
-            let Ok(key) = key.cast::<PyString>().map(|k| k.to_string()) else {
-                return Err(PyTypeError::new_err("keywords must be strings"));
-            };
-            map.insert(key, host::to_value(&value)?);
-        }
+    /// Render `body` with `context`, raising what Jinja2's render raises;
+    /// `env` reads the body for [`context_values`].
+    fn render(
+        &self,
+        py: Python<'_>,
+        body: &str,
+        context: Bound<'_, PyDict>,
+        env: Bound<'_, PyAny>,
+    ) -> PyResult<String> {
+        let source = PyString::new(py, body).into_any();
+        let (map, table) = context_values(py, &context, |names| analyse(py, &env, &source, names))?;
         host::clear_pending();
+        let outer = host::set_uses(table);
         let rendered = self.inner.render_body(body, Some(map));
-        let rendered = rendered.map_err(|err| raise(py, err));
+        host::set_uses(outer);
+        let rendered = finish(py, rendered);
         host::clear_pending();
         rendered
     }
@@ -320,16 +476,30 @@ impl PyJinjaPromptTemplateProvider {
         {
             ctx.call_method1("update", (context,))?;
         }
-        let mut map = OrderedMap::new();
-        for (key, value) in ctx.iter() {
-            let Ok(key) = key.cast::<PyString>().map(|k| k.to_string()) else {
-                return Err(PyTypeError::new_err("keywords must be strings"));
+        let file_name = self
+            .inner
+            .registry()
+            .get(&name)
+            .cloned()
+            .unwrap_or_default();
+        let (map, table) = context_values(py, &ctx, |names| {
+            let env = self.env(py)?;
+            let env = env.bind(py);
+            let source = match env
+                .getattr("loader")?
+                .call_method1("get_source", (env, file_name.as_str()))
+            {
+                Ok(found) => found.get_item(0)?,
+                // The render reports it.
+                Err(_) => return Ok(None),
             };
-            map.insert(key, host::to_value(&value)?);
-        }
+            analyse(py, env, &source, names)
+        })?;
         host::clear_pending();
+        let outer = host::set_uses(table);
         let rendered = self.inner.render(&name, Some(map));
-        let rendered = rendered.map_err(|err| raise(py, err));
+        host::set_uses(outer);
+        let rendered = finish(py, rendered);
         host::clear_pending();
         rendered
     }
