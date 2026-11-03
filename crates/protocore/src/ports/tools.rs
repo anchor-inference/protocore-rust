@@ -47,6 +47,18 @@ pub trait Tool: Send + Sync {
     fn host_object(&self) -> Option<HostValue> {
         None
     }
+    /// `search_hint`: words joined to the tool's discovery corpus and never
+    /// sent to the model. The registry reads it off the class with
+    /// `getattr(tool, "search_hint", "")` (`runtime/tool_registry.py`), so
+    /// a tool without one has `""`.
+    fn search_hint(&self) -> &str {
+        ""
+    }
+    /// `always_load`: the tool stays on the surface past the per-message
+    /// clip. Read as `bool(getattr(tool, "always_load", False))`.
+    fn always_load(&self) -> bool {
+        false
+    }
 }
 
 /// `IToolRegistry` (`contracts/tool_registry.py:298`). Every method is sync.

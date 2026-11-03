@@ -553,26 +553,9 @@ impl<T: Clone> RegistryCore<T> {
     }
 }
 
-/// What the registry port does not carry about a tool: the reference reads
-/// both off the tool's class with `getattr`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ToolExtras {
-    /// `search_hint`: joins the discovery corpus, never the wire description.
-    pub search_hint: String,
-    /// `always_load`: always on the surface, past the clip.
-    pub always_load: bool,
-}
-
-/// A registered tool of the native registry.
-#[derive(Clone)]
-pub struct RegisteredTool {
-    pub tool: Arc<dyn Tool>,
-    pub extras: ToolExtras,
-}
-
 /// The default registry behind the registry port (`ToolRegistry`).
 pub struct ToolRegistry {
-    core: RegistryCore<RegisteredTool>,
+    core: RegistryCore<Arc<dyn Tool>>,
     retriever: Option<Arc<dyn ToolRetriever>>,
 }
 
@@ -584,46 +567,31 @@ impl ToolRegistry {
         }
     }
 
-    pub fn core(&self) -> &RegistryCore<RegisteredTool> {
+    pub fn core(&self) -> &RegistryCore<Arc<dyn Tool>> {
         &self.core
-    }
-
-    /// Register `tool` with what the port cannot say about it.
-    pub fn register_with(
-        &self,
-        cx: &CallCx,
-        tool: Arc<dyn Tool>,
-        extras: ToolExtras,
-    ) -> Result<(), PortError> {
-        let name = tool.name(cx)?;
-        self.core.register(name, RegisteredTool { tool, extras });
-        Ok(())
     }
 
     fn document_of(
         cx: &CallCx,
-    ) -> impl Fn(&str, &RegisteredTool) -> Result<ToolDocument, PortError> + '_ {
-        move |name, registered| {
-            let definition = registered.tool.definition(cx)?;
-            Ok(tool_document(
-                name,
-                &definition,
-                &registered.extras.search_hint,
-            ))
+    ) -> impl Fn(&str, &Arc<dyn Tool>) -> Result<ToolDocument, PortError> + '_ {
+        // The hint is read when the document is made, as the reference
+        // reads it off the tool each time it makes one.
+        move |name, tool| {
+            let definition = tool.definition(cx)?;
+            Ok(tool_document(name, &definition, tool.search_hint()))
         }
     }
 
-    fn tools(found: Vec<(String, RegisteredTool)>) -> Vec<Arc<dyn Tool>> {
-        found
-            .into_iter()
-            .map(|(_, registered)| registered.tool)
-            .collect()
+    fn tools(found: Vec<(String, Arc<dyn Tool>)>) -> Vec<Arc<dyn Tool>> {
+        found.into_iter().map(|(_, tool)| tool).collect()
     }
 }
 
 impl crate::ports::tools::ToolRegistry for ToolRegistry {
     fn register(&self, cx: &CallCx, tool: Arc<dyn Tool>) -> Result<(), PortError> {
-        self.register_with(cx, tool, ToolExtras::default())
+        let name = tool.name(cx)?;
+        self.core.register(name, tool);
+        Ok(())
     }
 
     fn unregister(&self, _cx: &CallCx, name: &str) -> Result<(), PortError> {
@@ -632,7 +600,7 @@ impl crate::ports::tools::ToolRegistry for ToolRegistry {
     }
 
     fn get(&self, _cx: &CallCx, name: &str) -> Result<Option<Arc<dyn Tool>>, PortError> {
-        Ok(self.core.get(name).map(|registered| registered.tool))
+        Ok(self.core.get(name))
     }
 
     fn list_all(&self, _cx: &CallCx) -> Result<Vec<Arc<dyn Tool>>, PortError> {
@@ -702,12 +670,12 @@ impl crate::ports::tools::ToolRegistry for ToolRegistry {
             args.top_k,
             args.retrieval,
             &document_of,
-            &|registered: &RegisteredTool| Ok(registered.extras.always_load),
+            &|tool: &Arc<dyn Tool>| Ok(tool.always_load()),
             host_ref,
         )?;
         chosen
             .into_iter()
-            .map(|(_, registered)| registered.tool.definition(cx))
+            .map(|(_, tool)| tool.definition(cx))
             .collect()
     }
 
