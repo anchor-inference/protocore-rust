@@ -289,3 +289,30 @@ fn request_build_cost_breakdown() {
         let _ = build_request(&history, &rc, &mut cache);
     });
 }
+
+#[test]
+#[ignore = "timing; run in release with --ignored --nocapture"]
+fn build_llm_request_alone_by_history_length() {
+    println!("history  build_llm_request_us");
+    for n in [0usize, 1000, 3000] {
+        let history = transcript(n);
+        let mut samples = Vec::new();
+        for _ in 0..200 {
+            let view = shared_messages(&history);
+            let start = Instant::now();
+            let request = build_llm_request(RequestArgs {
+                model: "m".into(),
+                messages: view,
+                max_tokens: 1024,
+                thinking_enabled: Some(true),
+                reasoning_effort: Some("low".into()),
+                volatile_suffix_messages: 1,
+                ..RequestArgs::default()
+            })
+            .expect("paired");
+            samples.push(start.elapsed().as_secs_f64() * 1e6);
+            std::hint::black_box(request);
+        }
+        println!("{n:>7}  {:>8.2}", median(samples));
+    }
+}
