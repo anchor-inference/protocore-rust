@@ -37,10 +37,11 @@ use protocore::runtime::query_engine::snapshot::EngineSnapshot;
 use protocore::runtime::query_engine::{EngineSeams, QueryEngine};
 
 use crate::bind::contracts_core::run_state::{PyRunScopedState, native_handle};
-use crate::compat::convert::ToHost;
+use crate::compat::convert::{FromHost, ToHost};
 use crate::compat::detect;
 use crate::rt::turn_stream::TurnStream;
 use crate::surface::unbuilt::UnbuiltError;
+use protocore::runtime::loop_state::LoopState;
 
 use super::convert::config_to_native;
 use super::history::EngineHistory;
@@ -458,6 +459,31 @@ impl QueryEngineCore {
     #[getter]
     fn state(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         self.engine.state().to_host(py)
+    }
+
+    /// `engine.state = s`: a plain assignment, as on the pin.
+    #[setter]
+    fn set_state(&self, value: Bound<'_, PyAny>) -> PyResult<()> {
+        let state = LoopState::from_host(&value)?;
+        self.engine.with_state_host(|s| s.state = state);
+        Ok(())
+    }
+
+    /// `transition_to(new_state)`: the pin's two checks (the loop-state
+    /// module's own, with its exceptions), then the state.
+    fn transition_to(&self, py: Python<'_>, new_state: Bound<'_, PyAny>) -> PyResult<()> {
+        let module = py.import("protocore.runtime.loop_state")?;
+        let current = self.engine.state().to_host(py)?;
+        module
+            .getattr("assert_transition")?
+            .call1((current, &new_state))?;
+        let pending = self.engine.with_state_host(|s| s.pending_interrupts.len());
+        module
+            .getattr("assert_awaiting_is_witnessed")?
+            .call1((&new_state, pending))?;
+        let state = LoopState::from_host(&new_state)?;
+        self.engine.with_state_host(|s| s.state = state);
+        Ok(())
     }
 
     /// `engine.turn_count`.
