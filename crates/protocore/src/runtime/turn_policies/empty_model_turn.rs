@@ -216,6 +216,7 @@ impl EmptyModelTurnPolicy {
             engine,
             soft_stop::CAUSE_MODEL_NO_PROGRESS,
             Some(&format!("{kind}: {detail}")),
+            None,
         )?;
         if !events.is_empty() {
             let idx = turn.flags.with(|flags| flags.assistant_message_idx);

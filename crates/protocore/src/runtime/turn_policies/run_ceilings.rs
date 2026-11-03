@@ -32,7 +32,7 @@ use super::{
     EventSink, EventSource, HistoryAppender, LlmTerminal, NativeTurnPolicy, PolicyResult,
     RunPredicate, await_port, llm_port_error,
 };
-use crate::contracts::llm::{LlmError, LlmErrorKind};
+use crate::contracts::llm::{LlmError, LlmErrorKind, ProviderFailure};
 use crate::contracts::turn_policy::{TurnContext, TurnCoordinate, TurnDirective};
 use crate::contracts::types::StopReason;
 use crate::ports::PortError;
@@ -42,11 +42,18 @@ use crate::runtime::events::envelope::TurnEvent;
 use crate::runtime::loop_state::LoopState;
 
 /// Enter the wind-down for a named cause (`WindDownEntry(engine, cause=...,
-/// detail=...)`); empty when it is already running or switched off, in which
-/// case the bound has to end the run itself. `detail` is only given by the
-/// empty-turn policy.
+/// detail=..., failure=...)`); empty when it is already running or switched
+/// off, in which case the bound has to end the run itself. `detail` is given
+/// by the empty-turn and provider-failure policies, `failure` (the adapter's
+/// verdict) only by the latter.
 pub type WindDownEntry = Arc<
-    dyn Fn(&CallCx, &dyn TurnState, &str, Option<&str>) -> Result<Vec<TurnEvent>, PortError>
+    dyn Fn(
+            &CallCx,
+            &dyn TurnState,
+            &str,
+            Option<&str>,
+            Option<&ProviderFailure>,
+        ) -> Result<Vec<TurnEvent>, PortError>
         + Send
         + Sync,
 >;
@@ -311,7 +318,7 @@ impl RunCeilingsPolicy {
         out: &mut dyn EventSink,
     ) -> super::PolicyResult {
         let engine: &dyn TurnState = &*turn.engine;
-        let events = (self.args.enter_wind_down)(cx, engine, cause, None)?;
+        let events = (self.args.enter_wind_down)(cx, engine, cause, None, None)?;
         if events.is_empty() {
             return Ok(());
         }
