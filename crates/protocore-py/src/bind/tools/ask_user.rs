@@ -12,6 +12,12 @@
 //! own getter, which writes the instances into the instance dictionary on
 //! the first read and hands the same list out after.
 //!
+//! TEMPORARY: `nested_list` and the three getters below stand in for the
+//! model base, which does not yet read a nested model back as an instance;
+//! remove them when it does. Until the base has non-frozen models,
+//! `AskUserAnswer` / `AskUserOutput` are frozen and hashable here, where the
+//! pin's are mutable and unhashable.
+//!
 //! `AskUserTool` (a `Tool`) is a Python class with native methods
 //! (`native_class.rs`), made on first access to its name; the pause signal
 //! it raises, `AskUserPauseRequested`, is an exception class the facade
@@ -97,6 +103,7 @@ fn given_of<T: serde::Serialize>(value: &T) -> PyResult<GivenFields> {
     Ok(GivenFields::of(document))
 }
 
+/// TEMPORARY (until the model base reads nested models back as instances).
 /// The list in field `field` of `obj`, as instances of `P`: the one in the
 /// instance dictionary when it already holds them, else `build`'s, written
 /// there for the next read.
