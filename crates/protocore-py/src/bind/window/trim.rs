@@ -16,11 +16,11 @@ use std::collections::{BTreeMap, HashSet};
 
 use protocore::contracts::tool_roles::{ToolArgumentSlot, ToolRole, ToolRoleMap};
 use protocore::runtime::stale_result_trim::{
-    STALE_TRIMMED_METADATA_KEY, calls_of_the_latest_round, carried_lines, message_chars,
-    plan_stale_trim, protected_prefixes, shortened, stale_trim_batch_chars as core_batch,
-    widest_rest,
+    BatchCharsError, STALE_TRIMMED_METADATA_KEY, calls_of_the_latest_round, carried_lines,
+    checked_stale_trim_batch_chars as core_batch, message_chars, plan_stale_trim,
+    protected_prefixes, shortened, widest_rest,
 };
-use pyo3::exceptions::PyTypeError;
+use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFrozenSet, PyList, PyString, PyTuple};
 
@@ -187,7 +187,10 @@ fn trim_stale_results<'py>(
 /// The trimmable excess a view must carry before a trim.
 #[pyfunction]
 fn stale_trim_batch_chars(rc: &Bound<'_, PyAny>) -> PyResult<i64> {
-    Ok(core_batch(&*snapshot_of(rc)?))
+    core_batch(&*snapshot_of(rc)?).map_err(|error| match error {
+        BatchCharsError::Infinite => PyOverflowError::new_err(error.to_string()),
+        BatchCharsError::NotANumber => PyValueError::new_err(error.to_string()),
+    })
 }
 
 /// The call ids of the last batch of tool calls in the view.
