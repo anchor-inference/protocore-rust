@@ -20,6 +20,22 @@ crate-type = ["cdylib"]
 test = false
 doctest = false
 
+# Debugging and test aids of the bridge, none of them in a release wheel; the
+# gate builds its wheel with `gate` (export/scripts/run_upstream_tests.py),
+# because the binding's own tests need all three.
+[features]
+# The scripted turn without an engine the bridge's tests drive
+# (`protocore._rs.native._TestTurn`, `_TestState`).
+rt-testing = []
+# Count the GIL entries made on the runtime's worker threads
+# (`py_enter_on_workers` of `runtime_info()`); one relaxed atomic increment
+# per entry.
+count-gil = []
+# `PROTOCORE_RT_WAKEUP=threadsafe` forces the `call_soon_threadsafe` wake-up
+# on any loop. A loop without `add_reader` takes that path in every build.
+rt-wakeup-fallback = []
+gate = ["rt-testing", "count-gil", "rt-wakeup-fallback"]
+
 [dependencies]
 protocore = { workspace = true }
 pyo3 = { workspace = true, features = ["extension-module", "abi3-py312", "multiple-pymethods"] }
@@ -38,3 +54,6 @@ tracing-subscriber = { workspace = true }
 parking_lot = { workspace = true }
 arc-swap = { workspace = true }
 crossbeam-queue = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { workspace = true }

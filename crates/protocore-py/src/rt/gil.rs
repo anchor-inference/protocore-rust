@@ -14,28 +14,35 @@
 //! and panics too in a debug build. `clippy.toml` denies `Python::attach` and
 //! its variants everywhere else.
 //!
-//! Every entry made from a thread of the tokio runtime is counted
-//! ([`worker_entries`]): the bridge runs all Python on the thread of the
+//! With the feature `count-gil`, every entry made from a thread of the tokio
+//! runtime is counted (`worker_entries`, `py_enter_on_workers`): the bridge runs all Python on the thread of the
 //! host's loop, so a native turn takes the GIL on a worker only to wake a loop
 //! without a file descriptor to wake it by, to look whether a loop it waits
 //! for has closed, or to deliver a log record from outside any turn.
 
 use pyo3::prelude::*;
 
+#[cfg(feature = "count-gil")]
 use super::counters::PY_ENTER_ON_WORKERS;
 use super::host_error::HostError;
+#[cfg(feature = "count-gil")]
 use super::runtime::on_runtime_thread;
 
 /// How many times a thread of the runtime has taken the GIL.
+#[cfg(feature = "count-gil")]
 pub(crate) fn worker_entries() -> u64 {
     PY_ENTER_ON_WORKERS.get()
 }
 
+#[cfg(feature = "count-gil")]
 fn count() {
     if on_runtime_thread() {
         PY_ENTER_ON_WORKERS.bump();
     }
 }
+
+#[cfg(not(feature = "count-gil"))]
+fn count() {}
 
 /// The one place the binding attaches to the interpreter directly: under a
 /// native lock hold neither a port call nor the GIL, which both callers below

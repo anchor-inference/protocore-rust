@@ -6,16 +6,19 @@
 //!
 //! One queue per asyncio loop, made the first time a turn runs on it. A
 //! worker pushes a job onto a lock-free queue and, when no wake-up is on its
-//! way yet, writes one byte into a socket pair whose other end the loop
-//! watches with `loop.add_reader` - a plain `write(2)`, no GIL. On the loop's
-//! thread `_pump` drains the socket, clears the flag and runs every job in
-//! the order it was pushed, so the log records a turn writes reach `logging`
-//! before the event that follows them.
+//! way yet, signals a file descriptor the loop watches with `loop.add_reader`:
+//! a plain `write(2)`, no GIL. On Linux that is an `eventfd(2)` (one
+//! descriptor, an 8-byte counter); where there is none, or it cannot be made,
+//! one byte into a socket pair. On the loop's thread `_pump` drains the
+//! descriptor, clears the flag and runs every job in the order it was
+//! pushed, so the log records a turn writes reach `logging` before the event
+//! that follows them.
 //!
 //! A loop without `add_reader` (the proactor loop, a loop of another kind) is
 //! woken by `loop.call_soon_threadsafe(_pump)` instead: one GIL entry on the
-//! worker per batch of jobs, not per job. `PROTOCORE_RT_WAKEUP=threadsafe`
-//! takes that path on any loop, to debug the bridge without the socket.
+//! worker per batch of jobs, not per job. In a build with the feature
+//! `rt-wakeup-fallback`, `PROTOCORE_RT_WAKEUP=threadsafe` takes that path on
+//! any loop, to debug the bridge without the descriptor.
 //!
 //! The queue knows its loop by a weak reference: a collected loop marks the
 //! queue gone (`weakref.finalize`), and a job pushed to a gone queue is
@@ -34,11 +37,13 @@ use pyo3::types::{PyCFunction, PyDict, PyTuple};
 
 use super::drive::DriveShared;
 use super::gil::py_try_enter;
-use super::log_bridge::LogRecordBuf;
+use crate::log_bridge::LogRecordBuf;
 
 /// The variable that forces the `call_soon_threadsafe` wake-up.
+#[cfg(feature = "rt-wakeup-fallback")]
 pub(crate) const WAKEUP_ENV: &str = "PROTOCORE_RT_WAKEUP";
 /// Its value that forces it.
+#[cfg(feature = "rt-wakeup-fallback")]
 pub(crate) const WAKEUP_THREADSAFE: &str = "threadsafe";
 /// Bytes read off the wake-up socket per `read(2)` while draining it.
 const DRAIN_CHUNK: usize = 256;
@@ -54,6 +59,9 @@ pub(crate) enum LoopJob {
 }
 
 enum Waker {
+    /// An `eventfd(2)`: a write adds to its counter, a read takes it to zero.
+    #[cfg(target_os = "linux")]
+    EventFd(std::os::fd::OwnedFd),
     Socket {
         tx: std::os::unix::net::UnixStream,
         rx: std::os::unix::net::UnixStream,
@@ -68,6 +76,7 @@ enum Waker {
 #[derive(Default)]
 pub(crate) struct QueueStats {
     pub(crate) jobs: AtomicU64,
+    pub(crate) eventfd_wakeups: AtomicU64,
     pub(crate) socket_wakeups: AtomicU64,
     pub(crate) threadsafe_wakeups: AtomicU64,
     pub(crate) pumps: AtomicU64,
@@ -76,6 +85,7 @@ pub(crate) struct QueueStats {
 
 pub(crate) static STATS: QueueStats = QueueStats {
     jobs: AtomicU64::new(0),
+    eventfd_wakeups: AtomicU64::new(0),
     socket_wakeups: AtomicU64::new(0),
     threadsafe_wakeups: AtomicU64::new(0),
     pumps: AtomicU64::new(0),
@@ -110,6 +120,12 @@ impl QueueCore {
 
     fn wake(&self) {
         match self.waker.get() {
+            #[cfg(target_os = "linux")]
+            Some(Waker::EventFd(fd)) => {
+                STATS.eventfd_wakeups.fetch_add(1, Ordering::Relaxed);
+                // A counter at its ceiling means a wake-up is already pending.
+                eventfd::signal(fd);
+            }
             Some(Waker::Socket { tx, .. }) => {
                 STATS.socket_wakeups.fetch_add(1, Ordering::Relaxed);
                 // A full buffer means a wake-up is already pending.
@@ -163,16 +179,21 @@ impl QueueCore {
         // its job before the flag is cleared, so the loop below takes it.
         // (Disarming first would let a byte written between the two be
         // drained with the flag left set: the next push would wake nobody.)
-        if let Some(Waker::Socket { rx, .. }) = self.waker.get() {
-            let mut buf = [0u8; DRAIN_CHUNK];
-            loop {
-                match (&*rx).read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(_) => continue,
-                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                    Err(_) => break,
+        match self.waker.get() {
+            #[cfg(target_os = "linux")]
+            Some(Waker::EventFd(fd)) => eventfd::drain(fd),
+            Some(Waker::Socket { rx, .. }) => {
+                let mut buf = [0u8; DRAIN_CHUNK];
+                loop {
+                    match (&*rx).read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(_) => continue,
+                        Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                        Err(_) => break,
+                    }
                 }
             }
+            _ => {}
         }
         self.armed.store(false, Ordering::SeqCst);
         while let Some(job) = self.jobs.pop() {
@@ -180,9 +201,11 @@ impl QueueCore {
         }
     }
 
-    /// `"socket"` or `"threadsafe"`: how the loop is woken.
+    /// `"eventfd"`, `"socket"` or `"threadsafe"`: how the loop is woken.
     pub(crate) fn wakeup_kind(&self) -> &'static str {
         match self.waker.get() {
+            #[cfg(target_os = "linux")]
+            Some(Waker::EventFd(_)) => "eventfd",
             Some(Waker::Socket { .. }) => "socket",
             Some(Waker::Threadsafe { .. }) => "threadsafe",
             None => "none",
@@ -240,7 +263,7 @@ impl LoopQueue {
         self.core.release();
     }
 
-    /// `"socket"` or `"threadsafe"`: how the loop is woken.
+    /// `"eventfd"`, `"socket"` or `"threadsafe"`: how the loop is woken.
     #[getter]
     fn wakeup(&self) -> &'static str {
         self.core.wakeup_kind()
@@ -263,8 +286,82 @@ fn registry(py: Python<'_>) -> PyResult<&Bound<'_, PyAny>> {
         .map(|r| r.bind(py))
 }
 
+#[cfg(feature = "rt-wakeup-fallback")]
 fn forced_threadsafe() -> bool {
     std::env::var(WAKEUP_ENV).is_ok_and(|v| v.trim() == WAKEUP_THREADSAFE)
+}
+
+#[cfg(not(feature = "rt-wakeup-fallback"))]
+fn forced_threadsafe() -> bool {
+    false
+}
+
+/// A descriptor waker `loop.add_reader` watches: an eventfd where there is
+/// one, else a socket pair; `None` when neither can be made or the loop does
+/// not watch descriptors.
+fn fd_waker(event_loop: &Bound<'_, PyAny>, pump: &Bound<'_, PyAny>) -> Option<Waker> {
+    #[cfg(target_os = "linux")]
+    if let Some(fd) = eventfd::open() {
+        let raw = std::os::fd::AsRawFd::as_raw_fd(&fd);
+        return event_loop
+            .call_method1("add_reader", (raw, pump))
+            .is_ok()
+            .then_some(Waker::EventFd(fd));
+    }
+    let (tx, rx) = std::os::unix::net::UnixStream::pair().ok()?;
+    if tx.set_nonblocking(true).is_err() || rx.set_nonblocking(true).is_err() {
+        return None;
+    }
+    let fd = std::os::fd::AsRawFd::as_raw_fd(&rx);
+    event_loop
+        .call_method1("add_reader", (fd, pump))
+        .is_ok()
+        .then_some(Waker::Socket { tx, rx })
+}
+
+/// `eventfd(2)` through libc: the only unsafe calls of the wake-up.
+#[cfg(target_os = "linux")]
+mod eventfd {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    /// A non-blocking, close-on-exec eventfd at zero.
+    pub(super) fn open() -> Option<OwnedFd> {
+        // SAFETY: eventfd takes two integers and returns a new descriptor
+        // or -1; nothing else is touched.
+        let raw = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+        // SAFETY: a non-negative result is a descriptor this process now
+        // owns and nothing else refers to.
+        (raw >= 0).then(|| unsafe { OwnedFd::from_raw_fd(raw) })
+    }
+
+    /// Add one to the counter. A full counter (`EAGAIN`) already wakes.
+    pub(super) fn signal(fd: &OwnedFd) {
+        let one: u64 = 1;
+        // SAFETY: writes the 8 bytes of `one`, which outlives the call, to
+        // a descriptor `fd` keeps open.
+        let _ = unsafe {
+            libc::write(
+                fd.as_raw_fd(),
+                std::ptr::from_ref(&one).cast(),
+                std::mem::size_of::<u64>(),
+            )
+        };
+    }
+
+    /// Take the counter to zero; one read does it (no `EFD_SEMAPHORE`).
+    pub(super) fn drain(fd: &OwnedFd) {
+        let mut count: u64 = 0;
+        // SAFETY: reads at most 8 bytes into `count`, which outlives the
+        // call, from a descriptor `fd` keeps open; `EAGAIN` (already zero)
+        // and `EINTR` leave it untouched, and a later signal wakes again.
+        let _ = unsafe {
+            libc::read(
+                fd.as_raw_fd(),
+                std::ptr::from_mut(&mut count).cast(),
+                std::mem::size_of::<u64>(),
+            )
+        };
+    }
 }
 
 /// The queue of `event_loop`, made on first use.
@@ -290,17 +387,11 @@ pub(crate) fn queue_for(py: Python<'_>, event_loop: &Bound<'_, PyAny>) -> PyResu
     });
     let queue = Bound::new(py, LoopQueue { core: core.clone() })?;
     let pump = queue.getattr("_pump")?;
-    let mut waker = None;
-    if !forced_threadsafe()
-        && let Ok((tx, rx)) = std::os::unix::net::UnixStream::pair()
-        && tx.set_nonblocking(true).is_ok()
-        && rx.set_nonblocking(true).is_ok()
-    {
-        let fd = std::os::fd::AsRawFd::as_raw_fd(&rx);
-        if event_loop.call_method1("add_reader", (fd, &pump)).is_ok() {
-            waker = Some(Waker::Socket { tx, rx });
-        }
-    }
+    let waker = if forced_threadsafe() {
+        None
+    } else {
+        fd_waker(event_loop, &pump)
+    };
     let waker = match waker {
         Some(w) => w,
         None => {

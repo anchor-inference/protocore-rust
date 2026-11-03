@@ -79,7 +79,7 @@ else
 fi
 
 # --- clippy ---------------------------------------------------------------
-run clippy cargo clippy --workspace --all-targets --message-format=short
+run clippy cargo clippy --workspace --all-targets --all-features --message-format=short
 clippy_rc=$?
 clippy_errors=$(grep -E '^[^ ]+: error' "$LOG_DIR/clippy.log" | sort -u | wc -l)
 clippy_warnings=$(grep -E '^[^ ]+: warning' "$LOG_DIR/clippy.log" | sort -u | wc -l)

@@ -45,7 +45,7 @@ GOLDEN = Path(__file__).resolve().parents[3] / "export" / "gate" / "golden" / "p
 
 #: The cases the crate's golden test lists as known differences.
 KNOWN_DIFFERENCES = {
-    "val_concat_float", "val_dict_literal", "f_striptags", "f_wordwrap", "t_callable",
+    "val_concat_float", "f_striptags", "f_wordwrap", "t_callable",
     "c_macro_varargs", "c_loop_controls", "e_type_add", "e_unpack", "i_bad_included",
 }
 

@@ -1109,6 +1109,9 @@ name = "minijinja"
 version = "3.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00f5a04892e86ddb4fc254e9160835370b63a0d44042d3ab4725bc2dbcbab136"
+dependencies = [
+ "indexmap",
+]
 
 [[package]]
 name = "minimal-lexical"
@@ -1290,6 +1293,7 @@ dependencies = [
  "indexmap",
  "minijinja",
  "parking_lot",
+ "proc-macro2",
  "regex",
  "serde",
  "serde_json",
@@ -1329,6 +1333,7 @@ dependencies = [
  "crossbeam-queue",
  "futures",
  "indexmap",
+ "libc",
  "parking_lot",
  "protocore",
  "pyo3",

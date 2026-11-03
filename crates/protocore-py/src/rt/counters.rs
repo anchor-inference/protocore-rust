@@ -51,16 +51,19 @@ pub(crate) static INLINE_HOST_CALLS: Counter = Counter::new();
 pub(crate) static BRANCH_HOST_TASKS: Counter = Counter::new();
 /// Synchronous calls of host objects made directly, without a hop.
 pub(crate) static SYNC_DIRECT_CALLS: Counter = Counter::new();
-/// GIL entries on the runtime's worker threads.
+/// GIL entries on the runtime's worker threads (feature `count-gil`).
+#[cfg(feature = "count-gil")]
 pub(crate) static PY_ENTER_ON_WORKERS: Counter = Counter::new();
 
-/// The counters by name, in a fixed order.
+/// The counters by name, in a fixed order; GIL entries only where they are
+/// counted (feature `count-gil`).
 const COUNTERS: &[(&str, &Counter)] = &[
     ("drives_native", &DRIVES_NATIVE),
     ("drives_total", &DRIVES_TOTAL),
     ("inline_host_calls", &INLINE_HOST_CALLS),
     ("branch_host_tasks", &BRANCH_HOST_TASKS),
     ("sync_direct_calls", &SYNC_DIRECT_CALLS),
+    #[cfg(feature = "count-gil")]
     ("py_enter_on_workers", &PY_ENTER_ON_WORKERS),
 ];
 

@@ -50,7 +50,7 @@ Do not pipe it into `tail`: read the exit status and the block. Steps (logs in
 | Step | What | Fails when |
 |---|---|---|
 | `fmt` | `cargo fmt --all --check` | any difference |
-| `clippy` | `cargo clippy --workspace --all-targets` | an error, or more warnings than the ceiling of `scripts/gate.sh` |
+| `clippy` | `cargo clippy --workspace --all-targets --all-features` (the bridge's test aids are features) | an error, or more warnings than the ceiling of `scripts/gate.sh` |
 | `cargo test` | `cargo test --workspace`; the area's own test targets (the `crates/*/tests/<x>.rs` and `<x>/main.rs` its fragment owns, golden tests included) are listed with passed/failed | a failure, or an own target that did not run |
 | `owners` | `check_owners.py --diff $UNIT_GATE_BASE --area <area>` (base `main`) | the branch changed a file of another area |
 | `upstream` | `run_upstream_tests.py --area <area> --reuse-reference`: the reference and the wheel on the files of `export/gate/subsets.d/<area>.toml`, the wheel's checks, the binding's tests (all of them) | see below |

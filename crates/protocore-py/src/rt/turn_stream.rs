@@ -418,7 +418,7 @@ pub(crate) fn step(
     let py = slf.py();
     if first {
         if mode == Mode::Next {
-            super::log_bridge::refresh_levels(py);
+            crate::log_bridge::refresh_levels(py);
         }
         if let Some(outcome) = begin(slf, mode) {
             return outcome;

@@ -53,8 +53,8 @@ use tracing::subscriber::Interest;
 use tracing::{Event, Level, Metadata};
 use tracing_subscriber::layer::{Context as LayerContext, Layer};
 
-use super::gil::py_enter;
-use super::loop_queue::{LoopJob, QueueCore};
+use crate::rt::gil::py_enter;
+use crate::rt::loop_queue::{LoopJob, QueueCore};
 
 /// Python's numeric levels.
 const PY_CRITICAL: u8 = 50;

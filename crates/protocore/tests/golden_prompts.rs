@@ -38,11 +38,6 @@ const KNOWN_DIFFERENCES: &[(&str, &str)] = &[
          10000000000000000.0), not Python's str(); printing, join, string and format are Python's",
     ),
     (
-        "val_dict_literal",
-        "output: a dict literal written in a template keeps its keys sorted in the engine; \
-         dicts of the context keep their order",
-    ),
-    (
         "f_striptags",
         "loud: filter not provided (needs the HTML5 entity table); the render fails to parse",
     ),

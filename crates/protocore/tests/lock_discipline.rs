@@ -23,6 +23,7 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 
 /// Closures that run with a native lock held, by the method they are given
@@ -61,11 +62,13 @@ impl Scan<'_> {
         )
     }
 
-    fn report(&mut self, what: &str) {
+    /// A breach at `node`, with its line (`proc-macro2`'s `span-locations`).
+    fn report(&mut self, node: &impl Spanned, what: &str) {
         let at = self.here();
+        let line = node.span().start().line;
         self.out
             .violations
-            .push(format!("{at}: {what} under a native lock"));
+            .push(format!("{at} (line {line}): {what} under a native lock"));
     }
 }
 
@@ -109,7 +112,7 @@ impl<'ast> Visit<'ast> for Scan<'_> {
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
         let method = call.method.to_string();
         if self.depth > 0 && PORT_REACH.contains(&method.as_str()) {
-            self.report(&format!("`.{method}()`"));
+            self.report(&call.method, &format!("`.{method}()`"));
         }
         let locked = LOCKED_CLOSURE_METHODS.contains(&method.as_str())
             && !receiver_name(&call.receiver).is_some_and(|r| NOT_A_LOCK.contains(&r.as_str()));
@@ -127,7 +130,7 @@ impl<'ast> Visit<'ast> for Scan<'_> {
 
     fn visit_expr_await(&mut self, i: &'ast syn::ExprAwait) {
         if self.depth > 0 {
-            self.report("`.await`");
+            self.report(i, "`.await`");
         }
         visit::visit_expr_await(self, i);
     }
@@ -136,10 +139,10 @@ impl<'ast> Visit<'ast> for Scan<'_> {
         if self.depth > 0 {
             let name = last_ident(&i.path);
             if name == "cx" && i.path.segments.len() == 1 {
-                self.report("the port witness `cx`");
+                self.report(i, "the port witness `cx`");
             }
             if name == "py_enter" {
-                self.report("`py_enter`");
+                self.report(i, "`py_enter`");
             }
         }
         visit::visit_expr_path(self, i);

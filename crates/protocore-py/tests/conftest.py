@@ -11,8 +11,15 @@ from typing import Any
 
 import pytest
 
-from protocore._rs.native import _TestState, _TestTurn
+from protocore._rs import native as _native
 from protocore.native import run_generator
+
+#: The scripted turn is in a wheel built with the feature ``rt-testing`` (the
+#: gate builds its wheel so); without it the bridge's own tests cannot run.
+_TestTurn = getattr(_native, "_TestTurn", None)
+_TestState = getattr(_native, "_TestState", None)
+if _TestTurn is None:
+    collect_ignore_glob = ["test_rt_*.py"]
 
 
 async def collect(turn: Any) -> list[Any]:

@@ -10,7 +10,7 @@
 # Steps, each with its full output in $UNIT_GATE_LOG_DIR/<step>.log (default
 # target/unit-gate/<area>):
 #   fmt      cargo fmt --all --check
-#   clippy   cargo clippy --workspace --all-targets, under scripts/gate.sh's
+#   clippy   cargo clippy --workspace --all-targets --all-features, under scripts/gate.sh's
 #            warning ceiling
 #   test     cargo test --workspace; the area's own test targets (the files
 #            of crates/*/tests/ its fragment of export/owners.d/ owns, golden
@@ -79,7 +79,7 @@ else
 fi
 
 # --- clippy ---------------------------------------------------------------
-run clippy cargo clippy --workspace --all-targets --message-format=short
+run clippy cargo clippy --workspace --all-targets --all-features --message-format=short
 clippy_rc=$?
 clippy_errors=$(grep -E '^[^ ]+: error' "$LOG_DIR/clippy.log" | sort -u | wc -l)
 clippy_warnings=$(grep -E '^[^ ]+: warning' "$LOG_DIR/clippy.log" | sort -u | wc -l)

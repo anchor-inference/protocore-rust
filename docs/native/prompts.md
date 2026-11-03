@@ -85,7 +85,6 @@ None of these touches a bundled template or a context the pin's suite renders.
 | Case | What differs |
 |---|---|
 | `~` with a float | the engine's own float text (`1e16` → `10000000000000000.0`); printing, `join`, `string`, `format` are Python's |
-| dict literal in a template | keys sorted (the engine's map); dicts from the context keep their order |
 | `striptags`, `wordwrap` | not provided: the template fails to parse (loud) |
 | method of str/list/dict named without a call | not a value: `is callable` is false |
 | macro `varargs` / `kwargs` | not supported: the call raises `TypeError` (loud) |

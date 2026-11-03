@@ -37,8 +37,12 @@ async-trait = "0.1.92"
 tracing = "0.1.44"
 parking_lot = "0.13.0"
 arc-swap = "1.9.3"
-minijinja = "3.0.5"
+# Map literals of a template keep the order they are written in, as a
+# Python dict does.
+minijinja = { version = "3.0.5", features = ["preserve_order"] }
 crossbeam-queue = "0.3.14"
+# eventfd(2), the binding's wake-up of the host's loop on Linux.
+libc = "0.2.191"
 
 # The binding.
 pyo3 = { version = "0.29.2", default-features = false, features = ["macros"] }
@@ -53,6 +57,8 @@ eventsource-stream = "0.2.3"
 wiremock = "0.6.5"
 criterion = "0.8.2"
 syn = { version = "3.0.9", features = ["full", "visit"] }
+# Line numbers of a parsed source (the lock-discipline scan names the line).
+proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
 
 # Lint levels every crate takes ([lints] workspace = true). Breaking the lock
 # discipline of the turn (clippy.toml) is an error, not a warning.

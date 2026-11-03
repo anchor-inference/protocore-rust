@@ -92,6 +92,8 @@ from _subsets import load as load_subsets  # noqa: E402
 from _upstream import pin, pinned_tree, require_held, tree_commit, tree_differences  # noqa: E402
 
 GATE_DIR = REPO_ROOT / "target" / "upstream-gate"
+#: Cargo features of protocore-py the gate's wheel is built with.
+GATE_WHEEL_FEATURES = "gate"
 ENV_FILE = REPO_ROOT / "export" / "gate" / "reference_env.toml"
 LOCK = REPO_ROOT / "export" / "gate" / "requirements.lock"
 SOURCE_MAP = REPO_ROOT / "export" / "SOURCE_MAP.toml"
@@ -400,7 +402,11 @@ def _build_wheel(py: Path, env: dict[str, str]) -> Path:
         raise SystemExit("maturin is not on PATH")
     build_env = dict(env)
     build_env.pop("PYTHONDONTWRITEBYTECODE", None)
-    subprocess.check_call([maturin, "build", "--release", "-i", str(py), "-o", str(out_dir)],
+    # The binding's own tests need the bridge's test aids (the scripted turn,
+    # the GIL counter, the forced fallback wake-up): feature `gate` of
+    # protocore-py. A release wheel is built without them.
+    subprocess.check_call([maturin, "build", "--release", "--features", GATE_WHEEL_FEATURES,
+                           "-i", str(py), "-o", str(out_dir)],
                           cwd=REPO_ROOT, env=build_env)
     wheels = sorted(out_dir.glob("*.whl"))
     if len(wheels) != 1:

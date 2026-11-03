@@ -40,17 +40,17 @@ Files (`crates/protocore-py/src/`):
 | file | what |
 |---|---|
 | `rt/runtime.rs` | the one multi-thread runtime, built at the first turn; `PROTOCORE_TOKIO_WORKERS` (default `min(4, CPUs)`) — a property of the process, not a runtime constant; pid check + `os.register_at_fork(after_in_child=_reset_runtime)`, the parent's runtime is forgotten, never dropped |
-| `rt/loop_queue.rs` | one queue per asyncio loop (`WeakKeyDictionary`): lock-free jobs, a socket pair watched by `loop.add_reader`, one `write(2)` per batch; `call_soon_threadsafe` fallback when `add_reader` is missing (or `PROTOCORE_RT_WAKEUP=threadsafe`); `weakref.finalize` marks a queue gone |
+| `rt/loop_queue.rs` | one queue per asyncio loop (`WeakKeyDictionary`): lock-free jobs, an `eventfd(2)` on Linux (a socket pair elsewhere, or where none can be made) watched by `loop.add_reader`, one `write(2)` per batch; `call_soon_threadsafe` fallback when `add_reader` is missing (forced by `PROTOCORE_RT_WAKEUP=threadsafe` with the feature `rt-wakeup-fallback`); `weakref.finalize` marks a queue gone |
 | `rt/drive.rs` | `DriveShared` — the binding's `ports::DriveScope` (`emit` lockstep, `cancel`, `host()` = the drive itself, for the compat adapters to downcast); requests (`Event`, `Inline`, `Spawn`, `Done`); `inline`, `spawn_host` (both `HostCall`), `inline_blocking` (a sync port method: the worker blocks in `block_in_place`); `TurnBody` and `launch` (under `TurnScope::run`, `catch_unwind`, the log scope) |
 | `rt/host_call.rs` | `HostCall<T>`: a `Future` + `exec::cancel::Interruptible` with output `Result<T, PortError>`; `interrupt` = `CancelledError` into the inline coroutine (on the future it waits on) or `task.cancel()` on a host task; watchdog |
 | `rt/turn_stream.rs`, `rt/turn_next.rs` | the consumer's side: `TurnStream.next()` / `.close()`, the trampoline step, `TurnNext` with `send`/`throw`/`close` |
 | `rt/host_awaitable.rs` | a native coroutine (`await x` = its value) over the same trampoline |
 | `rt/host_error.rs` | `HostError` (`Port`, `LoopClosed`, `Closed`, `LockOrder`); `PortError` <-> Python exception: the host's object travels as `Raised::origin` and is raised again as itself |
 | `rt/py_clock.rs` | `PyClock: exec::clock::Clock` (`time.monotonic`/`time.time` through the trampoline) and `PyLoopTimer: Timer` (`loop.time()`, `loop.call_at`) |
-| `rt/gil.rs` | `py_enter` (panics under a native lock) and `py_try_enter` (`HostError::LockOrder`); counts GIL entries on runtime threads |
-| `rt/counters.rs` | the process counters the gate reads per node, `protocore._rs.runtime_info()`: `drives_native`, `drives_total` (every drive the bridge launches; a drive of another kind would count only in the second), `inline_host_calls` (`inline`, `inline_blocking` through the queue), `branch_host_tasks` (`spawn_host`), `sync_direct_calls` (`inline_blocking` off the runtime), `py_enter_on_workers` |
+| `rt/gil.rs` | `py_enter` (panics under a native lock) and `py_try_enter` (`HostError::LockOrder`); counts GIL entries on runtime threads (feature `count-gil`) |
+| `rt/counters.rs` | the process counters the gate reads per node, `protocore._rs.runtime_info()`: `drives_native`, `drives_total` (every drive the bridge launches; a drive of another kind would count only in the second), `inline_host_calls` (`inline`, `inline_blocking` through the queue), `branch_host_tasks` (`spawn_host`), `sync_direct_calls` (`inline_blocking` off the runtime), `py_enter_on_workers` (with `count-gil`) |
 | `rt/sync_cell.rs` | `SyncCell<T>`: `&mut`-only cell, lets a pyclass keep one-shot callbacks |
-| `rt/testing.rs` | `_TestTurn` / `_TestState`: a scripted turn without an engine |
+| `rt/testing.rs` | `_TestTurn` / `_TestState`: a scripted turn without an engine (feature `rt-testing`) |
 | `log_bridge.rs` | `tracing` -> `logging`: thresholds without the GIL, records in queue order before the next event, nothing delivered under a native lock |
 
 `python/protocore/native/`: `run_generator` (what `engine.run` returns: a real
@@ -60,6 +60,15 @@ are `_Unbuilt` stand-ins until `protocore._rs.native` publishes them.
 
 Everything is published in `protocore._rs.native`, except the counters
 (`protocore._rs.runtime_info()`).
+
+Features of `protocore-py`, none of them in a release wheel: `rt-testing`
+(the scripted turn), `count-gil` (the GIL counter: `worker_gil_entries`,
+`py_enter_on_workers` appear only with it), `rt-wakeup-fallback`
+(`PROTOCORE_RT_WAKEUP=threadsafe`); `gate` turns on all three, and the gate
+builds its wheel with it. A loop without `add_reader` falls back to
+`call_soon_threadsafe` in every build: without it such a loop could not
+drive a turn at all. A wheel without `rt-testing` skips the bridge's tests
+(`conftest.py`).
 
 ## Checks
 

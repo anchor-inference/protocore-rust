@@ -476,7 +476,7 @@ pub(crate) fn launch(body: Box<dyn TurnBody>, drive: Drive) -> PyResult<()> {
     counters::DRIVES_NATIVE.bump();
     runtime::spawn(async move {
         let scoped = TurnScope::run(id, AssertUnwindSafe(fut).catch_unwind());
-        let out = super::log_bridge::scoped(queue, scoped).await;
+        let out = crate::log_bridge::scoped(queue, scoped).await;
         let result = match out {
             Ok(result) => result,
             Err(payload) => Err(TurnFailure::Panic(panic_message(payload))),

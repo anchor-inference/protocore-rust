@@ -16,15 +16,23 @@
 //!   [`host_awaitable`] - the same for a native coroutine;
 //! * [`host_error`] - exceptions across the turn; [`py_clock`] - the host's
 //!   clocks as the crate's; [`gil`] - `py_enter`, the one way to the GIL;
-//! * the log bridge (`crate::log_bridge`, compiled here) - `tracing` to
-//!   `logging`;
+//! * the log bridge (`crate::log_bridge`) - `tracing` to `logging`;
 //! * [`counters`] - the process counters of the native turn the gate reads
 //!   (`protocore._rs.runtime_info()`);
-//! * [`testing`] - a scripted turn for the bridge's own tests.
+//! * `testing` - a scripted turn for the bridge's own tests (feature
+//!   `rt-testing`).
 //!
 //! Everything is published in `protocore._rs.native`, which the package
 //! `protocore.native` reads, except the counters, which are
 //! `protocore._rs.runtime_info()`.
+
+// Until the engine drives turns through the bridge, the scripted test turn
+// (feature `rt-testing`) is the only user of the drive's host calls, the
+// clocks and the host awaitable; a build without it carries them unused.
+#![cfg_attr(
+    not(feature = "rt-testing"),
+    allow(dead_code, reason = "the engine's turns use the drive once they land")
+)]
 
 use std::sync::atomic::Ordering;
 
@@ -43,12 +51,10 @@ pub(crate) mod loop_queue;
 pub(crate) mod py_clock;
 pub(crate) mod runtime;
 pub(crate) mod sync_cell;
+#[cfg(feature = "rt-testing")]
 pub(crate) mod testing;
 pub(crate) mod turn_next;
 pub(crate) mod turn_stream;
-
-#[path = "../log_bridge.rs"]
-pub(crate) mod log_bridge;
 
 /// The package module the bridge publishes into.
 const NAMESPACE: &str = "protocore.native";
@@ -72,11 +78,13 @@ fn runtime_info(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
         "turns_finished",
         drive::TURNS_FINISHED.load(Ordering::Relaxed),
     )?;
+    #[cfg(feature = "count-gil")]
     info.set_item("worker_gil_entries", gil::worker_entries())?;
     let s = &loop_queue::STATS;
     info.set_item("loop_queues", s.queues.load(Ordering::Relaxed))?;
     info.set_item("loop_jobs", s.jobs.load(Ordering::Relaxed))?;
     info.set_item("loop_pumps", s.pumps.load(Ordering::Relaxed))?;
+    info.set_item("eventfd_wakeups", s.eventfd_wakeups.load(Ordering::Relaxed))?;
     info.set_item("socket_wakeups", s.socket_wakeups.load(Ordering::Relaxed))?;
     info.set_item(
         "threadsafe_wakeups",
@@ -99,8 +107,11 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ns.add_class::<turn_stream::TurnStream>()?;
     ns.add_class::<turn_next::TurnNext>()?;
     ns.add_class::<loop_queue::LoopQueue>()?;
-    ns.add_class::<testing::TestTurn>()?;
-    ns.add_class::<testing::TestState>()?;
+    #[cfg(feature = "rt-testing")]
+    {
+        ns.add_class::<testing::TestTurn>()?;
+        ns.add_class::<testing::TestState>()?;
+    }
     publish(
         m,
         NAMESPACE,
@@ -115,7 +126,10 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     ns.add_function(wrap_pyfunction!(runtime_info, &ns)?)?;
     ns.add_function(wrap_pyfunction!(runtime::reset_runtime, &ns)?)?;
-    ns.add_function(wrap_pyfunction!(log_bridge::log_levels_changed, &ns)?)?;
+    ns.add_function(wrap_pyfunction!(
+        crate::log_bridge::log_levels_changed,
+        &ns
+    )?)?;
     ns.add_function(wrap_pyfunction!(_loop_wakeup, &ns)?)?;
     // A child of fork() has none of the runtime's threads.
     if let Ok(os) = py.import("os")
@@ -125,6 +139,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         kwargs.set_item("after_in_child", ns.getattr("_reset_runtime")?)?;
         os.getattr("register_at_fork")?.call((), Some(&kwargs))?;
     }
-    log_bridge::install(py);
+    crate::log_bridge::install(py);
     Ok(())
 }
