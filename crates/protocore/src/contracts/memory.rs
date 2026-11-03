@@ -15,13 +15,11 @@
 //! ([`document`]), and serialises to what the reference's
 //! `model_dump(mode="json")` writes.
 
-pub mod document;
-
 use serde::Serialize;
 use serde_json::Value;
 
-use document::{
-    Document, Fields, JsonObject, Timestamp, ValidationError, WireEnum, boolean, datetime,
+use crate::contracts::types::lax::document::{
+    self, Document, Fields, JsonObject, Timestamp, ValidationError, WireEnum, boolean, datetime,
     enumeration, float, float_range, integer_ge, list_of, model, nullable, object, string,
     string_len,
 };

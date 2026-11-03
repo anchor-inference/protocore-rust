@@ -5,16 +5,17 @@
 //! Reading a document as `LoopConstants`, and the checks of one field.
 //!
 //! The reference validates a mapping with Pydantic in lax mode, so a value of
-//! a neighbouring type is taken where Pydantic takes it: an integral float or
-//! a numeric string for an `int`, `0`/`1` and the words `true`/`off`/... for a
-//! `bool`, a number or a numeric string for a `float`. Anything else is the
-//! error Pydantic reports, with its type and its message. A field the document
+//! a neighbouring type is taken where Pydantic takes it - the coercions of
+//! `contracts::types::lax`, the crate's one set. Anything else is the error
+//! Pydantic reports, with its type and its message. A field the document
 //! leaves out takes its default, and a name the class does not declare is
 //! refused (`extra="forbid"`).
 
 use std::fmt;
 
 use serde_json::{Map, Value};
+
+use crate::contracts::types::lax::{self, Fault};
 
 /// One thing wrong with a document or a value, as Pydantic reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -215,161 +216,20 @@ fn expected<T>(values: &[(&str, T)]) -> String {
     }
 }
 
-/// The text of a number as Python's `int()`/`float()` read it: surrounding
-/// whitespace dropped, single underscores between digits allowed.
-fn numeric_text(text: &str) -> Option<String> {
-    let trimmed = text.trim();
-    let bytes = trimmed.as_bytes();
-    let mut out = String::with_capacity(trimmed.len());
-    for (index, &byte) in bytes.iter().enumerate() {
-        if byte == b'_' {
-            let digit_before = index > 0 && bytes[index - 1].is_ascii_digit();
-            let digit_after = bytes.get(index + 1).is_some_and(u8::is_ascii_digit);
-            if !(digit_before && digit_after) {
-                return None;
-            }
-            continue;
-        }
-        out.push(char::from(byte));
-    }
-    (!out.is_empty()).then_some(out)
+fn field_fault(name: &str, fault: Fault) -> FieldError {
+    FieldError::on(name, fault.kind, fault.msg)
 }
 
 fn lax_int(name: &str, value: &Value) -> Result<i64, FieldError> {
-    let fractional = || {
-        FieldError::on(
-            name,
-            "int_from_float",
-            "Input should be a valid integer, got a number with a fractional part",
-        )
-    };
-    match value {
-        Value::Bool(flag) => Ok(i64::from(*flag)),
-        Value::Number(number) => {
-            if let Some(int) = number.as_i64() {
-                return Ok(int);
-            }
-            match number.as_f64() {
-                Some(float) if !float.is_finite() => Err(FieldError::on(
-                    name,
-                    "finite_number",
-                    "Input should be a finite number",
-                )),
-                Some(float) if float.fract() == 0.0 && float.abs() < 9.223_372_036_854_775e18 => {
-                    // Integral and inside the range: the conversion is exact.
-                    #[allow(clippy::cast_possible_truncation)]
-                    Ok(float as i64)
-                }
-                Some(float) if float.fract() == 0.0 => Err(FieldError::on(
-                    name,
-                    "int_parsing_size",
-                    "Unable to parse input string as an integer, exceeded maximum size",
-                )),
-                _ => Err(fractional()),
-            }
-        }
-        Value::String(text) => {
-            let parsing = || {
-                FieldError::on(
-                    name,
-                    "int_parsing",
-                    "Input should be a valid integer, unable to parse string as an integer",
-                )
-            };
-            let digits = numeric_text(text).ok_or_else(parsing)?;
-            if let Ok(int) = digits.parse::<i64>() {
-                return Ok(int);
-            }
-            match digits.parse::<f64>() {
-                Ok(float)
-                    if float.is_finite()
-                        && float.fract() == 0.0
-                        && float.abs() < 9.223_372_036_854_775e18 =>
-                {
-                    #[allow(clippy::cast_possible_truncation)]
-                    Ok(float as i64)
-                }
-                Ok(float) if float.is_finite() && float.fract() != 0.0 => Err(fractional()),
-                _ => Err(parsing()),
-            }
-        }
-        _ => Err(FieldError::on(
-            name,
-            "int_type",
-            "Input should be a valid integer",
-        )),
-    }
+    lax::int_from_value(value).map_err(|fault| field_fault(name, fault))
 }
 
 fn lax_float(name: &str, value: &Value) -> Result<f64, FieldError> {
-    match value {
-        Value::Bool(flag) => Ok(if *flag { 1.0 } else { 0.0 }),
-        Value::Number(number) => number
-            .as_f64()
-            .ok_or_else(|| FieldError::on(name, "float_type", "Input should be a valid number")),
-        Value::String(text) => numeric_text(text)
-            .and_then(|digits| parse_python_float(&digits))
-            .ok_or_else(|| {
-                FieldError::on(
-                    name,
-                    "float_parsing",
-                    "Input should be a valid number, unable to parse string as a number",
-                )
-            }),
-        _ => Err(FieldError::on(
-            name,
-            "float_type",
-            "Input should be a valid number",
-        )),
-    }
-}
-
-/// `float(text)` for the spellings Python accepts, `inf` and `nan` included.
-fn parse_python_float(text: &str) -> Option<f64> {
-    let lowered = text.to_ascii_lowercase();
-    let (sign, body) = match lowered.strip_prefix('-') {
-        Some(rest) => (-1.0, rest),
-        None => (1.0, lowered.strip_prefix('+').unwrap_or(&lowered)),
-    };
-    match body {
-        "inf" | "infinity" => Some(sign * f64::INFINITY),
-        "nan" => Some(f64::NAN),
-        _ if body
-            .chars()
-            .all(|c| c.is_ascii_digit() || matches!(c, '.' | 'e' | '+' | '-')) =>
-        {
-            text.parse::<f64>().ok()
-        }
-        _ => None,
-    }
+    lax::float_from_value(value).map_err(|fault| field_fault(name, fault))
 }
 
 fn lax_bool(name: &str, value: &Value) -> Result<bool, FieldError> {
-    let parsing = |kind: &'static str| {
-        FieldError::on(
-            name,
-            kind,
-            "Input should be a valid boolean, unable to interpret input",
-        )
-    };
-    match value {
-        Value::Bool(flag) => Ok(*flag),
-        Value::Number(number) => match number.as_f64() {
-            Some(0.0) => Ok(false),
-            Some(1.0) => Ok(true),
-            _ => Err(parsing("bool_parsing")),
-        },
-        Value::String(text) => match text.trim().to_ascii_lowercase().as_str() {
-            "0" | "off" | "f" | "false" | "n" | "no" => Ok(false),
-            "1" | "on" | "t" | "true" | "y" | "yes" => Ok(true),
-            _ => Err(parsing("bool_parsing")),
-        },
-        _ => Err(FieldError::on(
-            name,
-            "bool_type",
-            "Input should be a valid boolean",
-        )),
-    }
+    lax::bool_from_value(value).map_err(|fault| field_fault(name, fault))
 }
 
 /// A bound one field declares: the limit, and the limit as the message
@@ -443,16 +303,4 @@ pub(crate) fn check_min_length(
             format!("String should have at least {minimum} {unit}"),
         ));
     }
-}
-
-/// `int(text)` as Python reads a string: surrounding whitespace, a sign and
-/// single underscores between digits; nothing fractional. `None` where Python
-/// raises (or for a value past `i64`).
-pub(crate) fn python_int(text: &str) -> Option<i64> {
-    numeric_text(text)?.parse::<i64>().ok()
-}
-
-/// `float(text)` as Python reads a string, `inf` and `nan` included.
-pub(crate) fn python_float(text: &str) -> Option<f64> {
-    parse_python_float(&numeric_text(text)?)
 }

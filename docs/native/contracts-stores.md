@@ -23,7 +23,7 @@ An error class of the reference is a variant of one enum per module;
 `lineage()` names its classes from itself up to the module's base, as the
 reference's `__mro__` does.
 
-### Reading a document: `contracts::memory::document`
+### Reading a document: `contracts::types::lax::document`
 
 Every model reads a JSON document by the reference's rules: a `Document`
 impl declares the fields in the reference's order, and
@@ -42,13 +42,13 @@ Dates are `contracts::types::Timestamp` (contracts-core's), read by its own
 into an error line (`type` = its kind, `ctx.error` = its detail). There is no
 second date parser in this area.
 
-The scalar coercions (`int`, `float`, `bool`) are this module's own, because
-they report structured error lines; `contracts::types::lax` reads the same
-values with string errors. One of the two can go when the binding settles on
-one error form.
+The scalar coercions (`int`, `float`, `bool`) are `contracts::types::lax`'s,
+the crate's one set (serde's derive, this reader and `LoopConstants` all read
+through it); each fails with Pydantic's error type and message, which this
+reader turns into an error line.
 
-The module is the store contracts' for now; it is general (nothing in it is
-about memory) and may move to a shared place.
+The reader lives with the coercions it builds on, in `contracts::types::lax`;
+nothing in it is about memory.
 
 ### Golden
 

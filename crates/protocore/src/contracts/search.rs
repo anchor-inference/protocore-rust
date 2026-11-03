@@ -10,7 +10,7 @@
 
 use serde::Serialize;
 
-use crate::contracts::memory::document::{
+use crate::contracts::types::lax::document::{
     Document, Fields, JsonObject, float, list_of, nullable, object, string,
 };
 

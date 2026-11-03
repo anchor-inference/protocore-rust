@@ -19,7 +19,7 @@ use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use serde::{Serialize, Serializer};
 use serde_json::Value;
 
-use crate::contracts::memory::document::{
+use crate::contracts::types::lax::document::{
     Document, ErrorLine, Fields, JsonObject, LocItem, Timestamp, WireEnum, datetime, enumeration,
     float, integer_ge, list_of, model, nullable, object, string, string_len,
 };

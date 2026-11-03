@@ -175,10 +175,10 @@ pub fn coerce(kind: ConstantKind, name: &str, raw: Option<&str>) -> Result<Optio
                 Err(format!("{name}: {quoted} is not a boolean"))
             }
         }
-        ConstantKind::Int => crate::contracts::runtime_constants::python_int(raw)
+        ConstantKind::Int => crate::contracts::types::lax::python_int(raw)
             .map(|int| Some(Value::from(int)))
             .ok_or_else(|| format!("{name}: {quoted} is not an integer")),
-        ConstantKind::Float => crate::contracts::runtime_constants::python_float(raw)
+        ConstantKind::Float => crate::contracts::types::lax::python_float(raw)
             .and_then(serde_json::Number::from_f64)
             .map(|number| Some(Value::Number(number)))
             .ok_or_else(|| format!("{name}: {quoted} is not a number")),

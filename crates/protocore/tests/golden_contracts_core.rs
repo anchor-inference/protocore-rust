@@ -75,9 +75,15 @@ fn run_model(model: &str, input: &Value) -> Result<Value, String> {
         "datetime" => Timestamp::from_json(input)
             .map(|stamp| Value::String(stamp.to_iso()))
             .map_err(|error| error.to_string()),
-        "int" => lax::int_from_value(input).map(Value::from),
-        "float" => lax::float_from_value(input).map(number_or_null),
-        "bool" => lax::bool_from_value(input).map(Value::Bool),
+        "int" => lax::int_from_value(input)
+            .map(Value::from)
+            .map_err(String::from),
+        "float" => lax::float_from_value(input)
+            .map(number_or_null)
+            .map_err(String::from),
+        "bool" => lax::bool_from_value(input)
+            .map(Value::Bool)
+            .map_err(String::from),
         "TextBlock" => dump::<TextBlock>(input),
         "ThinkingBlock" => dump::<ThinkingBlock>(input),
         "ImageRefBlock" => dump::<ImageRefBlock>(input),

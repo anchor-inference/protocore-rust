@@ -306,7 +306,7 @@ pub fn provider_failure_of(error: &LlmError) -> Option<ProviderFailure> {
 fn positive_seconds(value: Option<&Value>) -> Option<f64> {
     let seconds = match value? {
         Value::Number(number) => number.as_f64()?,
-        Value::String(text) => crate::contracts::types::lax::float_from_str(text)?,
+        Value::String(text) => crate::contracts::types::lax::python_float(text)?,
         _ => return None,
     };
     (seconds > 0.0).then_some(seconds)

@@ -13,8 +13,8 @@
 //! by implementing [`Document`]; the field kinds below ([`string`], [`integer`],
 //! [`float`], [`boolean`], [`datetime`], [`enumeration`], [`object`],
 //! [`list_of`], [`nullable`], [`model`]) apply Pydantic's lax coercions for
-//! JSON input and its constraint checks (`ge`, `le`, `min_length`,
-//! `max_length`).
+//! JSON input - the coercions of [`super`], one set for the whole crate - and
+//! its constraint checks (`ge`, `le`, `min_length`, `max_length`).
 //!
 //! Dates are the contracts' [`Timestamp`] (`contracts::types`), read by its
 //! own reader; [`datetime`] turns its faults into error lines.
@@ -30,6 +30,7 @@ use std::fmt;
 use serde::Serializer;
 use serde_json::{Map, Value};
 
+use super::{Fault, bool_from_value, float_from_value, int_from_value};
 pub use crate::contracts::types::Timestamp;
 
 /// A JSON object, in the order its keys were written.
@@ -380,93 +381,21 @@ pub fn string_len(
     }
 }
 
-/// Strip the underscores Python's numeric literals allow between digits;
-/// `None` when one stands anywhere else.
-fn without_digit_underscores(text: &str) -> Option<String> {
-    let bytes = text.as_bytes();
-    let mut out = String::with_capacity(text.len());
-    for (index, ch) in text.char_indices() {
-        if ch == '_' {
-            let before = index.checked_sub(1).map(|i| bytes[i]);
-            let after = bytes.get(index + 1).copied();
-            let digit = |b: Option<u8>| b.is_some_and(|b| b.is_ascii_digit());
-            if !(digit(before) && digit(after)) {
-                return None;
-            }
-        } else {
-            out.push(ch);
-        }
-    }
-    Some(out)
-}
-
-const INT_PARSING: &str = "Input should be a valid integer, unable to parse string as an integer";
-const INT_SIZE: &str = "Unable to parse input string as an integer, exceeded maximum size";
-
-fn int_from_str(text: &str) -> Result<i64, &'static str> {
-    let trimmed = text.trim();
-    let cleaned = without_digit_underscores(trimmed).ok_or("int_parsing")?;
-    let (sign, digits) = match cleaned.as_bytes().first() {
-        Some(b'+') => ("", &cleaned[1..]),
-        Some(b'-') => ("-", &cleaned[1..]),
-        _ => ("", cleaned.as_str()),
-    };
-    // A fractional part of zeros reads as the integer before it.
-    let whole = match digits.split_once('.') {
-        Some((whole, frac)) if !frac.is_empty() && frac.bytes().all(|b| b == b'0') => whole,
-        Some(_) => return Err("int_parsing"),
-        None => digits,
-    };
-    if whole.is_empty() || !whole.bytes().all(|b| b.is_ascii_digit()) {
-        return Err("int_parsing");
-    }
-    format!("{sign}{whole}")
-        .parse::<i64>()
-        .map_err(|_| "int_parsing_size")
-}
-
-fn int_line(kind: &'static str, at: &[LocItem], value: &Value) -> ErrorLine {
-    let msg = match kind {
-        "int_parsing_size" => INT_SIZE,
-        "int_from_float" => "Input should be a valid integer, got a number with a fractional part",
-        "finite_number" => "Input should be a finite number",
-        "int_type" => "Input should be a valid integer",
-        _ => INT_PARSING,
-    };
-    ErrorLine::new(kind, at, msg, value)
-}
-
-fn int_from_f64(number: f64) -> Result<i64, &'static str> {
-    if !number.is_finite() {
-        return Err("finite_number");
-    }
-    if number.fract() != 0.0 {
-        return Err("int_from_float");
-    }
-    // i64::MAX is not representable; the bound is the first float past it.
-    const LIMIT: f64 = 9_223_372_036_854_775_808.0;
-    if !(-LIMIT..LIMIT).contains(&number) {
-        return Err("int_parsing_size");
-    }
-    Ok(number as i64)
-}
-
-/// `int`, lax: an integral JSON number, a boolean, or a numeric string.
-pub fn integer(value: &Value, at: &[LocItem], errors: &mut Vec<ErrorLine>) -> Option<i64> {
-    let read = match value {
-        Value::Number(number) => match number.as_i64() {
-            Some(int) => Ok(int),
-            None if number.is_u64() => Err("int_parsing_size"),
-            None => int_from_f64(number.as_f64().unwrap_or(f64::NAN)),
-        },
-        Value::Bool(flag) => Ok(i64::from(*flag)),
-        Value::String(text) => int_from_str(text),
-        _ => Err("int_type"),
-    };
+fn coerced<T>(
+    read: Result<T, Fault>,
+    at: &[LocItem],
+    value: &Value,
+    errors: &mut Vec<ErrorLine>,
+) -> Option<T> {
     match read {
-        Ok(int) => Some(int),
-        Err(kind) => fail(errors, int_line(kind, at, value)),
+        Ok(found) => Some(found),
+        Err(fault) => fail(errors, ErrorLine::new(fault.kind, at, fault.msg, value)),
     }
+}
+
+/// `int`, lax ([`int_from_value`]).
+pub fn integer(value: &Value, at: &[LocItem], errors: &mut Vec<ErrorLine>) -> Option<i64> {
+    coerced(int_from_value(value), at, value, errors)
 }
 
 /// How a constraint value is printed inside a message: `1.0` as `1`.
@@ -498,39 +427,9 @@ pub fn integer_ge(ge: i64) -> impl Fn(&Value, &[LocItem], &mut Vec<ErrorLine>) -
     }
 }
 
-/// A float in a string: underscores anywhere but at either end and never two
-/// in a row (`"1_e1"`, `"0._5"`, `"-_1"` are numbers to the reference).
-fn float_from_str(text: &str) -> Option<f64> {
-    let trimmed = text.trim();
-    if trimmed.starts_with('_') || trimmed.ends_with('_') || trimmed.contains("__") {
-        return None;
-    }
-    trimmed.replace('_', "").parse::<f64>().ok()
-}
-
-/// `float`, lax: a JSON number, a boolean, or a numeric string (`"inf"`
-/// and `"nan"` included).
+/// `float`, lax ([`float_from_value`]).
 pub fn float(value: &Value, at: &[LocItem], errors: &mut Vec<ErrorLine>) -> Option<f64> {
-    match value {
-        Value::Number(number) => number.as_f64(),
-        Value::Bool(flag) => Some(if *flag { 1.0 } else { 0.0 }),
-        Value::String(text) => match float_from_str(text) {
-            Some(number) => Some(number),
-            None => fail(
-                errors,
-                ErrorLine::new(
-                    "float_parsing",
-                    at,
-                    "Input should be a valid number, unable to parse string as a number",
-                    value,
-                ),
-            ),
-        },
-        _ => fail(
-            errors,
-            ErrorLine::new("float_type", at, "Input should be a valid number", value),
-        ),
-    }
+    coerced(float_from_value(value), at, value, errors)
 }
 
 /// `float` with `ge` and `le`, checked as the reference checks them: `le`
@@ -581,43 +480,9 @@ pub fn float_range(
     }
 }
 
-const BOOL_PARSING: &str = "Input should be a valid boolean, unable to interpret input";
-
-/// `bool`, lax: `true`/`false`, the numbers 0 and 1, and the strings Pydantic
-/// reads as one (`"yes"`, `"off"`, `"t"`, ... in any case).
+/// `bool`, lax ([`bool_from_value`]).
 pub fn boolean(value: &Value, at: &[LocItem], errors: &mut Vec<ErrorLine>) -> Option<bool> {
-    let parsing = |errors: &mut Vec<ErrorLine>| {
-        fail(
-            errors,
-            ErrorLine::new("bool_parsing", at, BOOL_PARSING, value),
-        )
-    };
-    match value {
-        Value::Bool(flag) => Some(*flag),
-        Value::Number(number) => match number.as_i64() {
-            Some(0) => Some(false),
-            Some(1) => Some(true),
-            Some(_) => parsing(errors),
-            None => match number.as_f64() {
-                Some(0.0) => Some(false),
-                Some(1.0) => Some(true),
-                Some(f) if f.fract() == 0.0 => parsing(errors),
-                _ => fail(
-                    errors,
-                    ErrorLine::new("bool_type", at, "Input should be a valid boolean", value),
-                ),
-            },
-        },
-        Value::String(text) => match text.to_ascii_lowercase().as_str() {
-            "1" | "on" | "t" | "true" | "y" | "yes" => Some(true),
-            "0" | "off" | "f" | "false" | "n" | "no" => Some(false),
-            _ => parsing(errors),
-        },
-        _ => fail(
-            errors,
-            ErrorLine::new("bool_type", at, "Input should be a valid boolean", value),
-        ),
-    }
+    coerced(bool_from_value(value), at, value, errors)
 }
 
 /// `dict[str, Any]`: a JSON object, kept as written.
@@ -750,7 +615,7 @@ macro_rules! store_document_serde {
         impl<'de> serde::Deserialize<'de> for $ty {
             fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
                 let value = <serde_json::Value as serde::Deserialize>::deserialize(deserializer)?;
-                $crate::contracts::memory::document::validate::<$ty>(&value)
+                $crate::contracts::types::lax::document::validate::<$ty>(&value)
                     .map_err(<D::Error as serde::de::Error>::custom)
             }
         }

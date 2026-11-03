@@ -12,10 +12,10 @@
 
 use serde::Serialize;
 
-use crate::contracts::memory::document::{
+use crate::contracts::types::SkillManifest;
+use crate::contracts::types::lax::document::{
     Document, Fields, boolean, integer_ge, model, nullable, string,
 };
-use crate::contracts::types::SkillManifest;
 
 /// The bundle-relative path of a skill's entry point; every bundle has
 /// exactly one file there.

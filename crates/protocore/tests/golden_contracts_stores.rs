@@ -16,12 +16,12 @@ use protocore::contracts::background::{
     AgentRef, BACKGROUND_TERMINAL_STATUSES, TaskKind, TaskRecord, WorkSpec, describe_finished_task,
 };
 use protocore::contracts::blob::BlobStoreError;
-use protocore::contracts::memory::document::{ValidationError, WireEnum};
 use protocore::contracts::memory::{self, MemoryError, MemoryWriteVerdict, ScopeRef, StoreModel};
 use protocore::contracts::search::{self, SearchError};
 use protocore::contracts::session::SessionStoreError;
 use protocore::contracts::skills::{self, SkillStoreError};
 use protocore::contracts::todo::TodoStorageError;
+use protocore::contracts::types::lax::document::{ValidationError, WireEnum};
 use protocore::contracts::workspace::{self, WorkspaceError, WorkspaceScopeRef};
 use serde_json::{Value, json};
 

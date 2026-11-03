@@ -51,8 +51,12 @@ interpreter (`<pinned python> export/gate/golden_cases/contracts_core.py`):
 - `contracts::types::ContractModel`: `from_json` / `from_json_str` (read, then
   `validate()`), `to_json` (the dump). `validate() -> Result<(), String>` holds
   the reference's validators and bounds, nested models included.
-- `contracts::types::lax`: `int`, `float`, `bool` coercions as serde
-  `deserialize_with` functions and as `*_from_value`.
+- `contracts::types::lax`: the crate's one set of Pydantic lax coercions -
+  `int`, `float`, `bool` as `*_from_value` (failing with a `Fault`: error type
+  and message), as serde `deserialize_with` functions, and the document reader
+  with `ValidationError.errors()`-shaped failures (`lax::document`, used by the
+  store contracts); plus Python's own `int()` / `float()` of a string
+  (`python_int`, `python_float`).
 
 ### Where the Rust form differs, and why
 
