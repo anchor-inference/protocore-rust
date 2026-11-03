@@ -71,7 +71,9 @@ impl LoopConstants {
     /// [`Self::read_document`] of a document given as its entries in order,
     /// each name once (a mapping read field by field, with no map built
     /// over it).
-    pub fn read_entries(entries: Vec<(String, Value)>) -> Result<Self, LoopConstantsError> {
+    pub fn read_entries(
+        entries: Vec<(std::borrow::Cow<'static, str>, Value)>,
+    ) -> Result<Self, LoopConstantsError> {
         let mut reader = document::Reader::from_entries(entries);
         let value = Self::read_fields(&mut reader);
         let errors = reader.finish();

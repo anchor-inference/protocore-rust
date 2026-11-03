@@ -11,6 +11,7 @@
 //! leaves out takes its default, and a name the class does not declare is
 //! refused (`extra="forbid"`).
 
+use std::borrow::Cow;
 use std::fmt;
 
 use serde_json::{Map, Value};
@@ -93,7 +94,7 @@ const SHORT_DOCUMENT: usize = 8;
 /// document quadratic in its length.
 pub(crate) struct Reader {
     /// The document's entries in its order; `None` once taken.
-    entries: Vec<(String, Option<Value>)>,
+    entries: Vec<(Cow<'static, str>, Option<Value>)>,
     /// Where the next field is looked for first: a document in the order
     /// the class declares its fields is read front to back.
     cursor: usize,
@@ -106,13 +107,18 @@ pub(crate) struct Reader {
 
 impl Reader {
     pub(crate) fn new(document: Map<String, Value>) -> Self {
-        Self::from_entries(document.into_iter().collect())
+        Self::from_entries(
+            document
+                .into_iter()
+                .map(|(name, value)| (Cow::Owned(name), value))
+                .collect(),
+        )
     }
 
     /// A reader of `entries`, a document's fields in its order (each name
     /// once), without a map built over them first.
-    pub(crate) fn from_entries(entries: Vec<(String, Value)>) -> Self {
-        let entries: Vec<(String, Option<Value>)> = entries
+    pub(crate) fn from_entries(entries: Vec<(Cow<'static, str>, Value)>) -> Self {
+        let entries: Vec<(Cow<'static, str>, Option<Value>)> = entries
             .into_iter()
             .map(|(name, value)| (name, Some(value)))
             .collect();
@@ -160,7 +166,7 @@ impl Reader {
                 entries
                     .iter()
                     .enumerate()
-                    .map(|(index, (key, _))| (key.clone(), index))
+                    .map(|(index, (key, _))| (key.to_string(), index))
                     .collect()
             })
             .get(name)
