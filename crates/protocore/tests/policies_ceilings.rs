@@ -215,10 +215,11 @@ fn an_overspend_with_no_wind_down_ends_the_run_with_the_exhausted_terminal() {
     let got = outcome(&turn);
     assert_eq!(got.directive, TurnDirective::EndTurn);
     assert_eq!(got.reason, "run_output_token_budget_exhausted");
-    assert!(c.rig.calls().contains(&format!(
-        "llm_terminal:run_output_token_budget_exhausted:run_max_output_tokens_budget exhausted \
-         (150 > 100 output tokens) \u{2014} terminating before the context-length ceiling"
-    )));
+    assert!(c.rig.calls().contains(
+        &"llm_terminal:run_output_token_budget_exhausted:run_max_output_tokens_budget exhausted \
+          (150 > 100 output tokens) \u{2014} terminating before the context-length ceiling"
+            .to_owned()
+    ));
 }
 
 #[test]

@@ -267,3 +267,54 @@ pub fn llm_terminal(log: &Log) -> protocore::runtime::turn_policies::LlmTerminal
         })
     })
 }
+
+use protocore::contracts::interrupt::{InterruptKind, PendingInterrupt};
+use protocore::runtime::turn_policies::sibling_walk::{
+    CallParker, ToolDispatcher, tool_dispatcher,
+};
+
+pub fn pending(id: &str) -> TurnEvent {
+    let mut payload = Map::new();
+    payload.insert("tool_call_id".to_owned(), Value::from(id));
+    TurnEvent::new(EventType::ToolCallPending, "run-1", payload)
+}
+
+pub fn wait(call_id: &str) -> PendingInterrupt {
+    PendingInterrupt {
+        interrupt_id: format!("int-{call_id}"),
+        kind: InterruptKind::Approval,
+        tool_call_id: call_id.to_owned(),
+        tool_name: String::new(),
+        payload: Map::new(),
+        created_at_ms: 0,
+        expires_at_ms: None,
+    }
+}
+
+pub fn parker(log: &Log) -> CallParker {
+    let log = log.clone();
+    Arc::new(move |_, _, call_id, event| {
+        note(&log, format!("park:{call_id}:{}", event.is_some()));
+        Ok(wait(call_id))
+    })
+}
+
+/// A dispatcher answering per call id: `hold:<id>` is a gate that holds the
+/// call (after one progress event), anything else just produces a result event.
+pub fn dispatcher(log: &Log) -> ToolDispatcher {
+    let log = log.clone();
+    tool_dispatcher(move |_, _, call, out| {
+        let (log, id) = (log.clone(), call.id.clone());
+        Box::pin(async move {
+            note(&log, format!("dispatch:{id}"));
+            out.emit(tag_event(&format!("progress:{id}"))).await?;
+            if id.starts_with("hold") {
+                out.emit(pending(&id)).await?;
+                note(&log, format!("dispatch-continued:{id}"));
+                out.emit(tag_event(&format!("after-pending:{id}"))).await?;
+            }
+            out.emit(tag_event(&format!("result:{id}"))).await?;
+            Ok(())
+        })
+    })
+}
