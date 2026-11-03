@@ -9,12 +9,13 @@
 //! extensions; each value is the string an SSE client reads on the `event:`
 //! line. `EventName` (`crate::events`) stays the in-process bus vocabulary.
 //!
-//! The pin also re-exports `BlockVisibility` (from `contracts.types`) and
-//! `TOOL_TRANSPORT_EVENT_FIELD` (from `events`) here; the second is re-exported
-//! below, the first lives with the contracts.
+//! As in the pin, `BlockVisibility` (defined with the contracts) and
+//! `TOOL_TRANSPORT_EVENT_FIELD` (defined with the bus) are re-exported here,
+//! where a reader of the wire format looks for them.
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::contracts::types::BlockVisibility;
 pub use crate::events::TOOL_TRANSPORT_EVENT_FIELD;
 
 /// Per-turn streaming event taxonomy, in the pin's declaration order.

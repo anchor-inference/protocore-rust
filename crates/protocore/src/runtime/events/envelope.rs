@@ -7,14 +7,14 @@
 //! Translation of protocore/runtime/events/envelope.py @ 5e0f073. A frozen
 //! record: the discriminator (`EventType`) and a payload object, with an id
 //! and a server timestamp filled in when they are not given. The durable
-//! record it becomes on the event stream is `contracts.types.Event`; the
-//! conversion's payload is [`TurnEvent::durable_payload`], and the record
-//! itself is built where `Event` is.
+//! record it becomes on the event stream is `contracts.types.Event`
+//! ([`TurnEvent::to_event`]).
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::types::EventType;
+use crate::contracts::types::{Event, Timestamp};
 
 /// The envelope's schema version when none is given.
 pub const DEFAULT_SCHEMA_VERSION: i64 = 1;
@@ -82,6 +82,18 @@ impl TurnEvent {
     pub fn durable_name(&self) -> &'static str {
         self.kind.as_str()
     }
+
+    /// The durable record published on the event stream: this id and run id,
+    /// the type's value as the name, the durable payload, created now.
+    pub fn to_event(&self) -> Event {
+        Event {
+            id: self.id.clone(),
+            run_id: self.run_id.clone(),
+            name: self.durable_name().to_string(),
+            payload: self.durable_payload(),
+            created_at: Timestamp::now_utc(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -118,6 +130,16 @@ mod tests {
             ["schema_version", "text", "server_ts_ms"]
         );
         assert_eq!(event.durable_name(), "content_block_delta");
+        let durable = event.to_event();
+        assert_eq!(
+            (
+                durable.id.as_str(),
+                durable.run_id.as_str(),
+                durable.name.as_str()
+            ),
+            (event.id.as_str(), "r", "content_block_delta")
+        );
+        assert_eq!(durable.payload, event.durable_payload());
         assert_eq!(
             serde_json::to_value(&event).unwrap()["type"],
             Value::from("content_block_delta")
