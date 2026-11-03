@@ -199,7 +199,12 @@ pub(crate) struct DriveShared {
     /// A cancellation reached the native turn: events are refused from now.
     pub(crate) refuse_events: AtomicBool,
     pub(crate) slot: LevelLock<LoopSlot>,
+    /// Calls of gather branches not yet handed to the loop.
+    branch_starts: LevelLock<Vec<BranchStart>>,
 }
+
+/// The start of one call of a gather branch, on the loop's thread.
+type BranchStart = Box<dyn FnOnce(Python<'_>) + Send>;
 
 /// The turn's handle on its drive.
 pub(crate) type Drive = Arc<DriveShared>;
@@ -217,6 +222,7 @@ pub(crate) fn new_drive(queue: Arc<QueueCore>, events: EventToPy) -> Drive {
         orphaned: AtomicBool::new(false),
         refuse_events: AtomicBool::new(false),
         slot: LevelLock::new(Level::Cell, LoopSlot::default()),
+        branch_starts: LevelLock::new(Level::Cell, Vec::new()),
     })
 }
 
@@ -437,12 +443,38 @@ impl DriveShared {
     /// wait for the consumer), in the branch's context. The call is made in
     /// that context too, so a sync callable runs there. `interrupt` is
     /// `task.cancel()`.
+    ///
+    /// The calls the branches of one gather start in one round of its polls
+    /// go to the loop as one job, so their tasks are made in one step of the
+    /// loop and start together, as the tasks `asyncio.gather` makes do.
     fn start_branch(&self, branch: u64, make: MakeCall, finish: FinishCall, ctl: Arc<CallCtl>) {
         counters::BRANCH_HOST_TASKS.bump();
         let me = self.me();
-        // A job dropped with a gone queue drops `finish`: the call fails as
-        // a call to a gone host.
-        self.on_loop(move |py| me.start_branch_call(py, branch, make, finish, ctl));
+        let job: BranchStart =
+            Box::new(move |py| me.start_branch_call(py, branch, make, finish, ctl));
+        let first = self.branch_starts.with(|starts| {
+            starts.push(job);
+            starts.len() == 1
+        });
+        if first {
+            let me = self.me();
+            protocore::exec::join::at_round_end(move || me.flush_branch_starts());
+        }
+    }
+
+    /// Hand the branch starts gathered so far to the loop, in one job. A job
+    /// dropped with a gone queue drops the calls' `finish`: they fail as
+    /// calls to a gone host.
+    fn flush_branch_starts(&self) {
+        let starts = self.branch_starts.with(std::mem::take);
+        if starts.is_empty() {
+            return;
+        }
+        self.on_loop(move |py| {
+            for start in starts {
+                start(py);
+            }
+        });
     }
 
     /// The context of branch `branch`: a copy of the consumer task's context
