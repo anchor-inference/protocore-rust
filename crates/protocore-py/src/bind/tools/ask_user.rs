@@ -7,9 +7,8 @@
 //! The five models are the model base (`frozen_py_model!`) over the crate's
 //! types, their bounds and cross-field rules the crate's check functions; a
 //! field of nested models reads back as instances of the nested class, as
-//! the base reads it. Until the base has non-frozen models, `AskUserAnswer`
-//! and `AskUserOutput` are frozen and hashable here, where the pin's are
-//! mutable and unhashable.
+//! the base reads it. `AskUserAnswer` and `AskUserOutput` are mutable models,
+//! as the pin declares them (no `frozen=True`).
 //!
 //! `AskUserTool` (a `Tool`) is a Python class with native methods
 //! (`native_class.rs`), made on first access to its name; the pause signal
@@ -74,6 +73,7 @@ frozen_py_model!(
     interned = [],
     host = [],
     validate = core::check_answer,
+    mutable = true,
 );
 crate::model_class_meta!(PyAskUserAnswer, "AskUserAnswer");
 
@@ -85,6 +85,7 @@ frozen_py_model!(
     interned = [],
     host = [],
     validate = core::check_output,
+    mutable = true,
 );
 crate::model_class_meta!(PyAskUserOutput, "AskUserOutput");
 

@@ -91,10 +91,11 @@ build 6–16×, a query 1.2–5×.
   yet. `RememberTool`, `RecallTool`, `ForgetTool`, `build_memory_tools`,
   `memory_provenance`, the scope resolution and `ToolSearchTool`: they read a
   `ToolContext` and call `IMemory` / the registry, which are other areas' contracts.
-- Gaps of the model base, kept as they are: `AskUserAnswer` / `AskUserOutput` are
-  frozen and hashable (the pin's are mutable); a Python subclass of `RememberInput`
-  with new fields is refused; `ToolDeferral()` without arguments fails until the
-  dataclass catalog states the `()` / `frozenset()` defaults.
+- Gaps of the model base, kept as they are: a Python subclass of a native model with
+  new fields is refused, so `RememberInput` (which hosts subclass that way) is built
+  but stays a stand-in in the facade until the base takes such subclasses;
+  `ToolDeferral()` without arguments fails until the dataclass catalog states the
+  `()` / `frozenset()` defaults.
 - A tool is filed and sorted under the name it had when registered; the reference
   reads `tool.name` again on every sort.
 - The native classes cannot be patched through the module (the five native

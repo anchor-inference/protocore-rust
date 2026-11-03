@@ -24,6 +24,7 @@ import pytest
 
 from protocore.contracts.tool_roles import ToolRole
 from protocore.contracts.tools import Tool, ToolError
+from protocore import _rs
 from protocore.tools import ask_user, memory, tool_search
 
 CASES: list[tuple[str, dict]] = [
@@ -149,7 +150,7 @@ def pin() -> dict:
 
 
 def test_the_models_accept_and_refuse_what_the_pins_do(pin: dict) -> None:
-    modules = {"memory": memory, "tool_search": tool_search}
+    modules = {"memory": _rs.tools.memory, "tool_search": tool_search}
     for (model, data), expected in zip(CASES, pin["verdicts"], strict=True):
         module, _, name = model.rpartition(".")
         cls = getattr(modules.get(module, ask_user), name)
@@ -232,7 +233,7 @@ def test_a_host_subclass_keeps_the_native_methods() -> None:
 
 def test_the_memory_and_search_schemas_are_the_pins(pin: dict) -> None:
     for name, expected in pin["schemas"].items():
-        cls = getattr(memory, name, None) or getattr(tool_search, name)
+        cls = getattr(_rs.tools.memory, name, None) or getattr(tool_search, name)
         assert cls.model_json_schema() == expected, name
 
 
@@ -252,3 +253,27 @@ def test_the_memory_and_search_helpers() -> None:
     assert tool_search._allowlist([]) is None and tool_search._allowlist(("x",)) == frozenset({"x"})
     assert tool_search._positive(True, 8) == 8 and tool_search._positive(3, 8) == 3
     assert tool_search._non_negative(0, 3) == 0 and tool_search._non_negative(-1, 3) == 3
+
+
+def test_the_answer_models_are_mutable_and_the_panel_is_frozen() -> None:
+    answer = ask_user.AskUserAnswer(question="Q", selected=["A"])
+    answer.custom = "typed"
+    assert answer.custom == "typed"
+    with pytest.raises(TypeError):
+        hash(answer)
+    output = ask_user.AskUserOutput(answers=[answer])
+    output.answers = [ask_user.AskUserAnswer(question="R")]
+    assert output.answers[0].question == "R"
+    option = ask_user.AskUserOption(label="L")
+    with pytest.raises(pydantic.ValidationError):
+        option.label = "M"  # type: ignore[misc]
+    assert hash(option) == hash(ask_user.AskUserOption(label="L"))
+
+
+def test_remember_input_waits_for_python_subclasses() -> None:
+    """The pin's hosts subclass RememberInput with fields of their own, which
+    the model base does not take yet; the facade keeps the stand-in until it
+    does, and the native class is checked here under the extension's name."""
+    assert type(memory.RememberInput).__name__ == "_Unbuilt"
+    built = _rs.tools.memory.RememberInput(text="t", kind="  ")
+    assert built.kind == "fact"

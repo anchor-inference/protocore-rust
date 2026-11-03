@@ -104,7 +104,7 @@ _resolve_scope = _Unbuilt("protocore.tools.memory._resolve_scope")
 from protocore._rs.tools.memory import _EMPTY_ALLOWLIST_FALLBACK as _EMPTY_ALLOWLIST_FALLBACK
 _allowed_scope_values = _Unbuilt("protocore.tools.memory._allowed_scope_values")
 _injected_scope_key = _Unbuilt("protocore.tools.memory._injected_scope_key")
-from protocore._rs.tools.memory import RememberInput as RememberInput
+RememberInput = _Unbuilt("protocore.tools.memory.RememberInput")
 RememberTool = _Unbuilt("protocore.tools.memory.RememberTool")
 from protocore._rs.tools.memory import RecallInput as RecallInput
 RecallTool = _Unbuilt("protocore.tools.memory.RecallTool")
