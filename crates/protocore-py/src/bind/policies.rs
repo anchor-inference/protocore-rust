@@ -3,9 +3,22 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Python names of the turn policies, loop strategies and usage accounting.
+//!
+//! Every decision is the crate's (`protocore::runtime::<module>`); this side
+//! reads the Python objects it is handed and builds the Python objects the
+//! reference returns. The result records that are plain dataclasses
+//! (`LoopGuardHit`, `DeadlineClockRestore`) and the exceptions stay the
+//! facade's classes, copied from the pin and read from the facade module when
+//! a function runs, never while the extension loads.
 
 use pyo3::prelude::*;
 
-pub(crate) fn register(_m: &Bound<'_, PyModule>) -> PyResult<()> {
+mod deadline_clock;
+mod loop_guard;
+mod pyvalue;
+
+pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    deadline_clock::register(m)?;
+    loop_guard::register(m)?;
     Ok(())
 }

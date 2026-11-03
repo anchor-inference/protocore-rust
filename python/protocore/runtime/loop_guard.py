@@ -10,18 +10,28 @@ Pure functions over stream text and tool fingerprints. The query loop
 calls these; when the RC flag is off the helpers are no-ops.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import json
 from dataclasses import dataclass
 from typing import Any, Literal
 from protocore.contracts.runtime_constants import LoopConstants
 GuardKind = Literal["stream_repeat", "identical_tool"]
-LoopGuardHit = _Unbuilt("protocore.runtime.loop_guard.LoopGuardHit")
-_normalize_passage = _Unbuilt("protocore.runtime.loop_guard._normalize_passage")
-repeating_tail_cut = _Unbuilt("protocore.runtime.loop_guard.repeating_tail_cut")
-inspect_stream_repeat = _Unbuilt("protocore.runtime.loop_guard.inspect_stream_repeat")
-canonical_tool_fingerprint = _Unbuilt("protocore.runtime.loop_guard.canonical_tool_fingerprint")
-identical_tool_should_block = _Unbuilt("protocore.runtime.loop_guard.identical_tool_should_block")
+
+
+@dataclass(frozen=True, slots=True)
+class LoopGuardHit:
+    """One firing of the loop guard."""
+
+    kind: GuardKind
+    nudge_index: int
+    stripped_chars: int
+    fingerprint: str
+
+
+from protocore._rs.runtime.loop_guard import _normalize_passage as _normalize_passage
+from protocore._rs.runtime.loop_guard import repeating_tail_cut as repeating_tail_cut
+from protocore._rs.runtime.loop_guard import inspect_stream_repeat as inspect_stream_repeat
+from protocore._rs.runtime.loop_guard import canonical_tool_fingerprint as canonical_tool_fingerprint
+from protocore._rs.runtime.loop_guard import identical_tool_should_block as identical_tool_should_block
 __all__ = [
     "GuardKind",
     "LoopGuardHit",
