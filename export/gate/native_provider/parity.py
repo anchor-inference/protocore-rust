@@ -21,6 +21,12 @@ too, so the list only ever shrinks.
     python3 export/gate/native_provider/parity.py --check    # exit 1 on a failure
     python3 export/gate/native_provider/parity.py --only NAME [--show]
 
+A scenario may carry ``callbacks``: which of ``admission``, ``on_usage``,
+``on_failure`` and ``pricing`` are given, what each does (``ok``, ``raise``,
+``cancel``, ``hang``; a reserve may also be ``none`` or ``refuse``), and
+``cancel_after`` / ``abandon_after_first`` for the cancellation of the call and
+the stream abandoned by its reader. Both sides write down every call their
+callbacks get, in order, and that log is compared like the rest.
 The script re-runs itself in the gate's reference interpreter with the pinned
 checkout on ``sys.path`` and builds the native example first.
 """
@@ -203,7 +209,7 @@ def call_piece(index: int | None, call_id: str | None = None, name: str | None =
 SCENARIOS: list[dict[str, Any]] = []
 
 
-def scenario(name: str, kind: str, server: list[dict[str, Any]], req: dict[str, Any] | None = None, spec: dict[str, Any] | None = None, schema: dict[str, Any] | None = None) -> None:
+def scenario(name: str, kind: str, server: list[dict[str, Any]], req: dict[str, Any] | None = None, spec: dict[str, Any] | None = None, schema: dict[str, Any] | None = None, callbacks: dict[str, Any] | None = None) -> None:
     SCENARIOS.append(
         {
             "name": name,
@@ -212,6 +218,7 @@ def scenario(name: str, kind: str, server: list[dict[str, Any]], req: dict[str, 
             "request": req or request(),
             "spec": {"name": "fake", "api_key": "sk-test", "timeout_seconds": 5.0, "connect_timeout_seconds": 2.0, **(spec or {})},
             "schema": schema or {"type": "object"},
+            "callbacks": callbacks,
         }
     )
 
@@ -442,6 +449,66 @@ scenario("count_llama_cpp_template_missing", "count", [jreply(501, "")], spec={"
 scenario("count_not_configured", "count", [OK_TEXT])
 
 
+# Callbacks ---------------------------------------------------------------------
+LEDGER = {"admission": {}}
+LEDGER_AND_OBSERVERS = {"admission": {}, "on_usage": "ok", "on_failure": "ok"}
+STREAM_ANSWER = [sse(delta("he"), delta("llo"), STOP, usage_event(prompt_tokens=7, completion_tokens=3), DONE)]
+HANG_STREAM = [sse(delta("begin"), end="hang")]
+scenario("callbacks_text_settles", "text", [OK_TEXT], callbacks=LEDGER_AND_OBSERVERS)
+scenario("callbacks_structured_settles", "structured", [jreply(200, {"choices": [{"message": {"content": "{\"a\": 1}"}}], "usage": {"prompt_tokens": 5, "completion_tokens": 2}})], callbacks=LEDGER_AND_OBSERVERS)
+scenario("callbacks_stream_settles_before_finish", "stream", STREAM_ANSWER, callbacks=LEDGER_AND_OBSERVERS)
+scenario("callbacks_text_no_counts_settles_incomplete", "text", [jreply(200, {"choices": [{"message": {"content": "x"}}]})], callbacks=LEDGER_AND_OBSERVERS)
+scenario("callbacks_reserve_none_needs_no_accounting", "text", [OK_TEXT], callbacks={"admission": {"reserve": "none"}, "on_usage": "ok"})
+scenario("callbacks_reserve_refused_text", "text", [OK_TEXT], callbacks={"admission": {"reserve": "refuse"}})
+scenario("callbacks_reserve_refused_stream", "stream", STREAM_ANSWER, callbacks={"admission": {"reserve": "refuse"}})
+scenario("callbacks_reserve_raises", "text", [OK_TEXT], callbacks={"admission": {"reserve": "raise"}})
+scenario("callbacks_reserve_raises_stream", "stream", STREAM_ANSWER, callbacks={"admission": {"reserve": "raise"}})
+scenario("callbacks_reserve_cancelled_in_flight", "text", [OK_TEXT], callbacks={"admission": {"reserve": "hang"}, "cancel_after": 0.2})
+scenario("callbacks_refusal_releases_refused", "text", [jreply(429, {"error": {"message": "slow"}}, **{"Retry-After": "7", "Set-Cookie": "secret"})], callbacks=LEDGER_AND_OBSERVERS)
+scenario("callbacks_refusal_stream_releases_refused", "stream", [jreply(500, "upstream exploded")], callbacks=LEDGER_AND_OBSERVERS)
+scenario("callbacks_refusal_in_200_stream", "stream", [sse({"error": {"message": "slow down", "code": 429}})], callbacks=LEDGER_AND_OBSERVERS)
+scenario("callbacks_refusal_in_200_text", "text", [jreply(200, {"error": {"message": "overloaded", "type": "overloaded_error"}})], callbacks=LEDGER_AND_OBSERVERS)
+scenario("callbacks_stream_cut_mid_body_releases_interrupted", "stream", [sse(delta("half"), end="abort")], callbacks=LEDGER_AND_OBSERVERS)
+scenario("callbacks_stream_no_finish_releases_interrupted", "stream", [sse(delta("half"))], callbacks=LEDGER_AND_OBSERVERS)
+scenario("callbacks_timeout_releases_interrupted", "text", [{"type": "silent"}], spec={"timeout_seconds": 0.3}, callbacks=LEDGER_AND_OBSERVERS)
+scenario("callbacks_connection_reset_releases_interrupted", "text", [{"type": "reset"}], callbacks=LEDGER_AND_OBSERVERS)
+scenario("callbacks_first_byte_exhausted_releases", "stream", [{"type": "silent"}], spec={"first_byte_timeout_seconds": 0.2, "first_byte_retries": 1}, callbacks=LEDGER_AND_OBSERVERS)
+scenario("callbacks_cancel_stream_mid_body", "stream", HANG_STREAM, callbacks={**LEDGER, "cancel_after": 0.3})
+scenario("callbacks_cancel_text_in_flight", "text", [{"type": "silent"}], callbacks={**LEDGER, "cancel_after": 0.3})
+scenario("callbacks_cancel_stream_before_first_byte", "stream", [{"type": "silent"}], spec={"first_byte_timeout_seconds": 5.0}, callbacks={**LEDGER, "cancel_after": 0.3})
+scenario("callbacks_cancel_inside_usage_observer", "text", [OK_TEXT], callbacks={"admission": {}, "on_usage": "hang", "cancel_after": 0.3})
+scenario("callbacks_cancel_inside_failure_observer", "text", [jreply(500, "boom")], callbacks={"admission": {}, "on_failure": "hang", "cancel_after": 0.3})
+scenario("callbacks_cancel_inside_settle", "text", [OK_TEXT], callbacks={"admission": {"settle": "cancel"}})
+scenario("callbacks_cancel_inside_release", "text", [jreply(500, "boom")], callbacks={"admission": {"release": "cancel"}})
+scenario("callbacks_stream_abandoned_then_closed", "stream", HANG_STREAM, callbacks={**LEDGER, "abandon_after_first": True})
+scenario("callbacks_stream_abandoned_after_usage", "stream", STREAM_ANSWER, callbacks={**LEDGER, "abandon_after_first": True})
+scenario("callbacks_settle_raises_answer_stands", "text", [OK_TEXT], callbacks={"admission": {"settle": "raise"}})
+scenario("callbacks_settle_raises_stream_stands", "stream", STREAM_ANSWER, callbacks={"admission": {"settle": "raise"}})
+scenario("callbacks_release_raises_refusal_stands", "text", [jreply(500, "boom")], callbacks={"admission": {"release": "raise"}})
+scenario("callbacks_release_raises_interrupted_stream", "stream", [sse(delta("half"), end="abort")], callbacks={"admission": {"release": "raise"}})
+scenario("callbacks_settle_cancelled", "stream", STREAM_ANSWER, callbacks={"admission": {"settle": "cancel"}})
+scenario("callbacks_usage_observer_raises", "text", [OK_TEXT], callbacks={"on_usage": "raise", "admission": {}})
+scenario("callbacks_usage_observer_raises_stream", "stream", STREAM_ANSWER, callbacks={"on_usage": "raise", "admission": {}})
+scenario("callbacks_usage_observer_cancelled", "text", [OK_TEXT], callbacks={"on_usage": "cancel", "admission": {}})
+scenario("callbacks_usage_observer_cancelled_stream", "stream", STREAM_ANSWER, callbacks={"on_usage": "cancel", "admission": {}})
+scenario("callbacks_usage_observer_alone", "text", [OK_TEXT], callbacks={"on_usage": "ok"})
+scenario("callbacks_usage_observer_no_counts_still_hears", "text", [jreply(200, {"choices": [{"message": {"content": "x"}}]})], callbacks={"on_usage": "ok"})
+scenario("callbacks_failure_observer_raises", "text", [jreply(400, {"error": {"message": "bad"}})], callbacks={"on_failure": "raise", "admission": {}})
+scenario("callbacks_failure_observer_cancelled", "text", [jreply(400, {"error": {"message": "bad"}})], callbacks={"on_failure": "cancel", "admission": {}})
+scenario("callbacks_failure_observer_context_overflow", "text", [jreply(400, {"error": {"message": "This model's maximum context length is 8192 tokens. However, you requested 9000 tokens (7000 in the messages, 2000 in the completion)."}})], callbacks={"on_failure": "ok"})
+scenario("callbacks_failure_observer_not_called_on_success", "text", [OK_TEXT], callbacks={"on_failure": "ok"})
+scenario("callbacks_pricing_prices_estimate_and_usage", "text", [OK_TEXT], callbacks={"admission": {}, "pricing": "price", "on_usage": "ok"})
+scenario("callbacks_pricing_stream", "stream", STREAM_ANSWER, callbacks={"admission": {}, "pricing": "price", "on_usage": "ok"})
+scenario("callbacks_pricing_server_cost_kept", "text", [jreply(200, {"choices": [{"message": {"content": "x"}}], "usage": {"prompt_tokens": 1, "completion_tokens": 1, "cost": 0.5}})], callbacks={"admission": {}, "pricing": "price", "on_usage": "ok"})
+scenario("callbacks_pricing_unknown_model", "text", [OK_TEXT], callbacks={"admission": {}, "pricing": "none"})
+scenario("callbacks_pricing_raises_before_the_request", "text", [OK_TEXT], callbacks={"admission": {}, "pricing": "raise"})
+scenario("callbacks_pricing_alone_prices_usage", "text", [OK_TEXT], callbacks={"pricing": "price"})
+scenario("callbacks_pricing_alone_raises_after_the_request", "text", [OK_TEXT], callbacks={"pricing": "raise"})
+scenario("callbacks_pricing_no_counts_not_asked", "text", [jreply(200, {"choices": [{"message": {"content": "x"}}]})], callbacks={"pricing": "raise"})
+scenario("callbacks_count_asks_nothing", "count", [jreply(200, {"count": 42})], spec={"tokenize": "vllm"}, callbacks=LEDGER_AND_OBSERVERS)
+scenario("callbacks_image_loader_with_admission", "text", [OK_TEXT], req=request([with_images("user", "look", IMG)]), spec={"capabilities": {"images": {}}}, callbacks=LEDGER)
+
+
 # ---------------------------------------------------------------------------
 # The Python side.
 
@@ -476,6 +543,8 @@ def build_python_spec(sc: dict[str, Any], base_url: str) -> Any:
 
 
 def python_error(exc: BaseException) -> dict[str, Any]:
+    if not hasattr(exc, "classified"):
+        return {"class": type(exc).__name__, "message": str(exc), "retryable": None, "classified": None}
     classified = getattr(exc, "classified", None)
     out: dict[str, Any] = {
         "class": type(exc).__name__,
@@ -498,6 +567,80 @@ def python_error(exc: BaseException) -> dict[str, Any]:
     return out
 
 
+class PythonCallbacks:
+    """The scenario's callbacks as the Python adapter is given them."""
+
+    def __init__(self, config: dict[str, Any]) -> None:
+        self.config = config
+        self.log: list[str] = []
+
+    async def behave(self, mode: str) -> None:
+        if mode == "raise":
+            raise RuntimeError("boom")
+        if mode == "cancel":
+            raise asyncio.CancelledError
+        if mode == "hang":
+            await asyncio.sleep(3600)
+
+    def admission(self) -> Any:
+        from protocore.providers.spend import SpendRefused
+
+        outer, cfg = self, self.config["admission"]
+
+        class Admission:
+            async def reserve(self, estimate: Any) -> str | None:
+                outer.log.append(f"reserve {estimate.model} {estimate.purpose} p={estimate.prompt_tokens} m={estimate.max_output_tokens} c={estimate.cost_usd}")
+                mode = cfg.get("reserve", "ok")
+                if mode == "none":
+                    return None
+                if mode == "refuse":
+                    raise SpendRefused("daily cap", retry_after_seconds=30)
+                if mode == "raise":
+                    raise RuntimeError("ledger down")
+                if mode == "hang":
+                    await asyncio.sleep(3600)
+                return "res-1"
+
+            async def settle(self, reservation: str, settlement: Any) -> None:
+                outer.log.append(f"settle {reservation} complete={settlement.complete} cost={settlement.cost_usd} in={settlement.usage.get('input_tokens')} out={settlement.usage.get('output_tokens')}")
+                await outer.behave(cfg.get("settle", "ok"))
+
+            async def release(self, reservation: str, *, outcome: Any, detail: str) -> None:
+                outer.log.append(f"release {reservation} {outcome.value} {detail}")
+                await outer.behave(cfg.get("release", "ok"))
+
+        return Admission()
+
+    def on_usage(self) -> Any:
+        async def on_usage(seen: Any) -> None:
+            self.log.append(f"usage {seen.purpose} in={seen.normalized.get('input_tokens')} out={seen.normalized.get('output_tokens')}")
+            await self.behave(self.config["on_usage"])
+
+        return on_usage
+
+    def on_failure(self) -> Any:
+        async def on_failure(seen: Any) -> None:
+            self.log.append(f"failure {seen.status} {seen.failure.reason.value if seen.failure else None} headers={sorted(seen.headers)}")
+            await self.behave(self.config["on_failure"])
+
+        return on_failure
+
+    def pricing(self) -> Any:
+        from protocore.providers.spend import ModelPricing
+
+        mode = self.config["pricing"]
+
+        def lookup(model: str) -> Any:
+            self.log.append(f"pricing {model}")
+            if mode == "raise":
+                raise KeyError(model)
+            if mode == "none":
+                return None
+            return ModelPricing(input=1_000_000.0, output=2_000_000.0)
+
+        return lookup
+
+
 async def python_loader(blob_ref: str) -> tuple[bytes, str]:
     if "missing" in blob_ref:
         raise KeyError("no such blob")
@@ -509,7 +652,18 @@ async def run_python(sc: dict[str, Any], base_url: str) -> dict[str, Any]:
     from protocore.providers.openai_compat.provider import OpenAICompatibleProvider
 
     spec = build_python_spec(sc, base_url)
-    provider = OpenAICompatibleProvider(spec, image_loader=python_loader)
+    config = sc.get("callbacks") or {}
+    hooks = PythonCallbacks(config)
+    given: dict[str, Any] = {}
+    if "admission" in config:
+        given["admission"] = hooks.admission()
+    if "on_usage" in config:
+        given["on_usage"] = hooks.on_usage()
+    if "on_failure" in config:
+        given["on_failure"] = hooks.on_failure()
+    if "pricing" in config:
+        given["pricing"] = hooks.pricing()
+    provider = OpenAICompatibleProvider(spec, image_loader=python_loader, **given)
     raw_request = json.loads(json.dumps(sc["request"]))
     extra = raw_request.get("extra") or {}
     if "cache_breakpoints" in extra:
@@ -517,16 +671,29 @@ async def run_python(sc: dict[str, Any], base_url: str) -> dict[str, Any]:
     req = LLMRequest.model_validate(raw_request)
     if "cache_breakpoints" in extra:
         req = req.model_copy(update={"extra": {**req.extra, "cache_breakpoints": extra["cache_breakpoints"]}})
-    try:
-        kind = sc["kind"]
+    kind = sc["kind"]
+
+    cancelled = {"class": "CancelledError", "message": "", "retryable": None, "classified": None}
+    deltas: list[Any] = []
+
+    async def call() -> dict[str, Any]:
         if kind == "stream":
-            deltas = []
             error = None
+            stream = provider.stream_with_tools(req)
             try:
-                async for item in provider.stream_with_tools(req):
+                async for item in stream:
                     deltas.append(item.model_dump(mode="json"))
-            except LLMError as exc:
+                    if config.get("abandon_after_first"):
+                        break
+            except asyncio.CancelledError:
+                error = cancelled
+            except Exception as exc:
                 error = python_error(exc)
+            finally:
+                try:
+                    await stream.aclose()
+                except asyncio.CancelledError:
+                    error = error or cancelled
             return {"deltas": deltas, "error": error}
         try:
             if kind == "count":
@@ -535,7 +702,9 @@ async def run_python(sc: dict[str, Any], base_url: str) -> dict[str, Any]:
                 response = await provider.complete_text(req)
             else:
                 response = await provider.complete_structured(req, sc["schema"])
-        except LLMError as exc:
+        except asyncio.CancelledError:
+            return {"response": None, "count": None, "error": cancelled}
+        except Exception as exc:
             return {"response": None, "count": None, "error": python_error(exc)}
         usage = response.usage
         return {
@@ -546,6 +715,16 @@ async def run_python(sc: dict[str, Any], base_url: str) -> dict[str, Any]:
             },
             "error": None,
         }
+
+    try:
+        task = asyncio.ensure_future(call())
+        if config.get("cancel_after") is not None:
+            await asyncio.sleep(config["cancel_after"])
+            task.cancel()
+        out = await task
+        if "admission" in config or "on_usage" in config or "on_failure" in config or "pricing" in config:
+            out["callbacks"] = hooks.log
+        return out
     finally:
         await provider.aclose()
 
@@ -647,7 +826,7 @@ async def run_all(args: argparse.Namespace) -> int:
             py_requests = request_view(server.seen)
             server.arm(sc["server"])
             path = Path(tmp) / f"{sc['name']}.json"
-            path.write_text(json.dumps({"kind": sc["kind"], "spec": sc["spec"], "request": sc["request"], "schema": sc["schema"]}))
+            path.write_text(json.dumps({"kind": sc["kind"], "spec": sc["spec"], "request": sc["request"], "schema": sc["schema"], "callbacks": sc.get("callbacks")}))
             proc = await asyncio.create_subprocess_exec(
                 args.example, "--base-url", server.base_url, str(path), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
             )
@@ -667,6 +846,8 @@ async def run_all(args: argparse.Namespace) -> int:
                 if keys_in_order([r["body"] for r in py_requests]) != keys_in_order([r["body"] for r in rs_requests]):
                     diffs.append("requests.body<key order>")
             results.append({"name": sc["name"], "diffs": diffs, "python": py_view, "native": rs_view})
+            if args.dump:
+                print(json.dumps({"scenario": sc["name"], "python": py_view["outcome"], "native": rs_view["outcome"]}, indent=1)[:3000])
     server.server.close()
     return report(results, exceptions, args)
 
@@ -720,6 +901,7 @@ def main() -> int:
     parser.add_argument("--only")
     parser.add_argument("--show", action="store_true", help="print each difference with both values")
     parser.add_argument("--example", default=str(REPO / "target" / "debug" / "examples" / "parity"))
+    parser.add_argument("--dump", action="store_true", help="print what both sides did, for each selected scenario")
     parser.add_argument("--inner", action="store_true")
     parser.add_argument("--list", action="store_true")
     args = parser.parse_args()

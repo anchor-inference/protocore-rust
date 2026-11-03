@@ -163,46 +163,20 @@ impl SpendAdmission for Admission {
 }
 
 fn native_reserve(verdict: Verdict) -> CallbackFuture<'static, Option<String>, ReserveError> {
-    struct Call {
-        work: Option<
-            std::pin::Pin<
-                Box<dyn std::future::Future<Output = Result<Option<String>, ReserveError>> + Send>,
-            >,
-        >,
-    }
-    impl std::future::Future for Call {
-        type Output = Result<Option<String>, ReserveError>;
-        fn poll(
-            mut self: std::pin::Pin<&mut Self>,
-            cx: &mut std::task::Context<'_>,
-        ) -> std::task::Poll<Self::Output> {
-            match self.work.as_mut() {
-                None => std::task::Poll::Ready(Err(ReserveError::Failed(PortError::cancelled()))),
-                Some(work) => work.as_mut().poll(cx),
+    protocore_openai::host::callback(async move {
+        match verdict {
+            Verdict::Reserve(id) => Ok(Some(id.to_owned())),
+            Verdict::Skip => Ok(None),
+            Verdict::Refuse(message, after) => {
+                Err(ReserveError::Refused(SpendRefused::new(message, after)))
             }
+            Verdict::Raise(message) => Err(ReserveError::Failed(exception(
+                "builtins.RuntimeError",
+                message,
+            ))),
+            Verdict::Cancel => Err(ReserveError::Failed(PortError::cancelled())),
+            Verdict::Hang => std::future::pending().await,
         }
-    }
-    impl protocore::exec::cancel::Interruptible for Call {
-        fn interrupt(mut self: std::pin::Pin<&mut Self>) {
-            self.work = None;
-        }
-    }
-    Box::pin(Call {
-        work: Some(Box::pin(async move {
-            match verdict {
-                Verdict::Reserve(id) => Ok(Some(id.to_owned())),
-                Verdict::Skip => Ok(None),
-                Verdict::Refuse(message, after) => {
-                    Err(ReserveError::Refused(SpendRefused::new(message, after)))
-                }
-                Verdict::Raise(message) => Err(ReserveError::Failed(exception(
-                    "builtins.RuntimeError",
-                    message,
-                ))),
-                Verdict::Cancel => Err(ReserveError::Failed(PortError::cancelled())),
-                Verdict::Hang => std::future::pending().await,
-            }
-        })),
     })
 }
 

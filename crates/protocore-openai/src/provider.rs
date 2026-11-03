@@ -184,6 +184,12 @@ pub enum ReserveError {
     Failed(PortError),
 }
 
+impl From<PortError> for ReserveError {
+    fn from(error: PortError) -> Self {
+        ReserveError::Failed(error)
+    }
+}
+
 impl IsCancelled for ReserveError {
     fn is_cancelled(&self) -> bool {
         matches!(self, ReserveError::Failed(error) if error.is_cancelled())
@@ -267,6 +273,12 @@ impl ProviderError {
     /// Whether the call was cancelled.
     pub fn is_cancelled(&self) -> bool {
         matches!(self, ProviderError::Host(error) if error.is_cancelled())
+    }
+}
+
+impl IsCancelled for ProviderError {
+    fn is_cancelled(&self) -> bool {
+        ProviderError::is_cancelled(self)
     }
 }
 

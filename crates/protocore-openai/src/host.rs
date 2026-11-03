@@ -173,3 +173,35 @@ where
 {
     Box::pin(call(scope, work))
 }
+
+/// A callback written in Rust: `work` run as a call that a cancellation
+/// request ends at once with `CancelledError` (the future is dropped, as a
+/// coroutine that took the cancellation is).
+pub fn callback<'a, T, E, F>(work: F) -> Pin<Box<dyn Interruptible<Output = Result<T, E>> + Send + 'a>>
+where
+    T: 'a,
+    E: IsCancelled + From<PortError> + 'a,
+    F: Future<Output = Result<T, E>> + Send + 'a,
+{
+    struct Callback<'a, T, E> {
+        work: Option<Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>>,
+    }
+    impl<T, E: From<PortError>> Future for Callback<'_, T, E> {
+        type Output = Result<T, E>;
+
+        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+            match self.work.as_mut() {
+                None => Poll::Ready(Err(E::from(PortError::cancelled()))),
+                Some(work) => work.as_mut().poll(cx),
+            }
+        }
+    }
+    impl<T, E: IsCancelled + From<PortError>> Interruptible for Callback<'_, T, E> {
+        fn interrupt(mut self: Pin<&mut Self>) {
+            self.work = None;
+        }
+    }
+    Box::pin(Callback {
+        work: Some(Box::pin(work)),
+    })
+}
