@@ -11,6 +11,8 @@
 
 use pyo3::prelude::*;
 
+mod ask_user;
+mod native_class;
 mod registry;
 mod retrieval;
 mod surface;
@@ -21,5 +23,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     retrieval::register(m)?;
     surface::register(m)?;
     registry::register(m)?;
+    ask_user::register(m)?;
     Ok(())
 }
