@@ -7,7 +7,7 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::de::Error as _;
-use serde::ser::SerializeMap;
+use serde::ser::SerializeStruct;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
@@ -59,11 +59,11 @@ impl TextBlock {
 impl Serialize for TextBlock {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let public = self.visibility == BlockVisibility::Public;
-        let mut map = serializer.serialize_map(Some(if public { 2 } else { 3 }))?;
-        map.serialize_entry("kind", ContentBlockKind::Text.as_str())?;
-        map.serialize_entry("text", &self.text)?;
+        let mut map = serializer.serialize_struct("TextBlock", if public { 2 } else { 3 })?;
+        map.serialize_field("kind", ContentBlockKind::Text.as_str())?;
+        map.serialize_field("text", &self.text)?;
         if !public {
-            map.serialize_entry("visibility", &self.visibility)?;
+            map.serialize_field("visibility", &self.visibility)?;
         }
         map.end()
     }
@@ -103,9 +103,9 @@ pub struct ThinkingBlock {
 
 impl Serialize for ThinkingBlock {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(Some(2))?;
-        map.serialize_entry("kind", ContentBlockKind::Thinking.as_str())?;
-        map.serialize_entry("text", &self.text)?;
+        let mut map = serializer.serialize_struct("ThinkingBlock", 2)?;
+        map.serialize_field("kind", ContentBlockKind::Thinking.as_str())?;
+        map.serialize_field("text", &self.text)?;
         map.end()
     }
 }
@@ -136,10 +136,10 @@ pub struct ImageRefBlock {
 
 impl Serialize for ImageRefBlock {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(Some(3))?;
-        map.serialize_entry("kind", ContentBlockKind::ImageRef.as_str())?;
-        map.serialize_entry("blob_ref", &self.blob_ref)?;
-        map.serialize_entry("mime_type", &self.mime_type)?;
+        let mut map = serializer.serialize_struct("ImageRefBlock", 3)?;
+        map.serialize_field("kind", ContentBlockKind::ImageRef.as_str())?;
+        map.serialize_field("blob_ref", &self.blob_ref)?;
+        map.serialize_field("mime_type", &self.mime_type)?;
         map.end()
     }
 }
@@ -181,22 +181,22 @@ pub struct ToolResultImage {
 impl Serialize for ToolResultImage {
     /// Leaves out what is unset, and writes inline bytes as base64.
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(None)?;
+        let mut map = serializer.serialize_struct("ToolResultImage", 6)?;
         if let Some(blob_ref) = &self.blob_ref {
-            map.serialize_entry("blob_ref", blob_ref)?;
+            map.serialize_field("blob_ref", blob_ref)?;
         }
         if let Some(data) = &self.data {
-            map.serialize_entry("data", &BASE64.encode(data))?;
+            map.serialize_field("data", &BASE64.encode(data))?;
         }
-        map.serialize_entry("mime_type", &self.mime_type)?;
+        map.serialize_field("mime_type", &self.mime_type)?;
         if let Some(width) = self.width {
-            map.serialize_entry("width", &width)?;
+            map.serialize_field("width", &width)?;
         }
         if let Some(height) = self.height {
-            map.serialize_entry("height", &height)?;
+            map.serialize_field("height", &height)?;
         }
         if !self.metadata.is_empty() {
-            map.serialize_entry("metadata", &self.metadata)?;
+            map.serialize_field("metadata", &self.metadata)?;
         }
         map.end()
     }
@@ -349,11 +349,11 @@ pub struct ToolUseBlock {
 
 impl Serialize for ToolUseBlock {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(Some(4))?;
-        map.serialize_entry("kind", ContentBlockKind::ToolUse.as_str())?;
-        map.serialize_entry("tool_call_id", &self.tool_call_id)?;
-        map.serialize_entry("name", &self.name)?;
-        map.serialize_entry("arguments_json", &self.arguments_json)?;
+        let mut map = serializer.serialize_struct("ToolUseBlock", 4)?;
+        map.serialize_field("kind", ContentBlockKind::ToolUse.as_str())?;
+        map.serialize_field("tool_call_id", &self.tool_call_id)?;
+        map.serialize_field("name", &self.name)?;
+        map.serialize_field("arguments_json", &self.arguments_json)?;
         map.end()
     }
 }
@@ -421,17 +421,17 @@ impl ToolResultBlock {
 
 impl Serialize for ToolResultBlock {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(None)?;
-        map.serialize_entry("kind", ContentBlockKind::ToolResult.as_str())?;
-        map.serialize_entry("tool_call_id", &self.tool_call_id)?;
-        map.serialize_entry("content", &self.content)?;
-        map.serialize_entry("is_error", &self.is_error)?;
-        map.serialize_entry("metadata", &self.metadata)?;
-        map.serialize_entry("canonical_ref", &self.canonical_ref)?;
-        map.serialize_entry("canonical_content", &self.canonical_content)?;
-        map.serialize_entry("path", &self.path)?;
+        let mut map = serializer.serialize_struct("ToolResultBlock", 9)?;
+        map.serialize_field("kind", ContentBlockKind::ToolResult.as_str())?;
+        map.serialize_field("tool_call_id", &self.tool_call_id)?;
+        map.serialize_field("content", &self.content)?;
+        map.serialize_field("is_error", &self.is_error)?;
+        map.serialize_field("metadata", &self.metadata)?;
+        map.serialize_field("canonical_ref", &self.canonical_ref)?;
+        map.serialize_field("canonical_content", &self.canonical_content)?;
+        map.serialize_field("path", &self.path)?;
         if !self.images.is_empty() {
-            map.serialize_entry("images", &self.images)?;
+            map.serialize_field("images", &self.images)?;
         }
         map.end()
     }
@@ -678,16 +678,16 @@ impl Message {
 
 impl Serialize for Message {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(None)?;
-        map.serialize_entry("role", &self.role)?;
-        map.serialize_entry("content_blocks", &self.content_blocks)?;
-        map.serialize_entry("reasoning_content", &self.reasoning_content)?;
+        let mut map = serializer.serialize_struct("Message", 7)?;
+        map.serialize_field("role", &self.role)?;
+        map.serialize_field("content_blocks", &self.content_blocks)?;
+        map.serialize_field("reasoning_content", &self.reasoning_content)?;
         if let Some(items) = &self.reasoning_items {
-            map.serialize_entry("reasoning_items", items)?;
+            map.serialize_field("reasoning_items", items)?;
         }
-        map.serialize_entry("created_at", &self.created_at)?;
-        map.serialize_entry("metadata", &self.metadata)?;
-        map.serialize_entry("origin", &self.origin())?;
+        map.serialize_field("created_at", &self.created_at)?;
+        map.serialize_field("metadata", &self.metadata)?;
+        map.serialize_field("origin", &self.origin())?;
         map.end()
     }
 }
