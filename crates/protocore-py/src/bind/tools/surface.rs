@@ -201,7 +201,10 @@ fn tool_surface_class<'py>(py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
     )?;
     let kwargs = PyDict::new(py);
     kwargs.set_item("frozen", true)?;
-    kwargs.set_item("module", MODULE)?;
+    // `make_dataclass` reads string annotations against the module it is
+    // given, which is not imported yet while the extension registers: make
+    // it in `dataclasses` and move it after.
+    kwargs.set_item("module", "dataclasses")?;
     let class = py
         .import("dataclasses")?
         .getattr("make_dataclass")?
@@ -211,6 +214,7 @@ fn tool_surface_class<'py>(py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         "The tool surface of one request, named rather than quoted.",
     )?;
     class.setattr("__qualname__", "ToolSurface")?;
+    class.setattr("__module__", MODULE)?;
     Ok(class)
 }
 
