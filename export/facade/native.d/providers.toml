@@ -5,6 +5,10 @@
 
 area = "providers"
 names = [
+    "protocore.providers.spend.ModelPricing",
+    "protocore.providers.spend._PER_MILLION",
+    "protocore.providers.spend._count",
+    "protocore.providers.spend.budget_error",
     "protocore.providers.text_tool_calls.DEFAULT_HOLD_LIMIT",
     "protocore.providers.text_tool_calls.DSML",
     "protocore.providers.text_tool_calls.DsmlGrammar",
@@ -25,5 +29,7 @@ names = [
     "protocore.tests_support.adapters.InMemoryLLMProvider",
 ]
 dataclass_python = [
+    "protocore.providers.spend.SpendEstimate",
+    "protocore.providers.spend.SpendSettlement",
     "protocore.providers.text_tool_calls.ParsedText",
 ]
