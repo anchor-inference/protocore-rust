@@ -20,7 +20,10 @@ from this tree and nothing else of protocore.
    object the wheel's RECORD names (sha256 compared), no ``_native*.so`` sits
    in the package, ``protocore._native`` is the facade's ``.py``, and every
    facade module imports. The binding's own tests (``crates/protocore-py/tests``)
-   run there too.
+   run there too. That wheel carries the bridge's test aids (feature
+   ``gate``); the wheel a release ships is built too, without any feature,
+   and checked the same way, for the absence of the test aids, with the
+   binding's tests and with the must-run nodes.
 3. **Wheel run.** The same suite, with ``_gate_plugin.py`` recording one
    outcome per node: passed, failed, error, skipped, or ``stub`` when the
    exception's chain holds ``protocore._rs.UnbuiltError`` or when the node
@@ -394,8 +397,9 @@ def _tree_state() -> tuple[str, list[str]]:
     return head.stdout.strip(), [line for line in status.stdout.splitlines() if line.strip()]
 
 
-def _build_wheel(py: Path, env: dict[str, str]) -> Path:
-    out_dir = GATE_DIR / "wheel"
+def _build_wheel(py: Path, env: dict[str, str], features: str | None = GATE_WHEEL_FEATURES,
+                 out_dir: Path | None = None) -> Path:
+    out_dir = out_dir or GATE_DIR / "wheel"
     shutil.rmtree(out_dir, ignore_errors=True)
     maturin = shutil.which("maturin", path=env.get("PATH"))
     if not maturin:
@@ -405,13 +409,75 @@ def _build_wheel(py: Path, env: dict[str, str]) -> Path:
     # The binding's own tests need the bridge's test aids (the scripted turn,
     # the GIL counter, the forced fallback wake-up): feature `gate` of
     # protocore-py. A release wheel is built without them.
-    subprocess.check_call([maturin, "build", "--release", "--features", GATE_WHEEL_FEATURES,
+    subprocess.check_call([maturin, "build", "--release", *(["--features", features] if features else []),
                            "-i", str(py), "-o", str(out_dir)],
                           cwd=REPO_ROOT, env=build_env)
     wheels = sorted(out_dir.glob("*.whl"))
     if len(wheels) != 1:
         raise SystemExit(f"maturin left {len(wheels)} wheels in {out_dir}")
     return wheels[0]
+
+
+#: What only the gate's wheel may carry: the bridge's test aids and the names
+#: of features a release is built without (``rt-testing``,
+#: ``rt-wakeup-fallback``, ``count-gil``).
+RELEASE_ABSENT = (b"_TestTurn", b"_TestState", b"PROTOCORE_RT_WAKEUP", b"py_enter_on_workers")
+#: The counters ``runtime_info()`` of a release wheel has.
+RELEASE_COUNTERS = ["drives_native", "drives_total", "inline_host_calls", "branch_host_tasks", "sync_direct_calls"]
+
+
+def _release_wheel(python: str, root: Path, suffix: str, must_run: list[str]) -> dict:
+    """The wheel a release ships, built without any feature, in a venv of its own.
+
+    The upstream suite and the binding's tests run on the gate's wheel, which
+    carries the bridge's test aids; this is the other one. Checked: every
+    facade module imports from it and its extension is the one it carries
+    (``_check_wheel``), none of the test aids is in its extension, its
+    ``runtime_info()`` has the release counters, the binding's tests pass on
+    it (the bridge's own tests need the test aids and are left out by their
+    conftest), and so do the must-run nodes.
+    """
+    venv = REPO_ROOT / "target" / "gate" / f"venv-release{suffix}"
+    build_py = _make_venv(venv, python, [])
+    wheel_file = _build_wheel(build_py, _clean_env(venv), features=None, out_dir=GATE_DIR / "wheel-release")
+    py = _make_venv(venv, python, [str(wheel_file)])
+    env = _clean_env(venv)
+    site = _site_packages(py, env)
+    facts = _check_wheel(py, env, wheel_file, site)
+    problems = list(facts["problems"])
+    with zipfile.ZipFile(wheel_file) as archive:
+        so = b"".join(archive.read(n) for n in archive.namelist() if n.startswith("protocore/_rs."))
+    problems += [f"the extension carries {symbol.decode()}" for symbol in RELEASE_ABSENT if symbol in so]
+    probe = ("import json, protocore._rs as rs, protocore.native as native\n"
+             "print(json.dumps({'counters': list(rs.runtime_info()),"
+             " 'aids': [n for n in ('_TestTurn', '_TestState') if hasattr(native, n) or hasattr(rs, n)]}))")
+    out = subprocess.run([str(py), "-P", "-c", probe], capture_output=True, text=True, env=env, cwd=str(GATE_DIR))
+    if out.returncode != 0:
+        problems.append(f"runtime_info() / protocore.native: {out.stderr.strip()[-300:]}")
+    else:
+        seen = json.loads(out.stdout.strip().splitlines()[-1])
+        if seen["counters"] != RELEASE_COUNTERS:
+            problems.append(f"runtime_info() has {seen['counters']}, a release has {RELEASE_COUNTERS}")
+        problems += [f"the test aid {name} is importable" for name in seen["aids"]]
+    binding = subprocess.run([str(py), "-P", "-m", "pytest", "-q", "-p", "no:cacheprovider", "--no-cov",
+                              str(BINDING_TESTS)], capture_output=True, text=True,
+                             env={**env, "PROTOCORE_PINNED_TREE": str(root)}, cwd=str(GATE_DIR))
+    binding_line = (binding.stdout.strip().splitlines() or ["(no output)"])[-1]
+    if binding.returncode != 0:
+        problems.append(f"the binding tests fail: {binding_line}")
+    passed = 0
+    if must_run:
+        pointer = _install_child_hook(site, root, venv)
+        try:
+            run = _pytest(py, {**env, "PYTHONSAFEPATH": "1"}, root, "wheel", [MUST_RUN_FILE],
+                          {"site_packages": str(site), "pinned_root": str(root)}, name="release")
+        finally:
+            pointer.unlink(missing_ok=True)
+        passed = sum(1 for n in must_run if run["outcomes"].get(n) == "passed")
+        if passed != len(must_run):
+            problems.append(f"must-run nodes passed {passed}/{len(must_run)}")
+    return {"problems": problems, "binding": binding_line, "must_run_passed": passed, "must_run": len(must_run),
+            "wheel": wheel_file.name}
 
 
 def _counts(outcomes: dict[str, str]) -> Counter:
@@ -843,6 +909,14 @@ def main() -> int:
                              env={**wheel_env, "PROTOCORE_PINNED_TREE": str(root)}, cwd=str(GATE_DIR))
     binding_line = (binding.stdout.strip().splitlines() or ["(no output)"])[-1]
     log(f"binding tests: exit {binding.returncode}: {binding_line}")
+    # The wheel a release ships (no features): the same checks, its own tests.
+    release_must_run = [n for n in reference["collected"] if _file_of(n) == MUST_RUN_FILE
+                        and reference["outcomes"].get(n) == "skipped"]
+    release = _release_wheel(env_spec["python"], root, suffix, release_must_run)
+    for problem in release["problems"]:
+        log(f"release wheel: {problem}")
+    log(f"release wheel: {release['wheel']}: {len(release['problems'])} problems; binding tests: "
+        f"{release['binding']}; must_run {release['must_run_passed']}/{release['must_run']}")
     build_seconds = round(time.monotonic() - t0, 1)
 
     # 3. wheel run -----------------------------------------------------------
@@ -919,6 +993,8 @@ def main() -> int:
         honest_problems.append("the pinned checkout changed during the run")
     if binding.returncode != 0:
         honest_problems.append("the binding tests fail")
+    if release["problems"]:
+        honest_problems.append(f"{len(release['problems'])} checks of the release wheel failed")
     if identity["problems"]:
         honest_problems.append(f"{len(identity['problems'])} problems in the identity rerun")
     for line in identity["problems"]:
@@ -974,6 +1050,8 @@ def main() -> int:
         f"modules imported={len(facts['modules']) - len(facts['failures'])}/{len(facts['modules'])} (pin's 169 and protocore._native) "
         f"checks={'OK' if not facts['problems'] else 'FAIL'} binding_tests={'OK' if binding.returncode == 0 else 'FAIL'} "
         f"({build_seconds} s)")
+    log(f"release     {release['wheel']} (no features) checks={'OK' if not release['problems'] else 'FAIL'} "
+        f"binding_tests: {release['binding']} must_run={release['must_run_passed']}/{release['must_run']}")
     log(f"wheel run   collected={len(wheel['collected'])} collection_errors={len(collection_errors)} "
         f"(UnbuiltError: {len(collection_errors) - len(not_unbuilt)}) "
         + " ".join(f"{k}={counts[k]}" for k in UNIT_OUTCOMES) + f"  ({wheel_seconds} s)")

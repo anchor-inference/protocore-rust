@@ -51,10 +51,21 @@ Do not pipe it into `tail`: read the exit status and the block. Steps (logs in
 |---|---|---|
 | `fmt` | `cargo fmt --all --check` | any difference |
 | `clippy` | `cargo clippy --workspace --all-targets --all-features` (the bridge's test aids are features) | an error, or more warnings than the ceiling of `scripts/gate.sh` (0) |
+| `clippy release` | `cargo clippy --workspace --all-targets`: the build the shipped wheel is, where `cfg(not(feature = ...))` code compiles | the same |
 | `cargo test` | `cargo test --workspace`; the area's own test targets (the `crates/*/tests/<x>.rs` and `<x>/main.rs` its fragment owns, golden tests included) are listed with passed/failed | a failure, or an own target that did not run |
 | `owners` | `check_owners.py --diff $UNIT_GATE_BASE --area <area>` (base `main`) | the branch changed a file of another area |
-| `upstream` | `run_upstream_tests.py --area <area> --reuse-reference`: the reference and the wheel on the files of `export/gate/subsets.d/<area>.toml`, the wheel's checks, the binding's tests (all of them) | see below |
+| `upstream` | `run_upstream_tests.py --area <area> --reuse-reference`: the reference and the wheel on the files of `export/gate/subsets.d/<area>.toml`, the wheel's checks, the binding's tests (all of them); and the release wheel (below) | see below |
 | `tree` | `git status` | anything uncommitted or untracked: the wheel answers for a commit |
+
+The suite and the binding's tests run on a wheel built with feature `gate`
+(the bridge's test aids). The wheel a release ships is built as well, without
+any feature, in `target/gate/venv-release`: every facade module imports from it
+and its extension is the file it carries, none of `_TestTurn`, `_TestState`,
+`PROTOCORE_RT_WAKEUP`, `py_enter_on_workers` is in its extension or importable,
+`runtime_info()` has the five release counters, the binding's tests pass (the
+bridge's own `test_rt_*` need the test aids and are left out), and so do the
+139 must-run nodes. A problem there is a FAIL of the run (`release` line of the
+block).
 
 An area without upstream test files (ports, contracts-core, contracts-stores,
 bridge, facade, compat, native-provider) still builds and checks the wheel and

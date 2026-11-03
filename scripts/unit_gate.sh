@@ -11,7 +11,8 @@
 # target/unit-gate/<area>):
 #   fmt      cargo fmt --all --check
 #   clippy   cargo clippy --workspace --all-targets --all-features, under scripts/gate.sh's
-#            warning ceiling
+#            warning ceiling; clippy_release the same without features (the
+#            shipped build)
 #   test     cargo test --workspace; the area's own test targets (the files
 #            of crates/*/tests/ its fragment of export/owners.d/ owns, golden
 #            tests included) are listed with their result lines
@@ -91,6 +92,23 @@ elif [ "$clippy_warnings" -gt "$CLIPPY_WARNING_CEILING" ]; then
     failed=1
 else
     note "clippy" "PASS (0 errors, $clippy_warnings warnings, ceiling $CLIPPY_WARNING_CEILING)"
+fi
+
+# --- clippy of the release build (no features) ---------------------------
+# The shipped wheel is built without the bridge's test aids; code behind
+# `cfg(not(feature = ...))` compiles only here.
+run clippy_release cargo clippy --workspace --all-targets --message-format=short
+clippy_release_rc=$?
+clippy_release_errors=$(grep -E '^[^ ]+: error' "$LOG_DIR/clippy_release.log" | sort -u | wc -l)
+clippy_release_warnings=$(grep -E '^[^ ]+: warning' "$LOG_DIR/clippy_release.log" | sort -u | wc -l)
+if [ "$clippy_release_rc" -ne 0 ]; then
+    note "clippy release" "FAIL (exit $clippy_release_rc, $clippy_release_errors errors, $clippy_release_warnings warnings)"
+    failed=1
+elif [ "$clippy_release_warnings" -gt "$CLIPPY_WARNING_CEILING" ]; then
+    note "clippy release" "FAIL ($clippy_release_warnings warnings, ceiling $CLIPPY_WARNING_CEILING)"
+    failed=1
+else
+    note "clippy release" "PASS (0 errors, $clippy_release_warnings warnings, ceiling $CLIPPY_WARNING_CEILING)"
 fi
 
 # --- cargo test -----------------------------------------------------------

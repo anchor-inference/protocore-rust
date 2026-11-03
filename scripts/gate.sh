@@ -93,6 +93,23 @@ else
     note "clippy" "PASS (0 errors, $clippy_warnings warnings, ceiling $CLIPPY_WARNING_CEILING)"
 fi
 
+# --- clippy of the release build (no features) ---------------------------
+# The shipped wheel is built without the bridge's test aids; code behind
+# `cfg(not(feature = ...))` compiles only here.
+run clippy_release cargo clippy --workspace --all-targets --message-format=short
+clippy_release_rc=$?
+clippy_release_errors=$(grep -E '^[^ ]+: error' "$LOG_DIR/clippy_release.log" | sort -u | wc -l)
+clippy_release_warnings=$(grep -E '^[^ ]+: warning' "$LOG_DIR/clippy_release.log" | sort -u | wc -l)
+if [ "$clippy_release_rc" -ne 0 ]; then
+    note "clippy release" "FAIL (exit $clippy_release_rc, $clippy_release_errors errors, $clippy_release_warnings warnings)"
+    failed=1
+elif [ "$clippy_release_warnings" -gt "$CLIPPY_WARNING_CEILING" ]; then
+    note "clippy release" "FAIL ($clippy_release_warnings warnings, ceiling $CLIPPY_WARNING_CEILING)"
+    failed=1
+else
+    note "clippy release" "PASS (0 errors, $clippy_release_warnings warnings, ceiling $CLIPPY_WARNING_CEILING)"
+fi
+
 # --- cargo check / test ---------------------------------------------------
 run check cargo check --workspace --all-targets
 check_rc=$?
