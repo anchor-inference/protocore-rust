@@ -21,7 +21,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
 use protocore::contracts::runtime_constants::{
-    DECLARED_EXTRAS, FIELD_NAMES, LoopConstants, long_run_loop_guard,
+    DECLARED_CONSTRAINTS, DECLARED_EXTRAS, FIELD_NAMES, LoopConstants, long_run_loop_guard,
 };
 
 use crate::frozen_py_model;
@@ -70,11 +70,11 @@ crate::model_class_text!(PyLoopConstants, "LoopConstants");
 /// What a caller reflecting the class reads off a field is the reference's
 /// `FieldInfo` surface - its `metadata` (the bound objects), its
 /// `json_schema_extra`, `get_default()`, `is_required()` - so each field is a
-/// real `pydantic.fields.FieldInfo` built from the declaration the model
-/// catalog carries (annotation with its constraints, description), the
-/// default an instance reads back, and what the field states about itself
-/// (`DECLARED_EXTRAS`). They are
-/// built on first use - building one resolves annotations in the modules of
+/// real `pydantic.fields.FieldInfo` built from the annotation and description
+/// the model catalog carries, the default an instance reads back, and the
+/// constraints and extras the field declares (`DECLARED_CONSTRAINTS`,
+/// `DECLARED_EXTRAS`, read off the pin with the rest of the crate's value).
+/// They are built on first use - building one resolves annotations in the modules of
 /// the package, which cannot be imported while the extension itself loads -
 /// and once, so a field read twice is the same object.
 #[pyclass(
@@ -116,11 +116,20 @@ fn build_field_infos(py: Python<'_>) -> PyResult<Py<PyDict>> {
                 .map_err(|error| pyo3::exceptions::PyValueError::new_err(error.to_string()))?;
             kwargs.set_item("json_schema_extra", json_to_py(py, &extra)?)?;
         }
+        for (_, keyword, written) in DECLARED_CONSTRAINTS
+            .iter()
+            .filter(|(field, _, _)| *field == name)
+        {
+            // The value as written: `0.0` stays a float and `0` an int.
+            let value: Value = serde_json::from_str(written)
+                .map_err(|error| pyo3::exceptions::PyValueError::new_err(error.to_string()))?;
+            kwargs.set_item(*keyword, json_to_py(py, &value)?)?;
+        }
         let stated = field.call((), Some(&kwargs))?;
-        let annotated = info.call_method0("rebuild_annotation")?;
+        let annotation = info.getattr("annotation")?;
         out.set_item(
             name,
-            field_info.call_method1("from_annotated_attribute", (annotated, stated))?,
+            field_info.call_method1("from_annotated_attribute", (annotation, stated))?,
         )?;
     }
     Ok(out.unbind())
