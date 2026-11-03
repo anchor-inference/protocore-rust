@@ -195,9 +195,12 @@ no-op), a 1 ms ticker's lag during the 3k turn, the first and a repeated
 `snapshot()` at 3k and its JSON size, RSS after the 3k history and after
 20 runs (`rearm()` between them) in a fresh interpreter. A scenario that
 reaches a stand-in prints `unavailable` with the name. The last block lists
-K1-K8 with what was measured beside the design's targets, which the owner has
+eight criteria (`history_growth`, `faster_than_reference`, `loop_lag`,
+`delta_throughput`, `parallel_tools`, `python_tool_cost`, `repeated_snapshot`,
+`memory`) with what was measured beside a proposed target, which the owner has
 not approved: the script measures, it does not judge. Not in it yet: `drive()`
-and the native provider (K4), native and CPU tools (K5), the compat lane's
+and the native provider (`delta_throughput`), native and CPU tools
+(`parallel_tools`), the compat lane's
 own adapters (C runs the Python ones), the Rust host (X,
 `crates/protocore/benches/`, needs `criterion` in the workspace manifest).
 

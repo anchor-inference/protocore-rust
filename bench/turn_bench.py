@@ -37,8 +37,8 @@ Pin the run to fixed cores (``taskset -c 2-5 …``) and use the
 ``performance`` governor where there is one; the configuration block prints
 the affinity and the governor it ran with.
 
-The block at the end lists K1-K8 with what was measured and the target of the
-design, marked as not approved: this script measures, the owner judges.
+The block at the end lists eight criteria with what was measured beside a
+proposed target, marked as not approved: this script measures, the owner judges.
 ``--json`` writes everything measured to a file.
 """
 from __future__ import annotations
@@ -67,16 +67,16 @@ MEMORY_TURNS = 20
 # A window large enough that no history of these sizes compacts: the turn,
 # not compaction, is what is measured.
 CONTEXT_WINDOW = 4_000_000
-# The design's targets (not approved by the owner; printed beside the numbers).
+# Proposed targets (not approved by the owner; printed beside the numbers).
 TARGETS = {
-    "K1": "t(3k) - t(0) <= 2 ms for the text turn (N), <= 1 ms (X)",
-    "K2": "N faster than R at every history size; >= 5x at 3k",
-    "K3": "ticker lag <= 2 ms max on N at 3k; R and C printed",
-    "K4": "drive() + native provider >= 100 000 deltas/s; Python async for on N >= R; C >= 0.5 x R",
-    "K5": "8 x native sleep 50 ms <= 70 ms; 8 x Python async sleep 50 ms <= 70 ms; 8 x native CPU 20 ms on 4 workers <= 60 ms",
-    "K6": "no-op Python tool on C <= 100 us p50 per call",
-    "K7": "repeated snapshot at 3k <= 2 ms",
-    "K8": "RSS N <= RSS R at 3k",
+    "history_growth": "t(3k) - t(0) <= 2 ms for the text turn (N), <= 1 ms (X)",
+    "faster_than_reference": "N faster than R at every history size; >= 5x at 3k",
+    "loop_lag": "ticker lag <= 2 ms max on N at 3k; R and C printed",
+    "delta_throughput": "drive() + native provider >= 100 000 deltas/s; Python async for on N >= R; C >= 0.5 x R",
+    "parallel_tools": "8 x native sleep 50 ms <= 70 ms; 8 x Python async sleep 50 ms <= 70 ms; 8 x native CPU 20 ms on 4 workers <= 60 ms",
+    "python_tool_cost": "no-op Python tool on C <= 100 us p50 per call",
+    "repeated_snapshot": "repeated snapshot at 3k <= 2 ms",
+    "memory": "RSS N <= RSS R at 3k",
 }
 
 
@@ -435,18 +435,18 @@ def main() -> int:
     growth = (f"{t3.median() - t0.median():.3f} ms" if t0 and t3 and t0.median() is not None
               and t3.median() is not None else "unavailable")
     measured = {
-        "K1": f"t(3k) - t(0) = {growth}",
-        "K2": "turn text " + ", ".join(f"h={s}: {m(f'turn text h={s}')}" for s in HISTORY_SIZES),
-        "K3": f"lag max {m('ticker lag max h=3000')}, p99 {m('ticker lag p99 h=3000')}",
-        "K4": f"async for {m(f'async for {STREAM_DELTAS} deltas')}; drive()/native provider: not in this lane yet",
-        "K5": f"8 x python async sleep: {m('8 x python async sleep 50 ms')}; native tools: not in this lane yet",
-        "K6": f"no-op python tool {m('8 x no-op python tool')}",
-        "K7": f"repeated snapshot {m('snapshot repeated h=3000')} (first {m('snapshot first h=3000')})",
-        "K8": f"rss {m('rss after history h=3000')} after history, {m(f'rss after {MEMORY_TURNS} turns h=3000')} after turns",
+        "history_growth": f"t(3k) - t(0) = {growth}",
+        "faster_than_reference": "turn text " + ", ".join(f"h={s}: {m(f'turn text h={s}')}" for s in HISTORY_SIZES),
+        "loop_lag": f"lag max {m('ticker lag max h=3000')}, p99 {m('ticker lag p99 h=3000')}",
+        "delta_throughput": f"async for {m(f'async for {STREAM_DELTAS} deltas')}; drive()/native provider: not in this lane yet",
+        "parallel_tools": f"8 x python async sleep: {m('8 x python async sleep 50 ms')}; native tools: not in this lane yet",
+        "python_tool_cost": f"no-op python tool {m('8 x no-op python tool')}",
+        "repeated_snapshot": f"repeated snapshot {m('snapshot repeated h=3000')} (first {m('snapshot first h=3000')})",
+        "memory": f"rss {m('rss after history h=3000')} after history, {m(f'rss after {MEMORY_TURNS} turns h=3000')} after turns",
     }
-    print(f"\n== criteria {label} (measured; targets are the design's, not approved by the owner) ==")
+    print(f"\n== criteria {label} (measured; the targets are proposals, not approved by the owner) ==")
     for key in TARGETS:
-        print(f"  {key}  {measured[key]}\n      target: {TARGETS[key]}")
+        print(f"  {key:<22} {measured[key]}\n  {'':<22} target: {TARGETS[key]}")
     if args.json:
         with open(args.json, "w", encoding="utf-8") as f:
             json.dump({"label": label, "config": config,
