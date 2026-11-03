@@ -246,6 +246,7 @@ impl crate::types::model::ModelHooks<PyLoopConstants> for LoopConstantsHooks {
             host: crate::types::model::HostFields::default(),
             pristine: false,
             assigned: Default::default(),
+            private: Default::default(),
         }))
     }
 
@@ -276,6 +277,7 @@ impl crate::types::model::ModelHooks<PyLoopConstants> for LoopConstantsHooks {
             host: this.host.clone(),
             pristine: false,
             assigned: Default::default(),
+            private: Default::default(),
         }))
     }
 
@@ -605,6 +607,7 @@ fn from_values<'py>(
         host: crate::types::model::HostFields::default().with(py, diverged),
         pristine: false,
         assigned: Default::default(),
+        private: Default::default(),
     };
     PREPARED.with(|slot| *slot.borrow_mut() = Some(value));
     let made = py

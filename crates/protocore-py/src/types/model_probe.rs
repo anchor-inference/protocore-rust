@@ -50,6 +50,37 @@ frozen_py_model!(
 
 crate::model_class_meta!(PyModelProbe, "ToolCallRecord");
 
+fn zero(py: Python<'_>) -> PyResult<Py<PyAny>> {
+    Ok(0_i64.into_pyobject(py)?.into_any().unbind())
+}
+
+// The same record with two private attributes, frozen and mutable: a
+// `PrivateAttr(default_factory=dict)` and one with a plain default.
+frozen_py_model!(
+    PyPrivateProbe,
+    "ToolCallRecord",
+    "protocore._rs",
+    ToolCallRecord,
+    interned = [],
+    host = [],
+    private = [("_log", crate::types::model::empty_dict), ("_count", zero)],
+);
+
+crate::model_class_meta!(PyPrivateProbe, "ToolCallRecord");
+
+frozen_py_model!(
+    PyPrivateMutableProbe,
+    "ToolCallRecord",
+    "protocore._rs",
+    ToolCallRecord,
+    interned = [],
+    host = [],
+    mutable = true,
+    private = [("_log", crate::types::model::empty_dict), ("_count", zero)],
+);
+
+crate::model_class_meta!(PyPrivateMutableProbe, "ToolCallRecord");
+
 /// `LoopConstants` held as its document, for timing the model base on a
 /// model of 262 fields: every field is read off the document the
 /// constructor validated, so the probe measures the base, not a port of the
@@ -150,6 +181,11 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add(
         "_LoopConstantsProbe",
         m.py().get_type::<PyLoopConstantsProbe>(),
+    )?;
+    m.add("_PrivateProbe", m.py().get_type::<PyPrivateProbe>())?;
+    m.add(
+        "_PrivateMutableProbe",
+        m.py().get_type::<PyPrivateMutableProbe>(),
     )?;
     m.add("_InvariantProbe", m.py().get_type::<PyInvariantProbe>())?;
     m.add(
