@@ -16,7 +16,6 @@ them to implementations and budgeting them is a decision above the loop,
 and those contracts live with whoever makes it.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import hashlib
 import json
 from collections.abc import Iterable, Mapping
@@ -36,12 +35,12 @@ from pydantic import (
 )
 from protocore.contracts.types import BlockVisibility, ImageRefBlock, TextBlock
 from protocore._rs.contracts.evidence import _utcnow as _utcnow
-freeze_json = _Unbuilt("protocore.contracts.evidence.freeze_json")
-thaw_json = _Unbuilt("protocore.contracts.evidence.thaw_json")
-freeze_json_object = _Unbuilt("protocore.contracts.evidence.freeze_json_object")
-thaw_json_object = _Unbuilt("protocore.contracts.evidence.thaw_json_object")
-canonical_frozen_object = _Unbuilt("protocore.contracts.evidence.canonical_frozen_object")
-require_nonempty_identifier = _Unbuilt("protocore.contracts.evidence.require_nonempty_identifier")
+from protocore._rs.contracts.evidence import freeze_json as freeze_json
+from protocore._rs.contracts.evidence import thaw_json as thaw_json
+from protocore._rs.contracts.evidence import freeze_json_object as freeze_json_object
+from protocore._rs.contracts.evidence import thaw_json_object as thaw_json_object
+from protocore._rs.contracts.evidence import canonical_frozen_object as canonical_frozen_object
+from protocore._rs.contracts.evidence import require_nonempty_identifier as require_nonempty_identifier
 
 
 class DeliveryMode(StrEnum):
@@ -103,7 +102,7 @@ class VerificationState(StrEnum):
     budget_exhausted = "budget_exhausted"
 
 
-_VERIFICATION_TRANSITIONS = _Unbuilt("protocore.contracts.evidence._VERIFICATION_TRANSITIONS")
+from protocore._rs.contracts.evidence import _VERIFICATION_TRANSITIONS as _VERIFICATION_TRANSITIONS
 
 
 class InvalidVerificationTransitionError(ValueError):
@@ -115,7 +114,7 @@ class InvalidVerificationTransitionError(ValueError):
         self.to_state = to_state
 
 
-assert_verification_transition = _Unbuilt("protocore.contracts.evidence.assert_verification_transition")
+from protocore._rs.contracts.evidence import assert_verification_transition as assert_verification_transition
 from protocore._rs.contracts.evidence import RequirementsManifest as RequirementsManifest
 from protocore._rs.contracts.evidence import ArtifactDeclaration as ArtifactDeclaration
 from protocore._rs.contracts.evidence import CitationSpan as CitationSpan
@@ -133,7 +132,7 @@ from protocore._rs.contracts.evidence import VerificationCheckResult as Verifica
 from protocore._rs.contracts.evidence import VerificationReport as VerificationReport
 from protocore._rs.contracts.evidence import CandidateReleasedProjection as CandidateReleasedProjection
 from protocore._rs.contracts.evidence import VerificationLifecycle as VerificationLifecycle
-_require_known_evidence_record_ids = _Unbuilt("protocore.contracts.evidence._require_known_evidence_record_ids")
+from protocore._rs.contracts.evidence import _require_known_evidence_record_ids as _require_known_evidence_record_ids
 __all__ = [
     "ArtifactDeclaration",
     "CandidateBundle",

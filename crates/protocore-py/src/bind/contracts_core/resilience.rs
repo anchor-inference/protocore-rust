@@ -54,10 +54,34 @@ frozen_py_model!(
 crate::model_class_meta!(PyTransportCallSpec, "TransportCallSpec");
 crate::model_pydantic_schema!(PyTransportCallSpec);
 
+fn classes(py: Python<'_>, listed: &[&str]) -> PyResult<Py<PyAny>> {
+    let class = crate::bind::leaves::facade_attr(py, MODULE, "ResilienceErrorClass")?;
+    let members = listed
+        .iter()
+        .map(|name| class.getattr(*name))
+        .collect::<PyResult<Vec<_>>>()?;
+    Ok(pyo3::types::PyFrozenSet::new(py, &members)?.into_any().unbind())
+}
+
+fn lazy(py: Python<'_>, name: &str) -> PyResult<Option<Py<PyAny>>> {
+    Ok(match name {
+        "RETRYABLE_ERROR_CLASSES" => Some(classes(
+            py,
+            &["transient_retryable", "rate_limited", "timeout_rebuild", "unknown"],
+        )?),
+        "TRANSPORT_DOWN_ERROR_CLASSES" => Some(classes(
+            py,
+            &["transient_retryable", "rate_limited", "timeout_rebuild"],
+        )?),
+        _ => None,
+    })
+}
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let ns = crate::surface::namespace::module(m, MODULE)?;
     ns.add_class::<PyResilienceDecision>()?;
     ns.add_class::<PyRetryBudgetState>()?;
     ns.add_class::<PyTransportCallSpec>()?;
+    crate::bind::contracts_core::support::chain_lazy(m, MODULE, lazy)?;
     Ok(())
 }

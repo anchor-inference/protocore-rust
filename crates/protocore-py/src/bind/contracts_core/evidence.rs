@@ -14,6 +14,7 @@ use protocore::contracts::evidence::{
 };
 use protocore::contracts::types::ContractModel;
 use pyo3::prelude::*;
+use pyo3::wrap_pyfunction;
 
 use crate::frozen_py_model;
 
@@ -236,6 +237,262 @@ fn _utcnow(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
         .call_method1("now", (datetime.getattr("UTC")?,))
 }
 
+const RECURSION_BUDGET: i64 = 900;
+
+fn too_deep() -> PyErr {
+    pyo3::exceptions::PyRecursionError::new_err("maximum recursion depth exceeded")
+}
+
+fn freeze<'py>(value: &Bound<'py, PyAny>, budget: i64) -> PyResult<Bound<'py, PyAny>> {
+    use pyo3::types::{PyDict, PyList, PyTuple};
+    let py = value.py();
+    if value.is_instance_of::<PyDict>() {
+        if budget < 1 {
+            return Err(too_deep());
+        }
+        let frozen = PyDict::new(py);
+        for (key, item) in value.cast::<PyDict>()?.iter() {
+            frozen.set_item(key, freeze(&item, budget - 1)?)?;
+        }
+        return py.import("types")?.getattr("MappingProxyType")?.call1((frozen,));
+    }
+    if value.is_instance_of::<PyList>() {
+        if budget < 2 {
+            return Err(too_deep());
+        }
+        let mut items = Vec::new();
+        for item in value.try_iter()? {
+            items.push(freeze(&item?, budget - 2)?);
+        }
+        return Ok(PyTuple::new(py, items)?.into_any());
+    }
+    Ok(value.clone())
+}
+
+fn thaw<'py>(value: &Bound<'py, PyAny>, budget: i64) -> PyResult<Bound<'py, PyAny>> {
+    use pyo3::types::{PyDict, PyList, PyTuple};
+    let py = value.py();
+    let mapping = py.import("collections.abc")?.getattr("Mapping")?;
+    if value.is_instance(&mapping)? {
+        if budget < 1 {
+            return Err(too_deep());
+        }
+        let thawed = PyDict::new(py);
+        for pair in value.call_method0("items")?.try_iter()? {
+            let (key, item): (Bound<'py, PyAny>, Bound<'py, PyAny>) = pair?.extract()?;
+            thawed.set_item(key, thaw(&item, budget - 1)?)?;
+        }
+        return Ok(thawed.into_any());
+    }
+    if value.is_instance_of::<PyTuple>() {
+        if budget < 1 {
+            return Err(too_deep());
+        }
+        let items = PyList::empty(py);
+        for item in value.try_iter()? {
+            items.append(thaw(&item?, budget - 1)?)?;
+        }
+        return Ok(items.into_any());
+    }
+    Ok(value.clone())
+}
+
+/// A recursively immutable representation of JSON-compatible data.
+#[pyfunction]
+fn freeze_json<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    freeze(value, RECURSION_BUDGET)
+}
+
+/// Ordinary JSON-compatible containers from frozen metadata.
+#[pyfunction]
+fn thaw_json<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    thaw(value, RECURSION_BUDGET)
+}
+
+/// Freeze a JSON *object*, leaving its element types polymorphic.
+#[pyfunction]
+fn freeze_json_object<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    use pyo3::types::PyDict;
+    let py = value.py();
+    let frozen = PyDict::new(py);
+    for pair in value.call_method0("items")?.try_iter()? {
+        let (key, item): (Bound<'py, PyAny>, Bound<'py, PyAny>) = pair?.extract()?;
+        frozen.set_item(key, freeze(&item, RECURSION_BUDGET - 1)?)?;
+    }
+    py.import("types")?.getattr("MappingProxyType")?.call1((frozen,))
+}
+
+/// Thaw a JSON *object*, leaving its element types polymorphic.
+#[pyfunction]
+fn thaw_json_object<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    use pyo3::types::PyDict;
+    let py = value.py();
+    let thawed = PyDict::new(py);
+    for pair in value.call_method0("items")?.try_iter()? {
+        let (key, item): (Bound<'py, PyAny>, Bound<'py, PyAny>) = pair?.extract()?;
+        thawed.set_item(key, thaw(&item, RECURSION_BUDGET - 1)?)?;
+    }
+    Ok(thawed.into_any())
+}
+
+/// Validate, canonicalise, and deep-freeze a trusted JSON object.
+#[pyfunction]
+#[pyo3(signature = (value, *, field_name))]
+fn canonical_frozen_object<'py>(
+    value: &Bound<'py, PyAny>,
+    field_name: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    use pyo3::exceptions::{PyTypeError, PyValueError};
+    use pyo3::types::PyDict;
+    let py = value.py();
+    let json = py.import("json")?;
+    let attempt = || -> PyResult<Bound<'py, PyAny>> {
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("ensure_ascii", false)?;
+        kwargs.set_item("separators", (",", ":"))?;
+        kwargs.set_item("sort_keys", true)?;
+        kwargs.set_item("allow_nan", false)?;
+        json.call_method("dumps", (thaw_json(value)?,), Some(&kwargs))
+    };
+    let canonical = match attempt() {
+        Ok(text) => text,
+        Err(error) if error.is_instance_of::<PyTypeError>(py) || error.is_instance_of::<PyValueError>(py) => {
+            let raised = PyValueError::new_err(format!("{} must be JSON-compatible", field_name.str()?));
+            raised.set_cause(py, Some(error));
+            return Err(raised);
+        }
+        Err(error) => return Err(error),
+    };
+    let restored = json.call_method1("loads", (canonical,))?;
+    if !restored.is_instance_of::<PyDict>() {
+        return Err(PyValueError::new_err(format!(
+            "{} must be a JSON object",
+            field_name.str()?
+        )));
+    }
+    freeze_json_object(&restored)
+}
+
+/// Reject blank opaque identifiers without assigning them domain meaning.
+#[pyfunction]
+#[pyo3(signature = (value, *, field_name))]
+fn require_nonempty_identifier<'py>(
+    value: &Bound<'py, PyAny>,
+    field_name: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    if !value.is_truthy()? || value.call_method0("strip")?.ne(value)? {
+        return Err(pyo3::exceptions::PyValueError::new_err(format!(
+            "{} must not be empty or padded",
+            field_name.str()?
+        )));
+    }
+    Ok(value.clone())
+}
+
+const TRANSITIONS: [(&str, &[&str]); 12] = [
+    ("not_requested", &["executing", "cancelled"]),
+    (
+        "executing",
+        &["candidate_ready", "pickup", "failed", "cancelled", "budget_exhausted"],
+    ),
+    (
+        "candidate_ready",
+        &["verifying", "released", "warned", "blocked", "pickup", "failed", "cancelled"],
+    ),
+    (
+        "verifying",
+        &[
+            "repair_requested",
+            "released",
+            "warned",
+            "blocked",
+            "pickup",
+            "failed",
+            "cancelled",
+            "budget_exhausted",
+        ],
+    ),
+    (
+        "repair_requested",
+        &["executing", "pickup", "failed", "cancelled", "budget_exhausted"],
+    ),
+    (
+        "pickup",
+        &[
+            "executing",
+            "candidate_ready",
+            "verifying",
+            "repair_requested",
+            "failed",
+            "cancelled",
+            "budget_exhausted",
+        ],
+    ),
+    ("released", &[]),
+    ("warned", &[]),
+    ("blocked", &[]),
+    ("failed", &[]),
+    ("cancelled", &[]),
+    ("budget_exhausted", &[]),
+];
+
+fn lazy(py: Python<'_>, name: &str) -> PyResult<Option<Py<PyAny>>> {
+    Ok(match name {
+        "_VERIFICATION_TRANSITIONS" => {
+            let state = crate::bind::leaves::facade_attr(py, MODULE, "VerificationState")?;
+            let table = pyo3::types::PyDict::new(py);
+            for (from, to) in TRANSITIONS {
+                let members = to
+                    .iter()
+                    .map(|name| state.getattr(*name))
+                    .collect::<PyResult<Vec<_>>>()?;
+                table.set_item(state.getattr(from)?, pyo3::types::PyFrozenSet::new(py, &members)?)?;
+            }
+            Some(table.into_any().unbind())
+        }
+        _ => None,
+    })
+}
+
+/// Raise if a durable verification phase change is not legal.
+#[pyfunction]
+fn assert_verification_transition(
+    from_state: &Bound<'_, PyAny>,
+    to_state: &Bound<'_, PyAny>,
+) -> PyResult<()> {
+    let py = from_state.py();
+    if to_state.is(from_state) {
+        return Ok(());
+    }
+    let table = crate::bind::leaves::facade_attr(py, MODULE, "_VERIFICATION_TRANSITIONS")?;
+    if !table.get_item(from_state)?.contains(to_state)? {
+        let raised = crate::bind::leaves::facade_attr(py, MODULE, "InvalidVerificationTransitionError")?
+            .call1((from_state, to_state))?;
+        return Err(PyErr::from_value(raised));
+    }
+    Ok(())
+}
+
+/// Reject references that do not belong to the attached immutable ledger.
+#[pyfunction]
+#[pyo3(signature = (referenced_ids, record_ids, *, context))]
+fn _require_known_evidence_record_ids(
+    referenced_ids: &Bound<'_, PyAny>,
+    record_ids: &Bound<'_, PyAny>,
+    context: &Bound<'_, PyAny>,
+) -> PyResult<()> {
+    let py = referenced_ids.py();
+    let referenced = py.get_type::<pyo3::types::PySet>().call1((referenced_ids,))?;
+    let unknown = referenced.sub(record_ids)?;
+    if unknown.is_truthy()? {
+        return Err(pyo3::exceptions::PyValueError::new_err(format!(
+            "{} references unknown evidence record ids",
+            context.str()?
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let ns = crate::surface::namespace::module(m, MODULE)?;
     crate::bind::leaves::add_function(&ns, MODULE, pyo3::wrap_pyfunction!(_utcnow, &ns)?)?;
@@ -256,5 +513,18 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ns.add_class::<PyVerificationReport>()?;
     ns.add_class::<PyCandidateReleasedProjection>()?;
     ns.add_class::<PyVerificationLifecycle>()?;
+    for function in [
+        wrap_pyfunction!(freeze_json, &ns)?,
+        wrap_pyfunction!(thaw_json, &ns)?,
+        wrap_pyfunction!(freeze_json_object, &ns)?,
+        wrap_pyfunction!(thaw_json_object, &ns)?,
+        wrap_pyfunction!(canonical_frozen_object, &ns)?,
+        wrap_pyfunction!(require_nonempty_identifier, &ns)?,
+        wrap_pyfunction!(assert_verification_transition, &ns)?,
+        wrap_pyfunction!(_require_known_evidence_record_ids, &ns)?,
+    ] {
+        crate::bind::leaves::add_function(&ns, MODULE, function)?;
+    }
+    crate::bind::contracts_core::support::chain_lazy(m, MODULE, lazy)?;
     Ok(())
 }

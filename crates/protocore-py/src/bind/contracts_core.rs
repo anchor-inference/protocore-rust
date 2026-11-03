@@ -11,6 +11,12 @@ pub(crate) mod dataclass;
 mod evidence;
 mod hooks;
 mod llm;
+mod events;
+mod tool_chunking;
+mod reasoning_effort;
+mod turn_context;
+mod tool_retrieval;
+mod turn_policy;
 mod middleware;
 mod observability;
 mod outcome;
@@ -24,6 +30,12 @@ mod tool_registry;
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     llm::register(m)?;
+    events::register(m)?;
+    tool_chunking::register(m)?;
+    reasoning_effort::register(m)?;
+    turn_context::register(m)?;
+    tool_retrieval::register(m)?;
+    turn_policy::register(m)?;
     attempt_ledger::register(m)?;
     evidence::register(m)?;
     hooks::register(m)?;
