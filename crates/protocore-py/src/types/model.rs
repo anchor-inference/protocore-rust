@@ -210,6 +210,25 @@ impl HostFields {
             .collect()
     }
 
+    /// The same set without the fields `names`.
+    pub fn without(&self, py: Python<'_>, names: &[&str]) -> Self {
+        if names.is_empty() {
+            return self.clone();
+        }
+        let pairs: Vec<(String, Bound<'_, PyAny>)> = self
+            .0
+            .load()
+            .as_deref()
+            .map(|all| {
+                all.iter()
+                    .filter(|(k, _)| !names.contains(&k.as_str()))
+                    .map(|(k, v)| (k.clone(), v.bind(py).clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self::of(py, pairs)
+    }
+
     fn of(py: Python<'_>, pairs: Vec<(String, Bound<'_, PyAny>)>) -> Self {
         if pairs.is_empty() {
             return Self::default();
@@ -257,6 +276,33 @@ const FINITE_ONLY: &[(&str, &str)] = &[
     ("ToolResult", "ui_payload"),
     ("Event", "payload"),
 ];
+
+/// [`split_host`], with the `mirror` fields kept in both: the document holds
+/// them for the Rust value, and the Python objects given for them are held
+/// as they were given, so a read hands back the caller's own objects (a
+/// list of the caller's messages) while a dump writes the Rust value's.
+pub fn split_host_mirrored<'py>(
+    py: Python<'py>,
+    model: &str,
+    host: &[&str],
+    mirror: &[&str],
+    input: Option<&Bound<'py, PyAny>>,
+) -> PyResult<(Value, HostFields)> {
+    let (document, held) = split_host(py, model, host, input)?;
+    if mirror.is_empty() {
+        return Ok((document, held));
+    }
+    let Some(mapping) = input.and_then(|i| i.cast::<PyDict>().ok()) else {
+        return Ok((document, held));
+    };
+    let mut kept = Vec::new();
+    for name in mirror {
+        if let Some(value) = mapping.get_item(name)? {
+            kept.push((name.to_string(), value));
+        }
+    }
+    Ok((document, held.with(py, kept)))
+}
 
 pub fn split_host<'py>(
     py: Python<'py>,
@@ -800,7 +846,7 @@ macro_rules! frozen_py_model {
         interned = [$(($field:literal, $enum_module:literal, $enum_class:literal)),* $(,)?] $(,)?
     ) => {
         $crate::frozen_py_model!(@model $pystruct, $pyname, $module, $ty,
-            [$(($field, $enum_module, $enum_class)),*], [], (), [], {}, {}, root);
+            [$(($field, $enum_module, $enum_class)),*], [], (), [], {}, {}, [], root);
     };
     (
         $pystruct:ident, $pyname:literal, $module:literal, $ty:ty,
@@ -810,11 +856,12 @@ macro_rules! frozen_py_model {
         $(, hooks = $hooks:ty)?
         $(, load = $load:path)?
         $(, mutable = $mutable:literal)?
+        $(, mirror = [$($mirror:literal),* $(,)?])?
         $(, extends = $parent:ident)? $(,)?
     ) => {
         $crate::frozen_py_model!(@model $pystruct, $pyname, $module, $ty,
             [$(($field, $enum_module, $enum_class)),*], [$($host),*], ($($validate)?),
-            [$($hooks)?], {$($load)?}, {$($mutable)?}, $(extends $parent)? root);
+            [$($hooks)?], {$($load)?}, {$($mutable)?}, [$($($mirror),*)?], $(extends $parent)? root);
     };
 
     // ---- the struct: a root class, or a subclass of another model ----------
@@ -878,7 +925,7 @@ macro_rules! frozen_py_model {
     (
         @model $pystruct:ident, $pyname:literal, $module:literal, $ty:ty,
         [$(($field:literal, $enum_module:literal, $enum_class:literal)),*],
-        [$($host:literal),*], $checks:tt, [$($hooks:ty)?], $load:tt, $mutable:tt, $($base:tt)+
+        [$($host:literal),*], $checks:tt, [$($hooks:ty)?], $load:tt, $mutable:tt, [$($mirror:literal),*], $($base:tt)+
     ) => {
         $crate::frozen_py_model!(@struct $pystruct, $pyname, $module, $ty, $($base)+);
 
@@ -889,6 +936,9 @@ macro_rules! frozen_py_model {
             /// Fields take assignment, and the instance is not hashable, as a
             /// Pydantic model without `frozen=True`.
             const MUTABLE: bool = $crate::frozen_py_model!(@mutable $mutable);
+
+            /// Fields held both ways (see `split_host_mirrored`).
+            const MIRROR: &'static [&'static str] = &[$($mirror),*];
 
             /// The value this instance stands for now. The objects its
             /// fields have handed to Python are what it holds, as a Pydantic
@@ -1071,7 +1121,7 @@ macro_rules! frozen_py_model {
                     return prepared.initializer(py);
                 }
                 let built = (|| -> PyResult<Self> {
-                    let (document, host) = $crate::types::model::split_host(py, $pyname, Self::HOST, kwargs.map(|k| k.as_any()))?;
+                    let (document, host) = $crate::types::model::split_host_mirrored(py, $pyname, Self::HOST, Self::MIRROR, kwargs.map(|k| k.as_any()))?;
                     let given = $crate::types::pydantic::GivenFields::from_kwargs(kwargs)?;
                     Self::from_document(py, document, host, given, true)
                 })();
@@ -1147,7 +1197,7 @@ macro_rules! frozen_py_model {
                 let py = slf.py();
                 let current = Self::current(&(&slf).into_pyobject(py)?.to_owned())?;
                 let value = &current;
-                let host = value.host.clone();
+                let host = value.host.without(py, Self::MIRROR);
                 let given = slf.given.clone();
                 let dumped = $crate::types::pydantic::model_dump(
                     py,
@@ -1174,7 +1224,7 @@ macro_rules! frozen_py_model {
                 let py = slf.py();
                 let current = Self::current(&(&slf).into_pyobject(py)?.to_owned())?;
                 let value = &current;
-                let host = value.host.clone();
+                let host = value.host.without(py, Self::MIRROR);
                 let given = slf.given.clone();
                 let dumped = $crate::types::pydantic::model_dump_json(
                     &value.inner,
@@ -1275,7 +1325,7 @@ macro_rules! frozen_py_model {
                 }
                 let py = cls.py();
                 let built = (|| -> PyResult<Self> {
-                    let (document, host) = $crate::types::model::split_host(py, $pyname, Self::HOST, Some(&obj))?;
+                    let (document, host) = $crate::types::model::split_host_mirrored(py, $pyname, Self::HOST, Self::MIRROR, Some(&obj))?;
                     let given = $crate::types::pydantic::GivenFields::from_py(&obj)?;
                     Self::from_document(py, document, host, given, true)
                 })();
@@ -1295,7 +1345,7 @@ macro_rules! frozen_py_model {
                 let built = (|| -> PyResult<Self> {
                     let mapping = $crate::types::pydantic::json_text_to_py(py, $pyname, text)?;
                     let given = $crate::types::pydantic::GivenFields::from_py(mapping.bind(py))?;
-                    let (document, host) = $crate::types::model::split_host(py, $pyname, Self::HOST, Some(mapping.bind(py)))?;
+                    let (document, host) = $crate::types::model::split_host_mirrored(py, $pyname, Self::HOST, Self::MIRROR, Some(mapping.bind(py)))?;
                     Self::from_document(py, document, host, given, true)
                 })();
                 match built {
