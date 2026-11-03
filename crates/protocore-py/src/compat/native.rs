@@ -120,6 +120,22 @@ fn native_class_of(obj: &Bound<'_, PyAny>, protocol: &str) -> Option<&'static Na
         .find(|c| obj.is_instance(&(c.class)(py)).unwrap_or(false))
 }
 
+/// Whether `entry` is `Native.name` bound to `obj`.
+fn is_own_native_method(
+    obj: &Bound<'_, PyAny>,
+    native: &Bound<'_, PyType>,
+    name: &str,
+    entry: &Bound<'_, PyAny>,
+) -> bool {
+    let Ok(descriptor) = native.getattr(name) else {
+        return false;
+    };
+    let Ok(bound) = descriptor.call_method1("__get__", (obj, obj.get_type())) else {
+        return false;
+    };
+    bound.eq(entry).unwrap_or(false)
+}
+
 /// Which of `class.methods` `obj` overrides, as a bit mask.
 pub(crate) fn overrides(obj: &Bound<'_, PyAny>, class: &NativeClass) -> u64 {
     let py = obj.py();
@@ -131,9 +147,12 @@ pub(crate) fn overrides(obj: &Bound<'_, PyAny>, class: &NativeClass) -> u64 {
         .and_then(|d| d.cast_into::<PyDict>().ok());
     let mut mask = 0u64;
     for (i, name) in class.methods.iter().enumerate() {
+        // An entry that is the instance's own native method bound to it (what
+        // `monkeypatch.undo()` puts back on an instance) overrides nothing.
         let in_dict = dict
             .as_ref()
-            .is_some_and(|d| d.contains(*name).unwrap_or(false));
+            .and_then(|d| d.get_item(*name).ok().flatten())
+            .is_some_and(|entry| !is_own_native_method(obj, &native, name, &entry));
         let replaced = match (own.getattr(*name), native.getattr(*name)) {
             (Ok(a), Ok(b)) => !a.is(&b),
             _ => true,

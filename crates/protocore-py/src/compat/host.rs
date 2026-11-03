@@ -1,0 +1,331 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! A Python object of the host and how a port calls it.
+//!
+//! The adapters read nothing of the object's type: a method is looked up by
+//! name at the moment of each call (`getattr(obj, name)(...)`), the way the
+//! reference calls `self.llm.count_tokens(...)` - duck typing, and an
+//! attribute assigned on the instance after the object was handed over is
+//! seen by the next call.
+//!
+//! Every call is described by a [`Shape`]: the Protocol and method of the
+//! pin, sync or async, and the names of the arguments the adapter passes.
+//! The adapters call only through a shape, so the table
+//! ([`super::shapes`]) is what they do; the binding's tests check it against
+//! the pin's Protocols and against the classes of a real host.
+//!
+//! * **async** - [`HostObj::call_async`]: the consumer's task makes the call
+//!   and steps the coroutine it returns itself (the trampoline,
+//!   [`DriveShared::inline`]); interrupting the future throws
+//!   `CancelledError` into the host's coroutine, which is then awaited to its
+//!   end;
+//! * **sync** - [`HostObj::call_sync`]: by default the same trampoline, the
+//!   worker waiting until the consumer's task has run the method
+//!   ([`DriveShared::inline_blocking`]). An object marked
+//!   `protocore.native.thread_safe(obj)` is called right on the worker
+//!   instead, in a copy of the consumer's context (`contextvars`) taken once
+//!   per drive through the trampoline; what such a method writes into a
+//!   context variable does not reach the consumer.
+//!
+//! What the host raises comes back as [`PortError`] carrying the exception
+//! object itself, so when the turn raises it again it is the same object
+//! (`rt::host_error`).
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use protocore::exec::lock::{Level, LevelLock};
+use protocore::ports::drive::CallCx;
+use protocore::ports::{PortError, PortFuture, ready};
+use pyo3::exceptions::PyRuntimeError;
+use pyo3::prelude::*;
+use pyo3::types::PyDict;
+
+use super::convert::{Args, FromHost};
+use crate::rt::counters::SYNC_DIRECT_CALLS;
+use crate::rt::drive::DriveShared;
+use crate::rt::gil::py_try_enter;
+use crate::rt::host_error::{HostError, port_error_from_py};
+use crate::rt::runtime::on_runtime_thread;
+
+/// How the pin declares a method.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// `async def`.
+    Async,
+    /// `def`.
+    Sync,
+    /// A property or attribute, read with `getattr`.
+    Attr,
+    /// `def m(...) -> AsyncIterator[...]`: a sync call returning an async
+    /// iterator (an async generator function in an implementation).
+    Iter,
+    /// `def m(...)` that the reference may also see as `async def` and
+    /// awaits when the result is a coroutine (`stream_with_tools`).
+    MaybeAsync,
+}
+
+impl Kind {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Kind::Async => "async",
+            Kind::Sync => "sync",
+            Kind::Attr => "attr",
+            Kind::Iter => "iter",
+            Kind::MaybeAsync => "maybe_async",
+        }
+    }
+}
+
+/// One call an adapter makes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Shape {
+    /// The qualified name of the Protocol (or ABC) of the pin.
+    pub(crate) protocol: &'static str,
+    pub(crate) method: &'static str,
+    pub(crate) kind: Kind,
+    /// Positional arguments, in order, by the pin's parameter names.
+    pub(crate) pos: &'static [&'static str],
+    /// Keyword arguments the adapter may pass.
+    pub(crate) kw: &'static [&'static str],
+}
+
+/// A shape, declared next to the adapter that uses it.
+macro_rules! shape {
+    ($proto:literal, $method:literal, $kind:ident, [$($p:literal),*], [$($k:literal),*]) => {
+        $crate::compat::host::Shape {
+            protocol: $proto,
+            method: $method,
+            kind: $crate::compat::host::Kind::$kind,
+            pos: &[$($p),*],
+            kw: &[$($k),*],
+        }
+    };
+}
+pub(crate) use shape;
+
+/// The calls the adapters made, by path (the binding's tests read them).
+pub(crate) static ASYNC_CALLS: AtomicU64 = AtomicU64::new(0);
+pub(crate) static SYNC_TRAMPOLINE_CALLS: AtomicU64 = AtomicU64::new(0);
+pub(crate) static SYNC_THREAD_SAFE_CALLS: AtomicU64 = AtomicU64::new(0);
+
+/// A Python object of the host behind a port.
+pub(crate) struct HostObj {
+    obj: Arc<Py<PyAny>>,
+    thread_safe: bool,
+    /// For a `thread_safe` object: the consumer's context of the last drive
+    /// that called it, `{drive id: context}` (read and written with the GIL).
+    contexts: Option<Arc<Py<PyDict>>>,
+}
+
+/// The name of the attribute `thread_safe(obj)` sets.
+pub(crate) const THREAD_SAFE_ATTR: &str = "__protocore_thread_safe__";
+
+/// Whether the host marked `obj` (or its class) thread-safe.
+pub(crate) fn is_thread_safe(obj: &Bound<'_, PyAny>) -> bool {
+    if let Ok(v) = obj.getattr(THREAD_SAFE_ATTR)
+        && v.is_truthy().unwrap_or(false)
+    {
+        return true;
+    }
+    super::thread_safe::marked(obj)
+}
+
+impl HostObj {
+    /// Wrap `obj`; whether it is thread-safe is read now.
+    pub(crate) fn new(obj: &Bound<'_, PyAny>) -> Self {
+        let py = obj.py();
+        let thread_safe = is_thread_safe(obj);
+        Self {
+            obj: Arc::new(obj.clone().unbind()),
+            thread_safe,
+            contexts: thread_safe.then(|| Arc::new(PyDict::new(py).unbind())),
+        }
+    }
+
+    pub(crate) fn shared(&self) -> Arc<Py<PyAny>> {
+        self.obj.clone()
+    }
+
+    fn make(
+        obj: Arc<Py<PyAny>>,
+        shape: &'static Shape,
+        args: Args,
+    ) -> impl FnOnce(Python<'_>) -> PyResult<Py<PyAny>> + Send + 'static {
+        move |py| {
+            let target = obj.bind(py).getattr(shape.method)?;
+            if shape.kind == Kind::Attr {
+                return Ok(target.unbind());
+            }
+            let (pos, kw) = args.build(py)?;
+            Ok(target.call(pos, kw.as_ref())?.unbind())
+        }
+    }
+
+    fn convert<T: FromHost>(py: Python<'_>, value: Bound<'_, PyAny>) -> Result<T, PortError> {
+        T::from_host(&value).map_err(|err| port_error_from_py(py, err))
+    }
+
+    /// An `async def` of the host, awaited in the consumer's task.
+    pub(crate) fn call_async<T: FromHost>(
+        &self,
+        cx: &CallCx,
+        shape: &'static Shape,
+        args: Args,
+    ) -> PortFuture<'static, T> {
+        debug_assert!(matches!(shape.kind, Kind::Async | Kind::MaybeAsync));
+        let Some(drive) = drive_of(cx) else {
+            return ready(Err(no_drive(shape)));
+        };
+        ASYNC_CALLS.fetch_add(1, Ordering::Relaxed);
+        Box::pin(drive.inline(
+            Self::make(self.obj.clone(), shape, args),
+            Self::convert::<T>,
+        ))
+    }
+
+    /// An `async def` of the host run as a separate host task, made in the
+    /// consumer's context, where the reference makes one
+    /// (`ensure_future(...)`); interrupting it is `task.cancel()`.
+    pub(crate) fn call_task<T: FromHost>(
+        &self,
+        cx: &CallCx,
+        shape: &'static Shape,
+        args: Args,
+    ) -> PortFuture<'static, T> {
+        debug_assert!(shape.kind == Kind::Async);
+        let Some(drive) = drive_of(cx) else {
+            return ready(Err(no_drive(shape)));
+        };
+        ASYNC_CALLS.fetch_add(1, Ordering::Relaxed);
+        Box::pin(drive.spawn_host(
+            Self::make(self.obj.clone(), shape, args),
+            Self::convert::<T>,
+        ))
+    }
+
+    /// A `def` (or a property) of the host.
+    pub(crate) fn call_sync<T: FromHost>(
+        &self,
+        cx: &CallCx,
+        shape: &'static Shape,
+        args: Args,
+    ) -> Result<T, PortError> {
+        debug_assert!(matches!(shape.kind, Kind::Sync | Kind::Attr | Kind::Iter));
+        let make = Self::make(self.obj.clone(), shape, args);
+        let drive = drive_of(cx);
+        if self.thread_safe
+            && on_runtime_thread()
+            && let Some(drive) = drive
+        {
+            return self.call_direct(drive, make);
+        }
+        match drive {
+            Some(drive) => {
+                if on_runtime_thread() {
+                    SYNC_TRAMPOLINE_CALLS.fetch_add(1, Ordering::Relaxed);
+                }
+                drive.inline_blocking(make, Self::convert::<T>)
+            }
+            // A drive of a Rust host: the call is made on this thread.
+            None => py_try_enter(|py| match make(py) {
+                Ok(v) => Self::convert::<T>(py, v.into_bound(py)),
+                Err(err) => Err(port_error_from_py(py, err)),
+            })
+            .map_err(HostError::into_port)?,
+        }
+    }
+
+    /// A sync method of a `thread_safe` object, on this worker, in a copy of
+    /// the consumer's context.
+    fn call_direct<T: FromHost>(
+        &self,
+        drive: &DriveShared,
+        make: impl FnOnce(Python<'_>) -> PyResult<Py<PyAny>> + Send + 'static,
+    ) -> Result<T, PortError> {
+        let contexts = self
+            .contexts
+            .clone()
+            .expect("a thread-safe object keeps its contexts");
+        let key = drive.id().get();
+        let cached: Option<Py<PyAny>> = py_try_enter(|py| {
+            contexts
+                .bind(py)
+                .get_item(key)
+                .ok()
+                .flatten()
+                .map(Bound::unbind)
+        })
+        .map_err(HostError::into_port)?;
+        let context = match cached {
+            Some(context) => context,
+            None => {
+                // The consumer's context, taken in the consumer's task.
+                let context: Py<PyAny> = drive.inline_blocking(
+                    |py| {
+                        Ok(py
+                            .import("contextvars")?
+                            .call_method0("copy_context")?
+                            .unbind())
+                    },
+                    |_py, value| Ok(value.unbind()),
+                )?;
+                let ctxs = contexts.clone();
+                py_try_enter(move |py| {
+                    let dict = ctxs.bind(py);
+                    dict.clear();
+                    let _ = dict.set_item(key, context.bind(py));
+                    context
+                })
+                .map_err(HostError::into_port)?
+            }
+        };
+        SYNC_DIRECT_CALLS.bump();
+        SYNC_THREAD_SAFE_CALLS.fetch_add(1, Ordering::Relaxed);
+        py_try_enter(move |py| {
+            // Each call in its own copy: two branches of a batch calling at
+            // once would otherwise enter one context from two threads.
+            let run = || -> PyResult<Py<PyAny>> {
+                let copy = context.bind(py).call_method0("copy")?;
+                let thunk = pyo3::types::PyCFunction::new_closure(py, None, None, {
+                    let cell = LevelLock::new(Level::Cell, Some(make));
+                    move |args: &Bound<'_, pyo3::types::PyTuple>, _kw| {
+                        let py = args.py();
+                        let make = cell
+                            .with(Option::take)
+                            .ok_or_else(|| PyRuntimeError::new_err("called twice"))?;
+                        make(py)
+                    }
+                })?;
+                Ok(copy.call_method1("run", (thunk,))?.unbind())
+            };
+            match run() {
+                Ok(v) => Self::convert::<T>(py, v.into_bound(py)),
+                Err(err) => Err(port_error_from_py(py, err)),
+            }
+        })
+        .map_err(HostError::into_port)?
+    }
+}
+
+/// The binding's drive behind `cx`, when the turn runs for a Python host.
+pub(crate) fn drive_of(cx: &CallCx) -> Option<&DriveShared> {
+    cx.host()?.downcast_ref::<DriveShared>()
+}
+
+fn no_drive(shape: &Shape) -> PortError {
+    PortError::exception(
+        [
+            "builtins.RuntimeError",
+            "builtins.Exception",
+            "builtins.BaseException",
+        ],
+        format!(
+            "{}.{} of a Python object is awaited only in a drive of the binding",
+            shape.protocol.rsplit('.').next().unwrap_or(shape.protocol),
+            shape.method
+        ),
+    )
+}

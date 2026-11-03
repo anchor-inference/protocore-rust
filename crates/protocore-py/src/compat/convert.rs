@@ -1,0 +1,700 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Values crossing between a port call and a host object.
+//!
+//! [`ToHost`] makes a Rust value the Python object a host method receives;
+//! [`FromHost`] reads what the host returned. Both run on the thread of the
+//! host's loop with the GIL held, never under a native lock.
+//!
+//! * plain values (`str`, `int`, `float`, `bool`, `bytes`, `None`, lists,
+//!   dicts of JSON) map to their Python kind;
+//! * a model of the contracts (a Pydantic model, a dataclass, a `StrEnum` of
+//!   the pin) is made through the class the facade binds under the pin's
+//!   qualified name, read **at the time of the call** (`model!`, `str_enum!`,
+//!   `wire_enum!` below): a Rust value goes in through its serde form, which
+//!   is the pin's `model_dump_json()`, and comes back through the host
+//!   object's own `model_dump_json()`. While the facade still binds a stand-in
+//!   for the class, the stand-in raises `UnbuiltError` naming it - the call
+//!   fails loudly instead of handing the host a dict that only looks like
+//!   the model. When the types area builds the class natively, a downcast to
+//!   the native class goes in front of these paths;
+//! * a type the crate keeps without a serde form (`waits!`) cannot cross yet
+//!   and raises `UnbuiltError` naming the class.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use protocore::ports::HostValue;
+use protocore::ports::contract as c;
+use pyo3::IntoPyObjectExt;
+use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::prelude::*;
+use pyo3::sync::PyOnceLock;
+use pyo3::types::{PyBytes, PyDict, PyList, PyString, PyTuple};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value};
+
+use crate::surface::unbuilt::UnbuiltError;
+
+/// A Python object of the host carried as a [`HostValue`].
+pub(crate) struct PyHost(pub(crate) Arc<Py<PyAny>>);
+
+/// The object behind a host value, if it is a Python one.
+pub(crate) fn host_object<'py>(py: Python<'py>, value: &HostValue) -> Option<Bound<'py, PyAny>> {
+    value
+        .downcast_ref::<PyHost>()
+        .map(|h| h.0.bind(py).clone())
+        .or_else(|| {
+            value
+                .downcast_ref::<crate::rt::host_error::PyOrigin>()
+                .map(|h| h.0.bind(py).clone())
+        })
+}
+
+/// A Rust value as the Python object a host method takes.
+pub(crate) trait ToHost: Send + 'static {
+    fn to_host(self, py: Python<'_>) -> PyResult<Py<PyAny>>;
+}
+
+/// What a host method returned, as a Rust value.
+pub(crate) trait FromHost: Sized + Send + 'static {
+    fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self>;
+}
+
+fn into_any<'py, T>(v: T, py: Python<'py>) -> PyResult<Py<PyAny>>
+where
+    T: IntoPyObject<'py>,
+    PyErr: From<T::Error>,
+{
+    Ok(v.into_bound_py_any(py)?.unbind())
+}
+
+macro_rules! plain {
+    ($($t:ty),*) => {$(
+        impl ToHost for $t {
+            fn to_host(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+                into_any(self, py)
+            }
+        }
+        impl FromHost for $t {
+            fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+                value.extract()
+            }
+        }
+    )*};
+}
+
+plain!(bool, i64, f64, String);
+
+impl ToHost for () {
+    fn to_host(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(py.None())
+    }
+}
+
+/// A method whose value the reference ignores: whatever comes back is fine.
+impl FromHost for () {
+    fn from_host(_value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        Ok(())
+    }
+}
+
+impl ToHost for Vec<u8> {
+    fn to_host(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(PyBytes::new(py, &self).into_any().unbind())
+    }
+}
+
+impl FromHost for Vec<u8> {
+    fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        if let Ok(b) = value.cast::<PyBytes>() {
+            return Ok(b.as_bytes().to_vec());
+        }
+        if value.is_instance_of::<PyString>() {
+            return Err(PyTypeError::new_err(
+                "a host method returned str where the contract says bytes",
+            ));
+        }
+        // bytearray, memoryview: what `bytes(x)` accepts.
+        let builtins = value.py().import("builtins")?;
+        let made = builtins.getattr("bytes")?.call1((value,))?;
+        Ok(made.cast::<PyBytes>()?.as_bytes().to_vec())
+    }
+}
+
+impl<T: ToHost> ToHost for Option<T> {
+    fn to_host(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        match self {
+            Some(v) => v.to_host(py),
+            None => Ok(py.None()),
+        }
+    }
+}
+
+impl<T: FromHost> FromHost for Option<T> {
+    fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        if value.is_none() {
+            Ok(None)
+        } else {
+            T::from_host(value).map(Some)
+        }
+    }
+}
+
+impl<T: ToHost> ToHost for Vec<T> {
+    fn to_host(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let items = self
+            .into_iter()
+            .map(|v| v.to_host(py))
+            .collect::<PyResult<Vec<_>>>()?;
+        Ok(PyList::new(py, items)?.into_any().unbind())
+    }
+}
+
+/// Any iterable the host returns (`Sequence[...]`).
+impl<T: FromHost> FromHost for Vec<T> {
+    fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        if value.is_instance_of::<PyString>() {
+            return Err(PyTypeError::new_err(
+                "a host method returned str where the contract says a sequence",
+            ));
+        }
+        value.try_iter()?.map(|item| T::from_host(&item?)).collect()
+    }
+}
+
+impl FromHost for (String, String) {
+    fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        value.extract()
+    }
+}
+
+impl ToHost for BTreeMap<String, String> {
+    fn to_host(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        into_any(self, py)
+    }
+}
+
+impl ToHost for BTreeMap<String, Vec<u8>> {
+    fn to_host(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let out = PyDict::new(py);
+        for (k, v) in self {
+            out.set_item(k, PyBytes::new(py, &v))?;
+        }
+        Ok(out.into_any().unbind())
+    }
+}
+
+/// JSON values: `dict`/`list`/`str`/`int`/`float`/`bool`/`None`.
+impl ToHost for Value {
+    fn to_host(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(pythonize::pythonize(py, &self)
+            .map_err(|e| PyValueError::new_err(e.to_string()))?
+            .unbind())
+    }
+}
+
+impl FromHost for Value {
+    fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        pythonize::depythonize(value).map_err(|e| PyValueError::new_err(e.to_string()))
+    }
+}
+
+impl ToHost for Map<String, Value> {
+    fn to_host(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Value::Object(self).to_host(py)
+    }
+}
+
+impl FromHost for Map<String, Value> {
+    fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        match Value::from_host(value)? {
+            Value::Object(m) => Ok(m),
+            other => Err(PyTypeError::new_err(format!(
+                "a host method returned {} where the contract says a dict",
+                json_kind(&other)
+            ))),
+        }
+    }
+}
+
+fn json_kind(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "None",
+        Value::Bool(_) => "bool",
+        Value::Number(_) => "a number",
+        Value::String(_) => "str",
+        Value::Array(_) => "a list",
+        Value::Object(_) => "a dict",
+    }
+}
+
+/// The host's own object, untouched.
+impl ToHost for HostValue {
+    fn to_host(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        match host_object(py, &self) {
+            Some(obj) => Ok(obj.unbind()),
+            None => Err(PyTypeError::new_err(
+                "a native value of the crate cannot be handed to the host as an object",
+            )),
+        }
+    }
+}
+
+impl FromHost for HostValue {
+    fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        Ok(HostValue::new(PyHost(Arc::new(value.clone().unbind()))))
+    }
+}
+
+/// A timezone-aware instant: `datetime.fromisoformat` / `.isoformat()`.
+impl ToHost for chrono::DateTime<chrono::FixedOffset> {
+    fn to_host(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(py
+            .import("datetime")?
+            .getattr("datetime")?
+            .call_method1("fromisoformat", (self.to_rfc3339(),))?
+            .unbind())
+    }
+}
+
+/// The Python object a host value of the contracts' boxed kinds holds.
+pub(crate) struct Raw(pub(crate) Py<PyAny>);
+
+impl FromHost for Raw {
+    fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        Ok(Raw(value.clone().unbind()))
+    }
+}
+
+impl ToHost for Raw {
+    fn to_host(self, _py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(self.0)
+    }
+}
+
+// ------------------------------------------------------------------ classes
+
+/// The class the facade binds under `qualname`, read now (a test that
+/// replaces it is seen by the next call).
+pub(crate) fn facade_class<'py>(py: Python<'py>, qualname: &str) -> PyResult<Bound<'py, PyAny>> {
+    let (module, name) = qualname
+        .rsplit_once('.')
+        .ok_or_else(|| PyValueError::new_err(format!("{qualname} is not a qualified name")))?;
+    py.import(module)?.getattr(name)
+}
+
+static TYPE_ADAPTERS: PyOnceLock<Py<PyDict>> = PyOnceLock::new();
+
+/// `pydantic.TypeAdapter(cls)`, one per class.
+fn type_adapter<'py>(cls: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let py = cls.py();
+    let cache = TYPE_ADAPTERS
+        .get_or_init(py, || PyDict::new(py).unbind())
+        .bind(py);
+    if let Some(found) = cache.get_item(cls)? {
+        return Ok(found);
+    }
+    let made = py
+        .import("pydantic")?
+        .getattr("TypeAdapter")?
+        .call1((cls,))?;
+    cache.set_item(cls, &made)?;
+    Ok(made)
+}
+
+/// A serde value as an instance of the facade's class `qualname`.
+pub(crate) fn model_to_host<T: Serialize>(
+    py: Python<'_>,
+    qualname: &str,
+    value: &T,
+) -> PyResult<Py<PyAny>> {
+    let cls = facade_class(py, qualname)?;
+    let text = serde_json::to_string(value).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    if cls.hasattr("model_validate_json")? {
+        return Ok(cls.call_method1("model_validate_json", (text,))?.unbind());
+    }
+    Ok(type_adapter(&cls)?
+        .call_method1("validate_json", (text,))?
+        .unbind())
+}
+
+/// An instance of the facade's class `qualname` (or anything with the same
+/// `model_dump_json()`) as a serde value.
+pub(crate) fn model_from_host<T: DeserializeOwned>(
+    value: &Bound<'_, PyAny>,
+    qualname: &str,
+) -> PyResult<T> {
+    let py = value.py();
+    let text: String = if value.hasattr("model_dump_json")? {
+        value.call_method0("model_dump_json")?.extract()?
+    } else {
+        let cls = facade_class(py, qualname)?;
+        let dumped = type_adapter(&cls)?.call_method1("dump_json", (value,))?;
+        String::from_utf8_lossy(dumped.cast::<PyBytes>()?.as_bytes()).into_owned()
+    };
+    serde_json::from_str(&text).map_err(|e| {
+        PyValueError::new_err(format!(
+            "the host's {qualname} does not read as the contract's: {e}"
+        ))
+    })
+}
+
+/// The member of the facade's enumeration `qualname` whose value is `value`.
+pub(crate) fn enum_to_host(py: Python<'_>, qualname: &str, value: &str) -> PyResult<Py<PyAny>> {
+    Ok(facade_class(py, qualname)?.call1((value,))?.unbind())
+}
+
+/// The value of an enumeration member (or of the plain string the host gave).
+pub(crate) fn enum_value(value: &Bound<'_, PyAny>) -> PyResult<String> {
+    if let Ok(s) = value.cast::<PyString>() {
+        // A `StrEnum` member is a `str` whose value is itself.
+        return Ok(s.to_str()?.to_owned());
+    }
+    value.getattr("value")?.extract()
+}
+
+/// What a type of the crate that cannot cross yet raises.
+pub(crate) fn waits_for_types(qualname: &str) -> PyErr {
+    UnbuiltError::new_err(format!(
+        "{qualname} is not built yet: the binding cannot hand it to the host or read it back \
+         until the types area builds it natively"
+    ))
+}
+
+/// A model of the contracts crossing through the facade's class.
+macro_rules! model {
+    ($($t:ty => $q:literal),* $(,)?) => {$(
+        impl ToHost for $t {
+            fn to_host(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+                model_to_host(py, $q, &self)
+            }
+        }
+        impl FromHost for $t {
+            fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+                model_from_host(value, $q)
+            }
+        }
+    )*};
+}
+
+/// A model the crate keeps without a serde reader: it goes to the host,
+/// and coming back it waits for the types area.
+macro_rules! model_out {
+    ($($t:ty => $q:literal),* $(,)?) => {$(
+        impl ToHost for $t {
+            fn to_host(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+                model_to_host(py, $q, &self)
+            }
+        }
+        impl FromHost for $t {
+            fn from_host(_value: &Bound<'_, PyAny>) -> PyResult<Self> {
+                Err(waits_for_types($q))
+            }
+        }
+    )*};
+}
+
+/// A type the crate keeps without a serde form.
+macro_rules! waits {
+    ($($t:ty => $q:literal),* $(,)?) => {$(
+        impl ToHost for $t {
+            fn to_host(self, _py: Python<'_>) -> PyResult<Py<PyAny>> {
+                Err(waits_for_types($q))
+            }
+        }
+        impl FromHost for $t {
+            fn from_host(_value: &Bound<'_, PyAny>) -> PyResult<Self> {
+                Err(waits_for_types($q))
+            }
+        }
+    )*};
+}
+
+/// A `StrEnum` of the pin that the crate translates with `str_enum!`.
+macro_rules! str_enum {
+    ($($t:ty => $q:literal),* $(,)?) => {$(
+        impl ToHost for $t {
+            fn to_host(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+                enum_to_host(py, $q, self.as_str())
+            }
+        }
+        impl FromHost for $t {
+            fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+                enum_value(value)?.parse().map_err(PyValueError::new_err)
+            }
+        }
+    )*};
+}
+
+/// A `StrEnum` of the pin that the crate translates as a `WireEnum`.
+macro_rules! wire_enum {
+    ($($t:ty => $q:literal),* $(,)?) => {$(
+        impl ToHost for $t {
+            fn to_host(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+                use protocore::contracts::types::lax::document::WireEnum;
+                enum_to_host(py, $q, self.value())
+            }
+        }
+        impl FromHost for $t {
+            fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+                use protocore::contracts::types::lax::document::WireEnum;
+                let text = enum_value(value)?;
+                <$t>::from_value(&text).ok_or_else(|| {
+                    PyValueError::new_err(format!("{text:?} is not a valid {}", $q))
+                })
+            }
+        }
+    )*};
+}
+
+model! {
+    c::EvidenceProducerBinding => "protocore.contracts.evidence.EvidenceProducerBinding",
+    c::HookResult => "protocore.contracts.hooks.HookResult",
+    c::HookSpec => "protocore.contracts.hooks.HookSpec",
+    c::LLMRequest => "protocore.contracts.llm.LLMRequest",
+    c::LLMResponse => "protocore.contracts.llm.LLMResponse",
+    c::LLMStreamEvent => "protocore.contracts.llm.LLMStreamEvent",
+    c::ProviderDelta => "protocore.contracts.llm.ProviderDelta",
+    c::VisionSupport => "protocore.contracts.llm.VisionSupport",
+    c::MemoryHit => "protocore.contracts.memory.MemoryHit",
+    c::MemoryProvenance => "protocore.contracts.memory.MemoryProvenance",
+    c::MemoryRecord => "protocore.contracts.memory.MemoryRecord",
+    c::MemoryWriteRequest => "protocore.contracts.memory.MemoryWriteRequest",
+    c::MemoryWriteResult => "protocore.contracts.memory.MemoryWriteResult",
+    c::MemoryWriteVerdict => "protocore.contracts.memory.MemoryWriteVerdict",
+    c::LifecycleContext => "protocore.contracts.middleware.LifecycleContext",
+    c::LifecycleOutcome => "protocore.contracts.middleware.LifecycleOutcome",
+    c::LifecycleScope => "protocore.contracts.middleware.LifecycleScope",
+    c::RequestManifest => "protocore.contracts.observability.RequestManifest",
+    c::TransportCallSpec => "protocore.contracts.resilience.TransportCallSpec",
+    c::Hit => "protocore.contracts.search.Hit",
+    c::IndexDoc => "protocore.contracts.search.IndexDoc",
+    c::SkillBundle => "protocore.contracts.skills.SkillBundle",
+    c::SkillFileRef => "protocore.contracts.skills.SkillFileRef",
+    c::SkillIndexEntry => "protocore.contracts.skills.SkillIndexEntry",
+    c::SkillUpsertInput => "protocore.contracts.skills.SkillUpsertInput",
+    c::ToolInvocationRecord => "protocore.contracts.tool_outcome.ToolInvocationRecord",
+    c::ToolGroup => "protocore.contracts.tool_registry.ToolGroup",
+    c::ToolVisibilityPolicy => "protocore.contracts.tool_registry.ToolVisibilityPolicy",
+    c::BlobMetadata => "protocore.contracts.types.BlobMetadata",
+    c::Event => "protocore.contracts.types.Event",
+    c::Message => "protocore.contracts.types.Message",
+    c::Run => "protocore.contracts.types.Run",
+    c::Session => "protocore.contracts.types.Session",
+    c::SkillManifest => "protocore.contracts.types.SkillManifest",
+    c::SubagentDef => "protocore.contracts.types.SubagentDef",
+    c::SubagentTask => "protocore.contracts.types.SubagentTask",
+    c::Todo => "protocore.contracts.types.Todo",
+    c::ToolDefinition => "protocore.contracts.types.ToolDefinition",
+    c::ToolResult => "protocore.contracts.types.ToolResult",
+    c::WorkspaceHit => "protocore.contracts.workspace.WorkspaceHit",
+    c::WorkspaceUnit => "protocore.contracts.workspace.WorkspaceUnit",
+    c::WorkspaceWriteOutcome => "protocore.contracts.workspace.WorkspaceWriteOutcome",
+}
+
+model_out! {
+    c::WorkSpec => "protocore.contracts.background.WorkSpec",
+}
+
+impl ToHost for c::TaskRecord {
+    fn to_host(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        model_to_host(py, "protocore.contracts.background.TaskRecord", &self)
+    }
+}
+
+/// A `TaskRecord` (a dataclass) read field by field, the way the reference
+/// reads one; a field the object lacks takes the dataclass default.
+impl FromHost for c::TaskRecord {
+    fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        fn opt<'py, T: FromHost>(v: &Bound<'py, PyAny>, name: &str) -> PyResult<Option<T>> {
+            match v.getattr(name) {
+                Ok(x) => Option::<T>::from_host(&x),
+                Err(_) => Ok(None),
+            }
+        }
+        let id: String = value.getattr("id")?.extract()?;
+        let session_id: String = value.getattr("session_id")?.extract()?;
+        let mut record = c::TaskRecord::new(id, session_id);
+        if let Some(kind) = opt::<Raw>(value, "kind")? {
+            let text = enum_value(kind.0.bind(value.py()))?;
+            record.kind = protocore::contracts::background::TaskKind::from_value(&text)
+                .ok_or_else(|| PyValueError::new_err(format!("{text:?} is not a task kind")))?;
+        }
+        record.owner_scope = opt(value, "owner_scope")?.unwrap_or_default();
+        if let Some(status) = opt::<Raw>(value, "status")? {
+            record.status = enum_value(status.0.bind(value.py()))?;
+        }
+        record.label = opt(value, "label")?.unwrap_or_default();
+        record.started_at = opt(value, "started_at")?;
+        record.finished_at = opt(value, "finished_at")?;
+        record.exit_code = opt(value, "exit_code")?;
+        record.error = opt(value, "error")?.unwrap_or_default();
+        record.timeout_seconds = opt(value, "timeout_seconds")?;
+        record.expected_seconds = opt(value, "expected_seconds")?;
+        record.notify_on_finish = opt(value, "notify_on_finish")?.unwrap_or_default();
+        record.tool_call_id = opt(value, "tool_call_id")?.unwrap_or_default();
+        record.agent = opt::<c::AgentRef>(value, "agent")?;
+        Ok(record)
+    }
+}
+
+impl FromHost for c::AgentRef {
+    fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        Ok(c::AgentRef {
+            name: value.getattr("name")?.extract()?,
+            child_run_id: value
+                .getattr("child_run_id")
+                .ok()
+                .map(|v| v.extract())
+                .transpose()?
+                .unwrap_or_default(),
+        })
+    }
+}
+
+/// `LoopConstants` of the host: a native one hands over its own snapshot,
+/// any other object is read field by field (`types::runtime_constants`).
+impl FromHost for c::SharedLoopConstants {
+    fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        crate::types::runtime_constants::snapshot_of(value)
+    }
+}
+
+impl ToHost for c::SharedLoopConstants {
+    fn to_host(self, _py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Err(waits_for_types(
+            "protocore.contracts.runtime_constants.LoopConstants (a native snapshot as a Python object)",
+        ))
+    }
+}
+
+/// `dict[<enum>, str]` keyed by the enumeration's members.
+pub(crate) struct EnumKeyed(pub(crate) &'static str, pub(crate) BTreeMap<String, String>);
+
+impl ToHost for EnumKeyed {
+    fn to_host(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let out = PyDict::new(py);
+        for (k, v) in self.1 {
+            out.set_item(enum_to_host(py, self.0, &k)?, v)?;
+        }
+        Ok(out.into_any().unbind())
+    }
+}
+
+waits! {
+    c::PendingInterrupt => "protocore.contracts.interrupt.PendingInterrupt",
+    c::EffortRequest => "protocore.contracts.reasoning_effort.EffortRequest",
+    c::RetrievalSettings => "protocore.contracts.tool_retrieval.RetrievalSettings",
+    c::ToolDocument => "protocore.contracts.tool_retrieval.ToolDocument",
+    c::ToolContext => "protocore.contracts.tools.ToolContext",
+    c::TurnContextRequest => "protocore.contracts.turn_context.TurnContextRequest",
+    c::TurnContext => "protocore.contracts.turn_policy.TurnContext",
+    c::LifecycleRegistration => "protocore.contracts.middleware.LifecycleRegistration",
+    c::ContextBundle => "protocore.runtime.context.manager.ContextBundle",
+    c::TokenUsage => "protocore.runtime.usage.TokenUsage",
+    c::ToolPermissionDecision => "protocore.runtime.tool_permission.ToolPermissionDecision",
+    c::TurnEvent => "protocore.runtime.events.envelope.TurnEvent",
+    c::LifecycleFailure => "protocore.contracts.middleware.LifecycleFailure",
+}
+
+str_enum! {
+    c::HookEvent => "protocore.contracts.types.HookEvent",
+    c::RunStatus => "protocore.contracts.types.RunStatus",
+    c::RegistrationKind => "protocore.contracts.middleware.RegistrationKind",
+    c::ResilienceErrorClass => "protocore.contracts.resilience.ResilienceErrorClass",
+    c::TurnCoordinate => "protocore.contracts.turn_policy.TurnCoordinate",
+}
+
+wire_enum! {
+    c::MemoryScope => "protocore.contracts.memory.MemoryScope",
+    c::WorkspaceScope => "protocore.contracts.workspace.WorkspaceScope",
+    c::WorkspaceLifecycle => "protocore.contracts.workspace.WorkspaceLifecycle",
+}
+
+impl ToHost for c::LoopState {
+    fn to_host(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let value = serde_json::to_value(self).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let Value::String(text) = value else {
+            return Err(PyValueError::new_err("LoopState has no string value"));
+        };
+        enum_to_host(py, "protocore.runtime.loop_state.LoopState", &text)
+    }
+}
+
+impl FromHost for c::LoopState {
+    fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        serde_json::from_value(Value::String(enum_value(value)?))
+            .map_err(|e| PyValueError::new_err(e.to_string()))
+    }
+}
+
+/// Positional and keyword arguments of one host call, made into Python
+/// objects on the loop's thread.
+#[derive(Default)]
+pub(crate) struct Args {
+    pos: Vec<Box<dyn ArgValue>>,
+    kw: Vec<(&'static str, Box<dyn ArgValue>)>,
+}
+
+/// One argument, boxed so a call can carry values of different types.
+pub(crate) trait ArgValue: Send {
+    fn make(self: Box<Self>, py: Python<'_>) -> PyResult<Py<PyAny>>;
+}
+
+impl<T: ToHost> ArgValue for T {
+    fn make(self: Box<Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        (*self).to_host(py)
+    }
+}
+
+impl Args {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// A positional argument.
+    pub(crate) fn pos(mut self, value: impl ToHost) -> Self {
+        self.pos.push(Box::new(value));
+        self
+    }
+
+    /// A keyword argument.
+    pub(crate) fn kw(mut self, name: &'static str, value: impl ToHost) -> Self {
+        self.kw.push((name, Box::new(value)));
+        self
+    }
+
+    /// A keyword argument passed only when it is not the Protocol's default
+    /// `None`: a host whose method does not take it still answers.
+    pub(crate) fn kw_opt<T: ToHost>(self, name: &'static str, value: Option<T>) -> Self {
+        match value {
+            Some(v) => self.kw(name, v),
+            None => self,
+        }
+    }
+
+    /// The tuple and the dict of the call.
+    pub(crate) fn build<'py>(
+        self,
+        py: Python<'py>,
+    ) -> PyResult<(Bound<'py, PyTuple>, Option<Bound<'py, PyDict>>)> {
+        let pos = self
+            .pos
+            .into_iter()
+            .map(|a| a.make(py))
+            .collect::<PyResult<Vec<_>>>()?;
+        let tuple = PyTuple::new(py, pos)?;
+        if self.kw.is_empty() {
+            return Ok((tuple, None));
+        }
+        let kwargs = PyDict::new(py);
+        for (name, value) in self.kw {
+            kwargs.set_item(name, value.make(py)?)?;
+        }
+        Ok((tuple, Some(kwargs)))
+    }
+}
