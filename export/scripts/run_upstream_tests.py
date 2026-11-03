@@ -517,19 +517,30 @@ SOURCE_SHAPE_EXCEPTIONS = REPO_ROOT / "export" / "source_shape_exceptions.toml"
 
 
 def _source_shape_excepted(nodeids: list[str]) -> dict[str, str]:
-    """The nodes ``export/source_shape_exceptions.toml`` names, with their substitute.
+    """The nodes ``export/source_shape_exceptions.toml`` names and answers, with the substitute.
 
-    An entry names a test file and its test functions; a function stands for
-    every parametrization of it. An entry without functions names nothing.
+    A function stands for every parametrization of it; an entry whose
+    substitute is still empty answers nothing.
     """
-    if not SOURCE_SHAPE_EXCEPTIONS.exists():
-        return {}
-    data = tomllib.loads(SOURCE_SHAPE_EXCEPTIONS.read_text(encoding="utf-8"))
-    named: dict[str, str] = {}
-    for entry in data.get("exceptions", []):
-        for test in entry.get("tests", []):
-            named[f"{entry['upstream_test']}::{test}"] = entry.get("native_substitute", "")
-    return {n: named[n.split("[", 1)[0]] for n in nodeids if n.split("[", 1)[0] in named}
+    from check_source_shape import load as load_shape, named_nodes
+
+    return {n: e["native_substitute"] for n, e in named_nodes(load_shape(), nodeids).items()
+            if e.get("native_substitute")}
+
+
+def _source_shape_drift(reference: dict) -> tuple[list[str], list[str]]:
+    """Reference nodes that read sources but the exceptions file does not name,
+    and functions the file names that no longer read any (whole runs only)."""
+    from check_source_shape import load as load_shape, named_nodes, node_function
+
+    reads = reference.get("reference_source_reads", {})
+    entries = load_shape()
+    named = named_nodes(entries, reference["collected"])
+    unnamed = sorted(n for n in reads if n not in named)
+    reading = {node_function(n) for n in reads}
+    stale = sorted(f"{e['upstream_test']}::{t}" for e in entries for t in e.get("tests", [])
+                   if (e["upstream_test"], t) not in reading)
+    return unnamed, stale
 
 
 def _blocking(nodeid: str, wheel: dict, collection_errors: dict, stubs: list[str],
@@ -867,6 +878,11 @@ def main() -> int:
         honest_problems.append(f"{len(native_path['without_native_drive'])} turn nodes passed without a native drive")
     if native_path["not_native"]:
         honest_problems.append(f"{len(native_path['not_native'])} nodes drove a turn that was not native")
+    shape_unnamed, shape_stale = _source_shape_drift(reference) if whole else ([], [])
+    if shape_unnamed or shape_stale:
+        honest_problems.append(f"export/source_shape_exceptions.toml is not the reference's reads ({len(shape_unnamed)} "
+                               f"nodes read sources unnamed, {len(shape_stale)} named functions read none): "
+                               "check_source_shape.py --write")
     passing = (not honest_problems and not regressions and must_run_passed == len(must_run)
                and not facts["stubs"] and not skipped_not_ref and counts["failed"] == counts["error"] == 0)
 
@@ -925,7 +941,11 @@ def main() -> int:
            if native_path["without_native_drive"] or native_path["not_native"] else ""))
     shape_by_area = {a: c["source_shape"] for a, c in sorted(per_area.items()) if c["source_shape"]}
     log(f"source_shape {counts['source_shape']} passes read the pin's or the facade's sources, not the wheel's code"
-        + (": " + " ".join(f"{a}={n}" for a, n in shape_by_area.items()) if shape_by_area else ""))
+        + (": " + " ".join(f"{a}={n}" for a, n in shape_by_area.items()) if shape_by_area else "")
+        + (f"; reference: {len(reference.get('reference_source_reads', {}))} nodes read sources, "
+           f"exceptions file {'matches' if not (shape_unnamed or shape_stale) else 'DIFFERS'}" if whole else ""))
+    for nodeid in (shape_unnamed + shape_stale)[:20]:
+        log(f"source_shape not in step with the reference: {nodeid}")
     not_collected = " ".join(f"{s}={len(identity['not_collected'].get(s, []))}" for s in SWAPS)
     replaced = " ".join(f"{s}={identity['replaced'].get(s, 0)}" for s in SWAPS)
     log(f"identity    {identity['passes']} passes rerun with the stand-ins swapped (names replaced: {replaced}): "

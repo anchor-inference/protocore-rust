@@ -25,7 +25,6 @@ files = [
     "export/scripts/check_source_shape.py",
     "export/scripts/scan_monkeypatch.py",
     "export/scripts/scan_teardown_sites.py",
-    "export/scripts/gen_html_entities.py",
     "export/scripts/_subsets.py",
     "export/scripts/_generated.py",
     "export/analysis/**",

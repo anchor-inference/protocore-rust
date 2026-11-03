@@ -13,12 +13,8 @@ name = "subsets"
 run = ["python3", "export/scripts/_subsets.py", "--check"]
 
 [[check]]
-name = "html_entities"
-deferred = "gen_html_entities.py writes into runtime/terminal_payload_normalize.rs, a module the pin does not have"
-
-[[check]]
 name = "source_shape"
-deferred = "check_source_shape.py and its exceptions describe the a3 tests; to be rescanned for the pin"
+run = ["python3", "export/scripts/check_source_shape.py", "--check"]
 
 [[check]]
 name = "monkeypatch"
