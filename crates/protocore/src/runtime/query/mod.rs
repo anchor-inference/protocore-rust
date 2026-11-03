@@ -149,6 +149,17 @@ pub fn stamp_run_outcome(engine: &QueryEngine, mut event: TurnEvent) -> TurnEven
     event
 }
 
+/// `_normalise_finish_reason(value)` (`runtime/llm/delta_bridge.py`).
+fn normalise_finish_reason(value: &str) -> &'static str {
+    match value {
+        "stop" | "end_turn" => "stop",
+        "tool_use" | "tool_call" => "tool_use",
+        "length" | "max_tokens" | "max_output_tokens" => "length",
+        "content_filter" | "filter" => "content_filter",
+        _ => "stop",
+    }
+}
+
 /// `RunCause(kind=kind).model_dump(mode="json")`.
 fn run_cause(kind: &str) -> Value {
     serde_json::to_value(crate::contracts::outcome::RunCause::new(kind)).unwrap_or(Value::Null)
@@ -625,7 +636,7 @@ pub async fn drive_turn(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), Tur
         TurnCoordinate::StreamSettled,
         |t| {
             t.text_emitted = !text.is_empty();
-            t.finish_reason = StopReason::EndTurn.as_str().to_string();
+            t.finish_reason = "stop".to_string();
         },
     )
     .await?;
@@ -641,10 +652,7 @@ pub async fn drive_turn(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), Tur
         "assistant_message_idx".into(),
         Value::from(flags.snapshot().assistant_message_idx),
     );
-    turn_end.insert(
-        "finish_reason".into(),
-        Value::from(StopReason::EndTurn.as_str()),
-    );
+    turn_end.insert("finish_reason".into(), Value::from("stop"));
     turn_end.insert("tool_call_count".into(), Value::from(0));
     turn_end.insert(
         "terminal".into(),
@@ -665,7 +673,7 @@ pub async fn drive_turn(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), Tur
         TurnCoordinate::EmptyModelTurn,
         |t| {
             t.text_emitted = text_emitted;
-            t.finish_reason = StopReason::EndTurn.as_str().to_string();
+            t.finish_reason = "stop".to_string();
         },
     )
     .await?;
@@ -686,7 +694,7 @@ pub async fn drive_turn(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), Tur
         &policies,
         &flags,
         TurnCoordinate::ToolCallsReady,
-        |t| t.finish_reason = StopReason::EndTurn.as_str().to_string(),
+        |t| t.finish_reason = "stop".to_string(),
     )
     .await?;
     match ready {
@@ -943,21 +951,25 @@ pub async fn text_round(
                 }
                 "usage" => add_usage(engine, cx, &calibration_request, &ev.payload),
                 "message_stop" => {
-                    stop_reason = ev
+                    // `_normalise_finish_reason` (`llm/delta_bridge.py`).
+                    let raw = ev
                         .payload
                         .get("stop_reason")
-                        .and_then(Value::as_str)
-                        .map(str::to_string);
-                    if let Some(Value::Object(u)) = ev.payload.get("usage") {
-                        add_usage(engine, cx, &calibration_request, u);
-                    }
+                        .map(|v| match v {
+                            Value::String(s) => s.to_lowercase(),
+                            other => other.to_string().to_lowercase(),
+                        })
+                        .unwrap_or_else(|| "stop".to_string());
+                    stop_reason = Some(normalise_finish_reason(&raw).to_string());
                 }
-                other => {
+                name @ ("tool_use_start" | "tool_use_input_delta" | "tool_use_stop") => {
                     return Err(TurnError::unbuilt(
                         "stream",
-                        format!("the provider event {other:?}"),
+                        format!("the provider event {name:?}"),
                     ));
                 }
+                // Unknown events are ignored, telemetry only.
+                _ => {}
             },
             StreamItem::Delta(d) => match d.kind {
                 ProviderDeltaKind::Text => {
@@ -969,25 +981,30 @@ pub async fn text_round(
                         d.content.as_deref().unwrap_or(""),
                     )
                     .await?;
-                    if let Some(u) = &d.usage {
+                }
+                ProviderDeltaKind::Usage => {
+                    if let Some(u) = d.usage.as_ref().filter(|u| !u.is_empty()) {
                         add_usage(engine, cx, &calibration_request, u);
                     }
                 }
                 ProviderDeltaKind::Finish => {
-                    stop_reason = Some(match d.finish_reason.map(|f| f.as_str().to_string()) {
-                        Some(f) if f == "stop" => StopReason::EndTurn.as_str().to_string(),
-                        Some(f) => f,
-                        None => StopReason::EndTurn.as_str().to_string(),
-                    });
-                    if let Some(u) = &d.usage {
-                        add_usage(engine, cx, &calibration_request, u);
-                    }
+                    stop_reason = Some(
+                        d.finish_reason
+                            .map(|f| f.as_str().to_string())
+                            .unwrap_or_else(|| "stop".to_string()),
+                    );
                 }
                 other => return Err(TurnError::unbuilt("stream", format!("a {other:?} delta"))),
             },
         }
     }
-    let stop_reason = stop_reason.unwrap_or_else(|| StopReason::EndTurn.as_str().to_string());
+    // The finish reason of the round: `stop` is the model's own end of turn.
+    let finish = stop_reason.unwrap_or_else(|| "stop".to_string());
+    let stop_reason = if finish == "stop" {
+        StopReason::EndTurn.as_str().to_string()
+    } else {
+        finish
+    };
     if stop_reason != StopReason::EndTurn.as_str() {
         return Err(TurnError::unbuilt(
             "stream",
@@ -1052,12 +1069,32 @@ fn add_usage(
     usage: &Map<String, Value>,
 ) {
     let n = |k: &str| usage.get(k).and_then(Value::as_i64).unwrap_or(0);
+    // `a or b or c` of the reference: the first count that is not zero.
+    let cache_read = [
+        "cache_read_input_tokens",
+        "cache_read_tokens",
+        "cached_tokens",
+    ]
+    .iter()
+    .map(|k| n(k))
+    .find(|v| *v != 0)
+    .unwrap_or(0);
     let (i, o, r, c) = (
         n("input_tokens"),
         n("output_tokens"),
-        n("cache_read_tokens"),
-        n("cache_creation_tokens"),
+        cache_read,
+        n("cache_creation_input_tokens"),
     );
+    // `_charge_run_work_tokens` (`query.py:7124`): the tree's shared ledger,
+    // minted if the run state has none, charged outside the state's lock.
+    let rc = engine.rc();
+    let allowances = crate::runtime::run_work_budget::RcAllowances::new(
+        Some(rc.max_subagent_runs_per_tree),
+        Some(rc.max_total_tokens_per_tree),
+    );
+    let ledger = engine
+        .run_state()
+        .with(|d| d.ensure_run_work_ledger(&allowances).clone());
     engine.with_state(cx, |s| {
         s.total_usage.add(i, o, r, c);
         if i > 0 {
@@ -1072,6 +1109,7 @@ fn add_usage(
             }
         }
     });
+    ledger.charge_tokens(i, o);
     if i > 0 {
         calibrate_token_estimate(engine, request, i);
     }

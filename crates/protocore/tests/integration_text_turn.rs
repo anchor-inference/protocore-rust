@@ -451,3 +451,61 @@ async fn an_empty_round_after_a_self_stop_ends_at_the_cancel_checkpoint() {
     assert_eq!(rig.engine.history().len(), 1);
     assert!(!rig.engine.drive_active());
 }
+
+/// A usage envelope of the stream: the totals, the observed prompt, the
+/// anchor, the calibration and the tree's work ledger, as the reference
+/// folds it (`query.py:5470-5510`).
+#[tokio::test]
+async fn a_usage_envelope_is_folded_into_totals_anchor_calibration_and_ledger() {
+    use protocore::contracts::llm::LLMStreamEvent;
+    let rig = rig();
+    let ev = |name: &str, payload: Value| LLMStreamEvent {
+        name: name.into(),
+        payload: payload.as_object().cloned().unwrap_or_default(),
+    };
+    rig.llm.queue_scripted_stream(vec![
+        ev("message_start", json!({})),
+        ev("content_block_start", json!({"kind": "text"})),
+        ev(
+            "content_block_delta",
+            json!({"text": "answer", "kind": "text"}),
+        ),
+        ev("content_block_stop", json!({})),
+        ev(
+            "usage",
+            json!({"input_tokens": 40, "output_tokens": 5, "cache_read_input_tokens": 8}),
+        ),
+        ev("message_stop", json!({"stop_reason": "end_turn"})),
+    ]);
+    let admitted = rig.engine.admit(Some(user("hello"))).unwrap();
+    let (mut pull, task) = start(&rig.engine, admitted);
+    let events = collect(&mut pull).await;
+    task.await.unwrap().unwrap();
+    let stop = &events.last().unwrap().payload;
+    assert_eq!(
+        stop["tokens_used"],
+        json!({"input": 40, "output": 5, "total": 45, "cache_read": 8, "cache_creation": 0})
+    );
+    rig.engine.with_state_host(|s| {
+        assert_eq!(s.last_observed_prompt_tokens, 40);
+        let anchor = s.prompt_anchor.as_ref().unwrap();
+        assert_eq!(
+            (
+                anchor.model.as_str(),
+                anchor.prompt_tokens,
+                anchor.prefix.len()
+            ),
+            ("m", 40, 1)
+        );
+    });
+    let ledger = rig
+        .engine
+        .run_state()
+        .with(|d| d.run_work_ledger.clone())
+        .expect("minted at the first usage");
+    assert_eq!(
+        Value::Object(ledger.to_snapshot()),
+        json!({"max_child_runs": 24, "max_tokens": 20000000, "child_runs_started": 0, "tokens_charged": 45, "charged_call_ids": []})
+    );
+    assert_eq!(rig.engine.rc().token_estimate_calibration, 2.5);
+}
