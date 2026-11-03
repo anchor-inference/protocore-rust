@@ -812,7 +812,7 @@ macro_rules! frozen_py_model {
             fn instantiate(py: Python<'_>, value: Self) -> PyResult<Py<Self>> {
                 let values = value.field_values(py)?;
                 let made = Py::new(py, value.initializer(py)?)?;
-                let dict = made.bind(py).as_any().getattr(pyo3::intern!(py, "__dict__"))?.cast_into::<PyDict>()?;
+                let dict = made.bind(py).as_any().getattr(pyo3::intern!(py, "__dict__"))?.cast_into::<pyo3::types::PyDict>()?;
                 $crate::types::model_fields::fill(&dict, $pyname, values)?;
                 Ok(made)
             }
@@ -833,7 +833,7 @@ macro_rules! frozen_py_model {
             fn new(
                 py: Python<'_>,
                 args: &Bound<'_, pyo3::types::PyTuple>,
-                kwargs: Option<&Bound<'_, PyDict>>,
+                kwargs: Option<&Bound<'_, pyo3::types::PyDict>>,
             ) -> PyResult<pyo3::PyClassInitializer<Self>> {
                 type Hooks = $crate::frozen_py_model!(@hooks $($hooks)?);
                 if !args.is_empty() {
@@ -866,7 +866,7 @@ macro_rules! frozen_py_model {
 
             #[classmethod]
             #[pyo3(signature = (**kwargs))]
-            fn __init_subclass__(cls: &Bound<'_, pyo3::types::PyType>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
+            fn __init_subclass__(cls: &Bound<'_, pyo3::types::PyType>, kwargs: Option<&Bound<'_, pyo3::types::PyDict>>) -> PyResult<()> {
                 type Hooks = $crate::frozen_py_model!(@hooks $($hooks)?);
                 <Hooks as $crate::types::model::ModelHooks<Self>>::init_subclass(cls, $pyname, kwargs)
             }
@@ -896,7 +896,7 @@ macro_rules! frozen_py_model {
             fn model_dump(
                 slf: PyRef<'_, Self>,
                 args: &Bound<'_, pyo3::types::PyTuple>,
-                kwargs: Option<&Bound<'_, PyDict>>,
+                kwargs: Option<&Bound<'_, pyo3::types::PyDict>>,
             ) -> PyResult<Py<PyAny>> {
                 let py = slf.py();
                 let host = slf.host.clone();
@@ -917,7 +917,7 @@ macro_rules! frozen_py_model {
             fn model_dump_json(
                 slf: PyRef<'_, Self>,
                 args: &Bound<'_, pyo3::types::PyTuple>,
-                kwargs: Option<&Bound<'_, PyDict>>,
+                kwargs: Option<&Bound<'_, pyo3::types::PyDict>>,
             ) -> PyResult<String> {
                 type Hooks = $crate::frozen_py_model!(@hooks $($hooks)?);
                 if let Some(text) = <Hooks as $crate::types::model::ModelHooks<Self>>::dump_json((&slf).into_pyobject(slf.py())?.as_any(), kwargs) {
@@ -1026,7 +1026,7 @@ macro_rules! frozen_py_model {
             /// Pydantic v2 does (see the module documentation): the copy's
             /// dictionary is this one's with the updates written in as given.
             #[pyo3(signature = (*, update=None, deep=false))]
-            fn model_copy(slf: &Bound<'_, Self>, update: Option<&Bound<'_, PyDict>>, deep: bool) -> PyResult<Py<Self>> {
+            fn model_copy(slf: &Bound<'_, Self>, update: Option<&Bound<'_, pyo3::types::PyDict>>, deep: bool) -> PyResult<Py<Self>> {
                 // Every field is content rather than a shared container, so a
                 // deep copy and a shallow one are the same copy.
                 let _ = deep;
