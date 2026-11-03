@@ -258,9 +258,9 @@ class ClassifiedLike(Protocol):
     retryable: bool
 
 
-ResilienceDecision = _Unbuilt("protocore.contracts.resilience.ResilienceDecision")
-RetryBudgetState = _Unbuilt("protocore.contracts.resilience.RetryBudgetState")
-TransportCallSpec = _Unbuilt("protocore.contracts.resilience.TransportCallSpec")
+from protocore._rs.contracts.resilience import ResilienceDecision as ResilienceDecision
+from protocore._rs.contracts.resilience import RetryBudgetState as RetryBudgetState
+from protocore._rs.contracts.resilience import TransportCallSpec as TransportCallSpec
 
 
 @runtime_checkable

@@ -64,6 +64,13 @@ def settled(value: Any) -> Any:
 
 def plain(value: Any) -> Any:
     """Reduce an answer to data both sides compare as data."""
+    import datetime
+
+    if isinstance(value, datetime.datetime):
+        # The instant, not the class of its zone (Pydantic's ``TzInfo(0)`` and ``timezone.utc`` are one zone).
+        return ["datetime", value.isoformat(), None if value.tzinfo is None else value.utcoffset().total_seconds()]
+    if isinstance(value, BaseException):
+        return ["exc", type(value).__name__, str(value)]
     if isinstance(value, (set, frozenset)):
         return [type(value).__name__, sorted((plain(v) for v in value), key=repr)]
     if isinstance(value, dict):
@@ -122,10 +129,8 @@ def ask_model(out: dict[str, Any], key: str, cls, valid: list[dict[str, Any]], r
     out[f"{key}.is_pydantic_like"] = call(lambda: (hasattr(cls, "model_fields"), sorted(cls.model_fields),
                                                     hasattr(cls, "model_validate_json")))
     out[f"{key}.fields.required"] = call(lambda: {n: f.is_required() for n, f in cls.model_fields.items()})
-    out[f"{key}.fields.defaults"] = call(lambda: {n: (None if f.is_required() else
-                                                      plain(f.get_default(call_default_factory=True)))
-                                                  for n, f in cls.model_fields.items()
-                                                  if n not in getattr(cls, "_volatile", ())})
+    out[f"{key}.fields.defaults"] = call(lambda: {n: (None if f.is_required() else _default_of(f))
+                                                  for n, f in cls.model_fields.items()})
     out[f"{key}.schema.props"] = call(lambda: sorted(cls.model_json_schema()["properties"]))
     out[f"{key}.schema.required"] = call(lambda: sorted(cls.model_json_schema().get("required", [])))
     for i, data in enumerate(valid):
@@ -166,7 +171,10 @@ def ask_model(out: dict[str, Any], key: str, cls, valid: list[dict[str, Any]], r
         out[f"{k}.validate.self"] = call(lambda: cls.model_validate(model) is model)
         out[f"{k}.validate.fields_set"] = call(lambda: sorted(cls.model_validate(redump).model_fields_set))
         out[f"{k}.validate.strict_off_extra"] = refusal(lambda: cls.model_validate({**redump, "zz_extra": 1}).model_dump().keys().__len__())
-        shallow, deep = model.model_copy(), model.model_copy(deep=True)
+        shallow = model.model_copy()
+        deep_made = call(lambda: model.model_copy(deep=True))
+        out[f"{k}.copy.deep"] = deep_made if isinstance(deep_made, list) and deep_made[:1] == ["raised"] else "made"
+        deep = shallow if out[f"{k}.copy.deep"] != "made" else model.model_copy(deep=True)
         out[f"{k}.copy.eq"] = call(lambda: (shallow == model, deep == model, type(shallow).__name__))
         out[f"{k}.copy.fields_set"] = call(lambda: (sorted(shallow.model_fields_set), sorted(deep.model_fields_set)))
         for field in cls.model_fields:
@@ -212,6 +220,14 @@ def sequence_inputs(out: dict[str, Any], key: str, cls) -> None:
         out[f"seq.{key}.{name}"] = refusal(lambda v=value: dumped_of(cls.model_validate(v)))
 
 
+def _default_of(field) -> Any:
+    import datetime
+
+    value = field.get_default(call_default_factory=True)
+    # A clock default is compared by its kind: it is the time of the call.
+    return ["now", type(value).__name__] if isinstance(value, datetime.datetime) else plain(value)
+
+
 def dumped_of(model, volatile=()) -> Any:
     d = model.model_dump()
     for n in volatile:
@@ -246,6 +262,174 @@ MODELS: dict[str, tuple[str, str, list[dict[str, Any]], list[Any]]] = {
         {"name": None}, {"name": "n", "prefix": 3}, 5,
     ]),
 }
+
+
+ORIGIN = {"run_id": "r1", "root_run_id": "r0", "depth": 1, "parent_run_id": "r0", "subagent_id": "s"}
+ROOT_ORIGIN = {"run_id": "r0", "root_run_id": "r0", "depth": 0}
+RECORD = {"record_id": "e1", "origin": ORIGIN, "producer_id": "p", "producer_revision": "1", "subject_id": "s",
+          "subject_reference": "ref", "digest": "d", "observed_at": "2026-01-02T03:04:05Z", "metadata": {"a": [1, {"b": 2}]}}
+ARTIFACT = {"artifact_id": "a", "reference": "r", "media_type": "text/plain", "size_bytes": 3, "digest": "d"}
+CITATION = {"claim_id": "c", "evidence_record_id": "e1", "start_offset": 1, "end_offset": 4}
+LEDGER_REF = {"ledger_id": "l", "digest": "d"}
+REQUIREMENTS = {"revision": "1", "requirements": {"k": ["v", {"n": 1}]}}
+FINDING = {"code": "x", "severity": "high", "evidence_record_ids": ["e1"], "citation_spans": [CITATION], "repair_hint": "h"}
+USE = {"tokens": 1, "duration_ms": 2, "cost_microunits": 3}
+CHECK = {"check_id": "k", "revision": "1", "status": "pass", "severity": "info", "findings": [FINDING],
+         "deterministic": True, "idempotent": False, "resource_use": USE}
+CANDIDATE = {"candidate_id": "c1", "run_id": "r0", "generation_attempt": 1, "content_reference": "ref",
+             "content_blocks": [{"kind": "text", "text": "hi"}], "artifacts": [ARTIFACT], "requirements": REQUIREMENTS,
+             "evidence_ledger": LEDGER_REF, "citations": [CITATION], "delivery_mode": "inline",
+             "reader_capabilities": ["a", "b"]}
+REPORT = {"report_id": "rp", "candidate_id": "c1", "profile_id": "pf", "profile_revision": "1", "results": [CHECK],
+          "decision": "release"}
+LEDGER = {"ledger_id": "l", "attempt_owner": ROOT_ORIGIN, "records": [RECORD],
+          "inherited": {"source_id": "src", "record_ids": ["i1", "i2"], "digest": "d"}}
+
+MODELS.update({
+    "deliverable_declaration": ("protocore.contracts.attempt_ledger", "DeliverableDeclaration", [
+        {"path": "a.txt"}, {"path": "d", "kind": "directory", "required": False, "min_size_bytes": 0, "sha256_expected": "a" * 64,
+                            "declared_by_agent": "ag", "declared_at": "2026-01-02T03:04:05Z", "summary": "s" * 400},
+        {"path": "x", "kind": "artifact_id", "required": "true"},
+    ], [
+        {}, {"path": ""}, {"path": "a", "kind": "bad"}, {"path": "a", "min_size_bytes": -1}, {"path": "a", "sha256_expected": "ABC"},
+        {"path": "a", "summary": "s" * 401}, {"path": "a", "extra": 1}, {"path": 1}, {"path": "a", "required": "maybe"},
+        {"path": "a", "declared_at": "not a date"}, 5, None,
+    ]),
+    "verification_record": ("protocore.contracts.attempt_ledger", "VerificationRecord", [
+        {"deliverable_path": "a", "exists": True},
+        {"deliverable_path": "a", "exists": False, "when": "2026-01-02T03:04:05Z", "size_bytes": 0, "content_hash": "f" * 64,
+         "valid_by_schema": False, "schema_kind": "json", "verifier_id": "v", "error": "e" * 500},
+        {"deliverable_path": "a", "exists": 1, "valid_by_schema": "false"},
+    ], [
+        {}, {"deliverable_path": "a"}, {"deliverable_path": "", "exists": True}, {"deliverable_path": "a", "exists": True, "size_bytes": -1},
+        {"deliverable_path": "a", "exists": True, "content_hash": "xyz"}, {"deliverable_path": "a", "exists": True, "error": "e" * 501},
+        {"deliverable_path": "a", "exists": "perhaps"}, {"deliverable_path": "a", "exists": True, "zz": 1}, 5,
+    ]),
+    "attempt_record": ("protocore.contracts.attempt_ledger", "AttemptRecord", [
+        {"agent_id": "a"}, {"agent_id": "a", "parent_call_id": "p", "started_at": "2026-01-02T03:04:05Z", "ended_at": "2026-01-02T03:04:06Z",
+                            "iteration_count": 3, "self_reported_status": "success", "runtime_status": "failed_max_iter",
+                            "deliverables_touched": ["x", "y"], "failure_class": "f"},
+        {"agent_id": "a", "iteration_count": "4", "runtime_status": None},
+    ], [
+        {}, {"agent_id": ""}, {"agent_id": "a", "iteration_count": -1}, {"agent_id": "a", "self_reported_status": "bad"},
+        {"agent_id": "a", "runtime_status": "bad"}, {"agent_id": "a", "deliverables_touched": "x"}, {"agent_id": "a", "zz": 1}, 5,
+    ]),
+    "requirements_manifest": ("protocore.contracts.evidence", "RequirementsManifest", [
+        {"revision": "1"}, REQUIREMENTS, {"revision": "r", "requirements": {"b": 1, "a": {"z": [1, 2], "y": None}}},
+    ], [{}, {"revision": 1}, {"revision": "1", "requirements": []}, {"revision": "1", "requirements": {"a": float("nan")}},
+        {"revision": "1", "requirements": {1: 2}}, {"revision": "1", "zz": 1}, 5]),
+    "artifact_declaration": ("protocore.contracts.evidence", "ArtifactDeclaration", [ARTIFACT, {**ARTIFACT, "size_bytes": 0}],
+        [{}, {**ARTIFACT, "size_bytes": -1}, {**ARTIFACT, "size_bytes": "x"}, {**ARTIFACT, "zz": 1}, 5]),
+    "citation_span": ("protocore.contracts.evidence", "CitationSpan", [CITATION, {**CITATION, "start_offset": 0, "end_offset": 0}],
+        [{}, {**CITATION, "end_offset": 0}, {**CITATION, "start_offset": -1}, {**CITATION, "zz": 1}, 5]),
+    "run_tree_origin": ("protocore.contracts.evidence", "RunTreeOrigin", [
+        ROOT_ORIGIN, ORIGIN, {"run_id": "a", "root_run_id": "r", "depth": 2, "parent_run_id": "p", "subagent_id": "s"},
+    ], [
+        {}, {**ROOT_ORIGIN, "depth": -1}, {**ROOT_ORIGIN, "depth": 1}, {**ORIGIN, "parent_run_id": None},
+        {"run_id": "a", "root_run_id": "b", "depth": 0}, {**ROOT_ORIGIN, "parent_run_id": "x"}, {**ORIGIN, "run_id": ""},
+        {**ROOT_ORIGIN, "zz": 1}, 5,
+    ]),
+    "evidence_record": ("protocore.contracts.evidence", "EvidenceRecord", [RECORD, {**RECORD, "metadata": {}}],
+        [{}, {**RECORD, "record_id": ""}, {**RECORD, "origin": {}}, {**RECORD, "metadata": []}, {**RECORD, "observed_at": "bad"},
+         {**RECORD, "producer_id": ""}, {**RECORD, "zz": 1}, 5]),
+    "evidence_producer_binding": ("protocore.contracts.evidence", "EvidenceProducerBinding", [{"producer_id": "p", "producer_revision": "1"}],
+        [{}, {"producer_id": "", "producer_revision": "1"}, {"producer_id": "p", "producer_revision": ""}, {"producer_id": "p"}, 5]),
+    "tool_evidence_context": ("protocore.contracts.evidence", "ToolEvidenceContext", [
+        {}, {"origin": ORIGIN, "producer_binding": {"producer_id": "p", "producer_revision": "1"}, "admission_deferred": True},
+    ], [{"origin": 1}, {"admission_deferred": "x"}, {"zz": 1}, 5]),
+    "inherited_evidence_prefix": ("protocore.contracts.evidence", "InheritedEvidencePrefix", [
+        {"source_id": "s", "record_ids": ["a", "b"], "digest": "d"},
+    ], [{}, {"source_id": "s", "record_ids": [], "digest": "d"}, {"source_id": "", "record_ids": [], "digest": "d"}, {"source_id": "s", "record_ids": ["a", "a"], "digest": "d"},
+        {"source_id": "s", "record_ids": ["a", ""], "digest": "d"}, {"source_id": "s", "record_ids": "a", "digest": "d"}, 5]),
+    "evidence_ledger": ("protocore.contracts.evidence", "EvidenceLedger", [
+        LEDGER, {"ledger_id": "l", "attempt_owner": ROOT_ORIGIN}, {"ledger_id": "l", "attempt_owner": ROOT_ORIGIN, "records": [RECORD, {**RECORD, "record_id": "e2"}]},
+    ], [{}, {**LEDGER, "ledger_id": ""}, {**LEDGER, "records": [RECORD, RECORD]}, {"ledger_id": "l"}, {**LEDGER, "zz": 1}, 5]),
+    "evidence_ledger_reference": ("protocore.contracts.evidence", "EvidenceLedgerReference", [LEDGER_REF],
+        [{}, {"ledger_id": "l"}, {**LEDGER_REF, "zz": 1}, 5]),
+    "candidate_bundle": ("protocore.contracts.evidence", "CandidateBundle", [
+        CANDIDATE, {**CANDIDATE, "content_reference": None, "reader_capabilities": []},
+    ], [{}, {**CANDIDATE, "generation_attempt": -1}, {**CANDIDATE, "delivery_mode": "bad"}, {**CANDIDATE, "content_blocks": [], "content_reference": None, "artifacts": []},
+        {**CANDIDATE, "candidate_id": ""}, {**CANDIDATE, "reader_capabilities": "ab"}, {**CANDIDATE, "zz": 1}, 5]),
+    "verification_finding": ("protocore.contracts.evidence", "VerificationFinding", [FINDING, {"code": "c", "severity": "low"}],
+        [{}, {"code": "c", "severity": "bad"}, {**FINDING, "citation_spans": [{}]}, {"code": 1, "severity": "error"}, 5]),
+    "verification_resource_use": ("protocore.contracts.evidence", "VerificationResourceUse", [USE, {"tokens": 0, "duration_ms": 0, "cost_microunits": 0}],
+        [{}, {**USE, "tokens": -1}, {**USE, "duration_ms": -1}, {**USE, "cost_microunits": -1}, {**USE, "tokens": "x"}, 5]),
+    "verification_check_result": ("protocore.contracts.evidence", "VerificationCheckResult", [CHECK, {**CHECK, "findings": []}],
+        [{}, {**CHECK, "deterministic": 1}, {**CHECK, "idempotent": "true"}, {**CHECK, "status": "bad"}, {**CHECK, "resource_use": {}}, 5]),
+    "verification_report": ("protocore.contracts.evidence", "VerificationReport", [REPORT, {**REPORT, "results": []}],
+        [{}, {**REPORT, "decision": "bad"}, {**REPORT, "results": [{}]}, {**REPORT, "zz": 1}, 5]),
+    "candidate_released_projection": ("protocore.contracts.evidence", "CandidateReleasedProjection", [
+        {"candidate_id": "c", "report_id": "r", "decision": "release", "content_reference": "x", "evidence_ledger": LEDGER_REF, "delivery_mode": "inline"},
+        {"candidate_id": "c", "report_id": "r", "decision": "release", "content_blocks": [{"kind": "text", "text": "t"}], "artifacts": [ARTIFACT],
+         "citations": [CITATION], "evidence_ledger": LEDGER_REF, "delivery_mode": "inline"},
+    ], [{}, {"candidate_id": "c", "report_id": "r", "decision": "bad", "evidence_ledger": LEDGER_REF, "delivery_mode": "inline"},
+        {"candidate_id": "c", "report_id": "r", "decision": "release", "evidence_ledger": LEDGER_REF, "delivery_mode": "inline"}, 5]),
+    "verification_lifecycle": ("protocore.contracts.evidence", "VerificationLifecycle", [
+        {}, {"state": "not_requested"}, {"state": "requested", "ledger": LEDGER, "repair_cycles": 2, "restore_error": "e"},
+        {"state": "judged", "ledger": LEDGER, "candidate": CANDIDATE, "report": REPORT},
+    ], [{"state": "bad"}, {"repair_cycles": -1}, {"zz": 1}, {"state": "judged"}, {"candidate": {}}, 5]),
+    "hook_result": ("protocore.contracts.hooks", "HookResult", [
+        {}, {"action": "deny", "reason": "r", "modifications": {"a": 1}, "raw_results": [{"x": 1}]}, {"action": "allow"},
+    ], [{"action": "bad"}, {"modifications": []}, {"raw_results": [1]}, {"reason": 1}, {"zz": 1}, 5]),
+    "hook_spec": ("protocore.contracts.hooks", "HookSpec", [
+        {"id": "i", "tenant_id": "t", "event": "pre_tool_use", "executor": "http"},
+        {"id": "i", "tenant_id": "t", "event": "pre_tool_use", "executor": "http", "config": {"a": 1}, "matchers": {"m": 2},
+         "priority": 5, "failure_mode": "fail_run", "enabled": False, "bundled": True, "name": "n"},
+    ], [{}, {"id": "i", "tenant_id": "t", "event": "bad", "executor": "http"}, {"id": "i", "tenant_id": "t", "event": "pre_tool_use", "executor": "bad"},
+        {"id": "i", "tenant_id": "t", "event": "pre_tool_use", "executor": "http", "failure_mode": "bad"}, {"id": 1}, 5]),
+    "hook_invocation": ("protocore.contracts.hooks", "HookInvocation", [
+        {"hook_id": "h", "hook_event": "pre_tool_use", "outcome": "success", "duration_ms": 3},
+        {"hook_id": "h", "hook_event": "pre_tool_use", "outcome": "error", "duration_ms": 0, "error": "e"},
+    ], [{}, {"hook_id": "h", "hook_event": "pre_tool_use", "outcome": "bad", "duration_ms": 3}, {"hook_id": "h", "hook_event": "bad", "outcome": "success", "duration_ms": 3},
+        {"hook_id": "h", "hook_event": "pre_tool_use", "outcome": "success"}, 5]),
+    "step_settings": ("protocore.contracts.step_settings", "StepSettings", [
+        {"turn_id": "t", "model": "m"},
+        {"turn_id": "t", "attempt": 2, "model": "m", "provider_model": "pm", "provider_rung": 1, "thinking_enabled": True, "reasoning_effort": "high",
+         "forced_tool": "T", "tool_surface_digest": "d", "tool_count": 3, "tool_policy_digest": "p", "rules_mark": "r", "execution_profile": "e",
+         "run_mode": "m", "max_output_tokens": 10, "context_window": 100, "max_turns_per_run": 5, "tool_timeout_seconds": 1.5,
+         "request_manifest_id": "x", "digest": "dd", "changed": ["a", "b"]},
+    ], [{}, {"turn_id": "t"}, {"turn_id": "t", "model": "m", "attempt": "x"}, {"turn_id": "t", "model": "m", "changed": "ab"},
+        {"turn_id": "t", "model": "m", "zz": 1}, 5]),
+    "tool_invocation_record": ("protocore.contracts.tool_outcome", "ToolInvocationRecord", [
+        {"invocation_id": "i", "tenant_id": "t", "run_id": "r", "tool_call_id": "c", "tool_name": "n", "arguments_digest": "d"},
+        {"invocation_id": "i", "tenant_id": "t", "run_id": "r", "tool_call_id": "c", "tool_name": "n", "arguments_digest": "d", "step": 2,
+         "repeat_safe": True, "state": "finished", "outcome": {"ok": True, "n": [1]}},
+    ], [{}, {"invocation_id": "i"}, {"invocation_id": "i", "tenant_id": "t", "run_id": "r", "tool_call_id": "c", "tool_name": "n", "arguments_digest": "d", "state": "bad"},
+        {"invocation_id": "i", "tenant_id": "t", "run_id": "r", "tool_call_id": "c", "tool_name": "n", "arguments_digest": "d", "outcome": []}, 5]),
+    "resilience_decision": ("protocore.contracts.resilience", "ResilienceDecision", [
+        {"error_class": "transient_retryable", "action": "retry"}, {"error_class": "transient_retryable", "action": "retry", "retryable": True, "backoff_seconds": 1.5,
+                                                          "finalization_recommended": True, "reason_detail": "r"},
+    ], [{}, {"error_class": "bad", "action": "retry"}, {"error_class": "transient_retryable", "action": "bad"},
+        {"error_class": "transient_retryable", "action": "retry", "backoff_seconds": -1.0}, {"error_class": "transient_retryable", "action": "retry", "zz": 1}, 5]),
+    "retry_budget_state": ("protocore.contracts.resilience", "RetryBudgetState", [
+        {"tokens": 5.0, "max_tokens": 10.0, "token_ratio": 0.1, "suppress_below_ratio": 0.5},
+        {"tokens": 0, "max_tokens": 1, "token_ratio": 0, "suppress_below_ratio": 1},
+    ], [{}, {"tokens": 5.0, "max_tokens": 0.0, "token_ratio": 0.1, "suppress_below_ratio": 0.5},
+        {"tokens": 5.0, "max_tokens": 10.0, "token_ratio": -0.1, "suppress_below_ratio": 0.5},
+        {"tokens": 5.0, "max_tokens": 10.0, "token_ratio": 0.1, "suppress_below_ratio": 1.5}, {"tokens": "x", "max_tokens": 1, "token_ratio": 0, "suppress_below_ratio": 0}, 5]),
+    "transport_call_spec": ("protocore.contracts.resilience", "TransportCallSpec", [
+        {}, {"host_key": "h", "tool": "t", "method": "m", "method_class": "c", "idempotent": False, "timeout_ms": 5, "extra": {"a": [1, {"b": 2}]}},
+    ], [{"timeout_ms": -1}, {"extra": []}, {"host_key": 1}, {"zz": 1}, 5]),
+})
+
+
+FAILURE = {"owner": "o", "point": "pre_tool_use", "kind": "decide", "error": "e", "isolated": True}
+MODELS.update({
+    "lifecycle_scope": ("protocore.contracts.middleware", "LifecycleScope", [
+        {}, {"tenant_id": "t"}, {"tenant_id": "t", "session_id": "s", "run_id": "r"},
+    ], [{"tenant_id": 1}, {"run_id": []}, {"zz": 1}, 5]),
+    "lifecycle_context": ("protocore.contracts.middleware", "LifecycleContext", [
+        {"point": "pre_tool_use"}, {"point": "post_tool_use", "run_id": "r", "session_id": "s", "tenant_id": "t", "payload": {"a": [1, {"b": 2}]}},
+    ], [{}, {"point": "bad"}, {"point": "pre_tool_use", "payload": []}, {"point": "pre_tool_use", "run_id": 1}, 5]),
+    "lifecycle_decision": ("protocore.contracts.middleware", "LifecycleDecision", [
+        {}, {"verdict": "deny", "reason": "r", "approval_token": "t", "replacement": {"a": 1}}, {"verdict": "require_approval"},
+    ], [{"verdict": "bad"}, {"replacement": []}, {"reason": 1}, {"zz": 1}, 5]),
+    "lifecycle_failure": ("protocore.contracts.middleware", "LifecycleFailure", [FAILURE, {**FAILURE, "isolated": False, "kind": "observe"}],
+        [{}, {**FAILURE, "kind": "bad"}, {**FAILURE, "point": "bad"}, {**FAILURE, "isolated": "maybe"}, {**FAILURE, "zz": 1}, 5]),
+    "lifecycle_outcome": ("protocore.contracts.middleware", "LifecycleOutcome", [
+        {}, {"verdict": "fail_run", "reason": "r", "approval_token": "t", "payload": {"a": 1}, "decided_by": "o", "failures": [FAILURE]},
+    ], [{"verdict": "bad"}, {"failures": [{}]}, {"payload": []}, {"zz": 1}, 5]),
+})
 
 
 def exc_chain() -> dict[str, Any]:
@@ -451,6 +635,86 @@ def recovery_matrix(out: dict[str, Any]) -> None:
             RunOutcome.failed, c, B(), Rc()))
 
 
+def middleware_matrix(out: dict[str, Any]) -> None:
+    import dataclasses
+    import pickle
+
+    from protocore.contracts import middleware as mw
+    from protocore.contracts.types import HookEvent
+
+    for name in ("BLOCKING_VERDICTS", "FAIL_CLOSED_KINDS", "FAIL_ISOLATED_KINDS"):
+        value = getattr(mw, name)
+        out[f"mw.{name}"] = call(lambda v=value: (type(v).__name__, sorted(m.value for m in v),
+                                                  all(type(m).__name__ in ("LifecycleVerdict", "RegistrationKind") for m in v)))
+    out["mw.ANY_SCOPE"] = call(lambda: (type(mw.ANY_SCOPE).__name__, mw.ANY_SCOPE == mw.LifecycleScope(), mw.ANY_SCOPE.model_dump()))
+
+    class Ctx:
+        def __init__(self, t, s, r):
+            self.tenant_id, self.session_id, self.run_id = t, s, r
+
+    ctx = mw.LifecycleContext(point=HookEvent.pre_tool_use, run_id="r", session_id="s", tenant_id="t", payload={"a": 1})
+    for n, scope in enumerate([{}, {"tenant_id": "t"}, {"tenant_id": "x"}, {"session_id": "s", "run_id": "r"},
+                               {"session_id": "s", "run_id": "no"}, {"tenant_id": "t", "session_id": "s", "run_id": "r"}]):
+        out[f"mw.matches.{n}"] = call(lambda sc=scope: mw.LifecycleScope(**sc).matches(ctx))
+        out[f"mw.matches.duck.{n}"] = call(lambda sc=scope: mw.LifecycleScope(**sc).matches(Ctx("t", "s", "r")))
+    out["mw.matches.bad"] = call(lambda: mw.LifecycleScope(tenant_id="t").matches(object()))
+    out["mw.matches.none_attrs"] = call(lambda: mw.LifecycleScope().matches(object()))
+    swapped = ctx.with_payload({"b": [2]})
+    out["mw.with_payload"] = call(lambda: (swapped.payload, swapped.run_id, swapped.point.value, ctx.payload, type(swapped).__name__))
+    out["mw.with_payload.copy"] = call(lambda: (lambda src: (lambda c: (c.payload == src, c.payload is not src))(ctx.with_payload(src)))({"k": 1}))
+    out["mw.with_payload.pairs"] = call(lambda: ctx.with_payload([("a", 1)]).payload)
+    out["mw.with_payload.bad"] = call(lambda: ctx.with_payload(5))
+    out["mw.allowed"] = call(lambda: (mw.LifecycleOutcome().allowed, mw.LifecycleOutcome(verdict="deny").allowed,
+                                      mw.LifecycleOutcome(verdict=mw.LifecycleVerdict.allow).allowed))
+    out["mw.allowed.assign"] = call(lambda: setattr(mw.LifecycleOutcome(), "allowed", True))
+
+    R = mw.LifecycleRegistration
+    def h(c):
+        return None
+    out["mw.reg.fields"] = call(lambda: [(f.name, f.init, f.compare, f.default is dataclasses.MISSING) for f in dataclasses.fields(R)])
+    out["mw.reg.params"] = call(lambda: (R.__dataclass_params__.frozen, R.__dataclass_params__.eq, R.__dataclass_params__.order))
+    r = R(point=HookEvent.pre_tool_use, kind=mw.RegistrationKind.decide, owner="o", handler=h)
+    out["mw.reg.defaults"] = call(lambda: (r.scope == mw.ANY_SCOPE, r.scope is mw.ANY_SCOPE, r.priority, r.timeout_s, r.seq, r.handler is h))
+    out["mw.reg.fail_closed"] = call(lambda: [R(HookEvent.pre_tool_use, k, "o", h).fail_closed for k in mw.RegistrationKind])
+    out["mw.reg.eq"] = call(lambda: (r == R(HookEvent.pre_tool_use, mw.RegistrationKind.decide, "o", h),
+                                     r == R(HookEvent.pre_tool_use, mw.RegistrationKind.decide, "o", h, seq=9),
+                                     r == R(HookEvent.pre_tool_use, mw.RegistrationKind.decide, "o", lambda c: 1),
+                                     r == R(HookEvent.pre_tool_use, mw.RegistrationKind.observe, "o", h), r == object()))
+    out["mw.reg.hash"] = call(lambda: hash(r) == hash(R(HookEvent.pre_tool_use, mw.RegistrationKind.decide, "o", h)))
+    out["mw.reg.frozen"] = call(lambda: setattr(r, "owner", "x"))
+    out["mw.reg.repr.head"] = call(lambda: repr(r).split("(")[0])
+    out["mw.reg.kw_only_error"] = call(lambda: R(HookEvent.pre_tool_use))
+    out["mw.reg.replace"] = call(lambda: dataclasses.replace(r, priority=5).priority)
+    out["mw.reg.pickle"] = call(lambda: pickle.loads(pickle.dumps(R(HookEvent.pre_tool_use, mw.RegistrationKind.decide, "o", len))) ==
+                                R(HookEvent.pre_tool_use, mw.RegistrationKind.decide, "o", len))
+
+    D = mw.LifecycleDisposer
+    calls = []
+    d = D(lambda: calls.append(1) or True, owner="o", point=HookEvent.pre_tool_use)
+    out["mw.disposer.new"] = call(lambda: (d.disposed, d.owner, d.point.value, repr(d)))
+    out["mw.disposer.first"] = call(lambda: (d(), d.disposed, d(), d(), len(calls), repr(d)))
+    out["mw.disposer.false_remove"] = call(lambda: (lambda x: (x(), x(), x.disposed))(D(lambda: False, owner="o", point=HookEvent.pre_tool_use)))
+    def boom():
+        raise RuntimeError("boom")
+    out["mw.disposer.raises"] = call(lambda: (lambda x: (_raise_of(x), x.disposed, x()))(D(boom, owner="o", point=HookEvent.pre_tool_use)))
+    out["mw.disposer.positional"] = call(lambda: D(lambda: True, "o", HookEvent.pre_tool_use))
+    out["mw.disposer.missing"] = call(lambda: D(lambda: True, owner="o"))
+    out["mw.disposer.slots"] = call(lambda: tuple(sorted(D.__slots__)))
+    out["mw.disposer.set_owner"] = call(lambda: (setattr(d, "owner", "z"), d.owner)[1])
+    out["mw.disposer.set_disposed"] = call(lambda: setattr(d, "disposed", False))
+    out["mw.disposer.new_attr"] = call(lambda: setattr(d, "zz", 1))
+    out["mw.disposer.eq"] = call(lambda: (d == d, d == D(lambda: True, owner="o", point=HookEvent.pre_tool_use)))
+    out["mw.disposer.bad_point_repr"] = call(lambda: repr(D(lambda: True, owner="o", point="x")))
+
+
+def _raise_of(fn):
+    try:
+        fn()
+    except RuntimeError as error:
+        return str(error)
+    return "no"
+
+
 def run_state_matrix(out: dict[str, Any]) -> None:
     """``RunScopedState`` and its record dataclasses: a mutable dataclass shared by reference."""
     import asyncio
@@ -626,6 +890,7 @@ def main() -> None:
         sequence_inputs(out, key, model_class(module, name))
     calls_matrix(out)
     recovery_matrix(out)
+    middleware_matrix(out)
     run_state_matrix(out)
     print(json.dumps(out, sort_keys=True, default=repr))
 

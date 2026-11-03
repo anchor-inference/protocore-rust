@@ -111,8 +111,8 @@ canonical_bytes = _Unbuilt("protocore.contracts.observability.canonical_bytes")
 _json_default = _Unbuilt("protocore.contracts.observability._json_default")
 digest_of = _Unbuilt("protocore.contracts.observability.digest_of")
 constants_digest = _Unbuilt("protocore.contracts.observability.constants_digest")
-ManifestValue = _Unbuilt("protocore.contracts.observability.ManifestValue")
-RequestManifest = _Unbuilt("protocore.contracts.observability.RequestManifest")
+from protocore._rs.contracts.observability import ManifestValue as ManifestValue
+from protocore._rs.contracts.observability import RequestManifest as RequestManifest
 _manifest_value = _Unbuilt("protocore.contracts.observability._manifest_value")
 _MODEL_VISIBLE_MESSAGE_FIELDS = _Unbuilt("protocore.contracts.observability._MODEL_VISIBLE_MESSAGE_FIELDS")
 model_visible = _Unbuilt("protocore.contracts.observability.model_visible")

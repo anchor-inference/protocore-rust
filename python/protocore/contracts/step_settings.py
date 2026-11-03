@@ -29,7 +29,7 @@ from collections.abc import Mapping
 from typing import Any, Final
 from pydantic import BaseModel, ConfigDict
 SETTINGS_FIELDS = _Unbuilt("protocore.contracts.step_settings.SETTINGS_FIELDS")
-StepSettings = _Unbuilt("protocore.contracts.step_settings.StepSettings")
+from protocore._rs.contracts.step_settings import StepSettings as StepSettings
 _settings_digest = _Unbuilt("protocore.contracts.step_settings._settings_digest")
 settle_step_settings = _Unbuilt("protocore.contracts.step_settings.settle_step_settings")
 __all__ = ["SETTINGS_FIELDS", "StepSettings", "settle_step_settings"]

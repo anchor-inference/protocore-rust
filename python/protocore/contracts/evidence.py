@@ -35,7 +35,7 @@ from pydantic import (
     model_validator,
 )
 from protocore.contracts.types import BlockVisibility, ImageRefBlock, TextBlock
-_utcnow = _Unbuilt("protocore.contracts.evidence._utcnow")
+from protocore._rs.contracts.evidence import _utcnow as _utcnow
 freeze_json = _Unbuilt("protocore.contracts.evidence.freeze_json")
 thaw_json = _Unbuilt("protocore.contracts.evidence.thaw_json")
 freeze_json_object = _Unbuilt("protocore.contracts.evidence.freeze_json_object")
@@ -116,23 +116,23 @@ class InvalidVerificationTransitionError(ValueError):
 
 
 assert_verification_transition = _Unbuilt("protocore.contracts.evidence.assert_verification_transition")
-RequirementsManifest = _Unbuilt("protocore.contracts.evidence.RequirementsManifest")
-ArtifactDeclaration = _Unbuilt("protocore.contracts.evidence.ArtifactDeclaration")
-CitationSpan = _Unbuilt("protocore.contracts.evidence.CitationSpan")
-RunTreeOrigin = _Unbuilt("protocore.contracts.evidence.RunTreeOrigin")
-EvidenceRecord = _Unbuilt("protocore.contracts.evidence.EvidenceRecord")
-EvidenceProducerBinding = _Unbuilt("protocore.contracts.evidence.EvidenceProducerBinding")
-ToolEvidenceContext = _Unbuilt("protocore.contracts.evidence.ToolEvidenceContext")
-InheritedEvidencePrefix = _Unbuilt("protocore.contracts.evidence.InheritedEvidencePrefix")
-EvidenceLedger = _Unbuilt("protocore.contracts.evidence.EvidenceLedger")
-EvidenceLedgerReference = _Unbuilt("protocore.contracts.evidence.EvidenceLedgerReference")
-CandidateBundle = _Unbuilt("protocore.contracts.evidence.CandidateBundle")
-VerificationFinding = _Unbuilt("protocore.contracts.evidence.VerificationFinding")
-VerificationResourceUse = _Unbuilt("protocore.contracts.evidence.VerificationResourceUse")
-VerificationCheckResult = _Unbuilt("protocore.contracts.evidence.VerificationCheckResult")
-VerificationReport = _Unbuilt("protocore.contracts.evidence.VerificationReport")
-CandidateReleasedProjection = _Unbuilt("protocore.contracts.evidence.CandidateReleasedProjection")
-VerificationLifecycle = _Unbuilt("protocore.contracts.evidence.VerificationLifecycle")
+from protocore._rs.contracts.evidence import RequirementsManifest as RequirementsManifest
+from protocore._rs.contracts.evidence import ArtifactDeclaration as ArtifactDeclaration
+from protocore._rs.contracts.evidence import CitationSpan as CitationSpan
+from protocore._rs.contracts.evidence import RunTreeOrigin as RunTreeOrigin
+from protocore._rs.contracts.evidence import EvidenceRecord as EvidenceRecord
+from protocore._rs.contracts.evidence import EvidenceProducerBinding as EvidenceProducerBinding
+from protocore._rs.contracts.evidence import ToolEvidenceContext as ToolEvidenceContext
+from protocore._rs.contracts.evidence import InheritedEvidencePrefix as InheritedEvidencePrefix
+from protocore._rs.contracts.evidence import EvidenceLedger as EvidenceLedger
+from protocore._rs.contracts.evidence import EvidenceLedgerReference as EvidenceLedgerReference
+from protocore._rs.contracts.evidence import CandidateBundle as CandidateBundle
+from protocore._rs.contracts.evidence import VerificationFinding as VerificationFinding
+from protocore._rs.contracts.evidence import VerificationResourceUse as VerificationResourceUse
+from protocore._rs.contracts.evidence import VerificationCheckResult as VerificationCheckResult
+from protocore._rs.contracts.evidence import VerificationReport as VerificationReport
+from protocore._rs.contracts.evidence import CandidateReleasedProjection as CandidateReleasedProjection
+from protocore._rs.contracts.evidence import VerificationLifecycle as VerificationLifecycle
 _require_known_evidence_record_ids = _Unbuilt("protocore.contracts.evidence._require_known_evidence_record_ids")
 __all__ = [
     "ArtifactDeclaration",
