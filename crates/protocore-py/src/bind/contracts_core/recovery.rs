@@ -15,9 +15,9 @@
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyFrozenSet, PyInt, PyTuple};
 
+use crate::bind::contracts_core::dataclass::mutable_dataclass;
 use crate::bind::contracts_core::support::getattr_opt;
 use crate::bind::leaves::{add_function, facade_attr};
-use crate::bind::contracts_core::dataclass::mutable_dataclass;
 
 const MODULE: &str = "protocore.contracts.recovery";
 

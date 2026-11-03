@@ -23,14 +23,14 @@ macro_rules! mutable_dataclass {
         #[pyo3::pyclass(name = $pyname, module = $module, subclass, dict)]
         pub(crate) struct $pystruct {
             pub(crate) values: Vec<pyo3::Py<pyo3::PyAny>>,
-            pub(crate) native: std::sync::OnceLock<Box<dyn std::any::Any + Send + Sync>>,
+            pub(crate) native: pyo3::sync::PyOnceLock<Box<dyn std::any::Any + Send + Sync>>,
         }
     };
     (@class $pystruct:ident, $pyname:literal, $module:literal, (slots)) => {
         #[pyo3::pyclass(name = $pyname, module = $module, subclass)]
         pub(crate) struct $pystruct {
             pub(crate) values: Vec<pyo3::Py<pyo3::PyAny>>,
-            pub(crate) native: std::sync::OnceLock<Box<dyn std::any::Any + Send + Sync>>,
+            pub(crate) native: pyo3::sync::PyOnceLock<Box<dyn std::any::Any + Send + Sync>>,
         }
     };
     (
@@ -42,9 +42,13 @@ macro_rules! mutable_dataclass {
         impl $pystruct {
             /// The native handle some of the classes keep beside their fields.
             #[allow(dead_code)]
-            pub(crate) fn native<T: std::any::Any + Send + Sync>(&self, make: impl FnOnce() -> T) -> &T {
+            pub(crate) fn native<T: std::any::Any + Send + Sync>(
+                &self,
+                py: pyo3::Python<'_>,
+                make: impl FnOnce() -> T,
+            ) -> &T {
                 self.native
-                    .get_or_init(|| Box::new(make()))
+                    .get_or_init(py, || Box::new(make()))
                     .downcast_ref::<T>()
                     .expect("the handle is of one type")
             }
@@ -76,7 +80,7 @@ macro_rules! mutable_dataclass {
             ) -> pyo3::PyResult<Self> {
                 Ok(Self {
                     values: $crate::types::dataclass::bind_init(py, Self::spec(), args, kwargs)?,
-                    native: std::sync::OnceLock::new(),
+                    native: pyo3::sync::PyOnceLock::new(),
                 })
             }
 

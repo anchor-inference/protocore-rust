@@ -38,12 +38,12 @@ use protocore::contracts::run_state::{
 };
 use protocore::ports::HostValue;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PySet, PyTuple, PyType};
+use pyo3::types::{PyDict, PySet, PyType};
 
+use crate::bind::contracts_core::dataclass::mutable_dataclass;
 use crate::bind::contracts_core::support::getattr_opt;
 use crate::bind::leaves::{add_function, facade_attr};
 use crate::compat::convert::PyHost;
-use crate::bind::contracts_core::dataclass::mutable_dataclass;
 
 const MODULE: &str = "protocore.contracts.run_state";
 
@@ -68,7 +68,6 @@ const TOOL_ERROR_COUNTER: usize = 16;
 const ADAPTIVE_SAFETY_BAND: usize = 17;
 const RUN_METADATA: usize = 18;
 const HOST: usize = 19;
-const FIELDS: usize = 20;
 
 mutable_dataclass!(
     PyRunScopedState, "RunScopedState", "protocore.contracts.run_state", (dict);
@@ -131,10 +130,12 @@ mutable_dataclass!(
 );
 
 /// `is_none`-aware host value of a field.
+#[allow(dead_code)] // read by the engine surface
 fn host_value(value: &Bound<'_, PyAny>) -> Option<HostValue> {
     (!value.is_none()).then(|| HostValue::new(PyHost(Arc::new(value.clone().unbind()))))
 }
 
+#[allow(dead_code)] // read by the engine surface
 fn strings(value: &Bound<'_, PyAny>) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     if let Ok(items) = value.try_iter() {
@@ -147,6 +148,7 @@ fn strings(value: &Bound<'_, PyAny>) -> BTreeSet<String> {
     out
 }
 
+#[allow(dead_code)] // read by the engine surface
 fn counts(value: &Bound<'_, PyAny>) -> IndexMap<String, i64> {
     let mut out = IndexMap::new();
     if let Ok(dict) = value.cast::<PyDict>() {
@@ -159,6 +161,7 @@ fn counts(value: &Bound<'_, PyAny>) -> IndexMap<String, i64> {
     out
 }
 
+#[allow(dead_code)] // read by the engine surface
 fn text_of(value: &Bound<'_, PyAny>, name: &str) -> Option<String> {
     getattr_opt(value, name)
         .ok()
@@ -166,6 +169,7 @@ fn text_of(value: &Bound<'_, PyAny>, name: &str) -> Option<String> {
         .and_then(|found| found.extract::<String>().ok())
 }
 
+#[allow(dead_code)] // read by the engine surface
 fn count_attr(value: &Bound<'_, PyAny>) -> i64 {
     getattr_opt(value, "count")
         .ok()
@@ -176,6 +180,7 @@ fn count_attr(value: &Bound<'_, PyAny>) -> i64 {
 
 /// The crate's handle of `state`, refreshed from the fields (see the module
 /// notes). The same `Arc` on every call.
+#[allow(dead_code)] // read by the engine surface
 pub(crate) fn native_handle(state: &Bound<'_, PyRunScopedState>) -> PyResult<RunScopedState> {
     let py = state.py();
     let this = state.borrow();
@@ -221,7 +226,7 @@ pub(crate) fn native_handle(state: &Bound<'_, PyRunScopedState>) -> PyResult<Run
             .collect(),
         Err(_) => Vec::new(),
     };
-    let handle = this.native(RunScopedState::default).clone();
+    let handle = this.native(py, RunScopedState::default).clone();
     handle.with(|data| {
         data.rc = rc;
         data.root_run_id = root_run_id;
@@ -461,7 +466,7 @@ impl PyRunScopedState {
                 "from_dict",
                 (payload
                     .get_item("recovery_budget")?
-                    .map_or_else(|| py.None().into_bound(py), |v| v),),
+                    .unwrap_or_else(|| py.None().into_bound(py)),),
             )?;
         if !recovery.is_none() {
             slf.borrow_mut().values[RECOVERY_BUDGET] = recovery.unbind();
