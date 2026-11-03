@@ -9,6 +9,9 @@
 #
 # Steps, each with its full output in $UNIT_GATE_LOG_DIR/<step>.log (default
 # target/unit-gate/<area>):
+#   stale_ext export/scripts/clean_stale_extensions.py: compiled extensions
+#            an older build left in python/ (ignored by git) are removed
+#            and named
 #   fmt      cargo fmt --all --check
 #   clippy   cargo clippy --workspace --all-targets --all-features, under scripts/gate.sh's
 #            warning ceiling; clippy_release the same without features (the
@@ -69,6 +72,21 @@ run() {
 }
 
 echo "unit gate $area: head $(git rev-parse --short HEAD), base $BASE, logs $LOG_DIR/, CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS"
+
+# --- extensions an older build left in python/ ------------------------------
+# git ignores compiled extensions, so a stale one (an earlier module name)
+# would otherwise sit unseen in the package and fail the facade check as
+# "not generated"; it is removed here and named.
+run stale_ext python3 export/scripts/clean_stale_extensions.py
+stale_rc=$?
+stale_line=$(tail -n 1 "$LOG_DIR/stale_ext.log")
+if [ "$stale_rc" -eq 0 ]; then
+    note "stale ext" "PASS ($stale_line)"
+else
+    note "stale ext" "FAIL ($stale_line; see $LOG_DIR/stale_ext.log)"
+    failed=1
+fi
+grep '^removed stale extension ' "$LOG_DIR/stale_ext.log"
 
 # --- rustfmt --------------------------------------------------------------
 run fmt cargo fmt --all --check

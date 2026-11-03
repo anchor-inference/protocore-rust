@@ -86,8 +86,5 @@ arguments; only an `OutputParserException` or a `ValidationError` becomes an
 
 ## Where it stops
 
-- `legacy-a3/src/ingress.rs` (crate and binding) and the binding's
-  `legacy-a3/src/safety/shell.rs` are superseded by this area's files; their
-  deletion is the integrator's (`legacy-a3/**` is not this area's).
 - Nothing reaches the engine yet: the turn's call sites of the registry
   (`tool_dispatch`, `correctness_bind`) belong to the areas that port them.

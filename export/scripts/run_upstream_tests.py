@@ -103,6 +103,22 @@ def _keep_binding_output(binding, name: str) -> list[str]:
     GATE_DIR.mkdir(parents=True, exist_ok=True)
     (GATE_DIR / f"binding-{name}.log").write_text(binding.stdout + binding.stderr, encoding="utf-8")
     return [line for line in binding.stdout.splitlines() if line.startswith(("FAILED ", "ERROR "))]
+
+
+#: How many failing binding tests a verdict block names; the rest are in the log.
+BINDING_NAMED = 30
+
+
+def _log_binding_failures(wheel: list[str], release: list[str]) -> None:
+    """Name the failing binding tests inside a verdict block, so the block a
+    gate prints says which test failed and where its output is."""
+    for name, lines in (("wheel", wheel), ("release", release)):
+        for line in lines[:BINDING_NAMED]:
+            log(f"binding     {name}: {line}")
+        if len(lines) > BINDING_NAMED:
+            log(f"binding     {name}: ... {len(lines) - BINDING_NAMED} more")
+        if lines:
+            log(f"binding     {name}: output in {(GATE_DIR / f'binding-{name}.log').relative_to(REPO_ROOT)}")
 #: Cargo features of protocore-py the gate's wheel is built with.
 GATE_WHEEL_FEATURES = "gate"
 ENV_FILE = REPO_ROOT / "export" / "gate" / "reference_env.toml"
@@ -475,6 +491,8 @@ def _release_wheel(python: str, root: Path, suffix: str, must_run: list[str]) ->
         failing = _keep_binding_output(binding, "release")
         problems.append(f"the binding tests fail: {binding_line}")
         problems += [f"binding: {line}" for line in failing]
+    else:
+        failing = []
     passed = 0
     if must_run:
         pointer = _install_child_hook(site, root, venv)
@@ -486,7 +504,7 @@ def _release_wheel(python: str, root: Path, suffix: str, must_run: list[str]) ->
         passed = sum(1 for n in must_run if run["outcomes"].get(n) == "passed")
         if passed != len(must_run):
             problems.append(f"must-run nodes passed {passed}/{len(must_run)}")
-    return {"problems": problems, "binding": binding_line, "must_run_passed": passed, "must_run": len(must_run),
+    return {"problems": problems, "binding": binding_line, "binding_failing": failing, "must_run_passed": passed, "must_run": len(must_run),
             "wheel": wheel_file.name}
 
 
@@ -656,7 +674,8 @@ def _blocking(nodeid: str, wheel: dict, collection_errors: dict, stubs: list[str
 def _unit_verdict(area: str, *, result: dict[str, str], extra: list[str], reference: dict, wheel: dict,
                   facts: dict, honest_problems: list[str], must_run: list[str], touched: set[str],
                   exceptions: dict, areas_of_module: dict[str, str], tests: list[str],
-                  native_path: dict | None = None, waits_on: list[str] | None = None) -> int:
+                  native_path: dict | None = None, waits_on: list[str] | None = None,
+                  binding_failing: tuple[list[str], list[str]] = ([], [])) -> int:
     """The verdict on one area's subset (``scripts/unit_gate.sh``).
 
     FAIL: the run is not honest (any of the whole gate's reasons), or a node
@@ -790,6 +809,7 @@ def _unit_verdict(area: str, *, result: dict[str, str], extra: list[str], refere
         log(f"source_shape {nodeid}: {'; '.join(wheel.get('source_reads', {}).get(nodeid, []))[:160]}")
     for nodeid in groups["spawned_python"][:20]:
         log(f"spawned     {nodeid}")
+    _log_binding_failures(*binding_failing)
     for line in honest_problems + failing[:60]:
         log(f"FAIL        {line}")
     log(f"details     {out.relative_to(REPO_ROOT)}")
@@ -922,9 +942,9 @@ def main() -> int:
                              env={**wheel_env, "PROTOCORE_PINNED_TREE": str(root)}, cwd=str(GATE_DIR))
     binding_line = (binding.stdout.strip().splitlines() or ["(no output)"])[-1]
     log(f"binding tests: exit {binding.returncode}: {binding_line}")
-    if binding.returncode != 0:
-        for line in _keep_binding_output(binding, "wheel"):
-            log(f"binding tests: {line}")
+    binding_failing = _keep_binding_output(binding, "wheel") if binding.returncode != 0 else []
+    for line in binding_failing:
+        log(f"binding tests: {line}")
     # The wheel a release ships (no features): the same checks, its own tests.
     release_must_run = [n for n in reference["collected"] if _file_of(n) == MUST_RUN_FILE
                         and reference["outcomes"].get(n) == "skipped"]
@@ -1068,6 +1088,7 @@ def main() -> int:
         f"({build_seconds} s)")
     log(f"release     {release['wheel']} (no features) checks={'OK' if not release['problems'] else 'FAIL'} "
         f"binding_tests: {release['binding']} must_run={release['must_run_passed']}/{release['must_run']}")
+    _log_binding_failures(binding_failing, release.get("binding_failing", []))
     log(f"wheel run   collected={len(wheel['collected'])} collection_errors={len(collection_errors)} "
         f"(UnbuiltError: {len(collection_errors) - len(not_unbuilt)}) "
         + " ".join(f"{k}={counts[k]}" for k in UNIT_OUTCOMES) + f"  ({wheel_seconds} s)")
@@ -1123,7 +1144,8 @@ def main() -> int:
         return _unit_verdict(args.area, result=result, extra=extra, reference=reference, wheel=wheel, facts=facts,
                              honest_problems=honest_problems, must_run=must_run, touched=touched,
                              exceptions=subsets.exceptions, areas_of_module=areas_of_module, tests=tests,
-                             native_path=native_path, waits_on=subsets.waits_on.get(args.area))
+                             native_path=native_path, waits_on=subsets.waits_on.get(args.area),
+                             binding_failing=(binding_failing, release.get("binding_failing", [])))
     verdict = "PASS" if passing else ("RED (honest: " + "the wheel does not pass the reference yet" + ")"
                                       if not honest_problems else "FAIL (" + "; ".join(honest_problems) + ")")
     if not at_pin:

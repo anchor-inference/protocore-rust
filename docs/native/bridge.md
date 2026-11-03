@@ -86,7 +86,10 @@ without `add_reader` and forced), a closed loop -> `HostLoopClosed` without a
 hang; runtime built at the first turn, `PROTOCORE_TOKIO_WORKERS` (default,
 bad value), fork; 1 000 turns x 4 engines with a host policy reading and
 writing the native state, a `logging.Handler` reading the state; no GIL on
-runtime threads during a native turn; loop lag <= 2 ms with 10 000 events.
+runtime threads during a native turn; no callback holds the loop for more
+than 2 ms during a turn of 10 000 events (the hold leaves out the time the
+kernel kept the loop's thread off the CPU, from `/proc/thread-self/schedstat`,
+so another process's load does not count; best of three turns).
 
 ## Where it stopped
 

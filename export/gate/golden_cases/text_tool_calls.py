@@ -6,7 +6,8 @@
 
 The pin's ``providers/text_tool_calls.py`` imports only the standard library,
 so it is loaded straight from the pinned checkout (``PROTOCORE_PINNED_TREE``,
-else the checkout of ``export/UPSTREAM``'s commit under ``export/pinned/``).
+else ``export/scripts/_upstream.pinned_tree()``, which honours
+``PROTOCORE_PINNED_DIR``).
 It writes ``export/gate/golden/text_tool_calls.jsonl``, one JSON object per
 line:
 
@@ -44,11 +45,12 @@ SEED = 20261103
 def _pinned_tree() -> Path:
     if os.environ.get("PROTOCORE_PINNED_TREE"):
         return Path(os.environ["PROTOCORE_PINNED_TREE"])
-    fields = dict(
-        line.split("=", 1) for line in (ROOT / "export" / "UPSTREAM").read_text().splitlines()
-        if "=" in line and not line.startswith("#")
-    )
-    return ROOT / "export" / "pinned" / fields["commit"].strip()
+    # The gate's own lookup: honours PROTOCORE_PINNED_DIR and checks the tree
+    # out when it is missing or differs from the commit.
+    sys.path.insert(0, str(ROOT / "export" / "scripts"))
+    import _upstream  # noqa: PLC0415
+
+    return _upstream.pinned_tree()
 
 
 def _load(relative: str):
