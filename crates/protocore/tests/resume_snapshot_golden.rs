@@ -234,9 +234,6 @@ async fn run_case(case: &Map<String, Value>) -> Result<Value, TurnError> {
 async fn the_native_snapshot_is_the_pins_byte_for_byte() {
     let mut failures = Vec::new();
     for case in cases() {
-        if case["name"] == "after_text_turn_with_usage" {
-            continue;
-        }
         let native = run_case(&case).await.unwrap();
         let (n, p) = (
             python_compact_json(&native),
@@ -254,22 +251,11 @@ async fn the_native_snapshot_is_the_pins_byte_for_byte() {
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");
-}
-
-/// With provider usage every field matches the pin but the run work
-/// ledger, which the native round does not charge: the snapshot is refused,
-/// naming it. The fields that do match are checked through the gap's own
-/// reading.
-#[tokio::test]
-async fn usage_the_ledger_was_not_charged_with_is_refused() {
-    let case = case("after_text_turn_with_usage");
-    match run_case(&case).await {
-        Err(TurnError::Unbuilt { area, what }) => {
-            assert_eq!(area, "integration");
-            assert!(what.contains("tokens_charged"), "{what}");
-        }
-        other => panic!("expected Unbuilt, got {other:?}"),
-    }
+    assert_eq!(
+        cases().len(),
+        11,
+        "every case of the golden file is compared"
+    );
 }
 
 /// The turn-start snapshot of a fresh engine goes through the seam: the

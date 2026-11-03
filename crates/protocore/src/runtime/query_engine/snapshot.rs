@@ -22,8 +22,6 @@
 //! refuses with [`TurnError::Unbuilt`]. Where that does not hold the
 //! snapshot refuses loudly instead ([`SnapshotGap`]):
 //!
-//! * once the run has provider usage — the native round does not charge the
-//!   run work ledger with it, which the reference's does;
 //! * with a background pool or a provider chain and no drive context
 //!   ([`snapshot`] called outside a drive; the turn passes its `CallCx`);
 //! * with `discovered_tools` in the config — the context manager's state;
@@ -37,10 +35,7 @@ use serde_json::{Map, Value};
 use super::{QueryEngine, SnapshotSource, TurnError};
 use crate::contracts::background::is_terminal_status;
 use crate::contracts::interrupt::serialise_interrupts;
-use crate::contracts::run_state::{
-    RunAllowances, RunScopedState, RunWorkLedgerState, SubagentTreeBudgetState,
-};
-use crate::contracts::runtime_constants::LoopConstants;
+use crate::contracts::run_state::RunScopedState;
 use crate::contracts::snapshot::{
     PENDING_INTERRUPTS_SNAPSHOT_KEY, RUN_SCOPED_STATE_SNAPSHOT_KEY, SNAPSHOT_SCHEMA_KEY,
     SNAPSHOT_SCHEMA_VERSION,
@@ -49,12 +44,8 @@ use crate::contracts::types::ContractModel;
 use crate::ports::drive::CallCx;
 use crate::runtime::deadline_clock::consumed_deadline_seconds;
 use crate::runtime::request_budget::hex_digest;
-use crate::runtime::run_work_budget::{RunWorkLedger, mint_run_work_ledger};
-use crate::runtime::subagent_budget::SubagentTreeBudget;
+use crate::runtime::run_work_budget::RcAllowances;
 use sha2::{Digest, Sha256};
-
-/// The area that ports what the native turn does not record yet.
-const WRITER_AREA: &str = "integration";
 
 /// The private attributes `snapshot()` reads that only the host can have
 /// put on the instance while the native engine does not keep them
@@ -143,10 +134,6 @@ pub const HOST_SNAPSHOT_ATTRS: &[&str] = &[
 /// Why a native snapshot cannot be taken honestly yet.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SnapshotGap {
-    /// Tokens on the run's usage the run work ledger was not charged with
-    /// (`_charge_run_work_tokens`, `query.py`): the native round adds a
-    /// provider's usage to `total_usage` and charges no ledger.
-    UsageNotCharged,
     /// `_live_background_task_ids` with a pool: a port call without a drive
     /// context.
     BackgroundPool,
@@ -161,10 +148,6 @@ pub enum SnapshotGap {
 impl SnapshotGap {
     fn into_error(self) -> TurnError {
         match self {
-            SnapshotGap::UsageNotCharged => TurnError::unbuilt(
-                WRITER_AREA,
-                "engine.snapshot() after provider usage: the native round does not charge run_scoped_state.run_work_ledger.tokens_charged (_charge_run_work_tokens)",
-            ),
             SnapshotGap::BackgroundPool => TurnError::unbuilt(
                 "resume",
                 "engine.snapshot() background_task_ids with a background pool (no drive context for pool.list)",
@@ -214,10 +197,6 @@ impl SnapshotSource for EngineSnapshot {
 /// What makes the snapshot refuse, checked before anything is built;
 /// `with_cx` says whether the ports can be read.
 pub fn snapshot_gap(engine: &QueryEngine, with_cx: bool) -> Option<SnapshotGap> {
-    let usage = engine.total_usage();
-    if usage.input_tokens + usage.output_tokens > 0 {
-        return Some(SnapshotGap::UsageNotCharged);
-    }
     let ports = engine.ports();
     if !with_cx && ports.background_pool.is_some() {
         return Some(SnapshotGap::BackgroundPool);
@@ -264,7 +243,10 @@ fn build(engine: &QueryEngine, cx: Option<&CallCx>) -> Result<Map<String, Value>
     // `self.run_state.ensure_run_work_ledger(self.config.rc)`: resolved
     // before the payload is built.
     let run_state = engine.run_state();
-    let allowances = RcAllowances(&rc);
+    let allowances = RcAllowances::new(
+        Some(rc.max_subagent_runs_per_tree),
+        Some(rc.max_total_tokens_per_tree),
+    );
     run_state.with(|data| {
         data.ensure_run_work_ledger(&allowances);
     });
@@ -694,73 +676,4 @@ fn sorted_unique(items: impl Iterator<Item = String>) -> Vec<String> {
     items.sort();
     items.dedup();
     items
-}
-
-// --- the tree-wide allowances ------------------------------------------
-//
-// TEMPORARY, until the owner of `runtime/run_work_budget.rs` and
-// `runtime/subagent_budget.rs` gives the crate its own `RunAllowances`:
-// the least that lets `ensure_run_work_ledger(rc)` mint a ledger and the
-// snapshot state it. Nothing here charges a ledger.
-
-/// `mint_run_work_ledger(rc)` and the budgets of `rc`.
-struct RcAllowances<'a>(&'a LoopConstants);
-
-impl RunAllowances for RcAllowances<'_> {
-    fn mint_run_work_ledger(&self) -> Arc<dyn RunWorkLedgerState> {
-        let rc = self.0;
-        Arc::new(SharedLedger::new(mint_run_work_ledger(
-            Some(rc.max_subagent_runs_per_tree),
-            Some(rc.max_total_tokens_per_tree),
-        )))
-    }
-
-    fn run_work_ledger_from_snapshot(
-        &self,
-        payload: &Map<String, Value>,
-    ) -> Arc<dyn RunWorkLedgerState> {
-        Arc::new(SharedLedger::new(RunWorkLedger::from_snapshot(payload)))
-    }
-
-    fn subagent_tree_budget(&self, capacity: i64) -> Arc<dyn SubagentTreeBudgetState> {
-        Arc::new(TreeBudget(SubagentTreeBudget::shared(capacity, 0)))
-    }
-}
-
-/// A [`RunWorkLedger`] as the run state holds it. Read-only: the run state
-/// reads it under its own lock (the innermost level), so it takes none, and
-/// charging it is its owner's.
-pub struct SharedLedger(RunWorkLedger);
-
-impl SharedLedger {
-    pub fn new(ledger: RunWorkLedger) -> Self {
-        Self(ledger)
-    }
-}
-
-impl std::fmt::Debug for SharedLedger {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SharedLedger").finish_non_exhaustive()
-    }
-}
-
-impl RunWorkLedgerState for SharedLedger {
-    fn to_snapshot(&self) -> Map<String, Value> {
-        match self.0.to_snapshot() {
-            Value::Object(map) => map,
-            _ => Map::new(),
-        }
-    }
-}
-
-#[derive(Debug)]
-struct TreeBudget(Arc<SubagentTreeBudget>);
-
-impl SubagentTreeBudgetState for TreeBudget {
-    fn capacity(&self) -> i64 {
-        self.0.capacity()
-    }
-    fn in_use(&self) -> i64 {
-        self.0.in_use()
-    }
 }
