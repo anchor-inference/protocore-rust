@@ -255,3 +255,31 @@ async fn the_engine_as_its_view_replaces_its_history_and_says_so() {
     let stream = rig.events.stream_for("t", "r");
     assert_eq!(stream.last().unwrap().name, "history_replaced");
 }
+
+#[tokio::test]
+async fn a_stop_flag_raised_during_the_stream_ends_at_the_cancel_checkpoint() {
+    let rig = rig();
+    rig.llm.queue_response("partial", StopReason::EndTurn, 0, 0);
+    let admitted = rig.engine.admit(Some(user("hello"))).unwrap();
+    let (mut pull, task) = start(&rig.engine, admitted);
+    let mut events = Vec::new();
+    while let Some(ev) = pull.next().await {
+        let delta = ev.kind.as_str() == "content_block_delta";
+        events.push(ev);
+        if delta {
+            // The flag alone (a stop made from the drive's own code).
+            rig.engine.stop_flag().set();
+        }
+    }
+    task.await.unwrap().unwrap();
+    assert_eq!(
+        kinds(&events)[5..],
+        ["content_block_stop", "state_changed", "message_stop"]
+    );
+    assert_eq!(
+        Value::Object(events[6].payload.clone()),
+        json!({"from": "running", "to": "cancelled", "reason": "stop_requested"})
+    );
+    assert_eq!(events[7].payload["outcome"], json!("stopped"));
+    assert_eq!(rig.engine.state(), LoopState::Cancelled);
+}
