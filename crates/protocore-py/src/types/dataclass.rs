@@ -22,7 +22,7 @@
 //! and so is a factory that is not a builtin container.
 
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyModule, PyType};
+use pyo3::types::{PyDict, PyType};
 
 use crate::types::model_catalog::DATACLASSES;
 
@@ -119,7 +119,10 @@ pub(crate) fn emulate(class: &Bound<'_, PyType>, module: &str, name: &str) -> Py
         (name, pyo3::types::PyList::empty(py)),
         Some(&keywords),
     )?;
-    class.setattr("__dataclass_params__", probe.getattr("__dataclass_params__")?)?;
+    class.setattr(
+        "__dataclass_params__",
+        probe.getattr("__dataclass_params__")?,
+    )?;
     class.setattr("__dataclass_fields__", fields)?;
     Ok(true)
 }
