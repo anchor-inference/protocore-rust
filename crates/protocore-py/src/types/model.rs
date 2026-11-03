@@ -115,7 +115,7 @@ pub fn existing_instance_dict<'py, T: pyo3::PyTypeInfo>(
             .getattr(pyo3::intern!(py, "__dictoffset__"))?
             .extract::<isize>()
     })?;
-    if offset <= 0 || !obj.get_type().is(py.get_type::<T>()) {
+    if offset <= 0 || !obj.is_exact_instance_of::<T>() {
         return instance_dict(obj).map(Some);
     }
     // SAFETY: `obj` is an instance of `T` itself, whose layout carries the
