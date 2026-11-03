@@ -16,6 +16,7 @@ publish = false
 # ones it uses with `workspace = true` and adds features only where it needs
 # more than these.
 protocore = { path = "crates/protocore" }
+protocore-openai = { path = "crates/protocore-openai" }
 serde = { version = "1.0.229", features = ["derive", "rc"] }
 serde_json = { version = "1.0.151", features = ["preserve_order", "unbounded_depth", "float_roundtrip"] }
 sha2 = "0.10.9"
@@ -52,6 +53,9 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 # The native provider.
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "http2", "stream", "json"] }
 eventsource-stream = "0.2.3"
+# The native provider reads bodies as bytes and dates of Retry-After headers.
+bytes = "1.12.1"
+httpdate = "1.0.3"
 
 # Tests and benchmarks.
 wiremock = "0.6.5"

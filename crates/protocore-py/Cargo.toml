@@ -38,6 +38,7 @@ gate = ["rt-testing", "count-gil", "rt-wakeup-fallback"]
 
 [dependencies]
 protocore = { workspace = true }
+protocore-openai = { workspace = true }
 pyo3 = { workspace = true, features = ["extension-module", "abi3-py312", "multiple-pymethods"] }
 pythonize = { workspace = true }
 serde = { workspace = true }
