@@ -95,6 +95,14 @@ from _subsets import load as load_subsets  # noqa: E402
 from _upstream import pin, pinned_tree, require_held, tree_commit, tree_differences  # noqa: E402
 
 GATE_DIR = REPO_ROOT / "target" / "upstream-gate"
+
+
+def _keep_binding_output(binding, name: str) -> list[str]:
+    """Write the binding tests' whole output beside the gate's logs and give
+    back the lines that name a failing node, so a red run says which one."""
+    GATE_DIR.mkdir(parents=True, exist_ok=True)
+    (GATE_DIR / f"binding-{name}.log").write_text(binding.stdout + binding.stderr, encoding="utf-8")
+    return [line for line in binding.stdout.splitlines() if line.startswith(("FAILED ", "ERROR "))]
 #: Cargo features of protocore-py the gate's wheel is built with.
 GATE_WHEEL_FEATURES = "gate"
 ENV_FILE = REPO_ROOT / "export" / "gate" / "reference_env.toml"
@@ -464,7 +472,9 @@ def _release_wheel(python: str, root: Path, suffix: str, must_run: list[str]) ->
                              env={**env, "PROTOCORE_PINNED_TREE": str(root)}, cwd=str(GATE_DIR))
     binding_line = (binding.stdout.strip().splitlines() or ["(no output)"])[-1]
     if binding.returncode != 0:
+        failing = _keep_binding_output(binding, "release")
         problems.append(f"the binding tests fail: {binding_line}")
+        problems += [f"binding: {line}" for line in failing]
     passed = 0
     if must_run:
         pointer = _install_child_hook(site, root, venv)
@@ -912,6 +922,9 @@ def main() -> int:
                              env={**wheel_env, "PROTOCORE_PINNED_TREE": str(root)}, cwd=str(GATE_DIR))
     binding_line = (binding.stdout.strip().splitlines() or ["(no output)"])[-1]
     log(f"binding tests: exit {binding.returncode}: {binding_line}")
+    if binding.returncode != 0:
+        for line in _keep_binding_output(binding, "wheel"):
+            log(f"binding tests: {line}")
     # The wheel a release ships (no features): the same checks, its own tests.
     release_must_run = [n for n in reference["collected"] if _file_of(n) == MUST_RUN_FILE
                         and reference["outcomes"].get(n) == "skipped"]

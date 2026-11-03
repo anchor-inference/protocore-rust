@@ -218,8 +218,10 @@ async def test_an_unknown_later_item_is_skipped(stream_models):
     assert [v["content"] for _, v in out[:-1]] == ["a", "b"]
 
 
-async def test_without_the_types_the_request_names_what_it_waits_for():
-    from protocore._rs import UnbuiltError
+async def test_the_provider_receives_the_request_as_the_contract_model():
+    from protocore.contracts.llm import LLMRequest
 
-    with pytest.raises(UnbuiltError, match="LLMRequest"):
-        await collect(engine(llm=GenProvider([])), [("llm_stream",)])
+    provider = GenProvider([])
+    await collect(engine(llm=provider), [("llm_stream",)])
+    assert len(provider.requests) == 1
+    assert isinstance(provider.requests[0], LLMRequest)
