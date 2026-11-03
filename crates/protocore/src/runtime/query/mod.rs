@@ -312,6 +312,13 @@ fn has_dangling_tool_use(history: &HistorySnapshot) -> bool {
     })
 }
 
+/// Whether a host error is the wheel's `UnbuiltError`: a part of the
+/// facade not translated yet. Never isolated as an ordinary failure of the
+/// host, so a stand-in cannot pass for a hook or a store that answered.
+pub fn is_unbuilt(error: &crate::ports::PortError) -> bool {
+    error.is_instance("protocore._rs.UnbuiltError")
+}
+
 /// Whether any message carries a tool result
 /// (`_history_has_terminal_tool_result` is false without one).
 pub fn has_tool_result(history: &HistorySnapshot) -> bool {
@@ -506,7 +513,7 @@ pub async fn drive_turn(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), Tur
     .await?
     {
         Ok(result) => result,
-        Err(crate::ports::PortError::Exception(_)) => {
+        Err(e @ crate::ports::PortError::Exception(_)) if !is_unbuilt(&e) => {
             tracing::warn!(
                 target: "protocore.runtime.query",
                 "hook invoke raised for event={}; isolating",
@@ -1142,7 +1149,7 @@ async fn run_catalogue_blocks(engine: &QueryEngine, cx: &mut CallCx) -> Result<S
     let store = cx.ports().skills.clone();
     let entries = match cancellable_task(cx.cancel(), store.list(cx, &config.account_id)).await? {
         Ok(entries) => entries,
-        Err(crate::ports::PortError::Exception(_)) => {
+        Err(e @ crate::ports::PortError::Exception(_)) if !is_unbuilt(&e) => {
             tracing::warn!(
                 target: "protocore.runtime.query",
                 "DIAG skill_catalog.list_failed run_id={}",
