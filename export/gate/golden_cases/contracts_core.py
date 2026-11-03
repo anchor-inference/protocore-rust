@@ -256,6 +256,15 @@ DATETIME_INPUTS: list[Any] = [
     "9223372036854775808",
     "-9223372036854775808",
     "12345678901234567890.5",
+    "-100000000000000",
+    "999999999999999999",
+    "-999999999999999999",
+    "-62167219201000",
+    "-100000000000000000.5",
+    "253402300800000.5",
+    "-1e30",
+    "86400",
+    "86401",
     "99999999999999999999",
     0,
     1,
@@ -295,6 +304,10 @@ DATETIME_INPUTS: list[Any] = [
     9007199254740993,
     9223372036854775807,
     -9223372036854775808,
+    999999999999999999,
+    -999999999999999999,
+    1000000000000000000,
+    -1000000000000000000,
     18446744073709551615,
     True,
     False,
@@ -651,6 +664,22 @@ def _lifecycle_cases() -> list[tuple[str, Any]]:
     ]
 
 
+# Fields that hold a set: Python iterates a set of strings in an order that
+# changes from process to process, so the golden keeps them sorted.
+SET_FIELDS = frozenset({"reader_capabilities", "visible", "blocked", "pinned", "forced_pinned"})
+
+
+def _sorted_sets(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {
+            key: sorted(item) if key in SET_FIELDS and isinstance(item, list) else _sorted_sets(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_sorted_sets(item) for item in value]
+    return value
+
+
 def _error(exc: ValidationError) -> dict[str, Any]:
     first = exc.errors()[0]
     return {"ok": False, "error_type": first["type"], "msg": first["msg"]}
@@ -665,7 +694,7 @@ def _model_case(model: str, raw: Any) -> dict[str, Any]:
     except ValidationError as exc:
         case.update(_error(exc))
         return case
-    dump = json.loads(value.model_dump_json())
+    dump = _sorted_sets(json.loads(value.model_dump_json()))
     if model in SCALARS:
         dump = dump["value"]
     else:

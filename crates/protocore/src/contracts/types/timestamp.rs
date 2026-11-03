@@ -36,6 +36,9 @@ use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
+/// The smallest magnitude of a JSON integer Pydantic's parser (jiter) reads
+/// as a big int rather than an `i64`: nineteen digits.
+const JSON_BIG_INT_MAGNITUDE: u64 = 1_000_000_000_000_000_000;
 /// A unix time whose magnitude is above this many units is in milliseconds.
 const MS_WATERSHED: i64 = 20_000_000_000;
 /// The same bound, for a timestamp that arrives as a float.
@@ -123,7 +126,7 @@ const E_HOUR: &str = "invalid character in hour";
 const E_MINUTE: &str = "invalid character in minute";
 const E_SECOND: &str = "invalid character in second";
 const E_TIME_SEP: &str = "invalid time separator, expected `:`";
-const E_FRACTION_MISSING: &str = "fractional seconds portion of time missing";
+const E_FRACTION_MISSING: &str = "second fraction digits missing after `.`";
 const E_TZ_SIGN: &str = "invalid timezone sign";
 const E_TZ_HOUR: &str = "invalid timezone hour";
 const E_TZ_MINUTE: &str = "invalid timezone minute";
@@ -132,13 +135,14 @@ const E_DAY_RANGE: &str = "day value is outside expected range";
 const E_HOUR_RANGE: &str = "hour value is outside expected range of 0-23";
 const E_MINUTE_RANGE: &str = "minute value is outside expected range of 0-59";
 const E_SECOND_RANGE: &str = "second value is outside expected range of 0-59";
-const E_TZ_MINUTE_RANGE: &str = "timezone offset minutes are outside expected range of 0-59";
+const E_TZ_MINUTE_RANGE: &str = "timezone minute value is outside expected range of 0-59";
 const E_TZ_RANGE: &str = "timezone offset must be less than 24 hours";
 const E_EXTRA: &str = "unexpected extra characters at the end of the input";
 const E_TOO_LARGE: &str = "dates after 9999 are not supported as unix timestamps";
 const E_TOO_SMALL: &str = "dates before 0000 are not supported as unix timestamps";
-const E_TIME_TOO_LARGE: &str = "time in seconds is too large";
+const E_TIME_TOO_LARGE: &str = "numeric times may not exceed 86,399 seconds";
 const E_YEAR_ZERO: &str = "year 0 is out of range";
+const E_NOT_EXACT: &str = "Timestamp is not an exact date";
 
 /// A Python `datetime` as Pydantic reads and writes it in JSON.
 #[derive(Clone, Copy, Debug)]
@@ -282,6 +286,11 @@ impl Timestamp {
             Value::String(text) => Self::parse_str(text),
             Value::Number(number) => {
                 if let Some(int) = number.as_i64() {
+                    if int.unsigned_abs() >= JSON_BIG_INT_MAGNITUDE {
+                        // Pydantic's JSON parser holds an integer of this
+                        // many digits as a big int, which is no date-time.
+                        return Err(TimestampError::wrong_type());
+                    }
                     Self::from_unix_int(int)
                 } else if number.is_u64() {
                     // An integer beyond i64 is a big int to Pydantic, and a
@@ -319,10 +328,9 @@ impl Timestamp {
         };
         match parsed {
             Ok(parts) => parts.into_timestamp(),
-            Err(datetime_error) => match parse_date(bytes) {
+            Err(_) => match parse_date(bytes) {
                 Ok((year, month, day)) => Parts::midnight(year, month, day).into_timestamp(),
-                Err(Some(date_error)) => Err(TimestampError::from_date(date_error)),
-                Err(None) => Err(TimestampError::parsing(datetime_error)),
+                Err(date_error) => Err(TimestampError::from_date(date_error)),
             },
         }
     }
@@ -433,21 +441,24 @@ fn parse_date_prefix(bytes: &[u8]) -> Result<(u16, u8, u8), &'static str> {
     Ok((year, month, day))
 }
 
-/// A bare date, the lax fallback of a `datetime` field. `Err(None)` when the
-/// input is no date either and the date-time error stands.
-fn parse_date(bytes: &[u8]) -> Result<(u16, u8, u8), Option<&'static str>> {
-    match parse_date_prefix(bytes) {
-        Ok(date) if bytes.len() == DATE_LEN => Ok(date),
-        Ok(_) => Err(Some(E_EXTRA)),
-        Err(error) => {
-            // A string that is a number is a date only as an exact midnight;
-            // a datetime it already failed to be, so it is no date.
-            match parse_number(bytes) {
-                Number::Err => Err(Some(error)),
-                _ => Err(None),
-            }
-        }
+/// A bare date, the lax fallback of a `datetime` field (speedate's
+/// `Date::parse_bytes`): `YYYY-MM-DD` and nothing after it, or a string of
+/// an integer that is a unix time at exact midnight. Its error replaces the
+/// date-time error whenever the date-time could not be read.
+fn parse_date(bytes: &[u8]) -> Result<(u16, u8, u8), &'static str> {
+    let error = match parse_date_prefix(bytes) {
+        Ok(date) if bytes.len() == DATE_LEN => return Ok(date),
+        Ok(_) => E_EXTRA,
+        Err(error) => error,
+    };
+    let Number::Int(timestamp) = parse_number(bytes) else {
+        return Err(error);
+    };
+    let parts = timestamp_parts(timestamp, 0)?;
+    if parts.hour != 0 || parts.minute != 0 || parts.second != 0 || parts.micro != 0 {
+        return Err(E_NOT_EXACT);
     }
+    Ok((parts.year, parts.month, parts.day))
 }
 
 fn parse_rfc3339(bytes: &[u8]) -> Result<Parts, &'static str> {
@@ -750,14 +761,11 @@ impl<'de> Deserialize<'de> for Timestamp {
             }
 
             fn visit_i64<E: de::Error>(self, value: i64) -> Result<Timestamp, E> {
-                Timestamp::from_unix_int(value).map_err(E::custom)
+                Timestamp::from_json(&Value::from(value)).map_err(E::custom)
             }
 
             fn visit_u64<E: de::Error>(self, value: u64) -> Result<Timestamp, E> {
-                match i64::try_from(value) {
-                    Ok(value) => Timestamp::from_unix_int(value).map_err(E::custom),
-                    Err(_) => Err(E::custom(TimestampError::wrong_type())),
-                }
+                Timestamp::from_json(&Value::from(value)).map_err(E::custom)
             }
 
             fn visit_f64<E: de::Error>(self, value: f64) -> Result<Timestamp, E> {

@@ -114,6 +114,15 @@
 {"kind": "model", "model": "datetime", "input": "9223372036854775808", "ok": false, "error_type": "datetime_from_date_parsing", "msg": "Input should be a valid datetime or date, invalid date separator, expected `-`"}
 {"kind": "model", "model": "datetime", "input": "-9223372036854775808", "ok": false, "error_type": "datetime_from_date_parsing", "msg": "Input should be a valid datetime or date, invalid character in year"}
 {"kind": "model", "model": "datetime", "input": "12345678901234567890.5", "ok": false, "error_type": "datetime_from_date_parsing", "msg": "Input should be a valid datetime or date, invalid date separator, expected `-`"}
+{"kind": "model", "model": "datetime", "input": "-100000000000000", "ok": false, "error_type": "datetime_from_date_parsing", "msg": "Input should be a valid datetime or date, dates before 0000 are not supported as unix timestamps"}
+{"kind": "model", "model": "datetime", "input": "999999999999999999", "ok": false, "error_type": "datetime_from_date_parsing", "msg": "Input should be a valid datetime or date, dates after 9999 are not supported as unix timestamps"}
+{"kind": "model", "model": "datetime", "input": "-999999999999999999", "ok": false, "error_type": "datetime_from_date_parsing", "msg": "Input should be a valid datetime or date, dates before 0000 are not supported as unix timestamps"}
+{"kind": "model", "model": "datetime", "input": "-62167219201000", "ok": false, "error_type": "datetime_from_date_parsing", "msg": "Input should be a valid datetime or date, dates before 0000 are not supported as unix timestamps"}
+{"kind": "model", "model": "datetime", "input": "-100000000000000000.5", "ok": false, "error_type": "datetime_from_date_parsing", "msg": "Input should be a valid datetime or date, invalid character in year"}
+{"kind": "model", "model": "datetime", "input": "253402300800000.5", "ok": true, "dump": "1978-01-11T21:31:40.800488Z"}
+{"kind": "model", "model": "datetime", "input": "-1e30", "ok": false, "error_type": "datetime_from_date_parsing", "msg": "Input should be a valid datetime or date, input is too short"}
+{"kind": "model", "model": "datetime", "input": "86400", "ok": true, "dump": "1970-01-02T00:00:00Z"}
+{"kind": "model", "model": "datetime", "input": "86401", "ok": true, "dump": "1970-01-02T00:00:01Z"}
 {"kind": "model", "model": "datetime", "input": "99999999999999999999", "ok": false, "error_type": "datetime_from_date_parsing", "msg": "Input should be a valid datetime or date, invalid date separator, expected `-`"}
 {"kind": "model", "model": "datetime", "input": 0, "ok": true, "dump": "1970-01-01T00:00:00Z"}
 {"kind": "model", "model": "datetime", "input": 1, "ok": true, "dump": "1970-01-01T00:00:01Z"}
@@ -153,6 +162,10 @@
 {"kind": "model", "model": "datetime", "input": 9007199254740993, "ok": false, "error_type": "datetime_parsing", "msg": "Input should be a valid datetime, dates after 9999 are not supported as unix timestamps"}
 {"kind": "model", "model": "datetime", "input": 9223372036854775807, "ok": false, "error_type": "datetime_type", "msg": "Input should be a valid datetime"}
 {"kind": "model", "model": "datetime", "input": -9223372036854775808, "ok": false, "error_type": "datetime_type", "msg": "Input should be a valid datetime"}
+{"kind": "model", "model": "datetime", "input": 999999999999999999, "ok": false, "error_type": "datetime_parsing", "msg": "Input should be a valid datetime, dates after 9999 are not supported as unix timestamps"}
+{"kind": "model", "model": "datetime", "input": -999999999999999999, "ok": false, "error_type": "datetime_parsing", "msg": "Input should be a valid datetime, dates before 0000 are not supported as unix timestamps"}
+{"kind": "model", "model": "datetime", "input": 1000000000000000000, "ok": false, "error_type": "datetime_type", "msg": "Input should be a valid datetime"}
+{"kind": "model", "model": "datetime", "input": -1000000000000000000, "ok": false, "error_type": "datetime_type", "msg": "Input should be a valid datetime"}
 {"kind": "model", "model": "datetime", "input": 18446744073709551615, "ok": false, "error_type": "datetime_type", "msg": "Input should be a valid datetime"}
 {"kind": "model", "model": "datetime", "input": true, "ok": false, "error_type": "datetime_type", "msg": "Input should be a valid datetime"}
 {"kind": "model", "model": "datetime", "input": false, "ok": false, "error_type": "datetime_type", "msg": "Input should be a valid datetime"}
