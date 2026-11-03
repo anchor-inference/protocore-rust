@@ -106,7 +106,14 @@ and `runtime::{events::envelope::TurnEvent, loop_state::LoopState}`. Two are
 aliases, as in the pin: `SubagentHandle = Arc<dyn WorkHandle>` and
 `TaskView = Arc<dyn BackgroundTaskView + Send + Sync>` (what the task pool's
 `list` / `get` hand out). Constants travel as `SharedLoopConstants`
-(`Arc<LoopConstants>`; the snapshot is not `Clone`).
+(`Arc<LoopConstants>`; the snapshot is not `Clone`). The engine's history
+travels as `HistorySnapshot` (`Arc<[Message]>`, `ports/engine_view.rs`):
+`EngineView::history`, `TurnState::history` / `set_history` and
+`replace_history` hand the engine's list over, they do not copy it, and a
+write replaces the list (a reader keeps the one it read, as `h = engine.history`
+does on the pin). `tests/ports_history_share.rs` checks the sharing; with
+`--release --ignored --nocapture` it measures a read: 1 000 messages copied
+1.2 ms, shared 7 ns; 3 000 messages 3.8 ms against 7 ns.
 
 Four types whose modules are not ported yet are still named stand-ins (a
 JSON value under the type's own name; `STAND_INS` lists them with their

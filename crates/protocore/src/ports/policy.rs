@@ -12,12 +12,12 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value};
 
 use super::contract::{
-    ContextBundle, EffortRequest, LoopState, Message, PendingInterrupt, RequestManifest,
+    ContextBundle, EffortRequest, LoopState, PendingInterrupt, RequestManifest,
     ResilienceErrorClass, SharedLoopConstants, TokenUsage, TurnContext, TurnContextRequest,
     TurnCoordinate, TurnEvent,
 };
 use super::drive::{CallCx, PortStream};
-use super::engine_view::EngineView;
+use super::engine_view::{EngineView, HistorySnapshot};
 use super::{PortError, PortFuture};
 
 /// `ITurnPolicy` (`contracts/turn_policy.py:306`).
@@ -42,10 +42,10 @@ pub trait TurnPolicy: Send + Sync {
 /// `ITurnState` (`contracts/turn_policy.py:110`): the engine as a turn
 /// policy sees it. Every member but `persist_snapshot` is sync.
 pub trait TurnState: Send + Sync {
-    /// `history` (`:121`), read.
-    fn history(&self, cx: &CallCx) -> Result<Vec<Message>, PortError>;
-    /// `history = …`.
-    fn set_history(&self, cx: &CallCx, history: Vec<Message>) -> Result<(), PortError>;
+    /// `history` (`:121`), read: the engine's list, shared, not copied.
+    fn history(&self, cx: &CallCx) -> Result<HistorySnapshot, PortError>;
+    /// `history = …`: the list becomes the engine's as it is.
+    fn set_history(&self, cx: &CallCx, history: HistorySnapshot) -> Result<(), PortError>;
     /// `state` (`:123`).
     fn state(&self, cx: &CallCx) -> Result<LoopState, PortError>;
     fn set_state(&self, cx: &CallCx, state: LoopState) -> Result<(), PortError>;

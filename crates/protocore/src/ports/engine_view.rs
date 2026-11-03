@@ -46,12 +46,21 @@ use super::drive::CallCx;
 use super::{PortError, PortFuture};
 use crate::exec::lock::{Level, LevelLock};
 
+/// The engine's history as a port hands it out: one shared, immutable list.
+///
+/// A read is a reference count, not a copy of every message: the engine
+/// keeps its current list behind an `Arc` and a write replaces the `Arc`
+/// (`engine.history = …` makes a new list, the reference's aliasing). A
+/// reader that holds a snapshot keeps the list it read; the turn takes a
+/// fresh one after each `await` rather than keep one across it.
+pub type HistorySnapshot = Arc<[Message]>;
+
 /// The public members of `QueryEngine` the modules above read.
 pub trait EngineView: Send + Sync {
     /// `engine.config` — read where the pin reads it.
     fn config(&self) -> Arc<QueryEngineConfig>;
-    /// `engine.history`, as it is now.
-    fn history(&self, cx: &CallCx) -> Vec<Message>;
+    /// `engine.history`, as it is now: shared, not copied.
+    fn history(&self, cx: &CallCx) -> HistorySnapshot;
     /// `engine.state`.
     fn state(&self) -> LoopState;
     /// `engine.is_terminal()` (`runtime/query_engine.py:4469`).
@@ -90,7 +99,7 @@ pub trait EngineView: Send + Sync {
     fn replace_history<'a>(
         &'a self,
         cx: &CallCx,
-        messages: Vec<Message>,
+        messages: HistorySnapshot,
         reason: &str,
     ) -> PortFuture<'a, TurnEvent>;
     /// The private state the modules keep on the engine.
