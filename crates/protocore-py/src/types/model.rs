@@ -869,7 +869,16 @@ fn plain_copy<'py>(value: &Bound<'py, PyAny>, depth: usize) -> PyResult<Option<B
 /// its Rust value: the document, and the record of what its caller supplied
 /// (`None`: no record was kept). `None` overall leaves the instance to be
 /// read through its dump.
-pub type NativeRead = fn(&Bound<'_, PyAny>) -> Option<PyResult<(Value, Option<Value>)>>;
+pub type NativeRead = fn(&Bound<'_, PyAny>, NativePart) -> Option<PyResult<Value>>;
+
+/// What [`native_read`] reads of an instance.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum NativePart {
+    /// The document its JSON dump would give.
+    Document,
+    /// The record of what its caller supplied (null: none was kept).
+    Record,
+}
 
 static NATIVE_READS: std::sync::RwLock<Vec<(usize, NativeRead)>> =
     std::sync::RwLock::new(Vec::new());
@@ -886,7 +895,7 @@ pub fn register_native_read(class: usize, read: NativeRead) {
 /// The document and record of `obj` when it is an instance of a native
 /// class itself (not a Python subclass of one), read off its Rust value
 /// without asking the instance for a dump.
-pub fn native_read(obj: &Bound<'_, PyAny>) -> Option<PyResult<(Value, Option<Value>)>> {
+pub fn native_read(obj: &Bound<'_, PyAny>, part: NativePart) -> Option<PyResult<Value>> {
     let class = obj.get_type().as_ptr() as usize;
     let read = NATIVE_READS
         .read()
@@ -894,7 +903,7 @@ pub fn native_read(obj: &Bound<'_, PyAny>) -> Option<PyResult<(Value, Option<Val
         .iter()
         .find(|(known, _)| *known == class)
         .map(|(_, read)| *read)?;
-    read(obj)
+    read(obj, part)
 }
 
 /// Make `dict` the instance dictionary of `obj` (a new instance, nothing
@@ -1245,6 +1254,14 @@ pub trait ModelHooks<T: pyo3::PyClass> {
         None
     }
 
+    /// The value a constructor called with `kwargs` builds, where the model
+    /// can build it without a document of its input; `None` leaves it to the
+    /// shared reading.
+    fn build(py: Python<'_>, kwargs: &Bound<'_, PyDict>) -> Option<PyResult<T>> {
+        let _ = (py, kwargs);
+        None
+    }
+
     /// The value a `model_copy` with `update` (fields the model declares,
     /// none of them a host field) makes of `this`, where the model can write
     /// the update over its value without serialising the rest of it; `None`
@@ -1565,11 +1582,35 @@ macro_rules! frozen_py_model {
             /// record, as its JSON dump would give them: the Rust value's
             /// serialisation. A model holding host objects, or leaving fields
             /// out of its dump, is read through its dump instead.
-            fn native_document(obj: &Bound<'_, PyAny>) -> Option<PyResult<(serde_json::Value, Option<serde_json::Value>)>> {
+            fn native_document(
+                obj: &Bound<'_, PyAny>,
+                part: $crate::types::model::NativePart,
+            ) -> Option<PyResult<serde_json::Value>> {
+                static PLAIN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
                 let own = obj.cast_exact::<Self>().ok()?;
                 let py = obj.py();
-                if !$crate::types::model_meta::excluded_fields($pyname).is_empty() {
+                if !*PLAIN.get_or_init(|| $crate::types::model_meta::excluded_fields($pyname).is_empty()) {
                     return None;
+                }
+                let this = own.get();
+                if !this.host.without(py, Self::MIRROR).names().is_empty() {
+                    return None;
+                }
+                if part == $crate::types::model::NativePart::Record {
+                    let assigned = this.assigned.names();
+                    let Some(record) = this.given.record_value() else {
+                        return Some(Ok(serde_json::Value::Null));
+                    };
+                    if assigned.is_empty() {
+                        return Some(Ok(record.clone()));
+                    }
+                    let mut record = record.clone();
+                    if let Some(map) = record.as_object_mut() {
+                        for name in assigned {
+                            map.entry(name).or_insert(serde_json::Value::Bool(true));
+                        }
+                    }
+                    return Some(Ok(record));
                 }
                 let value = match Self::current(own) {
                     Ok(value) => value,
@@ -1578,21 +1619,7 @@ macro_rules! frozen_py_model {
                 if !value.host.without(py, Self::MIRROR).names().is_empty() {
                     return None;
                 }
-                let document = match $crate::types::pydantic::dump_value(&*value.inner) {
-                    Ok(document) => document,
-                    Err(err) => return Some(Err(err)),
-                };
-                let assigned = value.assigned.names();
-                let record = value.given.record_value().map(|record| {
-                    let mut record = record.clone();
-                    if let Some(map) = record.as_object_mut() {
-                        for name in assigned {
-                            map.entry(name).or_insert(serde_json::Value::Bool(true));
-                        }
-                    }
-                    record
-                });
-                Some(Ok((document, record)))
+                Some($crate::types::pydantic::dump_value(&*value.inner))
             }
 
             /// A new instance of `cls` - this class or a Python subclass of
@@ -1724,6 +1751,11 @@ macro_rules! frozen_py_model {
                     return prepared.initializer(py);
                 }
                 let built = (|| -> PyResult<Self> {
+                    if let Some(given) = kwargs
+                        && let Some(made) = <Hooks as $crate::types::model::ModelHooks<Self>>::build(py, given)
+                    {
+                        return made;
+                    }
                     let (document, host) = $crate::types::model::split_host_mirrored(py, $pyname, Self::HOST, Self::MIRROR, kwargs.map(|k| k.as_any()))?;
                     let given = $crate::types::pydantic::GivenFields::from_kwargs(kwargs)?;
                     Self::from_document(py, document, host, given, true)

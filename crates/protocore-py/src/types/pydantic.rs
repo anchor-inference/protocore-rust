@@ -684,8 +684,10 @@ fn py_to_value_at(obj: &Bound<'_, PyAny>, path: &Path<'_>, depth: usize) -> PyRe
     // own (a model's fields set), which the document does not.
     PLAIN_ONLY.with(|plain| plain.set(false));
     // A model of this package's own classes: its document is its Rust value's.
-    if let Some(read) = crate::types::model::native_read(obj) {
-        return read.map(|(document, _)| document);
+    if let Some(read) =
+        crate::types::model::native_read(obj, crate::types::model::NativePart::Document)
+    {
+        return read;
     }
     if let Ok(b) = obj.extract::<bool>()
         && obj.is_instance_of::<pyo3::types::PyBool>()
@@ -1587,8 +1589,10 @@ fn shape_of_py(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
     }
     // A model keeps its own record; read it by asking the model what a caller
     // left unset, which is the record itself.
-    if let Some(read) = crate::types::model::native_read(obj) {
-        return read.map(|(_, record)| record.unwrap_or(Value::Null));
+    if let Some(read) =
+        crate::types::model::native_read(obj, crate::types::model::NativePart::Record)
+    {
+        return read;
     }
     if obj.hasattr("model_dump")? {
         let kwargs = unset_only(obj.py())?;

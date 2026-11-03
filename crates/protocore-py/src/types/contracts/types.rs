@@ -102,8 +102,131 @@ frozen_py_model!(
     interned = [],
     host = [],
     validate = checked,
+    hooks = MessageHooks,
     mirror = ["content_blocks"],
 );
+
+/// `Message`'s own answers beyond the model base.
+struct MessageHooks;
+
+impl crate::types::model::ModelHooks<PyMessage> for MessageHooks {
+    /// A message built out of block instances (the commonest way a history is
+    /// put together): the blocks' Rust values are taken as they are, rather
+    /// than written out as documents and read back. Anything else - a block
+    /// given as data, a stamp, reasoning items, a keyword the model does not
+    /// declare - is the shared reading's, which says what is wrong with it.
+    fn build(
+        py: Python<'_>,
+        kwargs: &Bound<'_, pyo3::types::PyDict>,
+    ) -> Option<PyResult<PyMessage>> {
+        use pyo3::types::{PyList, PyString, PyTuple};
+        let mut role = None;
+        let mut blocks: Option<Bound<'_, PyAny>> = None;
+        let mut reasoning_content = None;
+        let mut metadata = None;
+        for (key, value) in kwargs.iter() {
+            match key.cast::<PyString>().ok()?.to_str().ok()? {
+                "role" => role = Some(value),
+                "content_blocks" => blocks = Some(value),
+                "reasoning_content" => reasoning_content = Some(value),
+                "metadata" => metadata = Some(value),
+                _ => return None,
+            }
+        }
+        let role = role?;
+        let role: core::MessageRole = serde_json::from_value(serde_json::Value::String(
+            role.cast::<PyString>().ok()?.to_str().ok()?.to_string(),
+        ))
+        .ok()?;
+        let reasoning_content = match reasoning_content {
+            None => None,
+            Some(text) if text.is_none() => None,
+            Some(text) => Some(text.cast::<PyString>().ok()?.to_str().ok()?.to_string()),
+        };
+        let items: Vec<Bound<'_, PyAny>> = match &blocks {
+            None => Vec::new(),
+            Some(given) => match given.cast::<PyList>() {
+                Ok(list) => list.iter().collect(),
+                Err(_) => given.cast::<PyTuple>().ok()?.iter().collect(),
+            },
+        };
+        let mut content_blocks = Vec::with_capacity(items.len());
+        for item in &items {
+            content_blocks.push(native_block(item)?);
+        }
+        let built = (|| -> PyResult<PyMessage> {
+            let metadata = match &metadata {
+                None => serde_json::Map::new(),
+                Some(given) => {
+                    crate::types::pydantic::reject_non_finite_in(
+                        py,
+                        "Message",
+                        "metadata",
+                        kwargs.as_any(),
+                    )?;
+                    match py_to_value(given)? {
+                        serde_json::Value::Object(map) => map,
+                        _ => {
+                            return Err(crate::types::pydantic::pydantic_validation_error(
+                                py,
+                                "Message",
+                                "metadata: Input should be a valid dictionary",
+                            ));
+                        }
+                    }
+                }
+            };
+            let message = core::Message {
+                role,
+                content_blocks,
+                reasoning_content,
+                reasoning_items: None,
+                created_at: core::Timestamp::now_utc(),
+                metadata,
+            };
+            message.validate().map_err(|e| {
+                crate::types::pydantic::pydantic_validation_error(py, "Message", &e)
+            })?;
+            let held = match blocks {
+                Some(_) => vec![(
+                    "content_blocks".to_string(),
+                    PyTuple::new(py, &items)?.into_any(),
+                )],
+                None => Vec::new(),
+            };
+            Ok(PyMessage {
+                inner: std::sync::Arc::new(message),
+                given: crate::types::pydantic::GivenFields::from_kwargs(Some(kwargs))?,
+                host: crate::types::model::HostFields::default().with(py, held),
+                pristine: false,
+                assigned: Default::default(),
+            })
+        })();
+        Some(built)
+    }
+}
+
+/// The Rust value of a block instance of this package's own classes (not a
+/// Python subclass of one), as it stands now; nothing for anything else.
+fn native_block(item: &Bound<'_, PyAny>) -> Option<core::ContentBlock> {
+    macro_rules! taken {
+        ($class:ty, $variant:ident) => {
+            if let Ok(block) = item.cast_exact::<$class>() {
+                let value = <$class>::current(block).ok()?;
+                if !value.host.names().is_empty() {
+                    return None;
+                }
+                return Some(core::ContentBlock::$variant((*value.inner).clone()));
+            }
+        };
+    }
+    taken!(PyTextBlock, Text);
+    taken!(PyToolUseBlock, ToolUse);
+    taken!(PyToolResultBlock, ToolResult);
+    taken!(PyThinkingBlock, Thinking);
+    taken!(PyImageRefBlock, ImageRef);
+    None
+}
 crate::model_class_meta!(PyMessage, "Message");
 crate::model_pydantic_schema!(PyMessage);
 
