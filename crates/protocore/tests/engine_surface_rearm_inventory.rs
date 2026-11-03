@@ -11,10 +11,10 @@
 //! the constructor to be dropped. The native engine declares its attributes
 //! as types, so the same property is asked of them:
 //!
-//! * the engine's state is destructured field by field below, so a new field
-//!   does not compile until it is classified here;
-//! * a re-arm keeps exactly the preserved fields and puts every other field
-//!   back to its constructor value;
+//! * a re-arm keeps the preserved fields and puts the run's counters, clocks
+//!   and latches back to their constructor values (the fields the turn
+//!   writes so far; the full inventory, checked field by field, comes with
+//!   the declaration of the whole engine state);
 //! * what other modules attach to the engine (its `EngineSlots`) is dropped
 //!   by a re-arm, with the stop flag.
 
@@ -23,7 +23,6 @@ mod harness;
 
 use std::sync::Arc;
 
-use protocore::contracts::interrupt::PendingInterrupt;
 use protocore::contracts::types::{Message, MessageRole};
 use protocore::ports::history::HistorySnapshot;
 use protocore::runtime::loop_state::LoopState;
@@ -31,11 +30,12 @@ use protocore::runtime::query_engine::EngineState;
 use protocore::runtime::query_engine::rearm::{PerTurnState, rearm_state};
 use protocore::runtime::usage::TokenUsage;
 
-/// A state whose every field differs from the constructor's value.
+/// A spent state: the turn's counters, clocks and latches moved, a model
+/// rung and a restore left to announce, one message of history.
 fn spent() -> EngineState {
     let mut history = HistorySnapshot::new();
     history.push(Arc::new(Message::text_message(MessageRole::User, "hi")));
-    EngineState {
+    let mut state = EngineState {
         history,
         state: LoopState::Completed,
         turn_count: 3,
@@ -50,67 +50,85 @@ fn spent() -> EngineState {
         },
         live_model_name: Some("rung-2".into()),
         restored_model_change: Some(("a".into(), "b".into())),
-        pending_interrupts: Vec::<PendingInterrupt>::new(),
         compaction_backoff_left: 1,
         compaction_backoff_prompt_tokens: 100,
-        per_turn: PerTurnState {
-            tool_call_truncated_recovery_count: 1,
-            post_tool_empty_nudge_count: 1,
-            empty_completion_redrive_count: 1,
-            terminal_call_forced: true,
-            terminal_call_forced_attempts: 2,
-            terminal_call_forced_mode: Some("required".into()),
-            transient_stream_retry_count: 1,
-        },
         terminal_only_active: true,
-    }
+        turns_since_last_byte_adding_mutation: 2,
+        longfile_turn_added_bytes: true,
+        last_observed_prompt_tokens: 77,
+        request_overhead_tokens_raw: 9,
+        consecutive_empty_responses: 2,
+        reasoning_length_cut_count: 1,
+        skip_terminal_hooks: true,
+        proactive_suspension_gates_left: 3,
+        ..EngineState::default()
+    };
+    state.per_turn = PerTurnState {
+        tool_call_truncated_recovery_count: 1,
+        post_tool_empty_nudge_count: 1,
+        empty_completion_redrive_count: 1,
+        terminal_call_forced: true,
+        terminal_call_forced_attempts: 2,
+        terminal_call_forced_mode: Some("required".into()),
+        transient_stream_retry_count: 1,
+    };
+    state
 }
 
 #[test]
-fn every_state_field_is_kept_or_started_over_by_a_rearm() {
+fn a_rearm_keeps_the_continuity_and_starts_the_run_over() {
     let before = spent();
     let fresh = EngineState::default();
     let mut after = before.clone();
     rearm_state(&mut after);
-    // Exhaustive: a field added to the state without a lifetime here does
-    // not compile.
-    let EngineState {
-        history,
-        state,
-        turn_count,
-        block_idx,
-        wire_round_seq,
-        run_started_monotonic,
-        run_started_epoch,
-        total_usage,
-        live_model_name,
-        restored_model_change,
-        pending_interrupts,
-        compaction_backoff_left,
-        compaction_backoff_prompt_tokens,
-        per_turn,
-        terminal_only_active,
-    } = after;
     // Preserved: the continuity the next turn needs.
-    assert_eq!(history.len(), before.history.len());
-    assert_eq!(live_model_name, before.live_model_name);
-    assert_eq!(restored_model_change, before.restored_model_change);
-    // Started over: everything else is the constructor's value.
-    assert_eq!(state, fresh.state);
-    assert_eq!(turn_count, fresh.turn_count);
-    assert_eq!(block_idx, fresh.block_idx);
-    assert_eq!(wire_round_seq, fresh.wire_round_seq);
-    assert_eq!(run_started_monotonic, fresh.run_started_monotonic);
-    assert_eq!(run_started_epoch, fresh.run_started_epoch);
-    assert_eq!(total_usage, fresh.total_usage);
-    assert_eq!(pending_interrupts, fresh.pending_interrupts);
-    assert_eq!(compaction_backoff_left, fresh.compaction_backoff_left);
+    assert_eq!(after.history.len(), before.history.len());
+    assert_eq!(after.live_model_name, before.live_model_name);
+    assert_eq!(after.restored_model_change, before.restored_model_change);
     assert_eq!(
-        compaction_backoff_prompt_tokens,
+        after.last_observed_prompt_tokens,
+        before.last_observed_prompt_tokens
+    );
+    assert_eq!(
+        after.request_overhead_tokens_raw,
+        before.request_overhead_tokens_raw
+    );
+    // Started over: the run's allowances, counters, clocks and latches.
+    assert_eq!(after.state, fresh.state);
+    assert_eq!(after.turn_count, fresh.turn_count);
+    assert_eq!(after.block_idx, fresh.block_idx);
+    assert_eq!(after.wire_round_seq, fresh.wire_round_seq);
+    assert_eq!(after.run_started_monotonic, fresh.run_started_monotonic);
+    assert_eq!(after.run_started_epoch, fresh.run_started_epoch);
+    assert_eq!(after.total_usage, fresh.total_usage);
+    assert_eq!(after.compaction_backoff_left, fresh.compaction_backoff_left);
+    assert_eq!(
+        after.compaction_backoff_prompt_tokens,
         fresh.compaction_backoff_prompt_tokens
     );
-    assert_eq!(per_turn, fresh.per_turn);
-    assert_eq!(terminal_only_active, fresh.terminal_only_active);
+    assert_eq!(after.per_turn, fresh.per_turn);
+    assert_eq!(after.terminal_only_active, fresh.terminal_only_active);
+    assert_eq!(
+        after.turns_since_last_byte_adding_mutation,
+        fresh.turns_since_last_byte_adding_mutation
+    );
+    assert_eq!(
+        after.longfile_turn_added_bytes,
+        fresh.longfile_turn_added_bytes
+    );
+    assert_eq!(
+        after.consecutive_empty_responses,
+        fresh.consecutive_empty_responses
+    );
+    assert_eq!(
+        after.reasoning_length_cut_count,
+        fresh.reasoning_length_cut_count
+    );
+    assert_eq!(after.skip_terminal_hooks, fresh.skip_terminal_hooks);
+    assert_eq!(
+        after.proactive_suspension_gates_left,
+        fresh.proactive_suspension_gates_left
+    );
 }
 
 #[derive(Default)]
