@@ -1083,6 +1083,40 @@ pub async fn text_round(
         messages.push(system);
     }
     messages.extend(history.iter().cloned());
+    // `_normalize_outbound_system_messages`: a system message past the
+    // first is turned into a user one (the context area's); the skeleton
+    // refuses a history that carries one.
+    if messages
+        .iter()
+        .skip(1)
+        .any(|m| m.role == MessageRole::System)
+    {
+        return Err(TurnError::unbuilt(
+            "context",
+            "_normalize_outbound_system_messages over a non-leading system message",
+        ));
+    }
+    // `apply_system_and_3(full_messages)` (`query.py:5036`).
+    let cache_breakpoints: Vec<crate::contracts::llm::CacheBreakpoint> =
+        crate::runtime::prompt_caching::placements(messages.len(), |i| {
+            messages[i].role == MessageRole::System
+        })
+        .into_iter()
+        .map(
+            |(index, placement)| crate::contracts::llm::CacheBreakpoint {
+                message_index: index as i64,
+                cache_control_type: crate::contracts::llm::CacheControlType::FiveMinutes,
+                rationale: placement.as_str().to_string(),
+            },
+        )
+        .collect();
+    // `_with_turn_context` (`query.py:5037`).
+    if config.turn_context_provider.is_some() {
+        return Err(TurnError::unbuilt(
+            "policies",
+            "_with_turn_context with a provider",
+        ));
+    }
     // The calibration is bound to the model it was measured on
     // (`query.py:5226-5231`).
     let calibration_model = engine.with_state(cx, |s| s.token_estimate_calibration_model.clone());
@@ -1097,6 +1131,27 @@ pub async fn text_round(
         max_tokens: max_output_tokens,
         thinking_enabled: Some(engine.effective_thinking_enabled()),
         reasoning_effort: Some(engine.effective_reasoning_effort()),
+        cache_breakpoints: Some(cache_breakpoints),
+        // `_observability_context(engine, call_purpose="run", ...)` (`query.py:1675`).
+        observability: Some(crate::contracts::llm::LLMObservabilityContext {
+            tenant_id: Some(config.tenant_id.clone()),
+            run_id: Some(config.run_id.clone()),
+            parent_run_id: config.parent_run_id.clone(),
+            session_id: Some(config.session_id.clone()),
+            principal_id: None,
+            agent_id: config.subagent_id.clone(),
+            call_purpose: Some("run".into()),
+            // `_provider_call_category` (`query.py:1952`).
+            call_category: Some(
+                if config.parent_run_id.is_some() {
+                    "subagent_call"
+                } else {
+                    "agent_call"
+                }
+                .into(),
+            ),
+            cache_key: config.cache_key.clone(),
+        }),
         ..request::RequestArgs::default()
     })
     .map_err(|e| TurnError::Internal(e.to_string()))?;

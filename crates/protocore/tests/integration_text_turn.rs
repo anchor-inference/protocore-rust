@@ -577,3 +577,46 @@ async fn a_provider_crash_ends_the_run_failed_with_an_internal_error() {
     assert_eq!(rig.engine.state(), LoopState::Failed);
     assert_eq!(rig.engine.history().len(), 1);
 }
+
+/// The request of a text turn, as the pin builds it (`ref_request`): the
+/// system section first, the cache breakpoints, the reasoning controls and
+/// the observability context.
+#[tokio::test]
+async fn the_request_carries_breakpoints_reasoning_and_observability_as_the_pin() {
+    use protocore::tests_support::adapters::RecordedCall;
+    let rig = rig();
+    let mut config = (*rig.engine.config()).clone();
+    config.system_prompt_sections = vec!["SYS".into()];
+    rig.engine.set_config(config);
+    rig.llm.queue_response("hi", StopReason::EndTurn, 0, 0);
+    let admitted = rig.engine.admit(Some(user("hello"))).unwrap();
+    let (mut pull, task) = start(&rig.engine, admitted);
+    collect(&mut pull).await;
+    task.await.unwrap().unwrap();
+    let calls = rig.llm.calls();
+    let RecordedCall::Native(request) = &calls[0] else {
+        panic!("a native request");
+    };
+    assert_eq!(request.model, "m");
+    assert_eq!(request.max_tokens, 12288);
+    let roles: Vec<&str> = request.messages.iter().map(|m| m.role.as_str()).collect();
+    assert_eq!(roles, ["system", "user"]);
+    assert_eq!(request.messages[0].text(), "SYS");
+    assert_eq!(
+        Value::Object(request.extra.clone()),
+        json!({
+            "cache_breakpoints": [
+                {"message_index": 0, "cache_control_type": "5m", "rationale": "system_prefix"},
+                {"message_index": 1, "cache_control_type": "5m", "rationale": "trailing_message"}
+            ],
+            "enable_thinking": false,
+            "reasoning_effort": "low"
+        })
+    );
+    assert_eq!(
+        serde_json::to_value(request.observability.as_ref().unwrap()).unwrap(),
+        json!({"tenant_id": "t", "run_id": "r", "parent_run_id": null, "session_id": "s",
+               "principal_id": null, "agent_id": null, "call_purpose": "run",
+               "call_category": "agent_call", "cache_key": null})
+    );
+}
