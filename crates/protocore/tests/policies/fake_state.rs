@@ -141,7 +141,7 @@ impl TurnState for FakeRun {
     }
 
     fn total_usage(&self, _: &CallCx) -> Result<TokenUsage, PortError> {
-        Ok(self.with(|run| run.usage.clone()))
+        Ok(self.with(|run| run.usage))
     }
 
     fn transition_to(&self, _: &CallCx, new_state: LoopState) -> Result<(), PortError> {
