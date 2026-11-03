@@ -1,0 +1,579 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The consumer's side of a drive: `TurnStream`, stepped by `TurnNext`.
+//!
+//! In the reference `QueryEngine.run` is an async generator: its body runs in
+//! the task that iterates it, so a tool, a hook or a store the body awaits
+//! runs in that task, with its context, and `asyncio.current_task()` there is
+//! the consumer's. The native turn keeps that: the consumer awaits
+//! `turn.next()` (a [`super::turn_next::TurnNext`]), and while it waits it
+//! takes the turn's requests and runs them itself - it makes the host's
+//! coroutine and steps it, yielding out whatever the coroutine yields, so the
+//! consumer's task waits on the host's own futures. Cancelling that task
+//! throws into the host's coroutine; the host's `except`/`finally` run before
+//! the turn takes another step.
+//!
+//! When the consumer waits on the native turn itself (no host code being
+//! stepped), a cancellation is a request on the drive's one-shot signal: the
+//! turn's next cancellable await fails, the turn runs only its `finally`
+//! part and emits nothing more, and the consumer then gets the very
+//! `CancelledError` object it was cancelled with.
+//!
+//! Lockstep: an event is handed out as the value of `turn.next()`, and the
+//! turn stays at its `emit` until the consumer asks for the next one; there
+//! is no prefetch.
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use pyo3::exceptions::{PyRuntimeError, PyStopAsyncIteration, PyStopIteration};
+use pyo3::panic::PanicException;
+use pyo3::prelude::*;
+use pyo3::types::{PyCFunction, PyDict, PyTuple};
+use tokio::sync::oneshot;
+
+use super::drive::{
+    CallCtl, Drive, DriveResult, FinishCall, Request, TurnBody, TurnFailure, launch, new_drive,
+};
+use super::host_error::{new_cancelled, port_error_into_py};
+use super::loop_queue::queue_for;
+use super::sync_cell::SyncCell;
+use protocore::exec::lock::{Level, LevelLock};
+use protocore::ports::DriveScope;
+
+/// What an awaitable of the stream is for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Mode {
+    /// `turn.next()`: the next event, or `StopAsyncIteration`.
+    Next,
+    /// `turn.close()`: run the turn's `finally` part, refuse its events.
+    Close,
+    /// A coroutine over a native body: its value.
+    Await,
+}
+
+/// How the awaiting task resumed us.
+pub(crate) enum Resume {
+    Send,
+    Throw(PyErr),
+}
+
+/// What one step of an awaitable ends with.
+pub(crate) enum Outcome {
+    /// Suspend the task on this (a future, or what a host coroutine yielded).
+    Yield(Py<PyAny>),
+    /// The awaitable's value: an event, or a coroutine's result.
+    Item(Py<PyAny>),
+    /// The stream (or the close) is over.
+    End,
+    Raise(PyErr),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    NotStarted,
+    Running,
+    Done,
+}
+
+struct Stepping {
+    ctl: Arc<CallCtl>,
+    iter: Py<PyAny>,
+    finish: FinishCall,
+    cancel_thrown: bool,
+}
+
+struct State {
+    phase: Phase,
+    body: Option<Box<dyn TurnBody>>,
+    drive: Option<Drive>,
+    event_loop: Option<Py<PyAny>>,
+    task: Option<Py<PyAny>>,
+    pending_ack: Option<oneshot::Sender<bool>>,
+    stepping: Option<Stepping>,
+    saved_cancel: Option<PyErr>,
+}
+
+/// A native turn as the consumer sees it.
+#[pyclass(module = "protocore.native", name = "TurnStream")]
+pub(crate) struct TurnStream {
+    state: SyncCell<State>,
+}
+
+impl TurnStream {
+    pub(crate) fn new(body: Box<dyn TurnBody>) -> Self {
+        Self {
+            state: SyncCell::new(State {
+                phase: Phase::NotStarted,
+                body: Some(body),
+                drive: None,
+                event_loop: None,
+                task: None,
+                pending_ack: None,
+                stepping: None,
+                saved_cancel: None,
+            }),
+        }
+    }
+}
+
+fn with<R>(slf: &Bound<'_, TurnStream>, f: impl FnOnce(&mut State) -> R) -> R {
+    let mut this = slf.borrow_mut();
+    f(this.state.get_mut())
+}
+
+#[pymethods]
+impl TurnStream {
+    /// The awaitable of the next event.
+    fn next(slf: &Bound<'_, Self>) -> PyResult<Py<super::turn_next::TurnNext>> {
+        super::turn_next::TurnNext::make(slf, Mode::Next)
+    }
+
+    /// The awaitable that closes the stream: the turn runs its `finally`
+    /// part (host calls in it are served), emits nothing more, and ends.
+    fn close(slf: &Bound<'_, Self>) -> PyResult<Py<super::turn_next::TurnNext>> {
+        super::turn_next::TurnNext::make(slf, Mode::Close)
+    }
+
+    /// The task that made the first step (`asyncio.current_task()` there).
+    #[getter]
+    fn task(slf: &Bound<'_, Self>) -> Option<Py<PyAny>> {
+        let py = slf.py();
+        with(slf, |s| s.task.as_ref().map(|t| t.clone_ref(py)))
+    }
+
+    /// Whether the turn has ended and its end was delivered.
+    #[getter]
+    fn done(slf: &Bound<'_, Self>) -> bool {
+        with(slf, |s| s.phase == Phase::Done)
+    }
+
+    /// Whether the turn was started.
+    #[getter]
+    fn started(slf: &Bound<'_, Self>) -> bool {
+        with(slf, |s| s.phase != Phase::NotStarted)
+    }
+}
+
+impl Drop for TurnStream {
+    fn drop(&mut self) {
+        let state = self.state.get_mut();
+        if let Some(ack) = state.pending_ack.take() {
+            let _ = ack.send(false);
+        }
+        state.stepping = None;
+        if let Some(drive) = state.drive.take()
+            && state.phase != Phase::Done
+        {
+            drive.closed.store(true, Ordering::Release);
+            drive.orphaned.store(true, Ordering::Release);
+            drive.drain();
+        }
+    }
+}
+
+enum IterStep {
+    Yield(Py<PyAny>),
+    Return(Py<PyAny>),
+    Raise(PyErr),
+}
+
+fn step_iter(py: Python<'_>, iter: &Bound<'_, PyAny>, resume: Resume) -> IterStep {
+    let res = match resume {
+        Resume::Send => iter.call_method1("send", (py.None(),)),
+        Resume::Throw(err) => iter.call_method1("throw", (err.into_value(py),)),
+    };
+    match res {
+        Ok(yielded) => IterStep::Yield(yielded.unbind()),
+        Err(err) if err.is_instance_of::<PyStopIteration>(py) => {
+            let value = err
+                .value(py)
+                .getattr("value")
+                .map(Bound::unbind)
+                .unwrap_or_else(|_| py.None());
+            IterStep::Return(value)
+        }
+        Err(err) => IterStep::Raise(err),
+    }
+}
+
+/// Start the turn on the first step: take the running loop and task, make
+/// the drive, admit, launch.
+fn start(slf: &Bound<'_, TurnStream>) -> Result<(), PyErr> {
+    let py = slf.py();
+    let asyncio = py.import("asyncio")?;
+    let event_loop = asyncio.call_method0("get_running_loop")?;
+    let task = asyncio.call_method0("current_task")?;
+    let queue = queue_for(py, &event_loop)?;
+    let body = with(slf, |s| s.body.take());
+    let Some(mut body) = body else {
+        return Err(PyRuntimeError::new_err(
+            "the native turn was already started",
+        ));
+    };
+    let drive = new_drive(queue, body.events());
+    let admitted = body.admit(py);
+    with(slf, |s| {
+        s.event_loop = Some(event_loop.unbind());
+        s.task = if task.is_none() {
+            None
+        } else {
+            Some(task.unbind())
+        };
+    });
+    if let Err(err) = admitted {
+        with(slf, |s| s.phase = Phase::Done);
+        return Err(err);
+    }
+    launch(body, drive.clone())?;
+    with(slf, |s| {
+        s.drive = Some(drive);
+        s.phase = Phase::Running;
+    });
+    Ok(())
+}
+
+/// The first step of an awaitable: what its mode does before any request.
+fn begin(slf: &Bound<'_, TurnStream>, mode: Mode) -> Option<Outcome> {
+    let phase = with(slf, |s| s.phase);
+    match (mode, phase) {
+        (Mode::Next | Mode::Await, Phase::NotStarted) => match start(slf) {
+            Ok(()) => None,
+            Err(err) => Some(Outcome::Raise(err)),
+        },
+        (Mode::Next, Phase::Running) => {
+            if let Some(ack) = with(slf, |s| s.pending_ack.take()) {
+                let _ = ack.send(true);
+            }
+            None
+        }
+        (Mode::Next, Phase::Done) => Some(Outcome::End),
+        (Mode::Await, _) => Some(Outcome::Raise(PyRuntimeError::new_err(
+            "cannot reuse an already awaited native coroutine",
+        ))),
+        (Mode::Close, Phase::NotStarted) => {
+            with(slf, |s| {
+                s.phase = Phase::Done;
+                s.body = None;
+            });
+            Some(Outcome::End)
+        }
+        (Mode::Close, Phase::Done) => Some(Outcome::End),
+        (Mode::Close, Phase::Running) => {
+            let (ack, drive) = with(slf, |s| (s.pending_ack.take(), s.drive.clone()));
+            if let Some(drive) = drive {
+                drive.closed.store(true, Ordering::Release);
+            }
+            if let Some(ack) = ack {
+                let _ = ack.send(false);
+            }
+            None
+        }
+    }
+}
+
+/// A cancellation thrown at the consumer while it waits on the native turn.
+fn cancel_native(slf: &Bound<'_, TurnStream>, exc: PyErr) {
+    let py = slf.py();
+    let drive = with(slf, |s| {
+        let previous = s.saved_cancel.take();
+        if let Some(previous) = previous
+            && exc
+                .value(py)
+                .getattr("__context__")
+                .is_ok_and(|c| c.is_none())
+        {
+            exc.set_context(py, Some(previous));
+        }
+        s.saved_cancel = Some(exc);
+        s.drive.clone()
+    });
+    if let Some(drive) = drive {
+        drive.refuse_events.store(true, Ordering::Release);
+        drive.cancel().request();
+    }
+}
+
+fn chain(py: Python<'_>, err: PyErr, saved: Option<PyErr>) -> PyErr {
+    if let Some(saved) = saved {
+        let same = err.value(py).is(saved.value(py));
+        if !same
+            && err
+                .value(py)
+                .getattr("__context__")
+                .is_ok_and(|c| c.is_none())
+        {
+            err.set_context(py, Some(saved));
+        }
+    }
+    err
+}
+
+/// The end of the turn as the awaitable of `mode` reports it.
+fn end(slf: &Bound<'_, TurnStream>, mode: Mode, result: DriveResult) -> Outcome {
+    let py = slf.py();
+    let saved = with(slf, |s| {
+        s.phase = Phase::Done;
+        s.drive = None;
+        s.saved_cancel.take()
+    });
+    match result {
+        Ok(value) => {
+            if let Some(saved) = saved {
+                return Outcome::Raise(saved);
+            }
+            match mode {
+                Mode::Await => match value {
+                    Some(value) => match value.into_py(py) {
+                        Ok(v) => Outcome::Item(v),
+                        Err(e) => Outcome::Raise(e),
+                    },
+                    None => Outcome::Item(py.None()),
+                },
+                Mode::Next | Mode::Close => Outcome::End,
+            }
+        }
+        Err(TurnFailure::Cancelled) => match (saved, mode) {
+            (Some(saved), _) => Outcome::Raise(saved),
+            (None, Mode::Close) => Outcome::End,
+            (None, _) => Outcome::Raise(new_cancelled(py)),
+        },
+        Err(TurnFailure::Closed) => match saved {
+            Some(saved) => Outcome::Raise(saved),
+            None => Outcome::End,
+        },
+        Err(TurnFailure::Port(err)) => {
+            Outcome::Raise(chain(py, port_error_into_py(py, &err), saved))
+        }
+        Err(TurnFailure::Raise(make)) => Outcome::Raise(chain(py, make(py), saved)),
+        Err(TurnFailure::Panic(msg)) => {
+            Outcome::Raise(chain(py, PanicException::new_err(msg), saved))
+        }
+    }
+}
+
+fn set_inline(drive: &Option<Drive>, value: Option<(u64, Option<Py<PyAny>>)>) {
+    if let Some(drive) = drive {
+        drive.slot.with(|s| s.inline = value);
+    }
+}
+
+/// Make a separate host task in the consumer's task (so it copies the
+/// consumer's context, as `ensure_future` does) and report its end through
+/// `finish`.
+fn spawn_task(
+    py: Python<'_>,
+    event_loop: &Bound<'_, PyAny>,
+    make: super::drive::MakeCall,
+    finish: FinishCall,
+    ctl: Arc<CallCtl>,
+) {
+    let coro = match make(py) {
+        Ok(c) => c,
+        Err(err) => return finish(py, Err(err)),
+    };
+    let task = match event_loop.call_method1("create_task", (coro,)) {
+        Ok(t) => t,
+        Err(err) => return finish(py, Err(err)),
+    };
+    let finish = LevelLock::new(Level::Cell, Some(finish));
+    let callback = PyCFunction::new_closure(
+        py,
+        Some(c"_host_task_done"),
+        None,
+        move |args: &Bound<'_, PyTuple>, _kw: Option<&Bound<'_, PyDict>>| {
+            let py = args.py();
+            let Some(finish) = finish.with(Option::take) else {
+                return;
+            };
+            let result = match args.get_item(0) {
+                Ok(task) => task.call_method0("result").map(Bound::unbind),
+                Err(err) => Err(err),
+            };
+            finish(py, result);
+        },
+    );
+    match callback {
+        Ok(cb) => {
+            let _ = task.call_method1("add_done_callback", (cb,));
+        }
+        Err(err) => err.write_unraisable(py, Some(&task)),
+    }
+    let task_ref = task.clone().unbind();
+    ctl.task.with(|t| *t = Some(task_ref));
+    if ctl.cancel_requested.load(Ordering::Acquire) {
+        let _ = task.call_method0("cancel");
+    }
+}
+
+/// One step of an awaitable of `slf` in `mode`.
+pub(crate) fn step(
+    slf: &Bound<'_, TurnStream>,
+    mode: Mode,
+    first: bool,
+    resume: Resume,
+) -> Outcome {
+    let py = slf.py();
+    if first {
+        if mode == Mode::Next {
+            super::log_bridge::refresh_levels(py);
+        }
+        if let Some(outcome) = begin(slf, mode) {
+            return outcome;
+        }
+    }
+    let mut resume = Some(resume);
+    loop {
+        // A host coroutine being stepped gets the resumption.
+        if let Some(mut st) = with(slf, |s| s.stepping.take()) {
+            let mut how = resume.take().unwrap_or(Resume::Send);
+            if matches!(how, Resume::Send)
+                && st.ctl.cancel_requested.load(Ordering::Acquire)
+                && !st.cancel_thrown
+            {
+                st.cancel_thrown = true;
+                how = Resume::Throw(new_cancelled(py));
+            } else if matches!(how, Resume::Throw(_))
+                && st.ctl.cancel_requested.load(Ordering::Acquire)
+            {
+                // The cancellation the turn asked for, arriving through the
+                // future the coroutine waited on: delivered, not again.
+                st.cancel_thrown = true;
+            }
+            let drive = with(slf, |s| s.drive.clone());
+            match step_iter(py, st.iter.bind(py), how) {
+                IterStep::Yield(yielded) => {
+                    let id = st.ctl.id;
+                    set_inline(&drive, Some((id, Some(yielded.clone_ref(py)))));
+                    with(slf, |s| s.stepping = Some(st));
+                    return Outcome::Yield(yielded);
+                }
+                IterStep::Return(value) => {
+                    set_inline(&drive, None);
+                    (st.finish)(py, Ok(value));
+                }
+                IterStep::Raise(err) => {
+                    set_inline(&drive, None);
+                    (st.finish)(py, Err(err));
+                }
+            }
+            continue;
+        }
+        // Otherwise the task was waiting on the turn itself.
+        if let Some(how) = resume.take() {
+            let drive = with(slf, |s| s.drive.clone());
+            if let Some(drive) = &drive {
+                drive.slot.with(|s| s.waiting = None);
+            }
+            if let Resume::Throw(exc) = how {
+                cancel_native(slf, exc);
+            }
+        }
+        let Some(drive) = with(slf, |s| s.drive.clone()) else {
+            return Outcome::End;
+        };
+        let refuse = mode != Mode::Next
+            || drive.closed.load(Ordering::Acquire)
+            || drive.refuse_events.load(Ordering::Acquire);
+        match drive.pop() {
+            Some(Request::Event { event, ack }) => {
+                if refuse {
+                    let _ = ack.send(false);
+                    continue;
+                }
+                match event.into_py(py) {
+                    Ok(obj) => {
+                        with(slf, |s| s.pending_ack = Some(ack));
+                        return Outcome::Item(obj);
+                    }
+                    Err(err) => {
+                        let _ = ack.send(false);
+                        return Outcome::Raise(err);
+                    }
+                }
+            }
+            Some(Request::Inline { make, finish, ctl }) => {
+                if ctl.cancel_requested.load(Ordering::Acquire) {
+                    finish(py, Err(new_cancelled(py)));
+                    continue;
+                }
+                let made = match make(py) {
+                    Ok(made) => made,
+                    Err(err) => {
+                        finish(py, Err(err));
+                        continue;
+                    }
+                };
+                let made = made.bind(py);
+                if made.hasattr("__await__").unwrap_or(false) {
+                    match made.call_method0("__await__") {
+                        Ok(iter) => {
+                            set_inline(&Some(drive.clone()), Some((ctl.id, None)));
+                            with(slf, |s| {
+                                s.stepping = Some(Stepping {
+                                    ctl,
+                                    iter: iter.unbind(),
+                                    finish,
+                                    cancel_thrown: false,
+                                })
+                            });
+                            resume = Some(Resume::Send);
+                        }
+                        Err(err) => finish(py, Err(err)),
+                    }
+                } else {
+                    finish(py, Ok(made.clone().unbind()));
+                }
+            }
+            Some(Request::Spawn { make, finish, ctl }) => {
+                let event_loop = with(slf, |s| s.event_loop.as_ref().map(|l| l.clone_ref(py)));
+                match event_loop {
+                    Some(event_loop) => spawn_task(py, event_loop.bind(py), make, finish, ctl),
+                    None => finish(
+                        py,
+                        Err(PyRuntimeError::new_err("the drive has no event loop")),
+                    ),
+                }
+            }
+            Some(Request::Done(result)) => return end(slf, mode, result),
+            None => {
+                let event_loop = with(slf, |s| s.event_loop.as_ref().map(|l| l.clone_ref(py)));
+                let Some(event_loop) = event_loop else {
+                    return Outcome::Raise(PyRuntimeError::new_err("the drive has no event loop"));
+                };
+                let fut = match event_loop.bind(py).call_method0("create_future") {
+                    Ok(f) => f,
+                    Err(err) => return Outcome::Raise(err),
+                };
+                if let Err(err) = fut.setattr("_asyncio_future_blocking", true) {
+                    return Outcome::Raise(err);
+                }
+                let fut = fut.unbind();
+                drive.slot.with(|s| s.waiting = Some(fut.clone_ref(py)));
+                return Outcome::Yield(fut);
+            }
+        }
+    }
+}
+
+/// The awaitable was closed (its awaiting coroutine was closed): stop the
+/// host coroutine it was stepping.
+pub(crate) fn abandon(slf: &Bound<'_, TurnStream>) {
+    let py = slf.py();
+    if let Some(st) = with(slf, |s| s.stepping.take()) {
+        let _ = st.iter.bind(py).call_method0("close");
+        (st.finish)(py, Err(new_cancelled(py)));
+    }
+}
+
+/// `StopIteration(value)` with the value as its one argument: a tuple value
+/// must not become the exception's argument list.
+pub(crate) fn stop_iteration(value: Py<PyAny>) -> PyErr {
+    PyStopIteration::new_err((value,))
+}
+
+pub(crate) fn stop_async_iteration() -> PyErr {
+    PyStopAsyncIteration::new_err(())
+}

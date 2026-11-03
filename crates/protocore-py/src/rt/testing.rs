@@ -1,0 +1,553 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! `_TestTurn`: a scripted native turn without an engine, for the bridge's
+//! own tests.
+//!
+//! A script is a list of steps the turn runs on a worker, in order, and a
+//! list of steps it runs afterwards whatever happened (its `finally` part).
+//! Each step uses the bridge the way the engine's turn will: lockstep
+//! events, inline calls into the host awaited with `cancellable_task`, sync
+//! calls through the trampoline, host tasks, native sleeps on the drive's
+//! cancellation signal, log records, a native state behind a `LevelLock`
+//! read and written around host calls (snapshot, release, call, apply).
+//!
+//! Steps (tuples):
+//!
+//! | step | what the turn does |
+//! |---|---|
+//! | `("emit", value)` | emit `value` |
+//! | `("emit_range", n)` | emit `0 .. n` |
+//! | `("sleep", secs)` | native sleep, cancellable |
+//! | `("sleep_shielded", secs)` | native sleep, not cancellable |
+//! | `("host", i, args, emit)` | inline `hosts[i](*args)`, awaited and cancelled-and-awaited |
+//! | `("host_sync", i, args, emit)` | `hosts[i](*args)` as a sync port method (worker blocks) |
+//! | `("task", i, args, emit)` | `hosts[i](*args)` as a separate host task |
+//! | `("timeout", secs, i, args)` | inline call under `timeout_task`; emits `"timeout"` on expiry |
+//! | `("raise", msg)` | fail with `RuntimeError(msg)` |
+//! | `("panic", msg)` | panic |
+//! | `("log", logger, level, msg)` | a `tracing` record for `logger` |
+//! | `("log_locked", logger, level, msg)` | the same, written under the state's lock |
+//! | `("state_push", n)` | push `n` onto the native state |
+//! | `("policy", i)` | snapshot the state's length, call `hosts[i](state, length)` inline, push its result |
+//! | `("loop_sleep", secs)` | sleep on the host loop's timer, cancellable |
+//! | `("monotonic",)` | emit `time.monotonic()` read through the trampoline |
+//! | `("return", value)` | end the body with `value` (the value of an awaited coroutine) |
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures::future::BoxFuture;
+use protocore::exec::cancel::{Cancelled, cancellable, cancellable_task};
+use protocore::exec::clock::{Clock, Timer, TokioTimer};
+use protocore::exec::lock::{Level, LevelLock};
+use protocore::exec::timeout::{Timed, timeout_task};
+use protocore::ports::{DriveScope, PortError};
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::prelude::*;
+use pyo3::types::{PyList, PyTuple};
+
+use super::drive::{Drive, DriveResult, EventToPy, IntoPy, TurnBody, TurnFailure};
+use super::host_awaitable::host_awaitable;
+use super::host_error::port_error_from_py;
+use super::py_clock::{PyClock, PyLoopTimer};
+use super::turn_next::TurnNext;
+use super::turn_stream::TurnStream;
+
+/// A Python object shared by the script and the steps that hand it out.
+#[derive(Clone)]
+struct Shared(Arc<Py<PyAny>>);
+
+impl IntoPy for Shared {
+    fn into_py(self: Box<Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(self.0.clone_ref(py))
+    }
+}
+
+struct Int(i64);
+
+impl IntoPy for Int {
+    fn into_py(self: Box<Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(self.0.into_pyobject(py)?.into_any().unbind())
+    }
+}
+
+struct Float(f64);
+
+impl IntoPy for Float {
+    fn into_py(self: Box<Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(self.0.into_pyobject(py)?.into_any().unbind())
+    }
+}
+
+struct Text(&'static str);
+
+impl IntoPy for Text {
+    fn into_py(self: Box<Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(pyo3::types::PyString::new(py, self.0).into_any().unbind())
+    }
+}
+
+/// A native state the turn and the host both read and write: an engine's
+/// state in miniature.
+#[pyclass(frozen, module = "protocore.native", name = "_TestState")]
+pub(crate) struct TestState {
+    cell: Arc<LevelLock<Vec<i64>>>,
+}
+
+#[pymethods]
+impl TestState {
+    #[new]
+    fn new() -> Self {
+        Self {
+            cell: Arc::new(LevelLock::new(Level::Engine, Vec::new())),
+        }
+    }
+
+    /// A copy of the values. The loop's thread takes the lock without
+    /// waiting when it can and otherwise waits with the GIL released, as the
+    /// engine's properties do.
+    fn values(&self, py: Python<'_>) -> Vec<i64> {
+        if let Some(v) = self.cell.try_with(|v| v.clone()) {
+            return v;
+        }
+        let cell = self.cell.clone();
+        py.detach(move || cell.with(|v| v.clone()))
+    }
+
+    fn push(&self, py: Python<'_>, value: i64) {
+        if self.cell.try_with(|v| v.push(value)).is_some() {
+            return;
+        }
+        let cell = self.cell.clone();
+        py.detach(move || cell.with(|v| v.push(value)));
+    }
+
+    fn __len__(&self, py: Python<'_>) -> usize {
+        self.values(py).len()
+    }
+}
+
+enum Step {
+    Emit(Shared),
+    EmitRange(i64),
+    Sleep(Duration),
+    SleepShielded(Duration),
+    Host {
+        host: Shared,
+        args: Shared,
+        emit: bool,
+    },
+    HostSync {
+        host: Shared,
+        args: Shared,
+        emit: bool,
+    },
+    Task {
+        host: Shared,
+        args: Shared,
+        emit: bool,
+    },
+    Timeout {
+        limit: Duration,
+        host: Shared,
+        args: Shared,
+    },
+    Raise(String),
+    Panic(String),
+    Log {
+        logger: String,
+        level: u8,
+        msg: String,
+        locked: bool,
+    },
+    StatePush(i64),
+    Policy {
+        host: Shared,
+    },
+    LoopSleep(Duration),
+    Monotonic,
+    Return(Shared),
+}
+
+fn secs(v: &Bound<'_, PyAny>) -> PyResult<Duration> {
+    let s: f64 = v.extract()?;
+    Duration::try_from_secs_f64(s).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+fn parse(py: Python<'_>, steps: &Bound<'_, PyAny>, hosts: &[Shared]) -> PyResult<Vec<Step>> {
+    let host = |i: &Bound<'_, PyAny>| -> PyResult<Shared> {
+        let i: usize = i.extract()?;
+        hosts
+            .get(i)
+            .cloned()
+            .ok_or_else(|| PyValueError::new_err(format!("no host {i}")))
+    };
+    let shared = |v: Bound<'_, PyAny>| Shared(Arc::new(v.unbind()));
+    let mut out = Vec::new();
+    for item in steps.try_iter()? {
+        let item = item?;
+        let t = item.cast::<PyTuple>()?;
+        let kind: String = t.get_item(0)?.extract()?;
+        let arg = |n: usize| t.get_item(n);
+        let args_at = |n: usize| -> PyResult<Shared> {
+            match t.get_item(n) {
+                Ok(a) => Ok(shared(
+                    PyTuple::new(py, a.try_iter()?.collect::<PyResult<Vec<_>>>()?)?.into_any(),
+                )),
+                Err(_) => Ok(shared(PyTuple::empty(py).into_any())),
+            }
+        };
+        let emit_at = |n: usize| -> PyResult<bool> {
+            match t.get_item(n) {
+                Ok(v) => v.is_truthy(),
+                Err(_) => Ok(false),
+            }
+        };
+        out.push(match kind.as_str() {
+            "emit" => Step::Emit(shared(arg(1)?)),
+            "emit_range" => Step::EmitRange(arg(1)?.extract()?),
+            "sleep" => Step::Sleep(secs(&arg(1)?)?),
+            "sleep_shielded" => Step::SleepShielded(secs(&arg(1)?)?),
+            "host" => Step::Host {
+                host: host(&arg(1)?)?,
+                args: args_at(2)?,
+                emit: emit_at(3)?,
+            },
+            "host_sync" => Step::HostSync {
+                host: host(&arg(1)?)?,
+                args: args_at(2)?,
+                emit: emit_at(3)?,
+            },
+            "task" => Step::Task {
+                host: host(&arg(1)?)?,
+                args: args_at(2)?,
+                emit: emit_at(3)?,
+            },
+            "timeout" => Step::Timeout {
+                limit: secs(&arg(1)?)?,
+                host: host(&arg(2)?)?,
+                args: args_at(3)?,
+            },
+            "raise" => Step::Raise(arg(1)?.extract()?),
+            "panic" => Step::Panic(arg(1)?.extract()?),
+            "log" | "log_locked" => Step::Log {
+                logger: arg(1)?.extract()?,
+                level: arg(2)?.extract()?,
+                msg: arg(3)?.extract()?,
+                locked: kind == "log_locked",
+            },
+            "state_push" => Step::StatePush(arg(1)?.extract()?),
+            "policy" => Step::Policy {
+                host: host(&arg(1)?)?,
+            },
+            "loop_sleep" => Step::LoopSleep(secs(&arg(1)?)?),
+            "monotonic" => Step::Monotonic,
+            "return" => Step::Return(shared(arg(1)?)),
+            other => return Err(PyValueError::new_err(format!("unknown step {other:?}"))),
+        });
+    }
+    Ok(out)
+}
+
+struct Script {
+    outcomes: Arc<LevelLock<Vec<String>>>,
+    body: Vec<Step>,
+    finally: Vec<Step>,
+    state: Arc<LevelLock<Vec<i64>>>,
+    state_obj: Shared,
+}
+
+fn call_make(
+    host: Shared,
+    args: Shared,
+) -> impl FnOnce(Python<'_>) -> PyResult<Py<PyAny>> + Send + 'static {
+    move |py| {
+        let args = args.0.bind(py).cast::<PyTuple>()?.clone();
+        Ok(host.0.bind(py).call1(args)?.unbind())
+    }
+}
+
+fn keep(_py: Python<'_>, v: Bound<'_, PyAny>) -> Result<Shared, PortError> {
+    Ok(Shared(Arc::new(v.unbind())))
+}
+
+fn emit_failure(drive: &Drive) -> TurnFailure {
+    if drive
+        .refuse_events
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        TurnFailure::Cancelled
+    } else {
+        TurnFailure::Closed
+    }
+}
+
+async fn emit(drive: &Drive, value: Box<dyn IntoPy>) -> Result<(), TurnFailure> {
+    drive
+        .emit_value(value)
+        .await
+        .map_err(|_| emit_failure(drive))
+}
+
+fn cancelled(_: Cancelled) -> TurnFailure {
+    TurnFailure::Cancelled
+}
+
+fn log(logger: &str, level: u8, msg: &str) {
+    match level {
+        l if l >= 40 => {
+            tracing::error!(target: "protocore.native", py_logger = logger, py_level = l, "{msg}")
+        }
+        l if l >= 30 => {
+            tracing::warn!(target: "protocore.native", py_logger = logger, py_level = l, "{msg}")
+        }
+        l if l >= 20 => {
+            tracing::info!(target: "protocore.native", py_logger = logger, py_level = l, "{msg}")
+        }
+        l if l >= 10 => {
+            tracing::debug!(target: "protocore.native", py_logger = logger, py_level = l, "{msg}")
+        }
+        l => tracing::trace!(target: "protocore.native", py_logger = logger, py_level = l, "{msg}"),
+    }
+}
+
+/// One step; `Ok(Some(v))` ends the body with `v`.
+async fn run_step(
+    drive: &Drive,
+    script: &Script,
+    step: &Step,
+) -> Result<Option<Shared>, TurnFailure> {
+    let sig = drive.cancel();
+    match step {
+        Step::Emit(v) => emit(drive, Box::new(v.clone())).await?,
+        Step::EmitRange(n) => {
+            for i in 0..*n {
+                emit(drive, Box::new(Int(i))).await?;
+            }
+        }
+        Step::Sleep(d) => cancellable(sig, tokio::time::sleep(*d))
+            .await
+            .map_err(cancelled)?,
+        Step::SleepShielded(d) => tokio::time::sleep(*d).await,
+        Step::Host {
+            host,
+            args,
+            emit: e,
+        } => {
+            let call = drive.inline(call_make(host.clone(), args.clone()), keep);
+            let value = cancellable_task(sig, call).await.map_err(cancelled)??;
+            if *e {
+                emit(drive, Box::new(value)).await?;
+            }
+        }
+        Step::HostSync {
+            host,
+            args,
+            emit: e,
+        } => {
+            let value = drive.inline_blocking(call_make(host.clone(), args.clone()), keep)?;
+            if *e {
+                emit(drive, Box::new(value)).await?;
+            }
+        }
+        Step::Task {
+            host,
+            args,
+            emit: e,
+        } => {
+            let task = drive.spawn_host(call_make(host.clone(), args.clone()), keep);
+            let value = cancellable_task(sig, task).await.map_err(cancelled)??;
+            if *e {
+                emit(drive, Box::new(value)).await?;
+            }
+        }
+        Step::Timeout { limit, host, args } => {
+            let call = drive.inline(call_make(host.clone(), args.clone()), keep);
+            let timer = TokioTimer::new();
+            match timeout_task(&timer, *limit, call).await {
+                Timed::Done(value) => emit(drive, Box::new(value?)).await?,
+                Timed::Elapsed => emit(drive, Box::new(Text("timeout"))).await?,
+            }
+        }
+        Step::Raise(msg) => {
+            let msg = msg.clone();
+            return Err(TurnFailure::Raise(Box::new(move |_py| {
+                PyRuntimeError::new_err(msg)
+            })));
+        }
+        Step::Panic(msg) => panic!("{msg}"),
+        Step::Log {
+            logger,
+            level,
+            msg,
+            locked,
+        } => {
+            if *locked {
+                script.state.with(|_| log(logger, *level, msg));
+            } else {
+                log(logger, *level, msg);
+            }
+        }
+        Step::StatePush(n) => script.state.with(|v| v.push(*n)),
+        Step::Policy { host } => {
+            // Snapshot under the lock, release, call the host, apply.
+            let len = script.state.with(|v| v.len());
+            let host = host.clone();
+            let state = script.state_obj.clone();
+            let call = drive.inline(
+                move |py| {
+                    Ok(host
+                        .0
+                        .bind(py)
+                        .call1((state.0.clone_ref(py), len))?
+                        .unbind())
+                },
+                |py, v| v.extract::<i64>().map_err(|e| port_error_from_py(py, e)),
+            );
+            let value = cancellable_task(sig, call).await.map_err(cancelled)??;
+            script.state.with(|v| v.push(value));
+        }
+        Step::LoopSleep(d) => {
+            let timer = PyLoopTimer::new(drive.clone());
+            let deadline = timer.now().saturating_add(*d);
+            cancellable(sig, timer.sleep_until(deadline))
+                .await
+                .map_err(cancelled)?;
+        }
+        Step::Monotonic => {
+            let now = PyClock::new(drive.clone()).monotonic();
+            emit(drive, Box::new(Float(now))).await?;
+        }
+        Step::Return(v) => return Ok(Some(v.clone())),
+    }
+    Ok(None)
+}
+
+async fn run_script(drive: Drive, script: Script) -> DriveResult {
+    let mut outcome: DriveResult = Ok(None);
+    for step in &script.body {
+        match run_step(&drive, &script, step).await {
+            Ok(None) => {}
+            Ok(Some(v)) => {
+                outcome = Ok(Some(Box::new(v)));
+                break;
+            }
+            Err(err) => {
+                outcome = Err(err);
+                break;
+            }
+        }
+    }
+    for step in &script.finally {
+        if let Err(err) = run_step(&drive, &script, step).await {
+            outcome = Err(err);
+            break;
+        }
+    }
+    let said = match &outcome {
+        Ok(_) => "ok".to_string(),
+        Err(TurnFailure::Cancelled) => "cancelled".to_string(),
+        Err(TurnFailure::Closed) => "closed".to_string(),
+        Err(TurnFailure::Port(err)) => format!("port:{}", err.raised().class()),
+        Err(TurnFailure::Raise(_)) => "raise".to_string(),
+        Err(TurnFailure::Panic(_)) => "panic".to_string(),
+    };
+    script.outcomes.with(|o| o.push(said));
+    outcome
+}
+
+impl TurnBody for Script {
+    fn events(&self) -> EventToPy {
+        |_py, _ev| {
+            Err(PyRuntimeError::new_err(
+                "a scripted turn emits no TurnEvent",
+            ))
+        }
+    }
+
+    fn run(self: Box<Self>, drive: Drive) -> BoxFuture<'static, DriveResult> {
+        Box::pin(run_script(drive, *self))
+    }
+}
+
+/// A scripted native turn.
+#[pyclass(module = "protocore.native", name = "_TestTurn")]
+pub(crate) struct TestTurn {
+    steps: Py<PyAny>,
+    finally: Py<PyAny>,
+    hosts: Py<PyList>,
+    state: Py<TestState>,
+    outcomes: Arc<LevelLock<Vec<String>>>,
+}
+
+#[pymethods]
+impl TestTurn {
+    #[new]
+    #[pyo3(signature = (steps, finally_steps=None, hosts=None, state=None))]
+    fn new(
+        py: Python<'_>,
+        steps: Py<PyAny>,
+        finally_steps: Option<Py<PyAny>>,
+        hosts: Option<Bound<'_, PyAny>>,
+        state: Option<Py<TestState>>,
+    ) -> PyResult<Self> {
+        let hosts = match hosts {
+            Some(h) => PyList::new(py, h.try_iter()?.collect::<PyResult<Vec<_>>>()?)?,
+            None => PyList::empty(py),
+        };
+        Ok(Self {
+            steps,
+            finally: finally_steps.unwrap_or_else(|| PyList::empty(py).into_any().unbind()),
+            hosts: hosts.unbind(),
+            state: match state {
+                Some(s) => s,
+                None => Py::new(py, TestState::new())?,
+            },
+            outcomes: Arc::new(LevelLock::new(Level::Cell, Vec::new())),
+        })
+    }
+
+    /// How each run of the script ended, in order: `"ok"`, `"cancelled"`,
+    /// `"closed"`, `"raise"`, `"port:<exception class>"`.
+    #[getter]
+    fn outcomes(&self) -> Vec<String> {
+        self.outcomes.with(|o| o.clone())
+    }
+
+    #[getter]
+    fn state(&self, py: Python<'_>) -> Py<TestState> {
+        self.state.clone_ref(py)
+    }
+
+    /// A stream over a fresh run of the script.
+    fn open(&self, py: Python<'_>) -> PyResult<TurnStream> {
+        Ok(TurnStream::new(Box::new(self.script(py)?)))
+    }
+
+    /// The script as a native coroutine: awaiting it runs the script, and
+    /// its value is the value of the `("return", v)` step (or `None`).
+    fn awaitable(&self, py: Python<'_>) -> PyResult<Py<TurnNext>> {
+        host_awaitable(py, Box::new(self.script(py)?))
+    }
+}
+
+impl TestTurn {
+    fn script(&self, py: Python<'_>) -> PyResult<Script> {
+        let hosts: Vec<Shared> = self
+            .hosts
+            .bind(py)
+            .iter()
+            .map(|h| Shared(Arc::new(h.unbind())))
+            .collect();
+        let state = self.state.bind(py);
+        Ok(Script {
+            outcomes: self.outcomes.clone(),
+            body: parse(py, self.steps.bind(py), &hosts)?,
+            finally: parse(py, self.finally.bind(py), &hosts)?,
+            state: state.get().cell.clone(),
+            state_obj: Shared(Arc::new(state.clone().into_any().unbind())),
+        })
+    }
+}

@@ -1,0 +1,144 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+"""Calls into the host: values, exceptions, timeouts, clocks, coroutines."""
+from __future__ import annotations
+
+import asyncio
+import time
+
+import pytest
+
+from conftest import collect
+
+
+class ToolError(Exception):
+    pass
+
+
+async def test_a_host_exception_comes_back_as_the_same_object(scripted):
+    raised = []
+
+    async def tool():
+        exc = ToolError("boom")
+        raised.append(exc)
+        raise exc
+
+    log = []
+
+    async def teardown():
+        log.append("finally")
+
+    turn = scripted([("host", 0, (), False), ("emit", "never")], finally_steps=[("host", 1, (), False)], hosts=[tool, teardown])
+    with pytest.raises(ToolError) as caught:
+        await collect(turn)
+    assert caught.value is raised[0]
+    assert log == ["finally"]
+    assert turn.outcomes == [f"port:{__name__}.ToolError"]
+
+
+async def test_a_base_exception_of_the_host_passes_through(scripted):
+    def tool():
+        raise KeyboardInterrupt("ctrl-c")
+
+    turn = scripted([("host_sync", 0, (), False)], hosts=[tool])
+    with pytest.raises(KeyboardInterrupt):
+        await collect(turn)
+    assert turn.outcomes == ["port:builtins.KeyboardInterrupt"]
+
+
+async def test_a_native_error_and_a_panic_are_raised(scripted):
+    with pytest.raises(RuntimeError, match="scripted failure"):
+        await collect(scripted([("raise", "scripted failure")]))
+    with pytest.raises(BaseException, match="native panic") as caught:
+        await collect(scripted([("panic", "native panic")]))
+    assert type(caught.value).__name__ == "PanicException"
+
+
+async def test_values_cross_unchanged(scripted):
+    marker = object()
+
+    async def tool(a, b):
+        return (a, b, marker)
+
+    turn = scripted([("host", 0, (1, "x"), True), ("host_sync", 1, (), True)], hosts=[tool, lambda: [marker]])
+    first, second = await collect(turn)
+    assert first == (1, "x", marker) and first[2] is marker
+    assert second[0] is marker
+
+
+async def test_timeout_cancels_and_waits_and_keeps_a_swallowed_value(scripted):
+    log = []
+
+    async def slow():
+        try:
+            await asyncio.sleep(30)
+        finally:
+            log.append("slow-finally")
+
+    async def stubborn():
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            await asyncio.sleep(0.01)
+            return "late value"
+
+    async def quick():
+        return "quick"
+
+    turn = scripted(
+        [("timeout", 0.05, 0, ()), ("emit", "next"), ("timeout", 0.05, 1, ()), ("timeout", 1.0, 2, ())],
+        hosts=[slow, stubborn, quick],
+    )
+    gen_events = []
+    from protocore.native import run_generator
+
+    async for ev in run_generator(None, turn):
+        gen_events.append((ev, list(log)))
+    assert gen_events == [
+        ("timeout", ["slow-finally"]),
+        ("next", ["slow-finally"]),
+        ("late value", ["slow-finally"]),
+        ("quick", ["slow-finally"]),
+    ]
+
+
+async def test_a_native_coroutine_returns_its_value_and_runs_inline_in_the_awaiting_task(scripted):
+    seen = []
+
+    async def hook():
+        seen.append(asyncio.current_task())
+
+    turn = scripted([("host", 0, (), False), ("return", {"answer": 42})], hosts=[hook])
+    assert await turn.awaitable() == {"answer": 42}
+    assert seen == [asyncio.current_task()]
+    assert await scripted([("state_push", 1)]).awaitable() is None
+    with pytest.raises(RuntimeError, match="scripted"):
+        await scripted([("raise", "scripted")]).awaitable()
+
+
+async def test_a_native_coroutine_is_awaited_once(scripted):
+    aw = scripted([("return", 1)]).awaitable()
+    assert await aw == 1
+    with pytest.raises(RuntimeError):
+        await aw
+
+
+async def test_the_python_clocks_are_read_through_the_trampoline(scripted, monkeypatch):
+    monkeypatch.setattr(time, "monotonic", lambda: 12345.5)
+    assert await collect(scripted([("monotonic",)])) == [12345.5]
+
+
+async def test_the_loop_timer_sleeps_on_the_loop(scripted):
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    await collect(scripted([("loop_sleep", 0.05)]))
+    assert loop.time() - start >= 0.05
+
+
+async def test_a_loop_timer_sleep_is_cancellable(scripted):
+    task = asyncio.create_task(collect(scripted([("loop_sleep", 30)])))
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
