@@ -20,6 +20,45 @@ Written by this area only (`export/owners.d/facade.toml`); the shared index is
   `export/facade/native.d/<area>.toml`.
 - The generator is frozen (`export/facade/FROZEN`): a generated module is a
   function of the pin and of its own area's fragment only.
+- Dataclasses (`export/native_classes.toml`, the pin's 97 dataclasses of an
+  `__all__`, 70 frozen, 52 field-only): each is `dataclass-native` - a name
+  the extension builds, with the dataclass emulation - unless the area that
+  owns its module lists it under `dataclass_python` in its own
+  `native.d/<area>.toml`; then the facade copies the pin's class verbatim.
+  The generator refuses that for a class whose body defines a function (logic
+  would stay in Python) and for the two the table marks `native_required`
+  (`QueryEngineConfig`, `RunScopedState`). The choice lives in the area's
+  fragment and not in the table, so that a module stays a function of the pin
+  and of its own area's fragment.
+- Typing aliases are copied verbatim (`Literal[...]`, unions, generic aliases,
+  `TypeVar`, `type` statements, rebinding a name); a module with aliases and
+  native names stays `native`.
+- `python/protocore/_rs.pyi` types the stand-in (`_Unbuilt`, `UnbuiltError`,
+  `unbuilt_names`, `unbuilt_hits`); every other name of the extension, the
+  per-module namespaces included, is `Any` until its area states a type.
+
+## Checks
+
+| Command | What holds | Where it runs |
+|---|---|---|
+| `gen_facade.py --check` | `python/protocore` is what the pin and the fragments give; the generator is the frozen one | gate.d `facade` |
+| `gen_facade.py --check --installed PY` | the same for the package `PY` imports (the wheel) | binding test `test_facade_surface.py` |
+| `check_surface.py --kinds --tree` / `--python PY` | every module holds only what its kind in `SOURCE_MAP.toml` allows (AST, statement by statement against the pin; shims and data by sha256); nothing outside the map but the hand-written files | gate.d `surface` / binding test |
+| `check_surface.py --surface --python PY` | all 169 modules import; `__all__` is the pin's (type, order, absence); every top-level name of the pin is bound | binding test |
+| `check_surface.py --dataclasses --python PY` | every built dataclass of the table: `is_dataclass`, field names in order, `frozen`, `replace()` of a default instance | binding test (per class) |
+| `check_surface.py --mypy --python PY` | `mypy --strict` on a file importing every public name of the pin (1 735) | binding test |
+| `check_surface.py --modules 'contracts.*' --python PY` | stand-ins left per module; exit 1 while any is | by hand, a unit's gate |
+| `check_surface.py --classes` | `native_classes.toml` is the pin's table | gate.d `native_classes` |
+| `check_layout.py` | every file of the map has its facade and crate file; the crate's copies of package data (20 templates, the lexicon) are the pin's byte for byte | gate.d `layout` |
+
+## Where it stops
+
+- `ToolRoleMap` is built natively without the dataclass emulation (types
+  area), so its parity test is an expected failure (`KNOWN_DATACLASS_GAPS` in
+  `test_facade_surface.py`) until that lands; an XPASS says the entry is stale.
+- No module is `native-wrapper` yet; `--kinds` has the rule (a class whose
+  methods are one delegating statement) for the engine's wrapper.
+- `hybrid_allow.toml` is empty: the generator copies no function.
 
 ## Files
 
