@@ -415,3 +415,39 @@ async fn replace_history_rescales_a_live_anchor_and_resets_as_the_reference() {
         );
     }
 }
+
+/// `test_stop_self_cancel_safe_inside_run_task` of the pin, natively: a
+/// provider with nothing queued answers an empty round, the stop flag is
+/// raised from the drive's own consumer at the first event, and the turn
+/// goes through `empty_model_turn` to the cancel checkpoint.
+#[tokio::test]
+async fn an_empty_round_after_a_self_stop_ends_at_the_cancel_checkpoint() {
+    let rig = rig();
+    let admitted = rig.engine.admit(Some(user("hi"))).unwrap();
+    let (mut pull, task) = start(&rig.engine, admitted);
+    let mut events = Vec::new();
+    while let Some(ev) = pull.next().await {
+        rig.engine.stop_flag().set();
+        events.push(ev);
+    }
+    task.await.unwrap().unwrap();
+    assert_eq!(
+        kinds(&events),
+        [
+            "state_changed",
+            "hook_fired",
+            "message_start",
+            "state_changed",
+            "message_stop"
+        ]
+    );
+    assert_eq!(events[3].payload["reason"], json!("stop_requested"));
+    assert_eq!(
+        events[4].payload["cause"],
+        json!({"kind": "cancelled", "detail": "", "failure": null})
+    );
+    assert_eq!(events[4].payload["has_final_answer"], json!(false));
+    assert_eq!(rig.engine.state(), LoopState::Cancelled);
+    assert_eq!(rig.engine.history().len(), 1);
+    assert!(!rig.engine.drive_active());
+}

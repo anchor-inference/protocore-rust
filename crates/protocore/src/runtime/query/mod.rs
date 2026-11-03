@@ -126,9 +126,9 @@ pub fn stamp_run_outcome(engine: &QueryEngine, mut event: TurnEvent) -> TurnEven
     let reason = stop_reason.as_ref().and_then(Value::as_str);
     let (outcome, cause) =
         if reason == Some(StopReason::Cancelled.as_str()) || state == LoopState::Cancelled {
-            ("stopped", json!({"kind": StopReason::Cancelled.as_str()}))
+            ("stopped", run_cause(StopReason::Cancelled.as_str()))
         } else if reason == Some(StopReason::Error.as_str()) || state == LoopState::Failed {
-            ("failed", json!({"kind": StopReason::Error.as_str()}))
+            ("failed", run_cause(StopReason::Error.as_str()))
         } else {
             ("completed", Value::Null)
         };
@@ -147,6 +147,11 @@ pub fn stamp_run_outcome(engine: &QueryEngine, mut event: TurnEvent) -> TurnEven
     engine.ensure_recovery_budget();
     payload.insert("recoverable_after".into(), Value::Null);
     event
+}
+
+/// `RunCause(kind=kind).model_dump(mode="json")`.
+fn run_cause(kind: &str) -> Value {
+    serde_json::to_value(crate::contracts::outcome::RunCause::new(kind)).unwrap_or(Value::Null)
 }
 
 /// The native `_persist_snapshot` (`query_engine.py:4274-4318`), or the
@@ -619,7 +624,7 @@ pub async fn drive_turn(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), Tur
         &flags,
         TurnCoordinate::StreamSettled,
         |t| {
-            t.text_emitted = true;
+            t.text_emitted = !text.is_empty();
             t.finish_reason = StopReason::EndTurn.as_str().to_string();
         },
     )
@@ -629,6 +634,70 @@ pub async fn drive_turn(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), Tur
             "policies",
             format!("stream_settled answered {settled:?}"),
         ));
+    }
+    // `fire_lifecycle(engine, HookEvent.turn_end, ...)` (`query.py:3924`).
+    let mut turn_end = Map::new();
+    turn_end.insert(
+        "assistant_message_idx".into(),
+        Value::from(flags.snapshot().assistant_message_idx),
+    );
+    turn_end.insert(
+        "finish_reason".into(),
+        Value::from(StopReason::EndTurn.as_str()),
+    );
+    turn_end.insert("tool_call_count".into(), Value::from(0));
+    turn_end.insert(
+        "terminal".into(),
+        Value::Bool(flags.snapshot().terminal_yielded),
+    );
+    let (_turn_end, turn_end_evt) =
+        fire_lifecycle(engine, cx, HookEvent::TurnEnd, turn_end).await?;
+    if let Some(evt) = turn_end_evt {
+        yield_event(engine, cx, evt).await?;
+    }
+    // A round that came back with nothing the run can use (`query.py:3950`).
+    let text_emitted = !text.is_empty();
+    let empty = policies::consult(
+        engine,
+        cx,
+        &policies,
+        &flags,
+        TurnCoordinate::EmptyModelTurn,
+        |t| {
+            t.text_emitted = text_emitted;
+            t.finish_reason = StopReason::EndTurn.as_str().to_string();
+        },
+    )
+    .await?;
+    match empty {
+        TurnDirective::Proceed => {}
+        TurnDirective::EndTurn => return Ok(()),
+        other => {
+            return Err(TurnError::unbuilt(
+                "policies",
+                format!("a restart of the turn (empty_model_turn answered {other:?})"),
+            ));
+        }
+    }
+    // `tool_calls_ready` with no pending call (`query.py:4007`).
+    let ready = policies::consult(
+        engine,
+        cx,
+        &policies,
+        &flags,
+        TurnCoordinate::ToolCallsReady,
+        |t| t.finish_reason = StopReason::EndTurn.as_str().to_string(),
+    )
+    .await?;
+    match ready {
+        TurnDirective::Proceed => {}
+        TurnDirective::EndTurn => return Ok(()),
+        other => {
+            return Err(TurnError::unbuilt(
+                "policies",
+                format!("a restart of the turn (tool_calls_ready answered {other:?})"),
+            ));
+        }
     }
     // The no-tool branch: the cancel checkpoint, then the finish seams.
     let checkpoint = policies::consult(
@@ -645,7 +714,7 @@ pub async fn drive_turn(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), Tur
     }
     for seam in policies::FINISH_SEAMS {
         let directive = policies::consult(engine, cx, &policies, &flags, seam, |t| {
-            t.text_emitted = true;
+            t.text_emitted = text_emitted;
         })
         .await?;
         match directive {
@@ -925,12 +994,6 @@ pub async fn text_round(
             format!("a round that stopped with {stop_reason:?}"),
         ));
     }
-    if text.is_empty() {
-        return Err(TurnError::unbuilt(
-            "policies",
-            "the empty_model_turn seam of a round that streamed no text",
-        ));
-    }
     if let Some(idx) = open.take() {
         let stop = turn_event(
             engine,
@@ -939,12 +1002,16 @@ pub async fn text_round(
         );
         yield_event(engine, cx, stop).await?;
     }
+    // `if assistant_blocks: engine.history.append(...)` (`query.py:3990`):
+    // a round that streamed nothing appends nothing.
     let answer_text = text.clone();
-    let answer = Message::new(
-        MessageRole::Assistant,
-        vec![ContentBlock::Text(TextBlock::new(text))],
-    );
-    engine.with_state(cx, |s| s.history.push(answer));
+    if !text.is_empty() {
+        let answer = Message::new(
+            MessageRole::Assistant,
+            vec![ContentBlock::Text(TextBlock::new(text))],
+        );
+        engine.with_state(cx, |s| s.history.push(answer));
+    }
     Ok(answer_text)
 }
 
@@ -1239,6 +1306,7 @@ pub mod policies {
     use crate::contracts::turn_policy::{
         TurnContext, TurnCoordinate, TurnDirective, TurnFlagsCell,
     };
+    use crate::contracts::types::SYNTHETIC_RECOVERY_POST_TOOL_EMPTY_NUDGE;
     use crate::exec::emitter::Closed;
     use crate::ports::PortError;
     use crate::ports::drive::CallCx;
@@ -1248,6 +1316,9 @@ pub mod policies {
     use crate::runtime::turn_policies::cancellation::CancellationPolicy;
     use crate::runtime::turn_policies::empty_completion::{
         EmptyCompletionGuardArgs, EmptyCompletionGuardPolicy,
+    };
+    use crate::runtime::turn_policies::empty_model_turn::{
+        EmptyModelTurnArgs, EmptyModelTurnPolicy,
     };
     use crate::runtime::turn_policies::longfile::{LongFileConvergencePolicy, long_file_drive};
     use crate::runtime::turn_policies::{
@@ -1377,10 +1448,124 @@ pub mod policies {
         };
         let set: Vec<Arc<dyn NativeTurnPolicy>> = vec![
             Arc::new(longfile),
+            Arc::new(empty_model_turn(engine)),
             Arc::new(CancellationPolicy::new(teardown)),
             Arc::new(guard),
         ];
         TurnPolicyRegistry::new(set).expect("the skeleton's policies are in TURN_POLICY_ORDER")
+    }
+
+    /// `EmptyModelTurnPolicy(...)` of `_CORE_TURN_POLICIES` (`query.py:13747`).
+    /// The reasoning traps need a round that streamed reasoning, which the
+    /// skeleton's round refuses before it gets here; their primitives say so
+    /// if reached.
+    fn empty_model_turn(engine: &QueryEngine) -> EmptyModelTurnPolicy {
+        use crate::runtime::turn_policies::RunCounter;
+        let counter = |read: fn(&crate::runtime::query_engine::EngineState) -> i64,
+                       write: fn(
+            &mut crate::runtime::query_engine::EngineState,
+            Option<i64>,
+        ) -> i64| {
+            let (e1, e2, e3) = (engine.clone(), engine.clone(), engine.clone());
+            RunCounter {
+                read: Arc::new(move |_, _| Ok(e1.with_state_host(|s| read(s)))),
+                charge: Arc::new(move |_, _| Ok(e2.with_state_host(|s| write(s, None)))),
+                reset: Arc::new(move |_, _| {
+                    e3.with_state_host(|s| write(s, Some(0)));
+                    Ok(())
+                }),
+            }
+        };
+        let empty_rounds = {
+            let mut c = counter(
+                |s| s.consecutive_empty_responses,
+                |s, to| {
+                    s.consecutive_empty_responses = to.unwrap_or(s.consecutive_empty_responses + 1);
+                    s.consecutive_empty_responses
+                },
+            );
+            // `_charge_empty_round` (`query.py:513`) draws on the recovery
+            // budget, which is the recovery area's.
+            c.charge =
+                Arc::new(|_, _| Err(not_built("_charge_empty_round (recovery_budget.draw)")));
+            c
+        };
+        let post_tool_nudges = counter(
+            |s| s.per_turn.post_tool_empty_nudge_count,
+            |s, to| {
+                s.per_turn.post_tool_empty_nudge_count =
+                    to.unwrap_or(s.per_turn.post_tool_empty_nudge_count + 1);
+                s.per_turn.post_tool_empty_nudge_count
+            },
+        );
+        let reasoning_cut_rounds = counter(
+            |s| s.reasoning_length_cut_count,
+            |s, to| {
+                s.reasoning_length_cut_count = to.unwrap_or(s.reasoning_length_cut_count + 1);
+                s.reasoning_length_cut_count
+            },
+        );
+        let nudge_engine = engine.clone();
+        let state_engine = engine.clone();
+        EmptyModelTurnPolicy::new(EmptyModelTurnArgs {
+            empty_rounds,
+            reasoning_cut_rounds,
+            post_tool_nudges,
+            append_continue_prompt: Arc::new(|_, _| {
+                Err(not_built("_append_thinking_continue_prompt"))
+            }),
+            append_post_tool_nudge: Arc::new(move |_, _| {
+                append_post_tool_empty_nudge(&nudge_engine);
+                Ok(())
+            }),
+            continue_prompt_event: Arc::new(|_, _, _, _| {
+                Err(not_built("_policy_continue_prompt_event"))
+            }),
+            reasoning_cut_step: Arc::new(|_, _, _| Err(not_built("_step_reasoning_after_cut"))),
+            // `clear_reasoning_recovery_overrides()`: the skeleton sets none.
+            reasoning_cut_restore: Arc::new(|_, _| Ok(())),
+            append_reasoning_cut_nudge: Arc::new(|_, _| {
+                Err(not_built("_append_reasoning_cut_nudge"))
+            }),
+            reasoning_cut_event: Arc::new(|_, _, _, _, _| {
+                Err(not_built("_policy_reasoning_cut_event"))
+            }),
+            enter_wind_down: Arc::new(|_, _, _, _, _| Err(not_built("_enter_soft_stop"))),
+            wind_down_budget: Arc::new(|_, _, _| Err(not_built("_soft_stop_turn_budget"))),
+            llm_terminal: Arc::new(|_, _, _, _, _| {
+                Box::pin(async { Err(PolicyStop::Port(not_built("_emit_llm_terminal"))) })
+            }),
+            state_change: Arc::new(move |_, _, reason| {
+                Ok(policy_state_change(&state_engine, reason))
+            }),
+            // `_forced_terminal.request_mode(engine) is not None`: the
+            // dispatch area's forcing; the skeleton never forces a request.
+            forcing_terminal_call: Arc::new(|_, _| Ok(false)),
+        })
+    }
+
+    /// `_append_post_tool_empty_nudge` (`query.py:463`).
+    fn append_post_tool_empty_nudge(engine: &QueryEngine) {
+        use crate::contracts::types::{Message, MessageRole, SYNTHETIC_RECOVERY_METADATA_KEY};
+        let rc = engine.rc();
+        let marker = serde_json::Value::from(SYNTHETIC_RECOVERY_POST_TOOL_EMPTY_NUDGE);
+        let mut assistant = Message::text_message(
+            MessageRole::Assistant,
+            rc.post_tool_empty_nudge_assistant_text.clone(),
+        );
+        assistant
+            .metadata
+            .insert(SYNTHETIC_RECOVERY_METADATA_KEY.into(), marker.clone());
+        let mut user = Message::text_message(
+            MessageRole::User,
+            rc.post_tool_empty_nudge_user_text.clone(),
+        );
+        user.metadata
+            .insert(SYNTHETIC_RECOVERY_METADATA_KEY.into(), marker);
+        engine.with_state_host(|s| {
+            s.history.push(assistant);
+            s.history.push(user);
+        });
     }
 
     /// `longfile_convergence.register_completed_turn` (`:458`) and
