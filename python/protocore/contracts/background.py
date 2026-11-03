@@ -36,14 +36,13 @@ Stateless, structural contract — a Protocol, so the host's own pool satisfies 
 by shape and does not import an implementation to inherit from.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Literal, Protocol, TypeVar, runtime_checkable
-BACKGROUND_TERMINAL_STATUSES = _Unbuilt("protocore.contracts.background.BACKGROUND_TERMINAL_STATUSES")
+from protocore._rs.contracts.background import BACKGROUND_TERMINAL_STATUSES as BACKGROUND_TERMINAL_STATUSES
 TaskKind = Literal["command", "agent"]
 WorkResultT = TypeVar("WorkResultT", covariant=True)
-AgentRef = _Unbuilt("protocore.contracts.background.AgentRef")
+from protocore._rs.contracts.background import AgentRef as AgentRef
 
 
 @runtime_checkable
@@ -93,8 +92,8 @@ class BackgroundTaskView(Protocol):
         """The agent behind a record of kind ``agent``; ``None`` otherwise."""
 
 
-WorkSpec = _Unbuilt("protocore.contracts.background.WorkSpec")
-TaskRecord = _Unbuilt("protocore.contracts.background.TaskRecord")
+from protocore._rs.contracts.background import WorkSpec as WorkSpec
+from protocore._rs.contracts.background import TaskRecord as TaskRecord
 
 
 @runtime_checkable
@@ -120,7 +119,7 @@ class WorkHandle(Protocol[WorkResultT]):
 
 StartWork = Callable[[str], Awaitable[WorkHandle[object]]]
 TerminalObserver = Callable[[TaskRecord], None]
-describe_finished_task = _Unbuilt("protocore.contracts.background.describe_finished_task")
+from protocore._rs.contracts.background import describe_finished_task as describe_finished_task
 
 
 @runtime_checkable
