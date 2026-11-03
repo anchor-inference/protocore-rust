@@ -126,6 +126,9 @@ What the base does now, beyond the description above (which it keeps):
   given, so `LLMRequest.messages` reads back the caller's messages).
   `model_pydantic_schema!(PyX)` lets a Pydantic model declare a field of a
   native model's type; `PyX::wrap(py, value)` hands a crate value to Python.
+- **A `bytes` field read back** from the dump (`as_annotated`) decodes standard
+  base64, and a body that starts with `base64:` decodes what follows: the
+  pin writes `WorkspaceUnit.content` so.
 - **Python subclasses with fields** (`model/subclass.py`): a subclass's own
   fields are validated by a Pydantic model of just those fields, held in the
   instance dictionary and recorded in `model_fields_set`; dumps,
