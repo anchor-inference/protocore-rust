@@ -575,6 +575,10 @@ impl TurnBody for TierCall {
         no_events
     }
 
+    fn is_turn(&self) -> bool {
+        false
+    }
+
     fn run(self: Box<Self>, drive: Drive) -> BoxFuture<'static, DriveResult> {
         let TierCall { tier, args, read } = *self;
         // Everything of the host was read in `admit`, on the loop's thread.
