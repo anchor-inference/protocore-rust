@@ -466,6 +466,9 @@ class Reach:
             if op in _LOADS_LOCAL:
                 # A local is known only when the code bound it by an import.
                 current, current_owner = imports.get(arg, _MISSING), None
+                if current is not _MISSING and self.tainted(current):
+                    self.reached.append(f"{where}: {arg}")
+                    hit = pending = True
                 continue
             if op in ("LOAD_ATTR", "LOAD_SUPER_ATTR", "LOAD_METHOD"):
                 if current is _MISSING:
