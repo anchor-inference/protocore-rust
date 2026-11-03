@@ -2,4 +2,298 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/contracts/run_state.py @ 5e0f073.
+//! Translation of protocore/contracts/run_state.py @ 5e0f073: the per-run
+//! state a tool call can reach, one typed object shared by reference.
+//!
+//! [`RunScopedState`] is a handle: clones share one state, and equality is
+//! identity (the reference carries the object through a model by reference,
+//! never by value). Its data is reached inside [`RunScopedState::with`],
+//! under a [`LevelLock`] at the innermost level, so nothing under it awaits,
+//! calls a port or takes another lock. A field the reference types `Any`
+//! and the crate never looks inside is a [`HostValue`]; the cancel event is
+//! a port.
+
+use std::collections::BTreeSet;
+use std::fmt;
+use std::sync::Arc;
+
+use indexmap::IndexMap;
+use serde_json::{Map, Value};
+
+use crate::contracts::recovery::{RecoveryBounds, RecoveryBudget, count_of, mint_recovery_budget};
+use crate::contracts::tools::MetaMap;
+use crate::exec::lock::{Level, LevelLock};
+use crate::ports::{CancelEventPort, HostValue};
+
+/// How many times in a row the same tool failed the same way.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ConsecutiveErrorStreak {
+    pub tool_name: Option<String>,
+    pub signature: Option<String>,
+    pub count: i64,
+}
+
+/// A streak counted against one canonical error signature.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SignatureStreak {
+    pub signature: Option<String>,
+    pub count: i64,
+}
+
+/// A streak counted against one tool name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ToolStreak {
+    pub tool_name: Option<String>,
+    pub count: i64,
+}
+
+/// Per-tool call counts and the advisory warnings they have produced.
+#[derive(Clone, Debug, Default)]
+pub struct ToolCallSoftCapState {
+    pub counts: IndexMap<String, i64>,
+    pub warnings: Vec<Map<String, Value>>,
+    /// The host's lock object, if it gave one.
+    pub lock: Option<HostValue>,
+}
+
+/// The work ledger shared by a run tree, as the run state snapshots it.
+pub trait RunWorkLedgerState: Send + Sync + fmt::Debug {
+    /// `RunWorkLedger.to_snapshot()`.
+    fn to_snapshot(&self) -> Map<String, Value>;
+}
+
+/// The concurrency budget shared by a run tree, as the run state snapshots it.
+pub trait SubagentTreeBudgetState: Send + Sync + fmt::Debug {
+    fn capacity(&self) -> i64;
+    fn in_use(&self) -> i64;
+}
+
+/// What restores the tree-wide allowances a snapshot states, and mints them
+/// on first use: the types of `runtime::run_work_budget` and
+/// `runtime::subagent_budget`.
+pub trait RunAllowances {
+    /// `mint_run_work_ledger(rc)`.
+    fn mint_run_work_ledger(&self) -> Arc<dyn RunWorkLedgerState>;
+    /// `RunWorkLedger.from_snapshot(payload)`.
+    fn run_work_ledger_from_snapshot(
+        &self,
+        payload: &Map<String, Value>,
+    ) -> Arc<dyn RunWorkLedgerState>;
+    /// `SubagentTreeBudget(capacity)`.
+    fn subagent_tree_budget(&self, capacity: i64) -> Arc<dyn SubagentTreeBudgetState>;
+}
+
+/// Everything one run carries across its own tool calls.
+#[derive(Clone, Default)]
+pub struct RunScopedData {
+    /// The run's constants as the host gave them.
+    pub rc: Option<HostValue>,
+    pub root_run_id: Option<String>,
+    /// The host's cancel event; `None` and an event take different paths.
+    pub cancel_event: Option<Arc<dyn CancelEventPort>>,
+    pub tool_shared_state_lock: Option<HostValue>,
+    pub run_work_ledger: Option<Arc<dyn RunWorkLedgerState>>,
+    pub recovery_budget: Option<RecoveryBudget>,
+    pub subagent_tree_budget: Option<Arc<dyn SubagentTreeBudgetState>>,
+    /// The executing child's tree-budget permit.
+    pub subagent_tree_permit: Option<HostValue>,
+    pub tool_call_soft_caps: IndexMap<String, i64>,
+    pub tool_call_soft_cap_state: ToolCallSoftCapState,
+    pub consecutive_error: Option<ConsecutiveErrorStreak>,
+    pub transport_down: Option<SignatureStreak>,
+    pub transport_down_injection_pending: bool,
+    pub string_type: Option<ToolStreak>,
+    pub satisfied_preconditions: BTreeSet<String>,
+    pub session_grants: Vec<HostValue>,
+    pub tool_error_counter: Option<HostValue>,
+    pub adaptive_safety_band: Option<HostValue>,
+    pub run_metadata: MetaMap,
+    pub host: MetaMap,
+}
+
+impl fmt::Debug for RunScopedData {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RunScopedData")
+            .field("root_run_id", &self.root_run_id)
+            .field("cancel_event", &self.cancel_event.is_some())
+            .field("run_work_ledger", &self.run_work_ledger)
+            .field("recovery_budget", &self.recovery_budget)
+            .field("subagent_tree_budget", &self.subagent_tree_budget)
+            .field("tool_call_soft_caps", &self.tool_call_soft_caps)
+            .field("consecutive_error", &self.consecutive_error)
+            .field("transport_down", &self.transport_down)
+            .field(
+                "transport_down_injection_pending",
+                &self.transport_down_injection_pending,
+            )
+            .field("string_type", &self.string_type)
+            .field("satisfied_preconditions", &self.satisfied_preconditions)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A copy of the cells a parallel batch must not decide the order of.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TranscriptOrderedState {
+    pub consecutive_error: Option<ConsecutiveErrorStreak>,
+    pub transport_down: Option<SignatureStreak>,
+    pub transport_down_injection_pending: bool,
+    pub string_type: Option<ToolStreak>,
+    pub satisfied_preconditions: BTreeSet<String>,
+    pub soft_cap_counts: IndexMap<String, i64>,
+}
+
+impl RunScopedData {
+    /// Drop the streaks and the one-shot signal that goes with them; the
+    /// soft-cap state starts over, keeping its lock.
+    pub fn clear_run_scoped_streaks(&mut self) {
+        self.consecutive_error = None;
+        self.transport_down = None;
+        self.transport_down_injection_pending = false;
+        self.string_type = None;
+        self.tool_call_soft_cap_state = ToolCallSoftCapState {
+            lock: self.tool_call_soft_cap_state.lock.clone(),
+            ..ToolCallSoftCapState::default()
+        };
+    }
+
+    /// Copy the cells whose meaning is "in the order the model asked".
+    pub fn transcript_state(&self) -> TranscriptOrderedState {
+        TranscriptOrderedState {
+            consecutive_error: self.consecutive_error.clone(),
+            transport_down: self.transport_down.clone(),
+            transport_down_injection_pending: self.transport_down_injection_pending,
+            string_type: self.string_type.clone(),
+            satisfied_preconditions: self.satisfied_preconditions.clone(),
+            soft_cap_counts: self.tool_call_soft_cap_state.counts.clone(),
+        }
+    }
+
+    /// Put the cells back the way [`RunScopedData::transcript_state`] found them.
+    pub fn restore_transcript_state(&mut self, saved: &TranscriptOrderedState) {
+        self.consecutive_error = saved.consecutive_error.clone();
+        self.transport_down = saved.transport_down.clone();
+        self.transport_down_injection_pending = saved.transport_down_injection_pending;
+        self.string_type = saved.string_type.clone();
+        self.satisfied_preconditions = saved.satisfied_preconditions.clone();
+        self.tool_call_soft_cap_state.counts = saved.soft_cap_counts.clone();
+    }
+
+    /// The run's recovery budget, minted with `bounds` if it has none.
+    pub fn ensure_recovery_budget(&mut self, bounds: &RecoveryBounds) -> &mut RecoveryBudget {
+        self.recovery_budget
+            .get_or_insert_with(|| mint_recovery_budget(bounds))
+    }
+
+    /// The tree's work ledger, minted here if the run has none.
+    pub fn ensure_run_work_ledger(
+        &mut self,
+        allowances: &dyn RunAllowances,
+    ) -> Arc<dyn RunWorkLedgerState> {
+        self.run_work_ledger
+            .get_or_insert_with(|| allowances.mint_run_work_ledger())
+            .clone()
+    }
+
+    /// The tree's concurrency budget, minted at first fan-out.
+    pub fn ensure_subagent_tree_budget(
+        &mut self,
+        capacity: i64,
+        allowances: &dyn RunAllowances,
+    ) -> Arc<dyn SubagentTreeBudgetState> {
+        self.subagent_tree_budget
+            .get_or_insert_with(|| allowances.subagent_tree_budget(capacity))
+            .clone()
+    }
+
+    /// State the allowances a resumed run must not be handed afresh.
+    pub fn to_snapshot(&self) -> Map<String, Value> {
+        let mut out = Map::new();
+        out.insert(
+            "run_work_ledger".into(),
+            self.run_work_ledger
+                .as_ref()
+                .map_or(Value::Null, |ledger| Value::Object(ledger.to_snapshot())),
+        );
+        out.insert(
+            "subagent_tree_budget".into(),
+            self.subagent_tree_budget
+                .as_ref()
+                .map_or(Value::Null, |budget| {
+                    let mut entry = Map::new();
+                    entry.insert("capacity".into(), Value::from(budget.capacity()));
+                    entry.insert("in_use".into(), Value::from(budget.in_use()));
+                    Value::Object(entry)
+                }),
+        );
+        out.insert(
+            "recovery_budget".into(),
+            self.recovery_budget
+                .as_ref()
+                .map_or(Value::Null, |budget| Value::Object(budget.to_dict())),
+        );
+        out
+    }
+
+    /// Restore what [`RunScopedData::to_snapshot`] stated, leaving the rest
+    /// alone; a tree budget already present is kept.
+    pub fn apply_snapshot(&mut self, payload: &Value, allowances: &dyn RunAllowances) {
+        let Value::Object(payload) = payload else {
+            return;
+        };
+        if let Some(Value::Object(ledger)) = payload.get("run_work_ledger") {
+            self.run_work_ledger = Some(allowances.run_work_ledger_from_snapshot(ledger));
+        }
+        if let Some(restored) = payload
+            .get("recovery_budget")
+            .and_then(RecoveryBudget::from_dict)
+        {
+            self.recovery_budget = Some(restored);
+        }
+        if let Some(Value::Object(budget)) = payload.get("subagent_tree_budget")
+            && let Some(capacity) = count_of(budget.get("capacity"))
+            && self.subagent_tree_budget.is_none()
+        {
+            self.subagent_tree_budget = Some(allowances.subagent_tree_budget(capacity));
+        }
+    }
+}
+
+/// The per-run state, shared by reference.
+#[derive(Clone)]
+pub struct RunScopedState(Arc<LevelLock<RunScopedData>>);
+
+impl RunScopedState {
+    /// A fresh state holding `data`.
+    pub fn new(data: RunScopedData) -> Self {
+        Self(Arc::new(LevelLock::new(Level::Cell, data)))
+    }
+
+    /// Read or change the data, synchronously, under the state's lock.
+    pub fn with<R>(&self, f: impl FnOnce(&mut RunScopedData) -> R) -> R {
+        self.0.with(f)
+    }
+
+    /// The same state (`is`), not an equal one.
+    pub fn ptr_eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Default for RunScopedState {
+    fn default() -> Self {
+        Self::new(RunScopedData::default())
+    }
+}
+
+impl PartialEq for RunScopedState {
+    fn eq(&self, other: &Self) -> bool {
+        self.ptr_eq(other)
+    }
+}
+
+impl fmt::Debug for RunScopedState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "RunScopedState({:p})", Arc::as_ptr(&self.0))
+    }
+}
