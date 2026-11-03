@@ -14,7 +14,7 @@
 //! do so on the objects themselves, as the reference does.
 
 mod classes;
-mod convert;
+pub(crate) mod convert;
 
 use pyo3::exceptions::PyAttributeError;
 use pyo3::prelude::*;
