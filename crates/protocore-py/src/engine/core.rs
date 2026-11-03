@@ -36,11 +36,19 @@ use protocore::ports::Ports;
 use protocore::runtime::query_engine::snapshot::EngineSnapshot;
 use protocore::runtime::query_engine::{EngineSeams, QueryEngine};
 
+use crate::bind::adapters::llm::PyInMemoryLLMProvider;
+use crate::bind::adapters::stores::{
+    PyInMemoryBlobStore, PyInMemoryEventStream, PyInMemoryHookManager,
+};
 use crate::bind::contracts_core::run_state::{PyRunScopedState, native_handle};
 use crate::compat::convert::{FromHost, ToHost};
 use crate::compat::detect;
 use crate::rt::turn_stream::TurnStream;
 use crate::surface::unbuilt::UnbuiltError;
+use protocore::ports::drive::EventStream;
+use protocore::ports::hooks::HookManager;
+use protocore::ports::llm::LlmProvider;
+use protocore::ports::stores::BlobStore;
 use protocore::runtime::loop_state::LoopState;
 
 use super::convert::config_to_native;
@@ -69,6 +77,56 @@ impl EngineCell {
         // The previous task is released after the lock.
         let previous = self.current_task.with(|t| std::mem::replace(t, task));
         drop(previous);
+    }
+}
+
+/// Whether `obj` is exactly `T` with nothing set on the instance: then the
+/// port is the native object behind it, not calls into Python. A subclass,
+/// or an instance with a method replaced on it, stays a host object.
+fn plain_native<'a, 'py, T: pyo3::PyClass + pyo3::type_object::PyTypeInfo>(
+    obj: &'a Bound<'py, PyAny>,
+) -> Option<&'a Bound<'py, T>> {
+    let native = obj.cast::<T>().ok()?;
+    if !obj.get_type().is(obj.py().get_type::<T>()) {
+        return None;
+    }
+    let empty = obj
+        .getattr("__dict__")
+        .ok()
+        .and_then(|d| d.len().ok())
+        .is_none_or(|n| n == 0);
+    empty.then_some(native)
+}
+
+/// The engine's LLM port of `obj`.
+fn llm_port(obj: &Bound<'_, PyAny>) -> Arc<dyn LlmProvider> {
+    match plain_native::<PyInMemoryLLMProvider>(obj) {
+        Some(native) => native.borrow().native(),
+        None => detect::llm_provider(obj),
+    }
+}
+
+/// The engine's blob store port of `obj`.
+fn blob_port(obj: &Bound<'_, PyAny>) -> Arc<dyn BlobStore> {
+    match plain_native::<PyInMemoryBlobStore>(obj) {
+        Some(native) => native.borrow().native(),
+        None => detect::blob_store(obj),
+    }
+}
+
+/// The engine's event stream port of `obj`.
+fn events_port(obj: &Bound<'_, PyAny>) -> Arc<dyn EventStream> {
+    match plain_native::<PyInMemoryEventStream>(obj) {
+        Some(native) => Arc::new(native.borrow().core.clone()),
+        None => detect::event_stream(obj),
+    }
+}
+
+/// The engine's hook manager port of `obj`.
+fn hooks_port(obj: &Bound<'_, PyAny>) -> Arc<dyn HookManager> {
+    match plain_native::<PyInMemoryHookManager>(obj) {
+        Some(native) => Arc::new(native.borrow().core.clone()),
+        None => detect::hook_manager(obj),
     }
 }
 
@@ -133,7 +191,7 @@ impl QueryEngineCore {
         let py = obj.py();
         match slot {
             LLM => {
-                let p = detect::llm_provider(obj);
+                let p = llm_port(obj);
                 self.engine
                     .ports_cell()
                     .rcu(|cur| Arc::new(cur.with_llm(p.clone())));
@@ -143,11 +201,11 @@ impl QueryEngineCore {
                 self.rcu(|n| n.tools = p.clone());
             }
             EVENTS => {
-                let p = detect::event_stream(obj);
+                let p = events_port(obj);
                 self.rcu(|n| n.events = p.clone());
             }
             HOOKS => {
-                let p = detect::hook_manager(obj);
+                let p = hooks_port(obj);
                 self.rcu(|n| n.hooks = p.clone());
             }
             SKILLS => {
@@ -155,7 +213,7 @@ impl QueryEngineCore {
                 self.rcu(|n| n.skills = p.clone());
             }
             BLOBS => {
-                let p = detect::blob_store(obj);
+                let p = blob_port(obj);
                 self.rcu(|n| n.blobs = p.clone());
             }
             PROVIDER_CHAIN => {
@@ -188,7 +246,7 @@ impl QueryEngineCore {
                 self.rcu(|n| n.tool_safety_policies = listed.clone());
             }
             COMPACTION_LLM => {
-                let p = detect::llm_provider(obj);
+                let p = llm_port(obj);
                 self.rcu(|n| n.compaction_provider = Some(p.clone()));
             }
             CONFIG => self.engine.set_config(config_to_native(obj)?),
@@ -322,12 +380,12 @@ impl QueryEngineCore {
             ));
         }
         let ports = Ports::new(
-            detect::llm_provider(&llm_provider),
+            llm_port(&llm_provider),
             detect::tool_registry(&tool_registry),
-            detect::event_stream(&event_stream),
-            detect::hook_manager(&hook_manager),
+            events_port(&event_stream),
+            hooks_port(&hook_manager),
             detect::skill_store(&skill_store),
-            detect::blob_store(&blob_store),
+            blob_port(&blob_store),
         );
         let native = QueryEngine::new(config_to_native(&config)?, ports)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
