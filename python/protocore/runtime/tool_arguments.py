@@ -26,11 +26,10 @@ declares no spellings. Every other slot is read against one particular host
 tool, and its spellings are that host's to name.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from typing import Any, Final
 from protocore.contracts.tool_roles import ToolArgumentSlot, ToolRoleMap
-_PATH_ARG_KEYS = _Unbuilt("protocore.runtime.tool_arguments._PATH_ARG_KEYS")
-argument_names = _Unbuilt("protocore.runtime.tool_arguments.argument_names")
-string_argument = _Unbuilt("protocore.runtime.tool_arguments.string_argument")
-present_string_argument = _Unbuilt("protocore.runtime.tool_arguments.present_string_argument")
+from protocore._rs.runtime.tool_arguments import _PATH_ARG_KEYS as _PATH_ARG_KEYS
+from protocore._rs.runtime.tool_arguments import argument_names as argument_names
+from protocore._rs.runtime.tool_arguments import string_argument as string_argument
+from protocore._rs.runtime.tool_arguments import present_string_argument as present_string_argument
 __all__ = ["argument_names", "present_string_argument", "string_argument"]

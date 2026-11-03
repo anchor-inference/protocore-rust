@@ -16,13 +16,12 @@ in-flight, in-loop primitive that the executor converts to :class:`Event`
 prior to :meth:`IEventStream.emit`.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import uuid
 from datetime import UTC, datetime
 from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 from protocore.contracts.types import Event
 from protocore.runtime.events.types import EventType
-_utcnow_ms = _Unbuilt("protocore.runtime.events.envelope._utcnow_ms")
-TurnEvent = _Unbuilt("protocore.runtime.events.envelope.TurnEvent")
+from protocore._rs.runtime.events.envelope import _utcnow_ms as _utcnow_ms
+from protocore._rs.runtime.events.envelope import TurnEvent as TurnEvent
 __all__ = ["TurnEvent"]

@@ -28,7 +28,6 @@ the transition, where the caller that failed to record the wait is still on the
 stack — see :mod:`protocore.contracts.interrupt` for the value it must record.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from enum import StrEnum
 from typing import Final
 
@@ -45,8 +44,8 @@ class LoopState(StrEnum):
     CANCELLED = "cancelled"
 
 
-TERMINAL_STATES = _Unbuilt("protocore.runtime.loop_state.TERMINAL_STATES")
-_VALID_TRANSITIONS = _Unbuilt("protocore.runtime.loop_state._VALID_TRANSITIONS")
+from protocore._rs.runtime.loop_state import TERMINAL_STATES as TERMINAL_STATES
+from protocore._rs.runtime.loop_state import _VALID_TRANSITIONS as _VALID_TRANSITIONS
 
 
 class UnwitnessedAwaitError(ValueError):
@@ -74,9 +73,9 @@ class InvalidStateTransitionError(ValueError):
         self.to_state = to_state
 
 
-assert_transition = _Unbuilt("protocore.runtime.loop_state.assert_transition")
-assert_awaiting_is_witnessed = _Unbuilt("protocore.runtime.loop_state.assert_awaiting_is_witnessed")
-is_terminal = _Unbuilt("protocore.runtime.loop_state.is_terminal")
+from protocore._rs.runtime.loop_state import assert_transition as assert_transition
+from protocore._rs.runtime.loop_state import assert_awaiting_is_witnessed as assert_awaiting_is_witnessed
+from protocore._rs.runtime.loop_state import is_terminal as is_terminal
 __all__ = [
     "TERMINAL_STATES",
     "InvalidStateTransitionError",

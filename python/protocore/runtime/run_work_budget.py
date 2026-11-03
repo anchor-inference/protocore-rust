@@ -73,15 +73,14 @@ and cannot wedge the run, and the leader still gets to finalise with what it has
 than the unbounded run it replaced.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Final
-_UNLIMITED = _Unbuilt("protocore.runtime.run_work_budget._UNLIMITED")
-SUBAGENT_RUN_BUDGET_EXHAUSTED = _Unbuilt("protocore.runtime.run_work_budget.SUBAGENT_RUN_BUDGET_EXHAUSTED")
-SUBAGENT_RUN_BUDGET_SHORT = _Unbuilt("protocore.runtime.run_work_budget.SUBAGENT_RUN_BUDGET_SHORT")
-RUN_TREE_TOKEN_BUDGET_EXHAUSTED = _Unbuilt("protocore.runtime.run_work_budget.RUN_TREE_TOKEN_BUDGET_EXHAUSTED")
-ChildRunGrant = _Unbuilt("protocore.runtime.run_work_budget.ChildRunGrant")
-RunWorkLedger = _Unbuilt("protocore.runtime.run_work_budget.RunWorkLedger")
-_as_count = _Unbuilt("protocore.runtime.run_work_budget._as_count")
-mint_run_work_ledger = _Unbuilt("protocore.runtime.run_work_budget.mint_run_work_ledger")
+from protocore._rs.runtime.run_work_budget import _UNLIMITED as _UNLIMITED
+from protocore._rs.runtime.run_work_budget import SUBAGENT_RUN_BUDGET_EXHAUSTED as SUBAGENT_RUN_BUDGET_EXHAUSTED
+from protocore._rs.runtime.run_work_budget import SUBAGENT_RUN_BUDGET_SHORT as SUBAGENT_RUN_BUDGET_SHORT
+from protocore._rs.runtime.run_work_budget import RUN_TREE_TOKEN_BUDGET_EXHAUSTED as RUN_TREE_TOKEN_BUDGET_EXHAUSTED
+from protocore._rs.runtime.run_work_budget import ChildRunGrant as ChildRunGrant
+from protocore._rs.runtime.run_work_budget import RunWorkLedger as RunWorkLedger
+from protocore._rs.runtime.run_work_budget import _as_count as _as_count
+from protocore._rs.runtime.run_work_budget import mint_run_work_ledger as mint_run_work_ledger

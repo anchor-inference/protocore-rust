@@ -18,7 +18,6 @@ Distinct from :class:`~protocore.contracts.events.IEventStream`:
 multi-agent / knowledge-capture. Strict review on new event names.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import asyncio
 import inspect
 from collections import defaultdict
@@ -26,8 +25,8 @@ from collections.abc import Awaitable, Callable
 from enum import StrEnum
 from typing import Any
 from protocore.logging_utils import get_logger
-_logger = _Unbuilt("protocore.events._logger")
-TOOL_TRANSPORT_EVENT_FIELD = _Unbuilt("protocore.events.TOOL_TRANSPORT_EVENT_FIELD")
+from protocore._rs.events import _logger as _logger
+from protocore._rs.events import TOOL_TRANSPORT_EVENT_FIELD as TOOL_TRANSPORT_EVENT_FIELD
 
 
 class EventName(StrEnum):
@@ -161,5 +160,5 @@ class EventName(StrEnum):
 type _HandlerSync = Callable[[dict[str, Any]], None]
 type _HandlerAsync = Callable[[dict[str, Any]], Awaitable[None]]
 type Handler = _HandlerSync | _HandlerAsync
-EventBus = _Unbuilt("protocore.events.EventBus")
+from protocore._rs.events import EventBus as EventBus
 __all__ = ["TOOL_TRANSPORT_EVENT_FIELD", "EventBus", "EventName", "Handler"]

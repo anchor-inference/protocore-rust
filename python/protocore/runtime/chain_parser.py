@@ -14,7 +14,6 @@ NOT regex — actual quote/escape state machine. Powers the Bash tool
 sub-command.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Final
@@ -29,8 +28,8 @@ class ChainOperator(StrEnum):
     SEMI = ";"
 
 
-CommandSegment = _Unbuilt("protocore.runtime.chain_parser.CommandSegment")
-_TWO_CHAR_OPS = _Unbuilt("protocore.runtime.chain_parser._TWO_CHAR_OPS")
-_ONE_CHAR_OPS = _Unbuilt("protocore.runtime.chain_parser._ONE_CHAR_OPS")
-parse_chain = _Unbuilt("protocore.runtime.chain_parser.parse_chain")
+from protocore._rs.runtime.chain_parser import CommandSegment as CommandSegment
+from protocore._rs.runtime.chain_parser import _TWO_CHAR_OPS as _TWO_CHAR_OPS
+from protocore._rs.runtime.chain_parser import _ONE_CHAR_OPS as _ONE_CHAR_OPS
+from protocore._rs.runtime.chain_parser import parse_chain as parse_chain
 __all__ = ["ChainOperator", "CommandSegment", "parse_chain"]

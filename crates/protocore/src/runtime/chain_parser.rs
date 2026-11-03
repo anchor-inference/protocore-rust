@@ -7,6 +7,8 @@
 //! Splits a command line into sub-commands on `|`, `&&`, `||` and `;`, and
 //! surfaces `$()` and backtick substitution bodies so a policy can be applied
 //! to each of them separately.
+//!
+//! Translation of protocore/runtime/chain_parser.py @ 5e0f073.
 
 use serde::{Deserialize, Serialize};
 
@@ -53,6 +55,12 @@ impl ChainOperator {
     }
 }
 
+/// The two-character operators, checked before the single-character ones.
+pub const TWO_CHAR_OPS: [&str; 2] = ["&&", "||"];
+
+/// The single-character operators.
+pub const ONE_CHAR_OPS: [&str; 2] = ["|", ";"];
+
 /// A single sub-command in a chain.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommandSegment {
@@ -72,7 +80,7 @@ pub struct CommandSegment {
 /// collected there too and the quoting state is restored on the closing
 /// delimiter. Empty or whitespace-only input yields no segments.
 pub fn parse_chain(command: &str) -> Vec<CommandSegment> {
-    if command.trim().is_empty() {
+    if py_strip(command).is_empty() {
         return Vec::new();
     }
 
@@ -209,7 +217,7 @@ pub fn parse_chain(command: &str) -> Vec<CommandSegment> {
         // Two-character operators, checked before the single-character ones.
         if i + 1 < n {
             let two: String = chars[i..i + 2].iter().collect();
-            if two == "&&" || two == "||" {
+            if TWO_CHAR_OPS.contains(&two.as_str()) {
                 let op = ChainOperator::parse(&two).expect("two-character operator");
                 flush_segment(&mut segments, &mut buf, &mut subs, leading);
                 leading = Some(op);
@@ -219,7 +227,10 @@ pub fn parse_chain(command: &str) -> Vec<CommandSegment> {
         }
 
         // Single-character operators.
-        if ch == '|' || ch == ';' {
+        if ONE_CHAR_OPS
+            .iter()
+            .any(|op| op.chars().eq(std::iter::once(ch)))
+        {
             let op = ChainOperator::parse(&ch.to_string()).expect("single-character operator");
             flush_segment(&mut segments, &mut buf, &mut subs, leading);
             leading = Some(op);
@@ -235,6 +246,18 @@ pub fn parse_chain(command: &str) -> Vec<CommandSegment> {
     segments
 }
 
+/// Whether Python's `str.isspace` holds for `ch`: Unicode white space plus
+/// the four information separators U+001C..U+001F, which `str.strip` also
+/// removes.
+fn is_py_space(ch: char) -> bool {
+    ch.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&ch)
+}
+
+/// `str.strip()` with no argument.
+fn py_strip(text: &str) -> &str {
+    text.trim_matches(is_py_space)
+}
+
 /// Close the segment under construction, dropping it when it holds no text.
 fn flush_segment(
     segments: &mut Vec<CommandSegment>,
@@ -242,7 +265,7 @@ fn flush_segment(
     subs: &mut Vec<String>,
     leading: Option<ChainOperator>,
 ) {
-    let text = buf.trim().to_string();
+    let text = py_strip(buf).to_string();
     if !text.is_empty() {
         segments.push(CommandSegment {
             raw: text,
@@ -330,6 +353,13 @@ mod tests {
     fn blank_input_yields_no_segments() {
         assert!(parse_chain("").is_empty());
         assert!(parse_chain("   ").is_empty());
+    }
+
+    #[test]
+    fn stripping_follows_python() {
+        assert!(parse_chain("\u{1c}\u{1f} ").is_empty());
+        assert_eq!(parse_chain("\u{1d}ls\u{1e}")[0].raw, "ls");
+        assert_eq!(parse_chain("ls\u{200b}")[0].raw, "ls\u{200b}");
     }
 
     #[test]
