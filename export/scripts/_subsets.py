@@ -81,8 +81,9 @@ def load(upstream: Path | None = None) -> Subsets:
     for area, data in _fragments("log_messages.d"):
         messages.extend({**entry, "area": area} for entry in data.get("messages", []))
     for area, waited in waits_on.items():
-        problems += [] if waited is None else [
-            f"subsets.d/{area}.toml: waits_on names {other!r}, which is no area or the area itself"
+        if waited is None:
+            continue
+        problems += [f"subsets.d/{area}.toml: waits_on names {other!r}, which is no area or the area itself"
                      for other in waited if other not in areas or other == area]
     if upstream is not None:
         present = pin_test_files(upstream)
