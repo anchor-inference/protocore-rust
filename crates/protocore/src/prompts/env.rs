@@ -1728,11 +1728,11 @@ mod tests {
 
     #[test]
     fn str_format_takes_fields_conversions_and_specs() {
-        let args = [Value::from("x"), Value::from(2.71828), Value::from(42)];
-        assert_eq!(format_str("{} {}", &args).unwrap(), "x 2.71828");
+        let args = [Value::from("x"), Value::from(1.256), Value::from(42)];
+        assert_eq!(format_str("{} {}", &args).unwrap(), "x 1.256");
         assert_eq!(
             format_str("{2:>5}|{0!r}|{1:.2f}|{{}}", &args).unwrap(),
-            "   42|'x'|3.14|{}"
+            "   42|'x'|1.26|{}"
         );
         assert_eq!(
             format_str("{2:05d}|{2:,}|{0:^5}", &args).unwrap(),
