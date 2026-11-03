@@ -126,6 +126,29 @@ What the base does now, beyond the description above (which it keeps):
   given, so `LLMRequest.messages` reads back the caller's messages).
   `model_pydantic_schema!(PyX)` lets a Pydantic model declare a field of a
   native model's type; `PyX::wrap(py, value)` hands a crate value to Python.
+- **What a model takes as input** (`types/model_input.rs`). A model is
+  validated from a mapping (a `dict`, or any `collections.abc.Mapping`) or an
+  instance of the class called, as Pydantic does; serde alone would read a
+  list or a tuple field by field. So `model_validate` and `model_validate_json`
+  refuse everything else before serde sees it: `ValidationError`, type
+  `model_type`, location `()`, the input handed back as itself, the message
+  Pydantic gives (`Input should be a valid dictionary or instance of
+  <Class>`; `Input should be an object` for JSON text), the class called in
+  the title and in `ctx['class_name']`. An instance of another model, or of
+  a parent of the class called, is refused too. Under the top, every field
+  the catalog's annotations declare as a model gets the same check, whatever
+  holds it: the model itself, `X | None`, the items of a `list` / `tuple` /
+  `Sequence`, the values of a `dict[str, X]`, and a union of models
+  (`ContentBlock`, `TextBlock | ImageRefBlock`), for which Pydantic reports
+  one error per member, located by the member's name. The check runs in
+  `model_validate`, `model_validate_json` and the constructor. One error
+  lists every such refusal of the input, in the order the fields are
+  declared; an error of another kind in the same input (a missing field, a
+  wrong scalar) is reported once these are fixed, as it is for every other
+  error of the base. A constructor is not handed its class, so an error
+  raised by a Python subclass's constructor carries the native class's name
+  as its title. `ConstantGroup` is a hand-written class of the rc area and
+  has its own reading.
 - **A `bytes` field read back** from the dump (`as_annotated`) decodes standard
   base64, and a body that starts with `base64:` decodes what follows: the
   pin writes `WorkspaceUnit.content` so.
