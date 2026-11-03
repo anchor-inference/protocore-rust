@@ -98,6 +98,15 @@ SAMPLES = {
     "protocore.contracts.llm.LLMStreamEvent": lambda: dict(name="message_stop"),
     "protocore.contracts.llm.ProviderDelta": lambda: dict(kind="text"),
     "protocore.contracts.llm.ProviderFailure": lambda: dict(reason="timeout", retryable=True),
+    "protocore.tools.ask_user.AskUserOption": lambda: dict(label="L"),
+    "protocore.tools.ask_user.AskUserQuestion": lambda: dict(question="Q", allow_custom=True),
+    "protocore.tools.ask_user.AskUserInput": lambda: dict(questions=[dict(question="Q", allow_custom=True)]),
+    "protocore.tools.ask_user.AskUserAnswer": lambda: dict(question="Q"),
+    "protocore.tools.ask_user.AskUserOutput": lambda: dict(answers=[dict(question="Q")]),
+    "protocore.tools.memory.RememberInput": lambda: dict(text="t"),
+    "protocore.tools.memory.RecallInput": lambda: {},
+    "protocore.tools.memory.ForgetInput": lambda: dict(memory_id="m"),
+    "protocore.tools.tool_search.ToolSearchInput": lambda: dict(query="q"),
 }
 
 
