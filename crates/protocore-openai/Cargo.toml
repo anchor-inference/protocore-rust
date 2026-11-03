@@ -28,4 +28,5 @@ httpdate = { workspace = true }
 reqwest = { workspace = true, features = ["gzip", "deflate"] }
 
 [dev-dependencies]
+arc-swap = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "io-util"] }
