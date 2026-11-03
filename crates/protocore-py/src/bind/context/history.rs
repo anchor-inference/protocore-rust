@@ -16,7 +16,7 @@ use pyo3::types::{PyDict, PyFrozenSet, PyList, PyTuple};
 use protocore::contracts::types::{CompactionSourceRef, Message, ToolResultBlock};
 use protocore::ports::history::HistorySnapshot;
 use protocore::runtime::context::compaction::estimate::{
-    estimate_message_tokens_uncached, message_text_for_estimation, py_round,
+    TokenEstimator as CoreEstimator, message_text_for_estimation, shared_estimator,
 };
 use protocore::runtime::context::compaction::render_span_for_summary as core_render_span;
 use protocore::runtime::{result_eviction as ev, tool_image_retention as ti, wire_format as wf};
@@ -24,6 +24,7 @@ use protocore::runtime::{result_eviction as ev, tool_image_retention as ti, wire
 use super::models::{History, HostRender, core_of, py_of};
 use crate::bind::leaves::add_function;
 use crate::surface::namespace;
+use crate::types::contracts::types::shared_message;
 use crate::types::runtime_constants::snapshot_of;
 use crate::types::tool_roles::PyToolRoleMap;
 
@@ -246,102 +247,37 @@ fn retain_recent_tool_images<'py>(
 
 // ---- compaction: estimates and the summariser's span -------------------------
 
-/// The values of `LoopConstants` a per-message estimate depends on
-/// (`_token_estimate_signature`).
-fn signature(rc: &protocore::contracts::runtime_constants::LoopConstants) -> [u64; 6] {
-    [
-        rc.token_count_chars_per_token_latin.to_bits(),
-        rc.token_count_chars_per_token_cyrillic.to_bits(),
-        rc.token_count_chars_per_token_cyrillic_json_escape
-            .to_bits(),
-        rc.token_count_chars_per_token_cjk.to_bits(),
-        rc.token_count_chars_per_token_json_struct.to_bits(),
-        rc.token_count_image_tokens as u64,
-    ]
+/// The crate's messages of a history for the estimator: a native `Message`
+/// is its own allocation, so the estimator remembers it by that allocation
+/// and holds it weakly; any other object that dumps as a message is read
+/// into a fresh one, which nothing else holds.
+fn estimated_messages(history: &Bound<'_, PyAny>) -> PyResult<Vec<Arc<Message>>> {
+    let mut out = Vec::new();
+    for item in history.try_iter()? {
+        out.push(estimated_message(&item?)?);
+    }
+    Ok(out)
 }
 
-struct Entry {
-    message: Py<PyAny>,
-    core: Arc<Message>,
-    signature: [u64; 6],
-    tokens: i64,
+fn estimated_message(message: &Bound<'_, PyAny>) -> PyResult<Arc<Message>> {
+    match shared_message(message) {
+        Some(shared) => Ok(shared),
+        None => Ok(Arc::new(core_of::<Message>(message, "Message")?)),
+    }
 }
 
-/// `TokenEstimator`: per-message estimates keyed by the message object.
+/// `TokenEstimator`: per-message estimates, remembered for as long as the
+/// message lives.
 ///
-/// Keyed by `id(message)` and checked against the object it was made for,
-/// as the reference does. The reference holds the message by a weak
-/// reference; the facade's `Message` takes none, so an entry holds it
-/// strongly, bounded by `max_entries` like every entry.
+/// The crate's estimator: an entry is keyed by the address of the message's
+/// allocation and holds it by a weak reference, so an estimator never keeps
+/// a message (or what it carries) alive, and every operation is O(1).
 #[pyclass(
     name = "TokenEstimator",
     module = "protocore.runtime.context.compaction"
 )]
 pub(crate) struct PyTokenEstimator {
-    max_entries: usize,
-    entries: indexmap::IndexMap<usize, Entry>,
-}
-
-impl PyTokenEstimator {
-    fn estimate(
-        &mut self,
-        message: &Bound<'_, PyAny>,
-        rc: &protocore::contracts::runtime_constants::LoopConstants,
-        sig: [u64; 6],
-    ) -> PyResult<(i64, Arc<Message>)> {
-        let key = message.as_ptr() as usize;
-        if let Some(entry) = self.entries.get(&key)
-            && entry.signature == sig
-            && entry.message.bind(message.py()).is(message)
-        {
-            let at = self.entries.get_index_of(&key).expect("present");
-            let last = self.entries.len() - 1;
-            self.entries.move_index(at, last);
-            let entry = &self.entries[&key];
-            return Ok((entry.tokens, entry.core.clone()));
-        }
-        let core = Arc::new(core_of::<Message>(message, "Message")?);
-        let tokens = estimate_message_tokens_uncached(&core, rc);
-        self.entries.shift_remove(&key);
-        self.entries.insert(
-            key,
-            Entry {
-                message: message.clone().unbind(),
-                core: core.clone(),
-                signature: sig,
-                tokens,
-            },
-        );
-        while self.entries.len() > self.max_entries {
-            self.entries.shift_remove_index(0);
-        }
-        Ok((tokens, core))
-    }
-
-    fn history_sum(
-        &mut self,
-        history: &Bound<'_, PyAny>,
-        rc: &protocore::contracts::runtime_constants::LoopConstants,
-        calibration: Option<f64>,
-    ) -> PyResult<i64> {
-        let sig = signature(rc);
-        let mut seen: Vec<Arc<Message>> = Vec::new();
-        let mut sum = 0i64;
-        for item in history.try_iter()? {
-            let (raw, core) = self.estimate(&item?, rc, sig)?;
-            seen.push(core);
-            sum += match calibration {
-                Some(c) => py_round(raw as f64 * c),
-                None => raw,
-            };
-        }
-        let evicted = ti::evicted_image_tokens(seen.iter().map(|m| m.as_ref()), rc);
-        Ok(sum
-            - match calibration {
-                Some(c) => py_round(evicted as f64 * c),
-                None => evicted,
-            })
-    }
+    inner: CoreEstimator,
 }
 
 #[pymethods]
@@ -352,72 +288,57 @@ impl PyTokenEstimator {
         let max =
             max_entries.unwrap_or(protocore::constants::MAX_TOKEN_ESTIMATE_CACHE_ENTRIES as i64);
         Self {
-            max_entries: usize::try_from(max).unwrap_or(0),
-            entries: indexmap::IndexMap::new(),
+            inner: CoreEstimator::new(usize::try_from(max).unwrap_or(0)),
         }
     }
 
-    fn estimate_message(
-        &mut self,
-        message: &Bound<'_, PyAny>,
-        rc: &Bound<'_, PyAny>,
-    ) -> PyResult<i64> {
+    fn estimate_message(&self, message: &Bound<'_, PyAny>, rc: &Bound<'_, PyAny>) -> PyResult<i64> {
         let rc = snapshot_of(rc)?;
-        let (raw, _) = self.estimate(message, &rc, signature(&rc))?;
-        Ok(py_round(raw as f64 * rc.token_estimate_calibration))
+        Ok(self
+            .inner
+            .estimate_message(&estimated_message(message)?, &rc))
     }
 
-    fn estimate_history(
-        &mut self,
-        history: &Bound<'_, PyAny>,
-        rc: &Bound<'_, PyAny>,
-    ) -> PyResult<i64> {
+    fn estimate_history(&self, history: &Bound<'_, PyAny>, rc: &Bound<'_, PyAny>) -> PyResult<i64> {
         let rc = snapshot_of(rc)?;
-        let calibration = rc.token_estimate_calibration;
-        self.history_sum(history, &rc, Some(calibration))
+        Ok(self
+            .inner
+            .estimate_history(estimated_messages(history)?.iter(), &rc))
     }
 
     fn estimate_history_uncalibrated(
-        &mut self,
+        &self,
         history: &Bound<'_, PyAny>,
         rc: &Bound<'_, PyAny>,
     ) -> PyResult<i64> {
         let rc = snapshot_of(rc)?;
-        self.history_sum(history, &rc, None)
+        Ok(self
+            .inner
+            .estimate_history_uncalibrated(estimated_messages(history)?.iter(), &rc))
     }
 
-    fn clear(&mut self) {
-        self.entries.clear();
+    fn clear(&self) {
+        self.inner.clear();
     }
 
     fn __len__(&self) -> usize {
-        self.entries.len()
+        self.inner.len()
     }
 }
 
-/// The process-wide estimator the module functions answer from.
-fn shared(py: Python<'_>) -> PyResult<Bound<'_, PyTokenEstimator>> {
-    static SHARED: pyo3::sync::PyOnceLock<Py<PyTokenEstimator>> = pyo3::sync::PyOnceLock::new();
-    Ok(SHARED
-        .get_or_try_init(py, || Py::new(py, PyTokenEstimator::new(None)))?
-        .bind(py)
-        .clone())
-}
-
-/// `estimate_message_tokens(message, rc)`.
+/// `estimate_message_tokens(message, rc)`: from the process-wide estimator,
+/// the one the native compaction uses.
 #[pyfunction]
 fn estimate_message_tokens(message: &Bound<'_, PyAny>, rc: &Bound<'_, PyAny>) -> PyResult<i64> {
-    shared(message.py())?
-        .borrow_mut()
-        .estimate_message(message, rc)
+    let rc = snapshot_of(rc)?;
+    Ok(shared_estimator().estimate_message(&estimated_message(message)?, &rc))
 }
 
 /// `estimate_history_tokens(history, rc)`.
 #[pyfunction]
 fn estimate_history_tokens(history: &Bound<'_, PyAny>, rc: &Bound<'_, PyAny>) -> PyResult<i64> {
-    shared(history.py())?
-        .borrow_mut()
-        .estimate_history(history, rc)
+    let rc = snapshot_of(rc)?;
+    Ok(shared_estimator().estimate_history(estimated_messages(history)?.iter(), &rc))
 }
 
 /// `estimate_history_tokens_uncalibrated(history, rc)`.
@@ -426,9 +347,8 @@ fn estimate_history_tokens_uncalibrated(
     history: &Bound<'_, PyAny>,
     rc: &Bound<'_, PyAny>,
 ) -> PyResult<i64> {
-    shared(history.py())?
-        .borrow_mut()
-        .estimate_history_uncalibrated(history, rc)
+    let rc = snapshot_of(rc)?;
+    Ok(shared_estimator().estimate_history_uncalibrated(estimated_messages(history)?.iter(), &rc))
 }
 
 /// `_message_text_for_estimation(message, rc)`.
