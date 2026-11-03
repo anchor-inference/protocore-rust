@@ -91,9 +91,14 @@ build 6–16×, a query 1.2–5×.
   yet. `RememberTool`, `RecallTool`, `ForgetTool`, `build_memory_tools`,
   `memory_provenance`, the scope resolution and `ToolSearchTool`: they read a
   `ToolContext` and call `IMemory` / the registry, which are other areas' contracts.
-- Gaps of the model base, kept as they are: a Python subclass of a native model with
-  new fields is refused, so `RememberInput` and `RecallInput` (which hosts subclass that
-  way) are built but stay stand-ins in the facade until the base takes such subclasses.
+- `RememberInput`, `RecallInput` and `ForgetInput` are the native classes in the facade.
+  A host's subclass with fields of its own (a tag a write policy reads, a filter a
+  store applies) is a Pydantic-like subclass of the native class (the model base's
+  `model/subclass.py`); `crates/protocore-py/tests/test_tools_memory_inputs.py` asks
+  such subclasses, and the classes themselves, the pin's questions. The pin's
+  `tests/unit/tools/test_memory_tool_seams.py` collects on the wheel: its contract test
+  passes; the other 14 stop at stand-ins (`RememberTool`, `RecallTool`,
+  `build_memory_tools`, `MemoryRecord`, `MemoryWriteVerdict`).
 - A tool is filed and sorted under the name it had when registered; the reference
   reads `tool.name` again on every sort.
 - The native classes cannot be patched through the module (the five native
