@@ -308,7 +308,7 @@ pub fn split_host_mirrored<'py>(
 ) -> PyResult<(Value, HostFields)> {
     let (document, held) = match split_host(py, model, host, input) {
         Ok(split) => split,
-        Err(error) => match lenient_mirrors(py, mirror, input)? {
+        Err(error) => match lenient_mirrors(py, model, mirror, input)? {
             // A mapping a mirrored field holds is a `dict[str, Any]` of the
             // reference, which takes any object: the Rust value gets what of
             // it is data (`None` for the rest), and the field reads back the
@@ -328,6 +328,7 @@ pub fn split_host_mirrored<'py>(
         // Only what is already the declared models: anything else is read
         // as the field declares it, from the Rust value.
         if let Some(value) = mapping.get_item(name)?
+            && (!value.is_instance_of::<PyDict>() || declares_a_mapping(model, name))
             && let Some(held) = mirrored(&value)?
         {
             kept.push((name.to_string(), held));
@@ -336,10 +337,22 @@ pub fn split_host_mirrored<'py>(
     Ok((document, held.with(py, kept)))
 }
 
+/// Whether field `name` of `model` is declared a mapping (`dict[...]`): only
+/// then is a mapping given for it the field's value. A mapping given for a
+/// model field (`LLMResponse.message`) is read as that model.
+fn declares_a_mapping(model: &str, name: &str) -> bool {
+    crate::types::model_catalog::MODELS
+        .iter()
+        .find(|spec| spec.name == model)
+        .and_then(|spec| spec.fields.iter().find(|field| field.name == name))
+        .is_some_and(|field| field.annotation.starts_with("dict[") || field.annotation == "dict")
+}
+
 /// `input` with every mirrored mapping that is not data made data, or
 /// `None` when there is none such.
 fn lenient_mirrors<'py>(
     py: Python<'py>,
+    model: &str,
     mirror: &[&str],
     input: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
@@ -354,6 +367,9 @@ fn lenient_mirrors<'py>(
         let Ok(inner) = value.cast::<PyDict>() else {
             continue;
         };
+        if !declares_a_mapping(model, name) {
+            continue;
+        }
         if crate::types::pydantic::py_to_value(inner.as_any()).is_ok() {
             continue;
         }

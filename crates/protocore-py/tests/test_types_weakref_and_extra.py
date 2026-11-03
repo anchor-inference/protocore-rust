@@ -30,3 +30,13 @@ def test_request_extras_hold_any_object():
     assert request.extra["n"] == 1
     plain = LLMRequest(model="x", messages=[], extra={"n": 1})
     assert plain.extra == {"n": 1}
+
+
+def test_a_mapping_given_for_a_model_field_is_read_as_the_model():
+    from protocore.contracts.llm import LLMResponse
+    response = LLMResponse.model_validate(
+        {"message": {"role": "assistant", "content_blocks": []}, "stop_reason": "end_turn"}
+    )
+    assert isinstance(response.message, Message)
+    response = LLMResponse(message={"role": "assistant", "content_blocks": []}, stop_reason="end_turn")
+    assert isinstance(response.message, Message)
