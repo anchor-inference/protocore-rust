@@ -10,7 +10,6 @@ Reference shape: relational rows with a vector index for retrieval and an
 object-store blob for the body.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import Sequence
 from typing import Final, Protocol, runtime_checkable
 from pydantic import BaseModel, ConfigDict, Field
@@ -31,10 +30,10 @@ class SkillConflictError(SkillStoreError):
     """Raised when a skill name collides with one already in the bank."""
 
 
-SkillIndexEntry = _Unbuilt("protocore.contracts.skills.SkillIndexEntry")
-SkillBundle = _Unbuilt("protocore.contracts.skills.SkillBundle")
-SkillUpsertInput = _Unbuilt("protocore.contracts.skills.SkillUpsertInput")
-SkillFileRef = _Unbuilt("protocore.contracts.skills.SkillFileRef")
+from protocore._rs.contracts.skills import SkillIndexEntry as SkillIndexEntry
+from protocore._rs.contracts.skills import SkillBundle as SkillBundle
+from protocore._rs.contracts.skills import SkillUpsertInput as SkillUpsertInput
+from protocore._rs.contracts.skills import SkillFileRef as SkillFileRef
 
 
 @runtime_checkable

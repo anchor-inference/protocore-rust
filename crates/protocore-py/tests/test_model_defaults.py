@@ -52,7 +52,26 @@ warnings.simplefilter("ignore")
 
 from protocore.runtime.events.types import EventType
 
+STAMP = "2026-01-01T00:00:00Z"
+
 SAMPLES = {
+    "protocore.contracts.memory.ScopeRef": lambda: dict(scope="user"),
+    "protocore.contracts.memory.MemoryProvenance": lambda: dict(),
+    "protocore.contracts.memory.MemoryRecord": lambda: dict(id="i", tenant_id="t", scope="user", text="x", created_at=STAMP, updated_at=STAMP),
+    "protocore.contracts.memory.MemoryWriteResult": lambda: dict(record=dict(id="i", tenant_id="t", scope="user", text="x", created_at=STAMP, updated_at=STAMP), decision="created"),
+    "protocore.contracts.memory.MemoryHit": lambda: dict(record=dict(id="i", tenant_id="t", scope="user", text="x", created_at=STAMP, updated_at=STAMP), score=1.0),
+    "protocore.contracts.memory.MemoryWriteRequest": lambda: dict(tenant_id="t", scope="user", scope_key="k", text="x", kind="fact", kind_given=True),
+    "protocore.contracts.memory.MemoryWriteVerdict": lambda: dict(),
+    "protocore.contracts.workspace.WorkspaceScopeRef": lambda: dict(scope="task", scope_key="k"),
+    "protocore.contracts.workspace.WorkspaceUnit": lambda: dict(id="i", tenant_id="t", scope="task", scope_key="k", path="p", size_bytes=0, sha256="x", created_at=STAMP, updated_at=STAMP),
+    "protocore.contracts.workspace.WorkspaceWriteOutcome": lambda: dict(unit=dict(id="i", tenant_id="t", scope="task", scope_key="k", path="p", size_bytes=0, sha256="x", created_at=STAMP, updated_at=STAMP), decision="created"),
+    "protocore.contracts.workspace.WorkspaceHit": lambda: dict(unit=dict(id="i", tenant_id="t", scope="task", scope_key="k", path="p", size_bytes=0, sha256="x", created_at=STAMP, updated_at=STAMP), score=1.0),
+    "protocore.contracts.search.IndexDoc": lambda: dict(doc_id="d", tenant_id="t"),
+    "protocore.contracts.search.Hit": lambda: dict(doc_id="d", score=1.0),
+    "protocore.contracts.skills.SkillIndexEntry": lambda: dict(id="i", name="n", description="d"),
+    "protocore.contracts.skills.SkillBundle": lambda: dict(manifest=dict(id="i", name="n", description="d"), body="b"),
+    "protocore.contracts.skills.SkillUpsertInput": lambda: dict(name="n", description="d", body_md="b"),
+    "protocore.contracts.skills.SkillFileRef": lambda: dict(path="p", size_bytes=0, mime_type="m", content_hash="h"),
     "protocore.runtime.events.envelope.TurnEvent": lambda: dict(type=next(iter(EventType)), run_id="r"),
     "protocore.contracts.config.ConstantSpec": lambda: dict(name="n", kind="int", group="g", owner="o"),
     "protocore.contracts.config.InvariantViolation": lambda: dict(key="k", fields=("a", "b"), message="m"),
@@ -280,12 +299,6 @@ def test_every_field_declares_the_pins_default(scans: dict[str, dict]) -> None:
     assert not differ, "\n".join(differ)
 
 
-# Fields the pin freezes into a ``MappingProxyType``; the model base builds that read with ``frozen_json``
-# (until it lands the native field holds a ``dict``; listed in ``test_contracts_core_parity.py``).
-FROZEN_JSON_PENDING = {"protocore.contracts.evidence.RequirementsManifest.requirements",
-                       "protocore.contracts.evidence.EvidenceRecord.metadata"}
-
-
 def test_every_native_model_fills_a_left_out_field_as_the_pin(scans: dict[str, dict]) -> None:
     wheel = scans["wheel"]["instances"]
     assert wheel, "no natively built model found"
@@ -305,7 +318,7 @@ def test_every_native_model_fills_a_left_out_field_as_the_pin(scans: dict[str, d
         f"{model}.{field}: pin {pin[model].get(field)} wheel {got}"
         for model in wheel
         for field, got in wheel[model].items()
-        if pin[model].get(field) != got and f"{model}.{field}" not in FROZEN_JSON_PENDING
+        if pin[model].get(field) != got
     ]
     differ += [f"{model}.{field}: only the pin fills it" for model in pin for field in pin[model]
                if field not in wheel[model]]

@@ -9,3 +9,12 @@ area = "native-provider"
 [[check]]
 name = "native_provider_parity"
 run = ["python3", "export/gate/native_provider/parity.py", "--check"]
+
+# The pin's provider tests (tests/unit/providers, tests/scenarios/test_openai_compat_run.py),
+# unchanged, on the wheel, with every provider they build replaced by the
+# native one over a real socket (pin_plugin.py). Nodes that cannot answer for
+# the native provider, and nodes blocked by another area's unbuilt port, are
+# named with their reasons in export/gate/native_provider/pin_exceptions.toml.
+[[check]]
+name = "native_provider_pin_tests"
+run = ["python3", "export/gate/native_provider/run_pin_tests.py"]

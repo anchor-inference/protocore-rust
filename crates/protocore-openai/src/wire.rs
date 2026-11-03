@@ -14,13 +14,14 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use futures::future::BoxFuture;
 use protocore::contracts::types::{
     ContentBlock, ImageRefBlock, Message, MessageRole, ToolDefinition, ToolResultImage,
     message_image_refs, message_tool_images,
 };
+use protocore::ports::{PortError, PortFuture};
 use serde_json::{Map, Value, json};
 
+use crate::host::Host;
 use crate::spec::{ProviderCapabilities, ReasoningReplay, ThinkingDialect};
 use crate::util::{as_int, truthy};
 
@@ -39,9 +40,10 @@ pub const INTERRUPTED_TOOL_RESULT: &str =
 pub const TOOL_IMAGES_CARRIER_HEADER: &str = "[Tool output, not a message from the user: the images below were returned by the tool calls above.]";
 
 /// `ImageLoader`: loads an image by its blob reference: `(bytes, media type)`.
-/// The error is what the reference's exception would say.
+/// An `Exception` it raises turns the image into a note; a cancellation or
+/// another `BaseException` passes through.
 pub type ImageLoader =
-    Arc<dyn Fn(String) -> BoxFuture<'static, Result<(Vec<u8>, String), String>> + Send + Sync>;
+    Arc<dyn Fn(Host, String) -> PortFuture<'static, (Vec<u8>, String)> + Send + Sync>;
 
 type Entry = Map<String, Value>;
 type Item = (i64, Entry);
@@ -125,8 +127,9 @@ pub async fn messages_to_wire(
     thinking: Option<bool>,
     endpoint_name: &str,
     model: &str,
+    host: &Host,
     image_loader: Option<&ImageLoader>,
-) -> WireMessages {
+) -> Result<WireMessages, PortError> {
     let allowed_images = allowed_image_positions(messages, capabilities);
     let mut items: Vec<Item> = Vec::new();
     let mut image_position: i64 = 0;
@@ -181,9 +184,10 @@ pub async fn messages_to_wire(
                     image_position,
                     &allowed_images,
                     capabilities,
+                    host,
                     image_loader,
                 )
-                .await;
+                .await?;
                 image_position = next;
                 items.push((index, built));
             }
@@ -198,9 +202,10 @@ pub async fn messages_to_wire(
             &tool_images,
             &allowed_images,
             capabilities,
+            host,
             image_loader,
         )
-        .await;
+        .await?;
     }
     let mut index_map = vec![-1i64; messages.len()];
     for (position, (index, _)) in items.iter().enumerate() {
@@ -208,10 +213,10 @@ pub async fn messages_to_wire(
             index_map[*index as usize] = position as i64;
         }
     }
-    WireMessages {
+    Ok(WireMessages {
         entries: items.into_iter().map(|(_, entry)| entry).collect(),
         index_map,
-    }
+    })
 }
 
 fn entry<const N: usize>(pairs: [(&str, Value); N]) -> Entry {
@@ -319,8 +324,9 @@ async fn user_entry(
     first_position: i64,
     allowed: &Range<i64>,
     capabilities: &ProviderCapabilities,
+    host: &Host,
     image_loader: Option<&ImageLoader>,
-) -> (Entry, i64) {
+) -> Result<(Entry, i64), PortError> {
     let mut parts: Vec<Value> = message
         .content_blocks
         .iter()
@@ -336,28 +342,29 @@ async fn user_entry(
             ImageSource::Ref(image),
             allowed.contains(&position),
             capabilities,
+            host,
             image_loader,
         )
-        .await;
+        .await?;
         position += 1;
         sent_image = sent_image || part.get("type") == Some(&json!("image_url"));
         parts.push(Value::Object(part));
     }
     if sent_image {
-        return (
+        return Ok((
             entry([("role", json!("user")), ("content", Value::Array(parts))]),
             position,
-        );
+        ));
     }
     let joined = parts
         .iter()
         .filter_map(|part| part.get("text").and_then(Value::as_str))
         .collect::<Vec<_>>()
         .join("\n");
-    (
+    Ok((
         entry([("role", json!("user")), ("content", json!(joined))]),
         position,
-    )
+    ))
 }
 
 /// `_image_part`: the content part for one image: the image itself, or a
@@ -366,25 +373,32 @@ async fn image_part(
     image: ImageSource<'_>,
     in_window: bool,
     capabilities: &ProviderCapabilities,
+    host: &Host,
     image_loader: Option<&ImageLoader>,
-) -> Entry {
+) -> Result<Entry, PortError> {
     let limits = capabilities.images.as_ref();
     let inline = image.inline();
     let Some(limits) = limits.filter(|_| image_loader.is_some() || inline.is_some()) else {
-        return image_note(image, "this model does not take images");
+        return Ok(image_note(image, "this model does not take images"));
     };
     if !in_window {
-        return image_note(image, "only the most recent images fit in one request");
+        return Ok(image_note(
+            image,
+            "only the most recent images fit in one request",
+        ));
     }
     let (data, mime): (Vec<u8>, String) = match (inline, image_loader, image.blob_ref()) {
-        (None, Some(loader), Some(blob_ref)) => match loader(blob_ref.to_owned()).await {
-            Ok(loaded) => loaded,
-            Err(error) => {
-                // One unreadable attachment must not fail the whole request.
-                tracing::warn!(target: LOGGER, "image {blob_ref} could not be loaded: {error}");
-                return image_note(image, "it could not be loaded");
+        (None, Some(loader), Some(blob_ref)) => {
+            match host.call(loader(host.clone(), blob_ref.to_owned())).await {
+                Ok(loaded) => loaded,
+                Err(error @ (PortError::Cancelled(_) | PortError::Base(_))) => return Err(error),
+                Err(error) => {
+                    // One unreadable attachment must not fail the whole request.
+                    tracing::warn!(target: LOGGER, "image {blob_ref} could not be loaded: {error}");
+                    return Ok(image_note(image, "it could not be loaded"));
+                }
             }
-        },
+        }
         _ => (
             inline.map(<[u8]>::to_vec).unwrap_or_default(),
             image.mime_type().to_owned(),
@@ -398,27 +412,30 @@ async fn image_part(
     if let Some(accepted) = &limits.mime_types
         && !accepted.contains(&mime)
     {
-        return image_note(image, &format!("{mime} is not a format this model takes"));
+        return Ok(image_note(
+            image,
+            &format!("{mime} is not a format this model takes"),
+        ));
     }
     if let Some(max_bytes) = limits.max_bytes
         && data.len() as i64 > max_bytes
     {
-        return image_note(
+        return Ok(image_note(
             image,
             &format!(
                 "it is {} bytes, over this model's limit of {max_bytes}",
                 data.len()
             ),
-        );
+        ));
     }
     let encoded = STANDARD.encode(&data);
-    entry([
+    Ok(entry([
         ("type", json!("image_url")),
         (
             "image_url",
             json!({"url": format!("data:{mime};base64,{encoded}")}),
         ),
-    ])
+    ]))
 }
 
 fn image_note(image: ImageSource<'_>, reason: &str) -> Entry {
@@ -455,8 +472,9 @@ async fn place_tool_images(
     tool_images: &HashMap<String, (Vec<ToolResultImage>, i64)>,
     allowed: &Range<i64>,
     capabilities: &ProviderCapabilities,
+    host: &Host,
     image_loader: Option<&ImageLoader>,
-) -> Vec<Item> {
+) -> Result<Vec<Item>, PortError> {
     let mut out: Vec<Item> = Vec::new();
     let mut carrier: Vec<Value> = Vec::new();
     let mut carrier_index: i64 = -1;
@@ -504,9 +522,10 @@ async fn place_tool_images(
                 ImageSource::Tool(image),
                 allowed.contains(&(first_position + offset as i64)),
                 capabilities,
+                host,
                 image_loader,
             )
-            .await;
+            .await?;
             if part.get("type") != Some(&json!("image_url")) {
                 notes.push(
                     part.get("text")
@@ -548,7 +567,7 @@ async fn place_tool_images(
         }
     }
     close_run(&mut out, &mut carrier, &mut carrier_index);
-    out
+    Ok(out)
 }
 
 /// `_repair_tool_pairs`: make every tool result answer a call, and every
@@ -806,7 +825,16 @@ mod tests {
     }
 
     fn render(messages: &[Arc<Message>], caps: &ProviderCapabilities) -> WireMessages {
-        block_on(messages_to_wire(messages, caps, None, "ep", "m", None))
+        block_on(messages_to_wire(
+            messages,
+            caps,
+            None,
+            "ep",
+            "m",
+            &Host::none(),
+            None,
+        ))
+        .expect("no loader, nothing to raise")
     }
 
     #[test]

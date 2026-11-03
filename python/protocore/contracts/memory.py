@@ -57,7 +57,6 @@ concurrent write). Core defines the contract only and never imports it
 (boundary guard: ``protocore/tests/test_core_import_boundary.py``).
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import Sequence
 from datetime import datetime
 from enum import StrEnum
@@ -125,12 +124,12 @@ class MemoryScope(StrEnum):
     custom = "custom"
 
 
-DEFAULT_RECALL_SCOPES = _Unbuilt("protocore.contracts.memory.DEFAULT_RECALL_SCOPES")
-ScopeRef = _Unbuilt("protocore.contracts.memory.ScopeRef")
-MEMORY_SOURCE_KINDS = _Unbuilt("protocore.contracts.memory.MEMORY_SOURCE_KINDS")
-MemoryProvenance = _Unbuilt("protocore.contracts.memory.MemoryProvenance")
-MemoryRecord = _Unbuilt("protocore.contracts.memory.MemoryRecord")
-MEMORY_KINDS = _Unbuilt("protocore.contracts.memory.MEMORY_KINDS")
+from protocore._rs.contracts.memory import DEFAULT_RECALL_SCOPES as DEFAULT_RECALL_SCOPES
+from protocore._rs.contracts.memory import ScopeRef as ScopeRef
+from protocore._rs.contracts.memory import MEMORY_SOURCE_KINDS as MEMORY_SOURCE_KINDS
+from protocore._rs.contracts.memory import MemoryProvenance as MemoryProvenance
+from protocore._rs.contracts.memory import MemoryRecord as MemoryRecord
+from protocore._rs.contracts.memory import MEMORY_KINDS as MEMORY_KINDS
 
 
 class MemoryWriteDecision(StrEnum):
@@ -149,8 +148,8 @@ class MemoryWriteDecision(StrEnum):
     a no-op. The returned record is the pre-existing row, unchanged."""
 
 
-MemoryWriteResult = _Unbuilt("protocore.contracts.memory.MemoryWriteResult")
-MemoryHit = _Unbuilt("protocore.contracts.memory.MemoryHit")
+from protocore._rs.contracts.memory import MemoryWriteResult as MemoryWriteResult
+from protocore._rs.contracts.memory import MemoryHit as MemoryHit
 
 
 @runtime_checkable
@@ -451,8 +450,8 @@ class IProvenanceMemory(IMemory, Protocol):
         ...
 
 
-MemoryWriteRequest = _Unbuilt("protocore.contracts.memory.MemoryWriteRequest")
-MemoryWriteVerdict = _Unbuilt("protocore.contracts.memory.MemoryWriteVerdict")
+from protocore._rs.contracts.memory import MemoryWriteRequest as MemoryWriteRequest
+from protocore._rs.contracts.memory import MemoryWriteVerdict as MemoryWriteVerdict
 
 
 @runtime_checkable
@@ -477,7 +476,7 @@ class IMemoryWritePolicy(Protocol):
 
 
 from protocore._rs.contracts.memory import MEMORY_BLOCKED_PLACEHOLDER as MEMORY_BLOCKED_PLACEHOLDER
-blocked_memory_placeholder = _Unbuilt("protocore.contracts.memory.blocked_memory_placeholder")
+from protocore._rs.contracts.memory import blocked_memory_placeholder as blocked_memory_placeholder
 
 
 @runtime_checkable

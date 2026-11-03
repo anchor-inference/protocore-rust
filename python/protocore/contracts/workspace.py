@@ -87,7 +87,6 @@ atomic write, per-scope GC. Core defines the contract only and never imports an
 implementation (boundary guard: ``tests/test_core_import_boundary.py``).
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import base64
 import binascii
 from collections.abc import Sequence
@@ -212,9 +211,9 @@ class WorkspaceLifecycle(StrEnum):
     durable = "durable"
 
 
-DEFAULT_WORKSPACE_LIFECYCLE = _Unbuilt("protocore.contracts.workspace.DEFAULT_WORKSPACE_LIFECYCLE")
-WorkspaceScopeRef = _Unbuilt("protocore.contracts.workspace.WorkspaceScopeRef")
-WorkspaceUnit = _Unbuilt("protocore.contracts.workspace.WorkspaceUnit")
+from protocore._rs.contracts.workspace import DEFAULT_WORKSPACE_LIFECYCLE as DEFAULT_WORKSPACE_LIFECYCLE
+from protocore._rs.contracts.workspace import WorkspaceScopeRef as WorkspaceScopeRef
+from protocore._rs.contracts.workspace import WorkspaceUnit as WorkspaceUnit
 
 
 class WorkspaceWriteDecision(StrEnum):
@@ -235,7 +234,7 @@ class WorkspaceWriteDecision(StrEnum):
     the pre-existing row, unchanged (idempotent re-dump of the same bytes)."""
 
 
-WorkspaceWriteOutcome = _Unbuilt("protocore.contracts.workspace.WorkspaceWriteOutcome")
+from protocore._rs.contracts.workspace import WorkspaceWriteOutcome as WorkspaceWriteOutcome
 
 
 class WorkspaceConflictError(WorkspaceError):
@@ -249,7 +248,7 @@ class WorkspaceConflictError(WorkspaceError):
     """
 
 
-WorkspaceHit = _Unbuilt("protocore.contracts.workspace.WorkspaceHit")
+from protocore._rs.contracts.workspace import WorkspaceHit as WorkspaceHit
 
 
 @runtime_checkable

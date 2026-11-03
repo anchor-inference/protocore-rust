@@ -5,34 +5,52 @@
 //! Python names of the native OpenAI-compatible provider
 //! (`crates/protocore-openai`).
 //!
-//! Two classes in `protocore._rs.native`, wrapped by
-//! `python/protocore/native/openai.py`: `_OpenAICompat` (a provider built from
-//! an endpoint document) and `_OpenAIStream` (the async iterator of one
-//! request). Every call returns a native awaitable ([`host_awaitable`]): the
-//! HTTP client lives on the bridge's runtime, the loop's thread only gets the
-//! result when it is awaited, and an `asyncio` cancellation drops the request
-//! with its connection. Nothing here blocks the loop.
+//! Two classes in `protocore._rs.native`: `_OpenAICompat` (a provider built
+//! from an endpoint document and the callbacks of the Python adapter;
+//! `python/protocore/native/openai.py` subclasses it as
+//! `NativeOpenAICompatibleProvider`) and `_OpenAIStream` (the async iterator
+//! of one request). Every call returns a native awaitable
+//! ([`host_awaitable`]): the HTTP client lives on the bridge's runtime, the
+//! loop's thread only gets the result when it is awaited.
 //!
-//! The callbacks of the Python adapter (`image_loader`, `on_usage`,
-//! `on_failure`, `admission`, `pricing`) are not taken by this class; the
-//! facade wrapper refuses them with a `ValueError`.
+//! **As a port.** `_OpenAICompat` is registered as a native class of
+//! `ILLMProvider` ([`NATIVE_CLASS`]): an engine given an instance takes the
+//! crate's provider and calls it without the GIL; a Python subclass that
+//! overrides a port method (`complete_text`, ...) gets that method routed to
+//! the host and the rest stay native.
+//!
+//! **Callbacks.** `image_loader`, `on_usage`, `on_failure`, `admission` and
+//! `pricing` are awaited by the task that awaits the provider (see
+//! [`callbacks`]). A cancellation of that task is not a drop of the request:
+//! it is counted by the call, which consumes it at its next wait - on the
+//! network or inside a callback - and then runs its `finally` part, the
+//! release of a reservation with its callback, before it ends with
+//! `CancelledError`.
+
+mod callbacks;
+#[cfg(feature = "rt-testing")]
+mod testing;
 
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use protocore::contracts::llm::{LLMRequest, LlmError, LlmErrorKind};
-use protocore::exec::cancel::{Native, Settled, cancellable_task};
+use protocore::exec::cancel::{IsCancelled, cancellable_task};
 use protocore::exec::lock::{Level, LevelLock};
+use protocore::ports::PortError;
 use protocore::ports::drive::DriveScope;
-use protocore::ports::llm::StreamItem;
-use protocore_openai::provider::{OpenAiStream, llm_error_of};
-use protocore_openai::{EndpointSpec, OpenAiCompatProvider, ProviderOptions};
+use protocore::ports::llm::{LlmProvider, StreamItem};
+use protocore_openai::host::{self, Host};
+use protocore_openai::provider::{OpenAiStream, ProviderError};
+use protocore_openai::{EndpointSpec, OpenAiCompatProvider};
 use pyo3::exceptions::{PyStopAsyncIteration, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
+use self::callbacks::Callbacks;
+use crate::compat::native::{LLM_METHODS, NativeClass, register_native};
 use crate::rt::drive::{Drive, DriveResult, EventToPy, IntoPy, TurnBody, TurnFailure};
 use crate::rt::host_awaitable::host_awaitable;
 use crate::surface::namespace::module;
@@ -89,9 +107,48 @@ fn llm_failure(error: LlmError) -> TurnFailure {
     TurnFailure::Raise(Box::new(move |py| llm_error_to_py(py, &error)))
 }
 
-/// What a body does on the runtime.
+/// What a call ends with when it did not end with a value: the turn's own
+/// failure, which the call's cancellation is read from.
+struct Failed(TurnFailure);
+
+impl IsCancelled for Failed {
+    fn is_cancelled(&self) -> bool {
+        match &self.0 {
+            TurnFailure::Cancelled => true,
+            TurnFailure::Port(error) => error.is_cancelled(),
+            _ => false,
+        }
+    }
+}
+
+impl From<ProviderError> for Failed {
+    fn from(error: ProviderError) -> Self {
+        Failed(failure_of(error))
+    }
+}
+
+impl From<PortError> for Failed {
+    fn from(error: PortError) -> Self {
+        Failed(failure_of(ProviderError::Host(error)))
+    }
+}
+
+/// An error of the provider as the failure of the awaiting call: an
+/// `LLMError` raised as the reference's class, a host's exception as it was.
+fn failure_of(error: ProviderError) -> TurnFailure {
+    match error {
+        ProviderError::Llm(llm) => llm_failure(llm),
+        ProviderError::Host(port) => match protocore_openai::provider::llm_error_of(&port) {
+            Some(llm) => llm_failure(llm.clone()),
+            None if port.is_cancelled() => TurnFailure::Cancelled,
+            None => TurnFailure::Port(port),
+        },
+    }
+}
+
+/// What a body does on the runtime, in the [`Host`] of the call.
 type Work =
-    Box<dyn FnOnce() -> BoxFuture<'static, Result<Option<Box<dyn IntoPy>>, TurnFailure>> + Send>;
+    Box<dyn FnOnce(Host) -> BoxFuture<'static, Result<Option<Box<dyn IntoPy>>, Failed>> + Send>;
 
 /// A native coroutine over one piece of async work.
 struct Call {
@@ -122,11 +179,17 @@ impl TurnBody for Call {
             let Some(work) = work else {
                 return Ok(None);
             };
-            // An `asyncio` cancellation of the awaiting task drops the work
-            // here: the request and its connection go with it.
-            match cancellable_task(drive.cancel(), Native::new(work())).await {
-                Ok(Settled::Done(outcome)) => outcome,
-                Ok(Settled::Cancelled) | Err(_) => Err(TurnFailure::Cancelled),
+            // The consumer's cancellation reaches the work as a request: it
+            // is consumed at the next wait of the call (a request on the
+            // network is dropped, a callback of the host gets a
+            // `CancelledError`), and the call then runs what the reference
+            // runs in its `finally` before it ends.
+            let scope: Arc<dyn DriveScope> = drive.clone();
+            let call = host::call(Some(scope), work);
+            match cancellable_task(drive.cancel(), call).await {
+                Ok(Ok(outcome)) => Ok(outcome),
+                Ok(Err(Failed(failure))) => Err(failure),
+                Err(_) => Err(TurnFailure::Cancelled),
             }
         })
     }
@@ -136,8 +199,24 @@ fn awaitable(py: Python<'_>, work: Work) -> PyResult<Py<PyAny>> {
     Ok(host_awaitable(py, Box::new(Call { work: Some(work) }))?.into_any())
 }
 
-/// `OpenAICompatibleProvider` over `reqwest`, built from an endpoint document.
-#[pyclass(module = "protocore.native", name = "_OpenAICompat", frozen)]
+/// A body that makes one model of the contracts out of its answer.
+fn model_work<T, F, Fut>(class: &'static str, run: F) -> Work
+where
+    T: Serialize + Send + 'static,
+    F: FnOnce(Host) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<T, ProviderError>> + Send + 'static,
+{
+    Box::new(move |host| {
+        Box::pin(async move {
+            let value = run(host).await?;
+            Ok(Some(Box::new(Model { value, class }) as Box<dyn IntoPy>))
+        })
+    })
+}
+
+/// `OpenAICompatibleProvider` over `reqwest`, built from an endpoint document
+/// and the callbacks of the Python adapter.
+#[pyclass(module = "protocore.native", name = "_OpenAICompat", frozen, subclass)]
 pub(crate) struct PyOpenAiCompat {
     provider: OpenAiCompatProvider,
 }
@@ -151,10 +230,27 @@ impl PyOpenAiCompat {
     /// `spec` is the endpoint as a JSON document (the facade wrapper writes
     /// it from the Python `EndpointSpec`).
     #[new]
-    fn new(spec: &str) -> PyResult<Self> {
+    #[pyo3(signature = (spec, *, image_loader = None, on_usage = None, on_failure = None, admission = None, pricing = None, client = None))]
+    fn new(
+        spec: &str,
+        image_loader: Option<Py<PyAny>>,
+        on_usage: Option<Py<PyAny>>,
+        on_failure: Option<Py<PyAny>>,
+        admission: Option<Py<PyAny>>,
+        pricing: Option<Py<PyAny>>,
+        client: Option<Py<PyAny>>,
+    ) -> PyResult<Self> {
         let spec: EndpointSpec =
             serde_json::from_str(spec).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let provider = OpenAiCompatProvider::new(spec, ProviderOptions::default())
+        let callbacks = Callbacks {
+            image_loader,
+            on_usage,
+            on_failure,
+            admission,
+            pricing,
+            client,
+        };
+        let provider = OpenAiCompatProvider::new(spec, callbacks.options())
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
         Ok(Self { provider })
     }
@@ -165,17 +261,8 @@ impl PyOpenAiCompat {
         let provider = self.provider.clone();
         awaitable(
             py,
-            Box::new(move || {
-                Box::pin(async move {
-                    let response = provider
-                        .complete_text_async(&request)
-                        .await
-                        .map_err(llm_failure)?;
-                    Ok(Some(Box::new(Model {
-                        value: response,
-                        class: "LLMResponse",
-                    }) as Box<dyn IntoPy>))
-                })
+            model_work("LLMResponse", move |host| async move {
+                provider.complete_text_in(&host, &request).await
             }),
         )
     }
@@ -192,17 +279,10 @@ impl PyOpenAiCompat {
         let provider = self.provider.clone();
         awaitable(
             py,
-            Box::new(move || {
-                Box::pin(async move {
-                    let response = provider
-                        .complete_structured_async(&request, &schema)
-                        .await
-                        .map_err(llm_failure)?;
-                    Ok(Some(Box::new(Model {
-                        value: response,
-                        class: "LLMResponse",
-                    }) as Box<dyn IntoPy>))
-                })
+            model_work("LLMResponse", move |host| async move {
+                provider
+                    .complete_structured_in(&host, &request, &schema)
+                    .await
             }),
         )
     }
@@ -217,12 +297,9 @@ impl PyOpenAiCompat {
         let provider = self.provider.clone();
         awaitable(
             py,
-            Box::new(move || {
+            Box::new(move |host| {
                 Box::pin(async move {
-                    let count = provider
-                        .count_request_tokens_async(&request)
-                        .await
-                        .map_err(llm_failure)?;
+                    let count = provider.count_request_tokens_in(&host, &request).await?;
                     Ok(Some(Box::new(Plain(match count {
                         Some(n) => Value::from(n),
                         None => Value::Null,
@@ -232,8 +309,22 @@ impl PyOpenAiCompat {
         )
     }
 
+    /// `count_tokens(text, model=None)`: the core's estimate.
+    #[pyo3(signature = (text, model = None))]
+    fn count_tokens(&self, text: &str, model: Option<&str>) -> i64 {
+        let _ = model;
+        self.provider.count_text_tokens(text)
+    }
+
+    /// `vision_support(model=None)`: what the endpoint does with images.
+    #[pyo3(signature = (model = None))]
+    fn vision_support(&self, py: Python<'_>, model: Option<&str>) -> PyResult<Py<PyAny>> {
+        let _ = model;
+        wrap_model(py, LLM_MODULE, "VisionSupport", &self.provider.vision())
+    }
+
     /// `await build_body(request, stream=False)`.
-    #[pyo3(signature = (request, stream = false))]
+    #[pyo3(signature = (request, *, stream = false))]
     fn build_body(
         &self,
         py: Python<'_>,
@@ -244,9 +335,9 @@ impl PyOpenAiCompat {
         let provider = self.provider.clone();
         awaitable(
             py,
-            Box::new(move || {
+            Box::new(move |host| {
                 Box::pin(async move {
-                    let body = provider.build_body(&request, stream).await;
+                    let body = provider.build_body(&host, &request, stream).await?;
                     Ok(Some(Box::new(Plain(Value::Object(body))) as Box<dyn IntoPy>))
                 })
             }),
@@ -271,8 +362,9 @@ impl PyOpenAiCompat {
         Ok(out.into_any().unbind())
     }
 
-    /// The stream of `request`: an async iterator, lazy until first awaited.
-    fn stream(&self, request: &Bound<'_, PyAny>) -> PyResult<PyOpenAiStream> {
+    /// `stream_with_tools(request)`: an async iterator, lazy until first
+    /// awaited.
+    fn stream_with_tools(&self, request: &Bound<'_, PyAny>) -> PyResult<PyOpenAiStream> {
         let request = request_of(request)?;
         Ok(PyOpenAiStream {
             slot: Arc::new(LevelLock::new(
@@ -283,9 +375,9 @@ impl PyOpenAiCompat {
     }
 }
 
-/// The async iterator of one request. A `__anext__` dropped by a
-/// cancellation takes the stream with it: the generator is over, as when
-/// `asyncio` throws into an async generator.
+/// The async iterator of one request. A `__anext__` cancelled while it waits
+/// takes the stream with it: the generator is over, as when `asyncio` throws
+/// into an async generator - after its `finally` part ran.
 #[pyclass(module = "protocore.native", name = "_OpenAIStream", frozen)]
 pub(crate) struct PyOpenAiStream {
     slot: Arc<LevelLock<Option<OpenAiStream>>>,
@@ -301,14 +393,14 @@ impl PyOpenAiStream {
         let slot = self.slot.clone();
         awaitable(
             py,
-            Box::new(move || {
+            Box::new(move |host| {
                 Box::pin(async move {
                     // The stream is taken out for the await: no lock is held
                     // across it.
                     let Some(mut stream) = slot.with(Option::take) else {
                         return Err(stop());
                     };
-                    let item = stream.next_item().await;
+                    let item = stream.next_item(&host).await;
                     match item {
                         Ok(Some(StreamItem::Delta(delta))) => {
                             slot.with(|s| *s = Some(stream));
@@ -319,32 +411,30 @@ impl PyOpenAiStream {
                         }
                         Ok(Some(StreamItem::Event(_))) => {
                             slot.with(|s| *s = Some(stream));
-                            Err(TurnFailure::Raise(Box::new(|_| {
+                            Err(Failed(TurnFailure::Raise(Box::new(|_| {
                                 pyo3::exceptions::PyRuntimeError::new_err(
                                     "a provider stream yielded an event",
                                 )
-                            })))
+                            }))))
                         }
                         Ok(None) => Err(stop()),
-                        Err(error) => Err(match llm_error_of(&error) {
-                            Some(llm) => llm_failure(llm.clone()),
-                            None => TurnFailure::Port(error),
-                        }),
+                        Err(error) => Err(Failed::from(error)),
                     }
                 })
             }),
         )
     }
 
-    /// `await aclose()`: close the response; nothing follows.
+    /// `await aclose()`: close the response, release what was not settled;
+    /// nothing follows.
     fn aclose(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let slot = self.slot.clone();
         awaitable(
             py,
-            Box::new(move || {
+            Box::new(move |host| {
                 Box::pin(async move {
                     if let Some(mut stream) = slot.with(Option::take) {
-                        stream.close().await;
+                        stream.close(&host).await?;
                     }
                     Ok(Some(Box::new(Plain(Value::Null)) as Box<dyn IntoPy>))
                 })
@@ -353,11 +443,59 @@ impl PyOpenAiStream {
     }
 }
 
-fn stop() -> TurnFailure {
-    TurnFailure::Raise(Box::new(|_| PyStopAsyncIteration::new_err(())))
+fn stop() -> Failed {
+    Failed(TurnFailure::Raise(Box::new(|_| {
+        PyStopAsyncIteration::new_err(())
+    })))
+}
+
+/// The class a native provider is an instance of, and the one whose methods
+/// a subclass is compared with: the facade's `NativeOpenAICompatibleProvider`
+/// (its `complete_text`, ... are coroutine functions, as the contract declares
+/// them, and call the extension's), once the module is imported; an object of
+/// the extension's own class before that.
+fn provider_class(py: Python<'_>) -> Bound<'_, pyo3::types::PyType> {
+    py.import("sys")
+        .and_then(|sys| sys.getattr("modules"))
+        .and_then(|modules| modules.get_item("protocore.native.openai"))
+        .and_then(|module| module.getattr("NativeOpenAICompatibleProvider"))
+        .and_then(|class| Ok(class.cast_into::<pyo3::types::PyType>()?))
+        .unwrap_or_else(|_| py.get_type::<PyOpenAiCompat>())
+}
+
+/// The provider as an `ILLMProvider` implementation of the extension.
+static NATIVE_CLASS: NativeClass = NativeClass {
+    protocol: "protocore.contracts.llm.ILLMProvider",
+    class: provider_class,
+    methods: LLM_METHODS,
+    native: |obj| {
+        let this = obj.cast::<PyOpenAiCompat>().ok()?;
+        let port: Arc<dyn LlmProvider> = Arc::new(this.get().provider.clone());
+        Some(Box::new(port))
+    },
+    // Frozen, without a `__dict__` of its own: a Python subclass's overrides
+    // are read when it becomes a port.
+    watch: |_| None,
+};
+
+/// The proxy the environment `env` gives requests to `base_url`
+/// (`None`: direct) and the error `httpx` raises for it: what the binding's
+/// tests compare with `httpx.AsyncClient()`.
+#[cfg(feature = "rt-testing")]
+#[pyfunction]
+fn _proxy_for(base_url: &str, env: Vec<(String, String)>) -> PyResult<Option<String>> {
+    protocore_openai::proxy::proxy_for(base_url, &env)
+        .map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    register_native(&NATIVE_CLASS);
+    #[cfg(feature = "rt-testing")]
+    {
+        let native = module(m, "protocore.native")?;
+        native.add_function(wrap_pyfunction!(_proxy_for, &native)?)?;
+        testing::register(&native)?;
+    }
     let native = module(m, "protocore.native")?;
     native.add_class::<PyOpenAiCompat>()?;
     native.add_class::<PyOpenAiStream>()?;
