@@ -97,7 +97,8 @@ None of these touches a bundled template or a context the pin's suite renders.
 | `striptags`, `wordwrap` | not provided: the template fails to parse (loud) |
 | method of str/list/dict named without a call | not a value: `is callable` is false |
 | macro `varargs` / `kwargs` | not supported: the call raises `TypeError` (loud) |
-| operator on a subclass of `str` / `int` / `float` (enum members) | the object stays a Python object; `==`, `+` do not see its value. Attributes, methods and `str()` are exact |
+| `.value` / `.name` of a `StrEnum` / `IntEnum` member | natively the member is its value: the attribute is undefined and StrictUndefined raises (loud); `member.value is defined` is false |
+| `repr` of an enum member the template holds outside a context container | `'{!r}'.format(m)`, `m\|pprint`, a list the template builds (`{{ [m] }}`) show the value's repr (`'fast'`, not `<Mode.fast: 'fast'>`); a list or dict of the context that holds members stays the Python object and prints as Python does |
 | messages of some errors whose class agrees | parser text of syntax errors in included templates and of unknown tags inside a block; `TypeError` of mismatched operand kinds and of unpacking |
 
 ## Where it stopped
@@ -107,8 +108,19 @@ None of these touches a bundled template or a context the pin's suite renders.
   the errors are `PortError`s with the contract's class names, so nothing above the
   provider depends on where the enum lives.
 - Not provided: the `striptags` and `wordwrap` filters, the implicit `varargs` / `kwargs`
-  of macros, Jinja2's `lipsum`, `cycler` and `joiner` globals (a template using one fails
-  loudly, never renders differently).
+  of macros, Jinja2's `lipsum`, `cycler` and `joiner` globals. The filters fail the
+  parse; the three globals are defined (`is defined` answers as on the reference, their
+  internals are refused as the sandbox refuses them) and calling or printing one raises
+  `TypeError`.
+- Scalars of the host (`bind/prompts/host.rs`, `scalar_of_subclass`): a `StrEnum` /
+  `IntEnum` / `IntFlag` member and a subclass of `str` / `int` / `float` with nothing of
+  its own become their value, so `==`, `in`, `<`, `+`, dictionary keys, tests and
+  filters answer as Python's. A list or dict of the context holding such a member stays
+  the Python object (its items convert when taken out). A subclass that overrides a
+  member of the builtin, or prints otherwise than its value (`class C(str, Enum)`),
+  raises `TypeError` at render: as an object the engine's operators would not see its
+  value, as its value it would print otherwise, and neither may render differently
+  without an error. That holds whether or not the template uses it.
 
 ## Files
 

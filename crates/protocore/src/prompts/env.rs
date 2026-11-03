@@ -130,7 +130,79 @@ pub(crate) fn environment() -> Environment<'static> {
     env.add_test("defined", |v: Value| !v.is_undefined() && !Invalid::is(&v));
     env.add_test("undefined", |v: Value| v.is_undefined() || Invalid::is(&v));
     env.add_function("range", py_range);
+    for (name, kind) in UNPROVIDED_GLOBALS {
+        env.add_global(*name, Value::from_object(Unprovided { name, kind }));
+    }
     env
+}
+
+/// Jinja2's globals the engine does not provide, with the kind of object the
+/// reference's is (`lipsum` is a function, `cycler` and `joiner` classes).
+const UNPROVIDED_GLOBALS: &[(&str, &str)] = &[
+    ("lipsum", "function"),
+    ("cycler", "type"),
+    ("joiner", "type"),
+];
+
+/// A global of Jinja2 the engine does not provide. It is defined (so
+/// `is defined` answers as on the reference), its internals are refused as
+/// the sandbox refuses them, and any use of it - a call, a method, printing
+/// it - fails loudly rather than render something else.
+#[derive(Debug)]
+struct Unprovided {
+    name: &'static str,
+    kind: &'static str,
+}
+
+impl Unprovided {
+    fn refused(&self) -> Error {
+        type_error(format!(
+            "{}() is a Jinja2 global the native template engine does not provide",
+            self.name
+        ))
+    }
+}
+
+impl minijinja::value::Object for Unprovided {
+    fn repr(self: &std::sync::Arc<Self>) -> minijinja::value::ObjectRepr {
+        minijinja::value::ObjectRepr::Plain
+    }
+
+    fn get_value(self: &std::sync::Arc<Self>, key: &Value) -> Option<Value> {
+        let name = key.as_str()?;
+        (name.starts_with("__") || (self.kind == "type" && name == "mro")).then(|| {
+            Value::from_object(Invalid {
+                message: format!(
+                    "access to attribute {} of {} object is unsafe.",
+                    super::value::str_repr(name),
+                    super::value::str_repr(self.kind)
+                ),
+            })
+        })
+    }
+
+    fn call(
+        self: &std::sync::Arc<Self>,
+        _state: &mut State<'_, '_>,
+        _args: &[Value],
+    ) -> Result<Value, Error> {
+        Err(self.refused())
+    }
+
+    fn call_method(
+        self: &std::sync::Arc<Self>,
+        _state: &mut State<'_, '_>,
+        _method: &str,
+        _args: &[Value],
+    ) -> Result<Value, Error> {
+        Err(self.refused())
+    }
+
+    /// Printing it is refused ([`format_value`]); this text is for the
+    /// engine's own conversions, which cannot fail.
+    fn render(self: &std::sync::Arc<Self>, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "<Jinja2 global {}, not provided natively>", self.name)
+    }
 }
 
 /// What `{{ value }}` writes: Python's `str()`.
@@ -146,6 +218,9 @@ fn format_value(value: &Value) -> Result<String, Error> {
             ErrorKind::UndefinedError,
             format!("{SECURITY_TAG}{}", invalid.message),
         ));
+    }
+    if let Some(unprovided) = value.downcast_object_ref::<Unprovided>() {
+        return Err(unprovided.refused());
     }
     py_str(value)
 }

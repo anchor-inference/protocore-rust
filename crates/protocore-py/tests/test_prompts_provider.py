@@ -223,6 +223,19 @@ class MyStr(str):
     pass
 
 
+class MyInt(int):
+    pass
+
+
+class MyFloat(float):
+    pass
+
+
+class EnumHolder:
+    color = Color.RED
+    level = Level.HIGH
+
+
 CONTEXT = {
     "thing": Thing(),
     "point": Point(1, 2.5, ["a"]),
@@ -242,6 +255,11 @@ CONTEXT = {
     "template": Template.LEAK,
     "fast": Template.FAST,
     "gen": (x for x in [1]),
+    "colors": [Color.RED],
+    "by_color": {Color.RED: Level.HIGH},
+    "myint": MyInt(5),
+    "myfloat": MyFloat(1.5),
+    "holder": EnumHolder(),
 }
 _loop = [1]
 _loop.append(_loop)
@@ -252,8 +270,17 @@ OBJECT_TEMPLATES = {
     "method": "{{ thing.greet('you') }}|{{ thing.greet('x', punct='?') }}",
     "dataclass": "{{ point }}|{{ point.x }}|{{ point.y }}|{{ point.tags|join(',') }}",
     "ordered": "{{ od }}|{% for k, v in od.items() %}{{ k }}{{ v }}{% endfor %}|{{ od.b }}|{{ od['a'] }}|{{ od|length }}",
-    "enums": "{{ color }}|{{ level }}|{{ [color] }}|{{ color.value }}|{{ level.name }}|{{ color.upper() }}",
-    "enum_operators": "{{ color == 'red' }}|{{ level + 1 }}",
+    "enums": "{{ color }}|{{ level }}|{{ colors }}|{{ by_color }}|{{ color.upper() }}|{{ color|tojson }}",
+    "enum_in_a_template_list": "{{ [color] }}|{{ '{!r}'.format(color) }}",
+    "enum_operators": "{{ color == 'red' }}|{{ level + 1 }}|{{ color in ['red'] }}|{{ level < 4 }}|{{ color + '!' }}"
+                      "|{{ {'red': 1}[color] }}|{{ level * 'ab' }}|{{ color is string }}|{{ level is number }}",
+    "enums_in_containers": "{{ 'red' in colors }}|{{ colors[0] == 'red' }}|{{ colors|join(',') }}|{{ colors|length }}"
+                           "|{% for c in colors %}{{ c == 'red' }}{% endfor %}|{{ by_color['red'] }}",
+    "scalar_subclasses": "{{ mystr == 'sub {0}' }}|{{ myint + 1 }}|{{ myint < 6 }}|{{ myfloat * 2 }}|{{ myfloat > 1 }}",
+    "enum_attribute_through_object": "{{ holder.color == 'red' }}|{{ holder.level > 2 }}",
+    "jinja2_globals_defined": "{{ lipsum is defined }}|{{ cycler is defined }}|{{ joiner is defined }}"
+                              "|{{ namespace is defined }}|{{ range is defined }}|{{ dict is defined }}",
+    "jinja2_global_internals": "{{ cycler.__init__ }}",
     "misc": "{{ path }}|{{ path.name }}|{{ date }}|{{ date.year }}|{{ fs }}|{{ mylist }}|{{ mylist|sort }}|{{ huge }}",
     "truthy": "{% if thing %}t{% endif %}{% if mylist %}l{% endif %}{% if fs %}f{% endif %}",
     "unsafe_private": "{{ thing._secret }}",
@@ -291,7 +318,13 @@ OBJECT_TEMPLATES = {
 #: An object that is a subclass of str, int or float stays a Python object,
 #: so its attributes and str() are exact; the engine's operators do not see
 #: the number or the text in it.
-KNOWN_OBJECT_DIFFERENCES = {"enum_operators"}
+# A method of a native str named without a call is not a value (a StrEnum
+# member is its value natively): the reference hands out the sandbox's
+# formatter, the crate raises - an error either way.
+#
+# A list the template builds holds the member's value, so printing it - and
+# `!r`, `pprint` - shows the value's repr, not the member's.
+KNOWN_OBJECT_DIFFERENCES = {"strenum_format_set", "enum_in_a_template_list"}
 
 
 @pytest.mark.parametrize("name", sorted(OBJECT_TEMPLATES))
@@ -306,6 +339,44 @@ def test_python_objects_render_as_jinja2(name, tmp_path):
         assert got != want, "listed as a known difference but agrees now"
     else:
         assert got == want
+
+
+class Loud(str):
+    def upper(self):
+        return "OWN"
+
+
+class Mixed(str, enum.Enum):
+    RED = "red"
+
+
+@pytest.mark.parametrize(("value", "why"), [(Loud("x"), 'defines "upper"'), (Mixed.RED, "prints otherwise")])
+def test_a_str_subclass_that_is_not_its_value_is_refused_loudly(value, why, tmp_path):
+    # As a Python object the engine's operators would not see its value; as
+    # its value it would print or answer otherwise. Either is a different
+    # render without an error, so the native provider refuses it.
+    _write(tmp_path, {"t.j2": "{{ v == 'x' }}"})
+    native = JinjaPromptTemplateProvider(template_dir=tmp_path, registry={"t": "t.j2"}, inject_current_date=False)
+    with pytest.raises(TypeError, match=why):
+        native.render("t", {"v": value})
+
+
+@pytest.mark.parametrize("source", ["{{ lipsum(2) }}", "{{ cycler('a').next() }}", "{{ joiner() }}", "{{ lipsum }}"])
+def test_the_jinja2_globals_the_engine_lacks_fail_loudly(source, tmp_path):
+    _write(tmp_path, {"t.j2": source})
+    native = JinjaPromptTemplateProvider(template_dir=tmp_path, registry={"t": "t.j2"}, inject_current_date=False)
+    with pytest.raises(TypeError, match="does not provide"):
+        native.render("t", {})
+
+
+@pytest.mark.parametrize("source", ["{{ color.value }}", "{{ level.name }}"])
+def test_an_enum_members_own_attributes_fail_loudly(source, tmp_path):
+    # Natively a member is its value; `.value` and `.name` are undefined,
+    # which StrictUndefined raises (only `is defined` answers otherwise).
+    _write(tmp_path, {"t.j2": source})
+    native = JinjaPromptTemplateProvider(template_dir=tmp_path, registry={"t": "t.j2"}, inject_current_date=False)
+    with pytest.raises(PromptTemplateRenderError, match="undefined"):
+        native.render("t", CONTEXT)
 
 
 # --------------------------------------------------------------------------

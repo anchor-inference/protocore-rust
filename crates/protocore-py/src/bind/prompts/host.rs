@@ -5,8 +5,10 @@
 //! Python values of a render context as template values, and back.
 //!
 //! `None`, `bool`, `int`, `float`, `str`, `list`, `tuple` and `dict` (the
-//! exact types, not subclasses) become the crate's own values, so rendering
-//! them takes no call into the interpreter. Anything else stays the Python
+//! exact types), and the members of `StrEnum` / `IntEnum` and subclasses of
+//! `str` / `int` / `float` that behave as their value
+//! ([`scalar_of_subclass`]), become the crate's own values, so rendering
+//! them takes no call into the interpreter and operators see the value. Anything else stays the Python
 //! object it is, behind [`PyHost`]: attribute and item lookups, iteration,
 //! `str()`, truthiness and calls go to the object, under the reference
 //! sandbox's rules (`SandboxedEnvironment.getattr` / `getitem`,
@@ -75,6 +77,11 @@ fn security(message: String) -> Error {
 enum Stop {
     Py(PyErr),
     Cycle(usize),
+    /// An item that becomes its value but has a `repr` of its own (an enum
+    /// member): the container that holds it stays the Python object, so
+    /// printing it prints the item's `repr`, and its items still convert
+    /// when the template takes them out.
+    OwnRepr,
 }
 
 impl From<PyErr> for Stop {
@@ -83,12 +90,133 @@ impl From<PyErr> for Stop {
     }
 }
 
+/// Names a class body has that say nothing about how its instances behave.
+const STRUCTURAL_NAMES: &[&str] = &[
+    "__module__",
+    "__qualname__",
+    "__doc__",
+    "__dict__",
+    "__weakref__",
+    "__slots__",
+    "__firstlineno__",
+    "__static_attributes__",
+    "__orig_bases__",
+    "__annotations__",
+    "__annotate__",
+    "__type_params__",
+];
+
+/// The native scalar an instance of a subclass of `str`, `int` or `float`
+/// stands for, when the template cannot tell the two apart by anything but
+/// its attributes: a `StrEnum` / `IntEnum` member, a subclass with nothing of
+/// its own. Every class between the instance's type and the builtin either
+/// comes from `enum` or adds only enum members, enum bookkeeping (`_sunder_`
+/// names) and members it takes unchanged from the builtin or from `enum`,
+/// and `str()` and `format()` of the instance are those of its value. Then
+/// operators, tests, filters, methods and printing are the builtin's, as in
+/// Python. Any other subclass (an override, a `(str, Enum)` member that
+/// prints as `Color.red`) raises `TypeError`: as a Python object the
+/// engine's operators would not see its value, and as its value it would
+/// print or answer otherwise - either way a different render, without an
+/// error.
+///
+/// The flag says whether its `repr` differs from its value's.
+fn scalar_of_subclass(obj: &Bound<'_, PyAny>) -> PyResult<Option<(Value, bool)>> {
+    let py = obj.py();
+    if obj.is_instance_of::<PyBool>() {
+        return Ok(None);
+    }
+    let (base, value, plain) = if obj.is_instance_of::<PyString>() {
+        let text = obj.cast::<PyString>()?.to_str()?.to_owned();
+        let plain = PyString::new(py, &text).into_any();
+        (py.get_type::<PyString>(), Value::from(text), plain)
+    } else if obj.is_instance_of::<PyInt>() {
+        let plain = py.get_type::<PyInt>().call1((obj,))?;
+        let value = match (plain.extract::<i64>(), plain.extract::<i128>()) {
+            (Ok(i), _) => Value::from(i),
+            (_, Ok(i)) => Value::from(i),
+            _ => return Ok(None),
+        };
+        (py.get_type::<PyInt>(), value, plain)
+    } else if obj.is_instance_of::<PyFloat>() {
+        let plain = py.get_type::<PyFloat>().call1((obj,))?;
+        (
+            py.get_type::<PyFloat>(),
+            Value::from(plain.extract::<f64>()?),
+            plain,
+        )
+    } else {
+        return Ok(None);
+    };
+    let ty = obj.get_type();
+    for cls in ty.mro().iter() {
+        if cls.is(&base) {
+            break;
+        }
+        let module: String = cls.getattr("__module__")?.extract().unwrap_or_default();
+        if module == "enum" {
+            continue;
+        }
+        let namespace = cls.getattr("__dict__")?;
+        for item in namespace.call_method0("items")?.try_iter()? {
+            let (name, member): (String, Bound<'_, PyAny>) = item?.extract()?;
+            if STRUCTURAL_NAMES.contains(&name.as_str())
+                || (name.len() > 2
+                    && name.starts_with('_')
+                    && name.ends_with('_')
+                    && !name.starts_with("__"))
+                || member.is_instance(&ty)?
+            {
+                continue;
+            }
+            let inherited = match base.getattr(name.as_str()) {
+                Ok(own) => own.is(&member),
+                Err(_) => false,
+            };
+            let from_enum = member
+                .getattr("__module__")
+                .ok()
+                .and_then(|m| m.extract::<String>().ok())
+                .is_some_and(|m| m == "enum");
+            if !(inherited || from_enum) {
+                return Err(unfaithful(
+                    obj,
+                    &base,
+                    &format!("its class defines {name:?}"),
+                ));
+            }
+        }
+    }
+    let prints_alike = obj.str()?.to_str()? == plain.str()?.to_str()?
+        && obj
+            .call_method1("__format__", ("",))?
+            .eq(plain.call_method1("__format__", ("",))?)?;
+    if !prints_alike {
+        return Err(unfaithful(obj, &base, "it prints otherwise than its value"));
+    }
+    let own_repr = obj.repr()?.to_str()? != plain.repr()?.to_str()?;
+    Ok(Some((value, own_repr)))
+}
+
+fn unfaithful(obj: &Bound<'_, PyAny>, base: &Bound<'_, pyo3::types::PyType>, why: &str) -> PyErr {
+    let class = obj
+        .get_type()
+        .qualname()
+        .map(|q| q.to_string())
+        .unwrap_or_else(|_| "?".to_string());
+    let base = base.name().map(|n| n.to_string()).unwrap_or_default();
+    PyTypeError::new_err(format!(
+        "the native template engine cannot render a {class} ({base} subclass): {why}, \
+         so its operators would not answer as Python's; pass {base}(value) or the value's own type"
+    ))
+}
+
 /// The template value of a Python object.
 pub(crate) fn to_value(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
     match convert(obj, &mut Vec::new()) {
         Ok(value) => Ok(value),
         Err(Stop::Py(err)) => Err(err),
-        Err(Stop::Cycle(_)) => host(obj),
+        Err(Stop::Cycle(_) | Stop::OwnRepr) => host(obj),
     }
 }
 
@@ -116,6 +244,12 @@ fn convert(obj: &Bound<'_, PyAny>, stack: &mut Vec<usize>) -> Result<Value, Stop
             obj.cast::<PyString>().map_err(PyErr::from)?.to_str()?,
         ));
     }
+    if let Some((value, own_repr)) = scalar_of_subclass(obj)? {
+        if own_repr && !stack.is_empty() {
+            return Err(Stop::OwnRepr);
+        }
+        return Ok(value);
+    }
     let id = obj.as_ptr() as usize;
     let is_container = obj.is_exact_instance_of::<PyList>()
         || obj.is_exact_instance_of::<PyTuple>()
@@ -131,6 +265,7 @@ fn convert(obj: &Bound<'_, PyAny>, stack: &mut Vec<usize>) -> Result<Value, Stop
     stack.pop();
     match value {
         Err(Stop::Cycle(at)) if at == id => Ok(host(obj)?),
+        Err(Stop::OwnRepr) => Ok(host(obj)?),
         other => other,
     }
 }
