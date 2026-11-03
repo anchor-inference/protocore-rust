@@ -57,9 +57,9 @@ an area edits), so two areas that regenerate their own modules never touch
 the same file, and the merge of their branches is clean and passes
 ``--check``. A change to this script or to ``overrides.toml`` re-renders
 modules of every area, so it does not travel on an area's branch: ``--check``
-compares the sha256 of both with ``export/facade/FROZEN`` (owned by the integration
-area), and the integrator lands such a change together with a full
-``--write`` and the new stamp.
+compares the sha256 of both with ``export/facade/FROZEN`` (the facade area's,
+like the generator), and such a change lands on its own, together with a
+full ``--write`` and the new stamp.
 
     gen_facade.py --write   # regenerate python/protocore
     gen_facade.py --check   # fail when python/protocore is not what the pin gives
@@ -683,7 +683,7 @@ def main() -> int:
         parser.error("--installed goes with --check")
     if args.stamp:
         print("# sha256 of the facade generator and its overrides; written by gen_facade.py --stamp.\n"
-              "# Changing either re-renders modules of every area: the integrator lands it with a full --write.")
+              "# Changing either re-renders modules of every area: it lands on its own, with a full --write.")
         for path, digest in generator_stamp().items():
             print(f"{digest}  {path}")
         return 0

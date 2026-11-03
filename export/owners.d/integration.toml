@@ -31,7 +31,6 @@ files = [
     "export/SOURCE_MAP.toml",
     "export/scripts/check_legacy.py",
     "export/scripts/check_lock_lint.py",
-    "export/facade/FROZEN",
     "CHANGELOG.md",
     "CONTRIBUTING.md",
     "LICENSE",

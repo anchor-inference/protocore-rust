@@ -275,7 +275,9 @@ Conventions the fragments follow:
   owns the file; the Python objects of the contracts are the types area's,
   the shims and data copied from the pin the facade area's;
 - shared files (workspace manifests, `lib.rs`, `mod.rs` files that are no
-  area's package, `SOURCE_MAP.toml`, `FROZEN`) are the integration area's.
+  area's package, `SOURCE_MAP.toml`) are the integration area's; the
+  generator's stamp `export/facade/FROZEN` is the facade area's, with the
+  generator.
 
 `export/scripts/gen_facade.py` still names the old table in two messages; it
 is frozen (`export/facade/FROZEN`) and changes with the facade area's next

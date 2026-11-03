@@ -13,6 +13,7 @@ area = "facade"
 role = "the facade generator (frozen), the facade's shims and data, the stand-in, the extension's namespaces"
 files = [
     "export/scripts/gen_facade.py",
+    "export/facade/FROZEN",
     "export/scripts/check_surface.py",
     "export/scripts/gen_source_map.py",
     "export/scripts/check_layout.py",
