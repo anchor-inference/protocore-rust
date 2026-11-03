@@ -12,6 +12,7 @@ Pydantic gives them: the parent's, then the subclass's.
 """
 from __future__ import annotations
 
+import collections.abc
 import inspect
 import typing
 from typing import Any
@@ -95,13 +96,26 @@ def _wire(cls: type, native: type, shadow: type) -> None:
     def __new__(kind, /, **data):
         return make(kind, data)
 
+    def refuse(kind, obj, input_type):
+        # Pydantic reads a model from a mapping or an instance of it only.
+        raise pydantic_core.ValidationError.from_exception_data(
+            kind.__name__,
+            [{"type": "model_type", "loc": (), "input": obj, "ctx": {"class_name": kind.__name__}}],
+            input_type=input_type,
+        )
+
     def model_validate(kind, obj, **_kwargs):
         if isinstance(obj, kind):
             return obj
+        if not isinstance(obj, collections.abc.Mapping):
+            refuse(kind, obj, "python")
         return make(kind, obj)
 
     def model_validate_json(kind, json_data, **_kwargs):
-        return make(kind, _json.loads(json_data))
+        data = _json.loads(json_data)
+        if not isinstance(data, collections.abc.Mapping):
+            refuse(kind, data, "json")
+        return make(kind, data)
 
     def extra_of(self):
         held = self.__dict__

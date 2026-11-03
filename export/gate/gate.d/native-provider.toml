@@ -1,0 +1,11 @@
+# Checks the gate runs for the native-provider area (export/scripts/_gate_checks.py).
+
+area = "native-provider"
+
+# The pinned adapter and the native provider, against one fake server with
+# recorded replies: deltas, responses, errors and the requests each sends.
+# Its exceptions are export/gate/native_provider_exceptions.toml, a ceiling of
+# a tenth of the scenarios.
+[[check]]
+name = "native_provider_parity"
+run = ["python3", "export/gate/native_provider/parity.py", "--check"]

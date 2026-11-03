@@ -23,11 +23,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::Notify;
 
 use crate::contracts::interrupt::PendingInterrupt;
+use crate::contracts::step_settings::StepSettings;
 use crate::contracts::types::Message;
 use crate::exec::lock::{Level, LevelLock};
 use crate::ports::drive::CallCx;
 use crate::ports::history::HistorySnapshot;
 use crate::runtime::loop_state::LoopState;
+use crate::runtime::tool_deferral::ToolDeferral;
 use crate::runtime::usage::TokenUsage;
 
 use super::rearm::PerTurnState;
@@ -64,6 +66,46 @@ pub struct EngineState {
     pub per_turn: PerTurnState,
     /// `_terminal_only_active`: the terminal-only finalisation latch.
     pub terminal_only_active: bool,
+    /// `_last_step_settings` (`note_step_settings`, `:4617`).
+    pub last_step_settings: Option<StepSettings>,
+    /// `_skill_catalog_block`: `None` until the run's catalogue is built.
+    pub skill_catalog_block: Option<String>,
+    /// `_tool_deferral`: decided on the first surface build.
+    pub tool_deferral: Option<ToolDeferral>,
+    /// `_restored_deferred_groups`: set only by a resume.
+    pub restored_deferred_groups: Option<Vec<String>>,
+    /// `_turns_since_last_byte_adding_mutation` (`:1710`).
+    pub turns_since_last_byte_adding_mutation: i64,
+    /// `_longfile_turn_added_bytes`: a byte-adding mutation landed this turn.
+    pub longfile_turn_added_bytes: bool,
+    /// `_request_overhead_tokens_raw` (written per request, `query.py:5342`).
+    pub request_overhead_tokens_raw: i64,
+    /// `last_observed_prompt_tokens`.
+    pub last_observed_prompt_tokens: i64,
+    /// `_dispatched_history` (`note_dispatched_history`, `:4476`): the
+    /// history the request being sent was built from.
+    pub dispatched_history: Option<HistorySnapshot>,
+    /// `_prompt_anchor` (`note_observed_prompt`, `:4480`).
+    pub prompt_anchor: Option<PromptAnchor>,
+    /// `_token_estimate_calibration_baseline` (`:1557`).
+    pub token_estimate_calibration_baseline: f64,
+    /// `_token_estimate_calibration_model` (`:1560`).
+    pub token_estimate_calibration_model: String,
+    /// `_tool_rules_mark` (`:1869`): computed once, at construction.
+    pub tool_rules_mark: String,
+    /// `_last_fitted_request_max_tokens` (`query.py:5339`).
+    pub last_fitted_request_max_tokens: Option<i64>,
+    /// `_last_dispatched_prompt` (`query.py:5340`): `(model, raw estimate)`.
+    pub last_dispatched_prompt: Option<(String, i64)>,
+}
+
+/// `PromptAnchor` (`query_engine.py`): the provider's count of a request,
+/// and the history it was built from.
+#[derive(Clone)]
+pub struct PromptAnchor {
+    pub model: String,
+    pub prompt_tokens: i64,
+    pub prefix: HistorySnapshot,
 }
 
 impl Default for EngineState {
@@ -84,6 +126,21 @@ impl Default for EngineState {
             compaction_backoff_prompt_tokens: 0,
             per_turn: PerTurnState::default(),
             terminal_only_active: false,
+            last_step_settings: None,
+            skill_catalog_block: None,
+            tool_deferral: None,
+            restored_deferred_groups: None,
+            turns_since_last_byte_adding_mutation: 0,
+            longfile_turn_added_bytes: false,
+            request_overhead_tokens_raw: 0,
+            last_observed_prompt_tokens: 0,
+            dispatched_history: None,
+            prompt_anchor: None,
+            token_estimate_calibration_baseline: 1.0,
+            token_estimate_calibration_model: String::new(),
+            tool_rules_mark: String::new(),
+            last_fitted_request_max_tokens: None,
+            last_dispatched_prompt: None,
         }
     }
 }

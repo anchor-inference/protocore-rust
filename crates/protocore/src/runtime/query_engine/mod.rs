@@ -201,6 +201,14 @@ pub trait EngineHost: Send + Sync {
 /// ports: the JSON the native `_persist_snapshot` emits.
 pub trait SnapshotSource: Send + Sync {
     fn snapshot(&self, engine: &QueryEngine) -> Result<Value, TurnError>;
+
+    /// [`snapshot`](Self::snapshot) with the drive's witness, for a
+    /// snapshot that reads ports (`background_pool.list`,
+    /// `provider_chain.current_model_name`). The turn calls this one.
+    fn snapshot_with(&self, cx: &CallCx, engine: &QueryEngine) -> Result<Value, TurnError> {
+        let _ = cx;
+        self.snapshot(engine)
+    }
 }
 
 /// What other areas of the crate plug into the turn. An empty seam is a
@@ -252,10 +260,22 @@ impl QueryEngine {
     /// validated (`__post_init__`) unless it already was.
     pub fn new(mut config: QueryEngineConfig, ports: Ports) -> Result<Self, ConfigError> {
         config.validate()?;
+        let initial = EngineState {
+            token_estimate_calibration_baseline: config.rc.token_estimate_calibration,
+            token_estimate_calibration_model: config.model_name.clone(),
+            tool_rules_mark: crate::runtime::tool_deferral::tool_rules_mark(
+                &crate::runtime::tool_deferral::tool_rules_scope(
+                    &config.tenant_id,
+                    config.tool_rules_session_id.as_deref(),
+                ),
+                &config.tool_rules_mark_key,
+            ),
+            ..EngineState::default()
+        };
         Ok(Self(Arc::new(EngineShared {
             ports: Arc::new(ArcSwap::from_pointee(ports)),
             config: ArcSwap::from_pointee(config),
-            cell: StateCell::default(),
+            cell: StateCell::new(initial),
             slots: EngineSlots::new(),
             run_state: ArcSwap::from_pointee(RunScopedState::default()),
             host: ArcSwapOption::empty(),
@@ -763,6 +783,58 @@ impl QueryEngine {
     /// `engine.run_state = …`.
     pub fn set_run_state(&self, state: RunScopedState) {
         self.0.run_state.store(Arc::new(state));
+    }
+
+    /// `effective_thinking_enabled` (`:4331`) while no recovery or live
+    /// override is set: the config's.
+    pub fn effective_thinking_enabled(&self) -> bool {
+        self.config().thinking_enabled
+    }
+
+    /// `engine.recovery_budget` (`:2583`): minted from the rc's bounds on
+    /// first use, on the run state.
+    pub fn ensure_recovery_budget(&self) -> crate::contracts::recovery::RecoveryBudget {
+        let rc = self.rc();
+        let bounds = crate::contracts::recovery::RecoveryBounds {
+            budget_max_attempts: rc.recovery_budget_max_attempts,
+            budget_max_seconds: rc.recovery_budget_max_seconds,
+            overflow_redrive_max_attempts: rc.recovery_overflow_redrive_max_attempts,
+            redrive_backoff_base_seconds: rc.recovery_redrive_backoff_base_seconds,
+            redrive_backoff_max_seconds: rc.recovery_redrive_backoff_max_seconds,
+        };
+        self.run_state()
+            .with(|data| data.ensure_recovery_budget(&bounds).clone())
+    }
+
+    /// `engine.recovery_budget.settle()`.
+    pub fn settle_recovery_budget(&self) {
+        self.ensure_recovery_budget();
+        self.run_state().with(|data| {
+            if let Some(budget) = data.recovery_budget.as_mut() {
+                budget.settle();
+            }
+        });
+    }
+
+    /// `set_token_estimate_calibration(factor, *, model_name)` (`:4451`):
+    /// the config's rc with the factor, and the model it is bound to. The
+    /// context manager's copy of the rc is that area's.
+    pub fn set_token_estimate_calibration(&self, factor: f64, model_name: &str) {
+        let mut config = (*self.config()).clone();
+        let mut update = Map::new();
+        update.insert("token_estimate_calibration".into(), Value::from(factor));
+        match config.rc.with_update(update) {
+            Ok(rc) => config.rc = Arc::new(rc),
+            Err(error) => {
+                tracing::warn!(
+                    target: "protocore.runtime.query_engine",
+                    "token estimate calibration {factor} refused: {error}"
+                );
+                return;
+            }
+        }
+        self.set_config(config);
+        self.with_state_host(|s| s.token_estimate_calibration_model = model_name.to_string());
     }
 
     /// `engine.effective_reasoning_effort` (`:4339`) while no recovery,
