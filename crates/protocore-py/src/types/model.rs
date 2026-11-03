@@ -332,6 +332,73 @@ impl Private {
     }
 }
 
+/// Whether two instance dictionaries hold equal fields, the attributes with a
+/// leading underscore (which are no fields) left out.
+pub fn equal_without_underscored(a: &Bound<'_, PyDict>, b: &Bound<'_, PyDict>) -> PyResult<bool> {
+    fn fields<'py>(dict: &Bound<'py, PyDict>) -> PyResult<Option<Bound<'py, PyDict>>> {
+        let mut any = false;
+        let only = PyDict::new(dict.py());
+        for (key, value) in dict.iter() {
+            if key
+                .cast::<PyString>()
+                .is_ok_and(|k| k.to_str().is_ok_and(|k| k.starts_with('_')))
+            {
+                any = true;
+            } else {
+                only.set_item(key, value)?;
+            }
+        }
+        Ok(any.then_some(only))
+    }
+    match (fields(a)?, fields(b)?) {
+        (None, None) => Ok(false),
+        (x, y) => x
+            .unwrap_or_else(|| a.clone())
+            .eq(y.unwrap_or_else(|| b.clone())),
+    }
+}
+
+/// `object.__setattr__(obj, name, value)` (the interpreter's generic
+/// assignment, past the class's own `__setattr__`): what Pydantic does with a
+/// name that is no field.
+pub fn generic_setattr(
+    obj: &Bound<'_, PyAny>,
+    name: &str,
+    value: &Bound<'_, PyAny>,
+) -> PyResult<()> {
+    let py = obj.py();
+    let name = PyString::new(py, name);
+    // SAFETY: all three are live objects for the call; the function neither
+    // steals a reference nor keeps a pointer, and returns -1 with an
+    // exception set on failure.
+    let status =
+        unsafe { pyo3::ffi::PyObject_GenericSetAttr(obj.as_ptr(), name.as_ptr(), value.as_ptr()) };
+    match status {
+        0 => Ok(()),
+        _ => Err(PyErr::fetch(py)),
+    }
+}
+
+/// `object.__delattr__(obj, name)`, its `AttributeError` titled with the class.
+pub fn generic_delattr(obj: &Bound<'_, PyAny>, title: &str, name: &str) -> PyResult<()> {
+    let py = obj.py();
+    let key = PyString::new(py, name);
+    // SAFETY: as in `generic_setattr`; a null value deletes.
+    let status = unsafe {
+        pyo3::ffi::PyObject_GenericSetAttr(obj.as_ptr(), key.as_ptr(), std::ptr::null_mut())
+    };
+    match status {
+        0 => Ok(()),
+        _ => {
+            let error = PyErr::fetch(py);
+            match error.is_instance_of::<pyo3::exceptions::PyAttributeError>(py) {
+                true => Err(missing_private(title, name)),
+                false => Err(error),
+            }
+        }
+    }
+}
+
 /// A fresh empty `dict`: the factory of the commonest private attribute.
 pub fn empty_dict(py: Python<'_>) -> PyResult<Py<PyAny>> {
     Ok(PyDict::new(py).into_any().unbind())
@@ -1132,7 +1199,7 @@ pub fn fields_hash(model: &str, dict: &Bound<'_, PyDict>) -> PyResult<isize> {
         let mut extra: Vec<(String, Bound<'_, PyAny>)> = Vec::new();
         for (key, value) in dict.iter() {
             let name = key.extract::<String>()?;
-            if !layout.names.contains(&name.as_str()) {
+            if !layout.names.contains(&name.as_str()) && !name.starts_with('_') {
                 extra.push((name, value));
             }
         }
@@ -2360,6 +2427,13 @@ macro_rules! frozen_py_model {
                         None => Err($crate::types::model::missing_private(&title, name)),
                     };
                 }
+                // A name with an underscore that is no private attribute is
+                // an ordinary attribute of the instance, as Pydantic keeps it
+                // (frozen models too): in the dictionary, no field.
+                if name.starts_with('_') {
+                    Self::materialized(slf)?;
+                    return $crate::types::model::generic_setattr(slf.as_any(), name, &value);
+                }
                 if !Self::MUTABLE {
                     return Err($crate::types::pydantic::frozen_error(py, &title, name, &value));
                 }
@@ -2493,7 +2567,11 @@ macro_rules! frozen_py_model {
                 }
                 let a = Self::materialized(slf)?;
                 let b = Self::materialized(own)?;
-                a.eq(b)
+                if a.eq(&b)? {
+                    return Ok(true);
+                }
+                // Attributes with an underscore are no fields: left out.
+                $crate::types::model::equal_without_underscored(&a, &b)
             }
 
             /// Pydantic's hash of a frozen model: its fields' values as one
@@ -2726,6 +2804,10 @@ macro_rules! frozen_py_model {
                         Some(held) if held.contains(name)? => held.del_item(name),
                         _ => Err($crate::types::model::missing_private(&title, name)),
                     };
+                }
+                if Self::MUTABLE && name.starts_with('_') {
+                    Self::materialized(slf)?;
+                    return $crate::types::model::generic_delattr(slf.as_any(), &title, name);
                 }
                 if !Self::MUTABLE {
                     return Err($crate::types::pydantic::frozen_error(py, &title, name, &py.None().into_bound(py)));

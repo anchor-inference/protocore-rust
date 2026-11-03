@@ -167,10 +167,15 @@ What the base does now, beyond the description above (which it keeps):
   the fields; `hash` does not read them. `model_copy()` and `copy.copy` copy
   the dictionary one level deep (the values are shared), `model_copy(deep=True)` and
   `copy.deepcopy` copy it wholly, sharing the `memo`; `__getstate__` and
-  pickle carry it under `__pydantic_private__`. A name with an underscore
-  that is not declared is not a private attribute here: assignment to it is
-  refused as to any other name that is no field (the pin stores it in
-  `__dict__`).
+  pickle carry it under `__pydantic_private__`.
+- **Other underscore attributes.** A name with a leading underscore that is no
+  declared private attribute is an ordinary attribute of the instance, as in
+  Pydantic, on a frozen model too: assigning it puts it in `__dict__` (every
+  field is written there first), reading finds it there, and a mutable model
+  can delete it (`AttributeError` when absent; a frozen model refuses with
+  `frozen_instance`). It is no field: dumps, `model_fields_set`, iteration,
+  `==` and `hash` leave it out, and copies, deep copies and pickle carry it
+  (`__dict__`).
 - **Frozen dataclasses refuse assignment and deletion as the class does.** A
   field is always `FrozenInstanceError`; any other name is `FrozenInstanceError`
   on a dataclass declared without slots (the generated method's

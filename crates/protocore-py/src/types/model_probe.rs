@@ -68,6 +68,19 @@ frozen_py_model!(
 
 crate::model_class_meta!(PyPrivateProbe, "ToolCallRecord");
 
+// The same record, mutable, with no private attribute.
+frozen_py_model!(
+    PyMutableProbe,
+    "ToolCallRecord",
+    "protocore._rs",
+    ToolCallRecord,
+    interned = [],
+    host = [],
+    mutable = true,
+);
+
+crate::model_class_meta!(PyMutableProbe, "ToolCallRecord");
+
 frozen_py_model!(
     PyPrivateMutableProbe,
     "ToolCallRecord",
@@ -182,6 +195,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "_LoopConstantsProbe",
         m.py().get_type::<PyLoopConstantsProbe>(),
     )?;
+    m.add("_MutableProbe", m.py().get_type::<PyMutableProbe>())?;
     m.add("_PrivateProbe", m.py().get_type::<PyPrivateProbe>())?;
     m.add(
         "_PrivateMutableProbe",
