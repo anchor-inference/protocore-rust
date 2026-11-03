@@ -14,9 +14,17 @@
 //! calls of host objects made without a hop, and GIL entries on the
 //! runtime's worker threads.
 //!
-//! Every drive the bridge starts is a native turn, so the two drive counters
-//! move together; `drives_total` is there for a drive of another kind, which
-//! would count only there.
+//! The two drive counters are bumped in different places, so one can move
+//! without the other:
+//!
+//! - `drives_total` counts every turn that was driven at all: each drive the
+//!   bridge starts ([`super::drive::launch`], whatever its body), and each
+//!   turn a Python path of the facade runs, which reports itself through
+//!   `protocore._rs.note_python_drive()`;
+//! - `drives_native` counts the turns the native engine executed: the
+//!   engine's turn body calls [`note_native_turn`] when its turn starts. A
+//!   bridge drive of anything else (the bridge's own test turn) counts only
+//!   in `drives_total`, and so does a Python turn.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -55,6 +63,20 @@ pub(crate) static SYNC_DIRECT_CALLS: Counter = Counter::new();
 #[cfg(feature = "count-gil")]
 pub(crate) static PY_ENTER_ON_WORKERS: Counter = Counter::new();
 
+/// A turn of the native engine started: its turn body calls this as the
+/// turn begins (not the bridge's `launch`, which counts every drive).
+#[allow(dead_code)]
+pub(crate) fn note_native_turn() {
+    DRIVES_NATIVE.bump();
+}
+
+/// `note_python_drive()`: a Python path of the facade ran a turn (not the
+/// native engine); it counts in `drives_total` only.
+#[pyfunction]
+fn note_python_drive() {
+    DRIVES_TOTAL.bump();
+}
+
 /// The counters by name, in a fixed order; GIL entries only where they are
 /// counted (feature `count-gil`).
 const COUNTERS: &[(&str, &Counter)] = &[
@@ -78,5 +100,6 @@ fn runtime_info(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_function(wrap_pyfunction!(runtime_info, m)?)
+    m.add_function(wrap_pyfunction!(runtime_info, m)?)?;
+    m.add_function(wrap_pyfunction!(note_python_drive, m)?)
 }

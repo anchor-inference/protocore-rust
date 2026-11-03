@@ -117,7 +117,12 @@ interpreter, the plugin and the files are the same. Each worktree has its own
   `branch_host_tasks`, `sync_direct_calls`, `py_enter_on_workers`) before
   and after every node, when the extension has it, and keeps what moved.
 - FAIL when a turn node passes on the wheel without `drives_native` moving,
-  or when a node moved `drives_total` more than `drives_native`. The block's
+  or when a node moved `drives_total` more than `drives_native`. The two move
+  in different places: `drives_total` for every drive the bridge launches and
+  every Python turn of the facade (`protocore._rs.note_python_drive()`),
+  `drives_native` only when the native engine's turn body starts a turn, so
+  the bridge's test turn and a Python turn each fail the check
+  (`test_rt_runtime_info.py::test_the_gate_fails_a_turn_node_whose_turn_was_not_native`). The block's
   `native_path` line gives the counts, `runtime_info=yes|absent` and whether
   `QueryEngine` is built; `target/upstream-gate/gate-trace.jsonl` has, per
   node, the reference's turn functions, the wheel's counters and the outcome.

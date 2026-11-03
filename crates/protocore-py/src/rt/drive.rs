@@ -472,8 +472,9 @@ pub(crate) fn launch(body: Box<dyn TurnBody>, drive: Drive) -> PyResult<()> {
     let queue = drive.queue.clone();
     let id = drive.id();
     TURNS_STARTED.fetch_add(1, Ordering::Relaxed);
+    // Every drive counts here; only the engine's turn body counts a native
+    // turn (`counters::note_native_turn`).
     counters::DRIVES_TOTAL.bump();
-    counters::DRIVES_NATIVE.bump();
     runtime::spawn(async move {
         let scoped = TurnScope::run(id, AssertUnwindSafe(fut).catch_unwind());
         let out = crate::log_bridge::scoped(queue, scoped).await;
