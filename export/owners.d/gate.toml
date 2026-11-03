@@ -23,6 +23,7 @@ files = [
     "export/scripts/_owners.py",
     "export/scripts/check_owners.py",
     "export/scripts/check_source_shape.py",
+    "export/scripts/gen_html_entities.py",
     "export/scripts/scan_monkeypatch.py",
     "export/scripts/scan_teardown_sites.py",
     "export/scripts/_subsets.py",
