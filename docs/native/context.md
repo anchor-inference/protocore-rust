@@ -43,7 +43,7 @@ its deadline `exec::timeout::timeout_task` on the loop's timer (a ladder's
 as `asyncio.gather` does), a cancelled drive cancels the batch. The originals
 go through `CompactionStore.blob_store`.
 
-Bound to Python (`export/facade/native.d/context.toml`, 54 names): `Carrier`
+Bound to Python (`export/facade/native.d/context.toml`, 39 names): `Carrier`
 and the carrier's functions; the ledger's identifier and line readers and
 ranks; the placeholder frame (`render_/parse_/is_compacted_placeholder`);
 result eviction (`tool_names_by_call_id`, `tool_name_for_result`,
