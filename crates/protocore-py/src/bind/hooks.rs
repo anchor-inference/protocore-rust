@@ -6,6 +6,9 @@
 
 use pyo3::prelude::*;
 
-pub(crate) fn register(_m: &Bound<'_, PyModule>) -> PyResult<()> {
+mod shell;
+
+pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    shell::register(m)?;
     Ok(())
 }

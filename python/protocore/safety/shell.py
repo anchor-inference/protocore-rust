@@ -13,7 +13,6 @@ Uses :func:`~protocore.runtime.chain_parser.parse_chain` to apply policy
 to every sub-command in a chain (including ``$()`` substitutions).
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import re
 from dataclasses import dataclass
 from enum import StrEnum
@@ -32,11 +31,19 @@ class ShellPolicyVerdict(StrEnum):
     deny = "deny"
 
 
-ShellPolicyDecision = _Unbuilt("protocore.safety.shell.ShellPolicyDecision")
-_CMDPOS = _Unbuilt("protocore.safety.shell._CMDPOS")
-_DENY_PATTERNS = _Unbuilt("protocore.safety.shell._DENY_PATTERNS")
-_COMPILED = _Unbuilt("protocore.safety.shell._COMPILED")
-DefaultShellSafetyPolicy = _Unbuilt("protocore.safety.shell.DefaultShellSafetyPolicy")
+@dataclass(frozen=True, slots=True)
+class ShellPolicyDecision:
+    """Result of policy evaluation."""
+
+    verdict: ShellPolicyVerdict
+    reason: str = ""
+    matched_pattern: str = ""
+
+
+from protocore._rs.safety.shell import _CMDPOS as _CMDPOS
+from protocore._rs.safety.shell import _DENY_PATTERNS as _DENY_PATTERNS
+from protocore._rs.safety.shell import _COMPILED as _COMPILED
+from protocore._rs.safety.shell import DefaultShellSafetyPolicy as DefaultShellSafetyPolicy
 __all__ = [
     "DefaultShellSafetyPolicy",
     "ShellPolicyDecision",

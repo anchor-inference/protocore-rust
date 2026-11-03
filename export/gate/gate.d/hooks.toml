@@ -1,0 +1,16 @@
+# Checks the gate runs for the hooks area (export/scripts/_gate_checks.py).
+
+area = "hooks"
+
+# The crate's deny table (crates/protocore/src/safety/patterns.rs) is what the
+# pin's deny list compiles to in the reference interpreter and the two of its
+# matrix: every atom as the code points that interpreter's `re` matches.
+[[check]]
+name = "shell_patterns"
+run = ["python3", "export/scripts/gen_shell_patterns.py", "--check"]
+
+# The shell policy's decisions on the probe corpus are the pin's, asked again
+# of the pinned checkout in all three interpreters.
+[[check]]
+name = "golden_shell_safety"
+run = ["python3", "export/gate/golden_cases/shell_safety.py", "--check"]

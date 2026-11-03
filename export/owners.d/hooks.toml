@@ -30,4 +30,9 @@ files = [
     "crates/protocore/tests/hooks/**",
     "crates/protocore-py/tests/test_hooks_*.py",
     "crates/protocore-py/src/bind/hooks/**",
+    "export/scripts/gen_shell_patterns.py",
+    "export/gate/golden_cases/shell_safety.py",
+    "export/gate/golden/shell_safety.jsonl",
+    "export/gate/golden_cases/hooks.py",
+    "export/gate/golden/hooks.jsonl",
 ]
