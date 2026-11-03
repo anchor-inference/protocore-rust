@@ -30,6 +30,7 @@ const LEDGER: &str = "protocore.runtime.context.ledger";
 const COMPACTION: &str = "protocore.runtime.context.compaction";
 const BUDGET: &str = "protocore.runtime.request_budget";
 const EVICTION: &str = "protocore.runtime.result_eviction";
+const RETENTION: &str = "protocore.runtime.tool_image_retention";
 
 // ---- wire_format -------------------------------------------------------------
 
@@ -71,6 +72,21 @@ fn distinct_lines(text: &str, limit: i64) -> Vec<String> {
 #[pyfunction]
 fn summariser_input_cap(rc: &Bound<'_, PyAny>) -> PyResult<i64> {
     Ok(cp::summariser_input_cap(&*snapshot_of(rc)?))
+}
+
+/// `_strip_injection_patterns(text)`.
+#[pyfunction]
+#[pyo3(name = "_strip_injection_patterns")]
+fn strip_injection_patterns(text: &str) -> String {
+    cp::strip_injection_patterns(text)
+}
+
+// ---- tool_image_retention ----------------------------------------------------
+
+/// `evicted_image_count(total, rc)`.
+#[pyfunction]
+fn evicted_image_count(total: i64, rc: &Bound<'_, PyAny>) -> PyResult<i64> {
+    Ok(protocore::runtime::tool_image_retention::evicted_image_count(total, &*snapshot_of(rc)?))
 }
 
 // ---- request_budget ----------------------------------------------------------
@@ -149,6 +165,14 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         COMPACTION,
         wrap_pyfunction!(summariser_input_cap, &ns)?,
     )?;
+    add_function(
+        &ns,
+        COMPACTION,
+        wrap_pyfunction!(strip_injection_patterns, &ns)?,
+    )?;
+
+    let ns = namespace::module(m, RETENTION)?;
+    add_function(&ns, RETENTION, wrap_pyfunction!(evicted_image_count, &ns)?)?;
 
     let ns = namespace::module(m, BUDGET)?;
     add_function(&ns, BUDGET, wrap_pyfunction!(near_limit, &ns)?)?;

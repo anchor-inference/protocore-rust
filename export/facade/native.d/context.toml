@@ -20,6 +20,7 @@ names = [
     "protocore.runtime.context.carrier.summary_output_budget",
     "protocore.runtime.context.compaction.COMPACTION_FLOOR_METADATA_KEY",
     "protocore.runtime.context.compaction.COMPACTION_FOLD_METADATA_KEY",
+    "protocore.runtime.context.compaction._strip_injection_patterns",
     "protocore.runtime.context.compaction.summariser_input_cap",
     "protocore.runtime.context.ledger.RANK_CALL",
     "protocore.runtime.context.ledger.RANK_OPERATOR",
@@ -31,5 +32,6 @@ names = [
     "protocore.runtime.result_eviction.apply_line_cap",
     "protocore.runtime.result_eviction.evictable_tool_names",
     "protocore.runtime.result_eviction.is_compacted_placeholder",
+    "protocore.runtime.tool_image_retention.evicted_image_count",
     "protocore.runtime.wire_format.is_compacted_placeholder",
 ]

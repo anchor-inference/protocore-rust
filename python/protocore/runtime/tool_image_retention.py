@@ -49,7 +49,7 @@ from protocore.contracts.types import (
 )
 from protocore.runtime.token_counting import estimate_tokens
 _PLACEHOLDER_PROBE = _Unbuilt("protocore.runtime.tool_image_retention._PLACEHOLDER_PROBE")
-evicted_image_count = _Unbuilt("protocore.runtime.tool_image_retention.evicted_image_count")
+from protocore._rs.runtime.tool_image_retention import evicted_image_count as evicted_image_count
 _evictions = _Unbuilt("protocore.runtime.tool_image_retention._evictions")
 evicted_image_tokens = _Unbuilt("protocore.runtime.tool_image_retention.evicted_image_tokens")
 retain_recent_tool_images = _Unbuilt("protocore.runtime.tool_image_retention.retain_recent_tool_images")

@@ -109,7 +109,7 @@ Tier3Result = _Unbuilt("protocore.runtime.context.compaction.Tier3Result")
 FloorResult = _Unbuilt("protocore.runtime.context.compaction.FloorResult")
 CompactionAttempt = _Unbuilt("protocore.runtime.context.compaction.CompactionAttempt")
 CompactionState = _Unbuilt("protocore.runtime.context.compaction.CompactionState")
-_strip_injection_patterns = _Unbuilt("protocore.runtime.context.compaction._strip_injection_patterns")
+from protocore._rs.runtime.context.compaction import _strip_injection_patterns as _strip_injection_patterns
 _block_text_for_estimation = _Unbuilt("protocore.runtime.context.compaction._block_text_for_estimation")
 _message_text_for_estimation = _Unbuilt("protocore.runtime.context.compaction._message_text_for_estimation")
 _token_estimate_signature = _Unbuilt("protocore.runtime.context.compaction._token_estimate_signature")
