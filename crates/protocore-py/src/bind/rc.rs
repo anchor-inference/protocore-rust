@@ -2,10 +2,25 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Binding of `LoopConstants`, config, JSON helpers and token estimates.
+//! Binding of `LoopConstants`, its provider, the token budgets, the native
+//! token estimator, the constants registry contract and `json_utils`.
+
+mod budgets;
+mod config;
+mod estimator;
+mod json_utils;
+mod provider;
+mod registry;
 
 use pyo3::prelude::*;
 
-pub(crate) fn register(_m: &Bound<'_, PyModule>) -> PyResult<()> {
+pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    crate::types::runtime_constants::register(m)?;
+    estimator::register(m)?;
+    budgets::register(m)?;
+    provider::register(m)?;
+    config::register(m)?;
+    registry::register(m)?;
+    json_utils::register(m)?;
     Ok(())
 }

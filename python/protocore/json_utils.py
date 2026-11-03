@@ -30,7 +30,6 @@ Critical for the small-model harness. Provides:
 Pure-stdlib + Pydantic. No third-party JSON deps; cross-pod deterministic.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import ast
 import json
 import re
@@ -63,62 +62,62 @@ class JSONNestingDepthExceeded(OutputParserException):
     """
 
 
-_exceeds_nesting_depth = _Unbuilt("protocore.json_utils._exceeds_nesting_depth")
-_reject_deep_nesting = _Unbuilt("protocore.json_utils._reject_deep_nesting")
-_THINK_TAG_RE = _Unbuilt("protocore.json_utils._THINK_TAG_RE")
-_THINK_TAG_UNCLOSED_RE = _Unbuilt("protocore.json_utils._THINK_TAG_UNCLOSED_RE")
-_THINKING_PROCESS_PREFIX_RE = _Unbuilt("protocore.json_utils._THINKING_PROCESS_PREFIX_RE")
-_JSON_FENCE_RE = _Unbuilt("protocore.json_utils._JSON_FENCE_RE")
-strip_thinking = _Unbuilt("protocore.json_utils.strip_thinking")
+from protocore._rs.json_utils import _exceeds_nesting_depth as _exceeds_nesting_depth
+from protocore._rs.json_utils import _reject_deep_nesting as _reject_deep_nesting
+from protocore._rs.json_utils import _THINK_TAG_RE as _THINK_TAG_RE
+from protocore._rs.json_utils import _THINK_TAG_UNCLOSED_RE as _THINK_TAG_UNCLOSED_RE
+from protocore._rs.json_utils import _THINKING_PROCESS_PREFIX_RE as _THINKING_PROCESS_PREFIX_RE
+from protocore._rs.json_utils import _JSON_FENCE_RE as _JSON_FENCE_RE
+from protocore._rs.json_utils import strip_thinking as strip_thinking
 strip_thinking_tokens = strip_thinking
-_coerce_generation_text = _Unbuilt("protocore.json_utils._coerce_generation_text")
-_parse_any = _Unbuilt("protocore.json_utils._parse_any")
-_JSON_SCALARS = _Unbuilt("protocore.json_utils._JSON_SCALARS")
-_normalise_literal = _Unbuilt("protocore.json_utils._normalise_literal")
-_extract_json_slice = _Unbuilt("protocore.json_utils._extract_json_slice")
-parse_complete_json_any = _Unbuilt("protocore.json_utils.parse_complete_json_any")
-parse_complete_json = _Unbuilt("protocore.json_utils.parse_complete_json")
-is_strict_json_text = _Unbuilt("protocore.json_utils.is_strict_json_text")
-structured_json_candidates = _Unbuilt("protocore.json_utils.structured_json_candidates")
-structured_json_strings = _Unbuilt("protocore.json_utils.structured_json_strings")
-_ATOM_STRING = _Unbuilt("protocore.json_utils._ATOM_STRING")
-_ATOM_SPACE = _Unbuilt("protocore.json_utils._ATOM_SPACE")
-_ATOM_CHAR = _Unbuilt("protocore.json_utils._ATOM_CHAR")
-_JSON_WHITESPACE = _Unbuilt("protocore.json_utils._JSON_WHITESPACE")
-_Atom = _Unbuilt("protocore.json_utils._Atom")
-_atomise = _Unbuilt("protocore.json_utils._atomise")
-PartialJSONParser = _Unbuilt("protocore.json_utils.PartialJSONParser")
-StreamingJSONParser = _Unbuilt("protocore.json_utils.StreamingJSONParser")
-_THINK_TAG_LOOKBEHIND = _Unbuilt("protocore.json_utils._THINK_TAG_LOOKBEHIND")
-_ST_BEFORE = _Unbuilt("protocore.json_utils._ST_BEFORE")
-_ST_VALUE = _Unbuilt("protocore.json_utils._ST_VALUE")
-_ST_OBJ_KEY = _Unbuilt("protocore.json_utils._ST_OBJ_KEY")
-_ST_OBJ_COLON = _Unbuilt("protocore.json_utils._ST_OBJ_COLON")
-_ST_AFTER = _Unbuilt("protocore.json_utils._ST_AFTER")
-_ST_STRING = _Unbuilt("protocore.json_utils._ST_STRING")
-_ST_TOKEN = _Unbuilt("protocore.json_utils._ST_TOKEN")
-_ST_DONE = _Unbuilt("protocore.json_utils._ST_DONE")
-_ESC_NONE = _Unbuilt("protocore.json_utils._ESC_NONE")
-_ESC_BACKSLASH = _Unbuilt("protocore.json_utils._ESC_BACKSLASH")
-_ESC_HEX = _Unbuilt("protocore.json_utils._ESC_HEX")
-_SIMPLE_ESCAPES = _Unbuilt("protocore.json_utils._SIMPLE_ESCAPES")
-_HEX_DIGITS = _Unbuilt("protocore.json_utils._HEX_DIGITS")
-_TOKEN_CHARS = _Unbuilt("protocore.json_utils._TOKEN_CHARS")
-_SURROGATE_HIGH_FIRST = _Unbuilt("protocore.json_utils._SURROGATE_HIGH_FIRST")
-_SURROGATE_HIGH_LAST = _Unbuilt("protocore.json_utils._SURROGATE_HIGH_LAST")
-_SURROGATE_LOW_FIRST = _Unbuilt("protocore.json_utils._SURROGATE_LOW_FIRST")
-_SURROGATE_LOW_LAST = _Unbuilt("protocore.json_utils._SURROGATE_LOW_LAST")
-_SURROGATE_BASE = _Unbuilt("protocore.json_utils._SURROGATE_BASE")
-_SURROGATE_SHIFT = _Unbuilt("protocore.json_utils._SURROGATE_SHIFT")
-_UNICODE_ESCAPE_DIGITS = _Unbuilt("protocore.json_utils._UNICODE_ESCAPE_DIGITS")
-_UNSET = _Unbuilt("protocore.json_utils._UNSET")
-_AMBIGUOUS = _Unbuilt("protocore.json_utils._AMBIGUOUS")
-_Frame = _Unbuilt("protocore.json_utils._Frame")
-_IncrementalPartialView = _Unbuilt("protocore.json_utils._IncrementalPartialView")
-RobustStreamingJSONParser = _Unbuilt("protocore.json_utils.RobustStreamingJSONParser")
-_escape_json_pointer_token = _Unbuilt("protocore.json_utils._escape_json_pointer_token")
-_json_diff = _Unbuilt("protocore.json_utils._json_diff")
-JsonOutputParser = _Unbuilt("protocore.json_utils.JsonOutputParser")
+from protocore._rs.json_utils import _coerce_generation_text as _coerce_generation_text
+from protocore._rs.json_utils import _parse_any as _parse_any
+from protocore._rs.json_utils import _JSON_SCALARS as _JSON_SCALARS
+from protocore._rs.json_utils import _normalise_literal as _normalise_literal
+from protocore._rs.json_utils import _extract_json_slice as _extract_json_slice
+from protocore._rs.json_utils import parse_complete_json_any as parse_complete_json_any
+from protocore._rs.json_utils import parse_complete_json as parse_complete_json
+from protocore._rs.json_utils import is_strict_json_text as is_strict_json_text
+from protocore._rs.json_utils import structured_json_candidates as structured_json_candidates
+from protocore._rs.json_utils import structured_json_strings as structured_json_strings
+from protocore._rs.json_utils import _ATOM_STRING as _ATOM_STRING
+from protocore._rs.json_utils import _ATOM_SPACE as _ATOM_SPACE
+from protocore._rs.json_utils import _ATOM_CHAR as _ATOM_CHAR
+from protocore._rs.json_utils import _JSON_WHITESPACE as _JSON_WHITESPACE
+from protocore._rs.json_utils import _Atom as _Atom
+from protocore._rs.json_utils import _atomise as _atomise
+from protocore._rs.json_utils import PartialJSONParser as PartialJSONParser
+from protocore._rs.json_utils import StreamingJSONParser as StreamingJSONParser
+from protocore._rs.json_utils import _THINK_TAG_LOOKBEHIND as _THINK_TAG_LOOKBEHIND
+from protocore._rs.json_utils import _ST_BEFORE as _ST_BEFORE
+from protocore._rs.json_utils import _ST_VALUE as _ST_VALUE
+from protocore._rs.json_utils import _ST_OBJ_KEY as _ST_OBJ_KEY
+from protocore._rs.json_utils import _ST_OBJ_COLON as _ST_OBJ_COLON
+from protocore._rs.json_utils import _ST_AFTER as _ST_AFTER
+from protocore._rs.json_utils import _ST_STRING as _ST_STRING
+from protocore._rs.json_utils import _ST_TOKEN as _ST_TOKEN
+from protocore._rs.json_utils import _ST_DONE as _ST_DONE
+from protocore._rs.json_utils import _ESC_NONE as _ESC_NONE
+from protocore._rs.json_utils import _ESC_BACKSLASH as _ESC_BACKSLASH
+from protocore._rs.json_utils import _ESC_HEX as _ESC_HEX
+from protocore._rs.json_utils import _SIMPLE_ESCAPES as _SIMPLE_ESCAPES
+from protocore._rs.json_utils import _HEX_DIGITS as _HEX_DIGITS
+from protocore._rs.json_utils import _TOKEN_CHARS as _TOKEN_CHARS
+from protocore._rs.json_utils import _SURROGATE_HIGH_FIRST as _SURROGATE_HIGH_FIRST
+from protocore._rs.json_utils import _SURROGATE_HIGH_LAST as _SURROGATE_HIGH_LAST
+from protocore._rs.json_utils import _SURROGATE_LOW_FIRST as _SURROGATE_LOW_FIRST
+from protocore._rs.json_utils import _SURROGATE_LOW_LAST as _SURROGATE_LOW_LAST
+from protocore._rs.json_utils import _SURROGATE_BASE as _SURROGATE_BASE
+from protocore._rs.json_utils import _SURROGATE_SHIFT as _SURROGATE_SHIFT
+from protocore._rs.json_utils import _UNICODE_ESCAPE_DIGITS as _UNICODE_ESCAPE_DIGITS
+from protocore._rs.json_utils import _UNSET as _UNSET
+from protocore._rs.json_utils import _AMBIGUOUS as _AMBIGUOUS
+from protocore._rs.json_utils import _Frame as _Frame
+from protocore._rs.json_utils import _IncrementalPartialView as _IncrementalPartialView
+from protocore._rs.json_utils import RobustStreamingJSONParser as RobustStreamingJSONParser
+from protocore._rs.json_utils import _escape_json_pointer_token as _escape_json_pointer_token
+from protocore._rs.json_utils import _json_diff as _json_diff
+from protocore._rs.json_utils import JsonOutputParser as JsonOutputParser
 __all__ = [
     "JSONNestingDepthExceeded",
     "JsonOutputParser",

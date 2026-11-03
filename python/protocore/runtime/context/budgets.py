@@ -15,9 +15,8 @@ The dashboard surfaces ratios as canonical inputs and the derived values
 as read-only computed fields.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from dataclasses import dataclass
 from protocore.contracts.runtime_constants import LoopConstants
-TokenBudgets = _Unbuilt("protocore.runtime.context.budgets.TokenBudgets")
-derive_budgets = _Unbuilt("protocore.runtime.context.budgets.derive_budgets")
+from protocore._rs.runtime.context.budgets import TokenBudgets as TokenBudgets
+from protocore._rs.runtime.context.budgets import derive_budgets as derive_budgets
 __all__ = ["TokenBudgets", "derive_budgets"]

@@ -20,7 +20,7 @@ use sha2::{Digest, Sha256};
 use crate::contracts::types::{
     BlockVisibility, ContractModel, ImageRefBlock, TextBlock, Timestamp, lax, str_enum,
 };
-use crate::json_utils::{DumpStyle, dumps};
+use crate::json_utils::{DumpOptions, dumps_serde};
 
 str_enum!(
     /// How a candidate is intended to be delivered to its reader.
@@ -429,9 +429,9 @@ impl EvidenceLedger {
         if self.inherited.is_none() {
             content.shift_remove("inherited");
         }
-        let payload = dumps(
+        let payload = dumps_serde(
             &Value::Object(content),
-            &DumpStyle::compact().sorted().utf8(),
+            DumpOptions::compact().sorted().utf8(),
         );
         let digest = Sha256::digest(payload.as_bytes());
         digest.iter().map(|byte| format!("{byte:02x}")).collect()

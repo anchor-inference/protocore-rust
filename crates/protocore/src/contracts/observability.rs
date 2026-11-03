@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 
 use crate::contracts::llm::LLMRequest;
 use crate::contracts::types::{ContractModel, Message, MessageRole, lax};
-use crate::json_utils::{DumpStyle, dumps};
+use crate::json_utils::{DumpOptions, dumps_serde};
 
 /// The key a manifest reference states its schema version under.
 pub const REQUEST_MANIFEST_SCHEMA_KEY: &str = "manifest_schema_version";
@@ -39,7 +39,7 @@ pub struct ManifestSchemaError(pub String);
 /// The one serialisation every digest here is taken over: keys sorted,
 /// compact, UTF-8.
 pub fn canonical_bytes(value: &Value) -> Vec<u8> {
-    dumps(value, &DumpStyle::compact().sorted().utf8()).into_bytes()
+    dumps_serde(value, DumpOptions::compact().sorted().utf8()).into_bytes()
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {

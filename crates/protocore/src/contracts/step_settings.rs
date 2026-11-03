@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::contracts::types::{ContractModel, lax};
-use crate::json_utils::{DumpStyle, dumps};
+use crate::json_utils::{DumpOptions, dumps_serde};
 
 /// The fields a step's digest is taken over and its changes are named by, in order.
 pub const SETTINGS_FIELDS: [&str; 16] = [
@@ -96,7 +96,10 @@ impl StepSettings {
 
 /// SHA-256 of the compact, UTF-8 JSON list of the settings values.
 fn settings_digest(values: &[Value]) -> String {
-    let payload = dumps(&Value::Array(values.to_vec()), &DumpStyle::compact().utf8());
+    let payload = dumps_serde(
+        &Value::Array(values.to_vec()),
+        DumpOptions::compact().utf8(),
+    );
     Sha256::digest(payload.as_bytes())
         .iter()
         .map(|byte| format!("{byte:02x}"))

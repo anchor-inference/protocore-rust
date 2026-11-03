@@ -95,8 +95,10 @@ pub fn payload_by_reference(
         }
         Some(other) => other.to_string(),
         None => {
-            let body =
-                crate::json_utils::dumps(&value, &crate::json_utils::DumpStyle::compact().sorted());
+            let body = crate::json_utils::dumps_serde(
+                &value,
+                crate::json_utils::DumpOptions::compact().sorted(),
+            );
             Sha256::digest(body.as_bytes())
                 .iter()
                 .map(|byte| format!("{byte:02x}"))

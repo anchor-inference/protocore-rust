@@ -2,10 +2,13 @@
 
 area = "rc"
 
+# The catalog of LoopConstants' fields is what the pin declares.
 [[check]]
 name = "rc_catalog"
-deferred = "extract_rc_catalog.py reads RuntimeConstants; the pin calls it LoopConstants"
+run = ["python3", "export/scripts/extract_rc_catalog.py", "--check"]
 
+# The Rust value (contracts/runtime_constants/fields.rs) is what the
+# catalog renders.
 [[check]]
 name = "runtime_consts"
-deferred = "gen_runtime_constants.py writes contracts/runtime_constants.rs, in legacy-a3 until it is ported"
+run = ["python3", "export/scripts/gen_runtime_constants.py", "--check"]
