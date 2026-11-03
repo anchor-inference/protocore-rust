@@ -261,6 +261,12 @@ frozen_py_model!(
 
 crate::model_class_meta!(PyTurnEvent, "TurnEvent");
 
+/// A `TurnEvent` the crate made, as the facade's object holding it (no JSON
+/// on the way): what the engine hands its consumer for each event.
+pub(crate) fn turn_event_to_py(py: Python<'_>, event: TurnEvent) -> PyResult<Py<PyAny>> {
+    Ok(PyTurnEvent::wrap(py, event)?.into_any())
+}
+
 #[pymethods]
 impl PyTurnEvent {
     /// Convert to the durable `Event` record: the payload with the schema

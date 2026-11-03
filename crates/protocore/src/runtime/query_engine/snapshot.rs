@@ -41,7 +41,10 @@ use crate::contracts::snapshot::{
     SNAPSHOT_SCHEMA_VERSION,
 };
 use crate::contracts::types::ContractModel;
+use crate::contracts::types::Message;
+use crate::exec::lock::{Level, LevelLock};
 use crate::ports::drive::CallCx;
+use crate::ports::history::HistorySnapshot;
 use crate::runtime::deadline_clock::consumed_deadline_seconds;
 use crate::runtime::request_budget::hex_digest;
 use crate::runtime::run_work_budget::RcAllowances;
@@ -169,13 +172,17 @@ impl SnapshotGap {
 }
 
 /// The native `engine.snapshot()`, plugged into the engine as its
-/// [`SnapshotSource`] (`EngineSeams::snapshot`).
-#[derive(Debug, Default)]
-pub struct EngineSnapshot;
+/// [`SnapshotSource`] (`EngineSeams::snapshot`). One per engine: it keeps
+/// the serialised history of the last snapshot ([`HistoryJsonCache`]), so a
+/// repeated snapshot serialises only the messages that changed.
+#[derive(Default)]
+pub struct EngineSnapshot {
+    history: HistoryJsonCache,
+}
 
 impl EngineSnapshot {
     pub fn new() -> Self {
-        Self
+        Self::default()
     }
 
     /// The source as the engine's seam takes it.
@@ -184,13 +191,61 @@ impl EngineSnapshot {
     }
 }
 
+impl std::fmt::Debug for EngineSnapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EngineSnapshot").finish_non_exhaustive()
+    }
+}
+
 impl SnapshotSource for EngineSnapshot {
     fn snapshot(&self, engine: &QueryEngine) -> Result<Value, TurnError> {
-        snapshot(engine).map(Value::Object)
+        build(engine, None, Some(&self.history)).map(Value::Object)
     }
 
     fn snapshot_with(&self, cx: &CallCx, engine: &QueryEngine) -> Result<Value, TurnError> {
-        snapshot_with(cx, engine).map(Value::Object)
+        build(engine, Some(cx), Some(&self.history)).map(Value::Object)
+    }
+}
+
+/// `[m.model_dump(mode="json") for m in self.history]`, kept between
+/// snapshots: each message of the last snapshot with its dump. A message is
+/// the same message while it is the same `Arc` — the cache holds that `Arc`,
+/// so the allocation is never reused for another message and a message
+/// cannot be changed in place behind it (`Arc::make_mut` copies a shared
+/// message, `Arc::get_mut` refuses one). The longest common prefix (by
+/// pointer) is reused; everything after it is dumped again.
+pub struct HistoryJsonCache {
+    entries: LevelLock<Vec<(Arc<Message>, Value)>>,
+}
+
+impl Default for HistoryJsonCache {
+    fn default() -> Self {
+        Self {
+            entries: LevelLock::new(Level::Cell, Vec::new()),
+        }
+    }
+}
+
+impl HistoryJsonCache {
+    /// The dump of every message of `history`, in order.
+    pub fn dump(&self, history: &HistorySnapshot) -> Vec<Value> {
+        self.entries.with(|entries| {
+            let len = history.len();
+            let mut keep = 0;
+            while keep < len.min(entries.len()) {
+                match history.get_shared(keep) {
+                    Some(m) if Arc::ptr_eq(m, &entries[keep].0) => keep += 1,
+                    _ => break,
+                }
+            }
+            entries.truncate(keep);
+            for i in keep..len {
+                if let Some(m) = history.get_shared(i) {
+                    entries.push((m.clone(), m.to_json()));
+                }
+            }
+            entries.iter().map(|(_, v)| v.clone()).collect()
+        })
     }
 }
 
@@ -218,16 +273,20 @@ pub fn snapshot_gap(engine: &QueryEngine, with_cx: bool) -> Option<SnapshotGap> 
 /// [`snapshot`] on a drive: the background pool and the provider chain are
 /// read through `cx`.
 pub fn snapshot_with(cx: &CallCx, engine: &QueryEngine) -> Result<Map<String, Value>, TurnError> {
-    build(engine, Some(cx))
+    build(engine, Some(cx), None)
 }
 
 /// `QueryEngine.snapshot()` (`query_engine.py:3164`): the flat payload, or
 /// the loud refusal of a field the native engine cannot answer honestly.
 pub fn snapshot(engine: &QueryEngine) -> Result<Map<String, Value>, TurnError> {
-    build(engine, None)
+    build(engine, None, None)
 }
 
-fn build(engine: &QueryEngine, cx: Option<&CallCx>) -> Result<Map<String, Value>, TurnError> {
+fn build(
+    engine: &QueryEngine,
+    cx: Option<&CallCx>,
+    cache: Option<&HistoryJsonCache>,
+) -> Result<Map<String, Value>, TurnError> {
     if let Some(gap) = snapshot_gap(engine, cx.is_some()) {
         return Err(gap.into_error());
     }
@@ -318,7 +377,10 @@ fn build(engine: &QueryEngine, cx: Option<&CallCx>) -> Result<Map<String, Value>
     put("model_name", Value::from(config.model_name.clone()));
     put(
         "history",
-        Value::Array(history.iter().map(ContractModel::to_json).collect()),
+        Value::Array(match cache {
+            Some(cache) => cache.dump(&history),
+            None => history.iter().map(ContractModel::to_json).collect(),
+        }),
     );
     put("state", Value::from(state_fields.state));
     put("turn_count", Value::from(state_fields.turn_count));
