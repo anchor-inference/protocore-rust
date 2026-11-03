@@ -146,7 +146,7 @@ fn raised(error: &ParseError) -> Json {
         ParseError::OutputParser { cause, .. } => match cause {
             Cause::None => Json::Null,
             Cause::Suppressed => json!("suppressed"),
-            Cause::Decode(_) => json!("JSONDecodeError"),
+            Cause::Decode { .. } => json!("JSONDecodeError"),
             Cause::Literal(_) => json!("literal"),
         },
         _ => Json::Null,

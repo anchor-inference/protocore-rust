@@ -32,8 +32,8 @@ pub enum Cause {
     None,
     /// `raise ... from None`.
     Suppressed,
-    /// `raise ... from exc` with a `json.JSONDecodeError`.
-    Decode(DecodeError),
+    /// `raise ... from exc` with a `json.JSONDecodeError` of `doc`.
+    Decode { error: DecodeError, doc: PyStr },
     /// `raise ... from exc` with the literal rescue's refusal.
     Literal(LiteralError),
 }
@@ -266,7 +266,10 @@ pub fn parse_complete_json(text: &PyStr, max_depth: i64) -> Result<Dict, ParseEr
         Err(LoadsError::Decode(error)) => {
             return Err(ParseError::output(
                 format!("failed to parse JSON: {error}"),
-                Cause::Decode(error),
+                Cause::Decode {
+                    error,
+                    doc: PyStr::from_slice(cleaned),
+                },
             ));
         }
         Err(error) => return Err(uncaught(&error).unwrap_or(ParseError::Value(error.to_string()))),

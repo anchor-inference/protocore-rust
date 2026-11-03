@@ -3,11 +3,12 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Binding of `LoopConstants`, its provider, the token budgets, the native
-//! token estimator and the constants registry contract.
+//! token estimator, the constants registry contract and `json_utils`.
 
 mod budgets;
 mod config;
 mod estimator;
+mod json_utils;
 mod provider;
 mod registry;
 
@@ -20,5 +21,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     provider::register(m)?;
     config::register(m)?;
     registry::register(m)?;
+    json_utils::register(m)?;
     Ok(())
 }

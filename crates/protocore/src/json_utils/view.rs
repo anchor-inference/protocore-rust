@@ -74,8 +74,11 @@ pub enum Slot {
 
 /// How the view builds and compares its tree.
 pub trait TreeBuilder {
-    type Node: Clone;
+    type Node;
     type Error;
+
+    /// Another reference to `node` (a copy for owned values).
+    fn clone_node(&mut self, node: &Self::Node) -> Self::Node;
 
     /// A new empty object (`{}`) or array (`[]`).
     fn container(&mut self, is_object: bool) -> Result<Self::Node, Self::Error>;
@@ -105,6 +108,10 @@ pub struct ValueBuilder;
 impl TreeBuilder for ValueBuilder {
     type Node = Value;
     type Error = std::convert::Infallible;
+
+    fn clone_node(&mut self, node: &Value) -> Value {
+        node.clone()
+    }
 
     fn container(&mut self, is_object: bool) -> Result<Value, Self::Error> {
         Ok(if is_object {
@@ -154,7 +161,7 @@ impl TreeBuilder for ValueBuilder {
 }
 
 /// One open container (`_Frame`) and the slot it occupies in its parent.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct Frame<N> {
     container: N,
     is_object: bool,
@@ -177,7 +184,7 @@ pub enum Snapshot<N> {
 /// `_IncrementalPartialView`: a live mirror of `PartialJSONParser.parse`
 /// over a growing buffer, for the JSON grammar only; outside it
 /// [`Self::supported`] turns `false` and the caller asks the text parser.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct IncrementalPartialView<N> {
     pub supported: bool,
     /// Changes already folded into the tree since the last emission.
@@ -200,7 +207,7 @@ pub struct IncrementalPartialView<N> {
     tail: PyStr,
 }
 
-impl<N: Clone> Default for IncrementalPartialView<N> {
+impl<N> Default for IncrementalPartialView<N> {
     fn default() -> Self {
         Self::new()
     }
@@ -232,7 +239,7 @@ fn hex_value(digits: &[u8]) -> u32 {
     })
 }
 
-impl<N: Clone> IncrementalPartialView<N> {
+impl<N> IncrementalPartialView<N> {
     pub fn new() -> Self {
         Self {
             supported: true,
@@ -420,7 +427,8 @@ impl<N: Clone> IncrementalPartialView<N> {
         is_object: bool,
     ) -> Result<(), B::Error> {
         let container = builder.container(is_object)?;
-        let slot = self.attach(builder, container.clone())?;
+        let attached = builder.clone_node(&container);
+        let slot = self.attach(builder, attached)?;
         if !self.supported {
             return Ok(());
         }
@@ -468,7 +476,8 @@ impl<N: Clone> IncrementalPartialView<N> {
             return Ok(false);
         };
         let node = builder.value(value)?;
-        self.attach(builder, node.clone())?;
+        let attached = builder.clone_node(&node);
+        self.attach(builder, attached)?;
         if !self.supported {
             return Ok(false);
         }
@@ -597,7 +606,8 @@ impl<N: Clone> IncrementalPartialView<N> {
             return Ok(());
         }
         let node = builder.value(Value::Str(text))?;
-        self.attach(builder, node.clone())?;
+        let attached = builder.clone_node(&node);
+        self.attach(builder, attached)?;
         if !self.supported {
             return Ok(());
         }
@@ -655,7 +665,7 @@ impl<N: Clone> IncrementalPartialView<N> {
                         PyStr::from_code_points(text.code_points().take(keep)).unwrap_or_default();
                 }
                 let node = builder.value(Value::Str(text))?;
-                self.pending = Some(node.clone());
+                self.pending = Some(builder.clone_node(&node));
                 pending = Some(node);
             }
         } else if state == ST_TOKEN {
@@ -663,11 +673,14 @@ impl<N: Clone> IncrementalPartialView<N> {
                 return Ok(Snapshot::Ambiguous);
             };
             let node = builder.value(value)?;
-            self.pending = Some(node.clone());
+            self.pending = Some(builder.clone_node(&node));
             pending = Some(node);
         }
         if self.stack.is_empty() {
-            return Ok(self.root.clone().map_or(Snapshot::Nothing, Snapshot::Value));
+            return Ok(match &self.root {
+                Some(root) => Snapshot::Value(builder.clone_node(root)),
+                None => Snapshot::Nothing,
+            });
         }
         let mut copies: Vec<N> = Vec::with_capacity(self.stack.len());
         for frame in &self.stack {
@@ -753,13 +766,17 @@ fn optional_equal<B: TreeBuilder>(
 }
 
 /// `_settle_emission`: record that `value` is what a caller has seen.
-pub fn settle_emission<N: Clone>(
-    view: &mut IncrementalPartialView<N>,
-    state: &mut RobustState<N>,
-    value: Option<N>,
+pub fn settle_emission<B: TreeBuilder>(
+    builder: &mut B,
+    view: &mut IncrementalPartialView<B::Node>,
+    state: &mut RobustState<B::Node>,
+    value: Option<B::Node>,
 ) {
     view.tree_dirty = false;
-    view.emitted_pending = view.pending.clone();
+    view.emitted_pending = view
+        .pending
+        .as_ref()
+        .map(|pending| builder.clone_node(pending));
     state.recheck = false;
     if let Some(value) = value {
         state.last_partial = Some(value);
@@ -788,7 +805,7 @@ pub fn robust_consume<B: TreeBuilder>(
     };
     if let Some(value) = complete {
         let node = builder.value(value).map_err(RobustError::Build)?;
-        state.last_complete = Some(node.clone());
+        state.last_complete = Some(builder.clone_node(&node));
         state.last_partial = None;
         state.recheck = false;
         view.reset();
@@ -819,11 +836,12 @@ pub fn robust_consume<B: TreeBuilder>(
                         None => false,
                     };
                     if same {
-                        settle_emission(view, state, Some(snapshot));
+                        settle_emission(builder, view, state, Some(snapshot));
                         return Ok(None);
                     }
                 }
-                settle_emission(view, state, Some(snapshot.clone()));
+                let shown = builder.clone_node(&snapshot);
+                settle_emission(builder, view, state, Some(shown));
                 return Ok(Some(snapshot));
             }
         }
@@ -840,7 +858,8 @@ pub fn robust_consume<B: TreeBuilder>(
         (Some(node), Some(last)) => builder.eq(node, last).map_err(RobustError::Build)?,
         (Some(_), None) => false,
     };
-    settle_emission(view, state, node.clone());
+    let shown = node.as_ref().map(|node| builder.clone_node(node));
+    settle_emission(builder, view, state, shown);
     state.recheck = true;
     Ok(if duplicate { None } else { node })
 }
@@ -855,7 +874,7 @@ pub fn robust_finalize<B: TreeBuilder>(
     raw_fallback: &PyStr,
 ) -> Result<B::Node, RobustError<B::Error>> {
     if let Some(complete) = &state.last_complete {
-        return Ok(complete.clone());
+        return Ok(builder.clone_node(complete));
     }
     let buffered = streaming.buffer_text();
     let candidate = if buffered.is_empty() {
@@ -873,7 +892,7 @@ pub fn robust_finalize<B: TreeBuilder>(
 }
 
 /// `RobustStreamingJSONParser` over [`Value`]s.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct RobustStreamingJSONParser {
     pub streaming: StreamingJSONParser,
     pub partial: PartialJSONParser,
