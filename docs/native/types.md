@@ -171,6 +171,12 @@ What the base does now, beyond the description above (which it keeps):
   that is not declared is not a private attribute here: assignment to it is
   refused as to any other name that is no field (the pin stores it in
   `__dict__`).
+- **Frozen dataclasses refuse assignment and deletion as the class does.** A
+  field is always `FrozenInstanceError`; any other name is `FrozenInstanceError`
+  on a dataclass declared without slots (the generated method's
+  `type(self) is cls` test passes) and the `TypeError` of its `super()` call on
+  a `slots=True` one (`DataclassSpec.slots`, read from the pin by
+  `gen_model_meta.py`).
 - **`tool_roles` constants.** `WORKSPACE_MUTATION_ROLES`, `BYTE_PRODUCING_ROLES`,
   `WORKSPACE_INSPECTION_ROLES`, `REPEAT_SAFE_ROLES` and `STATE_CHANGING_ROLES`
   are `frozenset`s of the facade's `ToolRole` members, made from the crate's
