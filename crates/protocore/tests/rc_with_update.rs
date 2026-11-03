@@ -104,3 +104,27 @@ fn a_long_update_is_read_as_the_whole_document_reads_it() {
         whole_document_answer(&base, &long).expect("valid types")
     );
 }
+
+#[test]
+fn checking_an_update_answers_as_writing_it() {
+    let base = LoopConstants::default();
+    let updates = [
+        update(&[]),
+        update(&[("max_turns_per_run", Value::from(4))]),
+        update(&[("max_turns_per_run", Value::from("many"))]),
+        update(&[("no_such_field", Value::from(1))]),
+        update(&[("tool_deferral_mode", Value::from("sometimes"))]),
+        update(&[
+            ("compaction_tracked_tool_names", Value::from(vec![1, 2])),
+            ("compaction_trigger_ratio", Value::from("high")),
+        ]),
+    ];
+    for update in updates {
+        let checked = LoopConstants::check_update(&update).map_err(|e| e.to_string());
+        let written = base
+            .with_update(update.clone())
+            .map(|_| ())
+            .map_err(|e| e.to_string());
+        assert_eq!(checked, written, "{update:?}");
+    }
+}

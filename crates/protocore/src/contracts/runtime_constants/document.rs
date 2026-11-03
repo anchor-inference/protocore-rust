@@ -106,7 +106,13 @@ pub(crate) struct Reader {
 
 impl Reader {
     pub(crate) fn new(document: Map<String, Value>) -> Self {
-        let entries: Vec<(String, Option<Value>)> = document
+        Self::from_entries(document.into_iter().collect())
+    }
+
+    /// A reader of `entries`, a document's fields in its order (each name
+    /// once), without a map built over them first.
+    pub(crate) fn from_entries(entries: Vec<(String, Value)>) -> Self {
+        let entries: Vec<(String, Option<Value>)> = entries
             .into_iter()
             .map(|(name, value)| (name, Some(value)))
             .collect();
