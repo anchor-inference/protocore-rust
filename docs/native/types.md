@@ -126,9 +126,51 @@ What the base does now, beyond the description above (which it keeps):
   given, so `LLMRequest.messages` reads back the caller's messages).
   `model_pydantic_schema!(PyX)` lets a Pydantic model declare a field of a
   native model's type; `PyX::wrap(py, value)` hands a crate value to Python.
+- **What a model takes as input** (`types/model_input.rs`). A model is
+  validated from a mapping (a `dict`, or any `collections.abc.Mapping`) or an
+  instance of the class called, as Pydantic does; serde alone would read a
+  list or a tuple field by field. So `model_validate` and `model_validate_json`
+  refuse everything else before serde sees it: `ValidationError`, type
+  `model_type`, location `()`, the input handed back as itself, the message
+  Pydantic gives (`Input should be a valid dictionary or instance of
+  <Class>`; `Input should be an object` for JSON text), the class called in
+  the title and in `ctx['class_name']`. An instance of another model, or of
+  a parent of the class called, is refused too. Under the top, every field
+  the catalog's annotations declare as a model gets the same check, whatever
+  holds it: the model itself, `X | None`, the items of a `list` / `tuple` /
+  `Sequence`, the values of a `dict[str, X]`, and a union of models
+  (`ContentBlock`, `TextBlock | ImageRefBlock`), for which Pydantic reports
+  one error per member, located by the member's name. The check runs in
+  `model_validate`, `model_validate_json` and the constructor. One error
+  lists every such refusal of the input, in the order the fields are
+  declared; an error of another kind in the same input (a missing field, a
+  wrong scalar) is reported once these are fixed, as it is for every other
+  error of the base. A constructor is not handed its class, so an error
+  raised by a Python subclass's constructor carries the native class's name
+  as its title. `ConstantGroup` is a hand-written class of the rc area; it
+  makes the same two calls (`require_mapping`, `check_nested`) before its own
+  reading.
 - **A `bytes` field read back** from the dump (`as_annotated`) decodes standard
   base64, and a body that starts with `base64:` decodes what follows: the
   pin writes `WorkspaceUnit.content` so.
+- **Private attributes** (`private = [("_name", factory), ...]`, optional and
+  additive). Each name is a `PrivateAttr` of the pin's class; the factory is
+  a `fn(Python) -> PyResult<Py<PyAny>>` that makes the default of a new
+  instance (`model::empty_dict` for `default_factory=dict`), so every
+  instance holds objects of its own, whether it is made by the constructor,
+  `model_validate`, `model_validate_json`, `model_construct`, a copy or
+  unpickling. The values live in one dictionary, `__pydantic_private__`
+  (`None` on a model that declares none), never in `__dict__`, a dump,
+  `model_fields` or `model_fields_set`. Reading and assigning a declared
+  name works on a frozen model too; deleting one removes it (reading it
+  again is an `AttributeError`). `==` compares the dictionaries as well as
+  the fields; `hash` does not read them. `model_copy()` and `copy.copy` copy
+  the dictionary one level deep (the values are shared), `model_copy(deep=True)` and
+  `copy.deepcopy` copy it wholly, sharing the `memo`; `__getstate__` and
+  pickle carry it under `__pydantic_private__`. A name with an underscore
+  that is not declared is not a private attribute here: assignment to it is
+  refused as to any other name that is no field (the pin stores it in
+  `__dict__`).
 - **Python subclasses with fields** (`model/subclass.py`): a subclass's own
   fields are validated by a Pydantic model of just those fields, held in the
   instance dictionary and recorded in `model_fields_set`; dumps,

@@ -255,3 +255,163 @@ async fn the_engine_as_its_view_replaces_its_history_and_says_so() {
     let stream = rig.events.stream_for("t", "r");
     assert_eq!(stream.last().unwrap().name, "history_replaced");
 }
+
+#[tokio::test]
+async fn a_stop_flag_raised_during_the_stream_ends_at_the_cancel_checkpoint() {
+    let rig = rig();
+    rig.llm.queue_response("partial", StopReason::EndTurn, 0, 0);
+    let admitted = rig.engine.admit(Some(user("hello"))).unwrap();
+    let (mut pull, task) = start(&rig.engine, admitted);
+    let mut events = Vec::new();
+    while let Some(ev) = pull.next().await {
+        let delta = ev.kind.as_str() == "content_block_delta";
+        events.push(ev);
+        if delta {
+            // The flag alone (a stop made from the drive's own code).
+            rig.engine.stop_flag().set();
+        }
+    }
+    task.await.unwrap().unwrap();
+    assert_eq!(
+        kinds(&events)[5..],
+        ["content_block_stop", "state_changed", "message_stop"]
+    );
+    assert_eq!(
+        Value::Object(events[6].payload.clone()),
+        json!({"from": "running", "to": "cancelled", "reason": "stop_requested"})
+    );
+    assert_eq!(events[7].payload["outcome"], json!("stopped"));
+    assert_eq!(rig.engine.state(), LoopState::Cancelled);
+}
+
+/// The engine's attributes after a text turn, as the reference leaves them
+/// (`ref_snapshot` of the pin: the same engine, provider and message).
+#[tokio::test]
+async fn a_text_turn_leaves_the_engine_state_the_reference_snapshot_reads() {
+    let rig = rig();
+    rig.llm
+        .queue_response("hi there", StopReason::EndTurn, 0, 0);
+    let admitted = rig.engine.admit(Some(user("hello"))).unwrap();
+    let (mut pull, task) = start(&rig.engine, admitted);
+    collect(&mut pull).await;
+    task.await.unwrap().unwrap();
+    let settings = rig
+        .engine
+        .with_state_host(|s| s.last_step_settings.clone())
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&settings).unwrap(),
+        json!({
+            "turn_id": "turn-r-1-1", "attempt": 1, "model": "m", "provider_model": null,
+            "provider_rung": 0, "thinking_enabled": false, "reasoning_effort": "low",
+            "forced_tool": null,
+            "tool_surface_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "tool_count": 0,
+            "tool_policy_digest": "a28cec3ba962a27d1c374d5a5c5b0ec118ef6ebcef8ef0d16815a717dd1609d8",
+            "rules_mark": "1269979c", "execution_profile": "default", "run_mode": "direct",
+            "max_output_tokens": 12288, "context_window": 49152, "max_turns_per_run": 200,
+            "tool_timeout_seconds": 90.0, "request_manifest_id": null,
+            "digest": "89907ce112ebf3fe23fe59206543d024cb2c907b3f32034c2cf9f89bee54e456",
+            "changed": [],
+        })
+    );
+    rig.engine.with_state_host(|s| {
+        assert_eq!(s.skill_catalog_block.as_deref(), Some(""));
+        assert_eq!(
+            s.tool_deferral.as_ref().map(|d| d.deferred_groups.clone()),
+            Some(Vec::<String>::new())
+        );
+        assert!(s.restored_deferred_groups.is_none());
+        assert_eq!(s.turns_since_last_byte_adding_mutation, 1);
+        assert_eq!(s.request_overhead_tokens_raw, 0);
+        assert_eq!(s.last_observed_prompt_tokens, 0);
+        assert!(s.prompt_anchor.is_none());
+        assert_eq!(s.token_estimate_calibration_model, "m");
+        assert_eq!(s.tool_rules_mark, "1269979c");
+    });
+    assert_eq!(rig.engine.rc().token_estimate_calibration, 1.0);
+    let budget = rig
+        .engine
+        .run_state()
+        .with(|d| d.recovery_budget.clone())
+        .expect("minted by the turn");
+    assert_eq!(
+        Value::Object(budget.to_dict()),
+        json!({"max_attempts": null, "max_seconds": null, "attempts": 0, "by_kind": {}, "started_at": null})
+    );
+}
+
+/// `replace_history` with a live anchor and without one, against the pin
+/// (the same ten messages, the last four kept, overhead 40, anchor 5000).
+#[tokio::test]
+async fn replace_history_rescales_a_live_anchor_and_resets_as_the_reference() {
+    use protocore::ports::drive::{DriveId, NativeDrive};
+    use protocore::ports::history::HistorySnapshot;
+    use protocore::runtime::query_engine::state::PromptAnchor;
+    for (anchored, expected) in [
+        (
+            true,
+            json!({"payload": {"tenant_id": "t", "reason": "clear", "messages_before": 10, "messages_after": 4, "prompt_tokens_before": 5000, "prompt_tokens_after": 2024}, "anchor": ["m", 2024, 4], "backoff": [0, 0], "observed": 0, "epoch": 1, "len": 4, "now": 2024}),
+        ),
+        (
+            false,
+            json!({"payload": {"tenant_id": "t", "reason": "clear", "messages_before": 10, "messages_after": 4, "prompt_tokens_before": 1050, "prompt_tokens_after": 444}, "anchor": null, "backoff": [0, 0], "observed": 0, "epoch": 1, "len": 4, "now": 444}),
+        ),
+    ] {
+        let rig = rig();
+        let history: HistorySnapshot = (0..10)
+            .map(|i| {
+                let role = if i % 2 == 0 {
+                    MessageRole::User
+                } else {
+                    MessageRole::Assistant
+                };
+                Message::text_message(role, format!("m{i} {}", "x".repeat(400)))
+            })
+            .collect();
+        rig.engine.set_history(history.clone());
+        rig.engine.with_state_host(|s| {
+            s.request_overhead_tokens_raw = 40;
+            s.compaction_backoff_left = 3;
+            s.compaction_backoff_prompt_tokens = 7;
+            s.last_observed_prompt_tokens = 5000;
+            if anchored {
+                s.prompt_anchor = Some(PromptAnchor {
+                    model: "m".into(),
+                    prompt_tokens: 5000,
+                    prefix: history.clone(),
+                });
+            }
+        });
+        let epoch = rig.engine.with_state_host(|s| s.persisted_history_epoch);
+        let kept: HistorySnapshot = (6..10)
+            .map(|i| history.get_shared(i).unwrap().clone())
+            .collect();
+        let (drive, _pull) = NativeDrive::open();
+        let cx = rig.engine.call_cx(drive, DriveId::next());
+        let event = rig
+            .engine
+            .replace_history(&cx, kept, "clear")
+            .await
+            .unwrap();
+        let got = rig.engine.with_state_host(|s| {
+            json!({
+                "payload": Value::Object(event.payload.clone()),
+                "anchor": s.prompt_anchor.as_ref().map(|a| json!([a.model, a.prompt_tokens, a.prefix.len()])),
+                "backoff": [s.compaction_backoff_left, s.compaction_backoff_prompt_tokens],
+                "observed": s.last_observed_prompt_tokens,
+                "epoch": s.persisted_history_epoch - epoch,
+                "len": s.history.len(),
+            })
+        });
+        let mut got = got;
+        got["now"] = json!(rig.engine.prompt_tokens_now());
+        assert_eq!(got, expected, "anchored={anchored}");
+        assert!(
+            rig.engine
+                .with_state_host(|s| s.dispatched_history.is_none()
+                    && s.compact_checkpoint.is_none()
+                    && s.idle_compaction_probe.is_none())
+        );
+    }
+}

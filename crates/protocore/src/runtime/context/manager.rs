@@ -3,3 +3,1241 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Translation of protocore/runtime/context/manager.py @ 5e0f073.
+//!
+//! [`ContextManager`] assembles the per-turn [`ContextBundle`] and drives a
+//! compaction pass: mask (tier 1), summarise (tier 2), fold (tier 2b), floor,
+//! each only while the prompt is still above the pass's target, then the
+//! ledger is put back and the pass is charged to its retry budget.
+//!
+//! The tiers are the crate's ([`crate::runtime::context::compaction`]); a pass
+//! reaches them through [`PassTiers`], whose default ([`NativeTiers`]) calls
+//! them directly. A test replaces it to make a tier fail, as the reference's
+//! tests patch the module attribute.
+//!
+//! Calls into the host's summariser go through the tiers, on the model the
+//! caller builds for the pass ([`CompactionModel`]): its timer runs the
+//! summariser deadline from [`LoopConstants`], and a batch of units is one
+//! `gather` of the tier, as the reference makes it.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use arc_swap::ArcSwap;
+use futures::future::BoxFuture;
+use indexmap::IndexMap;
+
+use crate::contracts::runtime_constants::{LoopConstants, SharedLoopConstants};
+use crate::contracts::skills::SkillBundle;
+use crate::contracts::tool_roles::ToolRoleMap;
+use crate::contracts::types::{Message, ToolDefinition};
+use crate::exec::lock::{Level, LevelLock};
+use crate::ports::PortError;
+use crate::ports::drive::CallCx;
+use crate::ports::llm::LlmProvider;
+use crate::ports::prompts::PromptTemplateProvider;
+use crate::ports::stores::BlobStore;
+use crate::runtime::context::budgets::{TokenBudgets, derive_budgets};
+use crate::runtime::context::compaction::{
+    self as cp, CompactionAttempt, CompactionError, CompactionHistory, CompactionModel,
+    CompactionState, CompactionStore, FloorOptions, FloorResult, FoldOptions, Tier1Options,
+    Tier1Result, Tier2Options, Tier2Result, Tier3Result, TokenEstimator,
+};
+use crate::runtime::context::ledger::{Ledger, is_ledger, ledger_from_history};
+use crate::runtime::token_counting::{LanguageProfile, detect_profile, estimate_tokens};
+
+const LOGGER: &str = "protocore.runtime.context.manager";
+
+/// Output of [`ContextManager::build_context`] (`ContextBundle`).
+#[derive(Clone, Debug)]
+pub struct ContextBundle {
+    pub system_prompt_sections: Vec<String>,
+    pub tools: Vec<ToolDefinition>,
+    pub messages: Vec<Arc<Message>>,
+    pub active_language: String,
+    pub budgets: TokenBudgets,
+}
+
+/// `"ru"` or `"en"` by the language profile of the message's text
+/// (`detect_active_language`).
+pub fn detect_active_language(latest_message: Option<&Message>) -> &'static str {
+    let Some(message) = latest_message else {
+        return "en";
+    };
+    let text = message.text();
+    if text.is_empty() {
+        return "en";
+    }
+    match detect_profile(&text) {
+        LanguageProfile::CyrillicProse | LanguageProfile::CyrillicInJsonEscape => "ru",
+        _ => "en",
+    }
+}
+
+/// One discovered-tool row as [`ContextManager::discovered_tool_state`]
+/// writes it and [`ContextManager::restore_discovered_tools`] reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiscoveredToolRow {
+    pub name: String,
+    pub last_used: i64,
+    pub called: bool,
+    pub group: Option<String>,
+}
+
+/// A row to restore: a bare name (a host's seed) or a row of the state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RestoreRow {
+    Name(String),
+    /// `name` (absent or not a non-empty string: the row is skipped),
+    /// `last_used` (not an int: 0), `group`, and `called` (`None` when the
+    /// row does not say: taken as called).
+    Row {
+        name: Option<String>,
+        last_used: Option<i64>,
+        group: Option<String>,
+        called: Option<bool>,
+    },
+    /// Anything else: skipped.
+    Other,
+}
+
+#[derive(Default)]
+struct Discovered {
+    /// Name -> tick of its last use, in discovery order.
+    tools: IndexMap<String, i64>,
+    clock: i64,
+    called: HashSet<String>,
+    groups: IndexMap<String, String>,
+}
+
+impl Discovered {
+    fn discover(&mut self, name: &str, group: &str) -> bool {
+        if name.is_empty() {
+            return false;
+        }
+        self.clock += 1;
+        let new = !self.tools.contains_key(name);
+        // An existing key keeps its place, as a dict assignment does.
+        self.tools.insert(name.to_string(), self.clock);
+        if !group.is_empty() {
+            self.groups.insert(name.to_string(), group.to_string());
+        }
+        new
+    }
+}
+
+/// The keyword arguments of one compaction pass.
+#[derive(Clone, Debug, Default)]
+pub struct PassRequest {
+    pub tenant_id: String,
+    pub protect_tail_from_index: Option<i64>,
+    pub llm_tiers: bool,
+    pub overhead_tokens: i64,
+    pub reactive: bool,
+}
+
+impl PassRequest {
+    /// The reference's defaults: model tiers on, nothing protected.
+    pub fn new(tenant_id: impl Into<String>) -> Self {
+        Self {
+            tenant_id: tenant_id.into(),
+            llm_tiers: true,
+            ..Self::default()
+        }
+    }
+}
+
+/// What a pass hands the tiers it calls: the same arguments the reference
+/// passes by keyword.
+pub struct TierArgs<'a> {
+    pub cx: &'a CallCx,
+    pub rc: &'a SharedLoopConstants,
+    pub blob_store: &'a Arc<dyn BlobStore>,
+    pub store: &'a CompactionStore,
+    pub roles: &'a ToolRoleMap,
+}
+
+/// The tiers a pass runs. [`NativeTiers`] calls the crate's; a test puts a
+/// failing one in its place ([`ContextManager::with_tiers`]).
+pub trait PassTiers: Send + Sync {
+    fn tier1<'a>(
+        &'a self,
+        args: &'a TierArgs<'a>,
+        history: &'a mut CompactionHistory,
+        threshold: i64,
+        options: &'a Tier1Options,
+        ledger: Option<&'a mut Ledger>,
+    ) -> BoxFuture<'a, Result<Tier1Result, CompactionError>>;
+
+    // The reference's keyword arguments, one each.
+    #[allow(clippy::too_many_arguments)]
+    fn tier2<'a>(
+        &'a self,
+        args: &'a TierArgs<'a>,
+        history: &'a mut CompactionHistory,
+        model: &'a CompactionModel,
+        state: &'a mut CompactionState,
+        options: &'a Tier2Options,
+        ledger: Option<&'a mut Ledger>,
+    ) -> BoxFuture<'a, Result<Tier2Result, CompactionError>>;
+
+    #[allow(clippy::too_many_arguments)]
+    fn fold<'a>(
+        &'a self,
+        args: &'a TierArgs<'a>,
+        history: &'a mut CompactionHistory,
+        model: &'a CompactionModel,
+        state: &'a mut CompactionState,
+        options: &'a FoldOptions,
+        ledger: Option<&'a mut Ledger>,
+    ) -> BoxFuture<'a, Result<Tier3Result, CompactionError>>;
+
+    fn floor<'a>(
+        &'a self,
+        args: &'a TierArgs<'a>,
+        history: &'a mut CompactionHistory,
+        free_target_tokens: i64,
+        options: &'a FloorOptions,
+        ledger: Option<&'a mut Ledger>,
+    ) -> BoxFuture<'a, Result<FloorResult, CompactionError>>;
+}
+
+/// The crate's tiers.
+pub struct NativeTiers;
+
+impl PassTiers for NativeTiers {
+    fn tier1<'a>(
+        &'a self,
+        args: &'a TierArgs<'a>,
+        history: &'a mut CompactionHistory,
+        threshold: i64,
+        options: &'a Tier1Options,
+        ledger: Option<&'a mut Ledger>,
+    ) -> BoxFuture<'a, Result<Tier1Result, CompactionError>> {
+        Box::pin(cp::run_tier1_truncation(
+            args.cx,
+            history,
+            args.blob_store.as_ref(),
+            &args.store.tenant_id,
+            args.rc,
+            threshold,
+            options,
+            ledger,
+        ))
+    }
+
+    fn tier2<'a>(
+        &'a self,
+        args: &'a TierArgs<'a>,
+        history: &'a mut CompactionHistory,
+        model: &'a CompactionModel,
+        state: &'a mut CompactionState,
+        options: &'a Tier2Options,
+        ledger: Option<&'a mut Ledger>,
+    ) -> BoxFuture<'a, Result<Tier2Result, CompactionError>> {
+        Box::pin(cp::run_tier2_summarisation(
+            args.cx, history, model, state, args.rc, options, args.store, ledger, args.roles,
+        ))
+    }
+
+    fn fold<'a>(
+        &'a self,
+        args: &'a TierArgs<'a>,
+        history: &'a mut CompactionHistory,
+        model: &'a CompactionModel,
+        state: &'a mut CompactionState,
+        options: &'a FoldOptions,
+        ledger: Option<&'a mut Ledger>,
+    ) -> BoxFuture<'a, Result<Tier3Result, CompactionError>> {
+        Box::pin(cp::run_tier3_fold(
+            args.cx, history, model, state, args.rc, options, args.store, ledger, args.roles,
+        ))
+    }
+
+    fn floor<'a>(
+        &'a self,
+        args: &'a TierArgs<'a>,
+        history: &'a mut CompactionHistory,
+        free_target_tokens: i64,
+        options: &'a FloorOptions,
+        ledger: Option<&'a mut Ledger>,
+    ) -> BoxFuture<'a, Result<FloorResult, CompactionError>> {
+        Box::pin(cp::run_floor(
+            args.cx,
+            history,
+            args.rc,
+            free_target_tokens,
+            options,
+            ledger,
+            args.roles,
+            args.store,
+        ))
+    }
+}
+
+/// Why a pass ended without an attempt to return.
+#[derive(Debug, thiserror::Error)]
+pub enum PassError {
+    /// A cancellation or another `BaseException` from a tier: the reference
+    /// catches `Exception` only, so these pass through the pass.
+    #[error(transparent)]
+    Port(PortError),
+    /// `CompactionExhaustedError`, chained to the tier's exception when there
+    /// was one. The state has been charged.
+    #[error("{message}")]
+    Exhausted {
+        message: String,
+        cause: Option<TierFailure>,
+    },
+}
+
+/// An exception a tier raised and the pass caught.
+#[derive(Clone, Debug)]
+pub enum TierFailure {
+    /// A port's exception (the host's own, when it raised one).
+    Port(PortError),
+    /// One the crate raised: `(qualified class, message)`.
+    Crate(&'static str, String),
+}
+
+impl TierFailure {
+    /// The exception as `%r` shows it: `RuntimeError('store unavailable')`.
+    pub fn repr(&self) -> String {
+        let (class, message) = match self {
+            TierFailure::Port(error) => {
+                let raised = error.raised();
+                (raised.class().to_string(), raised.message().to_string())
+            }
+            TierFailure::Crate(class, message) => ((*class).to_string(), message.clone()),
+        };
+        let short = class.rsplit('.').next().unwrap_or(&class).to_string();
+        format!("{short}({})", py_str_repr(&message))
+    }
+}
+
+/// How a tier's error is taken by `except Exception`: `Ok` when caught.
+fn caught(error: CompactionError) -> Result<TierFailure, PassError> {
+    match error {
+        CompactionError::Port(PortError::Exception(raised)) => {
+            Ok(TierFailure::Port(PortError::Exception(raised)))
+        }
+        CompactionError::Port(other) => Err(PassError::Port(other)),
+        CompactionError::Pattern { message, .. } => Ok(TierFailure::Crate("re.error", message)),
+        CompactionError::Exhausted(message) => Ok(TierFailure::Crate(
+            "protocore.runtime.context.compaction.CompactionExhaustedError",
+            message,
+        )),
+        CompactionError::Value(message) => Ok(TierFailure::Crate("builtins.ValueError", message)),
+    }
+}
+
+/// `repr(str)` as Python writes it.
+pub(crate) fn py_str_repr(text: &str) -> String {
+    let quote = if text.contains('\'') && !text.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push(quote);
+    for ch in text.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c == quote => {
+                out.push('\\');
+                out.push(c);
+            }
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+                out.push_str(&format!("\\x{:02x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push(quote);
+    out
+}
+
+/// `repr(dict[str, int])`.
+fn py_counts_repr(map: &IndexMap<String, i64>) -> String {
+    let items: Vec<String> = map
+        .iter()
+        .map(|(k, v)| format!("{}: {v}", py_str_repr(k)))
+        .collect();
+    format!("{{{}}}", items.join(", "))
+}
+
+/// Builds the per-turn [`ContextBundle`] and drives compaction
+/// (`ContextManager`).
+///
+/// Stateless across calls for assembly: it reads [`LoopConstants`] fresh and
+/// works on the history it is given. The tools the run discovered live here,
+/// in discovery order, each with the tick of its last use, and so does the
+/// run's own token-estimate cache.
+pub struct ContextManager {
+    rc: ArcSwap<LoopConstants>,
+    blob_store: Arc<dyn BlobStore>,
+    compaction_llm: LevelLock<Option<Arc<dyn LlmProvider>>>,
+    prompts: Option<Arc<dyn PromptTemplateProvider>>,
+    tool_roles: ToolRoleMap,
+    discovered: LevelLock<Discovered>,
+    token_estimator: TokenEstimator,
+    tiers: Arc<dyn PassTiers>,
+}
+
+impl ContextManager {
+    pub fn new(
+        rc: SharedLoopConstants,
+        blob_store: Arc<dyn BlobStore>,
+        compaction_llm: Option<Arc<dyn LlmProvider>>,
+        prompts: Option<Arc<dyn PromptTemplateProvider>>,
+        tool_roles: ToolRoleMap,
+    ) -> Self {
+        Self {
+            rc: ArcSwap::new(rc),
+            blob_store,
+            compaction_llm: LevelLock::new(Level::Cell, compaction_llm),
+            prompts,
+            tool_roles,
+            discovered: LevelLock::new(Level::Cell, Discovered::default()),
+            token_estimator: TokenEstimator::default(),
+            tiers: Arc::new(NativeTiers),
+        }
+    }
+
+    /// The same manager running `tiers` in place of the crate's.
+    pub fn with_tiers(mut self, tiers: Arc<dyn PassTiers>) -> Self {
+        self.tiers = tiers;
+        self
+    }
+
+    /// This run's estimate cache (`token_estimator`).
+    pub fn token_estimator(&self) -> &TokenEstimator {
+        &self.token_estimator
+    }
+
+    /// The constants snapshot in force (`rc`).
+    pub fn rc(&self) -> SharedLoopConstants {
+        self.rc.load_full()
+    }
+
+    /// Take a refreshed snapshot (`update_rc`).
+    pub fn update_rc(&self, rc: SharedLoopConstants) {
+        self.rc.store(rc);
+    }
+
+    pub fn blob_store(&self) -> &Arc<dyn BlobStore> {
+        &self.blob_store
+    }
+
+    pub fn prompts(&self) -> Option<&Arc<dyn PromptTemplateProvider>> {
+        self.prompts.as_ref()
+    }
+
+    pub fn tool_roles(&self) -> &ToolRoleMap {
+        &self.tool_roles
+    }
+
+    /// `_compaction_llm`: the summariser, `None` for a run without one.
+    pub fn compaction_llm(&self) -> Option<Arc<dyn LlmProvider>> {
+        self.compaction_llm.with(|llm| llm.clone())
+    }
+
+    /// `manager._compaction_llm = llm`.
+    pub fn set_compaction_llm(&self, llm: Option<Arc<dyn LlmProvider>>) {
+        self.compaction_llm.with(|slot| *slot = llm);
+    }
+
+    // ---- discovered tools ---------------------------------------------------
+
+    /// Load `name` for the rest of the run; `true` when it is new
+    /// (`discover_tool`).
+    pub fn discover_tool(&self, name: &str, group: &str) -> bool {
+        self.discovered.with(|d| d.discover(name, group))
+    }
+
+    /// Record a call of `name`, when it is a discovered tool
+    /// (`note_tool_used`).
+    pub fn note_tool_used(&self, name: &str) {
+        self.discovered.with(|d| {
+            if d.tools.contains_key(name) {
+                d.clock += 1;
+                let tick = d.clock;
+                d.tools.insert(name.to_string(), tick);
+                d.called.insert(name.to_string());
+            }
+        });
+    }
+
+    /// The discovered tools that have been called, in discovery order.
+    pub fn called_discovered_tool_names(&self) -> Vec<String> {
+        self.discovered.with(|d| {
+            d.tools
+                .keys()
+                .filter(|n| d.called.contains(*n))
+                .cloned()
+                .collect()
+        })
+    }
+
+    /// The discovered tools, in the order they were discovered.
+    pub fn discovered_tool_names(&self) -> Vec<String> {
+        self.discovered.with(|d| d.tools.keys().cloned().collect())
+    }
+
+    /// Each discovered tool's last use, as a tick of this run's clock.
+    pub fn discovered_tool_last_used(&self) -> IndexMap<String, i64> {
+        self.discovered.with(|d| d.tools.clone())
+    }
+
+    /// The discovered tools as plain rows, in discovery order.
+    pub fn discovered_tool_state(&self) -> Vec<DiscoveredToolRow> {
+        self.discovered.with(|d| {
+            d.tools
+                .iter()
+                .map(|(name, tick)| DiscoveredToolRow {
+                    name: name.clone(),
+                    last_used: *tick,
+                    called: d.called.contains(name),
+                    group: d.groups.get(name).cloned(),
+                })
+                .collect()
+        })
+    }
+
+    /// Put back what [`discovered_tool_state`](Self::discovered_tool_state)
+    /// wrote, or a bare name list (`restore_discovered_tools`).
+    pub fn restore_discovered_tools(&self, rows: &[RestoreRow], replace: bool) {
+        self.discovered.with(|d| {
+            if replace {
+                *d = Discovered::default();
+            }
+            for row in rows {
+                match row {
+                    RestoreRow::Name(name) => {
+                        if d.discover(name, "") {
+                            d.called.insert(name.clone());
+                        }
+                    }
+                    RestoreRow::Other => {}
+                    RestoreRow::Row {
+                        name,
+                        last_used,
+                        group,
+                        called,
+                    } => {
+                        let Some(name) = name.as_ref().filter(|n| !n.is_empty()) else {
+                            continue;
+                        };
+                        let tick = last_used.unwrap_or(0);
+                        d.tools.insert(name.clone(), tick);
+                        d.clock = d.clock.max(tick);
+                        if let Some(group) = group.as_ref().filter(|g| !g.is_empty()) {
+                            d.groups.insert(name.clone(), group.clone());
+                        }
+                        if *called != Some(false) {
+                            d.called.insert(name.clone());
+                        } else {
+                            d.called.remove(name);
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    /// Unload the least recently used entries over the cap; the tools
+    /// unloaded (`evict_discovered_tools`).
+    pub fn evict_discovered_tools(&self) -> Vec<String> {
+        let cap = self.rc().pinned_tool_max_count.max(0);
+        self.discovered.with(|d| {
+            let mut entries: IndexMap<String, Vec<String>> = IndexMap::new();
+            for name in d.tools.keys() {
+                let key = match d.groups.get(name) {
+                    Some(group) if !group.is_empty() => format!("group:{group}"),
+                    _ => format!("tool:{name}"),
+                };
+                entries.entry(key).or_default().push(name.clone());
+            }
+            let excess = entries.len() as i64 - cap;
+            if excess <= 0 {
+                return Vec::new();
+            }
+            let mut by_age: Vec<(i64, Vec<String>)> = entries
+                .into_values()
+                .map(|names| {
+                    let newest = names.iter().map(|n| d.tools[n]).max().unwrap_or(0);
+                    (newest, names)
+                })
+                .collect();
+            // `sorted` is stable: entries of one age keep discovery order.
+            by_age.sort_by_key(|(age, _)| *age);
+            let evicted: Vec<String> = by_age
+                .into_iter()
+                .take(excess as usize)
+                .flat_map(|(_, names)| names)
+                .collect();
+            for name in &evicted {
+                d.tools.shift_remove(name);
+                d.called.remove(name);
+                d.groups.shift_remove(name);
+            }
+            evicted
+        })
+    }
+
+    /// The discovered tools loaded as a whole group, each mapped to it.
+    pub fn discovered_tool_groups(&self) -> IndexMap<String, String> {
+        self.discovered.with(|d| d.groups.clone())
+    }
+
+    /// The groups loaded whole and still loaded, in load order.
+    pub fn loaded_tool_group_names(&self) -> Vec<String> {
+        self.discovered.with(|d| {
+            let mut out: IndexMap<String, ()> = IndexMap::new();
+            for name in d.tools.keys() {
+                if let Some(group) = d.groups.get(name) {
+                    out.insert(group.clone(), ());
+                }
+            }
+            out.into_keys().collect()
+        })
+    }
+
+    // ---- assembly -----------------------------------------------------------
+
+    /// Assemble the context bundle (`build_context`).
+    pub fn build_context(
+        &self,
+        history: &[Arc<Message>],
+        tools: &[ToolDefinition],
+        skills_loaded: &[SkillBundle],
+        system_prompt_sections: &[String],
+        skill_index_block: &str,
+    ) -> ContextBundle {
+        let rc = self.rc();
+        let budgets = derive_budgets(&rc);
+        let language = detect_active_language(history.last().map(|m| m.as_ref()));
+        let mut sections: Vec<String> = system_prompt_sections.to_vec();
+        if !skill_index_block.is_empty() {
+            sections.push(skill_index_block.to_string());
+        }
+        let skills: Vec<(&str, &str)> = skills_loaded
+            .iter()
+            .map(|b| (b.manifest.name.as_str(), b.body.as_str()))
+            .collect();
+        sections.extend(loaded_skill_sections(&skills, &budgets, &rc));
+        ContextBundle {
+            system_prompt_sections: sections,
+            tools: tools.to_vec(),
+            messages: history.to_vec(),
+            active_language: language.to_string(),
+            budgets,
+        }
+    }
+
+    // ---- gates --------------------------------------------------------------
+
+    /// Calibrated estimate of the history (`current_prompt_tokens`).
+    pub fn current_prompt_tokens(&self, history: &[Arc<Message>]) -> i64 {
+        self.token_estimator.estimate_history(history, &self.rc())
+    }
+
+    fn current(
+        &self,
+        history: &[Arc<Message>],
+        overhead_tokens: i64,
+        current_tokens: Option<i64>,
+    ) -> i64 {
+        current_tokens
+            .unwrap_or_else(|| self.current_prompt_tokens(history) + overhead_tokens.max(0))
+    }
+
+    /// The prompt is over the trigger (`needs_compaction`).
+    pub fn needs_compaction(
+        &self,
+        history: &[Arc<Message>],
+        overhead_tokens: i64,
+        current_tokens: Option<i64>,
+    ) -> bool {
+        let budgets = derive_budgets(&self.rc());
+        self.current(history, overhead_tokens, current_tokens) > budgets.compaction_trigger_tokens
+    }
+
+    /// The prompt is over the emergency cliff (`needs_emergency_compaction`).
+    pub fn needs_emergency_compaction(
+        &self,
+        history: &[Arc<Message>],
+        overhead_tokens: i64,
+        current_tokens: Option<i64>,
+    ) -> bool {
+        let budgets = derive_budgets(&self.rc());
+        self.current(history, overhead_tokens, current_tokens) > budgets.compaction_emergency_tokens
+    }
+
+    /// Whether a proactive pass would find anything its profile may touch
+    /// (`has_proactive_work`).
+    pub fn has_proactive_work(
+        &self,
+        history: &[Arc<Message>],
+        state: &CompactionState,
+        force: bool,
+        protect_tail_from_index: Option<i64>,
+        llm_tiers: bool,
+    ) -> Result<bool, CompactionError> {
+        let rc = self.rc();
+        let budgets = derive_budgets(&rc);
+        if cp::tier1_has_work(
+            history,
+            &rc,
+            budgets.tool_result_truncation_threshold,
+            None,
+            protect_tail_from_index,
+            true,
+        )? {
+            return Ok(true);
+        }
+        let floor = FloorOptions {
+            keep_recent_turns: None,
+            protect_tail_from_index,
+            compact_seeded_history: false,
+        };
+        if cp::floor_has_work(history, &rc, &floor) {
+            return Ok(true);
+        }
+        if self.compaction_llm().is_none() || !llm_tiers {
+            return Ok(false);
+        }
+        let tier2 = Tier2Options {
+            protect_tail_from_index,
+            retry_failed_units: force,
+            ..Tier2Options::default()
+        };
+        if cp::tier2_has_work(history, state, &rc, &tier2) {
+            return Ok(true);
+        }
+        let fold = FoldOptions {
+            keep_recent_turns: None,
+            protect_tail_from_index,
+            compact_seeded_history: false,
+        };
+        Ok(cp::tier3_has_work(history, &rc, &fold))
+    }
+
+    // ---- passes -------------------------------------------------------------
+
+    /// A routine pass (`run_compaction`). `model` is the summariser for this
+    /// pass, built by the caller from [`compaction_llm`](Self::compaction_llm);
+    /// `None` runs no model tier, as a manager without a summariser does.
+    pub async fn run_compaction(
+        &self,
+        cx: &CallCx,
+        history: &mut CompactionHistory,
+        state: &mut CompactionState,
+        model: Option<&CompactionModel>,
+        request: &PassRequest,
+    ) -> Result<CompactionAttempt, PassError> {
+        let request = PassRequest {
+            reactive: false,
+            ..request.clone()
+        };
+        self.pass_with(
+            self.tiers.as_ref(),
+            cx,
+            history,
+            state,
+            model,
+            &request,
+            false,
+        )
+        .await
+    }
+
+    /// An emergency pass, units the census wrote off retried
+    /// (`force_compaction`).
+    pub async fn force_compaction(
+        &self,
+        cx: &CallCx,
+        history: &mut CompactionHistory,
+        state: &mut CompactionState,
+        model: Option<&CompactionModel>,
+        request: &PassRequest,
+    ) -> Result<CompactionAttempt, PassError> {
+        self.pass_with(
+            self.tiers.as_ref(),
+            cx,
+            history,
+            state,
+            model,
+            request,
+            true,
+        )
+        .await
+    }
+
+    /// One pass run with `tiers` in place of the manager's own: a routine
+    /// one ([`run_compaction`](Self::run_compaction)) or, `forced`, an
+    /// emergency one ([`force_compaction`](Self::force_compaction)). A
+    /// binding wraps the crate's tiers this way to see what each returned.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn pass_with(
+        &self,
+        tiers: &dyn PassTiers,
+        cx: &CallCx,
+        history: &mut CompactionHistory,
+        state: &mut CompactionState,
+        model: Option<&CompactionModel>,
+        request: &PassRequest,
+        forced: bool,
+    ) -> Result<CompactionAttempt, PassError> {
+        let label = match (forced, request.reactive) {
+            (false, _) => "compaction",
+            (true, true) => "reactive force_compaction",
+            (true, false) => "force_compaction",
+        };
+        let request = PassRequest {
+            reactive: forced && request.reactive,
+            ..request.clone()
+        };
+        self.run_pass(tiers, cx, history, state, model, &request, forced, label)
+            .await
+    }
+
+    /// Charge one finished pass to its retry budget, at most once
+    /// (`_settle_pass`).
+    fn settle_pass(
+        &self,
+        rc: &LoopConstants,
+        state: &mut CompactionState,
+        attempt: &CompactionAttempt,
+        reactive: bool,
+        error: Option<TierFailure>,
+        label: &str,
+    ) -> Result<(), PassError> {
+        let progress = attempt.tokens_after < attempt.tokens_before
+            || attempt
+                .tier1
+                .as_ref()
+                .is_some_and(|t| t.messages_modified > 0)
+            || attempt
+                .tier2
+                .as_ref()
+                .is_some_and(|t| t.turns_summarised > 0)
+            || attempt.tier3.as_ref().is_some_and(|t| t.spans_folded > 0)
+            || attempt
+                .floor
+                .as_ref()
+                .is_some_and(|f| f.messages_dropped > 0);
+        if progress {
+            state.reset_retries();
+            return Ok(());
+        }
+        let tried = error.is_some()
+            || attempt
+                .tier2
+                .as_ref()
+                .is_some_and(|t| t.units_attempted > 0)
+            || attempt
+                .tier3
+                .as_ref()
+                .is_some_and(|t| t.spans_attempted > 0);
+        if !tried {
+            return Ok(());
+        }
+        let spent = if reactive {
+            state.reactive_retry_count += 1;
+            state.reactive_retry_count
+        } else {
+            state.retry_count += 1;
+            state.retry_count
+        };
+        if spent > rc.compaction_failed_max_retries {
+            return Err(PassError::Exhausted {
+                message: format!("{label} exhausted retries"),
+                cause: error,
+            });
+        }
+        Ok(())
+    }
+
+    // One pass of the cascade; its arguments are the reference's keywords.
+    #[allow(clippy::too_many_arguments)]
+    async fn run_pass(
+        &self,
+        tiers: &dyn PassTiers,
+        cx: &CallCx,
+        history: &mut CompactionHistory,
+        state: &mut CompactionState,
+        model: Option<&CompactionModel>,
+        request: &PassRequest,
+        forced: bool,
+        label: &str,
+    ) -> Result<CompactionAttempt, PassError> {
+        let rc = self.rc();
+        let budgets = derive_budgets(&rc);
+        let overhead = request.overhead_tokens.max(0);
+        let trigger = budgets.compaction_trigger_tokens;
+        let estimator = &self.token_estimator;
+        let tokens_before = estimator.estimate_history(history.iter(), &rc);
+        let reactive = request.reactive;
+        let keep = if reactive {
+            Some(rc.compaction_force_keep_recent_turns)
+        } else {
+            None
+        };
+        let compact_seeded_history = reactive;
+        let protect = request.protect_tail_from_index;
+        let removable = cp::removable_indices(
+            history,
+            &rc,
+            &FloorOptions {
+                keep_recent_turns: keep,
+                protect_tail_from_index: protect,
+                compact_seeded_history,
+            },
+        );
+        let fixed = overhead
+            + history
+                .iter()
+                .enumerate()
+                .filter(|(idx, _)| !removable.contains(idx))
+                .map(|(_, m)| estimator.estimate_message(m, &rc))
+                .sum::<i64>();
+        let ceiling = trigger.min(tokens_before + overhead);
+        let target = 1i64
+            .max(fixed + ((0i64.max(ceiling - fixed)) as f64 * rc.compaction_target_ratio) as i64);
+        let model_tiers = request.llm_tiers && (forced || reactive || fixed < trigger);
+        if request.llm_tiers && !model_tiers {
+            tracing::warn!(
+                target: LOGGER,
+                "DIAG compaction.summariser_skipped fixed={fixed} trigger={trigger} — the part of the prompt a pass cannot change is at or over the trigger"
+            );
+        }
+        let mut attempt = CompactionAttempt {
+            tokens_before,
+            prompt_before: tokens_before + overhead,
+            trigger_tokens: trigger,
+            configured_trigger_tokens: budgets.configured_trigger_tokens,
+            trigger_limited_by: budgets.trigger_limited_by.clone(),
+            target_tokens: target,
+            fixed_tokens: fixed,
+            ..CompactionAttempt::default()
+        };
+        let mut ledger = ledger_from_history(history.iter().map(|m| m.as_ref()));
+        let ledger_before: i64 = history
+            .iter()
+            .filter(|m| is_ledger(m))
+            .map(|m| estimator.estimate_message(m, &rc))
+            .sum();
+        let need = |history: &CompactionHistory, ledger: &Ledger| -> i64 {
+            let growth = if ledger.is_empty() {
+                0
+            } else {
+                0i64.max(estimate_tokens(&ledger.render(&rc, None), &rc) - ledger_before)
+            };
+            estimator.estimate_history(history.iter(), &rc) + overhead + growth - target
+        };
+
+        let store = CompactionStore {
+            blob_store: Some(self.blob_store.clone()),
+            tenant_id: request.tenant_id.clone(),
+        };
+        let args = TierArgs {
+            cx,
+            rc: &rc,
+            blob_store: &self.blob_store,
+            store: &store,
+            roles: &self.tool_roles,
+        };
+        let mut tier_error: Option<TierFailure> = None;
+
+        let tier1_options = Tier1Options {
+            keep_recent_turns: keep,
+            protect_tail_from_index: protect,
+            mask_by_age: true,
+            free_target_tokens: Some(0i64.max(need(history, &ledger))),
+        };
+        match tiers
+            .tier1(
+                &args,
+                history,
+                budgets.tool_result_truncation_threshold,
+                &tier1_options,
+                Some(&mut ledger),
+            )
+            .await
+        {
+            Ok(result) => {
+                state
+                    .blob_refs_created
+                    .extend(result.blob_refs_created.iter().cloned());
+                attempt.tier1 = Some(result);
+            }
+            Err(error) => {
+                let failure = caught(error)?;
+                tracing::warn!(
+                    target: LOGGER,
+                    "compaction tier 1 failed; the pass continues (err={})",
+                    failure.repr()
+                );
+                tier_error = Some(failure);
+                attempt.tier1 = Some(Tier1Result::default());
+            }
+        }
+
+        if model_tiers && let Some(model) = model {
+            let free = need(history, &ledger);
+            if free > 0 {
+                let options = Tier2Options {
+                    keep_recent_turns: keep,
+                    protect_tail_from_index: protect,
+                    free_target_tokens: Some(free),
+                    compact_seeded_history,
+                    retry_failed_units: forced,
+                };
+                match tiers
+                    .tier2(&args, history, model, state, &options, Some(&mut ledger))
+                    .await
+                {
+                    Ok(result) => attempt.tier2 = Some(result),
+                    Err(error) => {
+                        let failure = caught(error)?;
+                        tracing::warn!(
+                            target: LOGGER,
+                            "compaction tier 2 failed; the pass continues (err={})",
+                            failure.repr()
+                        );
+                        tier_error = tier_error.or(Some(failure));
+                        attempt.tier2 = Some(Tier2Result::default());
+                    }
+                }
+            }
+        }
+
+        if model_tiers && need(history, &ledger) > 0 {
+            attempt.tier3 = self
+                .fold(
+                    tiers,
+                    &args,
+                    history,
+                    state,
+                    model,
+                    keep,
+                    protect,
+                    compact_seeded_history,
+                    &mut ledger,
+                )
+                .await?;
+        }
+
+        let floor_line = if forced { target } else { trigger };
+        if estimator.estimate_history(history.iter(), &rc) + overhead > floor_line {
+            let ledger_room = 0i64.max(ledger.budget(&rc) - ledger_before);
+            let free =
+                estimator.estimate_history(history.iter(), &rc) + overhead + ledger_room - target;
+            let options = FloorOptions {
+                keep_recent_turns: keep,
+                protect_tail_from_index: protect,
+                compact_seeded_history,
+            };
+            match tiers
+                .floor(&args, history, free, &options, Some(&mut ledger))
+                .await
+            {
+                Ok(result) => attempt.floor = Some(result),
+                Err(error) => {
+                    let failure = caught(error)?;
+                    tracing::warn!(
+                        target: LOGGER,
+                        "compaction floor failed; the pass continues (err={})",
+                        failure.repr()
+                    );
+                    tier_error = tier_error.or(Some(failure));
+                }
+            }
+        }
+
+        attempt.ledger_tokens = cp::place_ledger(history, &ledger, &rc, protect);
+        attempt.tokens_after = estimator.estimate_history(history.iter(), &rc);
+        attempt.prompt_after = attempt.tokens_after + overhead;
+        attempt.outcome = if attempt.prompt_after <= target {
+            "below_target"
+        } else if attempt.prompt_after <= trigger {
+            "below_trigger"
+        } else if attempt.floor.as_ref().is_some_and(|f| f.reached) {
+            "at_floor"
+        } else if attempt.tokens_after < attempt.tokens_before {
+            "above_trigger"
+        } else {
+            "unchanged"
+        }
+        .to_string();
+        log_pass(label, &attempt, trigger, target);
+        self.settle_pass(&rc, state, &attempt, reactive, tier_error, label)?;
+        Ok(attempt)
+    }
+
+    /// Tier 2b, after tier 2 in both cascades (`_fold`). `None` when there
+    /// is no summariser or the fold is switched off; a fold that raised
+    /// reports one attempted span.
+    #[allow(clippy::too_many_arguments)]
+    async fn fold(
+        &self,
+        tiers: &dyn PassTiers,
+        args: &TierArgs<'_>,
+        history: &mut CompactionHistory,
+        state: &mut CompactionState,
+        model: Option<&CompactionModel>,
+        keep: Option<i64>,
+        protect: Option<i64>,
+        compact_seeded_history: bool,
+        ledger: &mut Ledger,
+    ) -> Result<Option<Tier3Result>, PassError> {
+        let Some(model) = model else {
+            return Ok(None);
+        };
+        if !args.rc.compaction_fold_enabled {
+            return Ok(None);
+        }
+        let options = FoldOptions {
+            keep_recent_turns: keep,
+            protect_tail_from_index: protect,
+            compact_seeded_history,
+        };
+        match tiers
+            .fold(args, history, model, state, &options, Some(ledger))
+            .await
+        {
+            Ok(result) => Ok(Some(result)),
+            Err(error) => {
+                let failure = caught(error)?;
+                tracing::warn!(
+                    target: LOGGER,
+                    "tier3 fold failed; skipping (err={})",
+                    failure_str(&failure)
+                );
+                Ok(Some(Tier3Result {
+                    spans_attempted: 1,
+                    ..Tier3Result::default()
+                }))
+            }
+        }
+    }
+}
+
+/// `str(exc)`: the message alone.
+fn failure_str(failure: &TierFailure) -> String {
+    match failure {
+        TierFailure::Port(error) => error.raised().message().to_string(),
+        TierFailure::Crate(_, message) => message.clone(),
+    }
+}
+
+fn log_pass(label: &str, attempt: &CompactionAttempt, trigger: i64, target: i64) {
+    let dash = || "-".to_string();
+    tracing::warn!(
+        target: LOGGER,
+        "DIAG compaction.pass label={label} outcome={} prompt={}->{} trigger={trigger} target={target} t1_freed={} t1_aged={} t2={}/{} t2_fail={} fold={} floor={} ledger={}",
+        attempt.outcome,
+        attempt.prompt_before,
+        attempt.prompt_after,
+        attempt.tier1.as_ref().map_or(0, |t| t.tokens_freed),
+        attempt.tier1.as_ref().map_or(0, |t| t.masked_by_age),
+        attempt
+            .tier2
+            .as_ref()
+            .map_or_else(dash, |t| t.turns_summarised.to_string()),
+        attempt
+            .tier2
+            .as_ref()
+            .map_or_else(dash, |t| t.units_attempted.to_string()),
+        attempt
+            .tier2
+            .as_ref()
+            .map_or_else(|| "{}".to_string(), |t| py_counts_repr(&t.failures)),
+        attempt
+            .tier3
+            .as_ref()
+            .map_or_else(dash, |t| t.spans_folded.to_string()),
+        attempt
+            .floor
+            .as_ref()
+            .map_or_else(dash, |f| f.messages_dropped.to_string()),
+        attempt.ledger_tokens,
+    );
+}
+
+/// Layer 3 of [`ContextManager::build_context`]: each loaded skill
+/// (`(name, body)`) as a section, its body capped by characters to its share
+/// of the loaded-skills budget.
+pub fn loaded_skill_sections(
+    skills_loaded: &[(&str, &str)],
+    budgets: &TokenBudgets,
+    rc: &LoopConstants,
+) -> Vec<String> {
+    if skills_loaded.is_empty() {
+        return Vec::new();
+    }
+    let per_run = rc.max_skills_per_run;
+    let max_per_skill = 1i64.max(py_floordiv(
+        budgets.loaded_skills_budget_tokens,
+        per_run.max(1),
+    ));
+    let budget_chars = max_per_skill * rc.skill_body_chars_per_token;
+    py_head(skills_loaded, per_run)
+        .iter()
+        .map(|(name, body)| {
+            let body = if (body.chars().count() as i64) > budget_chars {
+                let mut cut: String = py_char_head(body, budget_chars);
+                cut.push('…');
+                cut
+            } else {
+                body.to_string()
+            };
+            format!("<loaded-skill name=\"{name}\">\n{body}\n</loaded-skill>")
+        })
+        .collect()
+}
+
+/// `a // b` for ints.
+fn py_floordiv(a: i64, b: i64) -> i64 {
+    let q = a / b;
+    if (a % b != 0) && ((a < 0) != (b < 0)) {
+        q - 1
+    } else {
+        q
+    }
+}
+
+/// `items[:n]`.
+fn py_head<T>(items: &[T], n: i64) -> &[T] {
+    let len = items.len() as i64;
+    let end = if n >= 0 { n.min(len) } else { (len + n).max(0) };
+    &items[..end as usize]
+}
+
+/// `text[:n]` by code points.
+fn py_char_head(text: &str, n: i64) -> String {
+    let len = text.chars().count() as i64;
+    let end = if n >= 0 { n.min(len) } else { (len + n).max(0) };
+    text.chars().take(end as usize).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repr_quotes_as_python() {
+        assert_eq!(py_str_repr("a"), "'a'");
+        assert_eq!(py_str_repr("it's"), "\"it's\"");
+        assert_eq!(py_str_repr("a\nb"), "'a\\nb'");
+    }
+
+    #[test]
+    fn floordiv_rounds_down() {
+        assert_eq!(py_floordiv(7, 2), 3);
+        assert_eq!(py_floordiv(-7, 2), -4);
+    }
+}

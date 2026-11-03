@@ -50,7 +50,6 @@ The contracts split:
   :class:`ToolTransportRetryBudgetExhausted` — neutral transport errors.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import Mapping
 from enum import StrEnum
 from typing import Any, Protocol, runtime_checkable
@@ -179,8 +178,8 @@ class ResilienceErrorClass(StrEnum):
     failing host)."""
 
 
-RETRYABLE_ERROR_CLASSES = _Unbuilt("protocore.contracts.resilience.RETRYABLE_ERROR_CLASSES")
-TRANSPORT_DOWN_ERROR_CLASSES = _Unbuilt("protocore.contracts.resilience.TRANSPORT_DOWN_ERROR_CLASSES")
+from protocore._rs.contracts.resilience import RETRYABLE_ERROR_CLASSES as RETRYABLE_ERROR_CLASSES
+from protocore._rs.contracts.resilience import TRANSPORT_DOWN_ERROR_CLASSES as TRANSPORT_DOWN_ERROR_CLASSES
 
 
 @runtime_checkable
@@ -258,9 +257,9 @@ class ClassifiedLike(Protocol):
     retryable: bool
 
 
-ResilienceDecision = _Unbuilt("protocore.contracts.resilience.ResilienceDecision")
-RetryBudgetState = _Unbuilt("protocore.contracts.resilience.RetryBudgetState")
-TransportCallSpec = _Unbuilt("protocore.contracts.resilience.TransportCallSpec")
+from protocore._rs.contracts.resilience import ResilienceDecision as ResilienceDecision
+from protocore._rs.contracts.resilience import RetryBudgetState as RetryBudgetState
+from protocore._rs.contracts.resilience import TransportCallSpec as TransportCallSpec
 
 
 @runtime_checkable

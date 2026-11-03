@@ -1,0 +1,7 @@
+# Checks the gate runs for the resume area (export/scripts/_gate_checks.py).
+
+area = "resume"
+
+[[check]]
+name = "golden_resume_snapshot"
+run = ["python3", "export/gate/golden_cases/resume_snapshot.py", "--check"]
