@@ -144,6 +144,16 @@ pub trait BlobStore: Send + Sync {
 pub const BLOB_DEFAULT_CONTENT_TYPE: &str = "application/octet-stream";
 /// The default `limit` of `IBlobStore.list_prefix` (`contracts/blob.py:81`).
 pub const BLOB_LIST_DEFAULT_LIMIT: i64 = 1000;
+/// The default `limit` of `IRunStore.list` (`contracts/run.py:48`).
+pub const RUN_LIST_DEFAULT_LIMIT: i64 = 100;
+/// The default `by` of `IRunToolErrorCounter.increment_tool_errors_count`
+/// (`contracts/run.py:78`).
+pub const TOOL_ERRORS_DEFAULT_STEP: i64 = 1;
+/// The default `limit` of `ISessionStore.list_messages`
+/// (`contracts/session.py:41`).
+pub const SESSION_MESSAGES_DEFAULT_LIMIT: i64 = 200;
+/// The default `limit` of `ISearchIndex.search` (`contracts/search.py:48`).
+pub const SEARCH_DEFAULT_LIMIT: i64 = 20;
 
 /// `IRunStore` (`contracts/run.py:33`).
 pub trait RunStore: Send + Sync {
@@ -335,13 +345,16 @@ pub struct MemoryListing {
     pub offset: i64,
 }
 
+/// The default `limit` of `IMemory.list` (`contracts/memory.py:666`).
+pub const MEMORY_LIST_DEFAULT_LIMIT: i64 = 100;
+
 impl Default for MemoryListing {
     fn default() -> Self {
         Self {
             scope: None,
             scope_key: None,
             kinds: None,
-            limit: 100,
+            limit: MEMORY_LIST_DEFAULT_LIMIT,
             offset: 0,
         }
     }
@@ -445,13 +458,18 @@ pub struct WorkspaceQuery {
     pub limit: i64,
 }
 
+/// The default `limit` of `IWorkspace.search` (`contracts/workspace.py:673`).
+pub const WORKSPACE_SEARCH_DEFAULT_LIMIT: i64 = 20;
+/// The default `limit` of `IWorkspace.list` (`contracts/workspace.py:724`).
+pub const WORKSPACE_LIST_DEFAULT_LIMIT: i64 = 100;
+
 impl Default for WorkspaceQuery {
     fn default() -> Self {
         Self {
             scopes: None,
             scope_keys: None,
             lifecycles: None,
-            limit: 20,
+            limit: WORKSPACE_SEARCH_DEFAULT_LIMIT,
         }
     }
 }

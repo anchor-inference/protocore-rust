@@ -119,8 +119,18 @@ where
     let mut done: Vec<Option<T::Output>> = running.iter().map(|_| None).collect();
     let mut notified = pin!(sig.notify_handle().notified());
     let mut cancelling = false;
+    let mut suspended = false;
     poll_fn(|cx| {
         loop {
+            // A request found on resumption is delivered before the branches
+            // are looked at: asyncio cancels a gather that was cancelled
+            // before its awaiting task resumed, finished branches or not.
+            if suspended && !cancelling && sig.try_take() {
+                cancelling = true;
+                for branch in running.iter_mut().flatten() {
+                    branch.as_mut().interrupt();
+                }
+            }
             for index in 0..running.len() {
                 let Some(branch) = running[index].as_mut() else {
                     continue;
@@ -162,6 +172,7 @@ where
                 continue;
             }
             if notified.as_mut().poll(cx).is_pending() {
+                suspended = true;
                 return Poll::Pending;
             }
             notified.set(sig.notify_handle().notified());
