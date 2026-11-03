@@ -6,11 +6,13 @@
 
 use pyo3::prelude::*;
 
+pub(crate) mod chain;
 pub(crate) mod spend;
 pub(crate) mod support;
 pub(crate) mod text_tool_calls;
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    chain::register(m)?;
     spend::register(m)?;
     text_tool_calls::register(m)?;
     Ok(())

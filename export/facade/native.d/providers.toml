@@ -5,6 +5,9 @@
 
 area = "providers"
 names = [
+    "protocore.providers.chain.ChainRung",
+    "protocore.providers.chain.ListProviderChain",
+    "protocore.providers.chain._logger",
     "protocore.providers.spend.ModelPricing",
     "protocore.providers.spend._PER_MILLION",
     "protocore.providers.spend._count",

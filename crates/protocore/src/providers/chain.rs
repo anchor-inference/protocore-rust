@@ -138,7 +138,7 @@ impl Walk {
     }
 }
 
-impl<P: Clone> ChainState<P> {
+impl<P> ChainState<P> {
     /// `ListProviderChain.__init__`'s checks; `first` is the first rung's
     /// built provider.
     pub fn new(rungs: Vec<RungSpec>, first: Option<P>) -> Result<Self, ChainError> {
@@ -164,8 +164,9 @@ impl<P: Clone> ChainState<P> {
         self.index
     }
 
-    pub fn current(&self) -> P {
-        self.providers[&self.index].clone()
+    /// The provider serving now.
+    pub fn current_ref(&self) -> &P {
+        &self.providers[&self.index]
     }
 
     pub fn current_model_name(&self) -> &str {
@@ -183,6 +184,12 @@ impl<P: Clone> ChainState<P> {
             candidate: self.index + 1,
             skipped: Vec::new(),
         }
+    }
+}
+
+impl<P: Clone> ChainState<P> {
+    pub fn current(&self) -> P {
+        self.current_ref().clone()
     }
 }
 
