@@ -36,12 +36,14 @@ use protocore::ports::Ports;
 use protocore::runtime::query_engine::snapshot::EngineSnapshot;
 use protocore::runtime::query_engine::{EngineSeams, QueryEngine};
 
+use crate::bind::contracts_core::run_state::{PyRunScopedState, native_handle};
 use crate::compat::convert::ToHost;
 use crate::compat::detect;
 use crate::rt::turn_stream::TurnStream;
 use crate::surface::unbuilt::UnbuiltError;
 
 use super::convert::config_to_native;
+use super::history::EngineHistory;
 use super::host::BindingHost;
 use super::pin_surface::{HOST_ONLY, MASKED, PIN_MEMBERS};
 use super::stop::StopEvent;
@@ -89,6 +91,7 @@ const COMPACTION_LLM: &str = "compaction_llm";
 const TURN_POLICIES: &str = "turn_policies";
 const CONFIG: &str = "config";
 const RUN_STATE: &str = "run_state";
+const HISTORY: &str = "history";
 
 #[pyclass(
     frozen,
@@ -188,10 +191,17 @@ impl QueryEngineCore {
                 self.rcu(|n| n.compaction_provider = Some(p.clone()));
             }
             CONFIG => self.engine.set_config(config_to_native(obj)?),
-            // Kept as the host's objects: the crate's engine state has no
-            // run-scoped state yet, and the turn's policy registry does not
+            RUN_STATE => {
+                // The crate's handle of a native `RunScopedState` is the same
+                // `Arc` for as long as the Python object lives; a host's own
+                // object stays the host's.
+                if let Ok(state) = obj.cast::<PyRunScopedState>() {
+                    self.engine.set_run_state(native_handle(state)?);
+                }
+            }
+            // Kept as the host's object: the turn's policy registry does not
             // take a Python registry yet.
-            RUN_STATE | TURN_POLICIES => {}
+            TURN_POLICIES => {}
             other => return Err(PyValueError::new_err(format!("no engine slot {other}"))),
         }
         self.objects.bind(py).set_item(slot, obj)
@@ -365,6 +375,9 @@ impl QueryEngineCore {
             compaction_provider.as_ref().unwrap_or(&llm_provider),
         )?;
         objects.set_item(TURN_POLICIES, &none)?;
+        // `self.run_state = RunScopedState(rc=config.rc)`, as the pin's
+        // constructor makes it.
+        engine.run_state(py)?;
         Ok(engine)
     }
 
@@ -378,9 +391,8 @@ impl QueryEngineCore {
         self.put(TOOL_SAFETY_POLICIES, &value)
     }
 
-    /// `engine.run_state`: the host's `RunScopedState`, held by reference.
-    /// Made on first read (`RunScopedState(rc=config.rc)`, as the pin's
-    /// constructor makes it) when nobody assigned one.
+    /// `engine.run_state`: the `RunScopedState`, held by reference; made by
+    /// the constructor (`RunScopedState(rc=config.rc)`).
     #[getter]
     fn run_state(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         if let Some(found) = self.objects.bind(py).get_item(RUN_STATE)? {
@@ -416,6 +428,30 @@ impl QueryEngineCore {
     #[getter]
     fn stop_requested(&self) -> bool {
         self.engine.stop_requested()
+    }
+
+    /// `engine.history`: a live sequence over the crate's history (one
+    /// object per engine).
+    #[getter]
+    fn history(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        if let Some(found) = self.objects.bind(py).get_item(HISTORY)? {
+            return Ok(found.unbind());
+        }
+        let made = Py::new(py, EngineHistory::new(py, self.engine.clone()))?.into_any();
+        self.objects.bind(py).set_item(HISTORY, &made)?;
+        Ok(made)
+    }
+
+    /// `engine.history = [...]`: the messages of the iterable, sized as
+    /// they are set.
+    #[setter]
+    fn set_history(&self, py: Python<'_>, value: Bound<'_, PyAny>) -> PyResult<()> {
+        let history = self.history(py)?;
+        history
+            .bind(py)
+            .cast::<EngineHistory>()?
+            .borrow()
+            .assign(&value)
     }
 
     /// `engine.state`.

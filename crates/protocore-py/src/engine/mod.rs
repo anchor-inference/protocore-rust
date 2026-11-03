@@ -44,6 +44,7 @@ macro_rules! config_fields {
 pub(crate) mod config;
 pub(crate) mod convert;
 pub(crate) mod core;
+pub(crate) mod history;
 pub(crate) mod host;
 pub(crate) mod pin_surface;
 pub(crate) mod stop;
