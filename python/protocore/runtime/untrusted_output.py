@@ -33,7 +33,6 @@ untrusted, whatever the text says; a host that scans for injected instructions
 does so in its own tool or in a ``post_tool_use`` hook, which runs before this.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import hashlib
 from collections.abc import Callable
 from dataclasses import replace
@@ -44,12 +43,12 @@ from protocore.contracts.tools import (
     is_untrusted_tool,
 )
 from protocore.runtime.tool_dispatch import DispatchOutcome
-UNTRUSTED_TOOL_OUTPUT_TEMPLATE = _Unbuilt("protocore.runtime.untrusted_output.UNTRUSTED_TOOL_OUTPUT_TEMPLATE")
-_FENCE_ID_HEX = _Unbuilt("protocore.runtime.untrusted_output._FENCE_ID_HEX")
-fence_id = _Unbuilt("protocore.runtime.untrusted_output.fence_id")
-fence_untrusted_output = _Unbuilt("protocore.runtime.untrusted_output.fence_untrusted_output")
-fence_overhead_text = _Unbuilt("protocore.runtime.untrusted_output.fence_overhead_text")
-fence_untrusted_result = _Unbuilt("protocore.runtime.untrusted_output.fence_untrusted_result")
+from protocore._rs.runtime.untrusted_output import UNTRUSTED_TOOL_OUTPUT_TEMPLATE as UNTRUSTED_TOOL_OUTPUT_TEMPLATE
+from protocore._rs.runtime.untrusted_output import _FENCE_ID_HEX as _FENCE_ID_HEX
+from protocore._rs.runtime.untrusted_output import fence_id as fence_id
+from protocore._rs.runtime.untrusted_output import fence_untrusted_output as fence_untrusted_output
+from protocore._rs.runtime.untrusted_output import fence_overhead_text as fence_overhead_text
+from protocore._rs.runtime.untrusted_output import fence_untrusted_result as fence_untrusted_result
 __all__ = [
     "TOOL_OUTPUT_UNTRUSTED_METADATA_KEY",
     "UNTRUSTED_TOOL_OUTPUT_TEMPLATE",

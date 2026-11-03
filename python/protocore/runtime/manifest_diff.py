@@ -25,21 +25,20 @@ the host's turn context) is left out of the history on both sides: it differs
 on every request by design and is never part of the prefix.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 from protocore.contracts.observability import ManifestValue, RequestManifest
 from protocore.contracts.turn_context import VOLATILE_SUFFIX_MESSAGES_EXTRA_KEY
-_PREFIX_ORDER = _Unbuilt("protocore.runtime.manifest_diff._PREFIX_ORDER")
-_OTHER_PARTS = _Unbuilt("protocore.runtime.manifest_diff._OTHER_PARTS")
-_PART_WORDS = _Unbuilt("protocore.runtime.manifest_diff._PART_WORDS")
+from protocore._rs.runtime.manifest_diff import _PREFIX_ORDER as _PREFIX_ORDER
+from protocore._rs.runtime.manifest_diff import _OTHER_PARTS as _OTHER_PARTS
+from protocore._rs.runtime.manifest_diff import _PART_WORDS as _PART_WORDS
 MessageBodies = bytes | str | Sequence[Mapping[str, Any]]
-ManifestDiff = _Unbuilt("protocore.runtime.manifest_diff.ManifestDiff")
-_decode = _Unbuilt("protocore.runtime.manifest_diff._decode")
-_inline = _Unbuilt("protocore.runtime.manifest_diff._inline")
-_volatile_suffix = _Unbuilt("protocore.runtime.manifest_diff._volatile_suffix")
-_first_difference = _Unbuilt("protocore.runtime.manifest_diff._first_difference")
-diff_request_manifests = _Unbuilt("protocore.runtime.manifest_diff.diff_request_manifests")
+from protocore._rs.runtime.manifest_diff import ManifestDiff as ManifestDiff
+from protocore._rs.runtime.manifest_diff import _decode as _decode
+from protocore._rs.runtime.manifest_diff import _inline as _inline
+from protocore._rs.runtime.manifest_diff import _volatile_suffix as _volatile_suffix
+from protocore._rs.runtime.manifest_diff import _first_difference as _first_difference
+from protocore._rs.runtime.manifest_diff import diff_request_manifests as diff_request_manifests
 __all__ = ["ManifestDiff", "MessageBodies", "diff_request_manifests"]

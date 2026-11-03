@@ -906,6 +906,34 @@ fn as_annotated(
         && let Ok(members) = alias.getattr("__args__")
         && !alias.is_instance_of::<PyType>()
     {
+        // A member pinned to the value's `kind` by a literal is the one: the
+        // reference's union picks it without trying the others.
+        let wanted = value
+            .cast::<PyDict>()
+            .ok()
+            .and_then(|d| d.get_item("kind").ok().flatten())
+            .and_then(|k| k.extract::<String>().ok());
+        if let Some(wanted) = wanted {
+            for member in members.try_iter()? {
+                let member = member?;
+                let Ok(class) = member.cast::<PyType>() else {
+                    continue;
+                };
+                let Ok(name) = class.name().and_then(|n| n.extract::<String>()) else {
+                    continue;
+                };
+                let Ok(owner) = class.module().and_then(|m| m.extract::<String>()) else {
+                    continue;
+                };
+                if literal_kind(py, &owner, &name)?.as_deref() == Some(wanted.as_str())
+                    && native_model_class(py, &owner, &name)?.is_some()
+                {
+                    return Ok(Some(
+                        class.call_method1("model_validate", (value,))?.unbind(),
+                    ));
+                }
+            }
+        }
         for member in members.try_iter()? {
             let member = member?;
             let Ok(class) = member.cast::<PyType>() else {
@@ -934,6 +962,31 @@ fn as_annotated(
         ));
     }
     Ok(None)
+}
+
+/// The value a model's `kind` field is pinned to by a literal of an
+/// enumeration member (`Literal[ContentBlockKind.text]`), if it is.
+fn literal_kind(py: Python<'_>, module: &str, model: &str) -> PyResult<Option<String>> {
+    let Some(spec) = MODELS
+        .iter()
+        .find(|s| s.name == model && s.module == module)
+    else {
+        return Ok(None);
+    };
+    let Some(field) = spec.fields.iter().find(|f| f.name == "kind") else {
+        return Ok(None);
+    };
+    let Some(("Literal", args)) = subscript(field.annotation.trim()) else {
+        return Ok(None);
+    };
+    let Some((owner, member)) = args.first().and_then(|a| a.trim().split_once('.')) else {
+        return Ok(None);
+    };
+    Ok(enumeration(py, owner, module)?
+        .getattr(member)?
+        .getattr("value")?
+        .extract::<String>()
+        .ok())
 }
 
 /// The facade's class `module.name` when the extension builds it (a stand-in

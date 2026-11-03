@@ -82,7 +82,13 @@ def test_a_forked_child_builds_its_own_runtime_and_runs_a_turn():
 
 def test_the_package_imports_with_its_stand_ins():
     assert isinstance(native.drive, _Unbuilt)
-    assert isinstance(native.thread_safe, _Unbuilt)
+    # thread_safe is built: the extension's own function, marking and
+    # returning the object it is given.
+    assert not isinstance(native.thread_safe, _Unbuilt)
+    assert native.thread_safe is native._ext.thread_safe
+    assert type(native.thread_safe).__name__ == "builtin_function_or_method"
+    marked = type("Marked", (), {})()
+    assert native.thread_safe(marked) is marked
     with pytest.raises(UnbuiltError):
         native.drive(None, None)
     assert set(native.__all__) <= set(dir(native))
