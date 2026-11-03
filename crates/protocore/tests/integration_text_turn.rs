@@ -509,3 +509,71 @@ async fn a_usage_envelope_is_folded_into_totals_anchor_calibration_and_ledger() 
     );
     assert_eq!(rig.engine.rc().token_estimate_calibration, 2.5);
 }
+
+/// A provider that raises `RuntimeError("boom")` when asked to stream.
+struct Boom;
+
+impl LlmProvider for Boom {
+    fn stream_with_tools<'a>(
+        &'a self,
+        _: &CallCx,
+        _: LLMRequest,
+    ) -> PortFuture<'a, ProviderStream> {
+        protocore::ports::ready(Err(PortError::exception(
+            ["builtins.RuntimeError", "builtins.Exception"],
+            "boom",
+        )))
+    }
+    fn complete_structured<'a>(
+        &'a self,
+        _: &CallCx,
+        _: LLMRequest,
+        _: serde_json::Map<String, Value>,
+    ) -> PortFuture<'a, LLMResponse> {
+        native(std::future::pending())
+    }
+    fn complete_text<'a>(&'a self, _: &CallCx, _: LLMRequest) -> PortFuture<'a, LLMResponse> {
+        native(std::future::pending())
+    }
+    fn count_tokens(&self, _: &CallCx, text: &str, _: Option<&str>) -> Result<i64, PortError> {
+        Ok(InMemoryLLMProvider::count_tokens(text))
+    }
+}
+
+/// A provider crash is not an upstream failure: `provider_failure` takes it
+/// to the internal-error terminal, as the pin (`ref_provider_error`).
+#[tokio::test]
+async fn a_provider_crash_ends_the_run_failed_with_an_internal_error() {
+    let rig = rig_with(Arc::new(Boom), InMemoryLLMProvider::new());
+    let admitted = rig.engine.admit(Some(user("hello"))).unwrap();
+    let (mut pull, task) = start(&rig.engine, admitted);
+    let events = collect(&mut pull).await;
+    task.await.unwrap().unwrap();
+    assert_eq!(
+        kinds(&events),
+        [
+            "state_changed",
+            "hook_fired",
+            "message_start",
+            "state_changed",
+            "error",
+            "message_stop"
+        ]
+    );
+    assert_eq!(
+        Value::Object(events[3].payload.clone()),
+        json!({"from": "running", "to": "failed", "reason": "internal_error"})
+    );
+    assert_eq!(
+        Value::Object(events[4].payload.clone()),
+        json!({"kind": "internal_error", "message": "boom"})
+    );
+    assert_eq!(
+        Value::Object(events[5].payload.clone()),
+        json!({"turn_id": "turn-r-1-1", "stop_reason": "error", "has_final_answer": false, "outcome": "failed",
+               "cause": {"kind": "internal_error", "detail": "boom", "failure": null},
+               "leftover_queued": [], "recoverable_after": null})
+    );
+    assert_eq!(rig.engine.state(), LoopState::Failed);
+    assert_eq!(rig.engine.history().len(), 1);
+}

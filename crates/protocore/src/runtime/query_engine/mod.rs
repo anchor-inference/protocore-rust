@@ -801,16 +801,21 @@ impl QueryEngine {
     /// `engine.recovery_budget` (`:2583`): minted from the rc's bounds on
     /// first use, on the run state.
     pub fn ensure_recovery_budget(&self) -> crate::contracts::recovery::RecoveryBudget {
+        let bounds = self.recovery_bounds();
+        self.run_state()
+            .with(|data| data.ensure_recovery_budget(&bounds).clone())
+    }
+
+    /// The recovery bounds the rc states.
+    pub fn recovery_bounds(&self) -> crate::contracts::recovery::RecoveryBounds {
         let rc = self.rc();
-        let bounds = crate::contracts::recovery::RecoveryBounds {
+        crate::contracts::recovery::RecoveryBounds {
             budget_max_attempts: rc.recovery_budget_max_attempts,
             budget_max_seconds: rc.recovery_budget_max_seconds,
             overflow_redrive_max_attempts: rc.recovery_overflow_redrive_max_attempts,
             redrive_backoff_base_seconds: rc.recovery_redrive_backoff_base_seconds,
             redrive_backoff_max_seconds: rc.recovery_redrive_backoff_max_seconds,
-        };
-        self.run_state()
-            .with(|data| data.ensure_recovery_budget(&bounds).clone())
+        }
     }
 
     /// `engine.recovery_budget.settle()`.
