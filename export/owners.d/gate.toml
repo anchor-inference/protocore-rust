@@ -35,6 +35,7 @@ files = [
     "export/gate/reference_env.toml",
     "export/gate/requirements.lock",
     "export/gate/make_golden.py",
+    "export/gate/monkeypatch.toml",
     "export/gate/capture_traces.py",
     "export/gate/differential.py",
     "export/gate/traces/**",

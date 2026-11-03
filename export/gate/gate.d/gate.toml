@@ -19,3 +19,7 @@ deferred = "gen_html_entities.py writes into runtime/terminal_payload_normalize.
 [[check]]
 name = "source_shape"
 deferred = "check_source_shape.py and its exceptions describe the a3 tests; to be rescanned for the pin"
+
+[[check]]
+name = "monkeypatch"
+run = ["python3", "export/scripts/scan_monkeypatch.py", "--check"]

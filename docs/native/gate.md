@@ -98,6 +98,32 @@ reference-cache-<hash>.json`) and reused when the pin, the lock, the
 interpreter, the plugin and the files are the same. Each worktree has its own
 `target/`; `PROTOCORE_PINNED_DIR` is shared or not as `_upstream.py` says.
 
+## Patches the tests make: `scan_monkeypatch.py`
+
+`export/scripts/scan_monkeypatch.py --write` walks every test file of the pin
+for `monkeypatch.setattr`/`delattr`, `mock.patch`/`patch.object`,
+`setattr(...)` and assignments to attributes of imported `protocore` names,
+resolves each target through the file's imports and writes
+`export/gate/monkeypatch.toml`: per site its class, why, the scope (test,
+fixture, helper) and the node ids it reaches (after parametrization, from
+`pytest --collect-only` in the reference venv; the venv is built if missing).
+
+- `port` (a): an attribute of an object the test holds (`engine.*`,
+  `engine.context_manager.*`, `run.tools.*`) or the clock (`time.time`,
+  `time.monotonic`, `<module>.time`): the turn reaches it through Python;
+- `native` (b): a function, class, method or module reference of a `native`
+  or `hybrid` module: the native turn does not see the patch, and every node
+  needs an entry in the owning area's `native_exceptions.d/<area>.toml`;
+- `other` (c): the standard library, the tests' own code, `shim` modules.
+
+At the pin: 48 sites (port 22, native 22, other 4), 23 class (b) nodes of
+4 915 (ceiling 1 % = 49). The gate's `monkeypatch` check
+(`--check`) fails on a stale file and on a class (b) node without an
+exception whose target the extension already builds (a name of
+`export/facade/native.d`); while the target is still a stand-in it is RED
+(exit 3, "pending a port"). `_gate_checks.py` treats exit 3 of any check as
+RED.
+
 ## Who owns which file
 
 `export/owners.d/<area>.toml`, one fragment per area: `files` (paths and globs:

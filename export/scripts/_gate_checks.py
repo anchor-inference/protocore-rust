@@ -18,7 +18,9 @@ files with a fragment of its own, and edits nothing else::
     deferred = "why the check does not run yet, and whose port brings it back"
 
 A check runs from the repository root with its output in
-``<log dir>/<name>.log``; exit 0 is PASS, anything else FAIL. A deferred check
+``<log dir>/<name>.log``; exit 0 is PASS, 3 is RED (honest: it waits for a
+port that has not landed, and keeps the gate RED like a deferred check),
+anything else FAIL. A deferred check
 is listed and makes the gate RED, never PASS. Merging refuses a fragment whose
 ``area`` is not its file name, a check named twice, and a check with neither
 or both of ``run`` and ``deferred``.
@@ -91,6 +93,11 @@ def main() -> int:
         last = (lines[-1] if lines else "(no output)")[:110]
         if rc == 0:
             print(f"{name:<16} PASS ({last})")
+        elif rc == 3:
+            # Honest, not broken: what the check waits for is a port that has
+            # not landed (the check's last line says what).
+            print(f"{name:<16} RED ({last}; area {check['area']})")
+            deferred = True
         else:
             print(f"{name:<16} FAIL (exit {rc}: {last}; area {check['area']})")
             failed = True
