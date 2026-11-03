@@ -144,13 +144,6 @@ def _wire(cls: type, native: type, shadow: type) -> None:
             schema["$defs"] = {**schema.get("$defs", {}), **more["$defs"]}
         return schema
 
-    def __repr__(self):
-        text = native.__repr__(self)
-        own = ", ".join(f"{name}={self.__dict__.get(name)!r}" for name in shadow.model_fields)
-        head, _, _ = text.rpartition(")")
-        joined = f"{head}, {own})" if not head.endswith("(") else f"{head}{own})"
-        return joined.replace(native.__name__ + "(", cls.__name__ + "(", 1)
-
     cls.__new__ = __new__
     cls.model_validate = classmethod(model_validate)
     cls.model_validate_json = classmethod(model_validate_json)
@@ -158,5 +151,4 @@ def _wire(cls: type, native: type, shadow: type) -> None:
     cls.model_dump_json = model_dump_json
     cls.model_json_schema = classmethod(model_json_schema)
     cls.model_construct = classmethod(model_construct)
-    cls.__repr__ = __repr__
     cls.model_fields = {**native.model_fields, **shadow.model_fields}

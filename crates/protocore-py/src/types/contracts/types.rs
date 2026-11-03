@@ -103,7 +103,7 @@ frozen_py_model!(
     host = [],
     validate = checked,
     hooks = MessageHooks,
-    mirror = ["content_blocks"],
+    mirror = ["content_blocks", "metadata"],
 );
 
 /// `Message`'s own answers beyond the model base.
@@ -154,27 +154,50 @@ impl crate::types::model::ModelHooks<PyMessage> for MessageHooks {
         for item in &items {
             content_blocks.push(native_block(item)?);
         }
-        let built = (|| -> PyResult<PyMessage> {
-            let metadata = match &metadata {
-                None => serde_json::Map::new(),
-                Some(given) => {
-                    crate::types::pydantic::reject_non_finite_in(
+        // A mapping of text keys is a `dict[str, Any]`: the field holds a
+        // copy of it with the caller's objects, the Rust value its data. A
+        // value that is not data is the shared reading's (`lenient_mirrors`).
+        let read_metadata = match &metadata {
+            Some(given) if given.is_instance_of::<pyo3::types::PyDict>() => {
+                let mapping = given.cast::<pyo3::types::PyDict>().ok()?;
+                if mapping
+                    .keys()
+                    .iter()
+                    .any(|key| !key.is_instance_of::<PyString>())
+                {
+                    return Some(Err(crate::types::pydantic::pydantic_validation_error(
                         py,
                         "Message",
-                        "metadata",
-                        kwargs.as_any(),
-                    )?;
-                    match py_to_value(given)? {
-                        serde_json::Value::Object(map) => map,
-                        _ => {
-                            return Err(crate::types::pydantic::pydantic_validation_error(
-                                py,
-                                "Message",
-                                "metadata: Input should be a valid dictionary",
-                            ));
-                        }
-                    }
+                        "metadata: Input should be a valid string",
+                    )));
                 }
+                if let Err(err) = crate::types::pydantic::reject_non_finite_in(
+                    py,
+                    "Message",
+                    "metadata",
+                    kwargs.as_any(),
+                ) {
+                    return Some(Err(err));
+                }
+                let read = py_to_value(given).ok()?;
+                Some((read, mapping.copy().ok()?.into_any()))
+            }
+            _ => None,
+        };
+        let built = (|| -> PyResult<PyMessage> {
+            let (metadata, held_metadata) = match (&metadata, read_metadata) {
+                (None, _) => (serde_json::Map::new(), None),
+                (Some(_), Some((serde_json::Value::Object(map), held))) => (map, Some(held)),
+                (Some(given), _) => match py_to_value(given)? {
+                    serde_json::Value::Object(map) => (map, None),
+                    _ => {
+                        return Err(crate::types::pydantic::pydantic_validation_error(
+                            py,
+                            "Message",
+                            "metadata: Input should be a valid dictionary",
+                        ));
+                    }
+                },
             };
             let message = core::Message {
                 role,
@@ -187,13 +210,16 @@ impl crate::types::model::ModelHooks<PyMessage> for MessageHooks {
             message.validate().map_err(|e| {
                 crate::types::pydantic::pydantic_validation_error(py, "Message", &e)
             })?;
-            let held = match blocks {
+            let mut held = match blocks {
                 Some(_) => vec![(
                     "content_blocks".to_string(),
                     PyTuple::new(py, &items)?.into_any(),
                 )],
                 None => Vec::new(),
             };
+            if let Some(mapping) = held_metadata {
+                held.push(("metadata".to_string(), mapping));
+            }
             Ok(PyMessage {
                 inner: std::sync::Arc::new(message),
                 given: crate::types::pydantic::GivenFields::from_kwargs(Some(kwargs))?,
@@ -494,21 +520,81 @@ impl PyToolResultImage {
     }
 }
 
-/// The crate's own allocation behind a native `Message` (shared, not
-/// copied); `None` for any other object. Its address is the message's
-/// identity for as long as the object, or anything sharing the allocation,
-/// lives.
+/// The crate's own allocation behind a native `Message` as it stands now
+/// (shared, not copied); `None` for any other object. Its address is the
+/// message's identity for as long as the object, or anything sharing the
+/// allocation, lives. A message whose fields have handed Python a container
+/// that has since been changed in place (`m.metadata[k] = v`) is read back
+/// from there into a new allocation, as its dump would be.
 pub(crate) fn shared_message(message: &Bound<'_, PyAny>) -> Option<std::sync::Arc<core::Message>> {
-    message
-        .cast::<PyMessage>()
-        .ok()
-        .map(|native| native.get().inner.clone())
+    let native = message.cast::<PyMessage>().ok()?;
+    Some(current_message(native).unwrap_or_else(|_| native.get().inner.clone()))
 }
 
-/// The crate's message behind a native `Message`.
-fn message_of(message: &Bound<'_, PyAny>) -> PyResult<core::Message> {
+/// The Rust value of a native message as it stands now: its own allocation
+/// unless a field handed out has been changed in place.
+fn current_message(native: &Bound<'_, PyMessage>) -> PyResult<std::sync::Arc<core::Message>> {
+    static OFFSET: pyo3::sync::PyOnceLock<isize> = pyo3::sync::PyOnceLock::new();
+    let Some(dict) =
+        crate::types::model::existing_instance_dict::<PyMessage>(native.as_any(), &OFFSET)?
+    else {
+        return Ok(native.get().inner.clone());
+    };
+    if dict.is_empty() {
+        return Ok(native.get().inner.clone());
+    }
+    // What a history reader meets most: the fields read and nothing changed.
+    // Only three fields can hold a change: the metadata, compared with the
+    // Rust value's in place; the blocks, by whether one can change at all;
+    // the reasoning items. The rest are text, a member of an enumeration, a
+    // moment. A dictionary holding more than the six fields (a Python
+    // subclass's own) is read back the full way.
+    let inner = &native.get().inner;
+    let py = native.py();
+    let mut unchanged = dict.len() <= 6;
+    if unchanged && let Some(held) = dict.get_item(pyo3::intern!(py, "metadata"))? {
+        unchanged = held
+            .cast_exact::<pyo3::types::PyDict>()
+            .is_ok_and(|held| crate::types::model::holds_map_exactly(held, &inner.metadata));
+    }
+    if unchanged && let Some(held) = dict.get_item(pyo3::intern!(py, "content_blocks"))? {
+        unchanged = match held.cast::<pyo3::types::PyTuple>() {
+            Ok(blocks) => {
+                let mut same = true;
+                for block in blocks.iter() {
+                    if !holds_only_text(&block) && crate::types::model::may_have_changed(&block, 0)?
+                    {
+                        same = false;
+                        break;
+                    }
+                }
+                same
+            }
+            Err(_) => false,
+        };
+    }
+    if unchanged && let Some(held) = dict.get_item(pyo3::intern!(py, "reasoning_items"))? {
+        unchanged = !crate::types::model::may_have_changed(&held, 0)?;
+    }
+    if unchanged {
+        return Ok(inner.clone());
+    }
+    Ok(PyMessage::current(native)?.inner)
+}
+
+/// A block of one of this package's own classes whose every field is text or
+/// a member of an enumeration: nothing it hands out can change in place.
+fn holds_only_text(block: &Bound<'_, PyAny>) -> bool {
+    block.is_exact_instance_of::<PyTextBlock>()
+        || block.is_exact_instance_of::<PyToolUseBlock>()
+        || block.is_exact_instance_of::<PyThinkingBlock>()
+        || block.is_exact_instance_of::<PyImageRefBlock>()
+}
+
+/// The crate's message behind a native `Message`, as it stands now.
+fn message_of(message: &Bound<'_, PyAny>) -> PyResult<std::sync::Arc<core::Message>> {
     match message.cast::<PyMessage>() {
-        Ok(native) => Ok((*native.get().inner).clone()),
+        Ok(native) => current_message(native),
         Err(_) => Err(pyo3::exceptions::PyTypeError::new_err(format!(
             "expected a Message, got {}",
             message.get_type().name()?
@@ -522,7 +608,7 @@ fn message_image_refs<'py>(
     message: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, pyo3::types::PyTuple>> {
     let py = message.py();
-    let refs = core::message_image_refs(&message_of(message)?);
+    let refs = core::message_image_refs(&*message_of(message)?);
     let made: Vec<Py<PyImageRefBlock>> = refs
         .into_iter()
         .map(|r| PyImageRefBlock::wrap(py, r))
@@ -536,7 +622,7 @@ fn message_tool_images<'py>(
     message: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, pyo3::types::PyTuple>> {
     let py = message.py();
-    let images = core::message_tool_images(&message_of(message)?);
+    let images = core::message_tool_images(&*message_of(message)?);
     let made: Vec<Py<PyToolResultImage>> = images
         .into_iter()
         .map(|i| PyToolResultImage::wrap(py, i))
