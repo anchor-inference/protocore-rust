@@ -904,6 +904,32 @@ fn as_annotated(
         }
         return Ok(Some(as_declared(py, value.clone().unbind(), text)?));
     }
+    // A union alias of models in a python-mode dump: the member the value's
+    // `kind` pins reads its fields as it declares them (a block's `kind` is
+    // the enumeration's member, as the reference's dump holds it).
+    if !in_field_read()
+        && let Ok(entries) = value.cast::<PyDict>()
+        && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && let Some(wanted) = entries
+            .get_item("kind")?
+            .and_then(|k| k.extract::<String>().ok())
+        && let Ok(alias) = crate::bind::leaves::facade_attr(py, module, text)
+        && !alias.is_instance_of::<PyType>()
+        && let Ok(members) = alias.getattr("__args__")
+    {
+        for member in members.try_iter()? {
+            let member = member?;
+            let Ok(class) = member.cast::<PyType>() else {
+                continue;
+            };
+            let name = class.name()?.extract::<String>()?;
+            let owner = class.module()?.extract::<String>()?;
+            if literal_kind(py, &owner, &name)?.as_deref() == Some(wanted.as_str()) {
+                return Ok(Some(as_declared(py, value.clone().unbind(), &name)?));
+            }
+        }
+        return Ok(None);
+    }
     // A union alias of models (`ContentBlock`): the first of its members
     // the extension builds that accepts the value.
     if in_field_read()

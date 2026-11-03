@@ -4,10 +4,11 @@
 """A Python subclass of a native model that declares fields of its own.
 
 The native class keeps its own fields; the subclass's fields are validated by
-a Pydantic model of just those fields (``__protocore_fields__``), held in the
-instance dictionary, and dumped, compared, described and copied together with
-the native ones, in the order Pydantic gives them: the parent's, then the
-subclass's.
+a Pydantic model of just those fields (``__protocore_fields__``) and held in
+the instance dictionary, where the native base finds them: its equality, hash
+and copies read the whole dictionary, and a copy is made as the instance's own
+class. Dumps and the schema put them after the native ones, in the order
+Pydantic gives them: the parent's, then the subclass's.
 """
 from __future__ import annotations
 
@@ -76,6 +77,18 @@ def _wire(cls: type, native: type, shadow: type) -> None:
         held = made.__dict__
         for name in shadow.model_fields:
             held[name] = getattr(extra, name)
+        made._protocore_mark_set(list(mine))
+        return made
+
+    def model_construct(kind, _fields_set=None, **values):
+        mine, rest = _split(shadow, values)
+        made = native.__dict__["model_construct"].__get__(None, kind)(
+            _fields_set=set(_fields_set) if _fields_set is not None else set(values), **rest)
+        extra = shadow.model_construct(**mine)
+        held = made.__dict__
+        for name in shadow.model_fields:
+            if name in mine or hasattr(extra, name):
+                held[name] = mine[name] if name in mine else getattr(extra, name)
         return made
 
     def __new__(kind, /, **data):
@@ -92,7 +105,8 @@ def _wire(cls: type, native: type, shadow: type) -> None:
     def extra_of(self):
         held = self.__dict__
         values = {name: held[name] for name in shadow.model_fields if name in held}
-        return shadow.model_construct(**values)
+        given = {name for name in self.model_fields_set if name in shadow.model_fields}
+        return shadow.model_construct(_fields_set=given, **values)
 
     def model_dump(self, *, include=None, exclude=None, **kwargs):
         own = set(shadow.model_fields)
@@ -122,15 +136,6 @@ def _wire(cls: type, native: type, shadow: type) -> None:
             schema["$defs"] = {**schema.get("$defs", {}), **more["$defs"]}
         return schema
 
-    def model_copy(self, *, update=None, deep=False):
-        data = {**model_dump(self), **(update or {})}
-        return make(type(self), data)
-
-    def __eq__(self, other):
-        if type(other) is not type(self):
-            return NotImplemented
-        return native.__eq__(self, other) and extra_of(self) == extra_of(other)
-
     def __repr__(self):
         text = native.__repr__(self)
         own = ", ".join(f"{name}={self.__dict__.get(name)!r}" for name in shadow.model_fields)
@@ -144,8 +149,6 @@ def _wire(cls: type, native: type, shadow: type) -> None:
     cls.model_dump = model_dump
     cls.model_dump_json = model_dump_json
     cls.model_json_schema = classmethod(model_json_schema)
-    cls.model_copy = model_copy
-    cls.__eq__ = __eq__
-    cls.__hash__ = None
+    cls.model_construct = classmethod(model_construct)
     cls.__repr__ = __repr__
     cls.model_fields = {**native.model_fields, **shadow.model_fields}

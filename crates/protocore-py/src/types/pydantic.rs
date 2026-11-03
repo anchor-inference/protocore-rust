@@ -1718,7 +1718,14 @@ enum Seg {
 /// defaults out leaves it out. Serde cannot decode the block without the tag,
 /// so the probe that measures every other field against its default has to be
 /// told about this one.
-const VARIANT_TAGS: [(&str, &str); 1] = [("ContentBlock", "kind")];
+const VARIANT_TAGS: [(&str, &str); 6] = [
+    ("ContentBlock", "kind"),
+    ("TextBlock", "kind"),
+    ("ThinkingBlock", "kind"),
+    ("ImageRefBlock", "kind"),
+    ("ToolUseBlock", "kind"),
+    ("ToolResultBlock", "kind"),
+];
 
 /// Fields the reference validates the default of before storing it.
 ///
@@ -1979,7 +1986,19 @@ fn build_plan<T: Serialize + DeserializeOwned>(
             if is_model && ctx.opts.exclude_unset && matches!(given, Some(Value::Null)) {
                 return Err(unrecorded_error());
             }
-            let names: Vec<String> = entries.iter().map(|(key, _)| key.clone()).collect();
+            // A computed field is in the dump without being a field: nobody
+            // sets it and it has no default, so only the selections and
+            // `exclude_none` reach it.
+            let declared = model
+                .map(crate::types::model_meta::declared)
+                .unwrap_or_default();
+            let computed =
+                |name: &str| !declared.is_empty() && !declared.iter().any(|(f, _, _)| *f == name);
+            let names: Vec<String> = entries
+                .iter()
+                .map(|(key, _)| key.clone())
+                .filter(|key| !computed(key))
+                .collect();
             let defaults = match (is_model, ctx.opts.exclude_defaults, &ctx.probe) {
                 (true, true, Some(probe)) => Some(probe.defaults_at(path, &names)),
                 _ => None,
@@ -2004,6 +2023,7 @@ fn build_plan<T: Serialize + DeserializeOwned>(
                 }
                 if is_model
                     && ctx.opts.exclude_unset
+                    && !computed(name)
                     && matches!(given, Some(Value::Object(map)) if !map.contains_key(name))
                 {
                     plan.drop_keys.push(name.clone());
@@ -2017,6 +2037,7 @@ fn build_plan<T: Serialize + DeserializeOwned>(
                 // holds: what a default is measured against is the model's own
                 // value, and the serialiser is what decides the answer.
                 if let Some(defaults) = &defaults
+                    && !computed(name)
                     && !is_validated_default(model, name)
                     && !(path.is_empty() && ctx.respelled.iter().any(|field| field == name))
                     && matches!(defaults.get(name), Some(Some(value)) if *value == node_value(child))

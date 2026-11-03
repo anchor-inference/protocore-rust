@@ -320,6 +320,14 @@ pub fn split_host_mirrored<'py>(
         if let Some(value) = mapping.get_item(name)?
             && let Some(held) = mirrored(&value)?
         {
+            // A field the reference's validator turns into a tuple holds one.
+            let frozen = crate::types::model_meta::FROZEN_SEQUENCES
+                .iter()
+                .any(|(owner, field)| *owner == model && field == name);
+            let held = match held.cast::<pyo3::types::PyList>() {
+                Ok(list) if frozen => list.to_tuple().into_any(),
+                _ => held,
+            };
             kept.push((name.to_string(), held));
         }
     }
@@ -561,6 +569,201 @@ pub fn copied_fields<'py>(
         }
     }
     Ok(copied)
+}
+
+thread_local! {
+    /// The value the next constructor call on this thread builds instead of
+    /// reading its keywords: how a copy of an instance of a Python subclass
+    /// is made an instance of that subclass ([`prepare_instance`]).
+    static PREPARED: std::cell::RefCell<Option<Box<dyn std::any::Any>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Have the next constructor call of the model `T` on this thread build `value`.
+pub fn prepare_instance<T: 'static>(value: T) {
+    PREPARED.with(|slot| *slot.borrow_mut() = Some(Box::new(value)));
+}
+
+/// The value [`prepare_instance`] left for the model `T`, taken.
+pub fn take_prepared_instance<T: 'static>() -> Option<T> {
+    PREPARED.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        match slot.take()?.downcast::<T>() {
+            Ok(value) => Some(*value),
+            Err(other) => {
+                *slot = Some(other);
+                None
+            }
+        }
+    })
+}
+
+/// The instance dictionary of `obj` with every declared field in it - what a
+/// Pydantic model's `__dict__` holds, and what its equality, hash and copies
+/// read. A field held back until now is handed out from here on.
+pub fn materialized<'py>(
+    model: &str,
+    obj: &Bound<'py, PyAny>,
+    values: impl FnOnce() -> PyResult<Vec<(&'static str, Py<PyAny>)>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let py = obj.py();
+    let dict = obj
+        .getattr(pyo3::intern!(py, "__dict__"))?
+        .cast_into::<PyDict>()?;
+    let layout = crate::types::model_fields::layout(py, model);
+    let mut complete = true;
+    for key in &layout.keys {
+        if !dict.contains(key.bind(py))? {
+            complete = false;
+            break;
+        }
+    }
+    if !complete {
+        let missing: Vec<_> = values()?
+            .into_iter()
+            .filter(|(name, _)| !dict.contains(*name).unwrap_or(true))
+            .collect();
+        crate::types::model_fields::fill(&dict, model, missing)?;
+    }
+    Ok(dict)
+}
+
+/// `dict` copied the way `copy.deepcopy` copies it, sharing `memo`.
+pub fn deep_copied<'py>(
+    dict: &Bound<'py, PyDict>,
+    memo: Option<Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let py = dict.py();
+    let memo = match memo {
+        Some(memo) if !memo.is_none() => memo,
+        _ => PyDict::new(py).into_any(),
+    };
+    py.import("copy")?
+        .getattr("deepcopy")?
+        .call1((dict, memo))?
+        .cast_into::<PyDict>()
+        .map_err(Into::into)
+}
+
+/// Write `update` over the fields `dict` holds, as `model_copy` does: a name
+/// the model declares, or one the dictionary already holds (a field a Python
+/// subclass declares).
+pub fn apply_update(
+    model: &str,
+    dict: &Bound<'_, PyDict>,
+    update: Option<&Bound<'_, PyDict>>,
+) -> PyResult<()> {
+    let Some(update) = update else {
+        return Ok(());
+    };
+    let py = dict.py();
+    let declared = &crate::types::model_fields::layout(py, model).names;
+    for (key, value) in update.iter() {
+        if dict.contains(&key)?
+            || key
+                .extract::<String>()
+                .is_ok_and(|k| declared.contains(&k.as_str()))
+        {
+            dict.set_item(key, value)?;
+        }
+    }
+    Ok(())
+}
+
+/// The hash of a frozen model as Pydantic computes it: the values of its
+/// fields, in the order they are declared, as one tuple. A field holding
+/// something unhashable (a `dict`) makes the model unhashable, with the
+/// `TypeError` Python gives for that value.
+pub fn fields_hash(model: &str, dict: &Bound<'_, PyDict>) -> PyResult<isize> {
+    let py = dict.py();
+    let layout = crate::types::model_fields::layout(py, model);
+    let mut values: Vec<Bound<'_, PyAny>> = Vec::with_capacity(dict.len());
+    for key in &layout.keys {
+        if let Some(value) = dict.get_item(key.bind(py))? {
+            values.push(value);
+        }
+    }
+    if dict.len() > values.len() {
+        // The fields a Python subclass declares, after the native ones.
+        let mut extra: Vec<(String, Bound<'_, PyAny>)> = Vec::new();
+        for (key, value) in dict.iter() {
+            let name = key.extract::<String>()?;
+            if !layout.names.contains(&name.as_str()) {
+                extra.push((name, value));
+            }
+        }
+        extra.sort_by(|a, b| a.0.cmp(&b.0));
+        values.extend(extra.into_iter().map(|(_, value)| value));
+    }
+    pyo3::types::PyTuple::new(py, values)?.hash()
+}
+
+/// The record `model_construct` keeps of the fields it was given: the names
+/// in `fields_set` when the caller names them, otherwise every name given.
+pub fn constructed_given(
+    values: &Bound<'_, PyDict>,
+    fields_set: Option<&Bound<'_, PyAny>>,
+) -> PyResult<crate::types::pydantic::GivenFields> {
+    let Some(fields_set) = fields_set.filter(|names| !names.is_none()) else {
+        return crate::types::pydantic::GivenFields::from_kwargs(Some(values));
+    };
+    let named = PyDict::new(values.py());
+    for name in fields_set.try_iter()? {
+        let name = name?;
+        match values.get_item(&name)? {
+            Some(value) => named.set_item(&name, value)?,
+            None => named.set_item(&name, true)?,
+        }
+    }
+    crate::types::pydantic::GivenFields::from_kwargs(Some(&named))
+}
+
+/// The error `model_construct` raises for values the Rust value cannot hold.
+pub fn construct_refused(py: Python<'_>, model: &str, err: PyErr) -> PyErr {
+    pyo3::exceptions::PyTypeError::new_err(format!(
+        "{model}.model_construct() cannot build a native model out of these values: every \
+         required field must be given and every value must be one its field can hold ({})",
+        err.value(py)
+    ))
+}
+
+/// Refuse a `model_construct` value the Rust value would hold as something
+/// else. Pydantic stores such a value unconverted and dumps it as it is; a
+/// native model dumps its Rust value, so a stamp given as text would dump as a
+/// `datetime`. Rather than answer differently, the call says so. A list and a
+/// tuple of the same items are the same value here.
+pub fn construct_holds_as_given(
+    py: Python<'_>,
+    model: &str,
+    given: &Bound<'_, PyDict>,
+    read: Vec<(&'static str, Py<PyAny>)>,
+) -> PyResult<()> {
+    fn as_items<'py>(value: &Bound<'py, PyAny>) -> Option<Bound<'py, pyo3::types::PyTuple>> {
+        if let Ok(list) = value.cast::<pyo3::types::PyList>() {
+            return Some(list.to_tuple());
+        }
+        value.cast::<pyo3::types::PyTuple>().ok().cloned()
+    }
+    for (name, value) in read {
+        let Some(supplied) = given.get_item(name)? else {
+            continue;
+        };
+        let value = value.bind(py);
+        let same = match (as_items(&supplied), as_items(value)) {
+            (Some(a), Some(b)) => a.eq(b)?,
+            _ => supplied.eq(value)?,
+        };
+        if !same {
+            return Err(pyo3::exceptions::PyTypeError::new_err(format!(
+                "{model}.model_construct() was given {name}={} where the field holds {}: a native \
+                 model holds its fields as their declared types, so model_construct takes values \
+                 already of those types",
+                supplied.repr()?,
+                value.repr()?
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Write every entry of `values` into the instance dictionary of `obj`.
@@ -1190,6 +1393,86 @@ macro_rules! frozen_py_model {
                 Py::new(py, value.initializer(py)?)
             }
 
+            /// A new instance of `cls` - this class or a Python subclass of
+            /// it - holding `value`. A subclass instance is made by this
+            /// class's own constructor, handed the value to build, so neither
+            /// the subclass's constructor nor its fields' validation runs (a
+            /// copy is not validated again).
+            fn instantiate_as(cls: &Bound<'_, pyo3::types::PyType>, value: Self) -> PyResult<Py<Self>> {
+                let py = cls.py();
+                let native = py.get_type::<Self>();
+                if cls.is(&native) {
+                    return Self::instantiate(py, value);
+                }
+                $crate::types::model::prepare_instance::<Self>(value);
+                let made = native.getattr(pyo3::intern!(py, "__new__"))?.call1((cls,));
+                let _ = $crate::types::model::take_prepared_instance::<Self>();
+                Ok(made?.cast_into::<Self>()?.unbind())
+            }
+
+            /// The instance dictionary with every field in it.
+            fn materialized<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
+                let py = slf.py();
+                $crate::types::model::materialized($pyname, slf.as_any(), || slf.get().field_values(py))
+            }
+
+            /// A copy of `slf` of its own class, its dictionary copied one
+            /// level deep, or wholly when `deep` (as Pydantic's `__copy__`
+            /// and `__deepcopy__`), then `update` written over it.
+            fn copied(
+                slf: &Bound<'_, Self>,
+                deep: bool,
+                memo: Option<Bound<'_, PyAny>>,
+                update: Option<&Bound<'_, pyo3::types::PyDict>>,
+            ) -> PyResult<Py<Self>> {
+                let py = slf.py();
+                let source = Self::materialized(slf)?;
+                let values = match deep {
+                    true => $crate::types::model::deep_copied(&source, memo)?,
+                    false => source.copy()?,
+                };
+                let this = Self::current(slf)?;
+                let given = this.given.with(update)?;
+                // The Rust value takes the declared fields an update names;
+                // the fields a Python subclass declares live in the dictionary.
+                let layout = $crate::types::model_fields::layout(py, $pyname);
+                let declared_update = match update {
+                    Some(update) if !update.is_empty() => {
+                        let own = pyo3::types::PyDict::new(py);
+                        for (key, value) in update.iter() {
+                            if key.extract::<String>().is_ok_and(|k| layout.names.contains(&k.as_str())) {
+                                own.set_item(key, value)?;
+                            }
+                        }
+                        (!own.is_empty()).then_some(own)
+                    }
+                    _ => None,
+                };
+                let copy = match &declared_update {
+                    None => Self { inner: this.inner.clone(), given, host: this.host.clone(), pristine: false, assigned: this.assigned.clone() },
+                    Some(updated) => {
+                        let document = $crate::types::pydantic::dump_value(&*this.inner)?;
+                        let (document, mut kept, rewritten) =
+                            $crate::types::model::copy_update(py, document, Some(updated), Self::HOST)?;
+                        let copy = match Self::from_document(py, document, this.host.clone(), given.clone(), false) {
+                            Ok(copy) => copy,
+                            // A value of the wrong type for its field: the Rust value
+                            // keeps the previous one, Python reads the value given.
+                            Err(_) => {
+                                kept.extend(rewritten);
+                                Self { inner: this.inner.clone(), given, host: this.host.clone(), pristine: false, assigned: this.assigned.clone() }
+                            }
+                        };
+                        let host = copy.host.with(py, kept);
+                        Self { host, assigned: this.assigned.clone(), ..copy }
+                    }
+                };
+                $crate::types::model::apply_update($pyname, &values, update)?;
+                let made = Self::instantiate_as(&slf.get_type(), copy)?;
+                $crate::types::model::fill_from(made.bind(py).as_any(), &values)?;
+                Ok(made)
+            }
+
             /// The Python objects this instance holds for its host fields,
             /// and for fields a `model_copy` set to a value serde could not
             /// hold.
@@ -1209,6 +1492,9 @@ macro_rules! frozen_py_model {
                 kwargs: Option<&Bound<'_, pyo3::types::PyDict>>,
             ) -> PyResult<pyo3::PyClassInitializer<Self>> {
                 type Hooks = $crate::frozen_py_model!(@hooks $($hooks)?);
+                if let Some(prepared) = $crate::types::model::take_prepared_instance::<Self>() {
+                    return prepared.initializer(py);
+                }
                 if !args.is_empty() {
                     return Err(pyo3::exceptions::PyTypeError::new_err(format!(
                         "BaseModel.__init__() takes 1 positional argument but {} were given",
@@ -1335,97 +1621,118 @@ macro_rules! frozen_py_model {
                 $crate::types::model::host_dump_json(py, $pyname, text, &host, &given, kwargs)
             }
 
-            /// Two of these are equal when their content is, the way the
-            /// reference compares a frozen record rather than an address.
+            /// Equal as Pydantic compares two models: the same class, and the
+            /// same fields (a Python subclass's included), compared as the
+            /// objects they hold.
             fn __eq__(slf: &Bound<'_, Self>, other: Bound<'_, PyAny>) -> PyResult<bool> {
-                let py = slf.py();
-                let Ok(own) = other.cast::<Self>() else {
-                    return Ok(false);
-                };
-                // Both read: their dictionaries are what they hold, compared
-                // as Pydantic compares two models.
-                let a = slf.as_any().getattr(pyo3::intern!(py, "__dict__"))?.cast_into::<pyo3::types::PyDict>()?;
-                let b = own.as_any().getattr(pyo3::intern!(py, "__dict__"))?.cast_into::<pyo3::types::PyDict>()?;
-                if slf.is(own) {
+                if slf.is(&other) {
                     return Ok(true);
                 }
-                let complete = $crate::types::model_fields::layout(py, $pyname).names.len();
-                if a.len() == complete && b.len() == complete
+                if !other.get_type().is(&slf.get_type()) {
+                    return Ok(false);
+                }
+                let own = other.cast::<Self>()?;
+                // One Rust value behind both and nothing handed out: the same
+                // content, without reading either.
+                let a = slf.as_any().getattr(pyo3::intern!(slf.py(), "__dict__"))?.cast_into::<pyo3::types::PyDict>()?;
+                let b = own.as_any().getattr(pyo3::intern!(slf.py(), "__dict__"))?.cast_into::<pyo3::types::PyDict>()?;
+                if a.is_empty() && b.is_empty()
+                    && std::sync::Arc::ptr_eq(&slf.get().inner, &own.get().inner)
                     && slf.get().host.names().is_empty() && own.get().host.names().is_empty()
                 {
-                    return a.eq(b);
-                }
-                let mine = Self::current(slf)?;
-                let theirs = Self::current(own)?;
-                // One Rust value behind both (a copy), and nothing read back
-                // over it: the same content.
-                if std::sync::Arc::ptr_eq(&mine.inner, &theirs.inner)
-                    && mine.host.names().is_empty() && theirs.host.names().is_empty()
-                {
                     return Ok(true);
                 }
-                let (this, own) = (&mine, &theirs);
-                if $crate::types::pydantic::dump_value(&*this.inner)? != $crate::types::pydantic::dump_value(&*own.inner)? {
-                    return Ok(false);
-                }
-                for name in this.host.names().into_iter().chain(own.host.names()) {
-                    match (this.host.get(py, &name), own.host.get(py, &name)) {
-                        (Some(a), Some(b)) if a.eq(&b)? => {}
-                        _ => return Ok(false),
-                    }
-                }
-                Ok(true)
+                let a = Self::materialized(slf)?;
+                let b = Self::materialized(own)?;
+                a.eq(b)
             }
 
-            /// Hash the same content the comparison reads, so a value used as
-            /// a key lands where an equal one does.
-            fn __hash__(slf: &Bound<'_, Self>) -> PyResult<u64> {
-                use std::hash::{DefaultHasher, Hash, Hasher};
-                let py = slf.py();
+            /// Pydantic's hash of a frozen model: its fields' values as one
+            /// tuple, so a field holding a `dict` makes it unhashable. A model
+            /// that is not frozen has none.
+            fn __hash__(slf: &Bound<'_, Self>) -> PyResult<isize> {
                 if Self::MUTABLE {
                     return Err(pyo3::exceptions::PyTypeError::new_err(format!(
                         "unhashable type: '{}'",
                         slf.get_type().name()?
                     )));
                 }
-                let this = slf.get();
-                let mut hasher = DefaultHasher::new();
-                $crate::types::pydantic::dump_json(&*this.inner)?.hash(&mut hasher);
-                for name in this.host.names() {
-                    if let Some(value) = this.host.get(py, &name) {
-                        value.hash()?.hash(&mut hasher);
-                    }
-                }
-                Ok(hasher.finish())
+                let dict = Self::materialized(slf)?;
+                $crate::types::model::fields_hash($pyname, &dict)
             }
 
-            /// Hand back an independent record carrying the same content.
+            /// A shallow copy, as Pydantic's: the same class, a new dictionary
+            /// holding the same objects.
             fn __copy__(slf: &Bound<'_, Self>) -> PyResult<Py<Self>> {
-                Self::instantiate(slf.py(), Self::current(slf)?)
+                Self::copied(slf, false, None, None)
             }
 
             #[pyo3(signature = (memo=None))]
-            /// A copy whose host objects are deep copies too (a payload dict
-            /// is not shared with the original), as Pydantic's deep copy.
+            /// A deep copy, as Pydantic's: the same class, every field copied
+            /// with `copy.deepcopy` (sharing `memo`).
             fn __deepcopy__(slf: &Bound<'_, Self>, memo: Option<Bound<'_, PyAny>>) -> PyResult<Py<Self>> {
-                let py = slf.py();
-                let mut copy = Self::current(slf)?;
-                let names = copy.host.names();
-                if !names.is_empty() {
-                    let deepcopy = py.import("copy")?.getattr("deepcopy")?;
-                    let memo = match memo {
-                        Some(memo) => memo,
-                        None => pyo3::types::PyDict::new(py).into_any(),
-                    };
-                    let mut copied = Vec::with_capacity(names.len());
-                    for name in names {
-                        if let Some(value) = copy.host.get(py, &name) {
-                            copied.push((name, deepcopy.call1((value, &memo))?));
+                Self::copied(slf, true, memo, None)
+            }
+
+            /// Pydantic's `model_construct`: an instance of this class (or the
+            /// Python subclass it is called on) from `values` without the
+            /// model's checks; `_fields_set` names what `model_fields_set`
+            /// says, by default the names given. The Rust value still has to
+            /// hold every field, so a value its type cannot read, or a
+            /// required field left out, is refused with a `TypeError` that
+            /// says so rather than built into an instance that is not one.
+            #[classmethod]
+            #[pyo3(signature = (_fields_set=None, **values))]
+            fn model_construct(
+                cls: &Bound<'_, pyo3::types::PyType>,
+                _fields_set: Option<Bound<'_, PyAny>>,
+                values: Option<&Bound<'_, pyo3::types::PyDict>>,
+            ) -> PyResult<Py<Self>> {
+                let py = cls.py();
+                let values = match values {
+                    Some(values) => values.copy()?,
+                    None => pyo3::types::PyDict::new(py),
+                };
+                let layout = $crate::types::model_fields::layout(py, $pyname);
+                let own = pyo3::types::PyDict::new(py);
+                for (key, value) in values.iter() {
+                    if key.extract::<String>().is_ok_and(|k| layout.names.contains(&k.as_str())) {
+                        own.set_item(key, value)?;
+                    }
+                }
+                let built = (|| -> PyResult<Self> {
+                    let (document, host) = $crate::types::model::split_host_mirrored(py, $pyname, Self::HOST, Self::MIRROR, Some(own.as_any()))?;
+                    let given = $crate::types::model::constructed_given(&own, _fields_set.as_ref())?;
+                    Self::from_document(py, document, host, given, false)
+                })()
+                .map_err(|err| $crate::types::model::construct_refused(py, $pyname, err))?;
+                $crate::types::model::construct_holds_as_given(py, $pyname, &own, built.read_values(py)?)?;
+                let made = Self::instantiate_as(cls, built)?;
+                if let Some(names) = &_fields_set {
+                    for name in names.try_iter()? {
+                        let name = name?.extract::<String>()?;
+                        if !layout.names.contains(&name.as_str()) {
+                            made.bind(py).get().assigned.add(&name);
                         }
                     }
-                    copy.host = copy.host.with(py, copied);
+                } else {
+                    for key in values.keys() {
+                        let name = key.extract::<String>()?;
+                        if !layout.names.contains(&name.as_str()) {
+                            made.bind(py).get().assigned.add(&name);
+                        }
+                    }
                 }
-                Self::instantiate(py, copy)
+                $crate::types::model::fill_from(made.bind(py).as_any(), &values)?;
+                Ok(made)
+            }
+
+            /// Record `names` among the fields a caller supplied (the fields
+            /// a Python subclass declares and validates itself).
+            fn _protocore_mark_set(&self, names: Vec<String>) {
+                for name in names {
+                    self.assigned.add(&name);
+                }
             }
 
             #[classmethod]
@@ -1468,43 +1775,12 @@ macro_rules! frozen_py_model {
             }
 
             /// A copy with named fields replaced, without validation, as
-            /// Pydantic v2 does (see the module documentation): the copy's
-            /// dictionary is this one's with the updates written in as given.
+            /// Pydantic v2 does: shallow (the copy's dictionary holds the same
+            /// objects), or deep with `deep=True`; then `update` written in as
+            /// given.
             #[pyo3(signature = (*, update=None, deep=false))]
             fn model_copy(slf: &Bound<'_, Self>, update: Option<&Bound<'_, pyo3::types::PyDict>>, deep: bool) -> PyResult<Py<Self>> {
-                // Every field is content rather than a shared container, so a
-                // deep copy and a shallow one are the same copy.
-                let _ = deep;
-                let py = slf.py();
-                // What this instance has handed out travels in the copied
-                // dictionary, and the copy reads it back from there.
-                let this = slf.get();
-                let given = this.given.with(update)?;
-                let updated = update.filter(|u| !u.is_empty());
-                let copy = match updated {
-                    // Nothing replaced: the copy holds the same value.
-                    None => Self { inner: this.inner.clone(), given, host: this.host.clone(), pristine: this.pristine, assigned: this.assigned.clone() },
-                    Some(_) => {
-                        let document = $crate::types::pydantic::dump_value(&*this.inner)?;
-                        let (document, mut kept, rewritten) =
-                            $crate::types::model::copy_update(py, document, updated, Self::HOST)?;
-                        let copy = match Self::from_document(py, document, this.host.clone(), given.clone(), false) {
-                            Ok(copy) => copy,
-                            // A value of the wrong type for its field: the Rust value
-                            // keeps the previous one, Python reads the value given.
-                            Err(_) => {
-                                kept.extend(rewritten);
-                                Self { inner: this.inner.clone(), given, host: this.host.clone(), pristine: false, assigned: this.assigned.clone() }
-                            }
-                        };
-                        let host = copy.host.with(py, kept);
-                        Self { host, ..copy }
-                    }
-                };
-                let values = $crate::types::model::copied_fields($pyname, slf.as_any(), updated, || this.field_values(py))?;
-                let made = Py::new(py, copy.initializer(py)?)?;
-                $crate::types::model::fill_from(made.bind(py).as_any(), &values)?;
-                Ok(made)
+                Self::copied(slf, deep, None, update)
             }
         }
     };

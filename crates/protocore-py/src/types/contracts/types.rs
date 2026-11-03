@@ -102,6 +102,7 @@ frozen_py_model!(
     interned = [],
     host = [],
     validate = checked,
+    mirror = ["content_blocks"],
 );
 crate::model_class_meta!(PyMessage, "Message");
 crate::model_pydantic_schema!(PyMessage);
