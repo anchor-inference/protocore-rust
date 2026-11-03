@@ -120,6 +120,7 @@ class NativeOpenAICompatibleProvider(_ext._OpenAICompat):
             on_failure=on_failure,
             admission=admission,
             pricing=pricing,
+            client=client,
         )
 
     def __init__(
@@ -135,6 +136,7 @@ class NativeOpenAICompatibleProvider(_ext._OpenAICompat):
         http: HttpOptions | None = None,
     ) -> None:
         self.endpoint = endpoint
+        self.client = client
 
     async def complete_text(self, request: LLMRequest) -> LLMResponse:
         return await super().complete_text(request)

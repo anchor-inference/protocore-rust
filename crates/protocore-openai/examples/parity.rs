@@ -162,7 +162,10 @@ impl SpendAdmission for Admission {
         callback(async move {
             match mode.as_str() {
                 "none" => Ok(None),
-                "refuse" => Err(ReserveError::Refused(SpendRefused::new("daily cap", Some(30.0)))),
+                "refuse" => Err(ReserveError::Refused(SpendRefused::new(
+                    "daily cap",
+                    Some(30.0),
+                ))),
                 "raise" => Err(ReserveError::Failed(exception("ledger down"))),
                 "hang" => std::future::pending().await,
                 _ => Ok(Some("res-1".to_owned())),
@@ -185,7 +188,10 @@ impl SpendAdmission for Admission {
                     .cost_usd
                     .map_or("None".to_owned(), |c| format!("{c:?}")),
                 settlement.usage.get("input_tokens").unwrap_or(&Value::Null),
-                settlement.usage.get("output_tokens").unwrap_or(&Value::Null),
+                settlement
+                    .usage
+                    .get("output_tokens")
+                    .unwrap_or(&Value::Null),
             ),
         );
         behave(&self.settle)
@@ -248,7 +254,11 @@ fn pricing(log: &Log, mode: String) -> PricingLookup {
         note(&log, format!("pricing {model}"));
         match mode.as_str() {
             "raise" => ready(Err(PortError::exception(
-                ["builtins.KeyError", "builtins.LookupError", "builtins.Exception"],
+                [
+                    "builtins.KeyError",
+                    "builtins.LookupError",
+                    "builtins.Exception",
+                ],
                 // `str(KeyError(model))` is the repr of the key.
                 format!("'{model}'"),
             ))),
@@ -352,7 +362,8 @@ async fn main() {
     if let Some(after) = cancel_after {
         cancel_later(&signal, after);
     }
-    let cancelled = || json!({"class": "CancelledError", "message": "", "retryable": null, "classified": null});
+    let cancelled =
+        || json!({"class": "CancelledError", "message": "", "retryable": null, "classified": null});
     let kind = scenario["kind"].as_str().unwrap_or("stream");
     let mut out = match kind {
         "stream" => {
@@ -403,29 +414,41 @@ async fn main() {
                 async move {
                     Ok::<Value, ProviderError>(match kind {
                         "text" => match provider.complete_text_in(&host, request).await {
-                            Ok(response) => json!({"response": response_json(&response), "error": null}),
+                            Ok(response) => {
+                                json!({"response": response_json(&response), "error": null})
+                            }
                             Err(error) if error.is_cancelled() => return Err(error),
-                            Err(error) => json!({"response": null, "error": provider_error_json(&error)}),
+                            Err(error) => {
+                                json!({"response": null, "error": provider_error_json(&error)})
+                            }
                         },
                         "structured" => match provider
                             .complete_structured_in(&host, request, schema)
                             .await
                         {
-                            Ok(response) => json!({"response": response_json(&response), "error": null}),
+                            Ok(response) => {
+                                json!({"response": response_json(&response), "error": null})
+                            }
                             Err(error) if error.is_cancelled() => return Err(error),
-                            Err(error) => json!({"response": null, "error": provider_error_json(&error)}),
+                            Err(error) => {
+                                json!({"response": null, "error": provider_error_json(&error)})
+                            }
                         },
                         _ => match provider.count_request_tokens_in(&host, request).await {
                             Ok(count) => json!({"count": count, "error": null}),
                             Err(error) if error.is_cancelled() => return Err(error),
-                            Err(error) => json!({"count": null, "error": provider_error_json(&error)}),
+                            Err(error) => {
+                                json!({"count": null, "error": provider_error_json(&error)})
+                            }
                         },
                     })
                 }
             });
             match cancellable_task(&signal, call).await {
                 Ok(Ok(value)) => value,
-                Ok(Err(error)) => json!({"response": null, "count": null, "error": provider_error_json(&error)}),
+                Ok(Err(error)) => {
+                    json!({"response": null, "count": null, "error": provider_error_json(&error)})
+                }
                 Err(_) => json!({"response": null, "count": null, "error": cancelled()}),
             }
         }
@@ -436,8 +459,7 @@ async fn main() {
     let hooked = ["admission", "on_usage", "on_failure", "pricing"]
         .iter()
         .any(|key| config.get(*key).is_some());
-    if hooked && let Value::Object(map) = &mut out
-    {
+    if hooked && let Value::Object(map) = &mut out {
         map.insert("callbacks".into(), json!(log.with(|events| events.clone())));
     }
     println!("{out}");

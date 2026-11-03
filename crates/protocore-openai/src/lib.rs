@@ -18,9 +18,11 @@ pub mod proxy;
 pub mod spec;
 pub mod stream;
 pub mod tokenize;
+pub mod transport;
 pub mod util;
 pub mod wire;
 
+pub use bytes::Bytes;
 pub use host::Host;
 pub use provider::{CallPurpose, OpenAiCompatProvider, ProviderError, ProviderOptions};
 pub use spec::{EndpointSpec, HttpOptions, ProviderCapabilities};

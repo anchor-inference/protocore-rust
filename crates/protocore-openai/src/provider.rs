@@ -55,7 +55,7 @@ use reqwest::header::HeaderMap;
 use serde_json::{Map, Value, json};
 
 use crate::failures::{classify_failure, error_for_response, read_error_body, stream_error_status};
-use crate::host::{self, Host};
+use crate::host::{self, Host, Waited};
 use crate::http::{build_client, header_map, request_header_map, transport_error, with_headers};
 use crate::spec::{EndpointSpec, SpecError};
 use crate::stream::{
@@ -230,6 +230,8 @@ pub struct ProviderOptions {
     pub on_failure: Option<FailureObserver>,
     pub admission: Option<Arc<dyn SpendAdmission>>,
     pub pricing: Option<PricingLookup>,
+    /// The host's HTTP client (`client=`); the provider's own otherwise.
+    pub transport: Option<Arc<dyn crate::transport::Transport>>,
 }
 
 /// What a call ended with besides a value: the reference's `LLMError` (its
@@ -326,7 +328,16 @@ impl OpenAiCompatProvider {
 
     pub fn new(endpoint: EndpointSpec, options: ProviderOptions) -> Result<Self, BuildError> {
         endpoint.validate()?;
-        let client = build_client(&endpoint)?;
+        // A host that brings its own client (`client=`) is not subject to the
+        // environment's proxy or the roots of this one: nothing is sent with it.
+        let client = if options.transport.is_some() {
+            reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .map_err(crate::http::ClientError::from)?
+        } else {
+            build_client(&endpoint)?
+        };
         Self::with_client(endpoint, client, options)
     }
 
@@ -343,6 +354,7 @@ impl OpenAiCompatProvider {
                     .map_err(BuildError::Header)?;
                 Some(TokenizeCounter::new(
                     client.clone(),
+                    options.transport.clone(),
                     &endpoint.counting_root(),
                     dialect,
                     headers,
@@ -941,23 +953,38 @@ impl Inner {
         let started = Instant::now();
         let payload = Bytes::from(serde_json::to_vec(body).unwrap_or_default());
         let headers = self.headers_for(request)?;
-        let reply = host
-            .guarded(async {
-                let response = with_headers(
-                    self.client.post(self.endpoint.url("/chat/completions")),
-                    &headers,
-                )
-                .body(payload)
-                .send()
+        let (status, headers, bytes) = if let Some(transport) = &self.options.transport {
+            let pairs = request_headers(&self.endpoint, Some(request));
+            let url = self.endpoint.url("/chat/completions");
+            let posted = host
+                .call(transport.post(host, &url, payload, &pairs))
+                .await
+                .map_err(|error| {
+                    crate::transport::host_transport_error(&self.endpoint.name, error)
+                })?;
+            (
+                i64::from(posted.status),
+                joined_headers(&posted.headers),
+                posted.body,
+            )
+        } else {
+            let reply = host
+                .guarded(async {
+                    let response = with_headers(
+                        self.client.post(self.endpoint.url("/chat/completions")),
+                        &headers,
+                    )
+                    .body(payload)
+                    .send()
+                    .await?;
+                    let status = i64::from(response.status().as_u16());
+                    let headers = header_map(response.headers());
+                    let bytes = response.bytes().await?;
+                    Ok::<_, reqwest::Error>((status, headers, bytes))
+                })
                 .await?;
-                let status = i64::from(response.status().as_u16());
-                let headers = header_map(response.headers());
-                let bytes = response.bytes().await?;
-                Ok::<_, reqwest::Error>((status, headers, bytes))
-            })
-            .await?;
-        let (status, headers, bytes) =
-            reply.map_err(|error| transport_error(&self.endpoint.name, &error))?;
+            reply.map_err(|error| transport_error(&self.endpoint.name, &error))?
+        };
         let text = String::from_utf8_lossy(&bytes).into_owned();
         if status >= 400 {
             ended.refused.store(true, Ordering::SeqCst);
@@ -1180,33 +1207,181 @@ enum Phase {
     Done,
 }
 
+/// Where the lines of a response come from.
+enum Source {
+    Native {
+        response: reqwest::Response,
+        lines: BodyLines,
+        pending: VecDeque<String>,
+        eof: bool,
+    },
+    Host(Box<dyn crate::transport::Opened>),
+    /// Closed, or its body taken.
+    Closed,
+}
+
 struct Reading {
-    response: reqwest::Response,
-    lines: BodyLines,
-    pending: VecDeque<String>,
+    source: Source,
     sse: SseDecoder,
-    eof: bool,
+    /// The line the first-byte wait already read from a host response.
+    first: Option<String>,
 }
 
 impl Reading {
-    /// The next line of the body; `None` when it is over.
-    async fn next_line(&mut self) -> Result<Option<String>, reqwest::Error> {
-        loop {
-            if let Some(line) = self.pending.pop_front() {
-                return Ok(Some(line));
-            }
-            if self.eof {
-                return Ok(None);
-            }
-            match self.response.chunk().await? {
-                Some(chunk) => self.pending.extend(self.lines.push(&chunk)),
-                None => {
-                    self.eof = true;
-                    self.pending.extend(self.lines.finish());
+    fn native(response: reqwest::Response) -> Self {
+        Self {
+            source: Source::Native {
+                response,
+                lines: BodyLines::default(),
+                pending: VecDeque::new(),
+                eof: false,
+            },
+            sse: SseDecoder::default(),
+            first: None,
+        }
+    }
+
+    fn host(opened: Box<dyn crate::transport::Opened>) -> Self {
+        Self {
+            source: Source::Host(opened),
+            sse: SseDecoder::default(),
+            first: None,
+        }
+    }
+
+    /// The first line of a native response, whatever it is; a body that
+    /// ended empty is read as such later.
+    async fn prime(&mut self) -> Result<(), reqwest::Error> {
+        let Source::Native {
+            response,
+            lines,
+            pending,
+            eof,
+        } = &mut self.source
+        else {
+            return Ok(());
+        };
+        if pending.is_empty() && !*eof {
+            loop {
+                match response.chunk().await? {
+                    Some(chunk) => pending.extend(lines.push(&chunk)),
+                    None => {
+                        *eof = true;
+                        pending.extend(lines.finish());
+                    }
+                }
+                if !pending.is_empty() || *eof {
+                    break;
                 }
             }
         }
+        Ok(())
     }
+
+    fn status(&self) -> i64 {
+        match &self.source {
+            Source::Native { response, .. } => i64::from(response.status().as_u16()),
+            Source::Host(opened) => i64::from(opened.status()),
+            Source::Closed => 0,
+        }
+    }
+
+    fn headers(&self) -> std::collections::BTreeMap<String, String> {
+        match &self.source {
+            Source::Native { response, .. } => header_map(response.headers()),
+            Source::Host(opened) => joined_headers(&opened.headers()),
+            Source::Closed => Default::default(),
+        }
+    }
+
+    /// The next line of the body; `None` when it is over.
+    async fn next_line(
+        &mut self,
+        host: &Host,
+        name: &str,
+    ) -> Result<Option<String>, ProviderError> {
+        match &mut self.source {
+            Source::Native {
+                response,
+                lines,
+                pending,
+                eof,
+            } => loop {
+                if let Some(line) = pending.pop_front() {
+                    return Ok(Some(line));
+                }
+                if *eof {
+                    return Ok(None);
+                }
+                match host
+                    .guarded(response.chunk())
+                    .await?
+                    .map_err(|error| transport_error(name, &error))?
+                {
+                    Some(chunk) => pending.extend(lines.push(&chunk)),
+                    None => {
+                        *eof = true;
+                        pending.extend(lines.finish());
+                    }
+                }
+            },
+            Source::Host(opened) => {
+                if let Some(line) = self.first.take() {
+                    return Ok(Some(line));
+                }
+                host.call(opened.line(host))
+                    .await
+                    .map_err(|error| crate::transport::host_transport_error(name, error))
+            }
+            Source::Closed => Ok(None),
+        }
+    }
+
+    /// The rest of the body (`aread`), for a refusal; the response is closed
+    /// by [`Reading::close`], after the refusal was observed.
+    async fn read_all(&mut self, host: &Host, name: &str) -> Result<Bytes, ProviderError> {
+        match &mut self.source {
+            Source::Native { .. } => {
+                let Source::Native { response, .. } =
+                    std::mem::replace(&mut self.source, Source::Closed)
+                else {
+                    unreachable!("a native response")
+                };
+                Ok(host
+                    .guarded(response.bytes())
+                    .await?
+                    .map_err(|error| transport_error(name, &error))?)
+            }
+            Source::Host(opened) => host
+                .call(opened.read(host))
+                .await
+                .map_err(|error| crate::transport::host_transport_error(name, error)),
+            Source::Closed => Ok(Bytes::new()),
+        }
+    }
+
+    /// `await response.aclose()`: a native response closes with its drop.
+    async fn close(&mut self, host: &Host) -> Result<(), PortError> {
+        match std::mem::replace(&mut self.source, Source::Closed) {
+            Source::Host(opened) => host.call(opened.close(host)).await,
+            _ => Ok(()),
+        }
+    }
+}
+
+/// The headers of a host response as the reference reads them: names in lower
+/// case, the values of a repeated one joined with `, `.
+fn joined_headers(pairs: &[(String, String)]) -> std::collections::BTreeMap<String, String> {
+    let mut out: std::collections::BTreeMap<String, String> = Default::default();
+    for (name, value) in pairs {
+        out.entry(name.to_ascii_lowercase())
+            .and_modify(|joined| {
+                joined.push_str(", ");
+                joined.push_str(value);
+            })
+            .or_insert_with(|| value.clone());
+    }
+    out
 }
 
 /// The stream `stream_with_tools` returns: lazy, as the reference's async
@@ -1258,11 +1433,22 @@ impl OpenAiStream {
     /// `stream_with_tools` releases what was not settled.
     async fn fail(&mut self, host: &Host, error: ProviderError) -> PortError {
         self.phase = Phase::Done;
-        self.reading = None;
+        if let Err(replaced) = self.end_reading(host).await {
+            let _ = self.release(host).await;
+            return replaced;
+        }
         match self.release(host).await {
             // What the `finally` raises replaces the error in flight.
             Err(replaced) => replaced,
             Ok(()) => error.into_port(),
+        }
+    }
+
+    /// `finally: await response.aclose()` of the body loop.
+    async fn end_reading(&mut self, host: &Host) -> Result<(), PortError> {
+        match self.reading.take() {
+            Some(mut reading) => reading.close(host).await,
+            None => Ok(()),
         }
     }
 
@@ -1376,53 +1562,85 @@ impl OpenAiStream {
         let headers = inner.headers_for(&self.request)?;
         let began = Instant::now();
         let mut answered_at: Option<Instant> = None;
-        let attempt = async {
-            let response = with_headers(
-                inner.client.post(inner.endpoint.url("/chat/completions")),
-                &headers,
-            )
-            .body(self.payload.clone())
-            .send()
-            .await?;
-            answered_at = Some(Instant::now());
-            let mut reading = Reading {
-                response,
-                lines: BodyLines::default(),
-                pending: VecDeque::new(),
-                sse: SseDecoder::default(),
-                eof: false,
-            };
-            if reading.response.status().as_u16() >= 400 {
-                return Ok::<_, reqwest::Error>(reading);
-            }
-            // The first line, whatever it is; a body that ended empty is read
-            // as such later.
-            if reading.pending.is_empty() && !reading.eof {
-                loop {
-                    match reading.response.chunk().await? {
-                        Some(chunk) => reading.pending.extend(reading.lines.push(&chunk)),
-                        None => {
-                            reading.eof = true;
-                            reading.pending.extend(reading.lines.finish());
+        let outcome: Option<Result<Reading, ProviderError>> =
+            if let Some(transport) = inner.options.transport.clone() {
+                let deadline = (timeout > 0.0).then(|| {
+                    tokio::time::Instant::now()
+                        + Duration::try_from_secs_f64(timeout).unwrap_or(Duration::MAX)
+                });
+                let pairs = request_headers(&inner.endpoint, Some(&self.request));
+                let url = inner.endpoint.url("/chat/completions");
+                match host
+                    .call_until(
+                        transport.open(host, &url, self.payload.clone(), &pairs),
+                        deadline,
+                    )
+                    .await
+                {
+                    Waited::Expired => None,
+                    Waited::Done(Err(error)) => {
+                        Some(Err(crate::transport::host_transport_error(name, error)))
+                    }
+                    Waited::Done(Ok(opened)) => {
+                        answered_at = Some(Instant::now());
+                        let mut reading = Reading::host(opened);
+                        if reading.status() >= 400 {
+                            Some(Ok(reading))
+                        } else {
+                            let Source::Host(opened) = &reading.source else {
+                                unreachable!("a host response")
+                            };
+                            match host.call_until(opened.line(host), deadline).await {
+                                Waited::Done(Ok(first)) => {
+                                    reading.first = first;
+                                    Some(Ok(reading))
+                                }
+                                waited => {
+                                    // `except BaseException: await response.aclose()`.
+                                    reading.close(host).await?;
+                                    match waited {
+                                        Waited::Done(Err(error)) => Some(Err(
+                                            crate::transport::host_transport_error(name, error),
+                                        )),
+                                        _ => None,
+                                    }
+                                }
+                            }
                         }
                     }
-                    if !reading.pending.is_empty() || reading.eof {
-                        break;
-                    }
                 }
-            }
-            Ok(reading)
-        };
-        let outcome = if timeout > 0.0 {
-            host.guarded(tokio::time::timeout(
-                Duration::try_from_secs_f64(timeout).unwrap_or(Duration::MAX),
-                attempt,
-            ))
-            .await?
-            .ok()
-        } else {
-            Some(host.guarded(attempt).await?)
-        };
+            } else {
+                let attempt = async {
+                    let response = with_headers(
+                        inner.client.post(inner.endpoint.url("/chat/completions")),
+                        &headers,
+                    )
+                    .body(self.payload.clone())
+                    .send()
+                    .await?;
+                    answered_at = Some(Instant::now());
+                    let mut reading = Reading::native(response);
+                    if reading.status() < 400 {
+                        reading.prime().await?;
+                    }
+                    Ok::<_, reqwest::Error>(reading)
+                };
+                if timeout > 0.0 {
+                    host.guarded(tokio::time::timeout(
+                        Duration::try_from_secs_f64(timeout).unwrap_or(Duration::MAX),
+                        attempt,
+                    ))
+                    .await?
+                    .ok()
+                    .map(|r| r.map_err(|error| transport_error(name, &error).into()))
+                } else {
+                    Some(
+                        host.guarded(attempt)
+                            .await?
+                            .map_err(|error| transport_error(name, &error).into()),
+                    )
+                }
+            };
         let Some(outcome) = outcome else {
             let heard = match answered_at {
                 None => "no headers".to_owned(),
@@ -1460,7 +1678,7 @@ impl OpenAiStream {
             self.phase = Phase::Opening { silent };
             return Ok(());
         };
-        let reading = outcome.map_err(|error| transport_error(name, &error))?;
+        let reading = outcome?;
         if silent > 0 {
             tracing::warn!(
                 target: LOGGER,
@@ -1469,18 +1687,24 @@ impl OpenAiStream {
                 began.elapsed().as_secs_f64()
             );
         }
-        let status = i64::from(reading.response.status().as_u16());
+        let mut reading = reading;
+        let status = reading.status();
         if status >= 400 {
-            let headers = header_map(reading.response.headers());
-            let bytes = host
-                .guarded(reading.response.bytes())
-                .await?
-                .map_err(|error| transport_error(name, &error))?;
-            let text = String::from_utf8_lossy(&bytes).into_owned();
-            self.ended.refused.store(true, Ordering::SeqCst);
-            return Err(inner
-                .refused(host, &self.request, &self.body, status, &text, &headers)
-                .await);
+            let headers = reading.headers();
+            let read = reading.read_all(host, name).await;
+            let refusal = match read {
+                Ok(bytes) => {
+                    let text = String::from_utf8_lossy(&bytes).into_owned();
+                    self.ended.refused.store(true, Ordering::SeqCst);
+                    inner
+                        .refused(host, &self.request, &self.body, status, &text, &headers)
+                        .await
+                }
+                Err(error) => error,
+            };
+            // `finally: await response.aclose()`.
+            reading.close(host).await?;
+            return Err(refusal);
         }
         self.reading = Some(reading);
         self.phase = Phase::Reading;
@@ -1497,18 +1721,17 @@ impl OpenAiStream {
             return Ok(());
         };
         let item = loop {
-            match host.guarded(reading.next_line()).await? {
-                Err(error) => return Err(transport_error(name, &error).into()),
-                Ok(Some(line)) => {
+            match reading.next_line(host, name).await? {
+                Some(line) => {
                     if let Some(item) = reading.sse.push_line(&line) {
                         break Some(item);
                     }
                 }
-                Ok(None) => break reading.sse.finish(),
+                None => break reading.sse.finish(),
             }
         };
         let Some(item) = item else {
-            self.reading = None;
+            self.end_reading(host).await?;
             self.phase = Phase::Tail;
             return Ok(());
         };
@@ -1521,7 +1744,7 @@ impl OpenAiStream {
         };
         if protocore::providers::text_tool_calls::py_strip(&data) == "[DONE]" {
             self.ended_cleanly = true;
-            self.reading = None;
+            self.end_reading(host).await?;
             self.phase = Phase::Tail;
             return Ok(());
         }
@@ -1649,9 +1872,10 @@ impl OpenAiStream {
     /// (a cancellation of the host) is returned.
     pub async fn close(&mut self, host: &Host) -> Result<(), PortError> {
         self.phase = Phase::Done;
-        self.reading = None;
         self.queue.clear();
-        self.release(host).await
+        let closed = self.end_reading(host).await;
+        self.release(host).await?;
+        closed
     }
 }
 

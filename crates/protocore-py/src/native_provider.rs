@@ -230,7 +230,7 @@ impl PyOpenAiCompat {
     /// `spec` is the endpoint as a JSON document (the facade wrapper writes
     /// it from the Python `EndpointSpec`).
     #[new]
-    #[pyo3(signature = (spec, *, image_loader = None, on_usage = None, on_failure = None, admission = None, pricing = None))]
+    #[pyo3(signature = (spec, *, image_loader = None, on_usage = None, on_failure = None, admission = None, pricing = None, client = None))]
     fn new(
         spec: &str,
         image_loader: Option<Py<PyAny>>,
@@ -238,6 +238,7 @@ impl PyOpenAiCompat {
         on_failure: Option<Py<PyAny>>,
         admission: Option<Py<PyAny>>,
         pricing: Option<Py<PyAny>>,
+        client: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
         let spec: EndpointSpec =
             serde_json::from_str(spec).map_err(|e| PyValueError::new_err(e.to_string()))?;
@@ -247,6 +248,7 @@ impl PyOpenAiCompat {
             on_failure,
             admission,
             pricing,
+            client,
         };
         let provider = OpenAiCompatProvider::new(spec, callbacks.options())
             .map_err(|e| PyValueError::new_err(e.to_string()))?;

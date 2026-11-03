@@ -32,11 +32,12 @@ use protocore::contracts::llm::{LLMObservabilityContext, ProviderFailure};
 use protocore::exec::cancel::Interruptible;
 use protocore::ports::{PortError, PortFuture, ready};
 use protocore::providers::spend::{ModelPricing, SpendEnd, SpendEstimate, SpendSettlement};
-use protocore_openai::Host;
 use protocore_openai::provider::{
     CallbackFuture, FailureObservation, Price, ProviderOptions, ReserveError, SpendAdmission,
     UsageObservation,
 };
+use protocore_openai::transport::{Opened, Posted, Transport};
+use protocore_openai::{Bytes, Host};
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyTuple};
@@ -52,6 +53,7 @@ const LLM_MODULE: &str = "protocore.contracts.llm";
 const SPEND_MODULE: &str = "protocore.providers.spend";
 const PROVIDER_MODULE: &str = "protocore.providers.openai_compat.provider";
 const ADMISSION_HELPER: &str = "protocore.native.openai_admission";
+const TRANSPORT_HELPER: &str = "protocore.native.openai_transport";
 
 /// The callbacks a provider was built with.
 #[derive(Default)]
@@ -61,6 +63,7 @@ pub(crate) struct Callbacks {
     pub(crate) on_failure: Option<Py<PyAny>>,
     pub(crate) admission: Option<Py<PyAny>>,
     pub(crate) pricing: Option<Py<PyAny>>,
+    pub(crate) client: Option<Py<PyAny>>,
 }
 
 impl Callbacks {
@@ -100,6 +103,9 @@ impl Callbacks {
         }
         if let Some(admission) = self.admission {
             options.admission = Some(Arc::new(PyAdmission(Arc::new(admission))));
+        }
+        if let Some(client) = self.client {
+            options.transport = Some(Arc::new(HostTransport(Arc::new(client))));
         }
         if let Some(lookup) = self.pricing {
             let lookup = Arc::new(lookup);
@@ -500,4 +506,150 @@ fn failure_observation<'py>(
     py.import(PROVIDER_MODULE)?
         .getattr("FailureObservation")?
         .call((), Some(&kwargs))
+}
+
+// The host's HTTP client ---------------------------------------------------------
+
+/// `client=`: an `httpx.AsyncClient` of the caller's.
+struct HostTransport(Arc<Py<PyAny>>);
+
+fn pairs_of(py: Python<'_>, headers: &[(String, String)]) -> PyResult<Py<PyAny>> {
+    Ok(
+        pyo3::types::PyList::new(py, headers.iter().map(|(k, v)| (k.as_str(), v.as_str())))?
+            .into_any()
+            .unbind(),
+    )
+}
+
+fn header_pairs(value: &Bound<'_, PyAny>) -> PyResult<Vec<(String, String)>> {
+    value.extract()
+}
+
+impl Transport for HostTransport {
+    fn post(
+        &self,
+        host: &Host,
+        url: &str,
+        body: Bytes,
+        headers: &[(String, String)],
+    ) -> PortFuture<'static, Posted> {
+        let client = self.0.clone();
+        let (url, headers) = (url.to_owned(), headers.to_vec());
+        awaited::<PostedReply>(host, "client.post", move |py| {
+            let helper = py.import(TRANSPORT_HELPER)?.getattr("post")?;
+            helper.call1((
+                client.clone_ref(py),
+                url,
+                PyBytes::new(py, &body),
+                pairs_of(py, &headers)?,
+            ))
+        })
+        .map_ok(|reply| reply.0)
+    }
+
+    fn open(
+        &self,
+        host: &Host,
+        url: &str,
+        body: Bytes,
+        headers: &[(String, String)],
+    ) -> PortFuture<'static, Box<dyn Opened>> {
+        let client = self.0.clone();
+        let (url, headers) = (url.to_owned(), headers.to_vec());
+        awaited::<OpenedReply>(host, "client.send", move |py| {
+            let helper = py.import(TRANSPORT_HELPER)?.getattr("open_stream")?;
+            helper.call1((
+                client.clone_ref(py),
+                url,
+                PyBytes::new(py, &body),
+                pairs_of(py, &headers)?,
+            ))
+        })
+        .map_ok(|reply| Box::new(reply.0) as Box<dyn Opened>)
+    }
+}
+
+struct PostedReply(Posted);
+
+impl FromHost for PostedReply {
+    fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let (status, headers, body): (u16, Bound<'_, PyAny>, Vec<u8>) = value.extract()?;
+        Ok(Self(Posted {
+            status,
+            headers: header_pairs(&headers)?,
+            body: Bytes::from(body),
+        }))
+    }
+}
+
+/// A `Reply` of the helper module.
+struct PyOpened {
+    obj: Arc<Py<PyAny>>,
+    status: u16,
+    headers: Vec<(String, String)>,
+}
+
+struct OpenedReply(PyOpened);
+
+impl FromHost for OpenedReply {
+    fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        Ok(Self(PyOpened {
+            obj: Arc::new(value.clone().unbind()),
+            status: value.getattr("status")?.extract()?,
+            headers: header_pairs(&value.getattr("headers")?)?,
+        }))
+    }
+}
+
+struct Line(Option<String>);
+
+impl FromHost for Line {
+    fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        Ok(Self(if value.is_none() {
+            None
+        } else {
+            Some(value.extract()?)
+        }))
+    }
+}
+
+struct Body(Bytes);
+
+impl FromHost for Body {
+    fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        Ok(Self(Bytes::from(value.extract::<Vec<u8>>()?)))
+    }
+}
+
+impl Opened for PyOpened {
+    fn status(&self) -> u16 {
+        self.status
+    }
+
+    fn headers(&self) -> Vec<(String, String)> {
+        self.headers.clone()
+    }
+
+    fn line(&self, host: &Host) -> PortFuture<'static, Option<String>> {
+        let obj = self.obj.clone();
+        awaited::<Line>(host, "response.aiter_lines", move |py| {
+            obj.bind(py).call_method0("line")
+        })
+        .map_ok(|line| line.0)
+    }
+
+    fn read(&self, host: &Host) -> PortFuture<'static, Bytes> {
+        let obj = self.obj.clone();
+        awaited::<Body>(host, "response.aread", move |py| {
+            obj.bind(py).call_method0("read")
+        })
+        .map_ok(|body| body.0)
+    }
+
+    fn close(&self, host: &Host) -> PortFuture<'static, ()> {
+        let obj = self.obj.clone();
+        awaited::<()>(host, "response.aclose", move |py| {
+            obj.bind(py).call_method0("close")
+        })
+    }
 }

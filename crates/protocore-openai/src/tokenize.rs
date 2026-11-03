@@ -6,6 +6,7 @@
 //! counting a chat-completions body on the server that will serve it (vLLM's
 //! `/tokenize`, llama.cpp's `/apply-template` then `/tokenize`).
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bytes::Bytes;
@@ -19,6 +20,7 @@ use crate::host::Host;
 use crate::http::{transport_error, with_headers};
 use crate::provider::ProviderError;
 use crate::spec::TokenizeDialect;
+use crate::transport::Transport;
 use crate::util::{as_int, head, json_loads, truthy};
 
 /// Statuses that mean the route is not there, as opposed to a request it
@@ -31,6 +33,7 @@ const RENDERING_FIELDS: &[&str] = &["tools", "chat_template_kwargs"];
 /// `TokenizeCounter`.
 pub struct TokenizeCounter {
     client: reqwest::Client,
+    transport: Option<Arc<dyn Transport>>,
     root: String,
     dialect: TokenizeDialect,
     headers: HeaderMap,
@@ -41,6 +44,7 @@ pub struct TokenizeCounter {
 impl TokenizeCounter {
     pub fn new(
         client: reqwest::Client,
+        transport: Option<Arc<dyn Transport>>,
         root: &str,
         dialect: TokenizeDialect,
         headers: HeaderMap,
@@ -48,6 +52,7 @@ impl TokenizeCounter {
     ) -> Self {
         Self {
             client,
+            transport,
             root: root.trim_end_matches('/').to_owned(),
             dialect,
             headers,
@@ -128,21 +133,40 @@ impl TokenizeCounter {
         payload: &Map<String, Value>,
     ) -> Result<Option<Map<String, Value>>, ProviderError> {
         let body = Bytes::from(serde_json::to_vec(payload).unwrap_or_default());
-        let reply = host
-            .guarded(async {
-                let response = with_headers(
-                    self.client.post(format!("{}{path}", self.root)),
-                    &self.headers,
-                )
-                .body(body)
-                .send()
+        let (status, text) = if let Some(transport) = &self.transport {
+            let pairs: Vec<(String, String)> = self
+                .headers
+                .iter()
+                .map(|(name, value)| {
+                    (
+                        name.as_str().to_owned(),
+                        String::from_utf8_lossy(value.as_bytes()).into_owned(),
+                    )
+                })
+                .collect();
+            // `await self._client.post(...)`: what the client raises is not
+            // wrapped, as the reference's counter does not.
+            let posted = host
+                .call(transport.post(host, &format!("{}{path}", self.root), body, &pairs))
                 .await?;
-                let status = response.status().as_u16();
-                let text = response.bytes().await?;
-                Ok::<_, reqwest::Error>((status, text))
-            })
-            .await?;
-        let (status, text) = reply.map_err(|error| transport_error(&self.endpoint_name, &error))?;
+            (posted.status, posted.body)
+        } else {
+            let reply = host
+                .guarded(async {
+                    let response = with_headers(
+                        self.client.post(format!("{}{path}", self.root)),
+                        &self.headers,
+                    )
+                    .body(body)
+                    .send()
+                    .await?;
+                    let status = response.status().as_u16();
+                    let text = response.bytes().await?;
+                    Ok::<_, reqwest::Error>((status, text))
+                })
+                .await?;
+            reply.map_err(|error| transport_error(&self.endpoint_name, &error))?
+        };
         let text = String::from_utf8_lossy(&text).into_owned();
         if NO_ROUTE.contains(&status) {
             self.unavailable.store(true, Ordering::Relaxed);

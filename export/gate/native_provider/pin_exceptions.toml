@@ -4,6 +4,7 @@
 #   [[exceptions]]            # the test asks for something the native provider has no counterpart of
 #   tests  = ["tests/...::test_name"]
 #   reason = "what the test reads or does, and why that cannot hold natively"
+#   modes  = ["socket"]       # optional: the runs it applies to (socket, client); both when absent
 #
 #   [[blocked]]               # fails with UnbuiltError of a module another area has not built
 #   tests    = ["tests/...::test_name"]
@@ -15,7 +16,8 @@
 
 [[exceptions]]
 tests = ["tests/unit/providers/test_openai_provider.py::test_a_request_that_got_no_answer_carries_a_verdict[exc3-LLMProviderError-unknown]"]
-reason = "The handler raises httpx.DecodingError, an error of httpx's own decoder after the bytes arrived. The native client has no decoder to fail and a socket cannot carry the exception: the nearest thing a fake server can do is cut the connection, which is a connection failure, not the unknown one the test asserts. The same classification is covered by the Rust unit tests of failures.rs."
+modes = ["socket"]
+reason = "The handler raises httpx.DecodingError, an error of httpx's own decoder after the bytes arrived. The native client has no decoder to fail and a socket cannot carry the exception: the nearest thing a fake server can do is cut the connection, which is a connection failure, not the unknown one the test asserts. The same classification is covered by the Rust unit tests of failures.rs, and through client= (the second run) the exception reaches the provider as it is and the test passes."
 
 [[exceptions]]
 tests = ["tests/unit/providers/test_openai_provider.py::test_an_owned_client_is_closed_and_a_borrowed_one_is_not"]

@@ -106,6 +106,43 @@ impl Host {
         .await
     }
 
+    /// [`Host::call`] under a deadline (`asyncio.timeout`): when it passes the
+    /// callback is cancelled and awaited to its end, and the wait is over as
+    /// [`Waited::Expired`] unless the callback finished with a value anyway.
+    pub async fn call_until<T, E: IsCancelled>(
+        &self,
+        mut callback: Pin<Box<dyn Interruptible<Output = Result<T, E>> + Send + '_>>,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Waited<Result<T, E>> {
+        let sleep = deadline.map(tokio::time::sleep_until);
+        let mut sleep = std::pin::pin!(sleep);
+        let mut fired = false;
+        poll_fn(|cx| {
+            loop {
+                if let Poll::Ready(out) = callback.as_mut().poll(cx) {
+                    return Poll::Ready(match out {
+                        Err(error) if fired && error.is_cancelled() => Waited::Expired,
+                        other => Waited::Done(other),
+                    });
+                }
+                if !fired
+                    && let Some(timer) = sleep.as_mut().as_pin_mut()
+                    && timer.poll(cx).is_ready()
+                {
+                    fired = true;
+                    callback.as_mut().interrupt();
+                    continue;
+                }
+                if self.requests.take() {
+                    callback.as_mut().interrupt();
+                    continue;
+                }
+                return Poll::Pending;
+            }
+        })
+        .await
+    }
+
     /// Await native work. A cancellation request of the call drops it and
     /// ends the wait with `CancelledError`.
     pub async fn guarded<F: Future>(&self, work: F) -> Result<F::Output, PortError> {
@@ -121,6 +158,13 @@ impl Host {
         })
         .await
     }
+}
+
+/// How a wait under a deadline ended.
+#[derive(Debug)]
+pub enum Waited<T> {
+    Done(T),
+    Expired,
 }
 
 /// The future of one call, made by [`run`].
@@ -177,7 +221,9 @@ where
 /// A callback written in Rust: `work` run as a call that a cancellation
 /// request ends at once with `CancelledError` (the future is dropped, as a
 /// coroutine that took the cancellation is).
-pub fn callback<'a, T, E, F>(work: F) -> Pin<Box<dyn Interruptible<Output = Result<T, E>> + Send + 'a>>
+pub fn callback<'a, T, E, F>(
+    work: F,
+) -> Pin<Box<dyn Interruptible<Output = Result<T, E>> + Send + 'a>>
 where
     T: 'a,
     E: IsCancelled + From<PortError> + 'a,

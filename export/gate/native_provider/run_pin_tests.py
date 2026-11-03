@@ -57,6 +57,8 @@ FILES = [
 ]
 EXCEPTIONS = HERE / "pin_exceptions.toml"
 CEILING = 0.10
+#: How the provider reaches the test's fake server: over a socket, or through the test's own httpx client.
+MODES = ["socket", "client"]
 DEFAULT_VENV = REPO / "target" / "native-provider" / "venv"
 
 
@@ -84,10 +86,11 @@ def build_environment(venv: Path, rebuild: bool) -> Path:
     return py
 
 
-def run_pytest(py: Path, tree: Path) -> dict[str, tuple[str, str]]:
+def run_pytest(py: Path, tree: Path, mode: str) -> dict[str, tuple[str, str]]:
     env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTHON", "VIRTUAL_ENV"))}
-    env.update({"PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": str(HERE), "VIRTUAL_ENV": str(py.parent.parent)})
-    report = REPO / "target" / "native-provider" / "pin-tests.json"
+    env.update({"PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": str(HERE), "VIRTUAL_ENV": str(py.parent.parent),
+                "PIN_MODE": mode})
+    report = REPO / "target" / "native-provider" / f"pin-tests-{mode}.json"
     report.unlink(missing_ok=True)
     env["PIN_REPORT"] = str(report)
     cmd = [str(py), "-P", "-m", "pytest", "-q", "--tb=line", "-p", "pin_plugin", "-p", "no:cacheprovider",
@@ -97,16 +100,16 @@ def run_pytest(py: Path, tree: Path) -> dict[str, tuple[str, str]]:
     nodes: dict[str, tuple[str, str]] = {}
     if report.exists():
         nodes = {node: (status, message) for node, (status, message) in json.loads(report.read_text()).items()}
-    (REPO / "target" / "native-provider" / "pin-tests.log").write_text(run.stdout, encoding="utf-8")
+    (REPO / "target" / "native-provider" / f"pin-tests-{mode}.log").write_text(run.stdout, encoding="utf-8")
     print(run.stdout.splitlines()[-1] if run.stdout.strip() else "(no output)")
     if not nodes:
         sys.stdout.write(run.stdout[-3000:])
     return nodes
 
 
-def judge(nodes: dict[str, tuple[str, str]]) -> int:
+def judge(nodes: dict[str, tuple[str, str]], mode: str) -> int:
     data = tomllib.loads(EXCEPTIONS.read_text(encoding="utf-8"))
-    excepted = {t: e["reason"] for e in data.get("exceptions", []) for t in e["tests"]}
+    excepted = {t: e["reason"] for e in data.get("exceptions", []) if mode in e.get("modes", MODES) for t in e["tests"]}
     blocked = {t: e["waits_on"] for e in data.get("blocked", []) for t in e["tests"]}
     problems: list[str] = []
     passed = sum(1 for status, _ in nodes.values() if status == "PASSED")
@@ -130,7 +133,7 @@ def judge(nodes: dict[str, tuple[str, str]]) -> int:
         problems.append(f"CEILING {len(excepted)} of {len(nodes)} nodes are excepted ({ratio:.0%} > {CEILING:.0%})")
     for line in problems:
         print(line)
-    print(f"native-provider pin tests: {len(nodes)} nodes, {passed} passed, {len(excepted)} excepted ({ratio:.1%}), "
+    print(f"native-provider pin tests ({mode}): {len(nodes)} nodes, {passed} passed, {len(excepted)} excepted ({ratio:.1%}), "
           f"{len(blocked)} blocked, {len(problems)} problem(s)")
     if problems:
         return 1
@@ -144,7 +147,8 @@ def main() -> int:
     args = parser.parse_args()
     tree = pinned_tree()
     py = build_environment(args.venv, args.rebuild)
-    return judge(run_pytest(py, tree))
+    verdicts = [judge(run_pytest(py, tree, mode), mode) for mode in MODES]
+    return 1 if 1 in verdicts else max(verdicts)
 
 
 if __name__ == "__main__":

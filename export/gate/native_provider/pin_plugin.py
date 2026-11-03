@@ -24,6 +24,11 @@ chunk by chunk:
 The request the handler sees has the URL of the endpoint the test configured
 (host and port included), not the loopback port.
 
+With ``PIN_MODE=client`` the sockets are left out: the provider is given the
+test's own ``httpx.AsyncClient`` (``client=``) and sends through it, as the
+reference does; that run is about the native provider's use of a client of the
+host.
+
 The plugin must be loaded before the tests are collected and must import
 ``protocore`` before the pinned tree is put on ``sys.path`` (the tests' own
 ``protocore`` is the reference package; this run is about the wheel).
@@ -32,6 +37,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import os
 import socket
 import sys
 import threading
@@ -47,6 +53,9 @@ from protocore.native.openai import NativeOpenAICompatibleProvider
 from protocore.providers import openai_compat as _facade
 
 Handler = Callable[[httpx.Request], Awaitable[httpx.Response]]
+
+#: ``socket`` (the default) or ``client``.
+MODE = os.environ.get("PIN_MODE", "socket")
 
 #: Every server of the running test; closed after it.
 _SERVERS: list[SocketFakeServer] = []
@@ -232,6 +241,9 @@ STALL_READ_TIMEOUT_SECONDS = 0.5
 
 
 def _native(endpoint: Any, handler: Handler, **kwargs: Any) -> NativeOpenAICompatibleProvider:
+    if MODE == "client":
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        return NativeOpenAICompatibleProvider(endpoint, client=client, **kwargs)
     served = SocketFakeServer(handler, endpoint.base_url)
     counting = endpoint.tokenize_url
     if counting:
@@ -253,6 +265,8 @@ class PinProvider(NativeOpenAICompatibleProvider):
     """``OpenAICompatibleProvider(endpoint, client=server.client(), ...)`` over a socket."""
 
     def __new__(cls, endpoint: Any, *, client: httpx.AsyncClient | None = None, **kwargs: Any) -> PinProvider:  # type: ignore[misc]
+        if MODE == "client":
+            return NativeOpenAICompatibleProvider(endpoint, client=client, **kwargs)  # type: ignore[return-value]
         return _native(endpoint, _handler_of(client, None), **kwargs)  # type: ignore[return-value]
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:  # the native __init__ ran in __new__
