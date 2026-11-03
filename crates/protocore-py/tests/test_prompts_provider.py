@@ -45,7 +45,7 @@ GOLDEN = Path(__file__).resolve().parents[3] / "export" / "gate" / "golden" / "p
 
 #: The cases the crate's golden test lists as known differences.
 KNOWN_DIFFERENCES = {
-    "val_concat_float", "f_striptags", "f_wordwrap", "t_callable",
+    "val_concat", "val_concat_float", "f_string", "t_callable",
     "c_macro_varargs", "c_loop_controls", "e_type_add", "e_unpack", "i_bad_included",
 }
 
@@ -117,7 +117,7 @@ def test_golden_case_through_python(case, tmp_path):
 class _Reference:
     """The reference provider's configuration and error wrapping, restated."""
 
-    def __init__(self, template_dir: Path, registry: dict[str, str]):
+    def __init__(self, template_dir: Path, registry: dict[str, str], include_allowlist=None):
         self._registry = registry
         self._env = SandboxedEnvironment(
             loader=jinja2.FileSystemLoader(str(template_dir)),
@@ -317,12 +317,8 @@ OBJECT_TEMPLATES = {
 
 #: An object that is a subclass of str, int or float stays a Python object,
 #: so its attributes and str() are exact; the engine's operators do not see
-#: the number or the text in it.
-# A list the template builds holds what the template puts in it; an enum
-# member put there is refused loudly (as the value it would print the value's
-# repr, as the object it would compare otherwise), where the reference prints
-# the member's repr.
-KNOWN_OBJECT_DIFFERENCES = {"enum_in_a_template_list"}
+#: the number or the text in it. (None of the templates differs.)
+KNOWN_OBJECT_DIFFERENCES: set[str] = set()
 
 
 @pytest.mark.parametrize("name", sorted(OBJECT_TEMPLATES))
@@ -351,7 +347,7 @@ class Mixed(str, enum.Enum):
 
 @pytest.mark.parametrize(("value", "why"), [(Loud("x"), 'defines "upper"'), (Mixed.RED, "prints otherwise")])
 @pytest.mark.parametrize("source", ["{{ v == 'x' }}", "{{ v|length }}", "{{ v|upper }}", "{{ 'r' in v }}",
-                                    "{% for c in [v] %}{{ c }}{% endfor %}", "{% macro m(a) %}{{ a }}{% endmacro %}{{ m(v) }}",
+                                    "{% for c in [v] %}{{ c == 'x' }}{% endfor %}", "{% macro m(a) %}{{ a }}{% endmacro %}{{ m(v) }}",
                                     "{{ h.v == 'x' }}", "{% for c in h.vs %}{{ c == 'x' }}{% endfor %}"])
 def test_a_str_subclass_that_is_not_its_value_is_refused_loudly_where_the_template_uses_its_value(
         value, why, source, tmp_path):
@@ -370,6 +366,9 @@ def test_a_str_subclass_that_is_not_its_value_is_refused_loudly_where_the_templa
 class Holder:
     vs: list
     v: object
+
+    def get_v(self):
+        return self.v
 
 
 #: Where a member of a ``(str, Enum)`` class, a ``StrEnum`` / ``IntEnum``
@@ -395,15 +394,29 @@ PRESENCE_TEMPLATES = {
     "member_attribute_through_set": "{% set x = color %}{{ x.value|default('D') }}",
     "member_pprint": "{{ color|pprint }}",
     "member_value": "{{ color == 'red' }}|{{ level > 2 }}|{{ color|upper }}|{{ level + 1 }}",
+    "in_a_template_list": "{% for c in [mixed] %}{{ c }}{% endfor %}|{{ [color] }}|{{ [mixed] }}",
+    "member_attribute_through_set_of_an_attribute": "{% set x = holder.v %}{{ x.value|default('D') }}",
+    "member_attribute_through_include_and_extends": "{% set x = color %}{% include 'inc.j2' %}|{% for m in colors %}"
+                                                    "{% include 'inc_m.j2' %}{% endfor %}",
+    "member_attribute_through_filters": "{{ (colors|first).value|default('N') }}|{{ colors|map(attribute='name')|join }}"
+                                        "|{{ colors|selectattr('value', 'defined')|list|length }}"
+                                        "|{{ (color|default('x')).value|default('N') }}|{{ '%r'|format(color) }}"
+                                        "|{{ color.RED|default('N') }}|{{ holder.get_v().value|default('N') }}",
+    "member_previtem": "{% for m in colors %}{% if loop.previtem is defined %}{{ loop.previtem.value }}{% endif %}"
+                       "{% endfor %}",
 }
+
+#: Templates included by the presence templates.
+PRESENCE_INCLUDES = {"inc.j2": "{{ x.value|default('N') }}", "inc_m.j2": "{{ m.value|default('N') }}"}
 
 
 @pytest.mark.parametrize("name", sorted(PRESENCE_TEMPLATES))
 def test_enum_members_and_str_subclasses_render_as_jinja2_where_present_or_printed(name, tmp_path):
-    _write(tmp_path, {f"{name}.j2": PRESENCE_TEMPLATES[name]})
+    _write(tmp_path, {f"{name}.j2": PRESENCE_TEMPLATES[name], **PRESENCE_INCLUDES})
     registry = {name: f"{name}.j2"}
-    native = JinjaPromptTemplateProvider(template_dir=tmp_path, registry=registry, inject_current_date=False)
-    reference = _Reference(tmp_path, registry)
+    native = JinjaPromptTemplateProvider(template_dir=tmp_path, registry=registry, inject_current_date=False,
+                                         include_allowlist=frozenset(PRESENCE_INCLUDES))
+    reference = _Reference(tmp_path, registry, frozenset(PRESENCE_INCLUDES))
     context = dict(CONTEXT, mixed=Mixed.RED, loud=Loud("x"), mixeds=[Mixed.RED, Mixed.RED],
                    by_mixed={"c": Mixed.RED}, holder=Holder([Mixed.RED], Mixed.RED),
                    members={"c": CONTEXT["color"]})
@@ -412,9 +425,13 @@ def test_enum_members_and_str_subclasses_render_as_jinja2_where_present_or_print
 
 @pytest.mark.parametrize("source", [
     "{{ color.value }}{{ color == 'red' }}",
-    "{% set x = holder.v %}{{ x.value|default('D') }}",
+    "{% set x = holder.v %}{{ x.value|default('D') }}{{ x == 'red' }}",
     "{% macro f(v) %}{{ v.value|default('D') }}{% endmacro %}{{ f(color) }}",
-    "{{ [color] }}",
+    "{{ [color] }}{{ [color] == ['red'] }}",
+    "{% set n = 'x.j2' %}{% include n ignore missing %}{{ color }}",
+    "{% for i in [1] %}{{ loop.cycle(color).value }}{% endfor %}",
+    "{{ colors|batch(1)|list }}",
+    "{% set ns = namespace(v=color) %}{{ ns.v.value }}",
 ])
 def test_an_enum_member_neither_form_answers_is_refused_loudly(source, tmp_path):
     # Natively a member is its value (no `.value`) or the Python object (the
