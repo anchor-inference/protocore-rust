@@ -789,3 +789,141 @@ impl ser::Serializer for SameAs<'_, '_> {
         Err(Refusal::Shape)
     }
 }
+
+/// The JSON form of the fields `names` of `inner`, without serialising the
+/// rest of it; `None` where `inner` is not a struct or a map of named
+/// fields.
+pub(crate) fn picked_fields<T: Serialize>(
+    inner: &T,
+    names: &[&str],
+) -> Option<Vec<(String, serde_json::Value)>> {
+    let mut pick = Pick {
+        names,
+        found: Vec::new(),
+        key: None,
+    };
+    match inner.serialize(&mut pick) {
+        Ok(()) => Some(pick.found),
+        Err(_) => None,
+    }
+}
+
+struct Pick<'n> {
+    names: &'n [&'n str],
+    found: Vec<(String, serde_json::Value)>,
+    key: Option<String>,
+}
+
+impl Pick<'_> {
+    fn take<T: ?Sized + Serialize>(&mut self, name: &str, value: &T) -> Result<(), Refusal> {
+        if self.names.contains(&name) {
+            let json = serde_json::to_value(value).map_err(|_| Refusal::Failed)?;
+            self.found.push((name.to_string(), json));
+        }
+        Ok(())
+    }
+}
+
+impl<'s, 'n> ser::Serializer for &'s mut Pick<'n> {
+    type Ok = ();
+    type Error = Refusal;
+    type SerializeSeq = Impossible<(), Refusal>;
+    type SerializeTuple = Impossible<(), Refusal>;
+    type SerializeTupleStruct = Impossible<(), Refusal>;
+    type SerializeTupleVariant = Impossible<(), Refusal>;
+    type SerializeMap = &'s mut Pick<'n>;
+    type SerializeStruct = &'s mut Pick<'n>;
+    type SerializeStructVariant = Impossible<(), Refusal>;
+
+    refuse! {
+        serialize_bool(bool) -> ();
+        serialize_i8(i8) -> ();
+        serialize_i16(i16) -> ();
+        serialize_i32(i32) -> ();
+        serialize_i64(i64) -> ();
+        serialize_u8(u8) -> ();
+        serialize_u16(u16) -> ();
+        serialize_u32(u32) -> ();
+        serialize_u64(u64) -> ();
+        serialize_f32(f32) -> ();
+        serialize_f64(f64) -> ();
+        serialize_char(char) -> ();
+        serialize_str(&str) -> ();
+        serialize_bytes(&[u8]) -> ();
+        serialize_none() -> ();
+        serialize_unit() -> ();
+        serialize_unit_struct(&'static str) -> ();
+        serialize_unit_variant(&'static str, u32, &'static str) -> ();
+        serialize_seq(Option<usize>) -> Self::SerializeSeq;
+        serialize_tuple(usize) -> Self::SerializeTuple;
+        serialize_tuple_struct(&'static str, usize) -> Self::SerializeTupleStruct;
+        serialize_tuple_variant(&'static str, u32, &'static str, usize) -> Self::SerializeTupleVariant;
+        serialize_struct_variant(&'static str, u32, &'static str, usize) -> Self::SerializeStructVariant;
+    }
+
+    fn serialize_some<T: ?Sized + Serialize>(self, _: &T) -> Result<(), Refusal> {
+        Err(Refusal::Shape)
+    }
+
+    fn serialize_newtype_struct<T: ?Sized + Serialize>(
+        self,
+        _: &'static str,
+        value: &T,
+    ) -> Result<(), Refusal> {
+        value.serialize(self)
+    }
+
+    fn serialize_newtype_variant<T: ?Sized + Serialize>(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        _: &T,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Shape)
+    }
+
+    fn serialize_map(self, _: Option<usize>) -> Result<Self::SerializeMap, Refusal> {
+        Ok(self)
+    }
+
+    fn serialize_struct(self, _: &'static str, _: usize) -> Result<Self::SerializeStruct, Refusal> {
+        Ok(self)
+    }
+}
+
+impl ser::SerializeStruct for &mut Pick<'_> {
+    type Ok = ();
+    type Error = Refusal;
+
+    fn serialize_field<T: ?Sized + Serialize>(
+        &mut self,
+        key: &'static str,
+        value: &T,
+    ) -> Result<(), Refusal> {
+        self.take(key, value)
+    }
+
+    fn end(self) -> Result<(), Refusal> {
+        Ok(())
+    }
+}
+
+impl ser::SerializeMap for &mut Pick<'_> {
+    type Ok = ();
+    type Error = Refusal;
+
+    fn serialize_key<T: ?Sized + Serialize>(&mut self, key: &T) -> Result<(), Refusal> {
+        self.key = Some(key.serialize(KeyText)?);
+        Ok(())
+    }
+
+    fn serialize_value<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Refusal> {
+        let key = self.key.take().ok_or(Refusal::Shape)?;
+        self.take(&key, value)
+    }
+
+    fn end(self) -> Result<(), Refusal> {
+        Ok(())
+    }
+}
