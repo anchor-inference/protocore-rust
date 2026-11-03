@@ -7,13 +7,13 @@
 
 use protocore::contracts::tool_registry::{TOOL_GROUP_LOADS, ToolGroup, ToolVisibilityPolicy};
 use protocore::contracts::types::ContractModel;
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::types::{PyBool, PyDict, PyString, PyTuple};
 use pyo3::wrap_pyfunction;
-use pyo3::exceptions::PyValueError;
-use pyo3::types::{PyDict, PyString, PyTuple};
 
-use crate::bind::leaves::{add_function, facade_attr};
 use crate::bind::contracts_core::support::getattr_opt;
+use crate::bind::leaves::{add_function, facade_attr};
 
 use crate::frozen_py_model;
 
@@ -69,17 +69,33 @@ fn policy_admits(policy: &Bound<'_, PyAny>, name: &Bound<'_, PyAny>) -> PyResult
 }
 
 /// The `ToolGroup` a `declare_group` call describes, checked.
+///
+/// The arguments are read from `**kwargs` so that an explicit `None` is told
+/// from an omitted argument, as the reference's defaults do.
 #[pyfunction]
-#[pyo3(signature = (name, description, *, dynamic=None, prefix=None, load=None, instructions=None))]
+#[pyo3(signature = (name, description, **kwargs))]
 fn make_tool_group<'py>(
     name: &Bound<'py, PyAny>,
     description: &Bound<'py, PyAny>,
-    dynamic: Option<Bound<'py, PyAny>>,
-    prefix: Option<Bound<'py, PyAny>>,
-    load: Option<Bound<'py, PyAny>>,
-    instructions: Option<Bound<'py, PyAny>>,
+    kwargs: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = name.py();
+    let (mut dynamic, mut prefix, mut load, mut instructions) = (None, None, None, None);
+    if let Some(given) = kwargs {
+        for (key, value) in given.iter() {
+            match key.extract::<String>()?.as_str() {
+                "dynamic" => dynamic = Some(value),
+                "prefix" => prefix = Some(value),
+                "load" => load = Some(value),
+                "instructions" => instructions = Some(value),
+                other => {
+                    return Err(PyTypeError::new_err(format!(
+                        "make_tool_group() got an unexpected keyword argument '{other}'"
+                    )));
+                }
+            }
+        }
+    }
     if !name.is_truthy()? {
         return Err(PyValueError::new_err("a tool group needs a name"));
     }
@@ -102,21 +118,21 @@ fn make_tool_group<'py>(
             name.repr()?
         )));
     }
-    let kwargs = PyDict::new(py);
-    kwargs.set_item("name", name)?;
-    kwargs.set_item("description", description)?;
-    kwargs.set_item(
+    let fields = PyDict::new(py);
+    fields.set_item("name", name)?;
+    fields.set_item("description", description)?;
+    fields.set_item(
         "dynamic",
-        dynamic.unwrap_or_else(|| false.into_pyobject(py).expect("bool").to_owned().into_any()),
+        dynamic.unwrap_or_else(|| PyBool::new(py, false).to_owned().into_any()),
     )?;
     let prefix = match prefix {
         Some(prefix) if prefix.is_truthy()? => prefix,
         _ => PyString::new(py, "").into_any(),
     };
-    kwargs.set_item("prefix", prefix)?;
-    kwargs.set_item("load", load)?;
-    kwargs.set_item("instructions", rules)?;
-    facade_attr(py, MODULE, "ToolGroup")?.call((), Some(&kwargs))
+    fields.set_item("prefix", prefix)?;
+    fields.set_item("load", load)?;
+    fields.set_item("instructions", rules)?;
+    facade_attr(py, MODULE, "ToolGroup")?.call((), Some(&fields))
 }
 
 /// The block a group's rules are given in, wherever they are given.
@@ -129,10 +145,15 @@ fn group_rules_text<'py>(
 ) -> PyResult<String> {
     let group = group.str()?;
     let heading = match mark {
-        Some(mark) if mark.is_truthy()? => format!("Rules for the {group} tools [{}]:", mark.str()?),
+        Some(mark) if mark.is_truthy()? => {
+            format!("Rules for the {group} tools [{}]:", mark.str()?)
+        }
         _ => format!("Rules for the {group} tools:"),
     };
-    Ok(format!("{heading}\n{}", instructions.call_method0("strip")?.str()?))
+    Ok(format!(
+        "{heading}\n{}",
+        instructions.call_method0("strip")?.str()?
+    ))
 }
 
 /// The name of the group `tool` belongs to, or `""` for none.

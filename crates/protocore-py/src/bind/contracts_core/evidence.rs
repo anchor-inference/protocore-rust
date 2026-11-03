@@ -254,7 +254,10 @@ fn freeze<'py>(value: &Bound<'py, PyAny>, budget: i64) -> PyResult<Bound<'py, Py
         for (key, item) in value.cast::<PyDict>()?.iter() {
             frozen.set_item(key, freeze(&item, budget - 1)?)?;
         }
-        return py.import("types")?.getattr("MappingProxyType")?.call1((frozen,));
+        return py
+            .import("types")?
+            .getattr("MappingProxyType")?
+            .call1((frozen,));
     }
     if value.is_instance_of::<PyList>() {
         if budget < 2 {
@@ -319,7 +322,9 @@ fn freeze_json_object<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyA
         let (key, item): (Bound<'py, PyAny>, Bound<'py, PyAny>) = pair?.extract()?;
         frozen.set_item(key, freeze(&item, RECURSION_BUDGET - 1)?)?;
     }
-    py.import("types")?.getattr("MappingProxyType")?.call1((frozen,))
+    py.import("types")?
+        .getattr("MappingProxyType")?
+        .call1((frozen,))
 }
 
 /// Thaw a JSON *object*, leaving its element types polymorphic.
@@ -356,8 +361,12 @@ fn canonical_frozen_object<'py>(
     };
     let canonical = match attempt() {
         Ok(text) => text,
-        Err(error) if error.is_instance_of::<PyTypeError>(py) || error.is_instance_of::<PyValueError>(py) => {
-            let raised = PyValueError::new_err(format!("{} must be JSON-compatible", field_name.str()?));
+        Err(error)
+            if error.is_instance_of::<PyTypeError>(py)
+                || error.is_instance_of::<PyValueError>(py) =>
+        {
+            let raised =
+                PyValueError::new_err(format!("{} must be JSON-compatible", field_name.str()?));
             raised.set_cause(py, Some(error));
             return Err(raised);
         }
@@ -393,11 +402,25 @@ const TRANSITIONS: [(&str, &[&str]); 12] = [
     ("not_requested", &["executing", "cancelled"]),
     (
         "executing",
-        &["candidate_ready", "pickup", "failed", "cancelled", "budget_exhausted"],
+        &[
+            "candidate_ready",
+            "pickup",
+            "failed",
+            "cancelled",
+            "budget_exhausted",
+        ],
     ),
     (
         "candidate_ready",
-        &["verifying", "released", "warned", "blocked", "pickup", "failed", "cancelled"],
+        &[
+            "verifying",
+            "released",
+            "warned",
+            "blocked",
+            "pickup",
+            "failed",
+            "cancelled",
+        ],
     ),
     (
         "verifying",
@@ -414,7 +437,13 @@ const TRANSITIONS: [(&str, &[&str]); 12] = [
     ),
     (
         "repair_requested",
-        &["executing", "pickup", "failed", "cancelled", "budget_exhausted"],
+        &[
+            "executing",
+            "pickup",
+            "failed",
+            "cancelled",
+            "budget_exhausted",
+        ],
     ),
     (
         "pickup",
@@ -446,7 +475,10 @@ fn lazy(py: Python<'_>, name: &str) -> PyResult<Option<Py<PyAny>>> {
                     .iter()
                     .map(|name| state.getattr(*name))
                     .collect::<PyResult<Vec<_>>>()?;
-                table.set_item(state.getattr(from)?, pyo3::types::PyFrozenSet::new(py, &members)?)?;
+                table.set_item(
+                    state.getattr(from)?,
+                    pyo3::types::PyFrozenSet::new(py, &members)?,
+                )?;
             }
             Some(table.into_any().unbind())
         }
@@ -466,8 +498,9 @@ fn assert_verification_transition(
     }
     let table = crate::bind::leaves::facade_attr(py, MODULE, "_VERIFICATION_TRANSITIONS")?;
     if !table.get_item(from_state)?.contains(to_state)? {
-        let raised = crate::bind::leaves::facade_attr(py, MODULE, "InvalidVerificationTransitionError")?
-            .call1((from_state, to_state))?;
+        let raised =
+            crate::bind::leaves::facade_attr(py, MODULE, "InvalidVerificationTransitionError")?
+                .call1((from_state, to_state))?;
         return Err(PyErr::from_value(raised));
     }
     Ok(())
@@ -482,7 +515,9 @@ fn _require_known_evidence_record_ids(
     context: &Bound<'_, PyAny>,
 ) -> PyResult<()> {
     let py = referenced_ids.py();
-    let referenced = py.get_type::<pyo3::types::PySet>().call1((referenced_ids,))?;
+    let referenced = py
+        .get_type::<pyo3::types::PySet>()
+        .call1((referenced_ids,))?;
     let unknown = referenced.sub(record_ids)?;
     if unknown.is_truthy()? {
         return Err(pyo3::exceptions::PyValueError::new_err(format!(

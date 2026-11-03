@@ -59,7 +59,10 @@ fn lazy(py: Python<'_>, name: &str) -> PyResult<Option<Py<PyAny>>> {
         "BY_REFERENCE_EVENTS" => {
             let kwargs = PyDict::new(py);
             kwargs.set_item("field", "tools")?;
-            kwargs.set_item("digest_field", facade_attr(py, MODULE, "TOOL_SURFACE_DIGEST_FIELD")?)?;
+            kwargs.set_item(
+                "digest_field",
+                facade_attr(py, MODULE, "TOOL_SURFACE_DIGEST_FIELD")?,
+            )?;
             kwargs.set_item(
                 "complete_field",
                 facade_attr(py, MODULE, "TOOL_SURFACE_DESCRIBED_FIELD")?,
@@ -114,7 +117,9 @@ fn payload_by_reference<'py>(
         kwargs.set_item("default", py.get_type::<PyString>())?;
         kwargs.set_item("sort_keys", true)?;
         kwargs.set_item("separators", (",", ":"))?;
-        let body = py.import("json")?.call_method("dumps", (&value,), Some(&kwargs))?;
+        let body = py
+            .import("json")?
+            .call_method("dumps", (&value,), Some(&kwargs))?;
         py.import("hashlib")?
             .call_method1("sha256", (body.call_method1("encode", ("utf-8",))?,))?
             .call_method0("hexdigest")?
@@ -127,11 +132,12 @@ fn payload_by_reference<'py>(
     } else {
         true
     };
-    let count: Bound<'py, PyAny> = if value.is_instance_of::<PyList>() || value.is_instance_of::<PyDict>() {
-        value.len()?.into_pyobject(py)?.into_any()
-    } else {
-        1_i64.into_pyobject(py)?.into_any()
-    };
+    let count: Bound<'py, PyAny> =
+        if value.is_instance_of::<PyList>() || value.is_instance_of::<PyDict>() {
+            value.len()?.into_pyobject(py)?.into_any()
+        } else {
+            1_i64.into_pyobject(py)?.into_any()
+        };
     // `{**payload, field: {...}}`
     let spread = PyDict::new(py);
     if payload.hasattr("keys")? {

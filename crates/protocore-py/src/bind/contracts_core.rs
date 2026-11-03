@@ -8,25 +8,25 @@ use pyo3::prelude::*;
 
 mod attempt_ledger;
 pub(crate) mod dataclass;
+mod events;
 mod evidence;
 mod hooks;
 mod llm;
-mod events;
-mod tool_chunking;
-mod reasoning_effort;
-mod turn_context;
-mod tool_retrieval;
-mod turn_policy;
 mod middleware;
 mod observability;
 mod outcome;
+mod reasoning_effort;
 mod recovery;
 mod resilience;
 mod run_state;
 mod step_settings;
 pub(crate) mod support;
+mod tool_chunking;
 mod tool_outcome;
 mod tool_registry;
+mod tool_retrieval;
+mod turn_context;
+mod turn_policy;
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     llm::register(m)?;

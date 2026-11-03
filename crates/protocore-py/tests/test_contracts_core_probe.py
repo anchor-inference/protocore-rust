@@ -71,6 +71,8 @@ def plain(value: Any) -> Any:
         return ["datetime", value.isoformat(), None if value.tzinfo is None else value.utcoffset().total_seconds()]
     if isinstance(value, BaseException):
         return ["exc", type(value).__name__, str(value)]
+    if callable(value) and not isinstance(value, type) and hasattr(value, "__name__") and type(value).__name__ in ("function", "builtin_function_or_method"):
+        return ["callable", value.__name__]
     if isinstance(value, (set, frozenset)):
         return [type(value).__name__, sorted((plain(v) for v in value), key=repr)]
     if isinstance(value, dict):
@@ -81,6 +83,8 @@ def plain(value: Any) -> Any:
         return value
     if isinstance(value, BaseException):
         return ["exc", type(value).__name__, str(value)]
+    if callable(value) and not isinstance(value, type) and hasattr(value, "__name__") and type(value).__name__ in ("function", "builtin_function_or_method"):
+        return ["callable", value.__name__]
     return ["repr", repr(value)]
 
 
@@ -846,6 +850,355 @@ def _schema_error_type():
     return None
 
 
+def dataclass_matrix(out: dict[str, Any]) -> None:
+    """The field-only dataclasses: frozen ones (hashable, ``FrozenInstanceError``) and the mutable slotted ones."""
+    import dataclasses
+    import pickle
+
+    from protocore.contracts import events, reasoning_effort, tool_retrieval, turn_context, turn_policy
+    from protocore.contracts.types import Message, MessageRole, TextBlock
+
+    msg = Message(role=MessageRole.user, content_blocks=[TextBlock(text="hi")], created_at=__import__("datetime").datetime(2026, 1, 2, tzinfo=__import__("datetime").timezone.utc))
+    cases = {
+        "events.ByReferenceField": (events.ByReferenceField, [dict(field="f"), dict(field="f", digest_field="d", complete_field="c")],
+                                    [dict(), dict(field="f", zz=1)]),
+        "events.PayloadReference": (events.PayloadReference, [dict(payload={"a": 1}, field="f", digest="d", value=[1], complete=True)],
+                                    [dict(), dict(payload={})]),
+        "reasoning_effort.EffortRequest": (reasoning_effort.EffortRequest, [dict(tenant_id="t", run_id="r", session_id="s", turn_id="u", model="m",
+                                                                                 message=msg, base_effort="high"),
+                                                                            dict(tenant_id="t", run_id="r", session_id="s", turn_id="u", model="m",
+                                                                                 message=None, base_effort="low")],
+                                           [dict(tenant_id="t")]),
+        "tool_retrieval.ToolDocument": (tool_retrieval.ToolDocument, [dict(name="n", description="d"), dict(name="n", description="d", search_hint="h", parameters="p")],
+                                        [dict(name="n"), dict(name="n", description="d", zz=1)]),
+        "tool_retrieval.RetrievalSettings": (tool_retrieval.RetrievalSettings, [dict(name_weight=1.0, search_hint_weight=2.0, summary_weight=3.0,
+                                                                                    description_weight=4.0, parameters_weight=5.0, bm25_k1=1.2, bm25_b=0.75,
+                                                                                    lexicon_weight=0.5, fusion_rank_constant=60)],
+                                             [dict(name_weight=1.0)]),
+        "turn_context.TurnContextRequest": (turn_context.TurnContextRequest, [dict(tenant_id="t", run_id="r", session_id="s", turn_id="u", model="m")],
+                                            [dict(tenant_id="t"), dict(tenant_id="t", run_id="r", session_id="s", turn_id="u", model="m", zz=1)]),
+        "turn_policy.TurnFlags": (turn_policy.TurnFlags, [dict(), dict(assistant_message_idx=2, terminal_yielded=True), dict(backstop_armed=True, approval_pending=True,
+                                                                                                                         terminal_tool_completed=True, terminal_nudge_used=True)],
+                                  [dict(zz=1)]),
+        "turn_policy.TurnPolicyOutcome": (turn_policy.TurnPolicyOutcome, [dict(), dict(directive="x", extra_turn=True, turn_budget=3, rebuild_context=True, reason="r",
+                                                                                      tool_calls=[1, 2])], [dict(zz=1)]),
+        "turn_policy.TurnContext": (turn_policy.TurnContext, [dict(engine=object.__new__(object).__class__, flags=turn_policy.TurnFlags(), coordinate="c"),
+                                                              dict(engine="e", flags=None, coordinate="c", text_emitted=True, turn_budget=4, finish_reason="stop",
+                                                                   pending_tool_calls=[1], reasoning_chars=9)],
+                                    [dict(), dict(engine="e", flags=None, coordinate="c", zz=1)]),
+    }
+    for key, (cls, valid, refused) in cases.items():
+        ft = lambda: [(f.name, f.init, f.repr, f.compare, f.kw_only, f.default is dataclasses.MISSING, f.default_factory is dataclasses.MISSING)  # noqa: E731
+                      for f in dataclasses.fields(cls)]
+        out[f"dc.{key}.fields"] = call(ft)
+        out[f"dc.{key}.params"] = call(lambda: (cls.__dataclass_params__.frozen, cls.__dataclass_params__.eq, cls.__dataclass_params__.order,
+                                               cls.__dataclass_params__.unsafe_hash))
+        out[f"dc.{key}.match_args"] = call(lambda: cls.__match_args__)
+        out[f"dc.{key}.module"] = call(lambda: (cls.__module__, cls.__name__))
+        out[f"dc.{key}.is_dataclass"] = call(lambda: dataclasses.is_dataclass(cls))
+        for i, data in enumerate(valid):
+            k = f"dc.{key}.v{i}"
+            made = call(lambda: cls(**data))
+            if made and isinstance(made, list) and made[:1] == ["raised"]:
+                out[f"{k}.make"] = made
+                continue
+            obj = cls(**data)
+            out[f"{k}.fields"] = call(lambda: {f.name: plain(getattr(obj, f.name)) for f in dataclasses.fields(obj)})
+            out[f"{k}.repr"] = call(lambda: repr(obj).split("(")[0] + "(" + ", ".join(p.split("=")[0] for p in repr(obj)[len(type(obj).__name__) + 1:-1].split(", ") if "=" in p))
+            out[f"{k}.eq"] = call(lambda: (obj == cls(**data), obj != cls(**data), obj == object()))
+            out[f"{k}.hash"] = call(lambda: hash(obj) == hash(cls(**data)))
+            out[f"{k}.setattr"] = call(lambda: setattr(obj, dataclasses.fields(obj)[0].name, getattr(obj, dataclasses.fields(obj)[0].name)))
+            out[f"{k}.setattr.unknown"] = call(lambda: setattr(obj, "zz_unknown", 1))
+            out[f"{k}.replace"] = call(lambda: type(dataclasses.replace(obj)).__name__)
+            out[f"{k}.pickle"] = call(lambda: pickle.loads(pickle.dumps(obj)) == obj)
+            out[f"{k}.copy"] = call(lambda: (__import__("copy").copy(obj) == obj, __import__("copy").deepcopy(obj) == obj))
+            out[f"{k}.asdict"] = call(lambda: sorted(dataclasses.asdict(obj)))
+            first = dataclasses.fields(obj)[0].name
+            out[f"{k}.delattr"] = call(lambda: delattr(obj, first))
+        for i, bad in enumerate(refused):
+            out[f"dc.{key}.bad{i}"] = call(lambda b=bad: cls(**b))
+    out["dc.TurnFlags.mutate"] = call(lambda: (lambda f: (setattr(f, "terminal_yielded", True), f.terminal_yielded, f == turn_policy.TurnFlags())[1:])(turn_policy.TurnFlags()))
+    out["dc.TurnPolicyOutcome.defaults"] = call(lambda: (lambda o: (o.directive, o.directive is turn_policy.TurnDirective.proceed, o.tool_calls))(turn_policy.TurnPolicyOutcome()))
+    out["dc.TurnContext.defaults"] = call(lambda: (lambda c: (type(c.outcome).__name__, c.record_partial_attempt is turn_policy._do_nothing,
+                                                               c.cancel_checkpoint is turn_policy._no_events, c.stream_repeat_guard is turn_policy._nothing_repeated,
+                                                               c.pending_tool_calls, c.turn_budget))(turn_policy.TurnContext(engine=1, flags=2, coordinate=3)))
+    out["dc.TurnContext.outcome.independent"] = call(lambda: (lambda a, b: a.outcome is not b.outcome)(
+        turn_policy.TurnContext(engine=1, flags=2, coordinate=3), turn_policy.TurnContext(engine=1, flags=2, coordinate=3)))
+    out["dc.TurnContext.share"] = call(lambda: (lambda f, o: (lambda c: (c.flags is f, c.outcome is o))(turn_policy.TurnContext(engine=1, flags=f, coordinate=3, outcome=o)))(
+        turn_policy.TurnFlags(), turn_policy.TurnPolicyOutcome()))
+    out["dc.turn_policy.callbacks"] = call(lambda: (turn_policy._do_nothing(), turn_policy._nothing_repeated(), "ok"))
+    out["dc.turn_policy.no_events"] = call(lambda: _drain(turn_policy._no_events()))
+    out["dc.RetrievalSettings.from_constants"] = call(lambda: dataclasses.asdict(tool_retrieval.RetrievalSettings.from_constants(_RC())))
+    out["dc.RetrievalSettings.from_constants.missing"] = call(lambda: tool_retrieval.RetrievalSettings.from_constants(object()))
+    out["dc.RetrievalSettings.hash"] = call(lambda: hash(tool_retrieval.RetrievalSettings.from_constants(_RC())) == hash(tool_retrieval.RetrievalSettings.from_constants(_RC())))
+
+
+class _RC:
+    tool_retrieval_name_weight = 3.0
+    tool_retrieval_search_hint_weight = 2.0
+    tool_retrieval_summary_weight = 1.5
+    tool_retrieval_description_weight = 1.0
+    tool_retrieval_parameters_weight = 0.5
+    tool_retrieval_bm25_k1 = 1.2
+    tool_retrieval_bm25_b = 0.75
+    tool_retrieval_lexicon_weight = 0.25
+    tool_retrieval_fusion_rank_constant = 60
+
+
+def _drain(it):
+    import asyncio
+
+    async def go():
+        seen = []
+        async for item in it:
+            seen.append(item)
+        return seen
+
+    return asyncio.run(go())
+
+
+def functions_matrix(out: dict[str, Any]) -> None:
+    import dataclasses
+
+    from protocore.contracts import events, evidence, resilience, step_settings, tool_chunking, tool_registry, tool_retrieval
+    from protocore.contracts.tool_roles import EMPTY_TOOL_ROLE_MAP, ToolRole, ToolRoleMap
+    from protocore.contracts.tool_registry import ToolGroup, ToolVisibilityPolicy
+    from protocore.contracts.evidence import VerificationState
+
+    # ---- events
+    out["ev.consts"] = call(lambda: (sorted(events.LIVE_ONLY_EVENT_NAMES), type(events.LIVE_ONLY_EVENT_NAMES).__name__, type(events.BY_REFERENCE_EVENTS).__name__,
+                                     {k: dataclasses.asdict(v) for k, v in events.BY_REFERENCE_EVENTS.items()}))
+    for name in ("content_block_delta", "tool_use_input_delta", "tool_use_stop", "", "host_event", None, 5):
+        out[f"ev.durability.{name!r}"] = call(lambda n=name: events.event_durability(n))
+        out[f"ev.durability.custom.{name!r}"] = call(lambda n=name: events.event_durability(n, live_only=events.LIVE_ONLY_EVENT_NAMES | {"host_event"}))
+    out["ev.durability.list"] = call(lambda: events.event_durability("a", live_only=["a"]))
+    out["ev.durability.bad"] = call(lambda: events.event_durability("a", live_only=5))
+    out["ev.durability.positional"] = call(lambda: events.event_durability("a", frozenset()))
+    tools = [{"name": "T", "description": "d"}] * 3
+    payloads = {
+        "plain": {"tools": tools, "x": 1}, "named": {"tools": tools, events.TOOL_SURFACE_DIGEST_FIELD: "abc"}, "named_empty": {"tools": tools, events.TOOL_SURFACE_DIGEST_FIELD: ""},
+        "abridged": {"tools": tools, events.TOOL_SURFACE_DESCRIBED_FIELD: False}, "described": {"tools": tools, events.TOOL_SURFACE_DESCRIBED_FIELD: True},
+        "described_zero": {"tools": tools, events.TOOL_SURFACE_DESCRIBED_FIELD: 0}, "none": {"tools": None}, "missing": {"x": 1}, "empty_list": {"tools": []},
+        "dict_value": {"tools": {"a": 1, "b": 2}}, "scalar": {"tools": "text"}, "int": {"tools": 5}, "float": {"tools": 1.5}, "obj": {"tools": {1, 2}},
+        "unicode": {"tools": ["\u00e9", {"k": "\u4e2d"}]}, "nonstr_digest": {"tools": tools, events.TOOL_SURFACE_DIGEST_FIELD: 12345},
+    }
+    for pname, payload in payloads.items():
+        for ename in ("tool_surface_advertised", "other"):
+            out[f"ev.by_ref.{ename}.{pname}"] = call(lambda e=ename, p=payload: (lambda r: None if r is None else [dataclasses.asdict(r), type(r).__name__])(
+                events.payload_by_reference(e, p)))
+    out["ev.by_ref.not_modified"] = call(lambda: (lambda p: (events.payload_by_reference("tool_surface_advertised", p), p))({"tools": [1]}))
+    custom = {"mine": events.ByReferenceField(field="body", digest_field="dg", complete_field="full")}
+    for pname, payload in {"basic": {"body": [1, 2]}, "named": {"body": [1], "dg": "zz"}, "partial": {"body": [1], "full": False}, "none": {}}.items():
+        out[f"ev.by_ref.custom.{pname}"] = call(lambda p=payload: (lambda r: None if r is None else dataclasses.asdict(r))(events.payload_by_reference("mine", p, fields=custom)))
+    out["ev.by_ref.nonmapping"] = call(lambda: events.payload_by_reference("tool_surface_advertised", [("tools", 1)]))
+    out["ev.by_ref.badname"] = call(lambda: events.payload_by_reference(["x"], {}))
+    out["ev.by_ref.positional"] = call(lambda: events.payload_by_reference("a", {}, custom))
+    out["ev.by_ref.nonjson"] = call(lambda: events.payload_by_reference("tool_surface_advertised", {"tools": [object]})
+                                    and "ok")
+    out["ev.by_ref.nonjson_digest"] = call(lambda: events.payload_by_reference("tool_surface_advertised", {"tools": [1.5, {"b": {1, 2}.__len__()}]}).digest)
+    out["ev.by_ref.cyclic"] = call(lambda: events.payload_by_reference("tool_surface_advertised", {"tools": _cyc()}))
+
+    # ---- evidence helpers
+    import types
+
+    frozen_cases = {"dict": {"a": 1, "b": [1, {"c": [2, 3]}]}, "list": [1, [2, {"a": [3]}]], "scalar": 5, "none": None, "str": "s", "tuple": (1, [2]), "set": {1},
+                    "empty": {}, "nested_proxy": types.MappingProxyType({"a": {"b": 1}}), "deep": _deep_list(300), "very_deep": _deep_list(5000),
+                    "very_deep_dict": _deep_dict(5000), "bytes": b"x"}
+    for name, value in frozen_cases.items():
+        out[f"evh.freeze.{name}"] = call(lambda v=value: _shape(evidence.freeze_json(v)))
+        out[f"evh.thaw.{name}"] = call(lambda v=value: _shape(evidence.thaw_json(v)))
+        out[f"evh.thaw_freeze.{name}"] = call(lambda v=value: _shape(evidence.thaw_json(evidence.freeze_json(v))))
+    for name, value in {"dict": {"a": 1, "b": [1, {"c": [2]}]}, "empty": {}, "proxy": types.MappingProxyType({"a": [1]}), "list": [1], "none": None,
+                        "pairs": [("a", 1)], "nested": {"a": {"b": {"c": [1, [2]]}}}}.items():
+        out[f"evh.freeze_object.{name}"] = call(lambda v=value: _shape(evidence.freeze_json_object(v)))
+        out[f"evh.thaw_object.{name}"] = call(lambda v=value: _shape(evidence.thaw_json_object(v)))
+    out["evh.freeze.identity"] = call(lambda: (lambda inner: evidence.freeze_json([inner])[0] is inner)(5))
+    out["evh.freeze.mutation_isolated"] = call(lambda: (lambda d: (evidence.freeze_json(d), d.__setitem__("z", 1))[0])({"a": 1}))
+    out["evh.freeze.proxy_readonly"] = call(lambda: evidence.freeze_json({"a": 1}).__setitem__("b", 2))
+    for name, value in {"dict": {"b": 1, "a": [1, {"z": None}]}, "unicode": {"k": "\u00e9\u4e2d"}, "nan": {"x": float("nan")}, "inf": {"x": float("inf")}, "set": {"x": {1}},
+                        "obj": {"x": object()}, "int_keys": {1: "a"}, "mixed_keys": {"a": 1, 2: 2}, "tuple": {"x": (1, 2)}, "list": [1], "none": None, "empty": {}, "scalar": 5,
+                        "proxy": types.MappingProxyType({"a": [1, 2]}), "float": {"x": 1.5, "y": 1e20, "z": -0.0}, "bigint": {"x": 10**30}, "circular": _circ(),
+                        "str_keys_sorted": {"b": 1, "a": 2, "A": 3}, "bool": {"t": True, "n": None}, "bytes": {"x": b"a"}}.items():
+        out[f"evh.canonical.{name}"] = call(lambda v=value: _shape(evidence.canonical_frozen_object(v, field_name="fld")))
+        out[f"evh.canonical.cause.{name}"] = call(lambda v=value: _cause(lambda: evidence.canonical_frozen_object(v, field_name="fld")))
+    out["evh.canonical.positional"] = call(lambda: evidence.canonical_frozen_object({}, "x"))
+    out["evh.canonical.noname"] = call(lambda: evidence.canonical_frozen_object({}))
+    for value in ("a", "", " a", "a ", "\ta", "a b", None, 5, [], "\u00a0", "\u00a0a"):
+        out[f"evh.ident.{value!r}"] = call(lambda v=value: evidence.require_nonempty_identifier(v, field_name="fid"))
+    out["evh.ident.positional"] = call(lambda: evidence.require_nonempty_identifier("a", "x"))
+    out["evh.ident.same"] = call(lambda: (lambda s: evidence.require_nonempty_identifier(s, field_name="x") is s)("abc" + str(5)))
+    VS = VerificationState
+    out["evh.transitions"] = call(lambda: {k.value: sorted(m.value for m in v) for k, v in evidence._VERIFICATION_TRANSITIONS.items()})
+    out["evh.transitions.types"] = call(lambda: (type(evidence._VERIFICATION_TRANSITIONS).__name__, {type(v).__name__ for v in evidence._VERIFICATION_TRANSITIONS.values()}))
+    for a in VS:
+        for b in VS:
+            out[f"evh.transition.{a.value}.{b.value}"] = call(lambda a=a, b=b: evidence.assert_verification_transition(a, b))
+    out["evh.transition.error"] = call(lambda: _error_of(lambda: evidence.assert_verification_transition(VS.released, VS.executing)))
+    out["evh.transition.error.attrs"] = call(lambda: (lambda e: (e.from_state, e.to_state, isinstance(e, ValueError)))(
+        _exc(lambda: evidence.assert_verification_transition(VS.released, VS.executing))))
+    out["evh.transition.str"] = call(lambda: evidence.assert_verification_transition("released", "executing"))
+    out["evh.transition.same_str"] = call(lambda: evidence.assert_verification_transition("x", "x"))
+    out["evh.transition.keyerror"] = call(lambda: evidence.assert_verification_transition(None, VS.executing))
+    for n, (refs, known) in enumerate([([], set()), (["a"], {"a"}), (["a", "b"], {"a"}), ((x for x in "ab"), {"a", "b", "c"}), (["a"], set()), ([], {"a"}), (5, set()),
+                                       (["a"], None), (["a", "a"], {"a"}), ([[1]], {"a"})]):
+        out[f"evh.known_ids.{n}"] = call(lambda r=refs, k=known: evidence._require_known_evidence_record_ids(r, k, context="ctx"))
+    out["evh.known_ids.positional"] = call(lambda: evidence._require_known_evidence_record_ids([], set(), "ctx"))
+
+    # ---- resilience / step settings / chunking
+    out["rs.consts"] = call(lambda: (sorted(m.value for m in resilience.RETRYABLE_ERROR_CLASSES), sorted(m.value for m in resilience.TRANSPORT_DOWN_ERROR_CLASSES),
+                                     type(resilience.RETRYABLE_ERROR_CLASSES).__name__, type(resilience.TRANSPORT_DOWN_ERROR_CLASSES).__name__))
+    out["ss.fields"] = call(lambda: (step_settings.SETTINGS_FIELDS, type(step_settings.SETTINGS_FIELDS).__name__))
+    base = {"turn_id": "t1", "model": "m", "tool_count": 2, "max_output_tokens": 100}
+    out["ss.digest"] = call(lambda: [step_settings._settings_digest(v) for v in ({}, base, {**base, "model": "other"}, {"model": "\u00e9"}, {"x": object}, {"model": float("nan")},
+                                                                                  {"model": {1, 2}.__class__}, {"thinking_enabled": True, "reasoning_effort": "high"})])
+    out["ss.digest.bad"] = call(lambda: step_settings._settings_digest(5))
+    out["ss.digest.pairs"] = call(lambda: step_settings._settings_digest([("model", "m")]))
+    first = step_settings.settle_step_settings(base, previous=None)
+    out["ss.first"] = call(lambda: first.model_dump())
+    second = step_settings.settle_step_settings({**base, "model": "m2", "turn_id": "t1"}, previous=first)
+    out["ss.second"] = call(lambda: second.model_dump())
+    third = step_settings.settle_step_settings({**base, "model": "m2", "turn_id": "t2", "tool_count": 5, "thinking_enabled": False}, previous=second)
+    out["ss.third"] = call(lambda: third.model_dump())
+    out["ss.same_values_same_turn"] = call(lambda: step_settings.settle_step_settings(base, previous=first).model_dump())
+    out["ss.ignores_given"] = call(lambda: step_settings.settle_step_settings({**base, "digest": "zz", "changed": ("x",), "attempt": 9}, previous=None).model_dump())
+    out["ss.bad_field"] = call(lambda: step_settings.settle_step_settings({**base, "nope": 1}, previous=None))
+    out["ss.missing"] = refusal(lambda: step_settings.settle_step_settings({}, previous=None))
+    out["ss.no_previous_kw"] = call(lambda: step_settings.settle_step_settings(base))
+    out["ss.positional_previous"] = call(lambda: step_settings.settle_step_settings(base, None))
+    out["ss.nonmapping"] = call(lambda: step_settings.settle_step_settings([("model", "m")], previous=None))
+    out["ss.type"] = call(lambda: (type(first).__name__, type(first.changed).__name__))
+    roles = ToolRoleMap.__call__ if False else None
+    for name, kw in {"flag": dict(tool_name="X", required=["content"], chunkable_flag=True), "no_flag": dict(tool_name="X", required=["content"], chunkable_flag=None),
+                     "false_flag": dict(tool_name="X", required=["content"], chunkable_flag=False), "no_content": dict(tool_name="X", required=["path"], chunkable_flag=True),
+                     "none_required": dict(tool_name="X", required=None, chunkable_flag=True), "empty_required": dict(tool_name="X", required=[], chunkable_flag=True),
+                     "no_name": dict(tool_name=None, required=["content"], chunkable_flag=None), "empty_name": dict(tool_name="", required=["content"], chunkable_flag=None),
+                     "truthy_flag": dict(tool_name="X", required=["content"], chunkable_flag=1), "str_required": dict(tool_name="X", required="content", chunkable_flag=True),
+                     "gen_required": dict(tool_name="X", required=(x for x in ["content"]), chunkable_flag=True), "tuple_required": dict(tool_name="X", required=("content", "p"), chunkable_flag=None)}.items():
+        out[f"tc.is.{name}"] = call(lambda kw=kw: tool_chunking.is_chunkable_content_mutation(**kw))
+    out["tc.is.positional"] = call(lambda: tool_chunking.is_chunkable_content_mutation("X", ["content"], True))
+    out["tc.is.missing"] = call(lambda: tool_chunking.is_chunkable_content_mutation(tool_name="X"))
+    mapping = ToolRoleMap(roles={"Write": frozenset({ToolRole.writes_files}) if hasattr(ToolRole, "writes_files") else frozenset(), "Edit": frozenset()})
+    out["tc.names.empty"] = call(lambda: sorted(tool_chunking.chunkable_content_mutation_names(EMPTY_TOOL_ROLE_MAP)))
+    out["tc.names.map"] = call(lambda: sorted(tool_chunking.chunkable_content_mutation_names(mapping)))
+    out["tc.names.type"] = call(lambda: type(tool_chunking.chunkable_content_mutation_names(EMPTY_TOOL_ROLE_MAP)).__name__)
+    out["tc.names.bad"] = call(lambda: tool_chunking.chunkable_content_mutation_names(object()))
+    out["tc.is.with_roles"] = call(lambda: [tool_chunking.is_chunkable_content_mutation(tool_name=n, required=["content"], chunkable_flag=None, roles=mapping) for n in ("Write", "Edit", "Other")])
+
+    # ---- tool registry functions
+    pol = ToolVisibilityPolicy(visible={"a"}, blocked={"b"}, pinned={"p"}, forced_pinned=frozenset({"f"}))
+    for who, policy in {"none": None, "empty": ToolVisibilityPolicy(), "full": pol, "blocked_only": ToolVisibilityPolicy(blocked={"b"}), "visible_only": ToolVisibilityPolicy(visible={"a"})}.items():
+        for name in ("a", "b", "p", "f", "z", "", None):
+            out[f"tr.admits.{who}.{name!r}"] = call(lambda p=policy, n=name: tool_registry.policy_admits(p, n))
+    out["tr.admits.duck"] = call(lambda: tool_registry.policy_admits(types.SimpleNamespace(blocked=set(), visible=["x"], pinned=(), forced_pinned=[]), "x"))
+    out["tr.admits.bad"] = call(lambda: tool_registry.policy_admits(object(), "x"))
+    out["tr.admits.keyword"] = call(lambda: tool_registry.policy_admits(policy=None, name="x"))
+    for n, kw in enumerate([dict(name="g", description="d"), dict(name="g", description="d", dynamic=True, prefix="P_", load="lazy", instructions="  rules \n"),
+                            dict(name="g", description="d", load="eager"), dict(name="", description="d"), dict(name=None, description="d"),
+                            dict(name="g", description="d", load="bad"), dict(name="g", description="d", load=None), dict(name="g", description="d", instructions="x" * 8000),
+                            dict(name="g", description="d", instructions="x" * 8001), dict(name="g", description="d", instructions="  " + "x" * 8000 + "  "),
+                            dict(name="g", description="d", prefix=None), dict(name="g", description="d", prefix=""), dict(name="g", description="d", dynamic=1),
+                            dict(name="g", description="d", instructions=5), dict(name="g", description=5), dict(name=5, description="d"),
+                            dict(name="g", description="d", prefix=5), dict(name="g", description="d", dynamic="yes"), dict(name="g")]):
+        out[f"tr.make.{n}"] = call(lambda kw=kw: (lambda g: [g.model_dump(), type(g).__name__])(tool_registry.make_tool_group(**kw)))
+        if n in (14, 15, 16, 17):
+            out[f"tr.make.{n}"] = refusal(lambda kw=kw: tool_registry.make_tool_group(**kw))
+    out["tr.make.positional"] = call(lambda: tool_registry.make_tool_group("g", "d").model_dump())
+    out["tr.make.extra_positional"] = call(lambda: tool_registry.make_tool_group("g", "d", True))
+    for n, (g, i, m) in enumerate([("g", "rules", ""), ("g", "  padded \n", "mk"), ("g", "", ""), ("", "r", "m"), (5, 5, 5), ("g", "r", None), ("a\nb", "line1\nline2", "x y")]):
+        out[f"tr.rules.{n}"] = call(lambda g=g, i=i, m=m: tool_registry.group_rules_text(g, i, m))
+        out[f"tr.rules.default.{n}"] = call(lambda g=g, i=i: tool_registry.group_rules_text(g, i))
+    out["tr.rules.bad"] = call(lambda: tool_registry.group_rules_text("g", None))
+    class T:
+        def __init__(self, name, group=None):
+            self.name = name
+            if group is not None:
+                self.tool_group = group
+    groups = [ToolGroup(name="mcp", prefix="Mcp_"), ToolGroup(name="gh", prefix="Mcp_Github_"), ToolGroup(name="noprefix"), ToolGroup(name="short", prefix="M")]
+    for n, tool in enumerate([T("Mcp_x"), T("Mcp_Github_pr"), T("Other"), T("Mcp_", "explicit"), T("Mcp_x", ""), T("Mcp_x", 5), T("Mcp_x", None), T("M"), T("")]):
+        out[f"tr.group_of.{n}"] = call(lambda t=tool: tool_registry.tool_group_of(t, groups))
+        out[f"tr.group_of.empty.{n}"] = call(lambda t=tool: tool_registry.tool_group_of(t, []))
+    out["tr.group_of.same_length"] = call(lambda: tool_registry.tool_group_of(T("Ab_x"), [ToolGroup(name="first", prefix="Ab_"), ToolGroup(name="second", prefix="Ab_")]))
+    out["tr.group_of.noname"] = call(lambda: tool_registry.tool_group_of(object(), groups))
+    out["tr.group_of.gen"] = call(lambda: tool_registry.tool_group_of(T("Mcp_x"), (g for g in groups)))
+    out["tr.group_of.duck_groups"] = call(lambda: tool_registry.tool_group_of(T("zz_q"), [types.SimpleNamespace(prefix="zz_", name="duck")]))
+
+    # ---- retrieval fusion
+    for n, kw in enumerate([dict(rankings=[["a", "b", "c"], ["c", "a"]], limit=10, rank_constant=60), dict(rankings=[["a", "b"], ["b", "a"]], limit=1, rank_constant=1),
+                            dict(rankings=[], limit=5, rank_constant=60), dict(rankings=[["a", "a", "b"]], limit=5, rank_constant=60), dict(rankings=[["a"]], limit=0, rank_constant=60),
+                            dict(rankings=[["a"]], limit=-1, rank_constant=60), dict(rankings=[["b", "a"], ["a", "b"]], limit=5, rank_constant=0),
+                            dict(rankings=[["a", "b"]], limit=5, rank_constant=0.5), dict(rankings=[("x", "y"), ["y"]], limit=2, rank_constant=60),
+                            dict(rankings=[["b"], ["a"]], limit=5, rank_constant=60), dict(rankings=[["a"], ["b"]], limit=5, rank_constant=60),
+                            dict(rankings=[["a", "b", "c", "d"]], limit=2, rank_constant=60), dict(rankings=[[1, 2], [2, 1]], limit=5, rank_constant=60),
+                            dict(rankings=[["a", 1]], limit=5, rank_constant=60), dict(rankings=[[["x"]]], limit=5, rank_constant=60), dict(rankings=[(n for n in "ab")], limit=5, rank_constant=60),
+                            dict(rankings=[["a"]], limit=2.5, rank_constant=60), dict(rankings=[["a"]], limit=True, rank_constant=60), dict(rankings=[["a"]], limit=5, rank_constant=-1),
+                            dict(rankings=[["a"]], limit=5, rank_constant="x"), dict(rankings=[["a"]], limit=None, rank_constant=60), dict(rankings=5, limit=5, rank_constant=60),
+                            dict(rankings=[5], limit=5, rank_constant=60), dict(rankings=["ab"], limit=5, rank_constant=60), dict(rankings=[["a"] * 3 + ["b"]] * 3, limit=5, rank_constant=60),
+                            dict(rankings=[[f"n{i}" for i in range(50)], [f"n{i}" for i in reversed(range(50))]], limit=7, rank_constant=60)]):
+        out[f"rrf.{n}"] = call(lambda kw=kw: tool_retrieval.reciprocal_rank_fusion(**kw))
+        out[f"rrf.type.{n}"] = call(lambda kw=kw: type(tool_retrieval.reciprocal_rank_fusion(**kw)).__name__)
+    out["rrf.positional"] = call(lambda: tool_retrieval.reciprocal_rank_fusion([["a"]], 5, 60))
+    out["rrf.missing"] = call(lambda: tool_retrieval.reciprocal_rank_fusion([["a"]], limit=5))
+
+
+def _cyc():
+    a = []
+    a.append(a)
+    return a
+
+
+def _circ():
+    d = {}
+    d["self"] = d
+    return d
+
+
+def _deep_list(n):
+    out = []
+    for _ in range(n):
+        out = [out]
+    return out
+
+
+def _deep_dict(n):
+    out = {}
+    for _ in range(n):
+        out = {"k": out}
+    return out
+
+
+def _shape(value):
+    """The class of every container and the contents: a ``mappingproxy`` and a ``dict`` are different answers."""
+    import types
+
+    if isinstance(value, (types.MappingProxyType, dict)):
+        return [type(value).__name__, [[k, _shape(v)] for k, v in value.items()]]
+    if isinstance(value, (list, tuple)):
+        return [type(value).__name__, [_shape(v) for v in value]]
+    return plain(value)
+
+
+def _cause(fn):
+    try:
+        fn()
+    except BaseException as error:  # noqa: BLE001
+        cause = error.__cause__
+        return [type(error).__name__, str(error), None if cause is None else [type(cause).__name__, bool(error.__suppress_context__)]]
+    return "no error"
+
+
+def _exc(fn):
+    try:
+        fn()
+    except BaseException as error:  # noqa: BLE001
+        return error
+    raise AssertionError("no error")
+
+
+def _error_of(fn):
+    error = _exc(fn)
+    return [type(error).__name__, str(error)]
+
+
 def run_state_matrix(out: dict[str, Any]) -> None:
     """``RunScopedState`` and its record dataclasses: a mutable dataclass shared by reference."""
     import asyncio
@@ -1023,6 +1376,8 @@ def main() -> None:
     recovery_matrix(out)
     middleware_matrix(out)
     observability_matrix(out)
+    dataclass_matrix(out)
+    functions_matrix(out)
     run_state_matrix(out)
     print(json.dumps(out, sort_keys=True, default=repr))
 

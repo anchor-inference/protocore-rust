@@ -60,14 +60,21 @@ fn classes(py: Python<'_>, listed: &[&str]) -> PyResult<Py<PyAny>> {
         .iter()
         .map(|name| class.getattr(*name))
         .collect::<PyResult<Vec<_>>>()?;
-    Ok(pyo3::types::PyFrozenSet::new(py, &members)?.into_any().unbind())
+    Ok(pyo3::types::PyFrozenSet::new(py, &members)?
+        .into_any()
+        .unbind())
 }
 
 fn lazy(py: Python<'_>, name: &str) -> PyResult<Option<Py<PyAny>>> {
     Ok(match name {
         "RETRYABLE_ERROR_CLASSES" => Some(classes(
             py,
-            &["transient_retryable", "rate_limited", "timeout_rebuild", "unknown"],
+            &[
+                "transient_retryable",
+                "rate_limited",
+                "timeout_rebuild",
+                "unknown",
+            ],
         )?),
         "TRANSPORT_DOWN_ERROR_CLASSES" => Some(classes(
             py,

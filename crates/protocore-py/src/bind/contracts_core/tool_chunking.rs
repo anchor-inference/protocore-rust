@@ -19,7 +19,10 @@ const CONTENT_FIELD: &str = "content";
 fn chunkable_content_mutation_names<'py>(roles: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let py = roles.py();
     let byte_producing = facade_attr(py, "protocore.contracts.tool_roles", "BYTE_PRODUCING_ROLES")?;
-    let args = pyo3::types::PyTuple::new(py, byte_producing.try_iter()?.collect::<PyResult<Vec<_>>>()?)?;
+    let args = pyo3::types::PyTuple::new(
+        py,
+        byte_producing.try_iter()?.collect::<PyResult<Vec<_>>>()?,
+    )?;
     roles.call_method1("names_with", args)
 }
 
@@ -48,13 +51,20 @@ fn is_chunkable_content_mutation<'py>(
     if chunkable_flag.is(&true.into_pyobject(py)?.to_owned()) {
         return Ok(true);
     }
-    Ok(tool_name.is_truthy()?
-        && chunkable_content_mutation_names(&roles)?.contains(tool_name)?)
+    Ok(tool_name.is_truthy()? && chunkable_content_mutation_names(&roles)?.contains(tool_name)?)
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let ns = crate::surface::namespace::module(m, MODULE)?;
-    add_function(&ns, MODULE, wrap_pyfunction!(chunkable_content_mutation_names, &ns)?)?;
-    add_function(&ns, MODULE, wrap_pyfunction!(is_chunkable_content_mutation, &ns)?)?;
+    add_function(
+        &ns,
+        MODULE,
+        wrap_pyfunction!(chunkable_content_mutation_names, &ns)?,
+    )?;
+    add_function(
+        &ns,
+        MODULE,
+        wrap_pyfunction!(is_chunkable_content_mutation, &ns)?,
+    )?;
     Ok(())
 }

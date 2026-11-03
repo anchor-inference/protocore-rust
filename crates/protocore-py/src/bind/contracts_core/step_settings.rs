@@ -5,10 +5,10 @@
 //! `protocore.contracts.step_settings` under the model base, over the crate's
 //! (`protocore::contracts::step_settings`).
 
+use crate::bind::leaves::{add_function, facade_attr};
 use protocore::contracts::step_settings::StepSettings;
 use protocore::contracts::types::ContractModel;
 use pyo3::prelude::*;
-use crate::bind::leaves::{add_function, facade_attr};
 
 use crate::frozen_py_model;
 
@@ -61,7 +61,9 @@ fn _settings_digest(values: &Bound<'_, PyAny>) -> PyResult<String> {
     kwargs.set_item("ensure_ascii", false)?;
     kwargs.set_item("separators", (",", ":"))?;
     kwargs.set_item("default", py.get_type::<pyo3::types::PyString>())?;
-    let payload = py.import("json")?.call_method("dumps", (listed,), Some(&kwargs))?;
+    let payload = py
+        .import("json")?
+        .call_method("dumps", (listed,), Some(&kwargs))?;
     py.import("hashlib")?
         .call_method1("sha256", (payload.call_method0("encode")?,))?
         .call_method0("hexdigest")?
@@ -131,7 +133,11 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let ns = crate::surface::namespace::module(m, MODULE)?;
     ns.add_class::<PyStepSettings>()?;
     add_function(&ns, MODULE, pyo3::wrap_pyfunction!(_settings_digest, &ns)?)?;
-    add_function(&ns, MODULE, pyo3::wrap_pyfunction!(settle_step_settings, &ns)?)?;
+    add_function(
+        &ns,
+        MODULE,
+        pyo3::wrap_pyfunction!(settle_step_settings, &ns)?,
+    )?;
     crate::bind::contracts_core::support::chain_lazy(m, MODULE, lazy)?;
     Ok(())
 }

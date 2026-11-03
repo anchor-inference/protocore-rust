@@ -45,9 +45,13 @@ frozen_py_model!(
 crate::model_class_meta!(PyRequestManifest, "RequestManifest");
 crate::model_pydantic_schema!(PyRequestManifest);
 
-
 const SLOTS: [&str; 4] = ["system_prompt", "messages", "tools", "extra"];
-const MODEL_VISIBLE: [&str; 4] = ["role", "content_blocks", "reasoning_content", "reasoning_items"];
+const MODEL_VISIBLE: [&str; 4] = [
+    "role",
+    "content_blocks",
+    "reasoning_content",
+    "reasoning_items",
+];
 const SCHEMA_KEY: &str = "manifest_schema_version";
 const SCHEMA_VERSION: i64 = 1;
 
@@ -134,8 +138,14 @@ fn canonical_bytes<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>
     kwargs.set_item("sort_keys", true)?;
     kwargs.set_item("separators", (",", ":"))?;
     kwargs.set_item("ensure_ascii", false)?;
-    kwargs.set_item("default", py.import("protocore._rs.contracts.observability")?.getattr("_json_default")?)?;
-    let text = py.import("json")?.call_method("dumps", (value,), Some(&kwargs))?;
+    kwargs.set_item(
+        "default",
+        py.import("protocore._rs.contracts.observability")?
+            .getattr("_json_default")?,
+    )?;
+    let text = py
+        .import("json")?
+        .call_method("dumps", (value,), Some(&kwargs))?;
     text.call_method1("encode", ("utf-8",))
 }
 
@@ -156,11 +166,18 @@ fn _json_default<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> 
         return value.call_method("model_dump", (), Some(&kwargs));
     }
     let dataclasses = py.import("dataclasses")?;
-    if dataclasses.call_method1("is_dataclass", (value,))?.is_truthy()? && !value.is_instance_of::<pyo3::types::PyType>() {
+    if dataclasses
+        .call_method1("is_dataclass", (value,))?
+        .is_truthy()?
+        && !value.is_instance_of::<pyo3::types::PyType>()
+    {
         return dataclasses.call_method1("asdict", (value,));
     }
     let builtins = py.import("builtins")?;
-    let sets = PyTuple::new(py, [builtins.getattr("set")?, builtins.getattr("frozenset")?])?;
+    let sets = PyTuple::new(
+        py,
+        [builtins.getattr("set")?, builtins.getattr("frozenset")?],
+    )?;
     if value.is_instance(&sets)? {
         let kwargs = PyDict::new(py);
         kwargs.set_item("key", builtins.getattr("repr")?)?;
@@ -204,7 +221,12 @@ fn model_visible<'py>(message: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>
     let py = message.py();
     let kwargs = PyDict::new(py);
     kwargs.set_item("mode", "json")?;
-    kwargs.set_item("include", py.import("protocore._rs.contracts.observability")?.getattr("_MODEL_VISIBLE_MESSAGE_FIELDS")?.call_method0("copy")?)?;
+    kwargs.set_item(
+        "include",
+        py.import("protocore._rs.contracts.observability")?
+            .getattr("_MODEL_VISIBLE_MESSAGE_FIELDS")?
+            .call_method0("copy")?,
+    )?;
     message.call_method("model_dump", (), Some(&kwargs))
 }
 
@@ -265,7 +287,10 @@ fn _manifest_value<'py>(
     kwargs.set_item("byte_length", length)?;
     if length.into_pyobject(py)?.le(inline_max_bytes)? {
         kwargs.set_item("inline", body.call_method1("decode", ("utf-8",))?)?;
-        return PyTuple::new(py, [class.call((), Some(&kwargs))?, py.None().into_bound(py)]);
+        return PyTuple::new(
+            py,
+            [class.call((), Some(&kwargs))?, py.None().into_bound(py)],
+        );
     }
     PyTuple::new(py, [class.call((), Some(&kwargs))?, body])
 }
@@ -279,8 +304,12 @@ fn json_type(value: &Bound<'_, PyAny>) -> PyResult<String> {
 fn read_manifest_schema_version<'py>(reference: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let py = reference.py();
     let error = |text: String| -> PyErr {
-        match facade_attr(py, "protocore.contracts.observability", "ManifestSchemaError")
-            .and_then(|class| class.call1((text,)))
+        match facade_attr(
+            py,
+            "protocore.contracts.observability",
+            "ManifestSchemaError",
+        )
+        .and_then(|class| class.call1((text,)))
         {
             Ok(made) => PyErr::from_value(made),
             Err(failed) => failed,
@@ -327,12 +356,17 @@ fn build_request_manifest<'py>(
 ) -> PyResult<Bound<'py, PyTuple>> {
     let py = request.py();
     if inline_value_max_bytes.lt(0)? {
-        return Err(PyValueError::new_err("inline_value_max_bytes cannot be negative"));
+        return Err(PyValueError::new_err(
+            "inline_value_max_bytes cannot be negative",
+        ));
     }
     let bodies = PyDict::new(py);
     let values = PyDict::new(py);
     let payloads = PyDict::new(py);
-    payloads.set_item("system_prompt", _system_prompt_payload(&request.getattr("messages")?)?)?;
+    payloads.set_item(
+        "system_prompt",
+        _system_prompt_payload(&request.getattr("messages")?)?,
+    )?;
     let messages = PyList::empty(py);
     for item in request.getattr("messages")?.try_iter()? {
         messages.append(model_visible(&item?)?)?;
@@ -370,10 +404,19 @@ fn build_request_manifest<'py>(
         }
     }
     let kwargs = PyDict::new(py);
-    kwargs.set_item("attempt_id", format!("{}/{}", attempt_scope.str()?, &digest[..16]))?;
+    kwargs.set_item(
+        "attempt_id",
+        format!("{}/{}", attempt_scope.str()?, &digest[..16]),
+    )?;
     kwargs.set_item("model", request.getattr("model")?)?;
-    kwargs.set_item("provider_chain_position", provider_chain_position.unwrap_or_else(|| 0_i64.into_pyobject(py).expect("int").into_any()))?;
-    kwargs.set_item("provider_chain_model", provider_chain_model.unwrap_or_else(|| py.None().into_bound(py)))?;
+    kwargs.set_item(
+        "provider_chain_position",
+        provider_chain_position.unwrap_or_else(|| 0_i64.into_pyobject(py).expect("int").into_any()),
+    )?;
+    kwargs.set_item(
+        "provider_chain_model",
+        provider_chain_model.unwrap_or_else(|| py.None().into_bound(py)),
+    )?;
     kwargs.set_item("max_tokens", request.getattr("max_tokens")?)?;
     kwargs.set_item("temperature", request.getattr("temperature")?)?;
     kwargs.set_item("tool_count", request.getattr("tools")?.len()?)?;
@@ -384,14 +427,17 @@ fn build_request_manifest<'py>(
     for slot in SLOTS {
         kwargs.set_item(slot, values.get_item(slot)?)?;
     }
-    let manifest = facade_attr(py, "protocore.contracts.observability", "RequestManifest")?.call((), Some(&kwargs))?;
+    let manifest = facade_attr(py, "protocore.contracts.observability", "RequestManifest")?
+        .call((), Some(&kwargs))?;
     PyTuple::new(py, [manifest, bodies.into_any()])
 }
 
 fn lazy(py: Python<'_>, name: &str) -> PyResult<Option<Py<PyAny>>> {
     Ok(match name {
         "MANIFEST_VALUE_SLOTS" => Some(PyTuple::new(py, SLOTS)?.into_any().unbind()),
-        "_MODEL_VISIBLE_MESSAGE_FIELDS" => Some(PyFrozenSet::new(py, MODEL_VISIBLE)?.into_any().unbind()),
+        "_MODEL_VISIBLE_MESSAGE_FIELDS" => {
+            Some(PyFrozenSet::new(py, MODEL_VISIBLE)?.into_any().unbind())
+        }
         _ => None,
     })
 }
@@ -400,16 +446,32 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let ns = crate::surface::namespace::module(m, MODULE)?;
     ns.add_class::<PyManifestValue>()?;
     ns.add_class::<PyRequestManifest>()?;
-    add_function(&ns, MODULE, pyo3::wrap_pyfunction!(canonical_bytes_py, &ns)?)?;
+    add_function(
+        &ns,
+        MODULE,
+        pyo3::wrap_pyfunction!(canonical_bytes_py, &ns)?,
+    )?;
     add_function(&ns, MODULE, pyo3::wrap_pyfunction!(_json_default, &ns)?)?;
     add_function(&ns, MODULE, pyo3::wrap_pyfunction!(digest_of, &ns)?)?;
     add_function(&ns, MODULE, pyo3::wrap_pyfunction!(constants_digest, &ns)?)?;
     add_function(&ns, MODULE, pyo3::wrap_pyfunction!(model_visible, &ns)?)?;
-    add_function(&ns, MODULE, pyo3::wrap_pyfunction!(_system_prompt_payload, &ns)?)?;
+    add_function(
+        &ns,
+        MODULE,
+        pyo3::wrap_pyfunction!(_system_prompt_payload, &ns)?,
+    )?;
     add_function(&ns, MODULE, pyo3::wrap_pyfunction!(request_digest, &ns)?)?;
     add_function(&ns, MODULE, pyo3::wrap_pyfunction!(_manifest_value, &ns)?)?;
-    add_function(&ns, MODULE, pyo3::wrap_pyfunction!(read_manifest_schema_version, &ns)?)?;
-    add_function(&ns, MODULE, pyo3::wrap_pyfunction!(build_request_manifest, &ns)?)?;
+    add_function(
+        &ns,
+        MODULE,
+        pyo3::wrap_pyfunction!(read_manifest_schema_version, &ns)?,
+    )?;
+    add_function(
+        &ns,
+        MODULE,
+        pyo3::wrap_pyfunction!(build_request_manifest, &ns)?,
+    )?;
     crate::bind::contracts_core::support::chain_lazy(m, MODULE, lazy)?;
     Ok(())
 }

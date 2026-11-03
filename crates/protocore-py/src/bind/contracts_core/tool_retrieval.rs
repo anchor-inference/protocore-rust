@@ -43,7 +43,10 @@ impl PyRetrievalSettings {
             ("bm25_k1", "tool_retrieval_bm25_k1"),
             ("bm25_b", "tool_retrieval_bm25_b"),
             ("lexicon_weight", "tool_retrieval_lexicon_weight"),
-            ("fusion_rank_constant", "tool_retrieval_fusion_rank_constant"),
+            (
+                "fusion_rank_constant",
+                "tool_retrieval_fusion_rank_constant",
+            ),
         ] {
             kwargs.set_item(field, rc.getattr(constant)?)?;
         }
@@ -97,7 +100,10 @@ fn reciprocal_rank_fusion<'py>(
         .import("builtins")?
         .getattr("slice")?
         .call1((py.None(), limit))?;
-    out.as_any().get_item(sliced)?.cast_into::<PyList>().map_err(Into::into)
+    out.as_any()
+        .get_item(sliced)?
+        .cast_into::<PyList>()
+        .map_err(Into::into)
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
