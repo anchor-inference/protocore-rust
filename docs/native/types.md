@@ -176,6 +176,20 @@ What the base does now, beyond the description above (which it keeps):
   `frozen_instance`). It is no field: dumps, `model_fields_set`, iteration,
   `==` and `hash` leave it out, and copies, deep copies and pickle carry it
   (`__dict__`).
+- **Frozen JSON fields** (`frozen_json = ["payload", ...]`, optional and
+  additive). The pin's `freeze_json` validators make a `dict` field a
+  `MappingProxyType` over frozen values and a `list` a `tuple`, recursively; the
+  field then cannot be pickled or deep-copied (`TypeError: cannot pickle
+  'mappingproxy' object`), while a dump thaws it back. A field named here
+  holds `freeze_json(value)` in the instance wherever the model makes the
+  value Python reads: construction, `model_validate`, `model_validate_json`, a
+  copy, the first read. The Rust value keeps the thawed data, so `==`, `hash`
+  and dumps read that. `model_construct` and `model_copy(update=...)` validate
+  nothing in Pydantic and so freeze nothing here: they hold what they are given,
+  and a field left to its default in `model_construct` holds an ordinary
+  `dict`. A mapping view is accepted wherever a mapping is. A tuple inside the
+  data comes back from the Rust value as a tuple of frozen values (the pin's
+  `freeze_json` leaves a tuple as it is, so a list inside it stays a list).
 - **Frozen dataclasses refuse assignment and deletion as the class does.** A
   field is always `FrozenInstanceError`; any other name is `FrozenInstanceError`
   on a dataclass declared without slots (the generated method's

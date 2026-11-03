@@ -662,6 +662,17 @@ fn py_to_value_at(obj: &Bound<'_, PyAny>, path: &Path<'_>, depth: usize) -> PyRe
         }
         return Ok(Value::Array(arr));
     }
+    // A read-only view of a mapping (what a frozen field holds) is the
+    // mapping it views.
+    if obj
+        .get_type()
+        .name()
+        .is_ok_and(|name| name == "mappingproxy")
+        && let Ok(viewed) = obj.call_method0("copy")
+        && viewed.is_instance_of::<PyDict>()
+    {
+        return py_to_value_at(&viewed, path, depth);
+    }
     if let Ok(tuple) = obj.cast::<PyTuple>() {
         let mut arr = Vec::with_capacity(tuple.len());
         for (i, item) in tuple.iter().enumerate() {

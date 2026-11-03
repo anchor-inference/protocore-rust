@@ -94,6 +94,20 @@ frozen_py_model!(
 
 crate::model_class_meta!(PyPrivateMutableProbe, "ToolCallRecord");
 
+// `Event` with its `payload` frozen the way a pin's `freeze_json` validator
+// freezes a field.
+frozen_py_model!(
+    PyFrozenJsonProbe,
+    "Event",
+    "protocore._rs",
+    protocore::contracts::types::Event,
+    interned = [],
+    host = [],
+    frozen_json = ["payload"],
+);
+
+crate::model_class_meta!(PyFrozenJsonProbe, "Event");
+
 /// `LoopConstants` held as its document, for timing the model base on a
 /// model of 262 fields: every field is read off the document the
 /// constructor validated, so the probe measures the base, not a port of the
@@ -195,6 +209,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "_LoopConstantsProbe",
         m.py().get_type::<PyLoopConstantsProbe>(),
     )?;
+    m.add("_FrozenJsonProbe", m.py().get_type::<PyFrozenJsonProbe>())?;
     m.add("_MutableProbe", m.py().get_type::<PyMutableProbe>())?;
     m.add("_PrivateProbe", m.py().get_type::<PyPrivateProbe>())?;
     m.add(
