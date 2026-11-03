@@ -101,7 +101,7 @@ class = "native"
 at = "tests/unit/runtime/test_query_engine_snapshot_offload.py:58"
 how = "monkeypatch.setattr"
 target = "protocore.runtime.query_engine.asyncio.to_thread"
-why = "protocore.runtime.query_engine (native, area integration) calls asyncio directly; native code does not look asyncio up in the module"
+why = "protocore.runtime.query_engine (native, area engine-surface) calls asyncio directly; native code does not look asyncio up in the module"
 scope = "test:test_persist_snapshot_offloads_serialization_to_thread"
 nodes = [
     "tests/unit/runtime/test_query_engine_snapshot_offload.py::test_persist_snapshot_offloads_serialization_to_thread",
