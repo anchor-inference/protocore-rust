@@ -3,3 +3,76 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Translation of protocore/contracts/search.py @ 5e0f073.
+//!
+//! The data of a pluggable, tenant-scoped search index: the document that is
+//! indexed and the hit a search answers with. The index itself
+//! (`ISearchIndex`) is a port (`crate::ports`).
+
+use serde::Serialize;
+
+use crate::contracts::memory::document::{
+    Document, Fields, JsonObject, float, list_of, nullable, object, string,
+};
+
+/// The search index's errors (`SearchError`).
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct SearchError(pub String);
+
+impl SearchError {
+    /// The reference's class names, from this error's class up to the base.
+    pub fn lineage(&self) -> &'static [&'static str] {
+        &["SearchError"]
+    }
+}
+
+/// A document indexed for retrieval (`IndexDoc`, frozen).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct IndexDoc {
+    pub doc_id: String,
+    pub tenant_id: String,
+    pub fields: JsonObject,
+    pub embeddings: Option<Vec<f64>>,
+}
+
+impl Document for IndexDoc {
+    const CLASS: &'static str = "IndexDoc";
+
+    fn read(f: &mut Fields<'_>) -> Option<Self> {
+        let doc_id = f.required("doc_id", string);
+        let tenant_id = f.required("tenant_id", string);
+        let fields = f.optional("fields", JsonObject::new, object);
+        let embeddings = f.optional("embeddings", || None, nullable(list_of(float)));
+        Some(Self {
+            doc_id: doc_id?,
+            tenant_id: tenant_id?,
+            fields: fields?,
+            embeddings: embeddings?,
+        })
+    }
+}
+
+/// A single search hit (`Hit`, frozen).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Hit {
+    pub doc_id: String,
+    pub score: f64,
+    pub fields: JsonObject,
+}
+
+impl Document for Hit {
+    const CLASS: &'static str = "Hit";
+
+    fn read(f: &mut Fields<'_>) -> Option<Self> {
+        let doc_id = f.required("doc_id", string);
+        let score = f.required("score", float);
+        let fields = f.optional("fields", JsonObject::new, object);
+        Some(Self {
+            doc_id: doc_id?,
+            score: score?,
+            fields: fields?,
+        })
+    }
+}
+
+crate::store_document_serde!(IndexDoc, Hit);

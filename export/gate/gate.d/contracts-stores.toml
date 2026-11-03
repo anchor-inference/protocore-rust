@@ -1,0 +1,9 @@
+# Checks the gate runs for the contracts-stores area (export/scripts/_gate_checks.py).
+
+area = "contracts-stores"
+
+# The golden answers of the store contracts are the pin's own: asked again of
+# the pinned checkout, they must come out the same.
+[[check]]
+name = "golden_contracts_stores"
+run = ["python3", "export/gate/golden_cases/contracts_stores.py", "--check"]
