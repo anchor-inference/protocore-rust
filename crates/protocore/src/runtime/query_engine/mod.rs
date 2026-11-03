@@ -47,7 +47,10 @@ pub use history::AdmissionError;
 pub use state::{EngineState, StateCell, StopFlag};
 
 use crate::contracts::interrupt::PendingInterrupt;
+use crate::contracts::run_state::RunScopedState;
 use crate::contracts::runtime_constants::SharedLoopConstants;
+use crate::contracts::tool_registry::ToolVisibilityPolicy;
+use crate::contracts::tool_roles::{ToolRole, narrow_tool_capabilities};
 use crate::contracts::types::Message;
 use crate::exec::cancel::{CancelSignal, Cancelled};
 use crate::exec::clock::Clock;
@@ -55,8 +58,10 @@ use crate::exec::emitter::Closed;
 use crate::exec::lock::{Level, LevelLock};
 use crate::ports::drive::{CallCx, DriveId, DriveScope, TurnScope};
 use crate::ports::engine_view::EngineSlots;
+use crate::ports::engine_view::EngineView;
 use crate::ports::history::HistorySnapshot;
 use crate::ports::{HostValue, PortError, PortFuture, Ports};
+use crate::runtime::events::envelope::TurnEvent;
 use crate::runtime::loop_state::{self, InvalidStateTransition, LoopState};
 use crate::runtime::turn_policies::{PolicyStop, TurnPolicyRegistry};
 
@@ -196,6 +201,14 @@ pub trait EngineHost: Send + Sync {
 /// ports: the JSON the native `_persist_snapshot` emits.
 pub trait SnapshotSource: Send + Sync {
     fn snapshot(&self, engine: &QueryEngine) -> Result<Value, TurnError>;
+
+    /// [`snapshot`](Self::snapshot) with the drive's witness, for a
+    /// snapshot that reads ports (`background_pool.list`,
+    /// `provider_chain.current_model_name`). The turn calls this one.
+    fn snapshot_with(&self, cx: &CallCx, engine: &QueryEngine) -> Result<Value, TurnError> {
+        let _ = cx;
+        self.snapshot(engine)
+    }
 }
 
 /// What other areas of the crate plug into the turn. An empty seam is a
@@ -223,6 +236,7 @@ pub struct EngineShared {
     config: ArcSwap<QueryEngineConfig>,
     cell: StateCell,
     slots: EngineSlots,
+    run_state: ArcSwap<RunScopedState>,
     host: ArcSwapOption<Box<dyn EngineHost>>,
     seams: ArcSwap<EngineSeams>,
     clock: ArcSwap<Box<dyn Clock>>,
@@ -246,11 +260,24 @@ impl QueryEngine {
     /// validated (`__post_init__`) unless it already was.
     pub fn new(mut config: QueryEngineConfig, ports: Ports) -> Result<Self, ConfigError> {
         config.validate()?;
+        let initial = EngineState {
+            token_estimate_calibration_baseline: config.rc.token_estimate_calibration,
+            token_estimate_calibration_model: config.model_name.clone(),
+            tool_rules_mark: crate::runtime::tool_deferral::tool_rules_mark(
+                &crate::runtime::tool_deferral::tool_rules_scope(
+                    &config.tenant_id,
+                    config.tool_rules_session_id.as_deref(),
+                ),
+                &config.tool_rules_mark_key,
+            ),
+            ..EngineState::default()
+        };
         Ok(Self(Arc::new(EngineShared {
             ports: Arc::new(ArcSwap::from_pointee(ports)),
             config: ArcSwap::from_pointee(config),
-            cell: StateCell::default(),
+            cell: StateCell::new(initial),
             slots: EngineSlots::new(),
+            run_state: ArcSwap::from_pointee(RunScopedState::default()),
             host: ArcSwapOption::empty(),
             seams: ArcSwap::from_pointee(EngineSeams::default()),
             clock: ArcSwap::from_pointee(Box::new(crate::exec::clock::SystemClock)),
@@ -744,6 +771,242 @@ impl crate::ports::policy::TurnState for EngineTurnState {
             );
         });
         Ok(())
+    }
+}
+
+impl QueryEngine {
+    /// `engine.run_state`.
+    pub fn run_state(&self) -> Arc<RunScopedState> {
+        self.0.run_state.load_full()
+    }
+
+    /// `engine.run_state = …`.
+    pub fn set_run_state(&self, state: RunScopedState) {
+        self.0.run_state.store(Arc::new(state));
+    }
+
+    /// `effective_thinking_enabled` (`:4331`) while no recovery or live
+    /// override is set: the config's.
+    pub fn effective_thinking_enabled(&self) -> bool {
+        self.config().thinking_enabled
+    }
+
+    /// `engine.recovery_budget` (`:2583`): minted from the rc's bounds on
+    /// first use, on the run state.
+    pub fn ensure_recovery_budget(&self) -> crate::contracts::recovery::RecoveryBudget {
+        let rc = self.rc();
+        let bounds = crate::contracts::recovery::RecoveryBounds {
+            budget_max_attempts: rc.recovery_budget_max_attempts,
+            budget_max_seconds: rc.recovery_budget_max_seconds,
+            overflow_redrive_max_attempts: rc.recovery_overflow_redrive_max_attempts,
+            redrive_backoff_base_seconds: rc.recovery_redrive_backoff_base_seconds,
+            redrive_backoff_max_seconds: rc.recovery_redrive_backoff_max_seconds,
+        };
+        self.run_state()
+            .with(|data| data.ensure_recovery_budget(&bounds).clone())
+    }
+
+    /// `engine.recovery_budget.settle()`.
+    pub fn settle_recovery_budget(&self) {
+        self.ensure_recovery_budget();
+        self.run_state().with(|data| {
+            if let Some(budget) = data.recovery_budget.as_mut() {
+                budget.settle();
+            }
+        });
+    }
+
+    /// `set_token_estimate_calibration(factor, *, model_name)` (`:4451`):
+    /// the config's rc with the factor, and the model it is bound to. The
+    /// context manager's copy of the rc is that area's.
+    pub fn set_token_estimate_calibration(&self, factor: f64, model_name: &str) {
+        let mut config = (*self.config()).clone();
+        let mut update = Map::new();
+        update.insert("token_estimate_calibration".into(), Value::from(factor));
+        match config.rc.with_update(update) {
+            Ok(rc) => config.rc = Arc::new(rc),
+            Err(error) => {
+                tracing::warn!(
+                    target: "protocore.runtime.query_engine",
+                    "token estimate calibration {factor} refused: {error}"
+                );
+                return;
+            }
+        }
+        self.set_config(config);
+        self.with_state_host(|s| s.token_estimate_calibration_model = model_name.to_string());
+    }
+
+    /// `engine.effective_reasoning_effort` (`:4339`) while no recovery,
+    /// live or classified effort is set: the config's.
+    pub fn effective_reasoning_effort(&self) -> String {
+        self.config().reasoning_effort.clone()
+    }
+
+    /// `engine.effective_tool_policy` (`:2460`): the config's policy with the
+    /// rc floor unioned into `forced_pinned`. The circuit-broken tools
+    /// (`_circuit_broken_tools`, `blocked`) and the discovered tools
+    /// (`pinned`) are the dispatch and context-manager areas' slots; a run
+    /// that has neither gets this policy exactly.
+    pub fn effective_tool_policy(&self) -> ToolVisibilityPolicy {
+        let config = self.config();
+        let mut policy = config.tool_visibility_policy.clone();
+        policy
+            .forced_pinned
+            .extend(config.rc.tool_surface_forced_pins.iter().cloned());
+        policy
+    }
+
+    /// `engine.effective_subagent_tool_allowlist` (`:2555`).
+    pub fn effective_subagent_tool_allowlist(&self) -> Option<Vec<String>> {
+        let config = self.config();
+        if config.subagent_tool_allowlist.is_empty() {
+            return None;
+        }
+        let mut allowed = config.subagent_tool_allowlist.clone();
+        allowed.extend(self.effective_tool_policy().forced_pinned);
+        Some(
+            narrow_tool_capabilities(allowed, &config.tool_roles, &[ToolRole::NeverDelegated])
+                .into_iter()
+                .collect(),
+        )
+    }
+
+    /// `new_tool_call_id()` (`:4717`).
+    pub fn new_tool_call_id() -> String {
+        let hex = uuid::Uuid::new_v4().simple().to_string();
+        format!("toolu_{}", &hex[..12])
+    }
+
+    /// `await replace_history(messages, *, reason)` (`:4519`), the
+    /// skeleton's share: the checks, the history, the compaction back-offs,
+    /// the slots of the modules that measure the prompt (cleared by their
+    /// own areas through [`EngineSlots`]) and the `history_replaced` event
+    /// on the engine's stream. The prompt sizes are the calibrated estimate
+    /// (no provider count anchors them until the context-manager area does).
+    pub async fn replace_history(
+        &self,
+        cx: &CallCx,
+        messages: HistorySnapshot,
+        reason: &str,
+    ) -> Result<TurnEvent, PortError> {
+        if reason.trim().is_empty() {
+            return Err(PortError::exception(
+                ["builtins.ValueError", "builtins.Exception"],
+                "replace_history needs a reason",
+            ));
+        }
+        if self.drive_active() {
+            return Err(PortError::exception(
+                ["builtins.RuntimeError", "builtins.Exception"],
+                "replace_history is not allowed while a turn is driving; stop the run first",
+            ));
+        }
+        let rc = self.rc();
+        let size = |h: &HistorySnapshot| {
+            let shared = crate::runtime::query::request::shared_messages(h);
+            crate::runtime::query::HistoryEstimate::of(&shared, &rc).calibrated
+        };
+        let old = self.history();
+        let prompt_before = size(&old);
+        let prompt_after = size(&messages);
+        let (before_len, after_len) = (old.len(), messages.len());
+        self.with_state_host(|s| {
+            s.history = messages;
+            s.compaction_backoff_left = 0;
+            s.compaction_backoff_prompt_tokens = 0;
+        });
+        let config = self.config();
+        let mut payload = Map::new();
+        payload.insert("tenant_id".into(), Value::from(config.tenant_id.clone()));
+        payload.insert("reason".into(), Value::from(reason));
+        payload.insert("messages_before".into(), Value::from(before_len));
+        payload.insert("messages_after".into(), Value::from(after_len));
+        payload.insert("prompt_tokens_before".into(), Value::from(prompt_before));
+        payload.insert("prompt_tokens_after".into(), Value::from(prompt_after));
+        let event = TurnEvent::new(
+            crate::runtime::events::types::EventType::HistoryReplaced,
+            config.run_id.clone(),
+            payload,
+        );
+        let events = cx.ports().events.clone();
+        events.emit(cx, event.to_event()).await?;
+        Ok(event)
+    }
+
+    /// The engine as an [`EngineView`].
+    pub fn view(&self) -> Arc<dyn EngineView> {
+        Arc::new(self.clone())
+    }
+}
+
+impl EngineView for QueryEngine {
+    fn config(&self) -> Arc<QueryEngineConfig> {
+        QueryEngine::config(self)
+    }
+    fn history(&self, _cx: &CallCx) -> HistorySnapshot {
+        QueryEngine::history(self)
+    }
+    fn state(&self) -> LoopState {
+        QueryEngine::state(self)
+    }
+    fn is_terminal(&self) -> bool {
+        QueryEngine::is_terminal(self)
+    }
+    fn has_final_answer(&self) -> bool {
+        QueryEngine::has_final_answer(self)
+    }
+    fn run_state(&self) -> Arc<RunScopedState> {
+        QueryEngine::run_state(self)
+    }
+    fn total_usage(&self) -> TokenUsage {
+        QueryEngine::total_usage(self)
+    }
+    fn turn_id(&self) -> String {
+        QueryEngine::turn_id(self)
+    }
+    fn new_tool_call_id(&self) -> String {
+        QueryEngine::new_tool_call_id()
+    }
+    fn prompt_text(
+        &self,
+        cx: &CallCx,
+        name: &str,
+        context: Map<String, Value>,
+    ) -> Result<String, PortError> {
+        QueryEngine::prompt_text(self, cx, name, context)
+    }
+    fn effective_model_name(&self) -> String {
+        QueryEngine::effective_model_name(self)
+    }
+    fn effective_reasoning_effort(&self) -> String {
+        QueryEngine::effective_reasoning_effort(self)
+    }
+    fn effective_tool_policy(&self, _cx: &CallCx) -> Result<ToolVisibilityPolicy, PortError> {
+        Ok(QueryEngine::effective_tool_policy(self))
+    }
+    fn effective_subagent_tool_allowlist(&self) -> Option<Vec<String>> {
+        QueryEngine::effective_subagent_tool_allowlist(self)
+    }
+    fn latest_user_message(&self) -> Option<Message> {
+        QueryEngine::latest_user_message(self).map(|m| (*m).clone())
+    }
+    fn drive_active(&self) -> bool {
+        QueryEngine::drive_active(self)
+    }
+    fn replace_history<'a>(
+        &'a self,
+        cx: &CallCx,
+        messages: HistorySnapshot,
+        reason: &str,
+    ) -> PortFuture<'a, TurnEvent> {
+        let engine = self.clone();
+        let cx = cx.fork();
+        let reason = reason.to_string();
+        crate::ports::native(async move { engine.replace_history(&cx, messages, &reason).await })
+    }
+    fn slots(&self) -> &EngineSlots {
+        QueryEngine::slots(self)
     }
 }
 

@@ -1303,6 +1303,7 @@ dependencies = [
 name = "protocore-openai"
 version = "2.0.0-alpha.26"
 dependencies = [
+ "arc-swap",
  "async-trait",
  "base64 0.22.1",
  "bytes",

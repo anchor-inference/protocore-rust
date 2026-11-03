@@ -215,3 +215,128 @@ async fn rearm_returns_a_settled_engine_to_pending_with_its_history() {
     );
     assert_eq!(rig.engine.history().len(), 4);
 }
+
+#[tokio::test]
+async fn the_engine_as_its_view_replaces_its_history_and_says_so() {
+    use protocore::ports::drive::{DriveId, NativeDrive};
+    use protocore::ports::history::HistorySnapshot;
+    let rig = rig();
+    rig.engine
+        .set_history([user("a"), user("b")].into_iter().collect());
+    let view = rig.engine.view();
+    assert_eq!(view.config().run_id, "r");
+    assert!(view.new_tool_call_id().starts_with("toolu_"));
+    assert_eq!(view.new_tool_call_id().len(), 18);
+    let (drive, _pull) = NativeDrive::open();
+    let cx = rig.engine.call_cx(drive, DriveId::next());
+    assert!(
+        view.effective_tool_policy(&cx)
+            .unwrap()
+            .forced_pinned
+            .contains("Agent")
+    );
+    assert!(view.effective_subagent_tool_allowlist().is_none());
+    let err = view
+        .replace_history(&cx, HistorySnapshot::new(), " ")
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("replace_history needs a reason"),
+        "{err}"
+    );
+    let replacement: HistorySnapshot = [user("c")].into_iter().collect();
+    let event = view
+        .replace_history(&cx, replacement, "clear")
+        .await
+        .unwrap();
+    assert_eq!(event.payload["messages_before"], json!(2));
+    assert_eq!(event.payload["messages_after"], json!(1));
+    assert_eq!(view.history(&cx).len(), 1);
+    let stream = rig.events.stream_for("t", "r");
+    assert_eq!(stream.last().unwrap().name, "history_replaced");
+}
+
+#[tokio::test]
+async fn a_stop_flag_raised_during_the_stream_ends_at_the_cancel_checkpoint() {
+    let rig = rig();
+    rig.llm.queue_response("partial", StopReason::EndTurn, 0, 0);
+    let admitted = rig.engine.admit(Some(user("hello"))).unwrap();
+    let (mut pull, task) = start(&rig.engine, admitted);
+    let mut events = Vec::new();
+    while let Some(ev) = pull.next().await {
+        let delta = ev.kind.as_str() == "content_block_delta";
+        events.push(ev);
+        if delta {
+            // The flag alone (a stop made from the drive's own code).
+            rig.engine.stop_flag().set();
+        }
+    }
+    task.await.unwrap().unwrap();
+    assert_eq!(
+        kinds(&events)[5..],
+        ["content_block_stop", "state_changed", "message_stop"]
+    );
+    assert_eq!(
+        Value::Object(events[6].payload.clone()),
+        json!({"from": "running", "to": "cancelled", "reason": "stop_requested"})
+    );
+    assert_eq!(events[7].payload["outcome"], json!("stopped"));
+    assert_eq!(rig.engine.state(), LoopState::Cancelled);
+}
+
+/// The engine's attributes after a text turn, as the reference leaves them
+/// (`ref_snapshot` of the pin: the same engine, provider and message).
+#[tokio::test]
+async fn a_text_turn_leaves_the_engine_state_the_reference_snapshot_reads() {
+    let rig = rig();
+    rig.llm
+        .queue_response("hi there", StopReason::EndTurn, 0, 0);
+    let admitted = rig.engine.admit(Some(user("hello"))).unwrap();
+    let (mut pull, task) = start(&rig.engine, admitted);
+    collect(&mut pull).await;
+    task.await.unwrap().unwrap();
+    let settings = rig
+        .engine
+        .with_state_host(|s| s.last_step_settings.clone())
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&settings).unwrap(),
+        json!({
+            "turn_id": "turn-r-1-1", "attempt": 1, "model": "m", "provider_model": null,
+            "provider_rung": 0, "thinking_enabled": false, "reasoning_effort": "low",
+            "forced_tool": null,
+            "tool_surface_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "tool_count": 0,
+            "tool_policy_digest": "a28cec3ba962a27d1c374d5a5c5b0ec118ef6ebcef8ef0d16815a717dd1609d8",
+            "rules_mark": "1269979c", "execution_profile": "default", "run_mode": "direct",
+            "max_output_tokens": 12288, "context_window": 49152, "max_turns_per_run": 200,
+            "tool_timeout_seconds": 90.0, "request_manifest_id": null,
+            "digest": "89907ce112ebf3fe23fe59206543d024cb2c907b3f32034c2cf9f89bee54e456",
+            "changed": [],
+        })
+    );
+    rig.engine.with_state_host(|s| {
+        assert_eq!(s.skill_catalog_block.as_deref(), Some(""));
+        assert_eq!(
+            s.tool_deferral.as_ref().map(|d| d.deferred_groups.clone()),
+            Some(Vec::<String>::new())
+        );
+        assert!(s.restored_deferred_groups.is_none());
+        assert_eq!(s.turns_since_last_byte_adding_mutation, 1);
+        assert_eq!(s.request_overhead_tokens_raw, 0);
+        assert_eq!(s.last_observed_prompt_tokens, 0);
+        assert!(s.prompt_anchor.is_none());
+        assert_eq!(s.token_estimate_calibration_model, "m");
+        assert_eq!(s.tool_rules_mark, "1269979c");
+    });
+    assert_eq!(rig.engine.rc().token_estimate_calibration, 1.0);
+    let budget = rig
+        .engine
+        .run_state()
+        .with(|d| d.recovery_budget.clone())
+        .expect("minted by the turn");
+    assert_eq!(
+        Value::Object(budget.to_dict()),
+        json!({"max_attempts": null, "max_seconds": null, "attempts": 0, "by_kind": {}, "started_at": null})
+    );
+}
