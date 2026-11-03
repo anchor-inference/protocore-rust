@@ -14,6 +14,7 @@ names = [
     "protocore.tests_support.adapters.InMemoryWorkHandle",
     "protocore.tests_support.adapters.InMemoryWorkPool",
     "protocore.tests_support.adapters.InMemoryAgentDispatch",
+    "protocore.tests_support.runtime.InMemoryRuntime",
     "protocore.tests_support.runtime.build_in_memory_runtime",
     "protocore.tests_support.adapters.InMemoryBlobStore",
     "protocore.tests_support.adapters.InMemoryEventStream",
@@ -63,7 +64,6 @@ names = [
     "protocore.tests_support.adapters.InMemoryLLMProvider",
 ]
 dataclass_python = [
-    "protocore.tests_support.runtime.InMemoryRuntime",
     "protocore.providers.context_window.FoundWindow",
     "protocore.providers.context_window.ResolvedWindow",
     "protocore.providers.spend.SpendEstimate",

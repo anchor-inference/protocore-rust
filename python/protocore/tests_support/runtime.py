@@ -36,32 +36,6 @@ from protocore.tests_support.adapters import (
     InMemoryTodoStorage,
     InMemoryToolRegistry,
 )
-
-
-@dataclass(slots=True)
-class InMemoryRuntime:
-    """Fully-wired in-memory runtime bundle for tests.
-
- All adapters are programmable mocks; the RC snapshot is fixed at
- construction time. 's QueryEngine will consume this same bundle.
- """
-
-    tenant_id: str
-    rc: LoopConstants
-    rc_provider: StaticRuntimeConstantsProvider
-    event_bus: EventBus
-    llm: InMemoryLLMProvider
-    blob: InMemoryBlobStore
-    search: InMemorySearchIndex
-    skills: InMemorySkillStore
-    agents: InMemoryAgentDispatch
-    sessions: InMemorySessionStore
-    runs: InMemoryRunStore
-    events: InMemoryEventStream
-    hooks: InMemoryHookManager
-    todos: InMemoryTodoStorage
-    tools: InMemoryToolRegistry
-
-
+from protocore._rs.tests_support.runtime import InMemoryRuntime as InMemoryRuntime
 from protocore._rs.tests_support.runtime import build_in_memory_runtime as build_in_memory_runtime
 __all__ = ["InMemoryRuntime", "build_in_memory_runtime"]
