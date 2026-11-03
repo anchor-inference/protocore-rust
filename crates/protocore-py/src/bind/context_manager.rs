@@ -4,8 +4,14 @@
 
 //! Python names of the context manager, session compaction and session memory.
 
+mod common;
+mod manager;
+mod session_memory;
+
 use pyo3::prelude::*;
 
-pub(crate) fn register(_m: &Bound<'_, PyModule>) -> PyResult<()> {
+pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    manager::register(m)?;
+    session_memory::register(m)?;
     Ok(())
 }
