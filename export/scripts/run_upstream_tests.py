@@ -587,11 +587,14 @@ def _unit_verdict(area: str, *, result: dict[str, str], extra: list[str], refere
     of the subset is missing, extra, failed or an error without touching a
     stand-in, skipped where the reference ran it, or a must-run node is not
     passed (a stand-in may hold it). DONE: no FAIL, the area's own modules
-    hold no stand-in, no ``stub`` node ran into a stand-in of the area, and
+    hold no stand-in, no ``stub`` node ran into a stand-in of the area,
     every ``source_shape`` / ``spawned_python`` node is accounted for (a
-    source-shape exception names it; ``spawned_python`` never is). NOT DONE
-    otherwise: what is left is listed, ``stub`` nodes with the areas whose
-    stand-ins hold them. Exit 0 DONE, 3 NOT DONE, 1 FAIL.
+    source-shape exception names it; ``spawned_python`` never is), and a
+    subset with nodes has at least one that passed - a subset none of whose
+    nodes passes has verified nothing of the area on the wheel, whoever's
+    stand-ins hold it. NOT DONE otherwise: what is left is listed, ``stub``
+    nodes with the areas whose stand-ins hold them. Exit 0 DONE, 3 NOT DONE,
+    1 FAIL.
     """
     def area_of_name(qualname: str) -> str:
         return areas_of_module.get(_module_of(qualname, areas_of_module), "?")
@@ -666,6 +669,9 @@ def _unit_verdict(area: str, *, result: dict[str, str], extra: list[str], refere
         left.append(f"{len(shape_open)} source_shape passes without a source-shape exception")
     if groups["spawned_python"]:
         left.append(f"{len(groups['spawned_python'])} spawned_python passes")
+    if nodes and not groups["passed"]:
+        left.append(f"none of the {len(nodes)} nodes of the subset passed, so nothing of the area is "
+                    f"verified on the wheel")
 
     detail = {"area": area, "tests": tests, "outcomes": {k: v for k, v in groups.items() if v},
               "own_stubs": own_stubs, "own_blocked": own_blocked, "stub_lines": stub_lines,

@@ -81,11 +81,16 @@ unit        DONE | NOT DONE (honest: …) | FAIL (…)
   `test_token_counting_parity.py`) is neither `passed` nor `stub`.
 - **NOT DONE** (exit 3): nothing fails, but the area's own modules still hold
   stand-ins (`_rs.unbuilt_names()` by `SOURCE_MAP.toml` area), a `stub` node
-  ran into one of them, or a `source_shape`/`spawned_python` pass is not
-  accounted for (a source-shape exception names it; `spawned_python` never is).
+  ran into one of them, a `source_shape`/`spawned_python` pass is not
+  accounted for (a source-shape exception names it; `spawned_python` never is),
+  or the subset has nodes and none of them passed: then nothing of the area is
+  verified on the wheel, whichever areas' stand-ins hold the nodes (an area
+  whose modules `SOURCE_MAP.toml` gives to another, such as engine-surface's
+  engine, has no own stand-ins to count, and its subset is all it has).
 - **DONE** (exit 0): none of that. `stub` nodes may remain; each is listed with
   the stand-ins, and so the areas, that hold it: that list is what the area
-  reports as waiting for others.
+  reports as waiting for others. An area with an empty subset (above) is judged
+  by its Rust and binding tests alone.
 
 "Blocked by" is as exact as the run can be: an `UnbuiltError` names its
 stand-in in full (the node's own, or the one that stopped its file from
