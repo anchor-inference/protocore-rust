@@ -41,7 +41,6 @@ A policy never yields a terminal event and then returns ``proceed``: the
 directive is the whole statement about control flow, and the loop trusts it.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -181,12 +180,12 @@ class ITurnState(Protocol):
         """
 
 
-TurnFlags = _Unbuilt("protocore.contracts.turn_policy.TurnFlags")
-TurnPolicyOutcome = _Unbuilt("protocore.contracts.turn_policy.TurnPolicyOutcome")
-_do_nothing = _Unbuilt("protocore.contracts.turn_policy._do_nothing")
-_no_events = _Unbuilt("protocore.contracts.turn_policy._no_events")
-_nothing_repeated = _Unbuilt("protocore.contracts.turn_policy._nothing_repeated")
-TurnContext = _Unbuilt("protocore.contracts.turn_policy.TurnContext")
+from protocore._rs.contracts.turn_policy import TurnFlags as TurnFlags
+from protocore._rs.contracts.turn_policy import TurnPolicyOutcome as TurnPolicyOutcome
+from protocore._rs.contracts.turn_policy import _do_nothing as _do_nothing
+from protocore._rs.contracts.turn_policy import _no_events as _no_events
+from protocore._rs.contracts.turn_policy import _nothing_repeated as _nothing_repeated
+from protocore._rs.contracts.turn_policy import TurnContext as TurnContext
 
 
 class ITurnPolicy(Protocol):

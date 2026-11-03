@@ -64,6 +64,15 @@ def settled(value: Any) -> Any:
 
 def plain(value: Any) -> Any:
     """Reduce an answer to data both sides compare as data."""
+    import datetime
+
+    if isinstance(value, datetime.datetime):
+        # The instant, not the class of its zone (Pydantic's ``TzInfo(0)`` and ``timezone.utc`` are one zone).
+        return ["datetime", value.isoformat(), None if value.tzinfo is None else value.utcoffset().total_seconds()]
+    if isinstance(value, BaseException):
+        return ["exc", type(value).__name__, str(value)]
+    if callable(value) and not isinstance(value, type) and hasattr(value, "__name__") and type(value).__name__ in ("function", "builtin_function_or_method"):
+        return ["callable", value.__name__]
     if isinstance(value, (set, frozenset)):
         return [type(value).__name__, sorted((plain(v) for v in value), key=repr)]
     if isinstance(value, dict):
@@ -74,13 +83,19 @@ def plain(value: Any) -> Any:
         return value
     if isinstance(value, BaseException):
         return ["exc", type(value).__name__, str(value)]
+    if callable(value) and not isinstance(value, type) and hasattr(value, "__name__") and type(value).__name__ in ("function", "builtin_function_or_method"):
+        return ["callable", value.__name__]
     return ["repr", repr(value)]
 
 
 def unqualified(text: str) -> str:
     """A native class names itself ``module.Class`` where a Python class says ``Class`` in an
     ``AttributeError`` / ``TypeError`` of the interpreter's own; both are compared by the short name."""
-    return re.sub(r"'protocore(?:\.\w+)+\.(\w+)'", r"'\1'", text)
+    text = re.sub(r"'protocore(?:\.\w+)+\.(\w+)'", r"'\1'", text)
+    # PyO3 words an argument error of a function a little differently from CPython: it does not say
+    # "keyword-only" and pluralises "1 positional arguments". The count, names and class are compared.
+    text = text.replace("required keyword-only argument", "required keyword argument")
+    return re.sub(r"takes (\d+) positional arguments? but", r"takes \1 positional argument(s) but", text)
 
 
 def refusal(fn) -> Any:
@@ -122,10 +137,8 @@ def ask_model(out: dict[str, Any], key: str, cls, valid: list[dict[str, Any]], r
     out[f"{key}.is_pydantic_like"] = call(lambda: (hasattr(cls, "model_fields"), sorted(cls.model_fields),
                                                     hasattr(cls, "model_validate_json")))
     out[f"{key}.fields.required"] = call(lambda: {n: f.is_required() for n, f in cls.model_fields.items()})
-    out[f"{key}.fields.defaults"] = call(lambda: {n: (None if f.is_required() else
-                                                      plain(f.get_default(call_default_factory=True)))
-                                                  for n, f in cls.model_fields.items()
-                                                  if n not in getattr(cls, "_volatile", ())})
+    out[f"{key}.fields.defaults"] = call(lambda: {n: (None if f.is_required() else _default_of(f))
+                                                  for n, f in cls.model_fields.items()})
     out[f"{key}.schema.props"] = call(lambda: sorted(cls.model_json_schema()["properties"]))
     out[f"{key}.schema.required"] = call(lambda: sorted(cls.model_json_schema().get("required", [])))
     for i, data in enumerate(valid):
@@ -166,7 +179,10 @@ def ask_model(out: dict[str, Any], key: str, cls, valid: list[dict[str, Any]], r
         out[f"{k}.validate.self"] = call(lambda: cls.model_validate(model) is model)
         out[f"{k}.validate.fields_set"] = call(lambda: sorted(cls.model_validate(redump).model_fields_set))
         out[f"{k}.validate.strict_off_extra"] = refusal(lambda: cls.model_validate({**redump, "zz_extra": 1}).model_dump().keys().__len__())
-        shallow, deep = model.model_copy(), model.model_copy(deep=True)
+        shallow = model.model_copy()
+        deep_made = call(lambda: model.model_copy(deep=True))
+        out[f"{k}.copy.deep"] = deep_made if isinstance(deep_made, list) and deep_made[:1] == ["raised"] else "made"
+        deep = shallow if out[f"{k}.copy.deep"] != "made" else model.model_copy(deep=True)
         out[f"{k}.copy.eq"] = call(lambda: (shallow == model, deep == model, type(shallow).__name__))
         out[f"{k}.copy.fields_set"] = call(lambda: (sorted(shallow.model_fields_set), sorted(deep.model_fields_set)))
         for field in cls.model_fields:
@@ -212,6 +228,14 @@ def sequence_inputs(out: dict[str, Any], key: str, cls) -> None:
         out[f"seq.{key}.{name}"] = refusal(lambda v=value: dumped_of(cls.model_validate(v)))
 
 
+def _default_of(field) -> Any:
+    import datetime
+
+    value = field.get_default(call_default_factory=True)
+    # A clock default is compared by its kind: it is the time of the call.
+    return ["now", type(value).__name__] if isinstance(value, datetime.datetime) else plain(value)
+
+
 def dumped_of(model, volatile=()) -> Any:
     d = model.model_dump()
     for n in volatile:
@@ -246,6 +270,188 @@ MODELS: dict[str, tuple[str, str, list[dict[str, Any]], list[Any]]] = {
         {"name": None}, {"name": "n", "prefix": 3}, 5,
     ]),
 }
+
+
+ORIGIN = {"run_id": "r1", "root_run_id": "r0", "depth": 1, "parent_run_id": "r0", "subagent_id": "s"}
+ROOT_ORIGIN = {"run_id": "r0", "root_run_id": "r0", "depth": 0}
+RECORD = {"record_id": "e1", "origin": ORIGIN, "producer_id": "p", "producer_revision": "1", "subject_id": "s",
+          "subject_reference": "ref", "digest": "d", "observed_at": "2026-01-02T03:04:05Z", "metadata": {"a": [1, {"b": 2}]}}
+ARTIFACT = {"artifact_id": "a", "reference": "r", "media_type": "text/plain", "size_bytes": 3, "digest": "d"}
+CITATION = {"claim_id": "c", "evidence_record_id": "e1", "start_offset": 1, "end_offset": 4}
+LEDGER_REF = {"ledger_id": "l", "digest": "d"}
+REQUIREMENTS = {"revision": "1", "requirements": {"k": ["v", {"n": 1}]}}
+FINDING = {"code": "x", "severity": "high", "evidence_record_ids": ["e1"], "citation_spans": [CITATION], "repair_hint": "h"}
+USE = {"tokens": 1, "duration_ms": 2, "cost_microunits": 3}
+CHECK = {"check_id": "k", "revision": "1", "status": "pass", "severity": "info", "findings": [FINDING],
+         "deterministic": True, "idempotent": False, "resource_use": USE}
+CANDIDATE = {"candidate_id": "c1", "run_id": "r0", "generation_attempt": 1, "content_reference": "ref",
+             "content_blocks": [{"kind": "text", "text": "hi"}], "artifacts": [ARTIFACT], "requirements": REQUIREMENTS,
+             "evidence_ledger": LEDGER_REF, "citations": [CITATION], "delivery_mode": "inline",
+             "reader_capabilities": ["a", "b"]}
+REPORT = {"report_id": "rp", "candidate_id": "c1", "profile_id": "pf", "profile_revision": "1", "results": [CHECK],
+          "decision": "release"}
+LEDGER = {"ledger_id": "l", "attempt_owner": ROOT_ORIGIN, "records": [RECORD],
+          "inherited": {"source_id": "src", "record_ids": ["i1", "i2"], "digest": "d"}}
+
+MODELS.update({
+    "deliverable_declaration": ("protocore.contracts.attempt_ledger", "DeliverableDeclaration", [
+        {"path": "a.txt"}, {"path": "d", "kind": "directory", "required": False, "min_size_bytes": 0, "sha256_expected": "a" * 64,
+                            "declared_by_agent": "ag", "declared_at": "2026-01-02T03:04:05Z", "summary": "s" * 400},
+        {"path": "x", "kind": "artifact_id", "required": "true"},
+    ], [
+        {}, {"path": ""}, {"path": "a", "kind": "bad"}, {"path": "a", "min_size_bytes": -1}, {"path": "a", "sha256_expected": "ABC"},
+        {"path": "a", "summary": "s" * 401}, {"path": "a", "extra": 1}, {"path": 1}, {"path": "a", "required": "maybe"},
+        {"path": "a", "declared_at": "not a date"}, 5, None,
+    ]),
+    "verification_record": ("protocore.contracts.attempt_ledger", "VerificationRecord", [
+        {"deliverable_path": "a", "exists": True},
+        {"deliverable_path": "a", "exists": False, "when": "2026-01-02T03:04:05Z", "size_bytes": 0, "content_hash": "f" * 64,
+         "valid_by_schema": False, "schema_kind": "json", "verifier_id": "v", "error": "e" * 500},
+        {"deliverable_path": "a", "exists": 1, "valid_by_schema": "false"},
+    ], [
+        {}, {"deliverable_path": "a"}, {"deliverable_path": "", "exists": True}, {"deliverable_path": "a", "exists": True, "size_bytes": -1},
+        {"deliverable_path": "a", "exists": True, "content_hash": "xyz"}, {"deliverable_path": "a", "exists": True, "error": "e" * 501},
+        {"deliverable_path": "a", "exists": "perhaps"}, {"deliverable_path": "a", "exists": True, "zz": 1}, 5,
+    ]),
+    "attempt_record": ("protocore.contracts.attempt_ledger", "AttemptRecord", [
+        {"agent_id": "a"}, {"agent_id": "a", "parent_call_id": "p", "started_at": "2026-01-02T03:04:05Z", "ended_at": "2026-01-02T03:04:06Z",
+                            "iteration_count": 3, "self_reported_status": "success", "runtime_status": "failed_max_iter",
+                            "deliverables_touched": ["x", "y"], "failure_class": "f"},
+        {"agent_id": "a", "iteration_count": "4", "runtime_status": None},
+    ], [
+        {}, {"agent_id": ""}, {"agent_id": "a", "iteration_count": -1}, {"agent_id": "a", "self_reported_status": "bad"},
+        {"agent_id": "a", "runtime_status": "bad"}, {"agent_id": "a", "deliverables_touched": "x"}, {"agent_id": "a", "zz": 1}, 5,
+    ]),
+    "requirements_manifest": ("protocore.contracts.evidence", "RequirementsManifest", [
+        {"revision": "1"}, REQUIREMENTS, {"revision": "r", "requirements": {"b": 1, "a": {"z": [1, 2], "y": None}}},
+    ], [{}, {"revision": 1}, {"revision": "1", "requirements": []}, {"revision": "1", "requirements": {"a": float("nan")}},
+        {"revision": "1", "requirements": {1: 2}}, {"revision": "1", "zz": 1}, 5]),
+    "artifact_declaration": ("protocore.contracts.evidence", "ArtifactDeclaration", [ARTIFACT, {**ARTIFACT, "size_bytes": 0}],
+        [{}, {**ARTIFACT, "size_bytes": -1}, {**ARTIFACT, "size_bytes": "x"}, {**ARTIFACT, "zz": 1}, 5]),
+    "citation_span": ("protocore.contracts.evidence", "CitationSpan", [CITATION, {**CITATION, "start_offset": 0, "end_offset": 0}],
+        [{}, {**CITATION, "end_offset": 0}, {**CITATION, "start_offset": -1}, {**CITATION, "zz": 1}, 5]),
+    "run_tree_origin": ("protocore.contracts.evidence", "RunTreeOrigin", [
+        ROOT_ORIGIN, ORIGIN, {"run_id": "a", "root_run_id": "r", "depth": 2, "parent_run_id": "p", "subagent_id": "s"},
+    ], [
+        {}, {**ROOT_ORIGIN, "depth": -1}, {**ROOT_ORIGIN, "depth": 1}, {**ORIGIN, "parent_run_id": None},
+        {"run_id": "a", "root_run_id": "b", "depth": 0}, {**ROOT_ORIGIN, "parent_run_id": "x"}, {**ORIGIN, "run_id": ""},
+        {**ROOT_ORIGIN, "zz": 1}, 5,
+    ]),
+    "evidence_record": ("protocore.contracts.evidence", "EvidenceRecord", [RECORD, {**RECORD, "metadata": {}}],
+        [{}, {**RECORD, "record_id": ""}, {**RECORD, "origin": {}}, {**RECORD, "metadata": []}, {**RECORD, "observed_at": "bad"},
+         {**RECORD, "producer_id": ""}, {**RECORD, "zz": 1}, 5]),
+    "evidence_producer_binding": ("protocore.contracts.evidence", "EvidenceProducerBinding", [{"producer_id": "p", "producer_revision": "1"}],
+        [{}, {"producer_id": "", "producer_revision": "1"}, {"producer_id": "p", "producer_revision": ""}, {"producer_id": "p"}, 5]),
+    "tool_evidence_context": ("protocore.contracts.evidence", "ToolEvidenceContext", [
+        {}, {"origin": ORIGIN, "producer_binding": {"producer_id": "p", "producer_revision": "1"}, "admission_deferred": True},
+    ], [{"origin": 1}, {"admission_deferred": "x"}, {"zz": 1}, 5]),
+    "inherited_evidence_prefix": ("protocore.contracts.evidence", "InheritedEvidencePrefix", [
+        {"source_id": "s", "record_ids": ["a", "b"], "digest": "d"},
+    ], [{}, {"source_id": "s", "record_ids": [], "digest": "d"}, {"source_id": "", "record_ids": [], "digest": "d"}, {"source_id": "s", "record_ids": ["a", "a"], "digest": "d"},
+        {"source_id": "s", "record_ids": ["a", ""], "digest": "d"}, {"source_id": "s", "record_ids": "a", "digest": "d"}, 5]),
+    "evidence_ledger": ("protocore.contracts.evidence", "EvidenceLedger", [
+        LEDGER, {"ledger_id": "l", "attempt_owner": ROOT_ORIGIN}, {"ledger_id": "l", "attempt_owner": ROOT_ORIGIN, "records": [RECORD, {**RECORD, "record_id": "e2"}]},
+    ], [{}, {**LEDGER, "ledger_id": ""}, {**LEDGER, "records": [RECORD, RECORD]}, {"ledger_id": "l"}, {**LEDGER, "zz": 1}, 5]),
+    "evidence_ledger_reference": ("protocore.contracts.evidence", "EvidenceLedgerReference", [LEDGER_REF],
+        [{}, {"ledger_id": "l"}, {**LEDGER_REF, "zz": 1}, 5]),
+    "candidate_bundle": ("protocore.contracts.evidence", "CandidateBundle", [
+        CANDIDATE, {**CANDIDATE, "content_reference": None, "reader_capabilities": []},
+    ], [{}, {**CANDIDATE, "generation_attempt": -1}, {**CANDIDATE, "delivery_mode": "bad"}, {**CANDIDATE, "content_blocks": [], "content_reference": None, "artifacts": []},
+        {**CANDIDATE, "candidate_id": ""}, {**CANDIDATE, "reader_capabilities": "ab"}, {**CANDIDATE, "zz": 1}, 5]),
+    "verification_finding": ("protocore.contracts.evidence", "VerificationFinding", [FINDING, {"code": "c", "severity": "low"}],
+        [{}, {"code": "c", "severity": "bad"}, {**FINDING, "citation_spans": [{}]}, {"code": 1, "severity": "error"}, 5]),
+    "verification_resource_use": ("protocore.contracts.evidence", "VerificationResourceUse", [USE, {"tokens": 0, "duration_ms": 0, "cost_microunits": 0}],
+        [{}, {**USE, "tokens": -1}, {**USE, "duration_ms": -1}, {**USE, "cost_microunits": -1}, {**USE, "tokens": "x"}, 5]),
+    "verification_check_result": ("protocore.contracts.evidence", "VerificationCheckResult", [CHECK, {**CHECK, "findings": []}],
+        [{}, {**CHECK, "deterministic": 1}, {**CHECK, "idempotent": "true"}, {**CHECK, "status": "bad"}, {**CHECK, "resource_use": {}}, 5]),
+    "verification_report": ("protocore.contracts.evidence", "VerificationReport", [REPORT, {**REPORT, "results": []}],
+        [{}, {**REPORT, "decision": "bad"}, {**REPORT, "results": [{}]}, {**REPORT, "zz": 1}, 5]),
+    "candidate_released_projection": ("protocore.contracts.evidence", "CandidateReleasedProjection", [
+        {"candidate_id": "c", "report_id": "r", "decision": "release", "content_reference": "x", "evidence_ledger": LEDGER_REF, "delivery_mode": "inline"},
+        {"candidate_id": "c", "report_id": "r", "decision": "release", "content_blocks": [{"kind": "text", "text": "t"}], "artifacts": [ARTIFACT],
+         "citations": [CITATION], "evidence_ledger": LEDGER_REF, "delivery_mode": "inline"},
+    ], [{}, {"candidate_id": "c", "report_id": "r", "decision": "bad", "evidence_ledger": LEDGER_REF, "delivery_mode": "inline"},
+        {"candidate_id": "c", "report_id": "r", "decision": "release", "evidence_ledger": LEDGER_REF, "delivery_mode": "inline"}, 5]),
+    "verification_lifecycle": ("protocore.contracts.evidence", "VerificationLifecycle", [
+        {}, {"state": "not_requested"}, {"state": "requested", "ledger": LEDGER, "repair_cycles": 2, "restore_error": "e"},
+        {"state": "judged", "ledger": LEDGER, "candidate": CANDIDATE, "report": REPORT},
+    ], [{"state": "bad"}, {"repair_cycles": -1}, {"zz": 1}, {"state": "judged"}, {"candidate": {}}, 5]),
+    "hook_result": ("protocore.contracts.hooks", "HookResult", [
+        {}, {"action": "deny", "reason": "r", "modifications": {"a": 1}, "raw_results": [{"x": 1}]}, {"action": "allow"},
+    ], [{"action": "bad"}, {"modifications": []}, {"raw_results": [1]}, {"reason": 1}, {"zz": 1}, 5]),
+    "hook_spec": ("protocore.contracts.hooks", "HookSpec", [
+        {"id": "i", "tenant_id": "t", "event": "pre_tool_use", "executor": "http"},
+        {"id": "i", "tenant_id": "t", "event": "pre_tool_use", "executor": "http", "config": {"a": 1}, "matchers": {"m": 2},
+         "priority": 5, "failure_mode": "fail_run", "enabled": False, "bundled": True, "name": "n"},
+    ], [{}, {"id": "i", "tenant_id": "t", "event": "bad", "executor": "http"}, {"id": "i", "tenant_id": "t", "event": "pre_tool_use", "executor": "bad"},
+        {"id": "i", "tenant_id": "t", "event": "pre_tool_use", "executor": "http", "failure_mode": "bad"}, {"id": 1}, 5]),
+    "hook_invocation": ("protocore.contracts.hooks", "HookInvocation", [
+        {"hook_id": "h", "hook_event": "pre_tool_use", "outcome": "success", "duration_ms": 3},
+        {"hook_id": "h", "hook_event": "pre_tool_use", "outcome": "error", "duration_ms": 0, "error": "e"},
+    ], [{}, {"hook_id": "h", "hook_event": "pre_tool_use", "outcome": "bad", "duration_ms": 3}, {"hook_id": "h", "hook_event": "bad", "outcome": "success", "duration_ms": 3},
+        {"hook_id": "h", "hook_event": "pre_tool_use", "outcome": "success"}, 5]),
+    "step_settings": ("protocore.contracts.step_settings", "StepSettings", [
+        {"turn_id": "t", "model": "m"},
+        {"turn_id": "t", "attempt": 2, "model": "m", "provider_model": "pm", "provider_rung": 1, "thinking_enabled": True, "reasoning_effort": "high",
+         "forced_tool": "T", "tool_surface_digest": "d", "tool_count": 3, "tool_policy_digest": "p", "rules_mark": "r", "execution_profile": "e",
+         "run_mode": "m", "max_output_tokens": 10, "context_window": 100, "max_turns_per_run": 5, "tool_timeout_seconds": 1.5,
+         "request_manifest_id": "x", "digest": "dd", "changed": ["a", "b"]},
+    ], [{}, {"turn_id": "t"}, {"turn_id": "t", "model": "m", "attempt": "x"}, {"turn_id": "t", "model": "m", "changed": "ab"},
+        {"turn_id": "t", "model": "m", "zz": 1}, 5]),
+    "tool_invocation_record": ("protocore.contracts.tool_outcome", "ToolInvocationRecord", [
+        {"invocation_id": "i", "tenant_id": "t", "run_id": "r", "tool_call_id": "c", "tool_name": "n", "arguments_digest": "d"},
+        {"invocation_id": "i", "tenant_id": "t", "run_id": "r", "tool_call_id": "c", "tool_name": "n", "arguments_digest": "d", "step": 2,
+         "repeat_safe": True, "state": "finished", "outcome": {"ok": True, "n": [1]}},
+    ], [{}, {"invocation_id": "i"}, {"invocation_id": "i", "tenant_id": "t", "run_id": "r", "tool_call_id": "c", "tool_name": "n", "arguments_digest": "d", "state": "bad"},
+        {"invocation_id": "i", "tenant_id": "t", "run_id": "r", "tool_call_id": "c", "tool_name": "n", "arguments_digest": "d", "outcome": []}, 5]),
+    "resilience_decision": ("protocore.contracts.resilience", "ResilienceDecision", [
+        {"error_class": "transient_retryable", "action": "retry"}, {"error_class": "transient_retryable", "action": "retry", "retryable": True, "backoff_seconds": 1.5,
+                                                          "finalization_recommended": True, "reason_detail": "r"},
+    ], [{}, {"error_class": "bad", "action": "retry"}, {"error_class": "transient_retryable", "action": "bad"},
+        {"error_class": "transient_retryable", "action": "retry", "backoff_seconds": -1.0}, {"error_class": "transient_retryable", "action": "retry", "zz": 1}, 5]),
+    "retry_budget_state": ("protocore.contracts.resilience", "RetryBudgetState", [
+        {"tokens": 5.0, "max_tokens": 10.0, "token_ratio": 0.1, "suppress_below_ratio": 0.5},
+        {"tokens": 0, "max_tokens": 1, "token_ratio": 0, "suppress_below_ratio": 1},
+    ], [{}, {"tokens": 5.0, "max_tokens": 0.0, "token_ratio": 0.1, "suppress_below_ratio": 0.5},
+        {"tokens": 5.0, "max_tokens": 10.0, "token_ratio": -0.1, "suppress_below_ratio": 0.5},
+        {"tokens": 5.0, "max_tokens": 10.0, "token_ratio": 0.1, "suppress_below_ratio": 1.5}, {"tokens": "x", "max_tokens": 1, "token_ratio": 0, "suppress_below_ratio": 0}, 5]),
+    "transport_call_spec": ("protocore.contracts.resilience", "TransportCallSpec", [
+        {}, {"host_key": "h", "tool": "t", "method": "m", "method_class": "c", "idempotent": False, "timeout_ms": 5, "extra": {"a": [1, {"b": 2}]}},
+    ], [{"timeout_ms": -1}, {"extra": []}, {"host_key": 1}, {"zz": 1}, 5]),
+})
+
+
+FAILURE = {"owner": "o", "point": "pre_tool_use", "kind": "decide", "error": "e", "isolated": True}
+MODELS.update({
+    "lifecycle_scope": ("protocore.contracts.middleware", "LifecycleScope", [
+        {}, {"tenant_id": "t"}, {"tenant_id": "t", "session_id": "s", "run_id": "r"},
+    ], [{"tenant_id": 1}, {"run_id": []}, {"zz": 1}, 5]),
+    "lifecycle_context": ("protocore.contracts.middleware", "LifecycleContext", [
+        {"point": "pre_tool_use"}, {"point": "post_tool_use", "run_id": "r", "session_id": "s", "tenant_id": "t", "payload": {"a": [1, {"b": 2}]}},
+    ], [{}, {"point": "bad"}, {"point": "pre_tool_use", "payload": []}, {"point": "pre_tool_use", "run_id": 1}, 5]),
+    "lifecycle_decision": ("protocore.contracts.middleware", "LifecycleDecision", [
+        {}, {"verdict": "deny", "reason": "r", "approval_token": "t", "replacement": {"a": 1}}, {"verdict": "require_approval"},
+    ], [{"verdict": "bad"}, {"replacement": []}, {"reason": 1}, {"zz": 1}, 5]),
+    "lifecycle_failure": ("protocore.contracts.middleware", "LifecycleFailure", [FAILURE, {**FAILURE, "isolated": False, "kind": "observe"}],
+        [{}, {**FAILURE, "kind": "bad"}, {**FAILURE, "point": "bad"}, {**FAILURE, "isolated": "maybe"}, {**FAILURE, "zz": 1}, 5]),
+    "lifecycle_outcome": ("protocore.contracts.middleware", "LifecycleOutcome", [
+        {}, {"verdict": "fail_run", "reason": "r", "approval_token": "t", "payload": {"a": 1}, "decided_by": "o", "failures": [FAILURE]},
+    ], [{"verdict": "bad"}, {"failures": [{}]}, {"payload": []}, {"zz": 1}, 5]),
+})
+
+
+MV = {"sha256": "a" * 64, "byte_length": 3, "inline": "[1]"}
+MANIFEST = {"attempt_id": "r/abc", "model": "m", "system_prompt": MV, "messages": {**MV, "inline": None, "blob_ref": "b1"}, "tools": MV, "extra": MV,
+            "max_tokens": 10, "temperature": None, "tool_count": 0, "message_count": 1, "constants_sha256": "c", "request_sha256": "q",
+            "identity": {"run_id": "r", "tenant_id": None}}
+MODELS.update({
+    "manifest_value": ("protocore.contracts.observability", "ManifestValue", [
+        MV, {"sha256": "s", "byte_length": 0}, {**MV, "blob_ref": "x", "inline": None},
+    ], [{}, {"sha256": "s"}, {**MV, "byte_length": "x"}, {**MV, "zz": 1}, 5]),
+    "request_manifest": ("protocore.contracts.observability", "RequestManifest", [
+        MANIFEST, {**MANIFEST, "temperature": 0.5, "provider_chain_position": 2, "provider_chain_model": "pm", "manifest_schema_version": 1, "identity": {}},
+    ], [{}, {**MANIFEST, "system_prompt": {}}, {**MANIFEST, "max_tokens": "x"}, {**MANIFEST, "identity": []}, {**MANIFEST, "zz": 1}, 5]),
+})
 
 
 def exc_chain() -> dict[str, Any]:
@@ -451,6 +657,548 @@ def recovery_matrix(out: dict[str, Any]) -> None:
             RunOutcome.failed, c, B(), Rc()))
 
 
+def middleware_matrix(out: dict[str, Any]) -> None:
+    import dataclasses
+    import pickle
+
+    from protocore.contracts import middleware as mw
+    from protocore.contracts.types import HookEvent
+
+    for name in ("BLOCKING_VERDICTS", "FAIL_CLOSED_KINDS", "FAIL_ISOLATED_KINDS"):
+        value = getattr(mw, name)
+        out[f"mw.{name}"] = call(lambda v=value: (type(v).__name__, sorted(m.value for m in v),
+                                                  all(type(m).__name__ in ("LifecycleVerdict", "RegistrationKind") for m in v)))
+    out["mw.ANY_SCOPE"] = call(lambda: (type(mw.ANY_SCOPE).__name__, mw.ANY_SCOPE == mw.LifecycleScope(), mw.ANY_SCOPE.model_dump()))
+
+    class Ctx:
+        def __init__(self, t, s, r):
+            self.tenant_id, self.session_id, self.run_id = t, s, r
+
+    ctx = mw.LifecycleContext(point=HookEvent.pre_tool_use, run_id="r", session_id="s", tenant_id="t", payload={"a": 1})
+    for n, scope in enumerate([{}, {"tenant_id": "t"}, {"tenant_id": "x"}, {"session_id": "s", "run_id": "r"},
+                               {"session_id": "s", "run_id": "no"}, {"tenant_id": "t", "session_id": "s", "run_id": "r"}]):
+        out[f"mw.matches.{n}"] = call(lambda sc=scope: mw.LifecycleScope(**sc).matches(ctx))
+        out[f"mw.matches.duck.{n}"] = call(lambda sc=scope: mw.LifecycleScope(**sc).matches(Ctx("t", "s", "r")))
+    out["mw.matches.bad"] = call(lambda: mw.LifecycleScope(tenant_id="t").matches(object()))
+    out["mw.matches.none_attrs"] = call(lambda: mw.LifecycleScope().matches(object()))
+    swapped = ctx.with_payload({"b": [2]})
+    out["mw.with_payload"] = call(lambda: (swapped.payload, swapped.run_id, swapped.point.value, ctx.payload, type(swapped).__name__))
+    out["mw.with_payload.copy"] = call(lambda: (lambda src: (lambda c: (c.payload == src, c.payload is not src))(ctx.with_payload(src)))({"k": 1}))
+    out["mw.with_payload.pairs"] = call(lambda: ctx.with_payload([("a", 1)]).payload)
+    out["mw.with_payload.bad"] = call(lambda: ctx.with_payload(5))
+    out["mw.allowed"] = call(lambda: (mw.LifecycleOutcome().allowed, mw.LifecycleOutcome(verdict="deny").allowed,
+                                      mw.LifecycleOutcome(verdict=mw.LifecycleVerdict.allow).allowed))
+    out["mw.allowed.assign"] = call(lambda: setattr(mw.LifecycleOutcome(), "allowed", True))
+
+    R = mw.LifecycleRegistration
+    def h(c):
+        return None
+    out["mw.reg.fields"] = call(lambda: [(f.name, f.init, f.compare, f.default is dataclasses.MISSING) for f in dataclasses.fields(R)])
+    out["mw.reg.params"] = call(lambda: (R.__dataclass_params__.frozen, R.__dataclass_params__.eq, R.__dataclass_params__.order))
+    r = R(point=HookEvent.pre_tool_use, kind=mw.RegistrationKind.decide, owner="o", handler=h)
+    out["mw.reg.defaults"] = call(lambda: (r.scope == mw.ANY_SCOPE, r.scope is mw.ANY_SCOPE, r.priority, r.timeout_s, r.seq, r.handler is h))
+    out["mw.reg.fail_closed"] = call(lambda: [R(HookEvent.pre_tool_use, k, "o", h).fail_closed for k in mw.RegistrationKind])
+    out["mw.reg.eq"] = call(lambda: (r == R(HookEvent.pre_tool_use, mw.RegistrationKind.decide, "o", h),
+                                     r == R(HookEvent.pre_tool_use, mw.RegistrationKind.decide, "o", h, seq=9),
+                                     r == R(HookEvent.pre_tool_use, mw.RegistrationKind.decide, "o", lambda c: 1),
+                                     r == R(HookEvent.pre_tool_use, mw.RegistrationKind.observe, "o", h), r == object()))
+    out["mw.reg.hash"] = call(lambda: hash(r) == hash(R(HookEvent.pre_tool_use, mw.RegistrationKind.decide, "o", h)))
+    out["mw.reg.frozen"] = call(lambda: setattr(r, "owner", "x"))
+    out["mw.reg.repr.head"] = call(lambda: repr(r).split("(")[0])
+    out["mw.reg.kw_only_error"] = call(lambda: R(HookEvent.pre_tool_use))
+    out["mw.reg.replace"] = call(lambda: dataclasses.replace(r, priority=5).priority)
+    out["mw.reg.pickle"] = call(lambda: pickle.loads(pickle.dumps(R(HookEvent.pre_tool_use, mw.RegistrationKind.decide, "o", len))) ==
+                                R(HookEvent.pre_tool_use, mw.RegistrationKind.decide, "o", len))
+
+    D = mw.LifecycleDisposer
+    calls = []
+    d = D(lambda: calls.append(1) or True, owner="o", point=HookEvent.pre_tool_use)
+    out["mw.disposer.new"] = call(lambda: (d.disposed, d.owner, d.point.value, repr(d)))
+    out["mw.disposer.first"] = call(lambda: (d(), d.disposed, d(), d(), len(calls), repr(d)))
+    out["mw.disposer.false_remove"] = call(lambda: (lambda x: (x(), x(), x.disposed))(D(lambda: False, owner="o", point=HookEvent.pre_tool_use)))
+    def boom():
+        raise RuntimeError("boom")
+    out["mw.disposer.raises"] = call(lambda: (lambda x: (_raise_of(x), x.disposed, x()))(D(boom, owner="o", point=HookEvent.pre_tool_use)))
+    out["mw.disposer.positional"] = call(lambda: D(lambda: True, "o", HookEvent.pre_tool_use))
+    out["mw.disposer.missing"] = call(lambda: D(lambda: True, owner="o"))
+    out["mw.disposer.slots"] = call(lambda: tuple(sorted(D.__slots__)))
+    out["mw.disposer.set_owner"] = call(lambda: (setattr(d, "owner", "z"), d.owner)[1])
+    out["mw.disposer.set_disposed"] = call(lambda: setattr(d, "disposed", False))
+    out["mw.disposer.new_attr"] = call(lambda: setattr(d, "zz", 1))
+    out["mw.disposer.eq"] = call(lambda: (d == d, d == D(lambda: True, owner="o", point=HookEvent.pre_tool_use)))
+    out["mw.disposer.bad_point_repr"] = call(lambda: repr(D(lambda: True, owner="o", point="x")))
+
+
+def _raise_of(fn):
+    try:
+        fn()
+    except RuntimeError as error:
+        return str(error)
+    return "no"
+
+
+def observability_matrix(out: dict[str, Any]) -> None:
+    import dataclasses
+    import hashlib
+
+    from protocore.contracts import observability as ob
+    from protocore.contracts.llm import LLMObservabilityContext, LLMRequest
+    from protocore.contracts.types import Message, MessageRole, TextBlock, ToolDefinition
+
+    out["ob.consts"] = call(lambda: (ob.MANIFEST_VALUE_SLOTS, ob.REQUEST_MANIFEST_SCHEMA_KEY, ob.REQUEST_MANIFEST_SCHEMA_VERSION,
+                                     type(ob._MODEL_VISIBLE_MESSAGE_FIELDS).__name__, sorted(ob._MODEL_VISIBLE_MESSAGE_FIELDS)))
+
+    @dataclasses.dataclass
+    class Point:
+        x: int
+
+    class Model(pydantic.BaseModel):
+        a: int = 1
+
+    class Weird:
+        pass
+
+    values = {"dict": {"b": 1, "a": [1, 2, {"z": None}]}, "unicode": {"k": "\u00e9\u4e2d"}, "float": [1.5, 1e20, -0.0], "nan": [float("nan")],
+              "inf": float("inf"), "set": {3, 1, 2}, "frozenset": frozenset({"b", "a"}), "tuple": (1, (2, 3)), "dataclass": Point(3),
+              "model": Model(), "model_in_list": [Model(a=2)], "weird": Weird(), "bytes": b"abc", "str": "plain", "none": None, "bool": True,
+              "int_keys": {1: "a", 2: "b"}, "mixed_keys": {"a": 1, 2: 2}, "nested_set": {"s": {2, 1}}, "datetime": __import__("datetime").date(2026, 1, 2),
+              "range": range(3), "empty": {}, "deep": [[[[[]]]]], "text_with_quote": 'a"b\n\\'}
+    for name, value in values.items():
+        out[f"ob.canonical_bytes.{name}"] = call(lambda v=value: ob.canonical_bytes(v))
+        out[f"ob.digest_of.{name}"] = call(lambda v=value: ob.digest_of(v))
+        out[f"ob.json_default.{name}"] = call(lambda v=value: ob._json_default(v))
+    out["ob.canonical_bytes.type"] = call(lambda: type(ob.canonical_bytes({})).__name__)
+    out["ob.digest.type"] = call(lambda: (type(ob.digest_of(1)).__name__, len(ob.digest_of(1)), ob.digest_of({}) == hashlib.sha256(b"{}").hexdigest()))
+    out["ob.constants_digest"] = call(lambda: (ob.constants_digest(Model()), ob.constants_digest(Model(a=2))))
+    out["ob.constants_digest.bad"] = call(lambda: ob.constants_digest({"a": 1}))
+
+    sys_msg = Message(role=MessageRole.system, content_blocks=[TextBlock(text="rules")], metadata={"m": 1})
+    user = Message(role=MessageRole.user, content_blocks=[TextBlock(text="hi")])
+    asst = Message(role=MessageRole.assistant, content_blocks=[TextBlock(text="ok")], reasoning_content="why")
+    out["ob.model_visible"] = call(lambda: [ob.model_visible(m) for m in (sys_msg, user, asst)])
+    out["ob.model_visible.bad"] = call(lambda: ob.model_visible("x"))
+    out["ob.system_payload"] = call(lambda: [ob._system_prompt_payload(c) for c in ([], [sys_msg], [sys_msg, sys_msg, user, sys_msg], [user, sys_msg], (sys_msg,))])
+    out["ob.system_payload.bad"] = call(lambda: ob._system_prompt_payload(5))
+
+    def tool(n):
+        return ToolDefinition(name=n, description="d", parameters={})
+
+    def request(**kw):
+        base = dict(model="m", messages=[sys_msg, user], tools=[tool("T")], max_tokens=50, extra={"k": [1, 2]})
+        base.update(kw)
+        return LLMRequest(**base)
+
+    reqs = {
+        "basic": request(), "temperature": request(temperature=0.25), "no_tools": request(tools=[]), "no_messages": request(messages=[]),
+        "extra_empty": request(extra={}), "observability": request(observability=LLMObservabilityContext(tenant_id="t", run_id="r")),
+        "obs_partial": request(observability=LLMObservabilityContext(run_id="r", cache_key="ck")), "obs_empty": request(observability=LLMObservabilityContext()),
+        "long": request(messages=[sys_msg, user, asst] * 30, tools=[tool(f"T{i}") for i in range(20)]),
+        "unicode": request(messages=[Message(role=MessageRole.user, content_blocks=[TextBlock(text="\u00e9\u4e2d\U0001f600")])]),
+    }
+    for name, req in reqs.items():
+        out[f"ob.request_digest.{name}"] = call(lambda r=req: ob.request_digest(r))
+        for limit in (0, 10, 100, 100000):
+            out[f"ob.build.{name}.{limit}"] = call(lambda r=req, lim=limit: (lambda m, b: [m.model_dump(mode="json"), m.manifest_id, {k: v.decode() for k, v in b.items()},
+                                                                                     type(b).__name__, [type(v).__name__ for v in b.values()]])(
+                *ob.build_request_manifest(request=r, attempt_scope="run/turn", constants_sha256="cs", inline_value_max_bytes=lim)))
+    out["ob.build.chain"] = call(lambda: ob.build_request_manifest(request=reqs["basic"], attempt_scope="s", constants_sha256="c", inline_value_max_bytes=5,
+                                                                   provider_chain_position=2, provider_chain_model="pm")[0].model_dump(mode="json"))
+    out["ob.build.negative"] = call(lambda: ob.build_request_manifest(request=reqs["basic"], attempt_scope="s", constants_sha256="c", inline_value_max_bytes=-1))
+    out["ob.build.positional"] = call(lambda: ob.build_request_manifest(reqs["basic"], "s", "c", 1))
+    out["ob.build.missing"] = call(lambda: ob.build_request_manifest(request=reqs["basic"]))
+    out["ob.build.type_of_manifest"] = call(lambda: type(ob.build_request_manifest(request=reqs["basic"], attempt_scope="s", constants_sha256="c",
+                                                                                   inline_value_max_bytes=5)[0]).__name__)
+    out["ob.build.identity_obj"] = call(lambda: type(ob.build_request_manifest(request=reqs["observability"], attempt_scope="s", constants_sha256="c",
+                                                                               inline_value_max_bytes=5)[0].identity).__name__)
+    out["ob.manifest_value"] = call(lambda: [ob._manifest_value(p, inline_max_bytes=lim) for p in ({"a": 1}, [], "x" * 20) for lim in (0, 5, 100)])
+    out["ob.manifest_value.bad"] = call(lambda: ob._manifest_value(Weird(), inline_max_bytes=5))
+    out["ob.manifest_value.positional"] = call(lambda: ob._manifest_value({}, 5))
+
+    man, _ = ob.build_request_manifest(request=reqs["observability"], attempt_scope="s", constants_sha256="c", inline_value_max_bytes=3)
+    out["ob.manifest_id"] = call(lambda: (man.manifest_id, hashlib.sha256(man.identity_bytes()).hexdigest() == man.manifest_id, type(man.identity_bytes()).__name__))
+    out["ob.manifest_id.assign"] = call(lambda: setattr(man, "manifest_id", "x"))
+    out["ob.is_inline"] = call(lambda: (man.system_prompt.is_inline, man.messages.is_inline, ob.ManifestValue(sha256="s", byte_length=0, inline="").is_inline))
+    refs = man.with_blob_refs({"messages": "blob://m", "tools": "blob://t"})
+    out["ob.with_blob_refs"] = call(lambda: (refs.messages.blob_ref, refs.tools.blob_ref, refs.system_prompt.blob_ref, refs.manifest_id == man.manifest_id,
+                                             refs == man, man.messages.blob_ref, type(refs).__name__, type(refs.messages).__name__))
+    out["ob.with_blob_refs.unknown"] = call(lambda: man.with_blob_refs({"nope": "x", "also": "y", "messages": "z"}))
+    out["ob.with_blob_refs.empty"] = call(lambda: man.with_blob_refs({}) == man)
+    out["ob.with_blob_refs.pairs"] = call(lambda: man.with_blob_refs([("messages", "x")]))
+    out["ob.with_blob_refs.nonstr"] = call(lambda: man.with_blob_refs({1: "x"}))
+    out["ob.with_blob_refs.fields_set"] = call(lambda: sorted(man.with_blob_refs({"messages": "z"}).model_fields_set))
+
+    for n, ref in enumerate([{"manifest_schema_version": 1}, {"manifest_schema_version": 0}, {"manifest_schema_version": 2}, {"manifest_schema_version": True},
+                             {"manifest_schema_version": "1"}, {"manifest_schema_version": 1.0}, {"manifest_schema_version": None}, {}, [], "x", None,
+                             {"manifest_schema_version": -3}, {"manifest_schema_version": 10**30}, man.model_dump(), types_mapping()]):
+        out[f"ob.schema.{n}"] = call(lambda r=ref: ob.read_manifest_schema_version(r))
+    out["ob.schema.error_class"] = call(lambda: (issubclass(ob.ManifestSchemaError, ValueError), _schema_error_type()))
+
+
+def types_mapping():
+    import types
+
+    return types.MappingProxyType({"manifest_schema_version": 1})
+
+
+def _schema_error_type():
+    from protocore.contracts import observability as ob
+
+    try:
+        ob.read_manifest_schema_version({})
+    except Exception as error:  # noqa: BLE001
+        return type(error).__name__, type(error).__module__ if False else None
+    return None
+
+
+def dataclass_matrix(out: dict[str, Any]) -> None:
+    """The field-only dataclasses: frozen ones (hashable, ``FrozenInstanceError``) and the mutable slotted ones."""
+    import dataclasses
+    import pickle
+
+    from protocore.contracts import events, reasoning_effort, tool_retrieval, turn_context, turn_policy
+    from protocore.contracts.types import Message, MessageRole, TextBlock
+
+    msg = Message(role=MessageRole.user, content_blocks=[TextBlock(text="hi")], created_at=__import__("datetime").datetime(2026, 1, 2, tzinfo=__import__("datetime").timezone.utc))
+    cases = {
+        "events.ByReferenceField": (events.ByReferenceField, [dict(field="f"), dict(field="f", digest_field="d", complete_field="c")],
+                                    [dict(), dict(field="f", zz=1)]),
+        "events.PayloadReference": (events.PayloadReference, [dict(payload={"a": 1}, field="f", digest="d", value=[1], complete=True)],
+                                    [dict(), dict(payload={})]),
+        "reasoning_effort.EffortRequest": (reasoning_effort.EffortRequest, [dict(tenant_id="t", run_id="r", session_id="s", turn_id="u", model="m",
+                                                                                 message=msg, base_effort="high"),
+                                                                            dict(tenant_id="t", run_id="r", session_id="s", turn_id="u", model="m",
+                                                                                 message=None, base_effort="low")],
+                                           [dict(tenant_id="t")]),
+        "tool_retrieval.ToolDocument": (tool_retrieval.ToolDocument, [dict(name="n", description="d"), dict(name="n", description="d", search_hint="h", parameters="p")],
+                                        [dict(name="n"), dict(name="n", description="d", zz=1)]),
+        "tool_retrieval.RetrievalSettings": (tool_retrieval.RetrievalSettings, [dict(name_weight=1.0, search_hint_weight=2.0, summary_weight=3.0,
+                                                                                    description_weight=4.0, parameters_weight=5.0, bm25_k1=1.2, bm25_b=0.75,
+                                                                                    lexicon_weight=0.5, fusion_rank_constant=60)],
+                                             [dict(name_weight=1.0)]),
+        "turn_context.TurnContextRequest": (turn_context.TurnContextRequest, [dict(tenant_id="t", run_id="r", session_id="s", turn_id="u", model="m")],
+                                            [dict(tenant_id="t"), dict(tenant_id="t", run_id="r", session_id="s", turn_id="u", model="m", zz=1)]),
+        "turn_policy.TurnFlags": (turn_policy.TurnFlags, [dict(), dict(assistant_message_idx=2, terminal_yielded=True), dict(backstop_armed=True, approval_pending=True,
+                                                                                                                         terminal_tool_completed=True, terminal_nudge_used=True)],
+                                  [dict(zz=1)]),
+        "turn_policy.TurnPolicyOutcome": (turn_policy.TurnPolicyOutcome, [dict(), dict(directive="x", extra_turn=True, turn_budget=3, rebuild_context=True, reason="r",
+                                                                                      tool_calls=[1, 2])], [dict(zz=1)]),
+        "turn_policy.TurnContext": (turn_policy.TurnContext, [dict(engine=object.__new__(object).__class__, flags=turn_policy.TurnFlags(), coordinate="c"),
+                                                              dict(engine="e", flags=None, coordinate="c", text_emitted=True, turn_budget=4, finish_reason="stop",
+                                                                   pending_tool_calls=[1], reasoning_chars=9)],
+                                    [dict(), dict(engine="e", flags=None, coordinate="c", zz=1)]),
+    }
+    for key, (cls, valid, refused) in cases.items():
+        ft = lambda: [(f.name, f.init, f.repr, f.compare, f.kw_only, f.default is dataclasses.MISSING, f.default_factory is dataclasses.MISSING)  # noqa: E731
+                      for f in dataclasses.fields(cls)]
+        out[f"dc.{key}.fields"] = call(ft)
+        out[f"dc.{key}.params"] = call(lambda: (cls.__dataclass_params__.frozen, cls.__dataclass_params__.eq, cls.__dataclass_params__.order,
+                                               cls.__dataclass_params__.unsafe_hash))
+        out[f"dc.{key}.match_args"] = call(lambda: cls.__match_args__)
+        out[f"dc.{key}.module"] = call(lambda: (cls.__module__, cls.__name__))
+        out[f"dc.{key}.is_dataclass"] = call(lambda: dataclasses.is_dataclass(cls))
+        for i, data in enumerate(valid):
+            k = f"dc.{key}.v{i}"
+            made = call(lambda: cls(**data))
+            if made and isinstance(made, list) and made[:1] == ["raised"]:
+                out[f"{k}.make"] = made
+                continue
+            obj = cls(**data)
+            out[f"{k}.fields"] = call(lambda: {f.name: plain(getattr(obj, f.name)) for f in dataclasses.fields(obj)})
+            out[f"{k}.repr"] = call(lambda: repr(obj).split("(")[0] + "(" + ", ".join(p.split("=")[0] for p in repr(obj)[len(type(obj).__name__) + 1:-1].split(", ") if "=" in p))
+            out[f"{k}.eq"] = call(lambda: (obj == cls(**data), obj != cls(**data), obj == object()))
+            out[f"{k}.hash"] = call(lambda: hash(obj) == hash(cls(**data)))
+            out[f"{k}.setattr"] = call(lambda: setattr(obj, dataclasses.fields(obj)[0].name, getattr(obj, dataclasses.fields(obj)[0].name)))
+            out[f"{k}.setattr.unknown"] = call(lambda: setattr(obj, "zz_unknown", 1))
+            out[f"{k}.replace"] = call(lambda: type(dataclasses.replace(obj)).__name__)
+            out[f"{k}.pickle"] = call(lambda: pickle.loads(pickle.dumps(obj)) == obj)
+            out[f"{k}.copy"] = call(lambda: (__import__("copy").copy(obj) == obj, __import__("copy").deepcopy(obj) == obj))
+            out[f"{k}.asdict"] = call(lambda: sorted(dataclasses.asdict(obj)))
+            first = dataclasses.fields(obj)[0].name
+            out[f"{k}.delattr"] = call(lambda: delattr(obj, first))
+        for i, bad in enumerate(refused):
+            out[f"dc.{key}.bad{i}"] = call(lambda b=bad: cls(**b))
+    out["dc.TurnFlags.mutate"] = call(lambda: (lambda f: (setattr(f, "terminal_yielded", True), f.terminal_yielded, f == turn_policy.TurnFlags())[1:])(turn_policy.TurnFlags()))
+    out["dc.TurnPolicyOutcome.defaults"] = call(lambda: (lambda o: (o.directive, o.directive is turn_policy.TurnDirective.proceed, o.tool_calls))(turn_policy.TurnPolicyOutcome()))
+    out["dc.TurnContext.defaults"] = call(lambda: (lambda c: (type(c.outcome).__name__, c.record_partial_attempt is turn_policy._do_nothing,
+                                                               c.cancel_checkpoint is turn_policy._no_events, c.stream_repeat_guard is turn_policy._nothing_repeated,
+                                                               c.pending_tool_calls, c.turn_budget))(turn_policy.TurnContext(engine=1, flags=2, coordinate=3)))
+    out["dc.TurnContext.outcome.independent"] = call(lambda: (lambda a, b: a.outcome is not b.outcome)(
+        turn_policy.TurnContext(engine=1, flags=2, coordinate=3), turn_policy.TurnContext(engine=1, flags=2, coordinate=3)))
+    out["dc.TurnContext.share"] = call(lambda: (lambda f, o: (lambda c: (c.flags is f, c.outcome is o))(turn_policy.TurnContext(engine=1, flags=f, coordinate=3, outcome=o)))(
+        turn_policy.TurnFlags(), turn_policy.TurnPolicyOutcome()))
+    out["dc.turn_policy.callbacks"] = call(lambda: (turn_policy._do_nothing(), turn_policy._nothing_repeated(), "ok"))
+    out["dc.turn_policy.no_events"] = call(lambda: _drain(turn_policy._no_events()))
+    out["dc.RetrievalSettings.from_constants"] = call(lambda: dataclasses.asdict(tool_retrieval.RetrievalSettings.from_constants(_RC())))
+    out["dc.RetrievalSettings.from_constants.missing"] = call(lambda: tool_retrieval.RetrievalSettings.from_constants(object()))
+    out["dc.RetrievalSettings.hash"] = call(lambda: hash(tool_retrieval.RetrievalSettings.from_constants(_RC())) == hash(tool_retrieval.RetrievalSettings.from_constants(_RC())))
+
+
+class _RC:
+    tool_retrieval_name_weight = 3.0
+    tool_retrieval_search_hint_weight = 2.0
+    tool_retrieval_summary_weight = 1.5
+    tool_retrieval_description_weight = 1.0
+    tool_retrieval_parameters_weight = 0.5
+    tool_retrieval_bm25_k1 = 1.2
+    tool_retrieval_bm25_b = 0.75
+    tool_retrieval_lexicon_weight = 0.25
+    tool_retrieval_fusion_rank_constant = 60
+
+
+def _drain(it):
+    import asyncio
+
+    async def go():
+        seen = []
+        async for item in it:
+            seen.append(item)
+        return seen
+
+    return asyncio.run(go())
+
+
+def functions_matrix(out: dict[str, Any]) -> None:
+    import dataclasses
+
+    from protocore.contracts import events, evidence, resilience, step_settings, tool_chunking, tool_registry, tool_retrieval
+    from protocore.contracts.tool_roles import EMPTY_TOOL_ROLE_MAP, ToolRole, ToolRoleMap
+    from protocore.contracts.tool_registry import ToolGroup, ToolVisibilityPolicy
+    from protocore.contracts.evidence import VerificationState
+
+    # ---- events
+    out["ev.consts"] = call(lambda: (sorted(events.LIVE_ONLY_EVENT_NAMES), type(events.LIVE_ONLY_EVENT_NAMES).__name__, type(events.BY_REFERENCE_EVENTS).__name__,
+                                     {k: dataclasses.asdict(v) for k, v in events.BY_REFERENCE_EVENTS.items()}))
+    for name in ("content_block_delta", "tool_use_input_delta", "tool_use_stop", "", "host_event", None, 5):
+        out[f"ev.durability.{name!r}"] = call(lambda n=name: events.event_durability(n))
+        out[f"ev.durability.custom.{name!r}"] = call(lambda n=name: events.event_durability(n, live_only=events.LIVE_ONLY_EVENT_NAMES | {"host_event"}))
+    out["ev.durability.list"] = call(lambda: events.event_durability("a", live_only=["a"]))
+    out["ev.durability.bad"] = call(lambda: events.event_durability("a", live_only=5))
+    out["ev.durability.positional"] = call(lambda: events.event_durability("a", frozenset()))
+    tools = [{"name": "T", "description": "d"}] * 3
+    payloads = {
+        "plain": {"tools": tools, "x": 1}, "named": {"tools": tools, events.TOOL_SURFACE_DIGEST_FIELD: "abc"}, "named_empty": {"tools": tools, events.TOOL_SURFACE_DIGEST_FIELD: ""},
+        "abridged": {"tools": tools, events.TOOL_SURFACE_DESCRIBED_FIELD: False}, "described": {"tools": tools, events.TOOL_SURFACE_DESCRIBED_FIELD: True},
+        "described_zero": {"tools": tools, events.TOOL_SURFACE_DESCRIBED_FIELD: 0}, "none": {"tools": None}, "missing": {"x": 1}, "empty_list": {"tools": []},
+        "dict_value": {"tools": {"a": 1, "b": 2}}, "scalar": {"tools": "text"}, "int": {"tools": 5}, "float": {"tools": 1.5}, "obj": {"tools": {1, 2}},
+        "unicode": {"tools": ["\u00e9", {"k": "\u4e2d"}]}, "nonstr_digest": {"tools": tools, events.TOOL_SURFACE_DIGEST_FIELD: 12345},
+    }
+    for pname, payload in payloads.items():
+        for ename in ("tool_surface_advertised", "other"):
+            out[f"ev.by_ref.{ename}.{pname}"] = call(lambda e=ename, p=payload: (lambda r: None if r is None else [dataclasses.asdict(r), type(r).__name__])(
+                events.payload_by_reference(e, p)))
+    out["ev.by_ref.not_modified"] = call(lambda: (lambda p: (events.payload_by_reference("tool_surface_advertised", p), p))({"tools": [1]}))
+    custom = {"mine": events.ByReferenceField(field="body", digest_field="dg", complete_field="full")}
+    for pname, payload in {"basic": {"body": [1, 2]}, "named": {"body": [1], "dg": "zz"}, "partial": {"body": [1], "full": False}, "none": {}}.items():
+        out[f"ev.by_ref.custom.{pname}"] = call(lambda p=payload: (lambda r: None if r is None else dataclasses.asdict(r))(events.payload_by_reference("mine", p, fields=custom)))
+    out["ev.by_ref.nonmapping"] = call(lambda: events.payload_by_reference("tool_surface_advertised", [("tools", 1)]))
+    out["ev.by_ref.badname"] = call(lambda: events.payload_by_reference(["x"], {}))
+    out["ev.by_ref.positional"] = call(lambda: events.payload_by_reference("a", {}, custom))
+    out["ev.by_ref.nonjson"] = call(lambda: events.payload_by_reference("tool_surface_advertised", {"tools": [object]})
+                                    and "ok")
+    out["ev.by_ref.nonjson_digest"] = call(lambda: events.payload_by_reference("tool_surface_advertised", {"tools": [1.5, {"b": {1, 2}.__len__()}]}).digest)
+    out["ev.by_ref.cyclic"] = call(lambda: events.payload_by_reference("tool_surface_advertised", {"tools": _cyc()}))
+
+    # ---- evidence helpers
+    import types
+
+    frozen_cases = {"dict": {"a": 1, "b": [1, {"c": [2, 3]}]}, "list": [1, [2, {"a": [3]}]], "scalar": 5, "none": None, "str": "s", "tuple": (1, [2]), "set": {1},
+                    "empty": {}, "nested_proxy": types.MappingProxyType({"a": {"b": 1}}), "deep": _deep_list(300), "very_deep": _deep_list(5000),
+                    "very_deep_dict": _deep_dict(5000), "bytes": b"x"}
+    for name, value in frozen_cases.items():
+        out[f"evh.freeze.{name}"] = call(lambda v=value: _shape(evidence.freeze_json(v)))
+        out[f"evh.thaw.{name}"] = call(lambda v=value: _shape(evidence.thaw_json(v)))
+        out[f"evh.thaw_freeze.{name}"] = call(lambda v=value: _shape(evidence.thaw_json(evidence.freeze_json(v))))
+    for name, value in {"dict": {"a": 1, "b": [1, {"c": [2]}]}, "empty": {}, "proxy": types.MappingProxyType({"a": [1]}), "list": [1], "none": None,
+                        "pairs": [("a", 1)], "nested": {"a": {"b": {"c": [1, [2]]}}}}.items():
+        out[f"evh.freeze_object.{name}"] = call(lambda v=value: _shape(evidence.freeze_json_object(v)))
+        out[f"evh.thaw_object.{name}"] = call(lambda v=value: _shape(evidence.thaw_json_object(v)))
+    out["evh.freeze.identity"] = call(lambda: (lambda inner: evidence.freeze_json([inner])[0] is inner)(5))
+    out["evh.freeze.mutation_isolated"] = call(lambda: (lambda d: (evidence.freeze_json(d), d.__setitem__("z", 1))[0])({"a": 1}))
+    out["evh.freeze.proxy_readonly"] = call(lambda: evidence.freeze_json({"a": 1}).__setitem__("b", 2))
+    for name, value in {"dict": {"b": 1, "a": [1, {"z": None}]}, "unicode": {"k": "\u00e9\u4e2d"}, "nan": {"x": float("nan")}, "inf": {"x": float("inf")}, "set": {"x": {1}},
+                        "obj": {"x": object()}, "int_keys": {1: "a"}, "mixed_keys": {"a": 1, 2: 2}, "tuple": {"x": (1, 2)}, "list": [1], "none": None, "empty": {}, "scalar": 5,
+                        "proxy": types.MappingProxyType({"a": [1, 2]}), "float": {"x": 1.5, "y": 1e20, "z": -0.0}, "bigint": {"x": 10**30}, "circular": _circ(),
+                        "str_keys_sorted": {"b": 1, "a": 2, "A": 3}, "bool": {"t": True, "n": None}, "bytes": {"x": b"a"}}.items():
+        out[f"evh.canonical.{name}"] = call(lambda v=value: _shape(evidence.canonical_frozen_object(v, field_name="fld")))
+        out[f"evh.canonical.cause.{name}"] = call(lambda v=value: _cause(lambda: evidence.canonical_frozen_object(v, field_name="fld")))
+    out["evh.canonical.positional"] = call(lambda: evidence.canonical_frozen_object({}, "x"))
+    out["evh.canonical.noname"] = call(lambda: evidence.canonical_frozen_object({}))
+    for value in ("a", "", " a", "a ", "\ta", "a b", None, 5, [], "\u00a0", "\u00a0a"):
+        out[f"evh.ident.{value!r}"] = call(lambda v=value: evidence.require_nonempty_identifier(v, field_name="fid"))
+    out["evh.ident.positional"] = call(lambda: evidence.require_nonempty_identifier("a", "x"))
+    out["evh.ident.same"] = call(lambda: (lambda s: evidence.require_nonempty_identifier(s, field_name="x") is s)("abc" + str(5)))
+    VS = VerificationState
+    out["evh.transitions"] = call(lambda: {k.value: sorted(m.value for m in v) for k, v in evidence._VERIFICATION_TRANSITIONS.items()})
+    out["evh.transitions.types"] = call(lambda: (type(evidence._VERIFICATION_TRANSITIONS).__name__, {type(v).__name__ for v in evidence._VERIFICATION_TRANSITIONS.values()}))
+    for a in VS:
+        for b in VS:
+            out[f"evh.transition.{a.value}.{b.value}"] = call(lambda a=a, b=b: evidence.assert_verification_transition(a, b))
+    out["evh.transition.error"] = call(lambda: _error_of(lambda: evidence.assert_verification_transition(VS.released, VS.executing)))
+    out["evh.transition.error.attrs"] = call(lambda: (lambda e: (e.from_state, e.to_state, isinstance(e, ValueError)))(
+        _exc(lambda: evidence.assert_verification_transition(VS.released, VS.executing))))
+    out["evh.transition.str"] = call(lambda: evidence.assert_verification_transition("released", "executing"))
+    out["evh.transition.same_str"] = call(lambda: evidence.assert_verification_transition("x", "x"))
+    out["evh.transition.keyerror"] = call(lambda: evidence.assert_verification_transition(None, VS.executing))
+    for n, (refs, known) in enumerate([([], set()), (["a"], {"a"}), (["a", "b"], {"a"}), ((x for x in "ab"), {"a", "b", "c"}), (["a"], set()), ([], {"a"}), (5, set()),
+                                       (["a"], None), (["a", "a"], {"a"}), ([[1]], {"a"})]):
+        out[f"evh.known_ids.{n}"] = call(lambda r=refs, k=known: evidence._require_known_evidence_record_ids(r, k, context="ctx"))
+    out["evh.known_ids.positional"] = call(lambda: evidence._require_known_evidence_record_ids([], set(), "ctx"))
+
+    # ---- resilience / step settings / chunking
+    out["rs.consts"] = call(lambda: (sorted(m.value for m in resilience.RETRYABLE_ERROR_CLASSES), sorted(m.value for m in resilience.TRANSPORT_DOWN_ERROR_CLASSES),
+                                     type(resilience.RETRYABLE_ERROR_CLASSES).__name__, type(resilience.TRANSPORT_DOWN_ERROR_CLASSES).__name__))
+    out["ss.fields"] = call(lambda: (step_settings.SETTINGS_FIELDS, type(step_settings.SETTINGS_FIELDS).__name__))
+    base = {"turn_id": "t1", "model": "m", "tool_count": 2, "max_output_tokens": 100}
+    out["ss.digest"] = call(lambda: [step_settings._settings_digest(v) for v in ({}, base, {**base, "model": "other"}, {"model": "\u00e9"}, {"x": object}, {"model": float("nan")},
+                                                                                  {"model": {1, 2}.__class__}, {"thinking_enabled": True, "reasoning_effort": "high"})])
+    out["ss.digest.bad"] = call(lambda: step_settings._settings_digest(5))
+    out["ss.digest.pairs"] = call(lambda: step_settings._settings_digest([("model", "m")]))
+    first = step_settings.settle_step_settings(base, previous=None)
+    out["ss.first"] = call(lambda: first.model_dump())
+    second = step_settings.settle_step_settings({**base, "model": "m2", "turn_id": "t1"}, previous=first)
+    out["ss.second"] = call(lambda: second.model_dump())
+    third = step_settings.settle_step_settings({**base, "model": "m2", "turn_id": "t2", "tool_count": 5, "thinking_enabled": False}, previous=second)
+    out["ss.third"] = call(lambda: third.model_dump())
+    out["ss.same_values_same_turn"] = call(lambda: step_settings.settle_step_settings(base, previous=first).model_dump())
+    out["ss.ignores_given"] = call(lambda: step_settings.settle_step_settings({**base, "digest": "zz", "changed": ("x",), "attempt": 9}, previous=None).model_dump())
+    out["ss.bad_field"] = call(lambda: step_settings.settle_step_settings({**base, "nope": 1}, previous=None))
+    out["ss.missing"] = refusal(lambda: step_settings.settle_step_settings({}, previous=None))
+    out["ss.no_previous_kw"] = call(lambda: step_settings.settle_step_settings(base))
+    out["ss.positional_previous"] = call(lambda: step_settings.settle_step_settings(base, None))
+    out["ss.nonmapping"] = call(lambda: step_settings.settle_step_settings([("model", "m")], previous=None))
+    out["ss.type"] = call(lambda: (type(first).__name__, type(first.changed).__name__))
+    roles = ToolRoleMap.__call__ if False else None
+    for name, kw in {"flag": dict(tool_name="X", required=["content"], chunkable_flag=True), "no_flag": dict(tool_name="X", required=["content"], chunkable_flag=None),
+                     "false_flag": dict(tool_name="X", required=["content"], chunkable_flag=False), "no_content": dict(tool_name="X", required=["path"], chunkable_flag=True),
+                     "none_required": dict(tool_name="X", required=None, chunkable_flag=True), "empty_required": dict(tool_name="X", required=[], chunkable_flag=True),
+                     "no_name": dict(tool_name=None, required=["content"], chunkable_flag=None), "empty_name": dict(tool_name="", required=["content"], chunkable_flag=None),
+                     "truthy_flag": dict(tool_name="X", required=["content"], chunkable_flag=1), "str_required": dict(tool_name="X", required="content", chunkable_flag=True),
+                     "gen_required": dict(tool_name="X", required=(x for x in ["content"]), chunkable_flag=True), "tuple_required": dict(tool_name="X", required=("content", "p"), chunkable_flag=None)}.items():
+        out[f"tc.is.{name}"] = call(lambda kw=kw: tool_chunking.is_chunkable_content_mutation(**kw))
+    out["tc.is.positional"] = call(lambda: tool_chunking.is_chunkable_content_mutation("X", ["content"], True))
+    out["tc.is.missing"] = call(lambda: tool_chunking.is_chunkable_content_mutation(tool_name="X"))
+    mapping = ToolRoleMap(roles={"Write": frozenset({ToolRole.writes_files}) if hasattr(ToolRole, "writes_files") else frozenset(), "Edit": frozenset()})
+    out["tc.names.empty"] = call(lambda: sorted(tool_chunking.chunkable_content_mutation_names(EMPTY_TOOL_ROLE_MAP)))
+    out["tc.names.map"] = call(lambda: sorted(tool_chunking.chunkable_content_mutation_names(mapping)))
+    out["tc.names.type"] = call(lambda: type(tool_chunking.chunkable_content_mutation_names(EMPTY_TOOL_ROLE_MAP)).__name__)
+    out["tc.names.bad"] = call(lambda: tool_chunking.chunkable_content_mutation_names(object()))
+    out["tc.is.with_roles"] = call(lambda: [tool_chunking.is_chunkable_content_mutation(tool_name=n, required=["content"], chunkable_flag=None, roles=mapping) for n in ("Write", "Edit", "Other")])
+
+    # ---- tool registry functions
+    pol = ToolVisibilityPolicy(visible={"a"}, blocked={"b"}, pinned={"p"}, forced_pinned=frozenset({"f"}))
+    for who, policy in {"none": None, "empty": ToolVisibilityPolicy(), "full": pol, "blocked_only": ToolVisibilityPolicy(blocked={"b"}), "visible_only": ToolVisibilityPolicy(visible={"a"})}.items():
+        for name in ("a", "b", "p", "f", "z", "", None):
+            out[f"tr.admits.{who}.{name!r}"] = call(lambda p=policy, n=name: tool_registry.policy_admits(p, n))
+    out["tr.admits.duck"] = call(lambda: tool_registry.policy_admits(types.SimpleNamespace(blocked=set(), visible=["x"], pinned=(), forced_pinned=[]), "x"))
+    out["tr.admits.bad"] = call(lambda: tool_registry.policy_admits(object(), "x"))
+    out["tr.admits.keyword"] = call(lambda: tool_registry.policy_admits(policy=None, name="x"))
+    for n, kw in enumerate([dict(name="g", description="d"), dict(name="g", description="d", dynamic=True, prefix="P_", load="lazy", instructions="  rules \n"),
+                            dict(name="g", description="d", load="eager"), dict(name="", description="d"), dict(name=None, description="d"),
+                            dict(name="g", description="d", load="bad"), dict(name="g", description="d", load=None), dict(name="g", description="d", instructions="x" * 8000),
+                            dict(name="g", description="d", instructions="x" * 8001), dict(name="g", description="d", instructions="  " + "x" * 8000 + "  "),
+                            dict(name="g", description="d", prefix=None), dict(name="g", description="d", prefix=""), dict(name="g", description="d", dynamic=1),
+                            dict(name="g", description="d", instructions=5), dict(name="g", description=5), dict(name=5, description="d"),
+                            dict(name="g", description="d", prefix=5), dict(name="g", description="d", dynamic="yes"), dict(name="g")]):
+        out[f"tr.make.{n}"] = call(lambda kw=kw: (lambda g: [g.model_dump(), type(g).__name__])(tool_registry.make_tool_group(**kw)))
+        if n in (14, 15, 16, 17):
+            out[f"tr.make.{n}"] = refusal(lambda kw=kw: tool_registry.make_tool_group(**kw))
+    out["tr.make.positional"] = call(lambda: tool_registry.make_tool_group("g", "d").model_dump())
+    out["tr.make.extra_positional"] = call(lambda: tool_registry.make_tool_group("g", "d", True))
+    for n, (g, i, m) in enumerate([("g", "rules", ""), ("g", "  padded \n", "mk"), ("g", "", ""), ("", "r", "m"), (5, 5, 5), ("g", "r", None), ("a\nb", "line1\nline2", "x y")]):
+        out[f"tr.rules.{n}"] = call(lambda g=g, i=i, m=m: tool_registry.group_rules_text(g, i, m))
+        out[f"tr.rules.default.{n}"] = call(lambda g=g, i=i: tool_registry.group_rules_text(g, i))
+    out["tr.rules.bad"] = call(lambda: tool_registry.group_rules_text("g", None))
+    class T:
+        def __init__(self, name, group=None):
+            self.name = name
+            if group is not None:
+                self.tool_group = group
+    groups = [ToolGroup(name="mcp", prefix="Mcp_"), ToolGroup(name="gh", prefix="Mcp_Github_"), ToolGroup(name="noprefix"), ToolGroup(name="short", prefix="M")]
+    for n, tool in enumerate([T("Mcp_x"), T("Mcp_Github_pr"), T("Other"), T("Mcp_", "explicit"), T("Mcp_x", ""), T("Mcp_x", 5), T("Mcp_x", None), T("M"), T("")]):
+        out[f"tr.group_of.{n}"] = call(lambda t=tool: tool_registry.tool_group_of(t, groups))
+        out[f"tr.group_of.empty.{n}"] = call(lambda t=tool: tool_registry.tool_group_of(t, []))
+    out["tr.group_of.same_length"] = call(lambda: tool_registry.tool_group_of(T("Ab_x"), [ToolGroup(name="first", prefix="Ab_"), ToolGroup(name="second", prefix="Ab_")]))
+    out["tr.group_of.noname"] = call(lambda: tool_registry.tool_group_of(object(), groups))
+    out["tr.group_of.gen"] = call(lambda: tool_registry.tool_group_of(T("Mcp_x"), (g for g in groups)))
+    out["tr.group_of.duck_groups"] = call(lambda: tool_registry.tool_group_of(T("zz_q"), [types.SimpleNamespace(prefix="zz_", name="duck")]))
+
+    # ---- retrieval fusion
+    for n, kw in enumerate([dict(rankings=[["a", "b", "c"], ["c", "a"]], limit=10, rank_constant=60), dict(rankings=[["a", "b"], ["b", "a"]], limit=1, rank_constant=1),
+                            dict(rankings=[], limit=5, rank_constant=60), dict(rankings=[["a", "a", "b"]], limit=5, rank_constant=60), dict(rankings=[["a"]], limit=0, rank_constant=60),
+                            dict(rankings=[["a"]], limit=-1, rank_constant=60), dict(rankings=[["b", "a"], ["a", "b"]], limit=5, rank_constant=0),
+                            dict(rankings=[["a", "b"]], limit=5, rank_constant=0.5), dict(rankings=[("x", "y"), ["y"]], limit=2, rank_constant=60),
+                            dict(rankings=[["b"], ["a"]], limit=5, rank_constant=60), dict(rankings=[["a"], ["b"]], limit=5, rank_constant=60),
+                            dict(rankings=[["a", "b", "c", "d"]], limit=2, rank_constant=60), dict(rankings=[[1, 2], [2, 1]], limit=5, rank_constant=60),
+                            dict(rankings=[["a", 1]], limit=5, rank_constant=60), dict(rankings=[[["x"]]], limit=5, rank_constant=60), dict(rankings=[(n for n in "ab")], limit=5, rank_constant=60),
+                            dict(rankings=[["a"]], limit=2.5, rank_constant=60), dict(rankings=[["a"]], limit=True, rank_constant=60), dict(rankings=[["a"]], limit=5, rank_constant=-1),
+                            dict(rankings=[["a"]], limit=5, rank_constant="x"), dict(rankings=[["a"]], limit=None, rank_constant=60), dict(rankings=5, limit=5, rank_constant=60),
+                            dict(rankings=[5], limit=5, rank_constant=60), dict(rankings=["ab"], limit=5, rank_constant=60), dict(rankings=[["a"] * 3 + ["b"]] * 3, limit=5, rank_constant=60),
+                            dict(rankings=[[f"n{i}" for i in range(50)], [f"n{i}" for i in reversed(range(50))]], limit=7, rank_constant=60)]):
+        out[f"rrf.{n}"] = call(lambda kw=kw: tool_retrieval.reciprocal_rank_fusion(**kw))
+        out[f"rrf.type.{n}"] = call(lambda kw=kw: type(tool_retrieval.reciprocal_rank_fusion(**kw)).__name__)
+    out["rrf.positional"] = call(lambda: tool_retrieval.reciprocal_rank_fusion([["a"]], 5, 60))
+    out["rrf.missing"] = call(lambda: tool_retrieval.reciprocal_rank_fusion([["a"]], limit=5))
+
+
+def _cyc():
+    a = []
+    a.append(a)
+    return a
+
+
+def _circ():
+    d = {}
+    d["self"] = d
+    return d
+
+
+def _deep_list(n):
+    out = []
+    for _ in range(n):
+        out = [out]
+    return out
+
+
+def _deep_dict(n):
+    out = {}
+    for _ in range(n):
+        out = {"k": out}
+    return out
+
+
+def _shape(value):
+    """The class of every container and the contents: a ``mappingproxy`` and a ``dict`` are different answers."""
+    import types
+
+    if isinstance(value, (types.MappingProxyType, dict)):
+        return [type(value).__name__, [[k, _shape(v)] for k, v in value.items()]]
+    if isinstance(value, (list, tuple)):
+        return [type(value).__name__, [_shape(v) for v in value]]
+    return plain(value)
+
+
+def _cause(fn):
+    try:
+        fn()
+    except BaseException as error:  # noqa: BLE001
+        cause = error.__cause__
+        return [type(error).__name__, str(error), None if cause is None else [type(cause).__name__, bool(error.__suppress_context__)]]
+    return "no error"
+
+
+def _exc(fn):
+    try:
+        fn()
+    except BaseException as error:  # noqa: BLE001
+        return error
+    raise AssertionError("no error")
+
+
+def _error_of(fn):
+    error = _exc(fn)
+    return [type(error).__name__, str(error)]
+
+
 def run_state_matrix(out: dict[str, Any]) -> None:
     """``RunScopedState`` and its record dataclasses: a mutable dataclass shared by reference."""
     import asyncio
@@ -626,6 +1374,10 @@ def main() -> None:
         sequence_inputs(out, key, model_class(module, name))
     calls_matrix(out)
     recovery_matrix(out)
+    middleware_matrix(out)
+    observability_matrix(out)
+    dataclass_matrix(out)
+    functions_matrix(out)
     run_state_matrix(out)
     print(json.dumps(out, sort_keys=True, default=repr))
 

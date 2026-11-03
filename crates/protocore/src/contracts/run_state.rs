@@ -206,36 +206,7 @@ impl RunScopedData {
             .clone()
     }
 
-    /// State the allowances a resumed run must not be handed afresh.
-    pub fn to_snapshot(&self) -> Map<String, Value> {
-        let mut out = Map::new();
-        out.insert(
-            "run_work_ledger".into(),
-            self.run_work_ledger
-                .as_ref()
-                .map_or(Value::Null, |ledger| Value::Object(ledger.to_snapshot())),
-        );
-        out.insert(
-            "subagent_tree_budget".into(),
-            self.subagent_tree_budget
-                .as_ref()
-                .map_or(Value::Null, |budget| {
-                    let mut entry = Map::new();
-                    entry.insert("capacity".into(), Value::from(budget.capacity()));
-                    entry.insert("in_use".into(), Value::from(budget.in_use()));
-                    Value::Object(entry)
-                }),
-        );
-        out.insert(
-            "recovery_budget".into(),
-            self.recovery_budget
-                .as_ref()
-                .map_or(Value::Null, |budget| Value::Object(budget.to_dict())),
-        );
-        out
-    }
-
-    /// Restore what [`RunScopedData::to_snapshot`] stated, leaving the rest
+    /// Restore what [`RunScopedState::to_snapshot`] stated, leaving the rest
     /// alone; a tree budget already present is kept.
     pub fn apply_snapshot(&mut self, payload: &Value, allowances: &dyn RunAllowances) {
         let Value::Object(payload) = payload else {
@@ -272,6 +243,74 @@ impl RunScopedState {
     /// Read or change the data, synchronously, under the state's lock.
     pub fn with<R>(&self, f: impl FnOnce(&mut RunScopedData) -> R) -> R {
         self.0.with(f)
+    }
+
+    /// State the allowances a resumed run must not be handed afresh
+    /// (`run_state.to_snapshot()`).
+    ///
+    /// Only the handles are read under this state's lock. The shared ledger
+    /// and the tree budget take a lock of their own at the same level, so
+    /// they are read after this one is let go; asking them under it is a
+    /// lock-order panic.
+    pub fn to_snapshot(&self) -> Map<String, Value> {
+        let (ledger, budget, recovery) = self.with(|data| {
+            (
+                data.run_work_ledger.clone(),
+                data.subagent_tree_budget.clone(),
+                data.recovery_budget.as_ref().map(RecoveryBudget::to_dict),
+            )
+        });
+        let mut out = Map::new();
+        out.insert(
+            "run_work_ledger".into(),
+            ledger.map_or(Value::Null, |ledger| Value::Object(ledger.to_snapshot())),
+        );
+        out.insert(
+            "subagent_tree_budget".into(),
+            budget.map_or(Value::Null, |budget| {
+                let mut entry = Map::new();
+                entry.insert("capacity".into(), Value::from(budget.capacity()));
+                entry.insert("in_use".into(), Value::from(budget.in_use()));
+                Value::Object(entry)
+            }),
+        );
+        out.insert(
+            "recovery_budget".into(),
+            recovery.map_or(Value::Null, Value::Object),
+        );
+        out
+    }
+
+    /// Restore what [`RunScopedState::to_snapshot`] stated. The allowances
+    /// are made before the lock is taken, so a constructor of theirs that
+    /// locks cannot run under it.
+    pub fn apply_snapshot(&self, payload: &Value, allowances: &dyn RunAllowances) {
+        let Value::Object(map) = payload else {
+            return;
+        };
+        let ledger = match map.get("run_work_ledger") {
+            Some(Value::Object(ledger)) => Some(allowances.run_work_ledger_from_snapshot(ledger)),
+            _ => None,
+        };
+        let capacity = match map.get("subagent_tree_budget") {
+            Some(Value::Object(budget)) => count_of(budget.get("capacity")),
+            _ => None,
+        };
+        let budget = capacity.map(|capacity| allowances.subagent_tree_budget(capacity));
+        let recovery = map
+            .get("recovery_budget")
+            .and_then(RecoveryBudget::from_dict);
+        self.with(|data| {
+            if let Some(ledger) = ledger {
+                data.run_work_ledger = Some(ledger);
+            }
+            if let Some(recovery) = recovery {
+                data.recovery_budget = Some(recovery);
+            }
+            if data.subagent_tree_budget.is_none() {
+                data.subagent_tree_budget = budget;
+            }
+        });
     }
 
     /// The same state (`is`), not an equal one.

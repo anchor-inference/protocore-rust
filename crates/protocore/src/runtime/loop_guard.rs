@@ -48,7 +48,7 @@ fn py_split(text: &str) -> Vec<&str> {
 }
 
 /// `" ".join(text.split())`.
-fn normalize_passage(text: &str) -> String {
+pub fn normalize_passage(text: &str) -> String {
     py_split(text).join(" ")
 }
 

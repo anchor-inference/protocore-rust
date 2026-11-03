@@ -20,7 +20,6 @@ once under a digest. Both are hints a store is free to ignore: a stream that
 keeps everything verbatim is still correct, only larger.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import hashlib
 import json
 from collections.abc import AsyncIterator, Mapping
@@ -46,14 +45,14 @@ class EventDurability(StrEnum):
     reaches durable state another way, so a replay without it is complete."""
 
 
-LIVE_ONLY_EVENT_NAMES = _Unbuilt("protocore.contracts.events.LIVE_ONLY_EVENT_NAMES")
-event_durability = _Unbuilt("protocore.contracts.events.event_durability")
+from protocore._rs.contracts.events import LIVE_ONLY_EVENT_NAMES as LIVE_ONLY_EVENT_NAMES
+from protocore._rs.contracts.events import event_durability as event_durability
 from protocore._rs.contracts.events import TOOL_SURFACE_DIGEST_FIELD as TOOL_SURFACE_DIGEST_FIELD
 from protocore._rs.contracts.events import TOOL_SURFACE_DESCRIBED_FIELD as TOOL_SURFACE_DESCRIBED_FIELD
-ByReferenceField = _Unbuilt("protocore.contracts.events.ByReferenceField")
-BY_REFERENCE_EVENTS = _Unbuilt("protocore.contracts.events.BY_REFERENCE_EVENTS")
-PayloadReference = _Unbuilt("protocore.contracts.events.PayloadReference")
-payload_by_reference = _Unbuilt("protocore.contracts.events.payload_by_reference")
+from protocore._rs.contracts.events import ByReferenceField as ByReferenceField
+from protocore._rs.contracts.events import BY_REFERENCE_EVENTS as BY_REFERENCE_EVENTS
+from protocore._rs.contracts.events import PayloadReference as PayloadReference
+from protocore._rs.contracts.events import payload_by_reference as payload_by_reference
 
 
 @runtime_checkable
