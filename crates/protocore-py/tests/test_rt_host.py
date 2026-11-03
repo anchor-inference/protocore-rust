@@ -142,3 +142,99 @@ async def test_a_loop_timer_sleep_is_cancellable(scripted):
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
+
+
+async def test_a_loop_timer_deadline_is_armed_while_an_inline_host_call_hangs(scripted):
+    cancelled = []
+
+    async def hangs():
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            cancelled.append(True)
+            raise
+
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    events = await collect(scripted([("loop_timeout", 0.05, 0, ())], hosts=[hangs]))
+    elapsed = loop.time() - start
+    assert events == ["timeout"]
+    assert cancelled == [True]
+    assert 0.05 <= elapsed < 2.0
+
+
+async def test_the_branches_of_a_gather_call_the_host_side_by_side_each_in_a_task_of_its_own(scripted):
+    inflight = 0
+    peak = 0
+    tasks = []
+
+    async def call(n):
+        nonlocal inflight, peak
+        inflight += 1
+        peak = max(peak, inflight)
+        tasks.append(asyncio.current_task())
+        try:
+            await asyncio.sleep(0.05)
+        finally:
+            inflight -= 1
+        return n * 10
+
+    events = await collect(scripted([("gather", [(0, (1,)), (0, (2,)), (0, (3,))], None)], hosts=[call]))
+    assert events == [[10, 20, 30]]
+    assert peak == 3
+    consumer = asyncio.current_task()
+    assert len({id(t) for t in tasks}) == 3
+    assert all(t is not consumer for t in tasks)
+
+
+async def test_hanging_branch_calls_are_abandoned_at_their_deadlines_together(scripted):
+    inflight = 0
+    peak = 0
+    cancelled = []
+
+    async def hangs():
+        nonlocal inflight, peak
+        inflight += 1
+        peak = max(peak, inflight)
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            cancelled.append(True)
+            raise
+        finally:
+            inflight -= 1
+
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    events = await collect(scripted([("gather", [(0, ()), (0, ()), (0, ()), (0, ())], 0.05)], hosts=[hangs]))
+    elapsed = loop.time() - start
+    assert events == [["timeout"] * 4]
+    assert peak == 4
+    assert cancelled == [True] * 4
+    assert elapsed < 2.0
+
+
+async def test_a_branch_runs_in_a_copy_of_the_consumer_s_context(scripted):
+    import contextvars
+
+    var = contextvars.ContextVar("branch_var", default="unset")
+    var.set("consumer")
+    seen = []
+
+    async def write(tag):
+        seen.append((tag, var.get()))
+        var.set(tag)
+        return tag
+
+    def read(tag):
+        # A sync callable of a branch runs in the branch's context too.
+        seen.append((tag, var.get()))
+        return var.get()
+
+    events = await collect(scripted([("gather", [(0, ("a",)), (0, ("b",))], None)], hosts=[write]))
+    assert events == [["a", "b"]]
+    assert sorted(seen) == [("a", "consumer"), ("b", "consumer")]
+    assert var.get() == "consumer", "a branch's writes stay in the branch"
+    seen.clear()
+    events = await collect(scripted([("gather", [(0, ("c",))], None)], hosts=[read]))
+    assert events == [["consumer"]]

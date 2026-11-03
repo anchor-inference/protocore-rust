@@ -31,16 +31,15 @@ use std::sync::atomic::Ordering;
 use pyo3::exceptions::{PyRuntimeError, PyStopAsyncIteration, PyStopIteration};
 use pyo3::panic::PanicException;
 use pyo3::prelude::*;
-use pyo3::types::{PyCFunction, PyDict, PyTuple};
 use tokio::sync::oneshot;
 
 use super::drive::{
-    CallCtl, Drive, DriveResult, FinishCall, Request, TurnBody, TurnFailure, launch, new_drive,
+    CallCtl, Drive, DriveResult, FinishCall, Request, TurnBody, TurnFailure, attach_task, launch,
+    new_drive,
 };
 use super::host_error::{new_cancelled, port_error_into_py};
 use super::loop_queue::queue_for;
 use super::sync_cell::SyncCell;
-use protocore::exec::lock::{Level, LevelLock};
 use protocore::ports::DriveScope;
 
 /// What an awaitable of the stream is for.
@@ -214,6 +213,7 @@ fn start(slf: &Bound<'_, TurnStream>) -> Result<(), PyErr> {
         ));
     };
     let drive = new_drive(queue, body.events());
+    drive.set_consumer_task((!task.is_none()).then(|| task.clone().unbind()));
     let admitted = body.admit(py);
     with(slf, |s| {
         s.event_loop = Some(event_loop.unbind());
@@ -382,34 +382,7 @@ fn spawn_task(
         Ok(t) => t,
         Err(err) => return finish(py, Err(err)),
     };
-    let finish = LevelLock::new(Level::Cell, Some(finish));
-    let callback = PyCFunction::new_closure(
-        py,
-        Some(c"_host_task_done"),
-        None,
-        move |args: &Bound<'_, PyTuple>, _kw: Option<&Bound<'_, PyDict>>| {
-            let py = args.py();
-            let Some(finish) = finish.with(Option::take) else {
-                return;
-            };
-            let result = match args.get_item(0) {
-                Ok(task) => task.call_method0("result").map(Bound::unbind),
-                Err(err) => Err(err),
-            };
-            finish(py, result);
-        },
-    );
-    match callback {
-        Ok(cb) => {
-            let _ = task.call_method1("add_done_callback", (cb,));
-        }
-        Err(err) => err.write_unraisable(py, Some(&task)),
-    }
-    let task_ref = task.clone().unbind();
-    ctl.task.with(|t| *t = Some(task_ref));
-    if ctl.cancel_requested.load(Ordering::Acquire) {
-        let _ = task.call_method0("cancel");
-    }
+    attach_task(py, &task, finish, &ctl);
 }
 
 /// One step of an awaitable of `slf` in `mode`.
