@@ -15,33 +15,34 @@ from the pin by `export/scripts/gen_model_meta.py` (`model_catalog.rs` →
 is the facade's Python class). The concrete models below still belong to their
 areas and are built on that base.
 
+Removed from here once their bindings were ported: the a3 host bridge and its
+awaitable driver (`rt/`), the leaf modules (`bind/leaves/`), the runtime constants
+with their provider, budgets and token counting, and `json_utils` (`bind/rc/`,
+`types/runtime_constants.rs`).
+
 Owner is the area that ports the file (the same names as the gate fragments in
 `export/gate/subsets.d/` and the binding modules in `crates/protocore-py/src/bind/`).
 
-93 files, 57928 lines.
+78 files, 53817 lines.
 
 | Owner | Files | Lines |
 |---|---:|---:|
 | a3-only, not ported | 16 | 6458 |
-| bridge | 2 | 842 |
 | context | 3 | 1111 |
 | context-manager | 2 | 1136 |
 | dispatch | 11 | 6687 |
 | hooks | 2 | 255 |
-| integration | 10 | 17694 |
-| leaves | 7 | 1653 |
+| integration | 9 | 17676 |
 | policies | 9 | 2751 |
 | providers | 3 | 2796 |
-| rc | 4 | 1117 |
 | resume | 3 | 640 |
 | stream | 2 | 1320 |
 | tools | 3 | 1340 |
-| types | 13 | 11756 |
+| types | 12 | 11275 |
 | window | 3 | 372 |
 
 | File (under `src/`) | Owner | Lines | Note |
 |---|---|---:|---|
-| `bridge.rs` | bridge | 320 | a3 host bridge; the bridge replaces it |
 | `contracts/ask_user.rs` | a3-only, not ported | 603 | no a26 module |
 | `contracts/attempt_ledger.rs` | types | 724 | binding of protocore/contracts/attempt_ledger.py |
 | `contracts/hooks.rs` | types | 59 | binding of protocore/contracts/hooks.py |
@@ -51,7 +52,6 @@ Owner is the area that ports the file (the same names as the gate fragments in
 | `contracts/mod.rs` | integration | 54 | module index of the a3 binding; the binding is laid out in rt/compat/types/bind/engine/surface |
 | `contracts/references.rs` | a3-only, not ported | 88 | no a26 module |
 | `contracts/resilience.rs` | types | 527 | binding of protocore/contracts/resilience.py |
-| `contracts/runtime_constants.rs` | types | 481 | binding of protocore/contracts/runtime_constants.py |
 | `contracts/search.rs` | types | 35 | binding of protocore/contracts/search.py |
 | `contracts/skills.rs` | types | 533 | binding of protocore/contracts/skills.py |
 | `contracts/terminal_answer_validation.rs` | a3-only, not ported | 457 | no a26 module |
@@ -62,26 +62,18 @@ Owner is the area that ports the file (the same names as the gate fragments in
 | `contracts/types.rs` | types | 5550 | binding of protocore/contracts/types.py |
 | `contracts/verification.rs` | a3-only, not ported | 1210 | no a26 module |
 | `contracts/workspace.rs` | types | 1408 | binding of protocore/contracts/workspace.py |
-| `coroutine.rs` | bridge | 522 | awaitable driver of the a3 binding; the bridge replaces it |
-| `events.rs` | leaves | 417 | binding of protocore.events |
 | `ingress.rs` | hooks | 56 | binding of protocore.ingress |
-| `json_utils.rs` | rc | 746 | binding of protocore.json_utils |
 | `runtime/adaptive_safety_band.rs` | a3-only, not ported | 486 | no a26 module |
 | `runtime/answer_narration.rs` | dispatch | 154 | binding of protocore/runtime/answer_narration.py |
 | `runtime/background.rs` | a3-only, not ported | 998 | no a26 module |
 | `runtime/candidate_delivery.rs` | dispatch | 124 | binding of protocore/runtime/candidate_delivery.py |
-| `runtime/chain_parser.rs` | leaves | 170 | binding of protocore/runtime/chain_parser.py |
 | `runtime/compact_checkpoint.rs` | window | 267 | binding of protocore/runtime/compact_checkpoint.py |
-| `runtime/context/budgets.rs` | rc | 210 | binding of protocore/runtime/context/budgets.py |
 | `runtime/context/compaction.rs` | context | 898 | binding of protocore/runtime/context/compaction.py |
 | `runtime/context/manager.rs` | context-manager | 491 | binding of protocore/runtime/context/manager.py |
 | `runtime/context/mod.rs` | integration | 22 | module index of the a3 binding; the binding is laid out in rt/compat/types/bind/engine/surface |
 | `runtime/context/session_memory.rs` | context-manager | 645 | binding of protocore/runtime/context/session_memory.py |
 | `runtime/correctness_bind.rs` | policies | 197 | binding of protocore/runtime/correctness_bind.py |
 | `runtime/deadline_clock.rs` | policies | 158 | binding of protocore/runtime/deadline_clock.py |
-| `runtime/events/envelope.rs` | leaves | 312 | binding of protocore/runtime/events/envelope.py |
-| `runtime/events/memory.rs` | leaves | 79 | binding of protocore/runtime/events/memory.py |
-| `runtime/events/mod.rs` | integration | 18 | module index of the a3 binding; the binding is laid out in rt/compat/types/bind/engine/surface |
 | `runtime/execution_profile.rs` | policies | 57 | binding of protocore/runtime/execution_profile.py |
 | `runtime/finalization_contract.rs` | a3-only, not ported | 72 | no a26 module |
 | `runtime/finalization_gate.rs` | a3-only, not ported | 547 | no a26 module |
@@ -92,7 +84,6 @@ Owner is the area that ports the file (the same names as the gate fragments in
 | `runtime/llm/mod.rs` | integration | 16 | module index of the a3 binding; the binding is laid out in rt/compat/types/bind/engine/surface |
 | `runtime/longfile_convergence.rs` | dispatch | 623 | binding of protocore/runtime/longfile_convergence.py |
 | `runtime/loop_guard.rs` | policies | 189 | binding of protocore/runtime/loop_guard.py |
-| `runtime/loop_state.rs` | leaves | 128 | binding of protocore/runtime/loop_state.py |
 | `runtime/loop_strategies.rs` | policies | 1191 | binding of protocore/runtime/loop_strategies.py |
 | `runtime/mod.rs` | integration | 118 | module index of the a3 binding; the binding is laid out in rt/compat/types/bind/engine/surface |
 | `runtime/path_policy.rs` | a3-only, not ported | 60 | no a26 module |
@@ -106,15 +97,11 @@ Owner is the area that ports the file (the same names as the gate fragments in
 | `runtime/result_eviction.rs` | context | 128 | binding of protocore/runtime/result_eviction.py |
 | `runtime/rules_activation.rs` | resume | 248 | binding of protocore/runtime/rules_activation.py |
 | `runtime/run_tool_preconditions.rs` | dispatch | 153 | binding of protocore/runtime/run_tool_preconditions.py |
-| `runtime/run_work_budget.rs` | leaves | 278 | binding of protocore/runtime/run_work_budget.py |
-| `runtime/runtime_constants.rs` | rc | 78 | binding of protocore/runtime/runtime_constants.py |
 | `runtime/session_tree.rs` | a3-only, not ported | 172 | no a26 module |
 | `runtime/skill_index.rs` | resume | 90 | binding of protocore/runtime/skill_index.py |
 | `runtime/soft_stop.rs` | dispatch | 306 | binding of protocore/runtime/soft_stop.py |
-| `runtime/subagent_budget.rs` | leaves | 269 | binding of protocore/runtime/subagent_budget.py |
 | `runtime/telemetry.rs` | policies | 174 | binding of protocore/runtime/telemetry.py |
 | `runtime/terminal_payload_normalize.rs` | a3-only, not ported | 39 | no a26 module |
-| `runtime/token_counting.rs` | rc | 83 | binding of protocore/runtime/token_counting.py |
 | `runtime/tool_dispatch.rs` | dispatch | 3165 | binding of protocore/runtime/tool_dispatch.py |
 | `runtime/tool_permission.rs` | dispatch | 896 | binding of protocore/runtime/tool_permission.py |
 | `runtime/tool_pool.rs` | a3-only, not ported | 130 | no a26 module |

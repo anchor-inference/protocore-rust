@@ -81,9 +81,6 @@ Checks of the area:
 - `SubagentTreeBudget` is not bound to the first event loop that uses it (the
   reference's semaphore refuses a second loop).
 - `json_utils` is the rc area's (`export/owners.d/rc.toml`), not this one.
-- The a3 files `legacy-a3/src/runtime/{events/*,run_work_budget,subagent_budget}.rs`
-  are superseded by this area's modules; `legacy-a3/**` is the integration
-  area's to remove.
 
 ## Files
 
