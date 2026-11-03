@@ -221,8 +221,10 @@ callback held the loop (the time the kernel kept the loop's thread off the CPU
 left out, from `/proc/thread-self/schedstat`), the first and a repeated
 `snapshot()` at 3k and its JSON size, RSS after the 3k history and after 20
 runs (`rearm()` between them) in a fresh interpreter. A scenario that reaches
-a stand-in prints `unavailable` with the name; the wheel's run records how
-many turns the native loop drove (`native_drives`).
+a stand-in prints `unavailable` with the name. Every row records the turns
+it ran (its warm-up included) and how far the runtime's `drives_native` and
+`drives_total` moved meanwhile; a row that runs no turn (the snapshot) records
+whether the call it measures is the extension's.
 
 `bench/components.py` measures the parts of a turn one by one on either
 implementation: `build_llm_request` with `estimate_request_prompt_tokens`
@@ -240,11 +242,14 @@ configuration they were taken in; `bench/record_baseline.py` records it
 again (pinned to cores 2-5).
 
 `bench/bench_gate.py` judges the wheel: the four targets from the turn
-scenarios, each `pass`, `miss` or `not yet native` (a scenario that reached a
-stand-in, or a run whose runtime drove no native turn - a fast Python loop
-does not count), and the components, the wheel's median against the pin's,
+scenarios, each `pass`, `miss` or `not yet native`, and the components, the wheel's median against the pin's,
 a part slower than the pin named (no approved target; the verdict does not
-change). Exit 0 PASS, 3 RED (a target not native yet), 1 FAIL (a native target
+change). A target is judged only when each scenario it reads is native on
+its own (`scenario_native`): both drive counters moved by exactly the row's
+turns, or, for a row without a turn, the extension's call ran and nothing was
+driven. A scenario that reached a stand-in, or ran one turn on the Python
+loop, keeps its targets `not yet native`, whatever the other scenarios of
+the run did - a fast Python loop does not count. Exit 0 PASS, 3 RED (a target not native yet), 1 FAIL (a native target
 missed, or a part could not run). `scripts/gate.sh` runs it with `--quick`
 (fewer repeats, no 8k history; under a minute) as its `bench` check after the
 upstream step, on the venvs that step left.
