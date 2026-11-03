@@ -5,18 +5,11 @@
 //! `protocore.tools.ask_user` over `protocore::tools::ask_user`.
 //!
 //! The five models are the model base (`frozen_py_model!`) over the crate's
-//! types, their bounds and cross-field rules the crate's check functions. A
-//! field that holds nested models (`options`, `questions`, `answers`) reads
-//! back as instances of the nested native class, as Pydantic's does: the
-//! base reads a nested model back as its dump, so each such field has its
-//! own getter, which writes the instances into the instance dictionary on
-//! the first read and hands the same list out after.
-//!
-//! TEMPORARY: `nested_list` and the three getters below stand in for the
-//! model base, which does not yet read a nested model back as an instance;
-//! remove them when it does. Until the base has non-frozen models,
-//! `AskUserAnswer` / `AskUserOutput` are frozen and hashable here, where the
-//! pin's are mutable and unhashable.
+//! types, their bounds and cross-field rules the crate's check functions; a
+//! field of nested models reads back as instances of the nested class, as
+//! the base reads it. Until the base has non-frozen models, `AskUserAnswer`
+//! and `AskUserOutput` are frozen and hashable here, where the pin's are
+//! mutable and unhashable.
 //!
 //! `AskUserTool` (a `Tool`) is a Python class with native methods
 //! (`native_class.rs`), made on first access to its name; the pause signal
@@ -36,8 +29,7 @@ use crate::bind::leaves::coro::{NativeCoroutine, Ready};
 use crate::bind::leaves::{add_function, facade_attr, publish_lazy};
 use crate::frozen_py_model;
 use crate::surface::namespace;
-use crate::types::model::{HostFields, read_field};
-use crate::types::pydantic::{GivenFields, json_from_py, json_to_py};
+use crate::types::pydantic::{json_from_py, json_to_py};
 
 pub(crate) const MODULE: &str = "protocore.tools.ask_user";
 
@@ -95,122 +87,6 @@ frozen_py_model!(
     validate = core::check_output,
 );
 crate::model_class_meta!(PyAskUserOutput, "AskUserOutput");
-
-/// What a nested instance records as given: the fields its dump holds.
-fn given_of<T: serde::Serialize>(value: &T) -> PyResult<GivenFields> {
-    let document = serde_json::to_value(value)
-        .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
-    Ok(GivenFields::of(document))
-}
-
-/// TEMPORARY (until the model base reads nested models back as instances).
-/// The list in field `field` of `obj`, as instances of `P`: the one in the
-/// instance dictionary when it already holds them, else `build`'s, written
-/// there for the next read.
-fn nested_list<'py, P: pyo3::PyClass>(
-    obj: &Bound<'py, PyAny>,
-    model: &str,
-    field: &str,
-    values: impl FnOnce() -> PyResult<Vec<(&'static str, Py<PyAny>)>>,
-    build: impl FnOnce(Python<'py>) -> PyResult<Vec<Py<P>>>,
-) -> PyResult<Py<PyAny>> {
-    let py = obj.py();
-    let current = read_field(model, obj, field, values)?.into_bound(py);
-    if let Ok(list) = current.cast::<PyList>()
-        && list.iter().all(|item| item.is_instance_of::<P>())
-    {
-        return Ok(current.unbind());
-    }
-    let built = PyList::new(py, build(py)?)?;
-    obj.getattr(pyo3::intern!(py, "__dict__"))?
-        .set_item(field, &built)?;
-    Ok(built.into_any().unbind())
-}
-
-macro_rules! nested_instance {
-    ($pystruct:ident, $value:expr, $py:expr) => {{
-        let value = $value;
-        let given = given_of(&value)?;
-        $pystruct::instantiate(
-            $py,
-            $pystruct {
-                inner: value,
-                given,
-                host: HostFields::default(),
-                pristine: false,
-            },
-        )
-    }};
-}
-
-#[pymethods]
-impl PyAskUserQuestion {
-    /// `options`, as `AskUserOption` instances.
-    #[getter]
-    fn options(slf: &Bound<'_, Self>) -> PyResult<Py<PyAny>> {
-        let py = slf.py();
-        let this = slf.get();
-        nested_list::<PyAskUserOption>(
-            slf.as_any(),
-            "AskUserQuestion",
-            "options",
-            || this.field_values(py),
-            |py| {
-                this.inner
-                    .options
-                    .iter()
-                    .map(|option| nested_instance!(PyAskUserOption, option.clone(), py))
-                    .collect()
-            },
-        )
-    }
-}
-
-#[pymethods]
-impl PyAskUserInput {
-    /// `questions`, as `AskUserQuestion` instances.
-    #[getter]
-    fn questions(slf: &Bound<'_, Self>) -> PyResult<Py<PyAny>> {
-        let py = slf.py();
-        let this = slf.get();
-        nested_list::<PyAskUserQuestion>(
-            slf.as_any(),
-            "AskUserInput",
-            "questions",
-            || this.field_values(py),
-            |py| {
-                this.inner
-                    .questions
-                    .iter()
-                    .map(|question| nested_instance!(PyAskUserQuestion, question.clone(), py))
-                    .collect()
-            },
-        )
-    }
-}
-
-#[pymethods]
-impl PyAskUserOutput {
-    /// `answers`, as `AskUserAnswer` instances.
-    #[getter]
-    fn answers(slf: &Bound<'_, Self>) -> PyResult<Py<PyAny>> {
-        let py = slf.py();
-        let this = slf.get();
-        nested_list::<PyAskUserAnswer>(
-            slf.as_any(),
-            "AskUserOutput",
-            "answers",
-            || this.field_values(py),
-            |py| {
-                this.inner
-                    .answers
-                    .iter()
-                    .map(|answer| nested_instance!(PyAskUserAnswer, answer.clone(), py))
-                    .collect()
-            },
-        )
-    }
-}
 
 /// `_inline_json_schema(schema)`.
 #[pyfunction]

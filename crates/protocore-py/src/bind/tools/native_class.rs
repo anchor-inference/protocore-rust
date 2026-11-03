@@ -128,13 +128,6 @@ impl<'py> ClassBody<'py> {
         )
     }
 
-    /// A method.
-    pub(crate) fn method(&self, name: &'static str, body: MethodBody) -> PyResult<&Self> {
-        let method = self.method_object(name, body)?;
-        self.namespace.set_item(name, method)?;
-        Ok(self)
-    }
-
     /// A read-only property.
     pub(crate) fn property(&self, name: &'static str, getter: MethodBody) -> PyResult<&Self> {
         let getter = self.method_object(name, getter)?;
@@ -158,35 +151,4 @@ impl<'py> ClassBody<'py> {
             .call1((self.name, bases, self.namespace))?
             .cast_into::<PyType>()?)
     }
-}
-
-/// The argument `name` of a call: positional at `index`, or by keyword.
-pub(crate) fn argument<'py>(
-    args: &Bound<'py, PyTuple>,
-    kwargs: Option<&Bound<'py, PyDict>>,
-    index: usize,
-    name: &str,
-) -> PyResult<Option<Bound<'py, PyAny>>> {
-    if index < args.len() {
-        return Ok(Some(args.get_item(index)?));
-    }
-    match kwargs {
-        Some(kwargs) => kwargs.get_item(name),
-        None => Ok(None),
-    }
-}
-
-/// [`argument`], required.
-pub(crate) fn required<'py>(
-    args: &Bound<'py, PyTuple>,
-    kwargs: Option<&Bound<'py, PyDict>>,
-    index: usize,
-    name: &str,
-    qualname: &str,
-) -> PyResult<Bound<'py, PyAny>> {
-    argument(args, kwargs, index, name)?.ok_or_else(|| {
-        pyo3::exceptions::PyTypeError::new_err(format!(
-            "{qualname}() missing 1 required positional argument: '{name}'"
-        ))
-    })
 }
