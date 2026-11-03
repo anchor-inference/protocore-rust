@@ -174,6 +174,7 @@ frozen_py_model!(
     interned = [],
     host = [],
     validate = checked,
+    mutable = true,
 );
 crate::model_class_meta!(PyRunState, "RunState");
 crate::model_pydantic_schema!(PyRunState);
