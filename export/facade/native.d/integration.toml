@@ -2,8 +2,9 @@
 # The facade generator (export/scripts/gen_facade.py) imports each of them
 # from protocore._rs instead of binding a stand-in. Every area keeps its own
 # fragment here and edits nothing else; the generator fails on a name listed
-# twice, on a name the pin does not bind at top level, and on two names that
-# would share one short name in protocore._rs.
+# twice, on a name the pin does not bind at top level, and on a name whose
+# module another area owns. A name of `protocore.a.b` is imported from
+# `protocore._rs.a.b`, the extension's namespace of that module.
 
 area = "integration"
 names = [

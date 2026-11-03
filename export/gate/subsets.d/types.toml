@@ -9,7 +9,7 @@ files = [
     "tests/test_constructible.py",  # free
     "tests/unit/contracts/test_attempt_ledger.py",  # free
     "tests/unit/contracts/test_event_durability.py",  # free
-    "tests/unit/contracts/test_evidence_retained_symbols.py",  # free
+    "tests/unit/contracts/test_evidence_retained_symbols.py",  # free; checks only that names are bound: stub until they are built
     "tests/unit/contracts/test_memory_contract.py",  # free
     "tests/unit/contracts/test_memory_provenance.py",  # free
     "tests/unit/contracts/test_provider_failure_contract.py",  # free
