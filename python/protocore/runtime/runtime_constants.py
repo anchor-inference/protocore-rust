@@ -11,8 +11,7 @@ production provider (PG-backed); this is an in-process static-default
 provider used by core fixtures and the in-memory runtime helper.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from protocore.contracts.runtime_constants import LoopConstants
-default_runtime_constants = _Unbuilt("protocore.runtime.runtime_constants.default_runtime_constants")
-StaticRuntimeConstantsProvider = _Unbuilt("protocore.runtime.runtime_constants.StaticRuntimeConstantsProvider")
+from protocore._rs.runtime.runtime_constants import default_runtime_constants as default_runtime_constants
+from protocore._rs.runtime.runtime_constants import StaticRuntimeConstantsProvider as StaticRuntimeConstantsProvider
 __all__ = ["StaticRuntimeConstantsProvider", "default_runtime_constants"]

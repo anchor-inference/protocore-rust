@@ -1,0 +1,16 @@
+# Names of the pin that the extension builds, for the rc area (LoopConstants,
+# its provider, the token budgets). The facade generator
+# (export/scripts/gen_facade.py) imports each of them from protocore._rs
+# instead of binding a stand-in. The native estimator of
+# protocore._native is not listed: that module is written by hand
+# (python/protocore/_native.py) and imports it itself.
+
+area = "rc"
+names = [
+    "protocore.contracts.runtime_constants.LONG_RUN_LOOP_GUARD",
+    "protocore.contracts.runtime_constants.LoopConstants",
+    "protocore.runtime.context.budgets.TokenBudgets",
+    "protocore.runtime.context.budgets.derive_budgets",
+    "protocore.runtime.runtime_constants.StaticRuntimeConstantsProvider",
+    "protocore.runtime.runtime_constants.default_runtime_constants",
+]

@@ -11,8 +11,6 @@ Upstream ships only its interface (``_native.pyi``); here the extension
 provides it, and :mod:`protocore.runtime.token_counting` imports it the way
 the pin does.
 """
-from protocore._rs import _Unbuilt
-
-estimate_tokens = _Unbuilt("protocore._native.estimate_tokens")
+from protocore._rs._native import estimate_tokens
 
 __all__ = ["estimate_tokens"]
