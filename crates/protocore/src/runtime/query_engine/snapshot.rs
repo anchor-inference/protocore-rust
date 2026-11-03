@@ -11,31 +11,34 @@
 //! level, `verification` only when the lifecycle is not the default one.
 //!
 //! Every field is read from where the native engine keeps it: the config,
-//! the [`EngineState`](super::EngineState), the run state, the stop flag, the
-//! engine's clock. A field the native engine does not keep yet is answered
-//! with its constructor value only where no native code path can have
-//! changed it — every writer of it in the reference sits behind a step the
-//! native turn refuses with [`TurnError::Unbuilt`]. Where the native engine
-//! may have passed a writer without recording what it wrote, the snapshot
-//! refuses loudly instead ([`SnapshotGap`]):
+//! the [`EngineState`](super::EngineState) (including what a model round
+//! leaves behind: the step settings, the skill catalogue, the tool deferral,
+//! the stall clock, the request overhead, the prompt anchor and the
+//! calibration), the run state, the stop flag, the engine's clock and — on
+//! the drive's [`CallCx`] — the background pool and the provider chain. A
+//! field the native engine does not keep yet is answered with its
+//! constructor value only where no native code path can have changed it:
+//! every writer of it in the reference sits behind a step the native turn
+//! refuses with [`TurnError::Unbuilt`]. Where that does not hold the
+//! snapshot refuses loudly instead ([`SnapshotGap`]):
 //!
-//! * after a model round — the reference's round records the step settings,
-//!   the skill catalog block, the tool deferral, the byte-production stall
-//!   clock, the recovery budget, the request overhead and the observed
-//!   prompt, none of which the native round keeps yet;
-//! * with a background pool or a provider chain — reading them is a port
-//!   call, and [`SnapshotSource::snapshot`] has no drive context to make it
-//!   on;
+//! * after `rearm()` — the native re-arm resets attributes the reference
+//!   keeps across it (`_REARM_PRESERVED_ATTRS`: the rules mark, the skill
+//!   catalogue, the tool deferral, the prompt anchor, the calibration);
+//! * once the run has provider usage — the native round does not charge the
+//!   run work ledger with it, which the reference's does;
+//! * with a background pool or a provider chain and no drive context
+//!   ([`snapshot`] called outside a drive; the turn passes its `CallCx`);
 //! * with `discovered_tools` in the config — the context manager's state;
 //! * with a private attribute of the snapshot set by the host on the
 //!   instance ([`EngineHost::has_attr`]).
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Map, Value};
 
 use super::{QueryEngine, SnapshotSource, TurnError};
+use crate::contracts::background::is_terminal_status;
 use crate::contracts::interrupt::serialise_interrupts;
 use crate::contracts::run_state::{
     RunAllowances, RunScopedState, RunWorkLedgerState, SubagentTreeBudgetState,
@@ -46,10 +49,12 @@ use crate::contracts::snapshot::{
     SNAPSHOT_SCHEMA_VERSION,
 };
 use crate::contracts::types::ContractModel;
+use crate::ports::drive::CallCx;
 use crate::runtime::deadline_clock::consumed_deadline_seconds;
+use crate::runtime::request_budget::hex_digest;
 use crate::runtime::run_work_budget::{RunWorkLedger, mint_run_work_ledger};
 use crate::runtime::subagent_budget::SubagentTreeBudget;
-use crate::runtime::tool_deferral::{tool_rules_mark, tool_rules_scope};
+use sha2::{Digest, Sha256};
 
 /// The area that ports what the native turn does not record yet.
 const WRITER_AREA: &str = "integration";
@@ -138,26 +143,26 @@ pub const HOST_SNAPSHOT_ATTRS: &[&str] = &[
     "lanes",
 ];
 
-/// The fields the reference's model round writes and the native round does
-/// not record yet: a snapshot after a round would answer them differently.
-pub const ROUND_FIELDS: &[&str] = &[
-    "last_step_settings",
+/// What the reference keeps across `rearm()` and the native re-arm resets.
+pub const REARM_RESET_FIELDS: &[&str] = &[
+    "tool_group_rules_mark",
     "skill_catalog_block_sha256",
     "deferred_tool_groups",
-    "turns_since_last_byte_adding_mutation",
-    "run_scoped_state.recovery_budget",
-    "request_overhead_tokens_raw",
     "last_observed_prompt_tokens",
     "prompt_anchor",
-    "token_estimate_calibration",
+    "request_overhead_tokens_raw",
     "token_estimate_calibration_model",
 ];
 
 /// Why a native snapshot cannot be taken honestly yet.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SnapshotGap {
-    /// A model round ran; [`ROUND_FIELDS`] were not recorded.
-    AfterRound,
+    /// The engine was re-armed; [`REARM_RESET_FIELDS`] were reset.
+    Rearmed,
+    /// Tokens on the run's usage the run work ledger was not charged with
+    /// (`_charge_run_work_tokens`, `query.py`): the native round adds a
+    /// provider's usage to `total_usage` and charges no ledger.
+    UsageNotCharged,
     /// `_live_background_task_ids` with a pool: a port call without a drive
     /// context.
     BackgroundPool,
@@ -172,12 +177,16 @@ pub enum SnapshotGap {
 impl SnapshotGap {
     fn into_error(self) -> TurnError {
         match self {
-            SnapshotGap::AfterRound => TurnError::unbuilt(
+            SnapshotGap::Rearmed => TurnError::unbuilt(
                 WRITER_AREA,
                 format!(
-                    "engine.snapshot() after a model round: the native round does not record {}",
-                    ROUND_FIELDS.join(", ")
+                    "engine.snapshot() after rearm(): the native re-arm resets {}, which the reference keeps",
+                    REARM_RESET_FIELDS.join(", ")
                 ),
+            ),
+            SnapshotGap::UsageNotCharged => TurnError::unbuilt(
+                WRITER_AREA,
+                "engine.snapshot() after provider usage: the native round does not charge run_scoped_state.run_work_ledger.tokens_charged (_charge_run_work_tokens)",
             ),
             SnapshotGap::BackgroundPool => TurnError::unbuilt(
                 "resume",
@@ -200,21 +209,13 @@ impl SnapshotGap {
 }
 
 /// The native `engine.snapshot()`, plugged into the engine as its
-/// [`SnapshotSource`] (`EngineSeams::snapshot`). One per engine.
-///
-/// It remembers that it has seen the engine past a model round: the
-/// reference keeps the skill catalog block and the tool deferral across
-/// `rearm()`, which resets every counter the native engine could tell a
-/// round by, so a snapshot of a re-armed engine that ran a round stays
-/// refused too.
+/// [`SnapshotSource`] (`EngineSeams::snapshot`).
 #[derive(Debug, Default)]
-pub struct EngineSnapshot {
-    saw_round: AtomicBool,
-}
+pub struct EngineSnapshot;
 
 impl EngineSnapshot {
     pub fn new() -> Self {
-        Self::default()
+        Self
     }
 
     /// The source as the engine's seam takes it.
@@ -225,27 +226,29 @@ impl EngineSnapshot {
 
 impl SnapshotSource for EngineSnapshot {
     fn snapshot(&self, engine: &QueryEngine) -> Result<Value, TurnError> {
-        let round = engine.with_state_host(|s| s.wire_round_seq > 0);
-        if round {
-            self.saw_round.store(true, Ordering::Release);
-        }
-        if self.saw_round.load(Ordering::Acquire) {
-            return Err(SnapshotGap::AfterRound.into_error());
-        }
         snapshot(engine).map(Value::Object)
+    }
+
+    fn snapshot_with(&self, cx: &CallCx, engine: &QueryEngine) -> Result<Value, TurnError> {
+        snapshot_with(cx, engine).map(Value::Object)
     }
 }
 
-/// What makes [`snapshot`] refuse, checked before anything is built.
-pub fn snapshot_gap(engine: &QueryEngine) -> Option<SnapshotGap> {
-    if engine.with_state_host(|s| s.wire_round_seq > 0) {
-        return Some(SnapshotGap::AfterRound);
+/// What makes the snapshot refuse, checked before anything is built;
+/// `with_cx` says whether the ports can be read.
+pub fn snapshot_gap(engine: &QueryEngine, with_cx: bool) -> Option<SnapshotGap> {
+    if engine.with_state_host(|s| s.tool_rules_mark.is_empty()) {
+        return Some(SnapshotGap::Rearmed);
+    }
+    let usage = engine.total_usage();
+    if usage.input_tokens + usage.output_tokens > 0 {
+        return Some(SnapshotGap::UsageNotCharged);
     }
     let ports = engine.ports();
-    if ports.background_pool.is_some() {
+    if !with_cx && ports.background_pool.is_some() {
         return Some(SnapshotGap::BackgroundPool);
     }
-    if ports.provider_chain.is_some() {
+    if !with_cx && ports.provider_chain.is_some() {
         return Some(SnapshotGap::ProviderChain);
     }
     if !engine.config().discovered_tools.is_empty() {
@@ -259,12 +262,29 @@ pub fn snapshot_gap(engine: &QueryEngine) -> Option<SnapshotGap> {
     None
 }
 
+/// [`snapshot`] on a drive: the background pool and the provider chain are
+/// read through `cx`.
+pub fn snapshot_with(cx: &CallCx, engine: &QueryEngine) -> Result<Map<String, Value>, TurnError> {
+    build(engine, Some(cx))
+}
+
 /// `QueryEngine.snapshot()` (`query_engine.py:3164`): the flat payload, or
 /// the loud refusal of a field the native engine cannot answer honestly.
 pub fn snapshot(engine: &QueryEngine) -> Result<Map<String, Value>, TurnError> {
-    if let Some(gap) = snapshot_gap(engine) {
+    build(engine, None)
+}
+
+fn build(engine: &QueryEngine, cx: Option<&CallCx>) -> Result<Map<String, Value>, TurnError> {
+    if let Some(gap) = snapshot_gap(engine, cx.is_some()) {
         return Err(gap.into_error());
     }
+    let (background_task_ids, chain_model) = match cx {
+        Some(cx) => (
+            live_background_task_ids(engine, cx)?,
+            chain_model_name(engine, cx)?,
+        ),
+        None => (Vec::new(), None),
+    };
     let config = engine.config();
     let rc = config.rc.clone();
     // `self.run_state.ensure_run_work_ledger(self.config.rc)`: resolved
@@ -289,6 +309,27 @@ pub fn snapshot(engine: &QueryEngine) -> Result<Map<String, Value>, TurnError> {
                 run_started_epoch: s.run_started_epoch,
                 run_started_monotonic: s.run_started_monotonic,
                 live_model_name: s.live_model_name.clone(),
+                last_observed_prompt_tokens: s.last_observed_prompt_tokens,
+                request_overhead_tokens_raw: s.request_overhead_tokens_raw,
+                prompt_anchor: s.prompt_anchor.as_ref().and_then(|anchor| {
+                    prompt_anchor_record(anchor, &s.history, &effective_model_name(s, &config))
+                }),
+                calibration_model: s.token_estimate_calibration_model.clone(),
+                turns_since_last_byte_adding_mutation: s.turns_since_last_byte_adding_mutation,
+                deferred_tool_groups: match (&s.tool_deferral, &s.restored_deferred_groups) {
+                    (Some(decision), _) => Some(decision.deferred_groups.clone()),
+                    (None, Some(groups)) => Some(groups.clone()),
+                    (None, None) => None,
+                },
+                tool_rules_mark: s.tool_rules_mark.clone(),
+                skill_catalog_block_sha256: s
+                    .skill_catalog_block
+                    .as_ref()
+                    .map(|block| hex_digest(&Sha256::digest(block.as_bytes()))),
+                last_step_settings: s
+                    .last_step_settings
+                    .as_ref()
+                    .map(|settings| serde_json::to_value(settings).map_err(|e| e.to_string())),
             },
             s.history.clone(),
         )
@@ -325,21 +366,27 @@ pub fn snapshot(engine: &QueryEngine) -> Result<Map<String, Value>, TurnError> {
         Value::Array(state_fields.pending_interrupts),
     );
     put("usage", Value::Object(state_fields.usage));
-    // Written only by a provider count (the stream area) and compaction.
-    put("last_observed_prompt_tokens", Value::from(0));
-    // Written per request by the request build, refused after a round.
-    put("request_overhead_tokens_raw", Value::from(0));
-    put("prompt_anchor", Value::Null);
+    put(
+        "last_observed_prompt_tokens",
+        Value::from(state_fields.last_observed_prompt_tokens),
+    );
+    put(
+        "request_overhead_tokens_raw",
+        Value::from(state_fields.request_overhead_tokens_raw),
+    );
+    put(
+        "prompt_anchor",
+        state_fields
+            .prompt_anchor
+            .map_or(Value::Null, Value::Object),
+    );
     put(
         "token_estimate_calibration",
         Value::from(rc.token_estimate_calibration),
     );
-    // `config.model_name` at construction; rebound only by a model change
-    // with a calibration (`set_token_estimate_calibration`), which no native
-    // path makes.
     put(
         "token_estimate_calibration_model",
-        Value::from(config.model_name.clone()),
+        Value::from(state_fields.calibration_model),
     );
     put("compaction", empty_compaction_state());
     put("last_heartbeat_ms", Value::from(0));
@@ -390,7 +437,10 @@ pub fn snapshot(engine: &QueryEngine) -> Result<Map<String, Value>, TurnError> {
     put("pending_reads_satisfied", Value::Array(Vec::new()));
     put("pending_reads_abandoned", Value::Array(Vec::new()));
     put("pending_reads_forced_attempts", Value::from(0));
-    put("turns_since_last_byte_adding_mutation", Value::from(0));
+    put(
+        "turns_since_last_byte_adding_mutation",
+        Value::from(state_fields.turns_since_last_byte_adding_mutation),
+    );
     put("longfile_forced_appends", Value::from(0));
     put("longfile_forced_finalizes", Value::from(0));
     put("longfile_active_path", Value::Null);
@@ -435,11 +485,17 @@ pub fn snapshot(engine: &QueryEngine) -> Result<Map<String, Value>, TurnError> {
     put("run_cause", Value::Null);
     put("has_final_answer", Value::Bool(engine.has_final_answer()));
     put("stop_requested", Value::Bool(engine.stop_requested()));
-    // `_live_background_task_ids()` without a pool (a pool is refused above).
-    put("background_task_ids", Value::Array(Vec::new()));
+    put(
+        "background_task_ids",
+        Value::Array(background_task_ids.into_iter().map(Value::String).collect()),
+    );
+    // Advanced only by the stream area's recovery, which the native turn
+    // refuses.
     put("provider_chain_advances", Value::from(0));
-    // No chain (a chain is refused above).
-    put("provider_chain_model_name", Value::Null);
+    put(
+        "provider_chain_model_name",
+        chain_model.map_or(Value::Null, Value::String),
+    );
     put(
         RUN_SCOPED_STATE_SNAPSHOT_KEY,
         Value::Object(run_scoped_snapshot(&run_state)),
@@ -452,20 +508,36 @@ pub fn snapshot(engine: &QueryEngine) -> Result<Map<String, Value>, TurnError> {
     put("spans", Value::Array(Vec::new()));
     // A config with discovered tools is refused above.
     put("discovered_tools", Value::Array(Vec::new()));
-    // Neither a deferral decision nor a restored one before a round.
-    put("deferred_tool_groups", Value::Null);
+    put(
+        "deferred_tool_groups",
+        state_fields
+            .deferred_tool_groups
+            .map_or(Value::Null, |groups| {
+                Value::Array(groups.into_iter().map(Value::String).collect())
+            }),
+    );
     put("tool_group_rules_given", Value::Array(Vec::new()));
-    // `tool_rules_mark(tool_rules_scope(...), key=...)` of `__init__`.
     put(
         "tool_group_rules_mark",
-        Value::from(tool_rules_mark(
-            &tool_rules_scope(&config.tenant_id, config.tool_rules_session_id.as_deref()),
-            &config.tool_rules_mark_key,
-        )),
+        Value::from(state_fields.tool_rules_mark),
     );
-    put("skill_catalog_block_sha256", Value::Null);
+    put(
+        "skill_catalog_block_sha256",
+        state_fields
+            .skill_catalog_block_sha256
+            .map_or(Value::Null, Value::String),
+    );
+    // Written by the request-manifest sink's path, which the native turn
+    // does not take (no sink is consulted).
     put("last_request_manifest", Value::Null);
-    put("last_step_settings", Value::Null);
+    put(
+        "last_step_settings",
+        match state_fields.last_step_settings {
+            None => Value::Null,
+            Some(Ok(value)) => value,
+            Some(Err(error)) => return Err(TurnError::Internal(error)),
+        },
+    );
     // `verification` only when the lifecycle is not the default one; no
     // native path moves it.
     put("open_intents", Value::Array(Vec::new()));
@@ -489,6 +561,78 @@ struct StateFields {
     run_started_epoch: f64,
     run_started_monotonic: f64,
     live_model_name: Option<String>,
+    last_observed_prompt_tokens: i64,
+    request_overhead_tokens_raw: i64,
+    prompt_anchor: Option<Map<String, Value>>,
+    calibration_model: String,
+    turns_since_last_byte_adding_mutation: i64,
+    deferred_tool_groups: Option<Vec<String>>,
+    tool_rules_mark: String,
+    skill_catalog_block_sha256: Option<String>,
+    last_step_settings: Option<Result<Value, String>>,
+}
+
+/// `effective_model_name` (`:4327`) on a state already locked.
+fn effective_model_name(state: &super::EngineState, config: &super::QueryEngineConfig) -> String {
+    match &state.live_model_name {
+        Some(name) if !name.is_empty() => name.clone(),
+        _ => config.model_name.clone(),
+    }
+}
+
+/// `_prompt_anchor_record()` (`:4513`) over `_live_prompt_anchor()`
+/// (`:4501`): the anchor while the history it counted is still the start of
+/// the history, message for message (identity), on the same model.
+fn prompt_anchor_record(
+    anchor: &super::state::PromptAnchor,
+    history: &crate::ports::history::HistorySnapshot,
+    model: &str,
+) -> Option<Map<String, Value>> {
+    if anchor.model != model {
+        return None;
+    }
+    let count = anchor.prefix.len();
+    if count > history.len() {
+        return None;
+    }
+    let same = (0..count).all(
+        |i| match (anchor.prefix.get_shared(i), history.get_shared(i)) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        },
+    );
+    if !same {
+        return None;
+    }
+    let mut out = Map::new();
+    out.insert("model".into(), Value::from(anchor.model.clone()));
+    out.insert("prompt_tokens".into(), Value::from(anchor.prompt_tokens));
+    out.insert("prefix_length".into(), Value::from(count));
+    Some(out)
+}
+
+/// `_live_background_task_ids()` (`query_engine.py:3532`).
+fn live_background_task_ids(engine: &QueryEngine, cx: &CallCx) -> Result<Vec<String>, TurnError> {
+    let Some(pool) = engine.ports().background_pool.clone() else {
+        return Ok(Vec::new());
+    };
+    let session = engine.config().session_id.clone();
+    let mut ids: Vec<String> = pool
+        .list(cx, &session)?
+        .iter()
+        .filter(|item| !is_terminal_status(item.status()))
+        .map(|item| item.id().to_owned())
+        .collect();
+    ids.sort();
+    Ok(ids)
+}
+
+/// `provider_chain.current_model_name() if provider_chain is not None`.
+fn chain_model_name(engine: &QueryEngine, cx: &CallCx) -> Result<Option<String>, TurnError> {
+    match engine.ports().provider_chain.clone() {
+        Some(chain) => Ok(Some(chain.current_model_name(cx)?)),
+        None => Ok(None),
+    }
 }
 
 /// `CompactionState()` as the snapshot states it: nothing native writes it

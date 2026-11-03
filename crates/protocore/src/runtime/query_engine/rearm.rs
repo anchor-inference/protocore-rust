@@ -75,17 +75,42 @@ pub fn restore_forcing(state: &mut EngineState, carried: CarriedForcing) {
 /// The skeleton's share of `rearm()` (`:2595-2696`): every field of
 /// [`EngineState`] goes back to its constructor value — `state` included
 /// (PENDING), the turn count, the usage, the run clock — except those
-/// `_REARM_PRESERVED_ATTRS` (`:940-1060`) names: `history`, and among the
-/// fields here `_restored_model_change` and `_live_model_name`. The caller
-/// checks `is_terminal` first (`InvalidStateTransitionError` otherwise) and
-/// clears the engine's slots and the stop flag.
+/// `_REARM_PRESERVED_ATTRS` (`:940-1090`) names. Of the fields here those are:
+/// `history`, `_persisted_history`, `_persisted_history_epoch`,
+/// `compaction_state`, `compact_checkpoint`, `last_observed_prompt_tokens`,
+/// `_prompt_anchor`, `_dispatched_history`, `_token_estimate_calibration_baseline`,
+/// `_token_estimate_calibration_model`, `_request_overhead_tokens_raw`,
+/// `_skill_catalog_block`, `_tool_deferral`, `_restored_deferred_groups`,
+/// `_restored_model_change`, `_tool_rules_mark`, `_live_model_name` and
+/// `_last_step_settings` (and the estimate of the history, which is derived
+/// from the history alone). Then `compaction_state.reset_retries()`
+/// (`:2688`). The caller checks `is_terminal` first, and clears the slots,
+/// the stop flag and the run state's streaks.
 pub fn rearm_state(state: &mut EngineState) {
-    let fresh = EngineState {
-        history: state.history.clone(),
-        restored_model_change: state.restored_model_change.take(),
-        live_model_name: state.live_model_name.take(),
+    let s = std::mem::take(state);
+    let mut fresh = EngineState {
+        history: s.history,
+        persisted_history: s.persisted_history,
+        persisted_history_epoch: s.persisted_history_epoch,
+        compaction_state: s.compaction_state,
+        compact_checkpoint: s.compact_checkpoint,
+        last_observed_prompt_tokens: s.last_observed_prompt_tokens,
+        prompt_anchor: s.prompt_anchor,
+        dispatched_history: s.dispatched_history,
+        token_estimate_calibration_baseline: s.token_estimate_calibration_baseline,
+        token_estimate_calibration_model: s.token_estimate_calibration_model,
+        request_overhead_tokens_raw: s.request_overhead_tokens_raw,
+        skill_catalog_block: s.skill_catalog_block,
+        tool_deferral: s.tool_deferral,
+        restored_deferred_groups: s.restored_deferred_groups,
+        restored_model_change: s.restored_model_change,
+        tool_rules_mark: s.tool_rules_mark,
+        live_model_name: s.live_model_name,
+        last_step_settings: s.last_step_settings,
+        history_estimate: s.history_estimate,
         ..EngineState::default()
     };
+    fresh.compaction_state.reset_retries();
     *state = fresh;
 }
 
@@ -108,5 +133,35 @@ mod tests {
         assert_eq!(s.per_turn.terminal_call_forced_attempts, 2);
         assert!(s.terminal_only_active);
         assert_eq!(s.per_turn.transient_stream_retry_count, 0);
+    }
+
+    #[test]
+    fn rearm_keeps_exactly_the_preserved_attributes() {
+        let mut s = EngineState {
+            turn_count: 3,
+            tool_rules_mark: "mark".into(),
+            skill_catalog_block: Some(String::new()),
+            last_observed_prompt_tokens: 9,
+            request_overhead_tokens_raw: 4,
+            token_estimate_calibration_model: "m".into(),
+            token_estimate_calibration_baseline: 1.5,
+            turns_since_last_byte_adding_mutation: 2,
+            live_model_name: Some("live".into()),
+            ..EngineState::default()
+        };
+        s.compaction_state.retry_count = 2;
+        s.compaction_state.blob_refs_created.push("b".into());
+        rearm_state(&mut s);
+        assert_eq!(s.turn_count, 0);
+        assert_eq!(s.turns_since_last_byte_adding_mutation, 0);
+        assert_eq!(s.tool_rules_mark, "mark");
+        assert_eq!(s.skill_catalog_block.as_deref(), Some(""));
+        assert_eq!(s.last_observed_prompt_tokens, 9);
+        assert_eq!(s.request_overhead_tokens_raw, 4);
+        assert_eq!(s.token_estimate_calibration_model, "m");
+        assert_eq!(s.token_estimate_calibration_baseline, 1.5);
+        assert_eq!(s.live_model_name.as_deref(), Some("live"));
+        assert_eq!(s.compaction_state.retry_count, 0);
+        assert_eq!(s.compaction_state.blob_refs_created, vec!["b".to_string()]);
     }
 }
