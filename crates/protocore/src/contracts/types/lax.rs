@@ -252,6 +252,9 @@ pub fn bool_from_value(value: &Value) -> Result<bool, Fault> {
         Value::Number(number) => match number.as_i64() {
             Some(0) => Ok(false),
             Some(1) => Ok(true),
+            // Pydantic's JSON parser reads an integer of more than eighteen
+            // digits as a big integer, which a bool does not take at all.
+            Some(int) if int.unsigned_abs() >= 1_000_000_000_000_000_000 => Err(BOOL_TYPE),
             Some(_) => Err(BOOL_PARSING),
             None => match number.as_f64() {
                 Some(0.0) => Ok(false),
@@ -277,18 +280,64 @@ pub fn bool_from_value(value: &Value) -> Result<bool, Fault> {
 
 // ------------------------------------------------------- Python builtins
 
+/// The first code point of each run of ten Unicode decimal digits
+/// (category Nd, Unicode 15.0 as CPython 3.12 has it), zero to nine.
+const DECIMAL_ZEROS: &[u32] = &[
+    0x30, 0x660, 0x6f0, 0x7c0, 0x966, 0x9e6, 0xa66, 0xae6, 0xb66, 0xbe6, 0xc66, 0xce6, 0xd66,
+    0xde6, 0xe50, 0xed0, 0xf20, 0x1040, 0x1090, 0x17e0, 0x1810, 0x1946, 0x19d0, 0x1a80, 0x1a90,
+    0x1b50, 0x1bb0, 0x1c40, 0x1c50, 0xa620, 0xa8d0, 0xa900, 0xa9d0, 0xa9f0, 0xaa50, 0xabf0, 0xff10,
+    0x104a0, 0x10d30, 0x11066, 0x110f0, 0x11136, 0x111d0, 0x112f0, 0x11450, 0x114d0, 0x11650,
+    0x116c0, 0x11730, 0x118e0, 0x11950, 0x11c50, 0x11d50, 0x11da0, 0x11f50, 0x16a60, 0x16ac0,
+    0x16b50, 0x1d7ce, 0x1d7d8, 0x1d7e2, 0x1d7ec, 0x1d7f6, 0x1e140, 0x1e2f0, 0x1e4f0, 0x1e950,
+    0x1fbf0,
+];
+
+/// The code points past ASCII that Python's `str.isspace()` takes.
+const WIDE_SPACES: &[u32] = &[
+    0x85, 0xa0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008,
+    0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000,
+];
+
+/// What CPython does to a string before `int()` / `float()` read it
+/// (`_PyUnicode_TransformDecimalAndSpaceToASCII`): a decimal digit of any
+/// script becomes its ASCII digit and wide whitespace a space; ASCII is kept.
+/// `None` for any other character, which no number literal holds.
+fn ascii_number_text(text: &str) -> Option<std::borrow::Cow<'_, str>> {
+    if text.is_ascii() {
+        return Some(std::borrow::Cow::Borrowed(text));
+    }
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        let code = u32::from(ch);
+        if ch.is_ascii() {
+            out.push(ch);
+        } else if WIDE_SPACES.contains(&code) {
+            out.push(' ');
+        } else {
+            let zero = DECIMAL_ZEROS.iter().rev().find(|&&zero| zero <= code)?;
+            let digit = code - zero;
+            if digit > 9 {
+                return None;
+            }
+            out.push(char::from(b'0' + digit as u8));
+        }
+    }
+    Some(std::borrow::Cow::Owned(out))
+}
+
 /// Python's `int(text)`: surrounding whitespace, a sign and `_` between
-/// digits; nothing fractional. `None` where Python raises (or for a value
-/// past `i64`).
+/// digits (of any script); nothing fractional. `None` where Python raises
+/// (or for a value past `i64`).
 pub fn python_int(text: &str) -> Option<i64> {
     let mut size = false;
-    decimal_int(text.trim(), &mut size)
+    decimal_int(ascii_number_text(text)?.trim(), &mut size)
 }
 
 /// Python's `float(text)`: surrounding whitespace, a sign, `_` between
-/// digits, `inf` / `infinity` / `nan` in any case.
+/// digits (of any script), `inf` / `infinity` / `nan` in any case.
 pub fn python_float(text: &str) -> Option<f64> {
-    let trimmed = text.trim();
+    let ascii = ascii_number_text(text)?;
+    let trimmed = ascii.trim();
     let (sign, body) = match trimmed.as_bytes() {
         [b'-', rest @ ..] => (-1.0, rest),
         [b'+', rest @ ..] => (1.0, rest),
@@ -438,6 +487,23 @@ mod tests {
         assert_eq!(kind(bool_from_value(&json!(2.0))), "bool_parsing");
         assert_eq!(kind(bool_from_value(&json!(0.5))), "bool_type");
         assert_eq!(kind(bool_from_value(&json!(9.3e18))), "bool_type");
+        // Pydantic 2.13.4 over JSON: eighteen digits are an integer, nineteen
+        // a big integer.
+        assert_eq!(
+            kind(bool_from_value(&json!(999_999_999_999_999_999_i64))),
+            "bool_parsing"
+        );
+        assert_eq!(
+            kind(bool_from_value(&json!(1_000_000_000_000_000_000_i64))),
+            "bool_type"
+        );
+        assert_eq!(kind(bool_from_value(&json!(i64::MAX))), "bool_type");
+        assert_eq!(kind(bool_from_value(&json!(i64::MIN))), "bool_type");
+        assert_eq!(
+            kind(bool_from_value(&json!(9_223_372_036_854_775_808_u64))),
+            "bool_type"
+        );
+        assert_eq!(kind(bool_from_value(&json!(9.2e18))), "bool_parsing");
         assert_eq!(kind(bool_from_value(&json!(null))), "bool_type");
     }
 
@@ -449,5 +515,19 @@ mod tests {
         assert_eq!(python_float("1_e1"), None);
         assert_eq!(python_float("+-1"), None);
         assert_eq!(python_float("-Infinity"), Some(f64::NEG_INFINITY));
+        // Decimal digits of any script and wide whitespace, as CPython 3.12.
+        assert_eq!(python_int("\u{661}\u{662}"), Some(12));
+        assert_eq!(python_int("\u{ff11}\u{ff12}"), Some(12));
+        assert_eq!(python_int(" \u{a0}12\u{3000}"), Some(12));
+        assert_eq!(python_int("1\u{662}_3"), Some(123));
+        assert_eq!(python_int("\u{85} 7 "), Some(7));
+        assert_eq!(python_int("\u{1c}12"), None);
+        assert_eq!(python_int("\u{2212}1"), None);
+        assert_eq!(python_int("\u{661}\u{662}.0"), None);
+        assert_eq!(python_float("\u{661}.\u{665}"), Some(1.5));
+        assert_eq!(python_float("\u{661}e\u{662}"), Some(100.0));
+        assert_eq!(python_float("\u{661}\u{662}.0"), Some(12.0));
+        assert_eq!(python_float("\u{1d7ce}"), Some(0.0));
+        assert_eq!(python_float("\u{2212}1"), None);
     }
 }

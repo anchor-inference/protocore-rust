@@ -69,7 +69,16 @@ interpreter (`<pinned python> export/gate/golden_cases/contracts_core.py`):
   through a reader compatible with `json.loads`, where `NaN` and the
   infinities become `null` and a lone surrogate becomes U+FFFD. That reader
   belongs to `json_utils`.
-- An integer field is an `i64`. Pydantic takes a Python int of any size.
+- An integer field is an `i64`. Pydantic takes a Python int of any size, from
+  a string or JSON alike (`"99999999999999999999"`, `9223372036854775808`); the
+  crate refuses one past `i64` with `int_parsing_size`, which Pydantic gives only
+  for a string of more than 4 300 digits. `python_int` (Python's `int()`) answers
+  `None` there. (`LoopConstants` is the exception: its Python class takes such a
+  value through Pydantic's own model, `docs/native/rc.md`.) A `bool` read from a
+  JSON integer of nineteen or more digits is `bool_type`, as Pydantic's parser
+  reads it as a big integer; eighteen digits and fewer are `bool_parsing`.
+- `python_int` / `python_float` read decimal digits of every script and wide
+  whitespace as CPython 3.12 does (Unicode 15.0).
 - A set field (`ToolVisibilityPolicy`, `CandidateBundle.reader_capabilities`)
   is kept sorted. Python iterates a set in an order that changes from process
   to process.
