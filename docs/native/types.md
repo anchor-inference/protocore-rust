@@ -190,6 +190,14 @@ What the base does now, beyond the description above (which it keeps):
   `dict`. A mapping view is accepted wherever a mapping is. A tuple inside the
   data comes back from the Rust value as a tuple of frozen values (the pin's
   `freeze_json` leaves a tuple as it is, so a list inside it stays a list).
+- **Fields with a serialiser** (`serialized = ["content", ...]`, optional and
+  additive). Pydantic never measures a field with a `field_serializer`
+  against its default, so `model_dump(exclude_defaults=True)` keeps it, on the
+  model and in every model that holds one (`WorkspaceHit.unit`). The model names
+  such fields; the class registers them by model name when it is made
+  (`__protocore_serialized__` lists them), and the dump planner consults that
+  at every depth. Fields that a Python subclass's serialiser covers are still
+  found the way they were, at the top.
 - **Frozen dataclasses refuse assignment and deletion as the class does.** A
   field is always `FrozenInstanceError`; any other name is `FrozenInstanceError`
   on a dataclass declared without slots (the generated method's

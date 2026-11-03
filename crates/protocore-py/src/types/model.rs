@@ -1884,7 +1884,7 @@ macro_rules! frozen_py_model {
         interned = [$(($field:literal, $enum_module:literal, $enum_class:literal)),* $(,)?] $(,)?
     ) => {
         $crate::frozen_py_model!(@model $pystruct, $pyname, $module, $ty,
-            [$(($field, $enum_module, $enum_class)),*], [], (), [], {}, {}, [], [], [], root);
+            [$(($field, $enum_module, $enum_class)),*], [], (), [], {}, {}, [], [], [], [], root);
     };
     (
         $pystruct:ident, $pyname:literal, $module:literal, $ty:ty,
@@ -1897,11 +1897,12 @@ macro_rules! frozen_py_model {
         $(, mirror = [$($mirror:literal),* $(,)?])?
         $(, private = [$(($private:literal, $factory:expr)),* $(,)?])?
         $(, frozen_json = [$($frozen:literal),* $(,)?])?
+        $(, serialized = [$($serialized:literal),* $(,)?])?
         $(, extends = $parent:ident)? $(,)?
     ) => {
         $crate::frozen_py_model!(@model $pystruct, $pyname, $module, $ty,
             [$(($field, $enum_module, $enum_class)),*], [$($host),*], ($($validate)?),
-            [$($hooks)?], {$($load)?}, {$($mutable)?}, [$($($mirror),*)?], [$($(($private, $factory)),*)?], [$($($frozen),*)?], $(extends $parent)? root);
+            [$($hooks)?], {$($load)?}, {$($mutable)?}, [$($($mirror),*)?], [$($(($private, $factory)),*)?], [$($($frozen),*)?], [$($($serialized),*)?], $(extends $parent)? root);
     };
 
     // ---- the struct: a root class, or a subclass of another model ----------
@@ -1971,7 +1972,7 @@ macro_rules! frozen_py_model {
     (
         @model $pystruct:ident, $pyname:literal, $module:literal, $ty:ty,
         [$(($field:literal, $enum_module:literal, $enum_class:literal)),*],
-        [$($host:literal),*], $checks:tt, [$($hooks:ty)?], $load:tt, $mutable:tt, [$($mirror:literal),*], [$(($private:literal, $factory:expr)),*], [$($frozen:literal),*], $($base:tt)+
+        [$($host:literal),*], $checks:tt, [$($hooks:ty)?], $load:tt, $mutable:tt, [$($mirror:literal),*], [$(($private:literal, $factory:expr)),*], [$($frozen:literal),*], [$($serialized:literal),*], $($base:tt)+
     ) => {
         $crate::frozen_py_model!(@struct $pystruct, $pyname, $module, $ty, $($base)+);
 
@@ -1994,6 +1995,10 @@ macro_rules! frozen_py_model {
             /// Fields whose value in the instance is made immutable
             /// (`freeze_json`), as the pin's validators do.
             const FROZEN_JSON: &'static [&'static str] = &[$($frozen),*];
+
+            /// Fields with a serialiser of their own: a dump with
+            /// `exclude_defaults` never leaves one out, at any depth.
+            const SERIALIZED: &'static [&'static str] = &[$($serialized),*];
 
             /// Make the private attributes of a new instance, unless it
             /// brings its own (a copy).
@@ -2415,6 +2420,15 @@ macro_rules! frozen_py_model {
                         value.initializer(py)
                     }
                 }
+            }
+
+            /// The fields with a serialiser of their own, which the dump
+            /// planner reads by the model's name wherever it meets one. Made
+            /// when the class is, so before any instance is.
+            #[classattr]
+            fn __protocore_serialized__() -> Vec<&'static str> {
+                $crate::types::pydantic::register_serialized($pyname, Self::SERIALIZED);
+                Self::SERIALIZED.to_vec()
             }
 
             #[classmethod]
