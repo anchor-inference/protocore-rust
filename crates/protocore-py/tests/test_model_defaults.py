@@ -63,6 +63,11 @@ SAMPLES = {
     "protocore.contracts.config.ConstantGroup": lambda: dict(key="k", owner="o"),
     "protocore.contracts.config.SpecOverlay": lambda: {},
     "protocore.contracts.runtime_constants.LoopConstants": lambda: {},
+    "protocore.tools.ask_user.AskUserOption": lambda: dict(label="L"),
+    "protocore.tools.ask_user.AskUserQuestion": lambda: dict(question="Q", allow_custom=True),
+    "protocore.tools.ask_user.AskUserInput": lambda: dict(questions=[dict(question="Q", allow_custom=True)]),
+    "protocore.tools.ask_user.AskUserAnswer": lambda: dict(question="Q"),
+    "protocore.tools.ask_user.AskUserOutput": lambda: dict(answers=[dict(question="Q")]),
 }
 
 
