@@ -417,7 +417,7 @@ fn default_max_tokens() -> i64 {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LLMRequest {
     pub model: String,
-    pub messages: Vec<Message>,
+    pub messages: Vec<std::sync::Arc<Message>>,
     #[serde(default)]
     pub tools: Vec<ToolDefinition>,
     #[serde(default = "default_max_tokens", deserialize_with = "lax::int")]
@@ -432,6 +432,14 @@ pub struct LLMRequest {
 
 impl LLMRequest {
     pub fn new(model: impl Into<String>, messages: Vec<Message>) -> Self {
+        Self::from_shared(
+            model,
+            messages.into_iter().map(std::sync::Arc::new).collect(),
+        )
+    }
+
+    /// Build a request over messages the caller already shares, without copying them.
+    pub fn from_shared(model: impl Into<String>, messages: Vec<std::sync::Arc<Message>>) -> Self {
         Self {
             model: model.into(),
             messages,
@@ -446,7 +454,9 @@ impl LLMRequest {
 
 impl ContractModel for LLMRequest {
     fn validate(&self) -> Result<(), String> {
-        self.messages.iter().try_for_each(ContractModel::validate)?;
+        self.messages
+            .iter()
+            .try_for_each(|message| message.validate())?;
         self.tools.iter().try_for_each(ContractModel::validate)
     }
 }
