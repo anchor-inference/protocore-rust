@@ -111,16 +111,16 @@ CompactionAttempt = _Unbuilt("protocore.runtime.context.compaction.CompactionAtt
 CompactionState = _Unbuilt("protocore.runtime.context.compaction.CompactionState")
 from protocore._rs.runtime.context.compaction import _strip_injection_patterns as _strip_injection_patterns
 _block_text_for_estimation = _Unbuilt("protocore.runtime.context.compaction._block_text_for_estimation")
-_message_text_for_estimation = _Unbuilt("protocore.runtime.context.compaction._message_text_for_estimation")
+from protocore._rs.runtime.context.compaction import _message_text_for_estimation as _message_text_for_estimation
 _token_estimate_signature = _Unbuilt("protocore.runtime.context.compaction._token_estimate_signature")
 _estimate_message_tokens_uncached = _Unbuilt("protocore.runtime.context.compaction._estimate_message_tokens_uncached")
 _reasoning_items_tokens = _Unbuilt("protocore.runtime.context.compaction._reasoning_items_tokens")
 _CachedEstimate = _Unbuilt("protocore.runtime.context.compaction._CachedEstimate")
-TokenEstimator = _Unbuilt("protocore.runtime.context.compaction.TokenEstimator")
+from protocore._rs.runtime.context.compaction import TokenEstimator as TokenEstimator
 _shared_estimator = _Unbuilt("protocore.runtime.context.compaction._shared_estimator")
-estimate_message_tokens = _Unbuilt("protocore.runtime.context.compaction.estimate_message_tokens")
-estimate_history_tokens = _Unbuilt("protocore.runtime.context.compaction.estimate_history_tokens")
-estimate_history_tokens_uncalibrated = _Unbuilt("protocore.runtime.context.compaction.estimate_history_tokens_uncalibrated")
+from protocore._rs.runtime.context.compaction import estimate_message_tokens as estimate_message_tokens
+from protocore._rs.runtime.context.compaction import estimate_history_tokens as estimate_history_tokens
+from protocore._rs.runtime.context.compaction import estimate_history_tokens_uncalibrated as estimate_history_tokens_uncalibrated
 _content_is_already_compacted = _Unbuilt("protocore.runtime.context.compaction._content_is_already_compacted")
 _stable_turn_key = _Unbuilt("protocore.runtime.context.compaction._stable_turn_key")
 current_tool_batch_protect_index = _Unbuilt("protocore.runtime.context.compaction.current_tool_batch_protect_index")
@@ -153,7 +153,7 @@ _operator_turn_indices = _Unbuilt("protocore.runtime.context.compaction._operato
 _is_compaction_artefact = _Unbuilt("protocore.runtime.context.compaction._is_compaction_artefact")
 from protocore._rs.runtime.context.compaction import summariser_input_cap as summariser_input_cap
 _clip_middle = _Unbuilt("protocore.runtime.context.compaction._clip_middle")
-render_span_for_summary = _Unbuilt("protocore.runtime.context.compaction.render_span_for_summary")
+from protocore._rs.runtime.context.compaction import render_span_for_summary as render_span_for_summary
 _originals_for = _Unbuilt("protocore.runtime.context.compaction._originals_for")
 _store_originals = _Unbuilt("protocore.runtime.context.compaction._store_originals")
 _SPAN_REQUEST_LINE = _Unbuilt("protocore.runtime.context.compaction._SPAN_REQUEST_LINE")

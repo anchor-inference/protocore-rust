@@ -12,6 +12,8 @@
 //! turn calls the crate's functions directly.
 
 mod carrier;
+mod history;
+mod models;
 
 use pyo3::prelude::*;
 use pyo3::types::{PyFrozenSet, PyList, PyTuple};
@@ -143,6 +145,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
 
     carrier::register(m)?;
+    history::register(m)?;
 
     let ns = namespace::module(m, LEDGER)?;
     ns.add("RANK_OPERATOR", lg::RANK_OPERATOR)?;

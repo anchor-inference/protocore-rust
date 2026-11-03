@@ -51,6 +51,6 @@ from protocore.runtime.token_counting import estimate_tokens
 _PLACEHOLDER_PROBE = _Unbuilt("protocore.runtime.tool_image_retention._PLACEHOLDER_PROBE")
 from protocore._rs.runtime.tool_image_retention import evicted_image_count as evicted_image_count
 _evictions = _Unbuilt("protocore.runtime.tool_image_retention._evictions")
-evicted_image_tokens = _Unbuilt("protocore.runtime.tool_image_retention.evicted_image_tokens")
-retain_recent_tool_images = _Unbuilt("protocore.runtime.tool_image_retention.retain_recent_tool_images")
+from protocore._rs.runtime.tool_image_retention import evicted_image_tokens as evicted_image_tokens
+from protocore._rs.runtime.tool_image_retention import retain_recent_tool_images as retain_recent_tool_images
 __all__ = ["evicted_image_count", "evicted_image_tokens", "retain_recent_tool_images"]

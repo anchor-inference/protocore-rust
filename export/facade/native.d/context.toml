@@ -3,10 +3,9 @@
 # the wire format). The facade generator (export/scripts/gen_facade.py)
 # imports each of them from protocore._rs instead of binding a stand-in.
 #
-# Bound: the names whose arguments and answers are plain values. A name that
-# takes or returns a Message, a block, a CompactionSourceRef or an LLMRequest
-# keeps its stand-in until the types area binds those models; the native turn
-# calls the crate's functions directly (docs/native/context.md).
+# Bound: the names whose arguments and answers are plain values or the types
+# area's models (read through their JSON dump). The tiers, Ledger and the
+# budget's fitting keep their stand-ins for now (docs/native/context.md).
 
 area = "context"
 names = [
@@ -20,7 +19,13 @@ names = [
     "protocore.runtime.context.carrier.summary_output_budget",
     "protocore.runtime.context.compaction.COMPACTION_FLOOR_METADATA_KEY",
     "protocore.runtime.context.compaction.COMPACTION_FOLD_METADATA_KEY",
+    "protocore.runtime.context.compaction.TokenEstimator",
+    "protocore.runtime.context.compaction._message_text_for_estimation",
     "protocore.runtime.context.compaction._strip_injection_patterns",
+    "protocore.runtime.context.compaction.estimate_history_tokens",
+    "protocore.runtime.context.compaction.estimate_history_tokens_uncalibrated",
+    "protocore.runtime.context.compaction.estimate_message_tokens",
+    "protocore.runtime.context.compaction.render_span_for_summary",
     "protocore.runtime.context.compaction.summariser_input_cap",
     "protocore.runtime.context.ledger.RANK_CALL",
     "protocore.runtime.context.ledger.RANK_OPERATOR",
@@ -30,8 +35,17 @@ names = [
     "protocore.runtime.request_budget.near_limit",
     "protocore.runtime.request_budget.worst_case_ratio",
     "protocore.runtime.result_eviction.apply_line_cap",
+    "protocore.runtime.result_eviction.evict_history_for_llm",
     "protocore.runtime.result_eviction.evictable_tool_names",
     "protocore.runtime.result_eviction.is_compacted_placeholder",
+    "protocore.runtime.result_eviction.is_pinned_result",
+    "protocore.runtime.result_eviction.pins_invalidated_by_writes",
+    "protocore.runtime.result_eviction.tool_name_for_result",
+    "protocore.runtime.result_eviction.tool_names_by_call_id",
     "protocore.runtime.tool_image_retention.evicted_image_count",
+    "protocore.runtime.tool_image_retention.evicted_image_tokens",
+    "protocore.runtime.tool_image_retention.retain_recent_tool_images",
     "protocore.runtime.wire_format.is_compacted_placeholder",
+    "protocore.runtime.wire_format.parse_compacted_placeholder",
+    "protocore.runtime.wire_format.render_compacted_placeholder",
 ]

@@ -33,9 +33,9 @@ CompactionVariant = Literal["SNAPSHOT", "RERUN"]
 _MARKER: Final[str] = PROTOCOL_COMPACTED_TOOL_RESULT_V1
 _b64 = _Unbuilt("protocore.runtime.wire_format._b64")
 _unb64 = _Unbuilt("protocore.runtime.wire_format._unb64")
-render_compacted_placeholder = _Unbuilt("protocore.runtime.wire_format.render_compacted_placeholder")
+from protocore._rs.runtime.wire_format import render_compacted_placeholder as render_compacted_placeholder
 _PARSE_RE = _Unbuilt("protocore.runtime.wire_format._PARSE_RE")
-parse_compacted_placeholder = _Unbuilt("protocore.runtime.wire_format.parse_compacted_placeholder")
+from protocore._rs.runtime.wire_format import parse_compacted_placeholder as parse_compacted_placeholder
 from protocore._rs.runtime.wire_format import is_compacted_placeholder as is_compacted_placeholder
 __all__ = [
     "CompactionVariant",
