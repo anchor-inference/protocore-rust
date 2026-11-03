@@ -796,8 +796,55 @@ fn bundled_prompt_provider(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
     Ok(made)
 }
 
+/// The protocol the native provider implements as a port.
+const PROMPT_PROTOCOL: &str = "protocore.contracts.prompts.IPromptTemplateProvider";
+
+/// The native provider as an implementation of the prompts port: an
+/// instance is the crate's provider, unless its host changed `_env` (then it
+/// renders with Jinja2 and is taken as a host object).
+static NATIVE_PROVIDER: crate::compat::native::NativeClass = crate::compat::native::NativeClass {
+    protocol: PROMPT_PROTOCOL,
+    class: |py| py.get_type::<PyJinjaPromptTemplateProvider>(),
+    methods: crate::compat::native::PROMPT_METHODS,
+    native: |obj| {
+        let this = obj.cast::<PyJinjaPromptTemplateProvider>().ok()?;
+        let py = obj.py();
+        if let Some(env) = this.get().env.get(py)
+            && env
+                .bind(py)
+                .call_method0("customised")
+                .and_then(|c| c.is_truthy())
+                .unwrap_or(true)
+        {
+            return None;
+        }
+        let port: Arc<dyn protocore::ports::prompts::PromptTemplateProvider> =
+            this.get().inner.clone();
+        Some(Box::new(port))
+    },
+    // Frozen, without a `__dict__`: a Python subclass's overrides are read
+    // when it becomes a port.
+    watch: |_| None,
+};
+
+/// The lane a prompt provider takes as a port (`native`, `partial`), `None`
+/// for a host object: what the binding's tests check the registration by.
+#[cfg(feature = "rt-testing")]
+#[pyfunction]
+fn _prompt_provider_lane(obj: &Bound<'_, PyAny>) -> Option<&'static str> {
+    crate::compat::native::routed::<dyn protocore::ports::prompts::PromptTemplateProvider, ()>(
+        obj,
+        PROMPT_PROTOCOL,
+        |_| (),
+    )
+    .map(|(_, lane)| lane.as_str())
+}
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
+    crate::compat::native::register_native(&NATIVE_PROVIDER);
+    #[cfg(feature = "rt-testing")]
+    m.add_function(wrap_pyfunction!(_prompt_provider_lane, m)?)?;
     let provider = py.get_type::<PyJinjaPromptTemplateProvider>();
     let loader = py.get_type::<PyAllowlistedLoader>();
     let entries: Vec<&str> = BUNDLED_INCLUDE_ALLOWLIST.to_vec();

@@ -619,3 +619,28 @@ def test_a_host_override_layer_renders_through_env_as_on_the_pin():
         assert done.returncode == 0, done.stderr[-3000:]
         answers[side] = json.loads(done.stdout)
     assert answers["wheel"] == answers["pin"]
+
+
+# --------------------------------------------------------------------------
+# The provider as a native port
+# --------------------------------------------------------------------------
+
+_lane = getattr(__import__("protocore._rs", fromlist=["_rs"]), "_prompt_provider_lane", None)
+
+
+@pytest.mark.skipif(_lane is None, reason="the test aid is built with feature rt-testing only")
+def test_the_provider_is_registered_as_a_native_port(tmp_path):
+    class Overriding(JinjaPromptTemplateProvider):
+        __slots__ = ()
+
+        def render(self, name, context=None):
+            return "own"
+
+    assert _lane(JinjaPromptTemplateProvider()) == "native"
+    assert _lane(bundled_prompt_provider()) == "native"
+    assert _lane(Overriding()) == "partial"
+    customised = JinjaPromptTemplateProvider()
+    customised._env.globals["company"] = "ACME"
+    # A host that changed `_env` renders with Jinja2: not the crate's provider.
+    assert _lane(customised) is None
+    assert _lane(object()) is None
