@@ -91,7 +91,10 @@ pub(crate) fn declare_annotations(module: &Bound<'_, PyModule>) -> PyResult<()> 
     let py = module.py();
     declare_within(module)?;
     let modules = py.import("sys")?.getattr("modules")?;
-    for (name, published) in modules.cast::<PyDict>()?.iter() {
+    // A copy: emulating a dataclass imports `dataclasses`, which may add to
+    // `sys.modules` while it is walked.
+    let listed: Vec<_> = modules.cast::<PyDict>()?.iter().collect();
+    for (name, published) in listed {
         let Ok(dotted) = name.extract::<String>() else {
             continue;
         };
@@ -108,8 +111,8 @@ pub(crate) fn declare_annotations(module: &Bound<'_, PyModule>) -> PyResult<()> 
 /// Annotate every class one module publishes that the catalog declares.
 fn declare_within(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = module.py();
-    let published = module.dict();
-    for (_, value) in published.iter() {
+    let published: Vec<_> = module.dict().values().iter().collect();
+    for value in published {
         let Ok(class) = value.cast::<PyType>() else {
             continue;
         };
@@ -125,17 +128,18 @@ fn declare_within(module: &Bound<'_, PyModule>) -> PyResult<()> {
         else {
             continue;
         };
-        let Some(stated) = ANNOTATIONS
+        if let Some(stated) = ANNOTATIONS
             .iter()
             .find(|spec| spec.module == owner && spec.name == name)
-        else {
-            continue;
-        };
-        let annotations = PyDict::new(py);
-        for (field, annotation) in stated.entries {
-            annotations.set_item(field, annotation)?;
+        {
+            let annotations = PyDict::new(py);
+            for (field, annotation) in stated.entries {
+                annotations.set_item(field, annotation)?;
+            }
+            class.setattr("__annotations__", annotations)?;
         }
-        class.setattr("__annotations__", annotations)?;
+        // After the annotations: a dataclass field's type is its annotation.
+        crate::types::dataclass::emulate(class, &owner, &name)?;
     }
     Ok(())
 }
