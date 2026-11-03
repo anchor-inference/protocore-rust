@@ -1,0 +1,221 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+"""What a field left out gives, on every model of the facade, against the pin.
+
+Two scans run as one program in a child interpreter of the pin (the pinned
+checkout first on ``sys.path``) and of the wheel, and their answers are
+compared:
+
+- **declarations**: every model class of every module the pin has (a model
+  the wheel does not build yet is a stand-in and is left out), every
+  field: ``is_required()``, ``get_default()``, whether there is a
+  ``default_factory``, what it builds and whether it takes the validated data;
+- **instances**: every model the extension builds natively, constructed with
+  only its required fields, every field left out: the value read, its truth,
+  and ``model_dump()`` in both modes.
+
+A value a factory builds anew each time (an id, a timestamp) is compared by
+its type; anything else by its ``repr``. A native model with no sample input
+in ``SAMPLES`` below fails the scan, so a new one cannot go unchecked.
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+
+def _pinned_tree() -> Path:
+    if os.environ.get("PROTOCORE_PINNED_TREE"):
+        return Path(os.environ["PROTOCORE_PINNED_TREE"])
+    root = Path(__file__).resolve().parents[3]
+    fields = dict(
+        line.split("=", 1) for line in (root / "export" / "UPSTREAM").read_text().splitlines()
+        if "=" in line and not line.startswith("#")
+    )
+    return root / "export" / "pinned" / fields["commit"].strip()
+
+
+SCAN = r'''
+import importlib, json, sys, time, warnings
+from pathlib import Path
+
+pin, side = Path(sys.argv[1]), sys.argv[2]
+if side == "pin":
+    sys.path.insert(0, str(pin))
+warnings.simplefilter("ignore")
+
+from protocore.runtime.events.types import EventType
+
+SAMPLES = {
+    "protocore.runtime.events.envelope.TurnEvent": lambda: dict(type=next(iter(EventType)), run_id="r"),
+    "protocore.contracts.config.ConstantSpec": lambda: dict(name="n", kind="int", group="g", owner="o"),
+    "protocore.contracts.config.InvariantViolation": lambda: dict(key="k", fields=("a", "b"), message="m"),
+    "protocore.contracts.config._Invariant": lambda: dict(key="k", fields=("a", "b"), message="m"),
+    "protocore.contracts.config.GroupInvariant": lambda: dict(key="k", fields=("a", "b"), message="m"),
+    "protocore.contracts.config.CrossGroupInvariant": lambda: dict(
+        key="k", fields=("a", "b"), message="m", groups=("g", "h")),
+    "protocore.contracts.config.ConstantGroup": lambda: dict(key="k", owner="o"),
+    "protocore.contracts.config.SpecOverlay": lambda: {},
+    "protocore.contracts.runtime_constants.LoopConstants": lambda: {},
+}
+
+
+def name_of(value):
+    kind = type(value)
+    return f"{kind.__module__}.{kind.__qualname__}"
+
+
+def stable(make):
+    """What two calls of ``make`` give: the repr when they agree, the type when not."""
+    try:
+        first = make()
+        time.sleep(0.002)  # a millisecond clock moves on between the two
+        second = make()
+    except Exception as exc:
+        return ["raises", type(exc).__name__]
+    try:
+        same = first == second
+    except Exception:
+        same = False
+    return [name_of(first), repr(first) if same is True else None]
+
+
+modules = []
+for path in sorted((pin / "protocore").rglob("*.py")):
+    parts = list(path.relative_to(pin).with_suffix("").parts)
+    if parts[-1] == "__init__":
+        parts = parts[:-1]
+    modules.append(".".join(parts))
+
+declared, instances, native, skipped, unbuilt = {}, {}, [], [], []
+for modname in modules:
+    try:
+        module = importlib.import_module(modname)
+    except Exception as exc:
+        skipped.append([modname, type(exc).__name__])
+        continue
+    for attr, cls in sorted(vars(module).items()):
+        if type(cls).__name__ == "_Unbuilt" and str(cls) == f"<unbuilt {modname}.{attr}>":
+            unbuilt.append(f"{modname}.{attr}")
+            continue
+        if not isinstance(cls, type) or cls.__qualname__ != attr or not hasattr(cls, "model_fields"):
+            continue
+        if cls.__module__ not in (modname, "protocore._rs." + modname) and not cls.__module__.startswith(
+                "protocore._rs"):
+            continue
+        qual = f"{modname}.{attr}"
+        if qual in declared:
+            continue
+        fields = {}
+        for fname, info in dict(cls.model_fields).items():
+            entry = {"required": info.is_required()}
+            entry["default"] = stable(lambda: info.get_default())
+            factory = getattr(info, "default_factory", "<missing>")
+            entry["factory"] = "<missing>" if isinstance(factory, str) else factory is not None
+            if factory is not None and not isinstance(factory, str):
+                entry["takes_data"] = getattr(info, "default_factory_takes_data", "<missing>")
+                entry["built"] = stable(lambda: info.get_default(call_default_factory=True, validated_data={}))
+            fields[fname] = entry
+        declared[qual] = fields
+        if type(cls).__module__.startswith("pydantic"):
+            continue
+        native.append(qual)
+        sample = SAMPLES.get(qual)
+        if sample is None:
+            instances[qual] = "no sample input"
+            continue
+        out = {}
+        for fname, info in dict(cls.model_fields).items():
+            if fname in sample() or info.is_required():
+                continue
+
+            def read(fname=fname):
+                return getattr(cls(**sample()), fname)
+
+            def truth(fname=fname):
+                return bool(getattr(cls(**sample()), fname))
+
+            out[fname] = {"value": stable(read), "bool": stable(truth)}
+
+        def dumped(mode):
+            def go():
+                return sorted((k, name_of(v)) for k, v in cls(**sample()).model_dump(mode=mode).items())
+            return go
+
+        out["<model_dump>"] = stable(dumped("python"))
+        out["<model_dump json>"] = stable(dumped("json"))
+        instances[qual] = out
+
+print(json.dumps({"declared": declared, "instances": instances, "native": native, "skipped": skipped,
+                  "unbuilt": unbuilt}))
+'''
+
+
+@pytest.fixture(scope="module")
+def scans() -> dict[str, dict]:
+    pin = _pinned_tree()
+    out = {}
+    for side in ("pin", "wheel"):
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        done = subprocess.run([sys.executable, "-P", "-c", SCAN, str(pin), side], capture_output=True, text=True,
+                              env=env)
+        assert done.returncode == 0, done.stderr[-4000:]
+        out[side] = json.loads(done.stdout)
+    return out
+
+
+def test_the_scan_reaches_every_model(scans: dict[str, dict]) -> None:
+    pin, wheel = scans["pin"], scans["wheel"]
+    assert not pin["skipped"] and not wheel["skipped"], (pin["skipped"], wheel["skipped"])
+    # A model the wheel does not build yet is a stand-in the gate counts
+    # elsewhere; every other model of the pin is scanned on both sides.
+    assert not pin["unbuilt"]
+    stand_ins = set(wheel["unbuilt"]) & set(pin["declared"])
+    assert sorted(set(wheel["declared"]) | stand_ins) == sorted(pin["declared"])
+    # The extension builds models of its own; the scan must find them.
+    assert "protocore.runtime.events.envelope.TurnEvent" in wheel["native"]
+    assert not pin["native"]
+
+
+def test_every_field_declares_the_pins_default(scans: dict[str, dict]) -> None:
+    pin, wheel = scans["pin"]["declared"], scans["wheel"]["declared"]
+    differ = [
+        f"{model}.{field}: pin {pin[model][field]} wheel {wheel[model].get(field)}"
+        for model in pin
+        for field in pin[model]
+        if model in wheel and wheel[model].get(field) != pin[model][field]
+    ]
+    assert not differ, "\n".join(differ)
+
+
+def test_every_native_model_fills_a_left_out_field_as_the_pin(scans: dict[str, dict]) -> None:
+    wheel = scans["wheel"]["instances"]
+    assert wheel, "no natively built model found"
+    pin_side = subprocess.run(
+        [sys.executable, "-P", "-c", SCAN.replace('if type(cls).__module__.startswith("pydantic"):\n            continue',
+                                                  "if qual not in NATIVE:\n            continue")
+         .replace("declared, instances", f"NATIVE = {sorted(wheel)!r}\ndeclared, instances"),
+         str(_pinned_tree()), "pin"],
+        capture_output=True, text=True, env={**{k: v for k, v in os.environ.items() if k != "PYTHONPATH"},
+                                              "PYTHONDONTWRITEBYTECODE": "1"},
+    )
+    assert pin_side.returncode == 0, pin_side.stderr[-4000:]
+    pin = json.loads(pin_side.stdout)["instances"]
+    missing = [model for model, got in wheel.items() if got == "no sample input"]
+    assert not missing, f"native models without a sample input in the scan: {missing}"
+    differ = [
+        f"{model}.{field}: pin {pin[model].get(field)} wheel {got}"
+        for model in wheel
+        for field, got in wheel[model].items()
+        if pin[model].get(field) != got
+    ]
+    differ += [f"{model}.{field}: only the pin fills it" for model in pin for field in pin[model]
+               if field not in wheel[model]]
+    assert not differ, "\n".join(differ)

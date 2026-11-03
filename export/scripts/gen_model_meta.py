@@ -277,19 +277,20 @@ def read_bodies() -> None:
                     ANNOTATIONS[(modname, node.name)] = stated
 
 
-def written(module: str, cls: str, field: str) -> tuple[str, str | None]:
-    """The annotation of ``field`` and its default, as the declaring class writes them.
+def written(module: str, cls: str, field: str) -> tuple[str, str | None, str | None]:
+    """The annotation of ``field``, its default and its default factory, as the declaring class writes them.
 
     The default is the expression the field states (``x: int = 3`` or the
     first argument / ``default=`` of ``Field(...)``); ``None`` where it states
-    none or builds one per value with ``default_factory``.
+    none or builds one per value with ``default_factory``. The factory is the
+    expression of ``Field(default_factory=...)``, ``None`` where there is none.
     """
     node = CLASSES.get((module, cls))
     if node is None:
         raise SystemExit(f"{module}.{cls} declares {field} but its class body was not found")
     for stmt in node.body:
         if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.target.id == field:
-            return ast.unparse(stmt.annotation), _default_source(stmt.value)
+            return ast.unparse(stmt.annotation), _default_source(stmt.value), _factory_source(stmt.value)
     raise SystemExit(f"{module}.{cls} has no annotated {field}")
 
 
@@ -304,6 +305,14 @@ def _default_source(value: ast.expr | None) -> str | None:
             return ast.unparse(kwargs["default"])
         return None
     return ast.unparse(value)
+
+
+def _factory_source(value: ast.expr | None) -> str | None:
+    if isinstance(value, ast.Call) and ast.unparse(value.func).endswith("Field"):
+        for kw in value.keywords:
+            if kw.arg == "default_factory":
+                return ast.unparse(kw.value)
+    return None
 
 
 # ------------------------------------------------------------------- the catalog
@@ -355,7 +364,13 @@ def build(pin: dict) -> dict:
             if field["declared_in"] is None:
                 problems.append(f"{model['module']}.{model['name']}.{field['name']}: no class declares it")
                 continue
-            annotation, default = written(*field["declared_in"], field["name"])
+            annotation, default, factory = written(*field["declared_in"], field["name"])
+            if field["factory"] and factory is None:
+                problems.append(f"{model['module']}.{model['name']}.{field['name']}: builds its default with a "
+                                "factory the class body does not state as Field(default_factory=...)")
+            if field["factory"] and field["declared_in"][0] != model["module"]:
+                problems.append(f"{model['module']}.{model['name']}.{field['name']}: its default factory is "
+                                f"written in {field['declared_in'][0]}, and is read in {model['module']}")
             if field["carried"]:
                 # The annotation already carries constraints, and the field's
                 # metadata repeats them: the field's annotation is the bare
@@ -368,7 +383,8 @@ def build(pin: dict) -> dict:
                 else:
                     problems.append(f"{model['module']}.{model['name']}.{field['name']}: {annotation} carries "
                                     "constraints and wraps no builtin type; no bare spelling for it")
-            fields.append({**field, "annotation": annotation, "default": None if field["factory"] else default})
+            fields.append({**field, "annotation": annotation, "default": None if field["factory"] else default,
+                           "factory": factory if field["factory"] else None})
         rows.append({**model, "fields": fields, "deps": sorted(model["defs"])})
     return {"models": rows, "enums": enums, "shared": shared, "problems": problems,
             "duplicate_names": duplicate_names, "pydantic": pin["pydantic"]}
@@ -421,6 +437,7 @@ def render(catalog: dict) -> str:
                 f"required: {'true' if field['required'] else 'false'}, "
                 f"description: {rust_opt_str(field['description'])}, "
                 f"default: {rust_opt_str(field['default'])}, "
+                f"factory: {rust_opt_str(field['factory'])}, "
                 f"exclude: {'true' if field['exclude'] else 'false'}, "
                 "metadata: &[" + ", ".join(rust_str(m) for m in field["metadata"]) + "] },"
             )

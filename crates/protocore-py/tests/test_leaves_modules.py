@@ -458,6 +458,26 @@ def test_the_turn_envelope_is_the_pins_model() -> None:
     assert TurnEvent.model_fields.keys() == ref.TurnEvent.model_fields.keys()
 
 
+def test_a_turn_event_without_a_payload_holds_an_empty_dict_as_the_pins() -> None:
+    ref = _load("runtime/events/envelope.py")
+    mine = TurnEvent(type=EventType.HEARTBEAT, run_id="r")
+    theirs = ref.TurnEvent(type=EventType.HEARTBEAT, run_id="r")
+    assert mine.payload == theirs.payload == {}
+    assert type(mine.payload) is dict
+    assert not mine.payload and "x" not in mine.payload
+    # The factory builds one per instance, not one shared by all.
+    assert mine.payload is not TurnEvent(type=EventType.HEARTBEAT, run_id="r").payload
+    skip = {"id", "server_ts_ms"}
+    assert mine.model_dump(exclude=skip) == theirs.model_dump(exclude=skip)
+    assert mine.model_dump(exclude=skip, mode="json") == theirs.model_dump(exclude=skip, mode="json")
+    assert mine.model_dump(exclude_unset=True) == theirs.model_dump(exclude_unset=True)
+    assert TurnEvent.model_validate({"type": "heartbeat", "run_id": "r"}).payload == {}
+    field, pinned = TurnEvent.model_fields["payload"], ref.TurnEvent.model_fields["payload"]
+    assert field.default_factory is pinned.default_factory is dict
+    assert field.get_default() is pinned.get_default()
+    assert field.get_default(call_default_factory=True) == {}
+
+
 def test_the_buffer_keeps_order() -> None:
     buffer = InMemoryTurnEventBuffer()
     for kind in (EventType.MESSAGE_START, EventType.MESSAGE_STOP):

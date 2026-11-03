@@ -207,7 +207,15 @@ fn host_defaults<'py>(
                 "Field required",
             ));
         }
-        pairs.push(((*name).to_string(), info.getattr("default")?));
+        // Pydantic's own answer: a copy of the default, or what the
+        // `default_factory` builds for this instance.
+        let get_default = PyDict::new(py);
+        get_default.set_item("call_default_factory", true)?;
+        get_default.set_item("validated_data", PyDict::new(py))?;
+        pairs.push((
+            (*name).to_string(),
+            info.call_method("get_default", (), Some(&get_default))?,
+        ));
     }
     Ok(HostFields::of(py, pairs))
 }
@@ -316,9 +324,10 @@ pub fn host_dump(
     model: &str,
     dumped: Py<PyAny>,
     host: &HostFields,
+    given: &crate::types::pydantic::GivenFields,
     kwargs: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<Py<PyAny>> {
-    let keywords = DumpKeywords::read(py, kwargs)?;
+    let keywords = DumpKeywords::read(py, model, given, kwargs)?;
     // A python-mode dump holds what each field declares (a tuple, an
     // enumeration member), whichever module the Rust type lives in.
     let dumped = match keywords.json {
@@ -371,6 +380,7 @@ pub fn host_dump_json(
     model: &str,
     text: String,
     host: &HostFields,
+    given: &crate::types::pydantic::GivenFields,
     kwargs: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<String> {
     let excluded = crate::types::model_meta::excluded_fields(model);
@@ -383,7 +393,7 @@ pub fn host_dump_json(
     if shown.is_empty() && !drops {
         return Ok(text);
     }
-    let keywords = DumpKeywords::read(py, kwargs)?;
+    let keywords = DumpKeywords::read(py, model, given, kwargs)?;
     let mut document: Value = serde_json::from_str(&text)
         .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
     let Some(object) = document.as_object_mut() else {
@@ -449,10 +459,20 @@ struct DumpKeywords {
     include: Option<Py<PyAny>>,
     exclude: Option<Py<PyAny>>,
     exclude_none: bool,
+    /// `exclude_unset`: the fields the caller supplied, when it asks for it
+    /// and a record of them was kept.
+    set_only: Option<Vec<String>>,
+    /// `exclude_defaults`: the model whose defaults a value is compared with.
+    defaults_of: Option<String>,
 }
 
 impl DumpKeywords {
-    fn read(py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+    fn read(
+        py: Python<'_>,
+        model: &str,
+        given: &crate::types::pydantic::GivenFields,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Self> {
         let get = |key: &str| -> PyResult<Option<Py<PyAny>>> {
             Ok(match kwargs {
                 Some(k) => k.get_item(key)?.filter(|v| !v.is_none()).map(Bound::unbind),
@@ -471,17 +491,48 @@ impl DumpKeywords {
             Some(flag) => flag.bind(py).is_truthy()?,
             None => false,
         };
+        let flag = |key: &str| -> PyResult<bool> {
+            Ok(match get(key)? {
+                Some(value) => value.bind(py).is_truthy()?,
+                None => false,
+            })
+        };
+        let set_only = match flag("exclude_unset")? && given.is_recorded() {
+            true => Some(given.names()),
+            false => None,
+        };
         Ok(Self {
             json,
             include: get("include")?,
             exclude: get("exclude")?,
             exclude_none,
+            set_only,
+            defaults_of: flag("exclude_defaults")?.then(|| model.to_string()),
         })
     }
 
     fn keeps(&self, py: Python<'_>, name: &str, value: &Bound<'_, PyAny>) -> PyResult<bool> {
         if self.exclude_none && value.is_none() {
             return Ok(false);
+        }
+        if let Some(set) = &self.set_only
+            && !set.iter().any(|field| field == name)
+        {
+            return Ok(false);
+        }
+        if let Some(model) = &self.defaults_of {
+            let declared = crate::types::model_meta::declared_fields(py, model)?;
+            if let Some(info) = declared.bind(py).get_item(name)?
+                && !info.call_method0("is_required")?.is_truthy()?
+            {
+                let get_default = PyDict::new(py);
+                get_default.set_item("call_default_factory", true)?;
+                get_default.set_item("validated_data", PyDict::new(py))?;
+                let default = info.call_method("get_default", (), Some(&get_default))?;
+                if value.eq(default)? {
+                    return Ok(false);
+                }
+            }
         }
         if let Some(include) = &self.include
             && !include.bind(py).contains(name)?
@@ -817,6 +868,7 @@ macro_rules! frozen_py_model {
             ) -> PyResult<Py<PyAny>> {
                 let py = slf.py();
                 let host = slf.host.clone();
+                let given = slf.given.clone();
                 let dumped = $crate::types::pydantic::model_dump(
                     py,
                     &slf.inner,
@@ -826,7 +878,7 @@ macro_rules! frozen_py_model {
                     kwargs,
                 )?;
                 let dumped = $crate::types::pydantic::respelled_dump(py, slf, dumped)?;
-                $crate::types::model::host_dump(py, $pyname, dumped, &host, kwargs)
+                $crate::types::model::host_dump(py, $pyname, dumped, &host, &given, kwargs)
             }
 
             #[pyo3(signature = (*args, **kwargs))]
@@ -841,6 +893,7 @@ macro_rules! frozen_py_model {
                 }
                 let py = slf.py();
                 let host = slf.host.clone();
+                let given = slf.given.clone();
                 let dumped = $crate::types::pydantic::model_dump_json(
                     &slf.inner,
                     &slf.given,
@@ -849,7 +902,7 @@ macro_rules! frozen_py_model {
                     kwargs,
                 )?;
                 let text = $crate::types::pydantic::respelled_document(py, slf, dumped)?;
-                $crate::types::model::host_dump_json(py, $pyname, text, &host, kwargs)
+                $crate::types::model::host_dump_json(py, $pyname, text, &host, &given, kwargs)
             }
 
             /// Two of these are equal when their content is, the way the

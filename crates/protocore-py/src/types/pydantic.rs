@@ -1437,6 +1437,11 @@ impl GivenFields {
         self.0.as_deref()
     }
 
+    /// Whether a record of the supplied fields was kept.
+    pub fn is_recorded(&self) -> bool {
+        self.0.is_some()
+    }
+
     /// `model_fields_set`: the names the record says a caller supplied (none
     /// when no record was kept).
     pub fn names(&self) -> Vec<String> {

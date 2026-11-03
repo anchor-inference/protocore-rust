@@ -17,6 +17,7 @@ files = [
     "crates/protocore-py/src/types/contracts/**",
     "export/scripts/gen_model_meta.py",
     "crates/protocore-py/tests/test_model_base.py",
+    "crates/protocore-py/tests/test_model_defaults.py",
     "crates/protocore-py/tests/test_tool_roles.py",
     "crates/protocore-py/tests/test_types_*.py",
     "export/facade/native.d/types.toml",

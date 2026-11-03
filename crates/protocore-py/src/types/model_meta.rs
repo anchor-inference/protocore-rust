@@ -36,6 +36,9 @@ pub(crate) struct FieldSpec {
     /// The default as the expression the field states it with; absent where the
     /// field states none and builds one per value instead.
     pub default: Option<&'static str>,
+    /// `Field(default_factory=...)` as the expression the field states it
+    /// with, read in the declaring module's namespace.
+    pub factory: Option<&'static str>,
     /// `Field(exclude=True)`: the field is never in a dump.
     pub exclude: bool,
     /// The constraint objects the annotation carries, as expressions.
@@ -330,10 +333,12 @@ pub(crate) fn declared_fields(py: Python<'_>, name: &str) -> PyResult<Py<PyDict>
                     required: field.required,
                     description: field.description.map(str::to_string),
                     default: field.default.map(str::to_string),
+                    factory: field.factory.map(str::to_string),
                     metadata: field.metadata.iter().map(|m| (*m).to_string()).collect(),
                     resolved: OnceLock::new(),
                     rebuilt: OnceLock::new(),
                     fallback: OnceLock::new(),
+                    made_by: OnceLock::new(),
                 },
             )?,
         )?;
@@ -380,10 +385,34 @@ pub(crate) struct PyFieldInfo {
     required: bool,
     description: Option<String>,
     default: Option<String>,
+    factory: Option<String>,
     metadata: Vec<String>,
     resolved: OnceLock<Py<PyAny>>,
     rebuilt: OnceLock<Py<PyAny>>,
     fallback: OnceLock<Py<PyAny>>,
+    made_by: OnceLock<Py<PyAny>>,
+}
+
+/// Whether `factory` takes the validated data, as the installed Pydantic
+/// decides it (one parameter without a default); a Pydantic too old to pass
+/// data to a factory never does.
+fn takes_data(py: Python<'_>, factory: &Bound<'_, PyAny>) -> PyResult<bool> {
+    match py
+        .import("pydantic._internal._fields")
+        .and_then(|m| m.getattr("takes_validated_data_argument"))
+    {
+        Ok(decide) => decide.call1((factory,))?.extract(),
+        Err(_) => Ok(false),
+    }
+}
+
+/// The namespace a default factory is read in: the shared one, then every
+/// name of the declaring module, its private helpers included (a factory is
+/// often one, `_utcnow_ms`).
+fn factory_namespace<'py>(py: Python<'py>, module: &str) -> PyResult<Bound<'py, PyDict>> {
+    let ns = namespace(py, module)?;
+    ns.update(py.import(module)?.dict().as_mapping())?;
+    Ok(ns)
 }
 
 /// The namespace an annotation is read in: the vocabulary every contract shares,
@@ -505,8 +534,8 @@ impl PyFieldInfo {
     /// tuple comes back as a tuple, rather than as whatever JSON would flatten
     /// each to. A field that states no default has none to report, and says so
     /// with the same sentinel the reference reports.
-    #[getter]
-    fn default(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    #[getter(default)]
+    fn default_value(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let Some(expression) = &self.default else {
             return Ok(py
                 .import("pydantic_core")?
@@ -520,6 +549,61 @@ impl PyFieldInfo {
         let value = evaluate(py, &ns, expression)?;
         let _ = self.fallback.set(value.clone_ref(py));
         Ok(value)
+    }
+
+    /// The callable that builds the value of a caller who leaves the field
+    /// out, where the field builds one per value; `None` otherwise.
+    #[getter]
+    fn default_factory(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let Some(expression) = &self.factory else {
+            return Ok(py.None());
+        };
+        if let Some(cached) = self.made_by.get() {
+            return Ok(cached.clone_ref(py));
+        }
+        let ns = factory_namespace(py, &self.module)?;
+        let value = evaluate(py, &ns, expression)?;
+        let _ = self.made_by.set(value.clone_ref(py));
+        Ok(value)
+    }
+
+    /// The value a caller who leaves the field out gets, as Pydantic's
+    /// `FieldInfo.get_default` answers it: a copy of the default (Pydantic's
+    /// `smart_deepcopy`), or the factory's value when `call_default_factory`
+    /// asks for it and `PydanticUndefined` when it does not.
+    #[pyo3(name = "get_default", signature = (*, call_default_factory=false, validated_data=None))]
+    fn resolve_default(
+        &self,
+        py: Python<'_>,
+        call_default_factory: bool,
+        validated_data: Option<Bound<'_, PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
+        if self.factory.is_none() {
+            let default = self.default_value(py)?;
+            return Ok(py
+                .import("pydantic._internal._utils")?
+                .getattr("smart_deepcopy")?
+                .call1((default,))?
+                .unbind());
+        }
+        if !call_default_factory {
+            return Ok(py
+                .import("pydantic_core")?
+                .getattr("PydanticUndefined")?
+                .unbind());
+        }
+        let factory = self.default_factory(py)?;
+        let factory = factory.bind(py);
+        if takes_data(py, factory)? {
+            let Some(data) = validated_data.filter(|d| !d.is_none()) else {
+                return Err(pyo3::exceptions::PyValueError::new_err(
+                    "The default factory requires the 'validated_data' argument, which was not provided \
+                     when calling 'get_default()'.",
+                ));
+            };
+            return Ok(factory.call1((data,))?.unbind());
+        }
+        Ok(factory.call0()?.unbind())
     }
 
     fn is_required(&self) -> bool {
