@@ -31,6 +31,8 @@ files = [
     "python/protocore/runtime/rules_activation.py",
     "python/protocore/runtime/skill_index.py",
     "export/owners.d/resume.toml",
+    "export/gate/golden_cases/resume_snapshot.py",
+    "export/gate/golden/resume_snapshot.jsonl",
     "crates/protocore/tests/resume_*.rs",
     "crates/protocore/tests/resume/**",
     "crates/protocore-py/tests/test_resume_*.py",
