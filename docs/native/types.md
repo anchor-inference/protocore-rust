@@ -167,10 +167,49 @@ What the base does now, beyond the description above (which it keeps):
   the fields; `hash` does not read them. `model_copy()` and `copy.copy` copy
   the dictionary one level deep (the values are shared), `model_copy(deep=True)` and
   `copy.deepcopy` copy it wholly, sharing the `memo`; `__getstate__` and
-  pickle carry it under `__pydantic_private__`. A name with an underscore
-  that is not declared is not a private attribute here: assignment to it is
-  refused as to any other name that is no field (the pin stores it in
-  `__dict__`).
+  pickle carry it under `__pydantic_private__`.
+- **Other underscore attributes.** A name with a leading underscore that is no
+  declared private attribute is an ordinary attribute of the instance, as in
+  Pydantic, on a frozen model too: assigning it puts it in `__dict__` (every
+  field is written there first), reading finds it there, and a mutable model
+  can delete it (`AttributeError` when absent; a frozen model refuses with
+  `frozen_instance`). It is no field: dumps, `model_fields_set`, iteration,
+  `==` and `hash` leave it out, and copies, deep copies and pickle carry it
+  (`__dict__`).
+- **Frozen JSON fields** (`frozen_json = ["payload", ...]`, optional and
+  additive). The pin's `freeze_json` validators make a `dict` field a
+  `MappingProxyType` over frozen values and a `list` a `tuple`, recursively; the
+  field then cannot be pickled or deep-copied (`TypeError: cannot pickle
+  'mappingproxy' object`), while a dump thaws it back. A field named here
+  holds `freeze_json(value)` in the instance wherever the model makes the
+  value Python reads: construction, `model_validate`, `model_validate_json`, a
+  copy, the first read. The Rust value keeps the thawed data, so `==`, `hash`
+  and dumps read that. `model_construct` and `model_copy(update=...)` validate
+  nothing in Pydantic and so freeze nothing here: they hold what they are given,
+  and a field left to its default in `model_construct` holds an ordinary
+  `dict`. A mapping view is accepted wherever a mapping is. A tuple inside the
+  data comes back from the Rust value as a tuple of frozen values (the pin's
+  `freeze_json` leaves a tuple as it is, so a list inside it stays a list).
+- **Fields with a serialiser** (`serialized = ["content", ...]`, optional and
+  additive). Pydantic never measures a field with a `field_serializer`
+  against its default, so `model_dump(exclude_defaults=True)` keeps it, on the
+  model and in every model that holds one (`WorkspaceHit.unit`). The model names
+  such fields; the class registers them by model name when it is made
+  (`__protocore_serialized__` lists them), and the dump planner consults that
+  at every depth. Fields that a Python subclass's serialiser covers are still
+  found the way they were, at the top.
+- **Frozen dataclasses refuse assignment and deletion as the class does.** A
+  field is always `FrozenInstanceError`; any other name is `FrozenInstanceError`
+  on a dataclass declared without slots (the generated method's
+  `type(self) is cls` test passes) and the `TypeError` of its `super()` call on
+  a `slots=True` one (`DataclassSpec.slots`, read from the pin by
+  `gen_model_meta.py`).
+- **`tool_roles` constants.** `WORKSPACE_MUTATION_ROLES`, `BYTE_PRODUCING_ROLES`,
+  `WORKSPACE_INSPECTION_ROLES`, `REPEAT_SAFE_ROLES` and `STATE_CHANGING_ROLES`
+  are `frozenset`s of the facade's `ToolRole` members, made from the crate's
+  constants on first access (the enumeration is defined by the module that
+  imports them); `_freeze_roles` and `_freeze_aliases` build the read-only
+  mappings the pin's helpers do.
 - **Python subclasses with fields** (`model/subclass.py`): a subclass's own
   fields are validated by a Pydantic model of just those fields, held in the
   instance dictionary and recorded in `model_fields_set`; dumps,

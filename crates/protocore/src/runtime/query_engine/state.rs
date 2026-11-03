@@ -119,6 +119,13 @@ pub struct EngineState {
     pub consecutive_empty_responses: i64,
     /// `_reasoning_length_cut_count`.
     pub reasoning_length_cut_count: i64,
+    /// `skip_terminal_hooks` (`:1447`): the death-spiral guard.
+    pub skip_terminal_hooks: bool,
+    /// `_run_cause`: what the run ended on, for the terminal stamp.
+    pub run_cause: Option<crate::contracts::outcome::RunCause>,
+    /// `stored_stream_error` of the assistant message being streamed
+    /// (`query.py:3810`): a failure a wind-down was started for.
+    pub stored_stream_error: Option<(crate::ports::PortError, String)>,
 }
 
 /// `_idle_compaction_probe` (`query_engine.py:1314`).
@@ -193,6 +200,9 @@ impl Default for EngineState {
             history_estimate: None,
             consecutive_empty_responses: 0,
             reasoning_length_cut_count: 0,
+            skip_terminal_hooks: false,
+            run_cause: None,
+            stored_stream_error: None,
         }
     }
 }

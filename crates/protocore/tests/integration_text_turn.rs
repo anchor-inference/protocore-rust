@@ -509,3 +509,181 @@ async fn a_usage_envelope_is_folded_into_totals_anchor_calibration_and_ledger() 
     );
     assert_eq!(rig.engine.rc().token_estimate_calibration, 2.5);
 }
+
+/// A provider that raises `RuntimeError("boom")` when asked to stream.
+struct Boom;
+
+impl LlmProvider for Boom {
+    fn stream_with_tools<'a>(
+        &'a self,
+        _: &CallCx,
+        _: LLMRequest,
+    ) -> PortFuture<'a, ProviderStream> {
+        protocore::ports::ready(Err(PortError::exception(
+            ["builtins.RuntimeError", "builtins.Exception"],
+            "boom",
+        )))
+    }
+    fn complete_structured<'a>(
+        &'a self,
+        _: &CallCx,
+        _: LLMRequest,
+        _: serde_json::Map<String, Value>,
+    ) -> PortFuture<'a, LLMResponse> {
+        native(std::future::pending())
+    }
+    fn complete_text<'a>(&'a self, _: &CallCx, _: LLMRequest) -> PortFuture<'a, LLMResponse> {
+        native(std::future::pending())
+    }
+    fn count_tokens(&self, _: &CallCx, text: &str, _: Option<&str>) -> Result<i64, PortError> {
+        Ok(InMemoryLLMProvider::count_tokens(text))
+    }
+}
+
+/// A provider crash is not an upstream failure: `provider_failure` takes it
+/// to the internal-error terminal, as the pin (`ref_provider_error`).
+#[tokio::test]
+async fn a_provider_crash_ends_the_run_failed_with_an_internal_error() {
+    let rig = rig_with(Arc::new(Boom), InMemoryLLMProvider::new());
+    let admitted = rig.engine.admit(Some(user("hello"))).unwrap();
+    let (mut pull, task) = start(&rig.engine, admitted);
+    let events = collect(&mut pull).await;
+    task.await.unwrap().unwrap();
+    assert_eq!(
+        kinds(&events),
+        [
+            "state_changed",
+            "hook_fired",
+            "message_start",
+            "state_changed",
+            "error",
+            "message_stop"
+        ]
+    );
+    assert_eq!(
+        Value::Object(events[3].payload.clone()),
+        json!({"from": "running", "to": "failed", "reason": "internal_error"})
+    );
+    assert_eq!(
+        Value::Object(events[4].payload.clone()),
+        json!({"kind": "internal_error", "message": "boom"})
+    );
+    assert_eq!(
+        Value::Object(events[5].payload.clone()),
+        json!({"turn_id": "turn-r-1-1", "stop_reason": "error", "has_final_answer": false, "outcome": "failed",
+               "cause": {"kind": "internal_error", "detail": "boom", "failure": null},
+               "leftover_queued": [], "recoverable_after": null})
+    );
+    assert_eq!(rig.engine.state(), LoopState::Failed);
+    assert_eq!(rig.engine.history().len(), 1);
+}
+
+/// The request of a text turn, as the pin builds it (`ref_request`): the
+/// system section first, the cache breakpoints, the reasoning controls and
+/// the observability context.
+#[tokio::test]
+async fn the_request_carries_breakpoints_reasoning_and_observability_as_the_pin() {
+    use protocore::tests_support::adapters::RecordedCall;
+    let rig = rig();
+    let mut config = (*rig.engine.config()).clone();
+    config.system_prompt_sections = vec!["SYS".into()];
+    rig.engine.set_config(config);
+    rig.llm.queue_response("hi", StopReason::EndTurn, 0, 0);
+    let admitted = rig.engine.admit(Some(user("hello"))).unwrap();
+    let (mut pull, task) = start(&rig.engine, admitted);
+    collect(&mut pull).await;
+    task.await.unwrap().unwrap();
+    let calls = rig.llm.calls();
+    let RecordedCall::Native(request) = &calls[0] else {
+        panic!("a native request");
+    };
+    assert_eq!(request.model, "m");
+    assert_eq!(request.max_tokens, 12288);
+    let roles: Vec<&str> = request.messages.iter().map(|m| m.role.as_str()).collect();
+    assert_eq!(roles, ["system", "user"]);
+    assert_eq!(request.messages[0].text(), "SYS");
+    assert_eq!(
+        Value::Object(request.extra.clone()),
+        json!({
+            "cache_breakpoints": [
+                {"message_index": 0, "cache_control_type": "5m", "rationale": "system_prefix"},
+                {"message_index": 1, "cache_control_type": "5m", "rationale": "trailing_message"}
+            ],
+            "enable_thinking": false,
+            "reasoning_effort": "low"
+        })
+    );
+    assert_eq!(
+        serde_json::to_value(request.observability.as_ref().unwrap()).unwrap(),
+        json!({"tenant_id": "t", "run_id": "r", "parent_run_id": null, "session_id": "s",
+               "principal_id": null, "agent_id": null, "call_purpose": "run",
+               "call_category": "agent_call", "cache_key": null})
+    );
+}
+
+fn with_rc(rig: &harness::Rig, key: &str, value: Value) {
+    use protocore::contracts::runtime_constants::LoopConstants;
+    let mut config = (*rig.engine.config()).clone();
+    let mut update = serde_json::Map::new();
+    update.insert(key.into(), value);
+    config.rc = Arc::new(LoopConstants::default().with_update(update).unwrap());
+    rig.engine.set_config(config);
+}
+
+/// An empty finish with the re-drive budget at 0: the empty-completion
+/// terminal, as the pin (`ref_empty`, max_redrives=0).
+#[tokio::test]
+async fn an_empty_finish_without_redrives_fails_with_no_answer() {
+    let rig = rig();
+    with_rc(&rig, "empty_completion_guard_max_redrives", json!(0));
+    let admitted = rig.engine.admit(Some(user("hello"))).unwrap();
+    let (mut pull, task) = start(&rig.engine, admitted);
+    let events = collect(&mut pull).await;
+    task.await.unwrap().unwrap();
+    assert_eq!(
+        kinds(&events),
+        [
+            "state_changed",
+            "hook_fired",
+            "message_start",
+            "state_changed",
+            "error",
+            "message_stop"
+        ]
+    );
+    assert_eq!(
+        events[3].payload["reason"],
+        json!("no_answer_empty_completion")
+    );
+    assert_eq!(
+        Value::Object(events[5].payload.clone()),
+        json!({"turn_id": "turn-r-1-1", "stop_reason": "error", "has_final_answer": false, "outcome": "failed",
+               "cause": {"kind": "error", "detail": "", "failure": null}, "leftover_queued": [], "recoverable_after": null})
+    );
+    assert_eq!(rig.engine.state(), LoopState::Failed);
+}
+
+/// With a re-drive left the guard appends the pin's nudge pair and asks for
+/// a restart of the turn, which is not built yet: said loudly.
+#[tokio::test]
+async fn an_empty_finish_with_a_redrive_appends_the_nudge_and_names_the_restart() {
+    let rig = rig();
+    with_rc(&rig, "empty_completion_guard_max_redrives", json!(1));
+    let admitted = rig.engine.admit(Some(user("hello"))).unwrap();
+    let (mut pull, task) = start(&rig.engine, admitted);
+    let events = collect(&mut pull).await;
+    let out = task.await.unwrap();
+    assert!(matches!(out, Err(TurnError::Unbuilt { .. })), "{out:?}");
+    assert_eq!(
+        events.last().unwrap().payload["reason"],
+        json!("empty_completion_redrive")
+    );
+    let history = rig.engine.history();
+    assert_eq!(history.len(), 3);
+    assert_eq!(history.get(1).unwrap().text(), "(empty)");
+    assert_eq!(history.get(2).unwrap().text(), "Please continue.");
+    assert_eq!(
+        history.get(2).unwrap().metadata["protocore.synthetic_recovery"],
+        json!("post_tool_empty_nudge")
+    );
+}

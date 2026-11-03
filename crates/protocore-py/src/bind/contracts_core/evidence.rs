@@ -14,6 +14,7 @@ use protocore::contracts::evidence::{
 };
 use protocore::contracts::types::ContractModel;
 use pyo3::prelude::*;
+use pyo3::types::PyDict;
 use pyo3::wrap_pyfunction;
 
 use crate::frozen_py_model;
@@ -526,6 +527,316 @@ fn _require_known_evidence_record_ids(
         )));
     }
     Ok(())
+}
+
+// --- the methods the models carry --------------------------------------------
+//
+// Each is the pin's, written over the model's own Python-visible surface
+// (`model_dump`, `model_copy`, `model_validate`), so a subclass or a duck
+// object given as a record behaves as it does there.
+
+fn keyword<'py>(
+    py: Python<'py>,
+    name: &str,
+    value: Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let kwargs = PyDict::new(py);
+    kwargs.set_item(name, value)?;
+    Ok(kwargs)
+}
+
+#[pymethods]
+impl PyRunTreeOrigin {
+    /// Return whether this origin belongs to the given durable root run.
+    fn belongs_to_root(slf: &Bound<'_, Self>, run_id: &Bound<'_, PyAny>) -> PyResult<bool> {
+        slf.getattr("root_run_id")?.eq(run_id)
+    }
+}
+
+#[pymethods]
+impl PyToolEvidenceContext {
+    /// A copy naming the producer the dispatcher resolved.
+    fn with_producer_binding<'py>(
+        slf: &Bound<'py, Self>,
+        binding: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let py = slf.py();
+        let update = keyword(py, "producer_binding", binding.clone())?;
+        slf.call_method(
+            "model_copy",
+            (),
+            Some(&keyword(py, "update", update.into_any())?),
+        )
+    }
+}
+
+#[pymethods]
+impl PyEvidenceLedger {
+    /// A stable digest over the ordered immutable evidence records.
+    #[getter]
+    fn digest(slf: &Bound<'_, Self>) -> PyResult<String> {
+        let py = slf.py();
+        let kwargs = keyword(py, "mode", "json".into_pyobject(py)?.into_any())?;
+        let content = slf.call_method("model_dump", (), Some(&kwargs))?;
+        if slf.getattr("inherited")?.is_none() {
+            // A ledger that opened on nothing digests over its own records
+            // alone: an absent component is not content.
+            content.del_item("inherited")?;
+        }
+        let dumps = PyDict::new(py);
+        dumps.set_item("ensure_ascii", false)?;
+        dumps.set_item("separators", (",", ":"))?;
+        dumps.set_item("sort_keys", true)?;
+        let payload = py
+            .import("json")?
+            .call_method("dumps", (content,), Some(&dumps))?;
+        py.import("hashlib")?
+            .call_method1("sha256", (payload.call_method1("encode", ("utf-8",))?,))?
+            .call_method0("hexdigest")?
+            .extract()
+    }
+
+    /// A new ledger with one record appended exactly once.
+    fn append<'py>(
+        slf: &Bound<'py, Self>,
+        record: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        use pyo3::exceptions::PyValueError;
+        let py = slf.py();
+        let records = slf.getattr("records")?;
+        for existing in records.try_iter()? {
+            // The record's own id is read per existing record, as the pin does:
+            // with none, a record that is not one first fails on `origin`.
+            let record_id = record.getattr("record_id")?;
+            if existing?.getattr("record_id")?.eq(&record_id)? {
+                return Err(PyValueError::new_err(format!(
+                    "evidence record already exists: {}",
+                    record_id.str()?
+                )));
+            }
+        }
+        let owner = slf.getattr("attempt_owner")?;
+        let origin = record.getattr("origin")?;
+        if !origin
+            .call_method1("belongs_to_root", (owner.getattr("root_run_id")?,))?
+            .is_truthy()?
+        {
+            return Err(PyValueError::new_err(
+                "evidence record origin is outside the attempt owner's run tree",
+            ));
+        }
+        // `append` returns via `model_copy`, which skips the model validator,
+        // so the one-position-per-run rule is checked by hand here exactly as
+        // the duplicate-id rule above is.
+        let mut known = vec![owner];
+        for existing in records.try_iter()? {
+            known.push(existing?.getattr("origin")?);
+        }
+        let run_id = origin.getattr("run_id")?;
+        for other in known {
+            if other.getattr("run_id")?.eq(&run_id)? && other.ne(&origin)? {
+                return Err(PyValueError::new_err(
+                    "evidence record origin conflicts with a recorded origin for the same run",
+                ));
+            }
+        }
+        let inherited = slf.getattr("inherited")?;
+        let record_id = record.getattr("record_id")?;
+        if !inherited.is_none()
+            && py
+                .get_type::<pyo3::types::PySet>()
+                .call1((inherited.getattr("record_ids")?,))?
+                .contains(&record_id)?
+        {
+            return Err(PyValueError::new_err(format!(
+                "evidence record already exists: {}",
+                record_id.str()?
+            )));
+        }
+        let mut grown: Vec<Bound<'py, PyAny>> = records.try_iter()?.collect::<PyResult<_>>()?;
+        grown.push(record.clone());
+        let update = keyword(
+            py,
+            "records",
+            pyo3::types::PyTuple::new(py, grown)?.into_any(),
+        )?;
+        slf.call_method(
+            "model_copy",
+            (),
+            Some(&keyword(py, "update", update.into_any())?),
+        )
+    }
+}
+
+#[pymethods]
+impl PyCandidateReleasedProjection {
+    /// A projection only from a terminal release/warn lifecycle.
+    #[classmethod]
+    fn from_lifecycle<'py>(
+        cls: &Bound<'py, pyo3::types::PyType>,
+        lifecycle: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        use pyo3::exceptions::PyValueError;
+        let py = cls.py();
+        let state_class = crate::bind::leaves::facade_attr(py, MODULE, "VerificationState")?;
+        let state = lifecycle.getattr("state")?;
+        if !is_member(&state, &state_class, &["released", "warned"])? {
+            return Err(PyValueError::new_err(
+                "candidate release projection requires a released or warned lifecycle",
+            ));
+        }
+        let candidate = lifecycle.getattr("candidate")?;
+        let report = lifecycle.getattr("report")?;
+        if candidate.is_none() || report.is_none() {
+            return Err(PyValueError::new_err(
+                "candidate release projection requires candidate and report",
+            ));
+        }
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("candidate_id", candidate.getattr("candidate_id")?)?;
+        kwargs.set_item("report_id", report.getattr("report_id")?)?;
+        kwargs.set_item("decision", report.getattr("decision")?)?;
+        for field in [
+            "content_reference",
+            "content_blocks",
+            "artifacts",
+            "citations",
+            "evidence_ledger",
+            "delivery_mode",
+        ] {
+            kwargs.set_item(field, candidate.getattr(field)?)?;
+        }
+        cls.call((), Some(&kwargs))
+    }
+
+    /// The stable JSON payload for a reader-facing projection.
+    fn event_payload<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        let py = slf.py();
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("mode", "json")?;
+        kwargs.set_item("exclude_none", true)?;
+        slf.call_method("model_dump", (), Some(&kwargs))
+    }
+}
+
+/// Whether `state` is one of the named members of the enum.
+fn is_member(state: &Bound<'_, PyAny>, class: &Bound<'_, PyAny>, names: &[&str]) -> PyResult<bool> {
+    for name in names {
+        if state.is(&class.getattr(*name)?) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn state_attr<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
+    crate::bind::leaves::facade_attr(py, MODULE, "VerificationState")?.getattr(name)
+}
+
+#[pymethods]
+impl PyVerificationLifecycle {
+    /// The next legal lifecycle state without mutating prior state.
+    fn transition_to<'py>(
+        slf: &Bound<'py, Self>,
+        state: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let py = slf.py();
+        let current = slf.getattr("state")?;
+        assert_verification_transition(&current, state)?;
+        let payload = slf.call_method0("model_dump")?;
+        payload.set_item("state", state)?;
+        let class = crate::bind::leaves::facade_attr(py, MODULE, "VerificationState")?;
+        if state.is(&state_attr(py, "executing")?)
+            && (current.is(&state_attr(py, "repair_requested")?)
+                || !slf.getattr("candidate")?.is_none())
+        {
+            // A repair, or a pickup made after a candidate was sealed, starts a
+            // new attempt. An open-ledger pickup is intentionally not cleared:
+            // it resumes the interrupted attempt.
+            payload.set_item("ledger", py.None())?;
+            payload.set_item("candidate", py.None())?;
+        }
+        if is_member(
+            state,
+            &class,
+            &[
+                "not_requested",
+                "executing",
+                "candidate_ready",
+                "verifying",
+                "pickup",
+                "failed",
+                "cancelled",
+                "budget_exhausted",
+            ],
+        )? {
+            payload.set_item("report", py.None())?;
+        }
+        slf.call_method1("model_validate", (payload,))
+    }
+
+    /// Atomically attach a report and enter its matching terminal decision state.
+    fn terminalize<'py>(
+        slf: &Bound<'py, Self>,
+        report: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let py = slf.py();
+        let decision = report.getattr("decision")?;
+        let release = crate::bind::leaves::facade_attr(py, MODULE, "ReleaseDecision")?;
+        let terminal = if decision.is(&release.getattr("release")?) {
+            state_attr(py, "released")?
+        } else if decision.is(&release.getattr("warn")?) {
+            state_attr(py, "warned")?
+        } else if decision.is(&release.getattr("block")?) {
+            state_attr(py, "blocked")?
+        } else {
+            return Err(pyo3::exceptions::PyKeyError::new_err(decision.unbind()));
+        };
+        assert_verification_transition(&slf.getattr("state")?, &terminal)?;
+        let payload = slf.call_method0("model_dump")?;
+        payload.set_item("state", terminal)?;
+        payload.set_item("report", report)?;
+        slf.call_method1("model_validate", (payload,))
+    }
+
+    /// Deterministic JSON-compatible state for a run snapshot.
+    fn snapshot<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        let py = slf.py();
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("mode", "json")?;
+        kwargs.set_item("exclude_none", true)?;
+        slf.call_method("model_dump", (), Some(&kwargs))
+    }
+
+    /// Restore typed lifecycle state; malformed durable data fails closed.
+    #[classmethod]
+    fn from_snapshot<'py>(
+        cls: &Bound<'py, pyo3::types::PyType>,
+        value: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let py = cls.py();
+        let failed = |reason: &str| -> PyResult<Bound<'py, PyAny>> {
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("state", state_attr(py, "failed")?)?;
+            kwargs.set_item("restore_error", reason)?;
+            cls.call((), Some(&kwargs))
+        };
+        let Ok(mapping) = value.cast::<PyDict>() else {
+            return failed("verification snapshot is not an object");
+        };
+        if !mapping.contains("state")? {
+            return failed("verification snapshot is missing state");
+        }
+        match cls.call_method1("model_validate", (value,)) {
+            Ok(restored) => Ok(restored),
+            Err(error)
+                if error.is_instance(py, &py.import("pydantic")?.getattr("ValidationError")?) =>
+            {
+                failed("verification snapshot failed validation")
+            }
+            Err(error) => Err(error),
+        }
+    }
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
