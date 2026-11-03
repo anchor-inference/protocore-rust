@@ -80,7 +80,9 @@ fn subclass_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
         let module = PyModule::from_code(
             py,
             &source,
-            c"protocore/contracts/_loop_constants_model.py",
+            // Not a path: nothing on disk holds it, and a relative name
+            // would resolve against whatever directory the process is in.
+            c"<protocore._rs: LoopConstants model>",
             c"protocore.contracts._loop_constants_model",
         )?;
         module.call_method1(
