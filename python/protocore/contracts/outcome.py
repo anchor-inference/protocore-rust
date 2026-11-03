@@ -25,10 +25,10 @@ from enum import StrEnum
 from typing import Final
 from pydantic import BaseModel, ConfigDict
 from protocore.contracts.llm import ProviderFailure
-RUN_OUTCOME_FIELD = _Unbuilt("protocore.contracts.outcome.RUN_OUTCOME_FIELD")
-RUN_CAUSE_FIELD = _Unbuilt("protocore.contracts.outcome.RUN_CAUSE_FIELD")
-LEFTOVER_QUEUED_FIELD = _Unbuilt("protocore.contracts.outcome.LEFTOVER_QUEUED_FIELD")
-RECOVERABLE_AFTER_FIELD = _Unbuilt("protocore.contracts.outcome.RECOVERABLE_AFTER_FIELD")
+from protocore._rs.contracts.outcome import RUN_OUTCOME_FIELD as RUN_OUTCOME_FIELD
+from protocore._rs.contracts.outcome import RUN_CAUSE_FIELD as RUN_CAUSE_FIELD
+from protocore._rs.contracts.outcome import LEFTOVER_QUEUED_FIELD as LEFTOVER_QUEUED_FIELD
+from protocore._rs.contracts.outcome import RECOVERABLE_AFTER_FIELD as RECOVERABLE_AFTER_FIELD
 
 
 class RunOutcome(StrEnum):

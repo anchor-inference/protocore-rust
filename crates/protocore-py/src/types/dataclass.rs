@@ -126,3 +126,338 @@ pub(crate) fn emulate(class: &Bound<'_, PyType>, module: &str, name: &str) -> Py
     class.setattr("__dataclass_fields__", fields)?;
     Ok(true)
 }
+
+/// The values of one instance of a native dataclass, by the pin's field
+/// order, bound from a constructor call as the dataclass `__init__` binds it.
+pub(crate) fn bind_init(
+    py: Python<'_>,
+    spec: &'static DataclassSpec,
+    args: &Bound<'_, pyo3::types::PyTuple>,
+    kwargs: Option<&Bound<'_, PyDict>>,
+) -> PyResult<Vec<Py<PyAny>>> {
+    use pyo3::exceptions::PyTypeError;
+    let name = spec.name;
+    let mut values: Vec<Option<Py<PyAny>>> = (0..spec.fields.len()).map(|_| None).collect();
+    let positional: Vec<usize> = spec
+        .fields
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.init && !f.kw_only)
+        .map(|(i, _)| i)
+        .collect();
+    if args.len() > positional.len() {
+        return Err(PyTypeError::new_err(format!(
+            "{name}.__init__() takes from 1 to {} positional arguments but {} were given",
+            positional.len() + 1,
+            args.len() + 1
+        )));
+    }
+    for (index, value) in positional.iter().zip(args.iter()) {
+        values[*index] = Some(value.unbind());
+    }
+    if let Some(kwargs) = kwargs {
+        for (key, value) in kwargs.iter() {
+            let key: String = key.extract()?;
+            let Some(index) = spec.fields.iter().position(|f| f.init && f.name == key) else {
+                return Err(PyTypeError::new_err(format!(
+                    "{name}.__init__() got an unexpected keyword argument '{key}'"
+                )));
+            };
+            if values[index].is_some() {
+                return Err(PyTypeError::new_err(format!(
+                    "{name}.__init__() got multiple values for argument '{key}'"
+                )));
+            }
+            values[index] = Some(value.unbind());
+        }
+    }
+    let mut missing = Vec::new();
+    let mut out = Vec::with_capacity(values.len());
+    for (field, value) in spec.fields.iter().zip(values) {
+        match value {
+            Some(value) => out.push(value),
+            None => match default_of(py, field)? {
+                Some(value) => out.push(value),
+                None => {
+                    missing.push(format!("'{}'", field.name));
+                    out.push(py.None());
+                }
+            },
+        }
+    }
+    if !missing.is_empty() {
+        let listed = match missing.len() {
+            1 => missing[0].clone(),
+            2 => format!("{} and {}", missing[0], missing[1]),
+            _ => format!(
+                "{}, and {}",
+                missing[..missing.len() - 1].join(", "),
+                missing[missing.len() - 1]
+            ),
+        };
+        let plural = if missing.len() == 1 {
+            "argument"
+        } else {
+            "arguments"
+        };
+        return Err(PyTypeError::new_err(format!(
+            "{name}.__init__() missing {} required positional {plural}: {listed}",
+            missing.len()
+        )));
+    }
+    Ok(out)
+}
+
+/// The default of `field`, made afresh for each instance as the dataclass
+/// makes it, or `None` where the field has none the catalog can state.
+pub(crate) fn default_of(py: Python<'_>, field: &DataclassField) -> PyResult<Option<Py<PyAny>>> {
+    if let Some(default) = field.default {
+        return Ok(Some(
+            py.import("json")?
+                .call_method1("loads", (default,))?
+                .unbind(),
+        ));
+    }
+    if let Some(factory) = field.factory {
+        return Ok(Some(
+            py.import("builtins")?.getattr(factory)?.call0()?.unbind(),
+        ));
+    }
+    Ok(None)
+}
+
+/// The dataclass `repr` over the repr fields.
+pub(crate) fn repr_of(
+    py: Python<'_>,
+    spec: &DataclassSpec,
+    values: &[Py<PyAny>],
+) -> PyResult<String> {
+    let mut parts = Vec::new();
+    for (field, value) in spec.fields.iter().zip(values) {
+        if field.repr {
+            parts.push(format!("{}={}", field.name, value.bind(py).repr()?));
+        }
+    }
+    Ok(format!("{}({})", spec.name, parts.join(", ")))
+}
+
+/// The tuple the dataclass `__eq__` and `__hash__` compare: the compare
+/// fields in order.
+pub(crate) fn compared<'py>(
+    py: Python<'py>,
+    spec: &DataclassSpec,
+    values: &[Py<PyAny>],
+) -> PyResult<Bound<'py, pyo3::types::PyTuple>> {
+    pyo3::types::PyTuple::new(
+        py,
+        spec.fields
+            .iter()
+            .zip(values)
+            .filter(|(field, _)| field.compare)
+            .map(|(_, value)| value.bind(py))
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// A frozen, slotted dataclass of the pin as a native class: the dataclass
+/// `__init__` over the catalog's fields and defaults, field reads,
+/// `FrozenInstanceError` on assignment, equality and hashing over the compare
+/// fields, the dataclass `repr`, `__match_args__`, pickling and copying by
+/// field. `dataclasses` sees it through the declarations `emulate` adds.
+/// The area adds the class's own methods in a second `#[pymethods]` block
+/// (feature `multiple-pymethods`) or as free functions.
+#[macro_export]
+macro_rules! native_dataclass {
+    ($pystruct:ident, $pyname:literal, $module:literal) => {
+        #[pyo3::pyclass(frozen, name = $pyname, module = $module)]
+        pub(crate) struct $pystruct {
+            pub(crate) values: Vec<pyo3::Py<pyo3::PyAny>>,
+        }
+
+        impl $pystruct {
+            pub(crate) fn spec() -> &'static $crate::types::dataclass::DataclassSpec {
+                $crate::types::dataclass::spec($module, $pyname).expect(concat!(
+                    "the catalog declares ",
+                    $module,
+                    ".",
+                    $pyname
+                ))
+            }
+
+            /// The value of field `name`.
+            pub(crate) fn field<'py>(
+                &self,
+                py: pyo3::Python<'py>,
+                name: &str,
+            ) -> pyo3::Bound<'py, pyo3::PyAny> {
+                let index = Self::spec()
+                    .fields
+                    .iter()
+                    .position(|f| f.name == name)
+                    .expect("a declared field");
+                self.values[index].bind(py).clone()
+            }
+
+            /// A new instance from values in field order.
+            #[allow(dead_code)]
+            pub(crate) fn of(values: Vec<pyo3::Py<pyo3::PyAny>>) -> Self {
+                Self { values }
+            }
+        }
+
+        #[pyo3::pymethods]
+        impl $pystruct {
+            #[new]
+            #[pyo3(signature = (*args, **kwargs))]
+            fn __new__(
+                py: pyo3::Python<'_>,
+                args: &pyo3::Bound<'_, pyo3::types::PyTuple>,
+                kwargs: Option<&pyo3::Bound<'_, pyo3::types::PyDict>>,
+            ) -> pyo3::PyResult<Self> {
+                Ok(Self {
+                    values: $crate::types::dataclass::bind_init(py, Self::spec(), args, kwargs)?,
+                })
+            }
+
+            #[classattr]
+            fn __match_args__(
+                py: pyo3::Python<'_>,
+            ) -> pyo3::PyResult<pyo3::Py<pyo3::types::PyTuple>> {
+                let spec = Self::spec();
+                Ok(pyo3::types::PyTuple::new(
+                    py,
+                    spec.fields
+                        .iter()
+                        .filter(|f| f.init && !f.kw_only)
+                        .map(|f| f.name)
+                        .collect::<Vec<_>>(),
+                )?
+                .unbind())
+            }
+
+            fn __getattr__(
+                &self,
+                py: pyo3::Python<'_>,
+                name: &str,
+            ) -> pyo3::PyResult<pyo3::Py<pyo3::PyAny>> {
+                match Self::spec().fields.iter().position(|f| f.name == name) {
+                    Some(index) => Ok(self.values[index].clone_ref(py)),
+                    None => Err(pyo3::exceptions::PyAttributeError::new_err(format!(
+                        "'{}' object has no attribute '{name}'",
+                        $pyname
+                    ))),
+                }
+            }
+
+            fn __setattr__(
+                &self,
+                py: pyo3::Python<'_>,
+                name: &str,
+                _value: pyo3::Bound<'_, pyo3::PyAny>,
+            ) -> pyo3::PyResult<()> {
+                Err($crate::types::dataclass::frozen_error(
+                    py,
+                    Self::spec(),
+                    name,
+                    false,
+                ))
+            }
+
+            fn __delattr__(&self, py: pyo3::Python<'_>, name: &str) -> pyo3::PyResult<()> {
+                Err($crate::types::dataclass::frozen_error(
+                    py,
+                    Self::spec(),
+                    name,
+                    true,
+                ))
+            }
+
+            fn __reduce__<'py>(
+                slf: &pyo3::Bound<'py, Self>,
+            ) -> pyo3::PyResult<(
+                pyo3::Bound<'py, pyo3::PyAny>,
+                pyo3::Bound<'py, pyo3::types::PyTuple>,
+            )> {
+                let py = slf.py();
+                let spec = Self::spec();
+                let args = pyo3::types::PyTuple::new(
+                    py,
+                    spec.fields
+                        .iter()
+                        .zip(&slf.get().values)
+                        .filter(|(f, _)| f.init && !f.kw_only)
+                        .map(|(_, v)| v.bind(py))
+                        .collect::<Vec<_>>(),
+                )?;
+                Ok((slf.get_type().into_any(), args))
+            }
+
+            fn __richcmp__(
+                slf: &pyo3::Bound<'_, Self>,
+                other: &pyo3::Bound<'_, pyo3::PyAny>,
+                op: pyo3::pyclass::CompareOp,
+            ) -> pyo3::PyResult<pyo3::Py<pyo3::PyAny>> {
+                use pyo3::types::PyAnyMethods;
+                let py = slf.py();
+                if !matches!(
+                    op,
+                    pyo3::pyclass::CompareOp::Eq | pyo3::pyclass::CompareOp::Ne
+                ) || !other.get_type().is(slf.get_type())
+                {
+                    return Ok(py.NotImplemented());
+                }
+                let Ok(other) = other.cast::<Self>() else {
+                    return Ok(py.NotImplemented());
+                };
+                let spec = Self::spec();
+                let mine = $crate::types::dataclass::compared(py, spec, &slf.get().values)?;
+                let theirs = $crate::types::dataclass::compared(py, spec, &other.get().values)?;
+                let equal = mine.eq(theirs)?;
+                let answer = if matches!(op, pyo3::pyclass::CompareOp::Eq) {
+                    equal
+                } else {
+                    !equal
+                };
+                Ok(pyo3::types::PyBool::new(py, answer)
+                    .to_owned()
+                    .into_any()
+                    .unbind())
+            }
+
+            fn __hash__(&self, py: pyo3::Python<'_>) -> pyo3::PyResult<isize> {
+                use pyo3::types::PyAnyMethods;
+                $crate::types::dataclass::compared(py, Self::spec(), &self.values)?.hash()
+            }
+
+            fn __repr__(&self, py: pyo3::Python<'_>) -> pyo3::PyResult<String> {
+                $crate::types::dataclass::repr_of(py, Self::spec(), &self.values)
+            }
+        }
+    };
+}
+
+/// What assigning to or deleting an attribute of a frozen, slotted dataclass
+/// raises: `FrozenInstanceError` for a field, and for any other name the
+/// `TypeError` of its `super(cls, self)` call (`slots=True` rebuilds the class
+/// the generated method still names).
+pub(crate) fn frozen_error(
+    py: Python<'_>,
+    spec: &DataclassSpec,
+    name: &str,
+    delete: bool,
+) -> PyErr {
+    if !spec.fields.iter().any(|f| f.name == name) {
+        return pyo3::exceptions::PyTypeError::new_err(
+            "super(type, obj): obj must be an instance or subtype of type",
+        );
+    }
+    let verb = if delete { "delete" } else { "assign to" };
+    match py
+        .import("dataclasses")
+        .and_then(|m| m.getattr("FrozenInstanceError"))
+        .and_then(|kind| kind.call1((format!("cannot {verb} field '{name}'"),)))
+    {
+        Ok(error) => PyErr::from_value(error),
+        Err(error) => error,
+    }
+}

@@ -476,7 +476,7 @@ class IMemoryWritePolicy(Protocol):
         ...
 
 
-MEMORY_BLOCKED_PLACEHOLDER = _Unbuilt("protocore.contracts.memory.MEMORY_BLOCKED_PLACEHOLDER")
+from protocore._rs.contracts.memory import MEMORY_BLOCKED_PLACEHOLDER as MEMORY_BLOCKED_PLACEHOLDER
 blocked_memory_placeholder = _Unbuilt("protocore.contracts.memory.blocked_memory_placeholder")
 
 
