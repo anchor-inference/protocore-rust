@@ -46,4 +46,6 @@ files = [
     "export/scripts/gen_text_tables.py",
     "export/gate/golden_cases/tool_retrieval.py",
     "export/gate/golden/tool_retrieval.jsonl",
+    "export/gate/golden_cases/tool_deferral.py",
+    "export/gate/golden/tool_deferral.jsonl",
 ]
