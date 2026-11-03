@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+"""Golden cases of ``QueryEngine.snapshot()``, read off the pin.
+
+Run with the interpreter of the pinned upstream package, the pinned checkout on
+``sys.path``; it writes ``export/gate/golden/resume_snapshot.jsonl``, which
+``crates/protocore/tests/resume_snapshot_golden.rs`` replays on the crate:
+
+    <pinned python> export/gate/golden_cases/resume_snapshot.py --out FILE
+    python3 export/gate/golden_cases/resume_snapshot.py --check   # the gate
+
+One JSON object per line. Each case builds an engine on the in-memory
+adapters from ``config`` (the fields that differ from the defaults) and
+``rc`` (the constants that differ), sets ``history`` when given, applies
+``actions`` in order and records ``engine.snapshot()``:
+
+- ``admit``: ``run(message)`` up to its first await - the state the turn-start
+  ``_persist_snapshot`` sees (the message is ``message``);
+- ``stop``: ``engine.stop()`` outside a drive;
+- ``turn``: a whole text turn (``reply`` queued on the provider); the native
+  engine refuses the snapshot after it, and the case records what the pin
+  answers so the test can name every field that moved.
+
+The clocks are fixed (``clock``) and every message carries its own
+``created_at``, so the file does not depend on the date; the rules mark is
+derived under a fixed key.
+"""
+from __future__ import annotations
+
+import sys
+
+if __name__ == "__main__" and sys.argv[1:] == ["--check"]:
+    sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[2] / "scripts"))
+    from _gate_golden import check
+
+    raise SystemExit(check("export/gate/golden_cases/resume_snapshot.py", "resume_snapshot.jsonl",
+                           ["--out", "{out}"], to_file=True))
+
+import argparse
+import asyncio
+import json
+import types
+from pathlib import Path
+from typing import Any
+
+import protocore.runtime.query_engine as qe_module
+from protocore.contracts.evidence import VerificationDelivery
+from protocore.contracts.llm import LLMStreamEvent
+from protocore.contracts.runtime_constants import LoopConstants
+from protocore.contracts.types import Message
+from protocore.runtime.query_engine import QueryEngine, QueryEngineConfig
+from protocore.tests_support.adapters import (
+    InMemoryBlobStore,
+    InMemoryEventStream,
+    InMemoryHookManager,
+    InMemoryLLMProvider,
+    InMemorySkillStore,
+    InMemoryToolRegistry,
+)
+
+OUT = Path(__file__).resolve().parents[1] / "golden" / "resume_snapshot.jsonl"
+MARK_KEY = "golden-rules-mark-key"
+CREATED = "2026-01-02T03:04:05.123456Z"
+CLOCK = {"monotonic": 1000.25, "time": 1767323045.5, "later": 1003.75}
+
+
+def _msg(role: str, *blocks: dict[str, Any], **extra: Any) -> dict[str, Any]:
+    return {"role": role, "content_blocks": list(blocks), "created_at": CREATED, **extra}
+
+
+def _text(text: str) -> dict[str, Any]:
+    return {"kind": "text", "text": text}
+
+
+def _long_history(n: int) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for i in range(n):
+        k = i % 5
+        if k == 0:
+            out.append(_msg("user", _text(f"question {i}: ünïcode ✓ \"quoted\"")))
+        elif k == 1:
+            out.append(_msg("assistant", _text(f"let me look {i}"),
+                            {"kind": "tool_use", "tool_call_id": f"toolu_{i:04d}", "name": "Read",
+                             "arguments_json": json.dumps({"path": f"/w/f{i}.txt", "limit": i})}))
+        elif k == 2:
+            out.append(_msg("user", {"kind": "tool_result", "tool_call_id": f"toolu_{i - 1:04d}",
+                                     "content": f"line {i}\n" * 3, "is_error": i % 2 == 0}))
+        elif k == 3:
+            out.append(_msg("assistant", {"kind": "thinking", "text": f"hmm {i}"},
+                            _text(f"answer {i}"), reasoning_content=f"r{i}"))
+        else:
+            out.append(_msg("user", _text(f"follow-up {i}"), metadata={"k": i, "nested": {"a": [1, 2.5]}}))
+    return out
+
+
+CASES: list[dict[str, Any]] = [
+    {"name": "fresh"},
+    {"name": "fresh_child", "config": {
+        "run_id": "child-1", "root_run_id": "root-1", "parent_run_id": "parent-1",
+        "subagent_id": "sub-1", "run_depth": 1, "verification_delivery": "optimistic",
+        "trimmed_tool_result_ids": ["t-b", "t-a", "t-b"], "tool_rules_session_id": "sess-x",
+        "model_name": "other-model", "session_id": "s-2", "tenant_id": "tenant-2"},
+     "rc": {"token_estimate_calibration": 1.25, "max_subagent_runs_per_tree": 3,
+            "max_total_tokens_per_tree": 0}},
+    {"name": "fresh_gated", "config": {"verification_delivery": "gated"}},
+    {"name": "admitted", "actions": ["admit"], "message": _msg("user", _text("hi"))},
+    {"name": "admitted_stopped", "actions": ["admit", "stop"], "message": _msg("user", _text("hi"))},
+    {"name": "history_answered", "history": [
+        _msg("user", _text("q")), _msg("assistant", _text("the answer"))]},
+    {"name": "history_long", "history": _long_history(60)},
+    {"name": "history_long_admitted", "history": _long_history(23), "actions": ["admit"],
+     "message": _msg("user", _text("and now?"))},
+    {"name": "after_text_turn", "actions": ["turn"], "message": _msg("user", _text("hi")),
+     "reply": "hello there"},
+    {"name": "after_text_turn_with_usage", "actions": ["turn"], "message": _msg("user", _text("hi")),
+     "script": [
+         {"name": "message_start", "payload": {}},
+         {"name": "content_block_start", "payload": {"kind": "text"}},
+         {"name": "content_block_delta", "payload": {"text": "counted answer"}},
+         {"name": "content_block_stop", "payload": {}},
+         {"name": "usage", "payload": {"input_tokens": 120, "output_tokens": 7}},
+         {"name": "message_stop", "payload": {"stop_reason": "end_turn"}},
+     ]},
+]
+
+
+def _build(case: dict[str, Any], llm: InMemoryLLMProvider) -> QueryEngine:
+    fields: dict[str, Any] = {"run_id": "r", "tenant_id": "t", "account_id": "t",
+                              "session_id": "s", "model_name": "m",
+                              "tool_rules_mark_key": MARK_KEY}
+    for key, value in case.get("config", {}).items():
+        if key == "verification_delivery":
+            value = VerificationDelivery(value)
+        elif key == "trimmed_tool_result_ids":
+            value = tuple(value)
+        fields[key] = value
+    fields["rc"] = LoopConstants(**case.get("rc", {}))
+    return QueryEngine(
+        config=QueryEngineConfig(**fields),
+        llm_provider=llm, tool_registry=InMemoryToolRegistry(), event_stream=InMemoryEventStream(),
+        hook_manager=InMemoryHookManager(), skill_store=InMemorySkillStore(), blob_store=InMemoryBlobStore())
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.mono = CLOCK["monotonic"]
+
+    def install(self) -> None:
+        clock = self
+        qe_module.time = types.SimpleNamespace(  # type: ignore[attr-defined]
+            monotonic=lambda: clock.mono, time=lambda: CLOCK["time"])
+
+
+async def _admit_only(engine: QueryEngine, message: Message) -> None:
+    seen: list[dict[str, Any]] = []
+
+    async def capture() -> None:
+        seen.append(engine.snapshot())
+        raise _Stop
+
+    engine._persist_snapshot = capture  # type: ignore[method-assign]
+    gen = engine.run(message)
+    try:
+        await gen.__anext__()
+    except _Stop:
+        pass
+    finally:
+        del engine._persist_snapshot
+
+
+class _Stop(Exception):
+    pass
+
+
+async def _case(case: dict[str, Any]) -> dict[str, Any]:
+    clock = _Clock()
+    clock.install()
+    llm = InMemoryLLMProvider()
+    engine = _build(case, llm)
+    if "history" in case:
+        engine.history = [Message.model_validate(m) for m in case["history"]]
+    for action in case.get("actions", []):
+        if action == "admit":
+            await _admit_only(engine, Message.model_validate(case["message"]))
+        elif action == "stop":
+            engine.stop()
+        elif action == "turn":
+            if "script" in case:
+                llm.queue_scripted_stream([LLMStreamEvent(**e) for e in case["script"]])
+            else:
+                llm.queue_response(text=case["reply"])
+            async for _ in engine.run(Message.model_validate(case["message"])):
+                pass
+        else:
+            raise SystemExit(f"unknown action {action}")
+    clock.mono = CLOCK["later"]
+    snap = engine.snapshot()
+    if "turn" in case.get("actions", []):
+        for message in snap["history"]:
+            message["created_at"] = CREATED
+    return {**case, "clock": CLOCK, "mark_key": MARK_KEY, "snapshot": snap}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--out", type=Path, default=OUT)
+    args = parser.parse_args()
+    lines = [json.dumps(asyncio.run(_case(case)), ensure_ascii=False, separators=(",", ":"))
+             for case in CASES]
+    args.out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

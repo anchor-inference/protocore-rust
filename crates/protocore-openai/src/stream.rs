@@ -1,0 +1,811 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Translation of protocore/providers/openai_compat/stream.py @ 5e0f073:
+//! turning a chat-completions SSE stream into the core's [`ProviderDelta`]
+//! envelopes, plus the line splitting of `httpx` (`LineDecoder`,
+//! `aiter_lines`) the reference reads the body through.
+//!
+//! The parsing is split from the transport so it is tested on recorded
+//! streams: the lines a server sent go in, the deltas the loop would see come
+//! out.
+
+use std::collections::{BTreeMap, HashMap};
+
+use protocore::contracts::llm::{FinishReason, ProviderDelta, ProviderDeltaKind};
+use protocore::json_utils::{PartialJSONParser, PyStr};
+use protocore::providers::text_tool_calls::{
+    DEFAULT_HOLD_LIMIT, DsmlGrammar, TextToolCallGuard, dsml_guard, py_strip,
+};
+use serde_json::{Map, Number, Value};
+use uuid::Uuid;
+
+use crate::spec::TextGrammar;
+use crate::util::{as_int, json_loads, truthy};
+
+/// `map_finish`: the core's finish reason for the server's; an unknown one
+/// reads as a plain stop.
+pub fn map_finish(reason: Option<&str>) -> FinishReason {
+    match reason.filter(|reason| !reason.is_empty()).unwrap_or("stop") {
+        "tool_calls" | "function_call" | "tool_use" => FinishReason::ToolUse,
+        "length" => FinishReason::Length,
+        "content_filter" => FinishReason::ContentFilter,
+        _ => FinishReason::Stop,
+    }
+}
+
+// Lines ----------------------------------------------------------------------
+
+/// `UTF-8` decoding with `errors="replace"`, one chunk at a time
+/// (`httpx`'s `TextDecoder`).
+#[derive(Debug, Default)]
+pub struct Utf8Decoder {
+    pending: Vec<u8>,
+}
+
+impl Utf8Decoder {
+    pub fn decode(&mut self, chunk: &[u8]) -> String {
+        self.pending.extend_from_slice(chunk);
+        let mut out = String::new();
+        let mut rest = std::mem::take(&mut self.pending);
+        loop {
+            match std::str::from_utf8(&rest) {
+                Ok(valid) => {
+                    out.push_str(valid);
+                    break;
+                }
+                Err(error) => {
+                    let (valid, tail) = rest.split_at(error.valid_up_to());
+                    out.push_str(std::str::from_utf8(valid).unwrap_or(""));
+                    match error.error_len() {
+                        Some(skip) => {
+                            out.push('\u{fffd}');
+                            rest = tail[skip..].to_vec();
+                        }
+                        None => {
+                            self.pending = tail.to_vec();
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The end of the body: a cut-off sequence is one replacement character.
+    pub fn finish(&mut self) -> String {
+        if self.pending.is_empty() {
+            String::new()
+        } else {
+            self.pending.clear();
+            "\u{fffd}".to_owned()
+        }
+    }
+}
+
+const NEWLINE_CHARS: &[char] = &[
+    '\n', '\r', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\u{85}', '\u{2028}', '\u{2029}',
+];
+
+/// `str.splitlines()`: the text cut at every line boundary, `\r\n` being one.
+fn splitlines(text: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if NEWLINE_CHARS.contains(&c) {
+            if c == '\r' && chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            lines.push(std::mem::take(&mut current));
+        } else {
+            current.push(c);
+        }
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    lines
+}
+
+/// `httpx`'s `LineDecoder`: lines out of text that arrives in pieces.
+#[derive(Debug, Default)]
+pub struct LineDecoder {
+    buffer: Vec<String>,
+    trailing_cr: bool,
+}
+
+impl LineDecoder {
+    pub fn decode(&mut self, text: &str) -> Vec<String> {
+        let mut text = std::borrow::Cow::Borrowed(text);
+        // A trailing `\r` is pushed into the next decode.
+        if self.trailing_cr {
+            text = std::borrow::Cow::Owned(format!("\r{text}"));
+            self.trailing_cr = false;
+        }
+        if text.ends_with('\r') {
+            self.trailing_cr = true;
+            let cut = text.len() - 1;
+            text = std::borrow::Cow::Owned(text[..cut].to_owned());
+        }
+        if text.is_empty() {
+            return Vec::new();
+        }
+        let trailing_newline = text
+            .chars()
+            .last()
+            .is_some_and(|c| NEWLINE_CHARS.contains(&c));
+        let mut lines = splitlines(&text);
+        if lines.len() == 1 && !trailing_newline {
+            self.buffer.push(lines.swap_remove(0));
+            return Vec::new();
+        }
+        if !self.buffer.is_empty() {
+            let first = lines.first().cloned().unwrap_or_default();
+            let joined = self.buffer.concat() + &first;
+            if lines.is_empty() {
+                lines.push(joined);
+            } else {
+                lines[0] = joined;
+            }
+            self.buffer.clear();
+        }
+        if !trailing_newline && let Some(last) = lines.pop() {
+            self.buffer = vec![last];
+        }
+        lines
+    }
+
+    pub fn flush(&mut self) -> Vec<String> {
+        if self.buffer.is_empty() && !self.trailing_cr {
+            return Vec::new();
+        }
+        let line = self.buffer.concat();
+        self.buffer.clear();
+        self.trailing_cr = false;
+        vec![line]
+    }
+}
+
+/// Bytes of a body into lines, as `Response.aiter_lines` gives them.
+#[derive(Debug, Default)]
+pub struct BodyLines {
+    text: Utf8Decoder,
+    lines: LineDecoder,
+}
+
+impl BodyLines {
+    pub fn push(&mut self, chunk: &[u8]) -> Vec<String> {
+        let text = self.text.decode(chunk);
+        if text.is_empty() {
+            return Vec::new();
+        }
+        self.lines.decode(&text)
+    }
+
+    /// The end of the body: the line still buffered.
+    pub fn finish(&mut self) -> Vec<String> {
+        let mut out = Vec::new();
+        let tail = self.text.finish();
+        if !tail.is_empty() {
+            out.extend(self.lines.decode(&tail));
+        }
+        out.extend(self.lines.flush());
+        out
+    }
+}
+
+// SSE ------------------------------------------------------------------------
+
+/// What `sse_events` yields: the `data` of an event, or a comment line
+/// (`None` in the reference).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SseItem {
+    Comment,
+    Data(String),
+}
+
+/// `sse_events`: `data` lines joined with `\n` up to the blank line; a
+/// comment is the only sign of life some servers give while a model thinks.
+#[derive(Debug, Default)]
+pub struct SseDecoder {
+    buffer: Vec<String>,
+}
+
+impl SseDecoder {
+    pub fn push_line(&mut self, line: &str) -> Option<SseItem> {
+        if line.is_empty() {
+            if self.buffer.is_empty() {
+                return None;
+            }
+            return Some(SseItem::Data(std::mem::take(&mut self.buffer).join("\n")));
+        }
+        if line.starts_with(':') {
+            return Some(SseItem::Comment);
+        }
+        if let Some(data) = line.strip_prefix("data:") {
+            self.buffer
+                .push(data.strip_prefix(' ').unwrap_or(data).to_owned());
+        }
+        None
+    }
+
+    /// The event the body ended in the middle of is still delivered.
+    pub fn finish(&mut self) -> Option<SseItem> {
+        if self.buffer.is_empty() {
+            None
+        } else {
+            Some(SseItem::Data(std::mem::take(&mut self.buffer).join("\n")))
+        }
+    }
+}
+
+// Usage ----------------------------------------------------------------------
+
+/// `_int` over a JSON value: a non-negative count, 0 for anything that does
+/// not read as one.
+fn count(value: Option<&Value>) -> i64 {
+    let n = match value {
+        Some(Value::Bool(_) | Value::Null) | None => 0,
+        Some(Value::Number(number)) => match number.as_i64() {
+            Some(i) => i,
+            None => match number.as_u64() {
+                Some(u) => i64::try_from(u).unwrap_or(i64::MAX),
+                None => number.as_f64().map_or(0, |f| {
+                    if f.is_finite() {
+                        f.trunc().clamp(i64::MIN as f64, i64::MAX as f64) as i64
+                    } else {
+                        0
+                    }
+                }),
+            },
+        },
+        Some(Value::String(text)) => py_strip(text).replace('_', "").parse::<i64>().unwrap_or(0),
+        Some(_) => 0,
+    };
+    n.max(0)
+}
+
+/// `a or b or c`: the first truthy value, else the last.
+fn first_truthy<'a>(values: &[Option<&'a Value>]) -> Option<&'a Value> {
+    for value in values {
+        if value.is_some_and(truthy) {
+            return *value;
+        }
+    }
+    values.last().copied().flatten()
+}
+
+fn number(n: i64) -> Value {
+    Value::Number(Number::from(n))
+}
+
+/// `normalize_usage`: the usage shapes chat-completions servers send, onto
+/// the keys the core reads.
+pub fn normalize_usage(raw: &Map<String, Value>) -> Map<String, Value> {
+    let prompt = count(first_truthy(&[
+        raw.get("prompt_tokens"),
+        raw.get("input_tokens"),
+    ]));
+    let completion = count(first_truthy(&[
+        raw.get("completion_tokens"),
+        raw.get("output_tokens"),
+    ]));
+    let details = first_truthy(&[raw.get("prompt_tokens_details")]);
+    let cached_in_details = match details {
+        Some(Value::Object(map)) => map.get("cached_tokens"),
+        _ => None,
+    };
+    let cache_hit = count(first_truthy(&[
+        raw.get("prompt_cache_hit_tokens"),
+        cached_in_details,
+        raw.get("cache_read_input_tokens"),
+    ]));
+    let reasoning = match first_truthy(&[raw.get("completion_tokens_details")]) {
+        Some(Value::Object(map)) => count(map.get("reasoning_tokens")),
+        _ => 0,
+    };
+    let total = match count(raw.get("total_tokens")) {
+        0 => prompt + completion,
+        stated => stated,
+    };
+    let mut normalized = Map::new();
+    normalized.insert("input_tokens".into(), number(prompt));
+    normalized.insert("output_tokens".into(), number(completion));
+    normalized.insert("cache_read_tokens".into(), number(cache_hit));
+    normalized.insert("cache_read_input_tokens".into(), number(cache_hit));
+    normalized.insert(
+        "cache_creation_input_tokens".into(),
+        number(count(raw.get("cache_creation_input_tokens"))),
+    );
+    normalized.insert("reasoning_tokens".into(), number(reasoning));
+    normalized.insert("total_tokens".into(), number(total));
+    if let Some(Value::Number(cost)) = raw.get("cost")
+        && let Some(cost) = cost.as_f64().and_then(Number::from_f64)
+    {
+        normalized.insert("cost_usd".into(), Value::Number(cost));
+    }
+    normalized
+}
+
+// Assembler ------------------------------------------------------------------
+
+#[derive(Debug)]
+struct OpenCall {
+    call_id: String,
+    name: String,
+    arguments: String,
+    started: bool,
+}
+
+/// What to build a [`StreamAssembler`] with.
+#[derive(Clone, Debug)]
+pub struct AssemblerOptions {
+    pub repair_partial_arguments: bool,
+    pub keep_reasoning_details: bool,
+    pub text_tool_calls: Vec<TextGrammar>,
+}
+
+impl Default for AssemblerOptions {
+    fn default() -> Self {
+        Self {
+            repair_partial_arguments: true,
+            keep_reasoning_details: false,
+            text_tool_calls: Vec::new(),
+        }
+    }
+}
+
+/// `StreamAssembler`: folds chat-completions chunks into deltas, one chunk
+/// at a time.
+pub struct StreamAssembler {
+    repair_partial_arguments: bool,
+    keep_reasoning_details: bool,
+    pub usage: Option<Map<String, Value>>,
+    pub finish_reason: Option<String>,
+    pub reasoning_details: Vec<Map<String, Value>>,
+    calls: BTreeMap<usize, OpenCall>,
+    slot_by_index: HashMap<i64, usize>,
+    stream_tag: String,
+    guard: Option<TextToolCallGuard<DsmlGrammar>>,
+}
+
+fn delta_of(kind: ProviderDeltaKind) -> ProviderDelta {
+    ProviderDelta::new(kind)
+}
+
+impl StreamAssembler {
+    pub fn new(options: AssemblerOptions) -> Self {
+        let guard = (!options.text_tool_calls.is_empty())
+            .then(|| dsml_guard(i64::try_from(DEFAULT_HOLD_LIMIT).unwrap_or(i64::MAX)).ok())
+            .flatten();
+        Self {
+            repair_partial_arguments: options.repair_partial_arguments,
+            keep_reasoning_details: options.keep_reasoning_details,
+            usage: None,
+            finish_reason: None,
+            reasoning_details: Vec::new(),
+            calls: BTreeMap::new(),
+            slot_by_index: HashMap::new(),
+            stream_tag: Uuid::new_v4().simple().to_string()[..12].to_owned(),
+            guard,
+        }
+    }
+
+    /// The random tag the generated call ids carry (`call_<tag>_<slot>`).
+    pub fn stream_tag(&self) -> &str {
+        &self.stream_tag
+    }
+
+    /// `feed`: the deltas one parsed chunk produces; a `progress` delta when
+    /// it said nothing.
+    pub fn feed(&mut self, chunk: &Map<String, Value>) -> Vec<ProviderDelta> {
+        let mut out = Vec::new();
+        let usage = chunk.get("usage");
+        if let Some(Value::Object(map)) = usage
+            && !map.is_empty()
+        {
+            self.usage = Some(map.clone());
+        }
+        let mut spoke = usage.is_some_and(truthy);
+        let choices: &[Value] = match chunk.get("choices") {
+            Some(Value::Array(items)) => items,
+            _ => &[],
+        };
+        let empty = Map::new();
+        for choice in choices {
+            let Value::Object(choice) = choice else {
+                continue;
+            };
+            let delta = match choice.get("delta") {
+                Some(Value::Object(delta)) => delta,
+                _ => &empty,
+            };
+            // `reasoning_content` (DeepSeek, vLLM) and `reasoning`
+            // (OpenRouter, newer vLLM) carry the same thing.
+            let reasoning = first_truthy(&[delta.get("reasoning_content"), delta.get("reasoning")]);
+            if let Some(Value::String(text)) = reasoning
+                && !text.is_empty()
+            {
+                let mut item = delta_of(ProviderDeltaKind::Thinking);
+                item.content = Some(text.clone());
+                out.push(item);
+                spoke = true;
+            }
+            if let Some(Value::Array(details)) = delta.get("reasoning_details")
+                && !details.is_empty()
+            {
+                spoke = true;
+                if self.keep_reasoning_details {
+                    // Whole entries, one per finished reasoning item.
+                    self.reasoning_details
+                        .extend(details.iter().filter_map(|item| item.as_object().cloned()));
+                }
+            }
+            if let Some(Value::String(content)) = delta.get("content")
+                && !content.is_empty()
+            {
+                let shown = match self.guard.as_mut() {
+                    // A grammar that cannot read its held text lets it through.
+                    Some(guard) => guard.feed(content).unwrap_or_else(|_| content.clone()),
+                    None => content.clone(),
+                };
+                if shown.is_empty() {
+                    // Held text still proves the server is alive.
+                    out.push(delta_of(ProviderDeltaKind::Progress));
+                } else {
+                    let mut item = delta_of(ProviderDeltaKind::Text);
+                    item.content = Some(shown);
+                    out.push(item);
+                }
+                spoke = true;
+            }
+            if let Some(Value::Array(calls)) = delta.get("tool_calls") {
+                for call in calls {
+                    if let Value::Object(fragment) = call {
+                        out.extend(self.tool_call_fragment(fragment));
+                        spoke = true;
+                    }
+                }
+            }
+            if let Some(reason) = choice.get("finish_reason").filter(|reason| truthy(reason)) {
+                self.finish_reason = Some(crate::util::py_str(reason));
+                spoke = true;
+            }
+        }
+        if !spoke {
+            out.push(delta_of(ProviderDeltaKind::Progress));
+        }
+        out
+    }
+
+    /// `_tool_call_fragment`: assemble one fragment into the call it belongs
+    /// to. Calls are keyed by `index`; a fragment whose `index` is taken by a
+    /// call with a different server id starts a new call.
+    fn tool_call_fragment(&mut self, fragment: &Map<String, Value>) -> Vec<ProviderDelta> {
+        let mut out = Vec::new();
+        let index = match fragment.get("index") {
+            Some(value @ Value::Number(_)) => as_int(value),
+            _ => None,
+        }
+        .unwrap_or_else(|| i64::try_from(self.slot_by_index.len()).unwrap_or(i64::MAX));
+        let server_id = match fragment.get("id") {
+            Some(Value::String(id)) => Some(id.as_str()),
+            _ => None,
+        };
+        let mut slot = self.slot_by_index.get(&index).copied();
+        if let (Some(existing), Some(id)) = (slot, server_id.filter(|id| !id.is_empty()))
+            && let Some(call) = self.calls.get(&existing)
+            && call.call_id != id
+            && call.started
+        {
+            slot = None;
+        }
+        let slot = match slot {
+            Some(slot) => slot,
+            None => {
+                let fresh = self.calls.len();
+                self.slot_by_index.insert(index, fresh);
+                self.calls.insert(
+                    fresh,
+                    OpenCall {
+                        call_id: server_id.filter(|id| !id.is_empty()).map_or_else(
+                            || format!("call_{}_{fresh}", self.stream_tag),
+                            str::to_owned,
+                        ),
+                        name: String::new(),
+                        arguments: String::new(),
+                        started: false,
+                    },
+                );
+                fresh
+            }
+        };
+        let Some(call) = self.calls.get_mut(&slot) else {
+            return out;
+        };
+        if let Some(id) = server_id.filter(|id| !id.is_empty())
+            && !call.started
+        {
+            call.call_id = id.to_owned();
+        }
+        let function = match fragment.get("function") {
+            Some(Value::Object(function)) => Some(function),
+            _ => None,
+        };
+        if let Some(Value::String(name)) = function.and_then(|f| f.get("name"))
+            && !name.is_empty()
+            && call.name.is_empty()
+        {
+            call.name = name.clone();
+        }
+        if !call.started && !call.name.is_empty() {
+            call.started = true;
+            let mut start = delta_of(ProviderDeltaKind::ToolUseStart);
+            start.tool_call_id = Some(call.call_id.clone());
+            start.tool_name = Some(call.name.clone());
+            out.push(start);
+            if !call.arguments.is_empty() {
+                // Arguments that arrived before the name are released with it.
+                let mut early = delta_of(ProviderDeltaKind::ToolUseInput);
+                early.tool_call_id = Some(call.call_id.clone());
+                early.tool_input_delta = Some(call.arguments.clone());
+                out.push(early);
+            }
+        }
+        if let Some(Value::String(piece)) = function.and_then(|f| f.get("arguments"))
+            && !piece.is_empty()
+        {
+            call.arguments.push_str(piece);
+            if call.started {
+                let mut item = delta_of(ProviderDeltaKind::ToolUseInput);
+                item.tool_call_id = Some(call.call_id.clone());
+                item.tool_input_delta = Some(piece.clone());
+                out.push(item);
+            }
+        }
+        out
+    }
+
+    pub fn has_open_calls(&self) -> bool {
+        !self.calls.is_empty()
+    }
+
+    /// `resolved_finish`: the server's finish reason, or the one its calls
+    /// imply.
+    pub fn resolved_finish(&self) -> String {
+        match self
+            .finish_reason
+            .as_deref()
+            .filter(|reason| !reason.is_empty())
+        {
+            Some(reason) => reason.to_owned(),
+            None if !self.calls.is_empty() => "tool_calls".to_owned(),
+            None => "stop".to_owned(),
+        }
+    }
+
+    /// `close`: a `tool_use_stop` for every open call, in the order the calls
+    /// began, flagged when its arguments were cut short.
+    pub fn close(&mut self) -> Vec<ProviderDelta> {
+        let mut out = self.release_held_text();
+        let cut_by_cap = self.resolved_finish() == "length";
+        let slots: Vec<usize> = self.calls.keys().copied().collect();
+        for slot in slots {
+            let Some(call) = self.calls.get(&slot) else {
+                continue;
+            };
+            let name = if call.name.is_empty() {
+                "unknown".to_owned()
+            } else {
+                call.name.clone()
+            };
+            if !call.started {
+                let mut start = delta_of(ProviderDeltaKind::ToolUseStart);
+                start.tool_call_id = Some(call.call_id.clone());
+                start.tool_name = Some(name.clone());
+                out.push(start);
+            }
+            let (arguments, partial) = self.parse_arguments(&call.arguments);
+            let mut stop = delta_of(ProviderDeltaKind::ToolUseStop);
+            stop.tool_call_id = Some(call.call_id.clone());
+            stop.tool_name = Some(name);
+            stop.tool_input_final = Some(arguments);
+            stop.is_block_end = true;
+            stop.truncated_by_output_cap = partial && cut_by_cap;
+            stop.args_partial_truncated = partial;
+            out.push(stop);
+        }
+        if self.finish_reason.is_none() && !self.calls.is_empty() {
+            // Some servers end a stream of calls with `[DONE]` and no finish
+            // reason.
+            self.finish_reason = Some("tool_calls".to_owned());
+        }
+        self.calls.clear();
+        self.slot_by_index.clear();
+        out
+    }
+
+    /// `_release_held_text`: the text the guard held, and the calls it
+    /// encoded opened as ordinary calls.
+    fn release_held_text(&mut self) -> Vec<ProviderDelta> {
+        let Some(guard) = self.guard.as_mut() else {
+            return Vec::new();
+        };
+        let Ok(held) = guard.finish() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        if !held.prose.is_empty() {
+            let mut text = delta_of(ProviderDeltaKind::Text);
+            text.content = Some(held.prose);
+            out.push(text);
+        }
+        let recovered = held.calls.len();
+        for (number, call) in held.calls.iter().enumerate() {
+            let slot = self.calls.len();
+            self.calls.insert(
+                slot,
+                OpenCall {
+                    call_id: format!("call_{}_text{number}", self.stream_tag),
+                    name: call.name.clone(),
+                    arguments: call.arguments_json(),
+                    started: false,
+                },
+            );
+        }
+        if recovered > 0 && matches!(self.finish_reason.as_deref(), None | Some("stop")) {
+            self.finish_reason = Some("tool_calls".to_owned());
+        }
+        out
+    }
+
+    /// `_parse_arguments`: the call's arguments as an object, and whether
+    /// they were cut short.
+    fn parse_arguments(&self, raw: &str) -> (Map<String, Value>, bool) {
+        if py_strip(raw).is_empty() {
+            return (Map::new(), false);
+        }
+        if let Some(value) = json_loads(raw) {
+            return match value {
+                Value::Object(map) => (map, false),
+                other => {
+                    let mut wrapped = Map::new();
+                    wrapped.insert("value".into(), other);
+                    (wrapped, false)
+                }
+            };
+        }
+        let text = PyStr::from(raw);
+        let (parsed, repaired) = match PartialJSONParser::default().parse_with_flag(&text) {
+            Ok(pair) => pair,
+            // `OutputParserException`: nothing read. (An error of another
+            // class, such as an integer past the digit limit, reads the same.)
+            Err(_) => (None, true),
+        };
+        let repaired = repaired || parsed.is_none();
+        if repaired && !self.repair_partial_arguments {
+            return (Map::new(), true);
+        }
+        let arguments = match parsed.map(|value| value.to_serde_lossy()) {
+            Some(Value::Object(map)) => map,
+            _ => Map::new(),
+        };
+        (arguments, repaired)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn chunk(value: Value) -> Map<String, Value> {
+        value.as_object().cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn lines_follow_splitlines_across_chunks() {
+        let mut body = BodyLines::default();
+        let mut lines = body.push(b"data: a\r");
+        lines.extend(body.push(b"\ndata: b\n\n:x"));
+        lines.extend(body.finish());
+        assert_eq!(lines, ["data: a", "data: b", "", ":x"]);
+    }
+
+    #[test]
+    fn utf8_split_inside_a_character() {
+        let mut body = BodyLines::default();
+        let bytes = "é\n".as_bytes();
+        let mut lines = body.push(&bytes[..1]);
+        lines.extend(body.push(&bytes[1..]));
+        assert_eq!(lines, ["é"]);
+    }
+
+    #[test]
+    fn sse_joins_data_and_reports_comments() {
+        let mut sse = SseDecoder::default();
+        let mut out = Vec::new();
+        for line in [
+            "data: {\"a\":",
+            "data:1}",
+            "",
+            ": ping",
+            "event: x",
+            "data:tail",
+        ] {
+            out.extend(sse.push_line(line));
+        }
+        out.extend(sse.finish());
+        assert_eq!(
+            out,
+            [
+                SseItem::Data("{\"a\":\n1}".into()),
+                SseItem::Comment,
+                SseItem::Data("tail".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn tool_calls_by_fragments() {
+        let mut assembler = StreamAssembler::new(AssemblerOptions::default());
+        let mut out = Vec::new();
+        for value in [
+            json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"f","arguments":"{\"a\""}}]}}]}),
+            json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":":1}"}}]}}]}),
+            json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}]}),
+        ] {
+            out.extend(assembler.feed(&chunk(value)));
+        }
+        out.extend(assembler.close());
+        let kinds: Vec<_> = out.iter().map(|d| d.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                ProviderDeltaKind::ToolUseStart,
+                ProviderDeltaKind::ToolUseInput,
+                ProviderDeltaKind::ToolUseInput,
+                ProviderDeltaKind::ToolUseStop,
+            ]
+        );
+        let stop = out.last().unwrap();
+        assert_eq!(stop.tool_input_final, chunk(json!({"a": 1})).into());
+        assert!(!stop.args_partial_truncated);
+    }
+
+    #[test]
+    fn cut_arguments_are_repaired_and_flagged() {
+        let mut assembler = StreamAssembler::new(AssemblerOptions::default());
+        assembler.feed(&chunk(json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c","function":{"name":"f","arguments":"{\"a\": 1, \"b\": [1,"}}]},"finish_reason":"length"}]})));
+        let out = assembler.close();
+        let stop = out.last().unwrap();
+        assert!(stop.args_partial_truncated && stop.truncated_by_output_cap);
+        assert_eq!(
+            stop.tool_input_final.as_ref().unwrap().get("a"),
+            Some(&json!(1))
+        );
+    }
+
+    #[test]
+    fn usage_shapes_normalize() {
+        let usage = chunk(json!({"prompt_tokens": 10, "completion_tokens": 5,
+            "prompt_tokens_details": {"cached_tokens": 4},
+            "completion_tokens_details": {"reasoning_tokens": 2}, "cost": 0.5}));
+        let normalized = normalize_usage(&usage);
+        assert_eq!(normalized["input_tokens"], 10);
+        assert_eq!(normalized["cache_read_tokens"], 4);
+        assert_eq!(normalized["reasoning_tokens"], 2);
+        assert_eq!(normalized["total_tokens"], 15);
+        assert_eq!(normalized["cost_usd"], 0.5);
+    }
+
+    #[test]
+    fn finish_mapping() {
+        assert_eq!(map_finish(Some("function_call")), FinishReason::ToolUse);
+        assert_eq!(map_finish(Some("weird")), FinishReason::Stop);
+        assert_eq!(map_finish(None), FinishReason::Stop);
+    }
+}
