@@ -95,7 +95,8 @@ def _dump(tree: str) -> dict:
 
     W = mark(word)
 
-    def emit(state, items, flags) -> str:
+    def emit(state, items, flags, relaxed=False) -> str:
+        """The pattern; ``relaxed`` leaves the lookarounds out (a superset)."""
         out = []
         for op, av in items:
             if op in (c.LITERAL, c.NOT_LITERAL, c.IN, c.ANY):
@@ -104,12 +105,12 @@ def _dump(tree: str) -> dict:
                 _group, add, delete, p = av
                 if add or delete:
                     raise SystemExit("scoped flags are not translated")
-                out.append("(?:" + emit(state, p, flags) + ")")
+                out.append("(?:" + emit(state, p, flags, relaxed) + ")")
             elif op is c.BRANCH:
-                out.append("(?:" + "|".join(emit(state, b, flags) for b in av[1]) + ")")
+                out.append("(?:" + "|".join(emit(state, b, flags, relaxed) for b in av[1]) + ")")
             elif op in (c.MAX_REPEAT, c.MIN_REPEAT):
                 lo, hi, p = av
-                body = "(?:" + emit(state, p, flags) + ")"
+                body = "(?:" + emit(state, p, flags, relaxed) + ")"
                 rep = f"{{{lo},}}" if hi is c.MAXREPEAT else f"{{{lo},{hi}}}"
                 out.append(body + rep + ("?" if op is c.MIN_REPEAT else ""))
             elif op is c.AT:
@@ -117,15 +118,15 @@ def _dump(tree: str) -> dict:
                 if av is c.AT_BEGINNING:
                     out.append(r"(?m:^)" if multiline else r"\A")
                 elif av is c.AT_END:
-                    out.append(r"(?m:$)" if multiline else r"(?=\n?\z)")
+                    out.append(r"(?m:$)" if multiline else ("" if relaxed else r"(?=\n?\z)"))
                 elif av is c.AT_BEGINNING_STRING:
                     out.append(r"\A")
                 elif av is c.AT_END_STRING:
                     out.append(r"\z")
                 elif av is c.AT_BOUNDARY:
-                    out.append(f"(?:(?<={W})(?!{W})|(?<!{W})(?={W}))")
+                    out.append("" if relaxed else f"(?:(?<={W})(?!{W})|(?<!{W})(?={W}))")
                 elif av is c.AT_NON_BOUNDARY:
-                    out.append(f"(?:(?<={W})(?={W})|(?<!{W})(?!{W}))")
+                    out.append("" if relaxed else f"(?:(?<={W})(?={W})|(?<!{W})(?!{W}))")
                 else:
                     raise SystemExit(f"anchor {av} is not translated")
             else:
@@ -139,7 +140,8 @@ def _dump(tree: str) -> dict:
         flags = parsed.state.flags
         if flags != compiled.flags:
             raise SystemExit(f"flags of {pattern!r}: parsed {flags}, compiled {compiled.flags}")
-        rules.append({"pattern": pattern, "reason": reason, "template": emit(parsed.state, parsed, flags)})
+        rules.append({"pattern": pattern, "reason": reason, "template": emit(parsed.state, parsed, flags),
+                      "prefilter": emit(parsed.state, parsed, flags, relaxed=True)})
     return {
         "python": ".".join(map(str, sys.version_info[:3])),
         "unicode": unicodedata.unidata_version,
@@ -202,7 +204,9 @@ def render(tables: list[dict]) -> str:
               "    /// Code point ranges of the classes, inclusive.",
               "    pub ranges: &'static [&'static [(u32, u32)]],",
               "    /// One template per rule of [`DENY_PATTERNS`].",
-              "    pub templates: &'static [&'static str],", "}", "",
+              "    pub templates: &'static [&'static str],",
+              "    /// The same without its lookarounds: a superset, for a linear-time engine.",
+              "    pub prefilters: &'static [&'static str],", "}", "",
               "/// The tables, the reference interpreter's first.", "pub const TABLES: &[Table] = &["]
     for table in tables:
         lines += ["    Table {",
@@ -216,6 +220,8 @@ def render(tables: list[dict]) -> str:
             lines.append("            &[" + ", ".join(f"(0x{lo:X}, 0x{hi:X})" for lo, hi in ranges) + "],")
         lines += ["        ],", "        templates: &["]
         lines += [f"            {_rust_str(rule['template'])}," for rule in table["rules"]]
+        lines += ["        ],", "        prefilters: &["]
+        lines += [f"            {_rust_str(rule['prefilter'])}," for rule in table["rules"]]
         lines += ["        ],", "    },"]
     lines += ["];", ""]
     return "\n".join(lines)

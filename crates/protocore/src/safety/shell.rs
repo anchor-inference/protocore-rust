@@ -85,6 +85,9 @@ pub fn deny_patterns() -> &'static [(&'static str, &'static str)] {
 
 /// One deny rule: the pattern that fires it and the reason it reports.
 struct DenyRule {
+    /// The rule without its lookarounds, on a linear-time engine: whatever
+    /// the rule matches, it matches, so a miss here is a miss.
+    prefilter: regex::Regex,
     regex: Regex,
     reason: &'static str,
     pattern: &'static str,
@@ -121,8 +124,10 @@ fn expand(table: &patterns::Table, template: &str) -> String {
 fn compile(table: &patterns::Table) -> Compiled {
     let rules = patterns::DENY_PATTERNS
         .iter()
-        .zip(table.templates)
-        .map(|(&(pattern, reason), template)| DenyRule {
+        .zip(table.templates.iter().zip(table.prefilters))
+        .map(|(&(pattern, reason), (template, prefilter))| DenyRule {
+            prefilter: regex::Regex::new(&expand(table, prefilter))
+                .unwrap_or_else(|e| panic!("prefilter of {pattern:?} compiles: {e}")),
             regex: Regex::new(&expand(table, template))
                 .unwrap_or_else(|e| panic!("deny pattern {pattern:?} compiles: {e}")),
             reason,
@@ -243,6 +248,9 @@ impl DefaultShellSafetyPolicy {
     /// (`_evaluate_segment`).
     pub fn evaluate_segment(&self, segment: &str) -> ShellPolicyDecision {
         for rule in &compiled(self.table).rules {
+            if !rule.prefilter.is_match(segment) {
+                continue;
+            }
             if rule
                 .regex
                 .is_match(segment)
