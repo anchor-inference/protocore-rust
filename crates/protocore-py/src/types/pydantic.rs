@@ -567,6 +567,27 @@ pub fn py_to_value(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
     py_to_value_at(obj, &Path::Root, 0)
 }
 
+thread_local! {
+    static PLAIN_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// `py_to_value`, saying too whether everything it read was plain data
+/// (mappings, lists, tuples, text, numbers, `None`): then the document says
+/// all there is to say about what the caller supplied.
+pub fn py_to_value_plain(obj: &Bound<'_, PyAny>) -> PyResult<(Value, bool)> {
+    let before = PLAIN_ONLY.with(|plain| plain.replace(true));
+    let read = py_to_value_at(obj, &Path::Root, 0);
+    let plain = PLAIN_ONLY.with(|plain| plain.replace(before && plain.get()));
+    Ok((read?, plain))
+}
+
+impl GivenFields {
+    /// The record a plain document the caller handed over makes.
+    pub fn from_plain(document: &Value) -> Self {
+        Self::of(shape_of_value(document))
+    }
+}
+
 /// Where a value sits in what was handed over, written out only for an
 /// error.
 enum Path<'a> {
@@ -659,6 +680,9 @@ fn py_to_value_at(obj: &Bound<'_, PyAny>, path: &Path<'_>, depth: usize) -> PyRe
         }
         return Ok(Value::Array(arr));
     }
+    // Past plain data: what a caller handed over may carry a record of its
+    // own (a model's fields set), which the document does not.
+    PLAIN_ONLY.with(|plain| plain.set(false));
     if let Ok(b) = obj.extract::<bool>()
         && obj.is_instance_of::<pyo3::types::PyBool>()
     {

@@ -277,6 +277,24 @@ const FINITE_ONLY: &[(&str, &str)] = &[
     ("Event", "payload"),
 ];
 
+thread_local! {
+    /// Whether the last input `split_host` read without host fields was a
+    /// mapping of plain data.
+    static LAST_PLAIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The record of what a caller supplied in `input`, which `split_host` just
+/// read into `document`: off the document when the input was plain data.
+pub fn given_of(
+    input: &Bound<'_, PyAny>,
+    document: &Value,
+) -> PyResult<crate::types::pydantic::GivenFields> {
+    if LAST_PLAIN.with(|last| last.replace(false)) {
+        return Ok(crate::types::pydantic::GivenFields::from_plain(document));
+    }
+    crate::types::pydantic::GivenFields::from_py(input)
+}
+
 /// [`split_host`], with the `mirror` fields kept in both: the document holds
 /// them for the Rust value, and the Python objects given for them are held
 /// as they were given, so a read hands back the caller's own objects (a
@@ -338,6 +356,7 @@ pub fn split_host<'py>(
             }
         }
     }
+    LAST_PLAIN.with(|last| last.set(false));
     let Some(input) = input else {
         return Ok((
             Value::Object(serde_json::Map::new()),
@@ -345,10 +364,9 @@ pub fn split_host<'py>(
         ));
     };
     if host.is_empty() {
-        return Ok((
-            crate::types::pydantic::py_to_value(input)?,
-            HostFields::default(),
-        ));
+        let (document, plain) = crate::types::pydantic::py_to_value_plain(input)?;
+        LAST_PLAIN.with(|last| last.set(plain && input.is_instance_of::<PyDict>()));
+        return Ok((document, HostFields::default()));
     }
     let Ok(mapping) = input.cast::<PyDict>() else {
         return Ok((
@@ -1404,7 +1422,7 @@ macro_rules! frozen_py_model {
                 let py = cls.py();
                 let built = (|| -> PyResult<Self> {
                     let (document, host) = $crate::types::model::split_host_mirrored(py, $pyname, Self::HOST, Self::MIRROR, Some(&obj))?;
-                    let given = $crate::types::pydantic::GivenFields::from_py(&obj)?;
+                    let given = $crate::types::model::given_of(&obj, &document)?;
                     Self::from_document(py, document, host, given, true)
                 })();
                 match built {
