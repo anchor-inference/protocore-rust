@@ -223,11 +223,16 @@ fn digest_memo() -> &'static LevelLock<DigestMemo> {
 /// A digest of what one message renders to; the creation time renders to
 /// nothing (`message_digest`).
 pub fn message_digest_uncached(message: &Message) -> String {
+    sha256(&message_json_without_created_at(message))
+}
+
+/// `message.model_dump_json(exclude={"created_at"})`.
+pub fn message_json_without_created_at(message: &Message) -> String {
     let mut dumped = serde_json::to_value(message).unwrap_or(Value::Null);
     if let Value::Object(map) = &mut dumped {
         map.shift_remove("created_at");
     }
-    sha256(&compact_json(&dumped))
+    compact_json(&dumped)
 }
 
 /// [`message_digest_uncached`], remembered per message allocation.

@@ -17,6 +17,11 @@
 //! object identity.
 
 pub mod estimate;
+pub mod floor;
+pub mod fold;
+pub mod summariser;
+pub mod tier2;
+pub mod units;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
@@ -47,6 +52,23 @@ pub use estimate::{
     TokenEstimator, estimate_history_tokens, estimate_history_tokens_uncalibrated,
     estimate_message_tokens, message_text_for_estimation, py_round, reasoning_items_tokens,
     shared_estimator,
+};
+pub use floor::{
+    COMPACTION_FLOOR_METADATA_KEY, FloorOptions, compaction_event_payload, floor_digest,
+    floor_has_work, ledger_position, place_ledger, removable_indices, run_floor,
+};
+pub use fold::{
+    COMPACTION_FOLD_METADATA_KEY, FoldOptions, fold_anchor_key, fold_item_text, fold_spans,
+    run_tier3_fold, tier3_has_work,
+};
+pub use summariser::{
+    CompactionModel, CompactionStore, DeadlineFor, RequestRecorder, SummaryOutcome, budget_words,
+};
+pub use tier2::{Tier2Options, prune_failed_anchor_keys, run_tier2_summarisation, tier2_has_work};
+pub use units::{
+    SummarisationUnit, build_summarisation_units, clip_middle, compaction_wrapper_floor_tokens,
+    first_user_turn_index, is_compaction_artefact, is_plain_operator_turn, operator_turn_indices,
+    render_span_for_summary, summariser_input_cap, wrap_compaction_summary,
 };
 
 /// The history a tier rewrites in place.
@@ -80,6 +102,10 @@ pub enum CompactionError {
     /// `CompactionExhaustedError`.
     #[error("{0}")]
     Exhausted(String),
+    /// A `ValueError` the reference raises from its own arithmetic (a zero
+    /// `compaction_summariser_parallelism` as a `range` step).
+    #[error("{0}")]
+    Value(String),
 }
 
 /// Outcome of tier 1 (`Tier1Result`).

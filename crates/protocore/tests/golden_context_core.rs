@@ -311,6 +311,8 @@ fn every_case_answers_as_the_pin() {
             "identifiers" => identifiers_case(name, input, &case["observed"]),
             "ledger" => ledger_case(name, &last_history, input, &case["observed"]),
             "carrier_header" | "summary_budget" => small_case(name, kind, input, &case["observed"]),
+            // Replayed by ctx_golden_tiers.rs, over scripted ports.
+            "tiers" | "floor" | "clip_middle" => {}
             other => panic!("unknown kind {other}"),
         }
         *counts.entry(kind.to_string()).or_default() += 1;
