@@ -195,7 +195,10 @@ impl QueueCore {
             }
             _ => {}
         }
-        self.armed.store(false, Ordering::SeqCst);
+        // Acquire pairs with the Release of the worker's `swap(true)`: every
+        // job pushed before a worker armed the flag is visible to the pops
+        // below (a plain store would order nothing on a weak memory model).
+        self.armed.swap(false, Ordering::AcqRel);
         while let Some(job) = self.jobs.pop() {
             run_job(py, job);
         }

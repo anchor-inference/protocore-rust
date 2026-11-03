@@ -356,7 +356,11 @@ fn end(slf: &Bound<'_, TurnStream>, mode: Mode, result: DriveResult) -> Outcome 
 
 fn set_inline(drive: &Option<Drive>, value: Option<(u64, Option<Py<PyAny>>)>) {
     if let Some(drive) = drive {
-        drive.slot.with(|s| s.inline = value);
+        // The previous object is released after the lock: with the GIL held
+        // its decref runs at once, and a finaliser it runs must not find the
+        // slot locked.
+        let previous = drive.slot.with(|s| std::mem::replace(&mut s.inline, value));
+        drop(previous);
     }
 }
 
@@ -465,7 +469,9 @@ pub(crate) fn step(
         if let Some(how) = resume.take() {
             let drive = with(slf, |s| s.drive.clone());
             if let Some(drive) = &drive {
-                drive.slot.with(|s| s.waiting = None);
+                // Released after the lock (see `set_inline`).
+                let previous = drive.slot.with(|s| s.waiting.take());
+                drop(previous);
             }
             if let Resume::Throw(exc) = how {
                 cancel_native(slf, exc);
@@ -551,7 +557,10 @@ pub(crate) fn step(
                     return Outcome::Raise(err);
                 }
                 let fut = fut.unbind();
-                drive.slot.with(|s| s.waiting = Some(fut.clone_ref(py)));
+                let fresh = fut.clone_ref(py);
+                // Released after the lock (see `set_inline`).
+                let previous = drive.slot.with(|s| s.waiting.replace(fresh));
+                drop(previous);
                 return Outcome::Yield(fut);
             }
         }
