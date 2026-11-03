@@ -61,6 +61,9 @@ pub type SubagentHandle = Arc<dyn super::background::WorkHandle>;
 /// answers the `BackgroundTaskView` protocol (`contracts/background.py:72`).
 pub type TaskView = Arc<dyn BackgroundTaskView + Send + Sync>;
 
+/// The engine's token accounting (`runtime/usage.py`).
+pub use crate::runtime::usage::TokenUsage;
+
 macro_rules! stand_in {
     ($($(#[$doc:meta])* $name:ident => $from:literal;)*) => {
         $(
@@ -79,6 +82,5 @@ stand_in! {
     ToolPermissionDecision => "protocore.runtime.tool_permission.ToolPermissionDecision";
     /// The engine's configuration dataclass (`runtime/query_engine.py:410`).
     QueryEngineConfig => "protocore.runtime.query_engine.QueryEngineConfig";
-    TokenUsage => "protocore.runtime.usage.TokenUsage";
     ContextBundle => "protocore.runtime.context.manager.ContextBundle";
 }
