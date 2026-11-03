@@ -33,7 +33,8 @@ use pyo3::types::{PyDict, PyString, PyTuple};
 
 use protocore::exec::lock::{Level, LevelLock};
 use protocore::ports::Ports;
-use protocore::runtime::query_engine::QueryEngine;
+use protocore::runtime::query_engine::snapshot::EngineSnapshot;
+use protocore::runtime::query_engine::{EngineSeams, QueryEngine};
 
 use crate::compat::convert::ToHost;
 use crate::compat::detect;
@@ -319,6 +320,10 @@ impl QueryEngineCore {
         );
         let native = QueryEngine::new(config_to_native(&config)?, ports)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        native.set_seams(EngineSeams {
+            snapshot: Some(EngineSnapshot::shared()),
+            ..EngineSeams::default()
+        });
         let engine = Self {
             stop_event: Py::new(py, StopEvent::new(py, native.clone()))?,
             engine: native,

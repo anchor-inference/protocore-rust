@@ -20,7 +20,7 @@ use protocore::ports::DriveScope;
 use protocore::ports::contract::{Message, TurnEvent};
 use protocore::runtime::query_engine::{Admitted, QueryEngine, TurnError};
 
-use crate::compat::convert::{FromHost, ToHost};
+use crate::compat::convert::{FromHost, model_to_host};
 use crate::rt::drive::{Drive, DriveResult, EventToPy, TurnBody, TurnFailure};
 use crate::surface::unbuilt::UnbuiltError;
 
@@ -44,8 +44,10 @@ impl EngineTurn {
     }
 }
 
+/// The crate's event as the facade's `TurnEvent` (the leaves area's native
+/// model, read from the event's JSON).
 fn event_to_py(py: Python<'_>, event: TurnEvent) -> PyResult<Py<PyAny>> {
-    event.to_host(py)
+    model_to_host(py, "protocore.runtime.events.envelope.TurnEvent", &event)
 }
 
 /// `InvalidStateTransitionError(from_state, to_state)` of the facade.
