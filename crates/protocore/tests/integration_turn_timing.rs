@@ -91,3 +91,44 @@ async fn text_turn_timing() {
         );
     }
 }
+
+#[test]
+#[ignore]
+fn text_turn_parts_timing() {
+    use protocore::runtime::query::HistoryEstimate;
+    use protocore::runtime::query::request::shared_messages;
+    let rig = rig();
+    let h = history(3000);
+    rig.engine.set_history(h.clone());
+    let rc = rig.engine.rc();
+    let time = |name: &str, f: &mut dyn FnMut()| {
+        f();
+        let t = Instant::now();
+        for _ in 0..100 {
+            f();
+        }
+        println!(
+            "part {name} us={:.1}",
+            t.elapsed().as_secs_f64() * 1e6 / 100.0
+        );
+    };
+    time("shared_messages", &mut || {
+        std::hint::black_box(shared_messages(&h));
+    });
+    let shared = shared_messages(&h);
+    time("estimate", &mut || {
+        std::hint::black_box(HistoryEstimate::of(&shared, &rc));
+    });
+    time("has_final_answer", &mut || {
+        std::hint::black_box(rig.engine.has_final_answer());
+    });
+    time("latest_user", &mut || {
+        std::hint::black_box(rig.engine.latest_user_message());
+    });
+    time("iter", &mut || {
+        std::hint::black_box(h.iter().filter(|m| m.content_blocks.is_empty()).count());
+    });
+    time("needs_compaction", &mut || {
+        std::hint::black_box(rig.engine.needs_compaction_estimate());
+    });
+}

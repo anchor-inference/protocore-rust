@@ -66,9 +66,6 @@ Owner is the area that ports the file (the same names as the gate fragments in
 | `runtime/answer_narration.rs` | dispatch | 154 | binding of protocore/runtime/answer_narration.py |
 | `runtime/background.rs` | a3-only, not ported | 998 | no a26 module |
 | `runtime/candidate_delivery.rs` | dispatch | 124 | binding of protocore/runtime/candidate_delivery.py |
-| `runtime/context/manager.rs` | context-manager | 491 | binding of protocore/runtime/context/manager.py |
-| `runtime/context/mod.rs` | integration | 22 | module index of the a3 binding; the binding is laid out in rt/compat/types/bind/engine/surface |
-| `runtime/context/session_memory.rs` | context-manager | 645 | binding of protocore/runtime/context/session_memory.py |
 | `runtime/correctness_bind.rs` | policies | 197 | binding of protocore/runtime/correctness_bind.py |
 | `runtime/deadline_clock.rs` | policies | 158 | binding of protocore/runtime/deadline_clock.py |
 | `runtime/execution_profile.rs` | policies | 57 | binding of protocore/runtime/execution_profile.py |

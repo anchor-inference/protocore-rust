@@ -113,33 +113,33 @@ from protocore.runtime.context.compaction import (
 )
 from protocore.runtime.token_counting import estimate_tokens
 from protocore.runtime.tool_arguments import string_argument
-END_OF_SUMMARY_MARKER = _Unbuilt("protocore.runtime.context.session_memory.END_OF_SUMMARY_MARKER")
-_MAX_FILES = _Unbuilt("protocore.runtime.context.session_memory._MAX_FILES")
-_CONTENT_SNAPSHOT_MAX_CHARS = _Unbuilt("protocore.runtime.context.session_memory._CONTENT_SNAPSHOT_MAX_CHARS")
-_SERIALIZE_TOOL_ARGS_MAX_CHARS = _Unbuilt("protocore.runtime.context.session_memory._SERIALIZE_TOOL_ARGS_MAX_CHARS")
-_SERIALIZE_TOOL_RESULT_MAX_CHARS = _Unbuilt("protocore.runtime.context.session_memory._SERIALIZE_TOOL_RESULT_MAX_CHARS")
-SUMMARY_SYSTEM = _Unbuilt("protocore.runtime.context.session_memory.SUMMARY_SYSTEM")
-ArtifactLedger = _Unbuilt("protocore.runtime.context.session_memory.ArtifactLedger")
-SessionMemory = _Unbuilt("protocore.runtime.context.session_memory.SessionMemory")
+from protocore._rs.runtime.context.session_memory import END_OF_SUMMARY_MARKER as END_OF_SUMMARY_MARKER
+from protocore._rs.runtime.context.session_memory import _MAX_FILES as _MAX_FILES
+from protocore._rs.runtime.context.session_memory import _CONTENT_SNAPSHOT_MAX_CHARS as _CONTENT_SNAPSHOT_MAX_CHARS
+from protocore._rs.runtime.context.session_memory import _SERIALIZE_TOOL_ARGS_MAX_CHARS as _SERIALIZE_TOOL_ARGS_MAX_CHARS
+from protocore._rs.runtime.context.session_memory import _SERIALIZE_TOOL_RESULT_MAX_CHARS as _SERIALIZE_TOOL_RESULT_MAX_CHARS
+from protocore._rs.runtime.context.session_memory import SUMMARY_SYSTEM as SUMMARY_SYSTEM
+from protocore._rs.runtime.context.session_memory import ArtifactLedger as ArtifactLedger
+from protocore._rs.runtime.context.session_memory import SessionMemory as SessionMemory
 _serialize_message = _Unbuilt("protocore.runtime.context.session_memory._serialize_message")
 _serialize_turns = _Unbuilt("protocore.runtime.context.session_memory._serialize_turns")
-build_summary_user_message = _Unbuilt("protocore.runtime.context.session_memory.build_summary_user_message")
+from protocore._rs.runtime.context.session_memory import build_summary_user_message as build_summary_user_message
 _parse_args = _Unbuilt("protocore.runtime.context.session_memory._parse_args")
 _is_file_write_tool = _Unbuilt("protocore.runtime.context.session_memory._is_file_write_tool")
-extract_artifacts = _Unbuilt("protocore.runtime.context.session_memory.extract_artifacts")
-render_ledger = _Unbuilt("protocore.runtime.context.session_memory.render_ledger")
-FoldResult = _Unbuilt("protocore.runtime.context.session_memory.FoldResult")
+from protocore._rs.runtime.context.session_memory import extract_artifacts as extract_artifacts
+from protocore._rs.runtime.context.session_memory import render_ledger as render_ledger
+from protocore._rs.runtime.context.session_memory import FoldResult as FoldResult
 _cap_running_summary = _Unbuilt("protocore.runtime.context.session_memory._cap_running_summary")
-fold_run = _Unbuilt("protocore.runtime.context.session_memory.fold_run")
-summary_fold_threshold_tokens = _Unbuilt("protocore.runtime.context.session_memory.summary_fold_threshold_tokens")
-running_summary_needed = _Unbuilt("protocore.runtime.context.session_memory.running_summary_needed")
-bound_catchup_source = _Unbuilt("protocore.runtime.context.session_memory.bound_catchup_source")
+from protocore._rs.runtime.context.session_memory import fold_run as fold_run
+from protocore._rs.runtime.context.session_memory import summary_fold_threshold_tokens as summary_fold_threshold_tokens
+from protocore._rs.runtime.context.session_memory import running_summary_needed as running_summary_needed
+from protocore._rs.runtime.context.session_memory import bound_catchup_source as bound_catchup_source
 _tail_by_budget = _Unbuilt("protocore.runtime.context.session_memory._tail_by_budget")
 _tag_seeded = _Unbuilt("protocore.runtime.context.session_memory._tag_seeded")
 _tag_seeded_reference = _Unbuilt("protocore.runtime.context.session_memory._tag_seeded_reference")
 _summary_message = _Unbuilt("protocore.runtime.context.session_memory._summary_message")
 _ledger_message = _Unbuilt("protocore.runtime.context.session_memory._ledger_message")
-build_seed = _Unbuilt("protocore.runtime.context.session_memory.build_seed")
+from protocore._rs.runtime.context.session_memory import build_seed as build_seed
 __all__ = [
     "END_OF_SUMMARY_MARKER",
     "SUMMARY_SYSTEM",

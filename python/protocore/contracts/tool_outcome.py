@@ -33,12 +33,11 @@ invocation_id)``, the outcome as a JSON column, written with a conditional
 update so a finished row is never overwritten.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import Sequence
 from typing import Any, Literal, Protocol, runtime_checkable
 from pydantic import BaseModel, ConfigDict, Field
 ToolInvocationState = Literal["started", "finished"]
-ToolInvocationRecord = _Unbuilt("protocore.contracts.tool_outcome.ToolInvocationRecord")
+from protocore._rs.contracts.tool_outcome import ToolInvocationRecord as ToolInvocationRecord
 
 
 class ToolOutcomeStoreError(Exception):
