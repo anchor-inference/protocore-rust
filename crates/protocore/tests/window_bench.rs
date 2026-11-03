@@ -29,6 +29,9 @@ use protocore::runtime::untrusted_output::{Render, bundled_render};
 const RESULT_CHARS: usize = 6000;
 const RUNS: usize = 30;
 
+/// One timed case: its name and the work.
+type Case<'a> = (&'static str, Box<dyn FnMut() + 'a>);
+
 fn history(n: usize) -> HistorySnapshot {
     let mut out = HistorySnapshot::new();
     out.push(Message::text_message(MessageRole::System, "system prompt"));
@@ -85,7 +88,7 @@ fn window_hot_functions() {
         let h = history(n);
         let (view, sticky) =
             trim_stale_results(&h, &rc, render, &none, HashSet::new(), &roles).unwrap();
-        let mut cases: Vec<(&str, Box<dyn FnMut()>)> = vec![
+        let mut cases: Vec<Case<'_>> = vec![
             (
                 "apply_system_and_3",
                 Box::new(|| {

@@ -168,11 +168,9 @@ fn plain_ascii(bytes: &[u8]) -> bool {
     const HIGH: u64 = 0x8080_8080_8080_8080;
     const SPACE: u64 = 0x2020_2020_2020_2020;
     let unusual = |b: u8| b >= 0x80 || matches!(b, b'\r' | 0x0b | 0x0c | 0x1c..=0x1e);
-    let mut chunks = bytes.chunks_exact(8);
-    for chunk in &mut chunks {
-        let mut word = [0u8; 8];
-        word.copy_from_slice(chunk);
-        let x = u64::from_le_bytes(word);
+    let (words, rest) = bytes.as_chunks::<8>();
+    for chunk in words {
+        let x = u64::from_le_bytes(*chunk);
         if x & HIGH != 0 {
             return false;
         }
@@ -182,7 +180,7 @@ fn plain_ascii(bytes: &[u8]) -> bool {
             return false;
         }
     }
-    !chunks.remainder().iter().any(|&b| unusual(b))
+    !rest.iter().any(|&b| unusual(b))
 }
 
 /// For an ASCII text whose only line boundary is `\n`: the byte where the
@@ -521,7 +519,7 @@ pub fn apply_trim_plan(history: &HistorySnapshot, plan: &TrimPlan) -> HistorySna
             content_blocks: blocks,
             reasoning_content: shared.reasoning_content.clone(),
             reasoning_items: shared.reasoning_items.clone(),
-            created_at: shared.created_at.clone(),
+            created_at: shared.created_at,
             metadata: shared.metadata.clone(),
         }));
     }
@@ -620,6 +618,48 @@ mod tests {
         )
         .unwrap();
         assert!(same.ptr_eq(&history));
+    }
+
+    /// The reference's rule over every line, for comparison with the
+    /// shortcut of `carried_lines`.
+    fn carried_slowly<'a>(content: &'a str, head: i64, prefixes: &[&str]) -> Vec<&'a str> {
+        let mut offset = 0i64;
+        let mut out = Vec::new();
+        for line in py_splitlines_keepends(content) {
+            offset += py_len(line) as i64;
+            let text = py_strip(line);
+            if offset > head && prefixes.iter().any(|p| text.starts_with(p)) {
+                out.push(text);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn the_ascii_shortcut_carries_what_the_reference_carries() {
+        let prefixes = ["Source:", "Cite:"];
+        let texts = [
+            "Source: a\nxx\nCite: b\n".to_string(),
+            "head\nSource: a\r\nmore\x0bCite: b".to_string(),
+            "\tSource: tabbed \nSource: x".to_string(),
+            format!("{}\nSource: late\n", "y".repeat(100)),
+            "жж\nSource: ж\n".to_string(),
+            "Source: one line, no newline".to_string(),
+            String::new(),
+        ];
+        for text in &texts {
+            for head in [-1i64, 0, 1, 5, 9, 10, 11, 50, 101, 102, 1000] {
+                assert_eq!(
+                    carried_lines(text, head, &prefixes),
+                    carried_slowly(text, head, &prefixes),
+                    "{text:?} at {head}"
+                );
+            }
+        }
+        assert!(plain_ascii(b"abc\ndef\tghi jklmnopqrstu"));
+        assert!(!plain_ascii(b"abcdefghij\rk"));
+        assert!(!plain_ascii("abcdefghijж".as_bytes()));
+        assert!(!plain_ascii(b"abcdefgh\x1d"));
     }
 
     #[test]
