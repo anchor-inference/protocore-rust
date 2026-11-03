@@ -457,6 +457,10 @@ impl TurnBody for LifecycleCall {
         no_events
     }
 
+    fn is_turn(&self) -> bool {
+        false
+    }
+
     fn run(self: Box<Self>, drive: Drive) -> BoxFuture<'static, DriveResult> {
         let LifecycleCall {
             manager,

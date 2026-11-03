@@ -339,3 +339,17 @@ def test_the_record_helpers_are_the_pins(mw, pinned_manager) -> None:
         refuse_lifecycle_when_disabled(0)
     refuse_lifecycle_when_disabled(1)
     assert wheel_manager._logger.name == "protocore.hooks.manager"
+
+
+async def test_a_dispatch_is_not_a_turn_of_the_runtime(mw) -> None:
+    from protocore import _rs
+
+    manager = HookManager()
+    manager.register(HookEvent.pre_tool_use, mw.RegistrationKind.decide, lambda _ctx: mw.LifecycleVerdict.allow,
+                     owner="d")
+    before = _rs.runtime_info()
+    outcome = await manager.dispatch(_ctx(mw))
+    after = _rs.runtime_info()
+    assert outcome.allowed
+    assert after["drives_total"] == before["drives_total"]
+    assert after["drives_native"] == before["drives_native"]

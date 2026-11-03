@@ -449,6 +449,13 @@ pub(crate) trait TurnBody: Send + 'static {
     fn events(&self) -> EventToPy;
 
     fn run(self: Box<Self>, drive: Drive) -> BoxFuture<'static, DriveResult>;
+
+    /// Whether this body is a turn. A native coroutine that only runs a
+    /// step of the runtime for the host (a hook dispatch, a compaction
+    /// tier) is not one: its drive does not count in `drives_total`.
+    fn is_turn(&self) -> bool {
+        true
+    }
 }
 
 fn panic_message(payload: Box<dyn Any + Send>) -> String {
@@ -468,13 +475,17 @@ pub(crate) static TURNS_FINISHED: AtomicU64 = AtomicU64::new(0);
 /// panic inside the turn ends it with [`TurnFailure::Panic`] through the same
 /// path as any other error.
 pub(crate) fn launch(body: Box<dyn TurnBody>, drive: Drive) -> PyResult<()> {
+    let is_turn = body.is_turn();
     let fut = body.run(drive.clone());
     let queue = drive.queue.clone();
     let id = drive.id();
     TURNS_STARTED.fetch_add(1, Ordering::Relaxed);
-    // Every drive counts here; only the engine's turn body counts a native
-    // turn (`counters::note_native_turn`).
-    counters::DRIVES_TOTAL.bump();
+    // Every turn counts here; only the engine's turn body counts a native
+    // turn (`counters::note_native_turn`). A body that is not a turn counts
+    // in neither.
+    if is_turn {
+        counters::DRIVES_TOTAL.bump();
+    }
     runtime::spawn(async move {
         let scoped = TurnScope::run(id, AssertUnwindSafe(fut).catch_unwind());
         let out = crate::log_bridge::scoped(queue, scoped).await;

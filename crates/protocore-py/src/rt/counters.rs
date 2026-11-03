@@ -17,8 +17,10 @@
 //! The two drive counters are bumped in different places, so one can move
 //! without the other:
 //!
-//! - `drives_total` counts every turn that was driven at all: each drive the
-//!   bridge starts ([`super::drive::launch`], whatever its body), and each
+//! - `drives_total` counts every turn that was driven at all: each drive of a
+//!   turn the bridge starts ([`super::drive::launch`] of a body whose
+//!   `is_turn` holds; a native coroutine that is a step of the runtime, not
+//!   a turn, does not count), and each
 //!   turn a Python path of the facade runs, which reports itself through
 //!   `protocore._rs.note_python_drive()`;
 //! - `drives_native` counts the turns the native engine executed: the
