@@ -1188,23 +1188,58 @@ pub(crate) fn model_repr(
         };
         parts.push(format!("{field}={}", value.repr()?.to_str()?));
     }
+    // The fields a Python subclass declares come after the parent's, and the
+    // computed ones after every field, as Pydantic writes them.
+    let py = slf.py();
+    let kind = slf.get_type();
+    if let Ok(shadow) = kind.getattr(pyo3::intern!(py, "__protocore_fields__")) {
+        let held = slf.getattr(pyo3::intern!(py, "__dict__"))?;
+        for field in shadow.getattr("model_fields")?.try_iter()? {
+            let field = field?;
+            let value = held
+                .get_item(&field)
+                .unwrap_or_else(|_| py.None().into_bound(py));
+            parts.push(format!("{}={}", field.str()?, value.repr()?.to_str()?));
+        }
+    }
+    for field in computed_fields(name) {
+        let value = slf.getattr(*field)?;
+        parts.push(format!("{field}={}", value.repr()?.to_str()?));
+    }
     let body = parts.join(joiner);
     Ok(match titled {
-        true => format!("{name}({body})"),
+        true => format!("{}({body})", kind.name()?),
         false => body,
     })
 }
 
+/// The computed fields a model of the pin declares (`@computed_field`), in
+/// order. Only `Message` declares one; the parity probe asks the pin's
+/// `model_computed_fields` of every model and holds this table to it.
+const COMPUTED_FIELDS: [(&str, &[&str]); 1] = [("Message", &["origin"])];
+
+/// The computed fields of `model`.
+pub(crate) fn computed_fields(model: &str) -> &'static [&'static str] {
+    COMPUTED_FIELDS
+        .iter()
+        .find(|(owner, _)| *owner == model)
+        .map(|(_, names)| *names)
+        .unwrap_or(&[])
+}
+
 /// How a model is put away and read back.
 ///
-/// The whole of what the model holds travels, and reading it back is
-/// validating it — so a stamp or an identifier the model minted for itself
-/// comes back as the one that was put away rather than as a fresh one. What
-/// does not travel is the record of which fields a caller supplied: a model
-/// read back reports every field as supplied, because every field is there in
-/// what it was read from.
+/// A model of the base (`frozen_py_model!`) travels by its state, as a
+/// Pydantic model does: the instance dictionary (the field objects
+/// themselves, nested models of their own classes included) and the record of
+/// which fields a caller supplied, so what is read back is equal to what was
+/// put away and says the same about what was set. A model outside the base
+/// travels as its dump and is read back by validating it.
 pub(crate) fn model_reduce(slf: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
     let py = slf.py();
+    if let Ok(reduce) = slf.getattr(pyo3::intern!(py, "_protocore_reduce")) {
+        return Ok(reduce.call0()?.unbind());
+    }
     let payload = crate::types::pydantic::while_reading_back(|| slf.call_method0("model_dump"))?;
     let builder = slf.get_type().getattr("model_validate")?;
     Ok((builder, (payload,)).into_pyobject(py)?.into_any().unbind())

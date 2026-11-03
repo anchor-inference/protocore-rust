@@ -156,11 +156,63 @@ What the base does now, beyond the description above (which it keeps):
   cannot hold; bytes travel as standard base64; the fields the reference
   keeps finite refuse a non-finite float; `model_validate_json` reads `NaN`
   and `Infinity` as Pydantic's reader does.
+- **Pickle by state, as Pydantic's.** `__getstate__` is Pydantic's
+  (`__dict__`, `__pydantic_extra__`, `__pydantic_fields_set__`,
+  `__pydantic_private__`); `__reduce__` puts away that state, the Rust
+  value's document and the record of what the caller supplied, and
+  `_protocore_restore` reads it back as an instance of the same class,
+  unvalidated: the field objects come back as they were (a Python subclass
+  of a block inside a message stays that subclass, a subclass's own fields
+  included), `model_fields_set` and `exclude_unset` say what they said, and
+  the result is `==` to the original. Every pickle protocol (0 to 5).
+- **Iteration and the rest of `BaseModel`'s surface.** `iter(m)` and
+  `dict(m)` are the `(name, value)` pairs of the instance dictionary,
+  declared fields first; `model_extra` is `None` (no model here allows
+  extras); `del m.field` on a frozen model is Pydantic's `frozen_instance`
+  error; `repr` and `str` name the instance's own class and put a Python
+  subclass's fields after the parent's and the computed fields
+  (`Message.origin`) last.
+- **Computed fields.** The pin's only one is `Message.origin`
+  (`COMPUTED_FIELDS` in `model_meta.rs`, held to the pin by
+  `test_the_computed_fields_the_base_knows_are_the_pin_s`). `round_trip=True`
+  and `exclude_computed_fields=True` leave it out at every level (a message
+  inside an `LLMRequest` too). A key of the input that is no field (an
+  `origin` read back from a dump) is not in `model_fields_set`.
+- **Selections the pin refuses.** An `include`/`exclude` index counted from
+  the end (`-1`) on a field the pin declares as the abstract `Sequence[...]`
+  (`Message.content_blocks`, `LLMRequest.messages`, `LLMRequest.tools`)
+  raises Pydantic's `PydanticSerializationError`, worded as the pin words it
+  for `model_dump` and `model_dump_json`.
+- **`model_construct` keeps a value of another type.** Text given for an
+  enumeration field (`role="user"`) is held, read and dumped as that text, as
+  Pydantic stores it unconverted.
+- **`metadata` is a `dict[str, Any]`.** `Message.metadata` holds a copy of
+  the caller's mapping with the caller's objects (bytes, a set, any object);
+  a key that is not text is a `ValidationError`. A dump of a mirrored
+  `dict[str, Any]` field (`Message.metadata`, `LLMRequest.extra`) holding
+  more than JSON data is written by Pydantic itself (`TypeAdapter(Any)`):
+  the objects as they are in python mode; bytes as UTF-8 text, a set as a
+  list, an unknown object refused with `PydanticSerializationError` in JSON
+  mode.
+- **A change in place reaches the native side.** The instance dictionary is
+  the truth for what a field has handed out. `message_image_refs`,
+  `message_tool_images` and the token estimator read a message as it stands
+  (`contracts/types.rs::current_message`): an instance nothing read has no
+  dictionary and is its Rust value (no dictionary is made to find that out);
+  otherwise the three fields that can hold a change are checked in place
+  without building anything (`metadata` against the Rust value's map,
+  `content_blocks` by whether a block can change at all, `reasoning_items`),
+  and only a message actually changed is read back into a new allocation.
 - `crates/protocore-py/tests/test_types_parity.py` asks the pin and the wheel
-  the same questions (`test_types_parity_probe.py`: the dump keywords on
-  eight models, copies, hashes, `model_construct`, two subclasses with fields
-  written as plain Pydantic subclasses of the pin's models) and requires the
-  same answers.
+  the same questions (`test_types_parity_probe.py`, 798 answers: the dump
+  keywords on eight models, copies, hashes, `model_construct`, two
+  subclasses with fields written as plain Pydantic subclasses of the pin's
+  models, iteration, `repr`, `round_trip`, deletion, the refused selections,
+  every pickle protocol over records and nested subclasses, `metadata`
+  values that are not data and changes in place) and requires the same
+  answers. The probe checks where each side was imported from: the pin's
+  answers must come from the pinned tree's own Pydantic models, the
+  wheel's from the native classes, or it stops.
 
 Refused loudly where the pin answers (a `TypeError` that names the call):
 
@@ -170,12 +222,37 @@ Refused loudly where the pin answers (a `TypeError` that names the call):
 - `model_construct` with a value the field would hold as something else (a
   stamp given as text): the pin stores the text and dumps it as text, a
   native model would dump the `datetime`, so the call says so instead.
+- `instance.__setstate__(state)`: a native instance is built whole, and
+  pickle and the copies restore one whole rather than into an existing
+  instance.
+- `del instance.field` on a mutable native model (`RunState`): Pydantic
+  deletes it from the instance dictionary, the Rust value holds every field.
+- `include`/`exclude` reaching inside a mirrored `dict[str, Any]` field that
+  holds more than JSON data (`include={"metadata": {"k"}}` with bytes in
+  it): the selection would apply to the Rust value's dump only.
 
 Not done here: validation errors are one `value_error` with serde's message,
 not Pydantic's typed list (`errors()`); `FieldInfo` carries no
 `json_schema_extra`; constraints are reported, not enforced, by the base;
-`vars(instance)` shows only the fields asked for so far (equality, hashing
-and copies fill it first).
+`vars(instance)` shows only the fields asked for so far, in the order they
+were asked for (equality, hashing, iteration, pickling and copies fill it
+first); `model_computed_fields` is not published.
+
+Where the base answers otherwise, quietly, and the matrix does not ask:
+
+- A stamp read from text (`created_at="2026-01-02T03:04:05Z"`) carries
+  `datetime.timezone.utc`, where Pydantic's reader gives `TzInfo(0)`: the
+  same zone and instant, equal, the same `isoformat()`; only `repr` of the
+  `datetime` names another class. The matrix gives stamps as `datetime`
+  objects where it compares `repr`.
+- A message nested in another model (`LLMRequest.messages`) is dumped from
+  the outer model's Rust value, so a nested `metadata` holding more than
+  JSON data dumps as its data (bytes as base64, a set as a list, an unknown
+  object as `null`) where the pin dumps the objects.
+- The token estimator remembers a message by its allocation, as the pin
+  remembers it by the object; a message changed in place after it was
+  estimated is a new allocation to the native estimator and is estimated
+  again, where the pin's cached entry answers the old number.
 
 ## Files
 

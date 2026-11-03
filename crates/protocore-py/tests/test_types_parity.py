@@ -130,3 +130,104 @@ def test_model_construct_with_a_value_the_field_converts_is_refused_loudly() -> 
         Message.model_construct(role="user", created_at="2026-01-02T03:04:05Z")
     stamp = datetime.datetime(2026, 1, 2, 3, 4, 5, tzinfo=datetime.timezone.utc)
     assert Message.model_construct(role="user", created_at=stamp).created_at == stamp
+
+
+# ------------------------------------------- beyond dumps: pickle, iteration
+
+
+@pytest.mark.parametrize("group", ["review.", "pickle.", "copy.", "metadata."])
+def test_every_answer_of_a_group_is_the_pin_s(answers, group: str) -> None:
+    pin, wheel = answers
+    names = [n for n in pin if n.startswith(group)]
+    assert len(names) >= {"review.": 70, "pickle.": 300, "copy.": 3, "metadata.": 40}[group]
+    wrong = {n: {"pin": pin[n], "wheel": wheel.get(n)} for n in names if pin[n] != wheel.get(n)}
+    assert not wrong, json.dumps(wrong, indent=1)[:6000]
+
+
+def test_pickle_keeps_the_record_and_the_classes_of_nested_values(answers) -> None:
+    pin, wheel = answers
+    for protocol in range(6):
+        key = f"pickle.{protocol}.message_sub"
+        assert pin[f"{key}.content_blocks.types"] == ["list", ["NotedText", "PlainSub"]]
+        assert pin[f"{key}.eq"] is True
+        for part in ("type", "eq", "fields_set", "unset", "note", "nested_fields_set", "content_blocks.types"):
+            assert wheel[f"{key}.{part}"] == pin[f"{key}.{part}"], (protocol, part)
+        assert wheel[f"pickle.{protocol}.validated.fields_set"] == pin[f"pickle.{protocol}.validated.fields_set"]
+
+
+def test_the_pin_answers_from_its_own_tree(tmp_path) -> None:
+    """Handed a tree that is not the pin, the probe refuses rather than ask the
+    wheel twice."""
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    out = subprocess.run([sys.executable, "-P", str(PROBE), str(tmp_path)], capture_output=True, text=True, env=env)
+    assert out.returncode != 0
+    assert "was not imported from" in out.stderr
+
+
+def test_the_computed_fields_the_base_knows_are_the_pin_s() -> None:
+    """``Message.origin`` is the pin's only computed field; the base's table
+    (``model_meta.rs``) leaves it out of ``round_trip`` dumps and puts it
+    last in ``repr``. Every model of the pin's contracts is asked."""
+    tree = _pinned_tree()
+    script = (
+        "import sys, importlib, pkgutil, inspect, json; sys.path.insert(0, sys.argv[1]);"
+        "import pydantic, protocore.contracts as c; found = {}\n"
+        "for info in pkgutil.walk_packages(c.__path__, 'protocore.contracts.'):\n"
+        "    mod = importlib.import_module(info.name)\n"
+        "    for name, cls in vars(mod).items():\n"
+        "        if inspect.isclass(cls) and issubclass(cls, pydantic.BaseModel) and cls.model_computed_fields:\n"
+        "            found[cls.__name__] = list(cls.model_computed_fields)\n"
+        "print(json.dumps(found, sort_keys=True))"
+    )
+    out = subprocess.run([sys.executable, "-P", "-c", script, str(tree)], capture_output=True, text=True,
+                         env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+    assert out.returncode == 0, out.stderr[-3000:]
+    assert json.loads(out.stdout) == {"Message": ["origin"]}
+
+
+def test_setstate_on_a_native_model_is_refused_loudly() -> None:
+    from protocore.contracts.types import TextBlock
+
+    block = TextBlock(text="a")
+    with pytest.raises(TypeError, match="__setstate__"):
+        block.__setstate__(block.__getstate__())
+
+
+def test_a_selection_into_metadata_that_is_not_data_is_refused_loudly() -> None:
+    from protocore.contracts.types import Message
+
+    message = Message(role="user", metadata={"k": b"x", "j": 1})
+    with pytest.raises(TypeError, match="not JSON data"):
+        message.model_dump(include={"metadata": {"j"}})
+    assert message.model_dump(include={"metadata"})["metadata"] == {"k": b"x", "j": 1}
+
+
+def test_deleting_a_field_of_a_native_model_is_refused_loudly() -> None:
+    """A frozen model refuses as Pydantic does (``frozen_instance``); a mutable
+    one (``RunState``) cannot drop a field its Rust value holds, where Pydantic
+    would delete it from the instance dictionary."""
+    import pydantic
+    from protocore.contracts.types import RunState, TextBlock
+
+    with pytest.raises(pydantic.ValidationError, match="frozen"):
+        del TextBlock(text="a").text
+    state = RunState(run_id="r", tenant_id="t", status="running")
+    with pytest.raises(TypeError, match="cannot delete field"):
+        del state.current_turn
+    assert state.current_turn == 0
+
+
+def test_an_in_place_change_of_metadata_reaches_every_native_reader() -> None:
+    from protocore.contracts.runtime_constants import LoopConstants
+    from protocore.contracts.types import Message, TextBlock, message_image_refs
+    from protocore.runtime.context.compaction import TokenEstimator
+
+    rc = LoopConstants()
+    message = Message(role="user", content_blocks=[TextBlock(text="hello")])
+    before = TokenEstimator().estimate_message(message, rc)
+    message.metadata["protocore.image_refs"] = [{"blob_ref": "b1", "media_type": "image/png"}]
+    assert len(message_image_refs(message)) == 1
+    assert TokenEstimator().estimate_message(message, rc) > before
+    del message.metadata["protocore.image_refs"]
+    assert len(message_image_refs(message)) == 0
+    assert TokenEstimator().estimate_message(message, rc) == before

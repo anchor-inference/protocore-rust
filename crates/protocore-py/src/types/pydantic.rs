@@ -1192,6 +1192,16 @@ impl Sel {
         }
     }
 
+    /// Whether this level names a position counted from the end.
+    fn has_negative_index(&self) -> bool {
+        match self {
+            Sel::All => false,
+            Sel::Keys(entries) => entries
+                .iter()
+                .any(|(key, _)| matches!(key, SelKey::Index(index) if *index < 0)),
+        }
+    }
+
     fn for_name(&self, name: &str) -> Option<Sel> {
         self.lookup(&SelKey::Name(name.to_string()))
     }
@@ -1239,6 +1249,30 @@ fn as_reported_by(err: PyErr, function: Option<&str>, json_mode: bool) -> PyErr 
             true => format!("Error serializing to JSON: PydanticSerializationError: {message}"),
             false => message,
         };
+        let built = (|| -> PyResult<PyErr> {
+            let cls = py
+                .import("pydantic_core")?
+                .getattr("PydanticSerializationError")?;
+            Ok(PyErr::from_value(cls.call1((message.clone(),))?))
+        })();
+        built.unwrap_or_else(|_| PyValueError::new_err(message))
+    })
+}
+
+/// A field typed as the abstract `Sequence[...]`: Pydantic serialises it
+/// through a function that cannot count from the end of it.
+fn is_abstract_sequence(annotation: &str) -> bool {
+    annotation.starts_with("Sequence[")
+}
+
+/// Pydantic's `PydanticSerializationError`, worded as `model_dump_json`
+/// words it when `document`.
+fn serialization_error(message: &str, document: bool) -> PyErr {
+    let message = match document {
+        true => format!("Error serializing to JSON: PydanticSerializationError: {message}"),
+        false => message.to_string(),
+    };
+    crate::rt::gil::py_enter(|py| {
         let built = (|| -> PyResult<PyErr> {
             let cls = py
                 .import("pydantic_core")?
@@ -1378,6 +1412,12 @@ pub struct DumpOptions {
     exclude_unset: bool,
     exclude_defaults: bool,
     exclude_none: bool,
+    /// `round_trip` or `exclude_computed_fields`: the computed fields stay
+    /// out, at every level.
+    omit_computed: bool,
+    /// Asked of `model_dump_json`, whose failures Pydantic reports as JSON
+    /// serialisation errors.
+    document: bool,
     /// The keywords as the caller wrote them, for a serialiser that asks.
     asked: Option<Py<PyDict>>,
 }
@@ -1416,6 +1456,8 @@ impl DumpOptions {
             exclude_unset: false,
             exclude_defaults: false,
             exclude_none: false,
+            omit_computed: false,
+            document: method.ends_with("json"),
             asked: kwargs.map(|kwargs| kwargs.clone().unbind()),
         };
         let Some(kwargs) = kwargs else {
@@ -1435,6 +1477,9 @@ impl DumpOptions {
                 "exclude_unset" => opts.exclude_unset = value.is_truthy()?,
                 "exclude_defaults" => opts.exclude_defaults = value.is_truthy()?,
                 "exclude_none" => opts.exclude_none = value.is_truthy()?,
+                "round_trip" | "exclude_computed_fields" => {
+                    opts.omit_computed |= value.is_truthy()?
+                }
                 _ => {}
             }
         }
@@ -1447,6 +1492,7 @@ impl DumpOptions {
             || self.exclude_unset
             || self.exclude_defaults
             || self.exclude_none
+            || self.omit_computed
     }
 
     fn json_mode(&self) -> bool {
@@ -2088,6 +2134,26 @@ fn build_plan<T: Serialize + DeserializeOwned>(
                 _ => None,
             };
             for (name, child) in entries {
+                if is_model && ctx.opts.omit_computed && computed(name) {
+                    plan.drop_keys.push(name.clone());
+                    continue;
+                }
+                if is_model
+                    && matches!(child, Node::Seq(_))
+                    && declared
+                        .iter()
+                        .any(|(f, annotation, _)| *f == name && is_abstract_sequence(annotation))
+                    && [include, exclude].iter().any(|sel| {
+                        sel.and_then(|sel| sel.for_name(name))
+                            .is_some_and(|sel| sel.has_negative_index())
+                    })
+                {
+                    return Err(serialization_error(
+                        "Error calling function `serialize_sequence_via_list`: ValueError: \
+                         Negative indices cannot be used to exclude items on unsized iterables",
+                        ctx.opts.document,
+                    ));
+                }
                 let inc = match include {
                     None => Some(Sel::All),
                     Some(sel) => sel.for_name(name),
@@ -2961,6 +3027,24 @@ pub fn model_dump_json<T: Serialize + DeserializeOwned>(
 }
 
 fn write_json(value: &Value, opts: &DumpOptions) -> PyResult<String> {
+    write_json_layout(
+        value,
+        &JsonLayout {
+            indent: opts.indent,
+            ensure_ascii: opts.ensure_ascii,
+        },
+    )
+}
+
+/// How a document is laid out: `model_dump_json`'s `indent` and
+/// `ensure_ascii`.
+pub struct JsonLayout {
+    pub indent: Option<usize>,
+    pub ensure_ascii: bool,
+}
+
+/// Write `value` laid out as `opts` says.
+pub fn write_json_layout(value: &Value, opts: &JsonLayout) -> PyResult<String> {
     let text = match opts.indent {
         None => serde_json::to_string(value).map_err(|e| PyValueError::new_err(e.to_string()))?,
         Some(width) => {

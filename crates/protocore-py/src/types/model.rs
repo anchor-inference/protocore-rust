@@ -82,6 +82,116 @@ type HostPairs = Vec<(String, Py<PyAny>)>;
 /// sequence or nested model that holds one. Text, numbers, members of an
 /// enumeration, moments and a nested model nobody has read are what they
 /// were.
+/// The instance dictionary of `obj`, read the way attribute lookup finds it
+/// (`PyObject_GenericGetDict`) without looking `__dict__` up through the
+/// class: the readers that ask it of every message of a history ask it
+/// thousands of times.
+pub fn instance_dict<'py>(obj: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyDict>> {
+    let py = obj.py();
+    // SAFETY: `obj` is a live object for the duration of the call; the
+    // function returns a new reference or null with an exception set.
+    let raw = unsafe { pyo3::ffi::PyObject_GenericGetDict(obj.as_ptr(), std::ptr::null_mut()) };
+    if raw.is_null() {
+        return Err(PyErr::fetch(py));
+    }
+    // SAFETY: a new, non-null reference handed over to the bound pointer.
+    let dict = unsafe { Bound::from_owned_ptr(py, raw) };
+    dict.cast_into::<PyDict>().map_err(Into::into)
+}
+
+/// The instance dictionary of an instance of the native class `T` itself if
+/// it has one, without making one: an instance nothing has read a field of
+/// has none, and a reader asking of every message of a history would
+/// otherwise give each an empty one. The dictionary sits at the class's
+/// `__dictoffset__`, as the interpreter's own lookup finds it; an instance of
+/// any other class is asked the generic way.
+pub fn existing_instance_dict<'py, T: pyo3::PyTypeInfo>(
+    obj: &Bound<'py, PyAny>,
+    offset: &pyo3::sync::PyOnceLock<isize>,
+) -> PyResult<Option<Bound<'py, PyDict>>> {
+    let py = obj.py();
+    let offset = *offset.get_or_try_init(py, || -> PyResult<isize> {
+        py.get_type::<T>()
+            .getattr(pyo3::intern!(py, "__dictoffset__"))?
+            .extract::<isize>()
+    })?;
+    if offset <= 0 || !obj.is_exact_instance_of::<T>() {
+        return instance_dict(obj).map(Some);
+    }
+    // SAFETY: `obj` is an instance of `T` itself, whose layout carries the
+    // dictionary slot at the positive offset its class publishes; the slot
+    // holds null or a borrowed reference to the instance's dictionary.
+    let held = unsafe {
+        let slot = obj
+            .as_ptr()
+            .cast::<u8>()
+            .offset(offset)
+            .cast::<*mut pyo3::ffi::PyObject>();
+        *slot
+    };
+    if held.is_null() {
+        return Ok(None);
+    }
+    // SAFETY: a live object owned by `obj`; the bound takes its own reference.
+    let dict = unsafe { Bound::from_borrowed_ptr(py, held) };
+    Ok(Some(dict.cast_into::<PyDict>()?))
+}
+
+/// Whether `obj` is plain JSON data equal to `value`, read without building
+/// anything: `false` for anything else (a tuple, bytes, a set, an object),
+/// which the caller then reads the full way.
+pub fn holds_exactly(obj: &Bound<'_, PyAny>, value: &Value) -> bool {
+    use pyo3::types::{PyBool, PyFloat, PyInt, PyList, PyString};
+    match value {
+        Value::Null => obj.is_none(),
+        Value::Bool(flag) => {
+            obj.is_exact_instance_of::<PyBool>() && obj.is_truthy().is_ok_and(|b| b == *flag)
+        }
+        Value::String(text) => obj
+            .cast_exact::<PyString>()
+            .is_ok_and(|held| held.to_str().is_ok_and(|held| held == text)),
+        Value::Number(number) => {
+            if obj.is_exact_instance_of::<PyInt>() {
+                match (number.as_i64(), number.as_u64()) {
+                    (Some(n), _) => obj.extract::<i64>().is_ok_and(|held| held == n),
+                    (None, Some(n)) => obj.extract::<u64>().is_ok_and(|held| held == n),
+                    _ => false,
+                }
+            } else if obj.is_exact_instance_of::<PyFloat>() {
+                number.is_f64()
+                    && obj
+                        .extract::<f64>()
+                        .is_ok_and(|held| Some(held) == number.as_f64())
+            } else {
+                false
+            }
+        }
+        Value::Array(items) => obj.cast_exact::<PyList>().is_ok_and(|list| {
+            list.len() == items.len()
+                && list
+                    .iter()
+                    .zip(items)
+                    .all(|(held, item)| holds_exactly(&held, item))
+        }),
+        Value::Object(map) => obj
+            .cast_exact::<PyDict>()
+            .is_ok_and(|dict| holds_map_exactly(dict, map)),
+    }
+}
+
+/// [`holds_exactly`] for a mapping.
+pub fn holds_map_exactly(dict: &Bound<'_, PyDict>, map: &serde_json::Map<String, Value>) -> bool {
+    if dict.len() != map.len() {
+        return false;
+    }
+    dict.iter().all(|(key, held)| {
+        key.cast_exact::<pyo3::types::PyString>()
+            .ok()
+            .and_then(|key| key.to_str().ok().and_then(|key| map.get(key)))
+            .is_some_and(|value| holds_exactly(&held, value))
+    })
+}
+
 pub fn may_have_changed(value: &Bound<'_, PyAny>, depth: usize) -> PyResult<bool> {
     use pyo3::types::{PyBool, PyByteArray, PyFloat, PyInt, PyList, PySet, PyString, PyTuple};
     if value.is_none()
@@ -115,10 +225,7 @@ pub fn may_have_changed(value: &Bound<'_, PyAny>, depth: usize) -> PyResult<bool
     if !is_model_type(&value.get_type())? {
         return Ok(false);
     }
-    let Ok(fields) = value.getattr(pyo3::intern!(value.py(), "__dict__")) else {
-        return Ok(false);
-    };
-    let Ok(fields) = fields.cast_into::<PyDict>() else {
+    let Ok(fields) = instance_dict(value) else {
         return Ok(false);
     };
     for item in fields.values().iter() {
@@ -354,6 +461,219 @@ fn declares_a_mapping(model: &str, name: &str) -> bool {
         .find(|spec| spec.name == model)
         .and_then(|spec| spec.fields.iter().find(|field| field.name == name))
         .is_some_and(|field| field.annotation.starts_with("dict[") || field.annotation == "dict")
+}
+
+/// Whether `value` holds anything but JSON data as JSON reads it back (exact
+/// `dict` with text keys, `list`, `str`, `int`, `float`, `bool`, `None`): a
+/// tuple, bytes, a set, a member of an enumeration, any other object.
+fn holds_more_than_data(value: &Bound<'_, PyAny>, depth: usize) -> PyResult<bool> {
+    use pyo3::types::{PyBool, PyFloat, PyInt, PyList, PyString};
+    if value.is_none()
+        || value.is_exact_instance_of::<PyString>()
+        || value.is_exact_instance_of::<PyBool>()
+        || value.is_exact_instance_of::<PyInt>()
+        || value.is_exact_instance_of::<PyFloat>()
+    {
+        return Ok(false);
+    }
+    if depth > crate::types::model::CHANGE_SCAN_DEPTH {
+        return Ok(true);
+    }
+    if let Ok(dict) = value.cast_exact::<PyDict>() {
+        for (key, item) in dict.iter() {
+            if !key.is_exact_instance_of::<PyString>() || holds_more_than_data(&item, depth + 1)? {
+                return Ok(true);
+            }
+        }
+        return Ok(false);
+    }
+    if let Ok(list) = value.cast_exact::<PyList>() {
+        for item in list.iter() {
+            if holds_more_than_data(&item, depth + 1)? {
+                return Ok(true);
+            }
+        }
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+/// Pydantic's dump of a `dict[str, Any]` value, in `mode`, made by
+/// Pydantic itself (`TypeAdapter(Any)`), so a value that is not data dumps as
+/// the reference dumps it: kept as the object in python mode; bytes as text,
+/// a set as a list, and an unknown object refused in JSON mode.
+fn dump_any<'py>(value: &Bound<'py, PyAny>, json: bool) -> PyResult<Bound<'py, PyAny>> {
+    static ADAPTER: pyo3::sync::PyOnceLock<Py<PyAny>> = pyo3::sync::PyOnceLock::new();
+    let py = value.py();
+    let adapter = ADAPTER.get_or_try_init(py, || -> PyResult<Py<PyAny>> {
+        let pydantic = py.import("pydantic")?;
+        let any = py.import("typing")?.getattr("Any")?;
+        Ok(pydantic.getattr("TypeAdapter")?.call1((any,))?.unbind())
+    })?;
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("mode", if json { "json" } else { "python" })?;
+    adapter
+        .bind(py)
+        .call_method("dump_python", (value,), Some(&kwargs))
+}
+
+/// The mirrored `dict[str, Any]` fields of an instance that hold more than
+/// data, with the objects they hold. A dump of the Rust value writes such a
+/// field otherwise than the reference (bytes as base64, a set as a list, an
+/// unknown object as `null`), so the dump writes these from the objects.
+fn mirrored_beyond_data<'py>(
+    mapping_mirrors: &[&'static str],
+    obj: &Bound<'py, PyAny>,
+    host: &HostFields,
+) -> PyResult<Vec<(&'static str, Bound<'py, PyAny>)>> {
+    let py = obj.py();
+    let mut found = Vec::new();
+    if mapping_mirrors.is_empty() {
+        return Ok(found);
+    }
+    let dict = instance_dict(obj)?;
+    for name in mapping_mirrors {
+        let held = match dict.get_item(*name)? {
+            Some(value) => Some(value),
+            None => host.get(py, name),
+        };
+        if let Some(held) = held
+            && holds_more_than_data(&held, 0)?
+        {
+            found.push((*name, held));
+        }
+    }
+    Ok(found)
+}
+
+/// The mirrored fields of `model` its reference declares as a mapping
+/// (`dict[str, Any]`), in `mirror`'s order.
+pub fn mapping_mirrors(model: &str, mirror: &[&'static str]) -> Vec<&'static str> {
+    mirror
+        .iter()
+        .copied()
+        .filter(|name| declares_a_mapping(model, name))
+        .collect()
+}
+
+/// Refuse a selection that reaches into a field the dump writes from its
+/// objects: the selection is applied to the Rust value's dump only.
+fn refuse_selection_into(
+    model: &str,
+    name: &str,
+    kwargs: Option<&Bound<'_, PyDict>>,
+) -> PyResult<()> {
+    let Some(kwargs) = kwargs else {
+        return Ok(());
+    };
+    for keyword in ["include", "exclude"] {
+        let Some(selection) = kwargs.get_item(keyword)? else {
+            continue;
+        };
+        let Ok(selection) = selection.cast::<PyDict>() else {
+            continue;
+        };
+        if let Some(under) = selection.get_item(name)?
+            && (under.is_instance_of::<PyDict>()
+                || under.is_instance_of::<pyo3::types::PySet>()
+                || under.is_instance_of::<pyo3::types::PyList>())
+        {
+            return Err(pyo3::exceptions::PyTypeError::new_err(format!(
+                "{model}.{name} holds values that are not JSON data; a native model cannot apply \
+                 `{keyword}` inside it"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// A python-mode or JSON-mode `model_dump` with every mirrored
+/// `dict[str, Any]` field that holds more than data written from its objects.
+pub fn dump_beyond_data(
+    py: Python<'_>,
+    model: &str,
+    mirror: &[&'static str],
+    obj: &Bound<'_, PyAny>,
+    host: &HostFields,
+    dumped: Py<PyAny>,
+    kwargs: Option<&Bound<'_, PyDict>>,
+) -> PyResult<Py<PyAny>> {
+    let found = mirrored_beyond_data(mirror, obj, host)?;
+    if found.is_empty() {
+        return Ok(dumped);
+    }
+    let json = kwargs
+        .and_then(|k| k.get_item("mode").ok().flatten())
+        .is_some_and(|mode| mode.extract::<String>().is_ok_and(|mode| mode == "json"));
+    let Ok(out) = dumped.bind(py).cast::<PyDict>() else {
+        return Ok(dumped);
+    };
+    for (name, held) in found {
+        if !out.contains(name)? {
+            continue;
+        }
+        refuse_selection_into(model, name, kwargs)?;
+        out.set_item(name, dump_any(&held, json)?)?;
+    }
+    Ok(dumped)
+}
+
+/// The same for `model_dump_json`: the document rewritten where a field is.
+pub fn dump_json_beyond_data(
+    py: Python<'_>,
+    model: &str,
+    mirror: &[&'static str],
+    obj: &Bound<'_, PyAny>,
+    host: &HostFields,
+    text: String,
+    kwargs: Option<&Bound<'_, PyDict>>,
+) -> PyResult<String> {
+    let found = mirrored_beyond_data(mirror, obj, host)?;
+    if found.is_empty() {
+        return Ok(text);
+    }
+    let mut document: Value = serde_json::from_str(&text)
+        .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+    let Some(object) = document.as_object_mut() else {
+        return Ok(text);
+    };
+    let mut changed = false;
+    for (name, held) in found {
+        let Some(slot) = object.get_mut(name) else {
+            continue;
+        };
+        refuse_selection_into(model, name, kwargs)?;
+        let written = dump_any(&held, true).map_err(|err| {
+            let message = format!(
+                "Error serializing to JSON: PydanticSerializationError: {}",
+                err.value(py)
+            );
+            match py
+                .import("pydantic_core")
+                .and_then(|m| m.getattr("PydanticSerializationError"))
+                .and_then(|cls| cls.call1((message.clone(),)))
+            {
+                Ok(error) => PyErr::from_value(error),
+                Err(_) => pyo3::exceptions::PyValueError::new_err(message),
+            }
+        })?;
+        *slot = crate::types::pydantic::json_from_py(&written)?;
+        changed = true;
+    }
+    if !changed {
+        return Ok(text);
+    }
+    let indent = kwargs
+        .and_then(|k| k.get_item("indent").ok().flatten())
+        .and_then(|v| v.extract::<usize>().ok());
+    let ascii = kwargs
+        .and_then(|k| k.get_item("ensure_ascii").ok().flatten())
+        .is_some_and(|v| v.is_truthy().unwrap_or(false));
+    let options = crate::types::pydantic::JsonLayout {
+        indent,
+        ensure_ascii: ascii,
+    };
+    crate::types::pydantic::write_json_layout(&document, &options)
 }
 
 /// `input` with every mirrored mapping that is not data made data, or
@@ -780,6 +1100,31 @@ pub fn constructed_given(
         }
     }
     crate::types::pydantic::GivenFields::from_kwargs(Some(&named))
+}
+
+/// The values given to `model_construct` that are scalars of another type
+/// than the one the field reads back as (a `str` for a `StrEnum` field): they
+/// are held as the objects given, as Pydantic stores them unconverted.
+pub fn construct_retyped<'py>(
+    py: Python<'py>,
+    given: &Bound<'py, PyDict>,
+    read: &[(&'static str, Py<PyAny>)],
+) -> PyResult<Vec<(String, Bound<'py, PyAny>)>> {
+    let mut retyped = Vec::new();
+    for (name, value) in read {
+        let Some(supplied) = given.get_item(*name)? else {
+            continue;
+        };
+        let value = value.bind(py);
+        if supplied.is_instance_of::<pyo3::types::PyString>()
+            && !supplied.get_type().is(value.get_type())
+            && !value.is_none()
+            && !value.is_instance_of::<pyo3::types::PyDict>()
+        {
+            retyped.push((name.to_string(), supplied));
+        }
+    }
+    Ok(retyped)
 }
 
 /// The error `model_construct` raises for values the Rust value cannot hold.
@@ -1491,7 +1836,7 @@ macro_rules! frozen_py_model {
             fn current(slf: &Bound<'_, Self>) -> PyResult<Self> {
                 let this = slf.get();
                 let py = slf.py();
-                let dict = slf.as_any().getattr(pyo3::intern!(py, "__dict__"))?.cast_into::<pyo3::types::PyDict>()?;
+                let dict = $crate::types::model::instance_dict(slf.as_any())?;
                 if dict.is_empty() {
                     return Ok(this.clone());
                 }
@@ -1518,7 +1863,15 @@ macro_rules! frozen_py_model {
                         host.push((name.to_string(), value));
                         continue;
                     }
-                    let read = $crate::types::pydantic::py_to_value(&value)?;
+                    // A mirrored `dict[str, Any]` takes any object, as on
+                    // construction: the Rust value gets what of it is data.
+                    let read = match $crate::types::pydantic::py_to_value(&value) {
+                        Ok(read) => read,
+                        Err(err) => match (Self::MIRROR.contains(&name), value.cast::<pyo3::types::PyDict>()) {
+                            (true, Ok(mapping)) => serde_json::Value::Object($crate::types::pydantic::lenient_map(mapping)?),
+                            _ => return Err(err),
+                        },
+                    };
                     let before = held.as_ref().and_then(|all| all.iter().find(|(n, _)| n == name).map(|(_, v)| v));
                     if before != Some(&read) {
                         replaced.push((name, read));
@@ -1634,6 +1987,12 @@ macro_rules! frozen_py_model {
             fn own_layout(py: Python<'_>) -> &'static $crate::types::model_fields::Layout {
                 static LAYOUT: pyo3::sync::PyOnceLock<&'static $crate::types::model_fields::Layout> = pyo3::sync::PyOnceLock::new();
                 LAYOUT.get_or_init(py, || $crate::types::model_fields::layout(py, $pyname))
+            }
+
+            /// The mirrored fields declared as a `dict[str, Any]`, found once.
+            fn mapping_mirrors(py: Python<'_>) -> &'static [&'static str] {
+                static FOUND: pyo3::sync::PyOnceLock<Vec<&'static str>> = pyo3::sync::PyOnceLock::new();
+                FOUND.get_or_init(py, || $crate::types::model::mapping_mirrors($pyname, Self::MIRROR))
             }
 
             /// Let a reader of nested values take an instance's document off
@@ -1862,9 +2221,28 @@ macro_rules! frozen_py_model {
 
             /// The fields the caller supplied, as Pydantic records them.
             #[getter]
-            fn model_fields_set<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, pyo3::types::PySet>> {
-                let set = pyo3::types::PySet::new(py, self.given.names())?;
-                for name in self.assigned.names() {
+            fn model_fields_set<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, pyo3::types::PySet>> {
+                let py = slf.py();
+                let this = slf.get();
+                // A key the input carried that is no field (a computed one
+                // read back from a dump, an ignored extra) was not set.
+                let layout = Self::own_layout(py);
+                let set = pyo3::types::PySet::empty(py)?;
+                let mut fields: Option<Bound<'py, PyAny>> = None;
+                for name in this.given.names() {
+                    if layout.declares(&name) {
+                        set.add(name)?;
+                        continue;
+                    }
+                    // A field a Python subclass declares is one of its fields.
+                    if fields.is_none() {
+                        fields = Some(slf.get_type().getattr(pyo3::intern!(py, "model_fields"))?);
+                    }
+                    if fields.as_ref().is_some_and(|f| f.contains(&name).unwrap_or(false)) {
+                        set.add(name)?;
+                    }
+                }
+                for name in this.assigned.names() {
                     set.add(name)?;
                 }
                 Ok(set)
@@ -1937,7 +2315,8 @@ macro_rules! frozen_py_model {
                     kwargs,
                 )?;
                 let dumped = $crate::types::pydantic::respelled_dump(py, slf, dumped)?;
-                $crate::types::model::host_dump(py, $pyname, dumped, &host, &given, kwargs)
+                let dumped = $crate::types::model::host_dump(py, $pyname, dumped, &host, &given, kwargs)?;
+                $crate::types::model::dump_beyond_data(py, $pyname, Self::mapping_mirrors(py), bound.as_any(), &current.host, dumped, kwargs)
             }
 
             #[pyo3(signature = (*args, **kwargs))]
@@ -1951,7 +2330,8 @@ macro_rules! frozen_py_model {
                     return text;
                 }
                 let py = slf.py();
-                let current = Self::current(&(&slf).into_pyobject(py)?.to_owned())?;
+                let bound = (&slf).into_pyobject(py)?.to_owned();
+                let current = Self::current(&bound)?;
                 let value = &current;
                 let host = value.host.without(py, Self::MIRROR);
                 let given = slf.given.clone();
@@ -1963,7 +2343,8 @@ macro_rules! frozen_py_model {
                     kwargs,
                 )?;
                 let text = $crate::types::pydantic::respelled_document(py, slf, dumped)?;
-                $crate::types::model::host_dump_json(py, $pyname, text, &host, &given, kwargs)
+                let text = $crate::types::model::host_dump_json(py, $pyname, text, &host, &given, kwargs)?;
+                $crate::types::model::dump_json_beyond_data(py, $pyname, Self::mapping_mirrors(py), bound.as_any(), &current.host, text, kwargs)
             }
 
             /// Equal as Pydantic compares two models: the same class, and the
@@ -2051,7 +2432,16 @@ macro_rules! frozen_py_model {
                     Self::from_document(py, document, host, given, false)
                 })()
                 .map_err(|err| $crate::types::model::construct_refused(py, $pyname, err))?;
-                $crate::types::model::construct_holds_as_given(py, $pyname, &own, built.read_values(py)?)?;
+                let read = built.read_values(py)?;
+                // A value equal to what the field reads back but of another
+                // type (text given for an enumeration) is held as given, and
+                // dumps as given, as Pydantic stores it unconverted.
+                let retyped = $crate::types::model::construct_retyped(py, &own, &read)?;
+                $crate::types::model::construct_holds_as_given(py, $pyname, &own, read)?;
+                let mut built = built;
+                if !retyped.is_empty() {
+                    built.host = built.host.with(py, retyped);
+                }
                 let made = Self::instantiate_as(cls, built)?;
                 if let Some(names) = &_fields_set {
                     for name in names.try_iter()? {
@@ -2078,6 +2468,124 @@ macro_rules! frozen_py_model {
                 for name in names {
                     self.assigned.add(&name);
                 }
+            }
+
+            /// Pydantic's state of a model: the instance dictionary, what the
+            /// caller supplied, and the extra and private parts (none here).
+            fn __getstate__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
+                let py = slf.py();
+                let state = pyo3::types::PyDict::new(py);
+                state.set_item(pyo3::intern!(py, "__dict__"), Self::materialized(slf)?)?;
+                state.set_item(pyo3::intern!(py, "__pydantic_extra__"), py.None())?;
+                state.set_item(pyo3::intern!(py, "__pydantic_fields_set__"), Self::model_fields_set(slf)?)?;
+                state.set_item(pyo3::intern!(py, "__pydantic_private__"), py.None())?;
+                Ok(state)
+            }
+
+            /// A native instance is built whole; the state of one is put back
+            /// by unpickling or copying it, never into an instance that exists.
+            fn __setstate__(slf: &Bound<'_, Self>, state: &Bound<'_, PyAny>) -> PyResult<()> {
+                let _ = state;
+                Err(pyo3::exceptions::PyTypeError::new_err(format!(
+                    "{}.__setstate__() is not supported on a native model: pickle, copy.copy and \
+                     copy.deepcopy restore one whole",
+                    slf.get_type().name()?
+                )))
+            }
+
+            /// How `pickle` puts one away: the state Pydantic pickles (the
+            /// instance dictionary, which holds the field objects themselves,
+            /// nested models of their own classes included), the Rust value's
+            /// document, and the record of what the caller supplied.
+            fn _protocore_reduce(slf: &Bound<'_, Self>) -> PyResult<Py<PyAny>> {
+                let py = slf.py();
+                let state = Self::__getstate__(slf)?;
+                let this = slf.get();
+                let document = serde_json::to_string(&$crate::types::pydantic::dump_value(&*this.inner)?)
+                    .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+                let record = this.given.record_value().map(|value| value.to_string());
+                let restore = slf.get_type().getattr(pyo3::intern!(py, "_protocore_restore"))?;
+                let args = (state, document, record, this.assigned.names(), this.host.names());
+                Ok((restore, args).into_pyobject(py)?.into_any().unbind())
+            }
+
+            /// Read back what [`_protocore_reduce`] put away, as an instance of
+            /// `cls` (this class or a Python subclass of it), unvalidated, as
+            /// Pydantic's unpickling is.
+            #[classmethod]
+            fn _protocore_restore(
+                cls: &Bound<'_, pyo3::types::PyType>,
+                state: &Bound<'_, pyo3::types::PyDict>,
+                document: &str,
+                record: Option<&str>,
+                assigned: Vec<String>,
+                host: Vec<String>,
+            ) -> PyResult<Py<Self>> {
+                let py = cls.py();
+                let bad = |e: serde_json::Error| pyo3::exceptions::PyValueError::new_err(e.to_string());
+                let dict = state
+                    .get_item(pyo3::intern!(py, "__dict__"))?
+                    .ok_or_else(|| pyo3::exceptions::PyKeyError::new_err("__dict__"))?
+                    .cast_into::<pyo3::types::PyDict>()?;
+                let document: serde_json::Value = serde_json::from_str(document).map_err(bad)?;
+                let given = match record {
+                    Some(text) => $crate::types::pydantic::GivenFields::of(serde_json::from_str(text).map_err(bad)?),
+                    None => $crate::types::pydantic::GivenFields::unrecorded(),
+                };
+                let mut held = Vec::new();
+                for name in host {
+                    if let Some(value) = dict.get_item(&name)? {
+                        held.push((name, value));
+                    }
+                }
+                let host = $crate::types::model::HostFields::default().with(py, held);
+                let value = Self::from_document(py, document, host, given, false)?;
+                for name in assigned {
+                    value.assigned.add(&name);
+                }
+                let made = Self::instantiate_as(cls, value)?;
+                $crate::types::model::replace_dict(made.bind(py).as_any(), &dict)?;
+                Ok(made)
+            }
+
+            /// The fields as `(name, value)` pairs, as Pydantic iterates a
+            /// model: the instance dictionary, declared fields first.
+            fn __iter__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+                let py = slf.py();
+                let dict = Self::materialized(slf)?;
+                let layout = Self::own_layout(py);
+                let pairs = pyo3::types::PyList::empty(py);
+                for key in &layout.keys {
+                    if let Some(value) = dict.get_item(key.bind(py))? {
+                        pairs.append((key.bind(py), value))?;
+                    }
+                }
+                for (key, value) in dict.iter() {
+                    if key.cast::<pyo3::types::PyString>().is_ok_and(|k| k.to_str().is_ok_and(|k| !k.starts_with('_') && !layout.declares(k))) {
+                        pairs.append((key, value))?;
+                    }
+                }
+                pairs.as_any().try_iter().map(|it| it.into_any())
+            }
+
+            /// Extra fields are ignored by every model here, so none is held.
+            #[getter]
+            fn model_extra(&self, py: Python<'_>) -> Py<PyAny> {
+                py.None()
+            }
+
+            /// Pydantic refuses to delete a field of a frozen model as it
+            /// refuses to set one; a native mutable model cannot drop a field
+            /// its Rust value holds.
+            fn __delattr__(slf: &Bound<'_, Self>, name: &str) -> PyResult<()> {
+                let py = slf.py();
+                let title = slf.get_type().name()?.to_string();
+                if !Self::MUTABLE {
+                    return Err($crate::types::pydantic::frozen_error(py, &title, name, &py.None().into_bound(py)));
+                }
+                Err(pyo3::exceptions::PyTypeError::new_err(format!(
+                    "cannot delete field {name:?} of {title}: a native model holds every field it declares"
+                )))
             }
 
             #[classmethod]
