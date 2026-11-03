@@ -70,40 +70,56 @@ pub fn py_strip(text: &str) -> &str {
     text.trim_matches(py_space)
 }
 
+/// Python's line boundaries (`str.splitlines`).
+fn is_line_boundary(c: char) -> bool {
+    matches!(
+        c,
+        '\n' | '\r'
+            | '\u{0b}'
+            | '\u{0c}'
+            | '\u{1c}'
+            | '\u{1d}'
+            | '\u{1e}'
+            | '\u{85}'
+            | '\u{2028}'
+            | '\u{2029}'
+    )
+}
+
+/// Every line of `str.splitlines(keepends=True)`, in order, without a list.
+fn for_each_line_keepends<'a>(text: &'a str, mut f: impl FnMut(&'a str)) {
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte.is_ascii() {
+            index += 1;
+            if matches!(byte, b'\n' | b'\r' | 0x0b | 0x0c | 0x1c..=0x1e) {
+                if byte == b'\r' && bytes.get(index) == Some(&b'\n') {
+                    index += 1;
+                }
+                f(&text[start..index]);
+                start = index;
+            }
+            continue;
+        }
+        let c = text[index..].chars().next().unwrap_or('\0');
+        index += c.len_utf8();
+        if is_line_boundary(c) {
+            f(&text[start..index]);
+            start = index;
+        }
+    }
+    if start < text.len() {
+        f(&text[start..]);
+    }
+}
+
 /// `str.splitlines(keepends=True)`.
 pub fn py_splitlines_keepends(text: &str) -> Vec<&str> {
     let mut lines = Vec::new();
-    let mut start = 0;
-    let mut chars = text.char_indices().peekable();
-    while let Some((index, c)) = chars.next() {
-        let boundary = matches!(
-            c,
-            '\n' | '\r'
-                | '\u{0b}'
-                | '\u{0c}'
-                | '\u{1c}'
-                | '\u{1d}'
-                | '\u{1e}'
-                | '\u{85}'
-                | '\u{2028}'
-                | '\u{2029}'
-        );
-        if !boundary {
-            continue;
-        }
-        let mut end = index + c.len_utf8();
-        if c == '\r'
-            && let Some((next, '\n')) = chars.peek().copied()
-        {
-            end = next + 1;
-            chars.next();
-        }
-        lines.push(&text[start..end]);
-        start = end;
-    }
-    if start < text.len() {
-        lines.push(&text[start..]);
-    }
+    for_each_line_keepends(text, |line| lines.push(line));
     lines
 }
 
@@ -123,15 +139,65 @@ pub fn carried_lines<'a>(content: &'a str, head: i64, prefixes: &[&str]) -> Vec<
     if prefixes.is_empty() {
         return carried;
     }
+    if let Some(start) = plain_ascii_start(content, head) {
+        // Only `\n` ends a line and a code point is a byte: the lines that
+        // end inside the head are skipped without being read.
+        for line in content[start..].split_inclusive('\n') {
+            let text = py_strip(line);
+            if prefixes.iter().any(|prefix| text.starts_with(prefix)) {
+                carried.push(text);
+            }
+        }
+        return carried;
+    }
     let mut offset: i64 = 0;
-    for line in py_splitlines_keepends(content) {
+    for_each_line_keepends(content, |line| {
         offset += i64::try_from(py_len(line)).unwrap_or(i64::MAX);
         let text = py_strip(line);
         if offset > head && prefixes.iter().any(|prefix| text.starts_with(prefix)) {
             carried.push(text);
         }
-    }
+    });
     carried
+}
+
+/// Whether every byte is ASCII and none is a line boundary other than
+/// `\n`. Eight bytes at a time: only a word holding a control byte is
+/// looked at byte by byte.
+fn plain_ascii(bytes: &[u8]) -> bool {
+    const HIGH: u64 = 0x8080_8080_8080_8080;
+    const SPACE: u64 = 0x2020_2020_2020_2020;
+    let unusual = |b: u8| b >= 0x80 || matches!(b, b'\r' | 0x0b | 0x0c | 0x1c..=0x1e);
+    let mut chunks = bytes.chunks_exact(8);
+    for chunk in &mut chunks {
+        let mut word = [0u8; 8];
+        word.copy_from_slice(chunk);
+        let x = u64::from_le_bytes(word);
+        if x & HIGH != 0 {
+            return false;
+        }
+        // A byte below 0x20 sets its high bit in `x - SPACE` (no byte is
+        // above 0x7f here, so nothing borrows across bytes wrongly).
+        if x.wrapping_sub(SPACE) & !x & HIGH != 0 && chunk.iter().any(|&b| unusual(b)) {
+            return false;
+        }
+    }
+    !chunks.remainder().iter().any(|&b| unusual(b))
+}
+
+/// For an ASCII text whose only line boundary is `\n`: the byte where the
+/// first line that does not end inside the head (`head` code points)
+/// starts. `None` for any other text.
+fn plain_ascii_start(content: &str, head: i64) -> Option<usize> {
+    let bytes = content.as_bytes();
+    if !plain_ascii(bytes) {
+        return None;
+    }
+    let head = usize::try_from(head.max(0)).unwrap_or(usize::MAX);
+    if head >= bytes.len() {
+        return Some(bytes.len());
+    }
+    Some(content[..head].rfind('\n').map_or(0, |at| at + 1))
 }
 
 fn pointer_context(kept: i64, dropped: i64, fresh_count: i64) -> Map<String, Value> {
@@ -402,17 +468,24 @@ pub fn plan_stale_trim(
 }
 
 /// A block's copy with its new text and the `stale_trimmed` flag
-/// (`existing.model_copy(update=...)`).
+/// (`existing.model_copy(update=...)`); the old text is not copied.
 pub fn trimmed_block(existing: &ToolResultBlock, content: String) -> ToolResultBlock {
-    let mut block = existing.clone();
-    block.content = content;
-    block
-        .metadata
-        .insert(STALE_TRIMMED_METADATA_KEY.into(), Value::Bool(true));
-    block
+    let mut metadata = existing.metadata.clone();
+    metadata.insert(STALE_TRIMMED_METADATA_KEY.into(), Value::Bool(true));
+    ToolResultBlock {
+        tool_call_id: existing.tool_call_id.clone(),
+        content,
+        is_error: existing.is_error,
+        metadata,
+        canonical_ref: existing.canonical_ref.clone(),
+        canonical_content: existing.canonical_content.clone(),
+        path: existing.path.clone(),
+        images: existing.images.clone(),
+    }
 }
 
-/// `history` with the plan's rewrites applied: every other message shared.
+/// `history` with the plan's rewrites applied: every other message shared,
+/// and in a rewritten message every other block copied once.
 pub fn apply_trim_plan(history: &HistorySnapshot, plan: &TrimPlan) -> HistorySnapshot {
     if plan.rewrites.is_empty() {
         return history.clone();
@@ -426,21 +499,31 @@ pub fn apply_trim_plan(history: &HistorySnapshot, plan: &TrimPlan) -> HistorySna
         let Some(shared) = history.get_shared(index) else {
             continue;
         };
-        match by_message.get(&index) {
-            None => out.push(Arc::clone(shared)),
-            Some(rewrites) => {
-                let mut message = Message::clone(shared);
-                for rewrite in rewrites {
-                    if let Some(ContentBlock::ToolResult(existing)) =
-                        message.content_blocks.get(rewrite.block)
-                    {
-                        let block = trimmed_block(existing, rewrite.content.clone());
-                        message.content_blocks[rewrite.block] = ContentBlock::ToolResult(block);
+        let Some(rewrites) = by_message.get(&index) else {
+            out.push(Arc::clone(shared));
+            continue;
+        };
+        let blocks = shared
+            .content_blocks
+            .iter()
+            .enumerate()
+            .map(
+                |(at, block)| match (block, rewrites.iter().find(|rewrite| rewrite.block == at)) {
+                    (ContentBlock::ToolResult(existing), Some(rewrite)) => {
+                        ContentBlock::ToolResult(trimmed_block(existing, rewrite.content.clone()))
                     }
-                }
-                out.push(Arc::new(message));
-            }
-        }
+                    _ => block.clone(),
+                },
+            )
+            .collect();
+        out.push(Arc::new(Message {
+            role: shared.role,
+            content_blocks: blocks,
+            reasoning_content: shared.reasoning_content.clone(),
+            reasoning_items: shared.reasoning_items.clone(),
+            created_at: shared.created_at.clone(),
+            metadata: shared.metadata.clone(),
+        }));
     }
     out
 }

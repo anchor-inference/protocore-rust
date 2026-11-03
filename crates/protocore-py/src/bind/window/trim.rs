@@ -14,7 +14,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use protocore::contracts::tool_roles::ToolRoleMap;
+use protocore::contracts::tool_roles::{ToolArgumentSlot, ToolRole, ToolRoleMap};
 use protocore::runtime::stale_result_trim::{
     STALE_TRIMMED_METADATA_KEY, calls_of_the_latest_round, carried_lines, message_chars,
     plan_stale_trim, protected_prefixes, shortened, stale_trim_batch_chars as core_batch,
@@ -32,18 +32,47 @@ use crate::types::tool_roles::PyToolRoleMap;
 
 const MODULE: &str = "protocore.runtime.stale_result_trim";
 
-/// The crate's role map for `roles`: the native map, or none for `None`.
+/// The crate's role map for `roles`: the native map, a host's map read by
+/// its mappings, or none for `None`.
 pub(super) fn role_map(roles: Option<&Bound<'_, PyAny>>) -> PyResult<ToolRoleMap> {
     match roles {
         None => Ok(ToolRoleMap::default()),
         Some(obj) => match obj.cast::<PyToolRoleMap>() {
             Ok(native) => Ok(native.get().inner.clone()),
-            Err(_) => Err(PyTypeError::new_err(format!(
-                "roles must be a ToolRoleMap, not {}",
-                obj.get_type().name()?
-            ))),
+            Err(_) => duck_role_map(obj),
         },
     }
+}
+
+/// A role map of the host's own type, read by its two mappings (`roles`:
+/// name to roles, `argument_aliases`: slot to spellings), members by value.
+fn duck_role_map(obj: &Bound<'_, PyAny>) -> PyResult<ToolRoleMap> {
+    let mut roles = Vec::new();
+    for item in obj.getattr("roles")?.call_method0("items")?.try_iter()? {
+        let (name, held): (String, Bound<'_, PyAny>) = item?.extract()?;
+        let mut parsed = Vec::new();
+        for role in held.try_iter()? {
+            let value: String = role?.str()?.extract()?;
+            parsed.push(
+                ToolRole::from_value(&value)
+                    .ok_or_else(|| PyTypeError::new_err(format!("{value:?} is not a ToolRole")))?,
+            );
+        }
+        roles.push((name, parsed));
+    }
+    let mut aliases = Vec::new();
+    for item in obj
+        .getattr("argument_aliases")?
+        .call_method0("items")?
+        .try_iter()?
+    {
+        let (slot, names): (Bound<'_, PyAny>, Vec<String>) = item?.extract()?;
+        let value: String = slot.str()?.extract()?;
+        let slot = ToolArgumentSlot::from_value(&value)
+            .ok_or_else(|| PyTypeError::new_err(format!("{value:?} is not a ToolArgumentSlot")))?;
+        aliases.push((slot, names));
+    }
+    Ok(ToolRoleMap::declare(roles, aliases))
 }
 
 /// `str(x)` of every item.
