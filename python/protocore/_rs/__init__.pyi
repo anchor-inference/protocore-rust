@@ -2,7 +2,8 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 #
-# Type stub of the extension module protocore._rs. It declares the stand-in
+# Type stubs of the extension module protocore._rs (a stub package: an
+# import finds the compiled module beside it first). It declares the stand-in
 # the facade binds for a name whose native translation has not landed
 # (crates/protocore-py/src/surface/unbuilt.rs); every other name of the
 # extension - what the areas publish, root names and the per-module

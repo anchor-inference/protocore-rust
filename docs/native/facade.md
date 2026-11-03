@@ -33,7 +33,8 @@ Written by this area only (`export/owners.d/facade.toml`); the shared index is
 - Typing aliases are copied verbatim (`Literal[...]`, unions, generic aliases,
   `TypeVar`, `type` statements, rebinding a name); a module with aliases and
   native names stays `native`.
-- `python/protocore/_rs.pyi` types the stand-in (`_Unbuilt`, `UnbuiltError`,
+- `python/protocore/_rs/__init__.pyi` (a stub package beside the compiled
+  `_rs` module, which an import still finds first) types the stand-in (`_Unbuilt`, `UnbuiltError`,
   `unbuilt_names`, `unbuilt_hits`); every other name of the extension, the
   per-module namespaces included, is `Any` until its area states a type.
 

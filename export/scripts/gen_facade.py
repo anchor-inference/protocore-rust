@@ -42,7 +42,8 @@ Three paths of the package are not generated and not compared here, because
 they are not a translation of a module of the pin: ``_native.py`` (the
 accelerator the pin imports when it is installed; its interface is the
 pin's ``_native.pyi``), ``native/`` (the entry points of the native turn) and
-``_rs.pyi`` (the type stub of the extension, ``check_surface.py --rs-stub``).
+``_rs/`` (the type stubs of the extension: a stub package, ``_rs/__init__.pyi``,
+beside the compiled ``_rs`` module, which an import still finds first).
 Their owners write them by hand; ``--write`` leaves them alone and
 ``--check`` lists them as owned elsewhere. The gate's wheel checks import
 them from the installed package.
@@ -93,8 +94,8 @@ NATIVE_FRAGMENTS = REPO_ROOT / "export" / "facade" / "native.d"
 NATIVE_CLASSES = REPO_ROOT / "export" / "native_classes.toml"
 # Paths of the package (relative to python/protocore) that are written by
 # hand: neither generated nor compared by this script.
-HAND_WRITTEN_FILES = frozenset({Path("_native.py"), Path("_rs.pyi")})
-HAND_WRITTEN_DIRS = (Path("native"),)
+HAND_WRITTEN_FILES = frozenset({Path("_native.py")})
+HAND_WRITTEN_DIRS = (Path("native"), Path("_rs"))
 
 SHIM_PREFIXES = ("providers/openai_compat/", "mcp/", "conformance/")
 # runtime/token_counting is the pin's file as it is: the pin itself imports

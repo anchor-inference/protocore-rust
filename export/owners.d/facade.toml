@@ -22,6 +22,7 @@ files = [
     "crates/protocore-py/src/surface/namespace.rs",
     "crates/protocore-py/src/_rs.pyi",
     "python/protocore/_rs.pyi",
+    "python/protocore/_rs/**",
     "export/facade/native.d/facade.toml",
     "export/gate/subsets.d/facade.toml",
     "export/gate/native_exceptions.d/facade.toml",

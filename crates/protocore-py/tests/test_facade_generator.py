@@ -125,8 +125,11 @@ def test_a_fragment_of_another_area_is_refused_and_names_owners_d(
 def test_the_installed_stub_types_the_stand_in() -> None:
     import protocore
 
-    stub = Path(protocore.__file__).with_name("_rs.pyi")
-    assert stub.is_file(), "the wheel carries protocore/_rs.pyi"
+    stub = Path(protocore.__file__).with_name("_rs") / "__init__.pyi"
+    assert stub.is_file(), "the wheel carries protocore/_rs/__init__.pyi"
+    from protocore import _rs
+
+    assert Path(_rs.__file__).suffix == ".so", "the import still finds the compiled module, not the stub package"
     tree = ast.parse(stub.read_text(encoding="utf-8"))
     declared = {n.name for n in tree.body if isinstance(n, (ast.ClassDef, ast.FunctionDef))}
     assert {"_Unbuilt", "UnbuiltError", "unbuilt_names", "unbuilt_hits", "__getattr__"} <= declared
