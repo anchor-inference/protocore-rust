@@ -70,7 +70,7 @@ Built and answering the pin:
   filters (a `SyntaxWarning` turned into an error refuses the rescue), `\N{...}`
   names, NFKC identifiers - is a `PythonHost` the binding installs per call
   (`host::with_host`); native callers get CPython 3.12's defaults. `loads_lenient`
-  (M-4) maps a reference-accepted document to plain `serde_json` (lone surrogate to
+  maps a reference-accepted document to plain `serde_json` (lone surrogate to
   U+FFFD, non-finite to `null`) for native consumers of model arguments.
 - **The Python module** (`bind/rc/json_utils/`): all 55 names of the pin, functions
   over `str` with Python's values and exceptions (`OutputParserException` /
