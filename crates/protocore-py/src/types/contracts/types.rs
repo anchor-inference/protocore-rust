@@ -226,6 +226,7 @@ impl crate::types::model::ModelHooks<PyMessage> for MessageHooks {
                 host: crate::types::model::HostFields::default().with(py, held),
                 pristine: false,
                 assigned: Default::default(),
+                private: Default::default(),
             })
         })();
         Some(built)
