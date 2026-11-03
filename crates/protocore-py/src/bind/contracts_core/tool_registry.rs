@@ -164,10 +164,11 @@ fn tool_group_of<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = tool.py();
     let empty = PyString::new(py, "").into_any();
-    if let Some(explicit) = getattr_opt(tool, "tool_group")? {
-        if explicit.is_instance_of::<PyString>() && explicit.is_truthy()? {
-            return Ok(explicit);
-        }
+    if let Some(explicit) = getattr_opt(tool, "tool_group")?
+        && explicit.is_instance_of::<PyString>()
+        && explicit.is_truthy()?
+    {
+        return Ok(explicit);
     }
     let mut best = empty;
     let mut best_length = 0usize;

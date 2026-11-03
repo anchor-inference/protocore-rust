@@ -48,7 +48,7 @@ fn is_chunkable_content_mutation<'py>(
     if !required_set.contains(CONTENT_FIELD)? {
         return Ok(false);
     }
-    if chunkable_flag.is(&true.into_pyobject(py)?.to_owned()) {
+    if chunkable_flag.is(true.into_pyobject(py)?.to_owned()) {
         return Ok(true);
     }
     Ok(tool_name.is_truthy()? && chunkable_content_mutation_names(&roles)?.contains(tool_name)?)
