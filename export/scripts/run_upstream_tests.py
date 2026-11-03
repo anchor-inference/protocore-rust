@@ -185,7 +185,7 @@ def _pytest(py: Path, env: dict[str, str], root: Path, mode: str, tests: list[st
             unbuilt = "protocore._rs.UnbuiltError" in proc.stdout
             return {"mode": mode, "status": status, "collected": [], "outcomes": {}, "touched_stub": [],
                     "passed_touching_stub": [], "source_reads": {}, "parametrized_by_stand_in": [],
-                    "params": {}, "stub_reasons": {}, "spawned_python": {}, "collect_taint": {},
+                    "params": {}, "stub_reasons": {}, "stub_names": {}, "spawned_python": {}, "collect_taint": {},
                     "problems": [], "unbuilt_hits": 0,
                     "collection_errors": {where: {"unbuilt": unbuilt, "error": f"conftest {conftest.name} does not import"}}}
         raise SystemExit(f"pytest exited {status} on the {mode} without a summary")
@@ -206,7 +206,7 @@ def _pytest_all(py: Path, env: dict[str, str], root: Path, mode: str, tests: lis
         else:
             for key in ("collected", "touched_stub", "passed_touching_stub", "parametrized_by_stand_in", "problems"):
                 merged[key] = merged[key] + data[key]
-            for key in ("outcomes", "collection_errors", "source_reads", "params", "stub_reasons",
+            for key in ("outcomes", "collection_errors", "source_reads", "params", "stub_reasons", "stub_names",
                         "spawned_python", "collect_taint", "raw"):
                 merged[key] = {**merged.get(key, {}), **data.get(key, {})}
         if data["collected"] or len(data["collection_errors"]) != 1 or data.get("outcomes"):
@@ -465,12 +465,165 @@ def _source_map() -> tuple[dict[str, str], Counter]:
     return areas, kinds
 
 
+SOURCE_SHAPE_EXCEPTIONS = REPO_ROOT / "export" / "source_shape_exceptions.toml"
+
+
+def _source_shape_excepted(nodeids: list[str]) -> dict[str, str]:
+    """The nodes ``export/source_shape_exceptions.toml`` names, with their substitute.
+
+    An entry names a test file and its test functions; a function stands for
+    every parametrization of it. An entry without functions names nothing.
+    """
+    if not SOURCE_SHAPE_EXCEPTIONS.exists():
+        return {}
+    data = tomllib.loads(SOURCE_SHAPE_EXCEPTIONS.read_text(encoding="utf-8"))
+    named: dict[str, str] = {}
+    for entry in data.get("exceptions", []):
+        for test in entry.get("tests", []):
+            named[f"{entry['upstream_test']}::{test}"] = entry.get("native_substitute", "")
+    return {n: named[n.split("[", 1)[0]] for n in nodeids if n.split("[", 1)[0] in named}
+
+
+def _blocking(nodeid: str, wheel: dict, collection_errors: dict, stubs: list[str],
+              area_of_name) -> list[str]:
+    """The stand-ins a ``stub`` node ran into, as far as the run names them.
+
+    An ``UnbuiltError`` names its stand-in in full (the node's own, or the one
+    that stopped its file from collecting); a reach names it by the name the
+    test code loaded, matched with every stand-in of that last name. A node
+    that only moved the counter of stand-in uses names none.
+    """
+    names = list(wheel.get("stub_names", {}).get(nodeid, []))
+    path = _file_of(nodeid)
+    for where, error in collection_errors.items():
+        if where == "." or path == where or path.startswith(where.rstrip("/") + "/"):
+            names += error.get("names", [])
+    by_last: dict[str, list[str]] = {}
+    for qualname in stubs:
+        by_last.setdefault(qualname.rsplit(".", 1)[-1], []).append(qualname)
+    for line in wheel.get("stub_reasons", {}).get(nodeid, []):
+        if " reached " in f" {line}" and ": " in line:
+            short = line.rsplit(": ", 1)[-1].strip().rsplit(".", 1)[-1]
+            names += by_last.get(short, [])
+    return sorted(set(names), key=lambda q: (area_of_name(q), q))
+
+
+def _unit_verdict(area: str, *, result: dict[str, str], extra: list[str], reference: dict, wheel: dict,
+                  facts: dict, honest_problems: list[str], must_run: list[str], touched: set[str],
+                  exceptions: dict, areas_of_module: dict[str, str], tests: list[str]) -> int:
+    """The verdict on one area's subset (``scripts/unit_gate.sh``).
+
+    FAIL: the run is not honest (any of the whole gate's reasons), or a node
+    of the subset is missing, extra, failed or an error without touching a
+    stand-in, skipped where the reference ran it, or a must-run node is not
+    passed (a stand-in may hold it). DONE: no FAIL, the area's own modules
+    hold no stand-in, no ``stub`` node ran into a stand-in of the area, and
+    every ``source_shape`` / ``spawned_python`` node is accounted for (a
+    source-shape exception names it; ``spawned_python`` never is). NOT DONE
+    otherwise: what is left is listed, ``stub`` nodes with the areas whose
+    stand-ins hold them. Exit 0 DONE, 3 NOT DONE, 1 FAIL.
+    """
+    def area_of_name(qualname: str) -> str:
+        return areas_of_module.get(_module_of(qualname, areas_of_module), "?")
+
+    nodes = sorted(result)
+    collection_errors = wheel.get("collection_errors", {})
+    own_stubs = sorted(q for q in facts.get("stubs", []) if area_of_name(q) == area)
+    shape_excepted = _source_shape_excepted(nodes)
+    groups: dict[str, list[str]] = {k: [] for k in UNIT_OUTCOMES}
+    for nodeid in nodes:
+        groups.setdefault(result[nodeid], []).append(nodeid)
+    native_excepted = sorted(n for n in nodes if n in exceptions)
+    failing: list[str] = []
+    blocked_by: Counter = Counter()
+    stub_lines: list[str] = []
+    own_blocked: list[str] = []
+    for nodeid in groups["stub"] + [n for n in groups["failed"] + groups["error"] if n in touched]:
+        names = _blocking(nodeid, wheel, collection_errors, facts.get("stubs", []), area_of_name)
+        by_area = sorted({area_of_name(q) for q in names})
+        for a in by_area:
+            blocked_by[a] += 1
+        if not by_area:
+            blocked_by["(not named)"] += 1
+        if area in by_area:
+            own_blocked.append(nodeid)
+        shown = ", ".join(f"{area_of_name(q)}:{q}" for q in names[:3]) + (f" (+{len(names) - 3})" if len(names) > 3 else "")
+        why = (wheel.get("stub_reasons", {}).get(nodeid) or [result[nodeid]])[0]
+        stub_lines.append(f"{nodeid}  [{result[nodeid]}]  blocked by: {shown or 'not named (' + why + ')'}")
+    for nodeid in groups["missing"]:
+        failing.append(f"missing: {nodeid}")
+    for nodeid in extra:
+        failing.append(f"extra: {nodeid}")
+    for nodeid in groups["failed"] + groups["error"]:
+        if nodeid not in touched and nodeid not in exceptions:
+            failing.append(f"{result[nodeid]} without touching a stand-in: {nodeid}")
+    for nodeid in groups["skipped"]:
+        if reference["outcomes"].get(nodeid) != "skipped" or nodeid in must_run:
+            failing.append(f"skipped on the wheel, the reference ran it or it must run: {nodeid}")
+    for nodeid in must_run:
+        if result.get(nodeid) not in ("passed", "stub"):
+            failing.append(f"must run, {result.get(nodeid)}: {nodeid}")
+    shape_open = [n for n in groups["source_shape"] if n not in shape_excepted]
+    left: list[str] = []
+    if own_stubs:
+        left.append(f"{len(own_stubs)} stand-ins left in the area's own modules")
+    if own_blocked:
+        left.append(f"{len(own_blocked)} stub nodes run into the area's own stand-ins")
+    if shape_open:
+        left.append(f"{len(shape_open)} source_shape passes without a source-shape exception")
+    if groups["spawned_python"]:
+        left.append(f"{len(groups['spawned_python'])} spawned_python passes")
+
+    detail = {"area": area, "tests": tests, "outcomes": {k: v for k, v in groups.items() if v},
+              "own_stubs": own_stubs, "own_blocked": own_blocked, "stub_lines": stub_lines,
+              "blocked_by": dict(blocked_by), "failing": failing, "problems": honest_problems,
+              "source_shape_excepted": shape_excepted, "native_excepted": native_excepted}
+    out = GATE_DIR / f"unit-{area}.json"
+    out.write_text(json.dumps(detail, indent=1), encoding="utf-8")
+
+    counts = Counter(result.values())
+    log("")
+    log(f"== unit gate {area} ==")
+    log(f"subset      {len(tests)} test files, {len(nodes)} reference nodes "
+        f"(reference: passed={sum(1 for n in nodes if reference['outcomes'].get(n) == 'passed')} "
+        f"skipped={sum(1 for n in nodes if reference['outcomes'].get(n) == 'skipped')})")
+    log("outcomes    " + " ".join(f"{k}={counts[k]}" for k in UNIT_OUTCOMES) + f" extra={len(extra)}")
+    log(f"own stubs   {len(own_stubs)} stand-ins in modules of {area} (SOURCE_MAP area)"
+        + (": " + " ".join(own_stubs[:12]) + (" ..." if len(own_stubs) > 12 else "") if own_stubs else ""))
+    log("blocked by  " + (" ".join(f"{a}={n}" for a, n in sorted(blocked_by.items())) or "-")
+        + "  (stub nodes per area whose stand-in they ran into; a node may name several)")
+    if must_run:
+        log(f"must_run    {sum(1 for n in must_run if result.get(n) == 'passed')}/{len(must_run)} passed")
+    log(f"exceptions  native={len(native_excepted)} source_shape={len(shape_excepted)}")
+    for line in stub_lines[:40]:
+        log(f"stub        {line}")
+    if len(stub_lines) > 40:
+        log(f"stub        ... {len(stub_lines) - 40} more in {out.relative_to(REPO_ROOT)}")
+    for nodeid in shape_open[:20]:
+        log(f"source_shape {nodeid}: {'; '.join(wheel.get('source_reads', {}).get(nodeid, []))[:160]}")
+    for nodeid in groups["spawned_python"][:20]:
+        log(f"spawned     {nodeid}")
+    for line in honest_problems + failing[:60]:
+        log(f"FAIL        {line}")
+    log(f"details     {out.relative_to(REPO_ROOT)}")
+    if honest_problems or failing:
+        log(f"unit        FAIL ({len(honest_problems)} run problems, {len(failing)} nodes)")
+        return 1
+    if left:
+        log("unit        NOT DONE (honest: " + "; ".join(left) + ")")
+        return 3
+    log(f"unit        DONE ({counts['passed']} passed; {counts['stub']} stub nodes wait for other areas)")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("tests", nargs="*", default=["tests"],
                         help="upstream test files or directories, relative to the upstream root (default: tests)")
     parser.add_argument("--reuse-reference", action="store_true",
                         help="reuse the reference result of an earlier run with the same pin, lock and interpreter")
+    parser.add_argument("--area", help="run the test files of one area (export/gate/subsets.d/<area>.toml) "
+                                       "and judge that area (scripts/unit_gate.sh)")
     args = parser.parse_args()
     started = time.monotonic()
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -482,22 +635,37 @@ def main() -> int:
     require_held(root)
     sha = tree_commit(root) if not os.environ.get("PROTOCORE_UPSTREAM_REV") else root.name
     at_pin = sha == pin()
-    tests = [t for t in args.tests]
+    subsets = load_subsets(root)
+    if args.area:
+        if args.tests != ["tests"]:
+            raise SystemExit("--area names the test files itself; give either --area or test paths")
+        if args.area not in subsets.areas:
+            raise SystemExit(f"{args.area} is not an area of export/gate/subsets.d ({', '.join(subsets.areas)})")
+        tests = sorted(rel for rel, owner in subsets.owner.items() if owner == args.area)
+    else:
+        tests = [t for t in args.tests]
     for item in tests:
         if not (root / item).exists() or Path(item).parts[0] != "tests":
             raise SystemExit(f"{item} is not a test path of the pinned checkout")
     whole = tests == ["tests"]
     env_spec = _environment()
-    subsets = load_subsets(root)
-    log(f"config: pin {sha}  python {env_spec['python']}  lock {env_spec['lock_sha256'][:16]}  tests {' '.join(tests)}")
+    shown = f"area {args.area}: {len(tests)} files" if args.area else " ".join(tests)
+    log(f"config: pin {sha}  python {env_spec['python']}  lock {env_spec['lock_sha256'][:16]}  tests {shown}")
 
     # 1. reference -----------------------------------------------------------
     ref_venv = REPO_ROOT / "target" / "gate" / "venv-reference"
-    ref_cache = GATE_DIR / "reference-cache.json"
+    # One cache per set of test paths: a unit gate's subset does not evict the
+    # whole suite's result.
+    ref_cache = GATE_DIR / ("reference-cache.json" if whole else
+                            f"reference-cache-{hashlib.sha256(' '.join(tests).encode()).hexdigest()[:12]}.json")
     key = {"pin": sha, "lock": env_spec["lock_sha256"], "python": env_spec["python"], "tests": tests,
            "plugin": _sha256(SCRIPTS / "_gate_plugin.py")}
     reference = None
-    if args.reuse_reference and ref_cache.exists():
+    if not tests:
+        # An area without upstream test files: its answer is the wheel, its
+        # checks and the binding's tests.
+        reference = {"collected": [], "outcomes": {}, "collection_errors": {}, "params": {}, "seconds": 0}
+    if reference is None and args.reuse_reference and ref_cache.exists():
         cached = json.loads(ref_cache.read_text(encoding="utf-8"))
         if cached.get("key") == key:
             reference = cached["summary"]
@@ -562,12 +730,18 @@ def main() -> int:
     # interpreter (`python -c "import protocore..."`) would import the pin's
     # package from the working directory instead of the wheel's. Children of
     # the wheel run do not put the working directory on sys.path.
-    pointer = _install_child_hook(site, root, wheel_venv)
-    try:
-        wheel = _pytest_all(wheel_py, {**wheel_env, "PYTHONSAFEPATH": "1"}, root, "wheel", tests,
-                            {"site_packages": str(site), "pinned_root": str(root)})
-    finally:
-        pointer.unlink(missing_ok=True)
+    if tests:
+        pointer = _install_child_hook(site, root, wheel_venv)
+        try:
+            wheel = _pytest_all(wheel_py, {**wheel_env, "PYTHONSAFEPATH": "1"}, root, "wheel", tests,
+                                {"site_packages": str(site), "pinned_root": str(root)})
+        finally:
+            pointer.unlink(missing_ok=True)
+    else:
+        wheel = {"collected": [], "outcomes": {}, "collection_errors": {}, "touched_stub": [],
+                 "passed_touching_stub": [], "source_reads": {}, "parametrized_by_stand_in": [], "params": {},
+                 "stub_reasons": {}, "stub_names": {}, "spawned_python": {}, "collect_taint": {},
+                 "problems": []}
     wheel_seconds = round(time.monotonic() - t0, 1)
 
     # 3b. identity rerun -----------------------------------------------------
@@ -642,7 +816,8 @@ def main() -> int:
         log(f"extra: {nodeid}")
     report = {"reference": reference["outcomes"], "wheel": result, "extra": extra, "touched_stub": sorted(touched),
               "passed_touching_stub": sorted(passed_touching), "source_reads": wheel["source_reads"],
-              "stub_reasons": wheel.get("stub_reasons", {}), "spawned_python": wheel.get("spawned_python", {}),
+              "stub_reasons": wheel.get("stub_reasons", {}), "stub_names": wheel.get("stub_names", {}),
+              "spawned_python": wheel.get("spawned_python", {}),
               "collect_taint": wheel.get("collect_taint", {}), "fixture_taint": wheel.get("fixture_taint", []),
               "collection_errors": collection_errors, "stubs": facts["stubs"],
               "identity": identity}
@@ -707,6 +882,10 @@ def main() -> int:
         log(row(area, per_area[area]))
     log(row("total", sum(per_area.values(), Counter())))
     log(f"elapsed     {round(time.monotonic() - started, 1)} s")
+    if args.area and at_pin:
+        return _unit_verdict(args.area, result=result, extra=extra, reference=reference, wheel=wheel, facts=facts,
+                             honest_problems=honest_problems, must_run=must_run, touched=touched,
+                             exceptions=subsets.exceptions, areas_of_module=areas_of_module, tests=tests)
     verdict = "PASS" if passing else ("RED (honest: " + "the wheel does not pass the reference yet" + ")"
                                       if not honest_problems else "FAIL (" + "; ".join(honest_problems) + ")")
     if not at_pin:

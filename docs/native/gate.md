@@ -35,6 +35,69 @@ Written by this area only (`export/owners.d/gate.toml`); the shared index is
 - The pinned checkout is used under `flock` (`_upstream.pinned_tree`).
 - Areas add checks with `export/gate/gate.d/<area>.toml`.
 
+## One area's gate: `scripts/unit_gate.sh <area>`
+
+What an area runs while it works and before it hands its branch over:
+
+```sh
+export CARGO_BUILD_JOBS=4                     # the default; the machine is shared
+UNIT_GATE_LOG_DIR=<dir> scripts/unit_gate.sh leaves; echo "EXIT=$?"
+```
+
+Do not pipe it into `tail`: read the exit status and the block. Steps (logs in
+`$UNIT_GATE_LOG_DIR`, default `target/unit-gate/<area>/`):
+
+| Step | What | Fails when |
+|---|---|---|
+| `fmt` | `cargo fmt --all --check` | any difference |
+| `clippy` | `cargo clippy --workspace --all-targets` | an error, or more warnings than the ceiling of `scripts/gate.sh` |
+| `cargo test` | `cargo test --workspace`; the area's own test targets (the `crates/*/tests/<x>.rs` and `<x>/main.rs` its fragment owns, golden tests included) are listed with passed/failed | a failure, or an own target that did not run |
+| `owners` | `check_owners.py --diff $UNIT_GATE_BASE --area <area>` (base `main`) | the branch changed a file of another area |
+| `upstream` | `run_upstream_tests.py --area <area> --reuse-reference`: the reference and the wheel on the files of `export/gate/subsets.d/<area>.toml`, the wheel's checks, the binding's tests (all of them) | see below |
+| `tree` | `git status` | anything uncommitted or untracked: the wheel answers for a commit |
+
+An area without upstream test files (ports, contracts-core, contracts-stores,
+bridge, facade, compat, native-provider) still builds and checks the wheel and
+runs the binding's tests; its answer is its Rust and binding tests.
+
+The upstream step ends with `== unit gate <area> ==`:
+
+```text
+subset      N test files, M reference nodes (reference: passed=… skipped=…)
+outcomes    passed= source_shape= spawned_python= failed= error= stub= skipped= missing= extra=
+own stubs   K stand-ins in modules of <area> (SOURCE_MAP area): names…
+blocked by  contracts-core=12 rc=3 (not named)=2   (stub nodes per area whose stand-in they ran into)
+stub        <node>  [stub]  blocked by: contracts-core:protocore.contracts.types.Message, …
+FAIL        <every reason the subset fails>
+details     target/upstream-gate/unit-<area>.json
+unit        DONE | NOT DONE (honest: …) | FAIL (…)
+```
+
+- **FAIL** (exit 1): the run is not honest (any reason the whole gate has:
+  the wheel's checks, the binding's tests, a collection error without
+  `UnbuiltError`, the checkout changed, a dirty tree), or a node of the subset
+  is `missing`/`extra`, `failed`/`error` without touching a stand-in, skipped
+  where the reference ran it, or a must-run node (the 139 of
+  `test_token_counting_parity.py`) is neither `passed` nor `stub`.
+- **NOT DONE** (exit 3): nothing fails, but the area's own modules still hold
+  stand-ins (`_rs.unbuilt_names()` by `SOURCE_MAP.toml` area), a `stub` node
+  ran into one of them, or a `source_shape`/`spawned_python` pass is not
+  accounted for (a source-shape exception names it; `spawned_python` never is).
+- **DONE** (exit 0): none of that. `stub` nodes may remain; each is listed with
+  the stand-ins, and so the areas, that hold it: that list is what the area
+  reports as waiting for others.
+
+"Blocked by" is as exact as the run can be: an `UnbuiltError` names its
+stand-in in full (the node's own, or the one that stopped its file from
+collecting); a reach names the name the test code loaded and is matched with
+every stand-in of that last name; a node that only moved the counter of
+stand-in uses is `(not named)`.
+
+The reference result is cached per set of files (`target/upstream-gate/
+reference-cache-<hash>.json`) and reused when the pin, the lock, the
+interpreter, the plugin and the files are the same. Each worktree has its own
+`target/`; `PROTOCORE_PINNED_DIR` is shared or not as `_upstream.py` says.
+
 ## Who owns which file
 
 `export/owners.d/<area>.toml`, one fragment per area: `files` (paths and globs:
