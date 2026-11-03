@@ -60,7 +60,9 @@ Built and answering the pin:
   patterns with Python's case folding and `\s`. Text is `PyStr` (code points, lone
   surrogates kept, stored as `surrogatepass` UTF-8), values are `Value`/`Key` with
   Python's `==` and dict-key equivalence (`1 == 1.0 == True`), integers of any size
-  (`bigint.rs`). `parse.rs` holds the module's functions, the atom-based repair, the
+  (`bigint.rs`); `json.loads` returns one `NaN` object, so a container's `NaN` equals
+  another's (the binding hands out `json.decoder.NaN`), and a document that is JSON
+  `null` reads as "nothing parsed" from `PartialJSONParser`, as in the reference. `parse.rs` holds the module's functions, the atom-based repair, the
   accumulator; `view.rs` the incremental view and the robust stream parser over a
   `TreeBuilder`, so the binding builds Python objects directly (a snapshot copies the
   open spine and shares finished containers, as the reference's does). What the
