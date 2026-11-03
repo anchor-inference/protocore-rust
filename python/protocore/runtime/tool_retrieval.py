@@ -43,7 +43,6 @@ stem per word. All three are immutable once built and bounded in size, so a
 rebuilt index costs its scoring pass and little else.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import functools
 import json
 import math
@@ -58,38 +57,38 @@ from protocore.contracts.tool_retrieval import RetrievalSettings, ToolDocument
 from protocore.contracts.types import ToolDefinition
 from protocore.runtime.stemmers import stem
 from protocore.runtime.text_analysis import STOPWORDS, content_words, fold
-BUNDLED_LEXICON_RESOURCE = _Unbuilt("protocore.runtime.tool_retrieval.BUNDLED_LEXICON_RESOURCE")
-_ANALYZED_DOCUMENT_CACHE_SIZE = _Unbuilt("protocore.runtime.tool_retrieval._ANALYZED_DOCUMENT_CACHE_SIZE")
-_STEM_CACHE_SIZE = _Unbuilt("protocore.runtime.tool_retrieval._STEM_CACHE_SIZE")
-_MAX_QUERY_TERMS = _Unbuilt("protocore.runtime.tool_retrieval._MAX_QUERY_TERMS")
-_MIN_LEXICON_WORD_LENGTH = _Unbuilt("protocore.runtime.tool_retrieval._MIN_LEXICON_WORD_LENGTH")
-_VERB_PREFIXES = _Unbuilt("protocore.runtime.tool_retrieval._VERB_PREFIXES")
-_MIN_UNPREFIXED_STEM_LENGTH = _Unbuilt("protocore.runtime.tool_retrieval._MIN_UNPREFIXED_STEM_LENGTH")
-_IMPERATIVE_RULES = _Unbuilt("protocore.runtime.tool_retrieval._IMPERATIVE_RULES")
-_FALLBACK_MIN_TOKEN_LENGTH = _Unbuilt("protocore.runtime.tool_retrieval._FALLBACK_MIN_TOKEN_LENGTH")
-_FALLBACK_MIN_PREFIX_LENGTH = _Unbuilt("protocore.runtime.tool_retrieval._FALLBACK_MIN_PREFIX_LENGTH")
-_FIELD_COUNT = _Unbuilt("protocore.runtime.tool_retrieval._FIELD_COUNT")
-_SENTENCE_END = _Unbuilt("protocore.runtime.tool_retrieval._SENTENCE_END")
-_NEVER_FINAL = _Unbuilt("protocore.runtime.tool_retrieval._NEVER_FINAL")
-_FINAL_BEFORE_CAPITAL = _Unbuilt("protocore.runtime.tool_retrieval._FINAL_BEFORE_CAPITAL")
-_LAST_WORD = _Unbuilt("protocore.runtime.tool_retrieval._LAST_WORD")
-_WORD = _Unbuilt("protocore.runtime.tool_retrieval._WORD")
-split_summary = _Unbuilt("protocore.runtime.tool_retrieval.split_summary")
-tool_line = _Unbuilt("protocore.runtime.tool_retrieval.tool_line")
-parameter_text = _Unbuilt("protocore.runtime.tool_retrieval.parameter_text")
-Lexicon = _Unbuilt("protocore.runtime.tool_retrieval.Lexicon")
-_imperatives = _Unbuilt("protocore.runtime.tool_retrieval._imperatives")
-_bundled_lexicon = _Unbuilt("protocore.runtime.tool_retrieval._bundled_lexicon")
-_stem = _Unbuilt("protocore.runtime.tool_retrieval._stem")
-_analyze_field = _Unbuilt("protocore.runtime.tool_retrieval._analyze_field")
+from protocore._rs.runtime.tool_retrieval import BUNDLED_LEXICON_RESOURCE as BUNDLED_LEXICON_RESOURCE
+from protocore._rs.runtime.tool_retrieval import _ANALYZED_DOCUMENT_CACHE_SIZE as _ANALYZED_DOCUMENT_CACHE_SIZE
+from protocore._rs.runtime.tool_retrieval import _STEM_CACHE_SIZE as _STEM_CACHE_SIZE
+from protocore._rs.runtime.tool_retrieval import _MAX_QUERY_TERMS as _MAX_QUERY_TERMS
+from protocore._rs.runtime.tool_retrieval import _MIN_LEXICON_WORD_LENGTH as _MIN_LEXICON_WORD_LENGTH
+from protocore._rs.runtime.tool_retrieval import _VERB_PREFIXES as _VERB_PREFIXES
+from protocore._rs.runtime.tool_retrieval import _MIN_UNPREFIXED_STEM_LENGTH as _MIN_UNPREFIXED_STEM_LENGTH
+from protocore._rs.runtime.tool_retrieval import _IMPERATIVE_RULES as _IMPERATIVE_RULES
+from protocore._rs.runtime.tool_retrieval import _FALLBACK_MIN_TOKEN_LENGTH as _FALLBACK_MIN_TOKEN_LENGTH
+from protocore._rs.runtime.tool_retrieval import _FALLBACK_MIN_PREFIX_LENGTH as _FALLBACK_MIN_PREFIX_LENGTH
+from protocore._rs.runtime.tool_retrieval import _FIELD_COUNT as _FIELD_COUNT
+from protocore._rs.runtime.tool_retrieval import _SENTENCE_END as _SENTENCE_END
+from protocore._rs.runtime.tool_retrieval import _NEVER_FINAL as _NEVER_FINAL
+from protocore._rs.runtime.tool_retrieval import _FINAL_BEFORE_CAPITAL as _FINAL_BEFORE_CAPITAL
+from protocore._rs.runtime.tool_retrieval import _LAST_WORD as _LAST_WORD
+from protocore._rs.runtime.tool_retrieval import _WORD as _WORD
+from protocore._rs.runtime.tool_retrieval import split_summary as split_summary
+from protocore._rs.runtime.tool_retrieval import tool_line as tool_line
+from protocore._rs.runtime.tool_retrieval import parameter_text as parameter_text
+from protocore._rs.runtime.tool_retrieval import Lexicon as Lexicon
+from protocore._rs.runtime.tool_retrieval import _imperatives as _imperatives
+from protocore._rs.runtime.tool_retrieval import _bundled_lexicon as _bundled_lexicon
+from protocore._rs.runtime.tool_retrieval import _stem as _stem
+from protocore._rs.runtime.tool_retrieval import _analyze_field as _analyze_field
 _Frequencies = tuple[int, int, int, int, int]
-_AnalyzedDocument = _Unbuilt("protocore.runtime.tool_retrieval._AnalyzedDocument")
-_analyze_document = _Unbuilt("protocore.runtime.tool_retrieval._analyze_document")
-AnalyzedCatalogue = _Unbuilt("protocore.runtime.tool_retrieval.AnalyzedCatalogue")
-ToolIndex = _Unbuilt("protocore.runtime.tool_retrieval.ToolIndex")
-_FallbackMatcher = _Unbuilt("protocore.runtime.tool_retrieval._FallbackMatcher")
-_shares_long_prefix = _Unbuilt("protocore.runtime.tool_retrieval._shares_long_prefix")
-normalized_fallback_match = _Unbuilt("protocore.runtime.tool_retrieval.normalized_fallback_match")
+from protocore._rs.runtime.tool_retrieval import _AnalyzedDocument as _AnalyzedDocument
+from protocore._rs.runtime.tool_retrieval import _analyze_document as _analyze_document
+from protocore._rs.runtime.tool_retrieval import AnalyzedCatalogue as AnalyzedCatalogue
+from protocore._rs.runtime.tool_retrieval import ToolIndex as ToolIndex
+from protocore._rs.runtime.tool_retrieval import _FallbackMatcher as _FallbackMatcher
+from protocore._rs.runtime.tool_retrieval import _shares_long_prefix as _shares_long_prefix
+from protocore._rs.runtime.tool_retrieval import normalized_fallback_match as normalized_fallback_match
 __all__ = [
     "BUNDLED_LEXICON_RESOURCE",
     "AnalyzedCatalogue",

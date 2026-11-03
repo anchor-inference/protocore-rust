@@ -240,6 +240,35 @@ pub fn forget_tool_surfaces() {
     caches().with(|caches| *caches = Caches::default());
 }
 
+/// Drop every reader's claim on `digest` (`_forget_claims_for`).
+pub fn forget_claims_for(digest: &str) {
+    caches().with(|caches| caches.described.retain(|(claimed, _)| claimed != digest));
+}
+
+/// The keys of the three caches, oldest first.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CacheKeys {
+    /// The digest of each remembered estimate (one per ratios it was costed under).
+    pub estimates: Vec<String>,
+    /// The digests whose descriptions are remembered.
+    pub descriptions: Vec<String>,
+    /// Each (digest, audience) claim.
+    pub described: Vec<(String, String)>,
+}
+
+/// What the three caches hold, by key.
+pub fn cache_keys() -> CacheKeys {
+    caches().with(|caches| CacheKeys {
+        estimates: caches
+            .estimates
+            .keys()
+            .map(|(digest, _)| digest.clone())
+            .collect(),
+        descriptions: caches.descriptions.keys().cloned().collect(),
+        described: caches.described.iter().cloned().collect(),
+    })
+}
+
 /// How many entries each cache holds: estimates, descriptions, claims.
 pub fn cache_sizes() -> (usize, usize, usize) {
     caches().with(|caches| {

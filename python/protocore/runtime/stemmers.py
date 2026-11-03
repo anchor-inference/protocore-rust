@@ -22,34 +22,33 @@ Two-letter tokens are abbreviations and identifiers far more often than words
 ("id", "ui", "db"), and stripping a letter from them merges unrelated terms.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import re
 from typing import Final
-MIN_STEM_LENGTH = _Unbuilt("protocore.runtime.stemmers.MIN_STEM_LENGTH")
-_CYRILLIC = _Unbuilt("protocore.runtime.stemmers._CYRILLIC")
-_RU_VOWELS = _Unbuilt("protocore.runtime.stemmers._RU_VOWELS")
-_RU_RV = _Unbuilt("protocore.runtime.stemmers._RU_RV")
-_RU_PERFECTIVE_GERUND = _Unbuilt("protocore.runtime.stemmers._RU_PERFECTIVE_GERUND")
-_RU_REFLEXIVE = _Unbuilt("protocore.runtime.stemmers._RU_REFLEXIVE")
-_RU_ADJECTIVE = _Unbuilt("protocore.runtime.stemmers._RU_ADJECTIVE")
-_RU_PARTICIPLE = _Unbuilt("protocore.runtime.stemmers._RU_PARTICIPLE")
-_RU_VERB = _Unbuilt("protocore.runtime.stemmers._RU_VERB")
-_RU_NOUN = _Unbuilt("protocore.runtime.stemmers._RU_NOUN")
-_RU_FINAL_I = _Unbuilt("protocore.runtime.stemmers._RU_FINAL_I")
-_RU_DERIVATIONAL = _Unbuilt("protocore.runtime.stemmers._RU_DERIVATIONAL")
-_RU_SUPERLATIVE = _Unbuilt("protocore.runtime.stemmers._RU_SUPERLATIVE")
-_RU_DOUBLE_N = _Unbuilt("protocore.runtime.stemmers._RU_DOUBLE_N")
-_RU_SOFT_SIGN = _Unbuilt("protocore.runtime.stemmers._RU_SOFT_SIGN")
-_ru_r2_start = _Unbuilt("protocore.runtime.stemmers._ru_r2_start")
-stem_russian = _Unbuilt("protocore.runtime.stemmers.stem_russian")
-_is_consonant = _Unbuilt("protocore.runtime.stemmers._is_consonant")
-_measure = _Unbuilt("protocore.runtime.stemmers._measure")
-_has_vowel = _Unbuilt("protocore.runtime.stemmers._has_vowel")
-_ends_double_consonant = _Unbuilt("protocore.runtime.stemmers._ends_double_consonant")
-_ends_cvc = _Unbuilt("protocore.runtime.stemmers._ends_cvc")
-_EN_STEP2 = _Unbuilt("protocore.runtime.stemmers._EN_STEP2")
-_EN_STEP3 = _Unbuilt("protocore.runtime.stemmers._EN_STEP3")
-_EN_STEP4 = _Unbuilt("protocore.runtime.stemmers._EN_STEP4")
-stem_english = _Unbuilt("protocore.runtime.stemmers.stem_english")
-stem = _Unbuilt("protocore.runtime.stemmers.stem")
+from protocore._rs.runtime.stemmers import MIN_STEM_LENGTH as MIN_STEM_LENGTH
+from protocore._rs.runtime.stemmers import _CYRILLIC as _CYRILLIC
+from protocore._rs.runtime.stemmers import _RU_VOWELS as _RU_VOWELS
+from protocore._rs.runtime.stemmers import _RU_RV as _RU_RV
+from protocore._rs.runtime.stemmers import _RU_PERFECTIVE_GERUND as _RU_PERFECTIVE_GERUND
+from protocore._rs.runtime.stemmers import _RU_REFLEXIVE as _RU_REFLEXIVE
+from protocore._rs.runtime.stemmers import _RU_ADJECTIVE as _RU_ADJECTIVE
+from protocore._rs.runtime.stemmers import _RU_PARTICIPLE as _RU_PARTICIPLE
+from protocore._rs.runtime.stemmers import _RU_VERB as _RU_VERB
+from protocore._rs.runtime.stemmers import _RU_NOUN as _RU_NOUN
+from protocore._rs.runtime.stemmers import _RU_FINAL_I as _RU_FINAL_I
+from protocore._rs.runtime.stemmers import _RU_DERIVATIONAL as _RU_DERIVATIONAL
+from protocore._rs.runtime.stemmers import _RU_SUPERLATIVE as _RU_SUPERLATIVE
+from protocore._rs.runtime.stemmers import _RU_DOUBLE_N as _RU_DOUBLE_N
+from protocore._rs.runtime.stemmers import _RU_SOFT_SIGN as _RU_SOFT_SIGN
+from protocore._rs.runtime.stemmers import _ru_r2_start as _ru_r2_start
+from protocore._rs.runtime.stemmers import stem_russian as stem_russian
+from protocore._rs.runtime.stemmers import _is_consonant as _is_consonant
+from protocore._rs.runtime.stemmers import _measure as _measure
+from protocore._rs.runtime.stemmers import _has_vowel as _has_vowel
+from protocore._rs.runtime.stemmers import _ends_double_consonant as _ends_double_consonant
+from protocore._rs.runtime.stemmers import _ends_cvc as _ends_cvc
+from protocore._rs.runtime.stemmers import _EN_STEP2 as _EN_STEP2
+from protocore._rs.runtime.stemmers import _EN_STEP3 as _EN_STEP3
+from protocore._rs.runtime.stemmers import _EN_STEP4 as _EN_STEP4
+from protocore._rs.runtime.stemmers import stem_english as stem_english
+from protocore._rs.runtime.stemmers import stem as stem
 __all__ = ["MIN_STEM_LENGTH", "stem", "stem_english", "stem_russian"]
