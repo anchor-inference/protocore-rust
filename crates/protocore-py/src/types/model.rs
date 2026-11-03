@@ -880,16 +880,22 @@ pub enum NativePart {
     Record,
 }
 
-static NATIVE_READS: std::sync::RwLock<Vec<(usize, NativeRead)>> =
-    std::sync::RwLock::new(Vec::new());
+thread_local! {
+    /// The native classes whose instances [`native_read`] reads, on this
+    /// thread (each registers itself the first time it makes an instance
+    /// here; an instance of one that has not is read through its dump).
+    static NATIVE_READS: std::cell::RefCell<Vec<(usize, NativeRead)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
 
 /// Make instances of the class at `class` readable by [`native_read`].
 pub fn register_native_read(class: usize, read: NativeRead) {
-    if let Ok(mut all) = NATIVE_READS.write()
-        && !all.iter().any(|(known, _)| *known == class)
-    {
-        all.push((class, read));
-    }
+    NATIVE_READS.with(|all| {
+        let mut all = all.borrow_mut();
+        if !all.iter().any(|(known, _)| *known == class) {
+            all.push((class, read));
+        }
+    });
 }
 
 /// The document and record of `obj` when it is an instance of a native
@@ -897,12 +903,12 @@ pub fn register_native_read(class: usize, read: NativeRead) {
 /// without asking the instance for a dump.
 pub fn native_read(obj: &Bound<'_, PyAny>, part: NativePart) -> Option<PyResult<Value>> {
     let class = obj.get_type().as_ptr() as usize;
-    let read = NATIVE_READS
-        .read()
-        .ok()?
-        .iter()
-        .find(|(known, _)| *known == class)
-        .map(|(_, read)| *read)?;
+    let read = NATIVE_READS.with(|all| {
+        all.borrow()
+            .iter()
+            .find(|(known, _)| *known == class)
+            .map(|(_, read)| *read)
+    })?;
     read(obj, part)
 }
 
@@ -1568,15 +1574,17 @@ macro_rules! frozen_py_model {
 
             /// This model's field layout, found once.
             fn own_layout(py: Python<'_>) -> &'static $crate::types::model_fields::Layout {
-                static LAYOUT: std::sync::OnceLock<&'static $crate::types::model_fields::Layout> = std::sync::OnceLock::new();
-                LAYOUT.get_or_init(|| $crate::types::model_fields::layout(py, $pyname))
+                static LAYOUT: pyo3::sync::PyOnceLock<&'static $crate::types::model_fields::Layout> = pyo3::sync::PyOnceLock::new();
+                LAYOUT.get_or_init(py, || $crate::types::model_fields::layout(py, $pyname))
             }
 
             /// Let a reader of nested values take an instance's document off
             /// its Rust value ([`native_read`](crate::types::model::native_read)).
             fn register_native_read(py: Python<'_>) {
-                static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-                if !DONE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                thread_local! {
+                    static DONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+                }
+                if !DONE.with(|done| done.replace(true)) {
                     $crate::types::model::register_native_read(
                         py.get_type::<Self>().as_ptr() as usize,
                         Self::native_document,
@@ -1592,10 +1600,10 @@ macro_rules! frozen_py_model {
                 obj: &Bound<'_, PyAny>,
                 part: $crate::types::model::NativePart,
             ) -> Option<PyResult<serde_json::Value>> {
-                static PLAIN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+                static PLAIN: pyo3::sync::PyOnceLock<bool> = pyo3::sync::PyOnceLock::new();
                 let own = obj.cast_exact::<Self>().ok()?;
                 let py = obj.py();
-                if !*PLAIN.get_or_init(|| $crate::types::model_meta::excluded_fields($pyname).is_empty()) {
+                if !*PLAIN.get_or_init(py, || $crate::types::model_meta::excluded_fields($pyname).is_empty()) {
                     return None;
                 }
                 let this = own.get();

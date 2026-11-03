@@ -66,14 +66,17 @@ impl LoopConstantsValue {
         let Some(update) = &self.update else {
             return &self.base;
         };
-        self.written.get_or_init(|| {
+        if self.written.get().is_none() {
             // The types were checked when the update was taken, so the
             // write cannot fail; were it to, the snapshot stays as it was.
-            match self.base.with_update((**update).clone()) {
+            // Two threads writing at once write the same snapshot.
+            let written = match self.base.with_update((**update).clone()) {
                 Ok(written) => Arc::new(written),
                 Err(_) => self.base.clone(),
-            }
-        })
+            };
+            let _ = self.written.set(written);
+        }
+        self.written.get().unwrap_or(&self.base)
     }
 }
 

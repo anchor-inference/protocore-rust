@@ -1485,18 +1485,27 @@ enum Kept {
     ),
 }
 
+/// What an unwritten record reads as (never reached: a record is written
+/// before it is read).
+static NO_RECORD: Value = Value::Null;
+
 impl Kept {
     fn value(&self) -> &Value {
         match self {
             Kept::Shaped(value) => value,
-            Kept::Flat(names, written) => written.get_or_init(|| {
-                Value::Object(
-                    names
-                        .iter()
-                        .map(|name| (name.to_string(), Value::Bool(true)))
-                        .collect(),
-                )
-            }),
+            Kept::Flat(names, written) => {
+                // Written once; the write takes no lock and runs no Python,
+                // and a second writer's value is the same one.
+                if written.get().is_none() {
+                    let _ = written.set(Value::Object(
+                        names
+                            .iter()
+                            .map(|name| (name.to_string(), Value::Bool(true)))
+                            .collect(),
+                    ));
+                }
+                written.get().unwrap_or(&NO_RECORD)
+            }
         }
     }
 }
