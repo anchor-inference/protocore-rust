@@ -98,7 +98,7 @@ def test_the_bundled_lexicon(cases: list[dict]) -> None:
     for case in _of(cases, "expand")[::11]:
         assert lexicon.expand(case["term"]) == tuple(case["expansion"])
     custom = Lexicon.from_translations({"edit": ["редактировать"]})
-    assert "edit" in custom.expand("отредактируй") or custom.expand("редактируй")
+    assert custom.expand(stemmers.stem("отредактируй")) == ("edit",)
 
 
 def test_rankings_through_the_binding(cases: list[dict]) -> None:
