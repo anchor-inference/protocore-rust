@@ -158,4 +158,7 @@ pub(crate) fn info() -> (Option<(u32, usize)>, u64) {
 #[pyo3(name = "_reset_runtime")]
 pub(crate) fn reset_runtime() {
     forget_after_fork();
+    // The relay thread did not survive the fork either: start the child's
+    // now, so that no step of its loop pays for making it.
+    super::handoff::start();
 }

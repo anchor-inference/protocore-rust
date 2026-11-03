@@ -24,10 +24,19 @@ def _baseline() -> dict:
     return json.loads((ROOT / "bench" / "baseline.json").read_text(encoding="utf-8"))
 
 
-def _turn(values: dict[str, float | str], native_drives: int | None) -> dict:
+#: Turns a row of the fake runs (the snapshot rows run none).
+TURNS = 6
+
+
+def _turn(values: dict[str, float | str], native_drives: int | None, python_rows: tuple[str, ...] = ()) -> dict:
+    """A ``turn_bench.py`` result: every row native when ``native_drives``,
+    except the rows named in ``python_rows``, which ran on the Python loop."""
     results = []
     for name, value in values.items():
         row = {"name": name, "samples": [value]} if not isinstance(value, str) else {"name": name, "unavailable": value}
+        turns = 0 if name.startswith("snapshot") else TURNS
+        native = bool(native_drives) and name not in python_rows
+        row.update(turns=turns, drives_native=turns if native else 0, drives_total=turns, native_code=native)
         results.append(row)
     return {"config": {"native_drives": native_drives}, "results": results}
 
@@ -71,6 +80,59 @@ def test_a_native_turn_passes_or_misses_each_target_on_its_own():
     assert missed == {"turn": "miss", "loop": "miss", "snapshot": "miss", "memory": "miss"}
     shrunk = _states(_turn(_numbers(1.0, 1.0, 1.0, (100, 89)), 3))
     assert shrunk["memory"] == "miss"
+
+
+def test_each_target_is_judged_on_its_own_scenarios_being_native():
+    # One native scenario in a run does not make the others native: a
+    # target over a scenario still on the Python loop is not yet native,
+    # however fast the Python numbers are.
+    fast = _numbers(1.0, 0.5, 1.0, (100, 104))
+    tools_on_python = _states(_turn(fast, 3, python_rows=tuple(n for n in fast if n.startswith("turn one tool"))))
+    assert tools_on_python == {"turn": "not yet native", "loop": "pass", "snapshot": "pass", "memory": "pass"}
+    only_text_native = _states(_turn(fast, 3, python_rows=tuple(n for n in fast if not n.startswith("turn text"))))
+    assert set(only_text_native.values()) == {"not yet native"}
+    snapshot_in_python = _states(_turn(fast, 3, python_rows=("snapshot repeated h=3000",)))
+    assert snapshot_in_python["snapshot"] == "not yet native"
+    assert snapshot_in_python["turn"] == "pass"
+
+
+def test_a_scenario_is_native_only_when_every_one_of_its_turns_was():
+    native = _bench_gate().scenario_native
+    assert native({"turns": 6, "drives_native": 6, "drives_total": 6}) == (True, "")
+    # One turn of six on the Python loop.
+    assert not native({"turns": 6, "drives_native": 5, "drives_total": 6})[0]
+    # Every turn native, and a Python turn besides.
+    assert not native({"turns": 6, "drives_native": 6, "drives_total": 7})[0]
+    # Native drives that are not this row's turns.
+    assert not native({"turns": 6, "drives_native": 7, "drives_total": 7})[0]
+    # The reference, or a runtime without the counters.
+    assert not native({"turns": 6, "drives_native": None, "drives_total": None})[0]
+    # A row without a turn: the extension's call, nothing driven.
+    assert native({"turns": 0, "drives_native": 0, "drives_total": 0, "native_code": True}) == (True, "")
+    assert not native({"turns": 0, "drives_native": 0, "drives_total": 0, "native_code": False})[0]
+    assert not native({"turns": 0, "drives_native": 0, "drives_total": 1, "native_code": True})[0]
+
+
+def test_the_bench_counts_the_turns_of_each_row():
+    sys.path.insert(0, str(ROOT / "bench"))
+    spec = importlib.util.spec_from_file_location("_turn_bench", ROOT / "bench" / "turn_bench.py")
+    bench = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = bench  # its dataclasses look their module up
+    spec.loader.exec_module(bench)
+    row = bench._measure("x", "ms", 2, lambda: 1.0)
+    assert (row.turns, row.samples) == (3, [1.0, 1.0])
+    # The wheel's counters did not move: no turn ran natively.
+    assert (row.drives_native, row.drives_total) == (0, 0)
+    assert not _bench_gate().scenario_native(row.__dict__)[0]
+    assert bench._measure("y", "ms", 2, lambda: 1.0, turns_per_call=0).turns == 0
+
+    class Python:
+        def snapshot(self):
+            return {}
+
+    assert not bench._native_code(Python(), "snapshot")
+    assert bench._native_code({}, "copy")  # a method of a builtin type
+    assert not bench._native_code(object(), "snapshot")
 
 
 def test_the_gate_runs_the_bench_smoke_after_the_upstream_step():

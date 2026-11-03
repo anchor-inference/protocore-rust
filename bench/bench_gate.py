@@ -22,9 +22,14 @@ install it). Each part runs in a child with its own interpreter:
    ``snapshot`` - a repeated snapshot at 3k within ``snapshot_repeat_ms_max``;
    ``memory`` - RSS after 20 runs within ``memory_growth_max`` of RSS after
    the history.
-   A target is judged only on a native turn: when the scenario reached a
-   stand-in, or the wheel's runtime drove no native turn (``drives_native``
-   did not move), it is ``not yet native`` - never a pass;
+   A target is judged only on scenarios that are native through and
+   through, each on its own (``scenario_native``): every turn a scenario
+   ran - its warm-up included - moved the runtime's ``drives_native`` and
+   ``drives_total`` by one each, and a scenario that runs no turn (the
+   snapshot) called the extension's code. A target over a scenario that
+   reached a stand-in, ran a turn on the Python loop, or is not native for
+   any other reason is ``not yet native`` - never a pass, whatever the
+   other scenarios of the run did;
 2. ``bench/components.py`` on the reference and on the wheel: the parts of a
    turn one by one, the wheel's median against the pin's (``x`` = wheel /
    pin). A part the wheel has not built is ``not built``. These have no
@@ -89,27 +94,54 @@ def _median(results: list[dict], name: str) -> tuple[float | None, str]:
     return None, "not measured"
 
 
+def scenario_native(row: dict) -> tuple[bool, str]:
+    """Whether a row of ``turn_bench.py`` measured native code only, and why not.
+
+    A row that ran turns is native when ``drives_native`` and ``drives_total``
+    both moved by exactly its number of turns: one fewer native drive is a
+    turn of the Python loop, one more drive of any kind is a turn the row did
+    not account for. A row that ran no turn is native when the call it
+    measured is the extension's and nothing was driven.
+    """
+    turns, native, total = row.get("turns") or 0, row.get("drives_native"), row.get("drives_total")
+    if native is None or total is None:
+        return False, "the runtime's drive counters were not read"
+    if turns:
+        if native == total == turns:
+            return True, ""
+        return False, f"{native} native drives, {total} drives in all, for {turns} turns"
+    if row.get("native_code") is not True:
+        return False, "the measured call is Python code"
+    if total:
+        return False, f"{total} drives for a row that runs no turn"
+    return True, ""
+
+
 def judge_targets(turn: dict, baseline: dict) -> list[dict]:
     """One verdict per approved target: ``pass``, ``miss`` or ``not yet native``."""
     targets, reference = baseline["targets"], baseline["reference"]["turn_bench"]
     results = turn["results"]
-    native = (turn["config"].get("native_drives") or 0) > 0
+    rows = {row["name"]: row for row in results}
     sizes = baseline["config"]["history_sizes"]
     verdicts = []
 
     def verdict(key: str, names: list[str], check, shown: str, target: str) -> None:
-        values, why = [], ""
+        values, why, python = [], "", ""
         for name in names:
             value, reason = _median(results, name)
             if value is None:
                 why = why or f"{name}: {reason}"
+            else:
+                native, reason = scenario_native(rows[name])
+                if not native:
+                    python = python or f"{_short(name)}: {reason}"
             values.append(value)
         if why:
             state = "not yet native"
             measured = f"unavailable ({why})"
-        elif not native:
+        elif python:
             state = "not yet native"
-            measured = shown.format(*values) + " (the wheel drove no native turn: Python loop)"
+            measured = shown.format(*values) + f" (not native: {python})"
         else:
             state = "pass" if check(values) else "miss"
             measured = shown.format(*values)

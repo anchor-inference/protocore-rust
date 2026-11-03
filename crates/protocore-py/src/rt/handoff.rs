@@ -21,7 +21,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::task::{Context, Poll, Waker};
 use std::thread::Thread;
 
@@ -144,16 +144,19 @@ pub(crate) fn off_loop(job: Job) {
 struct Relay {
     queue: SegQueue<Job>,
     armed: AtomicBool,
+    /// The process the queue and `armed` belong to (0 before the first use).
+    pid: AtomicU32,
 }
 
 static RELAY: Relay = Relay {
     queue: SegQueue::new(),
     armed: AtomicBool::new(false),
+    pid: AtomicU32::new(0),
 };
 
 /// The relay thread of this process, started at the first use and again in
 /// a child of `fork()` (the parent's thread did not survive the fork);
-/// `None` when it cannot be started, and the wake is made by the caller then.
+/// `None` when there is none yet, and the job is run by the caller then.
 fn relay_thread() -> Option<Arc<Thread>> {
     static THREAD: ArcSwapOption<(u32, Arc<Thread>)> = ArcSwapOption::const_empty();
     let pid = std::process::id();
@@ -162,15 +165,48 @@ fn relay_thread() -> Option<Arc<Thread>> {
     {
         return Some(found.1.clone());
     }
-    // No initialiser that blocks: two first callers may both start a thread;
-    // the one not stored drains the queue only when it wakes spuriously.
+    // One caller of the process takes the relay over; any other caller
+    // meanwhile runs its job itself (no initialiser that blocks).
+    let owner = RELAY.pid.load(Ordering::Acquire);
+    if owner == pid
+        || RELAY
+            .pid
+            .compare_exchange(owner, pid, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+    {
+        return None;
+    }
+    if owner != 0 {
+        after_fork();
+    }
     let handle = std::thread::Builder::new()
         .name("protocore-wake".into())
         .spawn(run_relay)
-        .ok()?;
+        .ok();
+    let Some(handle) = handle else {
+        // Let a later caller try again.
+        RELAY.pid.store(owner, Ordering::Release);
+        return None;
+    };
     let thread = Arc::new(handle.thread().clone());
     THREAD.store(Some(Arc::new((pid, thread.clone()))));
     Some(thread)
+}
+
+/// What a child of `fork()` inherits from the parent's relay and must not
+/// keep. The parent's relay may have been armed by a job it had not taken
+/// yet: kept armed, the child's relay would never be unparked and every
+/// wake of the child would wait for it forever. The jobs still queued wake
+/// tasks of the parent's runtime, whose threads are not in this process:
+/// they are forgotten, not run or dropped (a drop could touch that
+/// runtime's state).
+fn after_fork() {
+    while let Some(job) = RELAY.queue.pop() {
+        std::mem::forget(job);
+    }
+    RELAY.armed.store(false, Ordering::Release);
+    #[cfg(feature = "rt-testing")]
+    HELD.store(false, Ordering::Release);
 }
 
 /// Start the relay thread now (at import), so that no step of the loop
@@ -191,6 +227,31 @@ pub(crate) fn _hold_wake_relay(held: bool) {
     if !held && let Some(thread) = relay_thread() {
         thread.unpark();
     }
+}
+
+/// The pid the job queued by [`_arm_wake_relay`] ran in (0: not yet).
+#[cfg(feature = "rt-testing")]
+static ARMED_JOB_RAN_IN: AtomicU32 = AtomicU32::new(0);
+
+/// Leave the relay as a `fork()` may catch it (for the bridge's tests): a
+/// job queued and the relay armed, but not unparked yet. `_hold_wake_relay
+/// (False)` unparks it. Returns the pid the previous such job ran in.
+#[cfg(feature = "rt-testing")]
+#[pyo3::pyfunction]
+pub(crate) fn _arm_wake_relay() -> u32 {
+    let _ = relay_thread();
+    RELAY.queue.push(Box::new(|| {
+        ARMED_JOB_RAN_IN.store(std::process::id(), Ordering::Release);
+    }));
+    RELAY.armed.store(true, Ordering::Release);
+    ARMED_JOB_RAN_IN.swap(0, Ordering::AcqRel)
+}
+
+/// The pid the job of [`_arm_wake_relay`] ran in, 0 when it has not run.
+#[cfg(feature = "rt-testing")]
+#[pyo3::pyfunction]
+pub(crate) fn _armed_job_ran_in() -> u32 {
+    ARMED_JOB_RAN_IN.load(Ordering::Acquire)
 }
 
 fn run_relay() {

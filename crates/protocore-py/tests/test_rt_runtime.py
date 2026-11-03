@@ -80,6 +80,36 @@ def test_a_forked_child_builds_its_own_runtime_and_runs_a_turn():
     assert out.stdout.split() == ["0", "True"]
 
 
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="fork() only")
+def test_a_child_forked_while_the_wake_relay_is_armed_still_runs_turns():
+    # The loop's thread queues a wake for the relay thread and arms it; a
+    # fork() before the relay takes the job leaves the child's relay armed
+    # with the parent's job queued. The child must still run its turns (and
+    # cancel them), and the parent's job is not run in the child.
+    code = (
+        TURN
+        + "import os, signal\n"
+        + "from protocore._rs.native import _arm_wake_relay, _armed_job_ran_in, _hold_wake_relay\n"
+        + "assert asyncio.run(turn()) == list(range(50))\n"
+        + "_arm_wake_relay()\n"
+        + "pid = os.fork()\n"
+        + "if pid == 0:\n"
+        + "    signal.alarm(20)\n"
+        + "    try:\n"
+        + "        ok = asyncio.run(asyncio.wait_for(turn(), 5)) == list(range(50))\n"
+        + "    except asyncio.TimeoutError:\n"
+        + "        os._exit(4)\n"
+        + "    os._exit(0 if ok and _armed_job_ran_in() == 0 else 3)\n"
+        + "_, status = os.waitpid(pid, 0)\n"
+        + "_hold_wake_relay(False)\n"
+        + "assert asyncio.run(turn()) == list(range(50))\n"
+        + "print(os.waitstatus_to_exitcode(status), _armed_job_ran_in() == os.getpid())\n"
+    )
+    out = _python(code)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.split() == ["0", "True"]
+
+
 def test_the_package_imports_with_its_stand_ins():
     assert isinstance(native.drive, _Unbuilt)
     # thread_safe is built: the extension's own function, marking and

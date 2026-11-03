@@ -16,14 +16,26 @@ Removed from here once their modules were ported in `src/`: the core and store
 contracts, the turn events, the two budgets, the runtime constants with their
 provider and budgets, token counting; then the ingress parse (hooks), the history
 window's compact checkpoint, prompt caching and tool-result split (window), result
-eviction, the wire format and compaction (context), the tool registry, tool
-retrieval and the memory tools (tools), and the in-memory test adapters
-(providers), with the a3 module indexes of `tools/` and `tests_support/`.
+eviction, the wire format and compaction (context), the tool registry and tool
+retrieval (tools), with the a3 module indexes of `tools/` and `tests_support/`.
+The memory tools (`tools/memory.rs`) and the in-memory test adapters
+(`tests_support/adapters.rs`) were removed with them and are back: `src/` has the
+memory tools' inputs and checks but not their results (`remember_result_content`,
+`recall_line`, `blocked_write_content`, the scope resolution), and of the adapters
+only the provider, blob store, event stream and hook manager; the search index,
+skill store, agent dispatch, session, run and todo stores are still here.
+
+A file leaves only when its translation is in, judged item by item by
+`export/scripts/check_legacy.py`: every public top-level item of the a3 file is
+defined by name in the crate's `src/`, or the table of removed items below
+accounts for it - by the item of `src/` that replaced it (the first backticked
+name, which must exist) or by why the pin has none. The check reads the files
+deleted since `1a2d645` from git and fails on one whose items are not all in.
 
 Owner is the area that ports the file (the same names as the gate fragments in
 `export/gate/subsets.d/` and the binding modules in `crates/protocore-py/src/bind/`).
 
-48 files, 26221 lines.
+50 files, 28956 lines.
 
 | Owner | Files | Lines |
 |---|---:|---:|
@@ -32,8 +44,10 @@ Owner is the area that ports the file (the same names as the gate fragments in
 | dispatch | 11 | 5391 |
 | integration | 4 | 5736 |
 | policies | 8 | 1636 |
+| providers | 1 | 1880 |
 | resume | 3 | 699 |
 | stream | 3 | 1155 |
+| tools | 1 | 855 |
 
 | File (under `src/`) | Owner | Lines | Note |
 |---|---|---:|---|
@@ -85,3 +99,23 @@ Owner is the area that ports the file (the same names as the gate fragments in
 | `runtime/typed_hooks.rs` | a3-only, not ported | 150 | no a26 module |
 | `runtime/usage.rs` | policies | 169 | translation of protocore/runtime/usage.py |
 | `runtime/usage_ledger.rs` | policies | 115 | translation of protocore/runtime/usage_ledger.py |
+| `tests_support/adapters.rs` | providers | 1880 | translation of protocore/tests_support/adapters.py; `InMemoryLLMProvider`, `InMemoryBlobStore`, `InMemoryEventStream` and `InMemoryHookManager` are ported to `src/tests_support/adapters/` |
+| `tools/memory.rs` | tools | 855 | translation of protocore/tools/memory.py; the inputs and their checks are ported to `src/tools/memory.rs` |
+
+## Removed items
+
+Public items of the a3 files removed from here that `src/` does not define under
+the same name.
+
+| File (under `src/`) | Items | Replaced by, or why there is none |
+|---|---|---|
+| `runtime/compact_checkpoint.rs` | `DEFAULT_TRACKED_TOOL_NAMES` | `tracked_tool_names`: at the pin the names come from the runtime constants and the tool roles |
+| `runtime/context/compaction.rs` | `CompactionExhaustedError` | `CompactionError`: its `Exhausted` variant |
+| `runtime/context/compaction.rs` | `SkipReason`, `_tool_name_by_call_id`, `build_summary_schema` | not at the pin: its `compaction.py` has none of them |
+| `runtime/result_eviction.rs` | `EVICTABLE_TOOLS` | `evictable_tool_names`: at the pin the names come from the runtime constants and the tool roles |
+| `runtime/tool_registry.rs` | `ToolView` | not at the pin: its `tool_registry.py` has no view type |
+| `runtime/tool_result_split.rs` | `split_result`, `llm_content_only` | `project_result_content`: the pin's `tool_result_split.py` projects the content by a plan (`split_plan`) |
+| `runtime/tool_retrieval.rs` | `BM25_B`, `BM25_K1`, `DEFAULT_MAX_QUERY_TERMS`, `FALLBACK_MIN_PREFIX_LEN`, `FALLBACK_MIN_TOKEN_LEN`, `STOPWORDS_EN`, `STOPWORDS_RU`, `ToolRetrievalCandidate`, `WORD_RE`, `bm25_score`, `build_candidate`, `compute_avgdl`, `compute_idf`, `reduce_query`, `retrieve_tools`, `tokenize`, `tokens_match` | `ToolIndex`: the pin's `tool_retrieval.py` replaced the a3 BM25 functions with the analysed catalogue, the lexicon and the tool index |
+| `runtime/wire_format.rs` | `PlaceholderFieldError` | `WireFormatError` |
+| `runtime/wire_format.rs` | `VARIANT_RERUN`, `VARIANT_SNAPSHOT` | `CompactionVariant` |
+| `runtime/wire_format.rs` | `parse_pattern` | `parse_compacted_placeholder` |

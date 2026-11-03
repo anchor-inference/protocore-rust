@@ -108,11 +108,30 @@ so another process's load does not count; best of three turns).
   between two calls of one branch, and a nested branch copies the consumer's
   context, not its parent branch's. A sync call of a branch still runs in the
   consumer's task.
+- The order in which the host sees the calls of the branches differs too.
+  When each branch makes two calls in a row (tier 2 of compaction with a
+  `record_request`: the record, then `complete_text`), the pin's `gather` runs
+  a branch's two calls in one step of its task: `rec0 start0 rec1 start1 rec2
+  start2`. Here a branch's next call is started when the native code has
+  seen the end of the previous one, on the next round of polling the
+  branches, so all the first calls of a round start in one step of the loop
+  and the second calls in a later one: `rec0 rec1 rec2 start0 start1 start2`.
+  Each branch still makes its own calls in its own order, in its own
+  context, and as many branches wait on the host at once. The pin's order is
+  not kept on purpose: it would take the native code deciding a branch's next
+  call inside the step of the loop that ends the previous one, so either the
+  loop's thread waits there for a worker (a hold of the loop each call) or
+  the other branches' first calls wait until each branch has started its
+  next one (the branches one after another, which the batch width and the
+  shared deadline of the summariser rule out).
 - The loop's thread never wakes a task of the runtime itself (`rt/handoff.rs`):
   an answer, an acknowledged event or the start of a turn is stored lock-free
   and the wake goes to one relay thread of the process (`protocore-wake`,
   started at import and again in a child of `fork()`), which schedules the
-  task. A remote schedule takes the scheduler's mutexes, and a worker
+  task. A child of `fork()` takes the relay over afresh: the parent's queued
+  wakes (tasks of a runtime whose threads the child does not have) are
+  forgotten and the relay is disarmed, so a fork between a queued wake and
+  the relay taking it does not leave the child's relay asleep for good. A remote schedule takes the scheduler's mutexes, and a worker
   preempted while holding one kept the loop asleep for milliseconds under
   load. What still stops the loop's thread under load is the kernel's page
   migration (memory compaction: a page fault in `migration_entry_wait`), not
