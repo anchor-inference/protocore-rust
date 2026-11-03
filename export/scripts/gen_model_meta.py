@@ -129,7 +129,7 @@ for path in sorted((root / "protocore").rglob("*.py")):
         parts = parts[:-1]
     names.append(".".join(parts))
 
-models, enums, problems = [], [], []
+models, enums, problems, dataclasses_ = [], [], [], []
 for modname in names:
     module = importlib.import_module(modname)
     for name, obj in list(vars(module).items()):
@@ -166,6 +166,21 @@ for modname in names:
                 })
             models.append({"module": modname, "name": name, "definition": schema, "defs": defs,
                            "schema_error": schema_error, "fields": fields})
+        elif dataclasses.is_dataclass(obj):
+            params = obj.__dataclass_params__
+            dataclasses_.append({
+                "module": modname, "name": name,
+                "params": {k: bool(getattr(params, k)) for k in
+                           ("init", "repr", "eq", "order", "unsafe_hash", "frozen")},
+                "fields": [{"name": f.name, "init": f.init, "repr": f.repr, "compare": f.compare,
+                            "kw_only": bool(f.kw_only) if f.kw_only is not dataclasses.MISSING else False,
+                            "default": (json.dumps(f.default) if f.default is not dataclasses.MISSING
+                                        and isinstance(f.default, (int, float, str, bool, type(None)))
+                                        and not isinstance(f.default, enum.Enum) else None),
+                            "factory": (f.default_factory.__name__ if f.default_factory is not dataclasses.MISSING
+                                        and f.default_factory in (list, dict, set, tuple, frozenset) else None)}
+                           for f in dataclasses.fields(obj)],
+            })
         elif issubclass(obj, enum.Enum):
             try:
                 schema = TypeAdapter(obj).json_schema()
@@ -174,7 +189,8 @@ for modname in names:
                 continue
             enums.append({"module": modname, "name": name, "definition": schema})
 
-print(json.dumps({"pydantic": pydantic.VERSION, "models": models, "enums": enums, "problems": problems}))
+print(json.dumps({"pydantic": pydantic.VERSION, "models": models, "enums": enums, "problems": problems,
+                  "dataclasses": dataclasses_}))
 '''
 
 
@@ -386,8 +402,9 @@ def build(pin: dict) -> dict:
             fields.append({**field, "annotation": annotation, "default": None if field["factory"] else default,
                            "factory": factory if field["factory"] else None})
         rows.append({**model, "fields": fields, "deps": sorted(model["defs"])})
+    dataclass_rows = sorted(pin["dataclasses"], key=lambda d: (d["module"], d["name"]))
     return {"models": rows, "enums": enums, "shared": shared, "problems": problems,
-            "duplicate_names": duplicate_names, "pydantic": pin["pydantic"]}
+            "duplicate_names": duplicate_names, "pydantic": pin["pydantic"], "dataclasses": dataclass_rows}
 
 
 def rust_raw(text: str) -> str:
@@ -415,6 +432,7 @@ def render(catalog: dict) -> str:
         MPL_RS,
         f"// Schemas as Pydantic {catalog['pydantic']} writes them; laid out by {_rustfmt()[1]}.",
         "",
+        "use crate::types::dataclass::{DataclassField, DataclassSpec};",
         "use crate::types::model_meta::{ClassAnnotations, DefinitionSpec, FieldSpec, ModelSpec};",
         "",
         "/// What every model of the pin declares.",
@@ -464,6 +482,31 @@ def render(catalog: dict) -> str:
         lines.append("    },")
     lines.append("];")
     lines.append("")
+    dcs = catalog["dataclasses"]
+    lines.append("/// Every dataclass of the pin: its parameters and its fields, in order.")
+    lines.append(f"pub(crate) static DATACLASSES: [DataclassSpec; {len(dcs)}] = [")
+    for dc in dcs:
+        params = dc["params"]
+        lines.append("    DataclassSpec {")
+        lines.append(f"        module: {rust_str(dc['module'])},")
+        lines.append(f"        name: {rust_str(dc['name'])},")
+        for key in ("init", "repr", "eq", "order", "unsafe_hash", "frozen"):
+            lines.append(f"        {key}: {'true' if params[key] else 'false'},")
+        lines.append("        fields: &[")
+        for f in dc["fields"]:
+            lines.append(
+                "            DataclassField { "
+                f"name: {rust_str(f['name'])}, "
+                f"init: {'true' if f['init'] else 'false'}, "
+                f"repr: {'true' if f['repr'] else 'false'}, "
+                f"compare: {'true' if f['compare'] else 'false'}, "
+                f"kw_only: {'true' if f['kw_only'] else 'false'}, "
+                f"default: {rust_opt_str(f['default'])}, "
+                f"factory: {rust_opt_str(f['factory'])} }},")
+        lines.append("        ],")
+        lines.append("    },")
+    lines.append("];")
+    lines.append("")
     lines.append("/// Every enumeration of the pin, as a schema states it.")
     lines.append(f"pub(crate) static ENUMS: [DefinitionSpec; {len(enums)}] = [")
     for enum in enums:
@@ -498,7 +541,8 @@ def summary(catalog: dict) -> str:
     undescribed = sum(1 for m in catalog["models"] if m["schema_error"])
     return (f"{len(catalog['models'])} models ({undescribed} without a JSON schema on the reference too), "
             f"{fields} fields, {len(catalog['enums'])} enumerations, "
-            f"{len(catalog['shared'])} shared definitions, {len(ANNOTATIONS)} annotated classes; "
+            f"{len(catalog['shared'])} shared definitions, {len(ANNOTATIONS)} annotated classes, "
+            f"{len(catalog['dataclasses'])} dataclasses; "
             f"names declared by more than one module: {', '.join(catalog['duplicate_names']) or 'none'}")
 
 
