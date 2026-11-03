@@ -13774,6 +13774,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "name",
@@ -13804,6 +13805,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: false,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "id",
@@ -13951,6 +13953,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "session_id",
@@ -14044,6 +14047,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: false,
         fields: &[
             DataclassField {
                 name: "field",
@@ -14083,6 +14087,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: false,
         fields: &[
             DataclassField {
                 name: "payload",
@@ -14140,6 +14145,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "interrupt_id",
@@ -14197,6 +14203,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "interrupt_id",
@@ -14272,6 +14279,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "message_index",
@@ -14311,6 +14319,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "point",
@@ -14395,6 +14404,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "tenant_id",
@@ -14470,6 +14480,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: false,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "max_attempts",
@@ -14527,6 +14538,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: false,
+        slots: false,
         fields: &[
             DataclassField {
                 name: "tool_name",
@@ -14566,6 +14578,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: false,
+        slots: false,
         fields: &[
             DataclassField {
                 name: "rc",
@@ -14758,6 +14771,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: false,
+        slots: false,
         fields: &[
             DataclassField {
                 name: "signature",
@@ -14788,6 +14802,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: false,
+        slots: false,
         fields: &[
             DataclassField {
                 name: "counts",
@@ -14827,6 +14842,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: false,
+        slots: false,
         fields: &[
             DataclassField {
                 name: "tool_name",
@@ -14857,6 +14873,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: false,
+        slots: false,
         fields: &[
             DataclassField {
                 name: "consecutive_error",
@@ -14923,6 +14940,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "name_weight",
@@ -15016,6 +15034,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "name",
@@ -15064,6 +15083,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "roles",
@@ -15094,6 +15114,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "tenant_id",
@@ -15151,6 +15172,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: false,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "engine",
@@ -15334,6 +15356,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: false,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "assistant_message_idx",
@@ -15400,6 +15423,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: false,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "directive",
@@ -15466,6 +15490,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "name",
@@ -15532,6 +15557,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "tokens",
@@ -15562,6 +15588,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "tokens",
@@ -15601,6 +15628,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: false,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "found",
@@ -15631,6 +15659,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "type",
@@ -15679,6 +15708,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "endpoint",
@@ -15763,6 +15793,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "endpoint",
@@ -15838,6 +15869,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: false,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "settled",
@@ -15868,6 +15900,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "name",
@@ -16015,6 +16048,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "max_images",
@@ -16054,6 +16088,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "thinking",
@@ -16228,6 +16263,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: false,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "repair_partial_arguments",
@@ -16330,6 +16366,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: false,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "call_id",
@@ -16378,6 +16415,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "entries",
@@ -16408,6 +16446,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "input",
@@ -16465,6 +16504,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "endpoint",
@@ -16540,6 +16580,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "usage",
@@ -16588,6 +16629,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "prose",
@@ -16618,6 +16660,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "name",
@@ -16648,6 +16691,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: false,
         fields: &[
             DataclassField {
                 name: "length",
@@ -16678,6 +16722,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: false,
         fields: &[
             DataclassField {
                 name: "delivery",
@@ -16717,6 +16762,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "raw",
@@ -16756,6 +16802,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "tools",
@@ -16804,6 +16851,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "tools",
@@ -16843,6 +16891,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: false,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "entry_id",
@@ -16909,6 +16958,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "max_context",
@@ -17029,6 +17079,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "text",
@@ -17104,6 +17155,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: false,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "tier1",
@@ -17251,6 +17303,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: false,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "retry_count",
@@ -17308,6 +17361,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "messages_dropped",
@@ -17347,6 +17401,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "tokens_freed",
@@ -17395,6 +17450,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "turns_summarised",
@@ -17452,6 +17508,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "spans_folded",
@@ -17509,6 +17566,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: false,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "anchor_idx",
@@ -17539,6 +17597,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "anchor_key",
@@ -17614,6 +17673,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "synthetic_removed",
@@ -17653,6 +17713,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: false,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "operator",
@@ -17728,6 +17789,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "text",
@@ -17767,6 +17829,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "system_prompt_sections",
@@ -17824,6 +17887,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: false,
         fields: &[
             DataclassField {
                 name: "prompt_tokens",
@@ -17872,6 +17936,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: false,
         fields: &[
             DataclassField {
                 name: "growth_ratio",
@@ -17920,6 +17985,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: false,
         fields: &[
             DataclassField {
                 name: "stage",
@@ -17968,6 +18034,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: false,
         fields: &[
             DataclassField {
                 name: "summary",
@@ -18079,6 +18146,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: false,
         fields: &[
             DataclassField {
                 name: "max_words",
@@ -18244,6 +18312,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: false,
         fields: &[
             DataclassField {
                 name: "provider",
@@ -18283,6 +18352,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: false,
         fields: &[
             DataclassField {
                 name: "previous",
@@ -18313,6 +18383,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: false,
         fields: &[
             DataclassField {
                 name: "sections",
@@ -18418,6 +18489,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: false,
+        slots: false,
         fields: &[
             DataclassField {
                 name: "settings",
@@ -18538,6 +18610,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: false,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "files",
@@ -18568,6 +18641,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: false,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "memory",
@@ -18607,6 +18681,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: false,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "running_summary",
@@ -18664,6 +18739,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "epoch",
@@ -18703,6 +18779,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: false,
         fields: &[
             DataclassField {
                 name: "history",
@@ -18760,6 +18837,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: false,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "operation_id",
@@ -18889,6 +18967,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: false,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "lane_id",
@@ -18955,6 +19034,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "steer",
@@ -18994,6 +19074,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: false,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "seen_steer",
@@ -19042,6 +19123,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: false,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "id",
@@ -19090,6 +19172,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "kind",
@@ -19138,6 +19221,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "changed",
@@ -19186,6 +19270,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "kind",
@@ -19216,6 +19301,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "task_ids",
@@ -19246,6 +19332,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: false,
         fields: &[
             DataclassField {
                 name: "payload",
@@ -19294,6 +19381,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "model",
@@ -19333,6 +19421,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: false,
         fields: &[
             DataclassField {
                 name: "run_id",
@@ -19687,6 +19776,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: false,
         fields: &[
             DataclassField {
                 name: "compact_checkpoint",
@@ -19798,6 +19888,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "model",
@@ -19846,6 +19937,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "request",
@@ -19894,6 +19986,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "messages",
@@ -19924,6 +20017,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "enabled",
@@ -19972,6 +20066,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "path",
@@ -20011,6 +20106,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "requested",
@@ -20059,6 +20155,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: false,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "name",
@@ -20089,6 +20186,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: false,
         fields: &[
             DataclassField {
                 name: "deferred_groups",
@@ -20155,6 +20253,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "tool_call",
@@ -20338,6 +20437,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "allowed_hosts",
@@ -20377,6 +20477,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "policy",
@@ -20407,6 +20508,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "outcome",
@@ -20464,6 +20566,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "denied_path_prefixes",
@@ -20494,6 +20597,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "content",
@@ -20524,6 +20628,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "lengths",
@@ -20554,6 +20659,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: false,
         fields: &[
             DataclassField {
                 name: "digest",
@@ -20593,6 +20699,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "read",
@@ -20632,6 +20739,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "state_path",
@@ -20734,6 +20842,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "answer_delivered",
@@ -20872,6 +20981,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: false,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "input_tokens",
@@ -20956,6 +21066,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: false,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "seq",
@@ -21031,6 +21142,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: true,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "verdict",
@@ -21070,6 +21182,7 @@ pub(crate) static DATACLASSES: [DataclassSpec; 113] = [
         order: false,
         unsafe_hash: false,
         frozen: false,
+        slots: true,
         fields: &[
             DataclassField {
                 name: "tenant_id",

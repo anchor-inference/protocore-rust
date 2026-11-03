@@ -332,6 +332,99 @@ impl Private {
     }
 }
 
+/// `value` made immutable, recursively, as the pin's `freeze_json` does: a
+/// `dict` becomes a `MappingProxyType` over a dict of frozen values, a `list` a
+/// `tuple` of frozen values; anything else (a tuple included) is returned as it
+/// is.
+pub fn freeze_json<'py>(py: Python<'py>, value: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    static PROXY: pyo3::sync::PyOnceLock<Py<PyAny>> = pyo3::sync::PyOnceLock::new();
+    if let Ok(dict) = value.cast::<PyDict>() {
+        let frozen = PyDict::new(py);
+        for (key, item) in dict.iter() {
+            frozen.set_item(key, freeze_json(py, item)?)?;
+        }
+        let proxy = PROXY.get_or_try_init(py, || -> PyResult<_> {
+            Ok(py.import("types")?.getattr("MappingProxyType")?.unbind())
+        })?;
+        return proxy.bind(py).call1((frozen,));
+    }
+    if let Ok(items) = value.cast::<pyo3::types::PyList>() {
+        let frozen = items
+            .iter()
+            .map(|item| freeze_json(py, item))
+            .collect::<PyResult<Vec<_>>>()?;
+        return Ok(pyo3::types::PyTuple::new(py, frozen)?.into_any());
+    }
+    Ok(value)
+}
+
+/// Whether two instance dictionaries hold equal fields, the attributes with a
+/// leading underscore (which are no fields) left out.
+pub fn equal_without_underscored(a: &Bound<'_, PyDict>, b: &Bound<'_, PyDict>) -> PyResult<bool> {
+    fn fields<'py>(dict: &Bound<'py, PyDict>) -> PyResult<Option<Bound<'py, PyDict>>> {
+        let mut any = false;
+        let only = PyDict::new(dict.py());
+        for (key, value) in dict.iter() {
+            if key
+                .cast::<PyString>()
+                .is_ok_and(|k| k.to_str().is_ok_and(|k| k.starts_with('_')))
+            {
+                any = true;
+            } else {
+                only.set_item(key, value)?;
+            }
+        }
+        Ok(any.then_some(only))
+    }
+    match (fields(a)?, fields(b)?) {
+        (None, None) => Ok(false),
+        (x, y) => x
+            .unwrap_or_else(|| a.clone())
+            .eq(y.unwrap_or_else(|| b.clone())),
+    }
+}
+
+/// `object.__setattr__(obj, name, value)` (the interpreter's generic
+/// assignment, past the class's own `__setattr__`): what Pydantic does with a
+/// name that is no field.
+pub fn generic_setattr(
+    obj: &Bound<'_, PyAny>,
+    name: &str,
+    value: &Bound<'_, PyAny>,
+) -> PyResult<()> {
+    let py = obj.py();
+    let name = PyString::new(py, name);
+    // SAFETY: all three are live objects for the call; the function neither
+    // steals a reference nor keeps a pointer, and returns -1 with an
+    // exception set on failure.
+    let status =
+        unsafe { pyo3::ffi::PyObject_GenericSetAttr(obj.as_ptr(), name.as_ptr(), value.as_ptr()) };
+    match status {
+        0 => Ok(()),
+        _ => Err(PyErr::fetch(py)),
+    }
+}
+
+/// `object.__delattr__(obj, name)`, its `AttributeError` titled with the class.
+pub fn generic_delattr(obj: &Bound<'_, PyAny>, title: &str, name: &str) -> PyResult<()> {
+    let py = obj.py();
+    let key = PyString::new(py, name);
+    // SAFETY: as in `generic_setattr`; a null value deletes.
+    let status = unsafe {
+        pyo3::ffi::PyObject_GenericSetAttr(obj.as_ptr(), key.as_ptr(), std::ptr::null_mut())
+    };
+    match status {
+        0 => Ok(()),
+        _ => {
+            let error = PyErr::fetch(py);
+            match error.is_instance_of::<pyo3::exceptions::PyAttributeError>(py) {
+                true => Err(missing_private(title, name)),
+                false => Err(error),
+            }
+        }
+    }
+}
+
 /// A fresh empty `dict`: the factory of the commonest private attribute.
 pub fn empty_dict(py: Python<'_>) -> PyResult<Py<PyAny>> {
     Ok(PyDict::new(py).into_any().unbind())
@@ -1132,7 +1225,7 @@ pub fn fields_hash(model: &str, dict: &Bound<'_, PyDict>) -> PyResult<isize> {
         let mut extra: Vec<(String, Bound<'_, PyAny>)> = Vec::new();
         for (key, value) in dict.iter() {
             let name = key.extract::<String>()?;
-            if !layout.names.contains(&name.as_str()) {
+            if !layout.names.contains(&name.as_str()) && !name.starts_with('_') {
                 extra.push((name, value));
             }
         }
@@ -1791,7 +1884,7 @@ macro_rules! frozen_py_model {
         interned = [$(($field:literal, $enum_module:literal, $enum_class:literal)),* $(,)?] $(,)?
     ) => {
         $crate::frozen_py_model!(@model $pystruct, $pyname, $module, $ty,
-            [$(($field, $enum_module, $enum_class)),*], [], (), [], {}, {}, [], [], root);
+            [$(($field, $enum_module, $enum_class)),*], [], (), [], {}, {}, [], [], [], [], root);
     };
     (
         $pystruct:ident, $pyname:literal, $module:literal, $ty:ty,
@@ -1803,11 +1896,13 @@ macro_rules! frozen_py_model {
         $(, mutable = $mutable:literal)?
         $(, mirror = [$($mirror:literal),* $(,)?])?
         $(, private = [$(($private:literal, $factory:expr)),* $(,)?])?
+        $(, frozen_json = [$($frozen:literal),* $(,)?])?
+        $(, serialized = [$($serialized:literal),* $(,)?])?
         $(, extends = $parent:ident)? $(,)?
     ) => {
         $crate::frozen_py_model!(@model $pystruct, $pyname, $module, $ty,
             [$(($field, $enum_module, $enum_class)),*], [$($host),*], ($($validate)?),
-            [$($hooks)?], {$($load)?}, {$($mutable)?}, [$($($mirror),*)?], [$($(($private, $factory)),*)?], $(extends $parent)? root);
+            [$($hooks)?], {$($load)?}, {$($mutable)?}, [$($($mirror),*)?], [$($(($private, $factory)),*)?], [$($($frozen),*)?], [$($($serialized),*)?], $(extends $parent)? root);
     };
 
     // ---- the struct: a root class, or a subclass of another model ----------
@@ -1877,7 +1972,7 @@ macro_rules! frozen_py_model {
     (
         @model $pystruct:ident, $pyname:literal, $module:literal, $ty:ty,
         [$(($field:literal, $enum_module:literal, $enum_class:literal)),*],
-        [$($host:literal),*], $checks:tt, [$($hooks:ty)?], $load:tt, $mutable:tt, [$($mirror:literal),*], [$(($private:literal, $factory:expr)),*], $($base:tt)+
+        [$($host:literal),*], $checks:tt, [$($hooks:ty)?], $load:tt, $mutable:tt, [$($mirror:literal),*], [$(($private:literal, $factory:expr)),*], [$($frozen:literal),*], [$($serialized:literal),*], $($base:tt)+
     ) => {
         $crate::frozen_py_model!(@struct $pystruct, $pyname, $module, $ty, $($base)+);
 
@@ -1896,6 +1991,14 @@ macro_rules! frozen_py_model {
             /// default for a new instance.
             #[allow(clippy::type_complexity)]
             const PRIVATE: &'static [(&'static str, fn(Python<'_>) -> PyResult<Py<PyAny>>)] = &[$(($private, $factory)),*];
+
+            /// Fields whose value in the instance is made immutable
+            /// (`freeze_json`), as the pin's validators do.
+            const FROZEN_JSON: &'static [&'static str] = &[$($frozen),*];
+
+            /// Fields with a serialiser of their own: a dump with
+            /// `exclude_defaults` never leaves one out, at any depth.
+            const SERIALIZED: &'static [&'static str] = &[$($serialized),*];
 
             /// Make the private attributes of a new instance, unless it
             /// brings its own (a copy).
@@ -2048,12 +2151,22 @@ macro_rules! frozen_py_model {
 
             /// Every declared field read off the Rust value.
             fn read_values(&self, py: Python<'_>) -> PyResult<Vec<(&'static str, Py<PyAny>)>> {
+                self.read_values_as(py, true)
+            }
+
+            /// The same, with the fields of `frozen_json` frozen or, for
+            /// `model_construct` (which validates nothing and so freezes
+            /// nothing), as the Rust value holds them.
+            fn read_values_as(&self, py: Python<'_>, freeze: bool) -> PyResult<Vec<(&'static str, Py<PyAny>)>> {
                 $crate::types::model::field_values(py, $pyname, &*self.inner, &self.host, |name, raw| {
                     // A field the reference types as an enumeration reads
                     // back as that enumeration's interned member, not as the
                     // text it serialises to: a caller comparing with `is`
                     // against a member would otherwise never match.
                     let _ = (name, raw);
+                    if freeze && Self::FROZEN_JSON.contains(&name) {
+                        return Some($crate::types::model::freeze_json(py, raw.clone()).map(|frozen| frozen.unbind()));
+                    }
                     $(
                         if name == $field && let Ok(member) = raw.extract::<String>() {
                             return Some($crate::types::pydantic::facade_member(py, $enum_module, $enum_class, &member));
@@ -2309,6 +2422,15 @@ macro_rules! frozen_py_model {
                 }
             }
 
+            /// The fields with a serialiser of their own, which the dump
+            /// planner reads by the model's name wherever it meets one. Made
+            /// when the class is, so before any instance is.
+            #[classattr]
+            fn __protocore_serialized__() -> Vec<&'static str> {
+                $crate::types::pydantic::register_serialized($pyname, Self::SERIALIZED);
+                Self::SERIALIZED.to_vec()
+            }
+
             #[classmethod]
             #[pyo3(signature = (**kwargs))]
             fn __init_subclass__(cls: &Bound<'_, pyo3::types::PyType>, kwargs: Option<&Bound<'_, pyo3::types::PyDict>>) -> PyResult<()> {
@@ -2359,6 +2481,13 @@ macro_rules! frozen_py_model {
                         Some(held) => held.set_item(name, value),
                         None => Err($crate::types::model::missing_private(&title, name)),
                     };
+                }
+                // A name with an underscore that is no private attribute is
+                // an ordinary attribute of the instance, as Pydantic keeps it
+                // (frozen models too): in the dictionary, no field.
+                if name.starts_with('_') {
+                    Self::materialized(slf)?;
+                    return $crate::types::model::generic_setattr(slf.as_any(), name, &value);
                 }
                 if !Self::MUTABLE {
                     return Err($crate::types::pydantic::frozen_error(py, &title, name, &value));
@@ -2493,7 +2622,11 @@ macro_rules! frozen_py_model {
                 }
                 let a = Self::materialized(slf)?;
                 let b = Self::materialized(own)?;
-                a.eq(b)
+                if a.eq(&b)? {
+                    return Ok(true);
+                }
+                // Attributes with an underscore are no fields: left out.
+                $crate::types::model::equal_without_underscored(&a, &b)
             }
 
             /// Pydantic's hash of a frozen model: its fields' values as one
@@ -2555,10 +2688,17 @@ macro_rules! frozen_py_model {
                     Self::from_document(py, document, host, given, false)
                 })()
                 .map_err(|err| $crate::types::model::construct_refused(py, $pyname, err))?;
-                let read = built.read_values(py)?;
+                let read = built.read_values_as(py, false)?;
                 // A value equal to what the field reads back but of another
                 // type (text given for an enumeration) is held as given, and
                 // dumps as given, as Pydantic stores it unconverted.
+                // A frozen field nobody gave a value for holds its default as
+                // the Rust value reads, unfrozen: nothing was validated.
+                let unvalidated: Vec<_> = read
+                    .iter()
+                    .filter(|(name, _)| Self::FROZEN_JSON.contains(name) && !own.contains(*name).unwrap_or(true))
+                    .map(|(name, value)| (*name, value.clone_ref(py)))
+                    .collect();
                 let retyped = $crate::types::model::construct_retyped(py, &own, &read)?;
                 $crate::types::model::construct_holds_as_given(py, $pyname, &own, read)?;
                 let mut built = built;
@@ -2582,6 +2722,11 @@ macro_rules! frozen_py_model {
                     }
                 }
                 $crate::types::model::fill_from(made.bind(py).as_any(), &values)?;
+                let unfrozen = pyo3::types::PyDict::new(py);
+                for (name, value) in unvalidated {
+                    unfrozen.set_item(name, value)?;
+                }
+                $crate::types::model::fill_from(made.bind(py).as_any(), &unfrozen)?;
                 Ok(made)
             }
 
@@ -2726,6 +2871,10 @@ macro_rules! frozen_py_model {
                         Some(held) if held.contains(name)? => held.del_item(name),
                         _ => Err($crate::types::model::missing_private(&title, name)),
                     };
+                }
+                if Self::MUTABLE && name.starts_with('_') {
+                    Self::materialized(slf)?;
+                    return $crate::types::model::generic_delattr(slf.as_any(), &title, name);
                 }
                 if !Self::MUTABLE {
                     return Err($crate::types::pydantic::frozen_error(py, &title, name, &py.None().into_bound(py)));

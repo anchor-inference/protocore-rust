@@ -257,8 +257,7 @@ fn class_of<'py>(py: Python<'py>, name: &'static str) -> Option<Bound<'py, PyTyp
 }
 
 /// Whether `value` is an instance of one of the declared classes, asked once
-/// per type and union. A class the facade cannot name (a model not built in
-/// this wheel) has no instance.
+/// per type and union.
 fn is_instance_of_any(py: Python<'_>, members: &[&'static str], value: &Bound<'_, PyAny>) -> bool {
     thread_local! {
         static KNOWN: RefCell<HashMap<(usize, usize), bool>> = RefCell::new(HashMap::new());
@@ -272,7 +271,9 @@ fn is_instance_of_any(py: Python<'_>, members: &[&'static str], value: &Bound<'_
     let held = crate::types::model::is_model_type(&kind).unwrap_or(false)
         && members.iter().any(|name| match class_of(py, name) {
             Some(class) => kind.is_subclass(&class).unwrap_or(true),
-            None => false,
+            // The facade holds no class of that name (a model the wheel does
+            // not build): only a model class of the name itself is one.
+            None => kind.name().is_ok_and(|held| held == *name),
         });
     // The type is kept alive with the entry, so its address is not reused.
     std::mem::forget(kind.clone().unbind());
