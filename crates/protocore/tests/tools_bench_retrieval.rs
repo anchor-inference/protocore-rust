@@ -9,7 +9,7 @@
 //!     cargo test -p protocore --release --test tools_bench_retrieval -- --ignored --nocapture
 //!
 //! It times, on a synthetic catalogue built from the golden catalogues, the
-//! analysis of a catalogue never seen (the per-document cache cleared), its
+//! analysis of a catalogue never seen (the per-document and stem caches cleared), its
 //! index under the default settings, a rebuild over documents already
 //! analysed, and a query, English and Russian. `export/gate/golden_cases/`
 //! has no timing; the reference's numbers come from the same measurement in
@@ -22,6 +22,7 @@ use protocore::contracts::runtime_constants::LoopConstants;
 use protocore::contracts::tool_retrieval::ToolDocument;
 use protocore::runtime::tool_retrieval::{
     AnalyzedCatalogue, Lexicon, ToolIndex, analyze_document_cache_clear, settings_from_constants,
+    stem_cache_clear,
 };
 use serde_json::Value;
 
@@ -82,6 +83,7 @@ fn retrieval_timings() {
         let documents = catalogue(size);
         let cold = time(5, || {
             analyze_document_cache_clear();
+            stem_cache_clear();
             AnalyzedCatalogue::new(documents.clone())
         });
         let warm = time(20, || AnalyzedCatalogue::new(documents.clone()));

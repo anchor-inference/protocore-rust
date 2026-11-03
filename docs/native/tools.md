@@ -22,15 +22,18 @@ Built and answering the pin:
 - **Retrieval** (`runtime/tool_retrieval.rs`): `Lexicon` (bundled one built once per
   process, imperatives, verb-prefix lookup), `split_summary`, `tool_line`,
   `parameter_text`, the per-document analysis cache (LRU, 8192), `AnalyzedCatalogue`,
-  `ToolIndex` (BM25F, the 25-term cap ranked by effective idf), the fallback matcher.
+  `ToolIndex` (BM25F, the 25-term cap ranked by effective idf), the fallback matcher,
+  and the stem cache (`cached_stem` / `cached_stems`: an LRU of 65 536 words that
+  counts hits and misses and evicts as the pin's `functools.lru_cache` on `stem`
+  does; a field or a query takes its lock once for all its words).
   Floats are summed in the reference's order, so scores equal the pin's to the bit.
 - **Registry** (`runtime/tool_registry.rs`): `RegistryCore<T>` is the whole logic over
   any tool handle — generations, groups, the index cache (4 per generation, newer
   generation wins), `search`, the three-layer `compute_effective_surface`, host
   ranker fusion. What it needs to know about a tool (document, `always_load`) it asks
   through a closure outside every lock. `ToolRegistry` implements the registry port
-  over `Arc<dyn Tool>`; `register_with` takes the `search_hint` / `always_load` the
-  port's `Tool` trait does not carry.
+  over `Arc<dyn Tool>`; it reads `search_hint` / `always_load` off the port's `Tool`
+  when it makes a document or a surface, as the reference reads them off the tool.
 - **Surface** (`runtime/tool_surface.rs`): `read_tool_surface` /
   `read_tool_surface_parts`, `definition_json` (= `model_dump_json()` of the pin's
   `ToolDefinition`), digest, `tool_surface_tokens(_with)`, per-audience claims,
@@ -68,8 +71,6 @@ build 6–16×, a query 1.2–5×.
   exceptions); a Python subclass of `AnalyzedCatalogue` / `ToolIndex` that does its
   work in `__init__` is not supported; `ToolRegistry._catalogue` is a fresh tuple per
   read (the reference returns the stored one).
-- The crate stems without the reference's 65 536-entry stem cache (`_stem.cache_info()`
-  reports zeros).
 
 ## Files
 
