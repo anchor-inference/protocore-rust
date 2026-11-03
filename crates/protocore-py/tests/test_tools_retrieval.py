@@ -30,7 +30,7 @@ GOLDEN = Path(__file__).resolve().parents[3] / "export" / "gate" / "golden" / "t
 
 @pytest.fixture(scope="module")
 def cases() -> list[dict]:
-    return [json.loads(line) for line in GOLDEN.read_text(encoding="utf-8").splitlines()]
+    return [json.loads(line) for line in GOLDEN.read_text(encoding="utf-8").split("\n") if line]
 
 
 def _of(cases: list[dict], kind: str) -> list[dict]:
@@ -70,7 +70,8 @@ def test_the_reference_patterns_are_compiled_as_the_pin_spells_them() -> None:
     assert "пожалуйста" in text_analysis.STOPWORDS
     assert stemmers.MIN_STEM_LENGTH == 3
     assert stemmers._EN_STEP2[0] == ("ational", "ate")
-    assert stemmers._is_consonant("toy", 2) is False
+    assert stemmers._is_consonant("toy", 2) is True
+    assert stemmers._is_consonant("by", 1) is False
     with pytest.raises(IndexError):
         stemmers._is_consonant("yy", -1)
 

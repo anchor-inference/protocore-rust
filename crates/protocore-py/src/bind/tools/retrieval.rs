@@ -233,7 +233,7 @@ impl PyCached {
         match (self.kind, argument) {
             (Cached::AnalyzeDocument, Some(document)) => {
                 let analysed = core::analyze_document(&document_of(document)?);
-                Ok(Py::new(py, PyAnalyzedDocument { inner: analysed })?.into_any())
+                Ok(analyzed_document(py, &analysed)?.unbind())
             }
             (Cached::Stem, Some(token)) => Ok(protocore::runtime::stemmers::stem(
                 &token.extract::<String>()?,
@@ -372,47 +372,52 @@ impl PyLexicon {
 // Analysis
 // ---------------------------------------------------------------------------
 
-/// What analysis makes of one tool, independent of any catalogue.
-#[pyclass(
-    frozen,
-    name = "_AnalyzedDocument",
-    module = "protocore.runtime.tool_retrieval"
-)]
-struct PyAnalyzedDocument {
-    inner: Arc<core::AnalyzedDocument>,
+static ANALYZED_DOCUMENT: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+
+/// The pin's `_AnalyzedDocument`, a frozen slotted dataclass, as
+/// `dataclasses` makes it (made in `dataclasses`, whose namespace the string
+/// annotations are read against, and moved).
+fn analyzed_document_class(py: Python<'_>) -> PyResult<&Bound<'_, PyAny>> {
+    ANALYZED_DOCUMENT
+        .get_or_try_init(py, || {
+            let fields = PyList::new(
+                py,
+                [
+                    ("lengths", "tuple[int, int, int, int, int]"),
+                    ("terms", "tuple[tuple[str, _Frequencies], ...]"),
+                ],
+            )?;
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("frozen", true)?;
+            kwargs.set_item("slots", true)?;
+            kwargs.set_item("module", "dataclasses")?;
+            let class = py
+                .import("dataclasses")?
+                .getattr("make_dataclass")?
+                .call(("_AnalyzedDocument", fields), Some(&kwargs))?;
+            class.setattr(
+                "__doc__",
+                "What analysis makes of one tool, independent of any catalogue.",
+            )?;
+            class.setattr("__module__", MODULE)?;
+            Ok::<_, PyErr>(class.unbind())
+        })
+        .map(|class| class.bind(py))
 }
 
-#[pymethods]
-impl PyAnalyzedDocument {
-    #[getter]
-    fn lengths<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
-        PyTuple::new(py, self.inner.lengths)
-    }
-
-    #[getter]
-    fn terms<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
-        let items = self
-            .inner
-            .terms
-            .iter()
-            .map(|(term, frequencies)| Ok((term.as_str(), PyTuple::new(py, frequencies)?)))
-            .collect::<PyResult<Vec<_>>>()?;
-        PyTuple::new(py, items)
-    }
-
-    fn __eq__(&self, other: &Bound<'_, PyAny>) -> bool {
-        other
-            .cast::<Self>()
-            .is_ok_and(|other| *other.get().inner == *self.inner)
-    }
-
-    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
-        Ok(format!(
-            "_AnalyzedDocument(lengths={}, terms={})",
-            self.lengths(py)?.repr()?,
-            self.terms(py)?.repr()?
-        ))
-    }
+fn analyzed_document<'py>(
+    py: Python<'py>,
+    analysed: &core::AnalyzedDocument,
+) -> PyResult<Bound<'py, PyAny>> {
+    let terms = analysed
+        .terms
+        .iter()
+        .map(|(term, frequencies)| Ok((term.as_str(), PyTuple::new(py, frequencies)?)))
+        .collect::<PyResult<Vec<_>>>()?;
+    analyzed_document_class(py)?.call1((
+        PyTuple::new(py, analysed.lengths)?,
+        PyTuple::new(py, terms)?,
+    ))
 }
 
 /// The analysed text of a catalogue: what is expensive and settings-independent.
@@ -825,7 +830,7 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ns.add_class::<PyAnalyzedCatalogue>()?;
     ns.add_class::<PyToolIndex>()?;
     ns.add_class::<PyFallbackMatcher>()?;
-    ns.add_class::<PyAnalyzedDocument>()?;
+    ns.add("_AnalyzedDocument", analyzed_document_class(py)?)?;
     ns.add(
         "_analyze_document",
         PyCached {
