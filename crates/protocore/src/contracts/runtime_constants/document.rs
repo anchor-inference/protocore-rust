@@ -444,3 +444,15 @@ pub(crate) fn check_min_length(
         ));
     }
 }
+
+/// `int(text)` as Python reads a string: surrounding whitespace, a sign and
+/// single underscores between digits; nothing fractional. `None` where Python
+/// raises (or for a value past `i64`).
+pub(crate) fn python_int(text: &str) -> Option<i64> {
+    numeric_text(text)?.parse::<i64>().ok()
+}
+
+/// `float(text)` as Python reads a string, `inf` and `nan` included.
+pub(crate) fn python_float(text: &str) -> Option<f64> {
+    parse_python_float(&numeric_text(text)?)
+}

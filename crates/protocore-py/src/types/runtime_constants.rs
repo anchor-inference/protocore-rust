@@ -15,11 +15,14 @@
 use std::sync::Arc;
 
 use pyo3::prelude::*;
+use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyModule, PyType};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
-use protocore::contracts::runtime_constants::{FIELD_NAMES, LoopConstants, long_run_loop_guard};
+use protocore::contracts::runtime_constants::{
+    DECLARED_EXTRAS, FIELD_NAMES, LoopConstants, long_run_loop_guard,
+};
 
 use crate::frozen_py_model;
 use crate::types::pydantic::{json_from_py, json_to_py};
@@ -59,7 +62,136 @@ frozen_py_model!(
     validate = checks,
 );
 
-crate::model_class_meta!(PyLoopConstants, "LoopConstants");
+crate::model_class_schema!(PyLoopConstants, "LoopConstants");
+crate::model_class_text!(PyLoopConstants, "LoopConstants");
+
+/// `LoopConstants.model_fields`: Pydantic's own `FieldInfo` of every field.
+///
+/// What a caller reflecting the class reads off a field is the reference's
+/// `FieldInfo` surface - its `metadata` (the bound objects), its
+/// `json_schema_extra`, `get_default()`, `is_required()` - so each field is a
+/// real `pydantic.fields.FieldInfo` built from the declaration the model
+/// catalog carries (annotation with its constraints, description), the
+/// default an instance reads back, and what the field states about itself
+/// (`DECLARED_EXTRAS`). They are
+/// built on first use - building one resolves annotations in the modules of
+/// the package, which cannot be imported while the extension itself loads -
+/// and once, so a field read twice is the same object.
+#[pyclass(
+    frozen,
+    mapping,
+    name = "_ModelFields",
+    module = "protocore.contracts.runtime_constants"
+)]
+struct LoopFieldInfos {
+    built: PyOnceLock<Py<PyDict>>,
+}
+
+impl LoopFieldInfos {
+    fn fields<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let built = self.built.get_or_try_init(py, || build_field_infos(py))?;
+        Ok(built.bind(py).clone())
+    }
+}
+
+fn build_field_infos(py: Python<'_>) -> PyResult<Py<PyDict>> {
+    let declared = crate::types::model_meta::declared_fields(py, "LoopConstants")?;
+    let field = py.import("pydantic")?.getattr("Field")?;
+    let field_info = py.import("pydantic.fields")?.getattr("FieldInfo")?;
+    // The defaults as an instance reads them back: the crate's values,
+    // which the catalog of the pin resolved (a default that names a
+    // constant of another module included).
+    let defaults = py.get_type::<PyLoopConstants>().call0()?;
+    let out = PyDict::new(py);
+    for (name, info) in declared.bind(py).iter() {
+        let name: String = name.extract()?;
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("default", defaults.getattr(name.as_str())?)?;
+        let description = info.getattr("description")?;
+        if !description.is_none() {
+            kwargs.set_item("description", description)?;
+        }
+        if let Some((_, extra)) = DECLARED_EXTRAS.iter().find(|(field, _)| *field == name) {
+            let extra: Value = serde_json::from_str(extra)
+                .map_err(|error| pyo3::exceptions::PyValueError::new_err(error.to_string()))?;
+            kwargs.set_item("json_schema_extra", json_to_py(py, &extra)?)?;
+        }
+        let stated = field.call((), Some(&kwargs))?;
+        let annotated = info.call_method0("rebuild_annotation")?;
+        out.set_item(
+            name,
+            field_info.call_method1("from_annotated_attribute", (annotated, stated))?,
+        )?;
+    }
+    Ok(out.unbind())
+}
+
+#[pymethods]
+impl LoopFieldInfos {
+    fn __getitem__<'py>(
+        &self,
+        py: Python<'py>,
+        name: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        self.fields(py)?.as_any().get_item(name)
+    }
+
+    fn __contains__(&self, py: Python<'_>, name: &Bound<'_, PyAny>) -> PyResult<bool> {
+        self.fields(py)?.contains(name)
+    }
+
+    fn __len__(&self, py: Python<'_>) -> PyResult<usize> {
+        Ok(self.fields(py)?.len())
+    }
+
+    fn __iter__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        Ok(self.fields(py)?.as_any().try_iter()?.into_any())
+    }
+
+    fn __eq__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<bool> {
+        self.fields(py)?.as_any().eq(other)
+    }
+
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        Ok(self.fields(py)?.repr()?.to_string())
+    }
+
+    fn keys<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.fields(py)?.call_method0("keys")
+    }
+
+    fn values<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.fields(py)?.call_method0("values")
+    }
+
+    fn items<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.fields(py)?.call_method0("items")
+    }
+
+    #[pyo3(signature = (name, default=None))]
+    fn get<'py>(
+        &self,
+        py: Python<'py>,
+        name: &Bound<'py, PyAny>,
+        default: Option<Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        self.fields(py)?.call_method1("get", (name, default))
+    }
+
+    fn copy<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.fields(py)?.call_method0("copy")
+    }
+}
+
+#[pymethods]
+impl PyLoopConstants {
+    #[classattr]
+    fn model_fields() -> LoopFieldInfos {
+        LoopFieldInfos {
+            built: PyOnceLock::new(),
+        }
+    }
+}
 
 #[pymethods]
 impl PyLoopConstants {
@@ -121,5 +253,8 @@ pub(crate) fn register(rs: &Bound<'_, PyModule>) -> PyResult<()> {
     let module = crate::surface::namespace::module(rs, "protocore.contracts.runtime_constants")?;
     module.add("LoopConstants", py.get_type::<PyLoopConstants>())?;
     module.add("LONG_RUN_LOOP_GUARD", long_run_guard(py)?)?;
+    py.import("collections.abc")?
+        .getattr("Mapping")?
+        .call_method1("register", (py.get_type::<LoopFieldInfos>(),))?;
     Ok(())
 }

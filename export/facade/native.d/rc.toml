@@ -1,5 +1,5 @@
 # Names of the pin that the extension builds, for the rc area (LoopConstants,
-# its provider, the token budgets). The facade generator
+# its provider, the token budgets, the constants registry contract). The facade generator
 # (export/scripts/gen_facade.py) imports each of them from protocore._rs
 # instead of binding a stand-in. The native estimator of
 # protocore._native is not listed: that module is written by hand
@@ -7,6 +7,35 @@
 
 area = "rc"
 names = [
+    "protocore.contracts.config.CROSS_GROUP_INVARIANTS",
+    "protocore.contracts.config.ConstantGroup",
+    "protocore.contracts.config.ConstantSpec",
+    "protocore.contracts.config.ConstantsRegistry",
+    "protocore.contracts.config.CrossGroupInvariant",
+    "protocore.contracts.config.DECLARED_FACETS",
+    "protocore.contracts.config.GROUP_INVARIANTS",
+    "protocore.contracts.config.GroupInvariant",
+    "protocore.contracts.config.InvariantViolation",
+    "protocore.contracts.config.KNOWN_PREDICATES",
+    "protocore.contracts.config.LOOP_GROUP_KEY",
+    "protocore.contracts.config.SpecOverlay",
+    "protocore.contracts.config._Bounds",
+    "protocore.contracts.config._FALSE_WORDS",
+    "protocore.contracts.config._Invariant",
+    "protocore.contracts.config._OVERHEAD_RATIO_FIELDS",
+    "protocore.contracts.config._TRUE_WORDS",
+    "protocore.contracts.config._allowed_values_of",
+    "protocore.contracts.config._annotation_repr",
+    "protocore.contracts.config._backoff_ceiling_above_base",
+    "protocore.contracts.config._bounds_of",
+    "protocore.contracts.config._declared_facets",
+    "protocore.contracts.config._kind_of",
+    "protocore.contracts.config._overhead_leaves_room",
+    "protocore.contracts.config._shape",
+    "protocore.contracts.config.build_loop_group",
+    "protocore.contracts.config.group_from_model",
+    "protocore.contracts.config.logger",
+    "protocore.contracts.config.spec_from_field",
     "protocore.contracts.runtime_constants.LONG_RUN_LOOP_GUARD",
     "protocore.contracts.runtime_constants.LoopConstants",
     "protocore.runtime.context.budgets.TokenBudgets",

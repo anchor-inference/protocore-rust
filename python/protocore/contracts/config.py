@@ -38,7 +38,6 @@ Import boundary: pure ``pydantic`` / stdlib. Guard —
 ``tests/test_core_import_boundary.py``.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import json
 import logging
 from collections.abc import Callable, Mapping
@@ -46,11 +45,11 @@ from typing import Any, Literal, NamedTuple, Protocol, Self, get_args, get_origi
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic.fields import FieldInfo
 from protocore.contracts.runtime_constants import LoopConstants
-logger = _Unbuilt("protocore.contracts.config.logger")
+from protocore._rs.contracts.config import logger as logger
 ConstantKind = Literal["int", "float", "bool", "str", "json"]
-_TRUE_WORDS = _Unbuilt("protocore.contracts.config._TRUE_WORDS")
-_FALSE_WORDS = _Unbuilt("protocore.contracts.config._FALSE_WORDS")
-_shape = _Unbuilt("protocore.contracts.config._shape")
+from protocore._rs.contracts.config import _TRUE_WORDS as _TRUE_WORDS
+from protocore._rs.contracts.config import _FALSE_WORDS as _FALSE_WORDS
+from protocore._rs.contracts.config import _shape as _shape
 
 
 class ConfigContractError(Exception):
@@ -91,12 +90,12 @@ class ConstantValueError(ConfigContractError, ValueError):
     """
 
 
-ConstantSpec = _Unbuilt("protocore.contracts.config.ConstantSpec")
-InvariantViolation = _Unbuilt("protocore.contracts.config.InvariantViolation")
-_Invariant = _Unbuilt("protocore.contracts.config._Invariant")
-GroupInvariant = _Unbuilt("protocore.contracts.config.GroupInvariant")
-CrossGroupInvariant = _Unbuilt("protocore.contracts.config.CrossGroupInvariant")
-ConstantGroup = _Unbuilt("protocore.contracts.config.ConstantGroup")
+from protocore._rs.contracts.config import ConstantSpec as ConstantSpec
+from protocore._rs.contracts.config import InvariantViolation as InvariantViolation
+from protocore._rs.contracts.config import _Invariant as _Invariant
+from protocore._rs.contracts.config import GroupInvariant as GroupInvariant
+from protocore._rs.contracts.config import CrossGroupInvariant as CrossGroupInvariant
+from protocore._rs.contracts.config import ConstantGroup as ConstantGroup
 
 
 @runtime_checkable
@@ -207,25 +206,25 @@ class IConstantsRegistry(Protocol):
         ...
 
 
-_OVERHEAD_RATIO_FIELDS = _Unbuilt("protocore.contracts.config._OVERHEAD_RATIO_FIELDS")
-_overhead_leaves_room = _Unbuilt("protocore.contracts.config._overhead_leaves_room")
-_backoff_ceiling_above_base = _Unbuilt("protocore.contracts.config._backoff_ceiling_above_base")
-GROUP_INVARIANTS = _Unbuilt("protocore.contracts.config.GROUP_INVARIANTS")
-CROSS_GROUP_INVARIANTS = _Unbuilt("protocore.contracts.config.CROSS_GROUP_INVARIANTS")
-KNOWN_PREDICATES = _Unbuilt("protocore.contracts.config.KNOWN_PREDICATES")
-ConstantsRegistry = _Unbuilt("protocore.contracts.config.ConstantsRegistry")
-LOOP_GROUP_KEY = _Unbuilt("protocore.contracts.config.LOOP_GROUP_KEY")
-_kind_of = _Unbuilt("protocore.contracts.config._kind_of")
-_Bounds = _Unbuilt("protocore.contracts.config._Bounds")
-_bounds_of = _Unbuilt("protocore.contracts.config._bounds_of")
-_annotation_repr = _Unbuilt("protocore.contracts.config._annotation_repr")
-_allowed_values_of = _Unbuilt("protocore.contracts.config._allowed_values_of")
-DECLARED_FACETS = _Unbuilt("protocore.contracts.config.DECLARED_FACETS")
-SpecOverlay = _Unbuilt("protocore.contracts.config.SpecOverlay")
-_declared_facets = _Unbuilt("protocore.contracts.config._declared_facets")
-spec_from_field = _Unbuilt("protocore.contracts.config.spec_from_field")
-group_from_model = _Unbuilt("protocore.contracts.config.group_from_model")
-build_loop_group = _Unbuilt("protocore.contracts.config.build_loop_group")
+from protocore._rs.contracts.config import _OVERHEAD_RATIO_FIELDS as _OVERHEAD_RATIO_FIELDS
+from protocore._rs.contracts.config import _overhead_leaves_room as _overhead_leaves_room
+from protocore._rs.contracts.config import _backoff_ceiling_above_base as _backoff_ceiling_above_base
+from protocore._rs.contracts.config import GROUP_INVARIANTS as GROUP_INVARIANTS
+from protocore._rs.contracts.config import CROSS_GROUP_INVARIANTS as CROSS_GROUP_INVARIANTS
+from protocore._rs.contracts.config import KNOWN_PREDICATES as KNOWN_PREDICATES
+from protocore._rs.contracts.config import ConstantsRegistry as ConstantsRegistry
+from protocore._rs.contracts.config import LOOP_GROUP_KEY as LOOP_GROUP_KEY
+from protocore._rs.contracts.config import _kind_of as _kind_of
+from protocore._rs.contracts.config import _Bounds as _Bounds
+from protocore._rs.contracts.config import _bounds_of as _bounds_of
+from protocore._rs.contracts.config import _annotation_repr as _annotation_repr
+from protocore._rs.contracts.config import _allowed_values_of as _allowed_values_of
+from protocore._rs.contracts.config import DECLARED_FACETS as DECLARED_FACETS
+from protocore._rs.contracts.config import SpecOverlay as SpecOverlay
+from protocore._rs.contracts.config import _declared_facets as _declared_facets
+from protocore._rs.contracts.config import spec_from_field as spec_from_field
+from protocore._rs.contracts.config import group_from_model as group_from_model
+from protocore._rs.contracts.config import build_loop_group as build_loop_group
 __all__ = [
     "CROSS_GROUP_INVARIANTS",
     "DECLARED_FACETS",

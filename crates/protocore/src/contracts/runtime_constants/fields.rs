@@ -3206,6 +3206,20 @@ impl LoopConstants {
     }
 }
 
+/// What a field states about itself beyond its type and bounds
+/// (`json_schema_extra`), as JSON, by field.
+pub const DECLARED_EXTRAS: [(&str, &str); 3] = [
+    ("agent_max_seconds", "{\"zero_means_unlimited\":true}"),
+    (
+        "parallel_read_tools_max_fanout",
+        "{\"zero_means_unlimited\":true}",
+    ),
+    (
+        "memory_max_records_per_scope",
+        "{\"zero_means_unlimited\":true}",
+    ),
+];
+
 /// What `LoopConstants::long_run` sets over the defaults: the loop guard
 /// tuned for runs of hundreds of turns.
 pub fn long_run_loop_guard() -> Map<String, Value> {

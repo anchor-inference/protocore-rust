@@ -6,7 +6,8 @@
 
 Input: ``export/generated/runtime_constants_catalog.json`` (``extract_rc_catalog.py``,
 read off the pin). Output: ``crates/protocore/src/contracts/runtime_constants/fields.rs``
-in rustfmt's layout - the struct with one typed field per declared field, the
+in rustfmt's layout - the struct with one typed field per declared field, what a field
+states about itself (``json_schema_extra``), the
 enumerations its ``Literal`` fields name, the defaults, the reading of a
 document field by field (Pydantic's lax coercions, see ``document.rs``), the
 field constraints (``gt``/``ge``/``lt``/``le``/``min_length``) and the preset
@@ -273,6 +274,14 @@ def render(catalog: dict) -> str:
             out.append(f"        {line}")
     out.append("    }")
     out.append("}")
+    out.append("")
+    extras = [(f.name, json.dumps(raw["json_schema_extra"], separators=(",", ":")))
+              for f, raw in zip(fields, catalog["fields"]) if raw["json_schema_extra"] is not None]
+    out.append("/// What a field states about itself beyond its type and bounds")
+    out.append("/// (`json_schema_extra`), as JSON, by field.")
+    out.append(f"pub const DECLARED_EXTRAS: [(&str, &str); {len(extras)}] = [")
+    out.extend(f"    ({rust_str(name)}, {rust_str(text)})," for name, text in extras)
+    out.append("];")
     out.append("")
     preset = catalog["long_run_loop_guard"]
     out.append("/// What `LoopConstants::long_run` sets over the defaults: the loop guard")
