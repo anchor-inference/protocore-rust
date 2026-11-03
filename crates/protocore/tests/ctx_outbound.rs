@@ -8,7 +8,8 @@
 //!
 //! `cargo test --release -p protocore --test ctx_outbound -- --ignored
 //! --nocapture` prints the cost of building a request at 0, 1k and 3k
-//! messages.
+//! messages (and at 5k and 8k, past the estimate memo's 4096 entries), and
+//! of the compaction tiers' planning at the same lengths.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -217,7 +218,7 @@ fn median(mut samples: Vec<f64>) -> f64 {
 fn request_build_cost_by_history_length() {
     let rc = rc();
     println!("history  cold_ms  warm_ms  append_ms  p_max_ms  rewritten");
-    for n in [0usize, 1000, 3000] {
+    for n in [0usize, 1000, 3000, 5000, 8000] {
         let mut history = transcript(n);
         let mut cache = ViewCache::new();
         let start = Instant::now();
@@ -314,5 +315,52 @@ fn build_llm_request_alone_by_history_length() {
             std::hint::black_box(request);
         }
         println!("{n:>7}  {:>8.2}", median(samples));
+    }
+}
+
+#[test]
+#[ignore = "timing; run in release with --ignored --nocapture"]
+fn compaction_planning_cost_by_history_length() {
+    use protocore::runtime::context::compaction::{
+        CompactionState, FloorOptions, FoldOptions, Tier2Options, floor_has_work,
+        removable_indices, tier2_has_work, tier3_has_work,
+    };
+    let rc = LoopConstants {
+        model_context_window: 200_000,
+        ..LoopConstants::default()
+    };
+    let state = CompactionState::default();
+    println!("history  estimate_warm_ms  tier2_plan_ms  fold_plan_ms  floor_plan_ms  removable_ms");
+    for n in [1000usize, 3000, 5000, 8000] {
+        let history = transcript(n);
+        let shared = shared_messages(&history);
+        let _ = estimate_history_tokens(shared.iter(), &rc);
+        let time = |f: &dyn Fn()| {
+            let mut samples = Vec::new();
+            for _ in 0..11 {
+                let start = Instant::now();
+                f();
+                samples.push(start.elapsed().as_secs_f64() * 1e3);
+            }
+            median(samples)
+        };
+        let estimate = time(&|| {
+            let _ = estimate_history_tokens(shared.iter(), &rc);
+        });
+        let tier2 = time(&|| {
+            let _ = tier2_has_work(&shared, &state, &rc, &Tier2Options::default());
+        });
+        let fold = time(&|| {
+            let _ = tier3_has_work(&shared, &rc, &FoldOptions::default());
+        });
+        let floor = time(&|| {
+            let _ = floor_has_work(&shared, &rc, &FloorOptions::default());
+        });
+        let removable = time(&|| {
+            let _ = removable_indices(&shared, &rc, &FloorOptions::default());
+        });
+        println!(
+            "{n:>7}  {estimate:>16.3}  {tier2:>13.3}  {fold:>12.3}  {floor:>13.3}  {removable:>12.3}"
+        );
     }
 }
