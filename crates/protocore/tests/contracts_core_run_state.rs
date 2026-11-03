@@ -155,3 +155,147 @@ fn a_payload_that_is_not_an_object_changes_nothing() {
         Some(&json!({"capacity": 4, "in_use": 3}))
     );
 }
+
+mod charging {
+    use std::sync::Arc;
+
+    use protocore::contracts::run_state::{RunScopedState, RunWorkLedgerState};
+    use protocore::runtime::run_work_budget::{RcAllowances, SharedRunWorkLedger};
+    use serde_json::json;
+
+    fn minted(
+        max_runs: Option<i64>,
+        max_tokens: Option<i64>,
+    ) -> (RunScopedState, Arc<dyn RunWorkLedgerState>) {
+        let state = RunScopedState::default();
+        let allowances = RcAllowances::new(max_runs, max_tokens);
+        let ledger = state.with(|data| data.ensure_run_work_ledger(&allowances));
+        (state, ledger)
+    }
+
+    #[test]
+    fn a_minted_ledger_carries_the_caps_of_the_constants() {
+        let (state, _ledger) = minted(Some(5), Some(900));
+        let snapshot = state.to_snapshot();
+        let ledger = snapshot.get("run_work_ledger").unwrap();
+        assert_eq!(ledger["max_child_runs"], json!(5));
+        assert_eq!(ledger["max_tokens"], json!(900));
+        assert_eq!(ledger["tokens_charged"], json!(0));
+    }
+
+    #[test]
+    fn a_missing_cap_reads_as_unlimited() {
+        let (state, _ledger) = minted(None, None);
+        let snapshot = state.to_snapshot();
+        let ledger = snapshot.get("run_work_ledger").unwrap();
+        assert_eq!(ledger["max_child_runs"], json!(0));
+        assert_eq!(ledger["max_tokens"], json!(0));
+    }
+
+    #[test]
+    fn charging_adds_input_and_output_and_ignores_a_negative_figure() {
+        let (state, ledger) = minted(None, Some(100));
+        ledger.charge_tokens(10, 5);
+        ledger.charge_tokens(-7, 3);
+        ledger.charge_tokens(2, -9);
+        let snapshot = state.to_snapshot();
+        assert_eq!(snapshot["run_work_ledger"]["tokens_charged"], json!(20));
+    }
+
+    #[test]
+    fn a_second_ensure_returns_the_ledger_the_first_minted() {
+        let (state, ledger) = minted(None, None);
+        ledger.charge_tokens(4, 4);
+        let again =
+            state.with(|data| data.ensure_run_work_ledger(&RcAllowances::new(Some(9), Some(9))));
+        again.charge_tokens(1, 1);
+        assert_eq!(
+            state.to_snapshot()["run_work_ledger"]["tokens_charged"],
+            json!(10)
+        );
+        assert_eq!(
+            state.to_snapshot()["run_work_ledger"]["max_tokens"],
+            json!(0)
+        );
+    }
+
+    #[test]
+    fn engines_of_one_tree_charge_the_same_ledger_from_many_threads() {
+        let (state, ledger) = minted(None, None);
+        let workers: Vec<_> = (0..8)
+            .map(|_| {
+                let ledger = Arc::clone(&ledger);
+                std::thread::spawn(move || {
+                    for _ in 0..250 {
+                        ledger.charge_tokens(2, 1);
+                    }
+                })
+            })
+            .collect();
+        for worker in workers {
+            worker.join().unwrap();
+        }
+        assert_eq!(
+            state.to_snapshot()["run_work_ledger"]["tokens_charged"],
+            json!(6000)
+        );
+    }
+
+    #[test]
+    fn a_snapshot_is_taken_while_another_thread_charges() {
+        let (state, ledger) = minted(None, None);
+        state.with(|data| {
+            data.ensure_subagent_tree_budget(3, &RcAllowances::default());
+        });
+        let charger = {
+            let ledger = Arc::clone(&ledger);
+            std::thread::spawn(move || {
+                for _ in 0..2000 {
+                    ledger.charge_tokens(1, 1);
+                }
+            })
+        };
+        for _ in 0..200 {
+            let snapshot = state.to_snapshot();
+            assert_eq!(
+                snapshot["subagent_tree_budget"],
+                json!({"capacity": 3, "in_use": 0})
+            );
+        }
+        charger.join().unwrap();
+        assert_eq!(
+            state.to_snapshot()["run_work_ledger"]["tokens_charged"],
+            json!(4000)
+        );
+    }
+
+    #[test]
+    fn a_restored_ledger_keeps_charging_from_what_the_snapshot_stated() {
+        let (state, ledger) = minted(Some(2), Some(50));
+        ledger.charge_tokens(5, 5);
+        let snapshot = serde_json::Value::Object(state.to_snapshot());
+        let restored = RunScopedState::default();
+        restored.apply_snapshot(&snapshot, &RcAllowances::default());
+        let handle = restored.with(|data| data.run_work_ledger.clone()).unwrap();
+        handle.charge_tokens(1, 0);
+        assert_eq!(
+            restored.to_snapshot()["run_work_ledger"]["tokens_charged"],
+            json!(11)
+        );
+    }
+
+    #[test]
+    fn the_shared_ledger_reserves_child_runs_all_or_nothing() {
+        let ledger = SharedRunWorkLedger::shared(3, 0);
+        assert_eq!(ledger.reserve_child_runs(2, None).granted, 2);
+        assert_eq!(ledger.reserve_child_runs(2, None).granted, 0);
+        assert_eq!(ledger.child_runs_started(), 2);
+    }
+
+    #[test]
+    #[should_panic(expected = "lock order")]
+    fn charging_under_the_state_lock_is_a_lock_order_panic() {
+        let (state, ledger) = minted(None, None);
+        state.with(|_| ledger.charge_tokens(1, 1));
+    }
+}

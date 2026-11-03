@@ -153,6 +153,24 @@ What the base does now, beyond the description above (which it keeps):
 - **A `bytes` field read back** from the dump (`as_annotated`) decodes standard
   base64, and a body that starts with `base64:` decodes what follows: the
   pin writes `WorkspaceUnit.content` so.
+- **Private attributes** (`private = [("_name", factory), ...]`, optional and
+  additive). Each name is a `PrivateAttr` of the pin's class; the factory is
+  a `fn(Python) -> PyResult<Py<PyAny>>` that makes the default of a new
+  instance (`model::empty_dict` for `default_factory=dict`), so every
+  instance holds objects of its own, whether it is made by the constructor,
+  `model_validate`, `model_validate_json`, `model_construct`, a copy or
+  unpickling. The values live in one dictionary, `__pydantic_private__`
+  (`None` on a model that declares none), never in `__dict__`, a dump,
+  `model_fields` or `model_fields_set`. Reading and assigning a declared
+  name works on a frozen model too; deleting one removes it (reading it
+  again is an `AttributeError`). `==` compares the dictionaries as well as
+  the fields; `hash` does not read them. `model_copy()` and `copy.copy` copy
+  the dictionary one level deep (the values are shared), `model_copy(deep=True)` and
+  `copy.deepcopy` copy it wholly, sharing the `memo`; `__getstate__` and
+  pickle carry it under `__pydantic_private__`. A name with an underscore
+  that is not declared is not a private attribute here: assignment to it is
+  refused as to any other name that is no field (the pin stores it in
+  `__dict__`).
 - **Python subclasses with fields** (`model/subclass.py`): a subclass's own
   fields are validated by a Pydantic model of just those fields, held in the
   instance dictionary and recorded in `model_fields_set`; dumps,

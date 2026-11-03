@@ -60,6 +60,16 @@ pub struct ToolCallSoftCapState {
 pub trait RunWorkLedgerState: Send + Sync + fmt::Debug {
     /// `RunWorkLedger.to_snapshot()`.
     fn to_snapshot(&self) -> Map<String, Value>;
+
+    /// `RunWorkLedger.charge_tokens(input_tokens=, output_tokens=)`: add one
+    /// LLM call to the tree total; a negative figure counts as zero.
+    ///
+    /// Called from every engine of the tree against the same ledger, so an
+    /// implementor holds a lock of its own for it (level `Cell`) and the
+    /// caller does not hold the run state's lock (`RunScopedState::with`)
+    /// while it charges. The default is the read-only implementor's: it
+    /// states a ledger and charges nothing.
+    fn charge_tokens(&self, _input_tokens: i64, _output_tokens: i64) {}
 }
 
 /// The concurrency budget shared by a run tree, as the run state snapshots it.

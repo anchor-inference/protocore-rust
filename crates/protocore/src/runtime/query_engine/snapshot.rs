@@ -22,9 +22,6 @@
 //! refuses with [`TurnError::Unbuilt`]. Where that does not hold the
 //! snapshot refuses loudly instead ([`SnapshotGap`]):
 //!
-//! * after `rearm()` — the native re-arm resets attributes the reference
-//!   keeps across it (`_REARM_PRESERVED_ATTRS`: the rules mark, the skill
-//!   catalogue, the tool deferral, the prompt anchor, the calibration);
 //! * once the run has provider usage — the native round does not charge the
 //!   run work ledger with it, which the reference's does;
 //! * with a background pool or a provider chain and no drive context
@@ -143,22 +140,9 @@ pub const HOST_SNAPSHOT_ATTRS: &[&str] = &[
     "lanes",
 ];
 
-/// What the reference keeps across `rearm()` and the native re-arm resets.
-pub const REARM_RESET_FIELDS: &[&str] = &[
-    "tool_group_rules_mark",
-    "skill_catalog_block_sha256",
-    "deferred_tool_groups",
-    "last_observed_prompt_tokens",
-    "prompt_anchor",
-    "request_overhead_tokens_raw",
-    "token_estimate_calibration_model",
-];
-
 /// Why a native snapshot cannot be taken honestly yet.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SnapshotGap {
-    /// The engine was re-armed; [`REARM_RESET_FIELDS`] were reset.
-    Rearmed,
     /// Tokens on the run's usage the run work ledger was not charged with
     /// (`_charge_run_work_tokens`, `query.py`): the native round adds a
     /// provider's usage to `total_usage` and charges no ledger.
@@ -177,13 +161,6 @@ pub enum SnapshotGap {
 impl SnapshotGap {
     fn into_error(self) -> TurnError {
         match self {
-            SnapshotGap::Rearmed => TurnError::unbuilt(
-                WRITER_AREA,
-                format!(
-                    "engine.snapshot() after rearm(): the native re-arm resets {}, which the reference keeps",
-                    REARM_RESET_FIELDS.join(", ")
-                ),
-            ),
             SnapshotGap::UsageNotCharged => TurnError::unbuilt(
                 WRITER_AREA,
                 "engine.snapshot() after provider usage: the native round does not charge run_scoped_state.run_work_ledger.tokens_charged (_charge_run_work_tokens)",
@@ -237,9 +214,6 @@ impl SnapshotSource for EngineSnapshot {
 /// What makes the snapshot refuse, checked before anything is built;
 /// `with_cx` says whether the ports can be read.
 pub fn snapshot_gap(engine: &QueryEngine, with_cx: bool) -> Option<SnapshotGap> {
-    if engine.with_state_host(|s| s.tool_rules_mark.is_empty()) {
-        return Some(SnapshotGap::Rearmed);
-    }
     let usage = engine.total_usage();
     if usage.input_tokens + usage.output_tokens > 0 {
         return Some(SnapshotGap::UsageNotCharged);
@@ -322,6 +296,11 @@ fn build(engine: &QueryEngine, cx: Option<&CallCx>) -> Result<Map<String, Value>
                     (None, None) => None,
                 },
                 tool_rules_mark: s.tool_rules_mark.clone(),
+                compaction: compaction_state(&s.compaction_state),
+                compact_checkpoint: s
+                    .compact_checkpoint
+                    .as_ref()
+                    .map(|checkpoint| checkpoint.to_dict()),
                 skill_catalog_block_sha256: s
                     .skill_catalog_block
                     .as_ref()
@@ -388,7 +367,7 @@ fn build(engine: &QueryEngine, cx: Option<&CallCx>) -> Result<Map<String, Value>
         "token_estimate_calibration_model",
         Value::from(state_fields.calibration_model),
     );
-    put("compaction", empty_compaction_state());
+    put("compaction", state_fields.compaction);
     put("last_heartbeat_ms", Value::from(0));
     put(
         "terminal_only_active",
@@ -500,7 +479,12 @@ fn build(engine: &QueryEngine, cx: Option<&CallCx>) -> Result<Map<String, Value>
         RUN_SCOPED_STATE_SNAPSHOT_KEY,
         Value::Object(run_scoped_snapshot(&run_state)),
     );
-    put("compact_checkpoint", Value::Null);
+    put(
+        "compact_checkpoint",
+        state_fields
+            .compact_checkpoint
+            .map_or(Value::Null, Value::Object),
+    );
     put("active_rule_paths", Value::Array(Vec::new()));
     put("discovered_rules", Value::Array(Vec::new()));
     put("session_grants", Value::Array(Vec::new()));
@@ -568,6 +552,8 @@ struct StateFields {
     turns_since_last_byte_adding_mutation: i64,
     deferred_tool_groups: Option<Vec<String>>,
     tool_rules_mark: String,
+    compaction: Value,
+    compact_checkpoint: Option<Map<String, Value>>,
     skill_catalog_block_sha256: Option<String>,
     last_step_settings: Option<Result<Value, String>>,
 }
@@ -635,15 +621,38 @@ fn chain_model_name(engine: &QueryEngine, cx: &CallCx) -> Result<Option<String>,
     }
 }
 
-/// `CompactionState()` as the snapshot states it: nothing native writes it
-/// (compaction is the context manager's, refused by the native turn).
-fn empty_compaction_state() -> Value {
+/// The `compaction` entry (`query_engine.py:3219-3228`).
+/// `summarised_turn_ids` is a set on the pin, listed in its iteration order
+/// (which depends on the string hash seed); here it is listed sorted.
+fn compaction_state(state: &crate::runtime::context::compaction::CompactionState) -> Value {
+    let mut turn_ids: Vec<&String> = state.summarised_turn_ids.iter().collect();
+    turn_ids.sort();
+    let mut failed = Map::new();
+    for (key, count) in &state.failed_anchor_keys {
+        failed.insert(key.clone(), Value::from(*count));
+    }
     let mut out = Map::new();
-    out.insert("retry_count".into(), Value::from(0));
-    out.insert("reactive_retry_count".into(), Value::from(0));
-    out.insert("summarised_turn_ids".into(), Value::Array(Vec::new()));
-    out.insert("blob_refs_created".into(), Value::Array(Vec::new()));
-    out.insert("failed_anchor_keys".into(), Value::Object(Map::new()));
+    out.insert("retry_count".into(), Value::from(state.retry_count));
+    out.insert(
+        "reactive_retry_count".into(),
+        Value::from(state.reactive_retry_count),
+    );
+    out.insert(
+        "summarised_turn_ids".into(),
+        Value::Array(turn_ids.into_iter().cloned().map(Value::String).collect()),
+    );
+    out.insert(
+        "blob_refs_created".into(),
+        Value::Array(
+            state
+                .blob_refs_created
+                .iter()
+                .cloned()
+                .map(Value::String)
+                .collect(),
+        ),
+    );
+    out.insert("failed_anchor_keys".into(), Value::Object(failed));
     Value::Object(out)
 }
 
