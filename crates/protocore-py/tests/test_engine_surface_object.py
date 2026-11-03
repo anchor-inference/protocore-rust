@@ -178,17 +178,25 @@ async def test_run_admits_natively() -> None:
     assert engine.turn_count == 0
 
 
-async def test_run_drives_until_the_snapshot_it_needs() -> None:
+async def test_run_drives_natively_with_the_consumer_as_the_turn_task() -> None:
     from protocore.contracts.types import Message, MessageRole, TextBlock
 
     engine = _engine()
     message = Message(role=MessageRole.user, content_blocks=[TextBlock(text="hi")])
-    gen = engine.run(message)
-    # The opening snapshot is the resume area's `engine.snapshot()`.
+    before = rs.runtime_info()["drives_native"]
+    seen = []
+    # The closing snapshot after a model round still waits for fields the
+    # native round does not record; everything up to it is the native drive.
     with pytest.raises(rs.UnbuiltError, match="snapshot"):
-        await gen.__anext__()
+        async for event in engine.run(message):
+            seen.append(str(event.type))
+            assert engine._current_turn_task is asyncio.current_task()
+            engine.stop()  # from the driving task: the flag only
+    assert seen[:2] == ["state_changed", "hook_fired"]
+    assert engine.stop_requested is True
     assert engine.turn_count == 1
     assert engine._current_turn_task is None
+    assert rs.runtime_info()["drives_native"] == before + 1
 
 
 def test_config_normalises_sequences() -> None:
