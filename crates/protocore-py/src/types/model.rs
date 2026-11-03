@@ -1432,7 +1432,7 @@ macro_rules! frozen_py_model {
                     return Ok(this.clone());
                 }
                 let mut overlay = Vec::new();
-                let layout = $crate::types::model_fields::layout(py, $pyname);
+                let layout = Self::own_layout(py);
                 for (name, key) in layout.names.iter().zip(&layout.keys) {
                     let Some(value) = dict.get_item(key.bind(py))? else { continue };
                     if Self::MUTABLE || $crate::types::model::may_have_changed(&value, 0)? {
@@ -1566,6 +1566,12 @@ macro_rules! frozen_py_model {
                 Py::new(py, value.initializer(py)?)
             }
 
+            /// This model's field layout, found once.
+            fn own_layout(py: Python<'_>) -> &'static $crate::types::model_fields::Layout {
+                static LAYOUT: std::sync::OnceLock<&'static $crate::types::model_fields::Layout> = std::sync::OnceLock::new();
+                LAYOUT.get_or_init(|| $crate::types::model_fields::layout(py, $pyname))
+            }
+
             /// Let a reader of nested values take an instance's document off
             /// its Rust value ([`native_read`](crate::types::model::native_read)).
             fn register_native_read(py: Python<'_>) {
@@ -1668,21 +1674,28 @@ macro_rules! frozen_py_model {
                 let this = slf.get();
                 // The Rust value takes the declared fields an update names;
                 // the fields a Python subclass declares live in the dictionary.
-                let layout = $crate::types::model_fields::layout(py, $pyname);
+                let layout = Self::own_layout(py);
                 let declared_update = match update {
                     Some(update) if !update.is_empty() => {
-                        let own = pyo3::types::PyDict::new(py);
-                        for (key, value) in update.iter() {
-                            if key.extract::<String>().is_ok_and(|k| layout.names.contains(&k.as_str())) {
-                                own.set_item(key, value)?;
+                        let declared = |key: &Bound<'_, PyAny>| {
+                            key.cast::<pyo3::types::PyString>().ok().and_then(|k| k.to_str().ok()).is_some_and(|k| layout.declares(k))
+                        };
+                        if update.keys().iter().all(|key| declared(&key)) {
+                            Some(update.clone())
+                        } else {
+                            let own = pyo3::types::PyDict::new(py);
+                            for (key, value) in update.iter() {
+                                if declared(&key) {
+                                    own.set_item(key, value)?;
+                                }
                             }
+                            (!own.is_empty()).then_some(own)
                         }
-                        (!own.is_empty()).then_some(own)
                     }
                     _ => None,
                 };
                 let quick = match &declared_update {
-                    Some(updated) if !updated.keys().iter().any(|k| k.extract::<String>().is_ok_and(|k| Self::HOST.contains(&k.as_str()))) => {
+                    Some(updated) if Self::HOST.is_empty() || !updated.keys().iter().any(|k| k.extract::<String>().is_ok_and(|k| Self::HOST.contains(&k.as_str()))) => {
                         <Hooks as $crate::types::model::ModelHooks<Self>>::copy_with(this, updated).transpose()?
                     }
                     _ => None,
@@ -1959,7 +1972,7 @@ macro_rules! frozen_py_model {
                     Some(values) => values.copy()?,
                     None => pyo3::types::PyDict::new(py),
                 };
-                let layout = $crate::types::model_fields::layout(py, $pyname);
+                let layout = Self::own_layout(py);
                 let own = pyo3::types::PyDict::new(py);
                 for (key, value) in values.iter() {
                     if key.extract::<String>().is_ok_and(|k| layout.names.contains(&k.as_str())) {

@@ -1525,7 +1525,7 @@ impl GivenFields {
     pub fn from_kwargs(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
         match kwargs {
             Some(dict) => Ok(Self::of(shape_of_py(dict.as_any())?)),
-            None => Ok(Self::of(Value::Object(serde_json::Map::new()))),
+            None => Ok(Self::flat(Vec::new())),
         }
     }
 
@@ -1544,6 +1544,26 @@ impl GivenFields {
         let Some(update) = update else {
             return Ok(self.clone());
         };
+        // A flat record stays flat under an update of whole values.
+        if let Some(Kept::Flat(names, _)) = self.0.as_deref()
+            && update.iter().all(|(key, value)| {
+                key.is_instance_of::<pyo3::types::PyString>()
+                    && (value.is_none()
+                        || value.is_instance_of::<pyo3::types::PyString>()
+                        || value.is_instance_of::<pyo3::types::PyBool>()
+                        || value.is_instance_of::<pyo3::types::PyInt>()
+                        || value.is_instance_of::<PyFloat>())
+            })
+        {
+            let mut names = names.clone();
+            for key in update.keys() {
+                let key: String = key.extract()?;
+                if !names.iter().any(|name| *name == key) {
+                    names.push(std::borrow::Cow::Owned(key));
+                }
+            }
+            return Ok(Self::flat(names));
+        }
         let Some(Value::Object(base)) = self.record().cloned() else {
             return Ok(self.clone());
         };

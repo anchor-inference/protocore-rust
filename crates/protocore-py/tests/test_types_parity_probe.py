@@ -245,9 +245,39 @@ def subclass_matrix(out: dict[str, Any]) -> None:
     out["sub2.construct.dump_unset"] = call(lambda: built.model_dump(exclude_unset=True))
 
 
+class HostLike(LoopConstants):
+    extra_knob: int = 3
+    tags: list[str] = []
+
+
+def constants_subclass_matrix(out: dict[str, Any]) -> None:
+    h = HostLike(max_turns_per_run=5, tags=["a"])
+    picked = {"max_turns_per_run", "model_context_window", "extra_knob", "tags"}
+    out["hostlike.dump"] = call(lambda: h.model_dump(include=picked))
+    out["hostlike.fields_set"] = call(lambda: sorted(h.model_fields_set))
+    copied = h.model_copy(update={"max_turns_per_run": 9, "extra_knob": 4})
+    out["hostlike.copy"] = call(lambda: (type(copied).__name__, copied.max_turns_per_run, copied.extra_knob,
+                                         sorted(copied.model_fields_set), copied.model_dump(include=picked)))
+    out["hostlike.copy.json"] = call(lambda: json.loads(copied.model_dump_json(include=picked)))
+    out["hostlike.copy.shares"] = call(lambda: h.model_copy().tags is h.tags)
+    out["hostlike.deep.shares"] = call(lambda: h.model_copy(deep=True).tags is h.tags)
+    out["hostlike.deepcopy"] = call(lambda: (type(copy.deepcopy(h)).__name__, copy.deepcopy(h) == h))
+    out["hostlike.copy.eq"] = call(lambda: (h.model_copy() == h, copied == h))
+    out["hostlike.copy.bad_type"] = call(lambda: h.model_copy(update={"max_turns_per_run": "many"}).max_turns_per_run)
+    out["hostlike.copy.bad_type.dump"] = call(lambda: h.model_copy(update={"max_turns_per_run": "many"}).model_dump(
+        include={"max_turns_per_run"}))
+    out["rc.copy.bad_type"] = call(lambda: LoopConstants().model_copy(update={"max_turns_per_run": "many"}).model_dump(
+        include={"max_turns_per_run"}))
+    validated = LoopConstants.model_validate({"max_turns_per_run": 3, "tool_deferral_mode": "off"})
+    out["rc.validated.unset"] = call(lambda: validated.model_dump(exclude_unset=True))
+    out["rc.validated.fields_set"] = call(lambda: sorted(validated.model_fields_set))
+    out["rc.validated.copy.unset"] = call(lambda: validated.model_copy(update={"model_context_window": 9000})
+                                          .model_dump(exclude_unset=True))
+
+
 def main() -> None:
     out: dict[str, Any] = {}
-    for part in (dump_matrix, copy_matrix, hash_matrix, construct_matrix, subclass_matrix):
+    for part in (dump_matrix, copy_matrix, hash_matrix, construct_matrix, subclass_matrix, constants_subclass_matrix):
         part(out)
     print(json.dumps(out, sort_keys=True))
 
