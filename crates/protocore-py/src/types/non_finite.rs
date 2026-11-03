@@ -74,13 +74,20 @@ struct FloatField {
 }
 
 thread_local! {
-    static FIELDS: RefCell<HashMap<String, Rc<Vec<FloatField>>>> = RefCell::new(HashMap::new());
+    // By the address of the model's name, a literal that lives as long as the
+    // program: no text to hash on the path of every construction.
+    static FIELDS: RefCell<HashMap<usize, (String, Rc<Vec<FloatField>>)>> = RefCell::new(HashMap::new());
 }
 
 /// The fields of `model` the catalog declares `float` or `float | None`, with
 /// their bounds.
 fn float_fields(model: &str) -> Rc<Vec<FloatField>> {
-    if let Some(known) = FIELDS.with(|all| all.borrow().get(model).cloned()) {
+    if let Some(known) = FIELDS.with(|all| {
+        all.borrow()
+            .get(&(model.as_ptr() as usize))
+            .filter(|(name, _)| name == model)
+            .map(|(_, fields)| fields.clone())
+    }) {
         return known;
     }
     let found: Vec<FloatField> = MODELS
@@ -112,7 +119,10 @@ fn float_fields(model: &str) -> Rc<Vec<FloatField>> {
         })
         .unwrap_or_default();
     let found = Rc::new(found);
-    FIELDS.with(|all| all.borrow_mut().insert(model.to_string(), found.clone()));
+    FIELDS.with(|all| {
+        all.borrow_mut()
+            .insert(model.as_ptr() as usize, (model.to_string(), found.clone()))
+    });
     found
 }
 

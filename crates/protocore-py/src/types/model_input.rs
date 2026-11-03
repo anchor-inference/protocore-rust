@@ -65,7 +65,7 @@ struct Plan {
 }
 
 thread_local! {
-    static PLANS: RefCell<HashMap<&'static str, Rc<Plan>>> = RefCell::new(HashMap::new());
+    static PLANS: RefCell<HashMap<usize, Rc<Plan>>> = RefCell::new(HashMap::new());
     static CLASSES: RefCell<HashMap<&'static str, Py<PyType>>> = RefCell::new(HashMap::new());
 }
 
@@ -137,7 +137,7 @@ fn shape_of(annotation: &str) -> Option<Shape> {
 }
 
 fn plan_of(model: &'static str) -> Rc<Plan> {
-    if let Some(plan) = PLANS.with(|all| all.borrow().get(model).cloned()) {
+    if let Some(plan) = PLANS.with(|all| all.borrow().get(&(model.as_ptr() as usize)).cloned()) {
         return plan;
     }
     let fields = MODELS
@@ -151,7 +151,10 @@ fn plan_of(model: &'static str) -> Rc<Plan> {
         })
         .unwrap_or_default();
     let plan = Rc::new(Plan { fields });
-    PLANS.with(|all| all.borrow_mut().insert(model, plan.clone()));
+    PLANS.with(|all| {
+        all.borrow_mut()
+            .insert(model.as_ptr() as usize, plan.clone())
+    });
     plan
 }
 
@@ -260,11 +263,17 @@ fn class_of<'py>(py: Python<'py>, name: &'static str) -> Option<Bound<'py, PyTyp
 /// per type and union.
 fn is_instance_of_any(py: Python<'_>, members: &[&'static str], value: &Bound<'_, PyAny>) -> bool {
     thread_local! {
-        static KNOWN: RefCell<HashMap<(usize, usize), bool>> = RefCell::new(HashMap::new());
+        // A handful of (type, union) pairs ever: a scan beats a hash.
+        static KNOWN: RefCell<Vec<(usize, usize, bool)>> = const { RefCell::new(Vec::new()) };
     }
     let kind = value.get_type();
     let key = (kind.as_ptr() as usize, members.as_ptr() as usize);
-    if let Some(known) = KNOWN.with(|all| all.borrow().get(&key).copied()) {
+    if let Some(known) = KNOWN.with(|all| {
+        all.borrow()
+            .iter()
+            .find(|(kind, union, _)| (*kind, *union) == key)
+            .map(|(_, _, held)| *held)
+    }) {
         return known;
     }
     // Only a model can be an instance of a model.
@@ -277,7 +286,7 @@ fn is_instance_of_any(py: Python<'_>, members: &[&'static str], value: &Bound<'_
         });
     // The type is kept alive with the entry, so its address is not reused.
     std::mem::forget(kind.clone().unbind());
-    KNOWN.with(|all| all.borrow_mut().insert(key, held));
+    KNOWN.with(|all| all.borrow_mut().push((key.0, key.1, held)));
     held
 }
 
@@ -352,6 +361,36 @@ fn located(py: Python<'_>, loc: &[Step]) -> Vec<Py<PyAny>> {
         .collect()
 }
 
+/// Whether `value` meets `shape` everywhere under it. It allocates nothing, so
+/// the common input, which meets it, pays for the walk and no more; an input
+/// that does not is walked again by [`walk`], which records where.
+fn meets(py: Python<'_>, shape: &Shape, value: &Bound<'_, PyAny>, json: bool) -> bool {
+    match shape {
+        Shape::Members(members) => {
+            value.is_instance_of::<PyDict>()
+                || (!json && is_instance_of_any(py, members, value))
+                // The slowest question last: a `Mapping` that is not a `dict`.
+                || is_mapping(value)
+        }
+        Shape::Optional(inner) => value.is_none() || meets(py, inner, value, json),
+        Shape::Items(inner) => {
+            if let Ok(list) = value.cast::<PyList>() {
+                list.iter().all(|item| meets(py, inner, &item, json))
+            } else if let Ok(items) = value.cast::<PyTuple>() {
+                items.iter().all(|item| meets(py, inner, &item, json))
+            } else {
+                true
+            }
+        }
+        Shape::Values(inner) => match value.cast::<PyDict>() {
+            Ok(entries) => entries
+                .iter()
+                .all(|(_, item)| meets(py, inner, &item, json)),
+            Err(_) => true,
+        },
+    }
+}
+
 /// Refuse, with pydantic's own error, a value under `input` that sits where
 /// the model `model` declares a model and is neither a mapping nor an
 /// instance of the declared class. `title` is the name the error is raised
@@ -370,6 +409,15 @@ pub(crate) fn check_nested(
     let Ok(entries) = input.cast::<PyDict>() else {
         return Ok(());
     };
+    if plan.fields.iter().all(|(field, shape)| {
+        entries
+            .get_item(field)
+            .ok()
+            .flatten()
+            .is_none_or(|value| meets(py, shape, &value, json))
+    }) {
+        return Ok(());
+    }
     let mut refusals = Vec::new();
     let mut loc = Vec::new();
     for (field, shape) in &plan.fields {
