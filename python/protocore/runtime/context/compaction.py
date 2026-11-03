@@ -203,7 +203,7 @@ from protocore._rs.runtime.context.compaction import estimate_message_tokens as 
 from protocore._rs.runtime.context.compaction import estimate_history_tokens as estimate_history_tokens
 from protocore._rs.runtime.context.compaction import estimate_history_tokens_uncalibrated as estimate_history_tokens_uncalibrated
 _content_is_already_compacted = _Unbuilt("protocore.runtime.context.compaction._content_is_already_compacted")
-_stable_turn_key = _Unbuilt("protocore.runtime.context.compaction._stable_turn_key")
+from protocore._rs.runtime.context.compaction import _stable_turn_key as _stable_turn_key
 from protocore._rs.runtime.context.compaction import current_tool_batch_protect_index as current_tool_batch_protect_index
 _effective_eligible_upper = _Unbuilt("protocore.runtime.context.compaction._effective_eligible_upper")
 _is_compaction_summary = _Unbuilt("protocore.runtime.context.compaction._is_compaction_summary")
@@ -225,7 +225,7 @@ _first_user_turn_index = _Unbuilt("protocore.runtime.context.compaction._first_u
 _session_history_seed_indices = _Unbuilt("protocore.runtime.context.compaction._session_history_seed_indices")
 _compaction_reference_indices = _Unbuilt("protocore.runtime.context.compaction._compaction_reference_indices")
 _build_summarisation_units = _Unbuilt("protocore.runtime.context.compaction._build_summarisation_units")
-_wrap_compaction_summary = _Unbuilt("protocore.runtime.context.compaction._wrap_compaction_summary")
+from protocore._rs.runtime.context.compaction import _wrap_compaction_summary as _wrap_compaction_summary
 _compaction_wrapper_floor_tokens = _Unbuilt("protocore.runtime.context.compaction._compaction_wrapper_floor_tokens")
 RequestRecorder = Callable[[LLMRequest], Awaitable[Any]]
 _SummaryOutcome = _Unbuilt("protocore.runtime.context.compaction._SummaryOutcome")

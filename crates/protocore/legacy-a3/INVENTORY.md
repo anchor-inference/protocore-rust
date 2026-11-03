@@ -62,9 +62,6 @@ Owner is the area that ports the file (the same names as the gate fragments in
 | `runtime/answer_narration.rs` | dispatch | 390 | translation of protocore/runtime/answer_narration.py |
 | `runtime/background.rs` | a3-only, not ported | 416 | no a26 module |
 | `runtime/candidate_delivery.rs` | dispatch | 176 | translation of protocore/runtime/candidate_delivery.py |
-| `runtime/context/manager.rs` | context-manager | 584 | translation of protocore/runtime/context/manager.py |
-| `runtime/context/mod.rs` | context-manager | 22 | a3 module index; the a26 tree has its own |
-| `runtime/context/session_memory.rs` | context-manager | 1190 | translation of protocore/runtime/context/session_memory.py |
 | `runtime/deadline_clock.rs` | policies | 175 | translation of protocore/runtime/deadline_clock.py |
 | `runtime/execution_profile.rs` | policies | 135 | translation of protocore/runtime/execution_profile.py |
 | `runtime/finalization_contract.rs` | a3-only, not ported | 308 | no a26 module |
@@ -110,6 +107,8 @@ the same name.
 | `runtime/compact_checkpoint.rs` | `DEFAULT_TRACKED_TOOL_NAMES` | `tracked_tool_names`: at the pin the names come from the runtime constants and the tool roles |
 | `runtime/context/compaction.rs` | `CompactionExhaustedError` | `CompactionError`: its `Exhausted` variant |
 | `runtime/context/compaction.rs` | `SkipReason`, `_tool_name_by_call_id`, `build_summary_schema` | not at the pin: its `compaction.py` has none of them |
+| `runtime/context/session_memory.rs` | `FILE_WRITE_TOOLS`, `CONTENT_ARG_KEYS`, `_arg_by_keys` | `string_argument`: the pin reads a write's path and content by the argument slot of the tool's role, not by a list of tool names and keys |
+| `runtime/context/session_memory.rs` | `_message_tokens`, `estimate_messages_tokens` | `estimate_message_tokens`: the pin sizes session memory with the one shared estimate |
 | `runtime/result_eviction.rs` | `EVICTABLE_TOOLS` | `evictable_tool_names`: at the pin the names come from the runtime constants and the tool roles |
 | `runtime/tool_registry.rs` | `ToolView` | not at the pin: its `tool_registry.py` has no view type |
 | `runtime/tool_result_split.rs` | `split_result`, `llm_content_only` | `project_result_content`: the pin's `tool_result_split.py` projects the content by a plan (`split_plan`) |
