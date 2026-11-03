@@ -1837,7 +1837,10 @@ mod tests {
     #[test]
     fn format_map_takes_one_mapping_and_no_keywords() {
         let map = dict([("a", Value::from(1)), ("b", Value::from("x"))]);
-        assert_eq!(format_map_str("{a}-{b}", &[map.clone()]).unwrap(), "1-x");
+        assert_eq!(
+            format_map_str("{a}-{b}", std::slice::from_ref(&map)).unwrap(),
+            "1-x"
+        );
         for args in [vec![], vec![map.clone(), map]] {
             let err = format_map_str("{a}", &args).unwrap_err();
             assert!(
