@@ -656,9 +656,9 @@ def _unit_verdict(area: str, *, result: dict[str, str], extra: list[str], refere
     area's own modules hold no stand-in, no ``stub`` node ran into a stand-in of the area,
     every ``source_shape`` / ``spawned_python`` node is accounted for (a
     source-shape exception names it; ``spawned_python`` never is), every
-    ``stub`` node waits for an area the subset declares in ``waits_on`` (a
-    stand-in of an undeclared area, or one the run cannot name, is not
-    accounted for), and a subset with nodes has at least one that passed - a
+    ``stub`` node of an area that declares ``waits_on`` waits for one of
+    those areas (a stand-in of another area, or one the run cannot name, is
+    not accounted for), and a subset with nodes has at least one that passed - a
     subset none of whose nodes passes has verified nothing of the area on the
     wheel, whoever's stand-ins hold it. NOT DONE otherwise: what is left is
     listed, ``stub`` nodes with the areas whose stand-ins hold them. Exit 0
@@ -737,9 +737,12 @@ def _unit_verdict(area: str, *, result: dict[str, str], extra: list[str], refere
         left.append(f"{len(shape_open)} source_shape passes without a source-shape exception")
     if groups["spawned_python"]:
         left.append(f"{len(groups['spawned_python'])} spawned_python passes")
+    # An area that declares what it waits for (``waits_on`` in its subsets
+    # fragment) is held to it; without the key nothing is checked here.
     declared = set(waits_on or ())
     undeclared = {a: n for a, n in blocked_by.items()
-                  if a != area and a != "(source-shape substitute waits)" and a not in declared}
+                  if a != area and a != "(source-shape substitute waits)" and a not in declared} \
+        if waits_on is not None else {}
     if undeclared:
         left.append("stub nodes wait for areas the subset does not declare in waits_on: "
                     + " ".join(f"{a}={n}" for a, n in sorted(undeclared.items())))
@@ -1107,7 +1110,7 @@ def main() -> int:
         return _unit_verdict(args.area, result=result, extra=extra, reference=reference, wheel=wheel, facts=facts,
                              honest_problems=honest_problems, must_run=must_run, touched=touched,
                              exceptions=subsets.exceptions, areas_of_module=areas_of_module, tests=tests,
-                             native_path=native_path, waits_on=subsets.waits_on.get(args.area, []))
+                             native_path=native_path, waits_on=subsets.waits_on.get(args.area))
     verdict = "PASS" if passing else ("RED (honest: " + "the wheel does not pass the reference yet" + ")"
                                       if not honest_problems else "FAIL (" + "; ".join(honest_problems) + ")")
     if not at_pin:

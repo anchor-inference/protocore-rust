@@ -94,16 +94,16 @@ unit        DONE | NOT DONE (honest: …) | FAIL (…)
   stand-ins (`_rs.unbuilt_names()` by `SOURCE_MAP.toml` area), a `stub` node
   ran into one of them, a `source_shape`/`spawned_python` pass is not
   accounted for (a source-shape exception names it; `spawned_python` never is),
-  a `stub` node waits for an area the subset does not declare in `waits_on`
-  (`subsets.d/<area>.toml`; a stand-in the run cannot name counts as
-  undeclared), or the subset has nodes and none of them passed: then nothing
+  a `stub` node of an area that declares `waits_on` (`subsets.d/<area>.toml`)
+  waits for another area (a stand-in the run cannot name counts as
+  undeclared; without the key this is not checked), or the subset has nodes and none of them passed: then nothing
   of the area is verified on the wheel, whichever areas' stand-ins hold the
   nodes. `SOURCE_MAP.toml` gives each module to the area that builds its
   Python surface - `runtime/query` and `runtime/query_engine` to
   engine-surface - so the stand-ins of the engine count as engine-surface's
   own.
-- **DONE** (exit 0): none of that. `stub` nodes may remain, each waiting for an
-  area of `waits_on`; each is listed with the stand-ins, and so the areas,
+- **DONE** (exit 0): none of that. `stub` nodes may remain (each waiting for an
+  area of `waits_on`, where the area declares it); each is listed with the stand-ins, and so the areas,
   that hold it: that list is what the area reports as waiting for others. An area with an empty subset (above) is judged
   by its Rust and binding tests alone.
 
