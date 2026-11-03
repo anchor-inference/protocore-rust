@@ -107,7 +107,7 @@ def refusal(fn) -> Any:
     limit of the model base, ``docs/native/types.md``); a refusal that is not
     a ``ValidationError`` (a validator's own ``ValueError``) is compared whole."""
     try:
-        return ["accepted", plain(fn())]
+        return ["accepted", settled(plain(fn()))]
     except pydantic.ValidationError:
         return ["raised", "ValidationError"]
     except BaseException as error:  # noqa: BLE001
@@ -1473,6 +1473,199 @@ def _class_of(fn):
     return "accepted"
 
 
+def evidence_methods_matrix(out: dict[str, Any]) -> None:
+    import copy
+    import pickle
+
+    from protocore.contracts import evidence as ev
+
+    S = ev.VerificationState
+    O, REC, L = ev.RunTreeOrigin, ev.EvidenceRecord, ev.EvidenceLedger
+    # ---- RunTreeOrigin.belongs_to_root
+    for n, o in enumerate([ROOT_ORIGIN, ORIGIN, {"run_id": "x", "root_run_id": "x", "depth": 0}]):
+        for root in ("r0", "r1", "x", "", None, 5):
+            out[f"evm.belongs.{n}.{root!r}"] = call(lambda o=o, root=root: O(**o).belongs_to_root(root))
+    out["evm.belongs.keyword"] = call(lambda: O(**ORIGIN).belongs_to_root(run_id="r0"))
+    out["evm.belongs.none"] = call(lambda: O(**ORIGIN).belongs_to_root())
+    # ---- ToolEvidenceContext.with_producer_binding
+    binding = ev.EvidenceProducerBinding(producer_id="p", producer_revision="2")
+    ctx = ev.ToolEvidenceContext(origin=O(**ORIGIN), admission_deferred=True)
+    for name, b in {"binding": binding, "none": None, "dict": {"producer_id": "p", "producer_revision": "2"}, "int": 5}.items():
+        out[f"evm.bind.{name}"] = call(lambda b=b: (lambda c: (type(c).__name__, c.admission_deferred, c.origin == ctx.origin, plain(c.producer_binding), c is not ctx,
+                                                              sorted(c.model_fields_set)))(ctx.with_producer_binding(b)))
+    out["evm.bind.original"] = call(lambda: (ctx.with_producer_binding(binding), plain(ctx.producer_binding))[1])
+    out["evm.bind.twice"] = call(lambda: plain(ctx.with_producer_binding(binding).with_producer_binding(None).producer_binding))
+    out["evm.bind.keyword"] = call(lambda: ctx.with_producer_binding(binding=binding).producer_binding == binding)
+    out["evm.bind.eq"] = call(lambda: ctx.with_producer_binding(binding) == ctx.with_producer_binding(binding))
+    # ---- EvidenceLedger.digest / append
+    def rec(i, run="r1", root="r0", **kw):
+        return REC(**{**RECORD, "record_id": i, "origin": {"run_id": run, "root_run_id": root, "depth": 1, "parent_run_id": "r0", "subagent_id": "s"}, **kw})
+
+    empty = L(ledger_id="l", attempt_owner=ROOT_ORIGIN)
+    one = L(**LEDGER)
+    no_inherit = L(ledger_id="l", attempt_owner=ROOT_ORIGIN, records=[rec("e1")])
+    ledgers = {"empty": empty, "one": one, "no_inherit": no_inherit, "two": no_inherit.append(rec("e2")),
+               "unicode": L(ledger_id="\u00e9", attempt_owner=ROOT_ORIGIN, records=[rec("e1", subject_reference="\u4e2d")]),
+               "meta": L(ledger_id="l", attempt_owner=ROOT_ORIGIN, records=[rec("e1", metadata={"z": [1, 2], "a": {"b": None}})])}
+    for name, led in ledgers.items():
+        out[f"evm.digest.{name}"] = call(lambda led=led: (led.digest, len(led.digest), type(led.digest).__name__))
+        out[f"evm.digest.copy.{name}"] = call(lambda led=led: led.model_copy().digest == led.digest)
+        out[f"evm.digest.pickle.{name}"] = call(lambda led=led: pickle.loads(pickle.dumps(led)).digest == led.digest) if name != "meta" else None
+    out["evm.digest.differs"] = call(lambda: len({l.digest for l in ledgers.values()}))
+    out["evm.digest.assign"] = call(lambda: setattr(empty, "digest", "x"))
+    out["evm.digest.not_field"] = call(lambda: "digest" in L.model_fields)
+    out["evm.digest.in_dump"] = call(lambda: "digest" in empty.model_dump())
+    appends = {
+        "ok": (empty, rec("e1")), "ok_second": (no_inherit, rec("e2")), "dup_id": (no_inherit, rec("e1")), "dup_inherited": (one, rec("i1")),
+        "inherited_other": (one, rec("e9")), "outside_tree": (empty, rec("e1", run="x1", root="other")),
+        "same_run_other_position": (no_inherit, REC(**{**RECORD, "record_id": "e5", "origin": {**ORIGIN, "depth": 2}})),
+        "same_run_same_position": (no_inherit, rec("e6")), "owner_run": (empty, REC(**{**RECORD, "record_id": "e7", "origin": ROOT_ORIGIN})),
+        "not_a_record": (empty, 5), "none": (empty, None), "dict": (empty, dict(RECORD)),
+    }
+    for name, (led, r) in appends.items():
+        out[f"evm.append.{name}"] = refusal(lambda led=led, r=r: (lambda n: (type(n).__name__, [x.record_id for x in n.records], n.ledger_id, n is not led,
+                                                                         type(n.records).__name__, sorted(n.model_fields_set), n.digest != led.digest))(led.append(r)))
+    out["evm.append.original_kept"] = refusal(lambda: (no_inherit.append(rec("e2")), [x.record_id for x in no_inherit.records])[1])
+    out["evm.append.chain"] = refusal(lambda: [x.record_id for x in empty.append(rec("a1")).append(rec("a2")).append(rec("a3")).records])
+    out["evm.append.keyword"] = refusal(lambda: [x.record_id for x in empty.append(record=rec("k1")).records])
+    out["evm.append.none_args"] = refusal(lambda: empty.append())
+    out["evm.append.same_object"] = refusal(lambda: (lambda r: empty.append(r).records[0] is r)(rec("s1")))
+    out["evm.append.inherited_kept"] = refusal(lambda: plain(one.append(rec("e9")).inherited))
+    out["evm.append.revalidates_not"] = refusal(lambda: (lambda n: n.model_validate(n.model_dump()) == n)(one.append(rec("e9"))))
+    out["evm.append.eq"] = refusal(lambda: empty.append(rec("e1")) == L(ledger_id="l", attempt_owner=ROOT_ORIGIN, records=[rec("e1")]))
+    out["evm.append.eq_hash"] = refusal(lambda: hash(empty.append(rec("e1"))))
+    out["evm.append.deepcopy"] = refusal(lambda: copy.deepcopy(empty.append(rec("e1"))) == empty.append(rec("e1")))
+    out["evm.append.dump"] = refusal(lambda: empty.append(rec("e1")).model_dump(mode="json", exclude={"records": {"__all__": {"observed_at"}}}))
+    # ---- lifecycle
+    ledger_open = L(**{**LEDGER})
+    ref = {"ledger_id": ledger_open.ledger_id, "digest": ledger_open.digest}
+    cand = {**CANDIDATE, "evidence_ledger": ref, "citations": [{**CITATION, "evidence_record_id": "e1"}]}
+    rep = {**REPORT, "candidate_id": cand["candidate_id"]}
+    LC = ev.VerificationLifecycle
+    life = {
+        "not_requested": {}, "executing": {"state": "executing", "ledger": LEDGER}, "pickup_open": {"state": "pickup", "ledger": LEDGER},
+        "candidate_ready": {"state": "candidate_ready", "ledger": LEDGER, "candidate": cand}, "verifying": {"state": "verifying", "ledger": LEDGER, "candidate": cand},
+        "repair": {"state": "repair_requested", "ledger": LEDGER, "candidate": cand, "report": {**rep, "decision": "block"}, "repair_cycles": 1},
+        "released": {"state": "released", "ledger": LEDGER, "candidate": cand, "report": rep},
+        "warned": {"state": "warned", "ledger": LEDGER, "candidate": cand, "report": {**rep, "decision": "warn"}},
+        "blocked": {"state": "blocked", "ledger": LEDGER, "candidate": cand, "report": {**rep, "decision": "block"}},
+        "failed": {"state": "failed"}, "failed_restore": {"state": "failed", "restore_error": "e"}, "cancelled": {"state": "cancelled"},
+        "budget": {"state": "budget_exhausted", "repair_cycles": 3},
+    }
+    objs = {}
+    for name, kw in life.items():
+        try:
+            objs[name] = LC(**kw)
+            out[f"evm.life.make.{name}"] = "ok"
+        except Exception:  # noqa: BLE001
+            out[f"evm.life.make.{name}"] = refusal(lambda kw=kw: LC(**kw))
+    for name, obj in objs.items():
+        out[f"evm.snapshot.{name}"] = refusal(lambda obj=obj: obj.snapshot())
+        out[f"evm.snapshot.type.{name}"] = refusal(lambda obj=obj: type(obj.snapshot()).__name__)
+        out[f"evm.from_snapshot.round.{name}"] = refusal(lambda obj=obj: LC.from_snapshot(obj.snapshot()) == obj)
+        for target in S:
+            out[f"evm.transition.{name}.{target.value}"] = refusal(lambda obj=obj, t=target: (lambda n: (n.state.value, n.ledger is None, n.candidate is None, n.report is None,
+                                                                                                    n.repair_cycles, n.restore_error))(obj.transition_to(t)))
+        out[f"evm.transition.str.{name}"] = refusal(lambda obj=obj: obj.transition_to("executing").state.value)
+        out[f"evm.terminalize.{name}"] = refusal(lambda obj=obj: (lambda n: (n.state.value, n.report.report_id, n.report.decision.value))(
+            obj.terminalize(ev.VerificationReport(**rep))))
+        out[f"evm.terminalize.warn.{name}"] = refusal(lambda obj=obj: obj.terminalize(ev.VerificationReport(**{**rep, "decision": "warn"})).state.value)
+        out[f"evm.terminalize.block.{name}"] = refusal(lambda obj=obj: obj.terminalize(ev.VerificationReport(**{**rep, "decision": "block"})).state.value)
+        out[f"evm.projection.{name}"] = refusal(lambda obj=obj: ev.CandidateReleasedProjection.from_lifecycle(obj).event_payload())
+        out[f"evm.projection.type.{name}"] = refusal(lambda obj=obj: type(ev.CandidateReleasedProjection.from_lifecycle(obj)).__name__)
+    out["evm.terminalize.dict"] = refusal(lambda: objs["verifying"].terminalize(rep))
+    out["evm.terminalize.none"] = refusal(lambda: objs["verifying"].terminalize(None))
+    out["evm.terminalize.other_candidate"] = refusal(lambda: objs["verifying"].terminalize(ev.VerificationReport(**{**rep, "candidate_id": "zz"})))
+    out["evm.transition.bad_state"] = refusal(lambda: objs["not_requested"].transition_to("nope"))
+    out["evm.transition.none"] = refusal(lambda: objs["not_requested"].transition_to(None))
+    out["evm.transition.original_kept"] = refusal(lambda: (objs["verifying"].transition_to(S.failed), objs["verifying"].state.value)[1])
+    out["evm.transition.error_attrs"] = refusal(lambda: (lambda e: (type(e).__name__, str(e)))(_exc(lambda: objs["released"].transition_to(S.executing))))
+    out["evm.transition.same"] = refusal(lambda: objs["verifying"].transition_to(S.verifying) == objs["verifying"])
+    out["evm.transition.pickup_resume_keeps_ledger"] = refusal(lambda: (lambda n: (n.ledger is not None, n.candidate))(objs["pickup_open"].transition_to(S.executing)))
+    out["evm.transition.chain"] = refusal(lambda: objs["not_requested"].transition_to(S.executing).transition_to(S.failed).state.value)
+    out["evm.projection.unreleased"] = refusal(lambda: ev.CandidateReleasedProjection.from_lifecycle(objs["verifying"]))
+    out["evm.projection.blocked"] = refusal(lambda: ev.CandidateReleasedProjection.from_lifecycle(objs["blocked"]))
+    out["evm.projection.not_lifecycle"] = refusal(lambda: ev.CandidateReleasedProjection.from_lifecycle(5))
+    out["evm.projection.duck"] = refusal(lambda: ev.CandidateReleasedProjection.from_lifecycle(type("D", (), {"state": S.released, "candidate": None, "report": None})()))
+    out["evm.projection.keyword"] = refusal(lambda: ev.CandidateReleasedProjection.from_lifecycle(lifecycle=objs["released"]).candidate_id)
+    out["evm.projection.payload_none_dropped"] = refusal(lambda: sorted(ev.CandidateReleasedProjection.from_lifecycle(objs["released"]).event_payload()))
+    out["evm.projection.payload_mutable"] = refusal(lambda: (lambda p: (p.__setitem__("x", 1), "x" in ev.CandidateReleasedProjection.from_lifecycle(objs["released"]).event_payload())[1])(
+        ev.CandidateReleasedProjection.from_lifecycle(objs["released"]).event_payload()))
+    for n, snap in enumerate([None, [], "x", 5, (), {}, {"state": "nope"}, {"state": "executing"}, {"state": "executing", "ledger": LEDGER},
+                              {"state": "executing", "zz": 1}, {"state": "failed", "restore_error": "e"}, {"state": "released"}, {"state": S.executing},
+                              {"state": "pickup", "ledger": LEDGER, "repair_cycles": -1}, {"state": "executing", "ledger": {}}, {"state": "candidate_ready", "ledger": LEDGER},
+                              objs["released"].snapshot(), objs["failed"].snapshot(), dict(objs["executing"].snapshot()), types_mapping_snapshot()]):
+        out[f"evm.from_snapshot.{n}"] = refusal(lambda snap=snap: (lambda r: (r.state.value, r.restore_error, r.repair_cycles, r.ledger is None))(LC.from_snapshot(snap)))
+    out["evm.from_snapshot.keyword"] = refusal(lambda: LC.from_snapshot(value={"state": "failed"}).state.value)
+    out["evm.from_snapshot.on_instance"] = refusal(lambda: objs["executing"].from_snapshot({"state": "failed"}).state.value)
+    out["evm.from_snapshot.subclass"] = refusal(lambda: type(type("SubLC", (LC,), {}).from_snapshot({"state": "failed"})).__name__)
+    out["evm.snapshot.keys_sorted"] = refusal(lambda: list(objs["released"].snapshot()))
+    out["evm.snapshot.no_none"] = refusal(lambda: "report" in objs["executing"].snapshot() or "candidate" in objs["executing"].snapshot())
+    out["evm.snapshot.json"] = refusal(lambda: __import__("json").dumps(objs["released"].snapshot(), sort_keys=True)[:400])
+
+
+def types_mapping_snapshot():
+    import types
+
+    return types.MappingProxyType({"state": "failed"})
+
+
+def retry_budget_matrix(out: dict[str, Any]) -> None:
+    import copy
+    import pickle
+
+    from protocore.contracts.resilience import RetryBudgetState as B
+
+    out["rb.consts"] = call(lambda: sorted(n for n in ("suppress_threshold", "should_suppress_retry", "consume_retry", "deposit_success", "full") if hasattr(B, n)))
+    out["rb.property"] = call(lambda: hasattr(B.__dict__["suppress_threshold"], "__get__") and not hasattr(B.__dict__["suppress_threshold"], "__call__"))
+    shapes = {"std": dict(max_tokens=10.0, token_ratio=0.1, suppress_below_ratio=0.5), "int": dict(max_tokens=10, token_ratio=1, suppress_below_ratio=1),
+              "zero_ratio": dict(max_tokens=3.0, token_ratio=0.0, suppress_below_ratio=0.0), "tiny": dict(max_tokens=0.5, token_ratio=0.25, suppress_below_ratio=0.2),
+              "big": dict(max_tokens=1e18, token_ratio=1e17, suppress_below_ratio=0.3), "frac": dict(max_tokens=2.5, token_ratio=0.3, suppress_below_ratio=0.4)}
+    for name, kw in shapes.items():
+        b = B.full(**kw)
+        out[f"rb.full.{name}"] = call(lambda: (b.tokens, type(b.tokens).__name__, b.max_tokens, b.token_ratio, b.suppress_below_ratio, b.suppress_threshold,
+                                               b.should_suppress_retry(), sorted(b.model_fields_set), type(b).__name__))
+        trace = []
+        seq = "cccccdddcdcccccccsssdddddddddddddddd"
+        for ch in seq:
+            if ch == "c":
+                trace.append(["c", b.should_suppress_retry(), b.consume_retry(), b.tokens])
+            elif ch == "d":
+                trace.append(["d", b.deposit_success(), b.tokens])
+            else:
+                trace.append(["s", b.should_suppress_retry(), b.suppress_threshold])
+        out[f"rb.trace.{name}"] = call(lambda: trace)
+        out[f"rb.dump.{name}"] = call(lambda: b.model_dump())
+    out["rb.full.positional"] = _class_of(lambda: B.full(10.0, 0.1, 0.5))
+    out["rb.full.missing"] = call(lambda: B.full(max_tokens=10.0))
+    for n, kw in enumerate([dict(max_tokens=0.0, token_ratio=0.1, suppress_below_ratio=0.5), dict(max_tokens=-1.0, token_ratio=0.1, suppress_below_ratio=0.5),
+                            dict(max_tokens=1.0, token_ratio=-0.1, suppress_below_ratio=0.5), dict(max_tokens=1.0, token_ratio=0.1, suppress_below_ratio=1.5),
+                            dict(max_tokens=1.0, token_ratio=0.1, suppress_below_ratio=-0.1), dict(max_tokens="x", token_ratio=0.1, suppress_below_ratio=0.5),
+                            dict(max_tokens=1.0, token_ratio=0.1, suppress_below_ratio=1.0), dict(max_tokens=1.0, token_ratio=0.0, suppress_below_ratio=0.0),
+                            dict(max_tokens=True, token_ratio=0.1, suppress_below_ratio=0.5), dict(max_tokens=float("nan"), token_ratio=0.1, suppress_below_ratio=0.5),
+                            dict(max_tokens=float("inf"), token_ratio=0.1, suppress_below_ratio=0.5)]):
+        out[f"rb.full.bad.{n}"] = refusal(lambda kw=kw: B.full(**kw).model_dump())
+    plain_b = B(tokens=4.0, max_tokens=10.0, token_ratio=0.5, suppress_below_ratio=0.5)
+    out["rb.direct"] = call(lambda: (plain_b.should_suppress_retry(), plain_b.suppress_threshold, plain_b.tokens))
+    out["rb.over_max"] = call(lambda: (lambda b: (b.deposit_success(), b.tokens)[1])(B(tokens=99.0, max_tokens=10.0, token_ratio=0.5, suppress_below_ratio=0.5)))
+    out["rb.negative_tokens"] = call(lambda: (lambda b: (b.consume_retry(), b.tokens, b.should_suppress_retry())[1:])(B(tokens=-5.0, max_tokens=10.0, token_ratio=0.5, suppress_below_ratio=0.5)))
+    out["rb.int_tokens"] = call(lambda: (lambda b: (type(b.tokens).__name__, b.consume_retry(), type(b.tokens).__name__, b.tokens)[0::2])(B(tokens=5, max_tokens=10, token_ratio=1, suppress_below_ratio=1)))
+    out["rb.assign"] = call(lambda: (lambda b: (setattr(b, "tokens", 2.0), b.should_suppress_retry())[1])(B.full(max_tokens=10.0, token_ratio=0.1, suppress_below_ratio=0.5)))
+    out["rb.assign.str"] = call(lambda: (lambda b: (setattr(b, "tokens", "x"), b.tokens)[1])(B.full(max_tokens=10.0, token_ratio=0.1, suppress_below_ratio=0.5)))
+    out["rb.assign.threshold"] = call(lambda: setattr(plain_b, "suppress_threshold", 1.0))
+    out["rb.assign.unknown"] = call(lambda: setattr(plain_b, "zz", 1))
+    out["rb.eq_after"] = call(lambda: (lambda a, b: (a.consume_retry(), a == b, b.consume_retry(), a == b)[1::2])(B.full(max_tokens=3.0, token_ratio=0.1, suppress_below_ratio=0.5),
+                                                                                                                  B.full(max_tokens=3.0, token_ratio=0.1, suppress_below_ratio=0.5)))
+    out["rb.hash"] = call(lambda: hash(plain_b))
+    out["rb.copy_isolated"] = call(lambda: (lambda b: (lambda c: (c.consume_retry(), b.tokens, c.tokens))(b.model_copy()))(B.full(max_tokens=3.0, token_ratio=0.1, suppress_below_ratio=0.5))[1:])
+    out["rb.deepcopy_isolated"] = call(lambda: (lambda b: (lambda c: (c.consume_retry(), b.tokens, c.tokens))(copy.deepcopy(b)))(B.full(max_tokens=3.0, token_ratio=0.1, suppress_below_ratio=0.5))[1:])
+    out["rb.pickle_state"] = call(lambda: (lambda b: (b.consume_retry(), pickle.loads(pickle.dumps(b)).tokens)[1])(B.full(max_tokens=3.0, token_ratio=0.1, suppress_below_ratio=0.5)))
+    out["rb.fields_set_after"] = call(lambda: (lambda b: (b.consume_retry(), sorted(b.model_fields_set))[1])(B.full(max_tokens=3.0, token_ratio=0.1, suppress_below_ratio=0.5)))
+    out["rb.subclass"] = call(lambda: (lambda C: (lambda b: (b.consume_retry(), type(b).__name__, b.tokens))(C.full(max_tokens=3.0, token_ratio=0.1, suppress_below_ratio=0.5)))(type("SubB", (B,), {})))
+    out["rb.dump_after"] = call(lambda: (lambda b: (b.deposit_success(), b.consume_retry(), b.model_dump())[2])(B.full(max_tokens=3.0, token_ratio=0.1, suppress_below_ratio=0.5)))
+    out["rb.json_after"] = call(lambda: (lambda b: (b.consume_retry(), b.model_dump_json())[1])(B.full(max_tokens=3.0, token_ratio=0.1, suppress_below_ratio=0.5)))
+
+
 def run_state_matrix(out: dict[str, Any]) -> None:
     """``RunScopedState`` and its record dataclasses: a mutable dataclass shared by reference."""
     import asyncio
@@ -1654,6 +1847,8 @@ def main() -> None:
     functions_matrix(out)
     tools_matrix(out)
     ledger_matrix(out)
+    evidence_methods_matrix(out)
+    retry_budget_matrix(out)
     run_state_matrix(out)
     print(json.dumps(out, sort_keys=True, default=repr))
 

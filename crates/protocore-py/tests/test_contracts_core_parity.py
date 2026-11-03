@@ -15,6 +15,8 @@ Where the wheel differs from the pin, the difference is loud and listed here:
   ``model_construct`` (the base's rule, ``docs/native/types.md``).
 * a JSON dump of a mirrored ``metadata`` holding an object JSON cannot write is a
   ``PydanticSerializationError`` worded with an extra prefix (the base; same on ``Message``).
+* ``RetryBudgetState``: assigning its read-only ``suppress_threshold`` is a ``ValueError`` (not ``AttributeError``);
+  ``max_tokens=inf`` is refused (``ValidationError``) where Pydantic takes it (``KNOWN_DIFFERENT``).
 * ``AttemptLedger``: a dict of models is read back as new, equal models (``KNOWN_DIFFERENT``), and
   setting an undeclared ``_name`` is refused (``KNOWN_DIFFERENT``).
 * ``del dc.<field>`` on a native dataclass raises ``AttributeError`` (property has no deleter) and
@@ -91,12 +93,22 @@ FROZEN_JSON_MODELS = ("requirements_manifest", "evidence_record", "evidence_ledg
                       "verification_lifecycle", "tc")
 
 
+# Questions of the ledger methods whose pin answer is the ``mappingproxy`` pickle/deepcopy error.
+FROZEN_JSON_QUESTIONS = ("evm.digest.pickle.", "evm.append.deepcopy")
+
+
 def _pending(name: str) -> bool:
-    return name.split(".", 1)[0] in FROZEN_JSON_MODELS
+    return name.split(".", 1)[0] in FROZEN_JSON_MODELS or name.startswith(FROZEN_JSON_QUESTIONS)
 
 
 # Differences that are answered, not silent: the wheel's exact answer is pinned here and listed above.
 KNOWN_DIFFERENT = {
+    # Assigning a read-only property of a mutable model: Pydantic raises ``AttributeError`` (the property has
+    # no setter), the base's ``__setattr__`` refuses the name as no field (``ValueError``); both refuse.
+    "rb.assign.threshold": ["raised", "ValueError", '"RetryBudgetState" object has no field "suppress_threshold"'],
+    # A non-finite float is refused by the base's model validation (``reject_non_finite_in``); Pydantic's ``float``
+    # field takes ``inf`` (here ``max_tokens=inf``).
+    "rb.full.bad.10": ["raised", "ValidationError"],
     # A dict of models given to ``AttemptLedger`` is read back as new models (a list given for
     # ``attempts`` / ``verifications`` keeps the caller's own); the models are equal, not the same objects.
     "al.share_models": False,
