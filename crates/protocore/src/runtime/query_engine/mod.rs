@@ -381,9 +381,11 @@ impl QueryEngine {
         self.0.cell.history()
     }
 
-    /// `engine.history = …`.
+    /// `engine.history = …`. The history is sized as it is set, so the
+    /// turn pays only for what it appends itself.
     pub fn set_history(&self, history: HistorySnapshot) {
-        self.with_state_host(|s| s.history = history);
+        self.with_state_host(|s| s.history = history.clone());
+        self.estimate_history(&history);
     }
 
     /// `engine.state`.
@@ -631,8 +633,7 @@ impl QueryEngine {
     /// cliff. The context-manager area answers with the anchor.
     pub fn needs_compaction_estimate(&self) -> (bool, bool) {
         let rc = self.rc();
-        let history = crate::runtime::query::request::shared_messages(&self.history());
-        let estimate = crate::runtime::query::HistoryEstimate::of(&history, &rc);
+        let estimate = self.estimate_history(&self.history());
         let budgets = crate::runtime::context::budgets::derive_budgets(&rc);
         (
             estimate.calibrated > budgets.compaction_trigger_tokens,
@@ -878,12 +879,7 @@ impl QueryEngine {
         format!("toolu_{}", &hex[..12])
     }
 
-    /// `await replace_history(messages, *, reason)` (`:4519`), the
-    /// skeleton's share: the checks, the history, the compaction back-offs,
-    /// the slots of the modules that measure the prompt (cleared by their
-    /// own areas through [`EngineSlots`]) and the `history_replaced` event
-    /// on the engine's stream. The prompt sizes are the calibrated estimate
-    /// (no provider count anchors them until the context-manager area does).
+    /// `await replace_history(messages, *, reason)` (`:4519-4599`).
     pub async fn replace_history(
         &self,
         cx: &CallCx,
@@ -903,19 +899,54 @@ impl QueryEngine {
             ));
         }
         let rc = self.rc();
-        let size = |h: &HistorySnapshot| {
-            let shared = crate::runtime::query::request::shared_messages(h);
-            crate::runtime::query::HistoryEstimate::of(&shared, &rc).calibrated
-        };
-        let old = self.history();
-        let prompt_before = size(&old);
-        let prompt_after = size(&messages);
-        let (before_len, after_len) = (old.len(), messages.len());
+        let old_history = self.history();
+        let prompt_before = self.prompt_tokens_now();
+        let anchor = self.live_prompt_anchor();
+        let mut prompt_after = 0;
+        if anchor.is_some() {
+            let estimator = crate::runtime::context::compaction::estimate::shared_estimator();
+            let before = estimator.estimate_history(
+                crate::runtime::query::request::shared_messages(&old_history).iter(),
+                &rc,
+            );
+            let after = estimator.estimate_history(
+                crate::runtime::query::request::shared_messages(&messages).iter(),
+                &rc,
+            );
+            let fixed = prompt_before.min(self.request_overhead_tokens());
+            let scaled = fixed
+                + if before != 0 {
+                    crate::runtime::context::compaction::estimate::py_round(
+                        (prompt_before - fixed) as f64 * after as f64 / before as f64,
+                    )
+                } else {
+                    0
+                };
+            prompt_after = prompt_before.min(scaled);
+        }
+        let model = self.effective_model_name();
+        let (before_len, after_len) = (old_history.len(), messages.len());
         self.with_state_host(|s| {
-            s.history = messages;
+            s.history = messages.clone();
+            s.compact_checkpoint = None;
+            s.compaction_state = crate::runtime::context::compaction::CompactionState::default();
             s.compaction_backoff_left = 0;
             s.compaction_backoff_prompt_tokens = 0;
+            s.proactive_suspension_gates_left = 0;
+            s.proactive_suspension_prompt_tokens = 0;
+            s.idle_compaction_probe = None;
+            s.last_observed_prompt_tokens = 0;
+            s.dispatched_history = None;
+            s.prompt_anchor = (anchor.is_some() && prompt_after > 0).then(|| state::PromptAnchor {
+                model,
+                prompt_tokens: prompt_after,
+                prefix: messages.clone(),
+            });
         });
+        self.forget_persisted_history();
+        if anchor.is_none() || prompt_after <= 0 {
+            prompt_after = self.prompt_tokens_now();
+        }
         let config = self.config();
         let mut payload = Map::new();
         payload.insert("tenant_id".into(), Value::from(config.tenant_id.clone()));
@@ -932,6 +963,114 @@ impl QueryEngine {
         let events = cx.ports().events.clone();
         events.emit(cx, event.to_event()).await?;
         Ok(event)
+    }
+
+    /// `forget_persisted_history()` (`:4684`).
+    pub fn forget_persisted_history(&self) {
+        self.with_state_host(|s| {
+            s.persisted_history = None;
+            s.persisted_history_epoch += 1;
+        });
+    }
+
+    /// `request_overhead_tokens()` (`:4472`): the calibrated size of what
+    /// the last request carried besides the history (`int(...)`).
+    pub fn request_overhead_tokens(&self) -> i64 {
+        let raw = self.with_state_host(|s| s.request_overhead_tokens_raw);
+        (raw as f64 * self.rc().token_estimate_calibration) as i64
+    }
+
+    /// `_live_prompt_anchor()` (`:4501`).
+    pub fn live_prompt_anchor(&self) -> Option<state::PromptAnchor> {
+        let model = self.effective_model_name();
+        self.with_state_host(|s| {
+            let anchor = s.prompt_anchor.as_ref()?;
+            if anchor.model != model || anchor.prefix.len() > s.history.len() {
+                return None;
+            }
+            let same = anchor
+                .prefix
+                .iter()
+                .zip(s.history.iter())
+                .all(|(a, b)| std::ptr::eq(a, b));
+            same.then(|| anchor.clone())
+        })
+    }
+
+    /// `prompt_tokens_now()` (`:4485`).
+    pub fn prompt_tokens_now(&self) -> i64 {
+        let rc = self.rc();
+        let history = self.history();
+        if let Some(anchor) = self.live_prompt_anchor() {
+            let tail = crate::runtime::query::request::shared_messages(&history);
+            return anchor.prompt_tokens
+                + crate::runtime::context::compaction::estimate::shared_estimator()
+                    .estimate_history(tail[anchor.prefix.len()..].iter(), &rc);
+        }
+        self.estimate_history(&history).calibrated + self.request_overhead_tokens()
+    }
+
+    /// The calibrated and uncalibrated estimate of `history`, paying only for
+    /// the messages appended since the engine last sized a history it
+    /// starts with ([`state::HistoryEstimateMemo`]). The same numbers as
+    /// `estimate_history_tokens_both` of the whole history.
+    pub fn estimate_history(
+        &self,
+        history: &HistorySnapshot,
+    ) -> crate::runtime::query::HistoryEstimate {
+        use crate::runtime::query::HistoryEstimate;
+        let rc = self.rc();
+        let memo = self.with_state_host(|s| s.history_estimate.clone());
+        let carries_images = |m: &Message| {
+            m.content_blocks.iter().any(|b| {
+                matches!(b, crate::contracts::types::ContentBlock::ToolResult(r) if !r.images.is_empty())
+            })
+        };
+        let reusable = memo.filter(|memo| {
+            Arc::ptr_eq(&memo.rc, &rc)
+                && memo.history.len() <= history.len()
+                && memo
+                    .history
+                    .iter()
+                    .zip(history.iter())
+                    .all(|(a, b)| std::ptr::eq(a, b))
+        });
+        // A history with an image the window evicts is not additive: kept
+        // out of the memo, so the next estimate is made whole again. A memo
+        // exists only for a history without one.
+        let whole = |history: &HistorySnapshot| {
+            HistoryEstimate::of(
+                &crate::runtime::query::request::shared_messages(history),
+                &rc,
+            )
+        };
+        let (estimate, additive) = match reusable {
+            Some(memo) => {
+                let tail: Vec<Arc<Message>> = (memo.history.len()..history.len())
+                    .filter_map(|i| history.get_shared(i).cloned())
+                    .collect();
+                if tail.iter().any(|m| carries_images(m)) {
+                    (whole(history), false)
+                } else {
+                    let more = HistoryEstimate::of(&tail, &rc);
+                    let sum = HistoryEstimate {
+                        calibrated: memo.calibrated + more.calibrated,
+                        uncalibrated: memo.uncalibrated + more.uncalibrated,
+                    };
+                    (sum, true)
+                }
+            }
+            None => (whole(history), !history.iter().any(carries_images)),
+        };
+        self.with_state_host(|s| {
+            s.history_estimate = additive.then(|| state::HistoryEstimateMemo {
+                history: history.clone(),
+                rc: rc.clone(),
+                calibrated: estimate.calibrated,
+                uncalibrated: estimate.uncalibrated,
+            });
+        });
+        estimate
     }
 
     /// The engine as an [`EngineView`].

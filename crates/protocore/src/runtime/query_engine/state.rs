@@ -28,6 +28,8 @@ use crate::contracts::types::Message;
 use crate::exec::lock::{Level, LevelLock};
 use crate::ports::drive::CallCx;
 use crate::ports::history::HistorySnapshot;
+use crate::runtime::compact_checkpoint::CompactCheckpoint;
+use crate::runtime::context::compaction::CompactionState;
 use crate::runtime::loop_state::LoopState;
 use crate::runtime::tool_deferral::ToolDeferral;
 use crate::runtime::usage::TokenUsage;
@@ -97,6 +99,42 @@ pub struct EngineState {
     pub last_fitted_request_max_tokens: Option<i64>,
     /// `_last_dispatched_prompt` (`query.py:5340`): `(model, raw estimate)`.
     pub last_dispatched_prompt: Option<(String, i64)>,
+    /// `compact_checkpoint`.
+    pub compact_checkpoint: Option<CompactCheckpoint>,
+    /// `compaction_state`.
+    pub compaction_state: CompactionState,
+    /// `_proactive_suspension_gates_left` / `_proactive_suspension_prompt_tokens`.
+    pub proactive_suspension_gates_left: i64,
+    pub proactive_suspension_prompt_tokens: i64,
+    /// `_idle_compaction_probe`: `((forced, protected tail, llm tiers),
+    /// rc, history)` of the last idle gate that compacted nothing.
+    pub idle_compaction_probe: Option<IdleCompactionProbe>,
+    /// `_persisted_history`: what the session store was last told it holds.
+    pub persisted_history: Option<crate::runtime::history_persist::PersistMarker>,
+    /// `_persisted_history_epoch`.
+    pub persisted_history_epoch: i64,
+    /// The running estimate of the history ([`HistoryEstimateMemo`]).
+    pub history_estimate: Option<HistoryEstimateMemo>,
+}
+
+/// `_idle_compaction_probe` (`query_engine.py:1314`).
+#[derive(Clone)]
+pub struct IdleCompactionProbe {
+    pub key: (bool, Option<i64>, bool),
+    pub rc: crate::contracts::runtime_constants::SharedLoopConstants,
+    pub history: HistorySnapshot,
+}
+
+/// The estimate of a history the engine last sized, kept so the next one
+/// pays only for the messages appended since: messages are immutable, so a
+/// history that starts with the same message objects starts with the same
+/// tokens. Bound to the constants object it was made under.
+#[derive(Clone)]
+pub struct HistoryEstimateMemo {
+    pub history: HistorySnapshot,
+    pub rc: crate::contracts::runtime_constants::SharedLoopConstants,
+    pub calibrated: i64,
+    pub uncalibrated: i64,
 }
 
 /// `PromptAnchor` (`query_engine.py`): the provider's count of a request,
@@ -141,6 +179,14 @@ impl Default for EngineState {
             tool_rules_mark: String::new(),
             last_fitted_request_max_tokens: None,
             last_dispatched_prompt: None,
+            compact_checkpoint: None,
+            compaction_state: CompactionState::default(),
+            proactive_suspension_gates_left: 0,
+            proactive_suspension_prompt_tokens: 0,
+            idle_compaction_probe: None,
+            persisted_history: None,
+            persisted_history_epoch: 0,
+            history_estimate: None,
         }
     }
 }
