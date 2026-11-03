@@ -124,6 +124,36 @@ interpreter, the plugin and the files are the same. Each worktree has its own
   before the run (a wheel check) and by the plugin at the end of the session
   when a test imported the module.
 
+## Tests that read source: `check_source_shape.py`
+
+Which nodes read the package's text is measured on the reference: the gate
+plugin runs the same audit hook there (`open` of the pin's files outside
+`tests/`, `git` run) and keeps `reference_source_reads` in the reference
+summary. `export/scripts/check_source_shape.py --write` writes
+`export/source_shape_exceptions.toml` from the last whole reference run: one
+entry per test file with its functions, what they read and the owning area;
+`reason` and `native_substitute` are written by hand and survive a rescan.
+
+- An entry with a `native_substitute` excepts its nodes: on the wheel they are
+  still `source_shape`, and `unit_gate.sh` accepts them. A substitute is
+  `check_source_shape.py::<fn>` (run by `--check`) or
+  `crates/<crate>/tests/<file>.rs::<fn>` (must exist; `cargo test` runs it).
+- An entry without one is pending: `--check` exits 3 (RED) and lists it.
+- A whole run of the gate fails when the file and the reference's reads
+  differ (a node reads sources and is not named, or a named function reads
+  nothing): rescan with `--write`.
+
+At the pin: 32 nodes, 27 functions in 10 files (rc 12, integration 8,
+types 2, gate 2, engine-surface 1, dispatch 1, tools 1). Answered:
+`tests/test_core_import_boundary.py` by `check_import_boundary` (the
+facade's tracked modules - at least 60 - import no `protocore_*` package;
+the runtime crate depends on no other workspace crate). The other nine files
+wait for their areas.
+
+The HTML-entity tables of the a3 translation are gone with their
+generator: the pin has no terminal-answer normalizer
+(`terminal_payload_normalize` is not a module of a26).
+
 ## Patches the tests make: `scan_monkeypatch.py`
 
 `export/scripts/scan_monkeypatch.py --write` walks every test file of the pin

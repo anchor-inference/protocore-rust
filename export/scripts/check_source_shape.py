@@ -38,6 +38,7 @@ import argparse
 import ast
 import json
 import re
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -99,7 +100,11 @@ def check_import_boundary() -> None:
             for top in tops:
                 if top.startswith(UPWARD_PREFIX):
                     fail(name, f"{rel}:{node.lineno} imports {top}")
-    meta = subprocess.run(["cargo", "metadata", "--format-version", "1", "--no-deps"], cwd=REPO_ROOT,
+    cargo = shutil.which("cargo") or shutil.which("cargo", path=str(Path.home() / ".cargo" / "bin"))
+    if cargo is None:
+        fail(name, "cargo is not on PATH")
+        return
+    meta = subprocess.run([cargo, "metadata", "--format-version", "1", "--no-deps"], cwd=REPO_ROOT,
                           capture_output=True, text=True, check=False)
     if meta.returncode != 0:
         fail(name, f"cargo metadata failed: {meta.stderr.strip()[:200]}")
