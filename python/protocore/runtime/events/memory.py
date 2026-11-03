@@ -11,8 +11,7 @@ event order without a host transport. Not exported for production
 use — that's :class:`protocore.tests_support.adapters.InMemoryEventStream`.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import Sequence
 from protocore.runtime.events.envelope import TurnEvent
-InMemoryTurnEventBuffer = _Unbuilt("protocore.runtime.events.memory.InMemoryTurnEventBuffer")
+from protocore._rs.runtime.events.memory import InMemoryTurnEventBuffer as InMemoryTurnEventBuffer
 __all__ = ["InMemoryTurnEventBuffer"]

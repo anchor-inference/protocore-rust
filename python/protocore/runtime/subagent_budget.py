@@ -51,9 +51,8 @@ around its nested gather (or a single serial delegation hop) and to be released
 once by its parent when the child completes.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import asyncio
 from typing import Final
-_UNLIMITED_TREE_CAP = _Unbuilt("protocore.runtime.subagent_budget._UNLIMITED_TREE_CAP")
-SubagentTreePermit = _Unbuilt("protocore.runtime.subagent_budget.SubagentTreePermit")
-SubagentTreeBudget = _Unbuilt("protocore.runtime.subagent_budget.SubagentTreeBudget")
+from protocore._rs.runtime.subagent_budget import _UNLIMITED_TREE_CAP as _UNLIMITED_TREE_CAP
+from protocore._rs.runtime.subagent_budget import SubagentTreePermit as SubagentTreePermit
+from protocore._rs.runtime.subagent_budget import SubagentTreeBudget as SubagentTreeBudget

@@ -11,7 +11,6 @@ seam, and a string that means "the loop crashed" must not have a second
 spelling on the policy's side of it.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from typing import Final
-INTERNAL_ERROR_KIND = _Unbuilt("protocore.runtime.error_kinds.INTERNAL_ERROR_KIND")
+from protocore._rs.runtime.error_kinds import INTERNAL_ERROR_KIND as INTERNAL_ERROR_KIND
 __all__ = ["INTERNAL_ERROR_KIND"]

@@ -12,27 +12,26 @@ that is the job of :mod:`protocore.contracts.runtime_constants`. Everything
 here is a compile-time invariant.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from typing import Final
-MAX_TOOL_CALL_ARGUMENT_BYTES = _Unbuilt("protocore.constants.MAX_TOOL_CALL_ARGUMENT_BYTES")
-MAX_ENVELOPE_PAYLOAD_CHARS = _Unbuilt("protocore.constants.MAX_ENVELOPE_PAYLOAD_CHARS")
-MAX_DELEGATE_TASK_CHARS = _Unbuilt("protocore.constants.MAX_DELEGATE_TASK_CHARS")
-MAX_REPORT_EVENTS = _Unbuilt("protocore.constants.MAX_REPORT_EVENTS")
-MAX_TOOL_CALL_DETAILS = _Unbuilt("protocore.constants.MAX_TOOL_CALL_DETAILS")
-MAX_LLM_CALL_DETAILS = _Unbuilt("protocore.constants.MAX_LLM_CALL_DETAILS")
-MAX_WARNINGS = _Unbuilt("protocore.constants.MAX_WARNINGS")
-MAX_SUBAGENT_RUNS = _Unbuilt("protocore.constants.MAX_SUBAGENT_RUNS")
-MAX_ARTIFACTS = _Unbuilt("protocore.constants.MAX_ARTIFACTS")
-MAX_STRUCTURED_JSON_CHARS = _Unbuilt("protocore.constants.MAX_STRUCTURED_JSON_CHARS")
-MAX_DATA_NESTING_DEPTH = _Unbuilt("protocore.constants.MAX_DATA_NESTING_DEPTH")
-MAX_INLINE_TOOL_IMAGE_BYTES = _Unbuilt("protocore.constants.MAX_INLINE_TOOL_IMAGE_BYTES")
-MAX_TOOL_RESULT_IMAGES = _Unbuilt("protocore.constants.MAX_TOOL_RESULT_IMAGES")
-PROTOCOL_COMPACTED_TOOL_RESULT_V1 = _Unbuilt("protocore.constants.PROTOCOL_COMPACTED_TOOL_RESULT_V1")
-DEFAULT_MODEL = _Unbuilt("protocore.constants.DEFAULT_MODEL")
-MAX_TOKEN_ESTIMATE_CACHE_ENTRIES = _Unbuilt("protocore.constants.MAX_TOKEN_ESTIMATE_CACHE_ENTRIES")
-MAX_TOOL_SURFACE_CACHE_ENTRIES = _Unbuilt("protocore.constants.MAX_TOOL_SURFACE_CACHE_ENTRIES")
-MAX_TOOL_SURFACE_AUDIENCES = _Unbuilt("protocore.constants.MAX_TOOL_SURFACE_AUDIENCES")
-PROTOCOL_VERSION = _Unbuilt("protocore.constants.PROTOCOL_VERSION")
+from protocore._rs.constants import MAX_TOOL_CALL_ARGUMENT_BYTES as MAX_TOOL_CALL_ARGUMENT_BYTES
+from protocore._rs.constants import MAX_ENVELOPE_PAYLOAD_CHARS as MAX_ENVELOPE_PAYLOAD_CHARS
+from protocore._rs.constants import MAX_DELEGATE_TASK_CHARS as MAX_DELEGATE_TASK_CHARS
+from protocore._rs.constants import MAX_REPORT_EVENTS as MAX_REPORT_EVENTS
+from protocore._rs.constants import MAX_TOOL_CALL_DETAILS as MAX_TOOL_CALL_DETAILS
+from protocore._rs.constants import MAX_LLM_CALL_DETAILS as MAX_LLM_CALL_DETAILS
+from protocore._rs.constants import MAX_WARNINGS as MAX_WARNINGS
+from protocore._rs.constants import MAX_SUBAGENT_RUNS as MAX_SUBAGENT_RUNS
+from protocore._rs.constants import MAX_ARTIFACTS as MAX_ARTIFACTS
+from protocore._rs.constants import MAX_STRUCTURED_JSON_CHARS as MAX_STRUCTURED_JSON_CHARS
+from protocore._rs.constants import MAX_DATA_NESTING_DEPTH as MAX_DATA_NESTING_DEPTH
+from protocore._rs.constants import MAX_INLINE_TOOL_IMAGE_BYTES as MAX_INLINE_TOOL_IMAGE_BYTES
+from protocore._rs.constants import MAX_TOOL_RESULT_IMAGES as MAX_TOOL_RESULT_IMAGES
+from protocore._rs.constants import PROTOCOL_COMPACTED_TOOL_RESULT_V1 as PROTOCOL_COMPACTED_TOOL_RESULT_V1
+from protocore._rs.constants import DEFAULT_MODEL as DEFAULT_MODEL
+from protocore._rs.constants import MAX_TOKEN_ESTIMATE_CACHE_ENTRIES as MAX_TOKEN_ESTIMATE_CACHE_ENTRIES
+from protocore._rs.constants import MAX_TOOL_SURFACE_CACHE_ENTRIES as MAX_TOOL_SURFACE_CACHE_ENTRIES
+from protocore._rs.constants import MAX_TOOL_SURFACE_AUDIENCES as MAX_TOOL_SURFACE_AUDIENCES
+from protocore._rs.constants import PROTOCOL_VERSION as PROTOCOL_VERSION
 __all__ = [
     "DEFAULT_MODEL",
     "MAX_ARTIFACTS",
