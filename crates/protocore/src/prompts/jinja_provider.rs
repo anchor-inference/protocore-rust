@@ -22,6 +22,7 @@ use indexmap::IndexMap;
 use minijinja::{Environment, Error, ErrorKind, TemplateSource, Value};
 
 use super::env::{MISSING_TAG, OVERFLOW_TAG, SECURITY_TAG, UNDEFINED_RECEIVER, environment};
+use super::no_context;
 use super::value::{Invalid, OrderedMap, TYPE_ERROR_TAG, py_class_name, py_type_name, str_repr};
 
 /// Canonical name → bundled file name, in the reference's order.
@@ -164,6 +165,28 @@ pub enum PromptTemplateError {
         /// The template file the error is in.
         filename: Option<String>,
     },
+}
+
+impl PromptTemplateError {
+    /// The error without the loader's marks of a template imported without
+    /// context (`no_context.rs`): the names the reference's message has.
+    fn cleaned(self) -> Self {
+        match self {
+            Self::NotFound(m) => Self::NotFound(no_context::clean(&m)),
+            Self::Render(m) => Self::Render(no_context::clean(&m)),
+            Self::Unwrapped {
+                class,
+                message,
+                lineno,
+                filename,
+            } => Self::Unwrapped {
+                class,
+                message: no_context::clean(&message),
+                lineno,
+                filename: filename.map(|f| no_context::clean(&f)),
+            },
+        }
+    }
 }
 
 impl std::fmt::Display for PromptTemplateError {
@@ -314,7 +337,7 @@ impl JinjaPromptTemplateProvider {
         let ctx = ctx.into_value();
         template
             .render(ctx.clone())
-            .map_err(|err| self.render_error(name, file_name, &err, &ctx))
+            .map_err(|err| self.render_error(name, file_name, &err, &ctx).cleaned())
     }
 
     /// Compile `body`, a template source handed in rather than read through
@@ -368,7 +391,7 @@ impl JinjaPromptTemplateProvider {
         let ctx = context.unwrap_or_default().into_value();
         template
             .render(ctx.clone())
-            .map_err(|err| self.body_error(&err, &ctx))
+            .map_err(|err| self.body_error(&err, &ctx).cleaned())
     }
 
     fn body_error(&self, err: &Error, ctx: &Value) -> PromptTemplateError {
@@ -1014,7 +1037,7 @@ fn included_name(detail: &str) -> String {
         && let Some(end) = detail.rfind('\'')
         && end > start
     {
-        return detail[start + 1..end].to_string();
+        return no_context::unmarked(&detail[start + 1..end]).to_string();
     }
     detail.to_string()
 }
@@ -1149,11 +1172,13 @@ struct Loader {
 }
 
 impl Loader {
-    fn load(&self, name: &str) -> Result<Option<TemplateSource>, Error> {
+    fn load(&self, marked_name: &str) -> Result<Option<TemplateSource>, Error> {
+        let name = no_context::unmarked(marked_name);
+        let marked = name.len() != marked_name.len();
         if !self.allowed.contains(name) {
             return Err(Error::new(ErrorKind::TemplateNotFound, name.to_string()));
         }
-        let loaded = self.load_allowed(name)?;
+        let loaded = self.load_allowed(name, marked)?;
         if loaded.is_none() {
             let message = match &self.root {
                 TemplateRoot::Dir(dir) => format!(
@@ -1168,13 +1193,21 @@ impl Loader {
         Ok(loaded)
     }
 
-    fn load_allowed(&self, name: &str) -> Result<Option<TemplateSource>, Error> {
+    fn load_allowed(&self, name: &str, marked: bool) -> Result<Option<TemplateSource>, Error> {
+        let prepare = |text: &str| {
+            let source = jinja2_source(text);
+            if marked {
+                no_context::without_context(&source)
+            } else {
+                source
+            }
+        };
         match &self.root {
             TemplateRoot::Bundled => Ok(BUNDLED_SOURCES
                 .iter()
                 .find(|(file, _)| *file == name)
-                .map(|(_, source)| TemplateSource::new(jinja2_source(source)))),
-            TemplateRoot::Dir(dir) => load_from_dir(dir, name),
+                .map(|(_, source)| TemplateSource::new(prepare(source)))),
+            TemplateRoot::Dir(dir) => load_from_dir(dir, name, prepare),
         }
         .and_then(|loaded| match loaded {
             Some(source) if uses_do_tag(source.source()) => Err(Error::new(
@@ -1188,7 +1221,11 @@ impl Loader {
 
 /// Jinja2's `FileSystemLoader.get_source`: `/`-separated pieces, `..`
 /// refused, the file read as UTF-8, up to date while its mtime is the same.
-fn load_from_dir(dir: &Path, name: &str) -> Result<Option<TemplateSource>, Error> {
+fn load_from_dir(
+    dir: &Path,
+    name: &str,
+    prepare: impl Fn(&str) -> String,
+) -> Result<Option<TemplateSource>, Error> {
     let mut path = dir.to_path_buf();
     for piece in name.split('/') {
         if piece == ".." {
@@ -1215,7 +1252,7 @@ fn load_from_dir(dir: &Path, name: &str) -> Result<Option<TemplateSource>, Error
         )
     })?;
     let mtime = modified(&path);
-    let source = TemplateSource::new(jinja2_source(&text))
+    let source = TemplateSource::new(prepare(&text))
         .with_uptodate_check(move || modified(&path) == mtime && mtime.is_some());
     Ok(Some(source))
 }
@@ -1232,7 +1269,7 @@ pub(crate) fn jinja2_source(source: &str) -> String {
         Some(stripped) => stripped.to_string(),
         None => normalised,
     };
-    keep_newline_after_raw(&normalised)
+    no_context::mark_imports(&keep_newline_after_raw(&normalised))
 }
 
 /// Jinja2's `trim_blocks` does not remove the newline after `{% raw %}`;
