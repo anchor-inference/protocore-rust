@@ -587,6 +587,12 @@ impl QueryEngine {
         self.with_state_host(rearm::rearm_state);
         self.0.slots.clear();
         self.0.cell.stop.clear();
+        // The run state stays (its tree ledger is shared); its streaks and
+        // the recovery budget go (`:2680-2681`).
+        self.run_state().with(|data| {
+            data.clear_run_scoped_streaks();
+            data.recovery_budget = None;
+        });
         Ok(())
     }
 
