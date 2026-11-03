@@ -15,7 +15,7 @@ The data of all nine modules is in `crates/protocore/src/contracts/`, at the pin
 | `workspace` | `WorkspaceScope`, `WorkspaceLifecycle`, `DEFAULT_WORKSPACE_LIFECYCLE`, `WorkspaceScopeRef`, `WorkspaceUnit` (the body as `base64:` in JSON, a bare string as UTF-8, the malformed-body error), `WorkspaceWriteDecision`, `WorkspaceWriteOutcome`, `WorkspaceHit`, `WorkspaceError` (six classes) |
 | `background` | `BACKGROUND_TERMINAL_STATUSES`, `TaskKind`, `AgentRef`, `BackgroundTaskView` (a trait: the read-only view the loop reads any pool's record through), `WorkSpec`, `TaskRecord` (`terminal`, `duration_seconds`, `minted`), `describe_finished_task` |
 | `search` | `IndexDoc`, `Hit`, `SearchError` |
-| `skills` | `SKILL_ENTRY_PATH`, `SKILL_ENTRY_MIME_TYPE`, `SkillIndexEntry`, `SkillUpsertInput`, `SkillFileRef`, `SkillStoreError` (three classes) |
+| `skills` | `SKILL_ENTRY_PATH`, `SKILL_ENTRY_MIME_TYPE`, `SkillIndexEntry`, `SkillUpsertInput`, `SkillFileRef`, `SkillBundle` (over `contracts::types::SkillManifest`, read here by the same document rules), `SkillStoreError` (three classes) |
 | `blob`, `session`, `todo` | the error hierarchies |
 | `agent_dispatch` | `SubagentNotFoundError` (`requested`, `available`, `suggestion`), `AgentDispatchError` |
 
@@ -37,14 +37,15 @@ model validators, and report every failure at once as
 `StoreModel::to_value` is what `model_dump_json()` writes; `validated()`
 checks a value built in Rust by the same rules.
 
-Dates go through one function, `document::datetime_from_json`, into
-`document::Timestamp` (wall-clock time to the microsecond, and the offset or
-none): RFC 3339 forms with `T`/`t`/space/`_`, `,` or `.` fractions, `Z` or
-`±HH[:]MM`; a bare date; a Unix timestamp in seconds, or milliseconds past
-2e10; and the reference's error for each form it refuses. **This is the seam
-to `contracts::types::Timestamp`** (contracts-core): when that type is in
-`main`, `Timestamp` here becomes it and `datetime_from_json` its reader -
-nothing else in the area names a date type.
+Dates are `contracts::types::Timestamp` (contracts-core's), read by its own
+`Timestamp::from_json`; `document::datetime` only turns its `TimestampError`
+into an error line (`type` = its kind, `ctx.error` = its detail). There is no
+second date parser in this area.
+
+The scalar coercions (`int`, `float`, `bool`) are this module's own, because
+they report structured error lines; `contracts::types::lax` reads the same
+values with string errors. One of the two can go when the binding settles on
+one error form.
 
 The module is the store contracts' for now; it is general (nothing in it is
 about memory) and may move to a shared place.
@@ -52,7 +53,7 @@ about memory) and may move to a shared place.
 ### Golden
 
 `export/gate/golden_cases/contracts_stores.py --write` asks the pinned
-checkout, in the gate's interpreter, 326 questions - validation of every model
+checkout, in the gate's interpreter, 332 questions - validation of every model
 (defaults, every field, coercions, every failure, ~80 date forms), constants,
 enumerations, error classes, `as_tuple`, `allow`/`refuse`,
 `blocked_memory_placeholder`, the dataclasses, `describe_finished_task` and
@@ -72,8 +73,11 @@ reference's does. The gate runs `--check` (`gate.d/contracts-stores.toml`).
   `WorkHandle`, `StartWork`, `TerminalObserver`, `IBlobStore`, `ISearchIndex`,
   `ISessionStore`, `ISkillStore`, `ITodoStorage`, `IAgentDispatch`,
   `IDelegationTool` and the alias `SubagentHandle` are the ports area's.
-- **`SkillBundle`** holds a `SkillManifest` (`contracts::types`) and is built
-  when that type is in `main`.
+- **One golden case is red, and waits for contracts-core**: `validate-106`
+  (`"created_at": "-100000000000000"`). The pin reads an integer string whose
+  timestamp is out of range as `datetime_from_date_parsing`;
+  `Timestamp::parse_str` answers `datetime_parsing` (same text). The fix is in
+  `contracts/types/timestamp.rs`; nothing here works around it.
 - **Out of JSON's reach**, handled by the binding: `NaN`/`Infinity` literals
   in a document (the reference's parser reads them) and integers beyond
   `i64` (the reference keeps Python ints; here `int_parsing_size`).

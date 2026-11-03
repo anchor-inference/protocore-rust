@@ -219,6 +219,11 @@ def validate_cases() -> list[tuple[str, str]]:
                  '{"path":"helpers/u.py","size_bytes":-1,"mime_type":3,"content_hash":"x"}', '{}',
                  '{"path":"a","size_bytes":"7","mime_type":"m","content_hash":"h"}']:
         add("SkillFileRef", text)
+    for text in ['{"manifest":{"id":"s","name":"n","description":"d"},"body":"# x"}',
+                 '{"manifest":{"id":"s","name":"n","description":"d","tenant_id":"t","bundle_ref":"blob:1"},"body":""}',
+                 '{"manifest":{"id":1,"tenant_id":2},"body":3}', '{"manifest":"m"}', '{}',
+                 '{"manifest":{"id":"s","name":"n","description":"d","tenant_id":null},"body":"b","extra":1}']:
+        add("SkillBundle", text)
     return cases
 
 
@@ -237,7 +242,7 @@ MODELS = {
     "WorkspaceUnit": workspace.WorkspaceUnit, "WorkspaceWriteOutcome": workspace.WorkspaceWriteOutcome,
     "WorkspaceHit": workspace.WorkspaceHit, "IndexDoc": search.IndexDoc, "Hit": search.Hit,
     "SkillIndexEntry": skills.SkillIndexEntry, "SkillUpsertInput": skills.SkillUpsertInput,
-    "SkillFileRef": skills.SkillFileRef,
+    "SkillFileRef": skills.SkillFileRef, "SkillBundle": skills.SkillBundle,
 }
 out = []
 def emit(**line):

@@ -60,6 +60,7 @@ fn validate(model: &str, input: &str) -> Value {
         "SkillIndexEntry" => outcome(skills::SkillIndexEntry::from_json(input)),
         "SkillUpsertInput" => outcome(skills::SkillUpsertInput::from_json(input)),
         "SkillFileRef" => outcome(skills::SkillFileRef::from_json(input)),
+        "SkillBundle" => outcome(skills::SkillBundle::from_json(input)),
         other => panic!("no model {other} in the translation"),
     }
 }

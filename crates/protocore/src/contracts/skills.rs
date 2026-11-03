@@ -6,13 +6,16 @@
 //!
 //! The data of the skill catalog: the entry point of a skill bundle, an index
 //! entry, the create/update payload, a file of a multi-file bundle, and the
-//! error hierarchy. The catalog itself (`ISkillStore`) is a port
-//! (`crate::ports`). `SkillBundle` holds a `SkillManifest`
-//! (`contracts::types`) and is built beside it.
+//! error hierarchy, and the full payload of a skill (its manifest, a
+//! `contracts::types::SkillManifest`, and its body). The catalog itself
+//! (`ISkillStore`) is a port (`crate::ports`).
 
 use serde::Serialize;
 
-use crate::contracts::memory::document::{Document, Fields, boolean, integer_ge, string};
+use crate::contracts::memory::document::{
+    Document, Fields, boolean, integer_ge, model, nullable, string,
+};
+use crate::contracts::types::SkillManifest;
 
 /// The bundle-relative path of a skill's entry point; every bundle has
 /// exactly one file there.
@@ -133,4 +136,45 @@ impl Document for SkillFileRef {
     }
 }
 
-crate::store_document_serde!(SkillIndexEntry, SkillUpsertInput, SkillFileRef);
+/// A manifest read as a field of a store model: `SkillManifest` is
+/// `contracts::types`'s, read here by the same rules as the models around it.
+impl Document for SkillManifest {
+    const CLASS: &'static str = "SkillManifest";
+
+    fn read(f: &mut Fields<'_>) -> Option<Self> {
+        let id = f.required("id", string);
+        let name = f.required("name", string);
+        let description = f.required("description", string);
+        let tenant_id = f.optional("tenant_id", || None, nullable(string));
+        let bundle_ref = f.optional("bundle_ref", || None, nullable(string));
+        Some(Self {
+            id: id?,
+            name: name?,
+            description: description?,
+            tenant_id: tenant_id?,
+            bundle_ref: bundle_ref?,
+        })
+    }
+}
+
+/// A skill's full payload: manifest and body markdown (`SkillBundle`, frozen).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SkillBundle {
+    pub manifest: SkillManifest,
+    pub body: String,
+}
+
+impl Document for SkillBundle {
+    const CLASS: &'static str = "SkillBundle";
+
+    fn read(f: &mut Fields<'_>) -> Option<Self> {
+        let manifest = f.required("manifest", model::<SkillManifest>);
+        let body = f.required("body", string);
+        Some(Self {
+            manifest: manifest?,
+            body: body?,
+        })
+    }
+}
+
+crate::store_document_serde!(SkillIndexEntry, SkillUpsertInput, SkillFileRef, SkillBundle);

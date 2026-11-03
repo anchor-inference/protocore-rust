@@ -16,11 +16,8 @@
 //! JSON input and its constraint checks (`ge`, `le`, `min_length`,
 //! `max_length`).
 //!
-//! Dates are read by one function, [`datetime_from_json`], into
-//! [`Timestamp`]: the parse is the reference's (RFC 3339 forms, a bare date,
-//! a Unix timestamp in seconds or milliseconds), and the value keeps what the
-//! reference keeps - the wall-clock time to the microsecond and whether it
-//! had an offset, and which.
+//! Dates are the contracts' [`Timestamp`] (`contracts::types`), read by its
+//! own reader; [`datetime`] turns its faults into error lines.
 //!
 //! What JSON cannot carry is out of reach here and handled by the binding:
 //! `NaN`/`Infinity` literals (the reference's JSON parser takes them, the JSON
@@ -30,9 +27,10 @@
 use std::cmp::Ordering;
 use std::fmt;
 
-use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, Timelike};
-use serde::{Serialize, Serializer};
+use serde::Serializer;
 use serde_json::{Map, Value};
+
+pub use crate::contracts::types::Timestamp;
 
 /// A JSON object, in the order its keys were written.
 pub type JsonObject = Map<String, Value>;
@@ -727,390 +725,20 @@ pub fn serialize_enum<E: WireEnum, S: Serializer>(
 
 // ------------------------------------------------------------------ dates
 
-/// A date and time as the reference's models hold one: the wall-clock time
-/// to the microsecond, and the offset from UTC it was given with, if any (a
-/// naive time stays naive, an offset of zero is UTC).
-///
-/// This is the value [`datetime_from_json`] produces and the form the store
-/// contracts carry; it serialises as Pydantic writes a `datetime` in JSON
-/// mode (`2026-01-01T00:00:00Z`, `2026-01-01T00:00:00.500000+05:00`,
-/// `2026-01-01T00:00:00` for a naive one).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Timestamp {
-    /// The wall-clock time (in the offset below, when there is one).
-    pub local: NaiveDateTime,
-    /// Seconds east of UTC, or `None` for a naive time.
-    pub offset_seconds: Option<i32>,
-}
-
-impl Timestamp {
-    /// A naive time.
-    pub fn naive(local: NaiveDateTime) -> Self {
-        Self {
-            local,
-            offset_seconds: None,
-        }
-    }
-
-    /// A time in UTC.
-    pub fn utc(local: NaiveDateTime) -> Self {
-        Self {
-            local,
-            offset_seconds: Some(0),
-        }
-    }
-
-    /// The text Pydantic writes for this time in JSON mode.
-    pub fn to_json_text(&self) -> String {
-        let t = &self.local;
-        let mut out = format!(
-            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
-            t.year(),
-            t.month(),
-            t.day(),
-            t.hour(),
-            t.minute(),
-            t.second()
-        );
-        let micro = t.nanosecond() / 1_000;
-        if micro != 0 {
-            out.push_str(&format!(".{micro:06}"));
-        }
-        match self.offset_seconds {
-            None => {}
-            Some(0) => out.push('Z'),
-            Some(offset) => {
-                let sign = if offset < 0 { '-' } else { '+' };
-                let minutes = offset.unsigned_abs() / 60;
-                out.push_str(&format!("{sign}{:02}:{:02}", minutes / 60, minutes % 60));
-            }
-        }
-        out
-    }
-}
-
-impl Serialize for Timestamp {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.to_json_text())
-    }
-}
-
-/// Why a date could not be read, with the reference's wording.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DateFault {
-    TooShort,
-    ExtraCharacters,
-    DateSeparator,
-    Year,
-    Month,
-    Day,
-    MonthRange,
-    DayRange,
-}
-
-impl DateFault {
-    fn text(self) -> &'static str {
-        match self {
-            DateFault::TooShort => "input is too short",
-            DateFault::ExtraCharacters => "unexpected extra characters at the end of the input",
-            DateFault::DateSeparator => "invalid date separator, expected `-`",
-            DateFault::Year => "invalid character in year",
-            DateFault::Month => "invalid character in month",
-            DateFault::Day => "invalid character in day",
-            DateFault::MonthRange => "month value is outside expected range of 1-12",
-            DateFault::DayRange => "day value is outside expected range",
-        }
-    }
-}
-
-fn digits(bytes: &[u8], from: usize, count: usize) -> Option<u32> {
-    let slice = bytes.get(from..from + count)?;
-    if !slice.iter().all(u8::is_ascii_digit) {
-        return None;
-    }
-    Some(
-        slice
-            .iter()
-            .fold(0, |acc, b| acc * 10 + u32::from(b - b'0')),
-    )
-}
-
-fn days_in_month(year: u32, month: u32) -> u32 {
-    match month {
-        2 if (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400) => {
-            29
-        }
-        2 => 28,
-        4 | 6 | 9 | 11 => 30,
-        _ => 31,
-    }
-}
-
-/// `YYYY-MM-DD` at the start of `bytes`.
-fn date_prefix(bytes: &[u8]) -> Result<(u32, u32, u32), DateFault> {
-    if bytes.len() < 10 {
-        return Err(DateFault::TooShort);
-    }
-    let year = digits(bytes, 0, 4).ok_or(DateFault::Year)?;
-    if bytes[4] != b'-' {
-        return Err(DateFault::DateSeparator);
-    }
-    let month = digits(bytes, 5, 2).ok_or(DateFault::Month)?;
-    if bytes[7] != b'-' {
-        return Err(DateFault::DateSeparator);
-    }
-    let day = digits(bytes, 8, 2).ok_or(DateFault::Day)?;
-    if !(1..=12).contains(&month) {
-        return Err(DateFault::MonthRange);
-    }
-    if day == 0 || day > days_in_month(year, month) {
-        return Err(DateFault::DayRange);
-    }
-    Ok((year, month, day))
-}
-
-/// `YYYY-MM-DD[T ]HH:MM[:SS[.ffffff]][Z|±HH[:]MM]`, the whole input.
-struct Parts {
-    year: u32,
-    month: u32,
-    day: u32,
-    hour: u32,
-    minute: u32,
-    second: u32,
-    micro: u32,
-    offset: Option<i32>,
-}
-
-fn rfc3339(bytes: &[u8]) -> Option<Parts> {
-    let (year, month, day) = date_prefix(bytes).ok()?;
-    if !matches!(bytes.get(10), Some(b'T' | b't' | b' ' | b'_')) {
-        return None;
-    }
-    let hour = digits(bytes, 11, 2)?;
-    if bytes.get(13) != Some(&b':') {
-        return None;
-    }
-    let minute = digits(bytes, 14, 2)?;
-    let mut pos = 16;
-    let mut second = 0;
-    let mut micro = 0;
-    if bytes.get(pos) == Some(&b':') {
-        second = digits(bytes, pos + 1, 2)?;
-        pos += 3;
-        if matches!(bytes.get(pos), Some(b'.' | b',')) {
-            pos += 1;
-            let start = pos;
-            while bytes.get(pos).is_some_and(u8::is_ascii_digit) {
-                pos += 1;
-            }
-            if pos == start {
-                return None;
-            }
-            let taken = &bytes[start..(start + 6).min(pos)];
-            micro = taken
-                .iter()
-                .fold(0, |acc, b| acc * 10 + u32::from(b - b'0'));
-            micro *= 10u32.pow(6 - taken.len() as u32);
-        }
-    }
-    if hour > 23 || minute > 59 || second > 59 {
-        return None;
-    }
-    let offset = match bytes.get(pos) {
-        None => None,
-        Some(b'Z' | b'z') => {
-            pos += 1;
-            Some(0)
-        }
-        Some(sign @ (b'+' | b'-')) => {
-            let negative = *sign == b'-';
-            let hours = digits(bytes, pos + 1, 2)?;
-            pos += 3;
-            if bytes.get(pos) == Some(&b':') {
-                pos += 1;
-            }
-            let minutes = digits(bytes, pos, 2)?;
-            pos += 2;
-            if hours > 23 || minutes > 59 {
-                return None;
-            }
-            let total = (hours * 3600 + minutes * 60) as i32;
-            Some(if negative { -total } else { total })
-        }
-        Some(_) => return None,
-    };
-    if pos != bytes.len() {
-        return None;
-    }
-    Some(Parts {
-        year,
-        month,
-        day,
-        hour,
-        minute,
-        second,
-        micro,
-        offset,
-    })
-}
-
-/// Seconds since the epoch of the latest time a Unix timestamp may name
-/// (9999-12-31T23:59:59Z).
-const TIMESTAMP_MAX_SECONDS: i64 = 253_402_300_799;
-/// Seconds since the epoch of 0000-01-01T00:00:00Z, the earliest.
-const TIMESTAMP_MIN_SECONDS: i64 = -62_167_219_200;
-/// A timestamp larger than this in magnitude counts milliseconds.
-const TIMESTAMP_MS_WATERSHED: f64 = 2e10;
-const TOO_LARGE: &str = "dates after 9999 are not supported as unix timestamps";
-const TOO_SMALL: &str = "dates before 0000 are not supported as unix timestamps";
-const YEAR_ZERO: &str = "year 0 is out of range";
-
-/// A Unix timestamp (seconds, or milliseconds past the watershed) as a UTC time.
-fn from_timestamp(number: f64) -> Result<Timestamp, &'static str> {
-    let (seconds, micro) = if number.abs() > TIMESTAMP_MS_WATERSHED {
-        let seconds = (number / 1000.0).floor();
-        let micro = ((number - seconds * 1000.0) * 1000.0).round();
-        (seconds, micro)
-    } else {
-        let seconds = number.floor();
-        (seconds, ((number - seconds) * 1e6).round())
-    };
-    if seconds > TIMESTAMP_MAX_SECONDS as f64 {
-        return Err(TOO_LARGE);
-    }
-    if seconds < TIMESTAMP_MIN_SECONDS as f64 {
-        return Err(TOO_SMALL);
-    }
-    let epoch = NaiveDate::from_ymd_opt(1970, 1, 1)
-        .and_then(|d| d.and_hms_opt(0, 0, 0))
-        .ok_or(TOO_SMALL)?;
-    let local = epoch + Duration::seconds(seconds as i64) + Duration::microseconds(micro as i64);
-    if local.year() == 0 {
-        return Err(YEAR_ZERO);
-    }
-    Ok(Timestamp::utc(local))
-}
-
-/// A string that reads as a number, for a timestamp in a string: an integer
-/// that fits `i64`, or a number with a fraction or an exponent.
-fn numeric_text(text: &str) -> Option<f64> {
-    let looks_numeric = !text.is_empty()
-        && text.bytes().any(|b| b.is_ascii_digit())
-        && text
-            .bytes()
-            .all(|b| b.is_ascii_digit() || matches!(b, b'-' | b'+' | b'.' | b'e' | b'E'));
-    if !looks_numeric {
-        return None;
-    }
-    if !text.bytes().any(|b| matches!(b, b'.' | b'e' | b'E')) {
-        return text.parse::<i64>().ok().map(|int| int as f64);
-    }
-    text.parse::<f64>().ok().filter(|n| n.is_finite())
-}
-
-fn build(
-    year: u32,
-    month: u32,
-    day: u32,
-    h: u32,
-    m: u32,
-    s: u32,
-    micro: u32,
-) -> Result<NaiveDateTime, &'static str> {
-    if year == 0 {
-        return Err(YEAR_ZERO);
-    }
-    NaiveDate::from_ymd_opt(year as i32, month, day)
-        .and_then(|d| d.and_hms_micro_opt(h, m, s, micro))
-        .ok_or(DateFault::DayRange.text())
-}
-
-/// Why a value is not a date, as the reference reports it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DateTimeFault {
-    /// `datetime_type`: neither a string nor a number.
-    Type,
-    /// `datetime_parsing`: a timestamp (or a year) out of range.
-    Parsing(&'static str),
-    /// `datetime_from_date_parsing`: a string that is no date either.
-    FromDateParsing(&'static str),
-}
-
-/// The one place a date is read out of a JSON value.
-pub fn datetime_from_json(value: &Value) -> Result<Timestamp, DateTimeFault> {
-    match value {
-        Value::Number(number) => {
-            from_timestamp(number.as_f64().unwrap_or(f64::NAN)).map_err(DateTimeFault::Parsing)
-        }
-        Value::String(text) => {
-            let bytes = text.as_bytes();
-            if let Some(p) = rfc3339(bytes) {
-                let local = build(p.year, p.month, p.day, p.hour, p.minute, p.second, p.micro)
-                    .map_err(DateTimeFault::Parsing)?;
-                return Ok(Timestamp {
-                    local,
-                    offset_seconds: p.offset,
-                });
-            }
-            // A timestamp out of range in a string is reported as the
-            // reference's date reading reports it: an integer by its range,
-            // anything else as the date it is not.
-            if let Some(number) = numeric_text(text) {
-                match from_timestamp(number) {
-                    Ok(found) => return Ok(found),
-                    Err(why) if text.parse::<i64>().is_ok() => {
-                        return Err(DateTimeFault::FromDateParsing(why));
-                    }
-                    Err(_) => {}
-                }
-            }
-            match date_prefix(bytes) {
-                Err(fault) => Err(DateTimeFault::FromDateParsing(fault.text())),
-                Ok(_) if bytes.len() > 10 => Err(DateTimeFault::FromDateParsing(
-                    DateFault::ExtraCharacters.text(),
-                )),
-                Ok((y, mo, d)) => build(y, mo, d, 0, 0, 0, 0)
-                    .map(Timestamp::naive)
-                    .map_err(DateTimeFault::Parsing),
-            }
-        }
-        _ => Err(DateTimeFault::Type),
-    }
-}
-
-/// `datetime`: what [`datetime_from_json`] reads, its faults as error lines.
+/// `datetime`: a date read by [`Timestamp::from_json`], the contracts' one
+/// reader of dates, its faults as error lines.
 pub fn datetime(value: &Value, at: &[LocItem], errors: &mut Vec<ErrorLine>) -> Option<Timestamp> {
-    match datetime_from_json(value) {
+    match Timestamp::from_json(value) {
         Ok(found) => Some(found),
-        Err(DateTimeFault::Type) => fail(
-            errors,
-            ErrorLine::new(
-                "datetime_type",
-                at,
-                "Input should be a valid datetime",
-                value,
-            ),
-        ),
-        Err(DateTimeFault::Parsing(why)) => fail(
-            errors,
-            ErrorLine::new(
-                "datetime_parsing",
-                at,
-                format!("Input should be a valid datetime, {why}"),
-                value,
-            )
-            .with_ctx("error", Value::String(why.into())),
-        ),
-        Err(DateTimeFault::FromDateParsing(why)) => fail(
-            errors,
-            ErrorLine::new(
-                "datetime_from_date_parsing",
-                at,
-                format!("Input should be a valid datetime or date, {why}"),
-                value,
-            )
-            .with_ctx("error", Value::String(why.into())),
-        ),
+        Err(fault) => {
+            let line = ErrorLine::new(fault.kind, at, fault.to_string(), value);
+            let line = if fault.detail.is_empty() {
+                line
+            } else {
+                line.with_ctx("error", Value::String(fault.detail.into()))
+            };
+            fail(errors, line)
+        }
     }
 }
 
@@ -1134,42 +762,19 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn dt(value: Value) -> Result<String, DateTimeFault> {
-        datetime_from_json(&value).map(|t| t.to_json_text())
-    }
-
     #[test]
-    fn reads_dates_as_the_reference_does() {
+    fn dates_report_the_reference_errors() {
+        let mut errors = Vec::new();
+        assert!(datetime(&json!("2026-01-01T00:00:00Z"), &[], &mut errors).is_some());
+        assert_eq!(datetime(&json!("2026-02-30"), &[], &mut errors), None);
+        assert_eq!(datetime(&json!(true), &[], &mut errors), None);
+        assert_eq!(errors[0].error_type, "datetime_from_date_parsing");
         assert_eq!(
-            dt(json!("2026-01-01T00:00:00Z")).unwrap(),
-            "2026-01-01T00:00:00Z"
+            errors[0].msg,
+            "Input should be a valid datetime or date, day value is outside expected range"
         );
-        assert_eq!(
-            dt(json!("2026-01-01 00:00")).unwrap(),
-            "2026-01-01T00:00:00"
-        );
-        assert_eq!(
-            dt(json!("2026-01-01T00:00:00,5+0530")).unwrap(),
-            "2026-01-01T00:00:00.500000+05:30"
-        );
-        assert_eq!(
-            dt(json!("2026-01-01T00:00:00-00:00")).unwrap(),
-            "2026-01-01T00:00:00Z"
-        );
-        assert_eq!(dt(json!("2024-02-29")).unwrap(), "2024-02-29T00:00:00");
-        assert_eq!(
-            dt(json!(1_700_000_000_123_i64)).unwrap(),
-            "2023-11-14T22:13:20.123000Z"
-        );
-        assert_eq!(dt(json!("1.5e3")).unwrap(), "1970-01-01T00:25:00Z");
-        assert_eq!(
-            dt(json!("2026-02-30T00:00:00")),
-            Err(DateTimeFault::FromDateParsing(
-                "day value is outside expected range"
-            ))
-        );
-        assert_eq!(dt(json!(true)), Err(DateTimeFault::Type));
-        assert_eq!(dt(json!(1e20)), Err(DateTimeFault::Parsing(TOO_LARGE)));
+        assert_eq!(errors[1].error_type, "datetime_type");
+        assert_eq!(errors[1].ctx, None);
     }
 
     #[test]
