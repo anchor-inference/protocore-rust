@@ -202,12 +202,12 @@ pub fn model_visible(message: &Message) -> Value {
 }
 
 /// The leading system messages, which are the rendered system prompt.
-fn system_prompt_payload(messages: &[Message]) -> Value {
+fn system_prompt_payload(messages: &[std::sync::Arc<Message>]) -> Value {
     Value::Array(
         messages
             .iter()
             .take_while(|message| message.role == MessageRole::System)
-            .map(model_visible)
+            .map(|message| model_visible(message))
             .collect(),
     )
 }
@@ -217,7 +217,13 @@ fn tools_payload(request: &LLMRequest) -> Value {
 }
 
 fn messages_payload(request: &LLMRequest) -> Value {
-    Value::Array(request.messages.iter().map(model_visible).collect())
+    Value::Array(
+        request
+            .messages
+            .iter()
+            .map(|message| model_visible(message))
+            .collect(),
+    )
 }
 
 /// The digest of a request's content, ignoring who made it.

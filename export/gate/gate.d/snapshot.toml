@@ -1,0 +1,11 @@
+# Checks the gate runs for the snapshot area (export/scripts/_gate_checks.py).
+
+area = "snapshot"
+
+[[check]]
+name = "golden_snapshot"
+run = ["python3", "export/gate/golden_cases/snapshot.py", "--check"]
+
+[[check]]
+name = "snapshot_corpus"
+run = ["python3", "export/gate/capture_snapshots.py", "--check"]

@@ -37,7 +37,6 @@ Tenant scoping
  dispatch before the per-turn surface is computed.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import threading
 from collections.abc import Iterable, Sequence
 from typing import Final, Literal
@@ -63,8 +62,8 @@ from protocore.runtime.tool_retrieval import (
     ToolIndex,
     parameter_text,
 )
-_MAX_CACHED_INDEXES = _Unbuilt("protocore.runtime.tool_registry._MAX_CACHED_INDEXES")
-_search_hint = _Unbuilt("protocore.runtime.tool_registry._search_hint")
-tool_document = _Unbuilt("protocore.runtime.tool_registry.tool_document")
-ToolRegistry = _Unbuilt("protocore.runtime.tool_registry.ToolRegistry")
+from protocore._rs.runtime.tool_registry import _MAX_CACHED_INDEXES as _MAX_CACHED_INDEXES
+from protocore._rs.runtime.tool_registry import _search_hint as _search_hint
+from protocore._rs.runtime.tool_registry import tool_document as tool_document
+from protocore._rs.runtime.tool_registry import ToolRegistry as ToolRegistry
 __all__ = ["ToolRegistry", "tool_document"]

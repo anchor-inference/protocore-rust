@@ -441,7 +441,7 @@ def render(mod: Module, classifier: Classifier, forced: set[str], short: str,
         kind = "barrel"
     elif verbatim:
         kind = "hybrid"
-    elif not stubs and aliases:
+    elif not stubs and aliases and not used_ext:
         kind = "alias-only"
     else:
         kind = "native"

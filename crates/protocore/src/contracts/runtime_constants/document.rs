@@ -84,15 +84,31 @@ pub(crate) trait Literal: Sized + Copy + 'static {
 }
 
 /// The fields of one document, taken out one by one.
+///
+/// A taken field is marked rather than removed: removing a key from the front
+/// of an ordered map shifts every key after it, which made reading a whole
+/// document quadratic in its length.
 pub(crate) struct Reader {
-    document: Map<String, Value>,
+    /// The document's entries in its order; `None` once taken.
+    entries: Vec<(String, Option<Value>)>,
+    /// Where the next field is looked for first: a document in the order
+    /// the class declares its fields is read front to back.
+    cursor: usize,
+    /// Every entry by name, built the first time the cursor misses.
+    position: Option<std::collections::HashMap<String, usize>>,
     pub(crate) errors: Vec<FieldError>,
 }
 
 impl Reader {
     pub(crate) fn new(document: Map<String, Value>) -> Self {
+        let entries: Vec<(String, Option<Value>)> = document
+            .into_iter()
+            .map(|(name, value)| (name, Some(value)))
+            .collect();
         Self {
-            document,
+            entries,
+            cursor: 0,
+            position: None,
             errors: Vec::new(),
         }
     }
@@ -100,7 +116,7 @@ impl Reader {
     /// What is left after every declared field was taken: names the class
     /// does not declare, each an error.
     pub(crate) fn finish(mut self) -> Vec<FieldError> {
-        for name in self.document.keys() {
+        for (name, _) in self.entries.iter().filter(|(_, value)| value.is_some()) {
             self.errors.push(FieldError::on(
                 name,
                 "extra_forbidden",
@@ -110,13 +126,37 @@ impl Reader {
         self.errors
     }
 
+    fn find(&mut self, name: &str) -> Option<usize> {
+        if self
+            .entries
+            .get(self.cursor)
+            .is_some_and(|(key, _)| key == name)
+        {
+            return Some(self.cursor);
+        }
+        let entries = &self.entries;
+        self.position
+            .get_or_insert_with(|| {
+                entries
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (key, _))| (key.clone(), index))
+                    .collect()
+            })
+            .get(name)
+            .copied()
+    }
+
     fn take<T>(
         &mut self,
         name: &str,
         default: T,
         read: impl FnOnce(&Value) -> Result<T, FieldError>,
     ) -> T {
-        let Some(value) = self.document.shift_remove(name) else {
+        let Some(value) = self.find(name).and_then(|index| {
+            self.cursor = index + 1;
+            self.entries[index].1.take()
+        }) else {
             return default;
         };
         match read(&value) {

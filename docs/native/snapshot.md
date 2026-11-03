@@ -7,8 +7,75 @@ Written by this area only (`export/owners.d/snapshot.toml`); the shared index is
 
 ## Current state
 
-- Nothing of this area is translated yet: its modules are doc lines naming their source,
-  and the facade binds stand-ins for its names.
+- `protocore.contracts.snapshot` is native except `SnapshotSchemaError` (the
+  facade's class, copied from the pin) and the alias `SnapshotUpcaster`.
+  The constants, `read_schema_version`, `UpcasterRegistry`, `UPCASTERS`, the
+  ten steps `_v1_to_v2` … `_v10_to_v11`, `_open_intent_for` and
+  `migrate_snapshot` come from `protocore._rs.contracts.snapshot`.
+- The chain is written once in the crate (`crates/protocore/src/contracts/snapshot/`)
+  over the trait `Payload`: every operation is one expression of the pin
+  (`dict.get`, `dict(x)`, `{**d, **x}`, `{**x, k: v}`, `setdefault`,
+  `isinstance`, `==`/`!=` with the payload value on the left, `bool()`,
+  `str()`, `.encode()`), so key order is the pin's by construction.
+  - `JsonPayload` (crate): `serde_json::Value` with `preserve_order` and
+    `float_roundtrip`; `migrate_snapshot(Value)`, `read_json_schema_version`.
+    Equality and truth are Python's on the values `json.loads` gives
+    (`1 == 1.0 == True`); `str()` of a scalar is Python's (float `repr`
+    included), of a container Python's `repr` for ASCII text.
+  - `PyPayload` (binding, `crates/protocore-py/src/bind/snapshot/payload.rs`):
+    the host's own objects read in place. A value a step does not rebuild is
+    handed on as the same object (`out[k] is payload[k]` for a current
+    payload, an untouched message or block keeps its identity), as in the pin.
+- `UpcasterRegistry` is a native class whose steps are the crate's built-in
+  steps or any Python callable; its table is read on every step and no borrow
+  is held while a step runs, so a step may register another (as in the pin).
+  `_steps` gives a copy of the table (built-in steps as the module's
+  `_vN_to_vM` functions) and `_current_version` the version.
+- `migrate_snapshot` reads the facade module's `UPCASTERS` when it is
+  called (the pin's global lookup), so a replaced `UPCASTERS` is used; a
+  registry that is not the native class is called through its `upgrade`.
+
+## Checks
+
+| What | Where |
+|---|---|
+| golden `snapshot` (1 544 cases: 148 corpus payloads as they are; 65 engine snapshots each brought back to the real shape of every version 1–10 and stamped with every older version; 31 hand-written edge cases), compared by SHA-256 of the pin's compact JSON (values and key order) or by the refusal's message | `export/gate/golden_cases/snapshot.py --check` (gate.d), `crates/protocore/tests/golden_snapshot.rs` (crate), `crates/protocore-py/tests/test_snapshot_chain.py` (wheel) |
+| the corpus: `export/gate/capture_snapshots.py` runs the pin's 98 test files that name `snapshot` on the reference and records every `QueryEngine.snapshot()` and every input of the build's own chain; one engine snapshot per shape is kept (smallest), every chain input is kept | `capture_snapshots.py --check` (gate.d) checks it is well formed |
+| round trip of a current snapshot by value, key order and (wheel) identity of values | `golden_snapshot.rs`, `test_snapshot_chain.py` |
+| host values JSON cannot carry (an `IntEnum` version, ints past 64 bits, `dict` subclasses, non-`str` keys, Python steps, a parked id UTF-8 cannot encode, values with a raising `__eq__`, objects with their own `__str__`) against the pin's module loaded side by side | `test_snapshot_chain.py` |
+
+Cost (`export/gate/snapshots/bench_snapshot.py`, 3 000 messages, 1 in 3 a
+tool result, cores 2-5, medians of 21): `migrate_snapshot` of a current
+payload 0.001 ms on both; of a version-10 payload 1.15 ms on the wheel,
+1.18 ms on the pin; of a versionless one 2.2 ms against 2.4 ms. The pin's
+`engine.snapshot()` takes 18.7 ms there, and `[m.model_dump(mode="json")
+for m in history]` alone takes the same: writing a snapshot is the history's
+serialisation (the messages, types area; the payload, resume area), not this
+area's chain.
+
+## Where it stops
+
+- `tests/unit/runtime/test_pending_interrupt.py` (30 nodes) builds
+  `PendingInterrupt` at import, so all its nodes wait for the Python objects
+  of `contracts.interrupt` (`waits_on = ["contracts-core"]`). Its seven
+  `migrate_snapshot` cases are in the golden corpus and pass there.
+- Differences from the pin, each loud:
+  - a built-in step handed a value that is not a `dict` raises `TypeError`
+    ("a snapshot upcaster reads a dict, got …"); the pin's steps accept any
+    mapping through `dict()`/`**`. In the chain a built-in step only ever sees
+    a `dict`.
+  - a `dict` or `list` subclass is read through the C API: an overridden
+    `get`, `items` or `__iter__` is not called.
+  - `UpcasterRegistry(current_version)` and `register(from_version, …)`
+    take an integer that fits 64 bits (`TypeError`/`OverflowError`
+    otherwise); the pin stores any object and compares later.
+  - `UPCASTERS._steps` is a copy: writing into it does not change the chain.
+  - On `serde_json::Value` (crate only): an integer past `u64` parses as a
+    float and is refused as "not an integer" where the pin refuses it as too
+    new or too low (`edge:version_huge*` in the golden test); and `str()` of
+    a container holding non-ASCII text is refused (`SnapshotError::Unrenderable`)
+    rather than guessing Python's notion of printable. The binding gives the
+    pin's answer in both cases.
 
 ## Files
 

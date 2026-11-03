@@ -154,7 +154,7 @@ fn py_float(py: Python<'_>, value: f64) -> PyResult<Bound<'_, PyAny>> {
 }
 
 /// The Python object of a parsed value.
-pub(super) fn py_value<'py>(py: Python<'py>, value: &Value) -> PyResult<Bound<'py, PyAny>> {
+pub(crate) fn py_value<'py>(py: Python<'py>, value: &Value) -> PyResult<Bound<'py, PyAny>> {
     Ok(match value {
         Value::None => py.None().into_bound(py),
         Value::Bool(flag) => PyBool::new(py, *flag).to_owned().into_any(),

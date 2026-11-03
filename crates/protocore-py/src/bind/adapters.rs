@@ -6,6 +6,21 @@
 
 use pyo3::prelude::*;
 
-pub(crate) fn register(_m: &Bound<'_, PyModule>) -> PyResult<()> {
+pub(crate) mod asyncdef;
+pub(crate) mod llm;
+pub(crate) mod records;
+pub(crate) mod registry;
+pub(crate) mod runtime;
+pub(crate) mod stores;
+pub(crate) mod then;
+pub(crate) mod work;
+
+pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    llm::register(m)?;
+    stores::register(m)?;
+    records::register(m)?;
+    registry::register(m)?;
+    work::register(m)?;
+    runtime::register(m)?;
     Ok(())
 }
