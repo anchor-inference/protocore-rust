@@ -28,7 +28,6 @@ cancellation
     propagates, so a cancelled run stops instead of quietly denying itself.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import asyncio
 import inspect
 import itertools
@@ -51,11 +50,11 @@ from protocore.contracts.middleware import (
 )
 from protocore.contracts.types import HookEvent
 from protocore.logging_utils import get_logger
-_logger = _Unbuilt("protocore.hooks.manager._logger")
-HookManager = _Unbuilt("protocore.hooks.manager.HookManager")
-point_payload_unchanged = _Unbuilt("protocore.hooks.manager.point_payload_unchanged")
-_failure = _Unbuilt("protocore.hooks.manager._failure")
-_unreadable = _Unbuilt("protocore.hooks.manager._unreadable")
-_read_decision = _Unbuilt("protocore.hooks.manager._read_decision")
-refuse_lifecycle_when_disabled = _Unbuilt("protocore.hooks.manager.refuse_lifecycle_when_disabled")
+from protocore._rs.hooks.manager import _logger as _logger
+from protocore._rs.hooks.manager import HookManager as HookManager
+from protocore._rs.hooks.manager import point_payload_unchanged as point_payload_unchanged
+from protocore._rs.hooks.manager import _failure as _failure
+from protocore._rs.hooks.manager import _unreadable as _unreadable
+from protocore._rs.hooks.manager import _read_decision as _read_decision
+from protocore._rs.hooks.manager import refuse_lifecycle_when_disabled as refuse_lifecycle_when_disabled
 __all__ = ["HookManager", "refuse_lifecycle_when_disabled"]
