@@ -109,9 +109,15 @@ fn python_name(error: &reqwest::Error) -> &'static str {
         }
     } else if error.is_connect() {
         "ConnectError"
-    } else if broke_in_transit(error) {
+    } else if broke_in_transit(error)
+        || describe(error).contains("connection closed before message completed")
+    {
         // A message cut off before its end is a protocol error to `httpx`.
-        if describe(error).contains("unexpected EOF") || describe(error).contains("incomplete") {
+        let described = describe(error);
+        if described.contains("unexpected EOF")
+            || described.contains("incomplete")
+            || described.contains("connection closed before message completed")
+        {
             "RemoteProtocolError"
         } else {
             "ReadError"
@@ -125,7 +131,39 @@ fn python_name(error: &reqwest::Error) -> &'static str {
     }
 }
 
-/// The text of the failure with its causes (`str(exc)`).
+/// `str(exc)` as `httpx` gives it where the text can be matched: a timeout
+/// says nothing, an OS error reads `[Errno N] strerror`, a message cut off
+/// reads as `h11` words it.
+fn httpx_text(error: &reqwest::Error) -> String {
+    if error.is_timeout() {
+        return String::new();
+    }
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        if let Some(io) = cause.downcast_ref::<std::io::Error>()
+            && let Some(errno) = io.raw_os_error()
+        {
+            let shown = io.to_string();
+            let text = shown
+                .strip_suffix(&format!(" (os error {errno})"))
+                .unwrap_or(&shown);
+            return format!("[Errno {errno}] {text}");
+        }
+        source = cause.source();
+    }
+    let described = describe(error);
+    if described.contains("connection closed before message completed") {
+        return "Server disconnected without sending a response.".to_owned();
+    }
+    if broke_in_transit(error)
+        && (described.contains("unexpected EOF") || described.contains("incomplete"))
+    {
+        return "peer closed connection without sending complete message body (incomplete chunked read)".to_owned();
+    }
+    described
+}
+
+/// The text of the failure with its causes.
 fn describe(error: &reqwest::Error) -> String {
     let mut text = error.to_string();
     let mut source = std::error::Error::source(error);
@@ -145,7 +183,7 @@ fn describe(error: &reqwest::Error) -> String {
 /// made, was reset, or broke mid-stream is `connection`, so a dead endpoint
 /// moves the run to the next provider instead of ending it.
 pub fn transport_error(endpoint_name: &str, error: &reqwest::Error) -> LlmError {
-    let detail = describe(error);
+    let detail = httpx_text(error);
     let message = format!("{endpoint_name}: {}: {detail}", python_name(error));
     if error.is_timeout() {
         return LlmError::new(
@@ -194,8 +232,8 @@ pub fn header_map(headers: &HeaderMap) -> BTreeMap<String, String> {
     out
 }
 
-/// A request header set built from `(name, value)` pairs; a later pair of the
-/// same name replaces an earlier one (`headers.update(...)`).
+/// A request header set built from `(name, value)` pairs. Names that differ
+/// only in case are different keys of the reference's dict and are both sent.
 pub fn request_header_map(pairs: &[(String, String)]) -> Result<HeaderMap, String> {
     let mut map = HeaderMap::new();
     for (name, value) in pairs {
@@ -203,7 +241,19 @@ pub fn request_header_map(pairs: &[(String, String)]) -> Result<HeaderMap, Strin
             .map_err(|error| format!("invalid header name {name:?}: {error}"))?;
         let value = HeaderValue::from_str(value)
             .map_err(|error| format!("invalid value of header {name}: {error}"))?;
-        map.insert(name, value);
+        map.append(name, value);
     }
     Ok(map)
+}
+
+/// `builder` with every header of `headers`, a repeated name included
+/// (`RequestBuilder::headers` keeps only one value of a name).
+pub fn with_headers(
+    mut builder: reqwest::RequestBuilder,
+    headers: &HeaderMap,
+) -> reqwest::RequestBuilder {
+    for (name, value) in headers {
+        builder = builder.header(name, value);
+    }
+    builder
 }

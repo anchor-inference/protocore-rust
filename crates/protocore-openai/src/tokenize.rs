@@ -15,7 +15,7 @@ use protocore::contracts::llm::{
 use reqwest::header::HeaderMap;
 use serde_json::{Map, Value, json};
 
-use crate::http::transport_error;
+use crate::http::{transport_error, with_headers};
 use crate::spec::TokenizeDialect;
 use crate::util::{as_int, head, json_loads, truthy};
 
@@ -121,14 +121,14 @@ impl TokenizeCounter {
         payload: &Map<String, Value>,
     ) -> Result<Option<Map<String, Value>>, LlmError> {
         let body = Bytes::from(serde_json::to_vec(payload).unwrap_or_default());
-        let response = self
-            .client
-            .post(format!("{}{path}", self.root))
-            .headers(self.headers.clone())
-            .body(body)
-            .send()
-            .await
-            .map_err(|error| transport_error(&self.endpoint_name, &error))?;
+        let response = with_headers(
+            self.client.post(format!("{}{path}", self.root)),
+            &self.headers,
+        )
+        .body(body)
+        .send()
+        .await
+        .map_err(|error| transport_error(&self.endpoint_name, &error))?;
         let status = response.status().as_u16();
         let text = response
             .bytes()

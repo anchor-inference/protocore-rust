@@ -47,7 +47,7 @@ use reqwest::header::HeaderMap;
 use serde_json::{Map, Value, json};
 
 use crate::failures::{classify_failure, error_for_response, read_error_body, stream_error_status};
-use crate::http::{build_client, header_map, request_header_map, transport_error};
+use crate::http::{build_client, header_map, request_header_map, transport_error, with_headers};
 use crate::spec::{EndpointSpec, SpecError};
 use crate::stream::{
     AssemblerOptions, BodyLines, SseDecoder, SseItem, StreamAssembler, map_finish, normalize_usage,
@@ -189,6 +189,11 @@ pub struct OpenAiCompatProvider {
 }
 
 impl OpenAiCompatProvider {
+    /// The stream of `request`, without the port's witness.
+    pub fn stream(&self, request: LLMRequest) -> OpenAiStream {
+        OpenAiStream::new(Arc::clone(&self.inner), request)
+    }
+
     pub fn new(endpoint: EndpointSpec, options: ProviderOptions) -> Result<Self, BuildError> {
         endpoint.validate()?;
         let client = build_client(&endpoint)?;
@@ -324,13 +329,12 @@ pub fn request_headers(
 ) -> Vec<(String, String)> {
     let mut headers: Vec<(String, String)> =
         vec![("content-type".into(), "application/json".into())];
-    let mut set = |name: String, value: String| match headers
-        .iter_mut()
-        .find(|(known, _)| known.eq_ignore_ascii_case(&name))
-    {
-        Some(slot) => *slot = (name, value),
-        None => headers.push((name, value)),
-    };
+    // A dict: a name is replaced only by the same spelling.
+    let mut set =
+        |name: String, value: String| match headers.iter_mut().find(|(known, _)| *known == name) {
+            Some(slot) => *slot = (name, value),
+            None => headers.push((name, value)),
+        };
     if !endpoint.api_key.is_empty() {
         set(
             "authorization".into(),
@@ -695,14 +699,14 @@ impl Inner {
     ) -> Result<LLMResponse, LlmError> {
         let started = Instant::now();
         let payload = Bytes::from(serde_json::to_vec(body).unwrap_or_default());
-        let response = self
-            .client
-            .post(self.endpoint.url("/chat/completions"))
-            .headers(self.headers_for(request)?)
-            .body(payload)
-            .send()
-            .await
-            .map_err(|error| transport_error(&self.endpoint.name, &error))?;
+        let response = with_headers(
+            self.client.post(self.endpoint.url("/chat/completions")),
+            &self.headers_for(request)?,
+        )
+        .body(payload)
+        .send()
+        .await
+        .map_err(|error| transport_error(&self.endpoint.name, &error))?;
         let status = i64::from(response.status().as_u16());
         let headers = header_map(response.headers());
         let bytes = response
@@ -950,7 +954,9 @@ impl Reading {
     }
 }
 
-struct OpenAiStream {
+/// The stream `stream_with_tools` returns: lazy, as the reference's async
+/// generator is - nothing happens before the first item is asked for.
+pub struct OpenAiStream {
     inner: Arc<Inner>,
     request: LLMRequest,
     phase: Phase,
@@ -1108,13 +1114,13 @@ impl OpenAiStream {
         let began = Instant::now();
         let mut answered_at: Option<Instant> = None;
         let attempt = async {
-            let response = inner
-                .client
-                .post(inner.endpoint.url("/chat/completions"))
-                .headers(headers)
-                .body(self.payload.clone())
-                .send()
-                .await?;
+            let response = with_headers(
+                inner.client.post(inner.endpoint.url("/chat/completions")),
+                &headers,
+            )
+            .body(self.payload.clone())
+            .send()
+            .await?;
             answered_at = Some(Instant::now());
             let mut reading = Reading {
                 response,
@@ -1348,35 +1354,47 @@ pub fn llm_error_of(error: &PortError) -> Option<&LlmError> {
     error.raised().origin()?.downcast_ref::<LlmError>()
 }
 
+impl OpenAiStream {
+    /// `await stream.__anext__()`: the next item, `None` at the end. For a
+    /// Rust host that has no [`CallCx`]; the port's `next` is this.
+    pub async fn next_item(&mut self) -> Result<Option<StreamItem>, PortError> {
+        let mut guard = Abandon {
+            stream: self,
+            armed: true,
+        };
+        let outcome = loop {
+            if let Some(item) = guard.stream.queue.pop_front() {
+                break Ok(Some(item));
+            }
+            if matches!(guard.stream.phase, Phase::Done) {
+                break Ok(None);
+            }
+            if let Err(error) = guard.stream.step().await {
+                break Err(guard.stream.fail(error).await);
+            }
+        };
+        guard.armed = false;
+        outcome
+    }
+
+    /// `await stream.aclose()`: close the response, release what was not
+    /// settled; the stream yields nothing afterwards.
+    pub async fn close(&mut self) {
+        self.phase = Phase::Done;
+        self.reading = None;
+        self.queue.clear();
+        self.release().await;
+    }
+}
+
 impl PortStream<StreamItem> for OpenAiStream {
     fn next<'a>(&'a mut self, _cx: &CallCx) -> PortFuture<'a, Option<StreamItem>> {
-        native(async move {
-            let mut guard = Abandon {
-                stream: self,
-                armed: true,
-            };
-            let outcome = loop {
-                if let Some(item) = guard.stream.queue.pop_front() {
-                    break Ok(Some(item));
-                }
-                if matches!(guard.stream.phase, Phase::Done) {
-                    break Ok(None);
-                }
-                if let Err(error) = guard.stream.step().await {
-                    break Err(guard.stream.fail(error).await);
-                }
-            };
-            guard.armed = false;
-            outcome
-        })
+        native(self.next_item())
     }
 
     fn aclose<'a>(&'a mut self, _cx: &CallCx) -> PortFuture<'a, ()> {
         native(async move {
-            self.phase = Phase::Done;
-            self.reading = None;
-            self.queue.clear();
-            self.release().await;
+            self.close().await;
             Ok(())
         })
     }

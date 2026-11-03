@@ -26,6 +26,8 @@ use crate::util::{as_int, truthy};
 
 /// The `format` of the record kept on an assistant message for the
 /// `reasoning_details` its stream carried.
+const LOGGER: &str = "protocore.providers.openai_compat.wire";
+
 pub const REASONING_ENVELOPE: &str = "openai_compat.reasoning_details";
 
 /// What a tool call with no result is answered with when the pairing is
@@ -379,7 +381,7 @@ async fn image_part(
             Ok(loaded) => loaded,
             Err(error) => {
                 // One unreadable attachment must not fail the whole request.
-                tracing::warn!("image {blob_ref} could not be loaded: {error}");
+                tracing::warn!(target: LOGGER, "image {blob_ref} could not be loaded: {error}");
                 return image_note(image, "it could not be loaded");
             }
         },
@@ -584,6 +586,7 @@ fn repair_tool_pairs(items: Vec<Item>) -> Vec<Item> {
                 }
                 (other, _) => {
                     tracing::debug!(
+                        target: LOGGER,
                         "dropped a tool result with no open call: {}",
                         other.unwrap_or_else(|| "None".to_owned())
                     );
