@@ -148,9 +148,6 @@ class NativePromptEnvironment(SandboxedEnvironment):
         self.tests = _watched(self, self.tests)
         self.policies = _watched(self, self.policies)
         self._native_loader = loader
-        self._native_allowed = loader._allowed_for_include
-        self._native_entries = loader._entry_point_names
-        self._native_searchpath = list(loader.searchpath)
         self._native_ready = True
 
     def __setattr__(self, name: str, value: Any) -> None:
@@ -162,10 +159,8 @@ class NativePromptEnvironment(SandboxedEnvironment):
         """Whether the host changed anything the native renderer does not read."""
         if self._native_customised:
             return True
-        loader = self.loader
-        return (loader is not self._native_loader or loader._allowed_for_include is not self._native_allowed
-                or loader._entry_point_names is not self._native_entries
-                or loader.searchpath != self._native_searchpath)
+        loader = self._native_loader
+        return bool(getattr(loader, "_changed", True))
 
     def from_string(  # type: ignore[override]
         self,
@@ -179,6 +174,17 @@ class NativePromptEnvironment(SandboxedEnvironment):
         self.compile(source)
         self._native_renderer.check(source)
         return NativeTemplate(self, self._native_renderer, source)
+
+
+def environment_loader(native: Any) -> Any:
+    """The class ``_env`` builds its loader from: the native loader ``native``
+    that is also a ``jinja2.FileSystemLoader``, as the reference's is (its
+    ``get_source``, ``load`` and ``list_templates`` are the native class's)."""
+    return type(native.__name__, (native, jinja2.FileSystemLoader), {
+        "__module__": native.__module__,
+        "__qualname__": native.__qualname__,
+        "__doc__": native.__doc__,
+    })
 
 
 def reference_render(env: Any, name: str, file_name: str, context: dict[str, Any], inject_current_date: bool) -> str:

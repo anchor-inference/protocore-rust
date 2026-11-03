@@ -150,8 +150,50 @@ fn scalar_of_subclass(obj: &Bound<'_, PyAny>) -> PyResult<Option<(Value, bool)>>
         return Ok(None);
     };
     let ty = obj.get_type();
+    let key = ty.as_ptr() as usize;
+    let known = CLASS_CHECKS.with(|c| c.borrow().get(&key).cloned());
+    let verdict = match known {
+        Some(verdict) => verdict,
+        None => {
+            let verdict = class_verdict(&ty, &base)?;
+            CLASS_CHECKS.with(|c| c.borrow_mut().insert(key, verdict.clone()));
+            verdict
+        }
+    };
+    if let Some(why) = verdict {
+        return Err(unfaithful(obj, &base, &why));
+    }
+    let prints_alike = obj.str()?.to_str()? == plain.str()?.to_str()?
+        && obj
+            .call_method1("__format__", ("",))?
+            .eq(plain.call_method1("__format__", ("",))?)?;
+    if !prints_alike {
+        return Err(unfaithful(obj, &base, "it prints otherwise than its value"));
+    }
+    let own_repr = obj.repr()?.to_str()? != plain.repr()?.to_str()?;
+    Ok(Some((value, own_repr)))
+}
+
+thread_local! {
+    /// What [`class_verdict`] said of each class during the current render
+    /// (cleared by [`begin_render`]): a class does not change while a
+    /// template renders.
+    static CLASS_CHECKS: RefCell<HashMap<usize, Option<String>>> = RefCell::new(HashMap::new());
+}
+
+/// Forget the class checks of an earlier render.
+pub(crate) fn begin_render() {
+    CLASS_CHECKS.with(|c| c.borrow_mut().clear());
+}
+
+/// Why the classes between `ty` and the builtin `base` make its instances
+/// other than their value (`None`: nothing of their own).
+fn class_verdict(
+    ty: &Bound<'_, pyo3::types::PyType>,
+    base: &Bound<'_, pyo3::types::PyType>,
+) -> PyResult<Option<String>> {
     for cls in ty.mro().iter() {
-        if cls.is(&base) {
+        if cls.is(base) {
             break;
         }
         let module: String = cls.getattr("__module__")?.extract().unwrap_or_default();
@@ -166,7 +208,7 @@ fn scalar_of_subclass(obj: &Bound<'_, PyAny>) -> PyResult<Option<(Value, bool)>>
                     && name.starts_with('_')
                     && name.ends_with('_')
                     && !name.starts_with("__"))
-                || member.is_instance(&ty)?
+                || member.is_instance(ty)?
             {
                 continue;
             }
@@ -180,23 +222,21 @@ fn scalar_of_subclass(obj: &Bound<'_, PyAny>) -> PyResult<Option<(Value, bool)>>
                 .and_then(|m| m.extract::<String>().ok())
                 .is_some_and(|m| m == "enum");
             if !(inherited || from_enum) {
-                return Err(unfaithful(
-                    obj,
-                    &base,
-                    &format!("its class defines {name:?}"),
-                ));
+                return Ok(Some(format!("its class defines {name:?}")));
             }
         }
     }
-    let prints_alike = obj.str()?.to_str()? == plain.str()?.to_str()?
-        && obj
-            .call_method1("__format__", ("",))?
-            .eq(plain.call_method1("__format__", ("",))?)?;
-    if !prints_alike {
-        return Err(unfaithful(obj, &base, "it prints otherwise than its value"));
-    }
-    let own_repr = obj.repr()?.to_str()? != plain.repr()?.to_str()?;
-    Ok(Some((value, own_repr)))
+    Ok(None)
+}
+
+/// `enum.Enum`.
+fn enum_type(py: Python<'_>) -> PyResult<&Bound<'_, PyAny>> {
+    static ENUM: pyo3::sync::PyOnceLock<Py<PyAny>> = pyo3::sync::PyOnceLock::new();
+    Ok(ENUM
+        .get_or_try_init(py, || -> PyResult<Py<PyAny>> {
+            Ok(py.import("enum")?.getattr("Enum")?.unbind())
+        })?
+        .bind(py))
 }
 
 fn unfaithful(obj: &Bound<'_, PyAny>, base: &Bound<'_, pyo3::types::PyType>, why: &str) -> PyErr {
@@ -238,7 +278,7 @@ pub(crate) fn classify(obj: &Bound<'_, PyAny>) -> PyResult<Scalar> {
     match scalar_of_subclass(obj) {
         Err(_) => return Ok(Scalar::Unfaithful),
         Ok(Some(_)) => {
-            let member = obj.is_instance(&obj.py().import("enum")?.getattr("Enum")?)?;
+            let member = obj.is_instance(enum_type(obj.py())?)?;
             return Ok(if member {
                 Scalar::Member
             } else {
@@ -276,7 +316,7 @@ fn is_plain(obj: &Bound<'_, PyAny>, stack: &mut Vec<usize>) -> PyResult<bool> {
         dict.iter().flat_map(|(k, v)| [k, v]).collect()
     } else {
         return Ok(match scalar_of_subclass(obj) {
-            Ok(Some(_)) => !obj.is_instance(&obj.py().import("enum")?.getattr("Enum")?)?,
+            Ok(Some(_)) => !obj.is_instance(enum_type(obj.py())?)?,
             _ => false,
         });
     };
@@ -465,7 +505,7 @@ pub(crate) fn form_for(
                 ))),
             }
         }
-        Ok(Some(_)) if obj.is_instance(&py.import("enum")?.getattr("Enum")?)? => {
+        Ok(Some(_)) if obj.is_instance(enum_type(py)?)? => {
             if let Some(why) = refused {
                 return Err(PyTypeError::new_err(format!(
                     "the native template engine cannot render the enumeration member {} it reaches as \

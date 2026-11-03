@@ -172,6 +172,23 @@ fn raise(py: Python<'_>, err: PromptTemplateError) -> PyErr {
     built().unwrap_or_else(|e| e)
 }
 
+/// Whether the host changed the provider's `_env` (`customised()` of
+/// `prompts/environment.py`), read without running Python code.
+fn customised(env: &Bound<'_, PyAny>) -> PyResult<bool> {
+    let py = env.py();
+    if env
+        .getattr(pyo3::intern!(py, "_native_customised"))?
+        .is_truthy()?
+    {
+        return Ok(true);
+    }
+    let loader = env.getattr(pyo3::intern!(py, "_native_loader"))?;
+    Ok(match loader.cast::<PyAllowlistedLoader>() {
+        Ok(own) => own.borrow().changed,
+        Err(_) => env.call_method0("customised")?.is_truthy()?,
+    })
+}
+
 /// Readings of a provider's templates (`context_uses` of
 /// `prompts/environment.py`), by what was read (a template file, or the
 /// source of a body) and the context names read for, with the loader's
@@ -213,7 +230,12 @@ fn reading<'py>(
         let found = found.get();
         let mut fresh = true;
         for check in &found.uptodate {
-            if !check.bind(py).call0()?.is_truthy()? {
+            let check = check.bind(py);
+            let current = match check.cast::<UpToDate>() {
+                Ok(own) => own.get().fresh(),
+                Err(_) => check.call0()?.is_truthy()?,
+            };
+            if !current {
                 fresh = false;
                 break;
             }
@@ -292,6 +314,7 @@ fn context_values<'py>(
     ctx: &Bound<'py, PyDict>,
     read: impl FnOnce(&[String]) -> PyResult<Arc<host::UseTable>>,
 ) -> PyResult<(OrderedMap, Option<Arc<host::UseTable>>)> {
+    host::begin_render();
     let mut entries = Vec::with_capacity(ctx.len());
     let mut special = Vec::new();
     for (key, value) in ctx.iter() {
@@ -364,6 +387,9 @@ pub(crate) struct PyJinjaPromptTemplateProvider {
 const ENVIRONMENT_SOURCE: &str = include_str!("prompts/environment.py");
 
 static ENVIRONMENT_MODULE: PyOnceLock<Py<PyModule>> = PyOnceLock::new();
+
+/// The loader class of `_env` (`environment_loader` of `prompts/environment.py`).
+static ENVIRONMENT_LOADER: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
 
 fn environment_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     let module = ENVIRONMENT_MODULE.get_or_try_init(py, || -> PyResult<Py<PyModule>> {
@@ -526,7 +552,7 @@ impl PyJinjaPromptTemplateProvider {
         // A host that changed `_env` renders with it, as the reference does.
         if let Some(env) = self.env.get(py) {
             let env = env.bind(py);
-            if env.call_method0("customised")?.is_truthy()? {
+            if customised(env)? {
                 return environment_module(py)?
                     .getattr("reference_render")?
                     .call1((
@@ -591,10 +617,26 @@ impl PyJinjaPromptTemplateProvider {
     #[getter(_env)]
     fn env(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let env = self.env.get_or_try_init(py, || -> PyResult<Py<PyAny>> {
-            let loader = module_global(py, MODULE, "_AllowlistedFileSystemLoader", || {
-                Ok(py.get_type::<PyAllowlistedLoader>().into_any())
-            })?
-            .call1((self.template_dir.bind(py),))?;
+            let own = py.get_type::<PyAllowlistedLoader>().into_any();
+            let class = module_global(py, MODULE, "_AllowlistedFileSystemLoader", || {
+                Ok(own.clone())
+            })?;
+            // The extension's own class: an instance that is also a
+            // `jinja2.FileSystemLoader`, as the reference's loader is.
+            let class = if class.is(&own) {
+                ENVIRONMENT_LOADER
+                    .get_or_try_init(py, || -> PyResult<Py<PyAny>> {
+                        Ok(environment_module(py)?
+                            .getattr("environment_loader")?
+                            .call1((&own,))?
+                            .unbind())
+                    })?
+                    .bind(py)
+                    .clone()
+            } else {
+                class
+            };
+            let loader = class.call1((self.template_dir.bind(py),))?;
             let allowed: Vec<&str> = self
                 .inner
                 .include_allowlist()
@@ -604,6 +646,9 @@ impl PyJinjaPromptTemplateProvider {
             loader.setattr("_allowed_for_include", PyFrozenSet::new(py, &allowed)?)?;
             let entries: Vec<&str> = self.inner.registry().values().map(String::as_str).collect();
             loader.setattr("_entry_point_names", PyFrozenSet::new(py, &entries)?)?;
+            if let Ok(own) = loader.cast::<PyAllowlistedLoader>() {
+                own.borrow_mut().changed = false;
+            }
             let renderer = Py::new(
                 py,
                 BodyRenderer {
@@ -630,16 +675,21 @@ impl PyJinjaPromptTemplateProvider {
     weakref
 )]
 pub(crate) struct PyAllowlistedLoader {
-    #[pyo3(get, set)]
+    #[pyo3(get)]
     searchpath: Vec<String>,
-    #[pyo3(get, set)]
+    #[pyo3(get)]
     encoding: String,
-    #[pyo3(get, set)]
+    #[pyo3(get)]
     followlinks: bool,
-    #[pyo3(get, set, name = "_allowed_for_include")]
+    #[pyo3(get, name = "_allowed_for_include")]
     allowed_for_include: Py<PyAny>,
-    #[pyo3(get, set, name = "_entry_point_names")]
+    #[pyo3(get, name = "_entry_point_names")]
     entry_point_names: Py<PyAny>,
+    /// Set by any change of the above after the provider set it up: the
+    /// native renderer reads its own copy of them, so a provider whose
+    /// loader changed renders with Jinja2.
+    #[pyo3(get, name = "_changed")]
+    changed: bool,
 }
 
 #[pymethods]
@@ -657,7 +707,38 @@ impl PyAllowlistedLoader {
             followlinks: false,
             allowed_for_include: allowed.unbind(),
             entry_point_names: PyFrozenSet::new(py, &entries)?.into_any().unbind(),
+            changed: false,
         })
+    }
+
+    #[setter]
+    fn set_searchpath(&mut self, value: Vec<String>) {
+        self.searchpath = value;
+        self.changed = true;
+    }
+
+    #[setter]
+    fn set_encoding(&mut self, value: String) {
+        self.encoding = value;
+        self.changed = true;
+    }
+
+    #[setter]
+    fn set_followlinks(&mut self, value: bool) {
+        self.followlinks = value;
+        self.changed = true;
+    }
+
+    #[setter(_allowed_for_include)]
+    fn set_allowed_for_include(&mut self, value: Py<PyAny>) {
+        self.allowed_for_include = value;
+        self.changed = true;
+    }
+
+    #[setter(_entry_point_names)]
+    fn set_entry_point_names(&mut self, value: Py<PyAny>) {
+        self.entry_point_names = value;
+        self.changed = true;
     }
 
     /// Jinja2's `BaseLoader.load`: the template compiled by `environment`
@@ -741,12 +822,11 @@ impl PyAllowlistedLoader {
             let text = contents.call_method0("read");
             contents.call_method0("close")?;
             let text = text?;
-            let mtime = os_path.call_method1("getmtime", (&filename,))?;
             let uptodate = Bound::new(
                 py,
                 UpToDate {
-                    filename: filename.clone().unbind(),
-                    mtime: mtime.unbind(),
+                    modified: std::fs::metadata(&path).and_then(|m| m.modified()).ok(),
+                    path: path.clone(),
                 },
             )?;
             return PyTuple::new(py, [text, filename, uptodate.into_any()]);
@@ -765,20 +845,28 @@ impl PyAllowlistedLoader {
     }
 }
 
-/// The `uptodate` callable of a loaded source: the file's mtime unchanged.
+/// The `uptodate` callable of a loaded source: the file's mtime unchanged
+/// (`os.path.getmtime(filename) == mtime`, read without calling Python).
 #[pyclass(frozen)]
 struct UpToDate {
-    filename: Py<PyAny>,
-    mtime: Py<PyAny>,
+    path: PathBuf,
+    modified: Option<std::time::SystemTime>,
+}
+
+impl UpToDate {
+    fn fresh(&self) -> bool {
+        self.modified.is_some()
+            && std::fs::metadata(&self.path)
+                .and_then(|m| m.modified())
+                .ok()
+                == self.modified
+    }
 }
 
 #[pymethods]
 impl UpToDate {
-    fn __call__(&self, py: Python<'_>) -> bool {
-        py.import("os.path")
-            .and_then(|p| p.call_method1("getmtime", (self.filename.bind(py),)))
-            .and_then(|now| now.eq(self.mtime.bind(py)))
-            .unwrap_or(false)
+    fn __call__(&self) -> bool {
+        self.fresh()
     }
 }
 
@@ -810,11 +898,7 @@ static NATIVE_PROVIDER: crate::compat::native::NativeClass = crate::compat::nati
         let this = obj.cast::<PyJinjaPromptTemplateProvider>().ok()?;
         let py = obj.py();
         if let Some(env) = this.get().env.get(py)
-            && env
-                .bind(py)
-                .call_method0("customised")
-                .and_then(|c| c.is_truthy())
-                .unwrap_or(true)
+            && customised(env.bind(py)).unwrap_or(true)
         {
             return None;
         }
