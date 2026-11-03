@@ -5,17 +5,84 @@ The bridge: the binding's runtime (rt/**), the log bridge, protocore.native.
 Written by this area only (`export/owners.d/bridge.toml`); the shared index is
 [`docs/native.md`](../native.md).
 
-## Current state
+## What the bridge does
 
-- `rt::gil::py_enter` is the one way the binding takes the GIL; it refuses while a native
-  lock is held (`protocore::exec::lock::locks_held`, the ports area's). Its signature is
-  used by the types area (`types/pydantic.rs`): a change of it is announced to them.
+A native turn runs on a tokio worker and never runs Python. Everything the
+reference does inline in the body of a turn — yield an event, await a tool, a
+hook, a policy, a store, call a sync method of a port — the turn asks of the
+task that consumes it, and that task runs it itself, on the loop's thread:
 
-## Files
+```text
+worker (turn)                         loop thread (consumer task)
+  drive.emit / inline / spawn_host      await turn.next()        <- TurnNext
+     push Request -> drive queue             step(): pop Request
+     push Wake    -> loop queue              Event  -> StopIteration(event)
+     write(2) one byte (no GIL)              Inline -> make the call, step its
+  wait (oneshot + watchdog)                            coroutine, yield its futures
+                                             Spawn  -> loop.create_task(...)
+  _pump (add_reader): drain, disarm,         Done   -> StopAsyncIteration / raise
+  run jobs: Log, Wake, Run
+```
 
-Every file this area owns matches a pattern of `export/owners.d/bridge.toml`, where the area
-adds its new files.
-Its gate fragments: `export/gate/subsets.d/bridge.toml` (the upstream tests that answer
-for it), `export/gate/native_exceptions.d/bridge.toml`, `export/gate/log_messages.d/bridge.toml`,
-`export/gate/gate.d/bridge.toml` (its checks) and `export/facade/native.d/bridge.toml` (the
-names the extension builds for its modules).
+So `asyncio.current_task()` in a tool or hook is the consumer's task,
+contextvars it sets are seen by the consumer after `__anext__`, and a
+`task.cancel()` of the consumer lands in the host coroutine's own await
+(its `finally` runs before the turn's next step). When the consumer waits on
+the native turn itself, a cancel is one request on the drive's
+`exec::cancel::CancelSignal`: the turn's next cancellable await fails, the
+turn emits nothing more and runs only its `finally` part, and the consumer
+gets the very `CancelledError` it was cancelled with (a second cancel during
+the `finally` part interrupts what is running and skips what follows, with
+`__context__` set to the first).
+
+Files (`crates/protocore-py/src/`):
+
+| file | what |
+|---|---|
+| `rt/runtime.rs` | the one multi-thread runtime, built at the first turn; `PROTOCORE_TOKIO_WORKERS` (default `min(4, CPUs)`) — a property of the process, not a runtime constant; pid check + `os.register_at_fork(after_in_child=_reset_runtime)`, the parent's runtime is forgotten, never dropped |
+| `rt/loop_queue.rs` | one queue per asyncio loop (`WeakKeyDictionary`): lock-free jobs, a socket pair watched by `loop.add_reader`, one `write(2)` per batch; `call_soon_threadsafe` fallback when `add_reader` is missing (or `PROTOCORE_RT_WAKEUP=threadsafe`); `weakref.finalize` marks a queue gone |
+| `rt/drive.rs` | `DriveShared` — the binding's `ports::DriveScope` (`emit` lockstep, `cancel`, `host()` = the drive itself, for the compat adapters to downcast); requests (`Event`, `Inline`, `Spawn`, `Done`); `inline`, `spawn_host` (both `HostCall`), `inline_blocking` (a sync port method: the worker blocks in `block_in_place`); `TurnBody` and `launch` (under `TurnScope::run`, `catch_unwind`, the log scope) |
+| `rt/host_call.rs` | `HostCall<T>`: a `Future` + `exec::cancel::Interruptible` with output `Result<T, PortError>`; `interrupt` = `CancelledError` into the inline coroutine (on the future it waits on) or `task.cancel()` on a host task; watchdog |
+| `rt/turn_stream.rs`, `rt/turn_next.rs` | the consumer's side: `TurnStream.next()` / `.close()`, the trampoline step, `TurnNext` with `send`/`throw`/`close` |
+| `rt/host_awaitable.rs` | a native coroutine (`await x` = its value) over the same trampoline |
+| `rt/host_error.rs` | `HostError` (`Port`, `LoopClosed`, `Closed`, `LockOrder`); `PortError` <-> Python exception: the host's object travels as `Raised::origin` and is raised again as itself |
+| `rt/py_clock.rs` | `PyClock: exec::clock::Clock` (`time.monotonic`/`time.time` through the trampoline) and `PyLoopTimer: Timer` (`loop.time()`, `loop.call_at`) |
+| `rt/gil.rs` | `py_enter` (panics under a native lock) and `py_try_enter` (`HostError::LockOrder`); counts GIL entries on runtime threads |
+| `rt/sync_cell.rs` | `SyncCell<T>`: `&mut`-only cell, lets a pyclass keep one-shot callbacks |
+| `rt/testing.rs` | `_TestTurn` / `_TestState`: a scripted turn without an engine |
+| `log_bridge.rs` | `tracing` -> `logging`: thresholds without the GIL, records in queue order before the next event, nothing delivered under a native lock |
+
+`python/protocore/native/`: `run_generator` (what `engine.run` returns: a real
+async generator, `finally: await turn.close()`), `run_coroutine`,
+`runtime_info`, `HostLoopClosed`, `DriveClosed`; `drive` and `thread_safe`
+are `_Unbuilt` stand-ins until `protocore._rs.native` publishes them.
+
+Everything is published in `protocore._rs.native`.
+
+## Checks
+
+`crates/protocore-py/tests/test_rt_*.py` on the installed wheel (41 tests):
+cancel on a native await (0 events after, closing snapshot written, same
+`CancelledError`), cancel of an inline coroutine (its `finally` before the
+next step), swallowed cancel (turn goes on), `current_task()` and
+contextvars, host task (context copied, cancelled and awaited), second
+cancel during the closing snapshot, `aclose`, a dropped generator, no
+prefetch, cancel in the consumer's body; exceptions as the same object,
+`BaseException`, panic, `timeout_task` (cancel and wait, swallowed value
+kept), native coroutine, patched `time.monotonic`, loop timer; 10 000 events
+in order, two loops in two threads, the threadsafe fallback (by a loop
+without `add_reader` and forced), a closed loop -> `HostLoopClosed` without a
+hang; runtime built at the first turn, `PROTOCORE_TOKIO_WORKERS` (default,
+bad value), fork; 1 000 turns x 4 engines with a host policy reading and
+writing the native state, a `logging.Handler` reading the state; no GIL on
+runtime threads during a native turn; loop lag <= 2 ms with 10 000 events.
+
+## Where it stopped
+
+- The binding crate has `test = false` (an extension module cannot link a
+  test harness), so the bridge is tested from Python only.
+- `drive(engine, msg)` and the engine's wrappers are the engine-surface
+  area's; `thread_safe` and the port adapters are the compat area's.
+- Branch trampolines (a native branch of `gather` that needs an inline host
+  call gets its own host task) are not built: they belong with the parallel
+  batch.

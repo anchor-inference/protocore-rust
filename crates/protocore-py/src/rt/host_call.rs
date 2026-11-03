@@ -1,0 +1,149 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! A call into the host as the turn awaits it.
+//!
+//! Two kinds, as in the reference:
+//!
+//! * **inline** - what the reference awaits in the body of the turn (a tool
+//!   without `cancel_event`, a hook, a policy, a store): the consuming task
+//!   runs it itself ([`super::turn_stream`]). Interrupting it throws a
+//!   `CancelledError` into the host's coroutine - on the future it waits on,
+//!   so its `except`/`finally` run - and the call is awaited to its end;
+//! * **task** - where the reference makes a task of its own (a tool raced
+//!   with `cancel_event`, the branches of `gather`, the history persister,
+//!   `shield(retire_own_background_work())`): `loop.create_task(...)` in the
+//!   consumer's task, so the task copies the consumer's context the way
+//!   `ensure_future` does. Interrupting it is `task.cancel()`.
+//!
+//! Both are [`Interruptible`]: `exec::cancel::cancellable_task`,
+//! `exec::timeout::timeout_task` and `exec::join` cancel *and wait* for them,
+//! and a value the host returns after swallowing the cancellation is the
+//! outcome, as in asyncio. Dropping a call that has not ended cancels it
+//! without waiting; outside unwinding that is a mistake of the caller, which
+//! a debug build asserts.
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::task::{Context, Poll};
+
+use protocore::exec::cancel::Interruptible;
+use protocore::ports::PortError;
+use pyo3::prelude::*;
+use tokio::sync::oneshot;
+
+use super::drive::{CallCtl, Drive, WATCHDOG};
+
+/// Which kind of call.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum CallKind {
+    Inline,
+    Task,
+}
+
+/// A call into the host the turn waits for.
+pub(crate) struct HostCall<T> {
+    drive: Drive,
+    ctl: Arc<CallCtl>,
+    rx: oneshot::Receiver<Result<T, PortError>>,
+    kind: CallKind,
+    watchdog: Pin<Box<tokio::time::Sleep>>,
+    done: bool,
+}
+
+impl<T> HostCall<T> {
+    pub(crate) fn new(
+        drive: Drive,
+        ctl: Arc<CallCtl>,
+        rx: oneshot::Receiver<Result<T, PortError>>,
+        kind: CallKind,
+    ) -> Self {
+        Self {
+            drive,
+            ctl,
+            rx,
+            kind,
+            watchdog: Box::pin(tokio::time::sleep(WATCHDOG)),
+            done: false,
+        }
+    }
+
+    /// Ask the host's code to stop: one `CancelledError` into it.
+    fn deliver_cancel(&self) {
+        self.ctl.cancel_requested.store(true, Ordering::Release);
+        let ctl = self.ctl.clone();
+        match self.kind {
+            CallKind::Inline => {
+                let drive = self.drive.clone();
+                let id = ctl.id;
+                self.drive.on_loop(move |py| {
+                    let fut = drive.slot.with(|s| match &s.inline {
+                        Some((current, Some(fut))) if *current == id => Some(fut.clone_ref(py)),
+                        _ => None,
+                    });
+                    if let Some(fut) = fut {
+                        let _ = fut.bind(py).call_method0("cancel");
+                    }
+                });
+            }
+            CallKind::Task => {
+                self.drive.on_loop(move |py| {
+                    let task = ctl.task.with(|t| t.as_ref().map(|t| t.clone_ref(py)));
+                    if let Some(task) = task {
+                        let _ = task.bind(py).call_method0("cancel");
+                    }
+                });
+            }
+        }
+    }
+}
+
+impl<T> Future for HostCall<T> {
+    type Output = Result<T, PortError>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = &mut *self;
+        if this.done {
+            return Poll::Ready(Err(this.drive.gone().into_port()));
+        }
+        if let Poll::Ready(answer) = Pin::new(&mut this.rx).poll(cx) {
+            this.done = true;
+            return Poll::Ready(answer.unwrap_or_else(|_| Err(this.drive.gone().into_port())));
+        }
+        while this.watchdog.as_mut().poll(cx).is_ready() {
+            if let Some(err) = this.drive.abandoned() {
+                this.done = true;
+                return Poll::Ready(Err(err.into_port()));
+            }
+            let next = tokio::time::Instant::now() + WATCHDOG;
+            this.watchdog.as_mut().reset(next);
+        }
+        Poll::Pending
+    }
+}
+
+impl<T> Interruptible for HostCall<T> {
+    fn interrupt(self: Pin<&mut Self>) {
+        if !self.done {
+            self.deliver_cancel();
+        }
+    }
+}
+
+impl<T> Drop for HostCall<T> {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        if !std::thread::panicking() {
+            debug_assert!(
+                self.drive.orphaned.load(Ordering::Acquire),
+                "a call into the host was dropped before it ended; await it with cancellable_task, timeout_task or join"
+            );
+        }
+        self.deliver_cancel();
+    }
+}

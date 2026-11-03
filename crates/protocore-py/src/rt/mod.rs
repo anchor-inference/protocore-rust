@@ -3,11 +3,123 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The bridge between the native turn and the host's asyncio loop.
+//!
+//! * [`runtime`] - the process's tokio runtime (`PROTOCORE_TOKIO_WORKERS`),
+//!   rebuilt after `fork()`;
+//! * [`loop_queue`] - jobs for the host's loop, woken by one `write(2)`
+//!   without the GIL;
+//! * [`drive`] - one drive of a turn: the binding's `DriveScope`, the
+//!   requests the turn makes of its consumer, calls into the host
+//!   ([`host_call`]);
+//! * [`turn_stream`] and [`turn_next`] - the consumer's side: the trampoline
+//!   that runs the turn's inline calls in the consumer's own task;
+//!   [`host_awaitable`] - the same for a native coroutine;
+//! * [`host_error`] - exceptions across the turn; [`py_clock`] - the host's
+//!   clocks as the crate's; [`gil`] - `py_enter`, the one way to the GIL;
+//! * the log bridge (`crate::log_bridge`, compiled here) - `tracing` to
+//!   `logging`;
+//! * [`testing`] - a scripted turn for the bridge's own tests.
+//!
+//! Everything is published in `protocore._rs.native`, which the package
+//! `protocore.native` reads.
+
+use std::sync::atomic::Ordering;
 
 use pyo3::prelude::*;
+use pyo3::types::PyDict;
 
+use crate::surface::namespace::{module, publish};
+
+pub(crate) mod drive;
 pub(crate) mod gil;
+pub(crate) mod host_awaitable;
+pub(crate) mod host_call;
+pub(crate) mod host_error;
+pub(crate) mod loop_queue;
+pub(crate) mod py_clock;
+pub(crate) mod runtime;
+pub(crate) mod sync_cell;
+pub(crate) mod testing;
+pub(crate) mod turn_next;
+pub(crate) mod turn_stream;
 
-pub(crate) fn register(_m: &Bound<'_, PyModule>) -> PyResult<()> {
+#[path = "../log_bridge.rs"]
+pub(crate) mod log_bridge;
+
+/// The package module the bridge publishes into.
+const NAMESPACE: &str = "protocore.native";
+
+/// What the bridge has done in this process: the runtime, the turns, the
+/// wake-ups of loops and how many times a runtime thread took the GIL.
+#[pyfunction]
+fn runtime_info(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
+    let info = PyDict::new(py);
+    let (built, builds) = runtime::info();
+    info.set_item("pid", std::process::id())?;
+    info.set_item("runtime_pid", built.map(|b| b.0))?;
+    info.set_item("workers", built.map(|b| b.1))?;
+    info.set_item("runtimes_built", builds)?;
+    info.set_item("configured_workers", runtime::configured_workers().ok())?;
+    info.set_item(
+        "turns_started",
+        drive::TURNS_STARTED.load(Ordering::Relaxed),
+    )?;
+    info.set_item(
+        "turns_finished",
+        drive::TURNS_FINISHED.load(Ordering::Relaxed),
+    )?;
+    info.set_item("worker_gil_entries", gil::worker_entries())?;
+    let s = &loop_queue::STATS;
+    info.set_item("loop_queues", s.queues.load(Ordering::Relaxed))?;
+    info.set_item("loop_jobs", s.jobs.load(Ordering::Relaxed))?;
+    info.set_item("loop_pumps", s.pumps.load(Ordering::Relaxed))?;
+    info.set_item("socket_wakeups", s.socket_wakeups.load(Ordering::Relaxed))?;
+    info.set_item(
+        "threadsafe_wakeups",
+        s.threadsafe_wakeups.load(Ordering::Relaxed),
+    )?;
+    Ok(info)
+}
+
+/// The queue of `event_loop` (made on first use): how the bridge wakes it.
+#[pyfunction]
+fn _loop_wakeup(py: Python<'_>, event_loop: &Bound<'_, PyAny>) -> PyResult<&'static str> {
+    let core = loop_queue::queue_for(py, event_loop)?;
+    Ok(core.wakeup_kind())
+}
+
+pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    let py = m.py();
+    let ns = module(m, NAMESPACE)?;
+    ns.add_class::<turn_stream::TurnStream>()?;
+    ns.add_class::<turn_next::TurnNext>()?;
+    ns.add_class::<loop_queue::LoopQueue>()?;
+    ns.add_class::<testing::TestTurn>()?;
+    ns.add_class::<testing::TestState>()?;
+    publish(
+        m,
+        NAMESPACE,
+        "HostLoopClosed",
+        py.get_type::<host_error::HostLoopClosed>(),
+    )?;
+    publish(
+        m,
+        NAMESPACE,
+        "DriveClosed",
+        py.get_type::<host_error::DriveClosed>(),
+    )?;
+    ns.add_function(wrap_pyfunction!(runtime_info, &ns)?)?;
+    ns.add_function(wrap_pyfunction!(runtime::reset_runtime, &ns)?)?;
+    ns.add_function(wrap_pyfunction!(log_bridge::log_levels_changed, &ns)?)?;
+    ns.add_function(wrap_pyfunction!(_loop_wakeup, &ns)?)?;
+    // A child of fork() has none of the runtime's threads.
+    if let Ok(os) = py.import("os")
+        && os.hasattr("register_at_fork")?
+    {
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("after_in_child", ns.getattr("_reset_runtime")?)?;
+        os.getattr("register_at_fork")?.call((), Some(&kwargs))?;
+    }
+    log_bridge::install(py);
     Ok(())
 }

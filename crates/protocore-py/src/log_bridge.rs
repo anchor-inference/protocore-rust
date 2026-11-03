@@ -1,0 +1,347 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! `tracing` records of native code, delivered to Python `logging`.
+//!
+//! The crate logs with `tracing`, its `target` the name of the Python logger
+//! of the reference module (`protocore.runtime.query`, ...), so `caplog`
+//! filters by the same names. This layer is the bridge to `logging`:
+//!
+//! * **Filter without the GIL.** A table `target -> effective level` decides
+//!   in `enabled()` whether a record is built at all; a record below its
+//!   logger's level costs one hash lookup and no allocation. A target the
+//!   table does not know yet is let through once and learnt when its record
+//!   is delivered. The table is refreshed from
+//!   `protocore.logging_utils.get_logger(name).getEffectiveLevel()` - which
+//!   keeps the reference's WARNING default - on every step of a turn's
+//!   consumer, so `caplog.set_level` between two events is seen by the next
+//!   one; `_log_levels_changed()` refreshes it for a host that changes
+//!   levels from another thread.
+//! * **Delivery in order.** A record written by a turn goes to the queue of
+//!   the turn's loop ([`scoped`] tells the layer which one, around every
+//!   poll of the turn) and reaches `logger.handle()` on the loop's thread
+//!   before the event that follows it. A record written outside any turn - a
+//!   native function called from Python - is delivered at once, on the
+//!   calling thread.
+//! * **Nothing under a lock.** A record written while the thread holds a
+//!   native lock is kept in a thread-local buffer and delivered after the
+//!   lock is released (at the thread's next record, or when the turn's poll
+//!   returns), so a `logging.Handler` that reads the engine never waits for
+//!   a lock its own thread holds.
+//!
+//! A record's logger can be named by a `py_logger` field instead of its
+//! target (the binding's own tests do this), `exc` carries the text a
+//! `logger.exception` of the reference attaches (`record.exc_text`), and
+//! `py_level` a Python level `tracing` has no name for (`CRITICAL`).
+//!
+//! A Rust host installs its own subscriber; the binding installs this one
+//! only when none is installed yet.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+
+use arc_swap::ArcSwapOption;
+use pyo3::prelude::*;
+use pyo3::sync::PyOnceLock;
+use tracing::field::{Field, Visit};
+use tracing::subscriber::Interest;
+use tracing::{Event, Level, Metadata};
+use tracing_subscriber::layer::{Context as LayerContext, Layer};
+
+use super::gil::py_enter;
+use super::loop_queue::{LoopJob, QueueCore};
+
+/// Python's numeric levels.
+const PY_CRITICAL: u8 = 50;
+const PY_ERROR: u8 = 40;
+const PY_WARNING: u8 = 30;
+const PY_INFO: u8 = 20;
+const PY_DEBUG: u8 = 10;
+/// `tracing`'s TRACE, below `logging.DEBUG`.
+const PY_TRACE: u8 = 5;
+
+/// The logger a record goes to when its target is not a Python name.
+const FALLBACK_LOGGER: &str = "protocore";
+
+fn py_level(level: &Level) -> u8 {
+    match *level {
+        Level::ERROR => PY_ERROR,
+        Level::WARN => PY_WARNING,
+        Level::INFO => PY_INFO,
+        Level::DEBUG => PY_DEBUG,
+        Level::TRACE => PY_TRACE,
+    }
+}
+
+/// `target -> effective level` of the loggers records have gone to.
+/// Empty until the first record is delivered.
+static LEVELS: ArcSwapOption<HashMap<String, u8>> = ArcSwapOption::const_empty();
+
+/// One record on its way to `logging`.
+pub(crate) struct LogRecordBuf {
+    logger: String,
+    level: u8,
+    msg: String,
+    exc: Option<String>,
+}
+
+static GET_LOGGER: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+
+/// `protocore.logging_utils.get_logger`, or `logging.getLogger` when the
+/// package is not importable.
+fn get_logger<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
+    let factory = GET_LOGGER.get_or_try_init(py, || -> PyResult<Py<PyAny>> {
+        match py.import("protocore.logging_utils") {
+            Ok(m) => Ok(m.getattr("get_logger")?.unbind()),
+            Err(_) => Ok(py.import("logging")?.getattr("getLogger")?.unbind()),
+        }
+    })?;
+    factory.bind(py).call1((name,))
+}
+
+fn learn(name: &str, level: u8) {
+    if LEVELS.load().as_ref().and_then(|m| m.get(name)) == Some(&level) {
+        return;
+    }
+    LEVELS.rcu(|map| {
+        let mut map = map.as_deref().cloned().unwrap_or_default();
+        map.insert(name.to_string(), level);
+        Some(Arc::new(map))
+    });
+}
+
+impl LogRecordBuf {
+    /// `logger.handle(logger.makeRecord(...))`, on a thread with the GIL.
+    pub(crate) fn deliver(self, py: Python<'_>) {
+        let result = (|| -> PyResult<()> {
+            let logger = get_logger(py, &self.logger)?;
+            let effective: u8 = logger.call_method0("getEffectiveLevel")?.extract()?;
+            learn(&self.logger, effective);
+            if !logger
+                .call_method1("isEnabledFor", (self.level,))?
+                .is_truthy()?
+            {
+                return Ok(());
+            }
+            let record = logger.call_method1(
+                "makeRecord",
+                (
+                    &self.logger,
+                    self.level,
+                    "",
+                    0,
+                    &self.msg,
+                    pyo3::types::PyTuple::empty(py),
+                    py.None(),
+                ),
+            )?;
+            if let Some(exc) = &self.exc {
+                record.setattr("exc_text", exc)?;
+            }
+            logger.call_method1("handle", (record,))?;
+            Ok(())
+        })();
+        if let Err(err) = result {
+            err.write_unraisable(py, None);
+        }
+    }
+}
+
+/// Re-read the level of every logger records have gone to. Cheap when
+/// none has: the table holds only loggers that were written to.
+pub(crate) fn refresh_levels(py: Python<'_>) {
+    flush_pending();
+    let Some(known) = LEVELS.load_full() else {
+        return;
+    };
+    let mut fresh = HashMap::with_capacity(known.len());
+    for name in known.keys() {
+        let level = get_logger(py, name)
+            .and_then(|l| l.call_method0("getEffectiveLevel"))
+            .and_then(|v| v.extract::<u8>())
+            .unwrap_or(PY_WARNING);
+        fresh.insert(name.clone(), level);
+    }
+    if *known != fresh {
+        LEVELS.store(Some(Arc::new(fresh)));
+    }
+}
+
+/// `_log_levels_changed()`: re-read the levels of the loggers native code
+/// writes to, after a change made where no turn step sees it.
+#[pyfunction]
+#[pyo3(name = "_log_levels_changed")]
+pub(crate) fn log_levels_changed(py: Python<'_>) {
+    refresh_levels(py);
+}
+
+thread_local! {
+    /// The queue of the turn this thread is polling.
+    static SINK: RefCell<Option<Arc<QueueCore>>> = const { RefCell::new(None) };
+    /// Records written under a native lock, in order.
+    static PENDING: RefCell<Vec<LogRecordBuf>> = const { RefCell::new(Vec::new()) };
+}
+
+fn send(record: LogRecordBuf) {
+    let queued = SINK.with(|s| match s.borrow().as_ref() {
+        Some(queue) => {
+            queue.push(LoopJob::Log(record));
+            None
+        }
+        None => Some(record),
+    });
+    if let Some(record) = queued {
+        py_enter(|py| record.deliver(py));
+    }
+}
+
+/// Deliver what this thread buffered under a lock, when it holds none now.
+pub(crate) fn flush_pending() {
+    if protocore::exec::lock::locks_held() > 0 {
+        return;
+    }
+    let pending = PENDING.with(|p| std::mem::take(&mut *p.borrow_mut()));
+    for record in pending {
+        send(record);
+    }
+}
+
+#[derive(Default)]
+struct Fields {
+    message: Option<String>,
+    exc: Option<String>,
+    py_logger: Option<String>,
+    py_level: Option<u8>,
+}
+
+impl Visit for Fields {
+    fn record_str(&mut self, field: &Field, value: &str) {
+        match field.name() {
+            "message" => self.message = Some(value.to_string()),
+            "exc" => self.exc = Some(value.to_string()),
+            "py_logger" => self.py_logger = Some(value.to_string()),
+            _ => {}
+        }
+    }
+
+    fn record_u64(&mut self, field: &Field, value: u64) {
+        if field.name() == "py_level" {
+            self.py_level = u8::try_from(value).ok();
+        }
+    }
+
+    fn record_i64(&mut self, field: &Field, value: i64) {
+        if field.name() == "py_level" {
+            self.py_level = u8::try_from(value).ok();
+        }
+    }
+
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        match field.name() {
+            "message" => self.message = Some(format!("{value:?}")),
+            "exc" => self.exc = Some(format!("{value:?}")),
+            "py_logger" => self.py_logger = Some(format!("{value:?}")),
+            _ => {}
+        }
+    }
+}
+
+/// The layer that hands records to Python `logging`.
+pub(crate) struct LogBridge;
+
+impl<S: tracing::Subscriber> Layer<S> for LogBridge {
+    fn register_callsite(&self, _metadata: &'static Metadata<'static>) -> Interest {
+        // Levels change at run time (`caplog.set_level`): ask every time.
+        Interest::sometimes()
+    }
+
+    fn enabled(&self, metadata: &Metadata<'_>, _ctx: LayerContext<'_, S>) -> bool {
+        if !metadata.is_event() {
+            return false;
+        }
+        match LEVELS
+            .load()
+            .as_ref()
+            .and_then(|m| m.get(metadata.target()))
+        {
+            Some(threshold) => py_level(metadata.level()) >= *threshold,
+            None => true,
+        }
+    }
+
+    fn on_event(&self, event: &Event<'_>, _ctx: LayerContext<'_, S>) {
+        let mut fields = Fields::default();
+        event.record(&mut fields);
+        let metadata = event.metadata();
+        let target = metadata.target();
+        let logger = fields.py_logger.unwrap_or_else(|| {
+            if target.starts_with(FALLBACK_LOGGER) {
+                target.to_string()
+            } else {
+                FALLBACK_LOGGER.to_string()
+            }
+        });
+        let record = LogRecordBuf {
+            logger,
+            level: fields
+                .py_level
+                .unwrap_or_else(|| py_level(metadata.level()))
+                .min(PY_CRITICAL),
+            msg: fields.message.unwrap_or_default(),
+            exc: fields.exc,
+        };
+        if protocore::exec::lock::locks_held() > 0 {
+            PENDING.with(|p| p.borrow_mut().push(record));
+            return;
+        }
+        flush_pending();
+        send(record);
+    }
+}
+
+/// Install the layer as the global subscriber unless the process has one.
+pub(crate) fn install(py: Python<'_>) {
+    use tracing_subscriber::layer::SubscriberExt;
+    let subscriber = tracing_subscriber::registry().with(LogBridge);
+    if tracing::subscriber::set_global_default(subscriber).is_err()
+        && let Ok(logger) = get_logger(py, "protocore.native")
+    {
+        let _ = logger.call_method1(
+            "warning",
+            ("a tracing subscriber was already installed; native log records do not reach logging",),
+        );
+    }
+}
+
+/// `fut` as the code of a turn whose loop is `queue`: records written while
+/// it is polled go to that queue, and what was buffered under a lock goes
+/// after each poll.
+pub(crate) fn scoped<F: Future>(queue: Arc<QueueCore>, fut: F) -> Scoped<F> {
+    Scoped {
+        queue,
+        fut: Box::pin(fut),
+    }
+}
+
+pub(crate) struct Scoped<F> {
+    queue: Arc<QueueCore>,
+    fut: Pin<Box<F>>,
+}
+
+impl<F: Future> Future for Scoped<F> {
+    type Output = F::Output;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+        let queue = self.queue.clone();
+        let previous = SINK.with(|s| s.replace(Some(queue)));
+        let out = self.fut.as_mut().poll(cx);
+        flush_pending();
+        SINK.with(|s| *s.borrow_mut() = previous);
+        out
+    }
+}
