@@ -318,29 +318,44 @@ pub fn split_host_mirrored<'py>(
         // Only what is already the declared models: anything else is read
         // as the field declares it, from the Rust value.
         if let Some(value) = mapping.get_item(name)?
-            && already_models(&value)?
+            && let Some(held) = mirrored(&value)?
         {
-            kept.push((name.to_string(), value));
+            kept.push((name.to_string(), held));
         }
     }
     Ok((document, held.with(py, kept)))
 }
 
-/// A model, or a list or tuple of nothing but models.
-fn already_models(value: &Bound<'_, PyAny>) -> PyResult<bool> {
-    let items: Vec<Bound<'_, PyAny>> = match value.cast::<pyo3::types::PyList>() {
+/// What a mirrored field holds for `value`, as Pydantic would: a model as
+/// it is; a list or tuple of nothing but models as a new one of the same
+/// models; a mapping as a new mapping of the same values (an `Any` value
+/// is kept as the object it is). Anything else is read from the Rust value.
+fn mirrored<'py>(value: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyAny>>> {
+    if let Ok(mapping) = value.cast::<PyDict>() {
+        return Ok(Some(mapping.copy()?.into_any()));
+    }
+    let items: Vec<Bound<'py, PyAny>> = match value.cast::<pyo3::types::PyList>() {
         Ok(list) => list.iter().collect(),
         Err(_) => match value.cast::<pyo3::types::PyTuple>() {
             Ok(tuple) => tuple.iter().collect(),
-            Err(_) => return is_model_type(&value.get_type()),
+            Err(_) => {
+                return Ok(is_model_type(&value.get_type())?.then(|| value.clone()));
+            }
         },
     };
     for item in &items {
         if !is_model_type(&item.get_type())? {
-            return Ok(false);
+            return Ok(None);
         }
     }
-    Ok(true)
+    match value.is_instance_of::<pyo3::types::PyList>() {
+        true => Ok(Some(
+            pyo3::types::PyList::new(value.py(), items)?.into_any(),
+        )),
+        false => Ok(Some(
+            pyo3::types::PyTuple::new(value.py(), items)?.into_any(),
+        )),
+    }
 }
 
 pub fn split_host<'py>(

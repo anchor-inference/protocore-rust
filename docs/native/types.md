@@ -70,9 +70,8 @@ Written by this area only (`export/owners.d/types.toml`); the shared index is
     - `hooks = T` (`ModelHooks`) is what a model answers for itself: a value
       prepared for the constructor (an instance of a Python subclass built from
       validated values), the answer for an input the native reading refused,
-      its own JSON dump, and what a Python subclass is. Without hooks a Python
-      subclass of a native model raises `TypeError` at its `class` statement —
-      its fields would not be read. Every model raises Pydantic's
+      its own JSON dump, and what a Python subclass is (by default: the
+      subclass's own fields, see below). Every model raises Pydantic's
       `frozen_instance` error (titled with the instance's class, `loc` the
       field, `input` the value) and refuses positional arguments as
       `BaseModel.__init__` does; `model_fields_set` reads the record of what
@@ -87,10 +86,59 @@ Written by this area only (`export/owners.d/types.toml`); the shared index is
   package (`LoopConstants` for rc, the contract models for their areas) is
   built by its area on this base — its Rust type in `crates/protocore` at the
   module's path, so the base finds its declarations by type, its field
-  validators, and its name in `export/facade/native.d/`; a dataclass of the pin
-  is not a model and has no base here yet (`types/dataclass.rs` is empty);
+  validators, and its name in `export/facade/native.d/`;
   constraints in the catalog are reported, not enforced — a model enforces
   them in its own deserialisation.
+
+## Since the first wave
+
+What the base does now, beyond the description above (which it keeps):
+
+- **The Python objects of the contracts** (`types/contracts/`): every model
+  and function of `contracts.interrupt`; `contracts.types` (every model,
+  `message_image_refs`, `message_tool_images`, `synthetic_recovery_origin`,
+  `_utcnow`); `contracts.llm` (`ProviderFailure`, `LLMObservabilityContext`,
+  `LLMRequest`, `LLMResponse`, `LLMResponseUsage`, `LLMStreamEvent`,
+  `ProviderDelta`, `VisionSupport`, `CacheBreakpoint`, `vision_support_of`,
+  the three reason sets); and the text and integer constants of every
+  contract module (`types/contracts/constants.rs`).
+- **Dataclasses.** The catalog records every dataclass of the pin (113):
+  parameters, fields with their flags, and each default or factory as the
+  expression the class states, read in the module's namespace on first use;
+  the generator fails on a default it cannot state. Every native class of
+  that name and module gets `__dataclass_fields__` (built on first access)
+  and `__dataclass_params__`. `native_dataclass!` is a frozen, slotted
+  dataclass of the pin as a native class (`PendingInterrupt`).
+- **Fields are the instance's.** A field's value in the instance dictionary
+  is the model's value, as Pydantic's `__dict__` is: a container changed in
+  place, or a nested model whose container was, is what dumps, comparisons
+  and copies read. To keep the fast path, a field whose value could change
+  in place (a container, a model, a tuple holding one) enters the dictionary
+  only when it is first asked for; until then the Rust value (behind an
+  `Arc` copies share) is the truth. An instance is filled on its first read.
+- **Nested models** read back as instances of the extension's classes (a
+  union alias of models, as the member its `kind` literal names); a dump
+  keeps dictionaries.
+- **Keywords of `frozen_py_model!`, all optional and additive:**
+  `load = fn` (read a document without serde's map), `mutable = true` (a
+  model without `frozen=True`: assignment as Pydantic takes it, unhashable,
+  `RunState`), `mirror = [...]` (fields whose given models are held as
+  given, so `LLMRequest.messages` reads back the caller's messages).
+  `model_pydantic_schema!(PyX)` lets a Pydantic model declare a field of a
+  native model's type; `PyX::wrap(py, value)` hands a crate value to Python.
+- **Python subclasses with fields** (`model/subclass.py`): a subclass's own
+  fields are validated by a Pydantic model of just those fields and travel
+  with the native ones through dumps, `model_fields`, `model_json_schema`,
+  validation, comparison and copies.
+- A deep copy deep-copies the Python objects a model holds for fields serde
+  cannot hold; bytes travel as standard base64; the fields the reference
+  keeps finite refuse a non-finite float; `model_validate_json` reads `NaN`
+  and `Infinity` as Pydantic's reader does.
+
+Not done here: validation errors are one `value_error` with serde's message,
+not Pydantic's typed list (`errors()`); `FieldInfo` carries no
+`json_schema_extra`; constraints are reported, not enforced, by the base;
+`vars(instance)` shows only the fields asked for so far.
 
 ## Files
 

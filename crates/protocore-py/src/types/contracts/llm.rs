@@ -103,8 +103,9 @@ frozen_py_model!(
     interned = [],
     host = [],
     validate = checked,
-    // A request reads back the caller's own messages and tools.
-    mirror = ["messages", "tools"],
+    // A request reads back the caller's own messages and tools, and the
+    // objects its provider-neutral keys hold (a list of `CacheBreakpoint`).
+    mirror = ["messages", "tools", "extra"],
 );
 crate::model_class_meta!(PyLLMRequest, "LLMRequest");
 crate::model_pydantic_schema!(PyLLMRequest);
