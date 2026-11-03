@@ -43,7 +43,7 @@ its deadline `exec::timeout::timeout_task` on the loop's timer (a ladder's
 as `asyncio.gather` does), a cancelled drive cancels the batch. The originals
 go through `CompactionStore.blob_store`.
 
-Bound to Python (`export/facade/native.d/context.toml`, 39 names): `Carrier`
+Bound to Python (`export/facade/native.d/context.toml`): `Carrier`
 and the carrier's functions; the ledger's identifier and line readers and
 ranks; the placeholder frame (`render_/parse_/is_compacted_placeholder`);
 result eviction (`tool_names_by_call_id`, `tool_name_for_result`,
@@ -59,12 +59,21 @@ unchanged is the caller's own object. `TokenEstimator` keys by
 `id(message)` and checks identity as the reference does, but holds the
 message strongly: the facade's `Message` takes no weak reference.
 
-Not bound yet: the tiers (`run_tier1_truncation`, `run_tier2_summarisation`,
-`run_tier3_fold`, `run_floor`), `CompactionState`, the result types,
-`Ledger`, `OperatorQuote`, `ledger_message`, `_is_plain_operator_turn` and the
-budget's fitting. The tiers are coroutines over a host's provider and blob
-store, which need the compat area's adapters of host objects to the crate's
-ports; the native turn calls the crate directly.
+The tiers (`run_tier1_truncation`, `run_tier2_summarisation`,
+`run_tier3_fold`, `run_floor`) are native coroutines over the bridge's
+trampoline (`bind/context/tiers.rs`, `rt::host_awaitable`): the host's
+summariser, blob store, template provider and `record_request` reach the
+tier through the compat adapters (`compat::detect`), in the awaiting task;
+the history list is rewritten in place, `CompactionState` and `Ledger` are
+written back when the tier returns. The result classes are the pin's
+dataclasses (`dataclass_python`). A tier that raises leaves the ledger as it
+was; the reference keeps what earlier batches absorbed.
+
+What still waits: `LLMRequest`, `LLMResponse` and `BlobMetadata` have no
+Python class yet (types area), so a summariser call of the host fails with
+`UnbuiltError` and the tier counts it as a transport failure; and a native
+coroutine of the bridge counts in `drives_total` without `drives_native`,
+so the gate reads every tier call as a turn that was not native.
 
 ## The hot path
 
