@@ -1331,6 +1331,148 @@ def json_text(kw):
     return json.dumps({k: v for k, v in kw.items() if k in ("tenant_id", "run_id", "session_id", "work_scope")})
 
 
+def ledger_matrix(out: dict[str, Any]) -> None:
+    import copy
+    import pickle
+
+    from protocore.contracts import attempt_ledger as al
+
+    L = al.AttemptLedger
+    D, V, A = al.DeliverableDeclaration, al.VerificationRecord, al.AttemptRecord
+    when = "2026-01-02T03:04:05Z"
+
+    def decl(path, **kw):
+        return D(path=path, declared_at=when, **kw)
+
+    def ver(path, exists=True, **kw):
+        return V(deliverable_path=path, exists=exists, when=when, **kw)
+
+    def att(status="unknown", **kw):
+        return A(agent_id="a", started_at=when, self_reported_status=status, **kw)
+
+    out["al.fields"] = call(lambda: [(n, f.is_required(), plain(None if f.is_required() else f.get_default(call_default_factory=True))) for n, f in L.model_fields.items()])
+    out["al.empty"] = call(lambda: (L(run_id="r").model_dump(), L(run_id="r")._declared_order, L(run_id="r").compute_outcome()))
+    inputs = {
+        "dict": {"declared_deliverables": {"a": decl("a")}}, "list": {"declared_deliverables": [decl("a"), decl("b")]},
+        "list_dicts": {"declared_deliverables": [{"path": "a", "declared_at": when}, {"path": "", "declared_at": when}, {"nopath": 1}, 5]},
+        "list_dup": {"declared_deliverables": [decl("a", summary="1"), decl("a", summary="2")]},
+        "attempts": {"attempts": [att("success"), att("failure")]}, "verifications": {"verifications": [ver("a"), ver("a", False)]},
+        "full": {"declared_deliverables": {"a": decl("a")}, "attempts": [att("success")], "verifications": [ver("a")]},
+        "bad_list": {"declared_deliverables": "x"}, "bad_attempts": {"attempts": [5]}, "extra": {"zz": 1}, "no_run": None, "dict_dicts": {"declared_deliverables": {"a": {"path": "a", "declared_at": when}}},
+        "mismatch_key": {"declared_deliverables": {"zzz": decl("a")}},
+    }
+    for name, kw in inputs.items():
+        k = f"al.in.{name}"
+        if kw is None:
+            out["al.in.no_run"] = refusal(lambda: L())
+            out["al.in.empty_run"] = refusal(lambda: L(run_id=""))
+            continue
+        out[f"{k}.make"] = refusal(lambda kw=kw: L(run_id="r", **kw)) if name in ("bad_list", "bad_attempts", "extra") else call(lambda kw=kw: sorted(L(run_id="r", **kw).model_fields_set))
+        if name in ("bad_list", "bad_attempts", "extra"):
+            continue
+        ledger = L(run_id="r", **kw)
+        out[f"{k}.dump"] = call(lambda: ledger.model_dump())
+        out[f"{k}.dump_json"] = call(lambda: ledger.model_dump_json())
+        out[f"{k}.types"] = call(lambda: (type(ledger.declared_deliverables).__name__, [type(v).__name__ for v in ledger.declared_deliverables.values()],
+                                          type(ledger.attempts).__name__, type(ledger.verifications).__name__, list(ledger.declared_deliverables)))
+        out[f"{k}.outcome"] = call(lambda: ledger.compute_outcome())
+        out[f"{k}.eq"] = call(lambda: (ledger == L(run_id="r", **kw), ledger == L(run_id="r"), ledger == L(run_id="other", **kw), ledger == object()))
+        out[f"{k}.copy"] = call(lambda: (lambda c: (c == ledger, c._declared_order == ledger._declared_order, c.declared_deliverables is ledger.declared_deliverables))(ledger.model_copy()))
+        out[f"{k}.copy.deep"] = call(lambda: (lambda c: (c == ledger, c.declared_deliverables is not ledger.declared_deliverables))(ledger.model_copy(deep=True)))
+        out[f"{k}.validate"] = call(lambda: L.model_validate(ledger.model_dump()) == ledger)
+        out[f"{k}.pickle"] = call(lambda: pickle.loads(pickle.dumps(ledger)) == ledger)
+        out[f"{k}.deepcopy"] = call(lambda: copy.deepcopy(ledger) == ledger)
+        out[f"{k}.hash"] = call(lambda: hash(ledger))
+        out[f"{k}.repr.head"] = call(lambda: repr(ledger).split("(")[0])
+        out[f"{k}.helpers"] = call(lambda: (ledger.required_verified_exists(), ledger.required_verified_valid(), ledger.unresolved_required_count(),
+                                            ledger.any_self_reported_success(), ledger.any_partial_deliverable_exists(), [d.path for d in ledger.required_declarations()],
+                                            [d.path for d in ledger.declarations_by_agent("")], [d.path for d in ledger.declarations_by_agent("x")]))
+    # declare: serial and ordered
+    g = L(run_id="r")
+    g.declare(decl("p", summary="serial"))
+    out["al.declare.serial"] = call(lambda: (g.declared_deliverables["p"].summary, dict(g._declared_order)))
+    g.declare(decl("p", summary="g1/0"), order=0, group="g1")
+    out["al.declare.ordered"] = call(lambda: (g.declared_deliverables["p"].summary, dict(g._declared_order)))
+    g.declare(decl("p", summary="g1/2"), order=2, group="g1")
+    g.declare(decl("p", summary="g1/1"), order=1, group="g1")
+    out["al.declare.higher_wins"] = call(lambda: (g.declared_deliverables["p"].summary, dict(g._declared_order)))
+    g.declare(decl("p", summary="g2/0"), order=0, group="g2")
+    out["al.declare.other_group_wins"] = call(lambda: (g.declared_deliverables["p"].summary, dict(g._declared_order)))
+    g.declare(decl("p", summary="serial2"))
+    out["al.declare.serial_clears"] = call(lambda: (g.declared_deliverables["p"].summary, dict(g._declared_order)))
+    g.declare(decl("q", summary="nogroup"), order=3)
+    g.declare(decl("q", summary="nogroup-lower"), order=1)
+    g.declare(decl("q", summary="nogroup-equal"), order=3)
+    out["al.declare.no_group"] = call(lambda: (g.declared_deliverables["q"].summary, dict(g._declared_order)))
+    out["al.declare.keyword_only"] = _class_of(lambda: L(run_id="r").declare(decl("a"), 1))
+    out["al.declare.bad"] = call(lambda: L(run_id="r").declare("not a declaration"))
+    out["al.declare.dump_has_no_private"] = call(lambda: sorted(g.model_dump()))
+    out["al.declare.order_in_eq"] = call(lambda: (lambda a, b: (a == b, (b.declare(decl("z"), order=0, group="x"), a == b)[1]))(L(run_id="r"), L(run_id="r")))
+    out["al.declare.order_in_copy"] = call(lambda: (lambda c: (dict(c._declared_order), c._declared_order is g._declared_order))(g.model_copy()))
+    out["al.declare.order_in_deepcopy"] = call(lambda: (lambda c: (dict(c._declared_order), c._declared_order is g._declared_order))(g.model_copy(deep=True)))
+    out["al.declare.order_pickle"] = call(lambda: dict(pickle.loads(pickle.dumps(g))._declared_order))
+    out["al.private.read"] = call(lambda: (type(L(run_id="r")._declared_order).__name__, L(run_id="r")._declared_order == {}))
+    out["al.private.independent"] = call(lambda: L(run_id="r")._declared_order is not L(run_id="r")._declared_order)
+    out["al.private.assign"] = call(lambda: (lambda x: (setattr(x, "_declared_order", {"a": ("g", 1)}), dict(x._declared_order))[1])(L(run_id="r")))
+    out["al.private.unknown"] = call(lambda: setattr(L(run_id="r"), "_other", 1))
+    out["al.private.in_dump"] = call(lambda: "_declared_order" in L(run_id="r").model_dump())
+    out["al.private.fields_set"] = call(lambda: sorted((lambda x: (x.declare(decl("a"), order=0), x.model_fields_set)[1])(L(run_id="r"))))
+    out["al.private.validate_fresh"] = call(lambda: L.model_validate(g.model_dump())._declared_order)
+    out["al.private.construct"] = call(lambda: L.model_construct(run_id="r")._declared_order)
+    # recording and queries
+    r = L(run_id="r")
+    r.record_attempt(att("success"))
+    r.record_verification(ver("a"))
+    out["al.record"] = call(lambda: (len(r.attempts), len(r.verifications), r.any_self_reported_success()))
+    out["al.record.bad"] = call(lambda: (r.record_attempt(5), len(r.attempts))[1])
+    scenarios = {
+        "required_ok": ([decl("a")], [ver("a")], []), "required_missing": ([decl("a")], [], []), "required_not_exists": ([decl("a")], [ver("a", False)], []),
+        "required_invalid": ([decl("a")], [ver("a", valid_by_schema=False)], []), "required_valid": ([decl("a")], [ver("a", valid_by_schema=True)], []),
+        "optional_ok": ([decl("a", required=False)], [ver("a")], []), "optional_missing": ([decl("a", required=False)], [], []),
+        "optional_invalid": ([decl("a", required=False)], [ver("a", valid_by_schema=False)], []),
+        "mixed_partial": ([decl("a"), decl("b", required=False)], [ver("b")], [att("success")]),
+        "mixed_failed": ([decl("a"), decl("b", required=False)], [ver("b")], [att("failure")]),
+        "latest_wins": ([decl("a")], [ver("a", False), ver("a", True)], []), "latest_loses": ([decl("a")], [ver("a", True), ver("a", False)], []),
+        "partial_only_opt": ([decl("a", required=False), decl("b", required=False)], [ver("a")], [att("success")]),
+        "no_decls_but_attempts": ([], [ver("a")], [att("success")]), "agent": ([decl("a", declared_by_agent="x"), decl("b", declared_by_agent="y")], [], []),
+        "two_required_one": ([decl("a"), decl("b")], [ver("a")], []), "unresolved_mixed": ([decl("a"), decl("b"), decl("c", required=False)], [ver("a")], []),
+    }
+    for name, (decls, vers, atts) in scenarios.items():
+        led = L(run_id="r")
+        for d in decls:
+            led.declare(d)
+        for v in vers:
+            led.record_verification(v)
+        for a in atts:
+            led.record_attempt(a)
+        out[f"al.sc.{name}"] = call(lambda: [led.compute_outcome(), led.required_verified_exists(), led.required_verified_valid(), led.unresolved_required_count(),
+                                             led.any_self_reported_success(), led.any_partial_deliverable_exists(), [d.path for d in led.required_declarations()],
+                                             [d.path for d in led.declarations_by_agent("x")], plain(led.latest_verification_for("a")) if False else
+                                             (led.latest_verification_for("a") or None) is None])
+        out[f"al.sc.{name}.latest"] = call(lambda: [(v.deliverable_path, v.exists) for v in [led.latest_verification_for(p) for p in ("a", "b", "zz")] if v is not None])
+    out["al.latest.type"] = call(lambda: type(r.latest_verification_for("a")).__name__)
+    out["al.latest.none"] = call(lambda: r.latest_verification_for("zz"))
+    out["al.latest.unhashable"] = call(lambda: r.latest_verification_for([]))
+    out["al.required.types"] = call(lambda: type(r.required_declarations()).__name__)
+    out["al.setattr"] = call(lambda: (lambda x: (setattr(x, "attempts", [att()]), len(x.attempts))[1])(L(run_id="r")))
+    out["al.setattr.unknown"] = call(lambda: setattr(L(run_id="r"), "zz", 1))
+    out["al.assign_declared"] = call(lambda: (lambda x: (setattr(x, "declared_deliverables", {"a": decl("a")}), x.compute_outcome(), x.model_dump()["declared_deliverables"].keys().__len__())[1:])(L(run_id="r")))
+    out["al.in_place_dump"] = call(lambda: (lambda x: (x.attempts.append(att("success")), len(x.model_dump()["attempts"]), x == L(run_id="r"))[1:])(L(run_id="r")))
+    out["al.share_with_arg"] = call(lambda: (lambda lst: (lambda x: (lst.append(att()), len(x.attempts))[1])(L(run_id="r", attempts=lst)))([att()]))
+    out["al.share_dict_arg"] = call(lambda: (lambda d: (lambda x: (d.__setitem__("late", decl("late")), "late" in x.declared_deliverables)[1])(L(run_id="r", declared_deliverables=d)))({"a": decl("a")}))
+    out["al.share_models"] = call(lambda: (lambda d0: (lambda x: x.declared_deliverables["a"] is d0)(L(run_id="r", declared_deliverables={"a": d0})))(decl("a")))
+    out["al.json_schema"] = call(lambda: sorted(L.model_json_schema().get("properties", {})))
+    out["al.subclass"] = call(lambda: (lambda C: (C(run_id="r").compute_outcome(), type(C(run_id="r")._declared_order).__name__))(type("SubL", (L,), {})))
+
+
+def _class_of(fn):
+    try:
+        fn()
+    except BaseException as error:  # noqa: BLE001
+        return ["raised", type(error).__name__]
+    return "accepted"
+
+
 def run_state_matrix(out: dict[str, Any]) -> None:
     """``RunScopedState`` and its record dataclasses: a mutable dataclass shared by reference."""
     import asyncio
@@ -1511,6 +1653,7 @@ def main() -> None:
     dataclass_matrix(out)
     functions_matrix(out)
     tools_matrix(out)
+    ledger_matrix(out)
     run_state_matrix(out)
     print(json.dumps(out, sort_keys=True, default=repr))
 

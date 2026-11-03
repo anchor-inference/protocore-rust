@@ -146,6 +146,7 @@ names = [
     "protocore.contracts.tools.read_metadata",
     "protocore.contracts.tools.has_metadata",
     "protocore.contracts.tools.copy_metadata",
+    "protocore.contracts.attempt_ledger.AttemptLedger",
     "protocore.contracts.run_state.RunScopedState",
     "protocore.contracts.run_state.ConsecutiveErrorStreak",
     "protocore.contracts.run_state.SignatureStreak",
