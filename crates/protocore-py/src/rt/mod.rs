@@ -18,10 +18,13 @@
 //!   clocks as the crate's; [`gil`] - `py_enter`, the one way to the GIL;
 //! * the log bridge (`crate::log_bridge`, compiled here) - `tracing` to
 //!   `logging`;
+//! * [`counters`] - the process counters of the native turn the gate reads
+//!   (`protocore._rs.runtime_info()`);
 //! * [`testing`] - a scripted turn for the bridge's own tests.
 //!
 //! Everything is published in `protocore._rs.native`, which the package
-//! `protocore.native` reads.
+//! `protocore.native` reads, except the counters, which are
+//! `protocore._rs.runtime_info()`.
 
 use std::sync::atomic::Ordering;
 
@@ -30,6 +33,7 @@ use pyo3::types::PyDict;
 
 use crate::surface::namespace::{module, publish};
 
+pub(crate) mod counters;
 pub(crate) mod drive;
 pub(crate) mod gil;
 pub(crate) mod host_awaitable;
@@ -90,6 +94,7 @@ fn _loop_wakeup(py: Python<'_>, event_loop: &Bound<'_, PyAny>) -> PyResult<&'sta
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
+    counters::register(m)?;
     let ns = module(m, NAMESPACE)?;
     ns.add_class::<turn_stream::TurnStream>()?;
     ns.add_class::<turn_next::TurnNext>()?;

@@ -20,23 +20,20 @@
 //! without a file descriptor to wake it by, to look whether a loop it waits
 //! for has closed, or to deliver a log record from outside any turn.
 
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use pyo3::prelude::*;
 
+use super::counters::PY_ENTER_ON_WORKERS;
 use super::host_error::HostError;
 use super::runtime::on_runtime_thread;
 
-static WORKER_ENTRIES: AtomicU64 = AtomicU64::new(0);
-
 /// How many times a thread of the runtime has taken the GIL.
 pub(crate) fn worker_entries() -> u64 {
-    WORKER_ENTRIES.load(Ordering::Relaxed)
+    PY_ENTER_ON_WORKERS.get()
 }
 
 fn count() {
     if on_runtime_thread() {
-        WORKER_ENTRIES.fetch_add(1, Ordering::Relaxed);
+        PY_ENTER_ON_WORKERS.bump();
     }
 }
 

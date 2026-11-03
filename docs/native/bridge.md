@@ -48,6 +48,7 @@ Files (`crates/protocore-py/src/`):
 | `rt/host_error.rs` | `HostError` (`Port`, `LoopClosed`, `Closed`, `LockOrder`); `PortError` <-> Python exception: the host's object travels as `Raised::origin` and is raised again as itself |
 | `rt/py_clock.rs` | `PyClock: exec::clock::Clock` (`time.monotonic`/`time.time` through the trampoline) and `PyLoopTimer: Timer` (`loop.time()`, `loop.call_at`) |
 | `rt/gil.rs` | `py_enter` (panics under a native lock) and `py_try_enter` (`HostError::LockOrder`); counts GIL entries on runtime threads |
+| `rt/counters.rs` | the process counters the gate reads per node, `protocore._rs.runtime_info()`: `drives_native`, `drives_total` (every drive the bridge launches; a drive of another kind would count only in the second), `inline_host_calls` (`inline`, `inline_blocking` through the queue), `branch_host_tasks` (`spawn_host`), `sync_direct_calls` (`inline_blocking` off the runtime), `py_enter_on_workers` |
 | `rt/sync_cell.rs` | `SyncCell<T>`: `&mut`-only cell, lets a pyclass keep one-shot callbacks |
 | `rt/testing.rs` | `_TestTurn` / `_TestState`: a scripted turn without an engine |
 | `log_bridge.rs` | `tracing` -> `logging`: thresholds without the GIL, records in queue order before the next event, nothing delivered under a native lock |
@@ -57,7 +58,8 @@ async generator, `finally: await turn.close()`), `run_coroutine`,
 `runtime_info`, `HostLoopClosed`, `DriveClosed`; `drive` and `thread_safe`
 are `_Unbuilt` stand-ins until `protocore._rs.native` publishes them.
 
-Everything is published in `protocore._rs.native`.
+Everything is published in `protocore._rs.native`, except the counters
+(`protocore._rs.runtime_info()`).
 
 ## Checks
 

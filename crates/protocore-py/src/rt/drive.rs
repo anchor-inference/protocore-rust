@@ -39,6 +39,7 @@ use protocore::ports::{DriveId, DriveScope, PortError, TurnScope};
 use pyo3::prelude::*;
 use tokio::sync::oneshot;
 
+use super::counters;
 use super::gil::py_try_enter;
 use super::host_call::{CallKind, HostCall};
 use super::host_error::{HostError, port_error_from_py};
@@ -348,6 +349,7 @@ impl DriveShared {
     ) -> HostCall<T> {
         let (tx, rx) = oneshot::channel();
         let ctl = CallCtl::new();
+        counters::INLINE_HOST_CALLS.bump();
         self.push(Request::Inline {
             make: Box::new(make),
             finish: Self::finish_into(tx, convert),
@@ -365,6 +367,7 @@ impl DriveShared {
     ) -> HostCall<T> {
         let (tx, rx) = oneshot::channel();
         let ctl = CallCtl::new();
+        counters::BRANCH_HOST_TASKS.bump();
         self.push(Request::Spawn {
             make: Box::new(make),
             finish: Self::finish_into(tx, convert),
@@ -383,6 +386,7 @@ impl DriveShared {
         convert: impl FnOnce(Python<'_>, Bound<'_, PyAny>) -> Result<T, PortError> + Send + 'static,
     ) -> Result<T, PortError> {
         if !on_runtime_thread() {
+            counters::SYNC_DIRECT_CALLS.bump();
             return py_try_enter(|py| match make(py) {
                 Ok(value) => convert(py, value.into_bound(py)),
                 Err(err) => Err(port_error_from_py(py, err)),
@@ -398,6 +402,7 @@ impl DriveShared {
             };
             let _ = tx.send(out);
         });
+        counters::INLINE_HOST_CALLS.bump();
         self.push(Request::Inline {
             make: Box::new(make),
             finish,
@@ -467,6 +472,8 @@ pub(crate) fn launch(body: Box<dyn TurnBody>, drive: Drive) -> PyResult<()> {
     let queue = drive.queue.clone();
     let id = drive.id();
     TURNS_STARTED.fetch_add(1, Ordering::Relaxed);
+    counters::DRIVES_TOTAL.bump();
+    counters::DRIVES_NATIVE.bump();
     runtime::spawn(async move {
         let scoped = TurnScope::run(id, AssertUnwindSafe(fut).catch_unwind());
         let out = super::log_bridge::scoped(queue, scoped).await;
