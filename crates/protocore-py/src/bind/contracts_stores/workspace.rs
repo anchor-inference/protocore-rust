@@ -205,6 +205,9 @@ frozen_py_model!(
     validate = checked,
     hooks = WorkspaceUnitHooks,
     mirror = ["metadata"],
+    // The body is written by the pin's own `field_serializer`: a dump with
+    // `exclude_defaults` keeps it, on the unit and on what holds a unit.
+    serialized = ["content"],
 );
 crate::model_class_meta!(PyWorkspaceUnit, "WorkspaceUnit");
 crate::model_pydantic_schema!(PyWorkspaceUnit);

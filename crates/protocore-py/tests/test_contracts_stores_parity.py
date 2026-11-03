@@ -81,16 +81,9 @@ def test_dumps_and_selections_answer_as_the_pin(answers, model: str) -> None:
     pin, wheel = answers
     names = [n for n in pin if n.startswith(f"{model}.") and (".dump." in n or ".json." in n)]
     assert len(names) >= 40
-    if model in {"unit", "outcome", "ws_hit"}:
-        # A field a ``field_serializer`` writes is never dropped by
-        # ``exclude_defaults`` in the pin: the base does not know the model's
-        # own serialisers (see docs/native/contracts-stores.md).
-        names = [n for n in names if not n.endswith(".exclude_defaults")]
     _same(names, pin, wheel)
 
 
-@pytest.mark.xfail(strict=True, reason="the base does not yet keep a field of the model's own field_serializer "
-                   "under exclude_defaults; WorkspaceUnit.content gets `serialized = [...]` when it can")
 @pytest.mark.parametrize("model", ["unit", "outcome", "ws_hit"])
 def test_exclude_defaults_keeps_the_serialised_body_as_the_pin(answers, model: str) -> None:
     pin, wheel = answers
@@ -162,8 +155,7 @@ def test_the_work_pool_dataclasses_and_functions_answer_as_the_pin(answers) -> N
 def test_every_case_of_the_probe_matches_but_the_known_limits(answers) -> None:
     pin, wheel = answers
     known = re.compile(
-        r"^(?:(?:unit|outcome|ws_hit)\.i\d\.(?:dump|json)\.exclude_defaults"
-        r"|[a-z_]+\.(?:construct|construct_set|repr|str)"
+        r"^(?:[a-z_]+\.(?:construct|construct_set|repr|str)"
         r"|workspace\.unit\.copy\.(?:bytearray|prefixed|text|unvalidated)\..*)$"
     )
     wrong = sorted(n for n in pin if pin[n] != wheel.get(n) and not known.match(n))

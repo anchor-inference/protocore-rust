@@ -100,12 +100,6 @@ answer differs it is one of the known limits below, asserted as such.
 
 ### Known limits (nothing silent)
 
-- **Base: `exclude_defaults` and a model's own serialiser (open).** Pydantic
-  never drops a field that has a `field_serializer` under `exclude_defaults=True`;
-  `WorkspaceUnit.content` has one. The base does not know a model's own
-  serialiser fields. Strict `xfail` in the matrix (`unit`, `outcome`, `ws_hit`
-  `.exclude_defaults`); the fix is a `serialized = [...]` parameter of the model
-  base, after which `content` is declared with it.
 - **Base: `native_dataclass!` classes take no subclass** (`class S(AgentRef)` is a
   `TypeError`; the pin's slotted dataclass allows it). Loud. `TaskRecord` does take
   one, and a subclass instance has a `__dict__`.
