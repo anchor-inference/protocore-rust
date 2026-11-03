@@ -2,4 +2,184 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Execution support of the turn; no upstream module of this name.
+//! Time as the turn sees it.
+//!
+//! The reference reads time in two ways, and a host can replace either:
+//!
+//! * [`Clock`] — `time.monotonic()` and `time.time()`, read for durations,
+//!   deadlines and timestamps. A test that patches them gets the binding's
+//!   clock that reads them back from Python.
+//! * [`Timer`] — the event loop's time (`loop.time()`) and its timers
+//!   (`loop.call_at`), which `asyncio.sleep`, `wait_for` and `timeout` run
+//!   on. A host whose loop keeps virtual time gets the binding's loop timer;
+//!   a real loop gets [`TokioTimer`].
+//!
+//! [`ManualTimer`] is the timer of the crate's own tests: time moves only when
+//! the test says so.
+
+use std::future::Future;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use futures::future::BoxFuture;
+use tokio::sync::Notify;
+
+/// `time.monotonic()` and `time.time()`.
+pub trait Clock: Send + Sync {
+    /// Seconds of a monotonic clock (`time.monotonic()`).
+    fn monotonic(&self) -> f64;
+    /// Seconds since the Unix epoch (`time.time()`).
+    fn time(&self) -> f64;
+}
+
+/// The process clocks.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn monotonic(&self) -> f64 {
+        monotonic_origin().elapsed().as_secs_f64()
+    }
+
+    fn time(&self) -> f64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0)
+    }
+}
+
+fn monotonic_origin() -> std::time::Instant {
+    static ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    *ORIGIN.get_or_init(std::time::Instant::now)
+}
+
+/// The clock and timers of the event loop a turn waits on.
+///
+/// `now` is measured from an origin of the timer's choosing, like
+/// `loop.time()`; only differences and deadlines computed from it mean
+/// anything.
+pub trait Timer: Send + Sync {
+    /// The loop's time (`loop.time()`).
+    fn now(&self) -> Duration;
+    /// A future that completes once [`now`](Self::now) has reached
+    /// `deadline` (`loop.call_at`). Dropping it cancels the timer.
+    fn sleep_until(&self, deadline: Duration) -> BoxFuture<'static, ()>;
+}
+
+/// `asyncio.sleep(delay)` on `timer`.
+pub fn sleep(timer: &dyn Timer, delay: Duration) -> impl Future<Output = ()> + Send + 'static {
+    timer.sleep_until(timer.now().saturating_add(delay))
+}
+
+/// The tokio clock as a [`Timer`]: real time, or tokio's paused time in a
+/// test that pauses it.
+#[derive(Clone, Copy, Debug)]
+pub struct TokioTimer {
+    origin: tokio::time::Instant,
+}
+
+impl TokioTimer {
+    pub fn new() -> Self {
+        Self {
+            origin: tokio::time::Instant::now(),
+        }
+    }
+}
+
+impl Default for TokioTimer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Timer for TokioTimer {
+    fn now(&self) -> Duration {
+        self.origin.elapsed()
+    }
+
+    fn sleep_until(&self, deadline: Duration) -> BoxFuture<'static, ()> {
+        Box::pin(tokio::time::sleep_until(self.origin + deadline))
+    }
+}
+
+/// A timer whose time moves only by [`advance`](ManualTimer::advance).
+///
+/// Sleepers wake when an advance takes the time to or past their deadline.
+/// Clones share the time.
+#[derive(Clone, Debug, Default)]
+pub struct ManualTimer {
+    inner: Arc<ManualInner>,
+}
+
+#[derive(Debug, Default)]
+struct ManualInner {
+    nanos: AtomicU64,
+    moved: Notify,
+}
+
+impl ManualTimer {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Move the time forward by `by` and wake every sleeper whose deadline
+    /// is now reached.
+    pub fn advance(&self, by: Duration) {
+        let by = u64::try_from(by.as_nanos()).unwrap_or(u64::MAX);
+        let _ = self
+            .inner
+            .nanos
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                Some(n.saturating_add(by))
+            });
+        self.inner.moved.notify_waiters();
+    }
+}
+
+impl Timer for ManualTimer {
+    fn now(&self) -> Duration {
+        Duration::from_nanos(self.inner.nanos.load(Ordering::Acquire))
+    }
+
+    fn sleep_until(&self, deadline: Duration) -> BoxFuture<'static, ()> {
+        let inner = self.inner.clone();
+        Box::pin(async move {
+            loop {
+                let moved = inner.moved.notified();
+                if Duration::from_nanos(inner.nanos.load(Ordering::Acquire)) >= deadline {
+                    return;
+                }
+                moved.await;
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures::FutureExt;
+
+    #[test]
+    fn manual_timer_wakes_at_the_deadline_and_not_before() {
+        let timer = ManualTimer::new();
+        let mut sleeping = sleep(&timer, Duration::from_secs(2)).boxed();
+        assert!((&mut sleeping).now_or_never().is_none());
+        timer.advance(Duration::from_secs(1));
+        assert!((&mut sleeping).now_or_never().is_none());
+        timer.advance(Duration::from_secs(1));
+        assert!(sleeping.now_or_never().is_some());
+        assert_eq!(timer.now(), Duration::from_secs(2));
+    }
+
+    #[test]
+    fn system_clock_moves_forward() {
+        let clock = SystemClock;
+        let a = clock.monotonic();
+        let b = clock.monotonic();
+        assert!(b >= a);
+        assert!(clock.time() > 1.0e9);
+    }
+}
