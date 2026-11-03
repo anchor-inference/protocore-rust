@@ -126,7 +126,7 @@ from protocore.contracts.workspace import (
     WorkspaceWriteDecision,
     WorkspaceWriteOutcome,
 )
-InMemoryLLMProvider = _Unbuilt("protocore.tests_support.adapters.InMemoryLLMProvider")
+from protocore._rs.tests_support.adapters import InMemoryLLMProvider as InMemoryLLMProvider
 InMemoryBlobStore = _Unbuilt("protocore.tests_support.adapters.InMemoryBlobStore")
 InMemorySearchIndex = _Unbuilt("protocore.tests_support.adapters.InMemorySearchIndex")
 _normalise_memory_text = _Unbuilt("protocore.tests_support.adapters._normalise_memory_text")

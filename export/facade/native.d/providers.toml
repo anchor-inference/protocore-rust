@@ -1,0 +1,9 @@
+# Names of the pin that the extension builds, for the providers area (the
+# pure providers, the provider chain and the in-memory test adapters). The
+# facade generator (export/scripts/gen_facade.py) imports each of them from
+# protocore._rs instead of binding a stand-in.
+
+area = "providers"
+names = [
+    "protocore.tests_support.adapters.InMemoryLLMProvider",
+]

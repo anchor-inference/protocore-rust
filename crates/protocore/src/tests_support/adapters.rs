@@ -3,3 +3,10 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Translation of protocore/tests_support/adapters.py @ 5e0f073.
+//!
+//! In-memory doubles of the ports the core's own tests run against; each one
+//! implements the port trait of `crate::ports` its reference class implements.
+
+pub mod llm;
+
+pub use llm::{DefaultToolCall, InMemoryLLMProvider, RecordedCall};
