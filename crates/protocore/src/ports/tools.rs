@@ -2,4 +2,223 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Port traits; no upstream module of this name.
+//! Tools and what decides about them: `Tool`, `IToolRegistry`,
+//! `IToolRetriever`, `IToolSafetyPolicy`, `IToolOutcomeStore`,
+//! `IDelegationTool`, `IToolTransport`.
+
+use std::sync::Arc;
+
+use serde_json::{Map, Value};
+
+use super::contract::{
+    EvidenceProducerBinding, RetrievalSettings, ToolContext, ToolDefinition, ToolDocument,
+    ToolGroup, ToolInvocationRecord, ToolPermissionDecision, ToolResult, ToolVisibilityPolicy,
+    TransportCallSpec,
+};
+use super::drive::CallCx;
+use super::{HostValue, PortError, PortFuture};
+
+/// `Tool` (`contracts/tools.py:169`, an ABC).
+pub trait Tool: Send + Sync {
+    /// `name` (`:198`) — sync property.
+    fn name(&self, cx: &CallCx) -> Result<String, PortError>;
+    /// `definition` (`:203`) — sync property.
+    fn definition(&self, cx: &CallCx) -> Result<ToolDefinition, PortError>;
+    /// `evidence_producer` (`:187`) — sync property, `None` by default.
+    fn evidence_producer(&self, cx: &CallCx) -> Result<Option<EvidenceProducerBinding>, PortError> {
+        let _ = cx;
+        Ok(None)
+    }
+    /// `is_untrusted_tool(tool)` (`:222`): the class attribute `untrusted`,
+    /// read with `getattr`, `False` when absent.
+    fn untrusted(&self, cx: &CallCx) -> Result<bool, PortError> {
+        let _ = cx;
+        Ok(false)
+    }
+    /// `async def invoke(context, arguments) -> ToolResult` (`:207`).
+    fn invoke<'a>(
+        &'a self,
+        cx: &CallCx,
+        context: ToolContext,
+        arguments: Map<String, Value>,
+    ) -> PortFuture<'a, ToolResult>;
+    /// The host object behind the tool, when there is one (identity across
+    /// the boundary: `registry.get(n) is tool`).
+    fn host_object(&self) -> Option<HostValue> {
+        None
+    }
+}
+
+/// `IToolRegistry` (`contracts/tool_registry.py:298`). Every method is sync.
+pub trait ToolRegistry: Send + Sync {
+    /// `register(tool)` (`:301`).
+    fn register(&self, cx: &CallCx, tool: Arc<dyn Tool>) -> Result<(), PortError>;
+    /// `unregister(name)` (`:305`).
+    fn unregister(&self, cx: &CallCx, name: &str) -> Result<(), PortError>;
+    /// `get(name) -> Tool | None` (`:309`).
+    fn get(&self, cx: &CallCx, name: &str) -> Result<Option<Arc<dyn Tool>>, PortError>;
+    /// `list_all()` (`:313`).
+    fn list_all(&self, cx: &CallCx) -> Result<Vec<Arc<dyn Tool>>, PortError>;
+    /// `list_for_tenant(tenant_id, policy)` (`:320`).
+    fn list_for_tenant(
+        &self,
+        cx: &CallCx,
+        tenant_id: &str,
+        policy: &ToolVisibilityPolicy,
+    ) -> Result<Vec<Arc<dyn Tool>>, PortError>;
+    /// `filter_by_whitelist(names)` (`:328`).
+    fn filter_by_whitelist(
+        &self,
+        cx: &CallCx,
+        names: &[String],
+    ) -> Result<Vec<Arc<dyn Tool>>, PortError>;
+    /// `search(query, *, top_k, tenant_id="", whitelist=None, policy=None,
+    /// retrieval=None)` (`:338`).
+    fn search(
+        &self,
+        cx: &CallCx,
+        query: &str,
+        args: ToolSearchArgs<'_>,
+    ) -> Result<Vec<Arc<dyn Tool>>, PortError>;
+    /// `compute_effective_surface(tenant_id, policy, *, query="", top_k=None,
+    /// retrieval=None) -> Sequence[ToolDefinition]` (`:360`).
+    fn compute_effective_surface(
+        &self,
+        cx: &CallCx,
+        tenant_id: &str,
+        policy: &ToolVisibilityPolicy,
+        args: SurfaceArgs<'_>,
+    ) -> Result<Vec<ToolDefinition>, PortError>;
+    /// `declare_group(name, description, *, dynamic=False, prefix=None,
+    /// load="auto", instructions="")` (`:380`).
+    fn declare_group(&self, cx: &CallCx, group: GroupDeclaration) -> Result<(), PortError>;
+    /// `undeclare_group(name)` (`:398`).
+    fn undeclare_group(&self, cx: &CallCx, name: &str) -> Result<(), PortError>;
+    /// `tool_groups()` (`:408`).
+    fn tool_groups(&self, cx: &CallCx) -> Result<Vec<ToolGroup>, PortError>;
+}
+
+/// The keyword arguments of `IToolRegistry.search`, with the pin's defaults.
+#[derive(Clone, Debug, Default)]
+pub struct ToolSearchArgs<'a> {
+    pub top_k: i64,
+    /// `""` by default.
+    pub tenant_id: &'a str,
+    pub whitelist: Option<&'a [String]>,
+    pub policy: Option<&'a ToolVisibilityPolicy>,
+    pub retrieval: Option<&'a RetrievalSettings>,
+}
+
+/// The keyword arguments of `IToolRegistry.compute_effective_surface`.
+#[derive(Clone, Debug, Default)]
+pub struct SurfaceArgs<'a> {
+    /// `""` by default.
+    pub query: &'a str,
+    pub top_k: Option<i64>,
+    pub retrieval: Option<&'a RetrievalSettings>,
+}
+
+/// The arguments of `IToolRegistry.declare_group`.
+#[derive(Clone, Debug)]
+pub struct GroupDeclaration {
+    pub name: String,
+    pub description: String,
+    pub dynamic: bool,
+    pub prefix: Option<String>,
+    pub load: String,
+    pub instructions: String,
+}
+
+impl GroupDeclaration {
+    /// The pin's defaults: `dynamic=False, prefix=None, load="auto",
+    /// instructions=""`.
+    pub fn new(name: impl Into<String>, description: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            description: description.into(),
+            dynamic: false,
+            prefix: None,
+            load: "auto".to_owned(),
+            instructions: String::new(),
+        }
+    }
+}
+
+/// `IToolRetriever` (`contracts/tool_retrieval.py:71`).
+pub trait ToolRetriever: Send + Sync {
+    /// `rank(query, documents, limit) -> Sequence[str]` (`:80`) — sync.
+    fn rank(
+        &self,
+        cx: &CallCx,
+        query: &str,
+        documents: &[ToolDocument],
+        limit: i64,
+    ) -> Result<Vec<String>, PortError>;
+}
+
+/// `IToolSafetyPolicy` (`runtime/tool_permission.py:184`). Both sync.
+pub trait ToolSafetyPolicy: Send + Sync {
+    /// `applies_to(side_effect_class) -> bool` (`:193`).
+    fn applies_to(&self, cx: &CallCx, side_effect_class: &str) -> Result<bool, PortError>;
+    /// `evaluate(tool, arguments, ctx) -> ToolPermissionDecision` (`:197`).
+    fn evaluate(
+        &self,
+        cx: &CallCx,
+        tool: &Arc<dyn Tool>,
+        arguments: &Map<String, Value>,
+        ctx: &ToolContext,
+    ) -> Result<ToolPermissionDecision, PortError>;
+}
+
+/// `IToolOutcomeStore` (`contracts/tool_outcome.py:82`).
+pub trait ToolOutcomeStore: Send + Sync {
+    /// `async def record_started(record)` (`:85`).
+    fn record_started<'a>(
+        &'a self,
+        cx: &CallCx,
+        record: ToolInvocationRecord,
+    ) -> PortFuture<'a, ()>;
+    /// `async def record_finished(record) -> bool` (`:95`).
+    fn record_finished<'a>(
+        &'a self,
+        cx: &CallCx,
+        record: ToolInvocationRecord,
+    ) -> PortFuture<'a, bool>;
+    /// `async def list_run(tenant_id, run_id)` (`:106`).
+    fn list_run<'a>(
+        &'a self,
+        cx: &CallCx,
+        tenant_id: &str,
+        run_id: &str,
+    ) -> PortFuture<'a, Vec<ToolInvocationRecord>>;
+    /// `async def discard(tenant_id, run_id, invocation_ids)` (`:110`).
+    fn discard<'a>(
+        &'a self,
+        cx: &CallCx,
+        tenant_id: &str,
+        run_id: &str,
+        invocation_ids: Vec<String>,
+    ) -> PortFuture<'a, ()>;
+}
+
+/// `IDelegationTool` (`contracts/agent_dispatch.py:31`). Both sync.
+pub trait DelegationTool: Send + Sync {
+    /// `child_run_count(arguments) -> int` (`:46`).
+    fn child_run_count(
+        &self,
+        cx: &CallCx,
+        arguments: &Map<String, Value>,
+    ) -> Result<i64, PortError>;
+    /// `is_background_call(arguments) -> bool` (`:54`).
+    fn is_background_call(
+        &self,
+        cx: &CallCx,
+        arguments: &Map<String, Value>,
+    ) -> Result<bool, PortError>;
+}
+
+/// `IToolTransport` (`contracts/resilience.py:416`).
+pub trait ToolTransport: Send + Sync {
+    /// `async def invoke(spec) -> Any` (`:447`).
+    fn invoke<'a>(&'a self, cx: &CallCx, spec: TransportCallSpec) -> PortFuture<'a, HostValue>;
+}
