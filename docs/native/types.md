@@ -90,7 +90,7 @@ Written by this area only (`export/owners.d/types.toml`); the shared index is
   constraints in the catalog are reported, not enforced — a model enforces
   them in its own deserialisation.
 
-## Since the first wave
+## Since the model base
 
 What the base does now, beyond the description above (which it keeps):
 
@@ -127,18 +127,55 @@ What the base does now, beyond the description above (which it keeps):
   `model_pydantic_schema!(PyX)` lets a Pydantic model declare a field of a
   native model's type; `PyX::wrap(py, value)` hands a crate value to Python.
 - **Python subclasses with fields** (`model/subclass.py`): a subclass's own
-  fields are validated by a Pydantic model of just those fields and travel
-  with the native ones through dumps, `model_fields`, `model_json_schema`,
-  validation, comparison and copies.
+  fields are validated by a Pydantic model of just those fields, held in the
+  instance dictionary and recorded in `model_fields_set`; dumps,
+  `model_fields`, `model_json_schema` and `model_construct` put them after
+  the native ones. Equality, the hash and every copy are the base's and read
+  the whole dictionary, so they cover a subclass's fields too.
+- **Equality, hash and copies as Pydantic's.** `==` needs the same class
+  (a subclass instance is never equal to a base one) and compares every
+  field's object. The hash of a frozen model is the hash of its fields'
+  values as one tuple: a model with a `dict` field (`Message`,
+  `ToolResultBlock`) raises `TypeError: unhashable type: 'dict'`. `copy.copy`,
+  `copy.deepcopy` and `model_copy` make an instance of the instance's own
+  class; `model_copy()` and `copy.copy` are shallow (the copy holds the same
+  objects), `model_copy(deep=True)` and `copy.deepcopy` copy every field.
+- **Dump keywords on every model.** `exclude_unset`, `exclude_defaults`,
+  `exclude_none`, `include` and `exclude` reach the fields of blocks and of
+  `Message`, nested ones included, by the record each nested model kept of
+  what it was given; a block's `kind` sits at its default; a computed field
+  (`Message.origin`) is reached only by the selections and `exclude_none`. A
+  python-mode dump reads a block of a union as its model declares it (`kind`
+  as the enumeration's member).
+- **Nested instances are kept.** `Message.content_blocks` holds the block
+  objects it was given (as a tuple), so a subclass instance in a message is
+  that instance, and `LLMRequest.messages` the caller's messages.
+- **`model_construct`** builds an instance of the class it is called on
+  without the model's checks; `_fields_set` names `model_fields_set`.
 - A deep copy deep-copies the Python objects a model holds for fields serde
   cannot hold; bytes travel as standard base64; the fields the reference
   keeps finite refuse a non-finite float; `model_validate_json` reads `NaN`
   and `Infinity` as Pydantic's reader does.
+- `crates/protocore-py/tests/test_types_parity.py` asks the pin and the wheel
+  the same questions (`test_types_parity_probe.py`: the dump keywords on
+  eight models, copies, hashes, `model_construct`, two subclasses with fields
+  written as plain Pydantic subclasses of the pin's models) and requires the
+  same answers.
+
+Refused loudly where the pin answers (a `TypeError` that names the call):
+
+- `model_construct` without a required field, or with a value its field's
+  Rust type cannot hold: the pin builds an instance missing the attribute or
+  holding the value unread; a native model has no Rust value to build.
+- `model_construct` with a value the field would hold as something else (a
+  stamp given as text): the pin stores the text and dumps it as text, a
+  native model would dump the `datetime`, so the call says so instead.
 
 Not done here: validation errors are one `value_error` with serde's message,
 not Pydantic's typed list (`errors()`); `FieldInfo` carries no
 `json_schema_extra`; constraints are reported, not enforced, by the base;
-`vars(instance)` shows only the fields asked for so far.
+`vars(instance)` shows only the fields asked for so far (equality, hashing
+and copies fill it first).
 
 ## Files
 
