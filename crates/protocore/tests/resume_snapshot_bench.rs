@@ -18,7 +18,8 @@ use std::time::Instant;
 use protocore::contracts::types::{ContractModel, Message};
 use protocore::ports::Ports;
 use protocore::ports::history::HistorySnapshot;
-use protocore::runtime::query_engine::snapshot::snapshot;
+use protocore::runtime::query_engine::SnapshotSource;
+use protocore::runtime::query_engine::snapshot::{EngineSnapshot, snapshot};
 use protocore::runtime::query_engine::{QueryEngine, QueryEngineConfig};
 use protocore::runtime::tool_registry::{LexiconChoice, ToolRegistry};
 use protocore::tests_support::adapters::{
@@ -81,22 +82,41 @@ fn median(mut v: Vec<f64>) -> (f64, f64) {
 fn repeated_snapshot_over_a_long_history() {
     for n in [1000, 3000] {
         let engine = engine(n);
+        let source = EngineSnapshot::new();
         let _ = snapshot(&engine).unwrap();
+        let _ = source.snapshot(&engine).unwrap();
+        let mut uncached = Vec::new();
         let mut build = Vec::new();
         let mut text = Vec::new();
         for _ in 0..RUNS {
             let t = Instant::now();
-            let snap = snapshot(&engine).unwrap();
+            let _ = snapshot(&engine).unwrap();
+            uncached.push(t.elapsed().as_secs_f64() * 1e3);
+            // A turn's next snapshot: one message more.
+            let mut h = engine.history();
+            h.push(message(n));
+            engine.set_history(h.clone());
+            let t = Instant::now();
+            let snap = match source.snapshot(&engine).unwrap() {
+                Value::Object(m) => m,
+                _ => unreachable!(),
+            };
             build.push(t.elapsed().as_secs_f64() * 1e3);
+            let mut back = HistorySnapshot::new();
+            for i in 0..n {
+                back.push(h.get_shared(i).unwrap().clone());
+            }
+            engine.set_history(back);
             let t = Instant::now();
             let s = serde_json::to_string(&Value::Object(snap)).unwrap();
             text.push(t.elapsed().as_secs_f64() * 1e3);
             assert!(s.len() > n);
         }
+        let (u50, u95) = median(uncached);
         let (b50, b95) = median(build);
         let (t50, t95) = median(text);
         println!(
-            "SNAPSHOT_BENCH n={n} runs={RUNS} snapshot_ms_median={b50:.3} p95={b95:.3} to_json_text_ms_median={t50:.3} p95={t95:.3}"
+            "SNAPSHOT_BENCH n={n} runs={RUNS} uncached_ms_median={u50:.3} p95={u95:.3} cached_plus_one_ms_median={b50:.3} p95={b95:.3} to_json_text_ms_median={t50:.3} p95={t95:.3}"
         );
     }
 }
