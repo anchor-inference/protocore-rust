@@ -373,7 +373,7 @@ impl PyToolResultImage {
 /// The crate's message behind a native `Message`.
 fn message_of(message: &Bound<'_, PyAny>) -> PyResult<core::Message> {
     match message.cast::<PyMessage>() {
-        Ok(native) => Ok(native.get().inner.clone()),
+        Ok(native) => Ok((*native.get().inner).clone()),
         Err(_) => Err(pyo3::exceptions::PyTypeError::new_err(format!(
             "expected a Message, got {}",
             message.get_type().name()?

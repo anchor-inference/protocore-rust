@@ -14,9 +14,9 @@
 //! enumerations stay the facade's Python classes.
 
 use protocore::contracts::llm::{
-    LLMObservabilityContext, LLMResponseUsage, LLMStreamEvent, PERMANENT_FAILURE_REASONS,
-    PROVIDER_ADVANCE_REASONS, ProviderDelta, ProviderFailure, ProviderFailureReason,
-    SURFACE_INDEPENDENT_FAILURE_REASONS,
+    LLMObservabilityContext, LLMRequest, LLMResponse, LLMResponseUsage, LLMStreamEvent,
+    PERMANENT_FAILURE_REASONS, PROVIDER_ADVANCE_REASONS, ProviderDelta, ProviderFailure,
+    ProviderFailureReason, SURFACE_INDEPENDENT_FAILURE_REASONS, VisionSupport,
 };
 use protocore::contracts::types::ContractModel;
 use pyo3::prelude::*;
@@ -95,6 +95,70 @@ frozen_py_model!(
 crate::model_class_meta!(PyProviderDelta, "ProviderDelta");
 crate::model_pydantic_schema!(PyProviderDelta);
 
+frozen_py_model!(
+    PyLLMRequest,
+    "LLMRequest",
+    "protocore.contracts.llm",
+    LLMRequest,
+    interned = [],
+    host = [],
+    validate = checked,
+    // A request reads back the caller's own messages and tools.
+    mirror = ["messages", "tools"],
+);
+crate::model_class_meta!(PyLLMRequest, "LLMRequest");
+crate::model_pydantic_schema!(PyLLMRequest);
+
+frozen_py_model!(
+    PyLLMResponse,
+    "LLMResponse",
+    "protocore.contracts.llm",
+    LLMResponse,
+    interned = [],
+    host = [],
+    validate = checked,
+    mirror = ["message"],
+);
+crate::model_class_meta!(PyLLMResponse, "LLMResponse");
+crate::model_pydantic_schema!(PyLLMResponse);
+
+frozen_py_model!(
+    PyVisionSupport,
+    "VisionSupport",
+    "protocore.contracts.llm",
+    VisionSupport,
+    interned = [],
+    host = [],
+    validate = checked,
+);
+crate::model_class_meta!(PyVisionSupport, "VisionSupport");
+crate::model_pydantic_schema!(PyVisionSupport);
+
+crate::native_dataclass!(
+    PyCacheBreakpoint,
+    "CacheBreakpoint",
+    "protocore.contracts.llm"
+);
+
+/// What `provider` says its model does with images, or "nothing" when it
+/// says nothing.
+#[pyfunction]
+#[pyo3(signature = (provider, model=None))]
+fn vision_support_of<'py>(
+    provider: &Bound<'py, PyAny>,
+    model: Option<Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = provider.py();
+    let protocol = facade_attr(py, MODULE, "IVisionCapability")?;
+    if provider.is_instance(&protocol)? {
+        let model = model.unwrap_or_else(|| py.None().into_bound(py));
+        return provider.call_method1("vision_support", (model,));
+    }
+    Ok(PyVisionSupport::wrap(py, VisionSupport::default())?
+        .into_bound(py)
+        .into_any())
+}
+
 fn reasons(py: Python<'_>, listed: &[ProviderFailureReason]) -> PyResult<Py<PyAny>> {
     let class = facade_attr(py, MODULE, "ProviderFailureReason")?;
     let members: Vec<Bound<'_, PyAny>> = listed
@@ -122,6 +186,11 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ns.add_class::<PyLLMResponseUsage>()?;
     ns.add_class::<PyLLMStreamEvent>()?;
     ns.add_class::<PyProviderDelta>()?;
+    ns.add_class::<PyLLMRequest>()?;
+    ns.add_class::<PyLLMResponse>()?;
+    ns.add_class::<PyVisionSupport>()?;
+    ns.add_class::<PyCacheBreakpoint>()?;
+    crate::bind::leaves::add_function(&ns, MODULE, wrap_pyfunction!(vision_support_of, &ns)?)?;
     publish_lazy(m, MODULE, lazy)?;
     Ok(())
 }

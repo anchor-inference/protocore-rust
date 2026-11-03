@@ -125,12 +125,14 @@ pub(crate) fn field_values<T: Serialize>(
     special: &Special<'_>,
 ) -> PyResult<Pairs> {
     let layout = layout(py, model);
+    let only = ONLY.with(|only| only.borrow().clone());
     let mut read: Vec<Option<Py<PyAny>>> = (0..layout.names.len()).map(|_| None).collect();
     let mut sink = Sink {
         py,
         layout,
         read: &mut read,
         next: 0,
+        only: only.clone(),
         failure: None,
     };
     match inner.serialize(&mut sink) {
@@ -157,6 +159,9 @@ pub(crate) fn field_values<T: Serialize>(
     let mut out = Vec::with_capacity(layout.names.len());
     for (index, slot) in read.into_iter().enumerate() {
         let name = layout.names[index];
+        if only.as_deref().is_some_and(|only| only != name) {
+            continue;
+        }
         if let Some(value) = host.get(py, name) {
             out.push((name, value.unbind()));
             continue;
@@ -222,6 +227,75 @@ fn frozen_sequence(
         Ok(items) => Ok(items.to_tuple().into_any().unbind()),
         Err(_) => Ok(value),
     }
+}
+
+thread_local! {
+    static ONLY: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Run `read` (a `field_values` of some model) for the one field `name`.
+pub(crate) fn only_field<T>(name: &str, read: impl FnOnce() -> PyResult<T>) -> PyResult<T> {
+    let before = ONLY.with(|only| only.replace(Some(name.to_string())));
+    let out = read();
+    ONLY.with(|only| *only.borrow_mut() = before);
+    out
+}
+
+/// Whether a field's value is held back from the instance dictionary until
+/// the field is asked for: a container that takes changes in place, a model,
+/// or a tuple holding one. Until it is handed out, nobody can have changed
+/// it, and the model's dumps read the Rust value alone.
+pub(crate) fn held_back(value: &Bound<'_, PyAny>) -> PyResult<bool> {
+    use pyo3::types::{PyBool, PyByteArray, PyInt, PySet, PyTuple};
+    if value.is_none()
+        || value.is_exact_instance_of::<PyString>()
+        || value.is_exact_instance_of::<PyInt>()
+        || value.is_exact_instance_of::<PyBool>()
+        || value.is_exact_instance_of::<PyFloat>()
+    {
+        return Ok(false);
+    }
+    if value.is_instance_of::<PyDict>()
+        || value.is_instance_of::<PyList>()
+        || value.is_instance_of::<PySet>()
+        || value.is_instance_of::<PyByteArray>()
+    {
+        return Ok(true);
+    }
+    if let Ok(items) = value.cast::<PyTuple>() {
+        for item in items.iter() {
+            if held_back(&item)? {
+                return Ok(true);
+            }
+        }
+        return Ok(false);
+    }
+    crate::types::model::is_model_type(&value.get_type())
+}
+
+/// Write the values of `values` that are not held back into an instance
+/// dictionary; hand back the one named `wanted`, if it is among them.
+pub(crate) fn fill_unheld(
+    dict: &Bound<'_, PyDict>,
+    model: &str,
+    values: Vec<(&'static str, Py<PyAny>)>,
+    wanted: Option<&str>,
+) -> PyResult<Option<Py<PyAny>>> {
+    let py = dict.py();
+    let mut found = None;
+    let mut kept = Vec::with_capacity(values.len());
+    for (name, value) in values {
+        if Some(name) == wanted {
+            found = Some(value.clone_ref(py));
+            kept.push((name, value));
+            continue;
+        }
+        if !held_back(value.bind(py))? {
+            kept.push((name, value));
+        }
+    }
+    fill(dict, model, kept)?;
+    Ok(found)
 }
 
 /// Write `values` into an instance dictionary under the interned keys of
@@ -421,6 +495,8 @@ struct Sink<'a, 'py> {
     read: &'a mut Vec<Option<Py<PyAny>>>,
     /// Where the next field is expected.
     next: usize,
+    /// The one field wanted, when only one is.
+    only: Option<String>,
     failure: Option<PyErr>,
 }
 
@@ -430,6 +506,9 @@ impl Sink<'_, '_> {
             return Ok(());
         };
         self.next = index + 1;
+        if self.only.as_deref().is_some_and(|only| only != name) {
+            return Ok(());
+        }
         if let Some(Some(default)) = self.layout.defaults.get().map(|all| &all[index])
             && value
                 .serialize(SameAs(default.bind(self.py)))

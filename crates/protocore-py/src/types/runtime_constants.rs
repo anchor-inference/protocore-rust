@@ -386,7 +386,7 @@ fn from_values<'py>(
         }
     }
     let value = PyLoopConstants {
-        inner: LoopConstantsValue(snapshot),
+        inner: std::sync::Arc::new(LoopConstantsValue(snapshot)),
         given: crate::types::pydantic::GivenFields::from_py(supplied.as_any())?,
         host: crate::types::model::HostFields::default().with(py, diverged),
         pristine: false,
