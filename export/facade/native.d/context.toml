@@ -1,0 +1,35 @@
+# Names of the pin that the extension builds, for the context area
+# (compaction, the carrier, the ledger, the request budget, result eviction,
+# the wire format). The facade generator (export/scripts/gen_facade.py)
+# imports each of them from protocore._rs instead of binding a stand-in.
+#
+# Bound: the names whose arguments and answers are plain values. A name that
+# takes or returns a Message, a block, a CompactionSourceRef or an LLMRequest
+# keeps its stand-in until the types area binds those models; the native turn
+# calls the crate's functions directly (docs/native/context.md).
+
+area = "context"
+names = [
+    "protocore.runtime.context.carrier.Carrier",
+    "protocore.runtime.context.carrier.NOTES_SECTION",
+    "protocore.runtime.context.carrier.SECTIONS",
+    "protocore.runtime.context.carrier.carrier_header",
+    "protocore.runtime.context.carrier.instruction_sentences",
+    "protocore.runtime.context.carrier.read_carrier",
+    "protocore.runtime.context.carrier.request_max_tokens",
+    "protocore.runtime.context.carrier.summary_output_budget",
+    "protocore.runtime.context.compaction.COMPACTION_FLOOR_METADATA_KEY",
+    "protocore.runtime.context.compaction.COMPACTION_FOLD_METADATA_KEY",
+    "protocore.runtime.context.compaction.summariser_input_cap",
+    "protocore.runtime.context.ledger.RANK_CALL",
+    "protocore.runtime.context.ledger.RANK_OPERATOR",
+    "protocore.runtime.context.ledger.RANK_STATED",
+    "protocore.runtime.context.ledger.distinct_lines",
+    "protocore.runtime.context.ledger.extract_identifiers",
+    "protocore.runtime.request_budget.near_limit",
+    "protocore.runtime.request_budget.worst_case_ratio",
+    "protocore.runtime.result_eviction.apply_line_cap",
+    "protocore.runtime.result_eviction.evictable_tool_names",
+    "protocore.runtime.result_eviction.is_compacted_placeholder",
+    "protocore.runtime.wire_format.is_compacted_placeholder",
+]

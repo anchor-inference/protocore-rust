@@ -36,7 +36,7 @@ _unb64 = _Unbuilt("protocore.runtime.wire_format._unb64")
 render_compacted_placeholder = _Unbuilt("protocore.runtime.wire_format.render_compacted_placeholder")
 _PARSE_RE = _Unbuilt("protocore.runtime.wire_format._PARSE_RE")
 parse_compacted_placeholder = _Unbuilt("protocore.runtime.wire_format.parse_compacted_placeholder")
-is_compacted_placeholder = _Unbuilt("protocore.runtime.wire_format.is_compacted_placeholder")
+from protocore._rs.runtime.wire_format import is_compacted_placeholder as is_compacted_placeholder
 __all__ = [
     "CompactionVariant",
     "is_compacted_placeholder",

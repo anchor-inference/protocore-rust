@@ -43,8 +43,8 @@ from dataclasses import dataclass
 from typing import Final
 from protocore.contracts.runtime_constants import LoopConstants
 from protocore.runtime.token_counting import estimate_tokens
-SECTIONS = _Unbuilt("protocore.runtime.context.carrier.SECTIONS")
-NOTES_SECTION = _Unbuilt("protocore.runtime.context.carrier.NOTES_SECTION")
+from protocore._rs.runtime.context.carrier import SECTIONS as SECTIONS
+from protocore._rs.runtime.context.carrier import NOTES_SECTION as NOTES_SECTION
 _HEADING_NAMES = _Unbuilt("protocore.runtime.context.carrier._HEADING_NAMES")
 _heading_alternation = _Unbuilt("protocore.runtime.context.carrier._heading_alternation")
 _HEADING_RE = _Unbuilt("protocore.runtime.context.carrier._HEADING_RE")
@@ -52,22 +52,22 @@ _canonical_heading = _Unbuilt("protocore.runtime.context.carrier._canonical_head
 _THINK_RE = _Unbuilt("protocore.runtime.context.carrier._THINK_RE")
 _FENCE_RE = _Unbuilt("protocore.runtime.context.carrier._FENCE_RE")
 _SUMMARY_KEY_RE = _Unbuilt("protocore.runtime.context.carrier._SUMMARY_KEY_RE")
-Carrier = _Unbuilt("protocore.runtime.context.carrier.Carrier")
-summary_output_budget = _Unbuilt("protocore.runtime.context.carrier.summary_output_budget")
-request_max_tokens = _Unbuilt("protocore.runtime.context.carrier.request_max_tokens")
+from protocore._rs.runtime.context.carrier import Carrier as Carrier
+from protocore._rs.runtime.context.carrier import summary_output_budget as summary_output_budget
+from protocore._rs.runtime.context.carrier import request_max_tokens as request_max_tokens
 _strip_reasoning = _Unbuilt("protocore.runtime.context.carrier._strip_reasoning")
 _strip_fences = _Unbuilt("protocore.runtime.context.carrier._strip_fences")
 _unescape_json_fragment = _Unbuilt("protocore.runtime.context.carrier._unescape_json_fragment")
 _from_json = _Unbuilt("protocore.runtime.context.carrier._from_json")
 _normalise = _Unbuilt("protocore.runtime.context.carrier._normalise")
-instruction_sentences = _Unbuilt("protocore.runtime.context.carrier.instruction_sentences")
+from protocore._rs.runtime.context.carrier import instruction_sentences as instruction_sentences
 _scrub_echo = _Unbuilt("protocore.runtime.context.carrier._scrub_echo")
 _sectionise = _Unbuilt("protocore.runtime.context.carrier._sectionise")
 _cut_line = _Unbuilt("protocore.runtime.context.carrier._cut_line")
 _clamp_section = _Unbuilt("protocore.runtime.context.carrier._clamp_section")
 _allocate = _Unbuilt("protocore.runtime.context.carrier._allocate")
-read_carrier = _Unbuilt("protocore.runtime.context.carrier.read_carrier")
-carrier_header = _Unbuilt("protocore.runtime.context.carrier.carrier_header")
+from protocore._rs.runtime.context.carrier import read_carrier as read_carrier
+from protocore._rs.runtime.context.carrier import carrier_header as carrier_header
 __all__ = [
     "NOTES_SECTION",
     "SECTIONS",

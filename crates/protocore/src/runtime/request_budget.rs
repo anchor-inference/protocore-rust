@@ -121,6 +121,16 @@ pub fn fit_request_to_context(
     fit_to_prompt_tokens(request, rc, prompt_tokens)
 }
 
+/// [`fit_request_to_context`] for a prompt already sized: the seam a caller
+/// (or a test standing in for one that patches the estimate) fits through.
+pub fn fit_request_to_prompt_tokens(
+    request: LLMRequest,
+    rc: &LoopConstants,
+    prompt_tokens: i64,
+) -> Result<LLMRequest, BudgetError> {
+    fit_to_prompt_tokens(request, rc, prompt_tokens)
+}
+
 fn fit_to_prompt_tokens(
     mut request: LLMRequest,
     rc: &LoopConstants,

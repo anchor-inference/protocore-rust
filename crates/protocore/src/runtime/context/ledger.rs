@@ -257,6 +257,12 @@ pub fn extract_identifiers(text: &str, from_tool_output: bool) -> Vec<(&'static 
 /// The lines of a tool output unlike its other lines, at most `limit`
 /// (`distinct_lines`).
 pub fn distinct_lines(text: &str, limit: usize) -> Vec<String> {
+    distinct_lines_py(text, i64::try_from(limit).unwrap_or(i64::MAX))
+}
+
+/// [`distinct_lines`] for any Python `int`: a negative `limit` is a slice
+/// from the end (`[:limit]`).
+pub fn distinct_lines_py(text: &str, limit: i64) -> Vec<String> {
     let lines: Vec<&str> = py_splitlines(text)
         .into_iter()
         .map(py_strip)
@@ -278,7 +284,7 @@ pub fn distinct_lines(text: &str, limit: usize) -> Vec<String> {
         .filter(|(_, s)| shapes_seen[*s] == 1)
         .map(|(l, _)| *l)
         .collect();
-    if distinct.len() == lines.len() && lines.len() > limit {
+    if distinct.len() == lines.len() && (lines.len() as i64) > limit {
         let valued: Vec<&str> = lines
             .iter()
             .copied()
@@ -298,10 +304,15 @@ pub fn distinct_lines(text: &str, limit: usize) -> Vec<String> {
         .copied()
         .filter(|l| !valued.contains(l))
         .collect();
-    valued
-        .into_iter()
-        .chain(rest)
-        .take(limit)
+    let ordered: Vec<&str> = valued.into_iter().chain(rest).collect();
+    let len = ordered.len() as i64;
+    let end = if limit >= 0 {
+        limit.min(len)
+    } else {
+        (len + limit).max(0)
+    };
+    ordered[..end as usize]
+        .iter()
         .map(|line| clip(line, ERROR_LINE_MAX_CHARS))
         .collect()
 }
