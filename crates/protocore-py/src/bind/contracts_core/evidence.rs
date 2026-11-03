@@ -33,6 +33,8 @@ frozen_py_model!(
     interned = [],
     host = [],
     validate = checked,
+    frozen_json = ["requirements"],
+    serialized = ["requirements"],
 );
 crate::model_class_meta!(PyRequirementsManifest, "RequirementsManifest");
 crate::model_pydantic_schema!(PyRequirementsManifest);
@@ -81,6 +83,8 @@ frozen_py_model!(
     interned = [],
     host = [],
     validate = checked,
+    frozen_json = ["metadata"],
+    serialized = ["metadata"],
 );
 crate::model_class_meta!(PyEvidenceRecord, "EvidenceRecord");
 crate::model_pydantic_schema!(PyEvidenceRecord);
