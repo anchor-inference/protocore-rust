@@ -33,11 +33,11 @@ from protocore._rs.contracts.tool_registry import TOOL_GROUP_RULES_MARK_METADATA
 from protocore._rs.contracts.tool_registry import TOOL_GROUPS_LOADED_METADATA_KEY as TOOL_GROUPS_LOADED_METADATA_KEY
 from protocore._rs.contracts.tool_registry import TOOL_GROUP_RULES_METADATA_KEY as TOOL_GROUP_RULES_METADATA_KEY
 ToolGroupLoad = Literal["eager", "auto", "lazy"]
-TOOL_GROUP_LOADS = _Unbuilt("protocore.contracts.tool_registry.TOOL_GROUP_LOADS")
+from protocore._rs.contracts.tool_registry import TOOL_GROUP_LOADS as TOOL_GROUP_LOADS
 from protocore._rs.contracts.tool_registry import TOOL_GROUP_INSTRUCTIONS_MAX_CHARS as TOOL_GROUP_INSTRUCTIONS_MAX_CHARS
-ToolVisibilityPolicy = _Unbuilt("protocore.contracts.tool_registry.ToolVisibilityPolicy")
+from protocore._rs.contracts.tool_registry import ToolVisibilityPolicy as ToolVisibilityPolicy
 policy_admits = _Unbuilt("protocore.contracts.tool_registry.policy_admits")
-ToolGroup = _Unbuilt("protocore.contracts.tool_registry.ToolGroup")
+from protocore._rs.contracts.tool_registry import ToolGroup as ToolGroup
 make_tool_group = _Unbuilt("protocore.contracts.tool_registry.make_tool_group")
 group_rules_text = _Unbuilt("protocore.contracts.tool_registry.group_rules_text")
 tool_group_of = _Unbuilt("protocore.contracts.tool_registry.tool_group_of")

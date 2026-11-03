@@ -29,7 +29,6 @@ or :attr:`RecoveryKind.overflow_redrive` from :attr:`QueryEngine.recovery_budget
 and passes the budget on to the run it starts.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import time
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -57,16 +56,16 @@ class RecoveryKind(StrEnum):
     overflow_redrive = "overflow_redrive"
 
 
-OUTAGE_FAILURE_REASONS = _Unbuilt("protocore.contracts.recovery.OUTAGE_FAILURE_REASONS")
-_OUTAGE_KINDS = _Unbuilt("protocore.contracts.recovery._OUTAGE_KINDS")
-_OVERFLOW_KIND = _Unbuilt("protocore.contracts.recovery._OVERFLOW_KIND")
-_now = _Unbuilt("protocore.contracts.recovery._now")
-RecoveryBudget = _Unbuilt("protocore.contracts.recovery.RecoveryBudget")
-_is_count = _Unbuilt("protocore.contracts.recovery._is_count")
-_optional_count = _Unbuilt("protocore.contracts.recovery._optional_count")
-_optional_seconds = _Unbuilt("protocore.contracts.recovery._optional_seconds")
-mint_recovery_budget = _Unbuilt("protocore.contracts.recovery.mint_recovery_budget")
-recoverable_after = _Unbuilt("protocore.contracts.recovery.recoverable_after")
+from protocore._rs.contracts.recovery import OUTAGE_FAILURE_REASONS as OUTAGE_FAILURE_REASONS
+from protocore._rs.contracts.recovery import _OUTAGE_KINDS as _OUTAGE_KINDS
+from protocore._rs.contracts.recovery import _OVERFLOW_KIND as _OVERFLOW_KIND
+from protocore._rs.contracts.recovery import _now as _now
+from protocore._rs.contracts.recovery import RecoveryBudget as RecoveryBudget
+from protocore._rs.contracts.recovery import _is_count as _is_count
+from protocore._rs.contracts.recovery import _optional_count as _optional_count
+from protocore._rs.contracts.recovery import _optional_seconds as _optional_seconds
+from protocore._rs.contracts.recovery import mint_recovery_budget as mint_recovery_budget
+from protocore._rs.contracts.recovery import recoverable_after as recoverable_after
 __all__ = [
     "OUTAGE_FAILURE_REASONS",
     "RecoveryBudget",

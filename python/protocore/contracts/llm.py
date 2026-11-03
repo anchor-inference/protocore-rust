@@ -10,7 +10,6 @@ Core sees only structured ``ToolCall(name, args_json)``; the provider
 adapter decides provider routing and wire-format details.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import errno
 import socket
 from collections.abc import AsyncIterator, Sequence
@@ -449,14 +448,14 @@ class IProviderChain(Protocol):
         ...
 
 
-_UNREACHABLE_ERRNOS = _Unbuilt("protocore.contracts.llm._UNREACHABLE_ERRNOS")
-_CAUSE_CHAIN_DEPTH = _Unbuilt("protocore.contracts.llm._CAUSE_CHAIN_DEPTH")
-classify_transport_exception = _Unbuilt("protocore.contracts.llm.classify_transport_exception")
-_transport_failure = _Unbuilt("protocore.contracts.llm._transport_failure")
-provider_failure_of = _Unbuilt("protocore.contracts.llm.provider_failure_of")
-_FAILURE_BY_TYPE = _Unbuilt("protocore.contracts.llm._FAILURE_BY_TYPE")
-_positive_seconds = _Unbuilt("protocore.contracts.llm._positive_seconds")
-_lift_verdict = _Unbuilt("protocore.contracts.llm._lift_verdict")
+from protocore._rs.contracts.llm import _UNREACHABLE_ERRNOS as _UNREACHABLE_ERRNOS
+from protocore._rs.contracts.llm import _CAUSE_CHAIN_DEPTH as _CAUSE_CHAIN_DEPTH
+from protocore._rs.contracts.llm import classify_transport_exception as classify_transport_exception
+from protocore._rs.contracts.llm import _transport_failure as _transport_failure
+from protocore._rs.contracts.llm import provider_failure_of as provider_failure_of
+from protocore._rs.contracts.llm import _FAILURE_BY_TYPE as _FAILURE_BY_TYPE
+from protocore._rs.contracts.llm import _positive_seconds as _positive_seconds
+from protocore._rs.contracts.llm import _lift_verdict as _lift_verdict
 __all__ = [
     "PERMANENT_FAILURE_REASONS",
     "PROVIDER_ADVANCE_REASONS",

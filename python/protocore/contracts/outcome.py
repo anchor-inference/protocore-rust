@@ -20,7 +20,6 @@ The terminal ``message_stop`` therefore carries two more fields: ``outcome``, on
 ``RunOutcome(payload["outcome"])`` and ``RunCause.model_validate(payload["cause"])``.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from enum import StrEnum
 from typing import Final
 from pydantic import BaseModel, ConfigDict
@@ -48,7 +47,7 @@ class RunOutcome(StrEnum):
     wound_down = "wound_down"
 
 
-RunCause = _Unbuilt("protocore.contracts.outcome.RunCause")
+from protocore._rs.contracts.outcome import RunCause as RunCause
 __all__ = [
     "LEFTOVER_QUEUED_FIELD",
     "RECOVERABLE_AFTER_FIELD",
