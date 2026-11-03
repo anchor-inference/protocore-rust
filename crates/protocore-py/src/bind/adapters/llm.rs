@@ -28,7 +28,7 @@ use pyo3::types::{PyDict, PyList, PyTuple, PyType};
 use serde_json::{Map, Value};
 
 use super::asyncdef::{AsyncMethod, Kind};
-use super::coro::ReadyCoroutine;
+use crate::bind::leaves::coro::{NativeCoroutine, Ready};
 use crate::types::pydantic::{json_from_py, pydantic_validation_error, read_model, wrap_model};
 
 pub(crate) const MODULE: &str = "protocore.tests_support.adapters";
@@ -76,6 +76,15 @@ fn stop_reason(py: Python<'_>, value: Option<&Bound<'_, PyAny>>) -> PyResult<Sto
     let text = value.str()?.to_string();
     text.parse()
         .map_err(|message: String| pydantic_validation_error(py, "LLMResponse", &message))
+}
+
+/// A coroutine that does `work` on its first step and finishes.
+pub(crate) fn ready(
+    py: Python<'_>,
+    qualname: &'static str,
+    work: impl FnOnce(Python<'_>) -> PyResult<Py<PyAny>> + Send + Sync + 'static,
+) -> PyResult<Py<PyAny>> {
+    Ok(NativeCoroutine::new(py, qualname, Ready::new(work))?.into_any())
 }
 
 /// The recorded call of a request the host passed.
@@ -277,10 +286,11 @@ fn complete(instance: &Bound<'_, PyAny>, arguments: &Bound<'_, PyDict>) -> PyRes
     let core = provider_of(instance)?;
     let request = argument(arguments, "request")?.unbind();
     let py = instance.py();
-    ReadyCoroutine::start(py, "InMemoryLLMProvider.complete", move |py: Python<'_>| {
+    let work = Ready::new(move |py: Python<'_>| {
         let response = core.complete(host_call(request.bind(py)));
         response_to_py(py, &response)
-    })
+    });
+    Ok(NativeCoroutine::new(py, "InMemoryLLMProvider.complete", work)?.into_any())
 }
 
 /// The async generator `stream_with_tools` returns.
@@ -317,7 +327,7 @@ impl EventStream {
     }
 
     fn __anext__(slf: Py<Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        ReadyCoroutine::start(
+        ready(
             py,
             "InMemoryLLMProvider.stream_with_tools",
             move |py: Python<'_>| match slf.borrow_mut(py).step(py)? {
@@ -328,7 +338,7 @@ impl EventStream {
     }
 
     fn aclose(slf: Py<Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        ReadyCoroutine::start(
+        ready(
             py,
             "InMemoryLLMProvider.stream_with_tools.aclose",
             move |py: Python<'_>| {
