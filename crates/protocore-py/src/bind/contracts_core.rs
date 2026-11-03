@@ -6,6 +6,12 @@
 
 use pyo3::prelude::*;
 
-pub(crate) fn register(_m: &Bound<'_, PyModule>) -> PyResult<()> {
+mod llm;
+pub(crate) mod support;
+mod tool_registry;
+
+pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    llm::register(m)?;
+    tool_registry::register(m)?;
     Ok(())
 }

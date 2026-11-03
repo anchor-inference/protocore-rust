@@ -1,0 +1,114 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+"""The contracts-core models and functions against the pin.
+
+``test_contracts_core_probe.py`` asks the same questions of the pinned
+checkout (its own Pydantic models) and of the wheel (native classes); every
+answer must be the pin's. A model joins the matrix by one entry of the probe's
+``MODELS``; the tests below need no change.
+
+Where the wheel differs from the pin, the difference is loud and listed here:
+
+* ``KNOWN_LOUD``: ``model_construct`` with a value the native field does not
+  hold as given (a list for a set field) raises ``TypeError`` naming
+  ``model_construct`` (the base's rule, ``docs/native/types.md``).
+* ``test_a_sequence_is_not_a_mapping`` is a strict ``xfail`` until the model
+  base refuses a top-level sequence before serde reads it positionally.
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+PROBE = Path(__file__).with_name("test_contracts_core_probe.py")
+
+
+def _pinned_tree() -> Path:
+    if os.environ.get("PROTOCORE_PINNED_TREE"):
+        return Path(os.environ["PROTOCORE_PINNED_TREE"])
+    root = Path(__file__).resolve().parents[3]
+    fields = dict(
+        line.split("=", 1) for line in (root / "export" / "UPSTREAM").read_text().splitlines()
+        if "=" in line and not line.startswith("#")
+    )
+    return root / "export" / "pinned" / fields["commit"].strip()
+
+
+def _answers(*args: str) -> dict:
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    out = subprocess.run([sys.executable, "-P", str(PROBE), *args], capture_output=True, text=True, env=env)
+    assert out.returncode == 0, out.stderr[-4000:]
+    return json.loads(out.stdout)
+
+
+@pytest.fixture(scope="module")
+def answers() -> tuple[dict, dict]:
+    tree = _pinned_tree()
+    assert (tree / "protocore").is_dir(), f"no pinned checkout at {tree}; set PROTOCORE_PINNED_TREE"
+    return _answers(str(tree)), _answers()
+
+
+def _is_loud(pin, wheel) -> bool:
+    return (isinstance(wheel, list) and wheel[:2] == ["raised", "TypeError"] and "model_construct" in wheel[2]
+            and not (isinstance(pin, list) and pin[:1] == ["raised"]))
+
+
+def _wrong(answers, keep) -> dict:
+    pin, wheel = answers
+    return {n: {"pin": pin[n], "wheel": wheel.get(n)} for n in pin
+            if keep(n) and pin[n] != wheel.get(n)
+            and not (n.endswith(".construct_unvalidated") and _is_loud(pin[n], wheel.get(n)))}
+
+
+def test_the_probe_asks_the_same_questions_of_both(answers) -> None:
+    pin, wheel = answers
+    assert sorted(pin) == sorted(wheel)
+    assert len(pin) > 300
+
+
+def test_every_answer_is_the_pin_s_except_what_is_listed(answers) -> None:
+    wrong = _wrong(answers, lambda n: not n.startswith("seq."))
+    assert not wrong, json.dumps(wrong, indent=1)[:6000]
+
+
+@pytest.mark.parametrize("part", [
+    "dump.", "json", "copy.", "hash", "pickle.", "validate.", "get.", "eq.", "repr.", "fields", "bad", "setattr",
+    "schema.",
+])
+def test_every_group_of_questions_is_asked_and_answered(answers, part: str) -> None:
+    pin, _ = answers
+    names = [n for n in pin if f".{part}" in n or n.split(".", 1)[-1].startswith(part)]
+    assert names, part
+    wrong = _wrong(answers, lambda n: n in names and not n.startswith("seq."))
+    assert not wrong, json.dumps(wrong, indent=1)[:6000]
+
+
+@pytest.mark.xfail(strict=True, reason="the model base reads a top-level sequence positionally (types area)")
+def test_a_sequence_is_not_a_mapping(answers) -> None:
+    wrong = _wrong(answers, lambda n: n.startswith("seq."))
+    assert not wrong, json.dumps(wrong, indent=1)[:3000]
+
+
+def test_the_functions_of_llm_answer_as_the_pin(answers) -> None:
+    wrong = _wrong(answers, lambda n: n.startswith(("llm.", "tool_registry.")))
+    assert not wrong, json.dumps(wrong, indent=1)[:6000]
+    pin, _ = answers
+    assert sum(n.startswith("llm.classify.") for n in pin) >= 30
+    assert pin["llm.classify.chain_deep"][1] == "timeout"
+    assert pin["llm.classify.chain_too_deep"] is None
+
+
+def test_the_models_are_native_and_not_pydantic() -> None:
+    import pydantic
+
+    from protocore.contracts.tool_registry import ToolGroup, ToolVisibilityPolicy
+
+    for cls in (ToolGroup, ToolVisibilityPolicy):
+        assert not issubclass(cls, pydantic.BaseModel)
+        assert cls.__module__ == "protocore.contracts.tool_registry"
