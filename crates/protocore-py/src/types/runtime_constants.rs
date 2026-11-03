@@ -324,10 +324,7 @@ fn snapshot_of_values<'py>(
     let py = values.py();
     // The declared fields' objects, by identity: the snapshot depends on
     // nothing else, so the same objects make the same snapshot.
-    let held: Vec<Option<Bound<'py, PyAny>>> = field_keys(py)
-        .iter()
-        .map(|key| values.get_item(key.bind(py)))
-        .collect::<PyResult<_>>()?;
+    let held = held_values(values)?;
     if let Some((snapshot, diverged)) = LAST_SNAPSHOT.with(|slot| {
         let slot = slot.borrow();
         let last = slot.as_ref()?;
@@ -366,6 +363,16 @@ fn snapshot_of_values<'py>(
     Ok((snapshot, diverged))
 }
 
+/// The declared fields' values in `values`, in `FIELD_NAMES` order, looked
+/// up by their interned names.
+fn held_values<'py>(values: &Bound<'py, PyDict>) -> PyResult<Vec<Option<Bound<'py, PyAny>>>> {
+    let py = values.py();
+    field_keys(py)
+        .iter()
+        .map(|key| values.get_item(key.bind(py)))
+        .collect()
+}
+
 /// The declared field names as interned Python strings, in `FIELD_NAMES`
 /// order: a lookup by one of them reuses its cached hash, where a name made
 /// afresh for every lookup is allocated and hashed each time.
@@ -397,6 +404,19 @@ thread_local! {
 /// The snapshot of the declared fields' values (`held`, in `FIELD_NAMES`
 /// order), and the fields it cannot hold.
 fn read_snapshot<'py>(held: &[Option<Bound<'py, PyAny>>]) -> PyResult<(LoopConstants, Given<'py>)> {
+    // Every value one the snapshot holds as it is (the commonest case, a
+    // mapping Pydantic validated): read field by field, nothing set aside.
+    let plain: Option<Vec<(std::borrow::Cow<'static, str>, Value)>> = FIELD_NAMES
+        .iter()
+        .zip(held)
+        .filter_map(|(name, value)| value.as_ref().map(|value| (name, value)))
+        .map(|(name, value)| Some((std::borrow::Cow::Borrowed(*name), plain_value(value)?)))
+        .collect();
+    if let Some(entries) = plain
+        && let Ok(snapshot) = LoopConstants::read_entries(entries)
+    {
+        return Ok((snapshot, Vec::new()));
+    }
     let mut set_aside: Vec<usize> = Vec::new();
     for _ in 0..=FIELD_NAMES.len() {
         let mut diverged: Given<'py> = Vec::new();
@@ -533,11 +553,28 @@ fn unrepresentable(value: &Bound<'_, PyAny>) -> PyResult<bool> {
 #[pyfunction]
 fn relationship_error(values: &Bound<'_, PyDict>) -> PyResult<Option<String>> {
     let (snapshot, _) = snapshot_of_values(values)?;
-    Ok(snapshot
+    // A snapshot never changes, so neither does its verdict: the last one is
+    // kept with it (the same defaults validated again give the same snapshot).
+    if let Some(verdict) = LAST_VERDICT.with(|slot| {
+        let slot = slot.borrow();
+        let (known, verdict) = slot.as_ref()?;
+        Arc::ptr_eq(known, &snapshot).then(|| verdict.clone())
+    }) {
+        return Ok(verdict);
+    }
+    let verdict = snapshot
         .validate()
         .err()
         .and_then(|errors| errors.0.into_iter().find(|error| error.field.is_none()))
-        .map(|error| error.message))
+        .map(|error| error.message);
+    LAST_VERDICT.with(|slot| *slot.borrow_mut() = Some((snapshot, verdict.clone())));
+    Ok(verdict)
+}
+
+thread_local! {
+    /// The snapshot `relationship_error` judged last on this thread, and its verdict.
+    static LAST_VERDICT: std::cell::RefCell<Option<(Arc<LoopConstants>, Option<String>)>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// An instance of `cls` (`LoopConstants` or a Python subclass) holding
@@ -573,7 +610,9 @@ fn from_values<'py>(
         .and_then(|new| new.call1((cls,)));
     PREPARED.with(|slot| slot.borrow_mut().take());
     let made = made?;
-    crate::types::model::fill_from(&made, values)?;
+    // The mapping is the caller's to hand over (a fresh one, or a validated
+    // model's own that nothing else reads): it becomes the dictionary.
+    crate::types::model::replace_dict(&made, values)?;
     Ok(made)
 }
 
