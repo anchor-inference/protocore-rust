@@ -1,0 +1,15 @@
+# Checks the gate runs for the tools area (export/scripts/_gate_checks.py).
+
+area = "tools"
+
+# The character classes the native text analysis reads Python's str through
+# are the reference interpreter's: read again, they must come out the same.
+[[check]]
+name = "text_tables"
+run = ["python3", "export/scripts/gen_text_tables.py", "--check"]
+
+# The golden answers of retrieval, the surface and the registry are the
+# pin's own: asked again of the pinned checkout, they must come out the same.
+[[check]]
+name = "golden_tool_retrieval"
+run = ["python3", "export/gate/golden_cases/tool_retrieval.py", "--check"]
