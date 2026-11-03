@@ -146,6 +146,60 @@ fn call_path(block: &ToolUseBlock, roles: &ToolRoleMap, spellings: &[String]) ->
     normalised_path(string_argument(&arguments, ToolArgumentSlot::Path, roles))
 }
 
+/// The normalised path argument of every tool call of one message, by block
+/// index, remembered per message allocation and spelling list: a message is
+/// immutable, so its arguments are parsed once for the life of the message,
+/// not on every request build.
+fn message_call_paths(
+    message: &Arc<Message>,
+    roles: &ToolRoleMap,
+    spellings: &[String],
+    spellings_key: u64,
+) -> Arc<[(usize, String)]> {
+    use crate::exec::lock::{Level, LevelLock};
+    use std::sync::{OnceLock, Weak};
+    type Memo = HashMap<(usize, u64), (Weak<Message>, Arc<[(usize, String)]>)>;
+    static MEMO: OnceLock<LevelLock<(Memo, std::collections::VecDeque<(usize, u64)>)>> =
+        OnceLock::new();
+    const MAX_ENTRIES: usize = 16_384;
+    let memo = MEMO.get_or_init(|| LevelLock::with_default(Level::Cell));
+    let key = (Arc::as_ptr(message) as usize, spellings_key);
+    if let Some(found) = memo.with(|(entries, _)| {
+        entries
+            .get(&key)
+            .filter(|(source, _)| Weak::as_ptr(source) == Arc::as_ptr(message))
+            .map(|(_, paths)| paths.clone())
+    }) {
+        return found;
+    }
+    let paths: Arc<[(usize, String)]> = message
+        .content_blocks
+        .iter()
+        .enumerate()
+        .filter_map(|(index, block)| match block {
+            ContentBlock::ToolUse(call) => {
+                call_path(call, roles, spellings).map(|path| (index, path))
+            }
+            _ => None,
+        })
+        .collect();
+    memo.with(|(entries, order)| {
+        if entries
+            .insert(key, (Arc::downgrade(message), paths.clone()))
+            .is_none()
+        {
+            order.push_back(key);
+        }
+        while entries.len() > MAX_ENTRIES {
+            let Some(old) = order.pop_front() else {
+                break;
+            };
+            entries.remove(&old);
+        }
+    });
+    paths
+}
+
 /// Call ids whose pinned result the run has since made untrue
 /// (`pins_invalidated_by_writes`): a result carrying a path is invalidated by
 /// any later successful write - counted from where the write's own result
@@ -174,14 +228,37 @@ pub fn pins_invalidated_by_writes(
             }
         }
     }
+    let spellings_key = {
+        use std::hash::{Hash, Hasher};
+        let mut state = std::collections::hash_map::DefaultHasher::new();
+        spellings.hash(&mut state);
+        state.finish()
+    };
     let mut results_by_path: HashMap<String, Vec<&str>> = HashMap::new();
     let mut call_paths: HashMap<&str, String> = HashMap::new();
     let mut writing_calls: HashSet<&str> = HashSet::new();
-    for message in history.iter() {
-        for block in &message.content_blocks {
+    for position in 0..history.len() {
+        let Some(shared) = history.get_shared(position) else {
+            continue;
+        };
+        let message: &Message = shared;
+        let has_use = message
+            .content_blocks
+            .iter()
+            .any(|b| matches!(b, ContentBlock::ToolUse(_)));
+        let paths = if has_use {
+            message_call_paths(shared, roles, &spellings, spellings_key)
+        } else {
+            Arc::from(Vec::new())
+        };
+        for (block_index, block) in message.content_blocks.iter().enumerate() {
             match block {
                 ContentBlock::ToolUse(block) => {
-                    let Some(path) = call_path(block, roles, &spellings) else {
+                    let Some(path) = paths
+                        .iter()
+                        .find(|(index, _)| *index == block_index)
+                        .map(|(_, path)| path.clone())
+                    else {
                         continue;
                     };
                     let id = block.tool_call_id.as_str();

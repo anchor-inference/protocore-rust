@@ -17,7 +17,7 @@ use std::time::Instant;
 use protocore::contracts::runtime_constants::LoopConstants;
 use protocore::contracts::tool_roles::{ToolArgumentSlot, ToolRole, ToolRoleMap};
 use protocore::contracts::types::{
-    ContentBlock, Message, MessageRole, TextBlock, ToolDefinition, ToolResultBlock,
+    ContentBlock, Message, MessageRole, TextBlock, ToolResultBlock,
     ToolResultImage, ToolUseBlock,
 };
 use protocore::ports::PortError;
@@ -109,10 +109,6 @@ fn rc() -> LoopConstants {
     }
 }
 
-fn surface(_tools: &[ToolDefinition], _rc: &LoopConstants) -> i64 {
-    0
-}
-
 /// Everything a request build does on the context side, from the history to
 /// the fitted request.
 fn build_request(
@@ -138,7 +134,7 @@ fn build_request(
         ..RequestArgs::default()
     })
     .expect("paired");
-    let fitted = fit_request_to_context(request, rc, &surface).expect("fits");
+    let fitted = fit_request_to_context(request, rc).expect("fits");
     (fitted, stats.rewritten)
 }
 

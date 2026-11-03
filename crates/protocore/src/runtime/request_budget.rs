@@ -26,6 +26,7 @@ use crate::exec::lock::{Level, LevelLock};
 use crate::ports::PortError;
 use crate::runtime::context::compaction::{estimate_history_tokens_uncalibrated, py_round};
 use crate::runtime::context::compaction::hex;
+use crate::runtime::tool_surface::{read_tool_surface, tool_surface_tokens};
 
 /// Request fields a request's size does not depend on.
 const SIZE_INDEPENDENT_FIELDS: [&str; 3] = ["max_tokens", "temperature", "observability"];
@@ -37,11 +38,11 @@ const RENDER_NEUTRAL_EXTRA_KEYS: [&str; 3] =
 /// How many message digests a process remembers.
 const MAX_DIGEST_CACHE_ENTRIES: usize = 8192;
 
-/// The token weight of a tool surface (`tool_surface_tokens(read_tool_surface(tools), rc)`).
-///
-/// The tool surface is the tools area's module; until it lands the caller
-/// hands its costing in, and the budget never computes it itself.
-pub type SurfaceTokens<'s> = &'s (dyn Fn(&[ToolDefinition], &LoopConstants) -> i64 + Sync);
+/// The token weight of a request's tool definitions
+/// (`tool_surface_tokens(read_tool_surface(request.tools), rc)`).
+pub fn request_surface_tokens(tools: &[ToolDefinition], rc: &LoopConstants) -> i64 {
+    tool_surface_tokens(&read_tool_surface(tools), rc)
+}
 
 /// A refusal of the budget: `LLMContextWindowExceeded`, or a port's error.
 #[derive(Debug, thiserror::Error)]
@@ -61,16 +62,14 @@ fn exceeded(message: String) -> BudgetError {
 pub fn estimate_request_prompt_tokens_uncalibrated(
     request: &LLMRequest,
     rc: &LoopConstants,
-    surface: SurfaceTokens<'_>,
 ) -> i64 {
-    estimate_history_tokens_uncalibrated(request.messages.iter(), rc) + surface(&request.tools, rc)
+    estimate_history_tokens_uncalibrated(request.messages.iter(), rc) + request_surface_tokens(&request.tools, rc)
 }
 
 /// System messages and tool definitions (`estimate_request_overhead_tokens_uncalibrated`).
 pub fn estimate_request_overhead_tokens_uncalibrated(
     request: &LLMRequest,
     rc: &LoopConstants,
-    surface: SurfaceTokens<'_>,
 ) -> i64 {
     let system: Vec<Arc<Message>> = request
         .messages
@@ -78,7 +77,7 @@ pub fn estimate_request_overhead_tokens_uncalibrated(
         .filter(|m| m.role == MessageRole::System)
         .cloned()
         .collect();
-    estimate_history_tokens_uncalibrated(system.iter(), rc) + surface(&request.tools, rc)
+    estimate_history_tokens_uncalibrated(system.iter(), rc) + request_surface_tokens(&request.tools, rc)
 }
 
 /// The largest output cap after the safety margin (`fit_max_tokens`).
@@ -102,10 +101,9 @@ pub fn fit_max_tokens(
 pub fn estimate_request_prompt_tokens(
     request: &LLMRequest,
     rc: &LoopConstants,
-    surface: SurfaceTokens<'_>,
 ) -> i64 {
     py_round(
-        estimate_request_prompt_tokens_uncalibrated(request, rc, surface) as f64
+        estimate_request_prompt_tokens_uncalibrated(request, rc) as f64
             * rc.token_estimate_calibration,
     )
 }
@@ -114,9 +112,8 @@ pub fn estimate_request_prompt_tokens(
 pub fn fit_request_to_context(
     request: LLMRequest,
     rc: &LoopConstants,
-    surface: SurfaceTokens<'_>,
 ) -> Result<LLMRequest, BudgetError> {
-    let prompt_tokens = estimate_request_prompt_tokens(&request, rc, surface);
+    let prompt_tokens = estimate_request_prompt_tokens(&request, rc);
     fit_to_prompt_tokens(request, rc, prompt_tokens)
 }
 
@@ -417,7 +414,6 @@ pub fn unmeasured_raw_tokens(
     digests: &RequestDigests,
     anchor: &CountAnchor,
     rc: &LoopConstants,
-    surface: SurfaceTokens<'_>,
 ) -> i64 {
     let unseen: Vec<Arc<Message>> = request
         .messages
@@ -432,7 +428,7 @@ pub fn unmeasured_raw_tokens(
         estimate_history_tokens_uncalibrated(unseen.iter(), rc)
     };
     if digests.frame != anchor.frame_digest {
-        added += surface(&request.tools, rc);
+        added += request_surface_tokens(&request.tools, rc);
     }
     added
 }
@@ -443,7 +439,6 @@ fn count_warranted(
     limit: i64,
     rc: &LoopConstants,
     cache: Option<&ExactTokenCountCache>,
-    surface: SurfaceTokens<'_>,
 ) -> bool {
     let Some(anchor) = cache.and_then(|c| c.anchor.as_ref()) else {
         return true;
@@ -451,7 +446,7 @@ fn count_warranted(
     if anchor.model != request.model {
         return true;
     }
-    let added = unmeasured_raw_tokens(request, digests, anchor, rc, surface);
+    let added = unmeasured_raw_tokens(request, digests, anchor, rc);
     if added == 0 {
         return anchor.measured >= limit;
     }
@@ -475,15 +470,14 @@ pub async fn fit_request_to_context_measured(
     counter: Option<CountCall<'_>>,
     mut cache: Option<&mut ExactTokenCountCache>,
     on_measured: Option<&mut (dyn FnMut(i64) + Send)>,
-    surface: SurfaceTokens<'_>,
 ) -> Result<FittedRequest, BudgetError> {
-    let estimate = estimate_request_prompt_tokens(&request, rc, surface);
+    let estimate = estimate_request_prompt_tokens(&request, rc);
     let raw = py_round(estimate as f64 / rc.token_estimate_calibration);
     let mut measured = None;
     let clip_limit = rc.model_context_window - rc.request_context_safety_tokens - request.max_tokens;
     if near_limit(estimate, clip_limit, rc) {
         let digests = request_digests(&request);
-        if count_warranted(&request, &digests, clip_limit, rc, cache.as_deref(), surface) {
+        if count_warranted(&request, &digests, clip_limit, rc, cache.as_deref()) {
             measured = count_request_tokens_exactly(
                 &request,
                 counter,
