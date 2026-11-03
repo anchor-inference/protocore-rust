@@ -73,7 +73,7 @@ from protocore.runtime.context.budgets import derive_budgets
 from protocore.runtime.events import EventType, TurnEvent
 from protocore.runtime.token_counting import estimate_tokens
 from protocore.runtime.tool_retrieval import tool_line
-GROUP_LOAD_VIAS = _Unbuilt("protocore.runtime.tool_deferral.GROUP_LOAD_VIAS")
+from protocore._rs.runtime.tool_deferral import GROUP_LOAD_VIAS as GROUP_LOAD_VIAS
 __all__ = [
     "GROUP_LOAD_VIAS",
     "NO_DEFERRAL",
@@ -97,23 +97,23 @@ __all__ = [
     "tool_rules_scope",
     "tools_loaded_this_step",
 ]
-_CATALOGUE_ADVICE = _Unbuilt("protocore.runtime.tool_deferral._CATALOGUE_ADVICE")
-_CONNECTED_GROUPS_LEAD = _Unbuilt("protocore.runtime.tool_deferral._CONNECTED_GROUPS_LEAD")
-_RULES_MARK_NOTE = _Unbuilt("protocore.runtime.tool_deferral._RULES_MARK_NOTE")
+from protocore._rs.runtime.tool_deferral import _CATALOGUE_ADVICE as _CATALOGUE_ADVICE
+from protocore._rs.runtime.tool_deferral import _CONNECTED_GROUPS_LEAD as _CONNECTED_GROUPS_LEAD
+from protocore._rs.runtime.tool_deferral import _RULES_MARK_NOTE as _RULES_MARK_NOTE
 _PROCESS_RULES_MARK_KEY = _Unbuilt("protocore.runtime.tool_deferral._PROCESS_RULES_MARK_KEY")
-tool_rules_scope = _Unbuilt("protocore.runtime.tool_deferral.tool_rules_scope")
-tool_rules_mark = _Unbuilt("protocore.runtime.tool_deferral.tool_rules_mark")
-ToolDeferral = _Unbuilt("protocore.runtime.tool_deferral.ToolDeferral")
-NO_DEFERRAL = _Unbuilt("protocore.runtime.tool_deferral.NO_DEFERRAL")
-discovery_tool_names = _Unbuilt("protocore.runtime.tool_deferral.discovery_tool_names")
+from protocore._rs.runtime.tool_deferral import tool_rules_scope as tool_rules_scope
+from protocore._rs.runtime.tool_deferral import tool_rules_mark as tool_rules_mark
+from protocore._rs.runtime.tool_deferral import ToolDeferral as ToolDeferral
+from protocore._rs.runtime.tool_deferral import NO_DEFERRAL as NO_DEFERRAL
+from protocore._rs.runtime.tool_deferral import discovery_tool_names as discovery_tool_names
 _definition_tokens = _Unbuilt("protocore.runtime.tool_deferral._definition_tokens")
-group_load_overflow = _Unbuilt("protocore.runtime.tool_deferral.group_load_overflow")
+from protocore._rs.runtime.tool_deferral import group_load_overflow as group_load_overflow
 tools_loaded_this_step = _Unbuilt("protocore.runtime.tool_deferral.tools_loaded_this_step")
 _load_of = _Unbuilt("protocore.runtime.tool_deferral._load_of")
-plan_tool_deferral = _Unbuilt("protocore.runtime.tool_deferral.plan_tool_deferral")
+from protocore._rs.runtime.tool_deferral import plan_tool_deferral as plan_tool_deferral
 _choose_deferred = _Unbuilt("protocore.runtime.tool_deferral._choose_deferred")
 _is_dynamic = _Unbuilt("protocore.runtime.tool_deferral._is_dynamic")
-render_tool_catalogue = _Unbuilt("protocore.runtime.tool_deferral.render_tool_catalogue")
+from protocore._rs.runtime.tool_deferral import render_tool_catalogue as render_tool_catalogue
 _catalogue_key = _Unbuilt("protocore.runtime.tool_deferral._catalogue_key")
 _unpinned_policy = _Unbuilt("protocore.runtime.tool_deferral._unpinned_policy")
 ensure_tool_deferral = _Unbuilt("protocore.runtime.tool_deferral.ensure_tool_deferral")
@@ -123,13 +123,13 @@ tool_catalogue_block = _Unbuilt("protocore.runtime.tool_deferral.tool_catalogue_
 build_tool_surface = _Unbuilt("protocore.runtime.tool_deferral.build_tool_surface")
 _clip_left_tools_off = _Unbuilt("protocore.runtime.tool_deferral._clip_left_tools_off")
 _fit_loaded = _Unbuilt("protocore.runtime.tool_deferral._fit_loaded")
-_group_of = _Unbuilt("protocore.runtime.tool_deferral._group_of")
+from protocore._rs.runtime.tool_deferral import _group_of as _group_of
 _admits = _Unbuilt("protocore.runtime.tool_deferral._admits")
 _group_loaded_events = _Unbuilt("protocore.runtime.tool_deferral._group_loaded_events")
 observe_dispatched_tool = _Unbuilt("protocore.runtime.tool_deferral.observe_dispatched_tool")
 calls_held_for_rules = _Unbuilt("protocore.runtime.tool_deferral.calls_held_for_rules")
-held_call_text = _Unbuilt("protocore.runtime.tool_deferral.held_call_text")
+from protocore._rs.runtime.tool_deferral import held_call_text as held_call_text
 hold_call_for_rules = _Unbuilt("protocore.runtime.tool_deferral.hold_call_for_rules")
 seed_tool_groups = _Unbuilt("protocore.runtime.tool_deferral.seed_tool_groups")
 seed_group_events = _Unbuilt("protocore.runtime.tool_deferral.seed_group_events")
-tool_group_states = _Unbuilt("protocore.runtime.tool_deferral.tool_group_states")
+from protocore._rs.runtime.tool_deferral import tool_group_states as tool_group_states
