@@ -98,19 +98,27 @@ impl CancelSignal {
 
 /// Await `f`, unless the drive is cancelled while `f` is pending.
 ///
-/// `f` is polled first; when it is pending and a request is (or becomes)
-/// pending, the request is consumed, `f` is dropped — the cancellation of a
-/// native future, complete when the drop returns — and the result is
-/// [`Cancelled`].
+/// `f` is polled first, and a value it has at once is the result even with a
+/// request pending (no suspension, no cancellation). Once the await has
+/// suspended, a request found when it resumes wins — the value `f` may have
+/// by then is dropped, as asyncio throws `CancelledError` into a task that is
+/// cancelled after its future completed and before it resumed. Cancelling
+/// drops `f`: the cancellation of a native future, complete when the drop
+/// returns.
 pub async fn cancellable<F: Future>(sig: &CancelSignal, f: F) -> Result<F::Output, Cancelled> {
     let mut f = pin!(f);
     // Created before the first look at the counter: a `Notified` sees every
     // `notify_waiters` made after it was created, polled or not.
     let mut notified = pin!(sig.notify.notified());
+    let mut suspended = false;
     poll_fn(|cx| {
+        if suspended && sig.try_take() {
+            return Poll::Ready(Err(Cancelled));
+        }
         if let Poll::Ready(value) = f.as_mut().poll(cx) {
             return Poll::Ready(Ok(value));
         }
+        suspended = true;
         loop {
             if sig.try_take() {
                 return Poll::Ready(Err(Cancelled));
@@ -226,7 +234,14 @@ impl<F: Future> Interruptible for Native<F> {
 ///   way. An outcome that is a cancellation gives `Err(Cancelled)`; any other
 ///   outcome — a value the operation returned although cancelled, or another
 ///   error it raised while winding down — is `Ok(outcome)`, as asyncio hands
-///   it to the awaiting coroutine.
+///   it to the awaiting coroutine;
+/// * a request found when the await resumes and the operation turns out to
+///   have finished already → `Err(Cancelled)` and the outcome is dropped
+///   (asyncio's `_must_cancel`: the awaited task was done, the awaiting one
+///   not yet resumed).
+///
+/// A value the operation has at the first poll is the result, as in
+/// [`cancellable`].
 pub async fn cancellable_task<T>(sig: &CancelSignal, task: T) -> Result<T::Output, Cancelled>
 where
     T: Interruptible,
@@ -234,19 +249,26 @@ where
 {
     let mut task = pin!(task);
     let mut notified = pin!(sig.notify.notified());
+    let mut suspended = false;
     let mut interrupted = false;
     let outcome = poll_fn(|cx| {
         loop {
+            let requested = suspended && !interrupted && sig.try_take();
             if let Poll::Ready(out) = task.as_mut().poll(cx) {
-                return Poll::Ready(out);
+                return Poll::Ready(if requested { None } else { Some(out) });
             }
+            if requested {
+                task.as_mut().interrupt();
+                interrupted = true;
+            }
+            suspended = true;
             let mut delivered = false;
             while sig.try_take() {
                 task.as_mut().interrupt();
                 interrupted = true;
                 delivered = true;
             }
-            if delivered {
+            if delivered || requested {
                 // Poll again: interrupting a native operation ends it at once.
                 continue;
             }
@@ -257,10 +279,10 @@ where
         }
     })
     .await;
-    if interrupted && outcome.is_cancelled() {
-        Err(Cancelled)
-    } else {
-        Ok(outcome)
+    match outcome {
+        None => Err(Cancelled),
+        Some(out) if interrupted && out.is_cancelled() => Err(Cancelled),
+        Some(out) => Ok(out),
     }
 }
 
@@ -286,10 +308,15 @@ where
 {
     let mut work = Box::pin(work);
     let mut notified = pin!(sig.notify.notified());
+    let mut suspended = false;
     let early = poll_fn(|cx| {
+        if suspended && sig.try_take() {
+            return Poll::Ready(None);
+        }
         if let Poll::Ready(v) = work.as_mut().poll(cx) {
             return Poll::Ready(Some(v));
         }
+        suspended = true;
         loop {
             if sig.try_take() {
                 return Poll::Ready(None);
@@ -304,6 +331,8 @@ where
     match early {
         Some(v) => Ok(v),
         None => {
+            // The shielded work goes on; a value it already has is kept by
+            // it, as the inner future of `asyncio.shield` keeps its result.
             detach.detach(Box::pin(async move {
                 work.await;
             }));

@@ -168,3 +168,20 @@ fn a_cancelled_fail_fast_gather_detaches_nothing() {
     ));
     assert!(rx.try_recv().is_err());
 }
+
+#[test]
+fn a_request_found_on_resumption_cancels_a_gather_whose_branches_all_finished() {
+    let timer = ManualTimer::new();
+    let sig = CancelSignal::new();
+    let mut waiting = Box::pin(gather(
+        &sig,
+        vec![after(&timer, 1, Ok(1)), after(&timer, 1, Ok(2))],
+    ));
+    assert!(poll_once(&mut waiting).is_pending());
+    timer.advance(Duration::from_secs(1));
+    sig.request();
+    assert!(matches!(
+        poll_once(&mut waiting),
+        Poll::Ready(Err(Cancelled))
+    ));
+}

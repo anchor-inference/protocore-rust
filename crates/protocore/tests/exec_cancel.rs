@@ -240,3 +240,44 @@ async fn a_request_from_another_thread_wakes_the_await() {
     assert_eq!(outcome, Err(Cancelled));
     requester.join().unwrap();
 }
+
+#[test]
+fn once_suspended_a_request_found_on_resumption_wins_over_the_value() {
+    // asyncio: the future completed, then `task.cancel()` came before the
+    // task resumed — `CancelledError` is thrown, the result is lost.
+    let sig = CancelSignal::new();
+    let ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = ready.clone();
+    let inner = futures::future::poll_fn(move |_| {
+        if flag.load(Ordering::SeqCst) {
+            Poll::Ready(3)
+        } else {
+            Poll::Pending
+        }
+    });
+    let mut waiting = Box::pin(cancellable(&sig, inner));
+    assert_eq!(poll_once(&mut waiting), Poll::Pending);
+    ready.store(true, Ordering::SeqCst);
+    sig.request();
+    assert_eq!(poll_once(&mut waiting), Poll::Ready(Err(Cancelled)));
+    assert_eq!(sig.pending(), 0);
+}
+
+#[test]
+fn a_host_task_done_before_the_request_is_not_interrupted_and_the_await_is_cancelled() {
+    let (task, finish, seen) = HostTask::new(5, OnCancel::Swallow(9));
+    let sig = CancelSignal::new();
+    let mut waiting = Box::pin(cancellable_task(&sig, task));
+    assert!(poll_once(&mut waiting).is_pending());
+    finish.store(true, Ordering::SeqCst);
+    sig.request();
+    assert!(matches!(
+        poll_once(&mut waiting),
+        Poll::Ready(Err(Cancelled))
+    ));
+    assert_eq!(
+        seen.interrupts.load(Ordering::SeqCst),
+        0,
+        "a finished task is not cancelled"
+    );
+}
