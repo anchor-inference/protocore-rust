@@ -114,7 +114,12 @@ impl LoopConstants {
     /// only, as [`Self::with_update`] reads it), without building a snapshot.
     pub fn check_update(update: &Map<String, Value>) -> Result<(), LoopConstantsError> {
         let mut reader = document::Reader::new(update.clone());
-        Self::read_types(&mut reader);
+        // In declaration order, as the whole document would report them.
+        let mut named: Vec<&str> = update.keys().map(String::as_str).collect();
+        named.sort_by_key(|name| FIELD_NAMES.iter().position(|field| field == name));
+        for name in named {
+            Self::read_type_of(&mut reader, name);
+        }
         let errors = reader.finish();
         if errors.is_empty() {
             Ok(())

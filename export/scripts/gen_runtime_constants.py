@@ -278,15 +278,21 @@ def render(catalog: dict) -> str:
     out.append("        }")
     out.append("    }")
     out.append("")
-    out.append("    /// Read the fields `reader` holds for their types alone, keeping")
-    out.append("    /// nothing: what a document with only those fields would refuse.")
-    out.append("    pub(super) fn read_types(reader: &mut Reader) {")
+    out.append("    /// Read the field `name` out of `reader` for its type alone, keeping")
+    out.append("    /// nothing; `false` when the class declares no such field.")
+    out.append("    pub(super) fn read_type_of(reader: &mut Reader, name: &str) -> bool {")
+    out.append("        match name {")
     placeholders = {"int": "0", "float": "0.0", "boolean": "false", "string": "String::new()",
                     "strings": "Vec::new()", "opt_int": "None", "opt_float": "None"}
     for field in fields:
         method = "literal" if field.kind == "literal" else field.kind
         placeholder = field.default_expr() if field.kind == "literal" else placeholders[field.kind]
-        out.append(f"        reader.{method}({rust_str(field.name)}, {placeholder});")
+        out.append(f"            {rust_str(field.name)} => {{")
+        out.append(f"                reader.{method}({rust_str(field.name)}, {placeholder});")
+        out.append("            }")
+    out.append("            _ => return false,")
+    out.append("        }")
+    out.append("        true")
     out.append("    }")
     out.append("")
     out.append("    /// The constraints each field declares on its own value, in")

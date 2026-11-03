@@ -3030,282 +3030,814 @@ impl LoopConstants {
         }
     }
 
-    /// Read the fields `reader` holds for their types alone, keeping
-    /// nothing: what a document with only those fields would refuse.
-    pub(super) fn read_types(reader: &mut Reader) {
-        reader.int("model_context_window", 0);
-        reader.float("compaction_trigger_ratio", 0.0);
-        reader.boolean("provider_reserves_output_in_context_window", false);
-        reader.float("compaction_trigger_turn_headroom_ratio", 0.0);
-        reader.float("compaction_target_ratio", 0.0);
-        reader.float("compaction_emergency_ratio", 0.0);
-        reader.float("compaction_min_gain_ratio", 0.0);
-        reader.int("compaction_no_gain_backoff_iterations", 0);
-        reader.float("compaction_no_gain_backoff_growth_ratio", 0.0);
-        reader.int("compaction_proactive_suspension_iterations", 0);
-        reader.float("compaction_proactive_suspension_growth_ratio", 0.0);
-        reader.float("token_estimate_calibration", 0.0);
-        reader.boolean("token_estimate_calibration_enabled", false);
-        reader.boolean("exact_token_count_enabled", false);
-        reader.float("exact_token_count_margin_ratio", 0.0);
-        reader.float("exact_token_count_timeout_seconds", 0.0);
-        reader.float("exact_token_count_failure_backoff_seconds", 0.0);
-        reader.int("exact_token_count_cache_max_entries", 0);
-        reader.boolean("compaction_per_iteration_enabled", false);
-        reader.boolean("compaction_emergency_proactive_enabled", false);
-        reader.float("tool_result_truncation_ratio", 0.0);
-        reader.float("tool_result_entry_cap_tail_share", 0.0);
-        reader.float("system_prompt_max_ratio", 0.0);
-        reader.float("skill_index_budget_ratio", 0.0);
-        reader.int("run_tool_precondition_max_entries", 0);
-        reader.int("run_tool_precondition_max_calls", 0);
-        reader.int("run_tool_precondition_max_attempts", 0);
-        reader.int("run_tool_precondition_error_max_chars", 0);
-        reader.boolean("pending_reads_enabled", false);
-        reader.int("pending_reads_max_forced_attempts", 0);
-        reader.int("pending_reads_max_paths", 0);
-        reader.float("token_count_chars_per_token_latin", 0.0);
-        reader.float("token_count_chars_per_token_cyrillic", 0.0);
-        reader.float("token_count_chars_per_token_cyrillic_json_escape", 0.0);
-        reader.float("token_count_chars_per_token_cjk", 0.0);
-        reader.float("token_count_chars_per_token_json_struct", 0.0);
-        reader.int("token_count_image_tokens", 0);
-        reader.int("tool_retrieval_top_k", 0);
-        reader.literal("tool_deferral_mode", ToolDeferralMode::Auto);
-        reader.int("max_advertised_tools", 0);
-        reader.int("tool_search_max_results", 0);
-        reader.int("tool_search_autoload_count", 0);
-        reader.int("tool_catalogue_max_listed_names", 0);
-        reader.int("max_tool_calls_per_turn", 0);
-        reader.float("tool_retrieval_name_weight", 0.0);
-        reader.float("tool_retrieval_search_hint_weight", 0.0);
-        reader.float("tool_retrieval_summary_weight", 0.0);
-        reader.float("tool_retrieval_description_weight", 0.0);
-        reader.float("tool_retrieval_parameters_weight", 0.0);
-        reader.float("tool_retrieval_bm25_k1", 0.0);
-        reader.float("tool_retrieval_bm25_b", 0.0);
-        reader.float("tool_retrieval_lexicon_weight", 0.0);
-        reader.int("tool_retrieval_fusion_rank_constant", 0);
-        reader.int("compaction_keep_recent_turns", 0);
-        reader.float("compaction_keep_recent_max_ratio", 0.0);
-        reader.int("compaction_force_keep_recent_turns", 0);
-        reader.strings("compaction_tracked_tool_names", Vec::new());
-        reader.int("compaction_failed_max_retries", 0);
-        reader.boolean("compaction_shed_reasoning_enabled", false);
-        reader.boolean("compaction_bound_reference_blocks_enabled", false);
-        reader.boolean("compaction_protect_first_user_turn", false);
-        reader.int("compaction_summariser_parallelism", 0);
-        reader.int("compaction_summary_min_unit_tokens", 0);
-        reader.int("compaction_summary_group_max_tokens", 0);
-        reader.int("compaction_summary_failed_unit_max_attempts", 0);
-        reader.boolean("compaction_fold_enabled", false);
-        reader.int("compaction_fold_min_messages", 0);
-        reader.int("compaction_fold_min_tokens", 0);
-        reader.int("compaction_fold_keep_operator_turns", 0);
-        reader.int("compaction_fold_max_spans_per_pass", 0);
-        reader.int("compaction_mask_keep_recent_results", 0);
-        reader.string("compaction_mask_keep_reads_pattern", String::new());
-        reader.int("compaction_mask_min_tokens", 0);
-        reader.int("compaction_mask_distinct_lines", 0);
-        reader.float("compaction_ledger_ratio", 0.0);
-        reader.int("compaction_ledger_min_tokens", 0);
-        reader.int("compaction_ledger_max_tokens", 0);
-        reader.int("compaction_placeholder_preview_chars", 0);
-        reader.int("session_memory_running_summary_token_cap", 0);
-        reader.float("session_memory_tail_budget_fraction", 0.0);
-        reader.int("session_memory_head_protect_messages", 0);
-        reader.int("session_memory_fold_min_tokens", 0);
-        reader.int("max_turns_per_run", 0);
-        reader.int("run_max_output_tokens_budget", 0);
-        reader.int("max_data_nesting_depth", 0);
-        reader.int("leader_tool_call_soft_cap", 0);
-        reader.int("subagent_tool_call_soft_cap", 0);
-        reader.boolean("soft_stop_enabled", false);
-        reader.int("soft_stop_max_turns", 0);
-        reader.string("soft_stop_notice_text", String::new());
-        reader.string("soft_stop_notice_text_provider_error", String::new());
-        reader.string("soft_stop_notice_text_deadline", String::new());
-        reader.string("soft_stop_notice_text_model_no_progress", String::new());
-        reader.int("run_tool_call_ledger_max_entries", 0);
-        reader.int("tool_timeout_seconds", 0);
-        reader.float("tool_cancel_drain_seconds", 0.0);
-        reader.float("loaded_skills_ratio", 0.0);
-        reader.float("tool_definitions_ratio", 0.0);
-        reader.float("user_context_ratio", 0.0);
-        reader.int("max_skills_per_run", 0);
-        reader.int("compaction_summary_max_output_tokens", 0);
-        reader.float("compaction_summary_ratio", 0.0);
-        reader.int("compaction_summary_min_output_tokens", 0);
-        reader.int("compaction_summariser_input_max_tokens", 0);
-        reader.float("compaction_summary_timeout_seconds", 0.0);
-        reader.float("compaction_summary_temperature", 0.0);
-        reader.int("compaction_fold_max_output_tokens", 0);
-        reader.int("skill_body_chars_per_token", 0);
-        reader.float("llm_output_max_tokens_ratio", 0.0);
-        reader.int("llm_output_min_tokens", 0);
-        reader.float("context_overflow_retry_output_ratio", 0.0);
-        reader.int("context_overflow_retry_max_attempts", 0);
-        reader.int("pinned_tool_max_count", 0);
-        reader.strings("tool_surface_forced_pins", Vec::new());
-        reader.boolean("agent_deep_plan_include_summary", false);
-        reader.boolean("agent_finalize_tool_as_terminal", false);
-        reader.int("tool_dispatch_consecutive_error_cap", 0);
-        reader.int("tool_dispatch_string_type_terminal_cap", 0);
-        reader.int("sandbox_down_system_message_threshold", 0);
-        reader.int("max_consecutive_tool_errors", 0);
-        reader.int("max_output_recovery_rounds", 0);
-        reader.int("tool_call_max_input_chunk_bytes", 0);
-        reader.int("tool_call_max_truncation_recoveries_per_message", 0);
-        reader.int("write_chunk_token_budget", 0);
-        reader.string("truncation_chunk_recovery_message_en", String::new());
-        reader.string("truncation_chunk_recovery_message_ru", String::new());
-        reader.string(
-            "truncation_chunk_recovery_mid_chunked_note_en",
-            String::new(),
-        );
-        reader.string(
-            "truncation_chunk_recovery_mid_chunked_note_ru",
-            String::new(),
-        );
-        reader.int("truncation_chunk_recovery_repeat_budget_divisor", 0);
-        reader.int("truncation_chunk_recovery_min_chunk_token_budget", 0);
-        reader.boolean("longfile_convergence_enabled", false);
-        reader.int("longfile_stall_turns", 0);
-        reader.int("longfile_max_forced_appends", 0);
-        reader.int("longfile_max_forced_finalizes", 0);
-        reader.float("longfile_plateau_delta_fraction", 0.0);
-        reader.int("longfile_plateau_min_mutations", 0);
-        reader.int("longfile_expected_floor_bytes", 0);
-        reader.float("longfile_min_finalize_fraction", 0.0);
-        reader.int("longfile_tail_anchor_chars", 0);
-        reader.int("longfile_max_appends_per_path", 0);
-        reader.string("longfile_continue_message_en", String::new());
-        reader.string("longfile_continue_message_ru", String::new());
-        reader.int("llm_provider_chain_max_advances", 0);
-        reader.int("llm_transient_error_retry_max_attempts", 0);
-        reader.float("llm_transient_error_retry_backoff_base_seconds", 0.0);
-        reader.float("llm_transient_error_retry_backoff_max_seconds", 0.0);
-        reader.opt_int("recovery_budget_max_attempts", None);
-        reader.opt_float("recovery_budget_max_seconds", None);
-        reader.float("recovery_redrive_backoff_base_seconds", 0.0);
-        reader.float("recovery_redrive_backoff_max_seconds", 0.0);
-        reader.int("recovery_overflow_redrive_max_attempts", 0);
-        reader.float("llm_stream_idle_timeout_seconds", 0.0);
-        reader.float("llm_stream_stall_threshold_seconds", 0.0);
-        reader.float("llm_stream_reasoning_idle_timeout_seconds", 0.0);
-        reader.int("max_consecutive_empty_responses", 0);
-        reader.string("continue_prompt_text", String::new());
-        reader.int("reasoning_length_cut_retries", 0);
-        reader.string("reasoning_length_cut_nudge_text", String::new());
-        reader.boolean("reasoning_length_cut_disable_thinking", false);
-        reader.boolean("skip_terminal_hooks_on_llm_error", false);
-        reader.boolean("finalization_gate_enabled", false);
-        reader.boolean("tool_preconditions_enabled", false);
-        reader.boolean("adaptive_safety_band_enabled", false);
-        reader.boolean("approval_gate_web_enabled", false);
-        reader.boolean("terminal_tool_nudge_enabled", false);
-        reader.boolean("preserve_completed_answer_on_stream_error", false);
-        reader.boolean("empty_completion_guard_enabled", false);
-        reader.int("empty_completion_guard_max_redrives", 0);
-        reader.boolean("terminal_tool_nudge_write_first_enabled", false);
-        reader.strings("terminal_tool_nudge_file_write_tool_names", Vec::new());
-        reader.int("terminal_tool_forced_max_attempts", 0);
-        reader.boolean("terminal_tool_nudge_write_first_before_forcing", false);
-        reader.boolean("terminal_tool_forced_thinking_enabled", false);
-        reader.boolean("finalize_prose_gate_enabled", false);
-        reader.int("finalize_prose_gate_min_chars", 0);
-        reader.boolean("delegated_answer_narration_split_enabled", false);
-        reader.int("delegated_answer_narration_scan_chars", 0);
-        reader.int("delegated_answer_narration_min_answer_chars", 0);
-        reader.boolean("workspace_visible_to_user", false);
-        reader.float("finalize_prose_gate_pointer_max_answer_fraction", 0.0);
-        reader.int("finalize_prose_gate_pointer_min_written_chars", 0);
-        reader.int("finalize_prose_gate_pointer_max_repair_attempts", 0);
-        reader.float("agent_max_seconds", 0.0);
-        reader.float("agent_deadline_finalize_slack_seconds", 0.0);
-        reader.boolean("pre_terminal_self_verify_enabled", false);
-        reader.int("pre_terminal_self_verify_max_extra_turns", 0);
-        reader.boolean("pre_dispatch_terminal_verify_enabled", false);
-        reader.boolean("parallel_read_tools_enabled", false);
-        reader.int("parallel_read_tools_max_fanout", 0);
-        reader.boolean("parallel_subagents_enabled", false);
-        reader.int("max_concurrent_subagents", 0);
-        reader.int("max_concurrent_subagents_per_tree", 0);
-        reader.int("max_subagent_runs_per_tree", 0);
-        reader.int("max_total_tokens_per_tree", 0);
-        reader.boolean("terminal_candidate_preserve_enabled", false);
-        reader.int("terminal_answer_min_message_chars", 0);
-        reader.int("terminal_synthesis_output_reserve_tokens", 0);
-        reader.boolean("memory_enabled", false);
-        reader.literal("memory_default_scope", MemoryScope::Session);
-        reader.string("memory_allowed_scopes", String::new());
-        reader.float("memory_write_similarity_threshold", 0.0);
-        reader.int("memory_max_records_per_scope", 0);
-        reader.boolean("resilience_enabled", false);
-        reader.float("resilience_backoff_base_seconds", 0.0);
-        reader.float("resilience_backoff_max_seconds", 0.0);
-        reader.float("resilience_deadline_reserve_seconds", 0.0);
-        reader.boolean("resilience_post_tool_empty_nudge_enabled", false);
-        reader.string("post_tool_empty_nudge_assistant_text", String::new());
-        reader.string("post_tool_empty_nudge_user_text", String::new());
-        reader.int("request_manifest_inline_value_max_bytes", 0);
-        reader.string("tool_result_unknown_outcome_placeholder", String::new());
-        reader.string(
-            "tool_result_unknown_outcome_repeatable_placeholder",
-            String::new(),
-        );
-        reader.string("tool_result_approval_denied_placeholder", String::new());
-        reader.int("pending_interrupt_ttl_seconds", 0);
-        reader.string("tool_result_approval_abandoned_placeholder", String::new());
-        reader.boolean("loop_guard_enabled", false);
-        reader.int("loop_guard_nudge_max", 0);
-        reader.int("loop_guard_repeat_window_tokens", 0);
-        reader.int("loop_guard_repeat_min_chars", 0);
-        reader.int("loop_guard_identical_tool_limit", 0);
-        reader.boolean("result_eviction_enabled", false);
-        reader.strings("result_eviction_tool_names", Vec::new());
-        reader.boolean("result_eviction_keep_marked", false);
-        reader.boolean("run_settled_enabled", false);
-        reader.boolean("steer_follow_up_enabled", false);
-        reader.literal("steer_default_mode", QueueDrainMode::OneAtATime);
-        reader.literal("follow_up_default_mode", QueueDrainMode::OneAtATime);
-        reader.int("max_queued_items", 0);
-        reader.int("max_queued_chars", 0);
-        reader.boolean("background_tasks_enabled", false);
-        reader.float("child_run_retire_grace_seconds", 0.0);
-        reader.boolean("execution_profile_plan_enabled", false);
-        reader.string("execution_profile_plan_tools", String::new());
-        reader.boolean("permission_widening_enabled", false);
-        reader.string("permission_widening_multiplexer_verbs", String::new());
-        reader.int("compaction_reserve_tokens", 0);
-        reader.int("request_context_safety_tokens", 0);
-        reader.boolean("compaction_manual_enabled", false);
-        reader.boolean("rules_discovery_enabled", false);
-        reader.int("rules_max_body_bytes", 0);
-        reader.int("rules_max_active", 0);
-        reader.literal("rules_workspace_trust", WorkspaceTrust::Never);
-        reader.string("rules_skip_dir_names", String::new());
-        reader.boolean("skills_hot_reload_enabled", false);
-        reader.boolean("tool_result_split_enabled", false);
-        reader.int("tool_result_content_max_chars", 0);
-        reader.boolean("tool_result_stale_trim_enabled", false);
-        reader.int("tool_result_fresh_count", 0);
-        reader.int("tool_result_stale_max_chars", 0);
-        reader.int("tool_result_stale_trim_batch_chars", 0);
-        reader.float("tool_result_stale_trim_window_share", 0.0);
-        reader.opt_int("tool_result_image_keep", None);
-        reader.int("tool_result_image_evict_batch", 0);
-        reader.float("tool_result_stale_trim_min_share", 0.0);
-        reader.string("tool_result_stale_trim_protected_prefixes", String::new());
-        reader.boolean("step_settings_event_enabled", false);
-        reader.boolean("intent_settlement_enabled", false);
-        reader.string("intent_never_replay_tools", String::new());
-        reader.string("intent_repeat_safe_tools", String::new());
-        reader.boolean("usage_ledger_enabled", false);
-        reader.boolean("lanes_enabled", false);
-        reader.int("lanes_max_per_session", 0);
-        reader.boolean("typed_hooks_enabled", false);
-        reader.boolean("telemetry_spans_enabled", false);
+    /// Read the field `name` out of `reader` for its type alone, keeping
+    /// nothing; `false` when the class declares no such field.
+    pub(super) fn read_type_of(reader: &mut Reader, name: &str) -> bool {
+        match name {
+            "model_context_window" => {
+                reader.int("model_context_window", 0);
+            }
+            "compaction_trigger_ratio" => {
+                reader.float("compaction_trigger_ratio", 0.0);
+            }
+            "provider_reserves_output_in_context_window" => {
+                reader.boolean("provider_reserves_output_in_context_window", false);
+            }
+            "compaction_trigger_turn_headroom_ratio" => {
+                reader.float("compaction_trigger_turn_headroom_ratio", 0.0);
+            }
+            "compaction_target_ratio" => {
+                reader.float("compaction_target_ratio", 0.0);
+            }
+            "compaction_emergency_ratio" => {
+                reader.float("compaction_emergency_ratio", 0.0);
+            }
+            "compaction_min_gain_ratio" => {
+                reader.float("compaction_min_gain_ratio", 0.0);
+            }
+            "compaction_no_gain_backoff_iterations" => {
+                reader.int("compaction_no_gain_backoff_iterations", 0);
+            }
+            "compaction_no_gain_backoff_growth_ratio" => {
+                reader.float("compaction_no_gain_backoff_growth_ratio", 0.0);
+            }
+            "compaction_proactive_suspension_iterations" => {
+                reader.int("compaction_proactive_suspension_iterations", 0);
+            }
+            "compaction_proactive_suspension_growth_ratio" => {
+                reader.float("compaction_proactive_suspension_growth_ratio", 0.0);
+            }
+            "token_estimate_calibration" => {
+                reader.float("token_estimate_calibration", 0.0);
+            }
+            "token_estimate_calibration_enabled" => {
+                reader.boolean("token_estimate_calibration_enabled", false);
+            }
+            "exact_token_count_enabled" => {
+                reader.boolean("exact_token_count_enabled", false);
+            }
+            "exact_token_count_margin_ratio" => {
+                reader.float("exact_token_count_margin_ratio", 0.0);
+            }
+            "exact_token_count_timeout_seconds" => {
+                reader.float("exact_token_count_timeout_seconds", 0.0);
+            }
+            "exact_token_count_failure_backoff_seconds" => {
+                reader.float("exact_token_count_failure_backoff_seconds", 0.0);
+            }
+            "exact_token_count_cache_max_entries" => {
+                reader.int("exact_token_count_cache_max_entries", 0);
+            }
+            "compaction_per_iteration_enabled" => {
+                reader.boolean("compaction_per_iteration_enabled", false);
+            }
+            "compaction_emergency_proactive_enabled" => {
+                reader.boolean("compaction_emergency_proactive_enabled", false);
+            }
+            "tool_result_truncation_ratio" => {
+                reader.float("tool_result_truncation_ratio", 0.0);
+            }
+            "tool_result_entry_cap_tail_share" => {
+                reader.float("tool_result_entry_cap_tail_share", 0.0);
+            }
+            "system_prompt_max_ratio" => {
+                reader.float("system_prompt_max_ratio", 0.0);
+            }
+            "skill_index_budget_ratio" => {
+                reader.float("skill_index_budget_ratio", 0.0);
+            }
+            "run_tool_precondition_max_entries" => {
+                reader.int("run_tool_precondition_max_entries", 0);
+            }
+            "run_tool_precondition_max_calls" => {
+                reader.int("run_tool_precondition_max_calls", 0);
+            }
+            "run_tool_precondition_max_attempts" => {
+                reader.int("run_tool_precondition_max_attempts", 0);
+            }
+            "run_tool_precondition_error_max_chars" => {
+                reader.int("run_tool_precondition_error_max_chars", 0);
+            }
+            "pending_reads_enabled" => {
+                reader.boolean("pending_reads_enabled", false);
+            }
+            "pending_reads_max_forced_attempts" => {
+                reader.int("pending_reads_max_forced_attempts", 0);
+            }
+            "pending_reads_max_paths" => {
+                reader.int("pending_reads_max_paths", 0);
+            }
+            "token_count_chars_per_token_latin" => {
+                reader.float("token_count_chars_per_token_latin", 0.0);
+            }
+            "token_count_chars_per_token_cyrillic" => {
+                reader.float("token_count_chars_per_token_cyrillic", 0.0);
+            }
+            "token_count_chars_per_token_cyrillic_json_escape" => {
+                reader.float("token_count_chars_per_token_cyrillic_json_escape", 0.0);
+            }
+            "token_count_chars_per_token_cjk" => {
+                reader.float("token_count_chars_per_token_cjk", 0.0);
+            }
+            "token_count_chars_per_token_json_struct" => {
+                reader.float("token_count_chars_per_token_json_struct", 0.0);
+            }
+            "token_count_image_tokens" => {
+                reader.int("token_count_image_tokens", 0);
+            }
+            "tool_retrieval_top_k" => {
+                reader.int("tool_retrieval_top_k", 0);
+            }
+            "tool_deferral_mode" => {
+                reader.literal("tool_deferral_mode", ToolDeferralMode::Auto);
+            }
+            "max_advertised_tools" => {
+                reader.int("max_advertised_tools", 0);
+            }
+            "tool_search_max_results" => {
+                reader.int("tool_search_max_results", 0);
+            }
+            "tool_search_autoload_count" => {
+                reader.int("tool_search_autoload_count", 0);
+            }
+            "tool_catalogue_max_listed_names" => {
+                reader.int("tool_catalogue_max_listed_names", 0);
+            }
+            "max_tool_calls_per_turn" => {
+                reader.int("max_tool_calls_per_turn", 0);
+            }
+            "tool_retrieval_name_weight" => {
+                reader.float("tool_retrieval_name_weight", 0.0);
+            }
+            "tool_retrieval_search_hint_weight" => {
+                reader.float("tool_retrieval_search_hint_weight", 0.0);
+            }
+            "tool_retrieval_summary_weight" => {
+                reader.float("tool_retrieval_summary_weight", 0.0);
+            }
+            "tool_retrieval_description_weight" => {
+                reader.float("tool_retrieval_description_weight", 0.0);
+            }
+            "tool_retrieval_parameters_weight" => {
+                reader.float("tool_retrieval_parameters_weight", 0.0);
+            }
+            "tool_retrieval_bm25_k1" => {
+                reader.float("tool_retrieval_bm25_k1", 0.0);
+            }
+            "tool_retrieval_bm25_b" => {
+                reader.float("tool_retrieval_bm25_b", 0.0);
+            }
+            "tool_retrieval_lexicon_weight" => {
+                reader.float("tool_retrieval_lexicon_weight", 0.0);
+            }
+            "tool_retrieval_fusion_rank_constant" => {
+                reader.int("tool_retrieval_fusion_rank_constant", 0);
+            }
+            "compaction_keep_recent_turns" => {
+                reader.int("compaction_keep_recent_turns", 0);
+            }
+            "compaction_keep_recent_max_ratio" => {
+                reader.float("compaction_keep_recent_max_ratio", 0.0);
+            }
+            "compaction_force_keep_recent_turns" => {
+                reader.int("compaction_force_keep_recent_turns", 0);
+            }
+            "compaction_tracked_tool_names" => {
+                reader.strings("compaction_tracked_tool_names", Vec::new());
+            }
+            "compaction_failed_max_retries" => {
+                reader.int("compaction_failed_max_retries", 0);
+            }
+            "compaction_shed_reasoning_enabled" => {
+                reader.boolean("compaction_shed_reasoning_enabled", false);
+            }
+            "compaction_bound_reference_blocks_enabled" => {
+                reader.boolean("compaction_bound_reference_blocks_enabled", false);
+            }
+            "compaction_protect_first_user_turn" => {
+                reader.boolean("compaction_protect_first_user_turn", false);
+            }
+            "compaction_summariser_parallelism" => {
+                reader.int("compaction_summariser_parallelism", 0);
+            }
+            "compaction_summary_min_unit_tokens" => {
+                reader.int("compaction_summary_min_unit_tokens", 0);
+            }
+            "compaction_summary_group_max_tokens" => {
+                reader.int("compaction_summary_group_max_tokens", 0);
+            }
+            "compaction_summary_failed_unit_max_attempts" => {
+                reader.int("compaction_summary_failed_unit_max_attempts", 0);
+            }
+            "compaction_fold_enabled" => {
+                reader.boolean("compaction_fold_enabled", false);
+            }
+            "compaction_fold_min_messages" => {
+                reader.int("compaction_fold_min_messages", 0);
+            }
+            "compaction_fold_min_tokens" => {
+                reader.int("compaction_fold_min_tokens", 0);
+            }
+            "compaction_fold_keep_operator_turns" => {
+                reader.int("compaction_fold_keep_operator_turns", 0);
+            }
+            "compaction_fold_max_spans_per_pass" => {
+                reader.int("compaction_fold_max_spans_per_pass", 0);
+            }
+            "compaction_mask_keep_recent_results" => {
+                reader.int("compaction_mask_keep_recent_results", 0);
+            }
+            "compaction_mask_keep_reads_pattern" => {
+                reader.string("compaction_mask_keep_reads_pattern", String::new());
+            }
+            "compaction_mask_min_tokens" => {
+                reader.int("compaction_mask_min_tokens", 0);
+            }
+            "compaction_mask_distinct_lines" => {
+                reader.int("compaction_mask_distinct_lines", 0);
+            }
+            "compaction_ledger_ratio" => {
+                reader.float("compaction_ledger_ratio", 0.0);
+            }
+            "compaction_ledger_min_tokens" => {
+                reader.int("compaction_ledger_min_tokens", 0);
+            }
+            "compaction_ledger_max_tokens" => {
+                reader.int("compaction_ledger_max_tokens", 0);
+            }
+            "compaction_placeholder_preview_chars" => {
+                reader.int("compaction_placeholder_preview_chars", 0);
+            }
+            "session_memory_running_summary_token_cap" => {
+                reader.int("session_memory_running_summary_token_cap", 0);
+            }
+            "session_memory_tail_budget_fraction" => {
+                reader.float("session_memory_tail_budget_fraction", 0.0);
+            }
+            "session_memory_head_protect_messages" => {
+                reader.int("session_memory_head_protect_messages", 0);
+            }
+            "session_memory_fold_min_tokens" => {
+                reader.int("session_memory_fold_min_tokens", 0);
+            }
+            "max_turns_per_run" => {
+                reader.int("max_turns_per_run", 0);
+            }
+            "run_max_output_tokens_budget" => {
+                reader.int("run_max_output_tokens_budget", 0);
+            }
+            "max_data_nesting_depth" => {
+                reader.int("max_data_nesting_depth", 0);
+            }
+            "leader_tool_call_soft_cap" => {
+                reader.int("leader_tool_call_soft_cap", 0);
+            }
+            "subagent_tool_call_soft_cap" => {
+                reader.int("subagent_tool_call_soft_cap", 0);
+            }
+            "soft_stop_enabled" => {
+                reader.boolean("soft_stop_enabled", false);
+            }
+            "soft_stop_max_turns" => {
+                reader.int("soft_stop_max_turns", 0);
+            }
+            "soft_stop_notice_text" => {
+                reader.string("soft_stop_notice_text", String::new());
+            }
+            "soft_stop_notice_text_provider_error" => {
+                reader.string("soft_stop_notice_text_provider_error", String::new());
+            }
+            "soft_stop_notice_text_deadline" => {
+                reader.string("soft_stop_notice_text_deadline", String::new());
+            }
+            "soft_stop_notice_text_model_no_progress" => {
+                reader.string("soft_stop_notice_text_model_no_progress", String::new());
+            }
+            "run_tool_call_ledger_max_entries" => {
+                reader.int("run_tool_call_ledger_max_entries", 0);
+            }
+            "tool_timeout_seconds" => {
+                reader.int("tool_timeout_seconds", 0);
+            }
+            "tool_cancel_drain_seconds" => {
+                reader.float("tool_cancel_drain_seconds", 0.0);
+            }
+            "loaded_skills_ratio" => {
+                reader.float("loaded_skills_ratio", 0.0);
+            }
+            "tool_definitions_ratio" => {
+                reader.float("tool_definitions_ratio", 0.0);
+            }
+            "user_context_ratio" => {
+                reader.float("user_context_ratio", 0.0);
+            }
+            "max_skills_per_run" => {
+                reader.int("max_skills_per_run", 0);
+            }
+            "compaction_summary_max_output_tokens" => {
+                reader.int("compaction_summary_max_output_tokens", 0);
+            }
+            "compaction_summary_ratio" => {
+                reader.float("compaction_summary_ratio", 0.0);
+            }
+            "compaction_summary_min_output_tokens" => {
+                reader.int("compaction_summary_min_output_tokens", 0);
+            }
+            "compaction_summariser_input_max_tokens" => {
+                reader.int("compaction_summariser_input_max_tokens", 0);
+            }
+            "compaction_summary_timeout_seconds" => {
+                reader.float("compaction_summary_timeout_seconds", 0.0);
+            }
+            "compaction_summary_temperature" => {
+                reader.float("compaction_summary_temperature", 0.0);
+            }
+            "compaction_fold_max_output_tokens" => {
+                reader.int("compaction_fold_max_output_tokens", 0);
+            }
+            "skill_body_chars_per_token" => {
+                reader.int("skill_body_chars_per_token", 0);
+            }
+            "llm_output_max_tokens_ratio" => {
+                reader.float("llm_output_max_tokens_ratio", 0.0);
+            }
+            "llm_output_min_tokens" => {
+                reader.int("llm_output_min_tokens", 0);
+            }
+            "context_overflow_retry_output_ratio" => {
+                reader.float("context_overflow_retry_output_ratio", 0.0);
+            }
+            "context_overflow_retry_max_attempts" => {
+                reader.int("context_overflow_retry_max_attempts", 0);
+            }
+            "pinned_tool_max_count" => {
+                reader.int("pinned_tool_max_count", 0);
+            }
+            "tool_surface_forced_pins" => {
+                reader.strings("tool_surface_forced_pins", Vec::new());
+            }
+            "agent_deep_plan_include_summary" => {
+                reader.boolean("agent_deep_plan_include_summary", false);
+            }
+            "agent_finalize_tool_as_terminal" => {
+                reader.boolean("agent_finalize_tool_as_terminal", false);
+            }
+            "tool_dispatch_consecutive_error_cap" => {
+                reader.int("tool_dispatch_consecutive_error_cap", 0);
+            }
+            "tool_dispatch_string_type_terminal_cap" => {
+                reader.int("tool_dispatch_string_type_terminal_cap", 0);
+            }
+            "sandbox_down_system_message_threshold" => {
+                reader.int("sandbox_down_system_message_threshold", 0);
+            }
+            "max_consecutive_tool_errors" => {
+                reader.int("max_consecutive_tool_errors", 0);
+            }
+            "max_output_recovery_rounds" => {
+                reader.int("max_output_recovery_rounds", 0);
+            }
+            "tool_call_max_input_chunk_bytes" => {
+                reader.int("tool_call_max_input_chunk_bytes", 0);
+            }
+            "tool_call_max_truncation_recoveries_per_message" => {
+                reader.int("tool_call_max_truncation_recoveries_per_message", 0);
+            }
+            "write_chunk_token_budget" => {
+                reader.int("write_chunk_token_budget", 0);
+            }
+            "truncation_chunk_recovery_message_en" => {
+                reader.string("truncation_chunk_recovery_message_en", String::new());
+            }
+            "truncation_chunk_recovery_message_ru" => {
+                reader.string("truncation_chunk_recovery_message_ru", String::new());
+            }
+            "truncation_chunk_recovery_mid_chunked_note_en" => {
+                reader.string(
+                    "truncation_chunk_recovery_mid_chunked_note_en",
+                    String::new(),
+                );
+            }
+            "truncation_chunk_recovery_mid_chunked_note_ru" => {
+                reader.string(
+                    "truncation_chunk_recovery_mid_chunked_note_ru",
+                    String::new(),
+                );
+            }
+            "truncation_chunk_recovery_repeat_budget_divisor" => {
+                reader.int("truncation_chunk_recovery_repeat_budget_divisor", 0);
+            }
+            "truncation_chunk_recovery_min_chunk_token_budget" => {
+                reader.int("truncation_chunk_recovery_min_chunk_token_budget", 0);
+            }
+            "longfile_convergence_enabled" => {
+                reader.boolean("longfile_convergence_enabled", false);
+            }
+            "longfile_stall_turns" => {
+                reader.int("longfile_stall_turns", 0);
+            }
+            "longfile_max_forced_appends" => {
+                reader.int("longfile_max_forced_appends", 0);
+            }
+            "longfile_max_forced_finalizes" => {
+                reader.int("longfile_max_forced_finalizes", 0);
+            }
+            "longfile_plateau_delta_fraction" => {
+                reader.float("longfile_plateau_delta_fraction", 0.0);
+            }
+            "longfile_plateau_min_mutations" => {
+                reader.int("longfile_plateau_min_mutations", 0);
+            }
+            "longfile_expected_floor_bytes" => {
+                reader.int("longfile_expected_floor_bytes", 0);
+            }
+            "longfile_min_finalize_fraction" => {
+                reader.float("longfile_min_finalize_fraction", 0.0);
+            }
+            "longfile_tail_anchor_chars" => {
+                reader.int("longfile_tail_anchor_chars", 0);
+            }
+            "longfile_max_appends_per_path" => {
+                reader.int("longfile_max_appends_per_path", 0);
+            }
+            "longfile_continue_message_en" => {
+                reader.string("longfile_continue_message_en", String::new());
+            }
+            "longfile_continue_message_ru" => {
+                reader.string("longfile_continue_message_ru", String::new());
+            }
+            "llm_provider_chain_max_advances" => {
+                reader.int("llm_provider_chain_max_advances", 0);
+            }
+            "llm_transient_error_retry_max_attempts" => {
+                reader.int("llm_transient_error_retry_max_attempts", 0);
+            }
+            "llm_transient_error_retry_backoff_base_seconds" => {
+                reader.float("llm_transient_error_retry_backoff_base_seconds", 0.0);
+            }
+            "llm_transient_error_retry_backoff_max_seconds" => {
+                reader.float("llm_transient_error_retry_backoff_max_seconds", 0.0);
+            }
+            "recovery_budget_max_attempts" => {
+                reader.opt_int("recovery_budget_max_attempts", None);
+            }
+            "recovery_budget_max_seconds" => {
+                reader.opt_float("recovery_budget_max_seconds", None);
+            }
+            "recovery_redrive_backoff_base_seconds" => {
+                reader.float("recovery_redrive_backoff_base_seconds", 0.0);
+            }
+            "recovery_redrive_backoff_max_seconds" => {
+                reader.float("recovery_redrive_backoff_max_seconds", 0.0);
+            }
+            "recovery_overflow_redrive_max_attempts" => {
+                reader.int("recovery_overflow_redrive_max_attempts", 0);
+            }
+            "llm_stream_idle_timeout_seconds" => {
+                reader.float("llm_stream_idle_timeout_seconds", 0.0);
+            }
+            "llm_stream_stall_threshold_seconds" => {
+                reader.float("llm_stream_stall_threshold_seconds", 0.0);
+            }
+            "llm_stream_reasoning_idle_timeout_seconds" => {
+                reader.float("llm_stream_reasoning_idle_timeout_seconds", 0.0);
+            }
+            "max_consecutive_empty_responses" => {
+                reader.int("max_consecutive_empty_responses", 0);
+            }
+            "continue_prompt_text" => {
+                reader.string("continue_prompt_text", String::new());
+            }
+            "reasoning_length_cut_retries" => {
+                reader.int("reasoning_length_cut_retries", 0);
+            }
+            "reasoning_length_cut_nudge_text" => {
+                reader.string("reasoning_length_cut_nudge_text", String::new());
+            }
+            "reasoning_length_cut_disable_thinking" => {
+                reader.boolean("reasoning_length_cut_disable_thinking", false);
+            }
+            "skip_terminal_hooks_on_llm_error" => {
+                reader.boolean("skip_terminal_hooks_on_llm_error", false);
+            }
+            "finalization_gate_enabled" => {
+                reader.boolean("finalization_gate_enabled", false);
+            }
+            "tool_preconditions_enabled" => {
+                reader.boolean("tool_preconditions_enabled", false);
+            }
+            "adaptive_safety_band_enabled" => {
+                reader.boolean("adaptive_safety_band_enabled", false);
+            }
+            "approval_gate_web_enabled" => {
+                reader.boolean("approval_gate_web_enabled", false);
+            }
+            "terminal_tool_nudge_enabled" => {
+                reader.boolean("terminal_tool_nudge_enabled", false);
+            }
+            "preserve_completed_answer_on_stream_error" => {
+                reader.boolean("preserve_completed_answer_on_stream_error", false);
+            }
+            "empty_completion_guard_enabled" => {
+                reader.boolean("empty_completion_guard_enabled", false);
+            }
+            "empty_completion_guard_max_redrives" => {
+                reader.int("empty_completion_guard_max_redrives", 0);
+            }
+            "terminal_tool_nudge_write_first_enabled" => {
+                reader.boolean("terminal_tool_nudge_write_first_enabled", false);
+            }
+            "terminal_tool_nudge_file_write_tool_names" => {
+                reader.strings("terminal_tool_nudge_file_write_tool_names", Vec::new());
+            }
+            "terminal_tool_forced_max_attempts" => {
+                reader.int("terminal_tool_forced_max_attempts", 0);
+            }
+            "terminal_tool_nudge_write_first_before_forcing" => {
+                reader.boolean("terminal_tool_nudge_write_first_before_forcing", false);
+            }
+            "terminal_tool_forced_thinking_enabled" => {
+                reader.boolean("terminal_tool_forced_thinking_enabled", false);
+            }
+            "finalize_prose_gate_enabled" => {
+                reader.boolean("finalize_prose_gate_enabled", false);
+            }
+            "finalize_prose_gate_min_chars" => {
+                reader.int("finalize_prose_gate_min_chars", 0);
+            }
+            "delegated_answer_narration_split_enabled" => {
+                reader.boolean("delegated_answer_narration_split_enabled", false);
+            }
+            "delegated_answer_narration_scan_chars" => {
+                reader.int("delegated_answer_narration_scan_chars", 0);
+            }
+            "delegated_answer_narration_min_answer_chars" => {
+                reader.int("delegated_answer_narration_min_answer_chars", 0);
+            }
+            "workspace_visible_to_user" => {
+                reader.boolean("workspace_visible_to_user", false);
+            }
+            "finalize_prose_gate_pointer_max_answer_fraction" => {
+                reader.float("finalize_prose_gate_pointer_max_answer_fraction", 0.0);
+            }
+            "finalize_prose_gate_pointer_min_written_chars" => {
+                reader.int("finalize_prose_gate_pointer_min_written_chars", 0);
+            }
+            "finalize_prose_gate_pointer_max_repair_attempts" => {
+                reader.int("finalize_prose_gate_pointer_max_repair_attempts", 0);
+            }
+            "agent_max_seconds" => {
+                reader.float("agent_max_seconds", 0.0);
+            }
+            "agent_deadline_finalize_slack_seconds" => {
+                reader.float("agent_deadline_finalize_slack_seconds", 0.0);
+            }
+            "pre_terminal_self_verify_enabled" => {
+                reader.boolean("pre_terminal_self_verify_enabled", false);
+            }
+            "pre_terminal_self_verify_max_extra_turns" => {
+                reader.int("pre_terminal_self_verify_max_extra_turns", 0);
+            }
+            "pre_dispatch_terminal_verify_enabled" => {
+                reader.boolean("pre_dispatch_terminal_verify_enabled", false);
+            }
+            "parallel_read_tools_enabled" => {
+                reader.boolean("parallel_read_tools_enabled", false);
+            }
+            "parallel_read_tools_max_fanout" => {
+                reader.int("parallel_read_tools_max_fanout", 0);
+            }
+            "parallel_subagents_enabled" => {
+                reader.boolean("parallel_subagents_enabled", false);
+            }
+            "max_concurrent_subagents" => {
+                reader.int("max_concurrent_subagents", 0);
+            }
+            "max_concurrent_subagents_per_tree" => {
+                reader.int("max_concurrent_subagents_per_tree", 0);
+            }
+            "max_subagent_runs_per_tree" => {
+                reader.int("max_subagent_runs_per_tree", 0);
+            }
+            "max_total_tokens_per_tree" => {
+                reader.int("max_total_tokens_per_tree", 0);
+            }
+            "terminal_candidate_preserve_enabled" => {
+                reader.boolean("terminal_candidate_preserve_enabled", false);
+            }
+            "terminal_answer_min_message_chars" => {
+                reader.int("terminal_answer_min_message_chars", 0);
+            }
+            "terminal_synthesis_output_reserve_tokens" => {
+                reader.int("terminal_synthesis_output_reserve_tokens", 0);
+            }
+            "memory_enabled" => {
+                reader.boolean("memory_enabled", false);
+            }
+            "memory_default_scope" => {
+                reader.literal("memory_default_scope", MemoryScope::Session);
+            }
+            "memory_allowed_scopes" => {
+                reader.string("memory_allowed_scopes", String::new());
+            }
+            "memory_write_similarity_threshold" => {
+                reader.float("memory_write_similarity_threshold", 0.0);
+            }
+            "memory_max_records_per_scope" => {
+                reader.int("memory_max_records_per_scope", 0);
+            }
+            "resilience_enabled" => {
+                reader.boolean("resilience_enabled", false);
+            }
+            "resilience_backoff_base_seconds" => {
+                reader.float("resilience_backoff_base_seconds", 0.0);
+            }
+            "resilience_backoff_max_seconds" => {
+                reader.float("resilience_backoff_max_seconds", 0.0);
+            }
+            "resilience_deadline_reserve_seconds" => {
+                reader.float("resilience_deadline_reserve_seconds", 0.0);
+            }
+            "resilience_post_tool_empty_nudge_enabled" => {
+                reader.boolean("resilience_post_tool_empty_nudge_enabled", false);
+            }
+            "post_tool_empty_nudge_assistant_text" => {
+                reader.string("post_tool_empty_nudge_assistant_text", String::new());
+            }
+            "post_tool_empty_nudge_user_text" => {
+                reader.string("post_tool_empty_nudge_user_text", String::new());
+            }
+            "request_manifest_inline_value_max_bytes" => {
+                reader.int("request_manifest_inline_value_max_bytes", 0);
+            }
+            "tool_result_unknown_outcome_placeholder" => {
+                reader.string("tool_result_unknown_outcome_placeholder", String::new());
+            }
+            "tool_result_unknown_outcome_repeatable_placeholder" => {
+                reader.string(
+                    "tool_result_unknown_outcome_repeatable_placeholder",
+                    String::new(),
+                );
+            }
+            "tool_result_approval_denied_placeholder" => {
+                reader.string("tool_result_approval_denied_placeholder", String::new());
+            }
+            "pending_interrupt_ttl_seconds" => {
+                reader.int("pending_interrupt_ttl_seconds", 0);
+            }
+            "tool_result_approval_abandoned_placeholder" => {
+                reader.string("tool_result_approval_abandoned_placeholder", String::new());
+            }
+            "loop_guard_enabled" => {
+                reader.boolean("loop_guard_enabled", false);
+            }
+            "loop_guard_nudge_max" => {
+                reader.int("loop_guard_nudge_max", 0);
+            }
+            "loop_guard_repeat_window_tokens" => {
+                reader.int("loop_guard_repeat_window_tokens", 0);
+            }
+            "loop_guard_repeat_min_chars" => {
+                reader.int("loop_guard_repeat_min_chars", 0);
+            }
+            "loop_guard_identical_tool_limit" => {
+                reader.int("loop_guard_identical_tool_limit", 0);
+            }
+            "result_eviction_enabled" => {
+                reader.boolean("result_eviction_enabled", false);
+            }
+            "result_eviction_tool_names" => {
+                reader.strings("result_eviction_tool_names", Vec::new());
+            }
+            "result_eviction_keep_marked" => {
+                reader.boolean("result_eviction_keep_marked", false);
+            }
+            "run_settled_enabled" => {
+                reader.boolean("run_settled_enabled", false);
+            }
+            "steer_follow_up_enabled" => {
+                reader.boolean("steer_follow_up_enabled", false);
+            }
+            "steer_default_mode" => {
+                reader.literal("steer_default_mode", QueueDrainMode::OneAtATime);
+            }
+            "follow_up_default_mode" => {
+                reader.literal("follow_up_default_mode", QueueDrainMode::OneAtATime);
+            }
+            "max_queued_items" => {
+                reader.int("max_queued_items", 0);
+            }
+            "max_queued_chars" => {
+                reader.int("max_queued_chars", 0);
+            }
+            "background_tasks_enabled" => {
+                reader.boolean("background_tasks_enabled", false);
+            }
+            "child_run_retire_grace_seconds" => {
+                reader.float("child_run_retire_grace_seconds", 0.0);
+            }
+            "execution_profile_plan_enabled" => {
+                reader.boolean("execution_profile_plan_enabled", false);
+            }
+            "execution_profile_plan_tools" => {
+                reader.string("execution_profile_plan_tools", String::new());
+            }
+            "permission_widening_enabled" => {
+                reader.boolean("permission_widening_enabled", false);
+            }
+            "permission_widening_multiplexer_verbs" => {
+                reader.string("permission_widening_multiplexer_verbs", String::new());
+            }
+            "compaction_reserve_tokens" => {
+                reader.int("compaction_reserve_tokens", 0);
+            }
+            "request_context_safety_tokens" => {
+                reader.int("request_context_safety_tokens", 0);
+            }
+            "compaction_manual_enabled" => {
+                reader.boolean("compaction_manual_enabled", false);
+            }
+            "rules_discovery_enabled" => {
+                reader.boolean("rules_discovery_enabled", false);
+            }
+            "rules_max_body_bytes" => {
+                reader.int("rules_max_body_bytes", 0);
+            }
+            "rules_max_active" => {
+                reader.int("rules_max_active", 0);
+            }
+            "rules_workspace_trust" => {
+                reader.literal("rules_workspace_trust", WorkspaceTrust::Never);
+            }
+            "rules_skip_dir_names" => {
+                reader.string("rules_skip_dir_names", String::new());
+            }
+            "skills_hot_reload_enabled" => {
+                reader.boolean("skills_hot_reload_enabled", false);
+            }
+            "tool_result_split_enabled" => {
+                reader.boolean("tool_result_split_enabled", false);
+            }
+            "tool_result_content_max_chars" => {
+                reader.int("tool_result_content_max_chars", 0);
+            }
+            "tool_result_stale_trim_enabled" => {
+                reader.boolean("tool_result_stale_trim_enabled", false);
+            }
+            "tool_result_fresh_count" => {
+                reader.int("tool_result_fresh_count", 0);
+            }
+            "tool_result_stale_max_chars" => {
+                reader.int("tool_result_stale_max_chars", 0);
+            }
+            "tool_result_stale_trim_batch_chars" => {
+                reader.int("tool_result_stale_trim_batch_chars", 0);
+            }
+            "tool_result_stale_trim_window_share" => {
+                reader.float("tool_result_stale_trim_window_share", 0.0);
+            }
+            "tool_result_image_keep" => {
+                reader.opt_int("tool_result_image_keep", None);
+            }
+            "tool_result_image_evict_batch" => {
+                reader.int("tool_result_image_evict_batch", 0);
+            }
+            "tool_result_stale_trim_min_share" => {
+                reader.float("tool_result_stale_trim_min_share", 0.0);
+            }
+            "tool_result_stale_trim_protected_prefixes" => {
+                reader.string("tool_result_stale_trim_protected_prefixes", String::new());
+            }
+            "step_settings_event_enabled" => {
+                reader.boolean("step_settings_event_enabled", false);
+            }
+            "intent_settlement_enabled" => {
+                reader.boolean("intent_settlement_enabled", false);
+            }
+            "intent_never_replay_tools" => {
+                reader.string("intent_never_replay_tools", String::new());
+            }
+            "intent_repeat_safe_tools" => {
+                reader.string("intent_repeat_safe_tools", String::new());
+            }
+            "usage_ledger_enabled" => {
+                reader.boolean("usage_ledger_enabled", false);
+            }
+            "lanes_enabled" => {
+                reader.boolean("lanes_enabled", false);
+            }
+            "lanes_max_per_session" => {
+                reader.int("lanes_max_per_session", 0);
+            }
+            "typed_hooks_enabled" => {
+                reader.boolean("typed_hooks_enabled", false);
+            }
+            "telemetry_spans_enabled" => {
+                reader.boolean("telemetry_spans_enabled", false);
+            }
+            _ => return false,
+        }
+        true
     }
 
     /// The constraints each field declares on its own value, in
