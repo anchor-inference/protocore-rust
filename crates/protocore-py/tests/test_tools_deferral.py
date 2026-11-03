@@ -111,9 +111,7 @@ def test_the_decision_is_the_pins_frozen_dataclass() -> None:
     assert dataclasses.is_dataclass(nothing)
     assert [f.name for f in dataclasses.fields(nothing)] == [
         "deferred_groups", "deferred_names", "catalogue", "reasons", "group_loads", "ruled_groups"]
-    # The catalog states no default for the tuple and frozenset fields yet, so
-    # the instance is built with every field given.
-    assert nothing == tool_deferral.ToolDeferral((), frozenset(), "", (), (), ())
+    assert nothing == tool_deferral.ToolDeferral() == tool_deferral.ToolDeferral((), frozenset(), "", (), (), ())
     assert nothing.deferred_names == frozenset() and nothing.catalogue == ""
     changed = dataclasses.replace(nothing, catalogue="x")
     assert changed.catalogue == "x" and nothing.catalogue == ""

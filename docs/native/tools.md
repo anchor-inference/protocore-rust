@@ -93,9 +93,7 @@ build 6–16×, a query 1.2–5×.
   `ToolContext` and call `IMemory` / the registry, which are other areas' contracts.
 - Gaps of the model base, kept as they are: a Python subclass of a native model with
   new fields is refused, so `RememberInput` and `RecallInput` (which hosts subclass that
-  way) are built but stay stand-ins in the facade until the base takes such subclasses;
-  `ToolDeferral()` without arguments fails until the dataclass catalog states the
-  `()` / `frozenset()` defaults.
+  way) are built but stay stand-ins in the facade until the base takes such subclasses.
 - A tool is filed and sorted under the name it had when registered; the reference
   reads `tool.name` again on every sort.
 - The native classes cannot be patched through the module (the five native
