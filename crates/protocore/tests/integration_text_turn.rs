@@ -1,0 +1,217 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The native turn of a text answer without tools, on the crate's in-memory
+//! adapters: events, history, states, snapshots, stop and cancellation.
+
+#[path = "integration/harness.rs"]
+mod harness;
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use harness::{collect, kinds, rig, rig_with, start};
+use protocore::contracts::llm::{LLMRequest, LLMResponse};
+use protocore::contracts::types::{Message, MessageRole, StopReason};
+use protocore::ports::drive::CallCx;
+use protocore::ports::llm::{LlmProvider, ProviderStream};
+use protocore::ports::{PortError, PortFuture, native};
+use protocore::runtime::loop_state::LoopState;
+use protocore::runtime::query_engine::{AdmissionError, TurnError};
+use protocore::tests_support::adapters::InMemoryLLMProvider;
+use serde_json::{Value, json};
+
+fn user(text: &str) -> Message {
+    Message::text_message(MessageRole::User, text)
+}
+
+#[tokio::test]
+async fn a_text_turn_yields_the_events_of_the_reference_in_order() {
+    let rig = rig();
+    rig.llm
+        .queue_response("hi there", StopReason::EndTurn, 0, 0);
+    let admitted = rig.engine.admit(Some(user("hello"))).unwrap();
+    assert_eq!(rig.engine.turn_count(), 1);
+    let (mut pull, task) = start(&rig.engine, admitted);
+    let events = collect(&mut pull).await;
+    task.await.unwrap().unwrap();
+    // The reference's sequence for this turn, less `tool_surface_advertised`
+    // (the stream area's).
+    assert_eq!(
+        kinds(&events),
+        [
+            "state_changed",
+            "hook_fired",
+            "message_start",
+            "content_block_start",
+            "content_block_delta",
+            "content_block_stop",
+            "message_stop"
+        ]
+    );
+    assert_eq!(
+        Value::Object(events[0].payload.clone()),
+        json!({"from": "pending", "to": "running"})
+    );
+    assert_eq!(
+        Value::Object(events[1].payload.clone()),
+        json!({"hook_event": "user_prompt_submit", "outcome": "success"})
+    );
+    assert_eq!(
+        Value::Object(events[2].payload.clone()),
+        json!({"turn_id": "turn-r-1-1", "model": "m", "role": "assistant"})
+    );
+    assert_eq!(
+        Value::Object(events[4].payload.clone()),
+        json!({"turn_id": "turn-r-1-1", "block_idx": 0, "delta": {"type": "text_delta", "text": "hi there"}})
+    );
+    assert_eq!(
+        Value::Object(events[6].payload.clone()),
+        json!({
+            "turn_id": "turn-r-1-1", "stop_reason": "end_turn",
+            "tokens_used": {"input": 0, "output": 0, "total": 0, "cache_read": 0, "cache_creation": 0},
+            "cache_hit_rate": 0.0, "has_final_answer": true, "outcome": "completed", "cause": null,
+            "leftover_queued": [], "recoverable_after": null,
+        })
+    );
+    assert_eq!(rig.engine.state(), LoopState::Completed);
+    let history = rig.engine.history();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history.get(1).unwrap().text(), "hi there");
+    // The turn-start and the closing snapshot, both on the event stream.
+    assert_eq!(rig.snapshots.taken.load(Ordering::SeqCst), 2);
+    let stream = rig.events.stream_for("t", "r");
+    assert_eq!(stream.len(), 2);
+    assert!(stream.iter().all(|e| e.name == "state_snapshot"));
+    assert_eq!(stream[1].payload["snapshot"]["state"], json!("completed"));
+    assert!(!rig.engine.drive_active());
+    // One request, of the history as it stood.
+    assert_eq!(rig.llm.call_count(), 1);
+}
+
+#[tokio::test]
+async fn a_continuation_needs_something_to_answer() {
+    let rig = rig();
+    assert_eq!(
+        rig.engine.admit(None).unwrap_err(),
+        AdmissionError::EmptyHistory
+    );
+    assert_eq!(rig.engine.turn_count(), 0);
+}
+
+#[tokio::test]
+async fn a_stop_before_the_start_cancels_without_asking_the_model() {
+    let rig = rig();
+    let admitted = rig.engine.admit(Some(user("hello"))).unwrap();
+    rig.engine.stop();
+    let (mut pull, task) = start(&rig.engine, admitted);
+    let events = collect(&mut pull).await;
+    task.await.unwrap().unwrap();
+    assert_eq!(kinds(&events), ["state_changed", "message_stop"]);
+    assert_eq!(
+        Value::Object(events[0].payload.clone()),
+        json!({"from": "pending", "to": "cancelled", "reason": "stop_before_start"})
+    );
+    assert_eq!(events[1].payload["stop_reason"], json!("cancelled"));
+    assert_eq!(events[1].payload["outcome"], json!("stopped"));
+    assert_eq!(events[1].payload["turn_id"], json!("turn-r-1"));
+    assert_eq!(rig.engine.state(), LoopState::Cancelled);
+    assert_eq!(rig.llm.call_count(), 0);
+}
+
+/// A provider whose stream never opens.
+struct Hangs;
+
+impl LlmProvider for Hangs {
+    fn stream_with_tools<'a>(
+        &'a self,
+        _: &CallCx,
+        _: LLMRequest,
+    ) -> PortFuture<'a, ProviderStream> {
+        native(std::future::pending())
+    }
+    fn complete_structured<'a>(
+        &'a self,
+        _: &CallCx,
+        _: LLMRequest,
+        _: serde_json::Map<String, Value>,
+    ) -> PortFuture<'a, LLMResponse> {
+        native(std::future::pending())
+    }
+    fn complete_text<'a>(&'a self, _: &CallCx, _: LLMRequest) -> PortFuture<'a, LLMResponse> {
+        native(std::future::pending())
+    }
+    fn count_tokens(&self, _: &CallCx, text: &str, _: Option<&str>) -> Result<i64, PortError> {
+        Ok(InMemoryLLMProvider::count_tokens(text))
+    }
+}
+
+#[tokio::test]
+async fn a_cancel_on_a_native_await_ends_the_drive_with_no_event_and_the_closing_snapshot() {
+    let rig = rig_with(Arc::new(Hangs), InMemoryLLMProvider::new());
+    let admitted = rig.engine.admit(Some(user("hello"))).unwrap();
+    let (mut pull, drive, task) = harness::start_keeping(&rig.engine, admitted);
+    let mut seen = Vec::new();
+    while let Some(ev) = pull.next().await {
+        let kind = ev.kind.as_str();
+        seen.push(kind);
+        if kind == "message_start" {
+            break;
+        }
+    }
+    assert!(rig.engine.drive_active());
+    // `task.cancel()` of the drive.
+    use protocore::ports::drive::DriveScope;
+    drive.cancel().request();
+    drop(drive);
+    let rest = collect(&mut pull).await;
+    let out = task.await.unwrap();
+    assert!(matches!(out, Err(TurnError::Cancelled)), "{out:?}");
+    assert!(rest.is_empty(), "{:?}", kinds(&rest));
+    // No state change after the cancellation: RUNNING stays.
+    assert_eq!(rig.engine.state(), LoopState::Running);
+    assert_eq!(rig.snapshots.taken.load(Ordering::SeqCst), 2);
+    assert!(!rig.engine.drive_active());
+}
+
+#[tokio::test]
+async fn stop_from_another_task_hard_cancels_a_blocked_drive_and_from_inside_only_flags() {
+    let rig = rig_with(Arc::new(Hangs), InMemoryLLMProvider::new());
+    let admitted = rig.engine.admit(Some(user("hello"))).unwrap();
+    let (mut pull, task) = start(&rig.engine, admitted);
+    while let Some(ev) = pull.next().await {
+        if ev.kind.as_str() == "message_start" {
+            break;
+        }
+    }
+    let engine = rig.engine.clone();
+    tokio::spawn(async move { engine.stop() }).await.unwrap();
+    assert!(rig.engine.stop_requested());
+    let rest = collect(&mut pull).await;
+    assert!(rest.is_empty());
+    assert!(matches!(task.await.unwrap(), Err(TurnError::Cancelled)));
+}
+
+#[tokio::test]
+async fn rearm_returns_a_settled_engine_to_pending_with_its_history() {
+    let rig = rig();
+    rig.llm.queue_response("one", StopReason::EndTurn, 0, 0);
+    let admitted = rig.engine.admit(Some(user("q1"))).unwrap();
+    let (mut pull, task) = start(&rig.engine, admitted);
+    collect(&mut pull).await;
+    task.await.unwrap().unwrap();
+    rig.engine.rearm().unwrap();
+    assert_eq!(rig.engine.state(), LoopState::Pending);
+    assert_eq!(rig.engine.history().len(), 2);
+    rig.llm.queue_response("two", StopReason::EndTurn, 0, 0);
+    let admitted = rig.engine.admit(Some(user("q2"))).unwrap();
+    let (mut pull, task) = start(&rig.engine, admitted);
+    let events = collect(&mut pull).await;
+    task.await.unwrap().unwrap();
+    assert_eq!(
+        events.last().unwrap().payload["turn_id"],
+        json!("turn-r-1-1")
+    );
+    assert_eq!(rig.engine.history().len(), 4);
+}

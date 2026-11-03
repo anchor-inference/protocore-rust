@@ -1,0 +1,11 @@
+# Checks the gate runs for the policies area (export/scripts/_gate_checks.py).
+
+area = "policies"
+
+# The golden answers of the pure functions of the area (deadline clock, usage,
+# ledger, lanes, telemetry, loop guard, execution profile, the Deep plan
+# helpers) are the pin's own: asked again of the pinned checkout, they must come
+# out the same.
+[[check]]
+name = "golden_policies"
+run = ["python3", "export/gate/golden_cases/policies.py", "--check"]

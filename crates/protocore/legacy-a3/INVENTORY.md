@@ -35,15 +35,15 @@ deleted since `1a2d645` from git and fails on one whose items are not all in.
 Owner is the area that ports the file (the same names as the gate fragments in
 `export/gate/subsets.d/` and the binding modules in `crates/protocore-py/src/bind/`).
 
-50 files, 28956 lines.
+48 files, 28661 lines.
 
 | Owner | Files | Lines |
 |---|---:|---:|
 | a3-only, not ported | 16 | 9808 |
 | context-manager | 3 | 1796 |
 | dispatch | 11 | 5391 |
-| integration | 4 | 5736 |
-| policies | 8 | 1636 |
+| integration | 4 | 5734 |
+| policies | 6 | 1343 |
 | providers | 1 | 1880 |
 | resume | 3 | 699 |
 | stream | 3 | 1155 |
@@ -74,7 +74,7 @@ Owner is the area that ports the file (the same names as the gate fragments in
 | `runtime/longfile_convergence.rs` | dispatch | 1022 | translation of protocore/runtime/longfile_convergence.py |
 | `runtime/loop_guard.rs` | policies | 282 | translation of protocore/runtime/loop_guard.py |
 | `runtime/loop_strategies.rs` | policies | 487 | translation of protocore/runtime/loop_strategies.py |
-| `runtime/mod.rs` | integration | 57 | a3 module index; the a26 tree has its own |
+| `runtime/mod.rs` | integration | 55 | a3 module index; the a26 tree has its own |
 | `runtime/path_policy.rs` | a3-only, not ported | 420 | no a26 module |
 | `runtime/pending_reads.rs` | dispatch | 295 | translation of protocore/runtime/pending_reads.py |
 | `runtime/permission_widen.rs` | dispatch | 269 | translation of protocore/runtime/permission_widen.py |
@@ -87,14 +87,12 @@ Owner is the area that ports the file (the same names as the gate fragments in
 | `runtime/session_tree.rs` | a3-only, not ported | 106 | no a26 module |
 | `runtime/skill_index.rs` | resume | 136 | translation of protocore/runtime/skill_index.py |
 | `runtime/soft_stop.rs` | dispatch | 182 | translation of protocore/runtime/soft_stop.py |
-| `runtime/telemetry.rs` | policies | 124 | translation of protocore/runtime/telemetry.py |
 | `runtime/terminal_payload_normalize.rs` | a3-only, not ported | 2592 | includes the HTML entity table written by gen_html_entities.py |
 | `runtime/tool_dispatch.rs` | dispatch | 1128 | translation of protocore/runtime/tool_dispatch.py |
 | `runtime/tool_permission.rs` | dispatch | 863 | translation of protocore/runtime/tool_permission.py |
 | `runtime/tool_pool.rs` | a3-only, not ported | 193 | no a26 module |
 | `runtime/tool_preconditions.rs` | dispatch | 573 | translation of protocore/runtime/tool_preconditions.py |
 | `runtime/typed_hooks.rs` | a3-only, not ported | 150 | no a26 module |
-| `runtime/usage.rs` | policies | 169 | translation of protocore/runtime/usage.py |
 | `runtime/usage_ledger.rs` | policies | 115 | translation of protocore/runtime/usage_ledger.py |
 | `tests_support/adapters.rs` | providers | 1880 | translation of protocore/tests_support/adapters.py; `InMemoryLLMProvider`, `InMemoryBlobStore`, `InMemoryEventStream` and `InMemoryHookManager` are ported to `src/tests_support/adapters/` |
 | `tools/memory.rs` | tools | 855 | translation of protocore/tools/memory.py; the inputs and their checks are ported to `src/tools/memory.rs` |

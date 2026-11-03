@@ -36,6 +36,11 @@
 //! A policy a host installs (a [`TurnPolicy`] port) is adapted to a
 //! [`NativeTurnPolicy`] by [`HostTurnPolicy`].
 
+#![allow(
+    clippy::type_complexity,
+    reason = "the seams are the reference's callables, spelled as the closures they are"
+)]
+
 pub mod answer_floor;
 pub mod cancellation;
 pub mod compaction;
@@ -47,6 +52,7 @@ pub mod provider_failure;
 pub mod repeat_guard;
 pub mod run_ceilings;
 pub mod sibling_walk;
+pub mod soft_stop_causes;
 pub mod terminal_nudge;
 pub mod terminal_tool_finish;
 pub mod truncated_tool_call;
@@ -59,10 +65,10 @@ use crate::contracts::turn_policy::{
     TurnContext, TurnCoordinate, TurnDirective, TurnOutcomeCell, TurnPolicyOutcome,
 };
 use crate::exec::emitter::Closed;
-use crate::ports::PortError;
 use crate::ports::contract::TurnEvent;
-use crate::ports::drive::CallCx;
+use crate::ports::drive::{CallCx, PortStream};
 use crate::ports::policy::{TurnPolicy, TurnState};
+use crate::ports::{PortError, PortFuture};
 
 /// The order the core consults policies in, whatever order they were built in.
 /// A name absent from this tuple is not a policy this core knows about, and
@@ -148,6 +154,72 @@ impl From<Closed> for PolicyStop {
     }
 }
 
+/// Await a port call the way the turn does: when the drive is cancelled
+/// meanwhile the call is cancelled and awaited, and the outcome is the
+/// `CancelledError` the awaiting coroutine would see.
+pub async fn await_port<T: Send>(cx: &CallCx, call: PortFuture<'_, T>) -> Result<T, PortError> {
+    match crate::exec::cancel::cancellable_task(cx.cancel(), call).await {
+        Ok(outcome) => outcome,
+        Err(_) => Err(PortError::cancelled()),
+    }
+}
+
+/// An [`LlmError`] as the exception a port raises: its class chain, its message
+/// and the error itself as the origin, so a reader that wants the native value
+/// finds it (`LLMProviderError(detail)`, `MaxOutputTokensExhausted(message)`).
+pub fn llm_port_error(error: crate::contracts::llm::LlmError) -> PortError {
+    let raised = crate::ports::Raised::new(error.kind.class_chain(), error.message.clone())
+        .with_origin(crate::ports::HostValue::new(error));
+    PortError::Exception(raised)
+}
+
+/// A terminal of the loop driven for an exception (`TerminalEmitter` called as
+/// `terminal(engine, exc, kind=kind)`): the failure that ends the run and the
+/// kind that names it; its events go to the sink.
+pub type LlmTerminal = Arc<
+    dyn for<'a> Fn(
+            &'a CallCx,
+            &'a dyn TurnState,
+            &'a PortError,
+            &'a str,
+            &'a mut dyn EventSink,
+        ) -> BoxFuture<'a, PolicyResult>
+        + Send
+        + Sync,
+>;
+
+/// An [`LlmTerminal`] from a closure.
+pub fn llm_terminal<F>(f: F) -> LlmTerminal
+where
+    F: for<'a> Fn(
+            &'a CallCx,
+            &'a dyn TurnState,
+            &'a PortError,
+            &'a str,
+            &'a mut dyn EventSink,
+        ) -> BoxFuture<'a, PolicyResult>
+        + Send
+        + Sync
+        + 'static,
+{
+    Arc::new(f)
+}
+
+/// The turn's cancel checkpoint (`async for event in turn.cancel_checkpoint()`):
+/// what the loop offers there goes to the sink; at a coordinate the loop offers
+/// none, it drains to nothing.
+pub async fn cancel_checkpoint(
+    cx: &CallCx,
+    turn: &TurnContext,
+    out: &mut dyn EventSink,
+) -> PolicyResult {
+    let Some(checkpoint) = &turn.cancel_checkpoint else {
+        return Ok(());
+    };
+    let mut stream = checkpoint()?;
+    pump(cx, &mut *stream, out).await
+}
+
 /// What a policy returns: it has said everything through the sink and
 /// `turn.outcome`, or it stopped.
 pub type PolicyResult<T = ()> = Result<T, PolicyStop>;
@@ -222,12 +294,53 @@ pub trait NativeTurnPolicy: Send + Sync {
 }
 
 /// A question about the run the loop already knows how to answer, or a
-/// change to it: the run goes in as the narrowed view a policy reads.
+/// change to it (`Callable[[Any], T]`): the run goes in as the narrowed view
+/// a policy reads. A loop that needs more than that view captures its own
+/// handle to the run and ignores the argument.
 pub type RunFn<T> = Arc<dyn Fn(&CallCx, &dyn TurnState) -> Result<T, PortError> + Send + Sync>;
 
 /// A yes/no question about the run that the loop already knows how to answer
 /// (`RunPredicate`).
 pub type RunPredicate = RunFn<bool>;
+
+/// Append a message to the run's history (`HistoryAppender`). The loop owns
+/// what the text is; a policy owns the decision that the moment calls for it.
+pub type HistoryAppender = RunFn<()>;
+
+/// A state-change event that reports no transition (`StateChangeEmitter`): a
+/// policy saying something happened, at a run that stayed where it was. The
+/// loop builds it because building it needs the wire identity of the round.
+pub type StateChangeEmitter =
+    Arc<dyn Fn(&CallCx, &dyn TurnState, &str) -> Result<TurnEvent, PortError> + Send + Sync>;
+
+/// A callable of the loop that is an async generator in the reference
+/// (`Callable[[Any], AsyncIterator[TurnEvent]]`): it hands its events to the
+/// sink as it produces them and is done when it returns.
+pub type EventSource = Arc<
+    dyn for<'a> Fn(
+            &'a CallCx,
+            &'a dyn TurnState,
+            &'a mut dyn EventSink,
+        ) -> BoxFuture<'a, PolicyResult>
+        + Send
+        + Sync,
+>;
+
+/// An [`EventSource`] from a closure; the closure's lifetimes are inferred
+/// as the type of the alias needs them.
+pub fn event_source<F>(f: F) -> EventSource
+where
+    F: for<'a> Fn(
+            &'a CallCx,
+            &'a dyn TurnState,
+            &'a mut dyn EventSink,
+        ) -> BoxFuture<'a, PolicyResult>
+        + Send
+        + Sync
+        + 'static,
+{
+    Arc::new(f)
+}
 
 /// One of the run's own bounded counts, reachable without owning the run.
 ///
@@ -284,24 +397,28 @@ impl NativeTurnPolicy for HostTurnPolicy {
     ) -> BoxFuture<'a, PolicyResult> {
         Box::pin(async move {
             let mut stream = self.inner.apply(cx, turn.clone())?;
-            loop {
-                let next = match stream.next(cx).await {
-                    Ok(next) => next,
-                    // An iterator that raised is finished: `aclose` of a
-                    // finished generator is a no-op, so nothing to close.
-                    Err(error) => return Err(PolicyStop::Port(error)),
-                };
-                let Some(event) = next else {
-                    return Ok(());
-                };
-                if out.emit(event).await.is_err() {
-                    // `async for` over the iterator left by the consumer
-                    // closing the stream: the generator is closed with it.
-                    stream.aclose(cx).await?;
-                    return Err(PolicyStop::Closed);
-                }
-            }
+            pump(cx, &mut *stream, out).await
         })
+    }
+}
+
+/// `async for event in stream: yield event`: every event of a host's async
+/// iterator goes to the sink as it arrives. When the consumer has closed the
+/// stream the iterator is closed with it (`aclose`) and the policy stops; an
+/// iterator that raised is finished, so there is nothing to close.
+pub async fn pump(
+    cx: &CallCx,
+    stream: &mut dyn PortStream<TurnEvent>,
+    out: &mut dyn EventSink,
+) -> PolicyResult {
+    loop {
+        let Some(event) = await_port(cx, stream.next(cx)).await? else {
+            return Ok(());
+        };
+        if out.emit(event).await.is_err() {
+            await_port(cx, stream.aclose(cx)).await?;
+            return Err(PolicyStop::Closed);
+        }
     }
 }
 
