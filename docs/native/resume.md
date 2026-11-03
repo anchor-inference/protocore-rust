@@ -32,7 +32,6 @@ Written by this area only (`export/owners.d/resume.toml`); the shared index is
 
 | Gap | Area that closes it | Why |
 |---|---|---|
-| `UsageNotCharged` (`total_usage` input+output > 0) | integration (+ leaves for a chargeable ledger) | native `add_usage` does not run `_charge_run_work_tokens`, so `run_scoped_state.run_work_ledger.tokens_charged` would read 0 where the pin has the charge |
 | `BackgroundPool` / `ProviderChain` without a `CallCx` | — | `snapshot(&engine)` outside a drive cannot call the port; the turn uses `snapshot_with` |
 | `DiscoveredTools` | context-manager | `context_manager.discovered_tool_state()` of a config that seeds it |
 | `HostAttribute(name)` | resume / engine-surface | the host set a private attribute the snapshot reads (`HOST_SNAPSHOT_ATTRS`) |

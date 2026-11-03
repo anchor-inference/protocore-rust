@@ -22,8 +22,6 @@
 //! refuses with [`TurnError::Unbuilt`]. Where that does not hold the
 //! snapshot refuses loudly instead ([`SnapshotGap`]):
 //!
-//! * once the run has provider usage — the native round does not charge the
-//!   run work ledger with it, which the reference's does;
 //! * with a background pool or a provider chain and no drive context
 //!   ([`snapshot`] called outside a drive; the turn passes its `CallCx`);
 //! * with `discovered_tools` in the config — the context manager's state;
@@ -48,9 +46,6 @@ use crate::runtime::deadline_clock::consumed_deadline_seconds;
 use crate::runtime::request_budget::hex_digest;
 use crate::runtime::run_work_budget::RcAllowances;
 use sha2::{Digest, Sha256};
-
-/// The area that ports what the native turn does not record yet.
-const WRITER_AREA: &str = "integration";
 
 /// The private attributes `snapshot()` reads that only the host can have
 /// put on the instance while the native engine does not keep them
@@ -139,10 +134,6 @@ pub const HOST_SNAPSHOT_ATTRS: &[&str] = &[
 /// Why a native snapshot cannot be taken honestly yet.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SnapshotGap {
-    /// Tokens on the run's usage the run work ledger was not charged with
-    /// (`_charge_run_work_tokens`, `query.py`): the native round adds a
-    /// provider's usage to `total_usage` and charges no ledger.
-    UsageNotCharged,
     /// `_live_background_task_ids` with a pool: a port call without a drive
     /// context.
     BackgroundPool,
@@ -157,10 +148,6 @@ pub enum SnapshotGap {
 impl SnapshotGap {
     fn into_error(self) -> TurnError {
         match self {
-            SnapshotGap::UsageNotCharged => TurnError::unbuilt(
-                WRITER_AREA,
-                "engine.snapshot() after provider usage: the native round does not charge run_scoped_state.run_work_ledger.tokens_charged (_charge_run_work_tokens)",
-            ),
             SnapshotGap::BackgroundPool => TurnError::unbuilt(
                 "resume",
                 "engine.snapshot() background_task_ids with a background pool (no drive context for pool.list)",
@@ -210,10 +197,6 @@ impl SnapshotSource for EngineSnapshot {
 /// What makes the snapshot refuse, checked before anything is built;
 /// `with_cx` says whether the ports can be read.
 pub fn snapshot_gap(engine: &QueryEngine, with_cx: bool) -> Option<SnapshotGap> {
-    let usage = engine.total_usage();
-    if usage.input_tokens + usage.output_tokens > 0 {
-        return Some(SnapshotGap::UsageNotCharged);
-    }
     let ports = engine.ports();
     if !with_cx && ports.background_pool.is_some() {
         return Some(SnapshotGap::BackgroundPool);
