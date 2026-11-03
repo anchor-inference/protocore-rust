@@ -28,20 +28,19 @@ objects (an ``asyncio.Event``, a semaphore, a lock) are per-process by nature
 and are rebuilt by whoever wires the resumed run, never restored from a payload.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import asyncio
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 from pydantic import GetCoreSchemaHandler
 from pydantic_core import CoreSchema, core_schema
-ConsecutiveErrorStreak = _Unbuilt("protocore.contracts.run_state.ConsecutiveErrorStreak")
-SignatureStreak = _Unbuilt("protocore.contracts.run_state.SignatureStreak")
-ToolStreak = _Unbuilt("protocore.contracts.run_state.ToolStreak")
-ToolCallSoftCapState = _Unbuilt("protocore.contracts.run_state.ToolCallSoftCapState")
-RunScopedState = _Unbuilt("protocore.contracts.run_state.RunScopedState")
-TranscriptOrderedState = _Unbuilt("protocore.contracts.run_state.TranscriptOrderedState")
-_copy_streak = _Unbuilt("protocore.contracts.run_state._copy_streak")
-_is_count = _Unbuilt("protocore.contracts.run_state._is_count")
+from protocore._rs.contracts.run_state import ConsecutiveErrorStreak as ConsecutiveErrorStreak
+from protocore._rs.contracts.run_state import SignatureStreak as SignatureStreak
+from protocore._rs.contracts.run_state import ToolStreak as ToolStreak
+from protocore._rs.contracts.run_state import ToolCallSoftCapState as ToolCallSoftCapState
+from protocore._rs.contracts.run_state import RunScopedState as RunScopedState
+from protocore._rs.contracts.run_state import TranscriptOrderedState as TranscriptOrderedState
+from protocore._rs.contracts.run_state import _copy_streak as _copy_streak
+from protocore._rs.contracts.run_state import _is_count as _is_count
 __all__ = [
     "ConsecutiveErrorStreak",
     "RunScopedState",

@@ -6,12 +6,19 @@
 
 use pyo3::prelude::*;
 
+pub(crate) mod dataclass;
 mod llm;
+mod outcome;
+mod recovery;
+mod run_state;
 pub(crate) mod support;
 mod tool_registry;
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     llm::register(m)?;
+    outcome::register(m)?;
+    recovery::register(m)?;
+    run_state::register(m)?;
     tool_registry::register(m)?;
     Ok(())
 }
