@@ -36,6 +36,11 @@
 //! A policy a host installs (a [`TurnPolicy`] port) is adapted to a
 //! [`NativeTurnPolicy`] by [`HostTurnPolicy`].
 
+#![allow(
+    clippy::type_complexity,
+    reason = "the seams are the reference's callables, spelled as the closures they are"
+)]
+
 pub mod answer_floor;
 pub mod cancellation;
 pub mod compaction;

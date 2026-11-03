@@ -295,26 +295,24 @@ impl NativeTurnPolicy for EmptyModelTurnPolicy {
             (args.reasoning_cut_rounds.reset)(cx, engine)?;
             (args.reasoning_cut_restore)(cx, engine)?;
 
+            // If the nudge budget is spent the turn finishes through the ordinary
+            // end-of-turn path, which has its own answer for a run with nothing
+            // to show. The count is NOT given back, so this cannot be looped on.
             if rc.resilience_post_tool_empty_nudge_enabled
                 && empty_of_everything
                 && turn.tool_results_ready
                 && bound > 0
+                && (args.post_tool_nudges.charge)(cx, engine)? <= bound
             {
-                if (args.post_tool_nudges.charge)(cx, engine)? <= bound {
-                    (args.append_post_tool_nudge)(cx, engine)?;
-                    turn.outcome.with(|outcome| {
-                        outcome.directive = TurnDirective::RestartTurn;
-                        outcome.rebuild_context = true;
-                        outcome.reason = "post_tool_empty_nudge".to_owned();
-                    });
-                    out.emit((args.state_change)(cx, engine, "post_tool_empty_nudge")?)
-                        .await?;
-                    return Ok(());
-                }
-                // Spent. Let the turn finish through the ordinary end-of-turn
-                // path, which has its own answer for a run with nothing to
-                // show. The count is NOT given back, so this cannot be looped
-                // on.
+                (args.append_post_tool_nudge)(cx, engine)?;
+                turn.outcome.with(|outcome| {
+                    outcome.directive = TurnDirective::RestartTurn;
+                    outcome.rebuild_context = true;
+                    outcome.reason = "post_tool_empty_nudge".to_owned();
+                });
+                out.emit((args.state_change)(cx, engine, "post_tool_empty_nudge")?)
+                    .await?;
+                return Ok(());
             }
 
             if !empty_of_everything {
