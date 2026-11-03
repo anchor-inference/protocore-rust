@@ -1,0 +1,14 @@
+# Differences between the native OpenAI-compatible provider and the pinned
+# adapter (protocore.providers.openai_compat) that the parity golden
+# (export/gate/native_provider/parity.py) accepts, scenario by scenario.
+#
+#   [[exceptions]]
+#   scenario = "name of the scenario in parity.py"
+#   fields = ["outcome.error.message"]   # the paths that differ, indices as []
+#   reason = "why the native provider answers differently, and why that is right"
+#
+# The list may name at most a tenth of the scenarios. An entry whose fields no
+# longer differ, or that names a scenario that is gone, fails the gate, so this
+# file only ever shrinks.
+
+exceptions = []

@@ -820,6 +820,17 @@ pub(crate) fn as_declared_value(
 }
 
 /// One dumped value as its annotation declares it, or nothing where the dump
+/// already holds what the declaration asks for (the function the tests ask
+/// through `_rs._read_annotated`).
+pub(crate) fn read_annotated(
+    py: Python<'_>,
+    value: &Bound<'_, PyAny>,
+    annotation: &str,
+) -> PyResult<Option<Py<PyAny>>> {
+    as_annotated(py, value, annotation, "protocore.contracts.types")
+}
+
+/// One dumped value as its annotation declares it, or nothing where the dump
 /// already holds what the declaration asks for.
 fn as_annotated(
     py: Python<'_>,
@@ -875,9 +886,14 @@ fn as_annotated(
         if !value.is_instance_of::<PyString>() {
             return Ok(None);
         }
+        // A body a model's own wire form prefixes (`WorkspaceUnit.content` is
+        // `base64:` + the standard encoding; the prefix has a character the
+        // alphabet has not, so it names no plain body).
+        let text: String = value.extract()?;
+        let plain = text.strip_prefix("base64:").unwrap_or(&text);
         return Ok(Some(
             py.import("base64")?
-                .call_method1("b64decode", (value,))?
+                .call_method1("b64decode", (plain,))?
                 .unbind(),
         ));
     }

@@ -134,6 +134,17 @@ fn _catalog_model_fields(py: Python<'_>, name: &str) -> PyResult<Py<PyDict>> {
     crate::types::model_meta::declared_fields(py, name)
 }
 
+/// A dumped value read as `annotation` declares it (`None` where the dump
+/// already holds what the annotation asks for).
+#[pyfunction]
+fn _read_annotated(
+    py: Python<'_>,
+    value: &Bound<'_, PyAny>,
+    annotation: &str,
+) -> PyResult<Option<Py<PyAny>>> {
+    crate::types::model_meta::read_annotated(py, value, annotation)
+}
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("_ModelProbe", m.py().get_type::<PyModelProbe>())?;
     m.add(
@@ -147,5 +158,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     m.add_function(wrap_pyfunction!(_catalog_json_schema, m)?)?;
     m.add_function(wrap_pyfunction!(_catalog_model_fields, m)?)?;
+    m.add_function(wrap_pyfunction!(_read_annotated, m)?)?;
     Ok(())
 }
