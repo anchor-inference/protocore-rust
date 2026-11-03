@@ -59,10 +59,10 @@ use crate::contracts::turn_policy::{
     TurnContext, TurnCoordinate, TurnDirective, TurnOutcomeCell, TurnPolicyOutcome,
 };
 use crate::exec::emitter::Closed;
-use crate::ports::PortError;
 use crate::ports::contract::TurnEvent;
 use crate::ports::drive::CallCx;
 use crate::ports::policy::{TurnPolicy, TurnState};
+use crate::ports::{PortError, PortFuture};
 
 /// The order the core consults policies in, whatever order they were built in.
 /// A name absent from this tuple is not a policy this core knows about, and
@@ -145,6 +145,16 @@ pub enum PolicyStop {
 impl From<Closed> for PolicyStop {
     fn from(_: Closed) -> Self {
         PolicyStop::Closed
+    }
+}
+
+/// Await a port call the way the turn does: when the drive is cancelled
+/// meanwhile the call is cancelled and awaited, and the outcome is the
+/// `CancelledError` the awaiting coroutine would see.
+pub async fn await_port<T: Send>(cx: &CallCx, call: PortFuture<'_, T>) -> Result<T, PortError> {
+    match crate::exec::cancel::cancellable_task(cx.cancel(), call).await {
+        Ok(outcome) => outcome,
+        Err(_) => Err(PortError::cancelled()),
     }
 }
 
