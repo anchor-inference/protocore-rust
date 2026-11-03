@@ -32,22 +32,21 @@ The steps, in order:
 4. **Stemming** with :mod:`protocore.runtime.stemmers`.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import re
 from typing import Final
 from protocore.runtime.stemmers import stem
-_STOPWORDS_EN = _Unbuilt("protocore.runtime.text_analysis._STOPWORDS_EN")
-_STOPWORDS_RU = _Unbuilt("protocore.runtime.text_analysis._STOPWORDS_RU")
+from protocore._rs.runtime.text_analysis import _STOPWORDS_EN as _STOPWORDS_EN
+from protocore._rs.runtime.text_analysis import _STOPWORDS_RU as _STOPWORDS_RU
 STOPWORDS: Final[frozenset[str]] = _STOPWORDS_EN | _STOPWORDS_RU
-_WORD = _Unbuilt("protocore.runtime.text_analysis._WORD")
-_IDENTIFIER = _Unbuilt("protocore.runtime.text_analysis._IDENTIFIER")
-_SEPARATORS = _Unbuilt("protocore.runtime.text_analysis._SEPARATORS")
-_CAMEL_LOWER_UPPER = _Unbuilt("protocore.runtime.text_analysis._CAMEL_LOWER_UPPER")
-_CAMEL_ACRONYM = _Unbuilt("protocore.runtime.text_analysis._CAMEL_ACRONYM")
-_LETTER_DIGIT = _Unbuilt("protocore.runtime.text_analysis._LETTER_DIGIT")
-fold = _Unbuilt("protocore.runtime.text_analysis.fold")
-split_identifier = _Unbuilt("protocore.runtime.text_analysis.split_identifier")
-raw_tokens = _Unbuilt("protocore.runtime.text_analysis.raw_tokens")
-content_words = _Unbuilt("protocore.runtime.text_analysis.content_words")
-analyze = _Unbuilt("protocore.runtime.text_analysis.analyze")
+from protocore._rs.runtime.text_analysis import _WORD as _WORD
+from protocore._rs.runtime.text_analysis import _IDENTIFIER as _IDENTIFIER
+from protocore._rs.runtime.text_analysis import _SEPARATORS as _SEPARATORS
+from protocore._rs.runtime.text_analysis import _CAMEL_LOWER_UPPER as _CAMEL_LOWER_UPPER
+from protocore._rs.runtime.text_analysis import _CAMEL_ACRONYM as _CAMEL_ACRONYM
+from protocore._rs.runtime.text_analysis import _LETTER_DIGIT as _LETTER_DIGIT
+from protocore._rs.runtime.text_analysis import fold as fold
+from protocore._rs.runtime.text_analysis import split_identifier as split_identifier
+from protocore._rs.runtime.text_analysis import raw_tokens as raw_tokens
+from protocore._rs.runtime.text_analysis import content_words as content_words
+from protocore._rs.runtime.text_analysis import analyze as analyze
 __all__ = ["STOPWORDS", "analyze", "content_words", "fold", "raw_tokens", "split_identifier"]
