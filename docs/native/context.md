@@ -17,15 +17,43 @@ Translated in `crates/protocore`, each checked against the pin by a golden file:
 | `runtime/context/carrier.py` | `runtime/context/carrier.rs` | `context_core.jsonl` (`carrier`, `carrier_header`, `summary_budget`) |
 | `runtime/context/ledger.py` | `runtime/context/ledger.rs` | `context_core.jsonl` (`identifiers`, `ledger`) |
 | `compaction.py` estimation | `runtime/context/compaction/estimate.rs` | `request_budget.jsonl` |
-| `compaction.py` tier 1 | `runtime/context/compaction.rs` | none yet (no binding) |
+| `compaction.py` tier 1 | `runtime/context/compaction.rs` | `context_core.jsonl` (`tiers`), `ctx_tier1_name_walks.rs` |
+| `compaction.py` units, operator turns, span rendering (`:1134-1615`) | `compaction/units.rs` | `context_core.jsonl` (`tiers`, `clip_middle`) |
+| `compaction.py` summariser exchange (`:1420-1860`) | `compaction/summariser.rs` | `context_core.jsonl` (`tiers`), `ctx_compaction.rs` |
+| `compaction.py` tier 2 (`:1862-2361`) | `compaction/tier2.rs` | `context_core.jsonl` (`tiers`), `ctx_compaction.rs` |
+| `compaction.py` tier 2b, the fold (`:2364-2744`) | `compaction/fold.rs` | `context_core.jsonl` (`tiers`), `ctx_compaction.rs` |
+| `compaction.py` floor, ledger placement, event payload (`:2747-3081`) | `compaction/floor.rs` | `context_core.jsonl` (`tiers`, `floor`) |
 | `runtime/request_budget.py` | `runtime/request_budget.rs`, over `tool_surface` | `request_budget.jsonl` |
 | `query.py:1693` `build_llm_request` | `runtime/query/request.rs` | `ctx_outbound.rs` |
 
-Not translated yet: tier 2 (summarising), tier 2b (fold), the floor and the
-unit grouping of `compaction.py` (lines 1143-3108). Nothing is bound to Python:
-the facade still binds stand-ins for every name of the area's modules, because
-the Python objects of `Message`, the blocks, `CompactionSourceRef`,
-`LoopConstants`, `ToolRoleMap` and `LLMRequest` belong to the types area.
+The tiers' golden cases (`kind` `tiers`, `floor`, `clip_middle`) are recorded
+on the pin with a scripted summariser (its reply is a function of the request:
+markers in the span choose a transport error, a context-window refusal, a
+timeout, an empty, JSON, truncated, unheaded or verbose reply) and a
+content-addressed blob store (a tenant `down` refuses writes); each case runs
+tier 1, tier 2, a forced retry, the fold, the floor, the ledger's placement and
+the event payload in sequence over one seeded session, and
+`tests/ctx_golden_tiers.rs` replays them over the same scripts as ports,
+comparing every history, result, state, request and stored blob.
+
+Ports: the summariser is `CompactionModel.llm` (`LlmProvider::complete_text`),
+its deadline `exec::timeout::timeout_task` on the loop's timer (a ladder's
+`deadline_for` replaces the per-call seconds), a batch is a fail-fast
+`gather` over `Detach` (the first raise ends the pass with nothing committed,
+as `asyncio.gather` does), a cancelled drive cancels the batch. The originals
+go through `CompactionStore.blob_store`.
+
+Bound to Python (`export/facade/native.d/context.toml`): the names whose
+arguments and answers are plain values - `Carrier` and the carrier's
+functions, the ledger's identifier and line readers and ranks,
+`summariser_input_cap`, `_strip_injection_patterns`, the fold and floor
+metadata keys, `near_limit`, `worst_case_ratio`, `apply_line_cap`,
+`evictable_tool_names`, both `is_compacted_placeholder`s and
+`evicted_image_count` (`crates/protocore-py/tests/test_ctx_values.py`
+compares each with the pin). Every name that takes or returns a `Message`, a
+block, a `CompactionSourceRef` or an `LLMRequest` (the tiers, `Ledger`,
+`TokenEstimator`, eviction, the budget's fitting) keeps its stand-in until
+the types area binds those models; the native turn calls the crate directly.
 
 ## The hot path
 
@@ -50,6 +78,12 @@ the Python objects of `Message`, the blocks, `CompactionSourceRef`,
 
 Measured with `cargo test --release -p protocore --test ctx_outbound -- --ignored --nocapture`.
 
+The estimate memo holds `MAX_TOKEN_ESTIMATE_CACHE_ENTRIES` (4096, the pin's
+value) messages. Past that a warm estimate of the whole history misses on
+every message it evicted (least recently used first: a walk from the oldest message evicts each entry just before it is needed again), so a warm build
+at 5k messages costs ~17 ms and at 8k ~33 ms, against ~2.6 ms at 3k; the
+tiers' planning (`tier2_has_work`) pays the same.
+
 ## Native exceptions
 
 `export/gate/native_exceptions.d/context.toml`:
@@ -57,7 +91,13 @@ Measured with `cargo test --release -p protocore --test ctx_outbound -- --ignore
 `result_eviction.tool_names_by_call_id` to count walks. The crate counts them
 itself with `tool_name_walks()`, and `tests/ctx_tool_name_walks.rs` asserts one
 walk per pass. Its tier-1 twin, `test_tier1_walks_the_transcript_for_names_once_per_pass`,
-gets the same substitute once tier 1 has a binding.
+is answered by `tests/ctx_tier1_name_walks.rs`.
+`test_request_fitting_wires_default_margin_into_the_hard_ceiling` patches
+`request_budget.estimate_request_prompt_tokens`; the crate fits through
+`fit_request_to_prompt_tokens`, which takes the estimate as an argument
+(`tests/ctx_request_fit.rs`). The patches of `context.manager.run_tier*` /
+`run_floor` and of `estimate_request_prompt_tokens` inside a turn are in the
+subsets of the areas that own those tests (context-manager, stream).
 
 ## Files
 
