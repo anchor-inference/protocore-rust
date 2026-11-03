@@ -118,6 +118,7 @@ pub fn project_public_turn_event(
 /// until the soft-stop area builds it), no queued input (`leftover_queued_ids`
 /// empty until the live-control area builds it) and no recorded cause.
 pub fn stamp_run_outcome(engine: &QueryEngine, mut event: TurnEvent) -> TurnEvent {
+    use crate::contracts::outcome::{RunCause, RunOutcome};
     let stop_reason = event.payload.get("stop_reason").cloned();
     if stop_reason.as_ref().and_then(Value::as_str) == Some(StopReason::ToolUse.as_str()) {
         return event;
@@ -126,26 +127,46 @@ pub fn stamp_run_outcome(engine: &QueryEngine, mut event: TurnEvent) -> TurnEven
     let reason = stop_reason.as_ref().and_then(Value::as_str);
     let (outcome, cause) =
         if reason == Some(StopReason::Cancelled.as_str()) || state == LoopState::Cancelled {
-            ("stopped", run_cause(StopReason::Cancelled.as_str()))
+            (
+                RunOutcome::Stopped,
+                Some(RunCause::new(StopReason::Cancelled.as_str())),
+            )
         } else if reason == Some(StopReason::Error.as_str()) || state == LoopState::Failed {
-            ("failed", run_cause(StopReason::Error.as_str()))
+            let recorded = engine.with_state_host(|s| s.run_cause.clone());
+            (
+                RunOutcome::Failed,
+                Some(recorded.unwrap_or_else(|| RunCause::new(StopReason::Error.as_str()))),
+            )
         } else {
-            ("completed", Value::Null)
+            (RunOutcome::Completed, None)
         };
+    // `recoverable_after(outcome, cause, self.recovery_budget, rc)`: the
+    // budget is minted here if nothing minted it yet.
+    let budget = engine.ensure_recovery_budget();
+    let recoverable = crate::contracts::recovery::recoverable_after(
+        outcome,
+        cause.as_ref(),
+        &budget,
+        &engine.recovery_bounds(),
+        Some(engine.clock().time()),
+    );
     let payload = &mut event.payload;
     payload.insert(
         "has_final_answer".into(),
         Value::Bool(engine.has_final_answer()),
     );
-    payload.insert("outcome".into(), Value::from(outcome));
-    payload.insert("cause".into(), cause.clone());
+    payload.insert("outcome".into(), Value::from(outcome.as_str()));
+    payload.insert(
+        "cause".into(),
+        cause.map_or(Value::Null, |c| {
+            serde_json::to_value(c).unwrap_or(Value::Null)
+        }),
+    );
     payload.insert("leftover_queued".into(), Value::Array(Vec::new()));
-    // `recoverable_after(outcome, cause, self.recovery_budget, rc)`: the
-    // budget is minted here if nothing minted it yet; the value is `None`
-    // for every outcome but `failed` with a provider verdict, which only the
-    // stream area produces.
-    engine.ensure_recovery_budget();
-    payload.insert("recoverable_after".into(), Value::Null);
+    payload.insert(
+        "recoverable_after".into(),
+        recoverable.map_or(Value::Null, Value::from),
+    );
     event
 }
 
@@ -158,11 +179,6 @@ fn normalise_finish_reason(value: &str) -> &'static str {
         "content_filter" | "filter" => "content_filter",
         _ => "stop",
     }
-}
-
-/// `RunCause(kind=kind).model_dump(mode="json")`.
-fn run_cause(kind: &str) -> Value {
-    serde_json::to_value(crate::contracts::outcome::RunCause::new(kind)).unwrap_or(Value::Null)
 }
 
 /// The native `_persist_snapshot` (`query_engine.py:4274-4318`), or the
@@ -622,7 +638,13 @@ pub async fn drive_turn(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), Tur
             ));
         }
     }
-    let text = text_round(engine, cx, &history, &estimate).await?;
+    engine.with_state(cx, |s| s.stored_stream_error = None);
+    let text = match text_round(engine, cx, &history, &estimate).await? {
+        Round::Done(text) => text,
+        Round::Failed { error, text } => {
+            return stream_failed(engine, cx, &policies, &flags, error, text).await;
+        }
+    };
     if !crate::runtime::query_engine::history::py_blank(&text) {
         // The provider answered with something to act on, which ends the
         // recovery stretch (`query.py:3913-3917`).
@@ -720,9 +742,12 @@ pub async fn drive_turn(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), Tur
     if checkpoint == TurnDirective::EndTurn || engine.is_terminal() {
         return maybe_run_settled(engine, cx).await;
     }
+    let stored = engine.with_state(cx, |s| s.stored_stream_error.clone());
     for seam in policies::FINISH_SEAMS {
+        let stored = stored.clone();
         let directive = policies::consult(engine, cx, &policies, &flags, seam, |t| {
             t.text_emitted = text_emitted;
+            t.stored_stream_error = stored;
         })
         .await?;
         match directive {
@@ -740,6 +765,186 @@ pub async fn drive_turn(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), Tur
     // `_reload_live_control` / `_inject_follow_up_into_history`: the
     // live-control area's; nothing is queued on a run without it.
     engine.transition_to(LoopState::Completed)?;
+    Ok(())
+}
+
+/// A stream attempt that raised (`query.py:3776-3833`): `request_error`,
+/// the partial into the transcript, the `stream_failed` seam, and what it
+/// decided. Nobody claiming the failure raises it as itself.
+async fn stream_failed(
+    engine: &QueryEngine,
+    cx: &mut CallCx,
+    policies: &crate::runtime::turn_policies::TurnPolicyRegistry,
+    flags: &TurnFlagsCell,
+    error: crate::ports::PortError,
+    text: String,
+) -> Result<(), TurnError> {
+    let raised = error.raised();
+    let class = raised
+        .class()
+        .rsplit('.')
+        .next()
+        .unwrap_or("Exception")
+        .to_string();
+    let mut payload = Map::new();
+    payload.insert("error".into(), Value::from(raised.message().to_string()));
+    payload.insert("error_type".into(), Value::from(class));
+    let (_errored, error_evt) =
+        fire_lifecycle(engine, cx, HookEvent::RequestError, payload).await?;
+    if let Some(evt) = error_evt {
+        yield_event(engine, cx, evt).await?;
+    }
+    // `_persist_partial_attempt_to_history` (`query.py:3315`).
+    if !text.is_empty() {
+        let mut partial = Message::new(
+            MessageRole::Assistant,
+            vec![ContentBlock::Text(TextBlock::new(text))],
+        );
+        partial.metadata.insert(
+            crate::contracts::types::PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY.into(),
+            Value::Bool(true),
+        );
+        engine.with_state(cx, |s| s.history.push(partial));
+    }
+    let failure = error.clone();
+    let directive = policies::consult(
+        engine,
+        cx,
+        policies,
+        flags,
+        TurnCoordinate::StreamFailed,
+        |t| t.stream_error = Some(failure),
+    )
+    .await?;
+    match directive {
+        TurnDirective::RestartTurn => Err(TurnError::unbuilt(
+            "stream",
+            "a restart of the turn after a failed stream attempt",
+        )),
+        TurnDirective::EndTurn => {
+            let f = flags.snapshot();
+            if !(f.terminal_yielded || f.backstop_armed) {
+                // The run was closed on an answer it had already delivered.
+                return Ok(());
+            }
+            // `break` out of the attempt loop: the round goes on with
+            // nothing streamed, to the turn's end (`query.py:3834-3936`).
+            let settled = policies::consult(
+                engine,
+                cx,
+                policies,
+                flags,
+                TurnCoordinate::StreamSettled,
+                |_| {},
+            )
+            .await?;
+            if settled != TurnDirective::Proceed {
+                return Err(TurnError::unbuilt(
+                    "policies",
+                    format!("stream_settled answered {settled:?}"),
+                ));
+            }
+            let f = flags.snapshot();
+            let mut turn_end = Map::new();
+            turn_end.insert(
+                "assistant_message_idx".into(),
+                Value::from(f.assistant_message_idx),
+            );
+            turn_end.insert("finish_reason".into(), Value::Null);
+            turn_end.insert("tool_call_count".into(), Value::from(0));
+            turn_end.insert("terminal".into(), Value::Bool(f.terminal_yielded));
+            let (_end, end_evt) = fire_lifecycle(engine, cx, HookEvent::TurnEnd, turn_end).await?;
+            if let Some(evt) = end_evt {
+                yield_event(engine, cx, evt).await?;
+            }
+            if f.terminal_yielded {
+                if engine.is_terminal() {
+                    return maybe_run_settled(engine, cx).await;
+                }
+                return Ok(());
+            }
+            Err(TurnError::unbuilt(
+                "stream",
+                "the forced-terminal backstop turn",
+            ))
+        }
+        _ => Err(TurnError::Port(error)),
+    }
+}
+
+fn policy_stop(area: &str, e: TurnError) -> crate::runtime::turn_policies::PolicyStop {
+    crate::runtime::turn_policies::PolicyStop::Port(match e {
+        TurnError::Port(p) => p,
+        other => crate::runtime::query_engine::unbuilt_port_error(area, &other.to_string()),
+    })
+}
+
+/// `_emit_llm_terminal(engine, exc, kind=...)` (`query.py:6300`).
+pub async fn emit_llm_terminal(
+    engine: &QueryEngine,
+    exc: &crate::ports::PortError,
+    kind: &str,
+    out: &mut dyn crate::runtime::turn_policies::EventSink,
+) -> Result<(), crate::runtime::turn_policies::PolicyStop> {
+    use crate::runtime::error_kinds::INTERNAL_ERROR_KIND;
+    let llm = crate::runtime::loop_strategies::llm_error_of(exc);
+    let raised = exc.raised();
+    // A typed LLM failure keeps the caller's kind; anything else is this
+    // process crashing.
+    let kind = if llm.is_none() {
+        let config = engine.config();
+        tracing::warn!(
+            target: "protocore.runtime.query",
+            "DIAG query.internal_error run={} tenant={} turn={} exception={} message={}",
+            config.run_id,
+            config.tenant_id,
+            engine.turn_id(),
+            raised.class().rsplit('.').next().unwrap_or("Exception"),
+            raised.message()
+        );
+        INTERNAL_ERROR_KIND
+    } else {
+        kind
+    };
+    synthesize_missing_tool_results(engine).map_err(|e| policy_stop("dispatch", e))?;
+    let from = engine.state();
+    let skip = kind != INTERNAL_ERROR_KIND && engine.rc().skip_terminal_hooks_on_llm_error;
+    engine.with_state_host(|s| s.skip_terminal_hooks = skip);
+    engine
+        .transition_to(LoopState::Failed)
+        .map_err(|e| policy_stop("integration", e))?;
+    out.emit(state_change(engine, from, LoopState::Failed, kind))
+        .await?;
+    let mut error_payload = Map::new();
+    error_payload.insert("kind".into(), Value::from(kind));
+    error_payload.insert("message".into(), Value::from(raised.message().to_string()));
+    if let Some(classified) = llm.as_ref().and_then(|e| e.classified.as_ref()) {
+        error_payload.insert(
+            "classified_reason".into(),
+            Value::from(classified.reason.as_str()),
+        );
+        error_payload.insert("retryable".into(), Value::Bool(classified.retryable));
+        error_payload.insert(
+            "should_fallback".into(),
+            Value::Bool(classified.should_fallback),
+        );
+    }
+    let cause = crate::contracts::outcome::RunCause {
+        kind: kind.to_string(),
+        detail: raised.message().to_string(),
+        failure: llm
+            .as_ref()
+            .and_then(crate::contracts::llm::provider_failure_of),
+    };
+    engine.with_state_host(|s| s.run_cause = Some(cause));
+    out.emit(turn_event(engine, EventType::Error, error_payload))
+        .await?;
+    let stop = turn_event(
+        engine,
+        EventType::MessageStop,
+        obj(json!({"turn_id": engine.turn_id(), "stop_reason": StopReason::Error.as_str()})),
+    );
+    out.emit(stop).await?;
     Ok(())
 }
 
@@ -820,6 +1025,18 @@ impl HistoryEstimate {
     }
 }
 
+/// How one stream attempt ended.
+pub enum Round {
+    /// The provider finished; the text it streamed (maybe none).
+    Done(String),
+    /// The provider raised (`except Exception as exc`, `query.py:3791`);
+    /// the text it streamed before.
+    Failed {
+        error: crate::ports::PortError,
+        text: String,
+    },
+}
+
 /// The skeleton's assistant round for a text answer: the events and the
 /// history `_stream_one_assistant_message` (`query.py:3559`) produces for a
 /// provider stream of text blocks ending in `end_turn`, without tools. The
@@ -833,7 +1050,7 @@ pub async fn text_round(
     cx: &mut CallCx,
     history: &[Arc<Message>],
     estimate: &HistoryEstimate,
-) -> Result<String, TurnError> {
+) -> Result<Round, TurnError> {
     let config = engine.config();
     let rc = engine.rc();
     let model = engine.effective_model_name();
@@ -919,13 +1136,26 @@ pub async fn text_round(
     let calibration_request = request.clone();
 
     let llm = cx.ports().llm.clone();
-    let mut stream = cancellable_task(cx.cancel(), llm.stream_with_tools(cx, request)).await??;
     let mut text = String::new();
+    let mut stream = match cancellable_task(cx.cancel(), llm.stream_with_tools(cx, request)).await?
+    {
+        Ok(stream) => stream,
+        Err(e @ crate::ports::PortError::Exception(_)) => {
+            return Ok(Round::Failed { error: e, text });
+        }
+        Err(other) => return Err(other.into()),
+    };
     let mut open: Option<i64> = None;
     let mut stop_reason: Option<String> = None;
     let mut kind: Option<crate::ports::llm::StreamKind> = None;
     loop {
-        let item = cancellable_task(cx.cancel(), stream.next(cx)).await??;
+        let item = match cancellable_task(cx.cancel(), stream.next(cx)).await? {
+            Ok(item) => item,
+            Err(e @ crate::ports::PortError::Exception(_)) => {
+                return Ok(Round::Failed { error: e, text });
+            }
+            Err(other) => return Err(other.into()),
+        };
         let Some(item) = item else { break };
         // The first item decides the kind (`query.py:13650-13665`).
         let k = item.kind();
@@ -1029,7 +1259,7 @@ pub async fn text_round(
         );
         engine.with_state(cx, |s| s.history.push(answer));
     }
-    Ok(answer_text)
+    Ok(Round::Done(answer_text))
 }
 
 /// `_emit_voluntary_completion` (`query.py:1037`) while no wind-down is
@@ -1359,6 +1589,9 @@ pub mod policies {
         EmptyModelTurnArgs, EmptyModelTurnPolicy,
     };
     use crate::runtime::turn_policies::longfile::{LongFileConvergencePolicy, long_file_drive};
+    use crate::runtime::turn_policies::provider_failure::{
+        ProviderFailureArgs, ProviderFailurePolicy,
+    };
     use crate::runtime::turn_policies::{
         EventSink, HostTurnPolicy, NativeTurnPolicy, PolicyStop, TurnPolicyRegistry, event_source,
     };
@@ -1375,8 +1608,10 @@ pub mod policies {
     /// (`_CORE_TURN_POLICIES`, `query.py:13710`), by name. The others need
     /// loop primitives of areas not built yet; a run on the skeleton never
     /// reaches the seams where they would act differently for a text answer.
-    pub const SKELETON_POLICIES: [&str; 3] = [
+    pub const SKELETON_POLICIES: [&str; 5] = [
         "longfile_convergence",
+        "empty_model_turn",
+        "provider_failure",
         "cancellation",
         "empty_completion_guard",
     ];
@@ -1487,6 +1722,7 @@ pub mod policies {
         let set: Vec<Arc<dyn NativeTurnPolicy>> = vec![
             Arc::new(longfile),
             Arc::new(empty_model_turn(engine)),
+            Arc::new(provider_failure(engine)),
             Arc::new(CancellationPolicy::new(teardown)),
             Arc::new(guard),
         ];
@@ -1579,6 +1815,117 @@ pub mod policies {
             // `_forced_terminal.request_mode(engine) is not None`: the
             // dispatch area's forcing; the skeleton never forces a request.
             forcing_terminal_call: Arc::new(|_, _| Ok(false)),
+        })
+    }
+
+    /// `ProviderFailurePolicy(...)` of `_CORE_TURN_POLICIES` (`query.py:13852`).
+    /// The crash path (anything outside the `LLMError` family) and the
+    /// terminal are the skeleton's; a chain advance with a chain wired, a
+    /// retry in place, a wind-down, the context-overflow recovery and the
+    /// preserved-answer finish are the stream area's and say so if reached.
+    fn provider_failure(engine: &QueryEngine) -> ProviderFailurePolicy {
+        use crate::runtime::turn_policies::RunCounter;
+        use crate::runtime::turn_policies::provider_failure::ErrorLogger;
+        let logger = |engine: QueryEngine, name: &'static str| -> ErrorLogger {
+            Arc::new(move |_, _, exc| {
+                let raised = exc.raised();
+                let config = engine.config();
+                tracing::warn!(
+                    target: "protocore.runtime.query",
+                    "DIAG {} run={} tenant={} turn={} exception={} message={}",
+                    name,
+                    config.run_id,
+                    config.tenant_id,
+                    engine.turn_id(),
+                    raised.class().rsplit('.').next().unwrap_or("Exception"),
+                    raised.message()
+                );
+                Ok(())
+            })
+        };
+        let (e1, e2, e3, e4, e5, e6) = (
+            engine.clone(),
+            engine.clone(),
+            engine.clone(),
+            engine.clone(),
+            engine.clone(),
+            engine.clone(),
+        );
+        ProviderFailurePolicy::new(ProviderFailureArgs {
+            advance_chain: Arc::new(|cx, _, _, _| {
+                // `_advance_provider_chain`: "" with no chain configured.
+                let chained = cx.ports().provider_chain.is_some();
+                crate::ports::ready(if chained {
+                    Err(not_built("_advance_provider_chain with a provider chain"))
+                } else {
+                    Ok(String::new())
+                })
+            }),
+            context_overflow: Arc::new(|_, _, _, _| {
+                Box::pin(async {
+                    Err(PolicyStop::Port(not_built(
+                        "_handle_context_window_exceeded",
+                    )))
+                })
+            }),
+            has_preserved_answer: Arc::new(|_, _| {
+                Err(not_built("_preserve_completed_answer_on_stream_error"))
+            }),
+            has_terminal_tool_result: Arc::new(move |_, _| {
+                Ok(super::has_tool_result(&e1.history()))
+            }),
+            has_final_answer: Arc::new(move |_, _| Ok(e2.has_final_answer())),
+            produced_output: Arc::new(|_, _| Err(not_built("_run_produced_output"))),
+            preserved_finish: Arc::new(|_, _, _, _| {
+                Box::pin(async {
+                    Err(PolicyStop::Port(not_built(
+                        "_complete_run_on_preserved_answer",
+                    )))
+                })
+            }),
+            wind_down: Arc::new(|_, _, _, _, _| Err(not_built("_enter_soft_stop"))),
+            wind_down_budget: Arc::new(|_, _, _| Err(not_built("_soft_stop_turn_budget"))),
+            llm_terminal: Arc::new(move |_, _, exc, kind, out| {
+                let engine = e3.clone();
+                Box::pin(async move { super::emit_llm_terminal(&engine, exc, kind, out).await })
+            }),
+            fallback_event: Arc::new(|_, _, _, _, _| Err(not_built("_policy_fallback_event"))),
+            retry_event: Arc::new(|_, _, _, _, _, _| {
+                Err(not_built("_policy_transient_retry_event"))
+            }),
+            commit_usage: Arc::new(|_, _, _, _, _, _| Err(not_built("_policy_commit_usage"))),
+            backoff: Arc::new(|_, _, _| 0.0),
+            may_retry: Arc::new(|_, _| Err(not_built("_transient_retry_permitted"))),
+            await_backoff: Arc::new(|_, _, _| {
+                crate::ports::ready(Err(not_built("_await_transient_retry_backoff")))
+            }),
+            retries: RunCounter {
+                read: Arc::new(move |_, _| {
+                    Ok(e4.with_state_host(|s| s.per_turn.transient_stream_retry_count))
+                }),
+                charge: Arc::new(move |_, _| {
+                    Ok(e5.with_state_host(|s| {
+                        s.per_turn.transient_stream_retry_count += 1;
+                        s.per_turn.transient_stream_retry_count
+                    }))
+                }),
+                reset: Arc::new(move |_, _| {
+                    e6.with_state_host(|s| s.per_turn.transient_stream_retry_count = 0);
+                    Ok(())
+                }),
+            },
+            log_crash: logger(engine.clone(), "query.stream_crashed"),
+            log_failure: logger(engine.clone(), "query.stream_failed"),
+            store_stream_error: {
+                let engine = engine.clone();
+                Arc::new(move |exc, kind| {
+                    engine.with_state_host(|s| s.stored_stream_error = Some((exc, kind)))
+                })
+            },
+            error_reader: Arc::new(crate::runtime::loop_strategies::llm_error_of),
+            model_changed_event: None,
+            current_rung: None,
+            draw_retry: Some(Arc::new(|_, _| Err(not_built("_draw_transient_retry")))),
         })
     }
 
