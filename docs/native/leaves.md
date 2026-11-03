@@ -17,13 +17,13 @@ and the area's upstream subset (`export/gate/subsets.d/leaves.toml`, 4 files,
 | `constants` | `constants.rs`: all 19 constants, plus the name tables the binding publishes | `constants.rs` |
 | `runtime/error_kinds` | `runtime/error_kinds.rs` | `constants.rs` |
 | `events` | `events.rs`: `EventName` (71), `TOOL_TRANSPORT_EVENT_FIELD`, `Subscriptions`, `EventBus<H>` (table under a `LevelLock`, snapshot, removal by id, `publish` for native `EventHandler`s) | `events.rs`: `EventBus` (native coroutine `publish`), `_logger` |
-| `runtime/events/{types,envelope,memory}` | `EventType` (55), `TurnEvent` (+ `durable_payload`), `InMemoryTurnEventBuffer<E>` | `TurnEvent` on the model base (`frozen_py_model!`), `to_event`, `_utcnow_ms`, `InMemoryTurnEventBuffer` |
+| `runtime/events/{types,envelope,memory}` | `EventType` (55), `BlockVisibility` re-exported, `TurnEvent` (+ `to_event` → `contracts::types::Event`), `InMemoryTurnEventBuffer<E>` | `TurnEvent` on the model base (`frozen_py_model!`), `to_event`, `_utcnow_ms`, `InMemoryTurnEventBuffer` |
 | `runtime/loop_state` | transitions, `assert_awaiting_is_witnessed`, `UnwitnessedAwait` | the three functions; `TERMINAL_STATES`, `_VALID_TRANSITIONS` built lazily |
 | `runtime/chain_parser` | unchanged since a3; `str.strip` whitespace now as Python's | `parse_chain`, `CommandSegment`, `_TWO_CHAR_OPS`, `_ONE_CHAR_OPS` |
 | `runtime/tool_arguments` | over `ToolRoleMap` and `serde_json::Value` | over the native `ToolRoleMap` or any object with `aliases` |
 | `runtime/run_work_budget` | `RunWorkLedger`, `ChildRunGrant`, `as_count`, `mint_run_work_ledger` | `RunWorkLedger` (shared `Arc<LevelLock<_>>`), `ChildRunGrant`, `_as_count`, `mint_run_work_ledger` |
 | `runtime/subagent_budget` | `SubagentTreeBudget` (asyncio 3.12 semaphore restated without a loop: hand-off FIFO, cancellation after a grant passes the slot on, `Waker`-based), `AcquireSlot`, `SubagentTreePermit` | `SubagentTreeBudget` (`acquire`/`_acquire_slot` native coroutines, `_semaphore` view, `_in_use`), `SubagentTreePermit` |
-| `runtime/tool_dispatch` (outcome types) | `tool_dispatch/outcome.rs`: `DispatchErrorKind` | — (the facade module is the dispatch area's) |
+| `runtime/tool_dispatch` (outcome types) | `tool_dispatch/outcome.rs`: `DispatchErrorKind`, `DispatchOutcome` (equality without `replay_message`) | — (the facade module is the dispatch area's) |
 
 How the pieces are built:
 
@@ -63,16 +63,15 @@ Checks of the area:
 
 ## Where it stops
 
-- `DispatchOutcome` (crate) holds `ToolCall`, evidence records and result
-  images of `contracts.types` / `contracts.evidence` / `contracts.tools`
-  (contracts-core); it lands with them. Its facade module is the dispatch area's.
-- `TurnEvent.to_event` builds the facade's `protocore.contracts.types.Event`,
-  a stand-in until contracts-core builds it; the crate's envelope has the
-  durable payload and name, not the record.
+- `DispatchErrorKind` and `DispatchOutcome` have no Python objects here: they
+  are names of the facade module `runtime/tool_dispatch`, which is the
+  dispatch area's (its fragment names them when it binds them).
+- `TurnEvent.to_event` in the extension builds whatever the facade's
+  `protocore.contracts.types.Event` is (a stand-in until the types area binds
+  the contract).
 - `TurnEvent.payload` is a host field: the Python object as given (Pydantic
   copies the mapping on validation); a native turn that emits envelopes passes
   its payload as an object too.
-- `BlockVisibility` (re-exported by `runtime/events/types`) is contracts-core's.
 - `CommandSegment` and `ChildRunGrant` are not seen by `dataclasses.fields` /
   `replace` / `asdict` (the dataclass emulation is the types area's).
 - An `EventBus` name that is not a string is refused (`TypeError`); the
