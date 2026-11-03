@@ -620,3 +620,70 @@ async fn the_request_carries_breakpoints_reasoning_and_observability_as_the_pin(
                "call_category": "agent_call", "cache_key": null})
     );
 }
+
+fn with_rc(rig: &harness::Rig, key: &str, value: Value) {
+    use protocore::contracts::runtime_constants::LoopConstants;
+    let mut config = (*rig.engine.config()).clone();
+    let mut update = serde_json::Map::new();
+    update.insert(key.into(), value);
+    config.rc = Arc::new(LoopConstants::default().with_update(update).unwrap());
+    rig.engine.set_config(config);
+}
+
+/// An empty finish with the re-drive budget at 0: the empty-completion
+/// terminal, as the pin (`ref_empty`, max_redrives=0).
+#[tokio::test]
+async fn an_empty_finish_without_redrives_fails_with_no_answer() {
+    let rig = rig();
+    with_rc(&rig, "empty_completion_guard_max_redrives", json!(0));
+    let admitted = rig.engine.admit(Some(user("hello"))).unwrap();
+    let (mut pull, task) = start(&rig.engine, admitted);
+    let events = collect(&mut pull).await;
+    task.await.unwrap().unwrap();
+    assert_eq!(
+        kinds(&events),
+        [
+            "state_changed",
+            "hook_fired",
+            "message_start",
+            "state_changed",
+            "error",
+            "message_stop"
+        ]
+    );
+    assert_eq!(
+        events[3].payload["reason"],
+        json!("no_answer_empty_completion")
+    );
+    assert_eq!(
+        Value::Object(events[5].payload.clone()),
+        json!({"turn_id": "turn-r-1-1", "stop_reason": "error", "has_final_answer": false, "outcome": "failed",
+               "cause": {"kind": "error", "detail": "", "failure": null}, "leftover_queued": [], "recoverable_after": null})
+    );
+    assert_eq!(rig.engine.state(), LoopState::Failed);
+}
+
+/// With a re-drive left the guard appends the pin's nudge pair and asks for
+/// a restart of the turn, which is not built yet: said loudly.
+#[tokio::test]
+async fn an_empty_finish_with_a_redrive_appends_the_nudge_and_names_the_restart() {
+    let rig = rig();
+    with_rc(&rig, "empty_completion_guard_max_redrives", json!(1));
+    let admitted = rig.engine.admit(Some(user("hello"))).unwrap();
+    let (mut pull, task) = start(&rig.engine, admitted);
+    let events = collect(&mut pull).await;
+    let out = task.await.unwrap();
+    assert!(matches!(out, Err(TurnError::Unbuilt { .. })), "{out:?}");
+    assert_eq!(
+        events.last().unwrap().payload["reason"],
+        json!("empty_completion_redrive")
+    );
+    let history = rig.engine.history();
+    assert_eq!(history.len(), 3);
+    assert_eq!(history.get(1).unwrap().text(), "(empty)");
+    assert_eq!(history.get(2).unwrap().text(), "Please continue.");
+    assert_eq!(
+        history.get(2).unwrap().metadata["protocore.synthetic_recovery"],
+        json!("post_tool_empty_nudge")
+    );
+}
