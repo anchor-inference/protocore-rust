@@ -174,11 +174,10 @@ for modname in names:
                            ("init", "repr", "eq", "order", "unsafe_hash", "frozen")},
                 "fields": [{"name": f.name, "init": f.init, "repr": f.repr, "compare": f.compare,
                             "kw_only": bool(f.kw_only) if f.kw_only is not dataclasses.MISSING else False,
-                            "default": (json.dumps(f.default) if f.default is not dataclasses.MISSING
-                                        and isinstance(f.default, (int, float, str, bool, type(None)))
-                                        and not isinstance(f.default, enum.Enum) else None),
-                            "factory": (f.default_factory.__name__ if f.default_factory is not dataclasses.MISSING
-                                        and f.default_factory in (list, dict, set, tuple, frozenset) else None)}
+                            "has_default": f.default is not dataclasses.MISSING,
+                            "has_factory": f.default_factory is not dataclasses.MISSING,
+                            "declared_in": next(([c.__module__, c.__qualname__] for c in obj.__mro__
+                                                 if f.name in c.__dict__.get("__annotations__", {})), None)}
                            for f in dataclasses.fields(obj)],
             })
         elif issubclass(obj, enum.Enum):
@@ -313,8 +312,10 @@ def written(module: str, cls: str, field: str) -> tuple[str, str | None, str | N
 def _default_source(value: ast.expr | None) -> str | None:
     if value is None:
         return None
-    if isinstance(value, ast.Call) and ast.unparse(value.func).endswith("Field"):
+    if isinstance(value, ast.Call) and ast.unparse(value.func).endswith(("Field", "field")):
         kwargs = {kw.arg: kw.value for kw in value.keywords}
+        if ast.unparse(value.func).endswith("field"):
+            return ast.unparse(kwargs["default"]) if "default" in kwargs else None
         if value.args and not (isinstance(value.args[0], ast.Constant) and value.args[0].value is Ellipsis):
             return ast.unparse(value.args[0])
         if "default" in kwargs:
@@ -324,7 +325,7 @@ def _default_source(value: ast.expr | None) -> str | None:
 
 
 def _factory_source(value: ast.expr | None) -> str | None:
-    if isinstance(value, ast.Call) and ast.unparse(value.func).endswith("Field"):
+    if isinstance(value, ast.Call) and ast.unparse(value.func).endswith(("Field", "field")):
         for kw in value.keywords:
             if kw.arg == "default_factory":
                 return ast.unparse(kw.value)
@@ -402,7 +403,27 @@ def build(pin: dict) -> dict:
             fields.append({**field, "annotation": annotation, "default": None if field["factory"] else default,
                            "factory": factory if field["factory"] else None})
         rows.append({**model, "fields": fields, "deps": sorted(model["defs"])})
-    dataclass_rows = sorted(pin["dataclasses"], key=lambda d: (d["module"], d["name"]))
+    dataclass_rows = []
+    for dc in sorted(pin["dataclasses"], key=lambda d: (d["module"], d["name"])):
+        fields = []
+        for field in dc["fields"]:
+            default = factory = None
+            if field["declared_in"] is not None and (field["has_default"] or field["has_factory"]):
+                module, qualname = field["declared_in"]
+                if (module, qualname) in CLASSES:
+                    _, default, factory = written(module, qualname, field["name"])
+                    if default is not None and module != dc["module"]:
+                        problems.append(f"{dc['module']}.{dc['name']}.{field['name']}: its default is "
+                                        f"written in {module}, and is read in {dc['module']}")
+            if field["has_default"] and default is None:
+                problems.append(f"{dc['module']}.{dc['name']}.{field['name']}: the pin gives it a default "
+                                "the catalog cannot state")
+            if field["has_factory"] and factory is None:
+                problems.append(f"{dc['module']}.{dc['name']}.{field['name']}: the pin gives it a default "
+                                "factory the catalog cannot state")
+            fields.append({**field, "default": default if field["has_default"] else None,
+                           "factory": factory if field["has_factory"] else None})
+        dataclass_rows.append({**dc, "fields": fields})
     return {"models": rows, "enums": enums, "shared": shared, "problems": problems,
             "duplicate_names": duplicate_names, "pydantic": pin["pydantic"], "dataclasses": dataclass_rows}
 
