@@ -11,15 +11,24 @@
 
 use pyo3::prelude::*;
 
+mod ask_user;
+mod deferral;
+mod memory;
+mod native_class;
 mod registry;
 mod retrieval;
 mod surface;
 mod text;
+mod tool_search;
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     text::register(m)?;
     retrieval::register(m)?;
     surface::register(m)?;
     registry::register(m)?;
+    ask_user::register(m)?;
+    memory::register(m)?;
+    tool_search::register(m)?;
+    deferral::register(m)?;
     Ok(())
 }

@@ -50,7 +50,6 @@ delivering the question and waiting for the reply needs a durable queue
 and an event bus, neither of which is visible to core.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import copy
 from typing import Any, ClassVar
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -61,15 +60,15 @@ from protocore.contracts.types import (
     ToolParameterSchema,
     ToolResult,
 )
-ASK_USER_TOOL_NAME = _Unbuilt("protocore.tools.ask_user.ASK_USER_TOOL_NAME")
-ASK_USER_MAX_QUESTIONS = _Unbuilt("protocore.tools.ask_user.ASK_USER_MAX_QUESTIONS")
-ASK_USER_QUESTION_MAX_LENGTH = _Unbuilt("protocore.tools.ask_user.ASK_USER_QUESTION_MAX_LENGTH")
-ASK_USER_HEADER_MAX_LENGTH = _Unbuilt("protocore.tools.ask_user.ASK_USER_HEADER_MAX_LENGTH")
-ASK_USER_MAX_OPTIONS = _Unbuilt("protocore.tools.ask_user.ASK_USER_MAX_OPTIONS")
-ASK_USER_OPTION_LABEL_MAX_LENGTH = _Unbuilt("protocore.tools.ask_user.ASK_USER_OPTION_LABEL_MAX_LENGTH")
-ASK_USER_OPTION_DESCRIPTION_MAX_LENGTH = _Unbuilt("protocore.tools.ask_user.ASK_USER_OPTION_DESCRIPTION_MAX_LENGTH")
-ASK_USER_PREVIEW_MAX_LENGTH = _Unbuilt("protocore.tools.ask_user.ASK_USER_PREVIEW_MAX_LENGTH")
-_inline_json_schema = _Unbuilt("protocore.tools.ask_user._inline_json_schema")
+from protocore._rs.tools.ask_user import ASK_USER_TOOL_NAME as ASK_USER_TOOL_NAME
+from protocore._rs.tools.ask_user import ASK_USER_MAX_QUESTIONS as ASK_USER_MAX_QUESTIONS
+from protocore._rs.tools.ask_user import ASK_USER_QUESTION_MAX_LENGTH as ASK_USER_QUESTION_MAX_LENGTH
+from protocore._rs.tools.ask_user import ASK_USER_HEADER_MAX_LENGTH as ASK_USER_HEADER_MAX_LENGTH
+from protocore._rs.tools.ask_user import ASK_USER_MAX_OPTIONS as ASK_USER_MAX_OPTIONS
+from protocore._rs.tools.ask_user import ASK_USER_OPTION_LABEL_MAX_LENGTH as ASK_USER_OPTION_LABEL_MAX_LENGTH
+from protocore._rs.tools.ask_user import ASK_USER_OPTION_DESCRIPTION_MAX_LENGTH as ASK_USER_OPTION_DESCRIPTION_MAX_LENGTH
+from protocore._rs.tools.ask_user import ASK_USER_PREVIEW_MAX_LENGTH as ASK_USER_PREVIEW_MAX_LENGTH
+from protocore._rs.tools.ask_user import _inline_json_schema as _inline_json_schema
 
 
 class AskUserPauseRequested(ToolError):
@@ -95,12 +94,12 @@ class AskUserPauseRequested(ToolError):
         self.payload = payload
 
 
-AskUserOption = _Unbuilt("protocore.tools.ask_user.AskUserOption")
-AskUserQuestion = _Unbuilt("protocore.tools.ask_user.AskUserQuestion")
-AskUserInput = _Unbuilt("protocore.tools.ask_user.AskUserInput")
-AskUserAnswer = _Unbuilt("protocore.tools.ask_user.AskUserAnswer")
-AskUserOutput = _Unbuilt("protocore.tools.ask_user.AskUserOutput")
-AskUserTool = _Unbuilt("protocore.tools.ask_user.AskUserTool")
+from protocore._rs.tools.ask_user import AskUserOption as AskUserOption
+from protocore._rs.tools.ask_user import AskUserQuestion as AskUserQuestion
+from protocore._rs.tools.ask_user import AskUserInput as AskUserInput
+from protocore._rs.tools.ask_user import AskUserAnswer as AskUserAnswer
+from protocore._rs.tools.ask_user import AskUserOutput as AskUserOutput
+from protocore._rs.tools.ask_user import AskUserTool as AskUserTool
 __all__ = [
     "ASK_USER_HEADER_MAX_LENGTH",
     "ASK_USER_MAX_OPTIONS",

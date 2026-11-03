@@ -13,3 +13,9 @@ run = ["python3", "export/scripts/gen_text_tables.py", "--check"]
 [[check]]
 name = "golden_tool_retrieval"
 run = ["python3", "export/gate/golden_cases/tool_retrieval.py", "--check"]
+
+# The golden decisions of the tool deferral are the pin's own: asked again of
+# the pinned checkout, they must come out the same.
+[[check]]
+name = "golden_tool_deferral"
+run = ["python3", "export/gate/golden_cases/tool_deferral.py", "--check"]

@@ -3,3 +3,314 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Translation of protocore/tools/memory.py @ 5e0f073.
+//!
+//! The agent-facing memory tools' contract: the tool names, the metadata
+//! keys the host dispatcher fills, the bounds, the three input models with
+//! the reference's checks (`kind` stripped and coalesced to the default kind
+//! on the way in), and the pure parts of the tools: the allow-list a
+//! tenant's metadata gives, which strings of a host's extra fields are
+//! scanned, the line a landed write is described with.
+
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+pub const REMEMBER_TOOL_NAME: &str = "Remember";
+pub const RECALL_TOOL_NAME: &str = "Recall";
+pub const FORGET_TOOL_NAME: &str = "Forget";
+/// `MEMORY_TOOL_NAMES`.
+pub const MEMORY_TOOL_NAMES: [&str; 3] = [REMEMBER_TOOL_NAME, RECALL_TOOL_NAME, FORGET_TOOL_NAME];
+
+pub const MEMORY_SCOPE_CONTEXT_KEY: &str = "memory_default_scope";
+pub const MEMORY_SCOPE_KEY_CONTEXT_KEY: &str = "memory_default_scope_key";
+pub const MEMORY_ALLOWED_SCOPES_CONTEXT_KEY: &str = "memory_allowed_scopes";
+pub const MEMORY_SCOPE_KEYS_CONTEXT_KEY: &str = "memory_scope_keys";
+pub const MEMORY_ENABLED_CONTEXT_KEY: &str = "memory_enabled";
+pub const MEMORY_WRITE_SIMILARITY_THRESHOLD_CONTEXT_KEY: &str = "memory_write_similarity_threshold";
+pub const MEMORY_MAX_RECORDS_PER_SCOPE_CONTEXT_KEY: &str = "memory_max_records_per_scope";
+pub const TOOL_CALL_ID_CONTEXT_KEY: &str = "tool_call_id";
+
+pub const REMEMBER_TEXT_MAX_LENGTH: usize = 8000;
+pub const RECALL_QUERY_MAX_LENGTH: usize = 2000;
+pub const RECALL_DEFAULT_LIMIT: i64 = 10;
+pub const RECALL_MAX_LIMIT: i64 = 50;
+/// The kind a blank or absent `kind` becomes.
+pub const DEFAULT_MEMORY_KIND: &str = "fact";
+/// The longest `kind` either input takes.
+pub const MEMORY_KIND_MAX_LENGTH: usize = 64;
+/// The longest `memory_id` `Forget` takes.
+pub const FORGET_MEMORY_ID_MAX_LENGTH: usize = 128;
+/// The scope a present but empty allow-list collapses to.
+pub const EMPTY_ALLOWLIST_FALLBACK: &str = "session";
+
+/// `_normalise_kind(value)`: `None` stays `None`; a string is stripped, and a
+/// blank one becomes [`DEFAULT_MEMORY_KIND`].
+pub fn normalise_kind(value: Option<&str>) -> Option<String> {
+    let value = value?;
+    let stripped = value.trim_matches(crate::runtime::text_analysis::pystr::is_space);
+    Some(if stripped.is_empty() {
+        DEFAULT_MEMORY_KIND.to_owned()
+    } else {
+        stripped.to_owned()
+    })
+}
+
+fn default_kind() -> String {
+    DEFAULT_MEMORY_KIND.to_owned()
+}
+
+fn default_limit() -> i64 {
+    RECALL_DEFAULT_LIMIT
+}
+
+/// `RememberInput`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RememberInput {
+    pub text: String,
+    #[serde(default = "default_kind")]
+    pub kind: String,
+    #[serde(default)]
+    pub scope: Option<String>,
+    #[serde(default)]
+    pub scope_key: Option<String>,
+}
+
+/// `RecallInput`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecallInput {
+    #[serde(default)]
+    pub query: String,
+    #[serde(default)]
+    pub scope: Option<String>,
+    #[serde(default)]
+    pub scope_key: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default = "default_limit")]
+    pub limit: i64,
+}
+
+/// `ForgetInput`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ForgetInput {
+    pub memory_id: String,
+}
+
+fn chars(value: &str) -> usize {
+    value.chars().count()
+}
+
+fn kind_bound(kind: &str) -> Result<(), String> {
+    if chars(kind) > MEMORY_KIND_MAX_LENGTH {
+        return Err(format!(
+            "kind: String should have at most {MEMORY_KIND_MAX_LENGTH} characters"
+        ));
+    }
+    Ok(())
+}
+
+/// Read a `RememberInput`: the field types, the bound on `kind` as given,
+/// then `kind` coalesced (the reference's after-validator).
+pub fn load_remember(document: Value) -> Result<RememberInput, String> {
+    let mut input: RememberInput = serde_json::from_value(document).map_err(|e| e.to_string())?;
+    kind_bound(&input.kind)?;
+    input.kind = normalise_kind(Some(&input.kind)).unwrap_or_else(default_kind);
+    Ok(input)
+}
+
+/// The field checks of `RememberInput` (`text`: 1 to 8000 characters).
+pub fn check_remember(input: &RememberInput) -> Result<(), String> {
+    let length = chars(&input.text);
+    if length < 1 {
+        return Err("text: String should have at least 1 character".to_owned());
+    }
+    if length > REMEMBER_TEXT_MAX_LENGTH {
+        return Err(format!(
+            "text: String should have at most {REMEMBER_TEXT_MAX_LENGTH} characters"
+        ));
+    }
+    Ok(())
+}
+
+/// Pydantic's lax reading of an `int` field: a bool, an integral float and
+/// a string of an integer are that integer.
+fn lax_int(value: &mut Value) {
+    let read = match value {
+        Value::Bool(flag) => Some(i64::from(*flag)),
+        Value::Number(number) if number.is_f64() => number
+            .as_f64()
+            .filter(|float| float.fract() == 0.0 && float.abs() < 9.0e15)
+            .map(|float| float as i64),
+        Value::String(text) => text
+            .trim_matches(crate::runtime::text_analysis::pystr::is_space)
+            .replace('_', "")
+            .parse::<i64>()
+            .ok(),
+        _ => None,
+    };
+    if let Some(read) = read {
+        *value = Value::from(read);
+    }
+}
+
+/// Read a `RecallInput`: the field types (`limit` read as Pydantic's lax
+/// `int`), the bound on `kind` as given, then `kind` coalesced.
+pub fn load_recall(mut document: Value) -> Result<RecallInput, String> {
+    if let Some(limit) = document.get_mut("limit") {
+        lax_int(limit);
+    }
+    let mut input: RecallInput = serde_json::from_value(document).map_err(|e| e.to_string())?;
+    if let Some(kind) = &input.kind {
+        kind_bound(kind)?;
+    }
+    input.kind = normalise_kind(input.kind.as_deref());
+    Ok(input)
+}
+
+/// The field checks of `RecallInput`.
+pub fn check_recall(input: &RecallInput) -> Result<(), String> {
+    if chars(&input.query) > RECALL_QUERY_MAX_LENGTH {
+        return Err(format!(
+            "query: String should have at most {RECALL_QUERY_MAX_LENGTH} characters"
+        ));
+    }
+    if input.limit < 1 {
+        return Err("limit: Input should be greater than or equal to 1".to_owned());
+    }
+    if input.limit > RECALL_MAX_LIMIT {
+        return Err(format!(
+            "limit: Input should be less than or equal to {RECALL_MAX_LIMIT}"
+        ));
+    }
+    Ok(())
+}
+
+/// The field checks of `ForgetInput`.
+pub fn check_forget(input: &ForgetInput) -> Result<(), String> {
+    let length = chars(&input.memory_id);
+    if length < 1 {
+        return Err("memory_id: String should have at least 1 character".to_owned());
+    }
+    if length > FORGET_MEMORY_ID_MAX_LENGTH {
+        return Err(format!(
+            "memory_id: String should have at most {FORGET_MEMORY_ID_MAX_LENGTH} characters"
+        ));
+    }
+    Ok(())
+}
+
+/// What the metadata holds under the allow-list key, as the reference tells
+/// the shapes apart.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AllowlistValue {
+    /// The key is absent (or `None`).
+    Absent,
+    /// A string: comma-separated scope values.
+    Text(String),
+    /// A list, tuple or set: each element's `str()`.
+    Items(Vec<String>),
+    /// Anything else.
+    Other,
+}
+
+/// `_allowed_scope_values(context)`: `None` for no restriction; otherwise
+/// the allowed scope values, the session-only fallback when the list is
+/// present but empty or of a type the reference does not read.
+pub fn allowed_scope_values(raw: &AllowlistValue) -> Option<BTreeSet<String>> {
+    let strip = |part: &str| {
+        part.trim_matches(crate::runtime::text_analysis::pystr::is_space)
+            .to_owned()
+    };
+    let values: BTreeSet<String> = match raw {
+        AllowlistValue::Absent => return None,
+        AllowlistValue::Text(text) => text
+            .split(',')
+            .map(strip)
+            .filter(|part| !part.is_empty())
+            .collect(),
+        AllowlistValue::Items(items) => items
+            .iter()
+            .map(|item| strip(item))
+            .filter(|part| !part.is_empty())
+            .collect(),
+        AllowlistValue::Other => BTreeSet::new(),
+    };
+    if values.is_empty() {
+        return Some(BTreeSet::from([EMPTY_ALLOWLIST_FALLBACK.to_owned()]));
+    }
+    Some(values)
+}
+
+/// `_scannable_strings(values)`: the strings among a host's extra fields,
+/// plain ones and the strings inside lists, in field order.
+pub fn scannable_strings(values: &Map<String, Value>) -> Vec<String> {
+    let mut found = Vec::new();
+    for value in values.values() {
+        match value {
+            Value::String(text) => found.push(text.clone()),
+            Value::Array(items) => {
+                found.extend(items.iter().filter_map(Value::as_str).map(str::to_owned))
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// `RememberTool.describe_write(result, scope)`.
+pub fn describe_write(decision: &str, memory_id: &str, scope: &str, kind: &str) -> String {
+    format!("{decision} memory {memory_id} (scope={scope}; kind={kind})")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn kind_is_stripped_and_coalesced() {
+        assert_eq!(normalise_kind(None), None);
+        assert_eq!(normalise_kind(Some("  ")).as_deref(), Some("fact"));
+        assert_eq!(
+            normalise_kind(Some(" decision ")).as_deref(),
+            Some("decision")
+        );
+        let input = load_remember(json!({"text": "t", "kind": ""})).unwrap();
+        assert_eq!(input.kind, "fact");
+        let input = load_recall(json!({"kind": " "})).unwrap();
+        assert_eq!(input.kind.as_deref(), Some("fact"));
+        assert!(load_remember(json!({"text": "t", "kind": "k".repeat(65)})).is_err());
+    }
+
+    #[test]
+    fn an_empty_allowlist_locks_to_session() {
+        assert_eq!(allowed_scope_values(&AllowlistValue::Absent), None);
+        let session = Some(BTreeSet::from(["session".to_owned()]));
+        assert_eq!(
+            allowed_scope_values(&AllowlistValue::Text(" , ,".into())),
+            session
+        );
+        assert_eq!(
+            allowed_scope_values(&AllowlistValue::Items(vec![])),
+            session
+        );
+        assert_eq!(allowed_scope_values(&AllowlistValue::Other), session);
+        assert_eq!(
+            allowed_scope_values(&AllowlistValue::Text("user, session".into())),
+            Some(BTreeSet::from(["session".to_owned(), "user".to_owned()]))
+        );
+    }
+
+    #[test]
+    fn extra_strings_are_found_in_lists_too() {
+        let extra = json!({"tags": ["a", 1, "b"], "source": "s", "n": 3});
+        assert_eq!(
+            scannable_strings(extra.as_object().unwrap()),
+            vec!["a", "b", "s"]
+        );
+    }
+}

@@ -42,9 +42,7 @@ pub const BUNDLED_LEXICON_JSON: &str = include_str!("tool_retrieval_lexicon.json
 
 /// Bound of the process-wide cache of analysed documents.
 pub const ANALYZED_DOCUMENT_CACHE_SIZE: usize = 8192;
-/// Bound of the reference's stem cache (`_STEM_CACHE_SIZE`). The crate stems
-/// without one: a document's terms are cached with its analysis, and a
-/// query's few words cost less to stem than to look up under a lock.
+/// Bound of the process-wide stem cache (`_STEM_CACHE_SIZE`).
 pub const STEM_CACHE_SIZE: usize = 65536;
 /// Past this many distinct query terms only the rarest are kept.
 pub const MAX_QUERY_TERMS: usize = 25;
@@ -458,8 +456,8 @@ pub struct AnalyzedDocument {
 /// Stem -> occurrences in `text`, added into `field` of `counts` (`_analyze_field`).
 fn analyze_field_into(text: &str, field: usize, counts: &mut HashMap<String, Frequencies>) -> u32 {
     let mut total = 0;
-    for word in content_words(text) {
-        counts.entry(stem(&word)).or_default()[field] += 1;
+    for term in cached_stems(&content_words(text)) {
+        counts.entry(term).or_default()[field] += 1;
         total += 1;
     }
     total
@@ -468,10 +466,156 @@ fn analyze_field_into(text: &str, field: usize, counts: &mut HashMap<String, Fre
 /// Stem -> occurrences in `text` (`_analyze_field`), in the order first seen.
 pub fn analyze_field(text: &str) -> IndexMap<String, u32> {
     let mut counts: IndexMap<String, u32> = IndexMap::new();
-    for word in content_words(text) {
-        *counts.entry(stem(&word)).or_default() += 1;
+    for term in cached_stems(&content_words(text)) {
+        *counts.entry(term).or_default() += 1;
     }
     counts
+}
+
+// ---------------------------------------------------------------------------
+// The stem cache (`_stem = functools.lru_cache(maxsize=_STEM_CACHE_SIZE)(stem)`)
+// ---------------------------------------------------------------------------
+
+const NO_SLOT: usize = usize::MAX;
+
+/// One entry of the stem cache, linked into its recency list.
+struct StemEntry {
+    word: Arc<str>,
+    stem: Arc<str>,
+    newer: usize,
+    older: usize,
+}
+
+/// A least-recently-used map of word to stem, bounded at
+/// [`STEM_CACHE_SIZE`], counting hits and misses as `functools.lru_cache`
+/// does: a lookup that finds the word is a hit and makes it the newest, one
+/// that does not is a miss, and the stem is then stored as the newest, the
+/// oldest leaving when the cache is full.
+struct StemCache {
+    slots: Vec<StemEntry>,
+    index: HashMap<Arc<str>, usize>,
+    newest: usize,
+    oldest: usize,
+    hits: u64,
+    misses: u64,
+}
+
+impl Default for StemCache {
+    fn default() -> Self {
+        Self {
+            slots: Vec::new(),
+            index: HashMap::new(),
+            newest: NO_SLOT,
+            oldest: NO_SLOT,
+            hits: 0,
+            misses: 0,
+        }
+    }
+}
+
+impl StemCache {
+    fn unlink(&mut self, slot: usize) {
+        let (newer, older) = (self.slots[slot].newer, self.slots[slot].older);
+        match newer {
+            NO_SLOT => self.newest = older,
+            _ => self.slots[newer].older = older,
+        }
+        match older {
+            NO_SLOT => self.oldest = newer,
+            _ => self.slots[older].newer = newer,
+        }
+    }
+
+    fn push_newest(&mut self, slot: usize) {
+        self.slots[slot].newer = NO_SLOT;
+        self.slots[slot].older = self.newest;
+        if self.newest != NO_SLOT {
+            self.slots[self.newest].newer = slot;
+        }
+        self.newest = slot;
+        if self.oldest == NO_SLOT {
+            self.oldest = slot;
+        }
+    }
+
+    /// The stem of `word`, from the cache or computed and stored.
+    fn get(&mut self, word: &str) -> Arc<str> {
+        if let Some(&slot) = self.index.get(word) {
+            self.hits += 1;
+            if slot != self.newest {
+                self.unlink(slot);
+                self.push_newest(slot);
+            }
+            return self.slots[slot].stem.clone();
+        }
+        self.misses += 1;
+        let stemmed: Arc<str> = Arc::from(stem(word));
+        let word: Arc<str> = Arc::from(word);
+        let slot = if self.slots.len() < STEM_CACHE_SIZE {
+            self.slots.push(StemEntry {
+                word: word.clone(),
+                stem: stemmed.clone(),
+                newer: NO_SLOT,
+                older: NO_SLOT,
+            });
+            self.slots.len() - 1
+        } else {
+            // Full: the oldest entry's slot takes the new word.
+            let slot = self.oldest;
+            self.unlink(slot);
+            let gone = std::mem::replace(&mut self.slots[slot].word, word.clone());
+            self.index.remove(&gone);
+            self.slots[slot].stem = stemmed.clone();
+            slot
+        };
+        self.index.insert(word, slot);
+        self.push_newest(slot);
+        stemmed
+    }
+}
+
+fn stem_cache() -> &'static LevelLock<StemCache> {
+    static CACHE: OnceLock<LevelLock<StemCache>> = OnceLock::new();
+    CACHE.get_or_init(|| LevelLock::with_default(Level::Cell))
+}
+
+/// The stem of `word`, through the process-wide stem cache (`_stem(word)`).
+pub fn cached_stem(word: &str) -> String {
+    stem_cache().with(|cache| cache.get(word)).to_string()
+}
+
+/// The stems of `words` in order, through the stem cache, under one taking
+/// of its lock: each word is looked up, and stemmed on a miss, in turn, so
+/// the counts and the recency order are what one `_stem` call per word gives.
+/// Stemming is native work on the words alone, held under the cache's
+/// cell-level lock for the few microseconds it takes.
+pub fn cached_stems(words: &[String]) -> Vec<String> {
+    if words.is_empty() {
+        return Vec::new();
+    }
+    stem_cache().with(|cache| {
+        words
+            .iter()
+            .map(|word| cache.get(word).to_string())
+            .collect()
+    })
+}
+
+/// `_stem.cache_info()`.
+pub fn stem_cache_info() -> CacheInfo {
+    stem_cache().with(|cache| CacheInfo {
+        hits: cache.hits,
+        misses: cache.misses,
+        maxsize: STEM_CACHE_SIZE,
+        currsize: cache.index.len(),
+    })
+}
+
+/// `_stem.cache_clear()`.
+pub fn stem_cache_clear() {
+    // The old entries are dropped outside the lock.
+    let dropped = stem_cache().with(std::mem::take);
+    drop(dropped);
 }
 
 fn analyze_uncached(document: &ToolDocument) -> AnalyzedDocument {
@@ -652,7 +796,7 @@ impl AnalyzedCatalogue {
 
     /// Stems of `query`'s content words, repeats kept, in query order (`query_terms`).
     pub fn query_terms(&self, query: &str) -> Vec<String> {
-        content_words(query).iter().map(|word| stem(word)).collect()
+        cached_stems(&content_words(query))
     }
 
     /// The fallback matcher, if one was built (`_fallback`).

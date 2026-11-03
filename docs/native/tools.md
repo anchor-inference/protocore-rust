@@ -22,15 +22,18 @@ Built and answering the pin:
 - **Retrieval** (`runtime/tool_retrieval.rs`): `Lexicon` (bundled one built once per
   process, imperatives, verb-prefix lookup), `split_summary`, `tool_line`,
   `parameter_text`, the per-document analysis cache (LRU, 8192), `AnalyzedCatalogue`,
-  `ToolIndex` (BM25F, the 25-term cap ranked by effective idf), the fallback matcher.
+  `ToolIndex` (BM25F, the 25-term cap ranked by effective idf), the fallback matcher,
+  and the stem cache (`cached_stem` / `cached_stems`: an LRU of 65 536 words that
+  counts hits and misses and evicts as the pin's `functools.lru_cache` on `stem`
+  does; a field or a query takes its lock once for all its words).
   Floats are summed in the reference's order, so scores equal the pin's to the bit.
 - **Registry** (`runtime/tool_registry.rs`): `RegistryCore<T>` is the whole logic over
   any tool handle — generations, groups, the index cache (4 per generation, newer
   generation wins), `search`, the three-layer `compute_effective_surface`, host
   ranker fusion. What it needs to know about a tool (document, `always_load`) it asks
   through a closure outside every lock. `ToolRegistry` implements the registry port
-  over `Arc<dyn Tool>`; `register_with` takes the `search_hint` / `always_load` the
-  port's `Tool` trait does not carry.
+  over `Arc<dyn Tool>`; it reads `search_hint` / `always_load` off the port's `Tool`
+  when it makes a document or a surface, as the reference reads them off the tool.
 - **Surface** (`runtime/tool_surface.rs`): `read_tool_surface` /
   `read_tool_surface_parts`, `definition_json` (= `model_dump_json()` of the pin's
   `ToolDefinition`), digest, `tool_surface_tokens(_with)`, per-audience claims,
@@ -42,8 +45,29 @@ Built and answering the pin:
   so the binding works with the contracts' Python classes once the types area builds
   them. `ToolSurface` is made with `dataclasses.make_dataclass`. `_analyze_document`,
   `_stem`, `_bundled_lexicon` are callables with `cache_info()` / `cache_clear()`.
+- **Deferral** (`runtime/tool_deferral.rs`): `plan_tool_deferral` (the choice of
+  groups: restored floor, lazy, dynamic, token budget, count limit with the room for
+  loaded tools, eager groups yielding only to the count), `render_tool_catalogue`,
+  `tool_rules_scope` / `tool_rules_mark` (HMAC-SHA256 under the host's key or a
+  per-process random one), `group_load_overflow`, `held_call_text`, `group_states`,
+  and `DeferralSlots`, the module's private engine attributes as one slot type. Bound
+  in `bind/tools/deferral.rs`; `ToolDeferral` is a native frozen dataclass.
+- **Built-in tools** (`tools/{ask_user,memory,tool_search}.rs`): the input models on
+  the model base (`frozen_py_model!`) with the reference's bounds and validators as
+  check and load functions (`AskUser*`; `kind` coalesced; a lax-int `limit`; a
+  comma-separated `select`), `_inline_json_schema`, the constants and the helpers that
+  take no `ToolContext`. `AskUserTool` is a `Tool` subclass made with native methods on
+  first access (`bind/tools/native_class.rs`); `invoke` is a native coroutine that
+  validates and raises the facade's `AskUserPauseRequested`.
 
-Checks: `crates/protocore/tests/tools_golden_retrieval.rs` replays
+Checks: `crates/protocore/tests/tools_golden_deferral.rs` replays
+`export/gate/golden/tool_deferral.jsonl` (`export/gate/golden_cases/tool_deferral.py`,
+`gate.d` check `golden_tool_deferral`: 672 plans over four catalogues, three group sets,
+eight constant sets and seven argument sets, with the group states; 128 overflows; 10
+catalogues rendered directly; 96 held-call answers; 15 marks; 3 discovery sets), and
+`crates/protocore-py/tests/test_tools_deferral.py` the same through the facade;
+`test_tools_builtin.py` compares the built-in models' verdicts, dumps and schemas with
+the pin's. `crates/protocore/tests/tools_golden_retrieval.rs` replays
 `export/gate/golden/tool_retrieval.jsonl` (recorded on the pin by
 `export/gate/golden_cases/tool_retrieval.py`: ~10k stems, ~1.5k texts, tool lines,
 the lexicon and 4k expansions, 4k rank cases over six catalogues and three settings,
@@ -58,18 +82,24 @@ build 6–16×, a query 1.2–5×.
 
 ## Where it stops
 
-- `runtime.tool_deferral`, `tools.ask_user`, `tools.memory`, `tools.tool_search`
-  (110 names) are stand-ins. `ask_user`/`memory`/`tool_search` declare Pydantic
-  models (the model base is the types area's) and subclass `Tool`; the deferral
-  functions take the engine (`EngineView`).
+- Still stand-ins: the deferral functions that take the engine
+  (`ensure_tool_deferral`, `build_tool_surface`, `observe_dispatched_tool`,
+  `calls_held_for_rules`, `hold_call_for_rules`, `seed_tool_groups`,
+  `seed_group_events`, `tools_loaded_this_step`, `tool_catalogue_block`,
+  `note_prompt_prefix_restarted` and their private helpers): `EngineView` has no
+  native configuration (`QueryEngineConfig` is a stand-in) and no context manager
+  yet. `RememberTool`, `RecallTool`, `ForgetTool`, `build_memory_tools`,
+  `memory_provenance`, the scope resolution and `ToolSearchTool`: they read a
+  `ToolContext` and call `IMemory` / the registry, which are other areas' contracts.
+- Gaps of the model base, kept as they are: a Python subclass of a native model with
+  new fields is refused, so `RememberInput` and `RecallInput` (which hosts subclass that
+  way) are built but stay stand-ins in the facade until the base takes such subclasses.
 - A tool is filed and sorted under the name it had when registered; the reference
   reads `tool.name` again on every sort.
 - The native classes cannot be patched through the module (the five native
   exceptions); a Python subclass of `AnalyzedCatalogue` / `ToolIndex` that does its
   work in `__init__` is not supported; `ToolRegistry._catalogue` is a fresh tuple per
   read (the reference returns the stored one).
-- The crate stems without the reference's 65 536-entry stem cache (`_stem.cache_info()`
-  reports zeros).
 
 ## Files
 

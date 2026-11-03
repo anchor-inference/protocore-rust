@@ -235,12 +235,10 @@ impl PyCached {
                 let analysed = core::analyze_document(&document_of(document)?);
                 Ok(analyzed_document(py, &analysed)?.unbind())
             }
-            (Cached::Stem, Some(token)) => Ok(protocore::runtime::stemmers::stem(
-                &token.extract::<String>()?,
-            )
-            .into_pyobject(py)?
-            .into_any()
-            .unbind()),
+            (Cached::Stem, Some(token)) => Ok(core::cached_stem(&token.extract::<String>()?)
+                .into_pyobject(py)?
+                .into_any()
+                .unbind()),
             (Cached::BundledLexicon, None) => Ok(bundled(py)?.into_any()),
             _ => Err(PyTypeError::new_err("wrong number of arguments")),
         }
@@ -253,7 +251,10 @@ impl PyCached {
                 let found = core::analyze_document_cache_info();
                 info.call1((found.hits, found.misses, found.maxsize, found.currsize))
             }
-            Cached::Stem => info.call1((0, 0, core::STEM_CACHE_SIZE, 0)),
+            Cached::Stem => {
+                let found = core::stem_cache_info();
+                info.call1((found.hits, found.misses, found.maxsize, found.currsize))
+            }
             Cached::BundledLexicon => {
                 let held = BUNDLED.with(|slot| usize::from(slot.is_some()));
                 info.call1((0, held, py.None(), held))
@@ -264,7 +265,7 @@ impl PyCached {
     fn cache_clear(&self) {
         match self.kind {
             Cached::AnalyzeDocument => core::analyze_document_cache_clear(),
-            Cached::Stem => {}
+            Cached::Stem => core::stem_cache_clear(),
             Cached::BundledLexicon => {
                 let dropped = BUNDLED.with(Option::take);
                 drop(dropped);
