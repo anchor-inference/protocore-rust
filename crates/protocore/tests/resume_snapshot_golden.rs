@@ -223,9 +223,16 @@ async fn run_case(case: &Map<String, Value>) -> Result<Value, TurnError> {
     }
     later(case, &clock);
     let mut native = Value::Object(snapshot(&engine)?);
+    // The engine's seam (with its history cache, warmed by the turn's own
+    // snapshots) answers the same.
+    let mut seamed = engine.seams().snapshot.clone().unwrap().snapshot(&engine)?;
+    if turned {
+        mask_created_at(&mut seamed);
+    }
     if turned {
         mask_created_at(&mut native);
     }
+    assert_eq!(native, seamed, "the cached snapshot is the uncached one");
     Ok(native)
 }
 
@@ -287,4 +294,44 @@ fn history_round_trips_through_the_payload() {
     for (m, v) in engine.history().iter().zip(history) {
         assert_eq!(&m.to_json(), v);
     }
+}
+
+/// A repeated snapshot reuses the dump of the unchanged prefix only: an
+/// append, a replaced message, a shortened history and a replaced history
+/// all come out as an uncached dump does.
+#[test]
+fn the_history_cache_follows_every_change() {
+    use protocore::contracts::types::MessageRole;
+    use protocore::runtime::query_engine::snapshot::HistoryJsonCache;
+    let case = case("history_long");
+    let llm = InMemoryLLMProvider::new();
+    let (engine, _) = build(&case, &llm);
+    let cache = HistoryJsonCache::default();
+    let fresh = |h: &HistorySnapshot| h.iter().map(ContractModel::to_json).collect::<Vec<_>>();
+    let mut h = engine.history();
+    assert_eq!(cache.dump(&h), fresh(&h));
+    assert_eq!(cache.dump(&h), fresh(&h));
+    h.push(Message::text_message(MessageRole::User, "appended"));
+    assert_eq!(cache.dump(&h), fresh(&h));
+    let mut replaced = HistorySnapshot::new();
+    for (i, m) in h.iter().enumerate() {
+        if i == 7 {
+            replaced.push(Message::text_message(
+                MessageRole::Assistant,
+                "changed in the middle",
+            ));
+        } else {
+            replaced.push(h.get_shared(i).unwrap().clone());
+        }
+        let _ = m;
+    }
+    assert_eq!(cache.dump(&replaced), fresh(&replaced));
+    let mut short = HistorySnapshot::new();
+    for i in 0..5 {
+        short.push(replaced.get_shared(i).unwrap().clone());
+    }
+    assert_eq!(cache.dump(&short), fresh(&short));
+    let empty = HistorySnapshot::new();
+    assert_eq!(cache.dump(&empty), fresh(&empty));
+    assert_eq!(cache.dump(&h), fresh(&h));
 }
