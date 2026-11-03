@@ -6,7 +6,6 @@
 # do not edit.
 """Compaction as a retained-tail checkpoint the next LLM request cannot read through."""
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from protocore.contracts.runtime_constants import LoopConstants
@@ -17,12 +16,12 @@ from protocore.contracts.tool_roles import (
     ToolRoleMap,
 )
 from protocore.contracts.types import COMPACTION_SUMMARY_METADATA_KEY, Message, MessageRole
-tracked_tool_names = _Unbuilt("protocore.runtime.compact_checkpoint.tracked_tool_names")
-CompactCheckpoint = _Unbuilt("protocore.runtime.compact_checkpoint.CompactCheckpoint")
-collect_file_op_facts = _Unbuilt("protocore.runtime.compact_checkpoint.collect_file_op_facts")
-build_checkpoint = _Unbuilt("protocore.runtime.compact_checkpoint.build_checkpoint")
-apply_checkpoint = _Unbuilt("protocore.runtime.compact_checkpoint.apply_checkpoint")
-overflow_should_compact = _Unbuilt("protocore.runtime.compact_checkpoint.overflow_should_compact")
+from protocore._rs.runtime.compact_checkpoint import tracked_tool_names as tracked_tool_names
+from protocore._rs.runtime.compact_checkpoint import CompactCheckpoint as CompactCheckpoint
+from protocore._rs.runtime.compact_checkpoint import collect_file_op_facts as collect_file_op_facts
+from protocore._rs.runtime.compact_checkpoint import build_checkpoint as build_checkpoint
+from protocore._rs.runtime.compact_checkpoint import apply_checkpoint as apply_checkpoint
+from protocore._rs.runtime.compact_checkpoint import overflow_should_compact as overflow_should_compact
 __all__ = [
     "CompactCheckpoint",
     "apply_checkpoint",

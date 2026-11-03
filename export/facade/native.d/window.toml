@@ -1,0 +1,59 @@
+# Names of the pin that the extension builds, for the window area (prompt
+# caching, stale-result trim, result split and entry cap, untrusted fence,
+# manifest diff, history persistence, compaction checkpoint). The facade
+# generator (export/scripts/gen_facade.py) imports each of them from
+# protocore._rs.<module> instead of binding a stand-in.
+
+area = "window"
+names = [
+    "protocore.runtime.compact_checkpoint.CompactCheckpoint",
+    "protocore.runtime.compact_checkpoint.apply_checkpoint",
+    "protocore.runtime.compact_checkpoint.build_checkpoint",
+    "protocore.runtime.compact_checkpoint.collect_file_op_facts",
+    "protocore.runtime.compact_checkpoint.overflow_should_compact",
+    "protocore.runtime.compact_checkpoint.tracked_tool_names",
+    "protocore.runtime.history_persist.HistoryPersister",
+    "protocore.runtime.history_persist.OrderedHistoryPersister",
+    "protocore.runtime.history_persist._whole",
+    "protocore.runtime.history_persist.history_rewrite",
+    "protocore.runtime.history_persist.logger",
+    "protocore.runtime.history_persist.persist_history",
+    "protocore.runtime.manifest_diff.ManifestDiff",
+    "protocore.runtime.manifest_diff._OTHER_PARTS",
+    "protocore.runtime.manifest_diff._PART_WORDS",
+    "protocore.runtime.manifest_diff._PREFIX_ORDER",
+    "protocore.runtime.manifest_diff._decode",
+    "protocore.runtime.manifest_diff._first_difference",
+    "protocore.runtime.manifest_diff._inline",
+    "protocore.runtime.manifest_diff._volatile_suffix",
+    "protocore.runtime.manifest_diff.diff_request_manifests",
+    "protocore.runtime.prompt_caching.MAX_BREAKPOINTS",
+    "protocore.runtime.prompt_caching.apply_system_and_3",
+    "protocore.runtime.stale_result_trim._calls_of_the_latest_round",
+    "protocore.runtime.stale_result_trim._carried_lines",
+    "protocore.runtime.stale_result_trim._message_chars",
+    "protocore.runtime.stale_result_trim._protected_prefixes",
+    "protocore.runtime.stale_result_trim._shortened",
+    "protocore.runtime.stale_result_trim._widest_rest",
+    "protocore.runtime.stale_result_trim.stale_trim_batch_chars",
+    "protocore.runtime.stale_result_trim.trim_stale_results",
+    "protocore.runtime.tool_result_entry_cap.TOOL_RESULT_CUT_ON_ENTRY_METADATA_KEY",
+    "protocore.runtime.tool_result_entry_cap._head_within",
+    "protocore.runtime.tool_result_entry_cap._middle_marker",
+    "protocore.runtime.tool_result_entry_cap._pointer",
+    "protocore.runtime.tool_result_entry_cap._tail_within",
+    "protocore.runtime.tool_result_entry_cap.cap_fresh_result",
+    "protocore.runtime.tool_result_entry_cap.logger",
+    "protocore.runtime.tool_result_split.ResultProjection",
+    "protocore.runtime.tool_result_split.project_result_content",
+    "protocore.runtime.untrusted_output.UNTRUSTED_TOOL_OUTPUT_TEMPLATE",
+    "protocore.runtime.untrusted_output._FENCE_ID_HEX",
+    "protocore.runtime.untrusted_output.fence_id",
+    "protocore.runtime.untrusted_output.fence_overhead_text",
+    "protocore.runtime.untrusted_output.fence_untrusted_output",
+    "protocore.runtime.untrusted_output.fence_untrusted_result",
+]
+# A field-only dataclass the turn never reads: the facade copies the pin's.
+dataclass_python = [
+    "protocore.runtime.history_persist.HistoryDelta",
+]
