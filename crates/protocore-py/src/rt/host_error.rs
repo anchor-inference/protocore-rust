@@ -18,6 +18,7 @@
 
 use std::sync::Arc;
 
+use protocore::contracts::llm::{LlmError, LlmErrorKind, ProviderFailure, ProviderFailureReason};
 use protocore::exec::cancel::IsCancelled;
 use protocore::ports::{HostValue, PortError, Raised};
 use pyo3::exceptions::{PyBaseException, PyException, PyRuntimeError};
@@ -145,6 +146,53 @@ fn qualname(cls: &Bound<'_, PyAny>) -> Option<String> {
     Some(format!("{module}.{name}"))
 }
 
+/// A host `LLMError` (`protocore/contracts/llm.py`) read attribute by
+/// attribute, on the loop's thread, so the turn reads its verdict without the
+/// GIL: `retryable` as the instance settled it, `classified` (a
+/// `ProviderFailure`), and the sizes of a context-window rejection. An
+/// attribute that is missing or of another type reads as unset.
+fn llm_error_from_py(
+    value: &Bound<'_, PyBaseException>,
+    kind: LlmErrorKind,
+    message: String,
+) -> LlmError {
+    macro_rules! opt {
+        ($obj:expr, $name:expr, $t:ty) => {
+            $obj.getattr($name)
+                .ok()
+                .filter(|v| !v.is_none())
+                .and_then(|v| v.extract::<$t>().ok())
+        };
+    }
+    let obj = value.as_any();
+    let classified = obj
+        .getattr("classified")
+        .ok()
+        .filter(|v| !v.is_none())
+        .and_then(|c| {
+            let reason = c.getattr("reason").ok()?;
+            let reason: String = reason
+                .getattr("value")
+                .and_then(|v| v.extract())
+                .or_else(|_| reason.extract())
+                .ok()?;
+            let reason: ProviderFailureReason = reason.parse().ok()?;
+            let mut failure = ProviderFailure::new(
+                reason,
+                opt!(c, "retryable", bool).unwrap_or(false),
+                opt!(c, "provider_message", String).unwrap_or_default(),
+            );
+            failure.should_fallback = opt!(c, "should_fallback", bool).unwrap_or(false);
+            failure.retry_after_seconds = opt!(c, "retry_after_seconds", f64);
+            Some(failure)
+        });
+    let mut error = LlmError::new(kind, message, opt!(obj, "retryable", bool), classified);
+    error.context_window = opt!(obj, "context_window", i64);
+    error.input_tokens = opt!(obj, "input_tokens", i64);
+    error.requested_output_tokens = opt!(obj, "requested_output_tokens", i64);
+    error
+}
+
 /// An exception the host raised, as the contract's error: class chain,
 /// message, and the object itself.
 pub(crate) fn port_error_from_py(py: Python<'_>, err: PyErr) -> PortError {
@@ -162,8 +210,11 @@ pub(crate) fn port_error_from_py(py: Python<'_>, err: PyErr) -> PortError {
         })
         .unwrap_or_default();
     let message = value.str().map(|s| s.to_string()).unwrap_or_default();
-    let raised = Raised::new(classes, Arc::<str>::from(message))
-        .with_origin(HostValue::new(PyOrigin(value.into_any().unbind())));
+    let mut raised = Raised::new(classes, Arc::<str>::from(message.clone()));
+    if let Some(kind) = LlmErrorKind::of_raised(&raised) {
+        raised = raised.with_native(Arc::new(llm_error_from_py(&value, kind, message)));
+    }
+    let raised = raised.with_origin(HostValue::new(PyOrigin(value.into_any().unbind())));
     if is_cancelled(py, &err) {
         PortError::Cancelled(raised)
     } else if err.is_instance_of::<PyException>(py) {
