@@ -195,9 +195,18 @@ pub fn json_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
 /// Read a JSON document into Python, so a text can go through the same reader
 /// a mapping does and be measured by the same checks.
 pub fn json_text_to_py(py: Python<'_>, title: &str, text: &str) -> PyResult<Py<PyAny>> {
-    let value: Value = serde_json::from_str(text)
-        .map_err(|e| pydantic_validation_error(py, title, &e.to_string()))?;
-    json_to_py(py, &value)
+    match serde_json::from_str::<Value>(text) {
+        Ok(value) => json_to_py(py, &value),
+        Err(e) => {
+            // Pydantic's JSON reader takes `NaN` and `Infinity`, which strict
+            // JSON does not: a document carrying one is read as Python reads
+            // it, so the field's own check says what is wrong with it.
+            if let Ok(read) = py.import("json")?.call_method1("loads", (text,)) {
+                return Ok(read.unbind());
+            }
+            Err(pydantic_validation_error(py, title, &e.to_string()))
+        }
+    }
 }
 
 /// The same conversion for a value that has already been established as data.
@@ -605,6 +614,16 @@ fn py_to_value_at(obj: &Bound<'_, PyAny>, path: &Path<'_>, depth: usize) -> PyRe
     }
     if let Ok(text) = obj.cast_exact::<pyo3::types::PyString>() {
         return Ok(Value::String(text.to_str()?.to_string()));
+    }
+    // Bytes travel as the standard base64 a JSON dump writes them as.
+    if obj.is_instance_of::<pyo3::types::PyBytes>() {
+        let text = obj
+            .py()
+            .import("base64")?
+            .call_method1("b64encode", (obj,))?
+            .call_method1("decode", ("ascii",))?
+            .extract::<String>()?;
+        return Ok(Value::String(text));
     }
     if let Ok(dict) = obj.cast::<PyDict>() {
         let mut map = serde_json::Map::new();

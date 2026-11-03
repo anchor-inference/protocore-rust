@@ -92,8 +92,8 @@ class CacheObserverProtocol(Protocol):
         ...
 
 
-REQUEST_MANIFEST_SCHEMA_KEY = _Unbuilt("protocore.contracts.observability.REQUEST_MANIFEST_SCHEMA_KEY")
-REQUEST_MANIFEST_SCHEMA_VERSION = _Unbuilt("protocore.contracts.observability.REQUEST_MANIFEST_SCHEMA_VERSION")
+from protocore._rs.contracts.observability import REQUEST_MANIFEST_SCHEMA_KEY as REQUEST_MANIFEST_SCHEMA_KEY
+from protocore._rs.contracts.observability import REQUEST_MANIFEST_SCHEMA_VERSION as REQUEST_MANIFEST_SCHEMA_VERSION
 MANIFEST_VALUE_SLOTS = _Unbuilt("protocore.contracts.observability.MANIFEST_VALUE_SLOTS")
 
 

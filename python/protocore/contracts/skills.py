@@ -15,8 +15,8 @@ from collections.abc import Sequence
 from typing import Final, Protocol, runtime_checkable
 from pydantic import BaseModel, ConfigDict, Field
 from protocore.contracts.types import SkillManifest
-SKILL_ENTRY_PATH = _Unbuilt("protocore.contracts.skills.SKILL_ENTRY_PATH")
-SKILL_ENTRY_MIME_TYPE = _Unbuilt("protocore.contracts.skills.SKILL_ENTRY_MIME_TYPE")
+from protocore._rs.contracts.skills import SKILL_ENTRY_PATH as SKILL_ENTRY_PATH
+from protocore._rs.contracts.skills import SKILL_ENTRY_MIME_TYPE as SKILL_ENTRY_MIME_TYPE
 
 
 class SkillStoreError(Exception):

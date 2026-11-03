@@ -102,7 +102,7 @@ from pydantic import (
     field_serializer,
     field_validator,
 )
-_WORKSPACE_CONTENT_B64_PREFIX = _Unbuilt("protocore.contracts.workspace._WORKSPACE_CONTENT_B64_PREFIX")
+from protocore._rs.contracts.workspace import _WORKSPACE_CONTENT_B64_PREFIX as _WORKSPACE_CONTENT_B64_PREFIX
 
 
 class WorkspaceError(Exception):

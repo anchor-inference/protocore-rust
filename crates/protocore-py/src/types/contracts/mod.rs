@@ -7,11 +7,15 @@
 
 use pyo3::prelude::*;
 
+pub mod constants;
 pub mod interrupt;
 pub mod llm;
+pub mod types;
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    constants::register(m)?;
     interrupt::register(m)?;
     llm::register(m)?;
+    types::register(m)?;
     Ok(())
 }

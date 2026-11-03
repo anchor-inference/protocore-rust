@@ -41,6 +41,7 @@ frozen_py_model!(
     validate = checked,
 );
 crate::model_class_meta!(PyProviderFailure, "ProviderFailure");
+crate::model_pydantic_schema!(PyProviderFailure);
 
 frozen_py_model!(
     PyLLMObservabilityContext,
@@ -51,6 +52,7 @@ frozen_py_model!(
     host = [],
 );
 crate::model_class_meta!(PyLLMObservabilityContext, "LLMObservabilityContext");
+crate::model_pydantic_schema!(PyLLMObservabilityContext);
 
 #[pymethods]
 impl PyLLMObservabilityContext {
@@ -69,6 +71,7 @@ frozen_py_model!(
     host = [],
 );
 crate::model_class_meta!(PyLLMResponseUsage, "LLMResponseUsage");
+crate::model_pydantic_schema!(PyLLMResponseUsage);
 
 frozen_py_model!(
     PyLLMStreamEvent,
@@ -79,6 +82,7 @@ frozen_py_model!(
     host = [],
 );
 crate::model_class_meta!(PyLLMStreamEvent, "LLMStreamEvent");
+crate::model_pydantic_schema!(PyLLMStreamEvent);
 
 frozen_py_model!(
     PyProviderDelta,
@@ -89,6 +93,7 @@ frozen_py_model!(
     host = [],
 );
 crate::model_class_meta!(PyProviderDelta, "ProviderDelta");
+crate::model_pydantic_schema!(PyProviderDelta);
 
 fn reasons(py: Python<'_>, listed: &[ProviderFailureReason]) -> PyResult<Py<PyAny>> {
     let class = facade_attr(py, MODULE, "ProviderFailureReason")?;
