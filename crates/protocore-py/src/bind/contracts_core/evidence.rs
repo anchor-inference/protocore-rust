@@ -25,6 +25,75 @@ fn checked<T: ContractModel>(value: &T) -> Result<(), String> {
     value.validate()
 }
 
+/// A JSON-object field the pin canonicalises with `canonical_frozen_object`
+/// (`requirements`, `metadata`). The Rust document holds JSON, which has no
+/// `NaN` and no key but text, so what the pin refuses at the field (`NaN`,
+/// `inf`, a value `json.dumps` cannot write, a key that is not a string) is
+/// refused here, on the objects given, before the document is read.
+trait JsonObjectField {
+    const MODEL: &'static str;
+    const FIELD: &'static str;
+}
+
+struct RequirementsField;
+struct MetadataField;
+
+impl JsonObjectField for RequirementsField {
+    const MODEL: &'static str = "RequirementsManifest";
+    const FIELD: &'static str = "requirements";
+}
+
+impl JsonObjectField for MetadataField {
+    const MODEL: &'static str = "EvidenceRecord";
+    const FIELD: &'static str = "metadata";
+}
+
+struct JsonObjectHooks<F>(std::marker::PhantomData<F>);
+
+fn refuse_json_object<F: JsonObjectField>(
+    py: Python<'_>,
+    kwargs: &Bound<'_, PyDict>,
+) -> PyResult<()> {
+    let Some(value) = kwargs.get_item(F::FIELD)? else {
+        return Ok(());
+    };
+    let mapping = py.import("collections.abc")?.getattr("Mapping")?;
+    if !value.is_instance(&mapping)? {
+        return Ok(());
+    }
+    for key in value.call_method0("keys")?.try_iter()? {
+        if !key?.is_instance_of::<pyo3::types::PyString>() {
+            return Err(crate::types::pydantic::pydantic_field_error(
+                py,
+                F::MODEL,
+                F::FIELD,
+                "Input should be a valid string",
+            ));
+        }
+    }
+    let name = pyo3::types::PyString::new(py, F::FIELD);
+    match canonical_frozen_object(&value, name.as_any()) {
+        Ok(_) => Ok(()),
+        Err(error) if error.is_instance_of::<pyo3::exceptions::PyValueError>(py) => {
+            Err(crate::types::pydantic::pydantic_field_error(
+                py,
+                F::MODEL,
+                F::FIELD,
+                &format!("{} must be JSON-compatible", F::FIELD),
+            ))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+impl<F: JsonObjectField, T: pyo3::PyClass> crate::types::model::ModelHooks<T>
+    for JsonObjectHooks<F>
+{
+    fn build(py: Python<'_>, kwargs: &Bound<'_, PyDict>) -> Option<PyResult<T>> {
+        refuse_json_object::<F>(py, kwargs).err().map(Err)
+    }
+}
+
 frozen_py_model!(
     PyRequirementsManifest,
     "RequirementsManifest",
@@ -33,6 +102,7 @@ frozen_py_model!(
     interned = [],
     host = [],
     validate = checked,
+    hooks = JsonObjectHooks<RequirementsField>,
     frozen_json = ["requirements"],
     serialized = ["requirements"],
 );
@@ -83,6 +153,7 @@ frozen_py_model!(
     interned = [],
     host = [],
     validate = checked,
+    hooks = JsonObjectHooks<MetadataField>,
     frozen_json = ["metadata"],
     serialized = ["metadata"],
 );

@@ -280,12 +280,6 @@ def test_every_field_declares_the_pins_default(scans: dict[str, dict]) -> None:
     assert not differ, "\n".join(differ)
 
 
-# Fields the pin freezes into a ``MappingProxyType``; the model base builds that read with ``frozen_json``
-# (until it lands the native field holds a ``dict``; listed in ``test_contracts_core_parity.py``).
-FROZEN_JSON_PENDING = {"protocore.contracts.evidence.RequirementsManifest.requirements",
-                       "protocore.contracts.evidence.EvidenceRecord.metadata"}
-
-
 def test_every_native_model_fills_a_left_out_field_as_the_pin(scans: dict[str, dict]) -> None:
     wheel = scans["wheel"]["instances"]
     assert wheel, "no natively built model found"
@@ -305,7 +299,7 @@ def test_every_native_model_fills_a_left_out_field_as_the_pin(scans: dict[str, d
         f"{model}.{field}: pin {pin[model].get(field)} wheel {got}"
         for model in wheel
         for field, got in wheel[model].items()
-        if pin[model].get(field) != got and f"{model}.{field}" not in FROZEN_JSON_PENDING
+        if pin[model].get(field) != got
     ]
     differ += [f"{model}.{field}: only the pin fills it" for model in pin for field in pin[model]
                if field not in wheel[model]]

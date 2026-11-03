@@ -79,13 +79,17 @@ def plain(value: Any) -> Any:
         return {str(k): plain(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return [plain(v) for v in value]
-    if isinstance(value, (str, int, float, bool)) or value is None:
+    if isinstance(value, str):
+        return re.sub(r" at 0x[0-9a-f]+>", " at 0x...>", value)
+    if isinstance(value, (int, float, bool)) or value is None:
         return value
     if isinstance(value, BaseException):
         return ["exc", type(value).__name__, str(value)]
     if callable(value) and not isinstance(value, type) and hasattr(value, "__name__") and type(value).__name__ in ("function", "builtin_function_or_method"):
         return ["callable", value.__name__]
-    return ["repr", repr(value)]
+    # Pydantic parses a timezone to its own ``TzInfo(0)``; the native reading gives ``datetime.timezone.utc``
+    # (the same offset, a different class: listed in ``test_contracts_core_parity.py``).
+    return ["repr", repr(value).replace("TzInfo(0)", "datetime.timezone.utc").replace("TzInfo(UTC)", "datetime.timezone.utc")]
 
 
 def unqualified(text: str) -> str:
@@ -147,7 +151,7 @@ def ask_model(out: dict[str, Any], key: str, cls, valid: list[dict[str, Any]], r
         k = f"{key}.v{i}"
         made = call(lambda: cls(**data))
         if isinstance(made, list) and made[:1] == ["raised"]:
-            out[f"{k}.construct"] = made
+            out[f"{k}.construct"] = refusal(lambda: cls(**data))
             continue
         model = cls(**data)
         stamp = {n for n, f in cls.model_fields.items() if f.default_factory is not None
@@ -327,7 +331,9 @@ MODELS.update({
     "requirements_manifest": ("protocore.contracts.evidence", "RequirementsManifest", [
         {"revision": "1"}, REQUIREMENTS, {"revision": "r", "requirements": {"b": 1, "a": {"z": [1, 2], "y": None}}},
     ], [{}, {"revision": 1}, {"revision": "1", "requirements": []}, {"revision": "1", "requirements": {"a": float("nan")}},
-        {"revision": "1", "requirements": {1: 2}}, {"revision": "1", "zz": 1}, 5]),
+        {"revision": "1", "requirements": {1: 2}}, {"revision": "1", "zz": 1}, 5,
+        {"revision": "1", "requirements": {"a": [float("-inf")]}}, {"revision": "1", "requirements": {"a": object()}},
+        {"revision": "1", "requirements": {"a": {1, 2}}}]),
     "artifact_declaration": ("protocore.contracts.evidence", "ArtifactDeclaration", [ARTIFACT, {**ARTIFACT, "size_bytes": 0}],
         [{}, {**ARTIFACT, "size_bytes": -1}, {**ARTIFACT, "size_bytes": "x"}, {**ARTIFACT, "zz": 1}, 5]),
     "citation_span": ("protocore.contracts.evidence", "CitationSpan", [CITATION, {**CITATION, "start_offset": 0, "end_offset": 0}],
@@ -340,7 +346,8 @@ MODELS.update({
         {**ROOT_ORIGIN, "zz": 1}, 5,
     ]),
     "evidence_record": ("protocore.contracts.evidence", "EvidenceRecord", [RECORD, {**RECORD, "metadata": {}}],
-        [{}, {**RECORD, "record_id": ""}, {**RECORD, "origin": {}}, {**RECORD, "metadata": []}, {**RECORD, "observed_at": "bad"},
+        [{}, {**RECORD, "record_id": ""}, {**RECORD, "origin": {}}, {**RECORD, "metadata": []}, {**RECORD, "observed_at": "bad"}, {**RECORD, "metadata": {"a": float("nan")}},
+         {**RECORD, "metadata": {"a": [float("inf")]}}, {**RECORD, "metadata": {1: 2}}, {**RECORD, "metadata": {"a": object()}},
          {**RECORD, "producer_id": ""}, {**RECORD, "zz": 1}, 5]),
     "evidence_producer_binding": ("protocore.contracts.evidence", "EvidenceProducerBinding", [{"producer_id": "p", "producer_revision": "1"}],
         [{}, {"producer_id": "", "producer_revision": "1"}, {"producer_id": "p", "producer_revision": ""}, {"producer_id": "p"}, 5]),
