@@ -1,0 +1,604 @@
+# The dataclasses the pin names in a module's __all__ - written by
+# export/scripts/check_surface.py --classes --write; checked by --classes.
+#
+# Policy. Every one of them is `dataclass-native` - the extension builds it
+# as a class with the pin's `__dataclass_fields__` (real `dataclasses.Field`
+# objects, in the pin's order), `__dataclass_params__`, `__match_args__`,
+# `__init__` over the init fields, dataclass `__eq__`/`__hash__`/`__repr__`,
+# `FrozenInstanceError` from `__setattr__` when frozen, `object.__setattr__`
+# through the field's descriptor, and `__dict__` as a snapshot of the
+# fields - unless the area that owns its module lists it under
+# `dataclass_python` in its own export/facade/native.d/<area>.toml. Then the
+# facade copies the pin's class verbatim (`dataclass-python`), which only a
+# carrier of the host's data that the turn never reads may be, and only
+# when its body declares fields and nothing else (`field_only`); the
+# generator refuses anything else, and anything marked `native_required`.
+# check_surface.py --surface compares every built one with this table:
+# is_dataclass, the field names in order, frozen, and replace() of a
+# default instance.
+#
+# 97 classes, 70 frozen, 52 field-only.
+
+[[class]]
+name = "protocore.contracts.background.AgentRef"
+frozen = true
+fields = ["name", "child_run_id"]
+field_only = true
+
+[[class]]
+name = "protocore.contracts.background.WorkSpec"
+frozen = true
+fields = ["session_id", "kind", "label", "tool_call_id", "notify_on_finish", "expected_seconds", "timeout_seconds", "agent", "owner_scope"]
+field_only = true
+
+[[class]]
+name = "protocore.contracts.background.TaskRecord"
+frozen = false
+fields = ["id", "session_id", "kind", "owner_scope", "status", "label", "started_at", "finished_at", "exit_code", "error", "timeout_seconds", "expected_seconds", "notify_on_finish", "tool_call_id", "agent"]
+field_only = false
+
+[[class]]
+name = "protocore.contracts.events.ByReferenceField"
+frozen = true
+fields = ["field", "digest_field", "complete_field"]
+field_only = true
+
+[[class]]
+name = "protocore.contracts.events.PayloadReference"
+frozen = true
+fields = ["payload", "field", "digest", "value", "complete"]
+field_only = true
+
+[[class]]
+name = "protocore.contracts.interrupt.PendingInterrupt"
+frozen = true
+fields = ["interrupt_id", "kind", "tool_call_id", "tool_name", "payload", "created_at_ms", "expires_at_ms"]
+field_only = false
+
+[[class]]
+name = "protocore.contracts.interrupt.InterruptResolution"
+frozen = true
+fields = ["interrupt_id", "decision", "updated_input", "answer", "reason"]
+field_only = false
+
+[[class]]
+name = "protocore.contracts.llm.CacheBreakpoint"
+frozen = true
+fields = ["message_index", "cache_control_type", "rationale"]
+field_only = true
+
+[[class]]
+name = "protocore.contracts.middleware.LifecycleRegistration"
+frozen = true
+fields = ["point", "kind", "owner", "handler", "scope", "priority", "timeout_s", "seq"]
+field_only = false
+
+[[class]]
+name = "protocore.contracts.reasoning_effort.EffortRequest"
+frozen = true
+fields = ["tenant_id", "run_id", "session_id", "turn_id", "model", "message", "base_effort"]
+field_only = true
+
+[[class]]
+name = "protocore.contracts.recovery.RecoveryBudget"
+frozen = false
+fields = ["max_attempts", "max_seconds", "attempts", "by_kind", "started_at"]
+field_only = false
+
+[[class]]
+name = "protocore.contracts.run_state.ConsecutiveErrorStreak"
+frozen = false
+fields = ["tool_name", "signature", "count"]
+field_only = true
+
+[[class]]
+name = "protocore.contracts.run_state.SignatureStreak"
+frozen = false
+fields = ["signature", "count"]
+field_only = true
+
+[[class]]
+name = "protocore.contracts.run_state.ToolStreak"
+frozen = false
+fields = ["tool_name", "count"]
+field_only = true
+
+[[class]]
+name = "protocore.contracts.run_state.ToolCallSoftCapState"
+frozen = false
+fields = ["counts", "warnings", "lock"]
+field_only = true
+
+[[class]]
+name = "protocore.contracts.run_state.RunScopedState"
+frozen = false
+fields = ["rc", "root_run_id", "cancel_event", "tool_shared_state_lock", "run_work_ledger", "recovery_budget", "subagent_tree_budget", "subagent_tree_permit", "tool_call_soft_caps", "tool_call_soft_cap_state", "consecutive_error", "transport_down", "transport_down_injection_pending", "string_type", "satisfied_preconditions", "session_grants", "tool_error_counter", "adaptive_safety_band", "run_metadata", "host"]
+field_only = false
+native_required = true
+
+[[class]]
+name = "protocore.contracts.run_state.TranscriptOrderedState"
+frozen = false
+fields = ["consecutive_error", "transport_down", "transport_down_injection_pending", "string_type", "satisfied_preconditions", "soft_cap_counts"]
+field_only = true
+
+[[class]]
+name = "protocore.contracts.tool_retrieval.ToolDocument"
+frozen = true
+fields = ["name", "description", "search_hint", "parameters"]
+field_only = true
+
+[[class]]
+name = "protocore.contracts.tool_retrieval.RetrievalSettings"
+frozen = true
+fields = ["name_weight", "search_hint_weight", "summary_weight", "description_weight", "parameters_weight", "bm25_k1", "bm25_b", "lexicon_weight", "fusion_rank_constant"]
+field_only = false
+
+[[class]]
+name = "protocore.contracts.tool_roles.ToolRoleMap"
+frozen = true
+fields = ["roles", "argument_aliases"]
+field_only = false
+
+[[class]]
+name = "protocore.contracts.turn_context.TurnContextRequest"
+frozen = true
+fields = ["tenant_id", "run_id", "session_id", "turn_id", "model"]
+field_only = true
+
+[[class]]
+name = "protocore.contracts.turn_policy.TurnFlags"
+frozen = false
+fields = ["assistant_message_idx", "terminal_yielded", "backstop_armed", "approval_pending", "terminal_tool_completed", "terminal_nudge_used"]
+field_only = true
+
+[[class]]
+name = "protocore.contracts.turn_policy.TurnPolicyOutcome"
+frozen = false
+fields = ["directive", "extra_turn", "turn_budget", "rebuild_context", "reason", "tool_calls"]
+field_only = true
+
+[[class]]
+name = "protocore.contracts.turn_policy.TurnContext"
+frozen = false
+fields = ["engine", "flags", "coordinate", "outcome", "text_emitted", "reasoning_emitted", "terminal_tool_finished", "turn_budget", "stored_stream_error", "tool_calls_pending", "pending_tool_calls", "finish_reason", "stream_error", "reasoning_chars", "tool_results_ready", "record_partial_attempt", "cancel_checkpoint", "stream_repeat_guard", "dispatched_tools"]
+field_only = true
+
+[[class]]
+name = "protocore.providers.chain.ChainRung"
+frozen = true
+fields = ["name", "model", "provider", "factory", "context_window", "max_output_tokens"]
+field_only = false
+
+[[class]]
+name = "protocore.providers.context_window.FoundWindow"
+frozen = true
+fields = ["tokens", "detail"]
+field_only = true
+
+[[class]]
+name = "protocore.providers.context_window.ResolvedWindow"
+frozen = true
+fields = ["tokens", "source", "detail"]
+field_only = true
+
+[[class]]
+name = "protocore.providers.openai_compat.failures.ErrorBody"
+frozen = true
+fields = ["type", "code", "message", "fields"]
+field_only = true
+
+[[class]]
+name = "protocore.providers.openai_compat.provider.UsageObservation"
+frozen = true
+fields = ["endpoint", "model", "purpose", "raw", "normalized", "duration_seconds", "observability"]
+field_only = true
+
+[[class]]
+name = "protocore.providers.openai_compat.provider.FailureObservation"
+frozen = true
+fields = ["endpoint", "model", "status", "failure", "error", "body", "headers", "observability"]
+field_only = true
+
+[[class]]
+name = "protocore.providers.openai_compat.spec.ImageLimits"
+frozen = true
+fields = ["max_images", "max_bytes", "mime_types"]
+field_only = true
+
+[[class]]
+name = "protocore.providers.openai_compat.spec.ProviderCapabilities"
+frozen = true
+fields = ["thinking", "effort_names", "reasoning_off_effort", "reasoning_replay", "replay_reasoning_details", "forced_tool_choice", "tool_choice_required", "schema_additional_properties", "repair_tool_pairs", "images", "tool_result_images", "cache_control", "cache_prompt", "stream_usage", "max_tokens_field", "json_schema_response", "repair_partial_arguments", "text_tool_calls"]
+field_only = false
+
+[[class]]
+name = "protocore.providers.openai_compat.spec.EndpointSpec"
+frozen = true
+fields = ["name", "base_url", "api_key", "headers", "capabilities", "timeout_seconds", "connect_timeout_seconds", "first_byte_timeout_seconds", "first_byte_retries", "cache_key_field", "cache_key_header", "temperature", "extra_body", "tokenize", "tokenize_url"]
+field_only = false
+
+[[class]]
+name = "protocore.providers.openai_compat.stream.StreamAssembler"
+frozen = false
+fields = ["repair_partial_arguments", "keep_reasoning_details", "text_tool_calls", "usage", "finish_reason", "reasoning_details", "_calls", "_slot_by_index", "_stream_tag", "_guard"]
+field_only = false
+
+[[class]]
+name = "protocore.providers.openai_compat.wire.WireMessages"
+frozen = true
+fields = ["entries", "index_map"]
+field_only = true
+
+[[class]]
+name = "protocore.providers.spend.ModelPricing"
+frozen = true
+fields = ["input", "output", "cached_input", "cache_write", "reasoning"]
+field_only = false
+
+[[class]]
+name = "protocore.providers.spend.SpendEstimate"
+frozen = true
+fields = ["endpoint", "model", "purpose", "prompt_tokens", "max_output_tokens", "cost_usd", "observability"]
+field_only = true
+
+[[class]]
+name = "protocore.providers.spend.SpendSettlement"
+frozen = true
+fields = ["usage", "raw", "cost_usd", "complete"]
+field_only = true
+
+[[class]]
+name = "protocore.providers.text_tool_calls.TextToolCall"
+frozen = true
+fields = ["name", "arguments"]
+field_only = false
+
+[[class]]
+name = "protocore.providers.text_tool_calls.ParsedText"
+frozen = true
+fields = ["prose", "calls"]
+field_only = true
+
+[[class]]
+name = "protocore.runtime.candidate_delivery.CandidateDeliveryGate"
+frozen = true
+fields = ["delivery", "expected_run_id", "expected_root_run_id"]
+field_only = false
+
+[[class]]
+name = "protocore.runtime.chain_parser.CommandSegment"
+frozen = true
+fields = ["raw", "substitutions", "leading_op"]
+field_only = true
+
+[[class]]
+name = "protocore.runtime.child_capabilities.ParentCapabilities"
+frozen = true
+fields = ["tools", "permission_mode", "depth"]
+field_only = true
+
+[[class]]
+name = "protocore.runtime.child_capabilities.ChildCapabilities"
+frozen = true
+fields = ["tools", "permission_mode", "depth", "may_spawn"]
+field_only = true
+
+[[class]]
+name = "protocore.runtime.compact_checkpoint.CompactCheckpoint"
+frozen = false
+fields = ["entry_id", "summary", "retained_from_index", "file_op_facts", "instructions", "reason"]
+field_only = false
+
+[[class]]
+name = "protocore.runtime.context.budgets.TokenBudgets"
+frozen = true
+fields = ["max_context", "compaction_trigger_tokens", "configured_trigger_tokens", "trigger_limited_by", "compaction_emergency_tokens", "tool_result_truncation_threshold", "system_prompt_max_tokens", "skill_index_budget_tokens", "loaded_skills_budget_tokens", "tool_definitions_budget_tokens", "user_context_budget_tokens", "history_budget_tokens"]
+field_only = false
+
+[[class]]
+name = "protocore.runtime.context.carrier.Carrier"
+frozen = true
+fields = ["text", "tokens", "sections", "headed", "clamped", "recovered", "echoed_lines"]
+field_only = true
+
+[[class]]
+name = "protocore.runtime.context.compaction.Tier1Result"
+frozen = true
+fields = ["tokens_freed", "blob_refs_created", "messages_modified", "masked_by_age"]
+field_only = true
+
+[[class]]
+name = "protocore.runtime.context.compaction.Tier2Result"
+frozen = true
+fields = ["turns_summarised", "tokens_freed", "units_attempted", "failures", "recovered"]
+field_only = true
+
+[[class]]
+name = "protocore.runtime.context.compaction.Tier3Result"
+frozen = true
+fields = ["spans_folded", "messages_folded", "tokens_freed", "spans_attempted", "failures"]
+field_only = true
+
+[[class]]
+name = "protocore.runtime.context.compaction.FloorResult"
+frozen = true
+fields = ["messages_dropped", "tokens_freed", "reached"]
+field_only = true
+
+[[class]]
+name = "protocore.runtime.context.compaction.CompactionAttempt"
+frozen = false
+fields = ["tier1", "tier2", "tier3", "floor", "tokens_before", "tokens_after", "prompt_before", "prompt_after", "trigger_tokens", "configured_trigger_tokens", "trigger_limited_by", "target_tokens", "fixed_tokens", "ledger_tokens", "outcome"]
+field_only = true
+
+[[class]]
+name = "protocore.runtime.context.compaction.CompactionState"
+frozen = false
+fields = ["retry_count", "reactive_retry_count", "summarised_turn_ids", "blob_refs_created", "failed_anchor_keys"]
+field_only = false
+
+[[class]]
+name = "protocore.runtime.context.ledger.OperatorQuote"
+frozen = true
+fields = ["text", "source", "label"]
+field_only = false
+
+[[class]]
+name = "protocore.runtime.context.ledger.Ledger"
+frozen = false
+fields = ["operator", "operator_dropped", "files", "identifiers", "errors", "open_items", "compacted_messages"]
+field_only = false
+
+[[class]]
+name = "protocore.runtime.context.manager.ContextBundle"
+frozen = true
+fields = ["system_prompt_sections", "tools", "messages", "active_language", "budgets"]
+field_only = true
+
+[[class]]
+name = "protocore.runtime.context.session_compaction.SummaryPrompts"
+frozen = true
+fields = ["sections", "section_rules", "single", "part", "merge_notes", "merge", "base_rule", "focus", "retry"]
+field_only = false
+
+[[class]]
+name = "protocore.runtime.context.session_compaction.SessionCompactionSettings"
+frozen = true
+fields = ["max_words", "words_per_window_tokens", "words_cap", "tokens_per_word", "min_output_tokens", "max_output_tokens", "chunk_tokens", "parallel_calls", "merge_rounds_max", "call_timeout_seconds", "retry_pauses", "temperature", "operator_passages_kept", "assistant_chars", "note_chars", "tool_argument_chars", "tool_result_chars"]
+field_only = false
+
+[[class]]
+name = "protocore.runtime.context.session_compaction.Summariser"
+frozen = true
+fields = ["provider", "model", "label"]
+field_only = false
+
+[[class]]
+name = "protocore.runtime.context.session_compaction.SummaryInput"
+frozen = true
+fields = ["previous", "transcript"]
+field_only = true
+
+[[class]]
+name = "protocore.runtime.context.session_compaction.CompactionProgress"
+frozen = true
+fields = ["stage", "parts_total", "parts_done", "summariser"]
+field_only = true
+
+[[class]]
+name = "protocore.runtime.context.session_compaction.SessionCompaction"
+frozen = true
+fields = ["summary", "summary_text", "source", "carried", "tail", "summariser", "failures", "parts", "merge_rounds", "section_problem", "reason"]
+field_only = false
+
+[[class]]
+name = "protocore.runtime.context.session_compaction.CompactionHold"
+frozen = true
+fields = ["prompt_tokens", "failures", "until", "reason"]
+field_only = false
+
+[[class]]
+name = "protocore.runtime.context.session_compaction.CompactionHoldPolicy"
+frozen = true
+fields = ["growth_ratio", "retry_seconds", "retry_max_seconds", "min_freed_ratio"]
+field_only = false
+
+[[class]]
+name = "protocore.runtime.context.session_memory.ArtifactLedger"
+frozen = false
+fields = ["files", "content"]
+field_only = false
+
+[[class]]
+name = "protocore.runtime.context.session_memory.SessionMemory"
+frozen = false
+fields = ["running_summary", "ledger", "turn_index", "cumulative_raw_tokens", "stale_fold_count"]
+field_only = false
+
+[[class]]
+name = "protocore.runtime.context.session_memory.FoldResult"
+frozen = false
+fields = ["memory", "summary_updated", "notes"]
+field_only = true
+
+[[class]]
+name = "protocore.runtime.history_persist.HistoryDelta"
+frozen = true
+fields = ["history", "appended", "persisted_through", "rewritten", "session_state_changed"]
+field_only = true
+
+[[class]]
+name = "protocore.runtime.intent.IntentRecord"
+frozen = false
+fields = ["operation_id", "tool_name", "tool_call_id", "reserved_result_ids", "replay", "repeat_safe", "state", "outcome", "result", "arguments_fingerprint", "pause_fingerprint", "reported", "_key"]
+field_only = false
+
+[[class]]
+name = "protocore.runtime.lanes.Lane"
+frozen = false
+fields = ["lane_id", "cursor", "model", "toolset", "locked_by", "diverged"]
+field_only = false
+
+[[class]]
+name = "protocore.runtime.live_control.QueuedPrompt"
+frozen = false
+fields = ["id", "kind", "text", "attachments"]
+field_only = false
+
+[[class]]
+name = "protocore.runtime.live_control.QueueSync"
+frozen = false
+fields = ["seen_steer", "seen_follow_up", "withdrawn", "promoted"]
+field_only = false
+
+[[class]]
+name = "protocore.runtime.live_control.QueueMerge"
+frozen = true
+fields = ["steer", "follow_up", "consumed"]
+field_only = true
+
+[[class]]
+name = "protocore.runtime.loop_guard.LoopGuardHit"
+frozen = true
+fields = ["kind", "nudge_index", "stripped_chars", "fingerprint"]
+field_only = true
+
+[[class]]
+name = "protocore.runtime.manifest_diff.ManifestDiff"
+frozen = true
+fields = ["changed", "prefix_break", "first_changed_message", "history_known"]
+field_only = false
+
+[[class]]
+name = "protocore.runtime.permission_widen.CommandGrant"
+frozen = true
+fields = ["kind", "value"]
+field_only = false
+
+[[class]]
+name = "protocore.runtime.query_engine.QueryEngineConfig"
+frozen = true
+fields = ["run_id", "tenant_id", "session_id", "model_name", "account_id", "subagent_id", "parent_run_id", "root_run_id", "run_depth", "verification_delivery", "system_prompt_sections", "tool_visibility_policy", "pinned_skill_names", "rc", "execution_profile", "run_mode", "thinking_enabled", "reasoning_effort", "expected_terminal_tool", "cache_observer", "request_manifest_sink", "reasoning_effort_classifier", "turn_context_provider", "pre_terminal_self_verify_trigger", "pre_dispatch_terminal_verify_trigger", "resilience_classifier", "tool_roles", "work_session_id", "subagent_tool_allowlist", "discovered_tools", "loaded_tool_groups", "tool_rules_mark_key", "tool_rules_session_id", "cache_key", "trimmed_tool_result_ids", "tool_group_loads", "tool_preconditions", "prompt_provider"]
+field_only = false
+native_required = true
+
+[[class]]
+name = "protocore.runtime.request_budget.CountAnchor"
+frozen = true
+fields = ["model", "measured", "message_digests", "frame_digest"]
+field_only = true
+
+[[class]]
+name = "protocore.runtime.request_budget.RequestDigests"
+frozen = true
+fields = ["messages", "frame"]
+field_only = false
+
+[[class]]
+name = "protocore.runtime.request_budget.FittedRequest"
+frozen = true
+fields = ["request", "raw_estimate", "estimate", "measured"]
+field_only = true
+
+[[class]]
+name = "protocore.runtime.rules_activation.RuleFile"
+frozen = true
+fields = ["path", "body", "origin"]
+field_only = false
+
+[[class]]
+name = "protocore.runtime.telemetry.Span"
+frozen = false
+fields = ["name", "attributes"]
+field_only = false
+
+[[class]]
+name = "protocore.runtime.tool_deferral.ToolDeferral"
+frozen = true
+fields = ["deferred_groups", "deferred_names", "catalogue", "reasons", "group_loads", "ruled_groups"]
+field_only = true
+
+[[class]]
+name = "protocore.runtime.tool_dispatch.DispatchOutcome"
+frozen = true
+fields = ["tool_call", "success", "content", "is_error", "error_kind", "approval_required", "approval_token", "ask_user_required", "ask_user_payload", "duration_ms", "metadata", "evidence_records", "evidence_producer", "canonical_content", "ui_payload", "canonical_ref", "path", "images", "replay_message"]
+field_only = true
+
+[[class]]
+name = "protocore.runtime.tool_permission.ToolPermissionDecision"
+frozen = true
+fields = ["outcome", "reason", "stage", "modified_input", "approval_token"]
+field_only = false
+
+[[class]]
+name = "protocore.runtime.tool_permission.ShellSafetyPolicyAdapter"
+frozen = true
+fields = ["policy", "roles"]
+field_only = false
+
+[[class]]
+name = "protocore.runtime.tool_permission.HttpDnsAllowlistPolicy"
+frozen = true
+fields = ["allowed_hosts", "blocked_hosts", "roles"]
+field_only = false
+
+[[class]]
+name = "protocore.runtime.tool_permission.WorkspacePathPolicy"
+frozen = true
+fields = ["denied_path_prefixes", "roles"]
+field_only = false
+
+[[class]]
+name = "protocore.runtime.tool_result_split.ResultProjection"
+frozen = true
+fields = ["content", "dropped_chars"]
+field_only = false
+
+[[class]]
+name = "protocore.runtime.tool_surface.ToolSurface"
+frozen = true
+fields = ["digest", "names", "definitions"]
+field_only = true
+
+[[class]]
+name = "protocore.runtime.turn_policies.RunCounter"
+frozen = true
+fields = ["read", "charge", "reset"]
+field_only = true
+
+[[class]]
+name = "protocore.runtime.turn_policies.output_cap.TruncationSalvage"
+frozen = true
+fields = ["state_path", "partial_content", "land_partial", "recovery_text", "is_content_mutation", "paths", "driver_enabled", "chunkable_names", "note_truncated", "register_turn"]
+field_only = true
+
+[[class]]
+name = "protocore.runtime.turn_policies.terminal_nudge.ForcedTerminalCall"
+frozen = true
+fields = ["answer_delivered", "tool_registered", "arm", "armed", "release", "question_pending", "working_again", "work_requested", "write_first_before_sealing", "slot_taken", "charge", "set_mode", "exhausted", "complete"]
+field_only = true
+
+[[class]]
+name = "protocore.runtime.usage.TokenUsage"
+frozen = false
+fields = ["input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens", "this_turn_input", "this_turn_output", "this_turn_cache_read", "this_turn_cache_creation"]
+field_only = false
+
+[[class]]
+name = "protocore.runtime.usage_ledger.UsageRow"
+frozen = false
+fields = ["seq", "kind", "run_id", "operation_id", "input_tokens", "output_tokens", "success"]
+field_only = false
+
+[[class]]
+name = "protocore.safety.shell.ShellPolicyDecision"
+frozen = true
+fields = ["verdict", "reason", "matched_pattern"]
+field_only = true
+
+[[class]]
+name = "protocore.tests_support.runtime.InMemoryRuntime"
+frozen = false
+fields = ["tenant_id", "rc", "rc_provider", "event_bus", "llm", "blob", "search", "skills", "agents", "sessions", "runs", "events", "hooks", "todos", "tools"]
+field_only = true
