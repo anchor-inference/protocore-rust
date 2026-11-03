@@ -129,7 +129,9 @@ fn what_other_modules_attach_is_dropped_by_a_rearm() {
     engine.stop_flag().set();
     engine.rearm().expect("a terminal engine re-arms");
     assert_eq!(
-        engine.slots().with_unwitnessed::<Attached, _>(|a| a.cached.clone()),
+        engine
+            .slots()
+            .with_unwitnessed::<Attached, _>(|a| a.cached.clone()),
         None
     );
     assert!(!engine.stop_requested());
