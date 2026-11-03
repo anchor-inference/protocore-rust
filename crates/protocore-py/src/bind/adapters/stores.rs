@@ -118,7 +118,11 @@ fn metadata_to_py(py: Python<'_>, md: &BlobMetadata) -> PyResult<Py<PyAny>> {
 impl PyInMemoryBlobStore {
     #[new]
     #[pyo3(signature = (*_args, **_kwargs))]
-    fn new(py: Python<'_>, _args: &Bound<'_, PyTuple>, _kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+    fn new(
+        py: Python<'_>,
+        _args: &Bound<'_, PyTuple>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Self> {
         register_as_blob_store(py)?;
         Ok(Self {
             core: InMemoryBlobStore::new(),
