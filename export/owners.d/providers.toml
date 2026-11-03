@@ -19,6 +19,8 @@ files = [
     "export/gate/native_exceptions.d/providers.toml",
     "export/gate/log_messages.d/providers.toml",
     "export/gate/gate.d/providers.toml",
+    "export/gate/golden_cases/text_tool_calls.py",
+    "export/gate/golden/text_tool_calls.jsonl",
     "docs/native/providers.md",
     "python/protocore/providers/__init__.py",
     "python/protocore/providers/chain.py",

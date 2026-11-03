@@ -15,7 +15,6 @@ tests, not benchmark performance. Programmable surfaces (e.g.
 ``InMemoryLLMProvider.queue_response``) let tests script behavior.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import asyncio
 import builtins
 import hashlib
@@ -128,22 +127,22 @@ from protocore.contracts.workspace import (
 )
 from protocore._rs.tests_support.adapters import InMemoryLLMProvider as InMemoryLLMProvider
 from protocore._rs.tests_support.adapters import InMemoryBlobStore as InMemoryBlobStore
-InMemorySearchIndex = _Unbuilt("protocore.tests_support.adapters.InMemorySearchIndex")
-_normalise_memory_text = _Unbuilt("protocore.tests_support.adapters._normalise_memory_text")
-_token_jaccard = _Unbuilt("protocore.tests_support.adapters._token_jaccard")
-InMemoryMemory = _Unbuilt("protocore.tests_support.adapters.InMemoryMemory")
-_path_safe = _Unbuilt("protocore.tests_support.adapters._path_safe")
-InMemoryWorkspace = _Unbuilt("protocore.tests_support.adapters.InMemoryWorkspace")
-InMemorySkillStore = _Unbuilt("protocore.tests_support.adapters.InMemorySkillStore")
-InMemoryAgentDispatch = _Unbuilt("protocore.tests_support.adapters.InMemoryAgentDispatch")
-InMemoryWorkHandle = _Unbuilt("protocore.tests_support.adapters.InMemoryWorkHandle")
-InMemoryWorkPool = _Unbuilt("protocore.tests_support.adapters.InMemoryWorkPool")
-InMemorySessionStore = _Unbuilt("protocore.tests_support.adapters.InMemorySessionStore")
-InMemoryRunStore = _Unbuilt("protocore.tests_support.adapters.InMemoryRunStore")
+from protocore._rs.tests_support.adapters import InMemorySearchIndex as InMemorySearchIndex
+from protocore._rs.tests_support.adapters import _normalise_memory_text as _normalise_memory_text
+from protocore._rs.tests_support.adapters import _token_jaccard as _token_jaccard
+from protocore._rs.tests_support.adapters import InMemoryMemory as InMemoryMemory
+from protocore._rs.tests_support.adapters import _path_safe as _path_safe
+from protocore._rs.tests_support.adapters import InMemoryWorkspace as InMemoryWorkspace
+from protocore._rs.tests_support.adapters import InMemorySkillStore as InMemorySkillStore
+from protocore._rs.tests_support.adapters import InMemoryAgentDispatch as InMemoryAgentDispatch
+from protocore._rs.tests_support.adapters import InMemoryWorkHandle as InMemoryWorkHandle
+from protocore._rs.tests_support.adapters import InMemoryWorkPool as InMemoryWorkPool
+from protocore._rs.tests_support.adapters import InMemorySessionStore as InMemorySessionStore
+from protocore._rs.tests_support.adapters import InMemoryRunStore as InMemoryRunStore
 from protocore._rs.tests_support.adapters import InMemoryEventStream as InMemoryEventStream
 from protocore._rs.tests_support.adapters import InMemoryHookManager as InMemoryHookManager
-InMemoryTodoStorage = _Unbuilt("protocore.tests_support.adapters.InMemoryTodoStorage")
-InMemoryToolRegistry = _Unbuilt("protocore.tests_support.adapters.InMemoryToolRegistry")
+from protocore._rs.tests_support.adapters import InMemoryTodoStorage as InMemoryTodoStorage
+from protocore._rs.tests_support.adapters import InMemoryToolRegistry as InMemoryToolRegistry
 
 
 class ReplayMismatchError(AssertionError):
@@ -155,10 +154,10 @@ class ReplayMismatchError(AssertionError):
     """
 
 
-InMemoryRequestManifestSink = _Unbuilt("protocore.tests_support.adapters.InMemoryRequestManifestSink")
-_REPLAY_TENANT = _Unbuilt("protocore.tests_support.adapters._REPLAY_TENANT")
-ReplayLLMProvider = _Unbuilt("protocore.tests_support.adapters.ReplayLLMProvider")
-_response_from_events = _Unbuilt("protocore.tests_support.adapters._response_from_events")
+from protocore._rs.tests_support.adapters import InMemoryRequestManifestSink as InMemoryRequestManifestSink
+from protocore._rs.tests_support.adapters import _REPLAY_TENANT as _REPLAY_TENANT
+from protocore._rs.tests_support.adapters import ReplayLLMProvider as ReplayLLMProvider
+from protocore._rs.tests_support.adapters import _response_from_events as _response_from_events
 __all__ = [
     "InMemoryAgentDispatch",
     "InMemoryBlobStore",

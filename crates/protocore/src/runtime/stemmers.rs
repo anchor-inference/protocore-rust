@@ -239,7 +239,8 @@ pub fn stem_russian(word: &str) -> String {
     prefix.iter().chain(rv.iter()).collect()
 }
 
-fn is_consonant(word: &[char], index: usize) -> bool {
+/// `_is_consonant(word, index)`.
+pub fn is_consonant(word: &[char], index: usize) -> bool {
     match word[index] {
         'a' | 'e' | 'i' | 'o' | 'u' => false,
         'y' => index == 0 || !is_consonant(word, index - 1),
@@ -268,17 +269,19 @@ pub fn measure(word: &[char]) -> usize {
     count
 }
 
-fn has_vowel(word: &[char]) -> bool {
+/// `_has_vowel(word)`.
+pub fn has_vowel(word: &[char]) -> bool {
     (0..word.len()).any(|index| !is_consonant(word, index))
 }
 
-fn ends_double_consonant(word: &[char]) -> bool {
+/// `_ends_double_consonant(word)`.
+pub fn ends_double_consonant(word: &[char]) -> bool {
     let n = word.len();
     n >= 2 && word[n - 1] == word[n - 2] && is_consonant(word, n - 1)
 }
 
 /// Consonant-vowel-consonant ending whose last letter is not w, x or y (`_ends_cvc`).
-fn ends_cvc(word: &[char]) -> bool {
+pub fn ends_cvc(word: &[char]) -> bool {
     let n = word.len();
     n >= 3
         && is_consonant(word, n - 3)

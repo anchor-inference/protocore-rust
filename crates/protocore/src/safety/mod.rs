@@ -4,6 +4,7 @@
 
 //! Safety policies.
 
+mod patterns;
 pub mod shell;
 
 pub use shell::{DefaultShellSafetyPolicy, ShellPolicyDecision, ShellPolicyVerdict};
