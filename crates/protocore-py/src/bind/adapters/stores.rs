@@ -118,11 +118,28 @@ fn metadata_to_py(py: Python<'_>, md: &BlobMetadata) -> PyResult<Py<PyAny>> {
 impl PyInMemoryBlobStore {
     #[new]
     #[pyo3(signature = (*_args, **_kwargs))]
-    fn new(_args: &Bound<'_, PyTuple>, _kwargs: Option<&Bound<'_, PyDict>>) -> Self {
-        Self {
+    fn new(py: Python<'_>, _args: &Bound<'_, PyTuple>, _kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        register_as_blob_store(py)?;
+        Ok(Self {
             core: InMemoryBlobStore::new(),
-        }
+        })
     }
+}
+
+static REGISTERED: pyo3::sync::PyOnceLock<()> = pyo3::sync::PyOnceLock::new();
+
+/// `IBlobStore` is an `ABC` the reference's class subclasses: the native
+/// class is registered as a virtual subclass, the first time one is made
+/// (the contract module imports the extension, so not while it loads).
+fn register_as_blob_store(py: Python<'_>) -> PyResult<()> {
+    REGISTERED
+        .get_or_try_init(py, || -> PyResult<()> {
+            py.import(BLOB)?
+                .getattr("IBlobStore")?
+                .call_method1("register", (py.get_type::<PyInMemoryBlobStore>(),))?;
+            Ok(())
+        })
+        .map(|_| ())
 }
 
 fn blob_put(instance: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>) -> PyResult<Py<PyAny>> {
