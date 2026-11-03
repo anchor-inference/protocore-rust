@@ -284,6 +284,66 @@ impl Assigned {
     }
 }
 
+/// The private attributes of one instance (Pydantic's
+/// `__pydantic_private__`): a dictionary of Python objects, the instance's
+/// own. Unset until the instance is made. A clone shares the dictionary; a
+/// copy replaces it with one of its own.
+#[derive(Default)]
+pub struct Private(arc_swap::ArcSwapOption<Py<PyDict>>);
+
+impl Clone for Private {
+    fn clone(&self) -> Self {
+        Self(arc_swap::ArcSwapOption::new(self.0.load_full()))
+    }
+}
+
+impl Private {
+    /// Whether the dictionary has been made.
+    pub fn is_set(&self) -> bool {
+        self.0.load().is_some()
+    }
+
+    /// The dictionary, if it has been made.
+    pub fn dict<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyDict>> {
+        self.0.load().as_deref().map(|held| held.bind(py).clone())
+    }
+
+    /// Hold `dict` as the instance's private attributes.
+    pub fn set(&self, dict: &Bound<'_, PyDict>) {
+        self.0
+            .store(Some(std::sync::Arc::new(dict.clone().unbind())));
+    }
+
+    /// The private attributes of a copy of an instance holding these: the
+    /// dictionary copied one level deep, or wholly (sharing `memo`).
+    pub fn copied<'py>(
+        &self,
+        py: Python<'py>,
+        deep: bool,
+        memo: Option<Bound<'py, PyAny>>,
+    ) -> PyResult<Option<Bound<'py, PyDict>>> {
+        let Some(dict) = self.dict(py) else {
+            return Ok(None);
+        };
+        Ok(Some(match deep {
+            true => deep_copied(&dict, memo)?,
+            false => dict.copy()?,
+        }))
+    }
+}
+
+/// A fresh empty `dict`: the factory of the commonest private attribute.
+pub fn empty_dict(py: Python<'_>) -> PyResult<Py<PyAny>> {
+    Ok(PyDict::new(py).into_any().unbind())
+}
+
+/// The error of reading a private attribute that was never set.
+pub fn missing_private(title: &str, name: &str) -> PyErr {
+    pyo3::exceptions::PyAttributeError::new_err(format!(
+        "'{title}' object has no attribute '{name}'"
+    ))
+}
+
 /// Fields named with the values a caller gave for them.
 pub type Given<'py> = Vec<(String, Bound<'py, PyAny>)>;
 
@@ -1731,7 +1791,7 @@ macro_rules! frozen_py_model {
         interned = [$(($field:literal, $enum_module:literal, $enum_class:literal)),* $(,)?] $(,)?
     ) => {
         $crate::frozen_py_model!(@model $pystruct, $pyname, $module, $ty,
-            [$(($field, $enum_module, $enum_class)),*], [], (), [], {}, {}, [], root);
+            [$(($field, $enum_module, $enum_class)),*], [], (), [], {}, {}, [], [], root);
     };
     (
         $pystruct:ident, $pyname:literal, $module:literal, $ty:ty,
@@ -1742,11 +1802,12 @@ macro_rules! frozen_py_model {
         $(, load = $load:path)?
         $(, mutable = $mutable:literal)?
         $(, mirror = [$($mirror:literal),* $(,)?])?
+        $(, private = [$(($private:literal, $factory:expr)),* $(,)?])?
         $(, extends = $parent:ident)? $(,)?
     ) => {
         $crate::frozen_py_model!(@model $pystruct, $pyname, $module, $ty,
             [$(($field, $enum_module, $enum_class)),*], [$($host),*], ($($validate)?),
-            [$($hooks)?], {$($load)?}, {$($mutable)?}, [$($($mirror),*)?], $(extends $parent)? root);
+            [$($hooks)?], {$($load)?}, {$($mutable)?}, [$($($mirror),*)?], [$($(($private, $factory)),*)?], $(extends $parent)? root);
     };
 
     // ---- the struct: a root class, or a subclass of another model ----------
@@ -1761,10 +1822,13 @@ macro_rules! frozen_py_model {
             pristine: bool,
             /// The fields a caller assigned to (a mutable model).
             assigned: $crate::types::model::Assigned,
+            /// The private attributes (`private = [...]`).
+            private: $crate::types::model::Private,
         }
 
         impl $pystruct {
-            fn initializer(self, _py: Python<'_>) -> PyResult<pyo3::PyClassInitializer<Self>> {
+            fn initializer(self, py: Python<'_>) -> PyResult<pyo3::PyClassInitializer<Self>> {
+                self.make_private(py)?;
                 Ok(pyo3::PyClassInitializer::from(self))
             }
         }
@@ -1780,6 +1844,8 @@ macro_rules! frozen_py_model {
             pristine: bool,
             /// The fields a caller assigned to (a mutable model).
             assigned: $crate::types::model::Assigned,
+            /// The private attributes (`private = [...]`).
+            private: $crate::types::model::Private,
         }
 
         impl $pystruct {
@@ -1787,6 +1853,7 @@ macro_rules! frozen_py_model {
             /// value's document without the parent's own checks (they ran on
             /// this input as this model's, or this is a copy).
             fn initializer(self, py: Python<'_>) -> PyResult<pyo3::PyClassInitializer<Self>> {
+                self.make_private(py)?;
                 let document = $crate::types::pydantic::dump_value(&*self.inner)?;
                 let parent = $parent::from_parts(py, document, self.host.clone(), self.given.clone())?;
                 Ok(pyo3::PyClassInitializer::from(parent).add_subclass(self))
@@ -1810,7 +1877,7 @@ macro_rules! frozen_py_model {
     (
         @model $pystruct:ident, $pyname:literal, $module:literal, $ty:ty,
         [$(($field:literal, $enum_module:literal, $enum_class:literal)),*],
-        [$($host:literal),*], $checks:tt, [$($hooks:ty)?], $load:tt, $mutable:tt, [$($mirror:literal),*], $($base:tt)+
+        [$($host:literal),*], $checks:tt, [$($hooks:ty)?], $load:tt, $mutable:tt, [$($mirror:literal),*], [$(($private:literal, $factory:expr)),*], $($base:tt)+
     ) => {
         $crate::frozen_py_model!(@struct $pystruct, $pyname, $module, $ty, $($base)+);
 
@@ -1824,6 +1891,25 @@ macro_rules! frozen_py_model {
 
             /// Fields held both ways (see `split_host_mirrored`).
             const MIRROR: &'static [&'static str] = &[$($mirror),*];
+
+            /// The private attributes, each with the function that makes its
+            /// default for a new instance.
+            #[allow(clippy::type_complexity)]
+            const PRIVATE: &'static [(&'static str, fn(Python<'_>) -> PyResult<Py<PyAny>>)] = &[$(($private, $factory)),*];
+
+            /// Make the private attributes of a new instance, unless it
+            /// brings its own (a copy).
+            fn make_private(&self, py: Python<'_>) -> PyResult<()> {
+                if Self::PRIVATE.is_empty() || self.private.is_set() {
+                    return Ok(());
+                }
+                let made = pyo3::types::PyDict::new(py);
+                for (name, factory) in Self::PRIVATE {
+                    made.set_item(*name, factory(py)?)?;
+                }
+                self.private.set(&made);
+                Ok(())
+            }
 
             /// The value this instance stands for now. The objects its
             /// fields have handed to Python are what it holds, as a Pydantic
@@ -1915,7 +2001,7 @@ macro_rules! frozen_py_model {
                 if checked && let Some(check) = $crate::frozen_py_model!(@checks $ty, $checks) {
                     check(&inner).map_err(|e| $crate::types::pydantic::pydantic_validation_error(py, $pyname, &e))?;
                 }
-                Ok(Self { inner: std::sync::Arc::new(inner), given, host, pristine: false, assigned: Default::default() })
+                Ok(Self { inner: std::sync::Arc::new(inner), given, host, pristine: false, assigned: Default::default(), private: Default::default() })
             }
 
             /// A Python instance holding `inner`, a value the crate built
@@ -1930,6 +2016,7 @@ macro_rules! frozen_py_model {
                         host: $crate::types::model::HostFields::default(),
                         pristine: false,
                         assigned: Default::default(),
+                        private: Default::default(),
                     },
                 )
             }
@@ -2089,6 +2176,7 @@ macro_rules! frozen_py_model {
                 type Hooks = $crate::frozen_py_model!(@hooks $($hooks)?);
                 let py = slf.py();
                 let source = Self::materialized(slf)?;
+                let deep_memo = memo.clone();
                 let values = match deep {
                     true => $crate::types::model::deep_copied(&source, memo)?,
                     false => source.copy()?,
@@ -2125,13 +2213,13 @@ macro_rules! frozen_py_model {
                     }
                     _ => None,
                 };
-                let copy = match (&declared_update, quick) {
+                let mut copy = match (&declared_update, quick) {
                     (_, Some(mut quick)) => {
                         quick.given = this.given.with(update)?;
                         quick.assigned = this.assigned.clone();
                         quick
                     }
-                    (None, None) => Self { inner: this.inner.clone(), given: this.given.with(update)?, host: this.host.clone(), pristine: false, assigned: this.assigned.clone() },
+                    (None, None) => Self { inner: this.inner.clone(), given: this.given.with(update)?, host: this.host.clone(), pristine: false, assigned: this.assigned.clone(), private: this.private.clone() },
                     (Some(updated), None) => {
                         let given = this.given.with(update)?;
                         let document = $crate::types::pydantic::dump_value(&*this.inner)?;
@@ -2143,7 +2231,7 @@ macro_rules! frozen_py_model {
                             // keeps the previous one, Python reads the value given.
                             Err(_) => {
                                 kept.extend(rewritten);
-                                Self { inner: this.inner.clone(), given, host: this.host.clone(), pristine: false, assigned: this.assigned.clone() }
+                                Self { inner: this.inner.clone(), given, host: this.host.clone(), pristine: false, assigned: this.assigned.clone(), private: this.private.clone() }
                             }
                         };
                         let host = copy.host.with(py, kept);
@@ -2151,6 +2239,12 @@ macro_rules! frozen_py_model {
                     }
                 };
                 $crate::types::model::apply_update($pyname, &values, update)?;
+                if !Self::PRIVATE.is_empty() {
+                    copy.private = $crate::types::model::Private::default();
+                    if let Some(held) = this.private.copied(py, deep, deep_memo)? {
+                        copy.private.set(&held);
+                    }
+                }
                 let made = Self::instantiate_as(&slf.get_type(), copy)?;
                 $crate::types::model::replace_dict(made.bind(py).as_any(), &values)?;
                 Ok(made)
@@ -2259,6 +2353,13 @@ macro_rules! frozen_py_model {
             fn __setattr__(slf: &Bound<'_, Self>, name: &str, value: Bound<'_, PyAny>) -> PyResult<()> {
                 let py = slf.py();
                 let title = slf.get_type().name()?.to_string();
+                // A private attribute is assigned on any model, frozen or not.
+                if Self::PRIVATE.iter().any(|(private, _)| *private == name) {
+                    return match slf.get().private.dict(py) {
+                        Some(held) => held.set_item(name, value),
+                        None => Err($crate::types::model::missing_private(&title, name)),
+                    };
+                }
                 if !Self::MUTABLE {
                     return Err($crate::types::pydantic::frozen_error(py, &title, name, &value));
                 }
@@ -2280,6 +2381,13 @@ macro_rules! frozen_py_model {
             /// every field there.
             fn __getattr__(slf: &Bound<'_, Self>, name: &str) -> PyResult<Py<PyAny>> {
                 let py = slf.py();
+                if name.starts_with('_') && Self::PRIVATE.iter().any(|(private, _)| *private == name) {
+                    let held = slf.get().private.dict(py).map(|held| held.get_item(name)).transpose()?.flatten();
+                    return match held {
+                        Some(value) => Ok(value.unbind()),
+                        None => Err($crate::types::model::missing_private(&slf.get_type().name()?.to_string(), name)),
+                    };
+                }
                 $crate::types::model::read_field($pyname, slf.as_any(), name, || slf.get().field_values(py))
             }
 
@@ -2361,6 +2469,18 @@ macro_rules! frozen_py_model {
                     return Ok(false);
                 }
                 let own = other.cast::<Self>()?;
+                if !Self::PRIVATE.is_empty() {
+                    let py = slf.py();
+                    let (mine, theirs) = (slf.get().private.dict(py), own.get().private.dict(py));
+                    let same = match (mine, theirs) {
+                        (Some(a), Some(b)) => a.eq(b)?,
+                        (None, None) => true,
+                        _ => false,
+                    };
+                    if !same {
+                        return Ok(false);
+                    }
+                }
                 // One Rust value behind both and nothing handed out: the same
                 // content, without reading either.
                 let a = slf.as_any().getattr(pyo3::intern!(slf.py(), "__dict__"))?.cast_into::<pyo3::types::PyDict>()?;
@@ -2481,7 +2601,10 @@ macro_rules! frozen_py_model {
                 state.set_item(pyo3::intern!(py, "__dict__"), Self::materialized(slf)?)?;
                 state.set_item(pyo3::intern!(py, "__pydantic_extra__"), py.None())?;
                 state.set_item(pyo3::intern!(py, "__pydantic_fields_set__"), Self::model_fields_set(slf)?)?;
-                state.set_item(pyo3::intern!(py, "__pydantic_private__"), py.None())?;
+                match slf.get().private.dict(py) {
+                    Some(held) => state.set_item(pyo3::intern!(py, "__pydantic_private__"), held)?,
+                    None => state.set_item(pyo3::intern!(py, "__pydantic_private__"), py.None())?,
+                }
                 Ok(state)
             }
 
@@ -2546,9 +2669,24 @@ macro_rules! frozen_py_model {
                 for name in assigned {
                     value.assigned.add(&name);
                 }
+                if let Some(held) = state.get_item(pyo3::intern!(py, "__pydantic_private__"))?
+                    && let Ok(held) = held.cast::<pyo3::types::PyDict>()
+                {
+                    value.private.set(held);
+                }
                 let made = Self::instantiate_as(cls, value)?;
                 $crate::types::model::replace_dict(made.bind(py).as_any(), &dict)?;
                 Ok(made)
+            }
+
+            /// Pydantic's `__pydantic_private__`: the private attributes, or
+            /// `None` on a model that declares none.
+            #[getter(__pydantic_private__)]
+            fn pydantic_private(&self, py: Python<'_>) -> Py<PyAny> {
+                match self.private.dict(py) {
+                    Some(held) => held.into_any().unbind(),
+                    None => py.None(),
+                }
             }
 
             /// The fields as `(name, value)` pairs, as Pydantic iterates a
@@ -2583,6 +2721,12 @@ macro_rules! frozen_py_model {
             fn __delattr__(slf: &Bound<'_, Self>, name: &str) -> PyResult<()> {
                 let py = slf.py();
                 let title = slf.get_type().name()?.to_string();
+                if Self::PRIVATE.iter().any(|(private, _)| *private == name) {
+                    return match slf.get().private.dict(py) {
+                        Some(held) if held.contains(name)? => held.del_item(name),
+                        _ => Err($crate::types::model::missing_private(&title, name)),
+                    };
+                }
                 if !Self::MUTABLE {
                     return Err($crate::types::pydantic::frozen_error(py, &title, name, &py.None().into_bound(py)));
                 }

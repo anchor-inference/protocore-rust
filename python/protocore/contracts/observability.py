@@ -32,7 +32,6 @@ so it is known before the host has written anything, and a run snapshot can
 address a manifest by id rather than carry it by value.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import dataclasses
 import hashlib
 import json
@@ -94,7 +93,7 @@ class CacheObserverProtocol(Protocol):
 
 from protocore._rs.contracts.observability import REQUEST_MANIFEST_SCHEMA_KEY as REQUEST_MANIFEST_SCHEMA_KEY
 from protocore._rs.contracts.observability import REQUEST_MANIFEST_SCHEMA_VERSION as REQUEST_MANIFEST_SCHEMA_VERSION
-MANIFEST_VALUE_SLOTS = _Unbuilt("protocore.contracts.observability.MANIFEST_VALUE_SLOTS")
+from protocore._rs.contracts.observability import MANIFEST_VALUE_SLOTS as MANIFEST_VALUE_SLOTS
 
 
 class ManifestSchemaError(ValueError):
@@ -107,19 +106,19 @@ class ManifestSchemaError(ValueError):
     """
 
 
-canonical_bytes = _Unbuilt("protocore.contracts.observability.canonical_bytes")
-_json_default = _Unbuilt("protocore.contracts.observability._json_default")
-digest_of = _Unbuilt("protocore.contracts.observability.digest_of")
-constants_digest = _Unbuilt("protocore.contracts.observability.constants_digest")
-ManifestValue = _Unbuilt("protocore.contracts.observability.ManifestValue")
-RequestManifest = _Unbuilt("protocore.contracts.observability.RequestManifest")
-_manifest_value = _Unbuilt("protocore.contracts.observability._manifest_value")
-_MODEL_VISIBLE_MESSAGE_FIELDS = _Unbuilt("protocore.contracts.observability._MODEL_VISIBLE_MESSAGE_FIELDS")
-model_visible = _Unbuilt("protocore.contracts.observability.model_visible")
-_system_prompt_payload = _Unbuilt("protocore.contracts.observability._system_prompt_payload")
-request_digest = _Unbuilt("protocore.contracts.observability.request_digest")
-build_request_manifest = _Unbuilt("protocore.contracts.observability.build_request_manifest")
-read_manifest_schema_version = _Unbuilt("protocore.contracts.observability.read_manifest_schema_version")
+from protocore._rs.contracts.observability import canonical_bytes as canonical_bytes
+from protocore._rs.contracts.observability import _json_default as _json_default
+from protocore._rs.contracts.observability import digest_of as digest_of
+from protocore._rs.contracts.observability import constants_digest as constants_digest
+from protocore._rs.contracts.observability import ManifestValue as ManifestValue
+from protocore._rs.contracts.observability import RequestManifest as RequestManifest
+from protocore._rs.contracts.observability import _manifest_value as _manifest_value
+from protocore._rs.contracts.observability import _MODEL_VISIBLE_MESSAGE_FIELDS as _MODEL_VISIBLE_MESSAGE_FIELDS
+from protocore._rs.contracts.observability import model_visible as model_visible
+from protocore._rs.contracts.observability import _system_prompt_payload as _system_prompt_payload
+from protocore._rs.contracts.observability import request_digest as request_digest
+from protocore._rs.contracts.observability import build_request_manifest as build_request_manifest
+from protocore._rs.contracts.observability import read_manifest_schema_version as read_manifest_schema_version
 
 
 @runtime_checkable

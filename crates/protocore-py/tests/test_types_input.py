@@ -35,7 +35,7 @@ PROBE = Path(__file__).with_name("test_types_input_probe.py")
 
 #: Models the wheel's hand-written classes (not the model base) read their own
 #: way, and the answers that are not this test's concern.
-HAND_WRITTEN = {"ConstantGroup"}
+HAND_WRITTEN: set[str] = set()
 
 
 def _pinned_tree() -> Path:

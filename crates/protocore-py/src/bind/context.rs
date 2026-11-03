@@ -78,6 +78,26 @@ fn summariser_input_cap(rc: &Bound<'_, PyAny>) -> PyResult<i64> {
     Ok(cp::summariser_input_cap(&*snapshot_of(rc)?))
 }
 
+/// `_wrap_compaction_summary(anchor_key, summary_text, *, attributes="")`.
+#[pyfunction]
+#[pyo3(name = "_wrap_compaction_summary", signature = (anchor_key, summary_text, *, attributes=""))]
+fn wrap_compaction_summary(anchor_key: &str, summary_text: &str, attributes: &str) -> String {
+    cp::wrap_compaction_summary(anchor_key, summary_text, attributes)
+}
+
+/// `_stable_turn_key(message)`.
+#[pyfunction]
+#[pyo3(name = "_stable_turn_key")]
+fn stable_turn_key(message: &Bound<'_, PyAny>) -> PyResult<String> {
+    let message = match crate::types::contracts::types::shared_message(message) {
+        Some(shared) => shared,
+        None => std::sync::Arc::new(models::core_of::<protocore::contracts::types::Message>(
+            message, "Message",
+        )?),
+    };
+    Ok(cp::stable_turn_key(&message))
+}
+
 /// `_strip_injection_patterns(text)`.
 #[pyfunction]
 #[pyo3(name = "_strip_injection_patterns")]
@@ -177,6 +197,12 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         COMPACTION,
         wrap_pyfunction!(strip_injection_patterns, &ns)?,
     )?;
+    add_function(
+        &ns,
+        COMPACTION,
+        wrap_pyfunction!(wrap_compaction_summary, &ns)?,
+    )?;
+    add_function(&ns, COMPACTION, wrap_pyfunction!(stable_turn_key, &ns)?)?;
 
     let ns = namespace::module(m, RETENTION)?;
     add_function(&ns, RETENTION, wrap_pyfunction!(evicted_image_count, &ns)?)?;

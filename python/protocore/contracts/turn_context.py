@@ -28,12 +28,11 @@ request says how many trailing messages are volatile in
 markers, and a reader of request manifests, can leave them out of the prefix.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from dataclasses import dataclass
 from typing import Final, Protocol, runtime_checkable
 from protocore._rs.contracts.turn_context import VOLATILE_SUFFIX_MESSAGES_EXTRA_KEY as VOLATILE_SUFFIX_MESSAGES_EXTRA_KEY
 from protocore._rs.contracts.turn_context import TURN_CONTEXT_METADATA_KEY as TURN_CONTEXT_METADATA_KEY
-TurnContextRequest = _Unbuilt("protocore.contracts.turn_context.TurnContextRequest")
+from protocore._rs.contracts.turn_context import TurnContextRequest as TurnContextRequest
 
 
 @runtime_checkable
