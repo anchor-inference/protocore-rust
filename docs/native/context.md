@@ -43,17 +43,28 @@ its deadline `exec::timeout::timeout_task` on the loop's timer (a ladder's
 as `asyncio.gather` does), a cancelled drive cancels the batch. The originals
 go through `CompactionStore.blob_store`.
 
-Bound to Python (`export/facade/native.d/context.toml`): the names whose
-arguments and answers are plain values - `Carrier` and the carrier's
-functions, the ledger's identifier and line readers and ranks,
-`summariser_input_cap`, `_strip_injection_patterns`, the fold and floor
-metadata keys, `near_limit`, `worst_case_ratio`, `apply_line_cap`,
-`evictable_tool_names`, both `is_compacted_placeholder`s and
-`evicted_image_count` (`crates/protocore-py/tests/test_ctx_values.py`
-compares each with the pin). Every name that takes or returns a `Message`, a
-block, a `CompactionSourceRef` or an `LLMRequest` (the tiers, `Ledger`,
-`TokenEstimator`, eviction, the budget's fitting) keeps its stand-in until
-the types area binds those models; the native turn calls the crate directly.
+Bound to Python (`export/facade/native.d/context.toml`, 54 names): `Carrier`
+and the carrier's functions; the ledger's identifier and line readers and
+ranks; the placeholder frame (`render_/parse_/is_compacted_placeholder`);
+result eviction (`tool_names_by_call_id`, `tool_name_for_result`,
+`pins_invalidated_by_writes`, `is_pinned_result`, `evict_history_for_llm`,
+`apply_line_cap`, `evictable_tool_names`); tool image retention;
+`TokenEstimator` and the module estimates; `render_span_for_summary`,
+`summariser_input_cap`, `_strip_injection_patterns`,
+`_message_text_for_estimation`; `near_limit`, `worst_case_ratio`. A model
+crosses through its JSON dump (`model_dump(mode="json")` in,
+`model_validate` out, `bind/context/models.rs`), because the types area's
+classes keep their crate value private; a message the crate hands back
+unchanged is the caller's own object. `TokenEstimator` keys by
+`id(message)` and checks identity as the reference does, but holds the
+message strongly: the facade's `Message` takes no weak reference.
+
+Not bound yet: the tiers (`run_tier1_truncation`, `run_tier2_summarisation`,
+`run_tier3_fold`, `run_floor`), `CompactionState`, the result types,
+`Ledger`, `OperatorQuote`, `ledger_message`, `_is_plain_operator_turn` and the
+budget's fitting. The tiers are coroutines over a host's provider and blob
+store, which need the compat area's adapters of host objects to the crate's
+ports; the native turn calls the crate directly.
 
 ## The hot path
 
