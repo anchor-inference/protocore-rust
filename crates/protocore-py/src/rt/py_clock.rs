@@ -17,12 +17,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::handoff;
 use futures::future::BoxFuture;
 use protocore::exec::clock::{Clock, SystemClock, Timer};
 use protocore::exec::lock::{Level, LevelLock};
 use pyo3::prelude::*;
 use pyo3::types::{PyCFunction, PyDict, PyTuple};
-use tokio::sync::oneshot;
 
 use super::drive::{Drive, WATCHDOG};
 
@@ -85,7 +85,7 @@ impl Timer for PyLoopTimer {
 
     fn sleep_until(&self, deadline: Duration) -> BoxFuture<'static, ()> {
         let drive = self.drive.clone();
-        let (tx, rx) = oneshot::channel::<()>();
+        let (tx, rx) = handoff::channel::<()>();
         let handle: Arc<LevelLock<Option<Py<PyAny>>>> = Arc::new(LevelLock::new(Level::Cell, None));
         let armed = handle.clone();
         let event_loop = drive.queue.event_loop_ref();

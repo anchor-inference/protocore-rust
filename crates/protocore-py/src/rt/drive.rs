@@ -41,6 +41,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use super::handoff;
 use crossbeam_queue::SegQueue;
 use futures::FutureExt;
 use futures::future::BoxFuture;
@@ -52,7 +53,6 @@ use protocore::ports::{DriveId, DriveScope, PortError, TurnScope};
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyCFunction, PyDict, PyTuple};
-use tokio::sync::oneshot;
 
 use super::counters;
 use super::gil::py_try_enter;
@@ -147,7 +147,7 @@ pub(crate) enum Request {
     /// the next one, `false` when it was refused (closed or cancelled).
     Event {
         event: Box<dyn IntoPy>,
-        ack: oneshot::Sender<bool>,
+        ack: handoff::Sender<bool>,
     },
     /// A call the consuming task runs itself.
     Inline {
@@ -321,7 +321,7 @@ impl DriveShared {
         None
     }
 
-    async fn wait_ack(&self, rx: oneshot::Receiver<bool>) -> bool {
+    async fn wait_ack(&self, rx: handoff::Receiver<bool>) -> bool {
         let mut rx = std::pin::pin!(rx);
         loop {
             tokio::select! {
@@ -349,7 +349,7 @@ impl DriveShared {
         if self.closed.load(Ordering::Acquire) || self.refuse_events.load(Ordering::Acquire) {
             return refused();
         }
-        let (ack, rx) = oneshot::channel();
+        let (ack, rx) = handoff::channel();
         self.push(Request::Event { event, ack });
         if self.wait_ack(rx).await {
             Ok(())
@@ -359,7 +359,7 @@ impl DriveShared {
     }
 
     fn finish_into<T: Send + 'static>(
-        tx: oneshot::Sender<Result<T, PortError>>,
+        tx: handoff::Sender<Result<T, PortError>>,
         convert: impl FnOnce(Python<'_>, Bound<'_, PyAny>) -> Result<T, PortError> + Send + 'static,
     ) -> FinishCall {
         Box::new(move |py, result| {
@@ -389,7 +389,7 @@ impl DriveShared {
         make: impl FnOnce(Python<'_>) -> PyResult<Py<PyAny>> + Send + 'static,
         convert: impl FnOnce(Python<'_>, Bound<'_, PyAny>) -> Result<T, PortError> + Send + 'static,
     ) -> HostCall<T> {
-        let (tx, rx) = oneshot::channel();
+        let (tx, rx) = handoff::channel();
         let ctl = CallCtl::new();
         let finish = Self::finish_into(tx, convert);
         let make: MakeCall = Box::new(make);
@@ -420,7 +420,7 @@ impl DriveShared {
         make: impl FnOnce(Python<'_>) -> PyResult<Py<PyAny>> + Send + 'static,
         convert: impl FnOnce(Python<'_>, Bound<'_, PyAny>) -> Result<T, PortError> + Send + 'static,
     ) -> HostCall<T> {
-        let (tx, rx) = oneshot::channel();
+        let (tx, rx) = handoff::channel();
         let ctl = CallCtl::new();
         let finish = Self::finish_into(tx, convert);
         let make: MakeCall = Box::new(make);

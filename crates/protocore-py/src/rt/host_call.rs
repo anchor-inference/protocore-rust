@@ -36,10 +36,10 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::task::{Context, Poll};
 
+use super::handoff;
 use protocore::exec::cancel::Interruptible;
 use protocore::ports::PortError;
 use pyo3::prelude::*;
-use tokio::sync::oneshot;
 
 use super::drive::{CallCtl, Drive, WATCHDOG};
 
@@ -58,7 +58,7 @@ pub(crate) type Start = Box<dyn FnOnce(Option<u64>) -> CallKind + Send>;
 pub(crate) struct HostCall<T> {
     drive: Drive,
     ctl: Arc<CallCtl>,
-    rx: oneshot::Receiver<Result<T, PortError>>,
+    rx: handoff::Receiver<Result<T, PortError>>,
     kind: CallKind,
     start: Option<Start>,
     watchdog: Pin<Box<tokio::time::Sleep>>,
@@ -69,7 +69,7 @@ impl<T> HostCall<T> {
     pub(crate) fn new(
         drive: Drive,
         ctl: Arc<CallCtl>,
-        rx: oneshot::Receiver<Result<T, PortError>>,
+        rx: handoff::Receiver<Result<T, PortError>>,
         start: Start,
     ) -> Self {
         Self {

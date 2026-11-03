@@ -108,6 +108,15 @@ so another process's load does not count; best of three turns).
   between two calls of one branch, and a nested branch copies the consumer's
   context, not its parent branch's. A sync call of a branch still runs in the
   consumer's task.
+- The loop's thread never wakes a task of the runtime itself (`rt/handoff.rs`):
+  an answer, an acknowledged event or the start of a turn is stored lock-free
+  and the wake goes to one relay thread of the process (`protocore-wake`,
+  started at import and again in a child of `fork()`), which schedules the
+  task. A remote schedule takes the scheduler's mutexes, and a worker
+  preempted while holding one kept the loop asleep for milliseconds under
+  load. What still stops the loop's thread under load is the kernel's page
+  migration (memory compaction: a page fault in `migration_entry_wait`), not
+  a lock of the process.
 - The loop's time (`PyLoopTimer::now`), `time.monotonic()`/`time.time()`
   (`PyClock`) and the copy of the consumer's context for `thread_safe`
   objects are read as jobs of the loop queue (`DriveShared::on_loop_blocking`),

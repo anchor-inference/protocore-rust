@@ -238,3 +238,35 @@ async def test_a_branch_runs_in_a_copy_of_the_consumer_s_context(scripted):
     seen.clear()
     events = await collect(scripted([("gather", [(0, ("c",))], None)], hosts=[read]))
     assert events == [["consumer"]]
+
+
+async def test_the_loop_s_thread_makes_no_wake_of_the_runtime_itself(scripted):
+    """Waking a turn from the loop's thread waits on the runtime's scheduler
+    mutexes; under load a preempted worker holding one keeps the loop asleep
+    for milliseconds. So every wake of a turn the loop's thread causes - the
+    start of the turn, an answer, an acknowledged event - goes through the
+    bridge's wake relay; held, nothing of the turn moves, and the loop runs
+    on."""
+    from protocore._rs import native as ext
+
+    hold = getattr(ext, "_hold_wake_relay", None)
+    if hold is None:
+        pytest.skip("needs a wheel built with rt-testing")
+
+    async def host():
+        return "answered"
+
+    loop = asyncio.get_running_loop()
+    hold(True)
+    try:
+        task = asyncio.create_task(collect(scripted([("host", 0, (), True), ("emit_range", 3)], hosts=[host])))
+        ticks = 0
+        start = loop.time()
+        while loop.time() - start < 0.2:
+            await asyncio.sleep(0.005)
+            ticks += 1
+        assert not task.done()
+        assert ticks >= 10, "the loop kept running"
+    finally:
+        hold(False)
+    assert await asyncio.wait_for(task, 5) == ["answered", 0, 1, 2]

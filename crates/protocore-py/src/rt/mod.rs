@@ -44,6 +44,7 @@ use crate::surface::namespace::{module, publish};
 pub(crate) mod counters;
 pub(crate) mod drive;
 pub(crate) mod gil;
+pub(crate) mod handoff;
 pub(crate) mod host_awaitable;
 pub(crate) mod host_call;
 pub(crate) mod host_error;
@@ -111,6 +112,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     {
         ns.add_class::<testing::TestTurn>()?;
         ns.add_class::<testing::TestState>()?;
+        ns.add_function(wrap_pyfunction!(handoff::_hold_wake_relay, &ns)?)?;
     }
     publish(
         m,
@@ -139,6 +141,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         kwargs.set_item("after_in_child", ns.getattr("_reset_runtime")?)?;
         os.getattr("register_at_fork")?.call((), Some(&kwargs))?;
     }
+    handoff::start();
     crate::log_bridge::install(py);
     Ok(())
 }

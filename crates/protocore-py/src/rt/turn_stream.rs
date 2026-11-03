@@ -28,10 +28,10 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use super::handoff;
 use pyo3::exceptions::{PyRuntimeError, PyStopAsyncIteration, PyStopIteration};
 use pyo3::panic::PanicException;
 use pyo3::prelude::*;
-use tokio::sync::oneshot;
 
 use super::drive::{
     CallCtl, Drive, DriveResult, FinishCall, Request, TurnBody, TurnFailure, attach_task, launch,
@@ -90,7 +90,7 @@ struct State {
     drive: Option<Drive>,
     event_loop: Option<Py<PyAny>>,
     task: Option<Py<PyAny>>,
-    pending_ack: Option<oneshot::Sender<bool>>,
+    pending_ack: Option<handoff::Sender<bool>>,
     stepping: Option<Stepping>,
     saved_cancel: Option<PyErr>,
 }
