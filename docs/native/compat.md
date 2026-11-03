@@ -23,8 +23,10 @@ so the adapters' only driver is the stub engine of the binding's tests.
 - **Sync methods** go through the trampoline too (the worker waits until the
   consumer's task ran the method, in its context). An object marked
   `protocore.native.thread_safe(obj)` is called on the worker instead, in a
-  copy of the consumer's context taken once per drive; what it writes into a
-  context variable does not reach the consumer.
+  copy of the consumer's context the drive takes once (on the loop's thread,
+  from the consumer task's context, without waiting for the consumer); what
+  it writes into a context variable does not reach the consumer. The copy
+  belongs to the drive, so drives calling one object at once keep theirs.
 - **Exceptions** the host raises come back to the consumer as the same
   object (`rt::host_error`).
 - **Streams** (`get_stream`, `subscribe`, `apply`, `stream_with_tools`):
