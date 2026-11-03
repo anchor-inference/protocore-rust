@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value};
 
 use super::contract::{
-    ContextBundle, EffortRequest, LoopState, PendingInterrupt, RequestManifest,
+    ContextBundle, EffortRequest, LoopState, Message, PendingInterrupt, RequestManifest,
     ResilienceErrorClass, SharedLoopConstants, TokenUsage, TurnContext, TurnContextRequest,
     TurnCoordinate, TurnEvent,
 };
@@ -46,6 +46,13 @@ pub trait TurnState: Send + Sync {
     fn history(&self, cx: &CallCx) -> Result<HistorySnapshot, PortError>;
     /// `history = …`: the list becomes the engine's as it is.
     fn set_history(&self, cx: &CallCx, history: HistorySnapshot) -> Result<(), PortError>;
+    /// `history.append(message)` (`runtime/query.py`, `loop_strategies.py`):
+    /// the engine's list with `message` after it, in amortized constant time.
+    fn append_history(&self, cx: &CallCx, message: Message) -> Result<(), PortError> {
+        let mut history = self.history(cx)?;
+        history.push(message);
+        self.set_history(cx, history)
+    }
     /// `state` (`:123`).
     fn state(&self, cx: &CallCx) -> Result<LoopState, PortError>;
     fn set_state(&self, cx: &CallCx, state: LoopState) -> Result<(), PortError>;

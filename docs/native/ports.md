@@ -107,13 +107,22 @@ aliases, as in the pin: `SubagentHandle = Arc<dyn WorkHandle>` and
 `TaskView = Arc<dyn BackgroundTaskView + Send + Sync>` (what the task pool's
 `list` / `get` hand out). Constants travel as `SharedLoopConstants`
 (`Arc<LoopConstants>`; the snapshot is not `Clone`). The engine's history
-travels as `HistorySnapshot` (`Arc<[Message]>`, `ports/engine_view.rs`):
-`EngineView::history`, `TurnState::history` / `set_history` and
-`replace_history` hand the engine's list over, they do not copy it, and a
-write replaces the list (a reader keeps the one it read, as `h = engine.history`
-does on the pin). `tests/ports_history_share.rs` checks the sharing; with
-`--release --ignored --nocapture` it measures a read: 1 000 messages copied
-1.2 ms, shared 7 ns; 3 000 messages 3.8 ms against 7 ns.
+travels as `HistorySnapshot` (`ports/history.rs`, re-exported by
+`ports/engine_view.rs`): a persistent list of `Arc<Message>`, a 32-way trie of
+full leaves plus a tail, as a Clojure vector. `EngineView::history`,
+`TurnState::history` / `set_history`, `TurnState::append_history` and
+`replace_history` take and give it. A read is three reference counts; an append
+(`push` on a read, then `set_history`, or `append_history`) makes a new version in
+amortized constant time and copies no message; every other clone keeps the
+version it had. On the pin `h = engine.history; engine.history.append(x)` lets `h`
+see `x`; here `h` keeps the list it read, so the turn reads again after each write
+and each `await`. `tests/ports_history_share.rs` checks the sharing; with
+`--release --ignored --nocapture` it measures, over 1 000 / 4 000 messages: a read
+7 / 7 ns for `Arc<[Message]>` and 10 / 10 ns for this list (a copied `Vec` 1.2 /
+5.1 ms); a run of appends from nothing through the port's read-append-write
+260 ms / 4.1 s for `Arc<[Message]>` (every append copies every message),
+3.7 / 51 ms for `Arc<[Arc<Message>]>` (every append copies every pointer) and
+0.6 / 2.1 ms for this list (`Vec::push` in place: 1.0 / 4.3 ms).
 
 Four types whose modules are not ported yet are still named stand-ins (a
 JSON value under the type's own name; `STAND_INS` lists them with their

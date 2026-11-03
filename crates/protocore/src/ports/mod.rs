@@ -38,6 +38,7 @@ pub mod background;
 pub mod contract;
 pub mod drive;
 pub mod engine_view;
+pub mod history;
 pub mod hooks;
 pub mod llm;
 pub mod mcp;

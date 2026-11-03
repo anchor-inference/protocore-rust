@@ -46,14 +46,18 @@ use super::drive::CallCx;
 use super::{PortError, PortFuture};
 use crate::exec::lock::{Level, LevelLock};
 
-/// The engine's history as a port hands it out: one shared, immutable list.
+/// The engine's history as a port hands it out: a persistent list of shared
+/// messages ([`super::history`]).
 ///
-/// A read is a reference count, not a copy of every message: the engine
-/// keeps its current list behind an `Arc` and a write replaces the `Arc`
-/// (`engine.history = …` makes a new list, the reference's aliasing). A
-/// reader that holds a snapshot keeps the list it read; the turn takes a
-/// fresh one after each `await` rather than keep one across it.
-pub type HistorySnapshot = Arc<[Message]>;
+/// A read is three reference counts, not a copy of every message. A write
+/// hands the engine a new version: `engine.history = …` replaces the list,
+/// and an append (`TurnState::append_history`, or `push` on a read and
+/// `set_history`) costs amortized constant time and copies no message. A
+/// reader that holds a snapshot keeps the version it read: on the pin
+/// `h = engine.history; engine.history.append(x)` lets `h` see `x`, here it
+/// does not, so the turn takes a fresh read after each write and each
+/// `await` rather than keep one across them.
+pub use super::history::HistorySnapshot;
 
 /// The public members of `QueryEngine` the modules above read.
 pub trait EngineView: Send + Sync {
