@@ -256,7 +256,7 @@ impl PyJinjaPromptTemplateProvider {
             let Ok(key) = key.cast::<PyString>().map(|k| k.to_string()) else {
                 return Err(PyTypeError::new_err("keywords must be strings"));
             };
-            map.insert(key, host::to_value(&value, &mut Vec::new())?);
+            map.insert(key, host::to_value(&value)?);
         }
         host::clear_pending();
         let rendered = self.inner.render(&name, Some(map));

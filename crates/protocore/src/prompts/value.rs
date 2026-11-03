@@ -212,6 +212,8 @@ pub trait HostObject: fmt::Debug + Send + Sync {
     fn call_method(&self, method: &str, args: &[Value]) -> Result<Value, Error>;
     /// Whether the object is a mapping (iteration gives keys).
     fn is_mapping(&self) -> bool;
+    /// Whether the object can be iterated over (a mapping included).
+    fn is_iterable(&self) -> bool;
     /// The object itself, for the host to recognise its own objects when a
     /// template hands them back (as an argument of a call).
     fn as_any(&self) -> &dyn std::any::Any;
@@ -232,6 +234,8 @@ impl Object for HostValue {
     fn repr(self: &Arc<Self>) -> ObjectRepr {
         if self.0.is_mapping() {
             ObjectRepr::Map
+        } else if self.0.is_iterable() {
+            ObjectRepr::Iterable
         } else {
             ObjectRepr::Plain
         }
@@ -289,10 +293,18 @@ pub(crate) struct Invalid {
 }
 
 impl Invalid {
+    /// Whether `value` is an attribute the sandbox refused.
+    pub fn is(value: &Value) -> bool {
+        value.downcast_object_ref::<Invalid>().is_some()
+    }
+
     fn carry(err: Error) -> Value {
-        Value::from_object(Invalid {
-            message: err.detail().unwrap_or_default().to_string(),
-        })
+        let detail = err.detail().unwrap_or_default();
+        let message = detail
+            .strip_prefix(crate::prompts::env::SECURITY_TAG)
+            .unwrap_or(detail)
+            .to_string();
+        Value::from_object(Invalid { message })
     }
 }
 

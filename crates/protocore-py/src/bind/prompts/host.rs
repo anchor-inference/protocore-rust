@@ -70,9 +70,29 @@ fn security(message: String) -> Error {
     )
 }
 
-/// The template value of a Python object. `stack` holds the containers on
-/// the way down, so a container that holds itself stays a host object there.
-pub(crate) fn to_value(obj: &Bound<'_, PyAny>, stack: &mut Vec<usize>) -> PyResult<Value> {
+/// Why a conversion stopped: a Python error, or a container met again on
+/// its own way down (it stays a host object, and Python prints the cycle).
+enum Stop {
+    Py(PyErr),
+    Cycle(usize),
+}
+
+impl From<PyErr> for Stop {
+    fn from(err: PyErr) -> Self {
+        Stop::Py(err)
+    }
+}
+
+/// The template value of a Python object.
+pub(crate) fn to_value(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
+    match convert(obj, &mut Vec::new()) {
+        Ok(value) => Ok(value),
+        Err(Stop::Py(err)) => Err(err),
+        Err(Stop::Cycle(_)) => host(obj),
+    }
+}
+
+fn convert(obj: &Bound<'_, PyAny>, stack: &mut Vec<usize>) -> Result<Value, Stop> {
     if obj.is_none() {
         return Ok(Value::from(()));
     }
@@ -86,48 +106,68 @@ pub(crate) fn to_value(obj: &Bound<'_, PyAny>, stack: &mut Vec<usize>) -> PyResu
         if let Ok(i) = obj.extract::<i128>() {
             return Ok(Value::from(i));
         }
-        return Ok(host(obj));
+        return Ok(host(obj)?);
     }
     if obj.is_exact_instance_of::<PyFloat>() {
         return Ok(Value::from(obj.extract::<f64>()?));
     }
     if obj.is_exact_instance_of::<PyString>() {
-        return Ok(Value::from(obj.cast::<PyString>()?.to_str()?));
+        return Ok(Value::from(
+            obj.cast::<PyString>().map_err(PyErr::from)?.to_str()?,
+        ));
     }
     let id = obj.as_ptr() as usize;
     let is_container = obj.is_exact_instance_of::<PyList>()
         || obj.is_exact_instance_of::<PyTuple>()
         || obj.is_exact_instance_of::<PyDict>();
-    if !is_container || stack.contains(&id) {
-        return Ok(host(obj));
+    if !is_container {
+        return Ok(host(obj)?);
+    }
+    if stack.contains(&id) {
+        return Err(Stop::Cycle(id));
     }
     stack.push(id);
-    let value = if let Ok(list) = obj.cast_exact::<PyList>() {
-        let items = list
-            .iter()
-            .map(|item| to_value(&item, stack))
-            .collect::<PyResult<Vec<_>>>()?;
-        Value::from(items)
-    } else if let Ok(tuple) = obj.cast_exact::<PyTuple>() {
-        let items = tuple
-            .iter()
-            .map(|item| to_value(&item, stack))
-            .collect::<PyResult<Vec<_>>>()?;
-        Value::from_object(Tuple::new(items))
-    } else {
-        let dict = obj.cast_exact::<PyDict>()?;
-        let mut map = OrderedMap::new();
-        for (key, item) in dict.iter() {
-            map.insert(to_value(&key, stack)?, to_value(&item, stack)?);
-        }
-        map.into_value()
-    };
+    let value = convert_container(obj, stack);
     stack.pop();
-    Ok(value)
+    match value {
+        Err(Stop::Cycle(at)) if at == id => Ok(host(obj)?),
+        other => other,
+    }
 }
 
-fn host(obj: &Bound<'_, PyAny>) -> Value {
-    HostValue::value(Arc::new(PyHost(obj.clone().unbind())))
+fn convert_container(obj: &Bound<'_, PyAny>, stack: &mut Vec<usize>) -> Result<Value, Stop> {
+    if let Ok(list) = obj.cast_exact::<PyList>() {
+        let mut items = Vec::with_capacity(list.len());
+        for item in list.iter() {
+            items.push(convert(&item, stack)?);
+        }
+        return Ok(Value::from(items));
+    }
+    if let Ok(tuple) = obj.cast_exact::<PyTuple>() {
+        let mut items = Vec::with_capacity(tuple.len());
+        for item in tuple.iter() {
+            items.push(convert(&item, stack)?);
+        }
+        return Ok(Value::from_object(Tuple::new(items)));
+    }
+    let dict = obj.cast_exact::<PyDict>().map_err(PyErr::from)?;
+    let mut map = OrderedMap::new();
+    for (key, item) in dict.iter() {
+        map.insert(convert(&key, stack)?, convert(&item, stack)?);
+    }
+    Ok(map.into_value())
+}
+
+fn host(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
+    let py = obj.py();
+    let mapping = obj.is_instance(&py.import("collections.abc")?.getattr("Mapping")?)?;
+    let iterable = !obj.is_instance_of::<PyString>()
+        && obj.is_instance(&py.import("collections.abc")?.getattr("Iterable")?)?;
+    Ok(HostValue::value(Arc::new(PyHost {
+        obj: obj.clone().unbind(),
+        mapping,
+        iterable,
+    })))
 }
 
 /// The Python object of a template value handed back to Python (an argument
@@ -136,7 +176,7 @@ pub(crate) fn to_py<'py>(py: Python<'py>, value: &Value) -> PyResult<Bound<'py, 
     if let Some(host) = value.downcast_object_ref::<HostValue>()
         && let Some(own) = host.0.as_any().downcast_ref::<PyHost>()
     {
-        return Ok(own.0.bind(py).clone());
+        return Ok(own.obj.bind(py).clone());
     }
     Ok(match value.kind() {
         ValueKind::Undefined | ValueKind::None => py.None().into_bound(py),
@@ -223,7 +263,11 @@ fn call_args<'py>(
 
 /// A Python object a template reaches as it is.
 #[derive(Debug)]
-pub(crate) struct PyHost(Py<PyAny>);
+pub(crate) struct PyHost {
+    obj: Py<PyAny>,
+    mapping: bool,
+    iterable: bool,
+}
 
 /// Jinja2's `object_type_repr` without the quotes.
 fn object_type_name(obj: &Bound<'_, PyAny>) -> PyResult<String> {
@@ -291,11 +335,11 @@ impl PyHost {
     /// else the item, else nothing.
     fn sandbox_getattr(&self, name: &str) -> Result<Option<Value>, Error> {
         py_enter(|py| {
-            let obj = self.0.bind(py);
+            let obj = self.obj.bind(py);
             match obj.getattr(name) {
                 Ok(value) => {
                     if is_safe_attribute(obj, name).map_err(keep)? {
-                        to_value(&value, &mut Vec::new()).map(Some).map_err(keep)
+                        to_value(&value).map(Some).map_err(keep)
                     } else {
                         let class = obj.get_type().name().map_err(keep)?.to_string();
                         Err(security(format!(
@@ -307,7 +351,7 @@ impl PyHost {
                 }
                 Err(err) if err.is_instance_of::<PyAttributeError>(py) => {
                     match obj.get_item(name) {
-                        Ok(value) => to_value(&value, &mut Vec::new()).map(Some).map_err(keep),
+                        Ok(value) => to_value(&value).map(Some).map_err(keep),
                         Err(err)
                             if err.is_instance_of::<PyTypeError>(py)
                                 || err.is_instance_of::<PyLookupError>(py) =>
@@ -326,7 +370,7 @@ impl PyHost {
 impl HostObject for PyHost {
     fn py_str(&self) -> Result<String, Error> {
         py_enter(|py| {
-            let obj = self.0.bind(py);
+            let obj = self.obj.bind(py);
             obj.str()
                 .and_then(|s| s.to_str().map(str::to_owned))
                 .map_err(keep)
@@ -335,7 +379,7 @@ impl HostObject for PyHost {
 
     fn py_repr(&self) -> Result<String, Error> {
         py_enter(|py| {
-            let obj = self.0.bind(py);
+            let obj = self.obj.bind(py);
             obj.repr()
                 .and_then(|s| s.to_str().map(str::to_owned))
                 .map_err(keep)
@@ -343,7 +387,7 @@ impl HostObject for PyHost {
     }
 
     fn type_name(&self) -> String {
-        py_enter(|py| object_type_name(self.0.bind(py)).unwrap_or_else(|_| "object".to_string()))
+        py_enter(|py| object_type_name(self.obj.bind(py)).unwrap_or_else(|_| "object".to_string()))
     }
 
     fn attr(&self, name: &str) -> Result<Option<Value>, Error> {
@@ -352,10 +396,10 @@ impl HostObject for PyHost {
 
     fn item(&self, key: &Value) -> Result<Option<Value>, Error> {
         let found = py_enter(|py| -> Result<Option<Value>, Error> {
-            let obj = self.0.bind(py);
+            let obj = self.obj.bind(py);
             let key_obj = to_py(py, key).map_err(keep)?;
             match obj.get_item(&key_obj) {
-                Ok(value) => to_value(&value, &mut Vec::new()).map(Some).map_err(keep),
+                Ok(value) => to_value(&value).map(Some).map_err(keep),
                 Err(err)
                     if err.is_instance_of::<PyTypeError>(py)
                         || err.is_instance_of::<PyLookupError>(py)
@@ -375,21 +419,21 @@ impl HostObject for PyHost {
 
     fn iterate(&self) -> Result<Option<Vec<Value>>, Error> {
         py_enter(|py| {
-            let obj = self.0.bind(py);
+            let obj = self.obj.bind(py);
             let Ok(iter) = obj.try_iter() else {
                 return Ok(None);
             };
             let mut out = Vec::new();
             for item in iter {
                 let item = item.map_err(keep)?;
-                out.push(to_value(&item, &mut Vec::new()).map_err(keep)?);
+                out.push(to_value(&item).map_err(keep)?);
             }
             Ok(Some(out))
         })
     }
 
     fn truthy(&self) -> bool {
-        py_enter(|py| match self.0.bind(py).is_truthy() {
+        py_enter(|py| match self.obj.bind(py).is_truthy() {
             Ok(truth) => truth,
             Err(err) => {
                 keep(err);
@@ -400,16 +444,16 @@ impl HostObject for PyHost {
 
     fn call(&self, args: &[Value]) -> Result<Value, Error> {
         py_enter(|py| {
-            let obj = self.0.bind(py);
+            let obj = self.obj.bind(py);
             check_callable(obj).map_err(keep)??;
             let (positional, kwargs) = call_args(py, args).map_err(keep)?;
             let rv = obj.call(positional, kwargs.as_ref()).map_err(keep)?;
-            to_value(&rv, &mut Vec::new()).map_err(keep)
+            to_value(&rv).map_err(keep)
         })
     }
 
     fn call_method(&self, method: &str, args: &[Value]) -> Result<Value, Error> {
-        let is_str = py_enter(|py| self.0.bind(py).is_instance_of::<PyString>());
+        let is_str = py_enter(|py| self.obj.bind(py).is_instance_of::<PyString>());
         if is_str && matches!(method, "format" | "format_map") {
             // The sandbox formats strings with its own formatter; so does the
             // crate, over the text of the string.
@@ -443,13 +487,11 @@ impl HostObject for PyHost {
     }
 
     fn is_mapping(&self) -> bool {
-        py_enter(|py| {
-            let obj = self.0.bind(py);
-            py.import("collections.abc")
-                .and_then(|abc| abc.getattr("Mapping"))
-                .and_then(|mapping| obj.is_instance(&mapping))
-                .unwrap_or(false)
-        })
+        self.mapping
+    }
+
+    fn is_iterable(&self) -> bool {
+        self.iterable
     }
 
     fn as_any(&self) -> &dyn Any {

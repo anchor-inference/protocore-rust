@@ -1,0 +1,351 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+"""The native prompt provider against Jinja2, through the Python surface.
+
+Three things are checked here that the crate's own golden test cannot see:
+
+* the golden cases replayed through ``JinjaPromptTemplateProvider.render``,
+  so the conversion of Python contexts and the exceptions raised are the
+  binding's;
+* contexts holding Python objects that are not plain data (instances,
+  properties, ``OrderedDict``, enums, ``Path``, subclasses of builtins,
+  objects that raise), rendered side by side with the reference's
+  ``SandboxedEnvironment`` configuration, which this file restates;
+* the module surface: the registry, the template directory, the loader,
+  ``bundled_prompt_provider`` and its ``_BUNDLED`` cache.
+"""
+from __future__ import annotations
+
+import collections
+import dataclasses
+import datetime
+import enum
+import json
+import os
+import time
+from pathlib import Path
+
+import jinja2
+import pytest
+from jinja2.exceptions import SecurityError, TemplateSyntaxError, UndefinedError
+from jinja2.sandbox import SandboxedEnvironment
+
+import protocore.prompts as prompts_pkg
+from protocore.contracts.prompts import (
+    IPromptTemplateProvider,
+    PromptTemplateNotFoundError,
+    PromptTemplateRenderError,
+)
+from protocore.prompts import BUNDLED_TEMPLATE_DIR, BUNDLED_TEMPLATES, JinjaPromptTemplateProvider
+from protocore.prompts import bundled_prompt_provider
+from protocore.prompts import jinja_provider
+
+GOLDEN = Path(__file__).resolve().parents[3] / "export" / "gate" / "golden" / "prompts.jsonl"
+
+#: The cases the crate's golden test lists as known differences.
+KNOWN_DIFFERENCES = {
+    "val_concat_float", "val_dict_literal", "f_striptags", "f_wordwrap", "t_callable",
+    "c_macro_varargs", "c_loop_controls", "e_type_add", "e_unpack", "i_bad_included",
+}
+
+
+def _decode(value):
+    if isinstance(value, list):
+        return [_decode(v) for v in value]
+    if isinstance(value, dict):
+        if set(value) == {"$tuple"}:
+            return tuple(_decode(v) for v in value["$tuple"])
+        if set(value) == {"$dict"}:
+            return {_decode(k): _decode(v) for k, v in value["$dict"]}
+        if set(value) == {"$float"}:
+            return float(value["$float"])
+        if set(value) == {"$int"}:
+            return int(value["$int"])
+        return {k: _decode(v) for k, v in value.items()}
+    return value
+
+
+def _class_name(exc: BaseException) -> str:
+    cls = type(exc)
+    return cls.__qualname__ if cls.__module__ == "builtins" else f"{cls.__module__}.{cls.__qualname__}"
+
+
+def _outcome(call):
+    try:
+        return {"ok": call()}
+    except Exception as exc:  # noqa: BLE001 - the class is the result
+        return {"error": _class_name(exc), "message": str(exc)}
+
+
+def _cases():
+    return [json.loads(line) for line in GOLDEN.read_text(encoding="utf-8").splitlines()]
+
+
+def _write(tmp: Path, files: dict[str, str]) -> Path:
+    for name, body in files.items():
+        path = tmp / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(body.encode("utf-8"))
+    return tmp
+
+
+@pytest.mark.parametrize("case", _cases(), ids=lambda c: c["id"])
+def test_golden_case_through_python(case, tmp_path):
+    kwargs = {"inject_current_date": False}
+    if case["files"] is not None:
+        kwargs["template_dir"] = _write(tmp_path, case["files"])
+    if case["registry"] is not None:
+        kwargs["registry"] = case["registry"]
+    if case["include_allowlist"] is not None:
+        kwargs["include_allowlist"] = frozenset(case["include_allowlist"])
+    provider = JinjaPromptTemplateProvider(**kwargs)
+    got = _outcome(lambda: provider.render(case["name"], _decode(case["context"])))
+    if "message" in got and "template_dir" in kwargs:
+        got["message"] = got["message"].replace(str(kwargs["template_dir"]), "<template_dir>")
+    if case["id"] in KNOWN_DIFFERENCES:
+        assert got != case["expect"], "listed as a known difference but agrees now"
+    else:
+        assert got == case["expect"]
+
+
+# --------------------------------------------------------------------------
+# Python objects in the context, side by side with Jinja2
+# --------------------------------------------------------------------------
+
+
+class _Reference:
+    """The reference provider's configuration and error wrapping, restated."""
+
+    def __init__(self, template_dir: Path, registry: dict[str, str]):
+        self._registry = registry
+        self._env = SandboxedEnvironment(
+            loader=jinja2.FileSystemLoader(str(template_dir)),
+            undefined=jinja2.StrictUndefined,
+            autoescape=False,
+            keep_trailing_newline=False,
+            trim_blocks=True,
+            lstrip_blocks=True,
+        )
+
+    def render(self, name, context=None):
+        file_name = self._registry[name]
+        try:
+            template = self._env.get_template(file_name)
+        except TemplateSyntaxError as exc:
+            raise PromptTemplateRenderError(f"template {name!r} ({file_name!r}) failed to parse: {exc}") from exc
+        try:
+            return template.render(**dict(context or {}))
+        except UndefinedError as exc:
+            raise PromptTemplateRenderError(f"template {name!r} referenced undefined variable: {exc}") from exc
+        except SecurityError as exc:
+            raise PromptTemplateRenderError(f"template {name!r} attempted sandboxed operation: {exc}") from exc
+
+
+class Color(enum.StrEnum):
+    RED = "red"
+
+
+class Level(enum.IntEnum):
+    HIGH = 3
+
+
+@dataclasses.dataclass
+class Point:
+    x: int
+    y: float
+    tags: list[str] = dataclasses.field(default_factory=list)
+
+
+class Thing:
+    kind = "thing"
+
+    def __init__(self):
+        self.name = "Widget"
+        self.count = 2
+        self._secret = "hidden"
+        self.nested = {"k": [1, 2]}
+
+    @property
+    def label(self):
+        return f"{self.name}#{self.count}"
+
+    def greet(self, who, punct="!"):
+        return f"hi {who}{punct}"
+
+    def __str__(self):
+        return f"<Thing {self.name}>"
+
+
+class Boom:
+    def __str__(self):
+        raise RuntimeError("str failed")
+
+    @property
+    def bad(self):
+        raise ValueError("property failed")
+
+
+class Danger:
+    def run(self):
+        return "ran"
+
+    run.unsafe_callable = True
+
+
+class MyList(list):
+    pass
+
+
+class MyStr(str):
+    pass
+
+
+CONTEXT = {
+    "thing": Thing(),
+    "point": Point(1, 2.5, ["a"]),
+    "od": collections.OrderedDict([("b", 1), ("a", 2)]),
+    "color": Color.RED,
+    "level": Level.HIGH,
+    "path": Path("/tmp/x.txt"),
+    "date": datetime.date(2026, 5, 19),
+    "fs": frozenset({"only"}),
+    "mylist": MyList([3, 1]),
+    "mystr": MyStr("sub {0}"),
+    "huge": 2**130,
+    "boom": Boom(),
+    "danger": Danger(),
+    "self_ref": None,
+}
+_loop = [1]
+_loop.append(_loop)
+CONTEXT["self_ref"] = _loop
+
+OBJECT_TEMPLATES = {
+    "attrs": "{{ thing }}|{{ thing.name }}|{{ thing.count + 1 }}|{{ thing.label }}|{{ thing.kind }}|{{ thing.nested.k[1] }}",
+    "method": "{{ thing.greet('you') }}|{{ thing.greet('x', punct='?') }}",
+    "dataclass": "{{ point }}|{{ point.x }}|{{ point.y }}|{{ point.tags|join(',') }}",
+    "ordered": "{{ od }}|{% for k, v in od.items() %}{{ k }}{{ v }}{% endfor %}|{{ od.b }}|{{ od['a'] }}|{{ od|length }}",
+    "enums": "{{ color }}|{{ level }}|{{ [color] }}|{{ color.value }}|{{ level.name }}|{{ color.upper() }}",
+    "enum_operators": "{{ color == 'red' }}|{{ level + 1 }}",
+    "misc": "{{ path }}|{{ path.name }}|{{ date }}|{{ date.year }}|{{ fs }}|{{ mylist }}|{{ mylist|sort }}|{{ huge }}",
+    "truthy": "{% if thing %}t{% endif %}{% if mylist %}l{% endif %}{% if fs %}f{% endif %}",
+    "unsafe_private": "{{ thing._secret }}",
+    "unsafe_dunder": "{{ thing.__dict__ }}",
+    "unsafe_class_chain": "{{ thing.__class__.__mro__ }}",
+    "missing_attr": "{{ thing.nope }}",
+    "missing_on_dataclass": "{{ point.z }}",
+    "str_raises": "{{ boom }}",
+    "property_raises": "{{ boom.bad }}",
+    "unsafe_callable": "{{ danger.run() }}",
+    "str_subclass_format": "{{ mystr.format(1) }}",
+    "str_subclass_format_unsafe": "{{ mystr.format(thing) }}|{{ '{0.__class__}'.format(thing) }}",
+    "self_reference": "{{ self_ref }}",
+    "defined_unsafe": "{{ thing._secret is defined }}",
+}
+
+
+#: An object that is a subclass of str, int or float stays a Python object,
+#: so its attributes and str() are exact; the engine's operators do not see
+#: the number or the text in it.
+KNOWN_OBJECT_DIFFERENCES = {"enum_operators"}
+
+
+@pytest.mark.parametrize("name", sorted(OBJECT_TEMPLATES))
+def test_python_objects_render_as_jinja2(name, tmp_path):
+    _write(tmp_path, {f"{name}.j2": OBJECT_TEMPLATES[name]})
+    registry = {name: f"{name}.j2"}
+    native = JinjaPromptTemplateProvider(template_dir=tmp_path, registry=registry, inject_current_date=False)
+    reference = _Reference(tmp_path, registry)
+    want = _outcome(lambda: reference.render(name, CONTEXT))
+    got = _outcome(lambda: native.render(name, CONTEXT))
+    if name in KNOWN_OBJECT_DIFFERENCES:
+        assert got != want, "listed as a known difference but agrees now"
+    else:
+        assert got == want
+
+
+# --------------------------------------------------------------------------
+# The module surface
+# --------------------------------------------------------------------------
+
+
+def test_provider_is_the_protocol_and_lists_its_templates():
+    provider = JinjaPromptTemplateProvider()
+    assert isinstance(provider, IPromptTemplateProvider)
+    assert provider.known_templates == tuple(BUNDLED_TEMPLATES)
+    assert provider._template_dir == BUNDLED_TEMPLATE_DIR
+    assert dict(provider._registry) == dict(BUNDLED_TEMPLATES)
+    assert provider._inject_current_date is True
+    assert type(JinjaPromptTemplateProvider).__name__ == "type"
+    assert JinjaPromptTemplateProvider.__module__ == "protocore.prompts.jinja_provider"
+
+
+def test_bundled_registry_and_directory():
+    assert type(BUNDLED_TEMPLATES).__name__ == "mappingproxy"
+    assert BUNDLED_TEMPLATES["leader_system"] == "leader_system.j2"
+    assert len(BUNDLED_TEMPLATES) == 19
+    assert BUNDLED_TEMPLATE_DIR == Path(prompts_pkg.__file__).parent / "templates"
+    assert all((BUNDLED_TEMPLATE_DIR / f).is_file() for f in BUNDLED_TEMPLATES.values())
+    assert jinja_provider._BUNDLED_INCLUDE_ALLOWLIST == frozenset({"macros.j2", "environment_manifest.j2"})
+
+
+def test_bundled_prompt_provider_caches_in_the_package(monkeypatch):
+    monkeypatch.setattr(prompts_pkg, "_BUNDLED", None)
+    first = bundled_prompt_provider()
+    assert prompts_pkg._BUNDLED is first
+    assert bundled_prompt_provider() is first
+    monkeypatch.setattr(prompts_pkg, "_BUNDLED", None)
+    assert bundled_prompt_provider() is not first
+
+
+def test_registry_and_allowlist_arguments(tmp_path):
+    _write(tmp_path, {"a.j2": "{% include 'b.j2' %}", "b.j2": "B{{ x }}"})
+    refused = JinjaPromptTemplateProvider(template_dir=tmp_path, registry={"a": "a.j2"})
+    with pytest.raises(PromptTemplateRenderError, match="attempted disallowed include: b.j2"):
+        refused.render("a", {"x": 1})
+    allowed = JinjaPromptTemplateProvider(
+        template_dir=str(tmp_path), registry={"a": "a.j2"}, include_allowlist=frozenset({"b.j2"})
+    )
+    assert allowed.render("a", {"x": 1}) == "B1"
+    with pytest.raises(PromptTemplateNotFoundError, match=r"unknown prompt template: 'zz' — known: \['a'\]"):
+        allowed.render("zz")
+    with pytest.raises(PromptTemplateNotFoundError):
+        allowed.render(3)
+    with pytest.raises(TypeError):
+        allowed.render("a", {1: 2})
+
+
+def test_a_changed_template_is_reloaded(tmp_path):
+    path = tmp_path / "t.j2"
+    path.write_text("one", encoding="utf-8")
+    provider = JinjaPromptTemplateProvider(template_dir=tmp_path, registry={"t": "t.j2"})
+    assert provider.render("t") == "one"
+    path.write_text("two", encoding="utf-8")
+    stamp = time.time() + 5
+    os.utime(path, (stamp, stamp))
+    assert provider.render("t") == "two"
+
+
+def test_current_date_is_injected_unless_given_or_disabled(tmp_path):
+    _write(tmp_path, {"d.j2": "{{ current_date }}"})
+    provider = JinjaPromptTemplateProvider(template_dir=tmp_path, registry={"d": "d.j2"})
+    assert provider.render("d") == datetime.date.today().isoformat()
+    assert provider.render("d", {"current_date": "x"}) == "x"
+    off = JinjaPromptTemplateProvider(template_dir=tmp_path, registry={"d": "d.j2"}, inject_current_date=False)
+    with pytest.raises(PromptTemplateRenderError, match="'current_date' is undefined"):
+        off.render("d")
+
+
+def test_allowlisted_loader_get_source(tmp_path):
+    _write(tmp_path, {"macros.j2": "M", "leader_system.j2": "L", "secret.j2": "S"})
+    loader = jinja_provider._AllowlistedFileSystemLoader(tmp_path)
+    source, filename, uptodate = loader.get_source(None, "macros.j2")
+    assert (source, filename, uptodate()) == ("M", str(tmp_path / "macros.j2"), True)
+    assert loader.get_source(None, "leader_system.j2")[0] == "L"
+    with pytest.raises(jinja2.TemplateNotFound):
+        loader.get_source(None, "secret.j2")
+    loader._allowed_for_include = frozenset({"secret.j2"})
+    assert loader.get_source(None, "secret.j2")[0] == "S"
+    with pytest.raises(jinja2.TemplateNotFound, match="not found in search path"):
+        loader.get_source(None, "environment_manifest.j2")

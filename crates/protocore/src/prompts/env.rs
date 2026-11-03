@@ -126,6 +126,9 @@ pub(crate) fn environment() -> Environment<'static> {
             o.repr() == minijinja::value::ObjectRepr::Plain && v.kind() == ValueKind::Plain
         })
     });
+    // An attribute the sandbox refused is an undefined in Jinja2.
+    env.add_test("defined", |v: Value| !v.is_undefined() && !Invalid::is(&v));
+    env.add_test("undefined", |v: Value| v.is_undefined() || Invalid::is(&v));
     env.add_function("range", py_range);
     env
 }
@@ -1692,4 +1695,81 @@ fn format_spec(value: &Value, spec: &str) -> Result<String, Error> {
             format!("{sign_part}{}{digits}", fill_str(pad))
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn render(source: &str, ctx: Value) -> Result<String, Error> {
+        environment().render_str(source, ctx)
+    }
+
+    #[test]
+    fn python_rounding_is_half_to_even_on_the_exact_value() {
+        assert_eq!(py_round(2.5, 0), 2.0);
+        assert_eq!(py_round(3.5, 0), 4.0);
+        assert_eq!(py_round(2.675, 2), 2.67);
+        assert_eq!(py_round(-0.5, 0), -0.0);
+        assert_eq!(py_round(1234.5, -2), 1200.0);
+    }
+
+    #[test]
+    fn str_split_and_splitlines_follow_python() {
+        assert_eq!(py_split("  a  b\tc ", None, -1), ["a", "b", "c"]);
+        assert_eq!(py_split("a,b,,c", Some(","), -1), ["a", "b", "", "c"]);
+        assert_eq!(py_split("a b c", Some(" "), 1), ["a", "b c"]);
+        assert_eq!(py_split("a b  c", None, 1), ["a", "b  c"]);
+        assert_eq!(
+            py_splitlines("a\r\nb\rc\n\nd\u{2028}e\n"),
+            ["a", "b", "c", "", "d", "e"]
+        );
+    }
+
+    #[test]
+    fn str_format_takes_fields_conversions_and_specs() {
+        let args = [Value::from("x"), Value::from(2.71828), Value::from(42)];
+        assert_eq!(format_str("{} {}", &args).unwrap(), "x 2.71828");
+        assert_eq!(
+            format_str("{2:>5}|{0!r}|{1:.2f}|{{}}", &args).unwrap(),
+            "   42|'x'|3.14|{}"
+        );
+        assert_eq!(
+            format_str("{2:05d}|{2:,}|{0:^5}", &args).unwrap(),
+            "00042|42|  x  "
+        );
+        assert!(format_str("{5}", &args).is_err());
+        assert!(format_str("{", &args).is_err());
+    }
+
+    #[test]
+    fn the_sandbox_bounds_range() {
+        assert_eq!(
+            render("{{ range(3)|list }}", Value::from(())).unwrap(),
+            "[0, 1, 2]"
+        );
+        let err = render("{{ range(100001)|length }}", Value::from(())).unwrap_err();
+        assert!(err.detail().unwrap().starts_with(OVERFLOW_TAG));
+    }
+
+    #[test]
+    fn engine_only_names_are_gone() {
+        for source in ["{{ 'a b'|split }}", "{{ debug() }}", "{{ 1 is int }}"] {
+            assert!(render(source, Value::from(())).is_err(), "{source}");
+        }
+    }
+
+    #[test]
+    fn printing_is_python_str() {
+        let out = render(
+            "{{ x }}|{{ y }}|{{ z }}|{{ [x, y, z, 'q'] }}",
+            dict([
+                ("x", Value::from(1e16)),
+                ("y", Value::from(())),
+                ("z", Value::from(true)),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(out, "1e+16|None|True|[1e+16, None, True, 'q']");
+    }
 }
