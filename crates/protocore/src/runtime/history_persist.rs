@@ -100,6 +100,49 @@ fn same(before: &Weak<Message>, now: &Arc<Message>) -> bool {
     std::ptr::eq(before.as_ptr(), Arc::as_ptr(now))
 }
 
+/// The shape of a hand-over: whether it rewrites, and from where the
+/// appended messages start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeltaShape {
+    pub rewritten: bool,
+    /// `len(known)`: the messages the store was told about.
+    pub known: usize,
+}
+
+impl DeltaShape {
+    /// `persisted_through`.
+    pub fn persisted_through(&self) -> usize {
+        if self.rewritten { 0 } else { self.known }
+    }
+}
+
+/// The decision of `persist_history` (`history_persist.py:325-346`) over
+/// lengths and identities: `known` is the marker's length (`None`: no
+/// marker), `same(i)` whether the marker's message `i` is the history's.
+pub fn delta_shape(
+    known: Option<usize>,
+    len: usize,
+    mut same: impl FnMut(usize) -> bool,
+    state_changed: bool,
+) -> Option<DeltaShape> {
+    let rewritten = match known {
+        None => true,
+        Some(known) => len < known || (0..known.min(len)).any(|index| !same(index)),
+    };
+    let known_len = known.unwrap_or(0);
+    let appended = !rewritten && len > known_len;
+    if !rewritten && !appended && !state_changed {
+        return None;
+    }
+    if known.is_none() && len == 0 && !state_changed {
+        return None;
+    }
+    Some(DeltaShape {
+        rewritten,
+        known: known_len,
+    })
+}
+
 /// The decision of `persist_history`: what to hand over, or `None` when the
 /// call would say nothing.
 pub fn history_delta(
@@ -107,37 +150,27 @@ pub fn history_delta(
     history: &HistorySnapshot,
     state_changed: bool,
 ) -> Option<HistoryDelta> {
-    let known = marker.map_or(0, <[_]>::len);
-    let rewritten = match marker {
-        None => true,
-        Some(prefix) => {
-            history.len() < prefix.len()
-                || prefix.iter().zip(0..history.len()).any(|(before, index)| {
-                    history
-                        .get_shared(index)
-                        .is_none_or(|now| !same(before, now))
-                })
-        }
-    };
-    let appended: HistorySnapshot = if rewritten {
+    let shape = delta_shape(
+        marker.map(<[_]>::len),
+        history.len(),
+        |index| match (marker.and_then(|m| m.get(index)), history.get_shared(index)) {
+            (Some(before), Some(now)) => same(before, now),
+            _ => false,
+        },
+        state_changed,
+    )?;
+    let appended: HistorySnapshot = if shape.rewritten {
         HistorySnapshot::new()
     } else {
-        (known..history.len())
+        (shape.known..history.len())
             .filter_map(|index| history.get_shared(index).cloned())
             .collect()
     };
-    if !rewritten && appended.is_empty() && !state_changed {
-        return None;
-    }
-    if marker.is_none() && history.is_empty() && !state_changed {
-        // Nothing has been said, and nothing was ever stored to correct.
-        return None;
-    }
     Some(HistoryDelta {
         history: history.clone(),
         appended,
-        persisted_through: if rewritten { 0 } else { known },
-        rewritten,
+        persisted_through: shape.persisted_through(),
+        rewritten: shape.rewritten,
         session_state_changed: state_changed,
     })
 }
@@ -249,6 +282,23 @@ struct ChainState {
     error: Option<PortError>,
 }
 
+/// What a write does when its turn comes ([`WriteChain::plan_start`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartPlan {
+    /// A repair the chain no longer needs.
+    Skip,
+    /// Write the delta as it was handed over.
+    AsHanded,
+    /// The store is behind: write the history whole ([`prefer_live`]).
+    Whole,
+}
+
+/// Whether a whole write takes the engine's live history (at least as long
+/// as the one the delta was handed with) rather than the delta's.
+pub fn prefer_live(live_len: usize, delta_len: usize) -> bool {
+    live_len >= delta_len
+}
+
 /// What a write does once its turn has come.
 #[derive(Debug)]
 pub enum WriteStart {
@@ -295,20 +345,31 @@ impl WriteChain {
         delta: HistoryDelta,
         live: impl FnOnce() -> HistorySnapshot,
     ) -> WriteStart {
+        match self.plan_start(repair) {
+            StartPlan::Skip => WriteStart::Skip,
+            StartPlan::AsHanded => WriteStart::Write(delta),
+            StartPlan::Whole => {
+                let live = live();
+                let history = if prefer_live(live.len(), delta.history.len()) {
+                    live
+                } else {
+                    delta.history
+                };
+                WriteStart::Write(whole(history, delta.session_state_changed))
+            }
+        }
+    }
+
+    /// What a write does when its turn comes, before it reads anything.
+    pub fn plan_start(&self, repair: bool) -> StartPlan {
         let behind = self.behind();
         if repair && !behind {
-            return WriteStart::Skip;
-        }
-        if !behind {
-            return WriteStart::Write(delta);
-        }
-        let live = live();
-        let history = if live.len() >= delta.history.len() {
-            live
+            StartPlan::Skip
+        } else if behind {
+            StartPlan::Whole
         } else {
-            delta.history
-        };
-        WriteStart::Write(whole(history, delta.session_state_changed))
+            StartPlan::AsHanded
+        }
     }
 
     /// The write landed: a whole write brings the store up to date.

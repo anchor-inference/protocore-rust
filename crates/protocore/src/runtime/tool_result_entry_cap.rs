@@ -101,7 +101,7 @@ pub fn blob_put_request(outcome: &DispatchOutcome) -> Option<(Vec<u8>, Map<Strin
     Some((bytes, metadata))
 }
 
-fn pointer(original_tokens: i64, limit: i64, kept_chars: usize, reference: &str) -> String {
+pub fn pointer(original_tokens: i64, limit: i64, kept_chars: usize, reference: &str) -> String {
     format!(
         "\n[Output truncated where it entered the run: {original_tokens} tokens is over \
          the per-result limit of {limit}, so only the first {kept_chars} characters are \
@@ -109,7 +109,7 @@ fn pointer(original_tokens: i64, limit: i64, kept_chars: usize, reference: &str)
     )
 }
 
-fn middle_marker(
+pub fn middle_marker(
     original_tokens: i64,
     limit: i64,
     omitted_chars: usize,
@@ -123,13 +123,13 @@ fn middle_marker(
 }
 
 /// Code point boundaries of a text: offset of every char and the end.
-struct Chars<'a> {
+pub struct Chars<'a> {
     text: &'a str,
     offsets: Option<Vec<usize>>,
 }
 
 impl<'a> Chars<'a> {
-    fn new(text: &'a str) -> Self {
+    pub fn new(text: &'a str) -> Self {
         let offsets = if text.is_ascii() {
             None
         } else {
@@ -140,27 +140,36 @@ impl<'a> Chars<'a> {
         Self { text, offsets }
     }
 
-    fn len(&self) -> usize {
+    /// Code points.
+    pub fn len(&self) -> usize {
         self.offsets
             .as_ref()
             .map_or(self.text.len(), |o| o.len() - 1)
     }
 
-    fn offset(&self, chars: usize) -> usize {
+    /// The byte offset of code point `chars`.
+    pub fn offset(&self, chars: usize) -> usize {
         self.offsets.as_ref().map_or(chars, |o| o[chars])
     }
 
-    fn head(&self, chars: usize) -> &'a str {
+    /// Whether the text is empty.
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+
+    /// The first `chars` code points.
+    pub fn head(&self, chars: usize) -> &'a str {
         &self.text[..self.offset(chars)]
     }
 
-    fn tail(&self, chars: usize) -> &'a str {
+    /// The last `chars` code points.
+    pub fn tail(&self, chars: usize) -> &'a str {
         &self.text[self.offset(self.len() - chars)..]
     }
 }
 
 /// `_head_within`: the longest prefix whose estimate fits `budget`.
-fn head_within<'a>(chars: &Chars<'a>, budget: i64, rc: &LoopConstants) -> usize {
+pub fn head_within<'a>(chars: &Chars<'a>, budget: i64, rc: &LoopConstants) -> usize {
     if budget <= 0 {
         return 0;
     }
@@ -177,7 +186,7 @@ fn head_within<'a>(chars: &Chars<'a>, budget: i64, rc: &LoopConstants) -> usize 
 }
 
 /// `_tail_within`: the longest suffix whose estimate fits `budget`.
-fn tail_within(chars: &Chars<'_>, budget: i64, rc: &LoopConstants) -> usize {
+pub fn tail_within(chars: &Chars<'_>, budget: i64, rc: &LoopConstants) -> usize {
     if budget <= 0 {
         return 0;
     }

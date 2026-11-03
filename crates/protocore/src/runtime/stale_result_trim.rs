@@ -39,7 +39,7 @@ pub const STALE_TRIMMED_METADATA_KEY: &str = "stale_trimmed";
 
 /// `_calls_of_the_latest_round`: the call ids of the last message carrying
 /// tool calls.
-fn calls_of_the_latest_round(history: &HistorySnapshot) -> HashSet<&str> {
+pub fn calls_of_the_latest_round(history: &HistorySnapshot) -> HashSet<&str> {
     for index in (0..history.len()).rev() {
         let Some(message) = history.get(index) else {
             continue;
@@ -118,7 +118,7 @@ pub fn protected_prefixes(raw: &str) -> Vec<&str> {
 
 /// `_carried_lines`: lines of the cut part (not wholly inside the head of
 /// `head` code points) whose stripped text starts with a prefix.
-fn carried_lines<'a>(content: &'a str, head: i64, prefixes: &[&str]) -> Vec<&'a str> {
+pub fn carried_lines<'a>(content: &'a str, head: i64, prefixes: &[&str]) -> Vec<&'a str> {
     let mut carried = Vec::new();
     if prefixes.is_empty() {
         return carried;
@@ -144,7 +144,7 @@ fn pointer_context(kept: i64, dropped: i64, fresh_count: i64) -> Map<String, Val
 
 /// `_shortened`: the head, the carried lines and the pointer, joined by
 /// newlines.
-fn shortened(
+pub fn shortened(
     content: &str,
     head: i64,
     prefixes: &[&str],
@@ -177,7 +177,7 @@ fn shortened(
 }
 
 /// `_widest_rest`: an upper bound on what follows the head.
-fn widest_rest(
+pub fn widest_rest(
     content: &str,
     prefixes: &[&str],
     render: Render<'_>,
@@ -208,7 +208,7 @@ fn longer_than(text: &str, limit: i64) -> bool {
 
 /// `_message_chars`: what a message puts into the request, a cut result
 /// counted at its head.
-fn message_chars(message: &Message, sticky: &HashSet<String>, limit: i64) -> i64 {
+pub fn message_chars(message: &Message, sticky: &HashSet<String>, limit: i64) -> i64 {
     let len = |text: &str| i64::try_from(py_len(text)).unwrap_or(i64::MAX);
     let mut total = message.reasoning_content.as_deref().map_or(0, len);
     for block in &message.content_blocks {
