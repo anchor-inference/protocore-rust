@@ -13,6 +13,11 @@ Where the wheel differs from the pin, the difference is loud and listed here:
 * ``KNOWN_LOUD``: ``model_construct`` with a value the native field does not
   hold as given (a list for a set field) raises ``TypeError`` naming
   ``model_construct`` (the base's rule, ``docs/native/types.md``).
+* ``del state.<field>`` on ``RunScopedState`` raises ``AttributeError`` where the pin's dataclass
+  puts the field back to its class default.
+* An ``AttributeError`` / ``TypeError`` the interpreter words with the class name says
+  ``protocore.contracts.x.Class`` for a native class (its ``tp_name``) where the pin says ``Class``;
+  the probe compares the short name.
 * ``test_a_sequence_is_not_a_mapping`` is a strict ``xfail`` until the model
   base refuses a top-level sequence before serde reads it positionally.
 """
@@ -54,7 +59,10 @@ def answers() -> tuple[dict, dict]:
     return _answers(str(tree)), _answers()
 
 
-def _is_loud(pin, wheel) -> bool:
+def _is_loud(name, pin, wheel) -> bool:
+    if name.endswith(".delattr_field"):
+        # the pin's dataclass lets a field go back to its class default; the native one refuses
+        return wheel[:2] == ["raised", "AttributeError"] and "deleter" in wheel[2]
     return (isinstance(wheel, list) and wheel[:2] == ["raised", "TypeError"] and "model_construct" in wheel[2]
             and not (isinstance(pin, list) and pin[:1] == ["raised"]))
 
@@ -63,7 +71,7 @@ def _wrong(answers, keep) -> dict:
     pin, wheel = answers
     return {n: {"pin": pin[n], "wheel": wheel.get(n)} for n in pin
             if keep(n) and pin[n] != wheel.get(n)
-            and not (n.endswith(".construct_unvalidated") and _is_loud(pin[n], wheel.get(n)))}
+            and not (n.endswith((".construct_unvalidated", ".delattr_field")) and _is_loud(n, pin[n], wheel.get(n)))}
 
 
 def test_the_probe_asks_the_same_questions_of_both(answers) -> None:

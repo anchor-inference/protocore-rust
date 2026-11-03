@@ -1,0 +1,152 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! A mutable dataclass of the pin as a native class.
+//!
+//! `types::dataclass::native_dataclass!` builds the frozen ones. The
+//! dataclasses of this area that are not frozen (`RunScopedState`,
+//! `RecoveryBudget`, the run's streak records) are built here the same way:
+//! the dataclass `__init__` over the catalog's fields and defaults
+//! (`bind_init`), fields read and assigned by name, equality over the compare
+//! fields, no hash (a dataclass with `eq` and without `frozen`), the
+//! dataclass `repr`, `__match_args__`, pickling and copying by field. Every
+//! field is the Python object it was given, so identity holds and a
+//! container changed in place is the container the instance holds.
+
+/// `mutable_dataclass!(PyName, "Name", "module", (dict | slots); (index, getter, setter), ...)`.
+///
+/// The instance holds `values` in the catalog's field order. A second
+/// `#[pymethods]` block adds the class's own methods.
+macro_rules! mutable_dataclass {
+    (@class $pystruct:ident, $pyname:literal, $module:literal, (dict)) => {
+        #[pyo3::pyclass(name = $pyname, module = $module, subclass, dict)]
+        pub(crate) struct $pystruct {
+            pub(crate) values: Vec<pyo3::Py<pyo3::PyAny>>,
+            pub(crate) native: std::sync::OnceLock<Box<dyn std::any::Any + Send + Sync>>,
+        }
+    };
+    (@class $pystruct:ident, $pyname:literal, $module:literal, (slots)) => {
+        #[pyo3::pyclass(name = $pyname, module = $module, subclass)]
+        pub(crate) struct $pystruct {
+            pub(crate) values: Vec<pyo3::Py<pyo3::PyAny>>,
+            pub(crate) native: std::sync::OnceLock<Box<dyn std::any::Any + Send + Sync>>,
+        }
+    };
+    (
+        $pystruct:ident, $pyname:literal, $module:literal, $attrs:tt;
+        $(($index:expr, $getter:ident, $setter:ident)),* $(,)?
+    ) => {
+        $crate::bind::contracts_core::dataclass::mutable_dataclass!(@class $pystruct, $pyname, $module, $attrs);
+
+        impl $pystruct {
+            /// The native handle some of the classes keep beside their fields.
+            #[allow(dead_code)]
+            pub(crate) fn native<T: std::any::Any + Send + Sync>(&self, make: impl FnOnce() -> T) -> &T {
+                self.native
+                    .get_or_init(|| Box::new(make()))
+                    .downcast_ref::<T>()
+                    .expect("the handle is of one type")
+            }
+
+            pub(crate) fn spec() -> &'static $crate::types::dataclass::DataclassSpec {
+                $crate::types::dataclass::spec($module, $pyname).expect(concat!(
+                    "the catalog declares ", $module, ".", $pyname
+                ))
+            }
+
+            #[allow(dead_code)]
+            pub(crate) fn value<'py>(
+                &self,
+                py: pyo3::Python<'py>,
+                index: usize,
+            ) -> pyo3::Bound<'py, pyo3::PyAny> {
+                self.values[index].bind(py).clone()
+            }
+        }
+
+        #[pyo3::pymethods]
+        impl $pystruct {
+            #[new]
+            #[pyo3(signature = (*args, **kwargs))]
+            fn __new__(
+                py: pyo3::Python<'_>,
+                args: &pyo3::Bound<'_, pyo3::types::PyTuple>,
+                kwargs: Option<&pyo3::Bound<'_, pyo3::types::PyDict>>,
+            ) -> pyo3::PyResult<Self> {
+                Ok(Self {
+                    values: $crate::types::dataclass::bind_init(py, Self::spec(), args, kwargs)?,
+                    native: std::sync::OnceLock::new(),
+                })
+            }
+
+            #[classattr]
+            fn __match_args__(py: pyo3::Python<'_>) -> pyo3::PyResult<pyo3::Py<pyo3::types::PyTuple>> {
+                let names: Vec<&str> = Self::spec()
+                    .fields
+                    .iter()
+                    .filter(|f| f.init && !f.kw_only)
+                    .map(|f| f.name)
+                    .collect();
+                Ok(pyo3::types::PyTuple::new(py, names)?.unbind())
+            }
+
+            fn __repr__(&self, py: pyo3::Python<'_>) -> pyo3::PyResult<String> {
+                $crate::types::dataclass::repr_of(py, Self::spec(), &self.values)
+            }
+
+            fn __richcmp__(
+                slf: &pyo3::Bound<'_, Self>,
+                other: &pyo3::Bound<'_, pyo3::PyAny>,
+                op: pyo3::pyclass::CompareOp,
+            ) -> pyo3::PyResult<pyo3::Py<pyo3::PyAny>> {
+                let py = slf.py();
+                if !matches!(op, pyo3::pyclass::CompareOp::Eq | pyo3::pyclass::CompareOp::Ne)
+                    || !other.get_type().is(slf.get_type())
+                {
+                    return Ok(py.NotImplemented());
+                }
+                let Ok(other) = other.cast::<Self>() else {
+                    return Ok(py.NotImplemented());
+                };
+                let mine = $crate::types::dataclass::compared(py, Self::spec(), &slf.borrow().values)?;
+                let theirs = $crate::types::dataclass::compared(py, Self::spec(), &other.borrow().values)?;
+                let equal = mine.eq(theirs)?;
+                let answer = if matches!(op, pyo3::pyclass::CompareOp::Eq) { equal } else { !equal };
+                Ok(pyo3::types::PyBool::new(py, answer).to_owned().into_any().unbind())
+            }
+
+            // Unhashable, as a dataclass with `eq` and without `frozen`.
+            #[classattr]
+            fn __hash__(py: pyo3::Python<'_>) -> pyo3::Py<pyo3::PyAny> {
+                py.None()
+            }
+
+            fn __reduce__<'py>(
+                slf: &pyo3::Bound<'py, Self>,
+            ) -> pyo3::PyResult<(pyo3::Bound<'py, pyo3::PyAny>, pyo3::Bound<'py, pyo3::types::PyTuple>)> {
+                let py = slf.py();
+                let args = pyo3::types::PyTuple::new(
+                    py,
+                    slf.borrow().values.iter().map(|v| v.bind(py)).collect::<Vec<_>>(),
+                )?;
+                Ok((slf.get_type().into_any(), args))
+            }
+
+            $(
+                #[getter]
+                fn $getter(&self, py: pyo3::Python<'_>) -> pyo3::Py<pyo3::PyAny> {
+                    self.values[$index].clone_ref(py)
+                }
+
+                #[setter]
+                fn $setter(&mut self, value: pyo3::Py<pyo3::PyAny>) {
+                    self.values[$index] = value;
+                }
+            )*
+
+        }
+    };
+}
+
+pub(crate) use mutable_dataclass;

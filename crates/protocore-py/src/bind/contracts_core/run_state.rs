@@ -1,0 +1,504 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! `protocore.contracts.run_state`: `RunScopedState`, the per-run state one
+//! object carries across tool calls, shared by reference.
+//!
+//! The streak records and `ToolCallSoftCapState` / `TranscriptOrderedState`
+//! are field-only dataclasses the facade copies from the pin; this is the one
+//! class with behaviour.
+//!
+//! **What holds what.** The class is a mutable dataclass of the pin made
+//! native: twenty fields, constructed as the dataclass `__init__` does
+//! (positional or keyword, the catalog's defaults and factories), read and
+//! assigned by name, compared by field (`==`, unhashable), `repr`ed, pickled
+//! and copied by field, and seen by `dataclasses` through the declarations
+//! `emulate` adds. Every field is the Python object it was given, so identity
+//! holds (`state.cancel_event is event`, `state.host is host`) and a
+//! container changed in place is the container the state holds.
+//!
+//! Beside the fields the object holds the crate's handle
+//! (`protocore::contracts::run_state::RunScopedState`), one `Arc` for the
+//! life of the object. [`native_handle`] refreshes it from the fields and
+//! returns it: the host-typed fields (`rc`, the locks, the telemetry sinks,
+//! the permit) as host values, `cancel_event` as the crate's port (an
+//! `asyncio.Event` of the host, or none), and the plain data (`root_run_id`,
+//! the streaks, the preconditions, the soft caps) by value. The copy is
+//! one-way, Python to crate: until the crate's own tool dispatch lands, a
+//! native writer into the handle would not reach these fields; nothing in the
+//! crate writes it today.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use indexmap::IndexMap;
+use protocore::contracts::run_state::{
+    ConsecutiveErrorStreak, RunScopedState, SignatureStreak, ToolStreak,
+};
+use protocore::ports::HostValue;
+use pyo3::prelude::*;
+use pyo3::types::{PyDict, PySet, PyTuple, PyType};
+
+use crate::bind::contracts_core::support::getattr_opt;
+use crate::bind::leaves::{add_function, facade_attr};
+use crate::compat::convert::PyHost;
+use crate::bind::contracts_core::dataclass::mutable_dataclass;
+
+const MODULE: &str = "protocore.contracts.run_state";
+
+// The order of the pin's fields.
+const RC: usize = 0;
+const ROOT_RUN_ID: usize = 1;
+const CANCEL_EVENT: usize = 2;
+const TOOL_SHARED_STATE_LOCK: usize = 3;
+const RUN_WORK_LEDGER: usize = 4;
+const RECOVERY_BUDGET: usize = 5;
+const SUBAGENT_TREE_BUDGET: usize = 6;
+const SUBAGENT_TREE_PERMIT: usize = 7;
+const TOOL_CALL_SOFT_CAPS: usize = 8;
+const TOOL_CALL_SOFT_CAP_STATE: usize = 9;
+const CONSECUTIVE_ERROR: usize = 10;
+const TRANSPORT_DOWN: usize = 11;
+const TRANSPORT_DOWN_INJECTION_PENDING: usize = 12;
+const STRING_TYPE: usize = 13;
+const SATISFIED_PRECONDITIONS: usize = 14;
+const SESSION_GRANTS: usize = 15;
+const TOOL_ERROR_COUNTER: usize = 16;
+const ADAPTIVE_SAFETY_BAND: usize = 17;
+const RUN_METADATA: usize = 18;
+const HOST: usize = 19;
+const FIELDS: usize = 20;
+
+mutable_dataclass!(
+    PyRunScopedState, "RunScopedState", "protocore.contracts.run_state", (dict);
+    (RC, rc, set_rc),
+    (ROOT_RUN_ID, root_run_id, set_root_run_id),
+    (CANCEL_EVENT, cancel_event, set_cancel_event),
+    (TOOL_SHARED_STATE_LOCK, tool_shared_state_lock, set_tool_shared_state_lock),
+    (RUN_WORK_LEDGER, run_work_ledger, set_run_work_ledger),
+    (RECOVERY_BUDGET, recovery_budget, set_recovery_budget),
+    (SUBAGENT_TREE_BUDGET, subagent_tree_budget, set_subagent_tree_budget),
+    (SUBAGENT_TREE_PERMIT, subagent_tree_permit, set_subagent_tree_permit),
+    (TOOL_CALL_SOFT_CAPS, tool_call_soft_caps, set_tool_call_soft_caps),
+    (TOOL_CALL_SOFT_CAP_STATE, tool_call_soft_cap_state, set_tool_call_soft_cap_state),
+    (CONSECUTIVE_ERROR, consecutive_error, set_consecutive_error),
+    (TRANSPORT_DOWN, transport_down, set_transport_down),
+    (TRANSPORT_DOWN_INJECTION_PENDING, transport_down_injection_pending, set_transport_down_injection_pending),
+    (STRING_TYPE, string_type, set_string_type),
+    (SATISFIED_PRECONDITIONS, satisfied_preconditions, set_satisfied_preconditions),
+    (SESSION_GRANTS, session_grants, set_session_grants),
+    (TOOL_ERROR_COUNTER, tool_error_counter, set_tool_error_counter),
+    (ADAPTIVE_SAFETY_BAND, adaptive_safety_band, set_adaptive_safety_band),
+    (RUN_METADATA, run_metadata, set_run_metadata),
+    (HOST, host, set_host),
+);
+
+mutable_dataclass!(
+    PyConsecutiveErrorStreak, "ConsecutiveErrorStreak", "protocore.contracts.run_state", (dict);
+    (0, tool_name, set_tool_name),
+    (1, signature, set_signature),
+    (2, count, set_count),
+);
+
+mutable_dataclass!(
+    PySignatureStreak, "SignatureStreak", "protocore.contracts.run_state", (dict);
+    (0, signature, set_signature),
+    (1, count, set_count),
+);
+
+mutable_dataclass!(
+    PyToolStreak, "ToolStreak", "protocore.contracts.run_state", (dict);
+    (0, tool_name, set_tool_name),
+    (1, count, set_count),
+);
+
+mutable_dataclass!(
+    PyToolCallSoftCapState, "ToolCallSoftCapState", "protocore.contracts.run_state", (dict);
+    (0, counts, set_counts),
+    (1, warnings, set_warnings),
+    (2, lock, set_lock),
+);
+
+mutable_dataclass!(
+    PyTranscriptOrderedState, "TranscriptOrderedState", "protocore.contracts.run_state", (dict);
+    (0, consecutive_error, set_consecutive_error),
+    (1, transport_down, set_transport_down),
+    (2, transport_down_injection_pending, set_transport_down_injection_pending),
+    (3, string_type, set_string_type),
+    (4, satisfied_preconditions, set_satisfied_preconditions),
+    (5, soft_cap_counts, set_soft_cap_counts),
+);
+
+/// `is_none`-aware host value of a field.
+fn host_value(value: &Bound<'_, PyAny>) -> Option<HostValue> {
+    (!value.is_none()).then(|| HostValue::new(PyHost(Arc::new(value.clone().unbind()))))
+}
+
+fn strings(value: &Bound<'_, PyAny>) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    if let Ok(items) = value.try_iter() {
+        for item in items.flatten() {
+            if let Ok(text) = item.extract::<String>() {
+                out.insert(text);
+            }
+        }
+    }
+    out
+}
+
+fn counts(value: &Bound<'_, PyAny>) -> IndexMap<String, i64> {
+    let mut out = IndexMap::new();
+    if let Ok(dict) = value.cast::<PyDict>() {
+        for (key, count) in dict.iter() {
+            if let (Ok(key), Ok(count)) = (key.extract::<String>(), count.extract::<i64>()) {
+                out.insert(key, count);
+            }
+        }
+    }
+    out
+}
+
+fn text_of(value: &Bound<'_, PyAny>, name: &str) -> Option<String> {
+    getattr_opt(value, name)
+        .ok()
+        .flatten()
+        .and_then(|found| found.extract::<String>().ok())
+}
+
+fn count_attr(value: &Bound<'_, PyAny>) -> i64 {
+    getattr_opt(value, "count")
+        .ok()
+        .flatten()
+        .and_then(|found| found.extract::<i64>().ok())
+        .unwrap_or(0)
+}
+
+/// The crate's handle of `state`, refreshed from the fields (see the module
+/// notes). The same `Arc` on every call.
+pub(crate) fn native_handle(state: &Bound<'_, PyRunScopedState>) -> PyResult<RunScopedState> {
+    let py = state.py();
+    let this = state.borrow();
+    let get = |index: usize| this.value(py, index);
+    let rc = host_value(&get(RC));
+    let root_run_id = get(ROOT_RUN_ID).extract::<String>().ok();
+    let cancel = get(CANCEL_EVENT);
+    let cancel_event = (!cancel.is_none()).then(|| crate::compat::detect::cancel_event(&cancel));
+    let lock = host_value(&get(TOOL_SHARED_STATE_LOCK));
+    let permit = host_value(&get(SUBAGENT_TREE_PERMIT));
+    let counter = host_value(&get(TOOL_ERROR_COUNTER));
+    let band = host_value(&get(ADAPTIVE_SAFETY_BAND));
+    let pending = get(TRANSPORT_DOWN_INJECTION_PENDING)
+        .is_truthy()
+        .unwrap_or(false);
+    let caps = counts(&get(TOOL_CALL_SOFT_CAPS));
+    let soft = get(TOOL_CALL_SOFT_CAP_STATE);
+    let soft_counts = getattr_opt(&soft, "counts")?
+        .map(|found| counts(&found))
+        .unwrap_or_default();
+    let soft_lock = getattr_opt(&soft, "lock")?.and_then(|found| host_value(&found));
+    let consecutive = get(CONSECUTIVE_ERROR);
+    let consecutive = (!consecutive.is_none()).then(|| ConsecutiveErrorStreak {
+        tool_name: text_of(&consecutive, "tool_name"),
+        signature: text_of(&consecutive, "signature"),
+        count: count_attr(&consecutive),
+    });
+    let down = get(TRANSPORT_DOWN);
+    let down = (!down.is_none()).then(|| SignatureStreak {
+        signature: text_of(&down, "signature"),
+        count: count_attr(&down),
+    });
+    let string_type = get(STRING_TYPE);
+    let string_type = (!string_type.is_none()).then(|| ToolStreak {
+        tool_name: text_of(&string_type, "tool_name"),
+        count: count_attr(&string_type),
+    });
+    let preconditions = strings(&get(SATISFIED_PRECONDITIONS));
+    let grants: Vec<HostValue> = match get(SESSION_GRANTS).try_iter() {
+        Ok(items) => items
+            .flatten()
+            .map(|item| HostValue::new(PyHost(Arc::new(item.unbind()))))
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    let handle = this.native(RunScopedState::default).clone();
+    handle.with(|data| {
+        data.rc = rc;
+        data.root_run_id = root_run_id;
+        data.cancel_event = cancel_event;
+        data.tool_shared_state_lock = lock;
+        data.subagent_tree_permit = permit;
+        data.tool_error_counter = counter;
+        data.adaptive_safety_band = band;
+        data.transport_down_injection_pending = pending;
+        data.tool_call_soft_caps = caps;
+        data.tool_call_soft_cap_state.counts = soft_counts;
+        data.tool_call_soft_cap_state.lock = soft_lock;
+        data.consecutive_error = consecutive;
+        data.transport_down = down;
+        data.string_type = string_type;
+        data.satisfied_preconditions = preconditions;
+        data.session_grants = grants;
+    });
+    Ok(handle)
+}
+
+/// `dataclasses.replace(streak)`, or `None`.
+#[pyfunction]
+fn _copy_streak<'py>(streak: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    if streak.is_none() {
+        return Ok(streak.clone());
+    }
+    streak
+        .py()
+        .import("dataclasses")?
+        .getattr("replace")?
+        .call1((streak,))
+}
+
+/// Whether `value` is a real non-negative integer count: `bool` is an `int`
+/// but not a count.
+#[pyfunction]
+fn _is_count(value: &Bound<'_, PyAny>) -> PyResult<bool> {
+    if value.is_instance_of::<pyo3::types::PyBool>()
+        || !value.is_instance_of::<pyo3::types::PyInt>()
+    {
+        return Ok(false);
+    }
+    value.ge(0)
+}
+
+#[pymethods]
+impl PyRunScopedState {
+    /// Carry this object through a model by reference, never by value.
+    #[classmethod]
+    fn __get_pydantic_core_schema__<'py>(
+        cls: &Bound<'py, PyType>,
+        _source: &Bound<'py, PyAny>,
+        _handler: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        cls.py()
+            .import("pydantic_core")?
+            .getattr("core_schema")?
+            .call_method1("is_instance_schema", (cls,))
+    }
+
+    /// Return the tree's ledger, minting it here if the run has none.
+    fn ensure_run_work_ledger<'py>(
+        slf: &Bound<'py, Self>,
+        rc: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let py = slf.py();
+        let held = slf.borrow().value(py, RUN_WORK_LEDGER);
+        if held.is_none() {
+            let minted = facade_attr(
+                py,
+                "protocore.runtime.run_work_budget",
+                "mint_run_work_ledger",
+            )?
+            .call1((rc,))?;
+            slf.borrow_mut().values[RUN_WORK_LEDGER] = minted.unbind();
+        }
+        Ok(slf.borrow().value(py, RUN_WORK_LEDGER))
+    }
+
+    /// Return the run's recovery budget, minting one with `rc`'s bounds if it has none.
+    fn ensure_recovery_budget<'py>(
+        slf: &Bound<'py, Self>,
+        rc: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let py = slf.py();
+        let held = slf.borrow().value(py, RECOVERY_BUDGET);
+        if held.is_none() {
+            let minted = facade_attr(py, "protocore.contracts.recovery", "mint_recovery_budget")?
+                .call1((rc,))?;
+            slf.borrow_mut().values[RECOVERY_BUDGET] = minted.unbind();
+        }
+        Ok(slf.borrow().value(py, RECOVERY_BUDGET))
+    }
+
+    /// Return the tree's concurrency budget, minting it at first fan-out.
+    fn ensure_subagent_tree_budget<'py>(
+        slf: &Bound<'py, Self>,
+        cap: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let py = slf.py();
+        let held = slf.borrow().value(py, SUBAGENT_TREE_BUDGET);
+        if held.is_none() {
+            let minted = facade_attr(
+                py,
+                "protocore.runtime.subagent_budget",
+                "SubagentTreeBudget",
+            )?
+            .call1((cap,))?;
+            slf.borrow_mut().values[SUBAGENT_TREE_BUDGET] = minted.unbind();
+        }
+        Ok(slf.borrow().value(py, SUBAGENT_TREE_BUDGET))
+    }
+
+    /// Drop the streaks and the one-shot signal that go with them.
+    fn clear_run_scoped_streaks(slf: &Bound<'_, Self>) -> PyResult<()> {
+        let py = slf.py();
+        let lock = slf
+            .borrow()
+            .value(py, TOOL_CALL_SOFT_CAP_STATE)
+            .getattr("lock")?;
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("lock", lock)?;
+        let state = facade_attr(py, MODULE, "ToolCallSoftCapState")?.call((), Some(&kwargs))?;
+        let mut this = slf.borrow_mut();
+        this.values[CONSECUTIVE_ERROR] = py.None();
+        this.values[TRANSPORT_DOWN] = py.None();
+        this.values[TRANSPORT_DOWN_INJECTION_PENDING] =
+            false.into_pyobject(py)?.to_owned().into_any().unbind();
+        this.values[STRING_TYPE] = py.None();
+        this.values[TOOL_CALL_SOFT_CAP_STATE] = state.unbind();
+        Ok(())
+    }
+
+    /// Copy the cells whose meaning is "in the order the model asked".
+    fn transcript_state<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        let py = slf.py();
+        let this = slf.borrow();
+        let kwargs = PyDict::new(py);
+        kwargs.set_item(
+            "consecutive_error",
+            _copy_streak(&this.value(py, CONSECUTIVE_ERROR))?,
+        )?;
+        kwargs.set_item(
+            "transport_down",
+            _copy_streak(&this.value(py, TRANSPORT_DOWN))?,
+        )?;
+        kwargs.set_item(
+            "transport_down_injection_pending",
+            this.value(py, TRANSPORT_DOWN_INJECTION_PENDING),
+        )?;
+        kwargs.set_item("string_type", _copy_streak(&this.value(py, STRING_TYPE))?)?;
+        kwargs.set_item(
+            "satisfied_preconditions",
+            py.get_type::<PySet>()
+                .call1((this.value(py, SATISFIED_PRECONDITIONS),))?,
+        )?;
+        let soft = this.value(py, TOOL_CALL_SOFT_CAP_STATE).getattr("counts")?;
+        kwargs.set_item("soft_cap_counts", py.get_type::<PyDict>().call1((soft,))?)?;
+        facade_attr(py, MODULE, "TranscriptOrderedState")?.call((), Some(&kwargs))
+    }
+
+    /// Put the cells back the way `transcript_state` found them.
+    fn restore_transcript_state(slf: &Bound<'_, Self>, saved: &Bound<'_, PyAny>) -> PyResult<()> {
+        let py = slf.py();
+        let consecutive = _copy_streak(&saved.getattr("consecutive_error")?)?;
+        let down = _copy_streak(&saved.getattr("transport_down")?)?;
+        let pending = saved.getattr("transport_down_injection_pending")?;
+        let string_type = _copy_streak(&saved.getattr("string_type")?)?;
+        let satisfied = py
+            .get_type::<PySet>()
+            .call1((saved.getattr("satisfied_preconditions")?,))?;
+        let counts = py
+            .get_type::<PyDict>()
+            .call1((saved.getattr("soft_cap_counts")?,))?;
+        let soft = slf.borrow().value(py, TOOL_CALL_SOFT_CAP_STATE);
+        let mut this = slf.borrow_mut();
+        this.values[CONSECUTIVE_ERROR] = consecutive.unbind();
+        this.values[TRANSPORT_DOWN] = down.unbind();
+        this.values[TRANSPORT_DOWN_INJECTION_PENDING] = pending.unbind();
+        this.values[STRING_TYPE] = string_type.unbind();
+        this.values[SATISFIED_PRECONDITIONS] = satisfied.unbind();
+        drop(this);
+        soft.setattr("counts", counts)?;
+        Ok(())
+    }
+
+    /// State the two allowances a resumed run must not be handed afresh.
+    fn to_snapshot<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyDict>> {
+        let py = slf.py();
+        let this = slf.borrow();
+        let out = PyDict::new(py);
+        let ledger = this.value(py, RUN_WORK_LEDGER);
+        out.set_item(
+            "run_work_ledger",
+            if ledger.is_none() {
+                ledger
+            } else {
+                ledger.call_method0("to_snapshot")?
+            },
+        )?;
+        let budget = this.value(py, SUBAGENT_TREE_BUDGET);
+        if budget.is_none() {
+            out.set_item("subagent_tree_budget", py.None())?;
+        } else {
+            let pair = PyDict::new(py);
+            pair.set_item("capacity", budget.getattr("capacity")?)?;
+            pair.set_item("in_use", budget.getattr("in_use")?)?;
+            out.set_item("subagent_tree_budget", pair)?;
+        }
+        let recovery = this.value(py, RECOVERY_BUDGET);
+        out.set_item(
+            "recovery_budget",
+            if recovery.is_none() {
+                recovery
+            } else {
+                recovery.call_method0("to_dict")?
+            },
+        )?;
+        Ok(out)
+    }
+
+    /// Restore what `to_snapshot` stated, leaving the rest alone.
+    fn apply_snapshot(slf: &Bound<'_, Self>, payload: &Bound<'_, PyAny>) -> PyResult<()> {
+        let py = slf.py();
+        let Ok(payload) = payload.cast::<PyDict>() else {
+            return Ok(());
+        };
+        let ledger_payload = payload.get_item("run_work_ledger")?;
+        if let Some(found) = ledger_payload.filter(|found| found.is_instance_of::<PyDict>()) {
+            let ledger = facade_attr(py, "protocore.runtime.run_work_budget", "RunWorkLedger")?
+                .call_method1("from_snapshot", (found,))?;
+            slf.borrow_mut().values[RUN_WORK_LEDGER] = ledger.unbind();
+        }
+        let recovery = facade_attr(py, "protocore.contracts.recovery", "RecoveryBudget")?
+            .call_method1(
+                "from_dict",
+                (payload
+                    .get_item("recovery_budget")?
+                    .map_or_else(|| py.None().into_bound(py), |v| v),),
+            )?;
+        if !recovery.is_none() {
+            slf.borrow_mut().values[RECOVERY_BUDGET] = recovery.unbind();
+        }
+        if let Some(found) = payload
+            .get_item("subagent_tree_budget")?
+            .filter(|found| found.is_instance_of::<PyDict>())
+        {
+            let capacity = found
+                .cast::<PyDict>()?
+                .get_item("capacity")?
+                .unwrap_or_else(|| py.None().into_bound(py));
+            let none_held = slf.borrow().value(py, SUBAGENT_TREE_BUDGET).is_none();
+            if _is_count(&capacity)? && none_held {
+                let int = py.get_type::<pyo3::types::PyInt>().call1((&capacity,))?;
+                let budget = facade_attr(
+                    py,
+                    "protocore.runtime.subagent_budget",
+                    "SubagentTreeBudget",
+                )?
+                .call1((int,))?;
+                slf.borrow_mut().values[SUBAGENT_TREE_BUDGET] = budget.unbind();
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    let ns = crate::surface::namespace::module(m, MODULE)?;
+    ns.add_class::<PyRunScopedState>()?;
+    ns.add_class::<PyConsecutiveErrorStreak>()?;
+    ns.add_class::<PySignatureStreak>()?;
+    ns.add_class::<PyToolStreak>()?;
+    ns.add_class::<PyToolCallSoftCapState>()?;
+    ns.add_class::<PyTranscriptOrderedState>()?;
+    add_function(&ns, MODULE, pyo3::wrap_pyfunction!(_copy_streak, &ns)?)?;
+    add_function(&ns, MODULE, pyo3::wrap_pyfunction!(_is_count, &ns)?)?;
+    Ok(())
+}
