@@ -922,7 +922,7 @@ impl Inner {
         let ended = Arc::new(SpendState::default());
         // The release must run on every way out, a dropped future included:
         // the guard releases from a task when this future is dropped.
-        let mut guard = ReleaseGuard::new(self, reservation.clone(), &ended);
+        let mut guard = ReleaseGuard::new(self, host, reservation.clone(), &ended);
         let result = self
             .complete_admitted(
                 host,
@@ -1093,14 +1093,25 @@ struct ReleaseGuard {
     inner: Arc<Inner>,
     reservation: Option<String>,
     ended: Arc<SpendState>,
+    /// The call's own host, detached: the release of a dropped call is made
+    /// through the drive the call belongs to.
+    host: Host,
+    runtime: Option<tokio::runtime::Handle>,
 }
 
 impl ReleaseGuard {
-    fn new(inner: &Arc<Inner>, reservation: Option<String>, ended: &Arc<SpendState>) -> Self {
+    fn new(
+        inner: &Arc<Inner>,
+        host: &Host,
+        reservation: Option<String>,
+        ended: &Arc<SpendState>,
+    ) -> Self {
         Self {
             inner: Arc::clone(inner),
             reservation,
             ended: Arc::clone(ended),
+            host: host.detached(),
+            runtime: tokio::runtime::Handle::try_current().ok(),
         }
     }
 
@@ -1118,14 +1129,19 @@ impl Drop for ReleaseGuard {
         if self.inner.options.admission.is_none() || self.ended.settled.load(Ordering::SeqCst) {
             return;
         }
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        let Some(handle) = self
+            .runtime
+            .clone()
+            .or_else(|| tokio::runtime::Handle::try_current().ok())
+        else {
             return;
         };
         let inner = Arc::clone(&self.inner);
         let ended = Arc::clone(&self.ended);
+        let host = self.host.clone();
         handle.spawn(async move {
             let _ = inner
-                .release_unsettled(&Host::none(), Some(&reservation), &ended)
+                .release_unsettled(&host, Some(&reservation), &ended)
                 .await;
         });
     }
@@ -1403,6 +1419,13 @@ pub struct OpenAiStream {
     reading: Option<Reading>,
     ended_cleanly: bool,
     started: Instant,
+    /// The host of the last call made on the stream, detached: a stream
+    /// dropped without `aclose` releases its reservation through the drive of
+    /// that call, so a callback of the host runs where the host runs it.
+    host: Host,
+    /// The runtime the stream was driven on: a stream is dropped from any
+    /// thread, the host's among them.
+    runtime: Option<tokio::runtime::Handle>,
 }
 
 impl OpenAiStream {
@@ -1426,6 +1449,16 @@ impl OpenAiStream {
             reading: None,
             ended_cleanly: false,
             started: Instant::now(),
+            host: Host::none(),
+            runtime: None,
+        }
+    }
+
+    /// Remember who is driving the stream, for a release that nobody awaits.
+    fn attend(&mut self, host: &Host) {
+        self.host = host.detached();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            self.runtime = Some(handle);
         }
     }
 
@@ -1804,21 +1837,27 @@ impl Drop for Abandon<'_> {
 
 impl OpenAiStream {
     /// Release the open reservation from a task: for the paths that cannot
-    /// await (a dropped future, a dropped stream). Only Rust callbacks can
-    /// run there; the host's are reached through its drive.
+    /// await (a dropped future, a dropped stream). A callback of the host
+    /// is made through the drive of the last call on the stream, detached.
     fn release_from_task(&mut self) {
         let reservation = self.reservation.take();
         if reservation.is_none() || self.inner.options.admission.is_none() {
             return;
         }
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        let Some(handle) = self
+            .runtime
+            .clone()
+            .or_else(|| tokio::runtime::Handle::try_current().ok())
+        else {
+            tracing::error!(target: LOGGER, "{}: a stream was dropped outside its runtime; its reservation {:?} was not released", self.inner.endpoint.name, reservation);
             return;
         };
         let inner = Arc::clone(&self.inner);
         let ended = Arc::clone(&self.ended);
+        let host = self.host.clone();
         handle.spawn(async move {
             let _ = inner
-                .release_unsettled(&Host::none(), reservation.as_deref(), &ended)
+                .release_unsettled(&host, reservation.as_deref(), &ended)
                 .await;
         });
     }
@@ -1852,6 +1891,7 @@ impl OpenAiStream {
     /// caller that has no [`CallCx`]; the port's `next` is this. `host` is
     /// the task the call's callbacks run in.
     pub async fn next_item(&mut self, host: &Host) -> Result<Option<StreamItem>, PortError> {
+        self.attend(host);
         let mut guard = Abandon {
             stream: self,
             armed: true,
@@ -1875,6 +1915,7 @@ impl OpenAiStream {
     /// settled; the stream yields nothing afterwards. What the release raises
     /// (a cancellation of the host) is returned.
     pub async fn close(&mut self, host: &Host) -> Result<(), PortError> {
+        self.attend(host);
         self.phase = Phase::Done;
         self.queue.clear();
         let closed = self.end_reading(host).await;

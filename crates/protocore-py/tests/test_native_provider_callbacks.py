@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import gc
 import json
 import logging
 import threading
@@ -534,3 +535,109 @@ async def test_an_image_loader_that_is_cancelled_cancels_the_call() -> None:
     with pytest.raises(asyncio.CancelledError):
         await task
     assert not server.seen
+
+
+# a stream dropped without aclose -----------------------------------------------
+
+
+async def quiet(ledger: Ledger, count: int) -> None:
+    """The ledger has ``count`` entries, and no more come."""
+    await settled(ledger, count)
+    await asyncio.sleep(0.2)
+    assert len(ledger.log) == count, ledger.names()
+
+
+async def test_a_stream_dropped_without_aclose_releases_once_in_a_task_of_the_loop() -> None:
+    server = await make([HANG])
+    ledger = Ledger()
+    provider = NativeOpenAICompatibleProvider(server.spec(), admission=ledger)
+    stream = provider.stream_with_tools(REQUEST)
+    await stream.__anext__()
+    assert ledger.names() == ["reserve"]
+    del stream
+    gc.collect()
+    await quiet(ledger, 2)
+    assert ledger.names() == ["reserve", "release"]
+    assert ledger.log[1][1:] == ("res-1", SpendEnd.interrupted, "the request ended without a usage report")
+    name, thread, task = ledger.where[-1]
+    assert (name, thread) == ("release", threading.get_ident())
+    assert task is not None and task is not asyncio.current_task()
+    for _ in range(100):
+        if server.open == 0:
+            break
+        await asyncio.sleep(0.02)
+    assert server.open == 0
+
+
+async def test_a_stream_left_by_break_is_released_when_it_is_collected() -> None:
+    server = await make([HANG])
+    ledger = Ledger()
+    provider = NativeOpenAICompatibleProvider(server.spec(), admission=ledger)
+
+    async def first_item() -> None:
+        async for _ in provider.stream_with_tools(REQUEST):
+            break
+
+    await first_item()
+    gc.collect()
+    await quiet(ledger, 2)
+    assert ledger.names() == ["reserve", "release"]
+
+
+async def test_a_closed_stream_is_not_released_again_when_it_is_dropped() -> None:
+    server = await make([HANG])
+    ledger = Ledger()
+    provider = NativeOpenAICompatibleProvider(server.spec(), admission=ledger)
+    stream = provider.stream_with_tools(REQUEST)
+    await stream.__anext__()
+    await stream.aclose()
+    del stream
+    gc.collect()
+    await quiet(ledger, 2)
+    assert ledger.names() == ["reserve", "release"]
+
+
+async def test_a_finished_or_untouched_stream_releases_nothing_when_it_is_dropped() -> None:
+    server = await make([STREAM])
+    ledger = Ledger()
+    provider = NativeOpenAICompatibleProvider(server.spec(), admission=ledger)
+    untouched = provider.stream_with_tools(REQUEST)
+    del untouched
+    finished = provider.stream_with_tools(REQUEST)
+    async for _ in finished:
+        pass
+    del finished
+    gc.collect()
+    await quiet(ledger, 2)
+    assert ledger.names() == ["reserve", "settle"]
+
+
+async def test_a_release_of_a_dropped_stream_that_fails_is_logged_and_nothing_else(caplog: pytest.LogCaptureFixture) -> None:
+    server = await make([HANG])
+    ledger = Ledger()
+    ledger.release_raises = RuntimeError("lost it")
+    provider = NativeOpenAICompatibleProvider(server.spec(), admission=ledger)
+    stream = provider.stream_with_tools(REQUEST)
+    await stream.__anext__()
+    with caplog.at_level(logging.ERROR):
+        del stream
+        gc.collect()
+        await quiet(ledger, 2)
+        await asyncio.sleep(0.1)
+    assert ledger.names() == ["reserve", "release"]
+    assert any("failed to release res-1" in r.getMessage() for r in caplog.records)
+
+
+async def test_a_stream_dropped_from_a_worker_thread_releases_on_the_loop() -> None:
+    server = await make([HANG])
+    ledger = Ledger()
+    provider = NativeOpenAICompatibleProvider(server.spec(), admission=ledger)
+    stream = provider.stream_with_tools(REQUEST)
+    await stream.__anext__()
+    holder = [stream]
+    del stream
+    await asyncio.to_thread(holder.clear)
+    await asyncio.to_thread(gc.collect)
+    await quiet(ledger, 2)
+    assert ledger.names() == ["reserve", "release"]
+    assert ledger.where[-1][1] == threading.get_ident()
