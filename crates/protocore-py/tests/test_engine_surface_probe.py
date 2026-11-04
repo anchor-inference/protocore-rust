@@ -20,7 +20,7 @@ import asyncio  # noqa: E402
 import json  # noqa: E402
 
 
-def _engine(llm):
+def _engine(llm, **config):
     from protocore.contracts.runtime_constants import LoopConstants
     from protocore.runtime.query_engine import QueryEngine, QueryEngineConfig
     from protocore.tests_support.adapters import (
@@ -34,7 +34,7 @@ def _engine(llm):
     return QueryEngine(
         config=QueryEngineConfig(
             run_id="r", tenant_id="t", session_id="s", model_name="m",
-            rc=LoopConstants(model_context_window=4096),
+            rc=LoopConstants(model_context_window=4096), **config,
         ),
         llm_provider=llm,
         tool_registry=InMemoryToolRegistry(),
@@ -85,11 +85,33 @@ async def _cases() -> dict:
         engine, _user("hello"), stop_on="content_block_delta"
     )
     answers["stop_on_the_first_of_three_deltas"].append(_history(engine))
+    for case, raises in (("cache_observer_records", False), ("cache_observer_raises", True)):
+        observer = _Observer(raises)
+        llm = InMemoryLLMProvider()
+        llm.queue_scripted_stream(_three_deltas(usage={
+            "input_tokens": 400, "output_tokens": 7, "cache_read_input_tokens": 300}))
+        engine = _engine(llm, cache_observer=observer)
+        answers[case] = await _run(engine, _user("hello"))
+        answers[case].append({"observations": observer.seen, "history": _history(engine)})
     return answers
 
 
-def _three_deltas() -> list:
-    """A text block streamed as ``a``, ``b``, ``c``."""
+class _Observer:
+    """A host ``CacheObserverProtocol`` that records, or raises, each call."""
+
+    def __init__(self, raises: bool) -> None:
+        self.raises = raises
+        self.seen: list = []
+
+    def record_run_cache_hit_rate(self, **kwargs) -> None:
+        self.seen.append(kwargs)
+        if self.raises:
+            raise RuntimeError("observer down")
+
+
+def _three_deltas(usage: dict | None = None) -> list:
+    """A text block streamed as ``a``, ``b``, ``c``; a usage envelope after
+    the deltas when one is given."""
     from protocore.contracts.llm import LLMStreamEvent
 
     script = [
@@ -100,6 +122,8 @@ def _three_deltas() -> list:
         LLMStreamEvent(name="content_block_delta", payload={"kind": "text", "text": t})
         for t in "abc"
     ]
+    if usage is not None:
+        script.append(LLMStreamEvent(name="usage", payload=usage))
     script += [
         LLMStreamEvent(name="content_block_stop", payload={}),
         LLMStreamEvent(name="message_stop", payload={"stop_reason": "end_turn"}),
