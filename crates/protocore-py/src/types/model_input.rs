@@ -165,7 +165,7 @@ fn shape_of(annotation: &str) -> Option<Shape> {
 /// it constrains, each made on first use. A class keeps one per thread.
 pub(crate) struct ClassChecks {
     plan: std::cell::OnceCell<Rc<Plan>>,
-    floats: std::cell::OnceCell<Rc<Vec<crate::types::non_finite::FloatField>>>,
+    floats: std::cell::OnceCell<Rc<Vec<crate::types::model_non_finite::FloatField>>>,
 }
 
 impl ClassChecks {
@@ -180,9 +180,12 @@ impl ClassChecks {
         self.plan.get_or_init(|| plan_of(model))
     }
 
-    pub(crate) fn floats(&self, model: &str) -> &Rc<Vec<crate::types::non_finite::FloatField>> {
+    pub(crate) fn floats(
+        &self,
+        model: &str,
+    ) -> &Rc<Vec<crate::types::model_non_finite::FloatField>> {
         self.floats
-            .get_or_init(|| crate::types::non_finite::float_fields(model))
+            .get_or_init(|| crate::types::model_non_finite::float_fields(model))
     }
 }
 

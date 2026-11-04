@@ -947,10 +947,10 @@ pub fn split_host<'py>(
     host: &[&str],
     input: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<(Value, HostFields)> {
-    // A float field given `inf`, `-inf` or `nan` (see `non_finite`).
+    // A float field given `inf`, `-inf` or `nan` (see `model_non_finite`).
     if let Some(given) = input
         && let Some((stood_in, held)) =
-            crate::types::non_finite::split(py, checks, model, model, given)?
+            crate::types::model_non_finite::split(py, checks, model, model, given)?
     {
         let (document, fields) = split_host_with(py, model, host, Some(stood_in.as_any()))?;
         return Ok((document, fields.with(py, held)));

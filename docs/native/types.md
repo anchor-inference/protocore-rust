@@ -203,7 +203,7 @@ What the base does now, beyond the description above (which it keeps):
   (`model_fields_set`, `model_extra`, a read-only property of a Python
   subclass) is `AttributeError: property 'x' of 'T' object has no setter`,
   where a name that is no field and no property stays a `ValueError`.
-- **`inf`, `-inf` and `nan` in a float field** (`types/non_finite.rs`). No
+- **`inf`, `-inf` and `nan` in a float field** (`types/model_non_finite.rs`). No
   field of the pin sets `allow_inf_nan`, so Pydantic's `float` takes all three
   unless a constraint judges them. The base reads the `Gt` / `Ge` / `Lt` /
   `Le` bounds of every `float` and `float | None` field off the catalog, checks
