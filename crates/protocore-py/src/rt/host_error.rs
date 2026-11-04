@@ -18,7 +18,9 @@
 
 use std::sync::Arc;
 
-use protocore::contracts::llm::{LlmError, LlmErrorKind, ProviderFailure, ProviderFailureReason};
+use protocore::contracts::llm::{
+    ClassifiedFields, LlmError, LlmErrorKind, ProviderFailure, ProviderFailureReason,
+};
 use protocore::exec::cancel::IsCancelled;
 use protocore::ports::{HostValue, PortError, Raised};
 use pyo3::exceptions::{PyBaseException, PyException, PyRuntimeError};
@@ -148,9 +150,13 @@ fn qualname(cls: &Bound<'_, PyAny>) -> Option<String> {
 
 /// A host `LLMError` (`protocore/contracts/llm.py`) read attribute by
 /// attribute, on the loop's thread, so the turn reads its verdict without the
-/// GIL: `retryable` as the instance settled it, `classified` (a
-/// `ProviderFailure`), and the sizes of a context-window rejection. An
-/// attribute that is missing or of another type reads as unset.
+/// GIL: `retryable` as the instance settled it, the sizes of a context-window
+/// rejection, and `classified` twice - typed as `provider_failure_of` reads
+/// it (a `ProviderFailure` as it is, any other verdict object lifted field
+/// by field with a reason outside the enumeration read as `unknown`,
+/// `_lift_verdict`), and field by field as the terminal's `error` event
+/// reports it. An attribute that is missing or of another type reads as
+/// unset.
 fn llm_error_from_py(
     value: &Bound<'_, PyBaseException>,
     kind: LlmErrorKind,
@@ -165,32 +171,145 @@ fn llm_error_from_py(
         };
     }
     let obj = value.as_any();
-    let classified = obj
-        .getattr("classified")
-        .ok()
-        .filter(|v| !v.is_none())
-        .and_then(|c| {
-            let reason = c.getattr("reason").ok()?;
-            let reason: String = reason
-                .getattr("value")
-                .and_then(|v| v.extract())
-                .or_else(|_| reason.extract())
-                .ok()?;
-            let reason: ProviderFailureReason = reason.parse().ok()?;
-            let mut failure = ProviderFailure::new(
-                reason,
-                opt!(c, "retryable", bool).unwrap_or(false),
-                opt!(c, "provider_message", String).unwrap_or_default(),
-            );
-            failure.should_fallback = opt!(c, "should_fallback", bool).unwrap_or(false);
-            failure.retry_after_seconds = opt!(c, "retry_after_seconds", f64);
-            Some(failure)
-        });
+    let verdict = obj.getattr("classified").ok().filter(|v| !v.is_none());
+    let (classified, fields) = match &verdict {
+        None => (None, None),
+        Some(verdict) => {
+            let fields = classified_fields(verdict);
+            let typed = if is_provider_failure(verdict) {
+                provider_failure_from_py(verdict)
+            } else {
+                let error_retryable = obj
+                    .getattr("retryable")
+                    .ok()
+                    .and_then(|v| v.is_truthy().ok())
+                    .unwrap_or(false);
+                lifted_verdict(verdict, error_retryable)
+            };
+            (typed, Some(fields))
+        }
+    };
     let mut error = LlmError::new(kind, message, opt!(obj, "retryable", bool), classified);
+    error.classified_fields = fields;
     error.context_window = opt!(obj, "context_window", i64);
     error.input_tokens = opt!(obj, "input_tokens", i64);
     error.requested_output_tokens = opt!(obj, "requested_output_tokens", i64);
     error
+}
+
+/// `str(getattr(value, "value", value))`: the wire string of an enum member,
+/// or the text of anything else.
+fn wire_string(value: &Bound<'_, PyAny>) -> Option<String> {
+    let inner = value.getattr("value").unwrap_or_else(|_| value.clone());
+    match inner.extract::<String>() {
+        Ok(text) => Some(text),
+        Err(_) => inner.str().ok().map(|text| text.to_string()),
+    }
+}
+
+/// The verdict's fields as the terminal's `error` event reads them
+/// (`query.py:6396-6411`): the reason when it is not `None`, and
+/// `bool(flag)` for each flag that is not `None`.
+fn classified_fields(verdict: &Bound<'_, PyAny>) -> ClassifiedFields {
+    let flag = |name: &str| {
+        verdict
+            .getattr(name)
+            .ok()
+            .filter(|v| !v.is_none())
+            .and_then(|v| v.is_truthy().ok())
+    };
+    ClassifiedFields {
+        reason: verdict
+            .getattr("reason")
+            .ok()
+            .filter(|v| !v.is_none())
+            .and_then(|reason| wire_string(&reason)),
+        retryable: flag("retryable"),
+        should_compress: flag("should_compress"),
+        should_fallback: flag("should_fallback"),
+    }
+}
+
+/// Whether the verdict is the contract's own `ProviderFailure`.
+fn is_provider_failure(verdict: &Bound<'_, PyAny>) -> bool {
+    verdict
+        .py()
+        .import("protocore.contracts.llm")
+        .and_then(|m| m.getattr("ProviderFailure"))
+        .and_then(|class| verdict.is_instance(&class))
+        .unwrap_or(false)
+}
+
+/// A `ProviderFailure` of the host, read as it is.
+fn provider_failure_from_py(verdict: &Bound<'_, PyAny>) -> Option<ProviderFailure> {
+    macro_rules! opt {
+        ($name:expr, $t:ty) => {
+            verdict
+                .getattr($name)
+                .ok()
+                .filter(|v| !v.is_none())
+                .and_then(|v| v.extract::<$t>().ok())
+        };
+    }
+    let reason: ProviderFailureReason = wire_string(&verdict.getattr("reason").ok()?)?
+        .parse()
+        .ok()?;
+    let mut failure = ProviderFailure::new(
+        reason,
+        opt!("retryable", bool).unwrap_or(false),
+        opt!("provider_message", String).unwrap_or_default(),
+    );
+    failure.should_fallback = opt!("should_fallback", bool).unwrap_or(false);
+    failure.retry_after_seconds = opt!("retry_after_seconds", f64);
+    Some(failure)
+}
+
+/// `_lift_verdict(exc, verdict)` (`contracts/llm.py:906`) over a verdict
+/// object of the adapter's own type: its fields as the contract's lift reads
+/// them (`retryable` only when it is a `bool`, a wait in seconds from a
+/// number or a string but never a `bool`, the message only when it is a
+/// string).
+fn lifted_verdict(verdict: &Bound<'_, PyAny>, error_retryable: bool) -> Option<ProviderFailure> {
+    use pyo3::types::{PyBool, PyFloat, PyInt, PyString};
+    use serde_json::{Map, Value};
+    let attr = |name: &str| verdict.getattr(name).ok().filter(|v| !v.is_none());
+    let reason = wire_string(&attr("reason")?)?;
+    let mut fields = Map::new();
+    fields.insert("reason".into(), Value::from(reason));
+    if let Some(flag) = attr("retryable").filter(|v| v.is_instance_of::<PyBool>()) {
+        fields.insert(
+            "retryable".into(),
+            Value::Bool(flag.is_truthy().unwrap_or(false)),
+        );
+    }
+    if let Some(flag) = attr("should_fallback") {
+        fields.insert(
+            "should_fallback".into(),
+            Value::Bool(flag.is_truthy().unwrap_or(false)),
+        );
+    }
+    if let Some(wait) = attr("retry_after_seconds").filter(|v| !v.is_instance_of::<PyBool>()) {
+        if wait.is_instance_of::<PyString>() {
+            if let Ok(text) = wait.extract::<String>() {
+                fields.insert("retry_after_seconds".into(), Value::from(text));
+            }
+        } else if (wait.is_instance_of::<PyInt>() || wait.is_instance_of::<PyFloat>())
+            && let Some(number) = wait
+                .extract::<f64>()
+                .ok()
+                .and_then(serde_json::Number::from_f64)
+        {
+            fields.insert("retry_after_seconds".into(), Value::Number(number));
+        }
+    }
+    if let Some(text) = attr("provider_message").and_then(|m| {
+        m.is_instance_of::<PyString>()
+            .then(|| m.extract::<String>().ok())
+            .flatten()
+    }) {
+        fields.insert("provider_message".into(), Value::from(text));
+    }
+    protocore::contracts::llm::lift_verdict(error_retryable, &fields)
 }
 
 /// An exception the host raised, as the contract's error: class chain,
