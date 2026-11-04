@@ -19,13 +19,13 @@
 //! container is not.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFloat, PyList, PyTuple};
 
 use crate::types::model_catalog::MODELS;
+use crate::types::model_input::{ByAddress, ClassChecks};
 
 #[derive(Clone, Copy)]
 enum Bound_ {
@@ -68,7 +68,7 @@ impl Bound_ {
     }
 }
 
-struct FloatField {
+pub(crate) struct FloatField {
     name: &'static str,
     bounds: Vec<Bound_>,
 }
@@ -76,12 +76,12 @@ struct FloatField {
 thread_local! {
     // By the address of the model's name, a literal that lives as long as the
     // program: no text to hash on the path of every construction.
-    static FIELDS: RefCell<HashMap<usize, (String, Rc<Vec<FloatField>>)>> = RefCell::new(HashMap::new());
+    static FIELDS: RefCell<ByAddress<(String, Rc<Vec<FloatField>>)>> = RefCell::new(ByAddress::default());
 }
 
 /// The fields of `model` the catalog declares `float` or `float | None`, with
 /// their bounds.
-fn float_fields(model: &str) -> Rc<Vec<FloatField>> {
+pub(crate) fn float_fields(model: &str) -> Rc<Vec<FloatField>> {
     if let Some(known) = FIELDS.with(|all| {
         all.borrow()
             .get(&(model.as_ptr() as usize))
@@ -135,17 +135,25 @@ pub(crate) type Held<'py> = Vec<(String, Bound<'py, PyAny>)>;
 /// a value a constraint refuses is Pydantic's `ValidationError`.
 pub(crate) fn split<'py>(
     py: Python<'py>,
+    checks: Option<&ClassChecks>,
     model: &str,
     title: &str,
     input: &Bound<'py, PyAny>,
 ) -> PyResult<Option<(Bound<'py, PyDict>, Held<'py>)>> {
-    let Ok(mapping) = input.cast::<PyDict>() else {
-        return Ok(None);
+    let held;
+    let fields = match checks {
+        Some(checks) => checks.floats(model),
+        None => {
+            held = float_fields(model);
+            &held
+        }
     };
-    let fields = float_fields(model);
     if fields.is_empty() {
         return Ok(None);
     }
+    let Ok(mapping) = input.cast::<PyDict>() else {
+        return Ok(None);
+    };
     let mut held: Held<'py> = Vec::new();
     let mut refused: Vec<(
         &'static str,

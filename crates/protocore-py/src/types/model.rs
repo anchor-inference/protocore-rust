@@ -286,32 +286,27 @@ impl Assigned {
 
 /// The private attributes of one instance (Pydantic's
 /// `__pydantic_private__`): a dictionary of Python objects, the instance's
-/// own. Unset until the instance is made. A clone shares the dictionary; a
-/// copy replaces it with one of its own.
-#[derive(Default)]
-pub struct Private(arc_swap::ArcSwapOption<Py<PyDict>>);
-
-impl Clone for Private {
-    fn clone(&self) -> Self {
-        Self(arc_swap::ArcSwapOption::new(self.0.load_full()))
-    }
-}
+/// own. Set once, while the instance is made, and never replaced, so it needs
+/// no interior mutability (a lock-free cell costs every instance a cleanup
+/// when it is dropped, private attributes or not). A clone shares the
+/// dictionary; a copy replaces it with one of its own.
+#[derive(Default, Clone)]
+pub struct Private(Option<std::sync::Arc<Py<PyDict>>>);
 
 impl Private {
     /// Whether the dictionary has been made.
     pub fn is_set(&self) -> bool {
-        self.0.load().is_some()
+        self.0.is_some()
     }
 
     /// The dictionary, if it has been made.
     pub fn dict<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyDict>> {
-        self.0.load().as_deref().map(|held| held.bind(py).clone())
+        self.0.as_deref().map(|held| held.bind(py).clone())
     }
 
     /// Hold `dict` as the instance's private attributes.
-    pub fn set(&self, dict: &Bound<'_, PyDict>) {
-        self.0
-            .store(Some(std::sync::Arc::new(dict.clone().unbind())));
+    pub fn set(&mut self, dict: &Bound<'_, PyDict>) {
+        self.0 = Some(std::sync::Arc::new(dict.clone().unbind()));
     }
 
     /// The private attributes of a copy of an instance holding these: the
@@ -602,14 +597,26 @@ pub fn split_host_mirrored<'py>(
     mirror: &[&str],
     input: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<(Value, HostFields)> {
-    let (document, held) = match split_host(py, model, host, input) {
+    split_host_mirrored_in(py, None, model, host, mirror, input)
+}
+
+/// [`split_host_mirrored`] with the class's own checks, when it has them.
+pub(crate) fn split_host_mirrored_in<'py>(
+    py: Python<'py>,
+    checks: Option<&crate::types::model_input::ClassChecks>,
+    model: &str,
+    host: &[&str],
+    mirror: &[&str],
+    input: Option<&Bound<'py, PyAny>>,
+) -> PyResult<(Value, HostFields)> {
+    let (document, held) = match split_host(py, checks, model, host, input) {
         Ok(split) => split,
         Err(error) => match lenient_mirrors(py, model, mirror, input)? {
             // A mapping a mirrored field holds is a `dict[str, Any]` of the
             // reference, which takes any object: the Rust value gets what of
             // it is data (`None` for the rest), and the field reads back the
             // caller's objects.
-            Some(lenient) => split_host(py, model, host, Some(&lenient))?,
+            Some(lenient) => split_host(py, checks, model, host, Some(&lenient))?,
             None => return Err(error),
         },
     };
@@ -935,13 +942,15 @@ fn mirrored<'py>(value: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyAny>
 
 pub fn split_host<'py>(
     py: Python<'py>,
+    checks: Option<&crate::types::model_input::ClassChecks>,
     model: &str,
     host: &[&str],
     input: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<(Value, HostFields)> {
     // A float field given `inf`, `-inf` or `nan` (see `non_finite`).
     if let Some(given) = input
-        && let Some((stood_in, held)) = crate::types::non_finite::split(py, model, model, given)?
+        && let Some((stood_in, held)) =
+            crate::types::non_finite::split(py, checks, model, model, given)?
     {
         let (document, fields) = split_host_with(py, model, host, Some(stood_in.as_any()))?;
         return Ok((document, fields.with(py, held)));
@@ -1974,7 +1983,7 @@ macro_rules! frozen_py_model {
         }
 
         impl $pystruct {
-            fn initializer(self, py: Python<'_>) -> PyResult<pyo3::PyClassInitializer<Self>> {
+            fn initializer(mut self, py: Python<'_>) -> PyResult<pyo3::PyClassInitializer<Self>> {
                 self.make_private(py)?;
                 Ok(pyo3::PyClassInitializer::from(self))
             }
@@ -1999,7 +2008,7 @@ macro_rules! frozen_py_model {
             /// The parent part holds the parent's fields, read from this
             /// value's document without the parent's own checks (they ran on
             /// this input as this model's, or this is a copy).
-            fn initializer(self, py: Python<'_>) -> PyResult<pyo3::PyClassInitializer<Self>> {
+            fn initializer(mut self, py: Python<'_>) -> PyResult<pyo3::PyClassInitializer<Self>> {
                 self.make_private(py)?;
                 let document = $crate::types::pydantic::dump_value(&*self.inner)?;
                 let parent = $parent::from_parts(py, document, self.host.clone(), self.given.clone())?;
@@ -2052,9 +2061,17 @@ macro_rules! frozen_py_model {
             /// `exclude_defaults` never leaves one out, at any depth.
             const SERIALIZED: &'static [&'static str] = &[$($serialized),*];
 
+            /// Run `f` with this class's checks (see `model_input::ClassChecks`).
+            fn with_checks<R>(f: impl FnOnce(&$crate::types::model_input::ClassChecks) -> R) -> R {
+                thread_local! {
+                    static CHECKS: $crate::types::model_input::ClassChecks = const { $crate::types::model_input::ClassChecks::new() };
+                }
+                CHECKS.with(f)
+            }
+
             /// Make the private attributes of a new instance, unless it
             /// brings its own (a copy).
-            fn make_private(&self, py: Python<'_>) -> PyResult<()> {
+            fn make_private(&mut self, py: Python<'_>) -> PyResult<()> {
                 if Self::PRIVATE.is_empty() || self.private.is_set() {
                     return Ok(());
                 }
@@ -2449,14 +2466,14 @@ macro_rules! frozen_py_model {
                 }
                 let built = (|| -> PyResult<Self> {
                     if let Some(given) = kwargs {
-                        $crate::types::model_input::check_nested(py, $crate::types::model_input::Title::Name($pyname), $pyname, given.as_any(), false)?;
+                        Self::with_checks(|checks| $crate::types::model_input::check_nested_in(py, Some(checks), $crate::types::model_input::Title::Name($pyname), $pyname, given.as_any(), false))?;
                     }
                     if let Some(given) = kwargs
                         && let Some(made) = <Hooks as $crate::types::model::ModelHooks<Self>>::build(py, given)
                     {
                         return made;
                     }
-                    let (document, host) = $crate::types::model::split_host_mirrored(py, $pyname, Self::HOST, Self::MIRROR, kwargs.map(|k| k.as_any()))?;
+                    let (document, host) = Self::with_checks(|checks| $crate::types::model::split_host_mirrored_in(py, Some(checks), $pyname, Self::HOST, Self::MIRROR, kwargs.map(|k| k.as_any())))?;
                     let given = $crate::types::pydantic::GivenFields::from_kwargs(kwargs)?;
                     Self::from_document(py, document, host, given, true)
                 })();
@@ -2738,7 +2755,7 @@ macro_rules! frozen_py_model {
                     }
                 }
                 let built = (|| -> PyResult<Self> {
-                    let (document, host) = $crate::types::model::split_host_mirrored(py, $pyname, Self::HOST, Self::MIRROR, Some(own.as_any()))?;
+                    let (document, host) = Self::with_checks(|checks| $crate::types::model::split_host_mirrored_in(py, Some(checks), $pyname, Self::HOST, Self::MIRROR, Some(own.as_any())))?;
                     let given = $crate::types::model::constructed_given(&own, _fields_set.as_ref())?;
                     Self::from_document(py, document, host, given, false)
                 })()
@@ -2865,7 +2882,7 @@ macro_rules! frozen_py_model {
                     }
                 }
                 let host = $crate::types::model::HostFields::default().with(py, held);
-                let value = Self::from_document(py, document, host, given, false)?;
+                let mut value = Self::from_document(py, document, host, given, false)?;
                 for name in assigned {
                     value.assigned.add(&name);
                 }
@@ -2934,6 +2951,12 @@ macro_rules! frozen_py_model {
                 if !Self::MUTABLE {
                     return Err($crate::types::pydantic::frozen_error(py, &title, name, &py.None().into_bound(py)));
                 }
+                // A name the model does not declare is not there to delete.
+                if !$crate::types::model_meta::declared($pyname).iter().any(|(field, _, _)| *field == name)
+                    && !Self::materialized(slf)?.contains(name)?
+                {
+                    return Err($crate::types::model::missing_private(&title, name));
+                }
                 Err(pyo3::exceptions::PyTypeError::new_err(format!(
                     "cannot delete field {name:?} of {title}: a native model holds every field it declares"
                 )))
@@ -2951,7 +2974,7 @@ macro_rules! frozen_py_model {
                 // Pydantic validates a model from a mapping or an instance of
                 // it and from nothing else: serde would read a sequence too.
                 let admitted = $crate::types::model_input::require_mapping(py, $crate::types::model_input::Title::Class(cls), &obj, false)
-                    .and_then(|()| $crate::types::model_input::check_nested(py, $crate::types::model_input::Title::Class(cls), $pyname, &obj, false));
+                    .and_then(|()| Self::with_checks(|checks| $crate::types::model_input::check_nested_in(py, Some(checks), $crate::types::model_input::Title::Class(cls), $pyname, &obj, false)));
                 if let Err(err) = admitted {
                     return <Hooks as $crate::types::model::ModelHooks<Self>>::refused(
                         py, $crate::types::model::ModelInput::Python(Some(&obj)), err,
@@ -2963,7 +2986,7 @@ macro_rules! frozen_py_model {
                     return Self::instantiate_as(cls, made?);
                 }
                 let built = (|| -> PyResult<Self> {
-                    let (document, host) = $crate::types::model::split_host_mirrored(py, $pyname, Self::HOST, Self::MIRROR, Some(&obj))?;
+                    let (document, host) = Self::with_checks(|checks| $crate::types::model::split_host_mirrored_in(py, Some(checks), $pyname, Self::HOST, Self::MIRROR, Some(&obj)))?;
                     let given = $crate::types::model::given_of(&obj, &document)?;
                     Self::from_document(py, document, host, given, true)
                 })();
@@ -2983,9 +3006,9 @@ macro_rules! frozen_py_model {
                 let built = (|| -> PyResult<Self> {
                     let mapping = $crate::types::pydantic::json_text_to_py(py, $pyname, text)?;
                     $crate::types::model_input::require_mapping(py, $crate::types::model_input::Title::Class(cls), mapping.bind(py), true)?;
-                    $crate::types::model_input::check_nested(py, $crate::types::model_input::Title::Class(cls), $pyname, mapping.bind(py), true)?;
+                    Self::with_checks(|checks| $crate::types::model_input::check_nested_in(py, Some(checks), $crate::types::model_input::Title::Class(cls), $pyname, mapping.bind(py), true))?;
                     let given = $crate::types::pydantic::GivenFields::from_py(mapping.bind(py))?;
-                    let (document, host) = $crate::types::model::split_host_mirrored(py, $pyname, Self::HOST, Self::MIRROR, Some(mapping.bind(py)))?;
+                    let (document, host) = Self::with_checks(|checks| $crate::types::model::split_host_mirrored_in(py, Some(checks), $pyname, Self::HOST, Self::MIRROR, Some(mapping.bind(py))))?;
                     Self::from_document(py, document, host, given, true)
                 })();
                 match built {
