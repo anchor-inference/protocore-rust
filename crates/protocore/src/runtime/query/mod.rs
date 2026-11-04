@@ -1951,7 +1951,10 @@ pub mod policies {
                 Ok(super::has_tool_result(&e1.history()))
             }),
             has_final_answer: Arc::new(move |_, _| Ok(e2.has_final_answer())),
-            produced_output: Arc::new(|_, _| Err(not_built("_run_produced_output"))),
+            produced_output: {
+                let engine = engine.clone();
+                Arc::new(move |_, _| Ok(run_produced_output(&engine)))
+            },
             preserved_finish: Arc::new(|_, _, _, _| {
                 Box::pin(async {
                     Err(PolicyStop::Port(not_built(
@@ -2030,6 +2033,37 @@ pub mod policies {
             }
         }
         history.iter().skip(start).collect()
+    }
+
+    /// `_run_produced_output` (`query.py:7662`).
+    fn run_produced_output(engine: &QueryEngine) -> bool {
+        use crate::contracts::types::{COMPACTION_SUMMARY_METADATA_KEY, ContentBlock, MessageRole};
+        let history = engine.history();
+        for message in this_round_messages(&history) {
+            if message.role == MessageRole::Tool {
+                return true;
+            }
+            if message.metadata.get(COMPACTION_SUMMARY_METADATA_KEY)
+                == Some(&serde_json::Value::Bool(true))
+            {
+                return true;
+            }
+            if message.role != MessageRole::Assistant {
+                continue;
+            }
+            for block in &message.content_blocks {
+                match block {
+                    ContentBlock::ToolUse(_) => return true,
+                    ContentBlock::Text(t)
+                        if !crate::runtime::query_engine::history::py_blank(&t.text) =>
+                    {
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        false
     }
 
     /// `_preserve_completed_answer_on_stream_error` (`query.py:8478`).

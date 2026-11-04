@@ -653,15 +653,20 @@ impl QueryEngine {
     }
 }
 
-/// `NotImplementedError` for a member whose area is not built yet.
+/// The error of a member whose area is not built yet, as a port error: the
+/// binding raises it as its `UnbuiltError` (a stand-in the gate counts),
+/// with the message it gives its own stand-ins.
 pub fn unbuilt_port_error(area: &str, what: &str) -> PortError {
     PortError::exception(
         [
+            "protocore._rs.UnbuiltError",
             "builtins.NotImplementedError",
             "builtins.RuntimeError",
             "builtins.Exception",
         ],
-        format!("not built yet: {what} (area {area})"),
+        format!(
+            "{what} is not built yet: its native translation (area {area}) has not landed in this wheel"
+        ),
     )
 }
 
