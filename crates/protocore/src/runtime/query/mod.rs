@@ -1691,23 +1691,23 @@ fn add_usage(
     request: &LLMRequest,
     usage: &Map<String, Value>,
 ) -> Result<(), crate::ports::PortError> {
-    let n = |k: &str| usage.get(k).and_then(Value::as_i64).unwrap_or(0);
-    // `a or b or c` of the reference: the first count that is not zero.
+    // `int(delta.usage.get(key, 0))`, in the reference's order; a value
+    // `int()` refuses raises, as there.
+    let n = |k: &str| usage.get(k).map_or(Ok(0), py_int);
+    // `int(a or b or c)`: the first count that is truthy.
     let cache_read = [
         "cache_read_input_tokens",
         "cache_read_tokens",
         "cached_tokens",
     ]
     .iter()
-    .map(|k| n(k))
-    .find(|v| *v != 0)
-    .unwrap_or(0);
-    let (i, o, r, c) = (
-        n("input_tokens"),
-        n("output_tokens"),
-        cache_read,
-        n("cache_creation_input_tokens"),
-    );
+    .filter_map(|k| usage.get(*k))
+    .find(|v| crate::contracts::types::is_truthy(v))
+    .map_or(Ok(0), py_int)?;
+    let c = n("cache_creation_input_tokens")?;
+    let i = n("input_tokens")?;
+    let o = n("output_tokens")?;
+    let r = cache_read;
     // `_charge_run_work_tokens` (`query.py:7124`): the tree's shared ledger,
     // minted if the run state has none, charged outside the state's lock.
     let rc = engine.rc();
@@ -1755,6 +1755,89 @@ fn add_usage(
         )?;
     }
     Ok(())
+}
+
+/// `int(value)` of a usage count: an integer as it is, a float truncated
+/// toward zero, a bool as 0 or 1, a string parsed as a base-10 literal
+/// (surrounding whitespace, a sign and single underscores between digits
+/// allowed); anything else raises as `int()` does.
+fn py_int(value: &Value) -> Result<i64, crate::ports::PortError> {
+    let raise = |class: &str, message: String| {
+        crate::ports::PortError::exception(
+            [
+                format!("builtins.{class}"),
+                "builtins.Exception".to_owned(),
+                "builtins.BaseException".to_owned(),
+            ],
+            message,
+        )
+    };
+    let type_error = |name: &str| {
+        raise(
+            "TypeError",
+            format!(
+                "int() argument must be a string, a bytes-like object or a real number, \
+                 not '{name}'"
+            ),
+        )
+    };
+    match value {
+        Value::Bool(flag) => Ok(i64::from(*flag)),
+        Value::Number(number) => {
+            if let Some(int) = number.as_i64() {
+                return Ok(int);
+            }
+            let float = number.as_f64().unwrap_or(f64::NAN);
+            if float.is_nan() {
+                return Err(raise(
+                    "ValueError",
+                    "cannot convert float NaN to integer".into(),
+                ));
+            }
+            if float.is_infinite() {
+                return Err(raise(
+                    "OverflowError",
+                    "cannot convert float infinity to integer".into(),
+                ));
+            }
+            // `as` saturates beyond the range, where Python's int grows.
+            Ok(float.trunc() as i64)
+        }
+        Value::String(text) => parse_int_literal(text).ok_or_else(|| {
+            raise(
+                "ValueError",
+                format!("invalid literal for int() with base 10: '{text}'"),
+            )
+        }),
+        Value::Null => Err(type_error("NoneType")),
+        Value::Array(_) => Err(type_error("list")),
+        Value::Object(_) => Err(type_error("dict")),
+    }
+}
+
+/// `int(text)` for base 10, `None` when `int()` would refuse it.
+fn parse_int_literal(text: &str) -> Option<i64> {
+    let body = text.trim();
+    let (negative, digits) = match body.as_bytes().first()? {
+        b'-' => (true, &body[1..]),
+        b'+' => (false, &body[1..]),
+        _ => (false, body),
+    };
+    if digits.is_empty()
+        || digits.starts_with('_')
+        || digits.ends_with('_')
+        || digits.contains("__")
+        || !digits.chars().all(|ch| ch.is_ascii_digit() || ch == '_')
+    {
+        return None;
+    }
+    let mut out: i64 = 0;
+    for ch in digits.chars().filter(char::is_ascii_digit) {
+        out = out
+            .saturating_mul(10)
+            .saturating_add(i64::from(ch as u8 - b'0'));
+    }
+    Some(if negative { -out } else { out })
 }
 
 /// `_calibrate_token_estimate(engine, request, observed)` (`query.py:5771`)
