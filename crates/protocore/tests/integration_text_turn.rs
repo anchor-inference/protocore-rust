@@ -1079,3 +1079,79 @@ async fn a_round_without_a_finish_is_refused_as_not_built() {
     );
     assert_ne!(rig.engine.state(), LoopState::Completed);
 }
+
+/// A provider that raises an `LLMProviderError` whose verdict a host read
+/// field by field (an adapter's own taxonomy).
+struct RaisesForeignVerdict;
+
+impl LlmProvider for RaisesForeignVerdict {
+    fn stream_with_tools<'a>(
+        &'a self,
+        _: &CallCx,
+        _: LLMRequest,
+    ) -> PortFuture<'a, ProviderStream> {
+        use protocore::contracts::llm::{ClassifiedFields, LlmError, LlmErrorKind, lift_verdict};
+        let verdict = json!({"reason": "insufficient_quota", "retryable": "yes",
+                             "retry_after_seconds": "2.5", "should_fallback": true,
+                             "provider_message": "over capacity"});
+        let mut error = LlmError::new(
+            LlmErrorKind::Provider,
+            "upstream refused",
+            None,
+            lift_verdict(true, verdict.as_object().unwrap()),
+        );
+        error.classified_fields = Some(ClassifiedFields {
+            reason: Some("insufficient_quota".into()),
+            retryable: Some(true),
+            should_compress: Some(true),
+            should_fallback: Some(true),
+        });
+        protocore::ports::ready(Err(PortError::Exception(
+            protocore::ports::Raised::new(LlmErrorKind::Provider.class_chain(), "upstream refused")
+                .with_native(Arc::new(error)),
+        )))
+    }
+    fn complete_structured<'a>(
+        &'a self,
+        _: &CallCx,
+        _: LLMRequest,
+        _: serde_json::Map<String, Value>,
+    ) -> PortFuture<'a, LLMResponse> {
+        native(std::future::pending())
+    }
+    fn complete_text<'a>(&'a self, _: &CallCx, _: LLMRequest) -> PortFuture<'a, LLMResponse> {
+        native(std::future::pending())
+    }
+    fn count_tokens(&self, _: &CallCx, text: &str, _: Option<&str>) -> Result<i64, PortError> {
+        Ok(InMemoryLLMProvider::count_tokens(text))
+    }
+}
+
+/// The error event carries the verdict as the raised error carried it, and
+/// the cause the verdict lifted onto the contract (`foreign_verdict` of the
+/// binding's probe, against the pin).
+#[tokio::test]
+async fn a_verdict_outside_the_enumeration_reaches_the_terminal_as_the_pins() {
+    let rig = rig_with(Arc::new(RaisesForeignVerdict), InMemoryLLMProvider::new());
+    with_rc_values(
+        &rig,
+        json!({"llm_transient_error_retry_max_attempts": 0, "soft_stop_enabled": false}),
+    );
+    let admitted = rig.engine.admit(Some(user("hello"))).unwrap();
+    let (mut pull, task) = start(&rig.engine, admitted);
+    let events = collect(&mut pull).await;
+    task.await.unwrap().unwrap();
+    let n = events.len();
+    assert_eq!(
+        Value::Object(events[n - 2].payload.clone()),
+        json!({"kind": "llm_provider_error", "message": "upstream refused",
+               "classified_reason": "insufficient_quota", "retryable": true,
+               "should_compress": true, "should_fallback": true})
+    );
+    assert_eq!(
+        events[n - 1].payload["cause"],
+        json!({"kind": "llm_provider_error", "detail": "upstream refused",
+               "failure": {"reason": "unknown", "retryable": true, "should_fallback": true,
+                           "retry_after_seconds": 2.5, "provider_message": "over capacity"}})
+    );
+}
