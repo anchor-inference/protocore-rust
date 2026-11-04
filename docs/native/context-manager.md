@@ -53,8 +53,10 @@ Written by this area only (`export/owners.d/context-manager.toml`); the shared i
 
 ### Measured
 
-`audits/…/w2-context-manager-bench/bench_context.py` (outside the repository), median ms,
-release wheel against the pin, 1 M-token window, mixed history:
+Median milliseconds per call, the release wheel against the pin on the same Python, with a
+1 M-token window and a mixed history (text, tool calls and results). `tokens cold` is the
+first estimate of a history, `tokens warm` the next one after one message was appended; the
+benchmark script is not part of this repository:
 
 | size | build_context | tokens cold | tokens warm | needs_compaction |
 |---|---|---|---|---|
