@@ -70,9 +70,15 @@ pub fn reject_non_finite(
     field: &str,
     obj: &Bound<'_, PyAny>,
 ) -> PyResult<()> {
-    let qualified = format!("{model}.{field}");
-    match walk_non_finite(obj, &qualified, &qualified, 0)? {
-        Some(message) => Err(pydantic_field_error(py, model, field, &message)),
+    // The qualified name is written only for a message: the walk finds
+    // nothing, as a rule.
+    match walk(obj)? {
+        Some(end) => Err(pydantic_field_error(
+            py,
+            model,
+            field,
+            &describe(&end, &format!("{model}.{field}"))?,
+        )),
         None => Ok(()),
     }
 }
@@ -112,10 +118,19 @@ pub fn reject_non_finite_in(
         ));
     }
     let mut lines = Vec::new();
-    for key in value.call_method0("keys")?.try_iter()? {
-        let key = key?;
-        if !key.is_instance_of::<pyo3::types::PyString>() {
-            lines.push(key);
+    if let Ok(dict) = value.cast::<PyDict>() {
+        // The usual case: no view, no list, nothing built unless a key is wrong.
+        for (key, _) in dict.iter() {
+            if !key.is_instance_of::<pyo3::types::PyString>() {
+                lines.push(key);
+            }
+        }
+    } else {
+        for key in value.call_method0("keys")?.try_iter()? {
+            let key = key?;
+            if !key.is_instance_of::<pyo3::types::PyString>() {
+                lines.push(key);
+            }
         }
     }
     if !lines.is_empty() {
@@ -185,61 +200,132 @@ fn field_type_error(
     build().unwrap_or_else(|error| error)
 }
 
+/// Where a walk of [`walk_non_finite`] stopped.
+enum Stopped {
+    /// A float that is not finite.
+    NonFinite(f64),
+    /// A container nested past the bound.
+    TooDeep,
+}
+
+/// One step from a container to a child, kept until a message needs the path.
+enum Step<'py> {
+    Key(Bound<'py, PyAny>),
+    Index(usize),
+}
+
+/// A node of the walk: the step that led to it from its parent.
+struct Hop<'py> {
+    parent: Option<usize>,
+    step: Step<'py>,
+}
+
 /// The first thing wrong under a value, said the way the reference says it.
 ///
 /// The reference walks with a stack, so it meets the last child of a container
 /// first; the order is kept, because it decides which of several non-finite
-/// floats the message names.
-pub fn walk_non_finite(
-    obj: &Bound<'_, PyAny>,
-    field: &str,
-    path: &str,
-    depth: usize,
-) -> PyResult<Option<String>> {
-    let mut stack: Vec<(Bound<'_, PyAny>, String, usize)> =
-        vec![(obj.clone(), path.to_string(), depth)];
-    while let Some((item, item_path, item_depth)) = stack.pop() {
+/// floats the message names. Nothing is allocated for a value that has only
+/// scalars under it, and a path is written only for the message.
+fn describe(end: &WalkEnd<'_>, field: &str) -> PyResult<String> {
+    let mut steps = Vec::new();
+    let mut at = end.at;
+    while let Some(index) = at {
+        steps.push(&end.nodes[index].step);
+        at = end.nodes[index].parent;
+    }
+    steps.reverse();
+    let written = path_text(field, &steps)?;
+    Ok(match end.stopped {
+        Stopped::NonFinite(value) => {
+            // Named the way the reference names it: `nan` rather than `NaN`.
+            let named = if value.is_nan() {
+                "nan".to_string()
+            } else {
+                format!("{value}")
+            };
+            format!(
+                "{field} may not contain non-finite floats (nan/inf/-inf) — found {named} at \
+                 {written}; JSON has no lossless representation (it would silently become null/None)"
+            )
+        }
+        Stopped::TooDeep => format!(
+            "{field} is nested deeper than {MAX_DATA_NESTING_DEPTH} levels — gave up at {written}; \
+             a structure this deep is not a value this field carries and walking it would \
+             exhaust the interpreter stack"
+        ),
+    })
+}
+
+fn path_text(field: &str, steps: &[&Step<'_>]) -> PyResult<String> {
+    let mut text = field.to_string();
+    for step in steps {
+        match step {
+            Step::Key(key) => {
+                text.push('.');
+                text.push_str(&key.str()?.to_string_lossy());
+            }
+            Step::Index(index) => text.push_str(&format!("[{index}]")),
+        }
+    }
+    Ok(text)
+}
+
+fn is_container(item: &Bound<'_, PyAny>) -> bool {
+    item.is_instance_of::<PyDict>()
+        || item.is_instance_of::<PyList>()
+        || item.is_instance_of::<PyTuple>()
+}
+
+fn walk<'py>(obj: &Bound<'py, PyAny>) -> PyResult<Option<WalkEnd<'py>>> {
+    let mut nodes: Vec<Hop<'py>> = Vec::new();
+    // (value, node that led to it, depth); the root has no node.
+    let mut stack: Vec<(Bound<'py, PyAny>, Option<usize>, usize)> = Vec::new();
+    let mut current = Some((obj.clone(), None, 0usize));
+    while let Some((item, node, depth)) = current.take().or_else(|| stack.pop()) {
         if item.is_instance_of::<PyFloat>() {
             let value: f64 = item.extract()?;
             if !value.is_finite() {
-                // Named the way the reference names it: `nan` rather than `NaN`.
-                let named = if value.is_nan() {
-                    "nan".to_string()
-                } else {
-                    format!("{value}")
-                };
-                return Ok(Some(format!(
-                    "{field} may not contain non-finite floats (nan/inf/-inf) — found {named} at \
-                     {item_path}; JSON has no lossless representation (it would silently become null/None)"
-                )));
+                return Ok(Some(WalkEnd::of(Stopped::NonFinite(value), node, nodes)));
             }
             continue;
         }
-        if !(item.is_instance_of::<PyDict>()
-            || item.is_instance_of::<PyList>()
-            || item.is_instance_of::<PyTuple>())
-        {
+        if !is_container(&item) {
             continue;
         }
-        if item_depth >= MAX_DATA_NESTING_DEPTH {
-            return Ok(Some(format!(
-                "{field} is nested deeper than {MAX_DATA_NESTING_DEPTH} levels — gave up at {item_path}; \
-                 a structure this deep is not a value this field carries and walking it would \
-                 exhaust the interpreter stack"
-            )));
+        if depth >= MAX_DATA_NESTING_DEPTH {
+            return Ok(Some(WalkEnd::of(Stopped::TooDeep, node, nodes)));
         }
+        let mut push = |value: Bound<'py, PyAny>, step: Step<'py>| {
+            // A scalar can neither be wrong nor hold anything that is.
+            if value.is_instance_of::<PyFloat>() || is_container(&value) {
+                nodes.push(Hop { parent: node, step });
+                stack.push((value, Some(nodes.len() - 1), depth + 1));
+            }
+        };
         if let Ok(dict) = item.cast::<PyDict>() {
             for (key, value) in dict.iter() {
-                let key = key.str()?.to_string_lossy().into_owned();
-                stack.push((value, format!("{item_path}.{key}"), item_depth + 1));
+                push(value, Step::Key(key));
             }
         } else {
             for (index, value) in item.try_iter()?.enumerate() {
-                stack.push((value?, format!("{item_path}[{index}]"), item_depth + 1));
+                push(value?, Step::Index(index));
             }
         }
     }
     Ok(None)
+}
+
+/// The steps from the root to where the walk stopped, with the nodes that hold them.
+struct WalkEnd<'py> {
+    stopped: Stopped,
+    nodes: Vec<Hop<'py>>,
+    at: Option<usize>,
+}
+
+impl<'py> WalkEnd<'py> {
+    fn of(stopped: Stopped, at: Option<usize>, nodes: Vec<Hop<'py>>) -> Self {
+        Self { stopped, nodes, at }
+    }
 }
 
 /// A copy of a live bag, one container deep and then another.
