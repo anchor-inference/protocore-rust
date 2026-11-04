@@ -931,16 +931,21 @@ pub async fn emit_llm_terminal(
     let mut error_payload = Map::new();
     error_payload.insert("kind".into(), Value::from(kind));
     error_payload.insert("message".into(), Value::from(raised.message().to_string()));
-    if let Some(classified) = llm.as_ref().and_then(|e| e.classified.as_ref()) {
-        error_payload.insert(
-            "classified_reason".into(),
-            Value::from(classified.reason.as_str()),
-        );
-        error_payload.insert("retryable".into(), Value::Bool(classified.retryable));
-        error_payload.insert(
-            "should_fallback".into(),
-            Value::Bool(classified.should_fallback),
-        );
+    // The verdict as the raised error carried it (`query.py:6396-6411`): the
+    // reason whatever its taxonomy, and each flag the verdict has.
+    if let Some(classified) = llm.as_ref().and_then(|e| e.classified_fields()) {
+        if let Some(reason) = classified.reason {
+            error_payload.insert("classified_reason".into(), Value::from(reason));
+        }
+        for (key, flag) in [
+            ("retryable", classified.retryable),
+            ("should_compress", classified.should_compress),
+            ("should_fallback", classified.should_fallback),
+        ] {
+            if let Some(flag) = flag {
+                error_payload.insert(key.into(), Value::Bool(flag));
+            }
+        }
     }
     let cause = crate::contracts::outcome::RunCause {
         kind: kind.to_string(),

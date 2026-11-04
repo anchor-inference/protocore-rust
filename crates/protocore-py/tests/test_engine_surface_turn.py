@@ -121,6 +121,22 @@ def test_a_provider_that_goes_silent_meets_the_pins_idle_watchdog(
     assert wheel[case][retry][0] == "raised" and wheel[case][retry][1] == "UnbuiltError"
 
 
+@pytest.mark.parametrize(
+    "case",
+    ["foreign_verdict", "foreign_verdict_permanent_reason", "foreign_verdict_known_reason"],
+)
+def test_a_host_verdict_of_its_own_type_reaches_the_terminal_as_the_pins(
+    answers: tuple[dict, dict], case: str
+) -> None:
+    # A verdict object that is not the contract's ProviderFailure: the error
+    # event carries its reason whatever the taxonomy and each of its flags,
+    # should_compress included; the cause carries it lifted (a reason outside
+    # the enumeration as unknown, retryable from the error when the verdict's
+    # is not a bool, the wait parsed from a string).
+    pin, wheel = answers
+    assert wheel[case] == pin[case]
+
+
 def test_the_hook_outcome_is_a_success(answers: tuple[dict, dict]) -> None:
     pin, wheel = answers
     fired = [e for e in wheel["text_turn"] if isinstance(e, list) and e[0] == "hook_fired"]
