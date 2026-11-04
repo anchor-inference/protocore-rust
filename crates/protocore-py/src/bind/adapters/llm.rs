@@ -149,7 +149,7 @@ impl PyInMemoryLLMProvider {
                     None => Err(PyTypeError::new_err("a recorded call of another host")),
                 },
                 RecordedCall::Native(request) => {
-                    wrap_model(py, LLM_MODULE, "LLMRequest", request.as_ref())
+                    crate::compat::convert::llm_request_to_host(py, request.as_ref())
                 }
             })
             .collect::<PyResult<Vec<_>>>()?;

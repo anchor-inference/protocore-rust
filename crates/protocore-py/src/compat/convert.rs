@@ -381,6 +381,43 @@ macro_rules! model {
     )*};
 }
 
+/// `LLMRequest`: the model, with the placement hints of
+/// `extra["cache_breakpoints"]` as the `CacheBreakpoint` dataclasses the
+/// reference puts there (`query.py:1757`), not the dicts they serialise to.
+impl ToHost for c::LLMRequest {
+    fn to_host(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        llm_request_to_host(py, &self)
+    }
+}
+
+/// An `LLMRequest` as the host's model, its `cache_breakpoints` hints as
+/// `CacheBreakpoint` dataclasses.
+pub(crate) fn llm_request_to_host(py: Python<'_>, request: &c::LLMRequest) -> PyResult<Py<PyAny>> {
+    let request = model_to_host(py, "protocore.contracts.llm.LLMRequest", request)?;
+    let extra = request.bind(py).getattr("extra")?;
+    if let Ok(extra) = extra.cast::<pyo3::types::PyDict>()
+        && let Some(hints) = extra.get_item("cache_breakpoints")?
+        && let Ok(hints) = hints.cast::<pyo3::types::PyList>()
+    {
+        let class = py
+            .import("protocore.contracts.llm")?
+            .getattr("CacheBreakpoint")?;
+        let mut built = Vec::with_capacity(hints.len());
+        for hint in hints.iter() {
+            let kwargs = hint.cast::<pyo3::types::PyDict>()?;
+            built.push(class.call((), Some(kwargs))?);
+        }
+        extra.set_item("cache_breakpoints", pyo3::types::PyList::new(py, built)?)?;
+    }
+    Ok(request)
+}
+
+impl FromHost for c::LLMRequest {
+    fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        model_from_host(value, "protocore.contracts.llm.LLMRequest")
+    }
+}
+
 /// A model the crate keeps without a serde reader: it goes to the host,
 /// and coming back it waits for the types area.
 macro_rules! model_out {
@@ -455,7 +492,6 @@ model! {
     c::EvidenceProducerBinding => "protocore.contracts.evidence.EvidenceProducerBinding",
     c::HookResult => "protocore.contracts.hooks.HookResult",
     c::HookSpec => "protocore.contracts.hooks.HookSpec",
-    c::LLMRequest => "protocore.contracts.llm.LLMRequest",
     c::LLMResponse => "protocore.contracts.llm.LLMResponse",
     c::LLMStreamEvent => "protocore.contracts.llm.LLMStreamEvent",
     c::ProviderDelta => "protocore.contracts.llm.ProviderDelta",

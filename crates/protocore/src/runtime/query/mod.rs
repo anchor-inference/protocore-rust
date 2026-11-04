@@ -1078,6 +1078,26 @@ pub async fn text_round(
 ) -> Result<Round, TurnError> {
     let config = engine.config();
     let rc = engine.rc();
+    // `await _reload_live_control(engine)` (`query.py:3595`): a host that
+    // keeps a queue reloads it before every assistant message; steers and
+    // follow-ups are the live-control area's.
+    if engine
+        .host()
+        .is_some_and(|host| host.has_attr("reload_live_control"))
+    {
+        return Err(TurnError::unbuilt(
+            "live-control",
+            "reload_live_control before an assistant message",
+        ));
+    }
+    // The loop guard cuts a repeating tail while the stream is read
+    // (`runtime/loop_guard.py`); it is the stream area's.
+    if rc.loop_guard_enabled {
+        return Err(TurnError::unbuilt(
+            "stream",
+            "the loop guard over the streamed text",
+        ));
+    }
     let model = engine.effective_model_name();
     let start = turn_event(
         engine,
@@ -1085,6 +1105,28 @@ pub async fn text_round(
         obj(json!({"turn_id": engine.turn_id(), "model": model, "role": "assistant"})),
     );
     yield_event(engine, cx, start).await?;
+    // `turn_start`, `context_transform` and `request_prepare`
+    // (`query.py:3702-3745`): with nothing registered they are the payload
+    // back; a live registration is refused as not built.
+    for (point, payload) in [
+        (
+            HookEvent::TurnStart,
+            json!({"assistant_message_idx": 1, "history_len": history.len()}),
+        ),
+        (
+            HookEvent::ContextTransform,
+            json!({
+                "history_len": history.len(),
+                "system_prompt_sections": config.system_prompt_sections,
+            }),
+        ),
+        (
+            HookEvent::RequestPrepare,
+            json!({"model": model, "message_count": history.len()}),
+        ),
+    ] {
+        fire_lifecycle(engine, cx, point, obj(payload)).await?;
+    }
 
     // The request: system sections, then the history as it is; sized on
     // the round's one estimate.
@@ -1405,6 +1447,18 @@ pub async fn text_round(
         );
         engine.with_state(cx, |s| s.history.push(answer));
     }
+    // `response_received` (`query.py:3764`).
+    fire_lifecycle(
+        engine,
+        cx,
+        HookEvent::ResponseReceived,
+        obj(json!({
+            "finish_reason": stop_reason,
+            "tool_call_count": 0,
+            "text_length": answer_text.chars().count(),
+        })),
+    )
+    .await?;
     Ok(Round::Done {
         text: answer_text,
         finish: stop_reason,

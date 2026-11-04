@@ -394,6 +394,16 @@ fn classified() -> Inventory {
     }
 }
 
+/// The engine's own copy, which the binding publishes as the class
+/// attribute, is the pin's list.
+#[test]
+fn the_engine_publishes_the_pins_preserved_attributes() {
+    assert_eq!(
+        protocore::runtime::query_engine::rearm::REARM_PRESERVED_ATTRS,
+        PIN_PRESERVED
+    );
+}
+
 #[test]
 fn every_state_field_is_classified_for_a_rearm() {
     let (preserved, started_over) = classified();
