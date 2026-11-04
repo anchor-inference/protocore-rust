@@ -30,6 +30,7 @@ use std::task::{Context, Poll};
 
 use protocore::contracts::llm::{LLMObservabilityContext, ProviderFailure};
 use protocore::exec::cancel::Interruptible;
+use protocore::exec::lock::{Level, LevelLock};
 use protocore::ports::{PortError, PortFuture, ready};
 use protocore::providers::spend::{ModelPricing, SpendEnd, SpendEstimate, SpendSettlement};
 use protocore_openai::provider::{
@@ -40,13 +41,15 @@ use protocore_openai::transport::{Opened, Posted, Transport};
 use protocore_openai::{Bytes, Host};
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyTuple};
+use pyo3::types::{PyBytes, PyCFunction, PyDict, PyTuple};
 use serde_json::{Map, Value};
 
 use super::llm_error_to_py;
 use crate::compat::convert::FromHost;
-use crate::rt::drive::DriveShared;
-use crate::rt::host_error::port_error_from_py;
+use crate::rt::drive::{DriveShared, WATCHDOG};
+use crate::rt::handoff;
+use crate::rt::host_error::{HostError, port_error_from_py};
+use crate::rt::loop_queue::LoopJob;
 use crate::types::pydantic::{json_to_py, wrap_model};
 
 const LLM_MODULE: &str = "protocore.contracts.llm";
@@ -177,6 +180,98 @@ fn called<T: FromHost>(
         return ready(Err(no_drive(what)));
     };
     Box::pin(drive.inline(move |py| Ok(make(py)?.unbind()), convert::<T>))
+}
+
+/// A call of the host that no call in flight owns: the release of a stream
+/// that was dropped without `aclose`. The drive of the call it belonged to may
+/// be over, and nobody consumes it any more, so the call is a job of the
+/// loop's queue (no GIL on the worker): the loop's thread makes it and starts
+/// it as a task of its own, as `asyncio` does for the `aclose` of an
+/// abandoned generator. The future ends with the task. A loop that is gone
+/// is a loud failure.
+fn detached<T: FromHost>(
+    host: &Host,
+    what: &'static str,
+    make: impl FnOnce(Python<'_>) -> PyResult<Bound<'_, PyAny>> + Send + 'static,
+) -> PortFuture<'static, T> {
+    let Some(drive) = drive_of(host) else {
+        return ready(Err(no_drive(what)));
+    };
+    let queue = drive.queue.clone();
+    if queue.loop_gone() {
+        return ready(Err(HostError::LoopClosed.into_port()));
+    }
+    let (tx, mut rx) = handoff::channel::<Result<T, PortError>>();
+    let answer = Arc::new(LevelLock::new(Level::Cell, Some(tx)));
+    let job_answer = answer.clone();
+    queue.push(LoopJob::Run(Box::new(move |py| {
+        let started = (|| -> PyResult<()> {
+            let made = make(py)?;
+            if !made.hasattr("__await__")? {
+                let name = made.get_type().qualname()?;
+                return Err(PyTypeError::new_err(format!(
+                    "object {name} can't be used in 'await' expression"
+                )));
+            }
+            let task = py
+                .import("asyncio")?
+                .call_method1("ensure_future", (made,))?;
+            let finished = job_answer.clone();
+            let done = PyCFunction::new_closure(
+                py,
+                Some(c"_detached_call_done"),
+                None,
+                move |args: &Bound<'_, PyTuple>, _kw: Option<&Bound<'_, PyDict>>| {
+                    let py = args.py();
+                    let Some(tx) = finished.with(Option::take) else {
+                        return;
+                    };
+                    let out = match args.get_item(0).and_then(|t| t.call_method0("result")) {
+                        Ok(value) => convert::<T>(py, value),
+                        Err(err) => Err(port_error_from_py(py, err)),
+                    };
+                    let _ = tx.send(out);
+                },
+            )?;
+            task.call_method1("add_done_callback", (done,))?;
+            Ok(())
+        })();
+        if let Err(err) = started
+            && let Some(tx) = job_answer.with(Option::take)
+        {
+            let _ = tx.send(Err(port_error_from_py(py, err)));
+        }
+    })));
+    Box::pin(Detached(Box::pin(async move {
+        loop {
+            tokio::select! {
+                answer = &mut rx => {
+                    return answer.unwrap_or_else(|_| Err(HostError::LoopClosed.into_port()));
+                }
+                () = tokio::time::sleep(WATCHDOG) => {
+                    if queue.loop_gone() {
+                        return Err(HostError::LoopClosed.into_port());
+                    }
+                }
+            }
+        }
+    })))
+}
+
+/// The wait for a task of the host that nothing can interrupt: its host has no
+/// call to cancel, and the task is the loop's.
+struct Detached<T>(Pin<Box<dyn Future<Output = Result<T, PortError>> + Send>>);
+
+impl<T> Future for Detached<T> {
+    type Output = Result<T, PortError>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        self.0.as_mut().poll(cx)
+    }
+}
+
+impl<T> Interruptible for Detached<T> {
+    fn interrupt(self: Pin<&mut Self>) {}
 }
 
 /// A call whose answer is mapped on its way out.
@@ -422,16 +517,33 @@ impl SpendAdmission for PyAdmission {
         detail: String,
     ) -> PortFuture<'static, ()> {
         let admission = self.0.clone();
+        // The release of a dropped stream is nobody's call in flight.
+        if host.is_detached() {
+            return detached::<()>(&host, "admission.release", move |py| {
+                release_call(py, &admission, reservation, outcome, detail)
+            });
+        }
         awaited::<()>(&host, "admission.release", move |py| {
-            let end = py.import(SPEND_MODULE)?.getattr("SpendEnd")?;
-            let kwargs = PyDict::new(py);
-            kwargs.set_item("outcome", end.call1((outcome.as_str(),))?)?;
-            kwargs.set_item("detail", detail)?;
-            admission
-                .bind(py)
-                .call_method("release", (reservation,), Some(&kwargs))
+            release_call(py, &admission, reservation, outcome, detail)
         })
     }
+}
+
+/// `admission.release(reservation, outcome=..., detail=...)`.
+fn release_call<'py>(
+    py: Python<'py>,
+    admission: &Py<PyAny>,
+    reservation: String,
+    outcome: SpendEnd,
+    detail: String,
+) -> PyResult<Bound<'py, PyAny>> {
+    let end = py.import(SPEND_MODULE)?.getattr("SpendEnd")?;
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("outcome", end.call1((outcome.as_str(),))?)?;
+    kwargs.set_item("detail", detail)?;
+    admission
+        .bind(py)
+        .call_method("release", (reservation,), Some(&kwargs))
 }
 
 // The objects the callbacks are given ----------------------------------------

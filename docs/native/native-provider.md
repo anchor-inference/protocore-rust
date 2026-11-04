@@ -133,9 +133,14 @@ are `blocked` and keep the check RED.
 * The message of a transport error follows `httpx` for the cases the parity
   golden covers (timeouts, a refused or reset connection, a body cut off).
 * A stream abandoned without `aclose()` and without being read to its end
-  releases its reservation from a task with Rust callbacks only; with a Python
-  `admission` the release waits for `aclose()` (the Python adapter relies on
-  the garbage collector of the async generator for the same).
+  releases its reservation when it is collected, whichever thread drops it:
+  the stream remembers the host of its last call (detached) and the runtime it
+  ran on, and the release is a task of the runtime. A Python `admission` is
+  reached by a job of the loop's queue of that host, which starts
+  `admission.release(...)` as a task of the loop (no GIL on the worker), as
+  `asyncio` does with the `aclose()` of an abandoned generator. A loop that is
+  gone is an error in the log, never a silent skip. The release happens once
+  (`aclose()`, a settled stream and one never iterated release nothing more).
 * The provider has no `_client`; `aclose()` has nothing to close.
 
 ## Event loop

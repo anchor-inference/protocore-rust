@@ -55,6 +55,7 @@ impl Requests {
 pub struct Host {
     scope: Option<Arc<dyn DriveScope>>,
     requests: Arc<Requests>,
+    detached: bool,
 }
 
 impl std::fmt::Debug for Host {
@@ -83,7 +84,15 @@ impl Host {
         Self {
             scope: self.scope.clone(),
             requests: Arc::default(),
+            detached: true,
         }
+    }
+
+    /// Whether this host was made by [`Host::detached`]: its drive may have
+    /// ended already, and nobody consumes it any more, so a callback of the
+    /// host is made on the host's loop as a task of its own.
+    pub fn is_detached(&self) -> bool {
+        self.detached
     }
 
     /// Await a callback. A cancellation request of the call interrupts it
@@ -200,6 +209,7 @@ where
     let host = Host {
         scope,
         requests: Arc::default(),
+        detached: false,
     };
     let requests = Arc::clone(&host.requests);
     Call {
