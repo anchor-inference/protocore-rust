@@ -32,13 +32,47 @@ use protocore::runtime::query_engine::EngineState;
 use protocore::runtime::query_engine::rearm::{PerTurnState, rearm_state};
 use protocore::runtime::usage::TokenUsage;
 
-/// A spent state: the turn's counters, clocks and latches moved, a model
-/// rung and a restore left to announce, one message of history.
-fn spent() -> EngineState {
+fn message(text: &str) -> Arc<Message> {
+    Arc::new(Message::text_message(MessageRole::User, text))
+}
+
+fn history_of(texts: &[&str]) -> HistorySnapshot {
     let mut history = HistorySnapshot::new();
-    history.push(Arc::new(Message::text_message(MessageRole::User, "hi")));
-    let mut state = EngineState {
-        history,
+    for text in texts {
+        history.push(message(text));
+    }
+    history
+}
+
+/// A spent state: every field moved away from its constructor value, so a
+/// field a re-arm keeps and one it starts over can be told apart.
+fn spent() -> EngineState {
+    use protocore::contracts::interrupt::{InterruptKind, PendingInterrupt};
+    use protocore::contracts::outcome::RunCause;
+    use protocore::contracts::runtime_constants::LoopConstants;
+    use protocore::contracts::step_settings::StepSettings;
+    use protocore::ports::PortError;
+    use protocore::runtime::compact_checkpoint::CompactCheckpoint;
+    use protocore::runtime::context::compaction::CompactionState;
+    use protocore::runtime::query_engine::state::{
+        HistoryEstimateMemo, IdleCompactionProbe, PromptAnchor,
+    };
+    use protocore::runtime::tool_deferral::ToolDeferral;
+
+    let history = history_of(&["hi", "there"]);
+    let rc = Arc::new(LoopConstants::default());
+    let settings: StepSettings = serde_json::from_value(serde_json::json!({
+        "turn_id": "turn-r-1-1", "attempt": 1, "model": "m", "provider_model": null,
+        "provider_rung": 0, "thinking_enabled": false, "reasoning_effort": "low",
+        "forced_tool": null, "tool_surface_digest": "d", "tool_count": 0,
+        "tool_policy_digest": "p", "rules_mark": "r", "execution_profile": "default",
+        "run_mode": "direct", "max_output_tokens": 10, "context_window": 100,
+        "max_turns_per_run": 2, "tool_timeout_seconds": 1.0, "request_manifest_id": null,
+        "digest": "x", "changed": [],
+    }))
+    .unwrap();
+    EngineState {
+        history: history.clone(),
         state: LoopState::Completed,
         turn_count: 3,
         block_idx: 4,
@@ -52,29 +86,192 @@ fn spent() -> EngineState {
         },
         live_model_name: Some("rung-2".into()),
         restored_model_change: Some(("a".into(), "b".into())),
+        pending_interrupts: vec![PendingInterrupt {
+            interrupt_id: "i-1".into(),
+            kind: InterruptKind::Approval,
+            tool_call_id: "c-1".into(),
+            tool_name: "Bash".into(),
+            payload: serde_json::Map::new(),
+            created_at_ms: 1,
+            expires_at_ms: None,
+        }],
         compaction_backoff_left: 1,
         compaction_backoff_prompt_tokens: 100,
         terminal_only_active: true,
+        last_step_settings: Some(settings),
+        skill_catalog_block: Some("catalogue".into()),
+        tool_deferral: Some(ToolDeferral {
+            deferred_groups: vec!["g".into()],
+            ..ToolDeferral::default()
+        }),
+        restored_deferred_groups: Some(vec!["g".into()]),
         turns_since_last_byte_adding_mutation: 2,
         longfile_turn_added_bytes: true,
-        last_observed_prompt_tokens: 77,
         request_overhead_tokens_raw: 9,
+        last_observed_prompt_tokens: 77,
+        dispatched_history: Some(history.clone()),
+        prompt_anchor: Some(PromptAnchor {
+            model: "m".into(),
+            prompt_tokens: 40,
+            prefix: history.clone(),
+        }),
+        token_estimate_calibration_baseline: 1.5,
+        token_estimate_calibration_model: "m-2".into(),
+        tool_rules_mark: "mark".into(),
+        last_fitted_request_max_tokens: Some(12),
+        last_dispatched_prompt: Some(("m".into(), 30)),
+        compact_checkpoint: Some(CompactCheckpoint {
+            entry_id: "e".into(),
+            summary: "s".into(),
+            retained_from_index: 1,
+            file_op_facts: vec![],
+            instructions: String::new(),
+            reason: "r".into(),
+        }),
+        compaction_state: CompactionState {
+            retry_count: 2,
+            reactive_retry_count: 1,
+            summarised_turn_ids: ["t-1".to_string()].into_iter().collect(),
+            blob_refs_created: vec!["b".into()],
+            ..CompactionState::default()
+        },
+        proactive_suspension_gates_left: 3,
+        proactive_suspension_prompt_tokens: 50,
+        idle_compaction_probe: Some(IdleCompactionProbe {
+            key: (true, Some(1), false),
+            rc: rc.clone(),
+            history: history.clone(),
+        }),
+        persisted_history: Some(protocore::runtime::history_persist::marker_of(&history)),
+        persisted_history_epoch: 2,
+        history_estimate: Some(HistoryEstimateMemo {
+            history: history.clone(),
+            rc,
+            calibrated: 7,
+            uncalibrated: 6,
+        }),
         consecutive_empty_responses: 2,
         reasoning_length_cut_count: 1,
         skip_terminal_hooks: true,
-        proactive_suspension_gates_left: 3,
-        ..EngineState::default()
-    };
-    state.per_turn = PerTurnState {
-        tool_call_truncated_recovery_count: 1,
-        post_tool_empty_nudge_count: 1,
-        empty_completion_redrive_count: 1,
-        terminal_call_forced: true,
-        terminal_call_forced_attempts: 2,
-        terminal_call_forced_mode: Some("required".into()),
-        transient_stream_retry_count: 1,
-    };
-    state
+        run_cause: Some(RunCause {
+            kind: "internal_error".into(),
+            detail: "boom".into(),
+            failure: None,
+        }),
+        stored_stream_error: Some((
+            PortError::exception(["builtins.RuntimeError"], "boom"),
+            "internal_error".into(),
+        )),
+        per_turn: PerTurnState {
+            tool_call_truncated_recovery_count: 1,
+            post_tool_empty_nudge_count: 1,
+            empty_completion_redrive_count: 1,
+            terminal_call_forced: true,
+            terminal_call_forced_attempts: 2,
+            terminal_call_forced_mode: Some("required".into()),
+            transient_stream_retry_count: 1,
+        },
+    }
+}
+
+/// The texts of a history, which is what a kept history must still say.
+fn texts(history: &HistorySnapshot) -> Vec<String> {
+    history.iter().map(|m| m.text()).collect()
+}
+
+/// One field of the state as something comparable. Every field the
+/// inventory names has an arm; a field without one fails the behaviour
+/// test, so classifying a new field also asks how to compare it.
+fn field(state: &EngineState, name: &str) -> String {
+    let s = state;
+    match name {
+        "history" => format!("{:?}", texts(&s.history)),
+        "state" => format!("{:?}", s.state),
+        "turn_count" => s.turn_count.to_string(),
+        "block_idx" => s.block_idx.to_string(),
+        "wire_round_seq" => s.wire_round_seq.to_string(),
+        "run_started_monotonic" => s.run_started_monotonic.to_string(),
+        "run_started_epoch" => s.run_started_epoch.to_string(),
+        "total_usage" => format!("{:?}", s.total_usage),
+        "live_model_name" => format!("{:?}", s.live_model_name),
+        "restored_model_change" => format!("{:?}", s.restored_model_change),
+        "pending_interrupts" => format!("{:?}", s.pending_interrupts),
+        "compaction_backoff_left" => s.compaction_backoff_left.to_string(),
+        "compaction_backoff_prompt_tokens" => s.compaction_backoff_prompt_tokens.to_string(),
+        "per_turn" => format!("{:?}", s.per_turn),
+        "terminal_only_active" => s.terminal_only_active.to_string(),
+        "last_step_settings" => format!("{:?}", s.last_step_settings),
+        "skill_catalog_block" => format!("{:?}", s.skill_catalog_block),
+        "tool_deferral" => format!("{:?}", s.tool_deferral),
+        "restored_deferred_groups" => format!("{:?}", s.restored_deferred_groups),
+        "turns_since_last_byte_adding_mutation" => {
+            s.turns_since_last_byte_adding_mutation.to_string()
+        }
+        "longfile_turn_added_bytes" => s.longfile_turn_added_bytes.to_string(),
+        "request_overhead_tokens_raw" => s.request_overhead_tokens_raw.to_string(),
+        "last_observed_prompt_tokens" => s.last_observed_prompt_tokens.to_string(),
+        "dispatched_history" => format!("{:?}", s.dispatched_history.as_ref().map(texts)),
+        "prompt_anchor" => format!(
+            "{:?}",
+            s.prompt_anchor
+                .as_ref()
+                .map(|a| (a.model.clone(), a.prompt_tokens, texts(&a.prefix)))
+        ),
+        "token_estimate_calibration_baseline" => s.token_estimate_calibration_baseline.to_string(),
+        "token_estimate_calibration_model" => s.token_estimate_calibration_model.clone(),
+        "tool_rules_mark" => s.tool_rules_mark.clone(),
+        "last_fitted_request_max_tokens" => format!("{:?}", s.last_fitted_request_max_tokens),
+        "last_dispatched_prompt" => format!("{:?}", s.last_dispatched_prompt),
+        "compact_checkpoint" => format!("{:?}", s.compact_checkpoint),
+        // A re-arm keeps what the pass did and clears its retry budgets
+        // (`reset_retries`); those are asked of separately.
+        "compaction_state" => {
+            let mut ids: Vec<&String> = s.compaction_state.summarised_turn_ids.iter().collect();
+            ids.sort();
+            format!(
+                "{ids:?} {:?} {:?}",
+                s.compaction_state.blob_refs_created, s.compaction_state.failed_anchor_keys
+            )
+        }
+        "proactive_suspension_gates_left" => s.proactive_suspension_gates_left.to_string(),
+        "proactive_suspension_prompt_tokens" => s.proactive_suspension_prompt_tokens.to_string(),
+        "idle_compaction_probe" => format!(
+            "{:?}",
+            s.idle_compaction_probe.as_ref().map(|p| (
+                p.key,
+                Arc::as_ptr(&p.rc),
+                texts(&p.history)
+            ))
+        ),
+        "persisted_history" => format!(
+            "{:?}",
+            s.persisted_history.as_ref().map(|marker| marker
+                .iter()
+                .map(|weak| weak.upgrade().map(|m| m.text()))
+                .collect::<Vec<_>>())
+        ),
+        "persisted_history_epoch" => s.persisted_history_epoch.to_string(),
+        "history_estimate" => format!(
+            "{:?}",
+            s.history_estimate.as_ref().map(|e| (
+                texts(&e.history),
+                Arc::as_ptr(&e.rc),
+                e.calibrated,
+                e.uncalibrated
+            ))
+        ),
+        "consecutive_empty_responses" => s.consecutive_empty_responses.to_string(),
+        "reasoning_length_cut_count" => s.reasoning_length_cut_count.to_string(),
+        "skip_terminal_hooks" => s.skip_terminal_hooks.to_string(),
+        "run_cause" => format!("{:?}", s.run_cause),
+        "stored_stream_error" => format!(
+            "{:?}",
+            s.stored_stream_error
+                .as_ref()
+                .map(|(error, kind)| (error.to_string(), kind.clone()))
+        ),
+        other => panic!("no comparison for the state field {other}: add an arm to field()"),
+    }
 }
 
 /// `QueryEngine._REARM_PRESERVED_ATTRS` of the pin (`query_engine.py:940`).
@@ -155,43 +352,51 @@ macro_rules! inventory {
     }};
 }
 
+/// The inventory: every field kept (with the pin attribute it translates)
+/// and every field started over.
+type Inventory = (Vec<(&'static str, Option<&'static str>)>, Vec<&'static str>);
+
+fn classified() -> Inventory {
+    inventory! {
+    preserved: [
+        history => Some("history"),
+        persisted_history => Some("_persisted_history"),
+        persisted_history_epoch => Some("_persisted_history_epoch"),
+        compaction_state => Some("compaction_state"),
+        compact_checkpoint => Some("compact_checkpoint"),
+        last_observed_prompt_tokens => Some("last_observed_prompt_tokens"),
+        prompt_anchor => Some("_prompt_anchor"),
+        dispatched_history => Some("_dispatched_history"),
+        token_estimate_calibration_baseline => Some("_token_estimate_calibration_baseline"),
+        token_estimate_calibration_model => Some("_token_estimate_calibration_model"),
+        request_overhead_tokens_raw => Some("_request_overhead_tokens_raw"),
+        skill_catalog_block => Some("_skill_catalog_block"),
+        tool_deferral => Some("_tool_deferral"),
+        restored_deferred_groups => Some("_restored_deferred_groups"),
+        restored_model_change => Some("_restored_model_change"),
+        tool_rules_mark => Some("_tool_rules_mark"),
+        live_model_name => Some("_live_model_name"),
+        last_step_settings => Some("_last_step_settings"),
+        // The running estimate of the history: no attribute of the pin,
+        // it goes with the history it sizes.
+        history_estimate => None,
+    ],
+    started_over: [
+        state, turn_count, block_idx, wire_round_seq, run_started_monotonic,
+        run_started_epoch, total_usage, pending_interrupts, compaction_backoff_left,
+        compaction_backoff_prompt_tokens, per_turn, terminal_only_active,
+        turns_since_last_byte_adding_mutation, longfile_turn_added_bytes,
+        last_fitted_request_max_tokens, last_dispatched_prompt,
+        proactive_suspension_gates_left, proactive_suspension_prompt_tokens,
+        idle_compaction_probe, consecutive_empty_responses, reasoning_length_cut_count,
+        skip_terminal_hooks, run_cause, stored_stream_error,
+    ],
+    }
+}
+
 #[test]
 fn every_state_field_is_classified_for_a_rearm() {
-    let (preserved, started_over): (Vec<(&str, Option<&str>)>, Vec<&str>) = inventory! {
-        preserved: [
-            history => Some("history"),
-            persisted_history => Some("_persisted_history"),
-            persisted_history_epoch => Some("_persisted_history_epoch"),
-            compaction_state => Some("compaction_state"),
-            compact_checkpoint => Some("compact_checkpoint"),
-            last_observed_prompt_tokens => Some("last_observed_prompt_tokens"),
-            prompt_anchor => Some("_prompt_anchor"),
-            dispatched_history => Some("_dispatched_history"),
-            token_estimate_calibration_baseline => Some("_token_estimate_calibration_baseline"),
-            token_estimate_calibration_model => Some("_token_estimate_calibration_model"),
-            request_overhead_tokens_raw => Some("_request_overhead_tokens_raw"),
-            skill_catalog_block => Some("_skill_catalog_block"),
-            tool_deferral => Some("_tool_deferral"),
-            restored_deferred_groups => Some("_restored_deferred_groups"),
-            restored_model_change => Some("_restored_model_change"),
-            tool_rules_mark => Some("_tool_rules_mark"),
-            live_model_name => Some("_live_model_name"),
-            last_step_settings => Some("_last_step_settings"),
-            // The running estimate of the history: no attribute of the pin,
-            // it goes with the history it sizes.
-            history_estimate => None,
-        ],
-        started_over: [
-            state, turn_count, block_idx, wire_round_seq, run_started_monotonic,
-            run_started_epoch, total_usage, pending_interrupts, compaction_backoff_left,
-            compaction_backoff_prompt_tokens, per_turn, terminal_only_active,
-            turns_since_last_byte_adding_mutation, longfile_turn_added_bytes,
-            last_fitted_request_max_tokens, last_dispatched_prompt,
-            proactive_suspension_gates_left, proactive_suspension_prompt_tokens,
-            idle_compaction_probe, consecutive_empty_responses, reasoning_length_cut_count,
-            skip_terminal_hooks, run_cause, stored_stream_error,
-        ],
-    };
+    let (preserved, started_over) = classified();
     for (field, pin) in &preserved {
         if let Some(pin) = pin {
             assert!(
@@ -206,59 +411,47 @@ fn every_state_field_is_classified_for_a_rearm() {
     }
 }
 
+/// A re-arm, field by field over the whole inventory: every kept field
+/// comes back as it was, every other one as the constructor leaves it, and
+/// `spent()` moved each away from that value so the two are told apart.
 #[test]
 fn a_rearm_keeps_the_continuity_and_starts_the_run_over() {
+    let (preserved, started_over) = classified();
     let before = spent();
     let fresh = EngineState::default();
     let mut after = before.clone();
     rearm_state(&mut after);
-    // Preserved: the continuity the next turn needs.
-    assert_eq!(after.history.len(), before.history.len());
-    assert_eq!(after.live_model_name, before.live_model_name);
-    assert_eq!(after.restored_model_change, before.restored_model_change);
+    for (name, _) in &preserved {
+        assert_ne!(
+            field(&before, name),
+            field(&fresh, name),
+            "spent() leaves {name} at its constructor value"
+        );
+        assert_eq!(
+            field(&after, name),
+            field(&before, name),
+            "{name} is classified as kept, and a re-arm changed it"
+        );
+    }
+    for name in &started_over {
+        assert_ne!(
+            field(&before, name),
+            field(&fresh, name),
+            "spent() leaves {name} at its constructor value"
+        );
+        assert_eq!(
+            field(&after, name),
+            field(&fresh, name),
+            "{name} is classified as started over, and a re-arm kept it"
+        );
+    }
+    // The compaction state is kept with its retry budgets cleared.
     assert_eq!(
-        after.last_observed_prompt_tokens,
-        before.last_observed_prompt_tokens
-    );
-    assert_eq!(
-        after.request_overhead_tokens_raw,
-        before.request_overhead_tokens_raw
-    );
-    // Started over: the run's allowances, counters, clocks and latches.
-    assert_eq!(after.state, fresh.state);
-    assert_eq!(after.turn_count, fresh.turn_count);
-    assert_eq!(after.block_idx, fresh.block_idx);
-    assert_eq!(after.wire_round_seq, fresh.wire_round_seq);
-    assert_eq!(after.run_started_monotonic, fresh.run_started_monotonic);
-    assert_eq!(after.run_started_epoch, fresh.run_started_epoch);
-    assert_eq!(after.total_usage, fresh.total_usage);
-    assert_eq!(after.compaction_backoff_left, fresh.compaction_backoff_left);
-    assert_eq!(
-        after.compaction_backoff_prompt_tokens,
-        fresh.compaction_backoff_prompt_tokens
-    );
-    assert_eq!(after.per_turn, fresh.per_turn);
-    assert_eq!(after.terminal_only_active, fresh.terminal_only_active);
-    assert_eq!(
-        after.turns_since_last_byte_adding_mutation,
-        fresh.turns_since_last_byte_adding_mutation
-    );
-    assert_eq!(
-        after.longfile_turn_added_bytes,
-        fresh.longfile_turn_added_bytes
-    );
-    assert_eq!(
-        after.consecutive_empty_responses,
-        fresh.consecutive_empty_responses
-    );
-    assert_eq!(
-        after.reasoning_length_cut_count,
-        fresh.reasoning_length_cut_count
-    );
-    assert_eq!(after.skip_terminal_hooks, fresh.skip_terminal_hooks);
-    assert_eq!(
-        after.proactive_suspension_gates_left,
-        fresh.proactive_suspension_gates_left
+        (
+            after.compaction_state.retry_count,
+            after.compaction_state.reactive_retry_count
+        ),
+        (0, 0)
     );
 }
 
@@ -285,5 +478,5 @@ fn what_other_modules_attach_is_dropped_by_a_rearm() {
     );
     assert!(!engine.stop_requested());
     assert_eq!(engine.state(), LoopState::Pending);
-    assert_eq!(engine.history().len(), 1);
+    assert_eq!(engine.history().len(), 2);
 }
