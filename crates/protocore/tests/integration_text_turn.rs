@@ -256,10 +256,47 @@ async fn the_engine_as_its_view_replaces_its_history_and_says_so() {
     assert_eq!(stream.last().unwrap().name, "history_replaced");
 }
 
+fn stream_event(name: &str, payload: Value) -> protocore::contracts::llm::LLMStreamEvent {
+    protocore::contracts::llm::LLMStreamEvent {
+        name: name.into(),
+        payload: match payload {
+            Value::Object(map) => map,
+            _ => serde_json::Map::new(),
+        },
+    }
+}
+
+/// `message_start`, a text block of three deltas `a`, `b`, `c`, its stop,
+/// `message_stop`, and whatever `tail` adds after it.
+fn three_delta_script(tail: &[(&str, Value)]) -> Vec<protocore::contracts::llm::LLMStreamEvent> {
+    let mut script = vec![
+        stream_event("message_start", json!({})),
+        stream_event("content_block_start", json!({"kind": "text"})),
+    ];
+    for t in ["a", "b", "c"] {
+        script.push(stream_event(
+            "content_block_delta",
+            json!({"kind": "text", "text": t}),
+        ));
+    }
+    script.push(stream_event("content_block_stop", json!({})));
+    script.push(stream_event(
+        "message_stop",
+        json!({"stop_reason": "end_turn"}),
+    ));
+    for (name, payload) in tail {
+        script.push(stream_event(name, payload.clone()));
+    }
+    script
+}
+
+/// A stop made from the drive's own code (the flag alone) on the first
+/// delta of three: the reference breaks out of the stream at the next delta
+/// (`query.py:5436`), so one delta reaches the reader and `a` the history.
 #[tokio::test]
 async fn a_stop_flag_raised_during_the_stream_ends_at_the_cancel_checkpoint() {
     let rig = rig();
-    rig.llm.queue_response("partial", StopReason::EndTurn, 0, 0);
+    rig.llm.queue_scripted_stream(three_delta_script(&[]));
     let admitted = rig.engine.admit(Some(user("hello"))).unwrap();
     let (mut pull, task) = start(&rig.engine, admitted);
     let mut events = Vec::new();
@@ -267,21 +304,64 @@ async fn a_stop_flag_raised_during_the_stream_ends_at_the_cancel_checkpoint() {
         let delta = ev.kind.as_str() == "content_block_delta";
         events.push(ev);
         if delta {
-            // The flag alone (a stop made from the drive's own code).
             rig.engine.stop_flag().set();
         }
     }
     task.await.unwrap().unwrap();
+    let k = kinds(&events);
+    let start_at = k.iter().position(|k| *k == "content_block_start").unwrap();
     assert_eq!(
-        kinds(&events)[5..],
-        ["content_block_stop", "state_changed", "message_stop"]
+        k[start_at..],
+        [
+            "content_block_start",
+            "content_block_delta",
+            "content_block_stop",
+            "state_changed",
+            "message_stop"
+        ]
     );
     assert_eq!(
-        Value::Object(events[6].payload.clone()),
+        events[start_at + 1].payload["delta"],
+        json!({"type": "text_delta", "text": "a"})
+    );
+    assert_eq!(
+        Value::Object(events[start_at + 3].payload.clone()),
         json!({"from": "running", "to": "cancelled", "reason": "stop_requested"})
     );
-    assert_eq!(events[7].payload["outcome"], json!("stopped"));
+    assert_eq!(events[start_at + 4].payload["outcome"], json!("stopped"));
+    let history: Vec<(MessageRole, String)> = rig
+        .engine
+        .history()
+        .iter()
+        .map(|m| (m.role, m.text()))
+        .collect();
+    assert_eq!(
+        history,
+        [
+            (MessageRole::User, "hello".to_string()),
+            (MessageRole::Assistant, "a".to_string())
+        ]
+    );
     assert_eq!(rig.engine.state(), LoopState::Cancelled);
+}
+
+/// The finish delta ends the iteration over the stream (`query.py:5468`):
+/// a usage envelope the provider sends after it is never read.
+#[tokio::test]
+async fn usage_sent_after_the_finish_is_not_read() {
+    let rig = rig();
+    rig.llm.queue_scripted_stream(three_delta_script(&[(
+        "usage",
+        json!({"input_tokens": 11, "output_tokens": 7}),
+    )]));
+    let admitted = rig.engine.admit(Some(user("hello"))).unwrap();
+    let (mut pull, task) = start(&rig.engine, admitted);
+    collect(&mut pull).await;
+    task.await.unwrap().unwrap();
+    let usage = rig.engine.total_usage();
+    assert_eq!((usage.input_tokens, usage.output_tokens), (0, 0));
+    assert_eq!(rig.engine.history().last().unwrap().text(), "abc");
+    assert_eq!(rig.engine.state(), LoopState::Completed);
 }
 
 /// The engine's attributes after a text turn, as the reference leaves them

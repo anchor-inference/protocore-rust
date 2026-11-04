@@ -51,13 +51,13 @@ def _user(text: str):
     return Message(role=MessageRole.user, content_blocks=[TextBlock(text=text)])
 
 
-async def _run(engine, message, *, stop_inside: bool = False) -> list:
+async def _run(engine, message, *, stop_inside: bool = False, stop_on: str | None = None) -> list:
     out = []
     try:
         async for event in engine.run(message):
             out.append([str(event.type), event.payload,
                         engine._current_turn_task is asyncio.current_task()])
-            if stop_inside:
+            if stop_inside or str(event.type) == stop_on:
                 engine.stop()
     except Exception as exc:  # the answer is what it raised
         out.append(["raised", type(exc).__name__, str(exc)])
@@ -78,7 +78,40 @@ async def _cases() -> dict:
     llm.queue_response(text="hi there")
     answers["text_turn_stop_inside"] = await _run(_engine(llm), _user("hello"), stop_inside=True)
     answers["continuation_of_nothing"] = await _run(_engine(InMemoryLLMProvider()), None)
+    llm = InMemoryLLMProvider()
+    llm.queue_scripted_stream(_three_deltas())
+    engine = _engine(llm)
+    answers["stop_on_the_first_of_three_deltas"] = await _run(
+        engine, _user("hello"), stop_on="content_block_delta"
+    )
+    answers["stop_on_the_first_of_three_deltas"].append(_history(engine))
     return answers
+
+
+def _three_deltas() -> list:
+    """A text block streamed as ``a``, ``b``, ``c``."""
+    from protocore.contracts.llm import LLMStreamEvent
+
+    script = [
+        LLMStreamEvent(name="message_start", payload={}),
+        LLMStreamEvent(name="content_block_start", payload={"kind": "text"}),
+    ]
+    script += [
+        LLMStreamEvent(name="content_block_delta", payload={"kind": "text", "text": t})
+        for t in "abc"
+    ]
+    script += [
+        LLMStreamEvent(name="content_block_stop", payload={}),
+        LLMStreamEvent(name="message_stop", payload={"stop_reason": "end_turn"}),
+    ]
+    return script
+
+
+def _history(engine) -> list:
+    return [
+        [m.role.value, "".join(getattr(b, "text", "") for b in m.content_blocks)]
+        for m in engine.history
+    ]
 
 
 if __name__ == "__main__":

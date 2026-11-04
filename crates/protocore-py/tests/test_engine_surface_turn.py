@@ -52,7 +52,7 @@ NOT_YET = {"tool_surface_advertised": "stream"}
 
 
 def _without_pending(run: list) -> list:
-    return [e for e in run if not (isinstance(e, list) and e[0] in NOT_YET)]
+    return [e for e in run if not (isinstance(e, list) and isinstance(e[0], str) and e[0] in NOT_YET)]
 
 
 def test_a_text_turn_is_the_pins(answers: tuple[dict, dict]) -> None:
@@ -79,6 +79,17 @@ def test_a_text_turn_is_the_pins_event_for_event(answers: tuple[dict, dict]) -> 
 def test_a_stop_from_the_body_is_the_pins(answers: tuple[dict, dict]) -> None:
     pin, wheel = answers
     assert wheel["text_turn_stop_inside"] == pin["text_turn_stop_inside"]
+
+
+def test_a_stop_on_the_first_of_three_deltas_keeps_what_the_pin_keeps(
+    answers: tuple[dict, dict],
+) -> None:
+    # The stop flag is read at every delta of the stream: one delta reaches
+    # the reader and ``a`` the history, the rest of the stream is not read.
+    pin, wheel = answers
+    case = "stop_on_the_first_of_three_deltas"
+    assert _without_pending(wheel[case]) == _without_pending(pin[case])
+    assert wheel[case][-1] == [["user", "hello"], ["assistant", "a"]]
 
 
 def test_the_hook_outcome_is_a_success(answers: tuple[dict, dict]) -> None:
