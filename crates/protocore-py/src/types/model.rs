@@ -1486,6 +1486,10 @@ fn plain_copy<'py>(value: &Bound<'py, PyAny>, depth: usize) -> PyResult<Option<B
 /// its Rust value: the document, and the record of what its caller supplied
 /// (`None`: no record was kept). `None` overall leaves the instance to be
 /// read through its dump.
+/// One private attribute of a model: its name and the function that makes
+/// its default for a new instance.
+pub type PrivateDefault = (&'static str, fn(Python<'_>) -> PyResult<Py<PyAny>>);
+
 pub type NativeRead = fn(&Bound<'_, PyAny>, NativePart) -> Option<PyResult<Value>>;
 
 /// What [`native_read`] reads of an instance.
@@ -2050,8 +2054,7 @@ macro_rules! frozen_py_model {
 
             /// The private attributes, each with the function that makes its
             /// default for a new instance.
-            #[allow(clippy::type_complexity)]
-            const PRIVATE: &'static [(&'static str, fn(Python<'_>) -> PyResult<Py<PyAny>>)] = &[$(($private, $factory)),*];
+            const PRIVATE: &'static [$crate::types::model::PrivateDefault] = &[$(($private, $factory)),*];
 
             /// Fields whose value in the instance is made immutable
             /// (`freeze_json`), as the pin's validators do.
