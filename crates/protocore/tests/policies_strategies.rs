@@ -8,13 +8,13 @@
 //! in the golden cases (`tests/golden_policies.rs`).
 
 #[path = "policies/fake_state.rs"]
-mod fake_state;
+pub mod fake_state;
 #[path = "policies/log_capture.rs"]
-mod log_capture;
+pub mod log_capture;
 #[path = "policies/rig.rs"]
-mod rig;
+pub mod rig;
 #[path = "policies/support.rs"]
-mod support;
+pub mod support;
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -34,9 +34,9 @@ use protocore::runtime::loop_strategies::{
     AgentLoop, DeepStrategy, DirectStrategy, PlanRequestSpec, PlanUsage, StrategyEngine,
     is_fallback_worthy, select_strategy,
 };
-use protocore::runtime::turn_policies::{EventSink, PolicyStop, VecSink, llm_port_error};
+use protocore::runtime::turn_policies::{PolicyStop, VecSink, llm_port_error};
 use rig::*;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 /// One scripted stream: deltas then an optional error, or a refusal to open.
 #[derive(Clone)]
@@ -865,6 +865,3 @@ fn only_a_rejection_the_adapter_classified_is_fallback_worthy() {
         None
     )));
 }
-
-#[allow(dead_code)]
-fn unused(_: &dyn EventSink, _: Map<String, Value>) {}

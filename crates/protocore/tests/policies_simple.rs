@@ -7,18 +7,17 @@
 //! longfile and compaction (`runtime/turn_policies/*.py` at the pin).
 
 #[path = "policies/fake_state.rs"]
-mod fake_state;
+pub mod fake_state;
 #[path = "policies/rig.rs"]
-mod rig;
+pub mod rig;
 #[path = "policies/support.rs"]
-mod support;
+pub mod support;
 
 use std::sync::Arc;
 
 use protocore::contracts::runtime_constants::LoopConstants;
 use protocore::contracts::turn_policy::{TurnCoordinate, TurnDirective};
 use protocore::contracts::types::ToolCall;
-use protocore::ports::PortError;
 use protocore::runtime::events::types::EventType;
 use protocore::runtime::loop_state::LoopState;
 use protocore::runtime::turn_policies::answer_floor::{AnswerFloorArgs, AnswerFloorPolicy};
@@ -32,7 +31,7 @@ use protocore::runtime::turn_policies::empty_completion::{
 use protocore::runtime::turn_policies::longfile::{LongFileConvergencePolicy, long_file_drive};
 use protocore::runtime::turn_policies::repeat_guard::StreamLoopGuardPolicy;
 use protocore::runtime::turn_policies::terminal_tool_finish::TerminalToolFinishPolicy;
-use protocore::runtime::turn_policies::{EventSink, NativeTurnPolicy, PolicyStop};
+use protocore::runtime::turn_policies::{NativeTurnPolicy, PolicyStop};
 use rig::*;
 use serde_json::{Map, Value, json};
 
@@ -849,6 +848,3 @@ fn an_emergency_pass_ignores_a_standing_backoff() {
     assert_eq!(c.rig.calls().len(), 1);
     assert_eq!(c.rig.run.with(|run| run.backoff_left), 5);
 }
-
-#[allow(dead_code)]
-fn unused(_: &dyn EventSink, _: PortError, _: ToolCall) {}

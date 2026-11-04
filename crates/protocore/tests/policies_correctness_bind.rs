@@ -6,7 +6,7 @@
 //! lifecycle registry.
 
 #[path = "policies/support.rs"]
-mod support;
+pub mod support;
 
 use std::sync::Arc;
 

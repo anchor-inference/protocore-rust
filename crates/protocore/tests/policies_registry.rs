@@ -7,9 +7,9 @@
 //! of grants over one consultation. Every test runs on a fake run.
 
 #[path = "policies/fake_state.rs"]
-mod fake_state;
+pub mod fake_state;
 #[path = "policies/support.rs"]
-mod support;
+pub mod support;
 
 use std::sync::Arc;
 
