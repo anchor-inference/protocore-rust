@@ -19,7 +19,7 @@
 use std::sync::Arc;
 
 use protocore::contracts::llm::{
-    ClassifiedFields, LlmError, LlmErrorKind, ProviderFailure, ProviderFailureReason,
+    ClassifiedFields, LlmError, LlmErrorKind, ProviderFailure, ProviderFailureReason, WindowSizes,
 };
 use protocore::exec::cancel::IsCancelled;
 use protocore::ports::{HostValue, PortError, Raised};
@@ -190,10 +190,15 @@ fn llm_error_from_py(
         }
     };
     let mut error = LlmError::new(kind, message, opt!(obj, "retryable", bool), classified);
-    error.classified_fields = fields;
-    error.context_window = opt!(obj, "context_window", i64);
-    error.input_tokens = opt!(obj, "input_tokens", i64);
-    error.requested_output_tokens = opt!(obj, "requested_output_tokens", i64);
+    error.classified_fields = fields.map(Box::new);
+    let sizes = WindowSizes {
+        context_window: opt!(obj, "context_window", i64),
+        input_tokens: opt!(obj, "input_tokens", i64),
+        requested_output_tokens: opt!(obj, "requested_output_tokens", i64),
+    };
+    if sizes != WindowSizes::default() {
+        error.window = Some(Box::new(sizes));
+    }
     error
 }
 
