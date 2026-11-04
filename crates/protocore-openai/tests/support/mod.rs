@@ -9,8 +9,6 @@
 //! HTTP/1.1, `Connection: close`, one request per connection. Nothing leaves
 //! the machine.
 
-#![allow(dead_code)]
-
 pub mod cx;
 
 use std::collections::BTreeMap;

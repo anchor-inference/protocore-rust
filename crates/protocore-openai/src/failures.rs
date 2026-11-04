@@ -128,7 +128,6 @@ pub fn is_context_overflow(status: i64, text: &str) -> bool {
         .any(|marker| lowered.contains(marker))
 }
 
-#[allow(clippy::expect_used)]
 fn ci(pattern: &str) -> Regex {
     RegexBuilder::new(&format!("(?i){pattern}"))
         .build()
@@ -211,7 +210,6 @@ pub fn context_overflow_sizes(text: &str) -> OverflowSizes {
     sizes
 }
 
-#[allow(clippy::expect_used)]
 static DURATION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"^(?:(\d+(?:\.\d+)?)h)?(?:(\d+(?:\.\d+)?)m(?!s))?(?:(\d+(?:\.\d+)?)s)?(?:(\d+(?:\.\d+)?)ms)?$",
@@ -499,9 +497,9 @@ mod tests {
         assert_eq!(error.kind, LlmErrorKind::ContextWindowExceeded);
         assert_eq!(
             (
-                error.context_window,
-                error.input_tokens,
-                error.requested_output_tokens
+                error.context_window(),
+                error.input_tokens(),
+                error.requested_output_tokens()
             ),
             (Some(32768), Some(30000), Some(3000))
         );

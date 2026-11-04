@@ -8,7 +8,7 @@
 //! does to the call. The callbacks here are Rust closures; the same scenarios
 //! with Python callbacks are in the binding's tests.
 
-mod support;
+pub mod support;
 
 use std::sync::Arc;
 use std::time::Duration;

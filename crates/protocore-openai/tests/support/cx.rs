@@ -5,8 +5,6 @@
 //! A drive's witness over the in-memory ports, with stand-ins for the ports a
 //! provider never calls.
 
-#![allow(dead_code)]
-
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;

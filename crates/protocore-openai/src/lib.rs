@@ -8,7 +8,6 @@
 
 // `LlmError` is the contract's error value, large by its fields; it is
 // returned by value as the reference raises it.
-#![allow(clippy::result_large_err)]
 
 pub mod failures;
 pub mod host;
