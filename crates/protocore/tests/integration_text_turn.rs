@@ -6,7 +6,7 @@
 //! adapters: events, history, states, snapshots, stop and cancellation.
 
 #[path = "integration/harness.rs"]
-mod harness;
+pub mod harness;
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;

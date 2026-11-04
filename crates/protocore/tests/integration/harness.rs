@@ -5,7 +5,6 @@
 //! An engine on the crate's in-memory adapters, and a drive of it whose
 //! events a test pulls one at a time.
 
-#![allow(dead_code)]
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
