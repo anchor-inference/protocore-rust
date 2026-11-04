@@ -639,12 +639,14 @@ pub async fn drive_turn(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), Tur
         }
     }
     engine.with_state(cx, |s| s.stored_stream_error = None);
-    let text = match text_round(engine, cx, &history, &estimate).await? {
-        Round::Done(text) => text,
+    let (text, finish) = match text_round(engine, cx, &history, &estimate).await? {
+        Round::Done { text, finish } => (text, finish),
         Round::Failed { error, text } => {
             return stream_failed(engine, cx, &policies, &flags, error, text).await;
         }
     };
+    // `stream_result.finish_reason or ""` of the seams.
+    let finish_reason = finish.clone().unwrap_or_default();
     if !crate::runtime::query_engine::history::py_blank(&text) {
         // The provider answered with something to act on, which ends the
         // recovery stretch (`query.py:3913-3917`).
@@ -658,7 +660,7 @@ pub async fn drive_turn(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), Tur
         TurnCoordinate::StreamSettled,
         |t| {
             t.text_emitted = !text.is_empty();
-            t.finish_reason = "stop".to_string();
+            t.finish_reason = finish_reason.clone();
         },
     )
     .await?;
@@ -674,7 +676,7 @@ pub async fn drive_turn(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), Tur
         "assistant_message_idx".into(),
         Value::from(flags.snapshot().assistant_message_idx),
     );
-    turn_end.insert("finish_reason".into(), Value::from("stop"));
+    turn_end.insert("finish_reason".into(), Value::from(finish.clone()));
     turn_end.insert("tool_call_count".into(), Value::from(0));
     turn_end.insert(
         "terminal".into(),
@@ -695,7 +697,7 @@ pub async fn drive_turn(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), Tur
         TurnCoordinate::EmptyModelTurn,
         |t| {
             t.text_emitted = text_emitted;
-            t.finish_reason = "stop".to_string();
+            t.finish_reason = finish_reason.clone();
         },
     )
     .await?;
@@ -716,7 +718,7 @@ pub async fn drive_turn(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), Tur
         &policies,
         &flags,
         TurnCoordinate::ToolCallsReady,
-        |t| t.finish_reason = "stop".to_string(),
+        |t| t.finish_reason = finish_reason.clone(),
     )
     .await?;
     match ready {
@@ -1027,8 +1029,13 @@ impl HistoryEstimate {
 
 /// How one stream attempt ended.
 pub enum Round {
-    /// The provider finished; the text it streamed (maybe none).
-    Done(String),
+    /// The provider finished; the text it streamed (maybe none), and the
+    /// finish reason it sent (`None` for none, or for a round the stop flag
+    /// cut short).
+    Done {
+        text: String,
+        finish: Option<String>,
+    },
     /// The provider raised (`except Exception as exc`, `query.py:3791`);
     /// the text it streamed before.
     Failed {
@@ -1217,6 +1224,12 @@ pub async fn text_round(
         if *kind.get_or_insert(k) != k {
             continue;
         }
+        // `if engine.stop_requested: break` (`query.py:5436`), the first
+        // statement of every iteration over the provider's deltas: only an
+        // item that becomes a delta reaches it.
+        if yields_delta(&item) && engine.stop_requested() {
+            break;
+        }
         match item {
             StreamItem::Event(ev) => match ev.name.as_str() {
                 "message_start" | "content_block_stop" => {}
@@ -1246,6 +1259,9 @@ pub async fn text_round(
                         })
                         .unwrap_or_else(|| "stop".to_string());
                     stop_reason = Some(normalise_finish_reason(&raw).to_string());
+                    // The finish delta ends the iteration (`query.py:5468`):
+                    // what the provider sends after it is not read.
+                    break;
                 }
                 name @ ("tool_use_start" | "tool_use_input_delta" | "tool_use_stop") => {
                     return Err(TurnError::unbuilt(
@@ -1273,29 +1289,29 @@ pub async fn text_round(
                     }
                 }
                 ProviderDeltaKind::Finish => {
-                    stop_reason = Some(
-                        d.finish_reason
-                            .map(|f| f.as_str().to_string())
-                            .unwrap_or_else(|| "stop".to_string()),
-                    );
+                    // `result.finish_reason = delta.finish_reason; break`.
+                    stop_reason = d.finish_reason.map(|f| f.as_str().to_string());
+                    break;
                 }
                 other => return Err(TurnError::unbuilt("stream", format!("a {other:?} delta"))),
             },
         }
     }
-    // The finish reason of the round: `stop` is the model's own end of turn.
-    let finish = stop_reason.unwrap_or_else(|| "stop".to_string());
-    let stop_reason = if finish == "stop" {
-        StopReason::EndTurn.as_str().to_string()
-    } else {
-        finish
-    };
-    if stop_reason != StopReason::EndTurn.as_str() {
+    // Leaving the iteration drops the provider's stream, as the reference
+    // leaves its generator behind at the `break`.
+    drop(stream);
+    // The finish reason of the round (`result.finish_reason`): `None` when
+    // the stream ended without a finish or the stop flag cut it short;
+    // `stop` is the model's own end of turn.
+    if let Some(finish) = stop_reason.as_deref()
+        && finish != "stop"
+    {
         return Err(TurnError::unbuilt(
             "stream",
-            format!("a round that stopped with {stop_reason:?}"),
+            format!("a round that stopped with {finish:?}"),
         ));
     }
+    // Every exit closes a block still open (`query.py:5748-5768`).
     if let Some(idx) = open.take() {
         let stop = turn_event(
             engine,
@@ -1314,7 +1330,30 @@ pub async fn text_round(
         );
         engine.with_state(cx, |s| s.history.push(answer));
     }
-    Ok(Round::Done(answer_text))
+    Ok(Round::Done {
+        text: answer_text,
+        finish: stop_reason,
+    })
+}
+
+/// Whether a stream item becomes a `ProviderDelta` of the reference
+/// (`stream_events_to_provider_deltas`, `runtime/llm/delta_bridge.py:32`):
+/// every delta does, and every event but `message_start`,
+/// `content_block_start` and the unknown ones.
+fn yields_delta(item: &StreamItem) -> bool {
+    match item {
+        StreamItem::Delta(_) => true,
+        StreamItem::Event(ev) => matches!(
+            ev.name.as_str(),
+            "content_block_delta"
+                | "content_block_stop"
+                | "tool_use_start"
+                | "tool_use_input_delta"
+                | "tool_use_stop"
+                | "usage"
+                | "message_stop"
+        ),
+    }
 }
 
 /// `_emit_voluntary_completion` (`query.py:1037`) while no wind-down is
