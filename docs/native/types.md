@@ -287,6 +287,18 @@ What the base does now, beyond the description above (which it keeps):
     then walk the way the reference does (a stack: the last child of a
     container is met first and named in the message).
   The matrix is `test_types_container_non_finite.py`.
+- **`del instance.field` on a mutable native model** (`RunState`,
+  `RetryBudgetState`, `AttemptLedger`), as Pydantic's. The name leaves the
+  instance dictionary and `model_fields_set` keeps it. The instance remembers the
+  deletion (the record of assignments, `Assigned::deleted`), the Rust value keeps
+  its field: a read says `'T' object has no attribute 'f'` (and the property or
+  method that needed it raises what it raised), `getattr(m, 'f', d)` gives `d`,
+  `model_dump` and `model_dump_json` leave it out (it is added to `exclude`, a set
+  or a mapping), `repr`, `str`, iteration and `vars()` do not show it, `==`
+  compares what is left, `copy`, `deepcopy`, `model_copy` and `pickle` carry the
+  deletion, and an assignment or `model_copy(update={"f": ...})` puts the field
+  back. A second `del` is an `AttributeError`, as is a name that is no field. The
+  matrix is `test_types_mutable_delete.py`.
 - **Pickle by state, as Pydantic's.** `__getstate__` is Pydantic's
   (`__dict__`, `__pydantic_extra__`, `__pydantic_fields_set__`,
   `__pydantic_private__`); `__reduce__` puts away that state, the Rust
@@ -356,8 +368,10 @@ Refused loudly where the pin answers (a `TypeError` that names the call):
 - `instance.__setstate__(state)`: a native instance is built whole, and
   pickle and the copies restore one whole rather than into an existing
   instance.
-- `del instance.field` on a mutable native model (`RunState`): Pydantic
-  deletes it from the instance dictionary, the Rust value holds every field.
+- The order of a field that was deleted and put back (`del m.f`, then `m.f = v`
+  or `model_copy(update=)`): Pydantic's dictionary puts it last, so its dump and
+  `repr` list it last; the wheel's dump keeps the declared order (the same
+  fields and values, `==` unaffected).
 - `include`/`exclude` reaching inside a mirrored `dict[str, Any]` field that
   holds more than JSON data (`include={"metadata": {"k"}}` with bytes in
   it): the selection would apply to the Rust value's dump only.
