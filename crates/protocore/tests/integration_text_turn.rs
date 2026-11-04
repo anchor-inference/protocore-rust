@@ -36,14 +36,14 @@ async fn a_text_turn_yields_the_events_of_the_reference_in_order() {
     let (mut pull, task) = start(&rig.engine, admitted);
     let events = collect(&mut pull).await;
     task.await.unwrap().unwrap();
-    // The reference's sequence for this turn, less `tool_surface_advertised`
-    // (the stream area's).
+    // The reference's sequence for this turn.
     assert_eq!(
         kinds(&events),
         [
             "state_changed",
             "hook_fired",
             "message_start",
+            "tool_surface_advertised",
             "content_block_start",
             "content_block_delta",
             "content_block_stop",
@@ -62,12 +62,32 @@ async fn a_text_turn_yields_the_events_of_the_reference_in_order() {
         Value::Object(events[2].payload.clone()),
         json!({"turn_id": "turn-r-1-1", "model": "m", "role": "assistant"})
     );
+    // The pin's advertisement of the empty surface; whether it describes the
+    // surface depends on what this process told the session before.
+    let mut advert = events[3].payload.clone();
+    assert!(
+        advert
+            .remove("tool_surface_described")
+            .unwrap()
+            .is_boolean()
+    );
     assert_eq!(
-        Value::Object(events[4].payload.clone()),
+        Value::Object(advert),
+        json!({
+            "turn_id": "turn-r-1-1", "tool_count": 0, "tool_names": [],
+            "tool_surface_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "discovered_tool_names": [], "configured_pinned_tool_names": [],
+            "forced_pinned_tool_names": ["Agent", "Bash", "Edit", "Glob", "Grep", "Read", "Write"],
+            "deferred_tool_groups": [], "deferred_tool_count": 0, "tool_deferral_reasons": [],
+            "tool_groups": [], "retrieval_top_k": 0, "argument_names": {}, "tools": [],
+        })
+    );
+    assert_eq!(
+        Value::Object(events[5].payload.clone()),
         json!({"turn_id": "turn-r-1-1", "block_idx": 0, "delta": {"type": "text_delta", "text": "hi there"}})
     );
     assert_eq!(
-        Value::Object(events[6].payload.clone()),
+        Value::Object(events[7].payload.clone()),
         json!({
             "turn_id": "turn-r-1-1", "stop_reason": "end_turn",
             "tokens_used": {"input": 0, "output": 0, "total": 0, "cache_read": 0, "cache_creation": 0},
@@ -156,7 +176,7 @@ async fn a_cancel_on_a_native_await_ends_the_drive_with_no_event_and_the_closing
     while let Some(ev) = pull.next().await {
         let kind = ev.kind.as_str();
         seen.push(kind);
-        if kind == "message_start" {
+        if kind == "tool_surface_advertised" {
             break;
         }
     }
@@ -181,7 +201,7 @@ async fn stop_from_another_task_hard_cancels_a_blocked_drive_and_from_inside_onl
     let admitted = rig.engine.admit(Some(user("hello"))).unwrap();
     let (mut pull, task) = start(&rig.engine, admitted);
     while let Some(ev) = pull.next().await {
-        if ev.kind.as_str() == "message_start" {
+        if ev.kind.as_str() == "tool_surface_advertised" {
             break;
         }
     }
@@ -517,16 +537,17 @@ async fn an_empty_round_after_a_self_stop_ends_at_the_cancel_checkpoint() {
             "state_changed",
             "hook_fired",
             "message_start",
+            "tool_surface_advertised",
             "state_changed",
             "message_stop"
         ]
     );
-    assert_eq!(events[3].payload["reason"], json!("stop_requested"));
+    assert_eq!(events[4].payload["reason"], json!("stop_requested"));
     assert_eq!(
-        events[4].payload["cause"],
+        events[5].payload["cause"],
         json!({"kind": "cancelled", "detail": "", "failure": null})
     );
-    assert_eq!(events[4].payload["has_final_answer"], json!(false));
+    assert_eq!(events[5].payload["has_final_answer"], json!(false));
     assert_eq!(rig.engine.state(), LoopState::Cancelled);
     assert_eq!(rig.engine.history().len(), 1);
     assert!(!rig.engine.drive_active());
@@ -635,21 +656,22 @@ async fn a_provider_crash_ends_the_run_failed_with_an_internal_error() {
             "state_changed",
             "hook_fired",
             "message_start",
+            "tool_surface_advertised",
             "state_changed",
             "error",
             "message_stop"
         ]
     );
     assert_eq!(
-        Value::Object(events[3].payload.clone()),
+        Value::Object(events[4].payload.clone()),
         json!({"from": "running", "to": "failed", "reason": "internal_error"})
     );
     assert_eq!(
-        Value::Object(events[4].payload.clone()),
+        Value::Object(events[5].payload.clone()),
         json!({"kind": "internal_error", "message": "boom"})
     );
     assert_eq!(
-        Value::Object(events[5].payload.clone()),
+        Value::Object(events[6].payload.clone()),
         json!({"turn_id": "turn-r-1-1", "stop_reason": "error", "has_final_answer": false, "outcome": "failed",
                "cause": {"kind": "internal_error", "detail": "boom", "failure": null},
                "leftover_queued": [], "recoverable_after": null})
@@ -726,17 +748,18 @@ async fn an_empty_finish_without_redrives_fails_with_no_answer() {
             "state_changed",
             "hook_fired",
             "message_start",
+            "tool_surface_advertised",
             "state_changed",
             "error",
             "message_stop"
         ]
     );
     assert_eq!(
-        events[3].payload["reason"],
+        events[4].payload["reason"],
         json!("no_answer_empty_completion")
     );
     assert_eq!(
-        Value::Object(events[5].payload.clone()),
+        Value::Object(events[6].payload.clone()),
         json!({"turn_id": "turn-r-1-1", "stop_reason": "error", "has_final_answer": false, "outcome": "failed",
                "cause": {"kind": "error", "detail": "", "failure": null}, "leftover_queued": [], "recoverable_after": null})
     );
@@ -893,4 +916,166 @@ async fn a_cache_observer_that_raises_fails_the_attempt() {
     );
     assert_eq!(rig.engine.history().last().unwrap().text(), "abc");
     assert_eq!(rig.engine.state(), LoopState::Failed);
+}
+
+/// A stream that sends one text delta and then nothing, for ever: a hung
+/// provider with its connection still open.
+struct OneThenSilence {
+    sent: bool,
+}
+
+impl protocore::ports::drive::PortStream<protocore::ports::llm::StreamItem> for OneThenSilence {
+    fn next<'a>(
+        &'a mut self,
+        _: &CallCx,
+    ) -> PortFuture<'a, Option<protocore::ports::llm::StreamItem>> {
+        if self.sent {
+            return native(std::future::pending());
+        }
+        self.sent = true;
+        protocore::ports::ready(Ok(Some(protocore::ports::llm::StreamItem::Event(
+            stream_event("content_block_delta", json!({"kind": "text", "text": "a"})),
+        ))))
+    }
+    fn aclose<'a>(&'a mut self, _: &CallCx) -> PortFuture<'a, ()> {
+        protocore::ports::ready(Ok(()))
+    }
+}
+
+struct GoesSilent;
+
+impl LlmProvider for GoesSilent {
+    fn stream_with_tools<'a>(
+        &'a self,
+        _: &CallCx,
+        _: LLMRequest,
+    ) -> PortFuture<'a, ProviderStream> {
+        protocore::ports::ready(Ok(
+            Box::new(OneThenSilence { sent: false }) as ProviderStream
+        ))
+    }
+    fn complete_structured<'a>(
+        &'a self,
+        _: &CallCx,
+        _: LLMRequest,
+        _: serde_json::Map<String, Value>,
+    ) -> PortFuture<'a, LLMResponse> {
+        native(std::future::pending())
+    }
+    fn complete_text<'a>(&'a self, _: &CallCx, _: LLMRequest) -> PortFuture<'a, LLMResponse> {
+        native(std::future::pending())
+    }
+    fn count_tokens(&self, _: &CallCx, text: &str, _: Option<&str>) -> Result<i64, PortError> {
+        Ok(InMemoryLLMProvider::count_tokens(text))
+    }
+}
+
+fn with_rc_values(rig: &harness::Rig, values: Value) {
+    use protocore::contracts::runtime_constants::LoopConstants;
+    let mut config = (*rig.engine.config()).clone();
+    config.rc = Arc::new(
+        LoopConstants::default()
+            .with_update(values.as_object().cloned().unwrap())
+            .unwrap(),
+    );
+    rig.engine.set_config(config);
+}
+
+const IDLE_MESSAGE: &str = "LLM stream idle for >0.2s (window=baseline, last_delta_seen=thinking=False) \u{2014} terminating";
+
+/// A provider that goes silent after its first delta: the idle watchdog
+/// ends the attempt with `LLMStreamIdleError`, classified as a timeout, and
+/// with neither a retry nor a wind-down left the run fails on it with the
+/// pin's events (`idle_without_retries_or_wind_down` of the binding's probe).
+#[tokio::test]
+async fn a_provider_that_goes_silent_fails_the_run_on_the_idle_watchdog() {
+    let rig = rig_with(Arc::new(GoesSilent), InMemoryLLMProvider::new());
+    with_rc_values(
+        &rig,
+        json!({
+            "llm_stream_idle_timeout_seconds": 0.2,
+            "llm_stream_stall_threshold_seconds": 0.05,
+            "llm_transient_error_retry_max_attempts": 0,
+            "soft_stop_enabled": false,
+        }),
+    );
+    let admitted = rig.engine.admit(Some(user("hello"))).unwrap();
+    let (mut pull, task) = start(&rig.engine, admitted);
+    let events = collect(&mut pull).await;
+    task.await.unwrap().unwrap();
+    let k = kinds(&events);
+    assert_eq!(
+        k[3..],
+        [
+            "tool_surface_advertised",
+            "content_block_start",
+            "content_block_delta",
+            "state_changed",
+            "error",
+            "message_stop"
+        ]
+    );
+    let n = events.len();
+    assert_eq!(
+        Value::Object(events[n - 3].payload.clone()),
+        json!({"from": "running", "to": "failed", "reason": "llm_stream_idle"})
+    );
+    assert_eq!(
+        Value::Object(events[n - 2].payload.clone()),
+        json!({"kind": "llm_stream_idle", "message": IDLE_MESSAGE, "classified_reason": "timeout",
+               "retryable": true, "should_fallback": false})
+    );
+    let stop = &events[n - 1].payload;
+    assert_eq!(
+        stop["cause"],
+        json!({"kind": "llm_stream_idle", "detail": IDLE_MESSAGE,
+               "failure": {"reason": "timeout", "retryable": true, "should_fallback": false,
+                           "retry_after_seconds": null, "provider_message": ""}})
+    );
+    assert_eq!(stop["recoverable_after"], json!(30.0));
+    assert_eq!(rig.engine.state(), LoopState::Failed);
+}
+
+/// The budget is per wait: a provider that answers within it is never cut,
+/// however long the round as a whole takes.
+#[tokio::test]
+async fn the_idle_budget_is_per_delta_and_spares_a_live_stream() {
+    let rig = rig();
+    with_rc_values(
+        &rig,
+        json!({"llm_stream_idle_timeout_seconds": 0.2, "llm_stream_stall_threshold_seconds": 0.05}),
+    );
+    rig.llm.queue_scripted_stream(three_delta_script(&[]));
+    let admitted = rig.engine.admit(Some(user("hello"))).unwrap();
+    let (mut pull, task) = start(&rig.engine, admitted);
+    let mut events = Vec::new();
+    while let Some(ev) = pull.next().await {
+        // The consumer's time between deltas is not the stream's.
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        events.push(ev);
+    }
+    task.await.unwrap().unwrap();
+    assert_eq!(rig.engine.state(), LoopState::Completed);
+    assert_eq!(rig.engine.history().last().unwrap().text(), "abc");
+}
+
+/// A stream that ends without a finish is a cut round the reference resumes
+/// (`OutputCapRecoveryPolicy`); that recovery is not built, and the turn
+/// says so instead of completing on the partial.
+#[tokio::test]
+async fn a_round_without_a_finish_is_refused_as_not_built() {
+    let rig = rig();
+    rig.llm.queue_scripted_stream(vec![stream_event(
+        "content_block_delta",
+        json!({"kind": "text", "text": "The total is EUR 12"}),
+    )]);
+    let admitted = rig.engine.admit(Some(user("hello"))).unwrap();
+    let (mut pull, task) = start(&rig.engine, admitted);
+    collect(&mut pull).await;
+    let out = task.await.unwrap();
+    assert!(
+        matches!(&out, Err(TurnError::Unbuilt { what, .. }) if what.contains("OutputCapRecoveryPolicy")),
+        "{out:?}"
+    );
+    assert_ne!(rig.engine.state(), LoopState::Completed);
 }

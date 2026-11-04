@@ -64,11 +64,12 @@ async def test_a_text_turn_runs_natively_through_async_for() -> None:
     assert after["drives_native"] == before["drives_native"] + 1
     assert after["drives_total"] == before["drives_total"] + 1
     kinds = [event.type.value for event in events]
-    # The reference's sequence, less ``tool_surface_advertised`` (the stream's).
+    # The reference's sequence.
     assert kinds == [
         "state_changed",
         "hook_fired",
         "message_start",
+        "tool_surface_advertised",
         "content_block_start",
         "content_block_delta",
         "content_block_stop",

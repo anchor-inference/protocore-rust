@@ -53,7 +53,7 @@ use crate::contracts::tool_registry::ToolVisibilityPolicy;
 use crate::contracts::tool_roles::{ToolRole, narrow_tool_capabilities};
 use crate::contracts::types::Message;
 use crate::exec::cancel::{CancelSignal, Cancelled};
-use crate::exec::clock::Clock;
+use crate::exec::clock::{Clock, Timer};
 use crate::exec::emitter::Closed;
 use crate::exec::lock::{Level, LevelLock};
 use crate::ports::drive::{CallCx, DriveId, DriveScope, TurnScope};
@@ -240,6 +240,7 @@ pub struct EngineShared {
     host: ArcSwapOption<Box<dyn EngineHost>>,
     seams: ArcSwap<EngineSeams>,
     clock: ArcSwap<Box<dyn Clock>>,
+    timer: ArcSwap<Box<dyn Timer>>,
     active: LevelLock<Option<ActiveDrive>>,
 }
 
@@ -281,6 +282,7 @@ impl QueryEngine {
             host: ArcSwapOption::empty(),
             seams: ArcSwap::from_pointee(EngineSeams::default()),
             clock: ArcSwap::from_pointee(Box::new(crate::exec::clock::SystemClock)),
+            timer: ArcSwap::from_pointee(Box::new(crate::exec::clock::TokioTimer::new())),
             active: LevelLock::new(Level::Cell, None),
         })))
     }
@@ -354,6 +356,17 @@ impl QueryEngine {
 
     pub fn set_clock(&self, clock: Box<dyn Clock>) {
         self.0.clock.store(Arc::new(clock));
+    }
+
+    /// The event loop's time and timers as the turn's waits read them
+    /// (`asyncio.wait_for` measures `loop.time()`): tokio's clock unless the
+    /// host installs its loop's.
+    pub fn timer(&self) -> Arc<Box<dyn Timer>> {
+        self.0.timer.load_full()
+    }
+
+    pub fn set_timer(&self, timer: Box<dyn Timer>) {
+        self.0.timer.store(Arc::new(timer));
     }
 
     pub fn slots(&self) -> &EngineSlots {
