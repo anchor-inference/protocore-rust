@@ -135,6 +135,10 @@ pub(crate) fn canonicalise<'py>(
     model: &str,
     input: &Bound<'py, PyAny>,
 ) -> PyResult<Option<Bound<'py, PyDict>>> {
+    // Nearly every model has no such field: one switch on the name.
+    if !matches!(model, "RequirementsManifest" | "EvidenceRecord") {
+        return Ok(None);
+    }
     let mut copy: Option<Bound<'py, PyDict>> = None;
     for (owner, field, label) in FIELDS {
         if *owner != model {
