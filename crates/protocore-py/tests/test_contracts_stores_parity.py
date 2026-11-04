@@ -192,12 +192,12 @@ def test_an_update_the_unit_cannot_hold_is_the_limit_documented(answers) -> None
     """``model_copy(update=)`` stores what it is given. The pin keeps a
     ``bytearray`` or text as the body unconverted, which a Rust value cannot
     (bytearray: ``ValueError``; text: read as the body it spells), and a value
-    the crate's bounds refuse (``size_bytes=-5``) reads back and dumps in
-    Python mode as given, while the JSON dump writes the previous value."""
+    the crate's bounds refuse (``size_bytes=-5``) reads back and dumps, in
+    Python mode and in JSON, as given."""
     pin, wheel = answers
     assert wheel["workspace.unit.copy.bytearray.bare.dump"] == ["raised", "ValueError"]
     assert wheel["workspace.unit.copy.unvalidated.bare.dump"] == pin["workspace.unit.copy.unvalidated.bare.dump"]
-    assert wheel["workspace.unit.copy.unvalidated.bare.json"] != pin["workspace.unit.copy.unvalidated.bare.json"]
+    assert wheel["workspace.unit.copy.unvalidated.bare.json"] == pin["workspace.unit.copy.unvalidated.bare.json"]
 
 
 def test_the_base_limits_are_loud_or_documented() -> None:

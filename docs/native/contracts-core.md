@@ -69,6 +69,14 @@ interpreter (`<pinned python> export/gate/golden_cases/contracts_core.py`):
   through a reader compatible with `json.loads`, where `NaN` and the
   infinities become `null` and a lone surrogate becomes U+FFFD. That reader
   belongs to `json_utils`.
+- At the Python binding the same models answer for a non-finite float as the
+  reference does, which the document cannot hold (`docs/native/types.md`,
+  "A non-finite float in a field that holds data"): `RetryBudgetState` takes
+  `max_tokens=inf` (a bucket that never runs dry) and `token_ratio=inf`, reads,
+  dumps (`inf` in `model_dump`, `null` in `model_dump_json`), copies and pickles
+  them as given; `EvidenceRecord.metadata` and `RequirementsManifest.requirements`
+  refuse a `NaN`, whether it comes in a mapping or in JSON text, with the pin's
+  `ValidationError`.
 - An integer field is an `i64`. Pydantic takes a Python int of any size, from
   a string or JSON alike (`"99999999999999999999"`, `9223372036854775808`); the
   crate refuses one past `i64` with `int_parsing_size`, which Pydantic gives only

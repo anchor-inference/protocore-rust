@@ -9,7 +9,7 @@ use chrono::{DateTime, Datelike, NaiveDateTime, TimeZone, Timelike, Utc};
 use pyo3::PyClass;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyFloat, PyList, PyModule, PyTuple};
+use pyo3::types::{PyDict, PyFloat, PyList, PyModule, PyString, PyTuple};
 use pythonize::{depythonize, pythonize};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -78,6 +78,11 @@ pub fn reject_non_finite(
 }
 
 /// The same refusal, reading the field off a document a validator was handed.
+///
+/// The field's own type is judged first, as the reference does (a validator
+/// runs on a value already known to be `dict[str, Any]`): a value that is not a
+/// mapping is `dict_type`, a key that is not text is `string_type` at
+/// `(field, key, "[key]")`, one error for each.
 pub fn reject_non_finite_in(
     py: Python<'_>,
     model: &str,
@@ -88,64 +93,150 @@ pub fn reject_non_finite_in(
         Ok(mapping) => mapping.get_item(field)?,
         Err(_) => document.getattr(field).ok(),
     };
-    match held {
-        Some(value) if !value.is_none() => reject_non_finite(py, model, field, &value),
-        _ => Ok(()),
+    // `None` is a value only where the field is optional (`ui_payload`).
+    let optional = field == "ui_payload";
+    let Some(value) = held.filter(|value| !(optional && value.is_none())) else {
+        return Ok(());
+    };
+    // Pydantic's `dict` takes any mapping, not only a `dict`.
+    if !value.is_instance_of::<PyDict>()
+        && !value.is_instance(&py.import("collections.abc")?.getattr("Mapping")?)?
+    {
+        return Err(field_type_error(
+            py,
+            model,
+            field,
+            "dict_type",
+            &value,
+            None,
+        ));
     }
+    let mut lines = Vec::new();
+    for key in value.call_method0("keys")?.try_iter()? {
+        let key = key?;
+        if !key.is_instance_of::<pyo3::types::PyString>() {
+            lines.push(key);
+        }
+    }
+    if !lines.is_empty() {
+        return Err(field_type_error(
+            py,
+            model,
+            field,
+            "string_type",
+            &value,
+            Some(lines),
+        ));
+    }
+    // Pydantic's `dict` made a `dict` of a mapping given, and its validator
+    // walks that one.
+    if value.is_instance_of::<PyDict>() {
+        return reject_non_finite(py, model, field, &value);
+    }
+    let copy = PyDict::new(py);
+    copy.update(value.cast::<pyo3::types::PyMapping>()?)?;
+    reject_non_finite(py, model, field, copy.as_any())
+}
+
+/// A `ValidationError` for a field whose value is not the type it declares.
+fn field_type_error(
+    py: Python<'_>,
+    model: &str,
+    field: &str,
+    kind: &str,
+    value: &Bound<'_, PyAny>,
+    keys: Option<Vec<Bound<'_, PyAny>>>,
+) -> PyErr {
+    let build = || -> PyResult<PyErr> {
+        let lines = PyList::empty(py);
+        let add = |loc: Vec<Bound<'_, PyAny>>, input: &Bound<'_, PyAny>| -> PyResult<()> {
+            let line = PyDict::new(py);
+            line.set_item("type", kind)?;
+            line.set_item("loc", PyTuple::new(py, loc)?)?;
+            line.set_item("input", input)?;
+            lines.append(line)
+        };
+        match keys {
+            None => add(vec![PyString::new(py, field).into_any()], value)?,
+            Some(keys) => {
+                for key in keys {
+                    let shown = if key.is_exact_instance_of::<pyo3::types::PyInt>() {
+                        key.clone()
+                    } else {
+                        key.str()?.into_any()
+                    };
+                    add(
+                        vec![
+                            PyString::new(py, field).into_any(),
+                            shown,
+                            PyString::new(py, "[key]").into_any(),
+                        ],
+                        &key,
+                    )?;
+                }
+            }
+        }
+        let exc = py
+            .import("pydantic_core")?
+            .getattr("ValidationError")?
+            .call_method1("from_exception_data", (model, lines))?;
+        Ok(PyErr::from_value(exc))
+    };
+    build().unwrap_or_else(|error| error)
 }
 
 /// The first thing wrong under a value, said the way the reference says it.
+///
+/// The reference walks with a stack, so it meets the last child of a container
+/// first; the order is kept, because it decides which of several non-finite
+/// floats the message names.
 pub fn walk_non_finite(
     obj: &Bound<'_, PyAny>,
     field: &str,
     path: &str,
     depth: usize,
 ) -> PyResult<Option<String>> {
-    if obj.is_instance_of::<PyFloat>() {
-        let value: f64 = obj.extract()?;
-        if !value.is_finite() {
-            // Named the way the reference names it: `nan` rather than `NaN`.
-            let named = if value.is_nan() {
-                "nan".to_string()
-            } else {
-                format!("{value}")
-            };
+    let mut stack: Vec<(Bound<'_, PyAny>, String, usize)> =
+        vec![(obj.clone(), path.to_string(), depth)];
+    while let Some((item, item_path, item_depth)) = stack.pop() {
+        if item.is_instance_of::<PyFloat>() {
+            let value: f64 = item.extract()?;
+            if !value.is_finite() {
+                // Named the way the reference names it: `nan` rather than `NaN`.
+                let named = if value.is_nan() {
+                    "nan".to_string()
+                } else {
+                    format!("{value}")
+                };
+                return Ok(Some(format!(
+                    "{field} may not contain non-finite floats (nan/inf/-inf) — found {named} at \
+                     {item_path}; JSON has no lossless representation (it would silently become null/None)"
+                )));
+            }
+            continue;
+        }
+        if !(item.is_instance_of::<PyDict>()
+            || item.is_instance_of::<PyList>()
+            || item.is_instance_of::<PyTuple>())
+        {
+            continue;
+        }
+        if item_depth >= MAX_DATA_NESTING_DEPTH {
             return Ok(Some(format!(
-                "{field} may not contain non-finite floats (nan/inf/-inf) — found {named} at \
-                 {path}; JSON has no lossless representation (it would silently become null/None)"
+                "{field} is nested deeper than {MAX_DATA_NESTING_DEPTH} levels — gave up at {item_path}; \
+                 a structure this deep is not a value this field carries and walking it would \
+                 exhaust the interpreter stack"
             )));
         }
-        return Ok(None);
-    }
-    if !(obj.is_instance_of::<PyDict>()
-        || obj.is_instance_of::<PyList>()
-        || obj.is_instance_of::<PyTuple>())
-    {
-        return Ok(None);
-    }
-    if depth >= MAX_DATA_NESTING_DEPTH {
-        return Ok(Some(format!(
-            "{field} is nested deeper than {MAX_DATA_NESTING_DEPTH} levels — gave up at {path}; \
-             a structure this deep is not a value this field carries and walking it would \
-             exhaust the interpreter stack"
-        )));
-    }
-    if let Ok(dict) = obj.cast::<PyDict>() {
-        for (key, value) in dict.iter() {
-            let key = key.str()?.to_string_lossy().into_owned();
-            if let Some(found) =
-                walk_non_finite(&value, field, &format!("{path}.{key}"), depth + 1)?
-            {
-                return Ok(Some(found));
+        if let Ok(dict) = item.cast::<PyDict>() {
+            for (key, value) in dict.iter() {
+                let key = key.str()?.to_string_lossy().into_owned();
+                stack.push((value, format!("{item_path}.{key}"), item_depth + 1));
             }
-        }
-        return Ok(None);
-    }
-    for (index, value) in obj.try_iter()?.enumerate() {
-        if let Some(found) =
-            walk_non_finite(&value?, field, &format!("{path}[{index}]"), depth + 1)?
-        {
-            return Ok(Some(found));
+        } else {
+            for (index, value) in item.try_iter()?.enumerate() {
+                stack.push((value?, format!("{item_path}[{index}]"), item_depth + 1));
+            }
         }
     }
     Ok(None)
@@ -569,6 +660,14 @@ pub fn py_to_value(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
 
 thread_local! {
     static PLAIN_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// Set when a non-finite float was written into a document as `null`.
+    static LOSSY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether a document was written with a non-finite float turned into
+/// `null` since this was last asked (and forget it).
+pub fn take_lossy() -> bool {
+    LOSSY.with(|lossy| lossy.replace(false))
 }
 
 /// `py_to_value`, saying too whether everything it read was plain data
@@ -631,7 +730,13 @@ fn py_to_value_at(obj: &Bound<'_, PyAny>, path: &Path<'_>, depth: usize) -> PyRe
     }
     if obj.is_exact_instance_of::<PyFloat>() {
         let value: f64 = obj.extract()?;
-        return Ok(serde_json::Number::from_f64(value).map_or(Value::Null, Value::Number));
+        return Ok(serde_json::Number::from_f64(value).map_or_else(
+            || {
+                LOSSY.with(|lossy| lossy.set(true));
+                Value::Null
+            },
+            Value::Number,
+        ));
     }
     if let Ok(text) = obj.cast_exact::<pyo3::types::PyString>() {
         return Ok(Value::String(text.to_str()?.to_string()));
@@ -711,6 +816,7 @@ fn py_to_value_at(obj: &Bound<'_, PyAny>, path: &Path<'_>, depth: usize) -> PyRe
     if obj.is_instance_of::<PyFloat>() {
         let value: f64 = obj.extract()?;
         if !value.is_finite() {
+            LOSSY.with(|lossy| lossy.set(true));
             return Ok(Value::Null);
         }
     }
