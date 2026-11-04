@@ -257,14 +257,20 @@ pub(crate) fn is_model_type(kind: &Bound<'_, pyo3::types::PyType>) -> PyResult<b
 /// How deep [`may_have_changed`] looks before it assumes a change.
 const CHANGE_SCAN_DEPTH: usize = 32;
 
-/// The fields a caller assigned to on a mutable model, in order. A clone is
-/// a snapshot.
+/// The fields a caller assigned to on a mutable model, in order, and the
+/// declared fields it deleted. A clone is a snapshot.
 #[derive(Default)]
-pub struct Assigned(arc_swap::ArcSwapOption<Vec<String>>);
+pub struct Assigned(
+    arc_swap::ArcSwapOption<Vec<String>>,
+    arc_swap::ArcSwapOption<Vec<String>>,
+);
 
 impl Clone for Assigned {
     fn clone(&self) -> Self {
-        Self(arc_swap::ArcSwapOption::new(self.0.load_full()))
+        Self(
+            arc_swap::ArcSwapOption::new(self.0.load_full()),
+            arc_swap::ArcSwapOption::new(self.1.load_full()),
+        )
     }
 }
 
@@ -274,14 +280,86 @@ impl Assigned {
         self.0.load().as_deref().cloned().unwrap_or_default()
     }
 
-    /// Record an assignment to `name`. Under the GIL: one writer at a time.
+    /// Record an assignment to `name`, which puts back a field that was
+    /// deleted. Under the GIL: one writer at a time.
     pub fn add(&self, name: &str) {
         let mut names = self.names();
         if !names.iter().any(|known| known == name) {
             names.push(name.to_string());
             self.0.store(Some(std::sync::Arc::new(names)));
         }
+        self.undelete(name);
     }
+
+    /// The declared fields deleted from the instance (Pydantic's `del`: the
+    /// field leaves the instance dictionary, and `model_fields_set` keeps it).
+    pub fn deleted(&self) -> Vec<String> {
+        self.1.load().as_deref().cloned().unwrap_or_default()
+    }
+
+    /// Whether `name` was deleted.
+    pub fn is_deleted(&self, name: &str) -> bool {
+        self.1
+            .load()
+            .as_deref()
+            .is_some_and(|names| names.iter().any(|known| known == name))
+    }
+
+    /// Record the deletion of `name`.
+    pub fn delete(&self, name: &str) {
+        let mut names = self.deleted();
+        if !names.iter().any(|known| known == name) {
+            names.push(name.to_string());
+            self.1.store(Some(std::sync::Arc::new(names)));
+        }
+    }
+
+    /// Forget the deletion of `name`.
+    pub fn undelete(&self, name: &str) {
+        if self.is_deleted(name) {
+            let mut names = self.deleted();
+            names.retain(|known| known != name);
+            self.1.store(Some(std::sync::Arc::new(names)));
+        }
+    }
+}
+
+/// The dump keywords with the fields an instance deleted added to `exclude`
+/// (a set, or a mapping): `None` when it deleted none.
+pub fn with_deleted_excluded<'py>(
+    py: Python<'py>,
+    kwargs: Option<&Bound<'py, PyDict>>,
+    assigned: &Assigned,
+) -> PyResult<Option<Bound<'py, PyDict>>> {
+    let deleted = assigned.deleted();
+    if deleted.is_empty() {
+        return Ok(None);
+    }
+    let merged = match kwargs {
+        Some(given) => given.copy()?,
+        None => PyDict::new(py),
+    };
+    let exclude = match merged.get_item("exclude")? {
+        Some(held) if !held.is_none() => {
+            if let Ok(mapping) = held.cast::<PyDict>() {
+                let copy = mapping.copy()?;
+                for name in &deleted {
+                    copy.set_item(name, true)?;
+                }
+                copy.into_any()
+            } else {
+                let set =
+                    pyo3::types::PySet::new(py, held.try_iter()?.collect::<PyResult<Vec<_>>>()?)?;
+                for name in &deleted {
+                    set.add(name)?;
+                }
+                set.into_any()
+            }
+        }
+        _ => pyo3::types::PySet::new(py, &deleted)?.into_any(),
+    };
+    merged.set_item("exclude", exclude)?;
+    Ok(Some(merged))
 }
 
 /// The private attributes of one instance (Pydantic's
@@ -2285,10 +2363,19 @@ macro_rules! frozen_py_model {
 
             /// Every declared field as a Python reader gets it.
             fn field_values(&self, py: Python<'_>) -> PyResult<Vec<(&'static str, Py<PyAny>)>> {
-                if self.pristine && self.host.names().is_empty() {
-                    return $crate::types::model_fields::pristine_values(py, $pyname, || self.read_values(py));
+                let mut values = if self.pristine && self.host.names().is_empty() {
+                    $crate::types::model_fields::pristine_values(py, $pyname, || self.read_values(py))?
+                } else {
+                    self.read_values(py)?
+                };
+                // A field the instance deleted is not read back into it.
+                if Self::MUTABLE {
+                    let deleted = self.assigned.deleted();
+                    if !deleted.is_empty() {
+                        values.retain(|(name, _)| !deleted.iter().any(|gone| gone == name));
+                    }
                 }
-                self.read_values(py)
+                Ok(values)
             }
 
             /// Every declared field read off the Rust value.
@@ -2366,7 +2453,7 @@ macro_rules! frozen_py_model {
                     return None;
                 }
                 let this = own.get();
-                if !this.host.without(py, Self::MIRROR).names().is_empty() {
+                if !this.host.without(py, Self::MIRROR).names().is_empty() || !this.assigned.deleted().is_empty() {
                     return None;
                 }
                 if part == $crate::types::model::NativePart::Record {
@@ -2494,6 +2581,14 @@ macro_rules! frozen_py_model {
                     }
                 };
                 $crate::types::model::apply_update($pyname, &values, update)?;
+                // A field the update names is there again.
+                if let Some(update) = update {
+                    for key in update.keys() {
+                        if let Ok(name) = key.extract::<String>() {
+                            copy.assigned.undelete(&name);
+                        }
+                    }
+                }
                 if !Self::PRIVATE.is_empty() {
                     copy.private = $crate::types::model::Private::default();
                     if let Some(held) = this.private.copied(py, deep, deep_memo)? {
@@ -2644,7 +2739,12 @@ macro_rules! frozen_py_model {
                 }
                 // Every field in the dictionary first, so the one assigned
                 // is not overwritten by the first read.
-                let _ = $crate::types::model::read_field($pyname, slf.as_any(), name, || slf.get().field_values(py))?;
+                // (A field deleted is not read back: it is put back by this.)
+                if slf.get().assigned.is_deleted(name) {
+                    let _ = Self::materialized(slf)?;
+                } else {
+                    let _ = $crate::types::model::read_field($pyname, slf.as_any(), name, || slf.get().field_values(py))?;
+                }
                 slf.as_any().getattr(pyo3::intern!(py, "__dict__"))?.set_item(name, value)?;
                 slf.get().assigned.add(name);
                 Ok(())
@@ -2662,7 +2762,19 @@ macro_rules! frozen_py_model {
                         None => Err($crate::types::model::missing_private(&slf.get_type().name()?.to_string(), name)),
                     };
                 }
-                $crate::types::model::read_field($pyname, slf.as_any(), name, || slf.get().field_values(py))
+                match $crate::types::model::read_field($pyname, slf.as_any(), name, || slf.get().field_values(py)) {
+                    Err(err) if err.is_instance_of::<pyo3::exceptions::PyAttributeError>(py) && slf.get_type().hasattr(name)? => {
+                        // As Pydantic's `__getattr__` ends: the ordinary lookup
+                        // again, so a property that raised says what it raised.
+                        let lookup = py.get_type::<PyAny>().getattr(pyo3::intern!(py, "__getattribute__"))?;
+                        match lookup.call1((slf, name)) {
+                            Ok(found) => Ok(found.unbind()),
+                            Err(raised) if raised.is_instance_of::<pyo3::exceptions::PyAttributeError>(py) => Err(raised),
+                            Err(_) => Err(err),
+                        }
+                    }
+                    other => other,
+                }
             }
 
             #[pyo3(signature = (*args, **kwargs))]
@@ -2672,6 +2784,14 @@ macro_rules! frozen_py_model {
                 kwargs: Option<&Bound<'_, pyo3::types::PyDict>>,
             ) -> PyResult<Py<PyAny>> {
                 let py = slf.py();
+                let excluded;
+                let kwargs = match $crate::types::model::with_deleted_excluded(py, kwargs, &slf.assigned)? {
+                    Some(merged) => {
+                        excluded = merged;
+                        Some(&excluded)
+                    }
+                    None => kwargs,
+                };
                 let bound = (&slf).into_pyobject(py)?.to_owned();
                 // Nothing asked of the dump, and nothing in it that the
                 // model's serialisation writes otherwise than its fields
@@ -2715,6 +2835,14 @@ macro_rules! frozen_py_model {
                     return text;
                 }
                 let py = slf.py();
+                let excluded;
+                let kwargs = match $crate::types::model::with_deleted_excluded(py, kwargs, &slf.assigned)? {
+                    Some(merged) => {
+                        excluded = merged;
+                        Some(&excluded)
+                    }
+                    None => kwargs,
+                };
                 let bound = (&slf).into_pyobject(py)?.to_owned();
                 let current = Self::current(&bound)?;
                 let value = &current;
@@ -2760,6 +2888,7 @@ macro_rules! frozen_py_model {
                 let a = slf.as_any().getattr(pyo3::intern!(slf.py(), "__dict__"))?.cast_into::<pyo3::types::PyDict>()?;
                 let b = own.as_any().getattr(pyo3::intern!(slf.py(), "__dict__"))?.cast_into::<pyo3::types::PyDict>()?;
                 if a.is_empty() && b.is_empty()
+                    && slf.get().assigned.deleted().is_empty() && own.get().assigned.deleted().is_empty()
                     && std::sync::Arc::ptr_eq(&slf.get().inner, &own.get().inner)
                     && slf.get().host.names().is_empty() && own.get().host.names().is_empty()
                 {
@@ -2921,7 +3050,7 @@ macro_rules! frozen_py_model {
                     .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
                 let record = this.given.record_value().map(|value| value.to_string());
                 let restore = slf.get_type().getattr(pyo3::intern!(py, "_protocore_restore"))?;
-                let args = (state, document, record, this.assigned.names(), this.host.names());
+                let args = (state, document, record, this.assigned.names(), this.host.names(), this.assigned.deleted());
                 Ok((restore, args).into_pyobject(py)?.into_any().unbind())
             }
 
@@ -2936,6 +3065,7 @@ macro_rules! frozen_py_model {
                 record: Option<&str>,
                 assigned: Vec<String>,
                 host: Vec<String>,
+                deleted: Vec<String>,
             ) -> PyResult<Py<Self>> {
                 let py = cls.py();
                 let bad = |e: serde_json::Error| pyo3::exceptions::PyValueError::new_err(e.to_string());
@@ -2958,6 +3088,9 @@ macro_rules! frozen_py_model {
                 let mut value = Self::from_document(py, document, host, given, false)?;
                 for name in assigned {
                     value.assigned.add(&name);
+                }
+                for name in deleted {
+                    value.assigned.delete(&name);
                 }
                 if let Some(held) = state.get_item(pyo3::intern!(py, "__pydantic_private__"))?
                     && let Ok(held) = held.cast::<pyo3::types::PyDict>()
@@ -3006,8 +3139,8 @@ macro_rules! frozen_py_model {
             }
 
             /// Pydantic refuses to delete a field of a frozen model as it
-            /// refuses to set one; a native mutable model cannot drop a field
-            /// its Rust value holds.
+            /// refuses to set one. On a mutable model the field leaves the
+            /// instance, and an assignment puts it back.
             fn __delattr__(slf: &Bound<'_, Self>, name: &str) -> PyResult<()> {
                 let py = slf.py();
                 let title = slf.get_type().name()?.to_string();
@@ -3025,14 +3158,21 @@ macro_rules! frozen_py_model {
                     return Err($crate::types::pydantic::frozen_error(py, &title, name, &py.None().into_bound(py)));
                 }
                 // A name the model does not declare is not there to delete.
-                if !$crate::types::model_meta::declared($pyname).iter().any(|(field, _, _)| *field == name)
-                    && !Self::materialized(slf)?.contains(name)?
-                {
+                let dict = Self::materialized(slf)?;
+                if !dict.contains(name)? {
                     return Err($crate::types::model::missing_private(&title, name));
                 }
-                Err(pyo3::exceptions::PyTypeError::new_err(format!(
-                    "cannot delete field {name:?} of {title}: a native model holds every field it declares"
-                )))
+                // Pydantic takes the name out of the instance dictionary and
+                // leaves `model_fields_set` as it was; the Rust value keeps
+                // its field, which the instance no longer shows (dumps leave
+                // it out, a read says it is not there, a copy and a pickle
+                // carry the deletion).
+                let declared = $crate::types::model_meta::declared($pyname).iter().any(|(field, _, _)| *field == name);
+                dict.del_item(name)?;
+                if declared {
+                    slf.get().assigned.delete(name);
+                }
+                Ok(())
             }
 
             #[classmethod]

@@ -202,19 +202,22 @@ def test_a_selection_into_metadata_that_is_not_data_is_refused_loudly() -> None:
     assert message.model_dump(include={"metadata"})["metadata"] == {"k": b"x", "j": 1}
 
 
-def test_deleting_a_field_of_a_native_model_is_refused_loudly() -> None:
+def test_deleting_a_field_of_a_native_model() -> None:
     """A frozen model refuses as Pydantic does (``frozen_instance``); a mutable
-    one (``RunState``) cannot drop a field its Rust value holds, where Pydantic
-    would delete it from the instance dictionary."""
+    one (``RunState``) loses the field from the instance as Pydantic's does
+    (``test_types_mutable_delete`` asks the pin the rest)."""
     import pydantic
     from protocore.contracts.types import RunState, TextBlock
 
     with pytest.raises(pydantic.ValidationError, match="frozen"):
         del TextBlock(text="a").text
     state = RunState(run_id="r", tenant_id="t", status="running")
-    with pytest.raises(TypeError, match="cannot delete field"):
-        del state.current_turn
-    assert state.current_turn == 0
+    del state.current_turn
+    with pytest.raises(AttributeError, match="current_turn"):
+        state.current_turn
+    assert "current_turn" not in state.model_dump()
+    state.current_turn = 4
+    assert state.model_dump()["current_turn"] == 4
 
 
 def test_an_in_place_change_of_metadata_reaches_every_native_reader() -> None:
