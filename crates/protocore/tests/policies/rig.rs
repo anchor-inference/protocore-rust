@@ -6,8 +6,6 @@
 //! builders for the callables a policy is handed. Every callable records what
 //! it was asked into the log, so a test reads the order of the seams off it.
 
-#![allow(dead_code)]
-
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
@@ -37,6 +35,12 @@ pub struct Rig {
     pub log: Log,
     pub cx: CallCx,
     _guard: Box<dyn std::any::Any>,
+}
+
+impl Default for Rig {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Rig {

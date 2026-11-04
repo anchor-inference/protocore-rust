@@ -5,8 +5,6 @@
 //! A `tracing` subscriber that keeps the records a test provokes, as
 //! `(target, level, message)`: the stand-in of the reference tests' `caplog`.
 
-#![allow(dead_code)]
-
 use std::fmt::Write as _;
 use std::sync::Arc;
 

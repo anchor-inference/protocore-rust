@@ -7,7 +7,7 @@
 //! `cargo test --release -p protocore --test integration_turn_timing -- --ignored --nocapture`.
 
 #[path = "integration/harness.rs"]
-mod harness;
+pub mod harness;
 
 use std::time::Instant;
 

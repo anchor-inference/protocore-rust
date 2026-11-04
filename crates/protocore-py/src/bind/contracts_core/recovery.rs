@@ -15,7 +15,7 @@
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyFrozenSet, PyInt, PyTuple};
 
-use crate::bind::contracts_core::dataclass::mutable_dataclass;
+use crate::bind::contracts_core::dataclass::{field, mutable_dataclass};
 use crate::bind::contracts_core::support::getattr_opt;
 use crate::bind::leaves::{add_function, facade_attr};
 
@@ -45,31 +45,6 @@ mutable_dataclass!(
     (BY_KIND, by_kind, set_by_kind),
     (STARTED_AT, started_at, set_started_at),
 );
-
-impl PyRecoveryBudget {
-    /// The crate's copy of this budget (fields of another shape read as unset).
-    #[allow(dead_code)]
-    pub(crate) fn to_crate(
-        &self,
-        py: Python<'_>,
-    ) -> protocore::contracts::recovery::RecoveryBudget {
-        let mut out = protocore::contracts::recovery::RecoveryBudget {
-            max_attempts: self.value(py, MAX_ATTEMPTS).extract().ok(),
-            max_seconds: self.value(py, MAX_SECONDS).extract().ok(),
-            attempts: self.value(py, ATTEMPTS).extract().unwrap_or(0),
-            started_at: self.value(py, STARTED_AT).extract().ok(),
-            ..Default::default()
-        };
-        if let Ok(dict) = self.value(py, BY_KIND).cast_into::<PyDict>() {
-            for (key, count) in dict.iter() {
-                if let (Ok(key), Ok(count)) = (key.str(), count.extract::<i64>()) {
-                    out.by_kind.insert(key.to_string(), count);
-                }
-            }
-        }
-        out
-    }
-}
 
 fn now_of<'py>(py: Python<'py>, now: Option<Bound<'py, PyAny>>) -> PyResult<Bound<'py, PyAny>> {
     match now {
@@ -127,11 +102,11 @@ impl PyRecoveryBudget {
     /// Draws left in this stretch, or `None` when attempts are unbounded.
     #[getter]
     fn remaining_attempts<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let max = self.value(py, MAX_ATTEMPTS);
+        let max = field(&self.values, py, MAX_ATTEMPTS);
         if max.is_none() {
             return Ok(max);
         }
-        let left = max.sub(self.value(py, ATTEMPTS))?;
+        let left = max.sub(field(&self.values, py, ATTEMPTS))?;
         let zero = 0_i64.into_pyobject(py)?.into_any();
         // max(0, left)
         if left.gt(&zero)? { Ok(left) } else { Ok(zero) }
@@ -144,7 +119,7 @@ impl PyRecoveryBudget {
         py: Python<'py>,
         now: Option<Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let started = self.value(py, STARTED_AT);
+        let started = field(&self.values, py, STARTED_AT);
         let zero = PyFloat::new(py, 0.0).into_any();
         if started.is_none() {
             return Ok(zero);
@@ -164,10 +139,10 @@ impl PyRecoveryBudget {
         let (max_attempts, max_seconds, attempts, started) = {
             let this = slf.borrow();
             (
-                this.value(py, MAX_ATTEMPTS),
-                this.value(py, MAX_SECONDS),
-                this.value(py, ATTEMPTS),
-                this.value(py, STARTED_AT),
+                field(&this.values, py, MAX_ATTEMPTS),
+                field(&this.values, py, MAX_SECONDS),
+                field(&this.values, py, ATTEMPTS),
+                field(&this.values, py, STARTED_AT),
             )
         };
         if !max_attempts.is_none() && attempts.ge(&max_attempts)? {
@@ -196,9 +171,9 @@ impl PyRecoveryBudget {
         let (started, attempts, by_kind) = {
             let this = slf.borrow();
             (
-                this.value(py, STARTED_AT),
-                this.value(py, ATTEMPTS),
-                this.value(py, BY_KIND),
+                field(&this.values, py, STARTED_AT),
+                field(&this.values, py, ATTEMPTS),
+                field(&this.values, py, BY_KIND),
             )
         };
         if started.is_none() {
@@ -217,8 +192,7 @@ impl PyRecoveryBudget {
         py: Python<'py>,
         kind: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        self.value(py, BY_KIND)
-            .call_method1("get", (kind_name(kind)?, 0))
+        field(&self.values, py, BY_KIND).call_method1("get", (kind_name(kind)?, 0))
     }
 
     /// End the stretch: the provider answered, so the allowance starts over.
@@ -231,14 +205,15 @@ impl PyRecoveryBudget {
     /// The JSON form a snapshot carries.
     fn to_dict<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let out = PyDict::new(py);
-        out.set_item("max_attempts", self.value(py, MAX_ATTEMPTS))?;
-        out.set_item("max_seconds", self.value(py, MAX_SECONDS))?;
-        out.set_item("attempts", self.value(py, ATTEMPTS))?;
+        out.set_item("max_attempts", field(&self.values, py, MAX_ATTEMPTS))?;
+        out.set_item("max_seconds", field(&self.values, py, MAX_SECONDS))?;
+        out.set_item("attempts", field(&self.values, py, ATTEMPTS))?;
         out.set_item(
             "by_kind",
-            py.get_type::<PyDict>().call1((self.value(py, BY_KIND),))?,
+            py.get_type::<PyDict>()
+                .call1((field(&self.values, py, BY_KIND),))?,
         )?;
-        out.set_item("started_at", self.value(py, STARTED_AT))?;
+        out.set_item("started_at", field(&self.values, py, STARTED_AT))?;
         Ok(out)
     }
 

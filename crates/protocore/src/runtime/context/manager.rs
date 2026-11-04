@@ -125,6 +125,14 @@ impl Discovered {
     }
 }
 
+/// What one pass works on: the history it compacts, the state it charges
+/// and the summariser of its model tiers (`None` runs none).
+pub struct PassTarget<'a> {
+    pub history: &'a mut CompactionHistory,
+    pub state: &'a mut CompactionState,
+    pub model: Option<&'a CompactionModel>,
+}
+
 /// The keyword arguments of one compaction pass.
 #[derive(Clone, Debug, Default)]
 pub struct PassRequest {
@@ -169,7 +177,6 @@ pub trait PassTiers: Send + Sync {
     ) -> BoxFuture<'a, Result<Tier1Result, CompactionError>>;
 
     // The reference's keyword arguments, one each.
-    #[allow(clippy::too_many_arguments)]
     fn tier2<'a>(
         &'a self,
         args: &'a TierArgs<'a>,
@@ -180,7 +187,6 @@ pub trait PassTiers: Send + Sync {
         ledger: Option<&'a mut Ledger>,
     ) -> BoxFuture<'a, Result<Tier2Result, CompactionError>>;
 
-    #[allow(clippy::too_many_arguments)]
     fn fold<'a>(
         &'a self,
         args: &'a TierArgs<'a>,
@@ -742,16 +748,13 @@ impl ContextManager {
             reactive: false,
             ..request.clone()
         };
-        self.pass_with(
-            self.tiers.as_ref(),
-            cx,
+        let target = PassTarget {
             history,
             state,
             model,
-            &request,
-            false,
-        )
-        .await
+        };
+        self.pass_with(self.tiers.as_ref(), cx, target, &request, false)
+            .await
     }
 
     /// An emergency pass, units the census wrote off retried
@@ -764,30 +767,24 @@ impl ContextManager {
         model: Option<&CompactionModel>,
         request: &PassRequest,
     ) -> Result<CompactionAttempt, PassError> {
-        self.pass_with(
-            self.tiers.as_ref(),
-            cx,
+        let target = PassTarget {
             history,
             state,
             model,
-            request,
-            true,
-        )
-        .await
+        };
+        self.pass_with(self.tiers.as_ref(), cx, target, request, true)
+            .await
     }
 
     /// One pass run with `tiers` in place of the manager's own: a routine
     /// one ([`run_compaction`](Self::run_compaction)) or, `forced`, an
     /// emergency one ([`force_compaction`](Self::force_compaction)). A
     /// binding wraps the crate's tiers this way to see what each returned.
-    #[allow(clippy::too_many_arguments)]
     pub async fn pass_with(
         &self,
         tiers: &dyn PassTiers,
         cx: &CallCx,
-        history: &mut CompactionHistory,
-        state: &mut CompactionState,
-        model: Option<&CompactionModel>,
+        target: PassTarget<'_>,
         request: &PassRequest,
         forced: bool,
     ) -> Result<CompactionAttempt, PassError> {
@@ -800,7 +797,7 @@ impl ContextManager {
             reactive: forced && request.reactive,
             ..request.clone()
         };
-        self.run_pass(tiers, cx, history, state, model, &request, forced, label)
+        self.run_pass(tiers, cx, target, &request, forced, label)
             .await
     }
 
@@ -862,18 +859,20 @@ impl ContextManager {
     }
 
     // One pass of the cascade; its arguments are the reference's keywords.
-    #[allow(clippy::too_many_arguments)]
     async fn run_pass(
         &self,
         tiers: &dyn PassTiers,
         cx: &CallCx,
-        history: &mut CompactionHistory,
-        state: &mut CompactionState,
-        model: Option<&CompactionModel>,
+        target: PassTarget<'_>,
         request: &PassRequest,
         forced: bool,
         label: &str,
     ) -> Result<CompactionAttempt, PassError> {
+        let PassTarget {
+            history,
+            state,
+            model,
+        } = target;
         let rc = self.rc();
         let budgets = derive_budgets(&rc);
         let overhead = request.overhead_tokens.max(0);
@@ -1020,12 +1019,16 @@ impl ContextManager {
                 .fold(
                     tiers,
                     &args,
-                    history,
-                    state,
-                    model,
-                    keep,
-                    protect,
-                    compact_seeded_history,
+                    PassTarget {
+                        history: &mut *history,
+                        state: &mut *state,
+                        model,
+                    },
+                    FoldOptions {
+                        keep_recent_turns: keep,
+                        protect_tail_from_index: protect,
+                        compact_seeded_history,
+                    },
                     &mut ledger,
                 )
                 .await?;
@@ -1081,30 +1084,25 @@ impl ContextManager {
     /// Tier 2b, after tier 2 in both cascades (`_fold`). `None` when there
     /// is no summariser or the fold is switched off; a fold that raised
     /// reports one attempted span.
-    #[allow(clippy::too_many_arguments)]
     async fn fold(
         &self,
         tiers: &dyn PassTiers,
         args: &TierArgs<'_>,
-        history: &mut CompactionHistory,
-        state: &mut CompactionState,
-        model: Option<&CompactionModel>,
-        keep: Option<i64>,
-        protect: Option<i64>,
-        compact_seeded_history: bool,
+        target: PassTarget<'_>,
+        options: FoldOptions,
         ledger: &mut Ledger,
     ) -> Result<Option<Tier3Result>, PassError> {
+        let PassTarget {
+            history,
+            state,
+            model,
+        } = target;
         let Some(model) = model else {
             return Ok(None);
         };
         if !args.rc.compaction_fold_enabled {
             return Ok(None);
         }
-        let options = FoldOptions {
-            keep_recent_turns: keep,
-            protect_tail_from_index: protect,
-            compact_seeded_history,
-        };
         match tiers
             .fold(args, history, model, state, &options, Some(ledger))
             .await

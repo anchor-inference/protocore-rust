@@ -86,9 +86,9 @@ pub(crate) fn llm_error_to_py(py: Python<'_>, error: &LlmError) -> PyErr {
         let class = llm.getattr(error.kind.class_name())?;
         let kwargs = PyDict::new(py);
         if error.kind == LlmErrorKind::ContextWindowExceeded {
-            kwargs.set_item("context_window", error.context_window)?;
-            kwargs.set_item("input_tokens", error.input_tokens)?;
-            kwargs.set_item("requested_output_tokens", error.requested_output_tokens)?;
+            kwargs.set_item("context_window", error.context_window())?;
+            kwargs.set_item("input_tokens", error.input_tokens())?;
+            kwargs.set_item("requested_output_tokens", error.requested_output_tokens())?;
         } else {
             if let Some(failure) = &error.classified {
                 let classified = wrap_model(py, LLM_MODULE, "ProviderFailure", failure)?;

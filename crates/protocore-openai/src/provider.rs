@@ -1223,18 +1223,18 @@ enum Phase {
     Done,
 }
 
-/// Where the lines of a response come from.
-#[allow(
-    clippy::large_enum_variant,
-    reason = "one per open response; boxing would add an allocation to every read"
-)]
+/// A response read natively: the body and the lines read from it so far.
+struct NativeBody {
+    response: reqwest::Response,
+    lines: BodyLines,
+    pending: VecDeque<String>,
+    eof: bool,
+}
+
+/// Where the lines of a response come from. The native body is boxed: one
+/// allocation per response opened keeps every variant small.
 enum Source {
-    Native {
-        response: reqwest::Response,
-        lines: BodyLines,
-        pending: VecDeque<String>,
-        eof: bool,
-    },
+    Native(Box<NativeBody>),
     Host(Box<dyn crate::transport::Opened>),
     /// Closed, or its body taken.
     Closed,
@@ -1250,12 +1250,12 @@ struct Reading {
 impl Reading {
     fn native(response: reqwest::Response) -> Self {
         Self {
-            source: Source::Native {
+            source: Source::Native(Box::new(NativeBody {
                 response,
                 lines: BodyLines::default(),
                 pending: VecDeque::new(),
                 eof: false,
-            },
+            })),
             sse: SseDecoder::default(),
             first: None,
         }
@@ -1272,15 +1272,15 @@ impl Reading {
     /// The first line of a native response, whatever it is; a body that
     /// ended empty is read as such later.
     async fn prime(&mut self) -> Result<(), reqwest::Error> {
-        let Source::Native {
+        let Source::Native(body) = &mut self.source else {
+            return Ok(());
+        };
+        let NativeBody {
             response,
             lines,
             pending,
             eof,
-        } = &mut self.source
-        else {
-            return Ok(());
-        };
+        } = &mut **body;
         if pending.is_empty() && !*eof {
             loop {
                 match response.chunk().await? {
@@ -1300,7 +1300,7 @@ impl Reading {
 
     fn status(&self) -> i64 {
         match &self.source {
-            Source::Native { response, .. } => i64::from(response.status().as_u16()),
+            Source::Native(body) => i64::from(body.response.status().as_u16()),
             Source::Host(opened) => i64::from(opened.status()),
             Source::Closed => 0,
         }
@@ -1308,7 +1308,7 @@ impl Reading {
 
     fn headers(&self) -> std::collections::BTreeMap<String, String> {
         match &self.source {
-            Source::Native { response, .. } => header_map(response.headers()),
+            Source::Native(body) => header_map(body.response.headers()),
             Source::Host(opened) => joined_headers(&opened.headers()),
             Source::Closed => Default::default(),
         }
@@ -1321,12 +1321,13 @@ impl Reading {
         name: &str,
     ) -> Result<Option<String>, ProviderError> {
         match &mut self.source {
-            Source::Native {
-                response,
-                lines,
-                pending,
-                eof,
-            } => loop {
+            Source::Native(body) => loop {
+                let NativeBody {
+                    response,
+                    lines,
+                    pending,
+                    eof,
+                } = &mut **body;
                 if let Some(line) = pending.pop_front() {
                     return Ok(Some(line));
                 }
@@ -1361,14 +1362,13 @@ impl Reading {
     /// by [`Reading::close`], after the refusal was observed.
     async fn read_all(&mut self, host: &Host, name: &str) -> Result<Bytes, ProviderError> {
         match &mut self.source {
-            Source::Native { .. } => {
-                let Source::Native { response, .. } =
-                    std::mem::replace(&mut self.source, Source::Closed)
+            Source::Native(_) => {
+                let Source::Native(body) = std::mem::replace(&mut self.source, Source::Closed)
                 else {
                     unreachable!("a native response")
                 };
                 Ok(host
-                    .guarded(response.bytes())
+                    .guarded(body.response.bytes())
                     .await?
                     .map_err(|error| transport_error(name, &error))?)
             }

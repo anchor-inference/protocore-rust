@@ -46,8 +46,8 @@ use super::sibling_walk::{
 use super::soft_stop_causes as soft_stop;
 use super::truncated_tool_call::{ParkedAnnouncer, ResultIsTerminal};
 use super::{
-    EventSink, HistoryAppender, NativeTurnPolicy, PolicyResult, PolicyStop, RunCounter, RunFn,
-    RunPredicate, await_port, cancel_checkpoint, llm_port_error,
+    CallFn, CallsFn, EventSink, HistoryAppender, MaybeStrFn, NativeTurnPolicy, PolicyResult,
+    PolicyStop, RunCounter, RunFn, RunPredicate, await_port, cancel_checkpoint, llm_port_error,
 };
 use crate::contracts::interrupt::PendingInterrupt;
 use crate::contracts::llm::{LlmError, LlmErrorKind};
@@ -108,35 +108,23 @@ where
 #[derive(Clone)]
 pub struct TruncationSalvage {
     /// The path this call was writing to, or `None` when it names none.
-    pub state_path: Arc<
-        dyn Fn(&CallCx, &dyn TurnState, &ToolCall) -> Result<Option<String>, PortError>
-            + Send
-            + Sync,
-    >,
+    pub state_path: CallFn<Option<String>>,
     /// The partial body the parser recovered, or empty when it recovered none.
     pub partial_content: Arc<dyn Fn(&ToolCall) -> String + Send + Sync>,
     /// Land that partial with a clean synthetic write.
     pub land_partial: LandPartial,
     /// The instruction a call with nothing to salvage is answered with.
-    pub recovery_text: Arc<
-        dyn Fn(&CallCx, &dyn TurnState, &[ToolCall]) -> Result<String, PortError> + Send + Sync,
-    >,
+    pub recovery_text: CallsFn<String>,
     /// Whether this truncation is a content mutation at all.
-    pub is_content_mutation:
-        Arc<dyn Fn(&CallCx, &dyn TurnState, &ToolCall) -> Result<bool, PortError> + Send + Sync>,
+    pub is_content_mutation: CallFn<bool>,
     /// The paths a set of truncated calls was writing to, for the record.
-    pub paths: Arc<
-        dyn Fn(&CallCx, &dyn TurnState, &[ToolCall]) -> Result<Vec<String>, PortError>
-            + Send
-            + Sync,
-    >,
+    pub paths: CallsFn<Vec<String>>,
     /// Whether the convergence driver is on for this run at all.
     pub driver_enabled: RunPredicate,
     /// The built-in writes whose content can be sent in chunks.
     pub chunkable_names: RunFn<BTreeSet<String>>,
     /// Remember that this path is a large file the model is part-way through.
-    pub note_truncated:
-        Arc<dyn Fn(&CallCx, &dyn TurnState, Option<&str>) -> Result<(), PortError> + Send + Sync>,
+    pub note_truncated: MaybeStrFn<()>,
     /// Advance the stall clock for a recovery turn that landed no bytes.
     pub register_turn: HistoryAppender,
 }

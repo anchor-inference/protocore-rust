@@ -19,29 +19,22 @@
 /// The instance holds `values` in the catalog's field order. A second
 /// `#[pymethods]` block adds the class's own methods.
 macro_rules! mutable_dataclass {
-    (@class $pystruct:ident, $pyname:literal, $module:literal, (dict)) => {
+    (@class $pystruct:ident, $pyname:literal, $module:literal, (dict, native)) => {
         #[pyo3::pyclass(name = $pyname, module = $module, subclass, dict)]
         pub(crate) struct $pystruct {
             pub(crate) values: Vec<pyo3::Py<pyo3::PyAny>>,
-            pub(crate) native: pyo3::sync::PyOnceLock<Box<dyn std::any::Any + Send + Sync>>,
+            native: pyo3::sync::PyOnceLock<Box<dyn std::any::Any + Send + Sync>>,
         }
-    };
-    (@class $pystruct:ident, $pyname:literal, $module:literal, (slots)) => {
-        #[pyo3::pyclass(name = $pyname, module = $module, subclass)]
-        pub(crate) struct $pystruct {
-            pub(crate) values: Vec<pyo3::Py<pyo3::PyAny>>,
-            pub(crate) native: pyo3::sync::PyOnceLock<Box<dyn std::any::Any + Send + Sync>>,
-        }
-    };
-    (
-        $pystruct:ident, $pyname:literal, $module:literal, $attrs:tt;
-        $(($index:expr, $getter:ident, $setter:ident)),* $(,)?
-    ) => {
-        $crate::bind::contracts_core::dataclass::mutable_dataclass!(@class $pystruct, $pyname, $module, $attrs);
 
         impl $pystruct {
-            /// The native handle some of the classes keep beside their fields.
-            #[allow(dead_code)]
+            fn with_values(values: Vec<pyo3::Py<pyo3::PyAny>>) -> Self {
+                Self {
+                    values,
+                    native: pyo3::sync::PyOnceLock::new(),
+                }
+            }
+
+            /// The native handle the class keeps beside its fields.
             pub(crate) fn native<T: std::any::Any + Send + Sync>(
                 &self,
                 py: pyo3::Python<'_>,
@@ -52,21 +45,45 @@ macro_rules! mutable_dataclass {
                     .downcast_ref::<T>()
                     .expect("the handle is of one type")
             }
+        }
+    };
+    (@class $pystruct:ident, $pyname:literal, $module:literal, (dict)) => {
+        #[pyo3::pyclass(name = $pyname, module = $module, subclass, dict)]
+        pub(crate) struct $pystruct {
+            pub(crate) values: Vec<pyo3::Py<pyo3::PyAny>>,
+        }
 
+        impl $pystruct {
+            fn with_values(values: Vec<pyo3::Py<pyo3::PyAny>>) -> Self {
+                Self { values }
+            }
+        }
+    };
+    (@class $pystruct:ident, $pyname:literal, $module:literal, (slots)) => {
+        #[pyo3::pyclass(name = $pyname, module = $module, subclass)]
+        pub(crate) struct $pystruct {
+            pub(crate) values: Vec<pyo3::Py<pyo3::PyAny>>,
+        }
+
+        impl $pystruct {
+            fn with_values(values: Vec<pyo3::Py<pyo3::PyAny>>) -> Self {
+                Self { values }
+            }
+        }
+    };
+    (
+        $pystruct:ident, $pyname:literal, $module:literal, $attrs:tt;
+        $(($index:expr, $getter:ident, $setter:ident)),* $(,)?
+    ) => {
+        $crate::bind::contracts_core::dataclass::mutable_dataclass!(@class $pystruct, $pyname, $module, $attrs);
+
+        impl $pystruct {
             pub(crate) fn spec() -> &'static $crate::types::dataclass::DataclassSpec {
                 $crate::types::dataclass::spec($module, $pyname).expect(concat!(
                     "the catalog declares ", $module, ".", $pyname
                 ))
             }
 
-            #[allow(dead_code)]
-            pub(crate) fn value<'py>(
-                &self,
-                py: pyo3::Python<'py>,
-                index: usize,
-            ) -> pyo3::Bound<'py, pyo3::PyAny> {
-                self.values[index].bind(py).clone()
-            }
         }
 
         #[pyo3::pymethods]
@@ -78,10 +95,12 @@ macro_rules! mutable_dataclass {
                 args: &pyo3::Bound<'_, pyo3::types::PyTuple>,
                 kwargs: Option<&pyo3::Bound<'_, pyo3::types::PyDict>>,
             ) -> pyo3::PyResult<Self> {
-                Ok(Self {
-                    values: $crate::types::dataclass::bind_init(py, Self::spec(), args, kwargs)?,
-                    native: pyo3::sync::PyOnceLock::new(),
-                })
+                Ok(Self::with_values($crate::types::dataclass::bind_init(
+                    py,
+                    Self::spec(),
+                    args,
+                    kwargs,
+                )?))
             }
 
             #[classattr]
@@ -154,3 +173,12 @@ macro_rules! mutable_dataclass {
 }
 
 pub(crate) use mutable_dataclass;
+
+/// The field at `index` of a mutable dataclass's `values`.
+pub(crate) fn field<'py>(
+    values: &[pyo3::Py<pyo3::PyAny>],
+    py: pyo3::Python<'py>,
+    index: usize,
+) -> pyo3::Bound<'py, pyo3::PyAny> {
+    values[index].bind(py).clone()
+}

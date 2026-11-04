@@ -6,11 +6,11 @@
 //! (`runtime/turn_policies/*.py` at the pin), each branch on a fake run.
 
 #[path = "policies/fake_state.rs"]
-mod fake_state;
+pub mod fake_state;
 #[path = "policies/rig.rs"]
-mod rig;
+pub mod rig;
 #[path = "policies/support.rs"]
-mod support;
+pub mod support;
 
 use std::sync::Arc;
 
@@ -35,7 +35,7 @@ use protocore::runtime::turn_policies::terminal_nudge::{
 use protocore::runtime::turn_policies::truncated_tool_call::{
     TruncatedToolCallArgs, TruncatedToolCallRecoveryPolicy,
 };
-use protocore::runtime::turn_policies::{EventSink, PolicyStop, VecSink};
+use protocore::runtime::turn_policies::{PolicyStop, VecSink};
 use rig::*;
 use serde_json::{Map, json};
 
@@ -992,6 +992,3 @@ fn a_prose_gate_repair_in_the_tail_stops_the_batch_and_lets_the_round_restart() 
     assert_eq!(tags(&events).last().unwrap(), "tool_use_stop");
     assert_eq!(directive(&turn), TurnDirective::RestartTurn);
 }
-
-#[allow(dead_code)]
-fn unused(_: &dyn EventSink) {}

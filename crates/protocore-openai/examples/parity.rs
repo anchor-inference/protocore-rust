@@ -48,11 +48,11 @@ fn error_json(error: &LlmError) -> Value {
         },
     );
     if error.kind == LlmErrorKind::ContextWindowExceeded {
-        out.insert("context_window".into(), json!(error.context_window));
-        out.insert("input_tokens".into(), json!(error.input_tokens));
+        out.insert("context_window".into(), json!(error.context_window()));
+        out.insert("input_tokens".into(), json!(error.input_tokens()));
         out.insert(
             "requested_output_tokens".into(),
-            json!(error.requested_output_tokens),
+            json!(error.requested_output_tokens()),
         );
     }
     Value::Object(out)

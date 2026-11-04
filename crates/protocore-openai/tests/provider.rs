@@ -7,7 +7,7 @@
 //! they are classified, timeouts, and a cancellation in the middle of a
 //! stream that must close its connection.
 
-mod support;
+pub mod support;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -505,9 +505,9 @@ async fn a_401_is_an_auth_failure_and_a_context_overflow_carries_its_sizes() {
     assert_eq!(overflow.kind, LlmErrorKind::ContextWindowExceeded);
     assert_eq!(
         (
-            overflow.context_window,
-            overflow.input_tokens,
-            overflow.requested_output_tokens
+            overflow.context_window(),
+            overflow.input_tokens(),
+            overflow.requested_output_tokens()
         ),
         (Some(8192), Some(7000), Some(2000))
     );

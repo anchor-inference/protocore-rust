@@ -33,8 +33,8 @@ use protocore::runtime::context::compaction::{
 };
 use protocore::runtime::context::ledger::Ledger;
 use protocore::runtime::context::manager::{
-    self as cm, ContextManager, NativeTiers, PassError, PassRequest, PassTiers, RestoreRow,
-    TierArgs, TierFailure,
+    self as cm, ContextManager, NativeTiers, PassError, PassRequest, PassTarget, PassTiers,
+    RestoreRow, TierArgs, TierFailure,
 };
 
 use super::common::{HostHistory, HostModel, cx_of, message_of, messages_of, ports_with};
@@ -400,7 +400,12 @@ impl PyContextManager {
 
     /// A routine pass: the cascade under the routine profile.
     #[pyo3(signature = (*, history, compaction_state, tenant_id, model_name, observability=None, protect_tail_from_index=None, record_request=None, llm_tiers=true, overhead_tokens=0))]
-    #[allow(clippy::too_many_arguments)]
+    // The pin's keyword-only method, one parameter per keyword: pyo3 takes
+    // a Python signature as the function's own parameters.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the pin's keyword-only signature, keyword for keyword"
+    )]
     fn run_compaction(
         &self,
         py: Python<'_>,
@@ -437,7 +442,12 @@ impl PyContextManager {
     /// An emergency pass: the same cascade, with units the census wrote off
     /// retried.
     #[pyo3(signature = (*, history, compaction_state, tenant_id, model_name, observability=None, protect_tail_from_index=None, record_request=None, reactive=false, llm_tiers=true, overhead_tokens=0))]
-    #[allow(clippy::too_many_arguments)]
+    // The pin's keyword-only method, one parameter per keyword: pyo3 takes
+    // a Python signature as the function's own parameters.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the pin's keyword-only signature, keyword for keyword"
+    )]
     fn force_compaction(
         &self,
         py: Python<'_>,
@@ -893,9 +903,11 @@ impl TurnBody for PassCall {
                 .pass_with(
                     &tiers,
                     &cx,
-                    &mut view,
-                    &mut state,
-                    model.as_ref(),
+                    PassTarget {
+                        history: &mut view,
+                        state: &mut state,
+                        model: model.as_ref(),
+                    },
                     &args.request,
                     args.forced,
                 )

@@ -6,7 +6,7 @@
 //! a tool-visibility policy.
 
 #[path = "policies/log_capture.rs"]
-mod log_capture;
+pub mod log_capture;
 
 use std::collections::BTreeSet;
 
