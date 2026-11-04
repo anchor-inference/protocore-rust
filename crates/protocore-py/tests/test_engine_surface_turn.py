@@ -92,6 +92,20 @@ def test_a_stop_on_the_first_of_three_deltas_keeps_what_the_pin_keeps(
     assert wheel[case][-1] == [["user", "hello"], ["assistant", "a"]]
 
 
+@pytest.mark.parametrize("case", ["cache_observer_records", "cache_observer_raises"])
+def test_the_cache_observer_is_called_as_the_pin_calls_it(
+    answers: tuple[dict, dict], case: str
+) -> None:
+    # One call per usage envelope, on the loop's thread, with the pin's
+    # arguments; a raise from it fails the attempt as the pin's does.
+    pin, wheel = answers
+    assert _without_pending(wheel[case]) == _without_pending(pin[case])
+    assert wheel[case][-1]["observations"] == [
+        {"tenant_id": "t", "cache_read_tokens": 300, "prompt_tokens": 400,
+         "cache_breakpoint_count": 1}
+    ]
+
+
 def test_the_hook_outcome_is_a_success(answers: tuple[dict, dict]) -> None:
     pin, wheel = answers
     fired = [e for e in wheel["text_turn"] if isinstance(e, list) and e[0] == "hook_fired"]

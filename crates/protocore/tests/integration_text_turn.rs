@@ -767,3 +767,130 @@ async fn an_empty_finish_with_a_redrive_appends_the_nudge_and_names_the_restart(
         json!("post_tool_empty_nudge")
     );
 }
+
+/// A host cache observer that records every call, and raises when asked to.
+struct Observer {
+    seen: protocore::exec::lock::LevelLock<Vec<(String, i64, i64, i64)>>,
+    raises: bool,
+}
+
+impl protocore::ports::policy::CacheObserver for Observer {
+    fn record_run_cache_hit_rate(
+        &self,
+        _cx: &CallCx,
+        tenant_id: &str,
+        cache_read_tokens: i64,
+        prompt_tokens: i64,
+        cache_breakpoint_count: i64,
+    ) -> Result<(), PortError> {
+        self.seen.with(|seen| {
+            seen.push((
+                tenant_id.to_string(),
+                cache_read_tokens,
+                prompt_tokens,
+                cache_breakpoint_count,
+            ))
+        });
+        if self.raises {
+            return Err(PortError::exception(
+                [
+                    "builtins.RuntimeError",
+                    "builtins.Exception",
+                    "builtins.BaseException",
+                ],
+                "observer down",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn observed_rig(raises: bool) -> (harness::Rig, Arc<Observer>) {
+    let rig = rig();
+    let observer = Arc::new(Observer {
+        seen: protocore::exec::lock::LevelLock::new(protocore::exec::lock::Level::Cell, Vec::new()),
+        raises,
+    });
+    let mut config = (*rig.engine.config()).clone();
+    config.cache_observer = Some(observer.clone());
+    rig.engine.set_config(config);
+    rig.llm
+        .queue_scripted_stream(three_delta_script_with_usage());
+    (rig, observer)
+}
+
+/// The three deltas with a usage envelope after them, before the finish.
+fn three_delta_script_with_usage() -> Vec<protocore::contracts::llm::LLMStreamEvent> {
+    let mut script = three_delta_script(&[]);
+    let at = script
+        .iter()
+        .position(|e| e.name == "content_block_stop")
+        .unwrap();
+    script.insert(
+        at,
+        stream_event(
+            "usage",
+            json!({"input_tokens": 400, "output_tokens": 7, "cache_read_input_tokens": 300}),
+        ),
+    );
+    script
+}
+
+/// One observation per usage envelope, with the reference's arguments
+/// (`query.py:5515-5525`; the pin gives `t`, 300, 400, 1 for this run).
+#[tokio::test]
+async fn the_cache_observer_sees_every_usage_envelope() {
+    let (rig, observer) = observed_rig(false);
+    let admitted = rig.engine.admit(Some(user("hello"))).unwrap();
+    let (mut pull, task) = start(&rig.engine, admitted);
+    let events = collect(&mut pull).await;
+    task.await.unwrap().unwrap();
+    assert_eq!(
+        observer.seen.with(|seen| seen.clone()),
+        [("t".to_string(), 300, 400, 1)]
+    );
+    assert_eq!(
+        events.last().unwrap().payload["outcome"],
+        json!("completed")
+    );
+}
+
+/// An observer that raises fails the attempt like any raise inside the
+/// stream: the reference ends the run on an internal error, with the text
+/// streamed so far kept as a partial attempt.
+#[tokio::test]
+async fn a_cache_observer_that_raises_fails_the_attempt() {
+    let (rig, observer) = observed_rig(true);
+    let admitted = rig.engine.admit(Some(user("hello"))).unwrap();
+    let (mut pull, task) = start(&rig.engine, admitted);
+    let events = collect(&mut pull).await;
+    task.await.unwrap().unwrap();
+    assert_eq!(observer.seen.with(|seen| seen.len()), 1);
+    let k = kinds(&events);
+    assert_eq!(
+        k[k.len() - 6..],
+        [
+            "content_block_delta",
+            "content_block_delta",
+            "content_block_delta",
+            "state_changed",
+            "error",
+            "message_stop"
+        ]
+    );
+    let n = events.len();
+    assert_eq!(
+        Value::Object(events[n - 3].payload.clone()),
+        json!({"from": "running", "to": "failed", "reason": "internal_error"})
+    );
+    assert_eq!(
+        Value::Object(events[n - 2].payload.clone()),
+        json!({"kind": "internal_error", "message": "observer down"})
+    );
+    assert_eq!(
+        events[n - 1].payload["cause"],
+        json!({"kind": "internal_error", "detail": "observer down", "failure": null})
+    );
+    assert_eq!(rig.engine.history().last().unwrap().text(), "abc");
+    assert_eq!(rig.engine.state(), LoopState::Failed);
+}

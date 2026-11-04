@@ -133,3 +133,40 @@ async def test_a_host_provider_error_reaches_the_terminal_with_its_verdict() -> 
         },
     }
     assert stop.payload["recoverable_after"] is None
+
+
+async def test_the_cache_observer_runs_in_the_consuming_task_on_the_loop_thread() -> None:
+    import threading
+
+    from protocore.contracts.llm import LLMStreamEvent
+
+    seen = []
+
+    class Observer:
+        def record_run_cache_hit_rate(self, **kwargs) -> None:
+            seen.append((kwargs, threading.get_ident(), asyncio.current_task()))
+
+    engine, llm = _engine()
+    engine.config = type(engine.config)(
+        **{**{k: getattr(engine.config, k) for k in ("run_id", "tenant_id", "account_id",
+                                                      "session_id", "model_name",
+                                                      "tool_rules_mark_key", "rc")},
+           "cache_observer": Observer()},
+    )
+    llm.queue_scripted_stream([
+        LLMStreamEvent(name="content_block_delta", payload={"kind": "text", "text": "hi"}),
+        LLMStreamEvent(name="usage", payload={"input_tokens": 40, "cache_read_input_tokens": 8}),
+        LLMStreamEvent(name="message_stop", payload={"stop_reason": "end_turn"}),
+    ])
+    before = rs.runtime_info()["inline_host_calls"]
+    async for _ in engine.run(_user("hello")):
+        consumer = asyncio.current_task()
+    assert len(seen) == 1
+    kwargs, thread, task = seen[0]
+    assert kwargs == {"tenant_id": "t", "cache_read_tokens": 8, "prompt_tokens": 40,
+                      "cache_breakpoint_count": 1}
+    # The trampoline: the host's sync method runs on the loop's thread, in the
+    # task that consumes the turn, never on a worker.
+    assert thread == threading.get_ident()
+    assert task is consumer
+    assert rs.runtime_info()["inline_host_calls"] > before

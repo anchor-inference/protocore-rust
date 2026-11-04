@@ -1247,7 +1247,13 @@ pub async fn text_round(
                     let delta = ev.payload.get("text").and_then(Value::as_str).unwrap_or("");
                     text_delta(engine, cx, &mut open, &mut text, delta).await?;
                 }
-                "usage" => add_usage(engine, cx, &calibration_request, &ev.payload),
+                // `if delta.kind is usage and delta.usage` (`query.py:5470`):
+                // an empty envelope is not one.
+                "usage" if !ev.payload.is_empty() => {
+                    if let Err(error) = add_usage(engine, cx, &calibration_request, &ev.payload) {
+                        return failed_round(error, text);
+                    }
+                }
                 "message_stop" => {
                     // `_normalise_finish_reason` (`llm/delta_bridge.py`).
                     let raw = ev
@@ -1284,8 +1290,10 @@ pub async fn text_round(
                     .await?;
                 }
                 ProviderDeltaKind::Usage => {
-                    if let Some(u) = d.usage.as_ref().filter(|u| !u.is_empty()) {
-                        add_usage(engine, cx, &calibration_request, u);
+                    if let Some(u) = d.usage.as_ref().filter(|u| !u.is_empty())
+                        && let Err(error) = add_usage(engine, cx, &calibration_request, u)
+                    {
+                        return failed_round(error, text);
                     }
                 }
                 ProviderDeltaKind::Finish => {
@@ -1383,15 +1391,26 @@ pub fn tokens_used_payload(usage: &crate::runtime::usage::TokenUsage) -> Value {
     })
 }
 
-/// A usage envelope of the stream (`query.py:5470-5510`): the totals, and
+/// How a raise inside the stream's iteration ends the round: an `Exception`
+/// is the attempt's failure (`except Exception as exc`, `query.py:3791`),
+/// anything else leaves the turn.
+fn failed_round(error: crate::ports::PortError, text: String) -> Result<Round, TurnError> {
+    match error {
+        e @ crate::ports::PortError::Exception(_) => Ok(Round::Failed { error: e, text }),
+        other => Err(other.into()),
+    }
+}
+
+/// A usage envelope of the stream (`query.py:5470-5525`): the totals, and
 /// when the provider reported the prompt, the observed size, the anchor and
-/// the calibration.
+/// the calibration; then the host's cache observer, whose raise is the
+/// attempt's.
 fn add_usage(
     engine: &QueryEngine,
     cx: &mut CallCx,
     request: &LLMRequest,
     usage: &Map<String, Value>,
-) {
+) -> Result<(), crate::ports::PortError> {
     let n = |k: &str| usage.get(k).and_then(Value::as_i64).unwrap_or(0);
     // `a or b or c` of the reference: the first count that is not zero.
     let cache_read = [
@@ -1437,6 +1456,25 @@ fn add_usage(
     if i > 0 {
         calibrate_token_estimate(engine, request, i);
     }
+    // `observer.record_run_cache_hit_rate(...)` (`query.py:5515-5525`),
+    // outside every lock; the count is that of the placement hints on the
+    // request (`request.extra["cache_breakpoints"]`).
+    let config = engine.config();
+    if let Some(observer) = config.cache_observer.as_ref() {
+        let breakpoints = request
+            .extra
+            .get("cache_breakpoints")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        observer.record_run_cache_hit_rate(
+            cx,
+            &config.tenant_id,
+            r,
+            i,
+            i64::try_from(breakpoints).unwrap_or(i64::MAX),
+        )?;
+    }
+    Ok(())
 }
 
 /// `_calibrate_token_estimate(engine, request, observed)` (`query.py:5771`)
