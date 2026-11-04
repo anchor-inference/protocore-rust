@@ -129,7 +129,6 @@ impl PyArtifactLedger {
     }
 
     #[classattr]
-    #[allow(non_upper_case_globals)]
     const __hash__: Option<Py<PyAny>> = None;
 
     fn is_empty(&self, py: Python<'_>) -> PyResult<bool> {
@@ -319,7 +318,6 @@ impl PySessionMemory {
     }
 
     #[classattr]
-    #[allow(non_upper_case_globals)]
     const __hash__: Option<Py<PyAny>> = None;
 
     fn is_empty(&self, py: Python<'_>) -> PyResult<bool> {
@@ -447,7 +445,6 @@ impl PyFoldResult {
     }
 
     #[classattr]
-    #[allow(non_upper_case_globals)]
     const __hash__: Option<Py<PyAny>> = None;
 
     fn __richcmp__(
