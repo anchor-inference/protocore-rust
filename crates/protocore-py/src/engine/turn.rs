@@ -32,6 +32,9 @@ pub(crate) struct EngineTurn {
     config: Py<PyAny>,
     message: Option<Py<PyAny>>,
     admitted: Option<Admitted>,
+    /// Whether the running loop keeps time of its own (`loop.time()` is not
+    /// the monotonic clock), read at admission.
+    virtual_loop: bool,
 }
 
 impl EngineTurn {
@@ -41,6 +44,7 @@ impl EngineTurn {
             config,
             message,
             admitted: None,
+            virtual_loop: false,
         }
     }
 }
@@ -63,6 +67,23 @@ fn invalid_transition(py: Python<'_>, from: String, to: String) -> PyErr {
         Ok(err) => PyErr::from_value(err),
         Err(err) => err,
     }
+}
+
+/// Whether the running loop's `time()` is its own rather than the monotonic
+/// clock: anything but `asyncio.BaseEventLoop.time` or a loop of `uvloop`.
+/// The turn's waits (`asyncio.wait_for` in the reference) then read the
+/// loop's time and arm the loop's timers.
+fn keeps_virtual_time(py: Python<'_>) -> PyResult<bool> {
+    let asyncio = py.import("asyncio")?;
+    let running = asyncio.call_method0("get_running_loop")?;
+    let class = running.get_type();
+    let module: String = class.getattr("__module__")?.extract()?;
+    if module == "uvloop" || module.starts_with("uvloop.") {
+        return Ok(false);
+    }
+    let own = class.getattr("time")?;
+    let base = asyncio.getattr("BaseEventLoop")?.getattr("time")?;
+    Ok(!own.is(&base))
 }
 
 /// How a drive's error reaches the consumer.
@@ -110,6 +131,7 @@ impl TurnBody for EngineTurn {
             .admit(message)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
         self.admitted = Some(admitted);
+        self.virtual_loop = keeps_virtual_time(py)?;
         Ok(())
     }
 
@@ -125,6 +147,15 @@ impl TurnBody for EngineTurn {
                     PyRuntimeError::new_err("the native turn was driven without admission")
                 })));
             };
+            if this.virtual_loop {
+                this.engine
+                    .set_timer(Box::new(crate::rt::py_clock::PyLoopTimer::new(
+                        drive.clone(),
+                    )));
+            } else {
+                this.engine
+                    .set_timer(Box::new(protocore::exec::clock::TokioTimer::new()));
+            }
             let scope: std::sync::Arc<dyn DriveScope> = drive.clone();
             let cx = this.engine.call_cx(scope, drive.id());
             match this.engine.drive(cx, admitted).await {

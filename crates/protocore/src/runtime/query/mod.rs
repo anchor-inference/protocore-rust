@@ -49,6 +49,7 @@ use crate::contracts::types::{
     ContentBlock, Event, HookEvent, Message, MessageRole, StopReason, TextBlock, Timestamp,
 };
 use crate::exec::cancel::cancellable_task;
+use crate::exec::timeout::{Timed, timeout_task};
 use crate::ports::drive::{CallCx, TurnScope};
 use crate::ports::history::HistorySnapshot;
 use crate::ports::llm::StreamItem;
@@ -647,6 +648,16 @@ pub async fn drive_turn(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), Tur
     };
     // `stream_result.finish_reason or ""` of the seams.
     let finish_reason = finish.clone().unwrap_or_default();
+    // The `output_truncated` seam (`query.py:3851`): a round without a finish
+    // and without calls is a cut one, resumed by `OutputCapRecoveryPolicy`
+    // unless the run was stopped (`turn_policies/output_cap.py:180-200`).
+    // The policy and the restart it asks for are the stream area's.
+    if finish.is_none() && !engine.stop_requested() {
+        return Err(TurnError::unbuilt(
+            "stream",
+            "OutputCapRecoveryPolicy over a round that ended without a finish",
+        ));
+    }
     if !crate::runtime::query_engine::history::py_blank(&text) {
         // The provider answered with something to act on, which ends the
         // recovery stretch (`query.py:3913-3917`).
@@ -1049,9 +1060,11 @@ pub enum Round {
 /// provider stream of text blocks ending in `end_turn`, without tools. The
 /// stream area replaces it with the whole of that function.
 ///
-/// Known differences, all of them that area's: no `tool_surface_advertised`
-/// event (`query.py:5214`), no cache breakpoints, no observability context,
-/// no idle watchdog, no recovery of a failed or truncated stream.
+/// It advertises the (empty) tool surface, places the cache breakpoints,
+/// carries the observability context and reads the stream under the idle
+/// watchdog. A thinking block, a tool call, a finish other than `stop` and
+/// the recovery of a failed or truncated stream are the stream area's, and
+/// refused as not built.
 pub async fn text_round(
     engine: &QueryEngine,
     cx: &mut CallCx,
@@ -1123,6 +1136,13 @@ pub async fn text_round(
             "policies",
             "_with_turn_context with a provider",
         ));
+    }
+    // `tool_surface_advertised` (`query.py:5212-5223`), claimed once the
+    // event was handed over.
+    let (advert, described) = tool_surface_advertisement(engine, cx)?;
+    yield_event(engine, cx, advert).await?;
+    if let Some((digest, audience)) = described {
+        crate::runtime::tool_surface::note_surface_described(&digest, &audience);
     }
     // The calibration is bound to the model it was measured on
     // (`query.py:5226-5231`).
@@ -1210,38 +1230,77 @@ pub async fn text_round(
     let mut open: Option<i64> = None;
     let mut stop_reason: Option<String> = None;
     let mut kind: Option<crate::ports::llm::StreamKind> = None;
+    // `_iter_with_idle_watchdog(_as_provider_deltas(upstream), ...)`
+    // (`query.py:5429-5435`): every wait for the next delta has its budget.
+    let timer_handle = engine.timer();
+    let timer: &dyn crate::exec::clock::Timer = &**timer_handle;
+    let mut watchdog = IdleWatchdog::new(&rc, first_delta_budget(&calibration_request, &rc));
     loop {
-        let item = match cancellable_task(cx.cancel(), stream.next(cx)).await? {
-            Ok(item) => item,
-            Err(e @ crate::ports::PortError::Exception(_)) => {
-                return Ok(Round::Failed { error: e, text });
+        let (active, window) = watchdog.budget();
+        let began = timer.now();
+        let mut waited = false;
+        // The next item that is a delta: the others (`message_start`,
+        // `content_block_start`, unknown events, items of the other kind)
+        // are read within the same wait.
+        let item = loop {
+            let delay = wait_delay(active, began, timer, waited);
+            waited = true;
+            let outcome = match delay {
+                Some(delay) => {
+                    cancellable_task(cx.cancel(), timeout_task(timer, delay, stream.next(cx)))
+                        .await?
+                }
+                None => Timed::Done(cancellable_task(cx.cancel(), stream.next(cx)).await?),
+            };
+            let next = match outcome {
+                Timed::Elapsed => {
+                    return Ok(Round::Failed {
+                        error: watchdog.idle_error(active, window),
+                        text,
+                    });
+                }
+                Timed::Done(next) => next,
+            };
+            let item = match next {
+                Ok(item) => item,
+                Err(error) => return failed_round(error, text),
+            };
+            let Some(item) = item else { break None };
+            // The first item decides the kind (`query.py:13650-13665`).
+            let k = item.kind();
+            if *kind.get_or_insert(k) != k {
+                continue;
             }
-            Err(other) => return Err(other.into()),
+            if let StreamItem::Event(ev) = &item
+                && ev.name == "content_block_start"
+            {
+                let block = ev
+                    .payload
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("text");
+                if block != "text" {
+                    return Err(TurnError::unbuilt("stream", format!("a {block} block")));
+                }
+            }
+            if yields_delta(&item) {
+                break Some(item);
+            }
         };
         let Some(item) = item else { break };
-        // The first item decides the kind (`query.py:13650-13665`).
-        let k = item.kind();
-        if *kind.get_or_insert(k) != k {
-            continue;
-        }
+        watchdog.observe(&item, timer.now());
         // `if engine.stop_requested: break` (`query.py:5436`), the first
-        // statement of every iteration over the provider's deltas: only an
-        // item that becomes a delta reaches it.
-        if yields_delta(&item) && engine.stop_requested() {
+        // statement of every iteration over the provider's deltas.
+        if engine.stop_requested() {
             break;
         }
         match item {
             StreamItem::Event(ev) => match ev.name.as_str() {
-                "message_start" | "content_block_stop" => {}
-                "content_block_start" => {
-                    let kind = ev
-                        .payload
-                        .get("kind")
-                        .and_then(Value::as_str)
-                        .unwrap_or("text");
-                    if kind != "text" {
-                        return Err(TurnError::unbuilt("stream", format!("a {kind} block")));
-                    }
+                "content_block_stop" => {}
+                "content_block_delta"
+                    if ev.payload.get("kind").and_then(Value::as_str) == Some("thinking") =>
+                {
+                    return Err(TurnError::unbuilt("stream", "a thinking delta"));
                 }
                 "content_block_delta" => {
                     let delta = ev.payload.get("text").and_then(Value::as_str).unwrap_or("");
@@ -1301,6 +1360,9 @@ pub async fn text_round(
                     stop_reason = d.finish_reason.map(|f| f.as_str().to_string());
                     break;
                 }
+                // A transport heartbeat: it resets the watchdog and is
+                // nothing else (`query.py:5436-5747` has no branch for it).
+                ProviderDeltaKind::Progress => {}
                 other => return Err(TurnError::unbuilt("stream", format!("a {other:?} delta"))),
             },
         }
@@ -1344,24 +1406,237 @@ pub async fn text_round(
     })
 }
 
+/// The payload of `tool_surface_advertised` for the empty surface of a run
+/// without tools (`_tool_surface_advertised_payload`, `query.py:1969`), and
+/// the claim to record once it was handed over: the digest and the reader
+/// when the advertisement describes the surface.
+fn tool_surface_advertisement(
+    engine: &QueryEngine,
+    cx: &mut CallCx,
+) -> Result<(TurnEvent, Option<(String, String)>), TurnError> {
+    let config = engine.config();
+    if !config.discovered_tools.is_empty() {
+        // `seed_group_events` and the discovered tools of the surface.
+        return Err(TurnError::unbuilt(
+            "context",
+            "the discovered tools of the advertised surface",
+        ));
+    }
+    let policy = engine.effective_tool_policy();
+    let surface = crate::runtime::tool_surface::read_tool_surface(&[]);
+    let audience = if config.session_id.is_empty() {
+        config.run_id.clone()
+    } else {
+        config.session_id.clone()
+    };
+    let describe =
+        crate::runtime::tool_surface::surface_needs_describing(&surface.digest, &audience);
+    let deferral = engine.with_state(cx, |s| s.tool_deferral.clone());
+    let groups: Vec<Value> = crate::runtime::tool_deferral::group_states(
+        deferral.as_ref(),
+        &std::collections::HashSet::new(),
+    )
+    .into_iter()
+    .map(|(name, load, state)| json!({"name": name, "load": load, "state": state}))
+    .collect();
+    let argument_names: std::collections::BTreeMap<&str, &[String]> = config
+        .tool_roles
+        .argument_aliases()
+        .map(|(slot, names)| (slot.as_str(), names))
+        .collect();
+    let payload = obj(json!({
+        "turn_id": engine.turn_id(),
+        "tool_count": surface.names.len(),
+        "tool_names": surface.names,
+        "tool_surface_digest": surface.digest,
+        "tool_surface_described": describe,
+        "discovered_tool_names": [],
+        "configured_pinned_tool_names": config.tool_visibility_policy.pinned,
+        "forced_pinned_tool_names": policy.forced_pinned,
+        "deferred_tool_groups": deferral.as_ref().map(|d| d.deferred_groups.clone()).unwrap_or_default(),
+        "deferred_tool_count": deferral.as_ref().map_or(0, |d| d.deferred_names.len()),
+        "tool_deferral_reasons": deferral.as_ref().map(|d| d.reasons.clone()).unwrap_or_default(),
+        "tool_groups": groups,
+        "retrieval_top_k": config.rc.tool_retrieval_top_k,
+        "argument_names": argument_names,
+        "tools": [],
+    }));
+    let claim = describe.then(|| (surface.digest.clone(), audience));
+    Ok((
+        turn_event(engine, EventType::ToolSurfaceAdvertised, payload),
+        claim,
+    ))
+}
+
+/// `_first_delta_budget(request, rc)` (`query.py:6156`): a request that
+/// asked for thinking may stay silent for the reasoning budget before its
+/// first token.
+fn first_delta_budget(
+    request: &LLMRequest,
+    rc: &crate::contracts::runtime_constants::LoopConstants,
+) -> Option<f64> {
+    (request.extra.get("enable_thinking") == Some(&Value::Bool(true)))
+        .then_some(rc.llm_stream_reasoning_idle_timeout_seconds)
+}
+
+/// What is left of a wait's budget: all of it on the first read, the rest
+/// of it after items that were not deltas; `None` for a budget without end.
+fn wait_delay(
+    active: f64,
+    began: std::time::Duration,
+    timer: &dyn crate::exec::clock::Timer,
+    waited: bool,
+) -> Option<std::time::Duration> {
+    if !active.is_finite() && active > 0.0 {
+        return None;
+    }
+    // `wait_for` with a timeout of zero or less times out at once.
+    let budget = std::time::Duration::try_from_secs_f64(active).unwrap_or_default();
+    if !waited {
+        return Some(budget);
+    }
+    Some((began + budget).saturating_sub(timer.now()))
+}
+
+/// The state `_iter_with_idle_watchdog` (`query.py:6170`) keeps between two
+/// deltas: which budget the next wait gets, and when the last delta came.
+struct IdleWatchdog {
+    idle_timeout: f64,
+    stall_threshold: f64,
+    reasoning_idle_timeout: f64,
+    first_delta_timeout: Option<f64>,
+    last_delta_at: Option<std::time::Duration>,
+    in_reasoning_window: bool,
+    awaiting_first_token: bool,
+}
+
+impl IdleWatchdog {
+    fn new(
+        rc: &crate::contracts::runtime_constants::LoopConstants,
+        first_delta_timeout: Option<f64>,
+    ) -> Self {
+        Self {
+            idle_timeout: rc.llm_stream_idle_timeout_seconds,
+            stall_threshold: rc.llm_stream_stall_threshold_seconds,
+            reasoning_idle_timeout: rc.llm_stream_reasoning_idle_timeout_seconds,
+            first_delta_timeout,
+            last_delta_at: None,
+            in_reasoning_window: false,
+            awaiting_first_token: first_delta_timeout.is_some(),
+        }
+    }
+
+    /// The budget of the next wait and the window it belongs to.
+    fn budget(&self) -> (f64, &'static str) {
+        match self.first_delta_timeout {
+            Some(first) if self.awaiting_first_token => {
+                (first.max(self.idle_timeout), "first_token")
+            }
+            _ if self.in_reasoning_window => (self.reasoning_idle_timeout, "reasoning"),
+            _ => (self.idle_timeout, "baseline"),
+        }
+    }
+
+    /// A delta came at `now`: the stall warning, then the windows.
+    fn observe(&mut self, item: &StreamItem, now: std::time::Duration) {
+        let (active, window) = self.budget();
+        if let Some(last) = self.last_delta_at {
+            let gap = now.saturating_sub(last).as_secs_f64();
+            if gap > self.stall_threshold {
+                tracing::warn!(
+                    target: "protocore.runtime.query",
+                    "DIAG llm_stream.stall gap_s={gap:.1} stall_threshold_s={:.1} \
+                     active_timeout_s={active:.1} window={window}",
+                    self.stall_threshold
+                );
+            }
+        }
+        let kind = delta_kind(item);
+        if kind == Some(ProviderDeltaKind::Thinking) {
+            if !self.in_reasoning_window {
+                tracing::warn!(
+                    target: "protocore.runtime.query",
+                    "DIAG llm_stream.reasoning_window_open idle_timeout_s={:.1} \
+                     reasoning_idle_timeout_s={}",
+                    self.idle_timeout,
+                    crate::contracts::config::python_float_repr(self.reasoning_idle_timeout)
+                );
+            }
+            self.in_reasoning_window = true;
+        } else if kind == Some(ProviderDeltaKind::Progress) {
+        } else if self.in_reasoning_window {
+            tracing::warn!(
+                target: "protocore.runtime.query",
+                "DIAG llm_stream.reasoning_window_close delta_kind={}",
+                kind.map_or("text", ProviderDeltaKind::as_str)
+            );
+            self.in_reasoning_window = false;
+        }
+        if kind != Some(ProviderDeltaKind::Progress) {
+            self.awaiting_first_token = false;
+        }
+        self.last_delta_at = Some(now);
+    }
+
+    /// `LLMStreamIdleError`, classified as a timeout the next provider may
+    /// answer (`query.py:6237-6256`).
+    fn idle_error(&self, active: f64, window: &str) -> crate::ports::PortError {
+        use crate::contracts::llm::{
+            LlmError, LlmErrorKind, ProviderFailure, ProviderFailureReason,
+        };
+        let message = format!(
+            "LLM stream idle for >{active:.1}s (window={window}, last_delta_seen=thinking={}) \
+             \u{2014} terminating",
+            if self.in_reasoning_window {
+                "True"
+            } else {
+                "False"
+            }
+        );
+        let error = LlmError::new(
+            LlmErrorKind::StreamIdle,
+            message.clone(),
+            None,
+            Some(ProviderFailure::new(
+                ProviderFailureReason::Timeout,
+                true,
+                "",
+            )),
+        );
+        crate::ports::PortError::Exception(
+            crate::ports::Raised::new(LlmErrorKind::StreamIdle.class_chain(), message)
+                .with_native(Arc::new(error)),
+        )
+    }
+}
+
+/// The kind of the `ProviderDelta` an item becomes, `None` for none.
+fn delta_kind(item: &StreamItem) -> Option<ProviderDeltaKind> {
+    match item {
+        StreamItem::Delta(d) => Some(d.kind),
+        StreamItem::Event(ev) => match ev.name.as_str() {
+            "content_block_delta"
+                if ev.payload.get("kind").and_then(Value::as_str) == Some("thinking") =>
+            {
+                Some(ProviderDeltaKind::Thinking)
+            }
+            "content_block_delta" | "content_block_stop" => Some(ProviderDeltaKind::Text),
+            "tool_use_start" => Some(ProviderDeltaKind::ToolUseStart),
+            "tool_use_input_delta" => Some(ProviderDeltaKind::ToolUseInput),
+            "tool_use_stop" => Some(ProviderDeltaKind::ToolUseStop),
+            "usage" => Some(ProviderDeltaKind::Usage),
+            "message_stop" => Some(ProviderDeltaKind::Finish),
+            _ => None,
+        },
+    }
+}
+
 /// Whether a stream item becomes a `ProviderDelta` of the reference
 /// (`stream_events_to_provider_deltas`, `runtime/llm/delta_bridge.py:32`):
 /// every delta does, and every event but `message_start`,
 /// `content_block_start` and the unknown ones.
 fn yields_delta(item: &StreamItem) -> bool {
-    match item {
-        StreamItem::Delta(_) => true,
-        StreamItem::Event(ev) => matches!(
-            ev.name.as_str(),
-            "content_block_delta"
-                | "content_block_stop"
-                | "tool_use_start"
-                | "tool_use_input_delta"
-                | "tool_use_stop"
-                | "usage"
-                | "message_stop"
-        ),
-    }
+    delta_kind(item).is_some()
 }
 
 /// `_emit_voluntary_completion` (`query.py:1037`) while no wind-down is
@@ -1956,7 +2231,7 @@ pub mod policies {
             reasoning_cut_event: Arc::new(|_, _, _, _, _| {
                 Err(not_built("_policy_reasoning_cut_event"))
             }),
-            enter_wind_down: Arc::new(|_, _, _, _, _| Err(not_built("_enter_soft_stop"))),
+            enter_wind_down: wind_down_entry(engine),
             wind_down_budget: Arc::new(|_, _, _| Err(not_built("_soft_stop_turn_budget"))),
             llm_terminal: Arc::new(|_, _, _, _, _| {
                 Box::pin(async { Err(PolicyStop::Port(not_built("_emit_llm_terminal"))) })
@@ -1967,6 +2242,22 @@ pub mod policies {
             // `_forced_terminal.request_mode(engine) is not None`: the
             // dispatch area's forcing; the skeleton never forces a request.
             forcing_terminal_call: Arc::new(|_, _| Ok(false)),
+        })
+    }
+
+    /// `_enter_soft_stop(engine, ...)` (`query.py:346`): no events while the
+    /// wind-down is switched off (the caller then takes its own terminal),
+    /// and not built when it is on. The skeleton never arms one, so
+    /// `is_armed` is false.
+    fn wind_down_entry(
+        engine: &QueryEngine,
+    ) -> crate::runtime::turn_policies::run_ceilings::WindDownEntry {
+        let engine = engine.clone();
+        Arc::new(move |_, _, _, _, _| {
+            if !engine.rc().soft_stop_enabled {
+                return Ok(Vec::new());
+            }
+            Err(not_built("_enter_soft_stop"))
         })
     }
 
@@ -2039,7 +2330,7 @@ pub mod policies {
                     )))
                 })
             }),
-            wind_down: Arc::new(|_, _, _, _, _| Err(not_built("_enter_soft_stop"))),
+            wind_down: wind_down_entry(engine),
             wind_down_budget: Arc::new(|_, _, _| Err(not_built("_soft_stop_turn_budget"))),
             llm_terminal: Arc::new(move |_, _, exc, kind, out| {
                 let engine = e3.clone();

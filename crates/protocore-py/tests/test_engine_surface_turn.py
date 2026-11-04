@@ -48,7 +48,7 @@ def answers() -> tuple[dict, dict]:
 
 
 #: Events the native turn does not emit yet, with the area that brings them.
-NOT_YET = {"tool_surface_advertised": "stream"}
+NOT_YET: dict[str, str] = {}
 
 
 def _without_pending(run: list) -> list:
@@ -65,17 +65,11 @@ def test_a_continuation_of_nothing_is_the_pins(answers: tuple[dict, dict]) -> No
     assert wheel["continuation_of_nothing"] == pin["continuation_of_nothing"]
 
 
-@pytest.mark.xfail(strict=True, reason="tool_surface_advertised (stream area) is not emitted yet")
 def test_a_text_turn_is_the_pins_event_for_event(answers: tuple[dict, dict]) -> None:
     pin, wheel = answers
     assert wheel["text_turn"] == pin["text_turn"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="the pin stops at the round's first checkpoint, after tool_surface_advertised "
-    "(stream area); the native round has no such event yet and stops later",
-)
 def test_a_stop_from_the_body_is_the_pins(answers: tuple[dict, dict]) -> None:
     pin, wheel = answers
     assert wheel["text_turn_stop_inside"] == pin["text_turn_stop_inside"]
@@ -104,6 +98,27 @@ def test_the_cache_observer_is_called_as_the_pin_calls_it(
         {"tenant_id": "t", "cache_read_tokens": 300, "prompt_tokens": 400,
          "cache_breakpoint_count": 1}
     ]
+
+
+@pytest.mark.parametrize(
+    "case", ["idle_without_retries_or_wind_down", "idle_after_the_first_delta"]
+)
+def test_a_provider_that_goes_silent_meets_the_pins_idle_watchdog(
+    answers: tuple[dict, dict], case: str
+) -> None:
+    # The watchdog cuts the stream after the idle budget with the pin's
+    # error. With retries and the wind-down off the run fails on it event for
+    # event; with them on (the defaults), the retry is a restart of the turn,
+    # not built yet: the wheel ends there with UnbuiltError, after the pin's
+    # events up to the retry's state change.
+    pin, wheel = answers
+    if case == "idle_without_retries_or_wind_down":
+        assert wheel[case] == pin[case]
+        return
+    retry = next(i for i, e in enumerate(pin[case]) if isinstance(e, list) and e[0] == "state_changed"
+                 and e[1].get("reason") == "transient_llm_error_retry")
+    assert wheel[case][:retry] == pin[case][:retry]
+    assert wheel[case][retry][0] == "raised" and wheel[case][retry][1] == "UnbuiltError"
 
 
 def test_the_hook_outcome_is_a_success(answers: tuple[dict, dict]) -> None:

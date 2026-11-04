@@ -34,7 +34,7 @@ def _engine(llm, **config):
     return QueryEngine(
         config=QueryEngineConfig(
             run_id="r", tenant_id="t", session_id="s", model_name="m",
-            rc=LoopConstants(model_context_window=4096), **config,
+            **{"rc": LoopConstants(model_context_window=4096), **config},
         ),
         llm_provider=llm,
         tool_registry=InMemoryToolRegistry(),
@@ -93,7 +93,41 @@ async def _cases() -> dict:
         engine = _engine(llm, cache_observer=observer)
         answers[case] = await _run(engine, _user("hello"))
         answers[case].append({"observations": observer.seen, "history": _history(engine)})
+    answers["idle_after_the_first_delta"] = await _run(
+        _engine(_Hangs(), rc=_idle_rc()), _user("hello")
+    )
+    answers["idle_without_retries_or_wind_down"] = await _run(
+        _engine(_Hangs(), rc=_idle_rc(
+            llm_transient_error_retry_max_attempts=0, soft_stop_enabled=False)),
+        _user("hello"),
+    )
     return answers
+
+
+def _idle_rc(**rc):
+    from protocore.contracts.runtime_constants import LoopConstants
+
+    return LoopConstants(
+        model_context_window=4096,
+        llm_stream_idle_timeout_seconds=0.2,
+        llm_stream_stall_threshold_seconds=0.05,
+        **rc,
+    )
+
+
+class _Hangs:
+    """A provider that streams one delta and then nothing, for ever."""
+
+    def __getattr__(self, name):
+        from protocore.tests_support.adapters import InMemoryLLMProvider
+
+        return getattr(InMemoryLLMProvider(), name)
+
+    async def stream_with_tools(self, request):
+        from protocore.contracts.llm import LLMStreamEvent
+
+        yield LLMStreamEvent(name="content_block_delta", payload={"kind": "text", "text": "a"})
+        await asyncio.sleep(3600)
 
 
 class _Observer:
