@@ -20,9 +20,10 @@ adapters from ``config`` (the fields that differ from the defaults) and
   ``_persist_snapshot`` sees (the message is ``message``);
 - ``stop``: ``engine.stop()`` outside a drive;
 - ``rearm``: ``engine.rearm()`` after a terminal run;
-- ``turn``: a whole text turn (``reply`` queued on the provider); the native
-  engine refuses the snapshot after it, and the case records what the pin
-  answers so the test can name every field that moved.
+- ``turn``: a whole text turn (``reply`` queued on the provider, or the
+  ``script`` of stream events, or - with ``provider_raises`` - a provider
+  whose stream raises ``RuntimeError`` with that message, so the run ends
+  failed and the snapshot carries its cause).
 
 The clocks are fixed (``clock``) and every message carries its own
 ``created_at``, so the file does not depend on the date; the rules mark is
@@ -126,6 +127,8 @@ CASES: list[dict[str, Any]] = [
          {"name": "usage", "payload": {"input_tokens": 120, "output_tokens": 7}},
          {"name": "message_stop", "payload": {"stop_reason": "end_turn"}},
      ]},
+    {"name": "after_provider_failure", "actions": ["turn"], "message": _msg("user", _text("hi")),
+     "provider_raises": "boom"},
 ]
 
 
@@ -177,6 +180,16 @@ class _Stop(Exception):
     pass
 
 
+def _raising(message: str) -> Any:
+    """A ``stream_with_tools`` whose stream raises ``RuntimeError(message)``."""
+
+    async def stream(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError(message)
+        yield  # pragma: no cover
+
+    return stream
+
+
 async def _case(case: dict[str, Any]) -> dict[str, Any]:
     clock = _Clock()
     clock.install()
@@ -192,7 +205,9 @@ async def _case(case: dict[str, Any]) -> dict[str, Any]:
         elif action == "rearm":
             engine.rearm()
         elif action == "turn":
-            if "script" in case:
+            if "provider_raises" in case:
+                llm.stream_with_tools = _raising(case["provider_raises"])  # type: ignore[method-assign]
+            elif "script" in case:
                 llm.queue_scripted_stream([LLMStreamEvent(**e) for e in case["script"]])
             else:
                 llm.queue_response(text=case["reply"])

@@ -124,8 +124,13 @@ fn build(case: &Map<String, Value>, llm: &InMemoryLLMProvider) -> (QueryEngine, 
         }
     }
     config.rc = Arc::new(rc);
+    let provider: Arc<dyn protocore::ports::llm::LlmProvider> =
+        match case.get("provider_raises").and_then(Value::as_str) {
+            Some(message) => Arc::new(Raises(message.to_owned())),
+            None => Arc::new(llm.clone()),
+        };
     let ports = Ports::new(
-        Arc::new(llm.clone()),
+        provider,
         Arc::new(ToolRegistry::new(LexiconChoice::Off, None)),
         Arc::new(InMemoryEventStream::new()),
         Arc::new(InMemoryHookManager::new()),
@@ -151,6 +156,49 @@ fn build(case: &Map<String, Value>, llm: &InMemoryLLMProvider) -> (QueryEngine, 
         engine.set_history(h);
     }
     (engine, clock)
+}
+
+/// A provider whose stream raises `RuntimeError` with the case's message.
+struct Raises(String);
+
+impl protocore::ports::llm::LlmProvider for Raises {
+    fn stream_with_tools<'a>(
+        &'a self,
+        _: &protocore::ports::drive::CallCx,
+        _: protocore::contracts::llm::LLMRequest,
+    ) -> protocore::ports::PortFuture<'a, protocore::ports::llm::ProviderStream> {
+        protocore::ports::ready(Err(protocore::ports::PortError::exception(
+            [
+                "builtins.RuntimeError",
+                "builtins.Exception",
+                "builtins.BaseException",
+            ],
+            self.0.clone(),
+        )))
+    }
+    fn complete_structured<'a>(
+        &'a self,
+        _: &protocore::ports::drive::CallCx,
+        _: protocore::contracts::llm::LLMRequest,
+        _: Map<String, Value>,
+    ) -> protocore::ports::PortFuture<'a, protocore::contracts::llm::LLMResponse> {
+        protocore::ports::native(std::future::pending())
+    }
+    fn complete_text<'a>(
+        &'a self,
+        _: &protocore::ports::drive::CallCx,
+        _: protocore::contracts::llm::LLMRequest,
+    ) -> protocore::ports::PortFuture<'a, protocore::contracts::llm::LLMResponse> {
+        protocore::ports::native(std::future::pending())
+    }
+    fn count_tokens(
+        &self,
+        _: &protocore::ports::drive::CallCx,
+        text: &str,
+        _: Option<&str>,
+    ) -> Result<i64, protocore::ports::PortError> {
+        Ok(InMemoryLLMProvider::count_tokens(text))
+    }
 }
 
 struct SharedClock(Arc<FixedClock>);
@@ -202,7 +250,9 @@ async fn run_case(case: &Map<String, Value>) -> Result<Value, TurnError> {
             "stop" => engine.stop(),
             "rearm" => engine.rearm().unwrap(),
             "turn" => {
-                if let Some(script) = case.get("script").and_then(Value::as_array) {
+                if case.contains_key("provider_raises") {
+                    // The provider raises on its own; nothing to queue.
+                } else if let Some(script) = case.get("script").and_then(Value::as_array) {
                     llm.queue_scripted_stream(
                         script
                             .iter()
@@ -260,7 +310,7 @@ async fn the_native_snapshot_is_the_pins_byte_for_byte() {
     assert!(failures.is_empty(), "{failures:#?}");
     assert_eq!(
         cases().len(),
-        11,
+        12,
         "every case of the golden file is compared"
     );
 }
@@ -334,4 +384,16 @@ fn the_history_cache_follows_every_change() {
     let empty = HistorySnapshot::new();
     assert_eq!(cache.dump(&empty), fresh(&empty));
     assert_eq!(cache.dump(&h), fresh(&h));
+}
+
+/// The reasoning-cut counter is the engine's, not a constant: the pin
+/// writes `self._reasoning_length_cut_count` (`query_engine.py:3352`) so a
+/// resumed run does not get its recovery budget back.
+#[tokio::test]
+async fn the_reasoning_cut_count_is_read_from_the_state() {
+    let llm = InMemoryLLMProvider::new();
+    let (engine, _clock) = build(&case("fresh"), &llm);
+    engine.with_state_host(|s| s.reasoning_length_cut_count = 2);
+    let native = snapshot(&engine).unwrap();
+    assert_eq!(native["reasoning_length_cut_count"], Value::from(2));
 }
