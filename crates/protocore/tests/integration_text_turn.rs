@@ -1155,3 +1155,67 @@ async fn a_verdict_outside_the_enumeration_reaches_the_terminal_as_the_pins() {
                            "retry_after_seconds": 2.5, "provider_message": "over capacity"}})
     );
 }
+
+/// Usage counts read as `int(x)` reads them: floats truncated, strings
+/// parsed, bools as 0 or 1, `a or b or c` by truthiness; a value `int()`
+/// refuses fails the attempt with its error. The expected totals and errors
+/// are the pin's for the same envelopes.
+#[tokio::test]
+async fn usage_counts_are_read_as_the_reference_converts_them() {
+    let cases = [
+        (
+            json!({"input_tokens": 12.0, "output_tokens": "7",
+                   "cache_read_input_tokens": " 3 ", "cache_read_tokens": 5}),
+            Ok((12, 7, 3)),
+        ),
+        (
+            json!({"input_tokens": 12.9, "output_tokens": true,
+                   "cache_read_input_tokens": "0", "cache_read_tokens": 5}),
+            Ok((12, 1, 0)),
+        ),
+        (json!({"input_tokens": "1_000"}), Ok((1000, 0, 0))),
+        (
+            json!({"input_tokens": "abc"}),
+            Err("invalid literal for int() with base 10: 'abc'"),
+        ),
+        (
+            json!({"input_tokens": null}),
+            Err(
+                "int() argument must be a string, a bytes-like object or a real number, not 'NoneType'",
+            ),
+        ),
+    ];
+    for (usage, expected) in cases {
+        let rig = rig();
+        rig.llm.queue_scripted_stream(vec![
+            stream_event("content_block_delta", json!({"kind": "text", "text": "a"})),
+            stream_event("usage", usage.clone()),
+            stream_event("message_stop", json!({"stop_reason": "end_turn"})),
+        ]);
+        let admitted = rig.engine.admit(Some(user("hello"))).unwrap();
+        let (mut pull, task) = start(&rig.engine, admitted);
+        let events = collect(&mut pull).await;
+        task.await.unwrap().unwrap();
+        match expected {
+            Ok((input, output, cache_read)) => {
+                let tokens = &events.last().unwrap().payload["tokens_used"];
+                assert_eq!(
+                    (&tokens["input"], &tokens["output"], &tokens["cache_read"]),
+                    (&json!(input), &json!(output), &json!(cache_read)),
+                    "{usage}"
+                );
+            }
+            Err(message) => {
+                let error = events
+                    .iter()
+                    .find(|e| e.kind.as_str() == "error")
+                    .expect("an error event");
+                assert_eq!(
+                    Value::Object(error.payload.clone()),
+                    json!({"kind": "internal_error", "message": message}),
+                    "{usage}"
+                );
+            }
+        }
+    }
+}
