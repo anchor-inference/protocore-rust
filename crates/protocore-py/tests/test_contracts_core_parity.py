@@ -15,8 +15,7 @@ Where the wheel differs from the pin, the difference is loud and listed here:
   ``model_construct`` (the base's rule, ``docs/native/types.md``).
 * a JSON dump of a mirrored ``metadata`` holding an object JSON cannot write is a
   ``PydanticSerializationError`` worded with an extra prefix (the base; same on ``Message``).
-* ``RetryBudgetState``: assigning its read-only ``suppress_threshold`` is a ``ValueError`` (not ``AttributeError``);
-  ``max_tokens=inf`` is refused (``ValidationError``) where Pydantic takes it (``KNOWN_DIFFERENT``).
+* ``RetryBudgetState``: assigning its read-only ``suppress_threshold`` is a ``ValueError`` (not ``AttributeError``) (``KNOWN_DIFFERENT``);
 * a datetime parsed from text carries ``datetime.timezone.utc`` (the probe reads ``repr`` with ``TzInfo(0)`` as that),
   where Pydantic gives ``pydantic_core.TzInfo`` (same offset; the class differs).
 * ``AttemptLedger``: a dict of models is read back as new, equal models (``KNOWN_DIFFERENT``), and
@@ -104,17 +103,9 @@ def _pending(name: str) -> bool:
 
 # Differences that are answered, not silent: the wheel's exact answer is pinned here and listed above.
 KNOWN_DIFFERENT = {
-    # ``model_validate_json`` of text holding ``NaN`` / ``Infinity`` in a JSON-object field the pin canonicalises
-    # (``requirements``, ``metadata``): Pydantic reads the token and the field's validator refuses it
-    # (``ValidationError``); the base reads the text as JSON that has no such number and keeps ``null``.
-    # Python values are refused (the hooks of ``evidence.rs``); the JSON-text path is the base's (types area).
-
     # Assigning a read-only property of a mutable model: Pydantic raises ``AttributeError`` (the property has
     # no setter), the base's ``__setattr__`` refuses the name as no field (``ValueError``); both refuse.
     "rb.assign.threshold": ["raised", "ValueError", '"RetryBudgetState" object has no field "suppress_threshold"'],
-    # A non-finite float is refused by the base's model validation (``reject_non_finite_in``); Pydantic's ``float``
-    # field takes ``inf`` (here ``max_tokens=inf``).
-    "rb.full.bad.10": ["raised", "ValidationError"],
     # A dict of models given to ``AttemptLedger`` is read back as new models (a list given for
     # ``attempts`` / ``verifications`` keeps the caller's own); the models are equal, not the same objects.
     "al.share_models": False,
@@ -123,22 +114,11 @@ KNOWN_DIFFERENT = {
 }
 
 
-# The questions behind that entry: the pin refuses (``ValidationError``) a JSON text holding ``NaN`` / ``Infinity``
-# in ``requirements`` / ``metadata``; the wheel accepts it and keeps ``null`` in its place.
-NAN_IN_JSON_TEXT = {"requirements_manifest.bad3.validate_json", "requirements_manifest.bad7.validate_json",
-                    "evidence_record.bad5.validate_json", "evidence_record.bad6.validate_json"}
-
-
-def _nan_in_json_text(name, pin, wheel) -> bool:
-    return name in NAN_IN_JSON_TEXT and pin == ["raised", "ValidationError"] and isinstance(wheel, list) and wheel[:1] == ["accepted"]
-
-
 def _wrong(answers, keep, pending: bool = False) -> dict:
     pin, wheel = answers
     return {n: {"pin": pin[n], "wheel": wheel.get(n)} for n in pin
             if keep(n) and _pending(n) == pending and pin[n] != wheel.get(n)
             and not (n in KNOWN_DIFFERENT and wheel.get(n) == KNOWN_DIFFERENT[n])
-            and not _nan_in_json_text(n, pin[n], wheel.get(n))
             and not (n.endswith((".construct_unvalidated", ".delattr_field", ".delattr", ".setattr.unknown")) and _is_loud(n, pin[n], wheel.get(n)))}
 
 

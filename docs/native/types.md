@@ -265,6 +265,27 @@ What the base does now, beyond the description above (which it keeps):
   cannot hold; bytes travel as standard base64; the fields the reference
   keeps finite refuse a non-finite float; `model_validate_json` reads `NaN`
   and `Infinity` as Pydantic's reader does.
+- **A non-finite float in a field that holds data.** A document is JSON and
+  has no `NaN`, so the base keeps what the reference keeps:
+  - a `float` field (and a mutable model's, after an assignment or a read)
+    holds the number it was given, and a dump writes it as the reference does
+    (`inf` as `inf` in `model_dump`, `null` in `model_dump_json`); the
+    document carries the nearest finite number;
+  - a `dict[str, Any]` or a list of floats holds the caller's container;
+    the document carries `null` (an `Any`) or the nearest `f32` (floats);
+  - `RequirementsManifest.requirements` and `EvidenceRecord.metadata` are
+    read as the reference reads them (`types/model_json_object.rs`): through
+    `json.dumps(..., sort_keys=True, allow_nan=False)` and back, so a
+    `NaN`, a set, bytes or an object is a `ValidationError` of the same
+    type, count and place, from a constructor, `model_validate` and
+    `model_validate_json` alike, and a number used as a key becomes its text;
+  - the five fields the reference refuses a non-finite float in
+    (`ToolResultImage.metadata`, `ToolResultBlock.metadata`,
+    `Message.metadata`, `ToolResult.ui_payload`, `Event.payload`) judge the
+    field's type first (`dict_type`, `string_type` at `(field, key, "[key]")`),
+    then walk the way the reference does (a stack: the last child of a
+    container is met first and named in the message).
+  The matrix is `test_types_container_non_finite.py`.
 - **Pickle by state, as Pydantic's.** `__getstate__` is Pydantic's
   (`__dict__`, `__pydantic_extra__`, `__pydantic_fields_set__`,
   `__pydantic_private__`); `__reduce__` puts away that state, the Rust

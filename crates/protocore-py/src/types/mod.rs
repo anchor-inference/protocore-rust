@@ -21,6 +21,7 @@ pub mod model;
 pub mod model_catalog;
 pub mod model_fields;
 pub mod model_input;
+pub mod model_json_object;
 #[allow(dead_code)]
 pub mod model_meta;
 pub mod model_non_finite;

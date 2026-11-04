@@ -66,6 +66,7 @@ frozen_py_model!(
     interned = [],
     host = [],
     validate = checked,
+    mirror = ["metadata"],
 );
 crate::model_class_meta!(PyToolResultImage, "ToolResultImage");
 crate::model_pydantic_schema!(PyToolResultImage);
@@ -90,6 +91,7 @@ frozen_py_model!(
     interned = [],
     host = [],
     validate = checked,
+    mirror = ["metadata"],
 );
 crate::model_class_meta!(PyToolResultBlock, "ToolResultBlock");
 crate::model_pydantic_schema!(PyToolResultBlock);
@@ -160,17 +162,7 @@ impl crate::types::model::ModelHooks<PyMessage> for MessageHooks {
         let read_metadata = match &metadata {
             Some(given) if given.is_instance_of::<pyo3::types::PyDict>() => {
                 let mapping = given.cast::<pyo3::types::PyDict>().ok()?;
-                if mapping
-                    .keys()
-                    .iter()
-                    .any(|key| !key.is_instance_of::<PyString>())
-                {
-                    return Some(Err(crate::types::pydantic::pydantic_validation_error(
-                        py,
-                        "Message",
-                        "metadata: Input should be a valid string",
-                    )));
-                }
+                // The field's type is judged first, then its floats.
                 if let Err(err) = crate::types::pydantic::reject_non_finite_in(
                     py,
                     "Message",
@@ -182,7 +174,9 @@ impl crate::types::model::ModelHooks<PyMessage> for MessageHooks {
                 let read = py_to_value(given).ok()?;
                 Some((read, mapping.copy().ok()?.into_any()))
             }
-            _ => None,
+            // Not a mapping: the shared reading judges it.
+            Some(_) => return None,
+            None => None,
         };
         let built = (|| -> PyResult<PyMessage> {
             let (metadata, held_metadata) = match (&metadata, read_metadata) {
@@ -277,6 +271,7 @@ frozen_py_model!(
     interned = [],
     host = [],
     validate = checked,
+    mirror = ["ui_payload"],
 );
 crate::model_class_meta!(PyToolResult, "ToolResult");
 crate::model_pydantic_schema!(PyToolResult);
@@ -301,6 +296,7 @@ frozen_py_model!(
     interned = [],
     host = [],
     validate = checked,
+    mirror = ["payload"],
 );
 crate::model_class_meta!(PyEvent, "Event");
 crate::model_pydantic_schema!(PyEvent);

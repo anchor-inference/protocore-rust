@@ -609,6 +609,15 @@ pub(crate) fn split_host_mirrored_in<'py>(
     mirror: &[&str],
     input: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<(Value, HostFields)> {
+    // A field the reference judges as it is given, before anything reads it
+    // more kindly (the mirrored mapping below takes any object).
+    if let Some(input) = input {
+        for (owner, field) in FINITE_ONLY {
+            if *owner == model {
+                crate::types::pydantic::reject_non_finite_in(py, model, field, input)?;
+            }
+        }
+    }
     let (document, held) = match split_host(py, checks, model, host, input) {
         Ok(split) => split,
         Err(error) => match lenient_mirrors(py, model, mirror, input)? {
@@ -660,15 +669,19 @@ fn declares_a_mapping(model: &str, name: &str) -> bool {
 }
 
 /// Whether `value` holds anything but JSON data as JSON reads it back (exact
-/// `dict` with text keys, `list`, `str`, `int`, `float`, `bool`, `None`): a
+/// `dict` with text keys, `list`, `str`, `int`, a finite `float`, `bool`, `None`): a
 /// tuple, bytes, a set, a member of an enumeration, any other object.
 fn holds_more_than_data(value: &Bound<'_, PyAny>, depth: usize) -> PyResult<bool> {
     use pyo3::types::{PyBool, PyFloat, PyInt, PyList, PyString};
+    // A float that is not finite is more than the document holds: JSON has
+    // `null` for it, the reference keeps it.
+    if value.is_exact_instance_of::<PyFloat>() {
+        return Ok(!value.extract::<f64>()?.is_finite());
+    }
     if value.is_none()
         || value.is_exact_instance_of::<PyString>()
         || value.is_exact_instance_of::<PyBool>()
         || value.is_exact_instance_of::<PyInt>()
-        || value.is_exact_instance_of::<PyFloat>()
     {
         return Ok(false);
     }
@@ -964,13 +977,41 @@ fn split_host_with<'py>(
     host: &[&str],
     input: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<(Value, HostFields)> {
-    if let Some(input) = input {
-        for (owner, field) in FINITE_ONLY {
-            if *owner == model {
-                crate::types::pydantic::reject_non_finite_in(py, model, field, input)?;
-            }
-        }
+    let _ = crate::types::pydantic::take_lossy();
+    let read = split_host_read(py, model, host, input)?;
+    // The document wrote a non-finite float as `null`. The reference keeps
+    // the float in a field that takes arbitrary data, so the field holds what
+    // the caller gave (`model_non_finite`).
+    if let Some(given) = input
+        && crate::types::pydantic::take_lossy()
+        && let Some((stood_in, held)) =
+            crate::types::model_non_finite::hold_in_containers(py, model, given)?
+    {
+        let (document, fields) = split_host_read(py, model, host, Some(stood_in.as_any()))?;
+        return Ok((document, fields.with(py, held)));
     }
+    Ok(read)
+}
+
+fn split_host_read<'py>(
+    py: Python<'py>,
+    model: &str,
+    host: &[&str],
+    input: Option<&Bound<'py, PyAny>>,
+) -> PyResult<(Value, HostFields)> {
+    // A field the reference reads back from canonical JSON (see
+    // `model_json_object`): replaced by what it holds, or refused.
+    let canonical;
+    let input = match input {
+        Some(given) => match crate::types::model_json_object::canonicalise(py, model, given)? {
+            Some(replaced) => {
+                canonical = replaced;
+                Some(canonical.as_any())
+            }
+            None => Some(given),
+        },
+        None => None,
+    };
     LAST_PLAIN.with(|last| last.set(false));
     let Some(input) = input else {
         return Ok((
@@ -1601,6 +1642,10 @@ pub fn host_dump(
                 continue;
             }
             let value = match keywords.json {
+                // A non-finite float of a field typed as numbers stays a
+                // float in a python-mode dump of JSON mode, as Pydantic
+                // writes it (an `Any` writes `None`).
+                true if crate::types::model_non_finite::typed_as_floats(model, name) => value,
                 true => {
                     crate::types::pydantic::json_to_py(py, &host_json(py, model, name, &value)?)?
                         .into_bound(py)
@@ -1657,6 +1702,9 @@ pub fn host_dump_json(
             if excluded.contains(&name) || !keywords.keeps(py, name, &value)? {
                 continue;
             }
+            // What the document holds for the field is the Rust value's,
+            // not the object the instance holds: the object is written.
+            object.shift_remove(name);
             ordered.insert(name.to_string(), host_json(py, model, name, &value)?);
         } else if let Some(value) = object.shift_remove(name) {
             ordered.insert(name.to_string(), value);
@@ -2116,11 +2164,35 @@ macro_rules! frozen_py_model {
                 let held = $crate::types::model_fields::picked_fields(&*this.inner, &wanted);
                 let mut host = Vec::new();
                 let mut replaced = Vec::new();
+                let mut finite_again = Vec::new();
                 for (name, value) in overlay {
                     if Self::HOST.contains(&name) {
                         host.push((name.to_string(), value));
                         continue;
                     }
+                    // A float field holding `inf`, `-inf` or `nan`: the
+                    // document carries the nearest finite number and the
+                    // instance keeps the object (see `model_non_finite`).
+                    if let Some(stand_in) = $crate::types::model_non_finite::stand_in(&value)? {
+                        let before = held.as_ref().and_then(|all| all.iter().find(|(n, _)| n == name).map(|(_, v)| v));
+                        if before != Some(&serde_json::Value::from(stand_in)) {
+                            replaced.push((name, serde_json::Value::from(stand_in)));
+                        }
+                        host.push((name.to_string(), value));
+                        continue;
+                    }
+                    // A container with one inside: the document carries a
+                    // finite stand-in, the instance keeps the object.
+                    let value = match $crate::types::model_non_finite::contained_stand_in(py, $pyname, name, &value)? {
+                        Some(stood_in) => {
+                            host.push((name.to_string(), value));
+                            stood_in
+                        }
+                        None => {
+                            finite_again.push(name);
+                            value
+                        }
+                    };
                     // A mirrored `dict[str, Any]` takes any object, as on
                     // construction: the Rust value gets what of it is data.
                     let read = match $crate::types::pydantic::py_to_value(&value) {
@@ -2145,9 +2217,10 @@ macro_rules! frozen_py_model {
                         object.insert(name.to_string(), read);
                     }
                 }
+                let kept = this.host.without(py, &finite_again);
                 let host = match host.is_empty() {
-                    true => this.host.clone(),
-                    false => this.host.with(py, host),
+                    true => kept,
+                    false => kept.with(py, host),
                 };
                 if !changed {
                     let mut same = this.clone();

@@ -18,80 +18,12 @@ use pyo3::types::PyDict;
 use pyo3::wrap_pyfunction;
 
 use crate::frozen_py_model;
+use crate::types::model_json_object::{RECURSION_BUDGET, canonical_object, thaw, too_deep};
 
 const MODULE: &str = "protocore.contracts.evidence";
 
 fn checked<T: ContractModel>(value: &T) -> Result<(), String> {
     value.validate()
-}
-
-/// A JSON-object field the pin canonicalises with `canonical_frozen_object`
-/// (`requirements`, `metadata`). The Rust document holds JSON, which has no
-/// `NaN` and no key but text, so what the pin refuses at the field (`NaN`,
-/// `inf`, a value `json.dumps` cannot write, a key that is not a string) is
-/// refused here, on the objects given, before the document is read.
-trait JsonObjectField {
-    const MODEL: &'static str;
-    const FIELD: &'static str;
-}
-
-struct RequirementsField;
-struct MetadataField;
-
-impl JsonObjectField for RequirementsField {
-    const MODEL: &'static str = "RequirementsManifest";
-    const FIELD: &'static str = "requirements";
-}
-
-impl JsonObjectField for MetadataField {
-    const MODEL: &'static str = "EvidenceRecord";
-    const FIELD: &'static str = "metadata";
-}
-
-struct JsonObjectHooks<F>(std::marker::PhantomData<F>);
-
-fn refuse_json_object<F: JsonObjectField>(
-    py: Python<'_>,
-    kwargs: &Bound<'_, PyDict>,
-) -> PyResult<()> {
-    let Some(value) = kwargs.get_item(F::FIELD)? else {
-        return Ok(());
-    };
-    let mapping = py.import("collections.abc")?.getattr("Mapping")?;
-    if !value.is_instance(&mapping)? {
-        return Ok(());
-    }
-    for key in value.call_method0("keys")?.try_iter()? {
-        if !key?.is_instance_of::<pyo3::types::PyString>() {
-            return Err(crate::types::pydantic::pydantic_field_error(
-                py,
-                F::MODEL,
-                F::FIELD,
-                "Input should be a valid string",
-            ));
-        }
-    }
-    let name = pyo3::types::PyString::new(py, F::FIELD);
-    match canonical_frozen_object(&value, name.as_any()) {
-        Ok(_) => Ok(()),
-        Err(error) if error.is_instance_of::<pyo3::exceptions::PyValueError>(py) => {
-            Err(crate::types::pydantic::pydantic_field_error(
-                py,
-                F::MODEL,
-                F::FIELD,
-                &format!("{} must be JSON-compatible", F::FIELD),
-            ))
-        }
-        Err(error) => Err(error),
-    }
-}
-
-impl<F: JsonObjectField, T: pyo3::PyClass> crate::types::model::ModelHooks<T>
-    for JsonObjectHooks<F>
-{
-    fn build(py: Python<'_>, kwargs: &Bound<'_, PyDict>) -> Option<PyResult<T>> {
-        refuse_json_object::<F>(py, kwargs).err().map(Err)
-    }
 }
 
 frozen_py_model!(
@@ -102,7 +34,6 @@ frozen_py_model!(
     interned = [],
     host = [],
     validate = checked,
-    hooks = JsonObjectHooks<RequirementsField>,
     frozen_json = ["requirements"],
     serialized = ["requirements"],
 );
@@ -153,7 +84,6 @@ frozen_py_model!(
     interned = [],
     host = [],
     validate = checked,
-    hooks = JsonObjectHooks<MetadataField>,
     frozen_json = ["metadata"],
     serialized = ["metadata"],
 );
@@ -313,12 +243,6 @@ fn _utcnow(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
         .call_method1("now", (datetime.getattr("UTC")?,))
 }
 
-const RECURSION_BUDGET: i64 = 900;
-
-fn too_deep() -> PyErr {
-    pyo3::exceptions::PyRecursionError::new_err("maximum recursion depth exceeded")
-}
-
 fn freeze<'py>(value: &Bound<'py, PyAny>, budget: i64) -> PyResult<Bound<'py, PyAny>> {
     use pyo3::types::{PyDict, PyList, PyTuple};
     let py = value.py();
@@ -344,34 +268,6 @@ fn freeze<'py>(value: &Bound<'py, PyAny>, budget: i64) -> PyResult<Bound<'py, Py
             items.push(freeze(&item?, budget - 2)?);
         }
         return Ok(PyTuple::new(py, items)?.into_any());
-    }
-    Ok(value.clone())
-}
-
-fn thaw<'py>(value: &Bound<'py, PyAny>, budget: i64) -> PyResult<Bound<'py, PyAny>> {
-    use pyo3::types::{PyDict, PyList, PyTuple};
-    let py = value.py();
-    let mapping = py.import("collections.abc")?.getattr("Mapping")?;
-    if value.is_instance(&mapping)? {
-        if budget < 1 {
-            return Err(too_deep());
-        }
-        let thawed = PyDict::new(py);
-        for pair in value.call_method0("items")?.try_iter()? {
-            let (key, item): (Bound<'py, PyAny>, Bound<'py, PyAny>) = pair?.extract()?;
-            thawed.set_item(key, thaw(&item, budget - 1)?)?;
-        }
-        return Ok(thawed.into_any());
-    }
-    if value.is_instance_of::<PyTuple>() {
-        if budget < 1 {
-            return Err(too_deep());
-        }
-        let items = PyList::empty(py);
-        for item in value.try_iter()? {
-            items.append(thaw(&item?, budget - 1)?)?;
-        }
-        return Ok(items.into_any());
     }
     Ok(value.clone())
 }
@@ -423,38 +319,7 @@ fn canonical_frozen_object<'py>(
     value: &Bound<'py, PyAny>,
     field_name: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    use pyo3::exceptions::{PyTypeError, PyValueError};
-    use pyo3::types::PyDict;
-    let py = value.py();
-    let json = py.import("json")?;
-    let attempt = || -> PyResult<Bound<'py, PyAny>> {
-        let kwargs = PyDict::new(py);
-        kwargs.set_item("ensure_ascii", false)?;
-        kwargs.set_item("separators", (",", ":"))?;
-        kwargs.set_item("sort_keys", true)?;
-        kwargs.set_item("allow_nan", false)?;
-        json.call_method("dumps", (thaw_json(value)?,), Some(&kwargs))
-    };
-    let canonical = match attempt() {
-        Ok(text) => text,
-        Err(error)
-            if error.is_instance_of::<PyTypeError>(py)
-                || error.is_instance_of::<PyValueError>(py) =>
-        {
-            let raised =
-                PyValueError::new_err(format!("{} must be JSON-compatible", field_name.str()?));
-            raised.set_cause(py, Some(error));
-            return Err(raised);
-        }
-        Err(error) => return Err(error),
-    };
-    let restored = json.call_method1("loads", (canonical,))?;
-    if !restored.is_instance_of::<PyDict>() {
-        return Err(PyValueError::new_err(format!(
-            "{} must be a JSON object",
-            field_name.str()?
-        )));
-    }
+    let restored = canonical_object(value, &field_name.str()?.to_string())?;
     freeze_json_object(&restored)
 }
 

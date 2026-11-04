@@ -201,13 +201,191 @@ pub(crate) fn split<'py>(
     }
     let copy = mapping.copy()?;
     for (name, value) in &held {
-        let read = value.extract::<f64>()?;
-        let stand_in = match read {
-            read if read.is_nan() => 0.0,
-            read if read > 0.0 => f64::MAX,
-            _ => -f64::MAX,
-        };
-        copy.set_item(name, stand_in)?;
+        copy.set_item(name, stand_in(value)?.unwrap_or_default())?;
     }
     Ok(Some((copy, held)))
+}
+
+/// Whether the annotation names a container that may hold a float: the fields
+/// whose values the reference keeps as given, whatever floats they carry.
+fn holds_floats(annotation: &str) -> Option<bool> {
+    if annotation.contains("Callable") || annotation.contains("Literal") {
+        return None;
+    }
+    let typed_floats = annotation.contains("float")
+        && ["list[", "tuple[", "dict[", "Sequence[", "Mapping["]
+            .iter()
+            .any(|container| annotation.contains(container));
+    if typed_floats {
+        return Some(true);
+    }
+    annotation.contains("Any").then_some(false)
+}
+
+fn contains_non_finite(value: &Bound<'_, PyAny>, depth: usize) -> PyResult<bool> {
+    if depth >= protocore::constants::MAX_DATA_NESTING_DEPTH {
+        return Ok(false);
+    }
+    if value.is_instance_of::<PyFloat>() {
+        return Ok(!value.extract::<f64>()?.is_finite());
+    }
+    if let Ok(dict) = value.cast::<PyDict>() {
+        for (_, item) in dict.iter() {
+            if contains_non_finite(&item, depth + 1)? {
+                return Ok(true);
+            }
+        }
+        return Ok(false);
+    }
+    if value.is_instance_of::<PyList>() || value.is_instance_of::<PyTuple>() {
+        for item in value.try_iter()? {
+            if contains_non_finite(&item?, depth + 1)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// The data of `value` with each non-finite float replaced: by `null` where
+/// the field takes any data, by the nearest finite number where it is typed as
+/// numbers.
+fn finite_copy<'py>(
+    py: Python<'py>,
+    value: &Bound<'py, PyAny>,
+    numbers: bool,
+    depth: usize,
+) -> PyResult<Bound<'py, PyAny>> {
+    if depth >= protocore::constants::MAX_DATA_NESTING_DEPTH {
+        return Ok(value.clone());
+    }
+    if value.is_instance_of::<PyFloat>() {
+        let read = value.extract::<f64>()?;
+        if read.is_finite() {
+            return Ok(value.clone());
+        }
+        if !numbers {
+            return Ok(py.None().into_bound(py));
+        }
+        // Within `f32` as well: a list of floats may be held as `f32`.
+        let stand_in = match read {
+            read if read.is_nan() => 0.0,
+            read if read > 0.0 => f64::from(f32::MAX),
+            _ => -f64::from(f32::MAX),
+        };
+        return Ok(PyFloat::new(py, stand_in).into_any());
+    }
+    if let Ok(dict) = value.cast::<PyDict>() {
+        let copy = PyDict::new(py);
+        for (key, item) in dict.iter() {
+            copy.set_item(key, finite_copy(py, &item, numbers, depth + 1)?)?;
+        }
+        return Ok(copy.into_any());
+    }
+    if value.is_instance_of::<PyList>() || value.is_instance_of::<PyTuple>() {
+        let copy = PyList::empty(py);
+        for item in value.try_iter()? {
+            copy.append(finite_copy(py, &item?, numbers, depth + 1)?)?;
+        }
+        return Ok(copy.into_any());
+    }
+    Ok(value.clone())
+}
+
+/// The input of a model whose container fields carry a non-finite float,
+/// which the document cannot hold: a copy with finite stand-ins in, and the
+/// objects the caller gave for the host to hold. Pydantic keeps the float in
+/// a `dict[str, Any]` (or any such field) and reads it back; `None` when no
+/// field of the model has one.
+pub(crate) fn hold_in_containers<'py>(
+    py: Python<'py>,
+    model: &str,
+    input: &Bound<'py, PyAny>,
+) -> PyResult<Option<(Bound<'py, PyDict>, Held<'py>)>> {
+    let Ok(mapping) = input.cast::<PyDict>() else {
+        return Ok(None);
+    };
+    let Some(spec) = MODELS.iter().find(|spec| spec.name == model) else {
+        return Ok(None);
+    };
+    let mut held: Held<'py> = Vec::new();
+    let mut copy: Option<Bound<'py, PyDict>> = None;
+    for field in spec.fields.iter() {
+        let Some(numbers) = holds_floats(field.annotation) else {
+            continue;
+        };
+        let Some(value) = mapping.get_item(field.name)? else {
+            continue;
+        };
+        if !contains_non_finite(&value, 0)? {
+            continue;
+        }
+        let stood_in = finite_copy(py, &value, numbers, 0)?;
+        let target = match &copy {
+            Some(copy) => copy.clone(),
+            None => {
+                let fresh = mapping.copy()?;
+                copy = Some(fresh.clone());
+                fresh
+            }
+        };
+        target.set_item(field.name, stood_in)?;
+        held.push((field.name.to_string(), value));
+    }
+    Ok(copy.map(|copy| (copy, held)))
+}
+
+/// The finite number the document carries for a float field the caller gave
+/// `inf`, `-inf` or `nan`: `None` for anything else.
+pub(crate) fn stand_in(value: &Bound<'_, PyAny>) -> PyResult<Option<f64>> {
+    let Ok(number) = value.cast_exact::<PyFloat>() else {
+        return Ok(None);
+    };
+    let read = number.value();
+    Ok(match read {
+        read if read.is_finite() => None,
+        read if read.is_nan() => Some(0.0),
+        read if read > 0.0 => Some(f64::MAX),
+        _ => Some(-f64::MAX),
+    })
+}
+
+/// The copy of what a field of `model` holds with finite stand-ins in, when
+/// it is a container the reference keeps as given and a non-finite float is
+/// in it: `None` when there is none to put right.
+pub(crate) fn contained_stand_in<'py>(
+    py: Python<'py>,
+    model: &str,
+    field: &str,
+    value: &Bound<'py, PyAny>,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    let Some(spec) = MODELS.iter().find(|spec| spec.name == model) else {
+        return Ok(None);
+    };
+    let Some(numbers) = spec
+        .fields
+        .iter()
+        .find(|declared| declared.name == field)
+        .and_then(|declared| holds_floats(declared.annotation))
+    else {
+        return Ok(None);
+    };
+    if !contains_non_finite(value, 0)? {
+        return Ok(None);
+    }
+    finite_copy(py, value, numbers, 0).map(Some)
+}
+
+/// Whether `field` of `model` is declared as a float or as containers of
+/// floats (not `Any`): Pydantic writes a non-finite one as it is in a dump
+/// that is Python objects, JSON mode included.
+pub(crate) fn typed_as_floats(model: &str, field: &str) -> bool {
+    MODELS
+        .iter()
+        .find(|spec| spec.name == model)
+        .and_then(|spec| spec.fields.iter().find(|declared| declared.name == field))
+        .is_some_and(|declared| {
+            matches!(declared.annotation, "float" | "float | None")
+                || holds_floats(declared.annotation) == Some(true)
+        })
 }
