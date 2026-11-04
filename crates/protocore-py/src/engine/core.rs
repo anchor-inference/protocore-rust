@@ -544,6 +544,30 @@ impl QueryEngineCore {
         Ok(())
     }
 
+    /// `QueryEngine._REARM_PRESERVED_ATTRS`: what a re-arm keeps.
+    #[classattr]
+    #[pyo3(name = "_REARM_PRESERVED_ATTRS")]
+    fn rearm_preserved_attrs(py: Python<'_>) -> PyResult<Py<pyo3::types::PyFrozenSet>> {
+        Ok(pyo3::types::PyFrozenSet::new(
+            py,
+            protocore::runtime::query_engine::rearm::REARM_PRESERVED_ATTRS,
+        )?
+        .unbind())
+    }
+
+    /// `engine._terminal_only_active`: the terminal-only finalisation latch,
+    /// which the turn lowers at its boundary.
+    #[getter(_terminal_only_active)]
+    fn terminal_only_active(&self) -> bool {
+        self.engine.with_state_host(|s| s.terminal_only_active)
+    }
+
+    #[setter(_terminal_only_active)]
+    fn set_terminal_only_active(&self, value: bool) {
+        self.engine
+            .with_state_host(|s| s.terminal_only_active = value);
+    }
+
     /// `engine.turn_count`.
     #[getter]
     fn turn_count(&self) -> i64 {
