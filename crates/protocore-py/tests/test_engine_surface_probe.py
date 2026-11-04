@@ -101,7 +101,50 @@ async def _cases() -> dict:
             llm_transient_error_retry_max_attempts=0, soft_stop_enabled=False)),
         _user("hello"),
     )
+    for case, verdict in (
+        ("foreign_verdict", _ForeignVerdict("insufficient_quota", "yes", "2.5", True, True)),
+        ("foreign_verdict_permanent_reason", _ForeignVerdict("billing", 1, True, None, 0)),
+        ("foreign_verdict_known_reason", _ForeignVerdict("rate_limit", False, 3, None, 0)),
+    ):
+        answers[case] = await _run(
+            _engine(_Raises(verdict), rc=_idle_rc(
+                llm_transient_error_retry_max_attempts=0, soft_stop_enabled=False)),
+            _user("hello"),
+        )
     return answers
+
+
+class _ForeignVerdict:
+    """An adapter's own verdict type (a ``FailoverReason`` taxonomy), not the
+    contract's ``ProviderFailure``."""
+
+    def __init__(self, reason, retryable, retry_after, should_compress, should_fallback):
+        self.reason = reason
+        self.retryable = retryable
+        self.retry_after_seconds = retry_after
+        self.should_compress = should_compress
+        self.should_fallback = should_fallback
+        self.provider_message = "over capacity"
+
+
+class _Raises:
+    """A provider whose stream raises ``LLMProviderError`` carrying ``verdict``."""
+
+    def __init__(self, verdict) -> None:
+        self.verdict = verdict
+
+    def __getattr__(self, name):
+        from protocore.tests_support.adapters import InMemoryLLMProvider
+
+        return getattr(InMemoryLLMProvider(), name)
+
+    async def stream_with_tools(self, request):
+        from protocore.contracts.llm import LLMProviderError
+
+        error = LLMProviderError("upstream refused")
+        error.classified = self.verdict
+        raise error
+        yield  # pragma: no cover
 
 
 def _idle_rc(**rc):
