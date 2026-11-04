@@ -98,6 +98,22 @@ pinned checkout on `sys.path`) and the wheel the same ~2 500 questions;
 `test_contracts_stores_parity.py` compares them per model and per group. Where an
 answer differs it is one of the known limits below, asserted as such.
 
+### Differences from the pin
+
+The matrix lists three groups of answers where the wheel is not the pin's; each is
+asserted in `test_contracts_stores_parity.py` as the limit it is, and a group that
+no longer differs fails the test.
+
+| Entry | Kind | What the wheel does |
+|---|---|---|
+| `<model>.construct`, `.construct_set` (nine models) | loud | `TypeError` naming `model_construct` where the pin stores an unconverted value |
+| `workspace.unit.copy.{bytearray,prefixed,text}.*` | loud | `ValueError` / `TypeError` where the pin keeps the value and fails on its JSON dump |
+| `<model>.repr`, `.str` | quiet, harmless | the zone of a parsed stamp prints as `datetime.timezone.utc`, the pin's as `TzInfo(0)`; equal, same `isoformat()` |
+
+`workspace.unit.copy.unvalidated.*` (a value the crate's bounds refuse, given to
+`model_copy(update=)`) differed quietly in the JSON dump; it no longer does and is
+not a limit.
+
 ### Known limits (nothing silent)
 
 - **Base: `native_dataclass!` classes take no subclass** (`class S(AgentRef)` is a
@@ -115,12 +131,11 @@ answer differs it is one of the known limits below, asserted as such.
 - **`model_copy(update=)` stores what it is given, and a Rust value cannot hold
   all of it.** `WorkspaceUnit.model_copy(update={"content": b"..."})` keeps the
   bytes (the in-memory workspace of the test support writes bodies this way).
-  Where the pin keeps an unconverted value, the wheel differs: a `bytearray` as
-  the body raises `ValueError` (loud); text as the body is read as the body it
-  spells (the pin keeps the text, and its JSON dump then raises
-  `PydanticSerializationError`); a value the crate's bounds refuse
-  (`size_bytes=-5`) reads back and dumps in Python mode as given, while the JSON
-  dump writes the previous value. Tested in the matrix as a limit.
+  Where the pin keeps an unconverted value the wheel refuses, loudly: a
+  `bytearray` or text as the body raises `ValueError` / `TypeError` (the pin
+  keeps it and fails to dump it as JSON). A value the crate's bounds refuse
+  (`size_bytes=-5`) reads back and dumps in Python mode and in JSON as given,
+  as the pin does. Tested in the matrix.
 - **`TaskRecord` fields are class-level properties** (so `isinstance(record,
   BackgroundTaskView)` finds them as a `runtime_checkable` Protocol of properties
   does); assignment and deletion are the class's own `__setattr__` and

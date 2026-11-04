@@ -83,7 +83,16 @@ fn copy_with_body(
         _ => return None,
     };
     // Only bytes: an update is stored as given, and the pin keeps anything
-    // else (a bytearray, text) unconverted, which no Rust value can.
+    // else (a bytearray, text) unconverted, which no Rust value can. Text
+    // would otherwise be read as the body it spells, where the pin holds the
+    // text and fails to dump it as JSON: refused, so that nothing differs
+    // quietly.
+    if body.is_instance_of::<pyo3::types::PyString>() {
+        return Some(Err(pyo3::exceptions::PyTypeError::new_err(
+            "WorkspaceUnit.model_copy(update=) cannot hold text as the body of a native \
+             unit: pass bytes",
+        )));
+    }
     let bytes = match body.cast::<PyBytes>() {
         Ok(bytes) => bytes.as_bytes().to_vec(),
         Err(_) => return None,

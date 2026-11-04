@@ -113,6 +113,27 @@ interpreter (`<pinned python> export/gate/golden_cases/contracts_core.py`):
 - `RetrievalSettings::from_constants` is not here yet: it reads
   `LoopConstants`, which the rc area brings.
 
+### Differences from the pin
+
+`test_contracts_core_parity.py` asks the pin and the wheel 9 844 questions; the answers
+that are not the pin's are these, and a listed entry that stops differing fails the
+test (`test_every_listed_difference_is_still_one`).
+
+| Entry | Kind | What the wheel does |
+|---|---|---|
+| `*.construct_unvalidated` (25 questions) | loud | `TypeError` naming `model_construct` where the pin stores a value its field would convert (a list for a set field); `docs/native/types.md` |
+| `*.delattr` of a mutable model (11) | loud | `TypeError` where the pin deletes the field; `docs/native/types.md` |
+| `dc.*.delattr` of a native dataclass (7), `rs.delattr_field` | loud | `AttributeError: property has no deleter` where the pin's dataclass deletes the field, or puts it back to its class default (`RunScopedState`). A native dataclass holds its fields in a Rust struct; a deleted field has no representation in it, and an object without a field is not a state any consumer reads |
+| `al.share_models` | quiet, justified | a dict of models given as `AttemptLedger.declared_deliverables` is read back as new, equal models (`is` is false); a list given for `attempts` / `verifications` keeps the caller's own. A mapping of models is not a mirrored field of the base, whose dump writes the values as data |
+| a parsed stamp | quiet, harmless | `datetime.timezone.utc` where the pin gives `TzInfo(0)`; equal, same `isoformat()`; the probe reads both as one |
+| error wording | loud both ways | an exception the interpreter words with the class name says `protocore.contracts.x.Class`; PyO3 words an argument error without "keyword-only" |
+
+No longer different: the assignment of a read-only property, an undeclared private name
+and the assignment of an unknown name to a frozen dataclass answer as the pin
+(`rb.assign.threshold`, `al.private.unknown`, `*.setattr.unknown` left the lists), and a
+non-finite number in a container or in `RetryBudgetState` is the pin's
+(`rb.full.bad.10`, `NAN_IN_JSON_TEXT` left the lists).
+
 A change of `tool_roles`' Rust API changes `crates/protocore-py/src/types/tool_roles.rs` too: ask the types area.
 
 ## Files

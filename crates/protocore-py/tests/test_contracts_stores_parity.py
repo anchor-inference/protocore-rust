@@ -140,7 +140,7 @@ def test_the_models_the_base_refuses_to_construct_are_these(answers) -> None:
 def test_functions_constants_and_methods_answer_as_the_pin(answers, group: str) -> None:
     pin, wheel = answers
     names = [n for n in pin if n.startswith(group)
-             and not re.match(r"workspace\.unit\.copy\.(?:bytearray|prefixed|text|unvalidated)\.", n)]
+             and not re.match(r"workspace\.unit\.copy\.(?:bytearray|prefixed|text)\.", n)]
     assert len(names) >= 2
     _same(names, pin, wheel)
 
@@ -156,7 +156,7 @@ def test_every_case_of_the_probe_matches_but_the_known_limits(answers) -> None:
     pin, wheel = answers
     known = re.compile(
         r"^(?:[a-z_]+\.(?:construct|construct_set|repr|str)"
-        r"|workspace\.unit\.copy\.(?:bytearray|prefixed|text|unvalidated)\..*)$"
+        r"|workspace\.unit\.copy\.(?:bytearray|prefixed|text)\..*)$"
     )
     wrong = sorted(n for n in pin if pin[n] != wheel.get(n) and not known.match(n))
     assert not wrong, wrong
@@ -188,16 +188,22 @@ def test_a_copy_with_a_body_given_as_bytes_keeps_the_bytes() -> None:
     assert "content" in copied.model_fields_set
 
 
-def test_an_update_the_unit_cannot_hold_is_the_limit_documented(answers) -> None:
+def test_an_update_the_unit_cannot_hold_is_refused_loudly(answers) -> None:
     """``model_copy(update=)`` stores what it is given. The pin keeps a
-    ``bytearray`` or text as the body unconverted, which a Rust value cannot
-    (bytearray: ``ValueError``; text: read as the body it spells), and a value
-    the crate's bounds refuse (``size_bytes=-5``) reads back and dumps, in
-    Python mode and in JSON, as given."""
+    ``bytearray`` or text as the body unconverted, which a Rust value cannot:
+    both are refused (``ValueError`` for a ``bytearray``, ``TypeError`` for
+    text), where nothing quiet is left. A value the crate's bounds refuse
+    (``size_bytes=-5``) reads back and dumps, in Python mode and in JSON, as
+    the pin does."""
     pin, wheel = answers
+    differing = [n for n in pin if re.match(r"workspace\.unit\.copy\.(?:bytearray|prefixed|text)\.", n) and pin[n] != wheel[n]]
+    assert len(differing) >= 10
+    for name in differing:
+        assert wheel[name][:1] == ["raised"], name
+        assert wheel[name][1] in ("ValueError", "TypeError"), name
     assert wheel["workspace.unit.copy.bytearray.bare.dump"] == ["raised", "ValueError"]
-    assert wheel["workspace.unit.copy.unvalidated.bare.dump"] == pin["workspace.unit.copy.unvalidated.bare.dump"]
-    assert wheel["workspace.unit.copy.unvalidated.bare.json"] == pin["workspace.unit.copy.unvalidated.bare.json"]
+    for name in (n for n in pin if n.startswith("workspace.unit.copy.unvalidated.")):
+        assert wheel[name] == pin[name], name
 
 
 def test_the_base_limits_are_loud_or_documented() -> None:

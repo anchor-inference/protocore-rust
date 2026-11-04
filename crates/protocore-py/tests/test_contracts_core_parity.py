@@ -8,25 +8,23 @@ checkout (its own Pydantic models) and of the wheel (native classes); every
 answer must be the pin's. A model joins the matrix by one entry of the probe's
 ``MODELS``; the tests below need no change.
 
-Where the wheel differs from the pin, the difference is loud and listed here:
+Where the wheel differs from the pin, the difference is listed here and in
+``docs/native/contracts-core.md`` ("Differences from the pin"); each is loud
+(the wheel raises where the pin answers) but one, which is quiet and justified:
 
 * ``KNOWN_LOUD``: ``model_construct`` with a value the native field does not
   hold as given (a list for a set field) raises ``TypeError`` naming
   ``model_construct`` (the base's rule, ``docs/native/types.md``).
+* ``KNOWN_LOUD``: ``del dc.<field>`` on a native dataclass raises ``AttributeError`` (a property has no
+  deleter) where the pin's dataclass deletes the field or puts it back to its class default; the same
+  on ``RunScopedState``.
 * a JSON dump of a mirrored ``metadata`` holding an object JSON cannot write is a
   ``PydanticSerializationError`` worded with an extra prefix (the base; same on ``Message``).
-* ``RetryBudgetState``: assigning its read-only ``suppress_threshold`` is a ``ValueError`` (not ``AttributeError``) (``KNOWN_DIFFERENT``);
 * a datetime parsed from text carries ``datetime.timezone.utc`` (the probe reads ``repr`` with ``TzInfo(0)`` as that),
   where Pydantic gives ``pydantic_core.TzInfo`` (same offset; the class differs).
-* ``AttemptLedger``: a dict of models is read back as new, equal models (``KNOWN_DIFFERENT``), and
-  setting an undeclared ``_name`` is refused (``KNOWN_DIFFERENT``).
-* ``del dc.<field>`` on a native dataclass raises ``AttributeError`` (property has no deleter) and
-  ``frozen_dc.<unknown> = 1`` raises ``TypeError: super(type, obj)`` instead of ``FrozenInstanceError``
-  (the dataclass base; same on ``llm.CacheBreakpoint``).
-* ``del model.<field>`` raises ``TypeError`` ("a native model holds every field it declares") where
-  Pydantic deletes the field.
-* ``del state.<field>`` on ``RunScopedState`` raises ``AttributeError`` where the pin's dataclass
-  puts the field back to its class default.
+* ``KNOWN_DIFFERENT`` (quiet): ``AttemptLedger`` reads a dict of models given for
+  ``declared_deliverables`` back as new, equal models (``is`` is false).
+* ``del model.<field>`` on a mutable native model: the pin deletes the field.
 * An ``AttributeError`` / ``TypeError`` the interpreter words with the class name says
   ``protocore.contracts.x.Class`` for a native class (its ``tp_name``) where the pin says ``Class``;
   the probe compares the short name.
@@ -80,9 +78,6 @@ def _is_loud(name, pin, wheel) -> bool:
         # (a native dataclass's property has no deleter)
         return (wheel[:2] == ["raised", "TypeError"] and "cannot delete field" in wheel[2]) or (
             wheel[:2] == ["raised", "AttributeError"] and "no deleter" in wheel[2])
-    if name.endswith(".setattr.unknown"):
-        # a frozen native dataclass: base gap, reported to the types area (FrozenInstanceError expected)
-        return wheel[:2] == ["raised", "TypeError"] and "super(type, obj)" in wheel[2]
     return (isinstance(wheel, list) and wheel[:2] == ["raised", "TypeError"] and "model_construct" in wheel[2]
             and not (isinstance(pin, list) and pin[:1] == ["raised"]))
 
@@ -103,14 +98,10 @@ def _pending(name: str) -> bool:
 
 # Differences that are answered, not silent: the wheel's exact answer is pinned here and listed above.
 KNOWN_DIFFERENT = {
-    # Assigning a read-only property of a mutable model: Pydantic raises ``AttributeError`` (the property has
-    # no setter), the base's ``__setattr__`` refuses the name as no field (``ValueError``); both refuse.
-    "rb.assign.threshold": ["raised", "ValueError", '"RetryBudgetState" object has no field "suppress_threshold"'],
     # A dict of models given to ``AttemptLedger`` is read back as new models (a list given for
     # ``attempts`` / ``verifications`` keeps the caller's own); the models are equal, not the same objects.
+    # Quiet, and kept so: the field is not a mirrored mapping of the base, whose dump writes values as data.
     "al.share_models": False,
-    # Setting an undeclared ``_name`` on a model with a private attribute: Pydantic stores it, the base refuses it.
-    "al.private.unknown": ["raised", "ValueError", '"AttemptLedger" object has no field "_other"'],
 }
 
 
@@ -119,7 +110,16 @@ def _wrong(answers, keep, pending: bool = False) -> dict:
     return {n: {"pin": pin[n], "wheel": wheel.get(n)} for n in pin
             if keep(n) and _pending(n) == pending and pin[n] != wheel.get(n)
             and not (n in KNOWN_DIFFERENT and wheel.get(n) == KNOWN_DIFFERENT[n])
-            and not (n.endswith((".construct_unvalidated", ".delattr_field", ".delattr", ".setattr.unknown")) and _is_loud(n, pin[n], wheel.get(n)))}
+            and not (n.endswith((".construct_unvalidated", ".delattr_field", ".delattr")) and _is_loud(n, pin[n], wheel.get(n)))}
+
+
+def test_every_listed_difference_is_still_one(answers) -> None:
+    """A listed difference that has been fixed must leave the list."""
+    pin, wheel = answers
+    for name, value in KNOWN_DIFFERENT.items():
+        assert pin[name] != wheel[name] == value, name
+    for suffix in (".construct_unvalidated", ".delattr_field", ".delattr"):
+        assert any(n.endswith(suffix) and pin[n] != wheel.get(n) and _is_loud(n, pin[n], wheel.get(n)) for n in pin), suffix
 
 
 def test_the_probe_asks_the_same_questions_of_both(answers) -> None:
