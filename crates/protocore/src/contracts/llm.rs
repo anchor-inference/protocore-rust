@@ -218,6 +218,20 @@ impl LlmErrorKind {
     }
 }
 
+/// The fields of the verdict object a raised error carried, as the
+/// terminal's `error` event reads them one by one (`query.py:6396-6411`):
+/// the reason's wire string whatever taxonomy it is from, and each flag as
+/// `bool(...)` when the object has it. Set by a host whose verdict is not a
+/// [`ProviderFailure`] of this crate; `None` reads the fields off
+/// [`LlmError::classified`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClassifiedFields {
+    pub reason: Option<String>,
+    pub retryable: Option<bool>,
+    pub should_compress: Option<bool>,
+    pub should_fallback: Option<bool>,
+}
+
 /// An error of the provider-error family.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LlmError {
@@ -225,6 +239,8 @@ pub struct LlmError {
     pub message: String,
     pub retryable: bool,
     pub classified: Option<ProviderFailure>,
+    /// The verdict object's own fields, when it was not a [`ProviderFailure`].
+    pub classified_fields: Option<ClassifiedFields>,
     /// `LLMContextWindowExceeded` only.
     pub context_window: Option<i64>,
     pub input_tokens: Option<i64>,
@@ -252,6 +268,7 @@ impl LlmError {
             message: message.into(),
             retryable: flag,
             classified,
+            classified_fields: None,
             context_window: None,
             input_tokens: None,
             requested_output_tokens: None,
@@ -271,6 +288,22 @@ impl LlmError {
             requested_output_tokens,
             ..Self::new(LlmErrorKind::ContextWindowExceeded, message, None, None)
         }
+    }
+}
+
+impl LlmError {
+    /// The verdict's fields as the terminal's `error` event carries them.
+    pub fn classified_fields(&self) -> Option<ClassifiedFields> {
+        if let Some(fields) = &self.classified_fields {
+            return Some(fields.clone());
+        }
+        self.classified.as_ref().map(|verdict| ClassifiedFields {
+            reason: Some(verdict.reason.as_str().to_owned()),
+            retryable: Some(verdict.retryable),
+            // `ProviderFailure` has no `should_compress`.
+            should_compress: None,
+            should_fallback: Some(verdict.should_fallback),
+        })
     }
 }
 
