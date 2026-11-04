@@ -1100,12 +1100,12 @@ impl LlmProvider for RaisesForeignVerdict {
             None,
             lift_verdict(true, verdict.as_object().unwrap()),
         );
-        error.classified_fields = Some(ClassifiedFields {
+        error.classified_fields = Some(Box::new(ClassifiedFields {
             reason: Some("insufficient_quota".into()),
             retryable: Some(true),
             should_compress: Some(true),
             should_fallback: Some(true),
-        });
+        }));
         protocore::ports::ready(Err(PortError::Exception(
             protocore::ports::Raised::new(LlmErrorKind::Provider.class_chain(), "upstream refused")
                 .with_native(Arc::new(error)),
