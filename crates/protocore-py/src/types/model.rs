@@ -257,69 +257,97 @@ pub(crate) fn is_model_type(kind: &Bound<'_, pyo3::types::PyType>) -> PyResult<b
 /// How deep [`may_have_changed`] looks before it assumes a change.
 const CHANGE_SCAN_DEPTH: usize = 32;
 
+/// What a caller did to the fields of a mutable model: the names it assigned
+/// to, in order, and the declared fields it deleted.
+#[derive(Default, Clone)]
+struct Touched {
+    assigned: Vec<String>,
+    deleted: Vec<String>,
+}
+
 /// The fields a caller assigned to on a mutable model, in order, and the
-/// declared fields it deleted. A clone is a snapshot.
+/// declared fields it deleted. A clone is a snapshot. One cell, so an
+/// instance that was touched by neither pays one atomic load to be cloned.
 #[derive(Default)]
-pub struct Assigned(
-    arc_swap::ArcSwapOption<Vec<String>>,
-    arc_swap::ArcSwapOption<Vec<String>>,
-);
+pub struct Assigned(arc_swap::ArcSwapOption<Touched>);
 
 impl Clone for Assigned {
     fn clone(&self) -> Self {
-        Self(
-            arc_swap::ArcSwapOption::new(self.0.load_full()),
-            arc_swap::ArcSwapOption::new(self.1.load_full()),
-        )
+        Self(arc_swap::ArcSwapOption::new(self.0.load_full()))
     }
 }
 
 impl Assigned {
+    fn touched(&self) -> Touched {
+        self.0.load().as_deref().cloned().unwrap_or_default()
+    }
+
     /// Every field assigned to.
     pub fn names(&self) -> Vec<String> {
-        self.0.load().as_deref().cloned().unwrap_or_default()
+        self.0
+            .load()
+            .as_deref()
+            .map(|touched| touched.assigned.clone())
+            .unwrap_or_default()
     }
 
     /// Record an assignment to `name`, which puts back a field that was
     /// deleted. Under the GIL: one writer at a time.
     pub fn add(&self, name: &str) {
-        let mut names = self.names();
-        if !names.iter().any(|known| known == name) {
-            names.push(name.to_string());
-            self.0.store(Some(std::sync::Arc::new(names)));
+        let mut touched = self.touched();
+        let mut changed = false;
+        if !touched.assigned.iter().any(|known| known == name) {
+            touched.assigned.push(name.to_string());
+            changed = true;
         }
-        self.undelete(name);
+        let before = touched.deleted.len();
+        touched.deleted.retain(|known| known != name);
+        if changed || touched.deleted.len() != before {
+            self.0.store(Some(std::sync::Arc::new(touched)));
+        }
     }
 
     /// The declared fields deleted from the instance (Pydantic's `del`: the
     /// field leaves the instance dictionary, and `model_fields_set` keeps it).
     pub fn deleted(&self) -> Vec<String> {
-        self.1.load().as_deref().cloned().unwrap_or_default()
+        self.0
+            .load()
+            .as_deref()
+            .map(|touched| touched.deleted.clone())
+            .unwrap_or_default()
+    }
+
+    /// Whether any field was deleted (no allocation).
+    pub fn has_deleted(&self) -> bool {
+        self.0
+            .load()
+            .as_deref()
+            .is_some_and(|touched| !touched.deleted.is_empty())
     }
 
     /// Whether `name` was deleted.
     pub fn is_deleted(&self, name: &str) -> bool {
-        self.1
+        self.0
             .load()
             .as_deref()
-            .is_some_and(|names| names.iter().any(|known| known == name))
+            .is_some_and(|touched| touched.deleted.iter().any(|known| known == name))
     }
 
     /// Record the deletion of `name`.
     pub fn delete(&self, name: &str) {
-        let mut names = self.deleted();
-        if !names.iter().any(|known| known == name) {
-            names.push(name.to_string());
-            self.1.store(Some(std::sync::Arc::new(names)));
+        let mut touched = self.touched();
+        if !touched.deleted.iter().any(|known| known == name) {
+            touched.deleted.push(name.to_string());
+            self.0.store(Some(std::sync::Arc::new(touched)));
         }
     }
 
     /// Forget the deletion of `name`.
     pub fn undelete(&self, name: &str) {
         if self.is_deleted(name) {
-            let mut names = self.deleted();
-            names.retain(|known| known != name);
-            self.1.store(Some(std::sync::Arc::new(names)));
+            let mut touched = self.touched();
+            touched.deleted.retain(|known| known != name);
+            self.0.store(Some(std::sync::Arc::new(touched)));
         }
     }
 }
@@ -331,10 +359,10 @@ pub fn with_deleted_excluded<'py>(
     kwargs: Option<&Bound<'py, PyDict>>,
     assigned: &Assigned,
 ) -> PyResult<Option<Bound<'py, PyDict>>> {
-    let deleted = assigned.deleted();
-    if deleted.is_empty() {
+    if !assigned.has_deleted() {
         return Ok(None);
     }
+    let deleted = assigned.deleted();
     let merged = match kwargs {
         Some(given) => given.copy()?,
         None => PyDict::new(py),
@@ -2369,11 +2397,9 @@ macro_rules! frozen_py_model {
                     self.read_values(py)?
                 };
                 // A field the instance deleted is not read back into it.
-                if Self::MUTABLE {
+                if Self::MUTABLE && self.assigned.has_deleted() {
                     let deleted = self.assigned.deleted();
-                    if !deleted.is_empty() {
-                        values.retain(|(name, _)| !deleted.iter().any(|gone| gone == name));
-                    }
+                    values.retain(|(name, _)| !deleted.iter().any(|gone| gone == name));
                 }
                 Ok(values)
             }
@@ -2453,7 +2479,7 @@ macro_rules! frozen_py_model {
                     return None;
                 }
                 let this = own.get();
-                if !this.host.without(py, Self::MIRROR).names().is_empty() || !this.assigned.deleted().is_empty() {
+                if !this.host.without(py, Self::MIRROR).names().is_empty() || this.assigned.has_deleted() {
                     return None;
                 }
                 if part == $crate::types::model::NativePart::Record {
@@ -2888,7 +2914,7 @@ macro_rules! frozen_py_model {
                 let a = slf.as_any().getattr(pyo3::intern!(slf.py(), "__dict__"))?.cast_into::<pyo3::types::PyDict>()?;
                 let b = own.as_any().getattr(pyo3::intern!(slf.py(), "__dict__"))?.cast_into::<pyo3::types::PyDict>()?;
                 if a.is_empty() && b.is_empty()
-                    && slf.get().assigned.deleted().is_empty() && own.get().assigned.deleted().is_empty()
+                    && !slf.get().assigned.has_deleted() && !own.get().assigned.has_deleted()
                     && std::sync::Arc::ptr_eq(&slf.get().inner, &own.get().inner)
                     && slf.get().host.names().is_empty() && own.get().host.names().is_empty()
                 {
