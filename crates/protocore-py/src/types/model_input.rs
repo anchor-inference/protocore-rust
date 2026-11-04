@@ -64,8 +64,32 @@ struct Plan {
     fields: Vec<(&'static str, Shape)>,
 }
 
+/// Keys that are addresses hash as themselves: the tables below are read on the
+/// path of every construction.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct AddressHasher(u64);
+
+impl std::hash::Hasher for AddressHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.0 = self.0.rotate_left(8) ^ u64::from(*byte);
+        }
+    }
+
+    fn write_usize(&mut self, value: usize) {
+        // Addresses of literals share their low bits; mix the high ones in.
+        self.0 = (value as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+}
+
+pub(crate) type ByAddress<V> = HashMap<usize, V, std::hash::BuildHasherDefault<AddressHasher>>;
+
 thread_local! {
-    static PLANS: RefCell<HashMap<&'static str, Rc<Plan>>> = RefCell::new(HashMap::new());
+    static PLANS: RefCell<ByAddress<Rc<Plan>>> = RefCell::new(ByAddress::default());
     static CLASSES: RefCell<HashMap<&'static str, Py<PyType>>> = RefCell::new(HashMap::new());
 }
 
@@ -136,11 +160,40 @@ fn shape_of(annotation: &str) -> Option<Shape> {
     model_name(text).map(|name| Shape::Members(vec![name]))
 }
 
+/// What a class remembers of its checks, so the common construction asks no
+/// table anything: the plan of the nested models it holds and the float fields
+/// it constrains, each made on first use. A class keeps one per thread.
+pub(crate) struct ClassChecks {
+    plan: std::cell::OnceCell<Rc<Plan>>,
+    floats: std::cell::OnceCell<Rc<Vec<crate::types::model_non_finite::FloatField>>>,
+}
+
+impl ClassChecks {
+    pub(crate) const fn new() -> Self {
+        Self {
+            plan: std::cell::OnceCell::new(),
+            floats: std::cell::OnceCell::new(),
+        }
+    }
+
+    fn plan(&self, model: &'static str) -> &Rc<Plan> {
+        self.plan.get_or_init(|| plan_of(model))
+    }
+
+    pub(crate) fn floats(
+        &self,
+        model: &str,
+    ) -> &Rc<Vec<crate::types::model_non_finite::FloatField>> {
+        self.floats
+            .get_or_init(|| crate::types::model_non_finite::float_fields(model))
+    }
+}
+
 fn plan_of(model: &'static str) -> Rc<Plan> {
-    if let Some(plan) = PLANS.with(|all| all.borrow().get(model).cloned()) {
+    if let Some(plan) = PLANS.with(|all| all.borrow().get(&(model.as_ptr() as usize)).cloned()) {
         return plan;
     }
-    let fields = MODELS
+    let fields: Vec<(&'static str, Shape)> = MODELS
         .iter()
         .find(|spec| spec.name == model)
         .map(|spec| {
@@ -151,7 +204,10 @@ fn plan_of(model: &'static str) -> Rc<Plan> {
         })
         .unwrap_or_default();
     let plan = Rc::new(Plan { fields });
-    PLANS.with(|all| all.borrow_mut().insert(model, plan.clone()));
+    PLANS.with(|all| {
+        all.borrow_mut()
+            .insert(model.as_ptr() as usize, plan.clone())
+    });
     plan
 }
 
@@ -256,15 +312,29 @@ fn class_of<'py>(py: Python<'py>, name: &'static str) -> Option<Bound<'py, PyTyp
     Some(class)
 }
 
+thread_local! {
+    // A handful of (type, union) pairs ever: a scan beats a hash.
+    static KNOWN: RefCell<Vec<(usize, usize, bool)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// What was already learned of whether `kind` is an instance of one of
+/// `members`, by address and without any call into Python.
+fn known_instance(kind: usize, members: &[&'static str]) -> Option<bool> {
+    let union = members.as_ptr() as usize;
+    KNOWN.with(|all| {
+        all.borrow()
+            .iter()
+            .find(|(held, group, _)| (*held, *group) == (kind, union))
+            .map(|(_, _, answer)| *answer)
+    })
+}
+
 /// Whether `value` is an instance of one of the declared classes, asked once
 /// per type and union.
 fn is_instance_of_any(py: Python<'_>, members: &[&'static str], value: &Bound<'_, PyAny>) -> bool {
-    thread_local! {
-        static KNOWN: RefCell<HashMap<(usize, usize), bool>> = RefCell::new(HashMap::new());
-    }
     let kind = value.get_type();
     let key = (kind.as_ptr() as usize, members.as_ptr() as usize);
-    if let Some(known) = KNOWN.with(|all| all.borrow().get(&key).copied()) {
+    if let Some(known) = known_instance(key.0, members) {
         return known;
     }
     // Only a model can be an instance of a model.
@@ -277,7 +347,7 @@ fn is_instance_of_any(py: Python<'_>, members: &[&'static str], value: &Bound<'_
         });
     // The type is kept alive with the entry, so its address is not reused.
     std::mem::forget(kind.clone().unbind());
-    KNOWN.with(|all| all.borrow_mut().insert(key, held));
+    KNOWN.with(|all| all.borrow_mut().push((key.0, key.1, held)));
     held
 }
 
@@ -352,6 +422,140 @@ fn located(py: Python<'_>, loc: &[Step]) -> Vec<Py<PyAny>> {
         .collect()
 }
 
+/// Whether the input is certainly fine, by pointer comparisons alone: every
+/// value under a shaped field is an exact `dict`, `list`, `tuple` or `None`
+/// where the shape wants one. Nothing is incremented and nothing Python runs,
+/// so it is a few nanoseconds for the common input; `false` means "not sure",
+/// and the slower, exact check runs instead.
+fn quickly_fine(plan: &Plan, entries: &Bound<'_, PyDict>, json: bool) -> bool {
+    use pyo3::ffi;
+    let dict_type = std::ptr::addr_of_mut!(ffi::PyDict_Type).cast::<ffi::PyTypeObject>();
+    let list_type = std::ptr::addr_of_mut!(ffi::PyList_Type).cast::<ffi::PyTypeObject>();
+    let tuple_type = std::ptr::addr_of_mut!(ffi::PyTuple_Type).cast::<ffi::PyTypeObject>();
+    let str_type = std::ptr::addr_of_mut!(ffi::PyUnicode_Type).cast::<ffi::PyTypeObject>();
+
+    // SAFETY: `ptr` is a live object (a borrowed reference out of a container
+    // that nothing here mutates, the GIL held throughout).
+    unsafe fn fine(
+        shape: &Shape,
+        ptr: *mut ffi::PyObject,
+        dict_type: *mut ffi::PyTypeObject,
+        list_type: *mut ffi::PyTypeObject,
+        tuple_type: *mut ffi::PyTypeObject,
+    ) -> bool {
+        unsafe {
+            let kind = ffi::Py_TYPE(ptr);
+            match shape {
+                Shape::Members(members) => {
+                    kind == dict_type || known_instance(kind as usize, members) == Some(true)
+                }
+                Shape::Optional(inner) => {
+                    ptr == ffi::Py_None() || fine(inner, ptr, dict_type, list_type, tuple_type)
+                }
+                Shape::Items(inner) => {
+                    if kind == list_type {
+                        let len = ffi::PyList_Size(ptr);
+                        (0..len).all(|index| {
+                            fine(
+                                inner,
+                                ffi::PyList_GetItem(ptr, index),
+                                dict_type,
+                                list_type,
+                                tuple_type,
+                            )
+                        })
+                    } else if kind == tuple_type {
+                        let len = ffi::PyTuple_Size(ptr);
+                        (0..len).all(|index| {
+                            fine(
+                                inner,
+                                ffi::PyTuple_GetItem(ptr, index),
+                                dict_type,
+                                list_type,
+                                tuple_type,
+                            )
+                        })
+                    } else {
+                        // Not a sequence: the exact check has the say.
+                        false
+                    }
+                }
+                Shape::Values(inner) => {
+                    if kind != dict_type {
+                        return false;
+                    }
+                    let (mut position, mut key, mut value) =
+                        (0, std::ptr::null_mut(), std::ptr::null_mut());
+                    while ffi::PyDict_Next(ptr, &mut position, &mut key, &mut value) != 0 {
+                        if !fine(inner, value, dict_type, list_type, tuple_type) {
+                            return false;
+                        }
+                    }
+                    true
+                }
+            }
+        }
+    }
+
+    let _ = json;
+    let (mut position, mut key, mut value) = (0, std::ptr::null_mut(), std::ptr::null_mut());
+    // SAFETY: `entries` is a live dict and nothing below runs Python code, so
+    // the borrowed key and value stay valid for the step that reads them.
+    unsafe {
+        while ffi::PyDict_Next(entries.as_ptr(), &mut position, &mut key, &mut value) != 0 {
+            if ffi::Py_TYPE(key) != str_type {
+                continue;
+            }
+            let mut length: ffi::Py_ssize_t = 0;
+            let text = ffi::PyUnicode_AsUTF8AndSize(key, &mut length);
+            if text.is_null() {
+                ffi::PyErr_Clear();
+                return false;
+            }
+            let name = std::slice::from_raw_parts(text.cast::<u8>(), length as usize);
+            if let Some((_, shape)) = plan
+                .fields
+                .iter()
+                .find(|(field, _)| field.as_bytes() == name)
+                && !fine(shape, value, dict_type, list_type, tuple_type)
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Whether `value` meets `shape` everywhere under it. It allocates nothing, so
+/// the common input, which meets it, pays for the walk and no more; an input
+/// that does not is walked again by [`walk`], which records where.
+fn meets(py: Python<'_>, shape: &Shape, value: &Bound<'_, PyAny>, json: bool) -> bool {
+    match shape {
+        Shape::Members(members) => {
+            value.is_instance_of::<PyDict>()
+                || (!json && is_instance_of_any(py, members, value))
+                // The slowest question last: a `Mapping` that is not a `dict`.
+                || is_mapping(value)
+        }
+        Shape::Optional(inner) => value.is_none() || meets(py, inner, value, json),
+        Shape::Items(inner) => {
+            if let Ok(list) = value.cast::<PyList>() {
+                list.iter().all(|item| meets(py, inner, &item, json))
+            } else if let Ok(items) = value.cast::<PyTuple>() {
+                items.iter().all(|item| meets(py, inner, &item, json))
+            } else {
+                true
+            }
+        }
+        Shape::Values(inner) => match value.cast::<PyDict>() {
+            Ok(entries) => entries
+                .iter()
+                .all(|(_, item)| meets(py, inner, &item, json)),
+            Err(_) => true,
+        },
+    }
+}
+
 /// Refuse, with pydantic's own error, a value under `input` that sits where
 /// the model `model` declares a model and is neither a mapping nor an
 /// instance of the declared class. `title` is the name the error is raised
@@ -363,13 +567,51 @@ pub(crate) fn check_nested(
     input: &Bound<'_, PyAny>,
     json: bool,
 ) -> PyResult<()> {
-    let plan = plan_of(model);
+    check_nested_in(py, None, title, model, input, json)
+}
+
+/// [`check_nested`] with the class's own [`ClassChecks`], when it has them.
+pub(crate) fn check_nested_in(
+    py: Python<'_>,
+    checks: Option<&ClassChecks>,
+    title: Title<'_, '_>,
+    model: &'static str,
+    input: &Bound<'_, PyAny>,
+    json: bool,
+) -> PyResult<()> {
+    let held;
+    let plan = match checks {
+        Some(checks) => checks.plan(model),
+        None => {
+            held = plan_of(model);
+            &held
+        }
+    };
     if plan.fields.is_empty() {
         return Ok(());
     }
     let Ok(entries) = input.cast::<PyDict>() else {
         return Ok(());
     };
+    if quickly_fine(plan, entries, json) {
+        return Ok(());
+    }
+    // The input's own keys are the short list (a handful against the
+    // model's many), so ask each of them whether it names a shaped field.
+    if entries.iter().all(|(key, value)| {
+        let Ok(key) = key.cast::<pyo3::types::PyString>() else {
+            return true;
+        };
+        let Ok(text) = key.to_str() else {
+            return true;
+        };
+        plan.fields
+            .iter()
+            .find(|(field, _)| *field == text)
+            .is_none_or(|(_, shape)| meets(py, shape, &value, json))
+    }) {
+        return Ok(());
+    }
     let mut refusals = Vec::new();
     let mut loc = Vec::new();
     for (field, shape) in &plan.fields {

@@ -107,7 +107,112 @@ pub(crate) fn emulate(class: &Bound<'_, PyType>, module: &str, name: &str) -> Py
     )?;
     let lazy = lazy_module(py)?.getattr("LazyFields")?.call1((build,))?;
     class.setattr("__dataclass_fields__", lazy)?;
+    describe_fields(class, spec)?;
     Ok(true)
+}
+
+/// What the class itself says of a field, as the pin's class says it.
+///
+/// A `slots=True` class holds a member descriptor per field, and a class
+/// without slots holds the field's default as a class attribute (none for a
+/// field with a factory or without a default). A native instance has no slot
+/// and no dictionary, so a class attribute of the pin's kind would shadow the
+/// instance's own value; each field is a data descriptor instead, which reads
+/// the instance (through the class's `__getattr__`) and answers the class as
+/// the pin's attribute would: itself for a slotted class, the default or an
+/// `AttributeError` for the other. A name the class already defines (a getter
+/// of its own) is left as it is.
+fn describe_fields(class: &Bound<'_, PyType>, spec: &'static DataclassSpec) -> PyResult<()> {
+    let py = class.py();
+    let Ok(reader) = class.getattr("__protocore_field__") else {
+        return Ok(());
+    };
+    let own = class.getattr("__dict__")?;
+    for (index, field) in spec.fields.iter().enumerate() {
+        if own.contains(field.name)? {
+            continue;
+        }
+        let descriptor = Py::new(
+            py,
+            FieldDescriptor {
+                spec,
+                index,
+                reader: reader.clone().unbind(),
+                owner: class.getattr("__qualname__")?.extract::<String>()?,
+            },
+        )?;
+        class.setattr(field.name, descriptor)?;
+    }
+    Ok(())
+}
+
+/// One field of a native dataclass as an attribute of its class.
+#[pyclass(frozen, name = "FieldDescriptor", module = "protocore._rs")]
+pub(crate) struct FieldDescriptor {
+    spec: &'static DataclassSpec,
+    index: usize,
+    reader: Py<PyAny>,
+    owner: String,
+}
+
+#[pymethods]
+impl FieldDescriptor {
+    fn __get__(
+        slf: &Bound<'_, Self>,
+        obj: Option<&Bound<'_, PyAny>>,
+        owner: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
+        let py = slf.py();
+        let this = slf.get();
+        let field = &this.spec.fields[this.index];
+        match obj.filter(|obj| !obj.is_none()) {
+            Some(obj) => Ok(this.reader.bind(py).call1((obj, field.name))?.unbind()),
+            None if this.spec.slots => Ok(slf.clone().into_any().unbind()),
+            None => match field.default {
+                Some(_) => {
+                    Ok(default_of(py, this.spec.module, field)?.unwrap_or_else(|| py.None()))
+                }
+                None => Err(pyo3::exceptions::PyAttributeError::new_err(format!(
+                    "type object '{}' has no attribute '{}'",
+                    owner.map_or(this.owner.clone(), |o| o
+                        .getattr("__name__")
+                        .and_then(|n| n.extract())
+                        .unwrap_or_else(|_| this.owner.clone())),
+                    field.name
+                ))),
+            },
+        }
+    }
+
+    fn __set__(
+        &self,
+        py: Python<'_>,
+        _obj: &Bound<'_, PyAny>,
+        _value: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        Err(frozen_error(
+            py,
+            self.spec,
+            self.spec.fields[self.index].name,
+            false,
+        ))
+    }
+
+    fn __delete__(&self, py: Python<'_>, _obj: &Bound<'_, PyAny>) -> PyResult<()> {
+        Err(frozen_error(
+            py,
+            self.spec,
+            self.spec.fields[self.index].name,
+            true,
+        ))
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "<member '{}' of '{}' objects>",
+            self.spec.fields[self.index].name, self.spec.name
+        )
+    }
 }
 
 /// The `dataclasses.Field` of every field of `spec`, as the pin's class has
@@ -422,6 +527,16 @@ macro_rules! native_dataclass {
                         .collect::<Vec<_>>(),
                 )?
                 .unbind())
+            }
+
+            /// The value of the field `name`, which the class's field
+            /// descriptors read.
+            fn __protocore_field__(
+                &self,
+                py: pyo3::Python<'_>,
+                name: &str,
+            ) -> pyo3::PyResult<pyo3::Py<pyo3::PyAny>> {
+                self.__getattr__(py, name)
             }
 
             fn __getattr__(

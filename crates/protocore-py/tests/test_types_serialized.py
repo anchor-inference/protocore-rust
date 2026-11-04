@@ -7,7 +7,8 @@
 such a field against its default, on the model itself and in every model that
 holds one (``WorkspaceHit.unit``, ``WorkspaceWriteOutcome.unit``). A native
 model names those fields with ``serialized = [...]``, and the dump planner reads
-them by model name at any depth. The pin and the wheel dump the same values.
+them by model name at any depth. The pin and the wheel (the real workspace
+classes) dump the same values.
 """
 from __future__ import annotations
 
@@ -27,10 +28,7 @@ SCRIPT = textwrap.dedent(
     mode = sys.argv[1]
     if mode == "pin":
         sys.path.insert(0, sys.argv[2])
-        from protocore.contracts.workspace import WorkspaceHit as Hit, WorkspaceUnit as Unit, WorkspaceWriteOutcome as Outcome
-    else:
-        from protocore import _rs
-        Unit, Hit, Outcome = _rs._WorkspaceUnitProbe, _rs._WorkspaceHitProbe, _rs._WorkspaceWriteOutcomeProbe
+    from protocore.contracts.workspace import WorkspaceHit as Hit, WorkspaceUnit as Unit, WorkspaceWriteOutcome as Outcome
     T = datetime(2026, 1, 1, tzinfo=timezone.utc)
     base = dict(id="u", tenant_id="t", scope="session", scope_key="k", path="p", size_bytes=0, sha256="x",
                 created_at=T, updated_at=T)

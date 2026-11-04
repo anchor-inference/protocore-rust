@@ -23,6 +23,7 @@ pub mod model_fields;
 pub mod model_input;
 #[allow(dead_code)]
 pub mod model_meta;
+pub mod model_non_finite;
 pub mod model_probe;
 #[allow(dead_code)]
 pub mod pydantic;

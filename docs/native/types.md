@@ -198,6 +198,31 @@ What the base does now, beyond the description above (which it keeps):
   (`__protocore_serialized__` lists them), and the dump planner consults that
   at every depth. Fields that a Python subclass's serialiser covers are still
   found the way they were, at the top.
+- **Assignment to a property** of a mutable model finds the class's property
+  by name, as Pydantic does: the setter runs, and a property without one
+  (`model_fields_set`, `model_extra`, a read-only property of a Python
+  subclass) is `AttributeError: property 'x' of 'T' object has no setter`,
+  where a name that is no field and no property stays a `ValueError`.
+- **`inf`, `-inf` and `nan` in a float field** (`types/model_non_finite.rs`). No
+  field of the pin sets `allow_inf_nan`, so Pydantic's `float` takes all three
+  unless a constraint judges them. The base reads the `Gt` / `Ge` / `Lt` /
+  `Le` bounds of every `float` and `float | None` field off the catalog, checks
+  them in the order the float validator does (`le`, `lt`, `ge`, `gt`; `nan`
+  meets none) and raises Pydantic's error (`greater_than`, `less_than_equal`,
+  ...); a value they accept is held as the caller gave it (the host keeps the
+  object, so reads, copies and dumps give it back) while the document carries
+  a finite stand-in (the largest float for an infinity, zero for `nan`), so
+  the Rust value is a number. Only a float given directly under its field is
+  met; one inside a container is not. `LoopConstants` puts the largest float
+  in its document for an infinity so the relationships between its fields
+  (`stall < idle`) are judged as for the real value.
+- **Class attributes of a native dataclass's fields.** A class made by the
+  dataclass macro has, for each field, a data descriptor (`FieldDescriptor`,
+  repr `<member 'x' of 'C' objects>`): reading it from an instance gives the
+  instance's value; reading it from the class gives the descriptor itself for
+  a `slots=True` class (the pin has a member descriptor there) and the field's
+  default, or `AttributeError` for a field with a factory or without a default,
+  for a class without slots. A name the class already defines is left alone.
 - **Frozen dataclasses refuse assignment and deletion as the class does.** A
   field is always `FrozenInstanceError`; any other name is `FrozenInstanceError`
   on a dataclass declared without slots (the generated method's

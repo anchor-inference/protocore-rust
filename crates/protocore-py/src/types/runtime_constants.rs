@@ -444,6 +444,12 @@ fn read_snapshot<'py>(held: &[Option<Bound<'py, PyAny>>]) -> PyResult<(LoopConst
             if value.is_instance_of::<pyo3::types::PyFloat>()
                 && !value.extract::<f64>()?.is_finite()
             {
+                // An infinity stands in the document as the largest float, so
+                // the relationships between fields judge it as the reference
+                // does; the field itself is held as given.
+                if value.extract::<f64>()? == f64::INFINITY {
+                    document.insert(name.to_string(), Value::from(f64::MAX));
+                }
                 diverged.push((name.to_string(), value.clone()));
                 continue;
             }

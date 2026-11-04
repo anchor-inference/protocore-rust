@@ -108,43 +108,6 @@ frozen_py_model!(
 
 crate::model_class_meta!(PyFrozenJsonProbe, "Event");
 
-// A model with a field that has a serialiser of its own (`content`), and two
-// that hold it, for the dump keyword that measures fields against their
-// defaults.
-frozen_py_model!(
-    PyWorkspaceUnitProbe,
-    "WorkspaceUnit",
-    "protocore._rs",
-    protocore::contracts::workspace::WorkspaceUnit,
-    interned = [],
-    host = [],
-    serialized = ["content"],
-);
-
-crate::model_class_meta!(PyWorkspaceUnitProbe, "WorkspaceUnit");
-
-frozen_py_model!(
-    PyWorkspaceHitProbe,
-    "WorkspaceHit",
-    "protocore._rs",
-    protocore::contracts::workspace::WorkspaceHit,
-    interned = [],
-    host = [],
-);
-
-crate::model_class_meta!(PyWorkspaceHitProbe, "WorkspaceHit");
-
-frozen_py_model!(
-    PyWorkspaceWriteOutcomeProbe,
-    "WorkspaceWriteOutcome",
-    "protocore._rs",
-    protocore::contracts::workspace::WorkspaceWriteOutcome,
-    interned = [],
-    host = [],
-);
-
-crate::model_class_meta!(PyWorkspaceWriteOutcomeProbe, "WorkspaceWriteOutcome");
-
 /// `LoopConstants` held as its document, for timing the model base on a
 /// model of 262 fields: every field is read off the document the
 /// constructor validated, so the probe measures the base, not a port of the
@@ -247,18 +210,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.py().get_type::<PyLoopConstantsProbe>(),
     )?;
     m.add("_FrozenJsonProbe", m.py().get_type::<PyFrozenJsonProbe>())?;
-    m.add(
-        "_WorkspaceUnitProbe",
-        m.py().get_type::<PyWorkspaceUnitProbe>(),
-    )?;
-    m.add(
-        "_WorkspaceHitProbe",
-        m.py().get_type::<PyWorkspaceHitProbe>(),
-    )?;
-    m.add(
-        "_WorkspaceWriteOutcomeProbe",
-        m.py().get_type::<PyWorkspaceWriteOutcomeProbe>(),
-    )?;
     m.add("_MutableProbe", m.py().get_type::<PyMutableProbe>())?;
     m.add("_PrivateProbe", m.py().get_type::<PyPrivateProbe>())?;
     m.add(

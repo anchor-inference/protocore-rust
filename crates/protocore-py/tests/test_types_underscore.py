@@ -80,6 +80,7 @@ def _script(make) -> dict[str, Any]:
     out["delete_again"] = _outcome(lambda: delattr(a, "_zz"))
     out["delete_unknown"] = _outcome(lambda: delattr(b, "_never"))
     out["read_unknown"] = _outcome(lambda: b._never)
+    out["delete_undeclared"] = _outcome(lambda: delattr(b, "zzz"))
     return out
 
 
