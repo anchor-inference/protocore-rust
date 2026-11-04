@@ -36,11 +36,6 @@
 //! A policy a host installs (a [`TurnPolicy`] port) is adapted to a
 //! [`NativeTurnPolicy`] by [`HostTurnPolicy`].
 
-#![allow(
-    clippy::type_complexity,
-    reason = "the seams are the reference's callables, spelled as the closures they are"
-)]
-
 pub mod answer_floor;
 pub mod cancellation;
 pub mod compaction;
@@ -64,6 +59,7 @@ use futures::future::BoxFuture;
 use crate::contracts::turn_policy::{
     TurnContext, TurnCoordinate, TurnDirective, TurnOutcomeCell, TurnPolicyOutcome,
 };
+use crate::contracts::types::ToolCall;
 use crate::exec::emitter::Closed;
 use crate::ports::contract::TurnEvent;
 use crate::ports::drive::{CallCx, PortStream};
@@ -298,6 +294,18 @@ pub trait NativeTurnPolicy: Send + Sync {
 /// a policy reads. A loop that needs more than that view captures its own
 /// handle to the run and ignores the argument.
 pub type RunFn<T> = Arc<dyn Fn(&CallCx, &dyn TurnState) -> Result<T, PortError> + Send + Sync>;
+
+/// A [`RunFn`] about one tool call of the round.
+pub type CallFn<T> =
+    Arc<dyn Fn(&CallCx, &dyn TurnState, &ToolCall) -> Result<T, PortError> + Send + Sync>;
+
+/// A [`RunFn`] about the tool calls of the round.
+pub type CallsFn<T> =
+    Arc<dyn Fn(&CallCx, &dyn TurnState, &[ToolCall]) -> Result<T, PortError> + Send + Sync>;
+
+/// A [`RunFn`] that takes a path or a mode, when there is one.
+pub type MaybeStrFn<T> =
+    Arc<dyn Fn(&CallCx, &dyn TurnState, Option<&str>) -> Result<T, PortError> + Send + Sync>;
 
 /// A yes/no question about the run that the loop already knows how to answer
 /// (`RunPredicate`).

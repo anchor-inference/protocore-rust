@@ -6,7 +6,6 @@
 //! builders for the callables a policy is handed. Every callable records what
 //! it was asked into the log, so a test reads the order of the seams off it.
 
-
 use std::sync::Arc;
 
 use futures::future::BoxFuture;

@@ -5,7 +5,6 @@
 //! What the policy tests share: a drive's witness over in-memory ports,
 //! and stand-ins for the ports compaction never calls.
 
-
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;

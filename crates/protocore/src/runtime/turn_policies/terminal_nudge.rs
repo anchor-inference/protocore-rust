@@ -40,11 +40,10 @@ use std::sync::Arc;
 use futures::future::BoxFuture;
 
 use super::{
-    EventSink, HistoryAppender, NativeTurnPolicy, PolicyResult, RunFn, RunPredicate,
+    EventSink, HistoryAppender, MaybeStrFn, NativeTurnPolicy, PolicyResult, RunFn, RunPredicate,
     StateChangeEmitter,
 };
 use crate::contracts::turn_policy::{TurnContext, TurnCoordinate, TurnDirective};
-use crate::ports::PortError;
 use crate::ports::drive::CallCx;
 use crate::ports::policy::TurnState;
 
@@ -122,8 +121,7 @@ pub struct ForcedTerminalCall {
     /// Spend one attempt.
     pub charge: RunFn<i64>,
     /// Set the mode of the request about to open (`None`: not forced).
-    pub set_mode:
-        Arc<dyn Fn(&CallCx, &dyn TurnState, Option<&str>) -> Result<(), PortError> + Send + Sync>,
+    pub set_mode: MaybeStrFn<()>,
     /// Every attempt the run may spend is spent.
     pub exhausted: RunPredicate,
     /// Complete the run on the delivered answer, saying why.

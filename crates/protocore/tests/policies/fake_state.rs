@@ -5,7 +5,6 @@
 //! A fake `ITurnState` for the tests of the turn policies: an in-memory run
 //! that keeps what a policy changes and records what it called.
 
-
 use std::sync::Arc;
 
 use protocore::exec::lock::{Level, LevelLock};
