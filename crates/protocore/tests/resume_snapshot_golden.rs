@@ -10,7 +10,7 @@
 //! every value and the order of every key.
 
 #[path = "integration/harness.rs"]
-mod harness;
+pub mod harness;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};

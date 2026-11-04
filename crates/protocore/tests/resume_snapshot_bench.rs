@@ -10,7 +10,7 @@
 //!     cargo test --release -p protocore --test resume_snapshot_bench -- --ignored --nocapture
 
 #[path = "integration/harness.rs"]
-mod harness;
+pub mod harness;
 
 use std::sync::Arc;
 use std::time::Instant;
