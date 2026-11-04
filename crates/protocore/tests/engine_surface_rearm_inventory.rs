@@ -21,7 +21,7 @@
 //!   by a re-arm, with the stop flag.
 
 #[path = "integration/harness.rs"]
-mod harness;
+pub mod harness;
 
 use std::sync::Arc;
 
