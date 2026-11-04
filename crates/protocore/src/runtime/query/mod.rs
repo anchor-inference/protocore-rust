@@ -1266,6 +1266,9 @@ pub async fn text_round(
 
     let llm = cx.ports().llm.clone();
     let mut text = String::new();
+    // `result.reasoning_items` (`query.py:4927`): the opaque reasoning
+    // records every delta may carry, kept for the assistant message.
+    let mut reasoning_items: Vec<Map<String, Value>> = Vec::new();
     let mut stream = match cancellable_task(cx.cancel(), llm.stream_with_tools(cx, request)).await?
     {
         Ok(stream) => stream,
@@ -1384,34 +1387,43 @@ pub async fn text_round(
                 // Unknown events are ignored, telemetry only.
                 _ => {}
             },
-            StreamItem::Delta(d) => match d.kind {
-                ProviderDeltaKind::Text => {
-                    text_delta(
-                        engine,
-                        cx,
-                        &mut open,
-                        &mut text,
-                        d.content.as_deref().unwrap_or(""),
-                    )
-                    .await?;
+            StreamItem::Delta(d) => {
+                // `if delta.reasoning_items: result.reasoning_items.extend(...)`
+                // (`query.py:5439`), before the delta's kind is looked at.
+                if let Some(items) = d.reasoning_items.as_ref() {
+                    reasoning_items.extend(items.iter().cloned());
                 }
-                ProviderDeltaKind::Usage => {
-                    if let Some(u) = d.usage.as_ref().filter(|u| !u.is_empty())
-                        && let Err(error) = add_usage(engine, cx, &calibration_request, u)
-                    {
-                        return failed_round(error, text);
+                match d.kind {
+                    ProviderDeltaKind::Text => {
+                        text_delta(
+                            engine,
+                            cx,
+                            &mut open,
+                            &mut text,
+                            d.content.as_deref().unwrap_or(""),
+                        )
+                        .await?;
+                    }
+                    ProviderDeltaKind::Usage => {
+                        if let Some(u) = d.usage.as_ref().filter(|u| !u.is_empty())
+                            && let Err(error) = add_usage(engine, cx, &calibration_request, u)
+                        {
+                            return failed_round(error, text);
+                        }
+                    }
+                    ProviderDeltaKind::Finish => {
+                        // `result.finish_reason = delta.finish_reason; break`.
+                        stop_reason = d.finish_reason.map(|f| f.as_str().to_string());
+                        break;
+                    }
+                    // A transport heartbeat: it resets the watchdog and is
+                    // nothing else (`query.py:5436-5747` has no branch for it).
+                    ProviderDeltaKind::Progress => {}
+                    other => {
+                        return Err(TurnError::unbuilt("stream", format!("a {other:?} delta")));
                     }
                 }
-                ProviderDeltaKind::Finish => {
-                    // `result.finish_reason = delta.finish_reason; break`.
-                    stop_reason = d.finish_reason.map(|f| f.as_str().to_string());
-                    break;
-                }
-                // A transport heartbeat: it resets the watchdog and is
-                // nothing else (`query.py:5436-5747` has no branch for it).
-                ProviderDeltaKind::Progress => {}
-                other => return Err(TurnError::unbuilt("stream", format!("a {other:?} delta"))),
-            },
+            }
         }
     }
     // Leaving the iteration drops the provider's stream, as the reference
@@ -1441,10 +1453,12 @@ pub async fn text_round(
     // a round that streamed nothing appends nothing.
     let answer_text = text.clone();
     if !text.is_empty() {
-        let answer = Message::new(
+        let mut answer = Message::new(
             MessageRole::Assistant,
             vec![ContentBlock::Text(TextBlock::new(text))],
         );
+        // `reasoning_items=tuple(stream_result.reasoning_items) or None`.
+        answer.reasoning_items = (!reasoning_items.is_empty()).then_some(reasoning_items);
         engine.with_state(cx, |s| s.history.push(answer));
     }
     // `response_received` (`query.py:3764`).

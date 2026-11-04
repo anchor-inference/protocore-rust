@@ -1219,3 +1219,96 @@ async fn usage_counts_are_read_as_the_reference_converts_them() {
         }
     }
 }
+
+/// A provider whose stream is a fixed list of provider deltas.
+struct Deltas(Vec<protocore::contracts::llm::ProviderDelta>);
+
+struct DeltaStream(std::vec::IntoIter<protocore::contracts::llm::ProviderDelta>);
+
+impl protocore::ports::drive::PortStream<protocore::ports::llm::StreamItem> for DeltaStream {
+    fn next<'a>(
+        &'a mut self,
+        _: &CallCx,
+    ) -> PortFuture<'a, Option<protocore::ports::llm::StreamItem>> {
+        protocore::ports::ready(Ok(self
+            .0
+            .next()
+            .map(protocore::ports::llm::StreamItem::Delta)))
+    }
+    fn aclose<'a>(&'a mut self, _: &CallCx) -> PortFuture<'a, ()> {
+        protocore::ports::ready(Ok(()))
+    }
+}
+
+impl LlmProvider for Deltas {
+    fn stream_with_tools<'a>(
+        &'a self,
+        _: &CallCx,
+        _: LLMRequest,
+    ) -> PortFuture<'a, ProviderStream> {
+        let deltas = self.0.clone();
+        protocore::ports::ready(Ok(
+            Box::new(DeltaStream(deltas.into_iter())) as ProviderStream
+        ))
+    }
+    fn complete_structured<'a>(
+        &'a self,
+        _: &CallCx,
+        _: LLMRequest,
+        _: serde_json::Map<String, Value>,
+    ) -> PortFuture<'a, LLMResponse> {
+        native(std::future::pending())
+    }
+    fn complete_text<'a>(&'a self, _: &CallCx, _: LLMRequest) -> PortFuture<'a, LLMResponse> {
+        native(std::future::pending())
+    }
+    fn count_tokens(&self, _: &CallCx, text: &str, _: Option<&str>) -> Result<i64, PortError> {
+        Ok(InMemoryLLMProvider::count_tokens(text))
+    }
+}
+
+fn reasoning(item: Value) -> Option<Vec<serde_json::Map<String, Value>>> {
+    Some(vec![item.as_object().cloned().unwrap()])
+}
+
+async fn reasoning_after(deltas: Vec<protocore::contracts::llm::ProviderDelta>) -> Value {
+    let rig = rig_with(Arc::new(Deltas(deltas)), InMemoryLLMProvider::new());
+    let admitted = rig.engine.admit(Some(user("hello"))).unwrap();
+    let (mut pull, task) = start(&rig.engine, admitted);
+    collect(&mut pull).await;
+    task.await.unwrap().unwrap();
+    assert_eq!(rig.engine.state(), LoopState::Completed);
+    let history = rig.engine.history();
+    let answer = history.last().unwrap();
+    assert_eq!(
+        (answer.role, answer.text()),
+        (MessageRole::Assistant, "hi".to_string())
+    );
+    serde_json::to_value(&answer.reasoning_items).unwrap()
+}
+
+/// The reasoning records a provider puts on its deltas reach the assistant
+/// message, whichever delta carries them (`query.py:5439`, `:4003`), as the
+/// pin keeps them: `[{"type": "reasoning", "encrypted_content": "zz"}]`.
+#[tokio::test]
+async fn reasoning_records_on_any_delta_reach_the_assistant_message() {
+    use protocore::contracts::llm::{ProviderDelta, ProviderDeltaKind};
+    let mut finish = ProviderDelta::new(ProviderDeltaKind::Finish);
+    finish.finish_reason = Some(protocore::contracts::llm::FinishReason::Stop);
+    let mut on_finish = finish.clone();
+    on_finish.reasoning_items = reasoning(json!({"type": "reasoning", "encrypted_content": "zz"}));
+    assert_eq!(
+        reasoning_after(vec![ProviderDelta::text("hi"), on_finish]).await,
+        json!([{"type": "reasoning", "encrypted_content": "zz"}])
+    );
+    let mut on_text = ProviderDelta::text("hi");
+    on_text.reasoning_items = reasoning(json!({"type": "reasoning", "id": "r1"}));
+    assert_eq!(
+        reasoning_after(vec![on_text, finish.clone()]).await,
+        json!([{"type": "reasoning", "id": "r1"}])
+    );
+    assert_eq!(
+        reasoning_after(vec![ProviderDelta::text("hi"), finish]).await,
+        Value::Null
+    );
+}
