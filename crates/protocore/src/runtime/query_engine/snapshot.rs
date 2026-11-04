@@ -350,6 +350,11 @@ fn build(
                     .last_step_settings
                     .as_ref()
                     .map(|settings| serde_json::to_value(settings).map_err(|e| e.to_string())),
+                reasoning_length_cut_count: s.reasoning_length_cut_count,
+                run_cause: s
+                    .run_cause
+                    .as_ref()
+                    .map(|cause| serde_json::to_value(cause).map_err(|e| e.to_string())),
             },
             s.history.clone(),
         )
@@ -496,7 +501,10 @@ fn build(
     put("live_reasoning_effort", Value::Null);
     put("classified_reasoning_effort", Value::Null);
     put("reasoning_effort_classified", Value::Bool(false));
-    put("reasoning_length_cut_count", Value::from(0));
+    put(
+        "reasoning_length_cut_count",
+        Value::from(state_fields.reasoning_length_cut_count),
+    );
     put("reasoning_recovery_thinking_enabled", Value::Null);
     put("reasoning_recovery_effort", Value::Null);
     put("run_settled_emitted", Value::Bool(false));
@@ -505,7 +513,14 @@ fn build(
     put("tool_call_ledger_truncated", Value::Bool(false));
     put("soft_stop_cause", Value::Null);
     put("soft_stop_stage", Value::from(""));
-    put("run_cause", Value::Null);
+    // `self._run_cause.model_dump(mode="json")` (`query_engine.py:3372`).
+    put(
+        "run_cause",
+        match state_fields.run_cause {
+            None => Value::Null,
+            Some(cause) => cause.map_err(|e| TurnError::Internal(format!("run_cause: {e}")))?,
+        },
+    );
     put("has_final_answer", Value::Bool(engine.has_final_answer()));
     put("stop_requested", Value::Bool(engine.stop_requested()));
     put(
@@ -600,6 +615,8 @@ struct StateFields {
     compact_checkpoint: Option<Map<String, Value>>,
     skill_catalog_block_sha256: Option<String>,
     last_step_settings: Option<Result<Value, String>>,
+    reasoning_length_cut_count: i64,
+    run_cause: Option<Result<Value, String>>,
 }
 
 /// `effective_model_name` (`:4327`) on a state already locked.
