@@ -240,8 +240,16 @@ pub struct LlmError {
     pub retryable: bool,
     pub classified: Option<ProviderFailure>,
     /// The verdict object's own fields, when it was not a [`ProviderFailure`].
-    pub classified_fields: Option<ClassifiedFields>,
-    /// `LLMContextWindowExceeded` only.
+    pub classified_fields: Option<Box<ClassifiedFields>>,
+    /// The sizes a rejection reported; `LLMContextWindowExceeded` only.
+    /// Boxed, with the verdict's fields, so the error stays small enough to
+    /// be returned by value on every fallible path of a provider.
+    pub window: Option<Box<WindowSizes>>,
+}
+
+/// The sizes of a context-window rejection (`LLMContextWindowExceeded`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WindowSizes {
     pub context_window: Option<i64>,
     pub input_tokens: Option<i64>,
     pub requested_output_tokens: Option<i64>,
@@ -269,9 +277,7 @@ impl LlmError {
             retryable: flag,
             classified,
             classified_fields: None,
-            context_window: None,
-            input_tokens: None,
-            requested_output_tokens: None,
+            window: None,
         }
     }
 
@@ -283,11 +289,28 @@ impl LlmError {
         requested_output_tokens: Option<i64>,
     ) -> Self {
         Self {
-            context_window,
-            input_tokens,
-            requested_output_tokens,
+            window: Some(Box::new(WindowSizes {
+                context_window,
+                input_tokens,
+                requested_output_tokens,
+            })),
             ..Self::new(LlmErrorKind::ContextWindowExceeded, message, None, None)
         }
+    }
+
+    /// `exc.context_window`.
+    pub fn context_window(&self) -> Option<i64> {
+        self.window.as_ref().and_then(|w| w.context_window)
+    }
+
+    /// `exc.input_tokens`.
+    pub fn input_tokens(&self) -> Option<i64> {
+        self.window.as_ref().and_then(|w| w.input_tokens)
+    }
+
+    /// `exc.requested_output_tokens`.
+    pub fn requested_output_tokens(&self) -> Option<i64> {
+        self.window.as_ref().and_then(|w| w.requested_output_tokens)
     }
 }
 
@@ -295,7 +318,7 @@ impl LlmError {
     /// The verdict's fields as the terminal's `error` event carries them.
     pub fn classified_fields(&self) -> Option<ClassifiedFields> {
         if let Some(fields) = &self.classified_fields {
-            return Some(fields.clone());
+            return Some((**fields).clone());
         }
         self.classified.as_ref().map(|verdict| ClassifiedFields {
             reason: Some(verdict.reason.as_str().to_owned()),

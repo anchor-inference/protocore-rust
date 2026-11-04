@@ -40,7 +40,7 @@ use protocore::ports::HostValue;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PySet, PyType};
 
-use crate::bind::contracts_core::dataclass::mutable_dataclass;
+use crate::bind::contracts_core::dataclass::{field, mutable_dataclass};
 use crate::bind::contracts_core::support::getattr_opt;
 use crate::bind::leaves::{add_function, facade_attr};
 use crate::compat::convert::PyHost;
@@ -70,7 +70,7 @@ const RUN_METADATA: usize = 18;
 const HOST: usize = 19;
 
 mutable_dataclass!(
-    PyRunScopedState, "RunScopedState", "protocore.contracts.run_state", (dict);
+    PyRunScopedState, "RunScopedState", "protocore.contracts.run_state", (dict, native);
     (RC, rc, set_rc),
     (ROOT_RUN_ID, root_run_id, set_root_run_id),
     (CANCEL_EVENT, cancel_event, set_cancel_event),
@@ -130,12 +130,10 @@ mutable_dataclass!(
 );
 
 /// `is_none`-aware host value of a field.
-#[allow(dead_code)] // read by the engine surface
 fn host_value(value: &Bound<'_, PyAny>) -> Option<HostValue> {
     (!value.is_none()).then(|| HostValue::new(PyHost(Arc::new(value.clone().unbind()))))
 }
 
-#[allow(dead_code)] // read by the engine surface
 fn strings(value: &Bound<'_, PyAny>) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     if let Ok(items) = value.try_iter() {
@@ -148,7 +146,6 @@ fn strings(value: &Bound<'_, PyAny>) -> BTreeSet<String> {
     out
 }
 
-#[allow(dead_code)] // read by the engine surface
 fn counts(value: &Bound<'_, PyAny>) -> IndexMap<String, i64> {
     let mut out = IndexMap::new();
     if let Ok(dict) = value.cast::<PyDict>() {
@@ -161,7 +158,6 @@ fn counts(value: &Bound<'_, PyAny>) -> IndexMap<String, i64> {
     out
 }
 
-#[allow(dead_code)] // read by the engine surface
 fn text_of(value: &Bound<'_, PyAny>, name: &str) -> Option<String> {
     getattr_opt(value, name)
         .ok()
@@ -169,7 +165,6 @@ fn text_of(value: &Bound<'_, PyAny>, name: &str) -> Option<String> {
         .and_then(|found| found.extract::<String>().ok())
 }
 
-#[allow(dead_code)] // read by the engine surface
 fn count_attr(value: &Bound<'_, PyAny>) -> i64 {
     getattr_opt(value, "count")
         .ok()
@@ -180,11 +175,10 @@ fn count_attr(value: &Bound<'_, PyAny>) -> i64 {
 
 /// The crate's handle of `state`, refreshed from the fields (see the module
 /// notes). The same `Arc` on every call.
-#[allow(dead_code)] // read by the engine surface
 pub(crate) fn native_handle(state: &Bound<'_, PyRunScopedState>) -> PyResult<RunScopedState> {
     let py = state.py();
     let this = state.borrow();
-    let get = |index: usize| this.value(py, index);
+    let get = |index: usize| field(&this.values, py, index);
     let rc = host_value(&get(RC));
     let root_run_id = get(ROOT_RUN_ID).extract::<String>().ok();
     let cancel = get(CANCEL_EVENT);
@@ -294,7 +288,7 @@ impl PyRunScopedState {
         rc: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let py = slf.py();
-        let held = slf.borrow().value(py, RUN_WORK_LEDGER);
+        let held = field(&slf.borrow().values, py, RUN_WORK_LEDGER);
         if held.is_none() {
             let minted = facade_attr(
                 py,
@@ -304,7 +298,7 @@ impl PyRunScopedState {
             .call1((rc,))?;
             slf.borrow_mut().values[RUN_WORK_LEDGER] = minted.unbind();
         }
-        Ok(slf.borrow().value(py, RUN_WORK_LEDGER))
+        Ok(field(&slf.borrow().values, py, RUN_WORK_LEDGER))
     }
 
     /// Return the run's recovery budget, minting one with `rc`'s bounds if it has none.
@@ -313,13 +307,13 @@ impl PyRunScopedState {
         rc: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let py = slf.py();
-        let held = slf.borrow().value(py, RECOVERY_BUDGET);
+        let held = field(&slf.borrow().values, py, RECOVERY_BUDGET);
         if held.is_none() {
             let minted = facade_attr(py, "protocore.contracts.recovery", "mint_recovery_budget")?
                 .call1((rc,))?;
             slf.borrow_mut().values[RECOVERY_BUDGET] = minted.unbind();
         }
-        Ok(slf.borrow().value(py, RECOVERY_BUDGET))
+        Ok(field(&slf.borrow().values, py, RECOVERY_BUDGET))
     }
 
     /// Return the tree's concurrency budget, minting it at first fan-out.
@@ -328,7 +322,7 @@ impl PyRunScopedState {
         cap: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let py = slf.py();
-        let held = slf.borrow().value(py, SUBAGENT_TREE_BUDGET);
+        let held = field(&slf.borrow().values, py, SUBAGENT_TREE_BUDGET);
         if held.is_none() {
             let minted = facade_attr(
                 py,
@@ -338,16 +332,13 @@ impl PyRunScopedState {
             .call1((cap,))?;
             slf.borrow_mut().values[SUBAGENT_TREE_BUDGET] = minted.unbind();
         }
-        Ok(slf.borrow().value(py, SUBAGENT_TREE_BUDGET))
+        Ok(field(&slf.borrow().values, py, SUBAGENT_TREE_BUDGET))
     }
 
     /// Drop the streaks and the one-shot signal that go with them.
     fn clear_run_scoped_streaks(slf: &Bound<'_, Self>) -> PyResult<()> {
         let py = slf.py();
-        let lock = slf
-            .borrow()
-            .value(py, TOOL_CALL_SOFT_CAP_STATE)
-            .getattr("lock")?;
+        let lock = field(&slf.borrow().values, py, TOOL_CALL_SOFT_CAP_STATE).getattr("lock")?;
         let kwargs = PyDict::new(py);
         kwargs.set_item("lock", lock)?;
         let state = facade_attr(py, MODULE, "ToolCallSoftCapState")?.call((), Some(&kwargs))?;
@@ -368,23 +359,26 @@ impl PyRunScopedState {
         let kwargs = PyDict::new(py);
         kwargs.set_item(
             "consecutive_error",
-            _copy_streak(&this.value(py, CONSECUTIVE_ERROR))?,
+            _copy_streak(&field(&this.values, py, CONSECUTIVE_ERROR))?,
         )?;
         kwargs.set_item(
             "transport_down",
-            _copy_streak(&this.value(py, TRANSPORT_DOWN))?,
+            _copy_streak(&field(&this.values, py, TRANSPORT_DOWN))?,
         )?;
         kwargs.set_item(
             "transport_down_injection_pending",
-            this.value(py, TRANSPORT_DOWN_INJECTION_PENDING),
+            field(&this.values, py, TRANSPORT_DOWN_INJECTION_PENDING),
         )?;
-        kwargs.set_item("string_type", _copy_streak(&this.value(py, STRING_TYPE))?)?;
+        kwargs.set_item(
+            "string_type",
+            _copy_streak(&field(&this.values, py, STRING_TYPE))?,
+        )?;
         kwargs.set_item(
             "satisfied_preconditions",
             py.get_type::<PySet>()
-                .call1((this.value(py, SATISFIED_PRECONDITIONS),))?,
+                .call1((field(&this.values, py, SATISFIED_PRECONDITIONS),))?,
         )?;
-        let soft = this.value(py, TOOL_CALL_SOFT_CAP_STATE).getattr("counts")?;
+        let soft = field(&this.values, py, TOOL_CALL_SOFT_CAP_STATE).getattr("counts")?;
         kwargs.set_item("soft_cap_counts", py.get_type::<PyDict>().call1((soft,))?)?;
         facade_attr(py, MODULE, "TranscriptOrderedState")?.call((), Some(&kwargs))
     }
@@ -402,7 +396,7 @@ impl PyRunScopedState {
         let counts = py
             .get_type::<PyDict>()
             .call1((saved.getattr("soft_cap_counts")?,))?;
-        let soft = slf.borrow().value(py, TOOL_CALL_SOFT_CAP_STATE);
+        let soft = field(&slf.borrow().values, py, TOOL_CALL_SOFT_CAP_STATE);
         let mut this = slf.borrow_mut();
         this.values[CONSECUTIVE_ERROR] = consecutive.unbind();
         this.values[TRANSPORT_DOWN] = down.unbind();
@@ -419,7 +413,7 @@ impl PyRunScopedState {
         let py = slf.py();
         let this = slf.borrow();
         let out = PyDict::new(py);
-        let ledger = this.value(py, RUN_WORK_LEDGER);
+        let ledger = field(&this.values, py, RUN_WORK_LEDGER);
         out.set_item(
             "run_work_ledger",
             if ledger.is_none() {
@@ -428,7 +422,7 @@ impl PyRunScopedState {
                 ledger.call_method0("to_snapshot")?
             },
         )?;
-        let budget = this.value(py, SUBAGENT_TREE_BUDGET);
+        let budget = field(&this.values, py, SUBAGENT_TREE_BUDGET);
         if budget.is_none() {
             out.set_item("subagent_tree_budget", py.None())?;
         } else {
@@ -437,7 +431,7 @@ impl PyRunScopedState {
             pair.set_item("in_use", budget.getattr("in_use")?)?;
             out.set_item("subagent_tree_budget", pair)?;
         }
-        let recovery = this.value(py, RECOVERY_BUDGET);
+        let recovery = field(&this.values, py, RECOVERY_BUDGET);
         out.set_item(
             "recovery_budget",
             if recovery.is_none() {
@@ -479,7 +473,7 @@ impl PyRunScopedState {
                 .cast::<PyDict>()?
                 .get_item("capacity")?
                 .unwrap_or_else(|| py.None().into_bound(py));
-            let none_held = slf.borrow().value(py, SUBAGENT_TREE_BUDGET).is_none();
+            let none_held = field(&slf.borrow().values, py, SUBAGENT_TREE_BUDGET).is_none();
             if _is_count(&capacity)? && none_held {
                 let int = py.get_type::<pyo3::types::PyInt>().call1((&capacity,))?;
                 let budget = facade_attr(
