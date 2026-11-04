@@ -212,8 +212,9 @@ What the base does now, beyond the description above (which it keeps):
   ...); a value they accept is held as the caller gave it (the host keeps the
   object, so reads, copies and dumps give it back) while the document carries
   a finite stand-in (the largest float for an infinity, zero for `nan`), so
-  the Rust value is a number. Only a float given directly under its field is
-  met; one inside a container is not. `LoopConstants` puts the largest float
+  the Rust value is a number. One inside a container (`dict[str, Any]`, a list
+  of floats) is met too: the document carries `null` (`Any`) or the nearest
+  `f32` and the instance holds the caller's container. `LoopConstants` puts the largest float
   in its document for an infinity so the relationships between its fields
   (`stall < idle`) are judged as for the real value.
 - **Class attributes of a native dataclass's fields.** A class made by the
