@@ -233,10 +233,7 @@ async fn the_choice_travels_with_the_snapshot_and_comes_back_on_a_resume() {
 
     let picked_up = resumed_from(&taken).await;
     assert_eq!(picked_up.effective_reasoning_effort(), "high");
-    assert_eq!(
-        picked_up.with_state_host(|s| s.reasoning_effort_classified),
-        true
-    );
+    assert!(picked_up.with_state_host(|s| s.reasoning_effort_classified));
     let again = snapshot_of(&picked_up);
     for key in [
         "classified_reasoning_effort",
