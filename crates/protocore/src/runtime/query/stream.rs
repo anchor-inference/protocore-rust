@@ -119,14 +119,14 @@ pub async fn drive_one_stream(
     let max_output_tokens =
         1.max((budgets.max_context as f64 * rc.llm_output_max_tokens_ratio) as i64);
     let mut messages: Vec<Arc<Message>> = Vec::with_capacity(history.len() + 1);
-    let body: Vec<&str> = config
-        .system_prompt_sections
+    let body: Vec<&str> = context
+        .system_sections
         .iter()
         .map(String::as_str)
         .filter(|s| !s.is_empty())
         .collect();
     let mut system_tokens = 0;
-    if !config.system_prompt_sections.is_empty() && !body.is_empty() {
+    if !context.system_sections.is_empty() && !body.is_empty() {
         let system = Arc::new(Message::new(
             MessageRole::System,
             vec![ContentBlock::Text(TextBlock::new(body.join("\n\n")))],
