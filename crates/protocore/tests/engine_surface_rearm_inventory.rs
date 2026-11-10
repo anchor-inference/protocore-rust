@@ -220,6 +220,8 @@ fn spent() -> EngineState {
         proactive_compaction_attempted_for_next_message: true,
         context_overflow_retry_max_tokens: Some(64),
         context_overflow_corrective_retry_count: 1,
+        max_output_recovery_count: 2,
+        terminal_backstop_turn_active: true,
         last_request_manifest:
             serde_json::json!({"manifest_id": "m-1", "manifest_schema_version": 1})
                 .as_object()
@@ -354,6 +356,8 @@ fn field(state: &EngineState, name: &str) -> String {
         "context_overflow_corrective_retry_count" => {
             s.context_overflow_corrective_retry_count.to_string()
         }
+        "max_output_recovery_count" => s.max_output_recovery_count.to_string(),
+        "terminal_backstop_turn_active" => s.terminal_backstop_turn_active.to_string(),
         "resumed_skill_catalog_sha256" => format!("{:?}", s.resumed_skill_catalog_sha256),
         "resumed_background_task_ids" => format!("{:?}", s.resumed_background_task_ids),
         "consecutive_empty_responses" => s.consecutive_empty_responses.to_string(),
@@ -497,7 +501,8 @@ fn classified() -> Inventory {
         run_settled_emitted, tool_call_ledger, tool_call_ledger_seq, tool_call_ledger_truncated, circuit_broken_tools,
         compaction_attempted_for_current_turn, reactive_compaction_attempted_for_current_turn,
         proactive_compaction_attempted_for_next_message, context_overflow_retry_max_tokens,
-        context_overflow_corrective_retry_count,
+        context_overflow_corrective_retry_count, max_output_recovery_count,
+        terminal_backstop_turn_active,
     ],
     }
 }

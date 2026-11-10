@@ -189,6 +189,12 @@ pub struct EngineState {
     pub context_overflow_retry_max_tokens: Option<i64>,
     /// `_context_overflow_corrective_retry_count` (`:1346`).
     pub context_overflow_corrective_retry_count: i64,
+    /// `_max_output_recovery_count` (`:1353`): consecutive output-cap
+    /// recoveries of the current message.
+    pub max_output_recovery_count: i64,
+    /// `_terminal_backstop_turn_active` (`:1364`): the wind-down an exhausted
+    /// output budget began is under way; the next message keeps the count.
+    pub terminal_backstop_turn_active: bool,
 }
 
 /// `_idle_compaction_probe` (`query_engine.py:1314`).
@@ -288,6 +294,8 @@ impl Default for EngineState {
             proactive_compaction_attempted_for_next_message: false,
             context_overflow_retry_max_tokens: None,
             context_overflow_corrective_retry_count: 0,
+            max_output_recovery_count: 0,
+            terminal_backstop_turn_active: false,
         }
     }
 }
@@ -314,9 +322,9 @@ impl EngineState {
     }
 
     /// `reset_recovery_state()` (`query_engine.py:2756-2807`), at every new
-    /// assistant message: the per-message recovery state of the fields the
-    /// native state carries. `_max_output_recovery_count` and the
-    /// backstop's exception are reset here by the area that adds them.
+    /// assistant message: the per-message recovery state. The output-cap
+    /// count is kept, at its exhausted value, for the one message the
+    /// backstop granted; the flag is consumed here.
     pub fn reset_recovery_state(&mut self) {
         self.compaction_attempted_for_current_turn = false;
         self.reactive_compaction_attempted_for_current_turn = false;
@@ -324,6 +332,11 @@ impl EngineState {
         self.last_dispatched_prompt = None;
         self.context_overflow_retry_max_tokens = None;
         self.context_overflow_corrective_retry_count = 0;
+        if self.terminal_backstop_turn_active {
+            self.terminal_backstop_turn_active = false;
+        } else {
+            self.max_output_recovery_count = 0;
+        }
     }
 
     /// `next_block_idx()` (`:2747`).
