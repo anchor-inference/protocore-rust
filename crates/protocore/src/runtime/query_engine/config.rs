@@ -75,6 +75,10 @@ pub struct QueryEngineConfig {
     pub turn_context_provider: Option<Arc<dyn TurnContextProvider>>,
     /// `Callable[[QueryEngine], str | None] | None`: the host's callable.
     pub pre_terminal_self_verify_trigger: Option<HostValue>,
+    /// The trigger above as the turn calls it, made by the host's binding
+    /// (which holds the engine object the trigger takes); `None` while the
+    /// host gave no trigger or the binding has not made the call.
+    pub pre_terminal_self_verify_call: Option<crate::runtime::query::terminal::SelfVerifyTrigger>,
     /// `Callable[[QueryEngine, ToolCall], str | None] | None`.
     pub pre_dispatch_terminal_verify_trigger: Option<HostValue>,
     pub resilience_classifier: Option<Arc<dyn ResilienceClassifier>>,
@@ -136,6 +140,7 @@ impl QueryEngineConfig {
             reasoning_effort_classifier: None,
             turn_context_provider: None,
             pre_terminal_self_verify_trigger: None,
+            pre_terminal_self_verify_call: None,
             pre_dispatch_terminal_verify_trigger: None,
             resilience_classifier: None,
             tool_roles: ToolRoleMap::default(),
