@@ -25,7 +25,11 @@ use crate::compat::convert::{FromHost, ToHost};
 use crate::compat::host::drive_of;
 use crate::rt::drive::DriveShared;
 
-use super::core::EngineCell;
+use super::core::{CONFIG_SLOT, EngineCell, LLM_SLOT, QueryEngineCore};
+use crate::compat::convert::host_object;
+use crate::rt::gil::py_enter;
+use protocore::ports::llm::LlmProvider;
+use pyo3::types::PyDict;
 
 /// `_persist_snapshot` as the host may replace it on the instance.
 const PERSIST_SNAPSHOT: &str = "_persist_snapshot";
@@ -114,6 +118,39 @@ impl EngineHost for BindingHost {
             },
             |_py, _value| Ok(()),
         )))
+    }
+
+    /// `engine.llm = chain.current()` and `engine.config =
+    /// replace(engine.config, model_name=...)` (`query.py:3306-3307`): the
+    /// Python object's own attributes follow the crate's swap. The provider
+    /// the host gave is its own object again; one without a host object
+    /// (a provider of native code only) leaves `engine.llm` as it was.
+    fn provider_replaced(&self, llm: &Arc<dyn LlmProvider>, model_name: Option<&str>) {
+        let provider = llm.host_object();
+        let model_name = model_name.map(str::to_owned);
+        let weak = self.engine.clone();
+        let outcome = py_enter(|py| -> PyResult<()> {
+            let engine = engine_object(py, &weak)?;
+            let core = engine.cast::<QueryEngineCore>()?.get();
+            if let Some(provider) = provider.as_ref().and_then(|v| host_object(py, v)) {
+                core.keep_object(py, LLM_SLOT, &provider)?;
+            }
+            if let Some(model_name) = model_name {
+                let kwargs = PyDict::new(py);
+                kwargs.set_item("model_name", model_name)?;
+                let config = py
+                    .import("dataclasses")?
+                    .getattr("replace")?
+                    .call((engine.getattr("config")?,), Some(&kwargs))?;
+                core.keep_object(py, CONFIG_SLOT, &config)?;
+            }
+            Ok(())
+        });
+        if let Err(err) = outcome {
+            // The crate has already moved; a host object that cannot follow
+            // is a fault of the binding, said where it happened.
+            tracing::error!("engine.llm / engine.config did not follow the provider swap: {err}");
+        }
     }
 
     fn enter_drive(&self, cx: &CallCx) -> Result<(), PortError> {
