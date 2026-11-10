@@ -82,29 +82,38 @@ build 6–16×, a query 1.2–5×.
 
 ## Where it stops
 
-- Still stand-ins: the deferral functions that take the engine
-  (`ensure_tool_deferral`, `build_tool_surface`, `observe_dispatched_tool`,
-  `calls_held_for_rules`, `hold_call_for_rules`, `seed_tool_groups`,
-  `seed_group_events`, `tools_loaded_this_step`, `tool_catalogue_block`,
-  `note_prompt_prefix_restarted` and their private helpers): `EngineView` has no
-  native configuration (`QueryEngineConfig` is a stand-in) and no context manager
-  yet. `RememberTool`, `RecallTool`, `ForgetTool`, `build_memory_tools`,
-  `memory_provenance`, the scope resolution and `ToolSearchTool`: they read a
-  `ToolContext` and call `IMemory` / the registry, which are other areas' contracts.
+- Built over an engine, in the crate (`runtime/tool_deferral.rs`, `SurfaceEngine`,
+  implemented for `QueryEngine`): `build_tool_surface`, `ensure_tool_deferral`,
+  `seed_tool_groups`, `catalogue_key`, `unpinned_policy`, `catalogue_follows_load`,
+  `tool_catalogue_block`, `tools_loaded_this_step`, `group_of`, `admits`. The state the
+  reference keeps on the engine is `DeferralState` (the eight attributes `rearm`
+  preserves) and `DeferralSlots` (the two it drops). Until the engine's state holds
+  all of `DeferralState`, `_tool_deferral`, `_restored_deferred_groups` and
+  `_tool_rules_mark` are the engine state's and the other five are in a slot.
+  `crates/protocore/tests/tools_surface_engine.rs` asks it.
+- Still stand-ins in the facade: the 22 deferral functions that take the engine (the
+  binding over a Python `QueryEngine` waits for the engine-surface area's
+  `engine_view`), and in the crate `seed_group_events`, `observe_dispatched_tool`,
+  `calls_held_for_rules`, `hold_call_for_rules` and `tool_group_states`, which build
+  events.
+- `Tool` gained three methods with defaults (`always_loaded`, `tool_group`,
+  `discovers_tools`; a ports-area change) so a host's tool answers `getattr(tool,
+  "tool_group")`, its own `tool_roles` and `always_load`.
+- `RememberTool`, `RecallTool`, `ForgetTool`, `build_memory_tools` and
+  `ToolSearchTool` are native classes with native methods (`bind/tools/memory_tools.rs`,
+  `tool_search_tool.rs`; `invoke` is a coroutine of steps, `script.rs`).
 - `RememberInput`, `RecallInput` and `ForgetInput` are the native classes in the facade.
   A host's subclass with fields of its own (a tag a write policy reads, a filter a
   store applies) is a Pydantic-like subclass of the native class (the model base's
   `model/subclass.py`); `crates/protocore-py/tests/test_tools_memory_inputs.py` asks
   such subclasses, and the classes themselves, the pin's questions. The pin's
   `tests/unit/tools/test_memory_tool_seams.py` collects on the wheel: its contract test
-  passes; the other 14 stop at stand-ins (`RememberTool`, `RecallTool`,
-  `build_memory_tools`, `MemoryRecord`, `MemoryWriteVerdict`).
+  passes with the other 14.
 - A tool is filed and sorted under the name it had when registered; the reference
   reads `tool.name` again on every sort.
 - The native classes cannot be patched through the module (the five native
   exceptions); a Python subclass of `AnalyzedCatalogue` / `ToolIndex` that does its
-  work in `__init__` is not supported; `ToolRegistry._catalogue` is a fresh tuple per
-  read (the reference returns the stored one).
+  work in `__init__` is not supported.
 
 ## Files
 
