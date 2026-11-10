@@ -467,3 +467,49 @@ async def test_a_method_replaced_on_the_provider_is_called_by_the_next_request()
     assert "message_stop" in events and str(engine.state) == "completed"
     del engine.llm.stream_with_tools
     assert "stream_with_tools" not in vars(engine.llm)
+
+
+def test_the_engine_view_is_the_crate_engine_under_the_object() -> None:
+    if not hasattr(rs, "_engine_view_probe"):
+        pytest.skip("the view probe is in the test build only")
+    from protocore.contracts.types import Message, MessageRole, TextBlock
+
+    engine = _engine()
+    engine.history.append(Message(role=MessageRole.user, content_blocks=[TextBlock(text="look")]))
+    model, latest, allowlist, same = rs._engine_view_probe(engine)
+    assert (model, latest, same) == ("m", "look", True)
+    assert allowlist is None
+    with pytest.raises(TypeError, match="native QueryEngine"):
+        rs._engine_view_probe(object())
+    with pytest.raises(AttributeError):
+        rs._engine_view_probe(QueryEngine.__new__(QueryEngine))
+
+
+def test_the_context_manager_is_the_engines_own() -> None:
+    from protocore.runtime.context.manager import ContextManager
+
+    engine = _engine()
+    manager = engine.context_manager
+    assert isinstance(manager, ContextManager)
+    assert engine.context_manager is manager
+    assert manager.rc is engine.config.rc
+    other = _engine().context_manager
+    engine.context_manager = other
+    assert engine.context_manager is other
+    with pytest.raises(rs.UnbuiltError, match="context_manager"):
+        engine.context_manager = object()
+
+
+def test_a_value_a_slot_cannot_hold_is_refused_as_unbuilt() -> None:
+    engine = _engine()
+    with pytest.raises(rs.UnbuiltError, match="_terminal_only_active"):
+        engine._terminal_only_active = object()
+
+
+def test_a_host_attribute_the_snapshot_cannot_see_is_refused() -> None:
+    engine = _engine()
+    engine._finalize_prose_gate_used = True
+    with pytest.raises(rs.UnbuiltError):
+        engine.snapshot()
+    engine._finalize_prose_gate_used = None
+    assert isinstance(engine.snapshot(), dict)

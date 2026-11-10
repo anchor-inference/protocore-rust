@@ -171,3 +171,41 @@ async fn every_key_of_the_snapshot_is_restored_refused_or_named_as_derived() {
         "keys no resume accounts for: {unaccounted:?}"
     );
 }
+
+#[tokio::test]
+async fn the_discovered_tools_travel_row_for_row() {
+    use protocore::runtime::context::manager::RestoreRow;
+    let source = a_finished_run().await;
+    source.engine.context_manager().restore_discovered_tools(
+        &[
+            RestoreRow::Name("Read".into()),
+            RestoreRow::Row {
+                name: Some("Grep".into()),
+                last_used: Some(7),
+                group: Some("search".into()),
+                called: Some(false),
+            },
+        ],
+        false,
+    );
+    let taken = snapshot_of(&source.engine);
+    assert_eq!(
+        taken["discovered_tools"],
+        json!([
+            {"name": "Read", "last_used": 1, "called": true},
+            {"name": "Grep", "last_used": 7, "called": false, "group": "search"},
+        ])
+    );
+    let picked_up = rig();
+    seamed(&picked_up.engine);
+    picked_up
+        .engine
+        .context_manager()
+        .restore_discovered_tools(&[RestoreRow::Name("Stale".into())], false);
+    resume(&picked_up.engine, &taken).await.unwrap();
+    assert_eq!(
+        snapshot_of(&picked_up.engine)["discovered_tools"],
+        taken["discovered_tools"],
+        "the snapshot replaces what the engine had loaded"
+    );
+}
