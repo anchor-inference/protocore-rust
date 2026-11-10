@@ -129,6 +129,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         ns.add_function(wrap_pyfunction!(handoff::_arm_wake_relay, &ns)?)?;
         ns.add_function(wrap_pyfunction!(handoff::_armed_job_ran_in, &ns)?)?;
         ns.add_function(wrap_pyfunction!(testing::_settle_before_pop, &ns)?)?;
+        ns.add_function(wrap_pyfunction!(testing::_enter_from_a_worker, &ns)?)?;
         ns.add_function(wrap_pyfunction!(callable::testing::_bridge_call, &ns)?)?;
         ns.add_function(wrap_pyfunction!(callable::testing::_bridge_call_here, &ns)?)?;
         ns.add_function(wrap_pyfunction!(
@@ -171,6 +172,11 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         kwargs.set_item("after_in_child", ns.getattr("_reset_runtime")?)?;
         os.getattr("register_at_fork")?.call((), Some(&kwargs))?;
     }
+    // Runs late (atexit is last-in, first-out): after the host's own hooks.
+    ns.add_function(wrap_pyfunction!(gil::shutdown, &ns)?)?;
+    py.import("atexit")?
+        .getattr("register")?
+        .call1((ns.getattr("_shutdown")?,))?;
     handoff::start();
     crate::log_bridge::install(py);
     Ok(())
