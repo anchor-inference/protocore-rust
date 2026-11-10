@@ -141,8 +141,9 @@ pub struct EngineState {
     /// `_exact_token_counts` (`:1335`): what the run learned from counting
     /// requests exactly - shared by the copies of the state, kept by a
     /// re-arm.
-    pub exact_token_counts:
-        std::sync::Arc<std::sync::Mutex<crate::runtime::request_budget::ExactTokenCountCache>>,
+    pub exact_token_counts: std::sync::Arc<
+        crate::exec::lock::LevelLock<crate::runtime::request_budget::ExactTokenCountCache>,
+    >,
     /// `_exact_count_model` (`:1337`): the model whose full request the
     /// last fit counted (a re-arm starts it over).
     pub exact_count_model: Option<String>,
@@ -227,7 +228,9 @@ impl Default for EngineState {
             resumed_skill_catalog_sha256: None,
             resumed_background_task_ids: Vec::new(),
             provider_chain_advances: 0,
-            exact_token_counts: Default::default(),
+            exact_token_counts: std::sync::Arc::new(crate::exec::lock::LevelLock::with_default(
+                crate::exec::lock::Level::Cell,
+            )),
             exact_count_model: None,
         }
     }

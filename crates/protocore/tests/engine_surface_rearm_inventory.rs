@@ -181,7 +181,10 @@ fn spent() -> EngineState {
         exact_token_counts: {
             let mut cache = protocore::runtime::request_budget::ExactTokenCountCache::new();
             cache.put("k", 7, 4);
-            std::sync::Arc::new(std::sync::Mutex::new(cache))
+            let lock =
+                protocore::exec::lock::LevelLock::with_default(protocore::exec::lock::Level::Cell);
+            lock.with(|c| *c = cache);
+            std::sync::Arc::new(lock)
         },
         exact_count_model: Some("m".into()),
         per_turn: PerTurnState {
@@ -284,14 +287,13 @@ fn field(state: &EngineState, name: &str) -> String {
         ),
         "live_queues" => format!("{:?}", s.live_queues),
         "provider_chain_advances" => s.provider_chain_advances.to_string(),
-        "exact_token_counts" => {
-            let cache = s.exact_token_counts.lock().unwrap();
+        "exact_token_counts" => s.exact_token_counts.with(|cache| {
             format!(
                 "{} {:?}",
                 cache.len(),
                 cache.anchor.as_ref().map(|a| a.measured)
             )
-        }
+        }),
         "exact_count_model" => format!("{:?}", s.exact_count_model),
         "resumed_skill_catalog_sha256" => format!("{:?}", s.resumed_skill_catalog_sha256),
         "resumed_background_task_ids" => format!("{:?}", s.resumed_background_task_ids),
