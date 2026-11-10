@@ -61,6 +61,9 @@ pub type SubagentHandle = Arc<dyn super::background::WorkHandle>;
 /// answers the `BackgroundTaskView` protocol (`contracts/background.py:72`).
 pub type TaskView = Arc<dyn BackgroundTaskView + Send + Sync>;
 
+/// The permission gate's verdict (`runtime/tool_permission.py:136`).
+pub use crate::runtime::tool_permission::ToolPermissionDecision;
+
 /// The engine's token accounting (`runtime/usage.py`).
 pub use crate::runtime::usage::TokenUsage;
 
@@ -82,6 +85,5 @@ macro_rules! stand_in {
 }
 
 stand_in! {
-    ToolPermissionDecision => "protocore.runtime.tool_permission.ToolPermissionDecision";
     ContextBundle => "protocore.runtime.context.manager.ContextBundle";
 }

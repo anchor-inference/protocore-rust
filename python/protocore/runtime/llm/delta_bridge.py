@@ -21,7 +21,6 @@ Translation in the other direction (delta → turn event) drives the
 :class:`TurnEvent` emission inside :func:`protocore.runtime.query.query`.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import AsyncIterator
 from typing import Any, Literal
 from protocore.contracts.llm import (
@@ -31,9 +30,9 @@ from protocore.contracts.llm import (
 )
 from protocore.runtime.events import EventType, TurnEvent
 _FINISH_REASON = Literal["stop", "tool_use", "length", "content_filter"]
-stream_events_to_provider_deltas = _Unbuilt("protocore.runtime.llm.delta_bridge.stream_events_to_provider_deltas")
-_normalise_finish_reason = _Unbuilt("protocore.runtime.llm.delta_bridge._normalise_finish_reason")
-delta_to_turn_events = _Unbuilt("protocore.runtime.llm.delta_bridge.delta_to_turn_events")
+from protocore._rs.runtime.llm.delta_bridge import stream_events_to_provider_deltas as stream_events_to_provider_deltas
+from protocore._rs.runtime.llm.delta_bridge import _normalise_finish_reason as _normalise_finish_reason
+from protocore._rs.runtime.llm.delta_bridge import delta_to_turn_events as delta_to_turn_events
 __all__ = [
     "delta_to_turn_events",
     "stream_events_to_provider_deltas",

@@ -7,8 +7,14 @@
 //! Every decision is the crate's; this side converts the Python objects it
 //! is handed and registers the names the facade imports from the extension.
 
+mod delta_bridge;
+mod driven;
+mod resilience;
+
 use pyo3::prelude::*;
 
-pub(crate) fn register(_m: &Bound<'_, PyModule>) -> PyResult<()> {
+pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    resilience::register(m)?;
+    delta_bridge::register(m)?;
     Ok(())
 }

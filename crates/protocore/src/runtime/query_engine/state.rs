@@ -228,6 +228,18 @@ impl EngineState {
         self.block_idx = 0;
     }
 
+    /// `reset_recovery_state()` (`query_engine.py:2756-2807`), at every new
+    /// assistant message: the per-message recovery state of the fields the
+    /// native state carries. The latches of the recoveries not built yet
+    /// (`_compaction_attempted_for_current_turn`,
+    /// `_context_overflow_retry_max_tokens`, `_max_output_recovery_count`
+    /// and the backstop's exception) are reset here by the area that adds
+    /// them.
+    pub fn reset_recovery_state(&mut self) {
+        self.last_fitted_request_max_tokens = None;
+        self.last_dispatched_prompt = None;
+    }
+
     /// `next_block_idx()` (`:2747`).
     pub fn next_block_idx(&mut self) -> i64 {
         let idx = self.block_idx;
