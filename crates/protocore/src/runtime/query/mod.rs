@@ -1951,8 +1951,8 @@ pub mod policies {
                 })
             },
             error_reader: Arc::new(crate::runtime::loop_strategies::llm_error_of),
-            model_changed_event: None,
-            current_rung: None,
+            model_changed_event: Some(super::recovery::model_changed_event(engine)),
+            current_rung: Some(super::recovery::current_chain_rung(engine)),
             draw_retry: Some(super::recovery::draw_transient_retry(engine)),
         })
     }
