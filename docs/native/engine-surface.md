@@ -100,6 +100,43 @@ coroutines, 8 async generators, 1 class, 1 value), for the glue of the
 turn's modules. The gate checks all three files are the pin's
 (`export/gate/gate.d/engine-surface.toml`).
 
+### Slot attributes: other areas' private attributes of the engine
+
+The pin's tests read and write private attributes of the engine
+(`engine._pending_read_paths`, `_longfile_*`, `_terminal_call_forced*`,
+`_soft_stop_*`, …). On the wheel each is a *slot* over the crate engine's own
+state, registered by the area that owns the state
+(`crates/protocore-py/src/engine/slot_attrs.rs`):
+
+```rust
+slot_attrs::register(py, SlotAttr { name: "_x", area: "terminal", get, set, del: None })?;
+```
+
+with `get: fn(&QueryEngine, Python) -> PyResult<Py<PyAny>>`,
+`set: fn(&QueryEngine, &Bound<PyAny>) -> PyResult<()>` and an optional
+`del: fn(&QueryEngine) -> PyResult<()>`, called from the area's own
+`register()`.
+
+- `engine._x` - `__getattr__` asks the registry before the pin-member
+  fallback. A getter that raises `AttributeError` is a name the pin has only
+  once something set it: `hasattr` is false and `dir()` leaves it out.
+- `engine._x = v` - `__setattr__` calls the setter; nothing goes into
+  `__dict__`, so the write is what the next turn reads, and a re-arm that
+  starts the state over starts the attribute over.
+- `del engine._x` - the deleter, or `AttributeError` naming the slot as engine
+  state when it has none.
+- `dir(engine)` - `object.__dir__` plus every slot whose getter answers.
+- A name registered by two areas, or one `QueryEngineCore` defines itself (a
+  property or method would shadow the slot), fails the extension's import
+  with both areas named.
+
+The area's own slot is `_terminal_only_active` (`EngineState::terminal_only_active`).
+The test build adds `_slot_attr_probe` over `turn_count` and
+`_slot_attr_register_twice()` for `crates/protocore-py/tests/test_engine_surface_slots.py`.
+Real methods (another area's `#[pymethods] impl QueryEngineCore`) are found by
+the ordinary lookup and never reach `__getattr__`, so neither the registry nor
+the pin-member fallback masks them.
+
 ### `stop()` and `_current_turn_task`
 
 `stop()` is the pin's word for word: set `_stop_requested`; if
