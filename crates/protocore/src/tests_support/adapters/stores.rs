@@ -18,6 +18,7 @@ use crate::contracts::types::{BlobMetadata, Event, HookEvent, Timestamp};
 use crate::exec::lock::{Level, LevelLock};
 use crate::ports::drive::{CallCx, EventStream, PortStream};
 use crate::ports::hooks::HookManager;
+use crate::ports::snapshot::SnapshotEvent;
 use crate::ports::stores::BlobStore;
 use crate::ports::{PortError, PortFuture, native, ready};
 
@@ -264,9 +265,39 @@ impl BlobStore for InMemoryBlobStore {
 
 // Event stream -------------------------------------------------------------
 
+/// One event of a stream: whole, or a snapshot event whose history is
+/// dumped when it is first read.
+#[derive(Clone)]
+enum Stored {
+    Whole(Event),
+    Snapshot(Arc<SnapshotEvent>),
+}
+
+impl Stored {
+    fn id(&self) -> &str {
+        match self {
+            Self::Whole(event) => &event.id,
+            Self::Snapshot(event) => &event.header().id,
+        }
+    }
+
+    /// The event as `emit` was handed it. Called outside the streams' lock:
+    /// a dump takes the engine's own cache lock.
+    fn event(&self) -> Event {
+        match self {
+            Self::Whole(event) => event.clone(),
+            Self::Snapshot(event) => event.materialize(),
+        }
+    }
+}
+
+fn events_of(stored: Vec<Stored>) -> Vec<Event> {
+    stored.iter().map(Stored::event).collect()
+}
+
 #[derive(Default)]
 struct Streams {
-    streams: HashMap<(String, String), Vec<Event>>,
+    streams: HashMap<(String, String), Vec<Stored>>,
     /// Bumped on every emit to a key someone subscribed to.
     generations: HashMap<(String, String), Arc<tokio::sync::Notify>>,
 }
@@ -306,6 +337,17 @@ impl InMemoryEventStream {
     /// `emit(event)`.
     pub fn emit_now(&self, event: Event) {
         let key = (event_tenant(&event), event.run_id.clone());
+        self.store(key, Stored::Whole(event));
+    }
+
+    /// `emit(event)` of a snapshot event, kept as it is: the history is
+    /// dumped by the first read.
+    pub fn emit_snapshot_now(&self, event: SnapshotEvent) {
+        let key = (event_tenant(event.header()), event.header().run_id.clone());
+        self.store(key, Stored::Snapshot(Arc::new(event)));
+    }
+
+    fn store(&self, key: (String, String), event: Stored) {
         let notify = self.state.with(|state| {
             state.streams.entry(key.clone()).or_default().push(event);
             state.generations.get(&key).cloned()
@@ -342,13 +384,13 @@ impl InMemoryEventStream {
 
     /// `stream_for(tenant_id, run_id)`.
     pub fn stream_for(&self, tenant_id: &str, run_id: &str) -> Vec<Event> {
-        self.state.with(|state| {
+        events_of(self.state.with(|state| {
             state
                 .streams
                 .get(&(tenant_id.to_owned(), run_id.to_owned()))
                 .cloned()
                 .unwrap_or_default()
-        })
+        }))
     }
 
     /// `subscribe`'s start: the backlog to replay (after `from_event_id`
@@ -361,19 +403,20 @@ impl InMemoryEventStream {
         from_event_id: Option<&str>,
     ) -> (Vec<Event>, usize, Arc<tokio::sync::Notify>) {
         let key = (tenant_id.to_owned(), run_id.to_owned());
-        self.state.with(|state| {
+        let (backlog, cursor, notify) = self.state.with(|state| {
             let notify = state.generations.entry(key.clone()).or_default().clone();
             let mut backlog = state.streams.get(&key).cloned().unwrap_or_default();
             let cursor = backlog.len();
             if let Some(from) = from_event_id {
                 let idx = backlog
                     .iter()
-                    .position(|e| e.id == from)
+                    .position(|e| e.id() == from)
                     .map_or(0, |i| i + 1);
                 backlog.drain(..idx);
             }
             (backlog, cursor, notify)
-        })
+        });
+        (events_of(backlog), cursor, notify)
     }
 
     /// The notification an emit to the key sends.
@@ -389,7 +432,7 @@ impl InMemoryEventStream {
 
     /// The events of a key past `cursor`, and the new cursor.
     pub fn tail(&self, run_id: &str, tenant_id: &str, cursor: usize) -> (Vec<Event>, usize) {
-        self.state.with(|state| {
+        let (tail, cursor) = self.state.with(|state| {
             let stream = state
                 .streams
                 .get(&(tenant_id.to_owned(), run_id.to_owned()));
@@ -397,13 +440,14 @@ impl InMemoryEventStream {
                 Some(stream) => (
                     stream
                         .get(cursor..)
-                        .map(<[Event]>::to_vec)
+                        .map(<[Stored]>::to_vec)
                         .unwrap_or_default(),
                     stream.len(),
                 ),
                 None => (Vec::new(), 0),
             }
-        })
+        });
+        (events_of(tail), cursor)
     }
 }
 
@@ -468,6 +512,11 @@ impl PortStream<Event> for Subscription {
 impl EventStream for InMemoryEventStream {
     fn emit<'a>(&'a self, _cx: &CallCx, event: Event) -> PortFuture<'a, ()> {
         self.emit_now(event);
+        ready(Ok(()))
+    }
+
+    fn emit_snapshot<'a>(&'a self, _cx: &CallCx, event: SnapshotEvent) -> PortFuture<'a, ()> {
+        self.emit_snapshot_now(event);
         ready(Ok(()))
     }
 

@@ -74,6 +74,15 @@ disallowed_methods = "deny"
 # operator-supplied i64 constants feed arithmetic that must fail loudly
 # rather than wrap. `panic` stays `unwind`: PyO3 turns a panic into a Python
 # exception, and `abort` would take the interpreter down with it.
+# Builds for development and tests keep line tables only: backtraces still
+# name the file and line, while every test binary links a fraction of the
+# debug information and the build directory stays a third of the size.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 lto = "fat"
 codegen-units = 1

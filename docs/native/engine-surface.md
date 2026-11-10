@@ -63,13 +63,42 @@ the pin reads `self.llm` at request time. Reassignable: `llm`, `tools`,
 `compaction_llm`, `turn_policies`, `config`, `run_state`.
 
 `tool_safety_policies=None` (the core's defaults) and `()` (none) are told
-apart by the object kept; the crate's `Ports::tool_safety_policies` holds a
-slice and cannot tell them apart. `engine.config = cfg` stores the crate's
-config made from `cfg`. `turn_policies` and `run_state` are held as the
-host's objects: the crate's engine state has no run-scoped state field yet,
-and the policy registry does not take a Python registry yet.
-`compaction_providers=[…]` raises `UnbuiltError`: the pin wraps them in a
-`SummariserLadder` that is not built yet.
+apart by the object kept and by `Ports::tool_safety_policies_default` (true
+for `None`), which the permission gate reads. `engine.config = cfg` stores the
+crate's config made from `cfg`.
+
+`turn_policies` is the host's registry object; its `policies` are read when
+it is assigned (the pin's registry is immutable) and become
+`Ports::turn_policies` through the compat `ITurnPolicy` port, which the turn
+merges into the core's set by name at its start (`_effective_policies`). An
+object without `policies` fails at the assignment, where the pin would fail at
+the next turn. A host policy reaching `apply` needs the native `TurnContext`
+(types/policies); until then the turn stops there with `UnbuiltError`.
+
+`compaction_providers=[…]` is wrapped as the pin wraps it:
+`SummariserLadder(rungs, fallback=_weak_fallback(engine),
+per_call_timeout_seconds=rc.compaction_summary_timeout_seconds)` from
+`runtime.context.session_compaction`, made before anything else of the engine,
+becomes `compaction_llm` (its port is the ladder object), and its `rungs` are
+`Ports::compaction_providers`. The ladder and `_weak_fallback` are the
+context-manager area's stand-ins today, so the constructor raises their
+`UnbuiltError`.
+
+The constructor makes `_tool_shared_state_lock = asyncio.Lock()` and puts it on
+`run_state.tool_shared_state_lock` before the crate takes the state's handle
+(`query_engine.py:1797-1807`).
+
+### `__new__` and `__init__`
+
+`QueryEngineCore.__new__` takes anything and builds nothing; the Python
+class's `__init__` has the pin's signature (so `QueryEngine()` and an unknown
+keyword fail with the pin's `TypeError`) and calls `_init_native`, which builds
+the crate engine once. `QueryEngine.__new__(QueryEngine)` alone is the pin's
+object without `__init__`: its `__dict__` works, every engine member raises
+`AttributeError`, assigning a port raises `RuntimeError` (there is no engine to
+hold it). A second `__init__` on a built engine raises `RuntimeError` rather
+than rebuilding the native engine under live references (the pin re-runs its
+body).
 
 ### Host attributes
 
@@ -86,6 +115,14 @@ sets (`persist_history_delta`, `persist_session_history`,
 `_longfile_*` ×3) and 3 seams (`_persist_snapshot`, `needs_compaction`,
 `needs_emergency_compaction`). The host-only names and the seams get a bit
 each (17 of 64).
+
+A bit answers `getattr(engine, name, None) is not None`, the reference's
+question: an instance value (`__setattr__`; `None` counts as absent, `del`
+falls back to the class) wins over the class, and the class's bit is set when
+the object's class defines the name as something other than `None` and other
+than `QueryEngineCore`'s own member (a subclass's `reload_live_control`, an
+overridden `_persist_snapshot`). The class bits are read at construction and
+again at every `run()`.
 
 The object has a real `__dict__`; `__setattr__`/`__delattr__` call
 `PyObject_GenericSetAttr` (so properties and `__dict__` behave as on any
@@ -159,8 +196,7 @@ The constructor builds `RunScopedState(rc=config.rc)` as the pin's does.
 `engine.run_state = X` keeps `X` itself; a native `RunScopedState` is handed
 to the crate by `contracts_core::run_state::native_handle` (the same `Arc`
 while the Python object lives), so the turn and the host share one state.
-The pin's `run_state.tool_shared_state_lock = self._tool_shared_state_lock`
-is not done yet (the engine's lock is not built).
+The constructor puts its `_tool_shared_state_lock` on the state first.
 
 ### `engine.history`
 
@@ -203,11 +239,13 @@ class. Their property is asked of the native engine by
 destructured field by field (a new field does not compile until it is
 classified), a re-arm keeps exactly the preserved fields and starts every
 other over, and what other modules attach (`EngineSlots`) is dropped with the
-stop flag. The first test's entry in `export/source_shape_exceptions.toml`
-names it; the second is not in that file (the reference run recorded no read
-for it), so it fails on the wheel until the gate's scan lists it. The full
-rearm inventory (the pin's ~150 constructor attributes, `_REARM_PRESERVED_ATTRS`
-and `rearm()` itself) comes with the rest of the engine's state.
+stop flag. Both nodes fail on the wheel (there is no source to read), so
+they are native exceptions of this area
+(`export/gate/native_exceptions.d/engine-surface.toml`) with that file's
+tests as their substitutes; a source-shape exception would answer only a
+pass. The full rearm inventory (the pin's ~150 constructor attributes and
+`rearm()` itself) comes with the rest of the engine's state; areas publish
+their share of it as slots.
 
 ## Files
 

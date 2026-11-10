@@ -1,0 +1,11 @@
+# Checks the gate runs for the terminal area (export/scripts/_gate_checks.py).
+
+area = "terminal"
+
+# The golden answers of the pure functions of the area (narration measure,
+# read-back path matching, the continue message's formatting, the wind-down
+# notice and surface) are the pin's own: asked again of the pinned checkout,
+# they must come out the same.
+[[check]]
+name = "golden_terminal"
+run = ["python3", "export/gate/golden_cases/terminal.py", "--check"]

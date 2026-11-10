@@ -1,0 +1,558 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The engine's private attributes of the terminal area as slots over the
+//! crate's state (`crate::engine::slot_attrs`).
+//!
+//! * `_terminal_call_forced*`: the engine state's per-turn fields;
+//! * `_soft_stop_cause` / `_soft_stop_stage`: the wind-down's slot;
+//!   `_run_cause`: the engine state's `run_cause`;
+//! * `_pre_terminal_self_verify_used` / `_self_verify_extra_turns_used`:
+//!   the self-verify turn's slot (`query::terminal::SelfVerifyState`);
+//! * `_pending_read*`: the read-back gate's slot;
+//! * `_longfile_*`: the convergence driver's slot, and
+//!   `_turns_since_last_byte_adding_mutation` / `_longfile_turn_added_bytes`
+//!   of the engine state.
+//!
+//! A list or dict attribute reads as a new `list` / `dict` of the state (the
+//! pin's tests read them; a write is an assignment). The two sets a caller
+//! adds to in place (`engine._longfile_truncated_paths.add(p)`) read as a
+//! live set ([`PyStateSet`]) whose `add` / `discard` write the state; it
+//! compares equal to a `set` of the same strings. The three attributes the
+//! pin's module sets with `setattr` only (`_longfile_roles_warned`,
+//! `_longfile_force_next_tool`) are absent - `AttributeError` - until set;
+//! a non-string hint reads back as `None`.
+
+use std::collections::BTreeSet;
+
+use indexmap::IndexMap;
+use protocore::contracts::outcome::RunCause;
+use protocore::runtime::longfile_convergence::{ForceHint, LongfileState};
+use protocore::runtime::pending_reads::PendingReadsState;
+use protocore::runtime::query::terminal::SelfVerifyState;
+use protocore::runtime::query_engine::QueryEngine;
+use protocore::runtime::soft_stop::SoftStopState;
+use pyo3::IntoPyObjectExt;
+use pyo3::exceptions::{PyAttributeError, PyKeyError};
+use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyList, PySet, PyString};
+
+use crate::bind::leaves::facade_attr;
+use crate::engine::slot_attrs::{SlotAttr, register};
+
+use super::common::model;
+
+const AREA: &str = "terminal";
+
+fn longfile<R>(engine: &QueryEngine, f: impl FnOnce(&mut LongfileState) -> R) -> R {
+    engine.slots().with_unwitnessed(f)
+}
+
+fn pending<R>(engine: &QueryEngine, f: impl FnOnce(&mut PendingReadsState) -> R) -> R {
+    engine.slots().with_unwitnessed(f)
+}
+
+fn soft<R>(engine: &QueryEngine, f: impl FnOnce(&mut SoftStopState) -> R) -> R {
+    engine.slots().with_unwitnessed(f)
+}
+
+fn strings(value: &Bound<'_, PyAny>) -> PyResult<Vec<String>> {
+    value.try_iter()?.map(|item| item?.extract()).collect()
+}
+
+fn optional_string(value: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
+    if value.is_none() {
+        Ok(None)
+    } else {
+        value.extract().map(Some)
+    }
+}
+
+/// Which set of the state a [`PyStateSet`] is.
+#[derive(Clone, Copy)]
+enum SetField {
+    TruncatedPaths,
+    Satisfied,
+    Abandoned,
+}
+
+impl SetField {
+    fn read(self, engine: &QueryEngine) -> BTreeSet<String> {
+        match self {
+            SetField::TruncatedPaths => longfile(engine, |s| s.truncated_paths.clone()),
+            SetField::Satisfied => pending(engine, |s| s.satisfied.clone()),
+            SetField::Abandoned => pending(engine, |s| s.abandoned.clone()),
+        }
+    }
+
+    fn update(self, engine: &QueryEngine, f: impl FnOnce(&mut BTreeSet<String>)) {
+        match self {
+            SetField::TruncatedPaths => longfile(engine, |s| f(&mut s.truncated_paths)),
+            SetField::Satisfied => pending(engine, |s| f(&mut s.satisfied)),
+            SetField::Abandoned => pending(engine, |s| f(&mut s.abandoned)),
+        }
+    }
+}
+
+/// A set of strings of the engine's state, read and written in place.
+#[pyclass(frozen, module = "protocore._rs", name = "_EngineStateSet")]
+pub(crate) struct PyStateSet {
+    engine: QueryEngine,
+    field: SetField,
+}
+
+impl PyStateSet {
+    fn as_set<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PySet>> {
+        PySet::new(py, self.field.read(&self.engine))
+    }
+}
+
+#[pymethods]
+impl PyStateSet {
+    fn add(&self, item: String) {
+        self.field.update(&self.engine, |set| {
+            set.insert(item);
+        });
+    }
+
+    fn discard(&self, item: String) {
+        self.field.update(&self.engine, |set| {
+            set.remove(&item);
+        });
+    }
+
+    fn remove(&self, item: String) -> PyResult<()> {
+        let mut found = false;
+        self.field
+            .update(&self.engine, |set| found = set.remove(&item));
+        if found {
+            Ok(())
+        } else {
+            Err(PyKeyError::new_err(item))
+        }
+    }
+
+    fn update(&self, items: &Bound<'_, PyAny>) -> PyResult<()> {
+        let items = strings(items)?;
+        self.field.update(&self.engine, |set| set.extend(items));
+        Ok(())
+    }
+
+    fn clear(&self) {
+        self.field.update(&self.engine, BTreeSet::clear);
+    }
+
+    fn __contains__(&self, item: &Bound<'_, PyAny>) -> bool {
+        item.extract::<String>()
+            .is_ok_and(|item| self.field.read(&self.engine).contains(&item))
+    }
+
+    fn __len__(&self) -> usize {
+        self.field.read(&self.engine).len()
+    }
+
+    fn __iter__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        Ok(self.as_set(py)?.as_any().try_iter()?.into_any())
+    }
+
+    fn __eq__(&self, other: &Bound<'_, PyAny>) -> PyResult<bool> {
+        let mine = self.as_set(other.py())?;
+        mine.eq(other)
+    }
+
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        Ok(self.as_set(py)?.repr()?.to_string())
+    }
+}
+
+fn live_set(engine: &QueryEngine, py: Python<'_>, field: SetField) -> PyResult<Py<PyAny>> {
+    Ok(Py::new(
+        py,
+        PyStateSet {
+            engine: engine.clone(),
+            field,
+        },
+    )?
+    .into_any())
+}
+
+macro_rules! slot {
+    ($py:expr, $name:literal, $get:expr, $set:expr) => {{
+        fn get(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+            #[allow(
+                clippy::redundant_closure_call,
+                reason = "the slot's body, given inline"
+            )]
+            ($get)(engine, py)
+        }
+        fn set(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+            #[allow(
+                clippy::redundant_closure_call,
+                reason = "the slot's body, given inline"
+            )]
+            ($set)(engine, value)
+        }
+        register(
+            $py,
+            SlotAttr {
+                name: $name,
+                area: AREA,
+                get,
+                set,
+                del: None,
+            },
+        )?;
+    }};
+}
+
+/// A slot whose deletion puts the attribute back where the pin has none.
+macro_rules! absent_slot {
+    ($py:expr, $name:literal, $get:expr, $set:expr, $del:expr) => {{
+        fn get(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+            #[allow(
+                clippy::redundant_closure_call,
+                reason = "the slot's body, given inline"
+            )]
+            ($get)(engine, py)
+        }
+        fn set(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+            #[allow(
+                clippy::redundant_closure_call,
+                reason = "the slot's body, given inline"
+            )]
+            ($set)(engine, value)
+        }
+        fn del(engine: &QueryEngine) -> PyResult<()> {
+            #[allow(
+                clippy::redundant_closure_call,
+                reason = "the slot's body, given inline"
+            )]
+            ($del)(engine)
+        }
+        register(
+            $py,
+            SlotAttr {
+                name: $name,
+                area: AREA,
+                get,
+                set,
+                del: Some(del),
+            },
+        )?;
+    }};
+}
+
+fn forced_terminal(py: Python<'_>) -> PyResult<()> {
+    slot!(
+        py,
+        "_terminal_call_forced",
+        |e: &QueryEngine, py| e
+            .with_state_host(|s| s.per_turn.terminal_call_forced)
+            .into_py_any(py),
+        |e: &QueryEngine, v: &Bound<'_, PyAny>| {
+            let v = v.is_truthy()?;
+            e.with_state_host(|s| s.per_turn.terminal_call_forced = v);
+            Ok(())
+        }
+    );
+    slot!(
+        py,
+        "_terminal_call_forced_attempts",
+        |e: &QueryEngine, py| e
+            .with_state_host(|s| s.per_turn.terminal_call_forced_attempts)
+            .into_py_any(py),
+        |e: &QueryEngine, v: &Bound<'_, PyAny>| {
+            let v: i64 = v.extract()?;
+            e.with_state_host(|s| s.per_turn.terminal_call_forced_attempts = v);
+            Ok(())
+        }
+    );
+    slot!(
+        py,
+        "_terminal_call_forced_mode",
+        |e: &QueryEngine, py| e
+            .with_state_host(|s| s.per_turn.terminal_call_forced_mode.clone())
+            .into_py_any(py),
+        |e: &QueryEngine, v: &Bound<'_, PyAny>| {
+            let v = optional_string(v)?;
+            e.with_state_host(|s| s.per_turn.terminal_call_forced_mode = v);
+            Ok(())
+        }
+    );
+    Ok(())
+}
+
+fn soft_stop(py: Python<'_>) -> PyResult<()> {
+    slot!(
+        py,
+        "_soft_stop_cause",
+        |e: &QueryEngine, py| soft(e, |s| s.cause.clone()).into_py_any(py),
+        |e: &QueryEngine, v: &Bound<'_, PyAny>| {
+            let v = optional_string(v)?;
+            soft(e, |s| s.cause = v);
+            Ok(())
+        }
+    );
+    slot!(
+        py,
+        "_soft_stop_stage",
+        |e: &QueryEngine, py| soft(e, |s| s.stage.clone()).into_py_any(py),
+        |e: &QueryEngine, v: &Bound<'_, PyAny>| {
+            let v: String = v.extract()?;
+            soft(e, |s| s.stage = v);
+            Ok(())
+        }
+    );
+    slot!(
+        py,
+        "_run_cause",
+        |e: &QueryEngine, py: Python<'_>| {
+            match e.with_state_host(|s| s.run_cause.clone()) {
+                None => Ok(py.None()),
+                Some(cause) => {
+                    let json = serde_json::to_string(&cause)
+                        .map_err(|err| pyo3::exceptions::PyValueError::new_err(err.to_string()))?;
+                    Ok(facade_attr(py, "protocore.contracts.outcome", "RunCause")?
+                        .call_method1("model_validate_json", (json,))?
+                        .unbind())
+                }
+            }
+        },
+        |e: &QueryEngine, v: &Bound<'_, PyAny>| {
+            let cause: Option<RunCause> = if v.is_none() { None } else { Some(model(v)?) };
+            e.with_state_host(|s| s.run_cause = cause);
+            Ok(())
+        }
+    );
+    Ok(())
+}
+
+fn pending_reads(py: Python<'_>) -> PyResult<()> {
+    slot!(
+        py,
+        "_pending_read_paths",
+        |e: &QueryEngine, py| Ok(PyList::new(py, pending(e, |s| s.paths.clone()))?
+            .into_any()
+            .unbind()),
+        |e: &QueryEngine, v: &Bound<'_, PyAny>| {
+            let v = strings(v)?;
+            pending(e, |s| s.paths = v);
+            Ok(())
+        }
+    );
+    slot!(
+        py,
+        "_pending_reads_satisfied",
+        |e: &QueryEngine, py| live_set(e, py, SetField::Satisfied),
+        |e: &QueryEngine, v: &Bound<'_, PyAny>| {
+            let v = strings(v)?.into_iter().collect();
+            pending(e, |s| s.satisfied = v);
+            Ok(())
+        }
+    );
+    slot!(
+        py,
+        "_pending_reads_abandoned",
+        |e: &QueryEngine, py| live_set(e, py, SetField::Abandoned),
+        |e: &QueryEngine, v: &Bound<'_, PyAny>| {
+            let v = strings(v)?.into_iter().collect();
+            pending(e, |s| s.abandoned = v);
+            Ok(())
+        }
+    );
+    slot!(
+        py,
+        "_pending_reads_forced_attempts",
+        |e: &QueryEngine, py| pending(e, |s| s.forced_attempts).into_py_any(py),
+        |e: &QueryEngine, v: &Bound<'_, PyAny>| {
+            let v: i64 = v.extract()?;
+            pending(e, |s| s.forced_attempts = v);
+            Ok(())
+        }
+    );
+    Ok(())
+}
+
+macro_rules! longfile_scalar {
+    ($py:expr, $name:literal, $field:ident, $ty:ty) => {
+        slot!(
+            $py,
+            $name,
+            |e: &QueryEngine, py| longfile(e, |s| s.$field.clone()).into_py_any(py),
+            |e: &QueryEngine, v: &Bound<'_, PyAny>| {
+                let v: $ty = v.extract()?;
+                longfile(e, |s| s.$field = v);
+                Ok(())
+            }
+        );
+    };
+}
+
+macro_rules! longfile_flag {
+    ($py:expr, $name:literal, $field:ident) => {
+        slot!(
+            $py,
+            $name,
+            |e: &QueryEngine, py| longfile(e, |s| s.$field).into_py_any(py),
+            |e: &QueryEngine, v: &Bound<'_, PyAny>| {
+                let v = v.is_truthy()?;
+                longfile(e, |s| s.$field = v);
+                Ok(())
+            }
+        );
+    };
+}
+
+fn longfile_convergence(py: Python<'_>) -> PyResult<()> {
+    longfile_scalar!(py, "_longfile_forced_appends", forced_appends, i64);
+    longfile_scalar!(py, "_longfile_forced_finalizes", forced_finalizes, i64);
+    longfile_scalar!(py, "_longfile_active_path", active_path, Option<String>);
+    longfile_scalar!(py, "_longfile_active_file_bytes", active_file_bytes, i64);
+    longfile_scalar!(py, "_longfile_active_file_lines", active_file_lines, i64);
+    longfile_scalar!(py, "_longfile_mutation_deltas", mutation_deltas, Vec<i64>);
+    longfile_scalar!(py, "_longfile_salvage_seq", salvage_seq, i64);
+    longfile_flag!(
+        py,
+        "_longfile_last_mutation_truncated",
+        last_mutation_truncated
+    );
+    longfile_flag!(py, "_longfile_finalized", finalized);
+    longfile_flag!(py, "_longfile_voluntary_seal_used", voluntary_seal_used);
+    slot!(
+        py,
+        "_longfile_truncated_paths",
+        |e: &QueryEngine, py| live_set(e, py, SetField::TruncatedPaths),
+        |e: &QueryEngine, v: &Bound<'_, PyAny>| {
+            let v = strings(v)?.into_iter().collect();
+            longfile(e, |s| s.truncated_paths = v);
+            Ok(())
+        }
+    );
+    slot!(
+        py,
+        "_longfile_appends_per_path",
+        |e: &QueryEngine, py| {
+            let dict = PyDict::new(py);
+            for (path, count) in longfile(e, |s| s.appends_per_path.clone()) {
+                dict.set_item(path, count)?;
+            }
+            Ok(dict.into_any().unbind())
+        },
+        |e: &QueryEngine, v: &Bound<'_, PyAny>| {
+            let dict = v.cast::<PyDict>()?;
+            let mut map = IndexMap::new();
+            for (path, count) in dict.iter() {
+                map.insert(path.extract::<String>()?, count.extract::<i64>()?);
+            }
+            longfile(e, |s| s.appends_per_path = map);
+            Ok(())
+        }
+    );
+    absent_slot!(
+        py,
+        "_longfile_roles_warned",
+        |e: &QueryEngine, py: Python<'_>| {
+            if longfile(e, |s| s.roles_warned) {
+                true.into_py_any(py)
+            } else {
+                Err(PyAttributeError::new_err("_longfile_roles_warned"))
+            }
+        },
+        |e: &QueryEngine, v: &Bound<'_, PyAny>| {
+            let v = v.is_truthy()?;
+            longfile(e, |s| s.roles_warned = v);
+            Ok(())
+        },
+        |e: &QueryEngine| {
+            longfile(e, |s| s.roles_warned = false);
+            Ok(())
+        }
+    );
+    absent_slot!(
+        py,
+        "_longfile_force_next_tool",
+        |e: &QueryEngine, py: Python<'_>| match longfile(e, |s| s.force_next_tool.clone()) {
+            ForceHint::Unset => Err(PyAttributeError::new_err("_longfile_force_next_tool")),
+            ForceHint::Name(name) => name.into_py_any(py),
+            ForceHint::Other => Ok(py.None()),
+        },
+        |e: &QueryEngine, v: &Bound<'_, PyAny>| {
+            let hint = if v.is_none() {
+                ForceHint::Unset
+            } else if v.is_instance_of::<PyString>() {
+                ForceHint::Name(v.extract()?)
+            } else {
+                ForceHint::Other
+            };
+            longfile(e, |s| s.force_next_tool = hint);
+            Ok(())
+        },
+        |e: &QueryEngine| {
+            longfile(e, |s| s.force_next_tool = ForceHint::Unset);
+            Ok(())
+        }
+    );
+    slot!(
+        py,
+        "_longfile_turn_added_bytes",
+        |e: &QueryEngine, py| e
+            .with_state_host(|s| s.longfile_turn_added_bytes)
+            .into_py_any(py),
+        |e: &QueryEngine, v: &Bound<'_, PyAny>| {
+            let v = v.is_truthy()?;
+            e.with_state_host(|s| s.longfile_turn_added_bytes = v);
+            Ok(())
+        }
+    );
+    slot!(
+        py,
+        "_turns_since_last_byte_adding_mutation",
+        |e: &QueryEngine, py| e
+            .with_state_host(|s| s.turns_since_last_byte_adding_mutation)
+            .into_py_any(py),
+        |e: &QueryEngine, v: &Bound<'_, PyAny>| {
+            let v: i64 = v.extract()?;
+            e.with_state_host(|s| s.turns_since_last_byte_adding_mutation = v);
+            Ok(())
+        }
+    );
+    Ok(())
+}
+
+fn self_verify<R>(engine: &QueryEngine, f: impl FnOnce(&mut SelfVerifyState) -> R) -> R {
+    engine.slots().with_unwitnessed(f)
+}
+
+fn self_verify_slots(py: Python<'_>) -> PyResult<()> {
+    slot!(
+        py,
+        "_pre_terminal_self_verify_used",
+        |e: &QueryEngine, py| self_verify(e, |s| s.used).into_py_any(py),
+        |e: &QueryEngine, v: &Bound<'_, PyAny>| {
+            let v = v.is_truthy()?;
+            self_verify(e, |s| s.used = v);
+            Ok(())
+        }
+    );
+    slot!(
+        py,
+        "_self_verify_extra_turns_used",
+        |e: &QueryEngine, py| self_verify(e, |s| s.extra_turns_used).into_py_any(py),
+        |e: &QueryEngine, v: &Bound<'_, PyAny>| {
+            let v: i64 = v.extract()?;
+            self_verify(e, |s| s.extra_turns_used = v);
+            Ok(())
+        }
+    );
+    Ok(())
+}
+
+pub(super) fn register_all(py: Python<'_>) -> PyResult<()> {
+    self_verify_slots(py)?;
+    forced_terminal(py)?;
+    soft_stop(py)?;
+    pending_reads(py)?;
+    longfile_convergence(py)?;
+    Ok(())
+}

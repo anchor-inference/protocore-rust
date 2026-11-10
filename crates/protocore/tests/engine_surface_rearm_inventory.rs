@@ -162,6 +162,21 @@ fn spent() -> EngineState {
             PortError::exception(["builtins.RuntimeError"], "boom"),
             "internal_error".into(),
         )),
+        live_queues: protocore::runtime::live_control::LiveQueues {
+            steer: vec![protocore::runtime::live_control::QueueEntry::Dict(
+                serde_json::json!({"id": "s1", "text": "look left"})
+                    .as_object()
+                    .cloned()
+                    .unwrap(),
+            )],
+            follow_up: Vec::new(),
+            sync: protocore::runtime::live_control::QueueSync {
+                withdrawn: vec!["w1".into()],
+                ..Default::default()
+            },
+        },
+        resumed_skill_catalog_sha256: Some("digest".into()),
+        resumed_background_task_ids: vec!["bg-1".into()],
         per_turn: PerTurnState {
             tool_call_truncated_recovery_count: 1,
             post_tool_empty_nudge_count: 1,
@@ -260,6 +275,9 @@ fn field(state: &EngineState, name: &str) -> String {
                 e.uncalibrated
             ))
         ),
+        "live_queues" => format!("{:?}", s.live_queues),
+        "resumed_skill_catalog_sha256" => format!("{:?}", s.resumed_skill_catalog_sha256),
+        "resumed_background_task_ids" => format!("{:?}", s.resumed_background_task_ids),
         "consecutive_empty_responses" => s.consecutive_empty_responses.to_string(),
         "reasoning_length_cut_count" => s.reasoning_length_cut_count.to_string(),
         "skip_terminal_hooks" => s.skip_terminal_hooks.to_string(),
@@ -380,6 +398,10 @@ fn classified() -> Inventory {
         // The running estimate of the history: no attribute of the pin,
         // it goes with the history it sizes.
         history_estimate => None,
+        // `_steer_queue`, `_follow_up_queue` and `_queue_sync`, together.
+        live_queues => Some("_steer_queue"),
+        resumed_skill_catalog_sha256 => Some("_resumed_skill_catalog_sha256"),
+        resumed_background_task_ids => Some("_resumed_background_task_ids"),
     ],
     started_over: [
         state, turn_count, block_idx, wire_round_seq, run_started_monotonic,
