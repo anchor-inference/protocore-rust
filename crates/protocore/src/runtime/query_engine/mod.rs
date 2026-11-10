@@ -182,6 +182,20 @@ pub trait EngineHost: Send + Sync {
         None
     }
 
+    /// The turn moved the engine onto another provider
+    /// (`_advance_provider_chain`, `query.py:3306-3307`): `engine.llm =
+    /// chain.current()` and, when a name is given, `engine.config =
+    /// replace(engine.config, model_name=...)`. The native engine has
+    /// already swapped its own port and config; the host brings the objects
+    /// it keeps for the same attributes along.
+    fn provider_replaced(
+        &self,
+        llm: &Arc<dyn crate::ports::llm::LlmProvider>,
+        model_name: Option<&str>,
+    ) {
+        let _ = (llm, model_name);
+    }
+
     /// `driving_turn` entered (`query_engine.py:2137`):
     /// `self._current_turn_task = asyncio.current_task()` — on the task
     /// that consumes the drive.
@@ -358,6 +372,9 @@ impl QueryEngine {
                 next.model_name = model_name.to_string();
                 next
             });
+        }
+        if let Some(host) = self.host() {
+            host.provider_replaced(&llm, model_name);
         }
     }
 
