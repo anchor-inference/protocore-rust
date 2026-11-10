@@ -389,6 +389,19 @@ fn build(
                 provider_chain_advances: s.provider_chain_advances,
                 steer_queue: LiveQueues::snapshot_list(&s.live_queues.steer),
                 follow_up_queue: LiveQueues::snapshot_list(&s.live_queues.follow_up),
+                live_reasoning_effort: s.live_reasoning_effort.clone(),
+                classified_reasoning_effort: s.classified_reasoning_effort.clone(),
+                reasoning_effort_classified: s.reasoning_effort_classified,
+                run_settled_emitted: s.run_settled_emitted,
+                // `[dict(entry) for entry in self._tool_call_ledger]` (`:3362`).
+                tool_call_ledger: s
+                    .tool_call_ledger
+                    .iter()
+                    .cloned()
+                    .map(Value::Object)
+                    .collect(),
+                tool_call_ledger_seq: s.tool_call_ledger_seq,
+                tool_call_ledger_truncated: s.tool_call_ledger_truncated,
             },
             s.history.clone(),
         )
@@ -541,19 +554,40 @@ fn build(
     );
     put("live_model_name", opt_str(&state_fields.live_model_name));
     put("live_thinking_enabled", Value::Null);
-    put("live_reasoning_effort", Value::Null);
-    put("classified_reasoning_effort", Value::Null);
-    put("reasoning_effort_classified", Value::Bool(false));
+    put(
+        "live_reasoning_effort",
+        opt_str(&state_fields.live_reasoning_effort),
+    );
+    put(
+        "classified_reasoning_effort",
+        opt_str(&state_fields.classified_reasoning_effort),
+    );
+    put(
+        "reasoning_effort_classified",
+        Value::Bool(state_fields.reasoning_effort_classified),
+    );
     put(
         "reasoning_length_cut_count",
         Value::from(state_fields.reasoning_length_cut_count),
     );
     put("reasoning_recovery_thinking_enabled", Value::Null);
     put("reasoning_recovery_effort", Value::Null);
-    put("run_settled_emitted", Value::Bool(false));
-    put("tool_call_ledger", Value::Array(Vec::new()));
-    put("tool_call_ledger_seq", Value::from(0));
-    put("tool_call_ledger_truncated", Value::Bool(false));
+    put(
+        "run_settled_emitted",
+        Value::Bool(state_fields.run_settled_emitted),
+    );
+    put(
+        "tool_call_ledger",
+        Value::Array(state_fields.tool_call_ledger),
+    );
+    put(
+        "tool_call_ledger_seq",
+        Value::from(state_fields.tool_call_ledger_seq),
+    );
+    put(
+        "tool_call_ledger_truncated",
+        Value::Bool(state_fields.tool_call_ledger_truncated),
+    );
     put("soft_stop_cause", Value::Null);
     put("soft_stop_stage", Value::from(""));
     // `self._run_cause.model_dump(mode="json")` (`query_engine.py:3372`).
@@ -664,6 +698,13 @@ struct StateFields {
     provider_chain_advances: i64,
     steer_queue: Result<Vec<Value>, QueueRefusal>,
     follow_up_queue: Result<Vec<Value>, QueueRefusal>,
+    live_reasoning_effort: Option<String>,
+    classified_reasoning_effort: Option<String>,
+    reasoning_effort_classified: bool,
+    run_settled_emitted: bool,
+    tool_call_ledger: Vec<Value>,
+    tool_call_ledger_seq: i64,
+    tool_call_ledger_truncated: bool,
 }
 
 /// `effective_model_name` (`:4327`) on a state already locked.

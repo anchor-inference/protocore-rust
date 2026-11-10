@@ -115,15 +115,8 @@ pub fn unheld_fields() -> Vec<(&'static str, Value)> {
         ("identical_tool_counts", m()),
         ("loop_guard_nudge_count", z()),
         ("live_thinking_enabled", n()),
-        ("live_reasoning_effort", n()),
-        ("classified_reasoning_effort", n()),
-        ("reasoning_effort_classified", f()),
         ("reasoning_recovery_thinking_enabled", n()),
         ("reasoning_recovery_effort", n()),
-        ("run_settled_emitted", f()),
-        ("tool_call_ledger", l()),
-        ("tool_call_ledger_seq", z()),
-        ("tool_call_ledger_truncated", f()),
         ("soft_stop_cause", n()),
         ("soft_stop_stage", Value::from("")),
         ("active_rule_paths", l()),
@@ -212,6 +205,94 @@ fn truthy(snapshot: &Map<String, Value>, key: &str) -> bool {
     snapshot
         .get(key)
         .is_some_and(|v| !crate::runtime::live_control::py_falsy(v))
+}
+
+/// The efforts a snapshot carries (`:4125-4137`).
+struct RestoredEfforts {
+    live: Option<String>,
+    classified: Option<String>,
+    classified_flag: bool,
+}
+
+/// `live_effort if isinstance(live_effort, str) else None`, the classified
+/// one only when it is one of the core's efforts, and the flag only when it
+/// is `True` itself.
+fn parse_efforts(snapshot: &Map<String, Value>) -> RestoredEfforts {
+    let live = match snapshot.get("live_reasoning_effort") {
+        Some(Value::String(effort)) => Some(effort.clone()),
+        _ => None,
+    };
+    let classified = match snapshot.get("classified_reasoning_effort") {
+        Some(Value::String(effort))
+            if super::config::REASONING_EFFORTS.contains(&effort.as_str()) =>
+        {
+            Some(effort.clone())
+        }
+        _ => None,
+    };
+    RestoredEfforts {
+        live,
+        classified,
+        classified_flag: snapshot.get("reasoning_effort_classified") == Some(&Value::Bool(true)),
+    }
+}
+
+/// The tool-call ledger a snapshot carries.
+struct RestoredLedger {
+    entries: Vec<Map<String, Value>>,
+    seq: i64,
+}
+
+/// `str(value)` of a JSON scalar as Python writes it; `None` for what the
+/// native port does not spell (a float, a list, a dict).
+fn py_str_of_scalar(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Bool(true) => Some("True".into()),
+        Value::Bool(false) => Some("False".into()),
+        Value::Null => Some("None".into()),
+        Value::Number(n) => n.as_i64().map(|i| i.to_string()),
+        _ => None,
+    }
+}
+
+/// `snapshot.get("tool_call_ledger") or []`, each dict entry as
+/// `{"seq": int(...), "name": str(...), "ok": bool(...)}`, and
+/// `int(snapshot.get("tool_call_ledger_seq", len(ledger)))` (`:4152-4164`).
+fn parse_tool_call_ledger(snapshot: &Map<String, Value>) -> Result<RestoredLedger, ResumeError> {
+    let mut entries = Vec::new();
+    if let Some(Value::Array(items)) = snapshot.get("tool_call_ledger") {
+        for item in items {
+            let Value::Object(entry) = item else {
+                continue;
+            };
+            let seq = entry
+                .get("seq")
+                .map_or(Ok(0), |v| py_int(v, "tool_call_ledger seq"))?;
+            let name = match entry.get("name") {
+                None => String::new(),
+                Some(value) => py_str_of_scalar(value).ok_or_else(|| {
+                    ResumeError::Turn(TurnError::unbuilt(
+                        AREA,
+                        "resume_from_snapshot of a tool_call_ledger name that is not a string",
+                    ))
+                })?,
+            };
+            let ok = entry
+                .get("ok")
+                .is_some_and(|v| !crate::runtime::live_control::py_falsy(v));
+            let mut restored = Map::new();
+            restored.insert("seq".into(), Value::from(seq));
+            restored.insert("name".into(), Value::from(name));
+            restored.insert("ok".into(), Value::Bool(ok));
+            entries.push(restored);
+        }
+    }
+    let seq = match snapshot.get("tool_call_ledger_seq") {
+        None => i64::try_from(entries.len()).unwrap_or(i64::MAX),
+        Some(value) => py_int(value, "tool_call_ledger_seq")?,
+    };
+    Ok(RestoredLedger { entries, seq })
 }
 
 /// `_as_snapshot_count(value)`.
@@ -517,6 +598,10 @@ pub async fn resume_from_snapshot(
         Some(v) if crate::runtime::live_control::py_falsy(v) => 0,
         Some(v) => py_int(v, "terminal_call_forced_attempts")?,
     };
+    // The reasoning effort, the settle latch and the tool-call ledger
+    // (`:4125-4167`).
+    let restored_efforts = parse_efforts(snapshot);
+    let restored_ledger = parse_tool_call_ledger(snapshot)?;
     // A field the native engine does not hold: restored only as a fresh
     // engine has it.
     if let Some(field) = first_unheld(snapshot, engine) {
@@ -641,6 +726,13 @@ pub async fn resume_from_snapshot(
         s.live_queues.follow_up = queue("follow_up_queue");
         s.live_model_name = live_model;
         s.reasoning_length_cut_count = restored_cut_count;
+        s.live_reasoning_effort = restored_efforts.live;
+        s.classified_reasoning_effort = restored_efforts.classified;
+        s.reasoning_effort_classified = restored_efforts.classified_flag;
+        s.run_settled_emitted = truthy(snapshot, "run_settled_emitted");
+        s.tool_call_ledger = restored_ledger.entries;
+        s.tool_call_ledger_seq = restored_ledger.seq;
+        s.tool_call_ledger_truncated = truthy(snapshot, "tool_call_ledger_truncated");
         s.run_cause = restored_run_cause;
         s.compact_checkpoint = continuity.compact_checkpoint;
         s.resumed_skill_catalog_sha256 = continuity.skill_catalog_block_sha256;
