@@ -90,24 +90,6 @@ pub async fn rebuild_context_for_recovery(
     RoundContext::next(engine, cx).await
 }
 
-/// The `output_truncated` coordinate (`query.py:3851`) while the core's
-/// `OutputCapRecoveryPolicy` is not in the set the loop is driven by: a
-/// round without a finish is a cut one, which that policy resumes unless
-/// the run was stopped (`turn_policies/output_cap.py:180-200`). Refused
-/// rather than let through as a finished round.
-pub fn output_truncated_without_policy(
-    engine: &QueryEngine,
-    result: &StreamAttemptResult,
-) -> Result<(), TurnError> {
-    if result.finish_reason.is_none() && !engine.stop_requested() {
-        return Err(TurnError::unbuilt(
-            AREA,
-            "OutputCapRecoveryPolicy over a round that ended without a finish",
-        ));
-    }
-    Ok(())
-}
-
 /// `_reason_permits_provider_advance(exc)` (`query.py:3250`): a rate limit
 /// or a timeout is its own answer; anything else advances only on a
 /// verdict whose reason is one of `PROVIDER_ADVANCE_REASONS`, compared by

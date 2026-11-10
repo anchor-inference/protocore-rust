@@ -459,12 +459,11 @@ pub async fn drive_one_stream(
     drop(stream);
     // Every non-finish exit closes a block still open (`query.py:5748-5768`).
     blocks.close_open(engine, cx, result).await?;
-    // The loop answers `stop` and `tool_use`; a round that stopped on its
-    // output cap or a provider's filter is the output-cap and refusal
-    // policies', which the native turn does not drive yet.
+    // The loop answers `stop`, `tool_use` and `length` (the output-cap
+    // policy); a round a provider's filter stopped is the refusal policy's,
+    // which the native turn does not drive yet.
     if let Some(finish) = result.finish_reason.as_deref()
-        && finish != "stop"
-        && finish != "tool_use"
+        && !matches!(finish, "stop" | "tool_use" | "length")
     {
         return Err(TurnError::unbuilt(
             "stream",
