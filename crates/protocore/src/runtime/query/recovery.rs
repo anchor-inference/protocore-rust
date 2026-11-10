@@ -32,7 +32,8 @@ use crate::ports::PortError;
 use crate::ports::drive::CallCx;
 use crate::runtime::events::envelope::TurnEvent;
 use crate::runtime::events::types::EventType;
-use crate::runtime::query_engine::{QueryEngine, TurnError};
+use crate::runtime::query_engine::{QueryEngine, TurnError, unbuilt_port_error};
+use crate::runtime::turn_policies::PolicyStop;
 use crate::runtime::turn_policies::empty_model_turn::{
     ContinuePromptEvent, ReasoningCutEvent, ReasoningCutStep,
 };
@@ -87,24 +88,6 @@ pub async fn rebuild_context_for_recovery(
     cx: &mut CallCx,
 ) -> Result<RoundContext, TurnError> {
     RoundContext::next(engine, cx).await
-}
-
-/// The `output_truncated` coordinate (`query.py:3851`) while the core's
-/// `OutputCapRecoveryPolicy` is not in the set the loop is driven by: a
-/// round without a finish is a cut one, which that policy resumes unless
-/// the run was stopped (`turn_policies/output_cap.py:180-200`). Refused
-/// rather than let through as a finished round.
-pub fn output_truncated_without_policy(
-    engine: &QueryEngine,
-    result: &StreamAttemptResult,
-) -> Result<(), TurnError> {
-    if result.finish_reason.is_none() && !engine.stop_requested() {
-        return Err(TurnError::unbuilt(
-            AREA,
-            "OutputCapRecoveryPolicy over a round that ended without a finish",
-        ));
-    }
-    Ok(())
 }
 
 /// `_reason_permits_provider_advance(exc)` (`query.py:3250`): a rate limit
@@ -585,5 +568,107 @@ pub fn policy_reasoning_cut_event(engine: &QueryEngine) -> ReasoningCutEvent {
                 ("reasoning_content_chars", Value::from(reasoning_chars)),
             ],
         ))
+    })
+}
+
+/// `OutputCapRecoveryPolicy(...)` of `_CORE_TURN_POLICIES`
+/// (`query.py:13813`): a round the output budget cut short. A round cut
+/// mid-prose is resumed (`RESUME_PROMPT`) on the run's
+/// `_max_output_recovery_count`; past the bound it winds down or ends on
+/// `output_length_exhausted`. A round cut mid-call salvages, dispatches and
+/// parks through the dispatch area's primitives, which say so if reached.
+pub fn output_cap_policy(
+    engine: &QueryEngine,
+) -> crate::runtime::turn_policies::output_cap::OutputCapRecoveryPolicy {
+    use crate::runtime::turn_policies::RunCounter;
+    use crate::runtime::turn_policies::output_cap::{
+        OutputCapArgs, OutputCapRecoveryPolicy, TruncationSalvage, land_partial,
+    };
+    const DISPATCH: &str = "dispatch";
+    let refused = |what: &'static str| unbuilt_port_error(DISPATCH, what);
+    let (e1, e2, e3, e4, e5, e6) = (
+        engine.clone(),
+        engine.clone(),
+        engine.clone(),
+        engine.clone(),
+        engine.clone(),
+        engine.clone(),
+    );
+    OutputCapRecoveryPolicy::new(OutputCapArgs {
+        // `_output_recoveries_spent` / `_charge_output_recovery` /
+        // `_reset_output_recoveries` (`query.py:706-716`).
+        recoveries: RunCounter {
+            read: Arc::new(move |_, _| Ok(e1.with_state_host(|s| s.max_output_recovery_count))),
+            charge: Arc::new(move |_, _| {
+                Ok(e2.with_state_host(|s| {
+                    s.max_output_recovery_count += 1;
+                    s.max_output_recovery_count
+                }))
+            }),
+            reset: Arc::new(move |_, _| {
+                e3.with_state_host(|s| s.max_output_recovery_count = 0);
+                Ok(())
+            }),
+        },
+        salvage: TruncationSalvage {
+            state_path: Arc::new(move |_, _, _| Err(refused("_truncated_call_state_path"))),
+            partial_content: Arc::new(|_| String::new()),
+            land_partial: land_partial(|_, _, _, _, _| {
+                Box::pin(async {
+                    Err(PolicyStop::Port(unbuilt_port_error(
+                        DISPATCH,
+                        "_salvage_truncated_write_to_disk",
+                    )))
+                })
+            }),
+            recovery_text: Arc::new(move |_, _, _| {
+                Err(refused("_build_truncation_chunk_recovery_text"))
+            }),
+            is_content_mutation: Arc::new(move |_, _, _| {
+                Err(refused("_is_content_mutation_truncation"))
+            }),
+            paths: Arc::new(move |_, _, _| Err(refused("_truncated_call_paths"))),
+            driver_enabled: Arc::new(move |_, _| Err(refused("_longfile.is_enabled"))),
+            chunkable_names: Arc::new(move |_, _| Err(refused("_run_chunkable_write_names"))),
+            note_truncated: Arc::new(move |_, _, _| {
+                Err(refused("_longfile.note_truncated_mutation"))
+            }),
+            register_turn: Arc::new(move |_, _| Err(refused("_longfile.register_completed_turn"))),
+        },
+        dispatch: Arc::new(|_, _, _, _| {
+            Box::pin(async {
+                Err(PolicyStop::Port(unbuilt_port_error(
+                    DISPATCH,
+                    "_dispatch_tool of a call the output cap cut",
+                )))
+            })
+        }),
+        park: Arc::new(move |_, _, _, _| Err(refused("_park_pause_interrupt"))),
+        parked_event: Arc::new(move |_, _, _| Err(refused("_interrupt_parked_event"))),
+        result_is_terminal: Arc::new(move |_, _, _| {
+            Err(refused("_history_tool_result_is_terminal"))
+        }),
+        pair_orphans: Arc::new(move |_, _| Err(refused("_policy_pair_orphan_tool_calls"))),
+        wind_down: super::terminal::enter_soft_stop(engine),
+        wind_down_budget: super::terminal::soft_stop_turn_budget(engine),
+        // `_pin_terminal_backstop` (`query.py:719`).
+        pin_backstop: Arc::new(move |_, _| {
+            e4.with_state_host(|s| s.terminal_backstop_turn_active = true);
+            Ok(())
+        }),
+        llm_terminal: Arc::new(move |_, _, exc, kind, out| {
+            let engine = e5.clone();
+            Box::pin(async move { super::emit_llm_terminal(&engine, exc, kind, out).await })
+        }),
+        // `_policy_state_payload_event` (`query.py:729`).
+        state_event: Arc::new(move |_, _, payload| {
+            Ok(super::turn_event(&e6, EventType::StateChanged, payload))
+        }),
+        forcing_request_open: {
+            let engine = engine.clone();
+            Arc::new(move |_, _| {
+                Ok(crate::runtime::forced_terminal::request_mode(&engine).is_some())
+            })
+        },
     })
 }
