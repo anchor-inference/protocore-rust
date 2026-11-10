@@ -95,6 +95,7 @@ pub const RESTORED_FIELDS: &[&str] = &[
     "reasoning_length_cut_count",
     "run_cause",
     "last_step_settings",
+    "run_delegated",
     "soft_stop_cause",
     "soft_stop_stage",
     "longfile_voluntary_seal_used",
@@ -142,7 +143,6 @@ pub fn unheld_fields() -> Vec<(&'static str, Value)> {
     let m = || Value::Object(Map::new());
     vec![
         ("last_heartbeat_ms", z()),
-        ("run_delegated", f()),
         ("pre_terminal_self_verify_used", f()),
         ("self_verify_extra_turns_used", z()),
         ("pre_dispatch_terminal_verify_used", f()),
@@ -759,6 +759,8 @@ pub async fn resume_from_snapshot(
         s.run_started_epoch = deadline.epoch;
         s.run_started_monotonic = deadline.monotonic_anchor;
         s.turns_since_last_byte_adding_mutation = restored_turns_since;
+        // `bool(snapshot.get("run_delegated", False))` (`:3867`).
+        s.run_delegated = truthy(snapshot, "run_delegated");
         s.live_queues.steer = queue("steer_queue");
         s.live_queues.follow_up = queue("follow_up_queue");
         s.live_model_name = live_model;

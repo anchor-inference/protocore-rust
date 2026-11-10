@@ -63,7 +63,6 @@ pub const HOST_SNAPSHOT_ATTRS: &[&str] = &[
     "_token_estimate_calibration_model",
     "compaction_state",
     "last_heartbeat_ms",
-    "_run_delegated",
     "_pre_terminal_self_verify_used",
     "_self_verify_extra_turns_used",
     "_pre_dispatch_terminal_verify_used",
@@ -385,6 +384,7 @@ fn build(
                     .as_ref()
                     .map(|cause| serde_json::to_value(cause).map_err(|e| e.to_string())),
                 provider_chain_advances: s.provider_chain_advances,
+                run_delegated: s.run_delegated,
                 steer_queue: LiveQueues::snapshot_list(&s.live_queues.steer),
                 follow_up_queue: LiveQueues::snapshot_list(&s.live_queues.follow_up),
             },
@@ -467,7 +467,7 @@ fn build(
         "terminal_call_forced_mode",
         opt_str(&state_fields.terminal_call_forced_mode),
     );
-    put("run_delegated", Value::Bool(false));
+    put("run_delegated", Value::Bool(state_fields.run_delegated));
     put(
         "run_started_epoch",
         Value::from(state_fields.run_started_epoch),
@@ -697,6 +697,7 @@ struct StateFields {
     reasoning_length_cut_count: i64,
     run_cause: Option<Result<Value, String>>,
     provider_chain_advances: i64,
+    run_delegated: bool,
     steer_queue: Result<Vec<Value>, QueueRefusal>,
     follow_up_queue: Result<Vec<Value>, QueueRefusal>,
 }
