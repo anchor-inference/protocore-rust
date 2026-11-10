@@ -627,6 +627,11 @@ pub fn format_map(
                 ));
             }
             '{' => {
+                if chars.peek().is_none() {
+                    return Err(FormatError(
+                        "Single '{' encountered in format string".into(),
+                    ));
+                }
                 let mut field = String::new();
                 let mut depth = 1;
                 loop {
@@ -1032,6 +1037,10 @@ mod tests {
         );
         assert_eq!(
             format_map("{", &fields).unwrap_err().0,
+            "Single '{' encountered in format string"
+        );
+        assert_eq!(
+            format_map("{path", &fields).unwrap_err().0,
             "expected '}' before end of string"
         );
         assert_eq!(
