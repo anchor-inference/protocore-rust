@@ -77,6 +77,9 @@ pub struct EngineState {
     /// `_tool_rules_mark`, `_tool_group_rules_given`, `_seeded_tool_names`,
     /// `_pending_seed_tool_groups`, `_catalogue_takes_loaded_rules`).
     pub deferral: DeferralState,
+    /// `open_intents` (`:1614`): the durable intent of every call the run
+    /// has not settled; a re-arm keeps them.
+    pub open_intents: Vec<crate::runtime::intent::IntentRecord>,
     /// `_turns_since_last_byte_adding_mutation` (`:1710`).
     pub turns_since_last_byte_adding_mutation: i64,
     /// `_longfile_turn_added_bytes`: a byte-adding mutation landed this turn.
@@ -221,6 +224,7 @@ impl Default for EngineState {
             last_step_settings: None,
             skill_catalog_block: None,
             deferral: DeferralState::default(),
+            open_intents: Vec::new(),
             turns_since_last_byte_adding_mutation: 0,
             longfile_turn_added_bytes: false,
             request_overhead_tokens_raw: 0,

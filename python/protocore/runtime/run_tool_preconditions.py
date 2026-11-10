@@ -47,14 +47,13 @@ precondition counters. No IO, no LLM, no module-level state. An empty
 ``tool_preconditions`` (the default) makes every entry point here a no-op.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from typing import TYPE_CHECKING
-current_entry = _Unbuilt("protocore.runtime.run_tool_preconditions.current_entry")
-outstanding_tool = _Unbuilt("protocore.runtime.run_tool_preconditions.outstanding_tool")
-charge_attempt = _Unbuilt("protocore.runtime.run_tool_preconditions.charge_attempt")
-observe_tool_result = _Unbuilt("protocore.runtime.run_tool_preconditions.observe_tool_result")
-observe_injected_result_message = _Unbuilt("protocore.runtime.run_tool_preconditions.observe_injected_result_message")
-_tool_name_in_history = _Unbuilt("protocore.runtime.run_tool_preconditions._tool_name_in_history")
-is_exhausted = _Unbuilt("protocore.runtime.run_tool_preconditions.is_exhausted")
-failure_message = _Unbuilt("protocore.runtime.run_tool_preconditions.failure_message")
-_clip_error = _Unbuilt("protocore.runtime.run_tool_preconditions._clip_error")
+from protocore._rs.runtime.run_tool_preconditions import current_entry as current_entry
+from protocore._rs.runtime.run_tool_preconditions import outstanding_tool as outstanding_tool
+from protocore._rs.runtime.run_tool_preconditions import charge_attempt as charge_attempt
+from protocore._rs.runtime.run_tool_preconditions import observe_tool_result as observe_tool_result
+from protocore._rs.runtime.run_tool_preconditions import observe_injected_result_message as observe_injected_result_message
+from protocore._rs.runtime.run_tool_preconditions import _tool_name_in_history as _tool_name_in_history
+from protocore._rs.runtime.run_tool_preconditions import is_exhausted as is_exhausted
+from protocore._rs.runtime.run_tool_preconditions import failure_message as failure_message
+from protocore._rs.runtime.run_tool_preconditions import _clip_error as _clip_error
