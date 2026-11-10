@@ -103,6 +103,7 @@ pub const RESTORED_FIELDS: &[&str] = &[
     "tool_call_ledger",
     "tool_call_ledger_seq",
     "tool_call_ledger_truncated",
+    "circuit_broken_tools",
     "soft_stop_cause",
     "soft_stop_stage",
     "longfile_voluntary_seal_used",
@@ -158,7 +159,6 @@ pub fn unheld_fields() -> Vec<(&'static str, Value)> {
         ("finalize_prose_gate_used", f()),
         ("pointer_answer_repair_attempts", z()),
         ("pointer_answer_repair_released", f()),
-        ("circuit_broken_tools", l()),
         ("circuit_breaker_notified_tools", l()),
         ("circuit_breaker_streak", n()),
         ("tool_precondition_index", z()),
@@ -880,6 +880,14 @@ pub async fn resume_from_snapshot(
         s.tool_call_ledger = restored_ledger.entries;
         s.tool_call_ledger_seq = restored_ledger.seq;
         s.tool_call_ledger_truncated = truthy(snapshot, "tool_call_ledger_truncated");
+        // Only the string entries of a list (`:3924-3928`).
+        s.circuit_broken_tools = match snapshot.get("circuit_broken_tools") {
+            Some(Value::Array(items)) => items
+                .iter()
+                .filter_map(|i| i.as_str().map(str::to_string))
+                .collect(),
+            _ => Default::default(),
+        };
         s.run_cause = restored_run_cause;
         s.compact_checkpoint = continuity.compact_checkpoint;
         s.resumed_skill_catalog_sha256 = continuity.skill_catalog_block_sha256;
