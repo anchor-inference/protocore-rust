@@ -36,7 +36,7 @@ use crate::ports::tools::{SurfaceArgs, Tool, ToolRegistry};
 use crate::ports::{CallCx, PortError};
 use crate::runtime::context::budgets::derive_budgets;
 use crate::runtime::context::manager::ContextManager;
-use crate::runtime::query_engine::QueryEngineConfig;
+use crate::runtime::query_engine::{QueryEngine, QueryEngineConfig};
 use crate::runtime::text_analysis::pystr::casefold;
 use crate::runtime::token_counting::estimate_tokens;
 use crate::runtime::tool_retrieval::settings_from_constants;
@@ -1380,6 +1380,80 @@ pub fn build_tool_surface<E: SurfaceEngine + ?Sized>(
     }
     base.extend(appended);
     Ok(base)
+}
+
+/// What the engine keeps of this module in its slots: the attributes
+/// `rearm` drops, and - until the engine's state holds all of
+/// [`DeferralState`] - the five of the preserved ones it has no field for.
+#[derive(Debug, Default)]
+struct EngineDeferral {
+    state: DeferralState,
+    slots: DeferralSlots,
+}
+
+impl SurfaceEngine for QueryEngine {
+    fn config(&self) -> Arc<QueryEngineConfig> {
+        QueryEngine::config(self)
+    }
+
+    fn tools(&self) -> Arc<dyn ToolRegistry> {
+        self.ports().tools.clone()
+    }
+
+    fn context_manager(&self) -> Arc<ContextManager> {
+        QueryEngine::context_manager(self)
+    }
+
+    /// The engine's policy with the discovered tools folded into `pinned`,
+    /// as the reference folds them: the ones its other stages admit.
+    fn effective_tool_policy(&self, _cx: &CallCx) -> Result<ToolVisibilityPolicy, PortError> {
+        let mut policy = QueryEngine::effective_tool_policy(self);
+        for name in self.context_manager().discovered_tool_names() {
+            if policy_admits(Some(&policy), &name) {
+                policy.pinned.insert(name);
+            }
+        }
+        Ok(policy)
+    }
+
+    fn effective_subagent_tool_allowlist(&self) -> Option<Vec<String>> {
+        QueryEngine::effective_subagent_tool_allowlist(self)
+    }
+
+    fn latest_user_message(&self) -> Option<Message> {
+        QueryEngine::latest_user_message(self).map(|message| (*message).clone())
+    }
+
+    /// `_tool_deferral`, `_restored_deferred_groups` and `_tool_rules_mark`
+    /// are the engine state's, because the snapshot and a resume read them
+    /// there; the rest are in a slot. The state is read, `f` runs under the
+    /// slot's lock and the three are written back, one lock at a time.
+    fn with_deferral<R>(&self, f: impl FnOnce(&mut DeferralState, &mut DeferralSlots) -> R) -> R {
+        let (deferral, restored, mark) = self.with_state_host(|state| {
+            (
+                state.tool_deferral.clone(),
+                state.restored_deferred_groups.clone(),
+                state.tool_rules_mark.clone(),
+            )
+        });
+        let (result, deferral, restored) =
+            self.slots().with_unwitnessed(|held: &mut EngineDeferral| {
+                held.state.tool_deferral = deferral;
+                held.state.restored_deferred_groups = restored;
+                held.state.tool_rules_mark = mark;
+                let result = f(&mut held.state, &mut held.slots);
+                (
+                    result,
+                    held.state.tool_deferral.clone(),
+                    held.state.restored_deferred_groups.clone(),
+                )
+            });
+        self.with_state_host(|state| {
+            state.tool_deferral = deferral;
+            state.restored_deferred_groups = restored;
+        });
+        result
+    }
 }
 
 #[cfg(test)]

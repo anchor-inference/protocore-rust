@@ -407,3 +407,42 @@ fn tools_loaded_after_the_request_was_built_are_the_next_ones() {
     let loaded = tools_loaded_this_step(&f, &f.cx).unwrap();
     assert_eq!(loaded, ["Bravo".to_owned()].into());
 }
+
+#[test]
+fn the_crates_engine_builds_its_surface_with_the_deferral_in_its_state() {
+    let f = fixture(
+        &[
+            ("Base", None, false),
+            ("ToolSearch", None, true),
+            ("Srv_a", None, false),
+            ("Srv_b", None, false),
+            ("Srv_c", None, false),
+        ],
+        |c| {
+            c.rc = Arc::new(
+                c.rc.with_update(
+                    serde_json::json!({"max_advertised_tools": 3})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                )
+                .unwrap(),
+            );
+        },
+    );
+    let mut group = GroupDeclaration::new("srv", "A server");
+    group.prefix = Some("Srv_".into());
+    f.registry.declare_group(&f.cx, group).unwrap();
+    // The engine itself: its registry, its manager, its state.
+    let engine = &f.engine;
+    let surface = build_tool_surface(engine, &f.cx).unwrap();
+    assert!(!names(&surface).contains(&"Srv_a"));
+    assert!(tool_catalogue_block(engine).contains("srv"));
+    // The decision is where the snapshot reads it.
+    let held = engine.with_state_host(|s| s.tool_deferral.clone().unwrap().deferred_groups);
+    assert_eq!(held, ["srv"]);
+    // A tool loaded through the engine's manager follows the base.
+    engine.context_manager().discover_tool("Srv_b", "srv");
+    let surface = build_tool_surface(engine, &f.cx).unwrap();
+    assert_eq!(names(&surface).last().copied(), Some("Srv_b"));
+}
