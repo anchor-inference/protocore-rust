@@ -190,5 +190,9 @@ tests = [
 reads = [
     "read protocore/runtime/tool_retrieval_lexicon.json",
 ]
-reason = "reads the package's own text on the reference; to be answered by a substitute"
-native_substitute = ""
+reason = """Opens the package's own resource, protocore/runtime/tool_retrieval_lexicon.json; on the
+wheel it opens the facade's copy of the file and proves nothing about the extension. The
+property - the shipped lexicon holds more than 1500 translations, each with words, and the
+bundled Lexicon built from it is as large - is asserted on the file the crate embeds and on
+the Lexicon the crate builds."""
+native_substitute = "crates/protocore/tests/tools_source_shape.rs::the_bundled_lexicon_is_shipped"
