@@ -401,6 +401,370 @@ pub fn prose_after_work(
     latest_prose_pos > last_work_pos
 }
 
+// ------------------------------------------------- the plain-stop answer floor
+
+/// The prose gate's latches the reference keeps as engine attributes
+/// (`_finalize_prose_gate_used`, `_pointer_answer_repair_attempts`), as the
+/// caller holds them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProseGateLatches {
+    /// `_finalize_prose_gate_used`: the short-answer repair was spent.
+    pub used: bool,
+    /// `_pointer_answer_repair_attempts`.
+    pub pointer_attempts: i64,
+}
+
+/// `_history_has_terminal_tool_result(engine)` (`query.py:7752`): a
+/// successful terminal tool result in THIS run, through the declared tool
+/// when one is declared.
+pub fn history_has_terminal_tool_result(
+    history: &crate::ports::history::HistorySnapshot,
+    expected: Option<&str>,
+) -> bool {
+    let run_messages: Vec<&Message> = this_run_messages(history).collect();
+    for message in run_messages.iter().rev() {
+        for block in message.content_blocks.iter().rev() {
+            let ContentBlock::ToolResult(result) = block else {
+                continue;
+            };
+            if result.is_error
+                || result.metadata.get(TERMINAL_TOOL_METADATA_KEY) != Some(&Value::Bool(true))
+            {
+                continue;
+            }
+            let Some(expected) = expected else {
+                return true;
+            };
+            // `_tool_name_for_call_id` reads the whole history (`:7745`).
+            let name = crate::runtime::result_eviction::tool_name_for_result(
+                history.iter(),
+                &result.tool_call_id,
+            );
+            if name == Some(expected) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// `_terminal_tool_carries_answer_field(engine, terminal_tool)`
+/// (`query.py:8816`): whether the terminal tool's schema carries the answer
+/// in its own arguments. Fails safe (`true`, exempt) whenever the schema
+/// cannot be read: no tool of that name, a registry or a definition that
+/// raises, or no answer-carrying argument names declared.
+pub fn terminal_tool_carries_answer_field(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    terminal_tool: &str,
+) -> bool {
+    let registry = cx.ports().tools.clone();
+    let tool = match registry.get(cx, terminal_tool) {
+        Ok(Some(tool)) => tool,
+        Ok(None) | Err(_) => return true,
+    };
+    let Ok(definition) = tool.definition(cx) else {
+        return true;
+    };
+    let properties = &definition.parameters.properties;
+    let names = crate::runtime::tool_arguments::argument_names(
+        crate::contracts::tool_roles::ToolArgumentSlot::Answer,
+        &engine.config().tool_roles,
+    );
+    if names.is_empty() {
+        return true;
+    }
+    names.iter().any(|name| properties.contains_key(name))
+}
+
+/// `_run_did_non_terminal_work(engine, terminal_tool)` (`query.py:9037`).
+pub fn run_did_non_terminal_work(
+    history: &crate::ports::history::HistorySnapshot,
+    terminal_tool: &str,
+) -> bool {
+    let run_messages: Vec<&Message> = this_run_messages(history).collect();
+    let call_names = tool_names_by_call_id(run_messages.iter().copied());
+    for message in &run_messages {
+        if refuses_answer(message) {
+            return true;
+        }
+        for block in &message.content_blocks {
+            if is_non_terminal_tool_activity(block, terminal_tool, &call_names) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// `_parse_write_call(engine, arguments_json)` (`query.py:9070`): the
+/// `(path, content characters)` a write call carries.
+fn parse_write_call(
+    arguments_json: &str,
+    roles: &crate::contracts::tool_roles::ToolRoleMap,
+) -> Option<(String, usize)> {
+    let arguments: Value = serde_json::from_str(arguments_json).ok()?;
+    let arguments = arguments.as_object()?;
+    let content = arguments
+        .get(crate::contracts::tool_chunking::CHUNKABLE_CONTENT_FIELD)?
+        .as_str()?;
+    if content.is_empty() {
+        return None;
+    }
+    for key in crate::runtime::tool_arguments::argument_names(
+        crate::contracts::tool_roles::ToolArgumentSlot::Path,
+        roles,
+    ) {
+        if let Some(Value::String(value)) = arguments.get(&key) {
+            let value = py_strip(value);
+            if !value.is_empty() {
+                return Some((value.to_string(), content.chars().count()));
+            }
+        }
+    }
+    None
+}
+
+/// `_run_written_content_by_path(engine)` (`query.py:9104`): characters of
+/// content this run's landed writes put into each file, in the order the
+/// reference's dict keeps them.
+fn run_written_content_by_path(
+    history: &crate::ports::history::HistorySnapshot,
+    rc: &crate::contracts::runtime_constants::LoopConstants,
+    roles: &crate::contracts::tool_roles::ToolRoleMap,
+) -> Vec<(String, usize)> {
+    let write_names = &rc.terminal_tool_nudge_file_write_tool_names;
+    if write_names.is_empty() {
+        return Vec::new();
+    }
+    let mut attempted: Vec<(String, (String, usize))> = Vec::new();
+    let mut landed: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for message in this_run_messages(history) {
+        for block in &message.content_blocks {
+            match block {
+                ContentBlock::ToolUse(call) => {
+                    let name = strip_tool_name_prefix(&call.name);
+                    if !write_names.iter().any(|w| w == name) {
+                        continue;
+                    }
+                    if let Some(parsed) = parse_write_call(&call.arguments_json, roles) {
+                        // `attempted[block.tool_call_id] = parsed`: a repeated
+                        // id keeps its first place and its last value.
+                        match attempted
+                            .iter_mut()
+                            .find(|(id, _)| *id == call.tool_call_id)
+                        {
+                            Some(entry) => entry.1 = parsed,
+                            None => attempted.push((call.tool_call_id.clone(), parsed)),
+                        }
+                    }
+                }
+                ContentBlock::ToolResult(result) if !result.is_error => {
+                    landed.insert(result.tool_call_id.clone());
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut written: Vec<(String, usize)> = Vec::new();
+    for (call_id, (path, chars)) in attempted {
+        if !landed.contains(&call_id) {
+            continue;
+        }
+        match written.iter_mut().find(|(p, _)| *p == path) {
+            Some(entry) => entry.1 += chars,
+            None => written.push((path, chars)),
+        }
+    }
+    written
+}
+
+/// `_visible_answer_after_work(engine, terminal_tool)` (`query.py:9150`).
+fn visible_answer_after_work(
+    history: &crate::ports::history::HistorySnapshot,
+    terminal_tool: &str,
+) -> String {
+    let run_messages: Vec<&Message> = this_run_messages(history).collect();
+    let call_names = tool_names_by_call_id(run_messages.iter().copied());
+    let mut parts: Vec<String> = Vec::new();
+    for message in &run_messages {
+        let scaffolding = message
+            .metadata
+            .get(SYNTHETIC_RECOVERY_METADATA_KEY)
+            .is_some_and(json_truthy);
+        let partial = message.metadata.get(PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY)
+            == Some(&Value::Bool(true));
+        if refuses_answer(message) {
+            parts.clear();
+            continue;
+        }
+        for block in &message.content_blocks {
+            if is_non_terminal_tool_activity(block, terminal_tool, &call_names) {
+                parts.clear();
+                continue;
+            }
+            if message.role == MessageRole::Assistant
+                && !scaffolding
+                && !partial
+                && let ContentBlock::Text(text) = block
+                && !py_strip(&text.text).is_empty()
+            {
+                parts.push(py_strip(&text.text).to_string());
+            }
+        }
+    }
+    parts.join("\n")
+}
+
+/// Python's truthiness of a JSON value (`bool(metadata.get(key))`).
+fn json_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(o) => !o.is_empty(),
+    }
+}
+
+/// `_answer_names_file(answer, path)` (`query.py:9196`).
+fn answer_names_file(answer: &str, path: &str) -> bool {
+    use crate::runtime::text_analysis::pystr::casefold;
+    let haystack = casefold(&answer.replace('\\', "/"));
+    let mut needle = py_strip(path).replace('\\', "/");
+    while needle.ends_with('/') {
+        needle.pop();
+    }
+    let mut needle = needle.as_str();
+    while let Some(rest) = needle.strip_prefix("./") {
+        needle = rest;
+    }
+    let needle = casefold(needle);
+    if needle.is_empty() {
+        return false;
+    }
+    if haystack.contains(&needle) {
+        return true;
+    }
+    let basename = needle.rsplit('/').next().unwrap_or_default();
+    !basename.is_empty() && haystack.contains(basename)
+}
+
+/// `_pointer_answer_evidence(engine)` (`query.py:9226`): the file this run's
+/// answer merely points at, `(path, answer characters, written characters)`.
+pub fn pointer_answer_evidence(
+    history: &crate::ports::history::HistorySnapshot,
+    config: &crate::runtime::query_engine::QueryEngineConfig,
+) -> Option<(String, usize, usize)> {
+    let rc = &config.rc;
+    if rc.workspace_visible_to_user {
+        return None;
+    }
+    let max_fraction = rc.finalize_prose_gate_pointer_max_answer_fraction;
+    let min_written = rc.finalize_prose_gate_pointer_min_written_chars;
+    if max_fraction <= 0.0 || min_written <= 0 {
+        return None;
+    }
+    let written = run_written_content_by_path(history, rc, &config.tool_roles);
+    if written.is_empty() {
+        return None;
+    }
+    let terminal_tool = config
+        .expected_terminal_tool
+        .clone()
+        .filter(|t| !t.is_empty())
+        .unwrap_or_default();
+    let answer = visible_answer_after_work(history, &terminal_tool);
+    if answer.is_empty() {
+        return None;
+    }
+    let answer_chars = answer.chars().count();
+    let mut evidence: Option<(String, usize, usize)> = None;
+    for (path, written_chars) in written {
+        if i64::try_from(written_chars).unwrap_or(i64::MAX) < min_written {
+            continue;
+        }
+        if answer_chars as f64 >= max_fraction * written_chars as f64 {
+            continue;
+        }
+        if !answer_names_file(&answer, &path) {
+            continue;
+        }
+        if evidence.as_ref().is_none_or(|e| written_chars > e.2) {
+            evidence = Some((path, answer_chars, written_chars));
+        }
+    }
+    evidence
+}
+
+/// `_pointer_answer_repair_budget_spent(engine)` (`query.py:9313`).
+pub fn pointer_answer_repair_budget_spent(
+    rc: &crate::contracts::runtime_constants::LoopConstants,
+    latches: ProseGateLatches,
+) -> bool {
+    latches.pointer_attempts >= rc.finalize_prose_gate_pointer_max_repair_attempts
+}
+
+/// `_plain_stop_answer_floor_applies(engine)` (`query.py:8930`): whether a
+/// run completing on a plain stop still owes the user an answer.
+pub fn plain_stop_answer_floor_applies(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    latches: ProseGateLatches,
+) -> bool {
+    let config = engine.config();
+    let rc = &config.rc;
+    if !rc.finalize_prose_gate_enabled {
+        return false;
+    }
+    let history = engine.history();
+    if !crate::runtime::query_engine::history::run_has_final_answer(&history) {
+        return false;
+    }
+    let terminal_tool = resolved_terminal_tool_name(engine);
+    if let Some(tool) = &terminal_tool
+        && history_has_terminal_tool_result(&history, config.expected_terminal_tool.as_deref())
+        && terminal_tool_carries_answer_field(engine, cx, tool)
+    {
+        return false;
+    }
+    let tool = terminal_tool.unwrap_or_default();
+    if !run_did_non_terminal_work(&history, &tool) {
+        return false;
+    }
+    if prose_after_work(&history, &tool, rc.finalize_prose_gate_min_chars) {
+        if pointer_answer_repair_budget_spent(rc, latches) {
+            return false;
+        }
+        return pointer_answer_evidence(&history, &config).is_some();
+    }
+    !latches.used
+}
+
+/// `_suppress_terminal_only_meta_text(engine)` (`query.py:7815`): whether
+/// the visible text of the turn now streaming is kept out of the stream and
+/// the history.
+pub fn suppress_terminal_only_meta_text(engine: &QueryEngine, cx: &CallCx) -> bool {
+    if forced_terminal::request_mode(engine).is_some() {
+        return true;
+    }
+    if !engine.with_state_host(|s| s.terminal_only_active) {
+        return false;
+    }
+    let Some(terminal_tool) = resolved_terminal_tool_name(engine) else {
+        return false;
+    };
+    if terminal_tool_carries_answer_field(engine, cx, &terminal_tool) {
+        return false;
+    }
+    prose_after_work(
+        &engine.history(),
+        &terminal_tool,
+        engine.rc().finalize_prose_gate_min_chars,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
