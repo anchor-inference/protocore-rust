@@ -94,7 +94,7 @@ fn _memory_disabled(context: &Bound<'_, PyAny>) -> PyResult<bool> {
         return Ok(false);
     }
     let value = read_metadata(context, core::MEMORY_ENABLED_CONTEXT_KEY)?;
-    Ok(value.is(&PyBool::new(context.py(), false)))
+    Ok(value.is(PyBool::new(context.py(), false)))
 }
 
 /// `float(raw)` / `int(raw)`, or `None` for what they refuse.

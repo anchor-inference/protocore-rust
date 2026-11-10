@@ -727,7 +727,7 @@ fn search<'py>(
     let content = if hits.is_empty() {
         format!(
             "No tool matches {}. Try other words, or 'select:' with a name from the list of available tools.",
-            query.repr()?.to_string()
+            query.repr()?
         )
     } else {
         let mut lines = _loaded_header(loaded.clone(), advertised)?;
