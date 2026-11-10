@@ -60,7 +60,9 @@ use crate::ports::drive::{CallCx, DriveId, DriveScope, TurnScope};
 use crate::ports::engine_view::EngineSlots;
 use crate::ports::engine_view::EngineView;
 use crate::ports::history::HistorySnapshot;
+use crate::ports::prompts::PromptTemplateProvider;
 use crate::ports::{HostValue, PortError, PortFuture, Ports};
+use crate::runtime::context::manager::{ContextManager, RestoreRow};
 use crate::runtime::events::envelope::TurnEvent;
 use crate::runtime::loop_state::{self, InvalidStateTransition, LoopState};
 use crate::runtime::turn_policies::{PolicyStop, TurnPolicyRegistry};
@@ -273,6 +275,8 @@ pub struct EngineShared {
     clock: ArcSwap<Box<dyn Clock>>,
     timer: ArcSwap<Box<dyn Timer>>,
     active: LevelLock<Option<ActiveDrive>>,
+    /// `self.context_manager` (`query_engine.py:1838`).
+    context_manager: ArcSwap<ContextManager>,
 }
 
 /// `QueryEngine` (`query_engine.py:907`): a handle; clones are the same
@@ -304,7 +308,9 @@ impl QueryEngine {
             ),
             ..EngineState::default()
         };
+        let context_manager = initial_context_manager(&config, &ports);
         Ok(Self(Arc::new(EngineShared {
+            context_manager: ArcSwap::from_pointee(context_manager),
             ports: Arc::new(ArcSwap::from_pointee(ports)),
             config: ArcSwap::from_pointee(config),
             cell: StateCell::new(initial),
@@ -316,6 +322,17 @@ impl QueryEngine {
             timer: ArcSwap::from_pointee(Box::new(crate::exec::clock::TokioTimer::new())),
             active: LevelLock::new(Level::Cell, None),
         })))
+    }
+
+    /// `engine.context_manager`: the run's manager, its discovered tools and
+    /// its estimate cache.
+    pub fn context_manager(&self) -> Arc<ContextManager> {
+        self.0.context_manager.load_full()
+    }
+
+    /// `engine.context_manager = manager` (a host's replacement).
+    pub fn set_context_manager(&self, manager: Arc<ContextManager>) {
+        self.0.context_manager.store(manager);
     }
 
     pub fn shared(&self) -> &Arc<EngineShared> {
@@ -667,6 +684,9 @@ impl QueryEngine {
             data.clear_run_scoped_streaks();
             data.recovery_budget = None;
         });
+        // Loaded tools over the cap are unloaded at a turn boundary
+        // (`:2684`).
+        self.context_manager().evict_discovered_tools();
         Ok(())
     }
 
@@ -908,14 +928,18 @@ impl QueryEngine {
     }
 
     /// `set_token_estimate_calibration(factor, *, model_name)` (`:4451`):
-    /// the config's rc with the factor, and the model it is bound to. The
-    /// context manager's copy of the rc is that area's.
+    /// the config's rc with the factor, the context manager's copy of it
+    /// (`update_rc`), and the model it is bound to.
     pub fn set_token_estimate_calibration(&self, factor: f64, model_name: &str) {
         let mut config = (*self.config()).clone();
         let mut update = Map::new();
         update.insert("token_estimate_calibration".into(), Value::from(factor));
         match config.rc.with_update(update) {
-            Ok(rc) => config.rc = Arc::new(rc),
+            Ok(rc) => {
+                let rc = Arc::new(rc);
+                self.context_manager().update_rc(rc.clone());
+                config.rc = rc;
+            }
             Err(error) => {
                 tracing::warn!(
                     target: "protocore.runtime.query_engine",
@@ -1300,6 +1324,64 @@ impl EngineView for QueryEngine {
     }
     fn slots(&self) -> &EngineSlots {
         QueryEngine::slots(self)
+    }
+}
+
+/// The manager `QueryEngine.__init__` builds (`query_engine.py:1838-1849`):
+/// the config's rc, the blob store, the summariser, the prompt provider
+/// (the config's, else the bundled one, `prompt_provider` `:2371`) and the
+/// tool roles; then the host's `discovered_tools` seed, cut to the cap.
+///
+/// The summariser is `self.compaction_llm` (`:1163`): the
+/// `compaction_provider`, else the run's own provider. With a
+/// `compaction_providers` ladder the reference builds a `SummariserLadder`
+/// over it; the crate has none, so the manager holds the ladder's first
+/// rung, which says what the manager asks of it - that a summariser exists
+/// - and the compaction round reads the ladder itself from the ports.
+fn initial_context_manager(config: &QueryEngineConfig, ports: &Ports) -> ContextManager {
+    let summariser = match ports.compaction_providers.first() {
+        Some(rung) => rung.provider.clone(),
+        None => ports
+            .compaction_provider
+            .clone()
+            .unwrap_or_else(|| ports.llm.clone()),
+    };
+    let prompts: Arc<dyn PromptTemplateProvider> = match &config.prompt_provider {
+        Some(provider) => provider.clone(),
+        None => Arc::new(crate::prompts::BundledPromptProvider),
+    };
+    let manager = ContextManager::new(
+        config.rc.clone(),
+        ports.blobs.clone(),
+        Some(summariser),
+        Some(prompts),
+        config.tool_roles.clone(),
+    );
+    if !config.discovered_tools.is_empty() {
+        let rows: Vec<RestoreRow> = config
+            .discovered_tools
+            .iter()
+            .map(discovered_tool_row)
+            .collect();
+        manager.restore_discovered_tools(&rows, false);
+        manager.evict_discovered_tools();
+    }
+    manager
+}
+
+/// One `discovered_tools` entry as `restore_discovered_tools` reads it
+/// (`context/manager.py:240-262`): a name, or a dict whose `name` must be a
+/// non-empty string, `last_used` an int that is not a bool, `group` a
+/// string, and `called` counts as false only when it is `False` itself.
+fn discovered_tool_row(entry: &config::DiscoveredTool) -> RestoreRow {
+    match entry {
+        config::DiscoveredTool::Name(name) => RestoreRow::Name(name.clone()),
+        config::DiscoveredTool::Entry(row) => RestoreRow::Row {
+            name: row.get("name").and_then(Value::as_str).map(str::to_string),
+            last_used: row.get("last_used").and_then(Value::as_i64),
+            group: row.get("group").and_then(Value::as_str).map(str::to_string),
+            called: (row.get("called") == Some(&Value::Bool(false))).then_some(false),
+        },
     }
 }
 
