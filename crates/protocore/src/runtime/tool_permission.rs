@@ -27,8 +27,12 @@ use crate::contracts::tool_roles::{
     ToolArgumentSlot, ToolRole, ToolRoleMap, WORKSPACE_MUTATION_ROLES,
 };
 use crate::contracts::tools::ToolContext;
+use crate::contracts::types::HookEvent;
 use crate::exec::lock::{Level, LevelLock};
 use crate::ports::PortError;
+use crate::ports::drive::CallCx;
+use crate::ports::hooks::HookManager;
+use crate::ports::tools::{Tool, ToolSafetyPolicy};
 use crate::prompts::str_repr;
 use crate::runtime::permission_widen::{CommandGrant, grant_covers};
 use crate::runtime::tool_arguments::argument_names;
@@ -302,6 +306,25 @@ impl ShellSafetyPolicyAdapter {
     }
 }
 
+impl ToolSafetyPolicy for ShellSafetyPolicyAdapter {
+    fn applies_to(&self, _cx: &CallCx, side_effect_class: &str) -> Result<bool, PortError> {
+        Ok(Self::applies(side_effect_class))
+    }
+
+    fn evaluate(
+        &self,
+        cx: &CallCx,
+        tool: &Arc<dyn Tool>,
+        arguments: &Map<String, Value>,
+        _ctx: &ToolContext,
+    ) -> Result<ToolPermissionDecision, PortError> {
+        if !self.declared() {
+            return Ok(Self::undeclared(&tool.name(cx)?));
+        }
+        Ok(self.evaluate_arguments("", arguments))
+    }
+}
+
 /// What the address parser read: the host of a URL (`urlparse(url).hostname`,
 /// `None` when it has none), or that the address is one this parser leaves
 /// to the interpreter's own `urllib` (a bracketed host, or a non-ASCII
@@ -509,6 +532,25 @@ impl HttpDnsAllowlistPolicy {
     }
 }
 
+impl ToolSafetyPolicy for HttpDnsAllowlistPolicy {
+    fn applies_to(&self, _cx: &CallCx, side_effect_class: &str) -> Result<bool, PortError> {
+        Ok(Self::applies(side_effect_class))
+    }
+
+    fn evaluate(
+        &self,
+        cx: &CallCx,
+        tool: &Arc<dyn Tool>,
+        arguments: &Map<String, Value>,
+        _ctx: &ToolContext,
+    ) -> Result<ToolPermissionDecision, PortError> {
+        if !self.declared() {
+            return Ok(Self::undeclared(&tool.name(cx)?));
+        }
+        self.evaluate_arguments("", arguments)
+    }
+}
+
 /// `WorkspacePathPolicy` (`tool_permission.py:361`).
 #[derive(Clone, Debug, Default)]
 pub struct WorkspacePathPolicy {
@@ -548,6 +590,22 @@ impl WorkspacePathPolicy {
     pub fn evaluate_arguments(&self, arguments: &Map<String, Value>) -> ToolPermissionDecision {
         let path = slot_string(arguments, ToolArgumentSlot::Path, &self.roles, true);
         Self::decide_path(&self.denied_path_prefixes, path)
+    }
+}
+
+impl ToolSafetyPolicy for WorkspacePathPolicy {
+    fn applies_to(&self, _cx: &CallCx, side_effect_class: &str) -> Result<bool, PortError> {
+        Ok(Self::applies(side_effect_class))
+    }
+
+    fn evaluate(
+        &self,
+        _cx: &CallCx,
+        _tool: &Arc<dyn Tool>,
+        arguments: &Map<String, Value>,
+        _ctx: &ToolContext,
+    ) -> Result<ToolPermissionDecision, PortError> {
+        Ok(self.evaluate_arguments(arguments))
     }
 }
 
@@ -732,6 +790,152 @@ pub fn hook_payload(
 }
 
 // --- the gate -----------------------------------------------------------------
+
+/// The keyword arguments of `ToolPermissionGate.check` after `ctx`.
+#[derive(Clone, Copy, Default)]
+pub struct CheckArgs<'a> {
+    pub visibility_policy: Option<&'a ToolVisibilityPolicy>,
+    pub subagent_whitelist: Option<&'a [String]>,
+    pub child_run: bool,
+    pub hook_manager: Option<&'a Arc<dyn HookManager>>,
+    pub skip_pre_tool_approval: bool,
+    /// `getattr(tool, "side_effect_class", None)` when it is a `str`.
+    pub declared_side_effect_class: Option<&'a str>,
+}
+
+/// `ToolPermissionGate` (`tool_permission.py:402`).
+#[derive(Clone)]
+pub struct ToolPermissionGate {
+    roles: Arc<ToolRoleMap>,
+    policies: Vec<Arc<dyn ToolSafetyPolicy>>,
+    side_effect_map: HashMap<String, String>,
+}
+
+impl ToolPermissionGate {
+    /// `ToolPermissionGate(policies=..., side_effect_map=..., roles=...)`:
+    /// `None` policies are the defaults (over `shell`), an empty list none.
+    pub fn new(
+        policies: Option<Vec<Arc<dyn ToolSafetyPolicy>>>,
+        side_effect_map: Option<HashMap<String, String>>,
+        roles: Arc<ToolRoleMap>,
+        shell: DefaultShellSafetyPolicy,
+    ) -> Self {
+        let policies = policies.unwrap_or_else(|| Self::default_policies(&roles, shell));
+        Self {
+            roles,
+            policies,
+            side_effect_map: side_effect_map.unwrap_or_default(),
+        }
+    }
+
+    /// `_default_policies(roles)`: the shell deny patterns only.
+    pub fn default_policies(
+        roles: &Arc<ToolRoleMap>,
+        shell: DefaultShellSafetyPolicy,
+    ) -> Vec<Arc<dyn ToolSafetyPolicy>> {
+        vec![Arc::new(ShellSafetyPolicyAdapter::new(
+            shell,
+            roles.clone(),
+        ))]
+    }
+
+    pub fn roles(&self) -> &Arc<ToolRoleMap> {
+        &self.roles
+    }
+
+    pub fn policies(&self) -> &[Arc<dyn ToolSafetyPolicy>] {
+        &self.policies
+    }
+
+    pub fn register_policy(&mut self, policy: Arc<dyn ToolSafetyPolicy>) {
+        self.policies.push(policy);
+    }
+
+    pub fn side_effect_map(&self) -> &HashMap<String, String> {
+        &self.side_effect_map
+    }
+
+    pub fn set_side_effect_class(&mut self, tool_name: &str, side_effect_class: &str) {
+        self.side_effect_map
+            .insert(tool_name.to_owned(), side_effect_class.to_owned());
+    }
+
+    /// `classify(tool)` (`:454`) with the tool's own declaration read.
+    pub fn classify(&self, declared: Option<&str>, tool_name: &str) -> String {
+        classify_with(declared, &self.side_effect_map, &self.roles, tool_name)
+    }
+
+    /// The whitelist stage (`:522-562`); `None` when it lets the call on.
+    pub fn whitelist(
+        &self,
+        tool_name: &str,
+        visibility: &ToolVisibilityPolicy,
+        subagent_whitelist: Option<&[String]>,
+        child_run: bool,
+    ) -> Option<ToolPermissionDecision> {
+        whitelist_stage(
+            &self.roles,
+            tool_name,
+            visibility,
+            subagent_whitelist,
+            child_run,
+        )
+    }
+
+    /// `await check(...)` (`:477`) over the ports. A policy or the tool that
+    /// raises propagates, as in the reference; only the hook stage's
+    /// `Exception` is a decision.
+    pub async fn check(
+        &self,
+        cx: &CallCx,
+        tool: &Arc<dyn Tool>,
+        arguments: &Map<String, Value>,
+        ctx: &ToolContext,
+        args: CheckArgs<'_>,
+    ) -> Result<ToolPermissionDecision, PortError> {
+        let name = tool.name(cx)?;
+        let default_policy = ToolVisibilityPolicy::default();
+        let visibility = args.visibility_policy.unwrap_or(&default_policy);
+        if let Some(decision) =
+            self.whitelist(&name, visibility, args.subagent_whitelist, args.child_run)
+        {
+            return Ok(decision);
+        }
+        let side_effect = self.classify(args.declared_side_effect_class, &name);
+        for policy in &self.policies {
+            if !policy.applies_to(cx, &side_effect)? {
+                continue;
+            }
+            let decision = policy.evaluate(cx, tool, arguments, ctx)?;
+            if decision.outcome != ToolPermissionOutcome::Allow {
+                return Ok(decision);
+            }
+        }
+        let Some(hooks) = args.hook_manager else {
+            return Ok(ToolPermissionDecision::allow());
+        };
+        let payload = hook_payload(ctx, &name, arguments, &side_effect);
+        let result = hooks
+            .invoke(cx, HookEvent::PreToolUse, payload, &ctx.tenant_id)
+            .await;
+        let hook_result = match result {
+            Ok(result) => result,
+            Err(PortError::Exception(raised)) => {
+                tracing::warn!(
+                    target: LOGGER,
+                    exc = %raised,
+                    "PreToolUse hook raised for tool={name}; denying"
+                );
+                return Ok(hook_failed());
+            }
+            Err(other) => return Err(other),
+        };
+        let decision = project_hook_result(&hook_result);
+        settle_hook_decision(decision, args.skip_pre_tool_approval, || {
+            session_grant_covers(ctx, arguments)
+        })
+    }
+}
 
 /// `_session_grant_covers(ctx, arguments)` (`:75`) over the crate's run
 /// state: its grants are host values holding [`CommandGrant`]s.
