@@ -68,6 +68,10 @@ pub const PLAN_TOOL_NAME: &str = "Plan";
 /// `reasoning_summary` cap (chars) - measured at roughly +27 plan tokens.
 pub const PLAN_SUMMARY_MAX_LENGTH: usize = 280;
 
+/// `_DEEP_PLAN_REASONING_ATTR`: the engine attribute that carries the plan
+/// stream's reasoning from the fetch to `_append_plan_turn`.
+pub const DEEP_PLAN_REASONING_ATTR: &str = "_deep_plan_reasoning";
+
 /// The tool result the plan turn is answered with.
 const PLAN_RECORDED_TEXT: &str = "Plan recorded. Now perform the planned next_tool. \
 If the task needs real sources/citations, delegate source-gathering to a configured subagent if one is \
@@ -79,7 +83,7 @@ lines).";
 
 /// `_PLAN_FALLBACK_RESPONSE_FORMATS`: `json_object` and plain are the two rungs
 /// every provider that rejects `json_schema` survives, most constrained first.
-fn plan_fallback_response_formats() -> [Option<Map<String, Value>>; 2] {
+pub fn plan_fallback_response_formats() -> [Option<Map<String, Value>>; 2] {
     let mut json_object = Map::new();
     json_object.insert("type".to_owned(), Value::from("json_object"));
     [Some(json_object), None]

@@ -15,10 +15,12 @@ use pyo3::prelude::*;
 
 mod deadline_clock;
 mod loop_guard;
+mod loop_strategies;
 mod pyvalue;
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     deadline_clock::register(m)?;
     loop_guard::register(m)?;
+    loop_strategies::register(m)?;
     Ok(())
 }

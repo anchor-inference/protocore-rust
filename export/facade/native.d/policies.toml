@@ -12,6 +12,14 @@ names = [
     "protocore.runtime.loop_guard.identical_tool_should_block",
     "protocore.runtime.loop_guard.inspect_stream_repeat",
     "protocore.runtime.loop_guard.repeating_tail_cut",
+    "protocore.runtime.loop_strategies.PLAN_SUMMARY_MAX_LENGTH",
+    "protocore.runtime.loop_strategies._DEEP_PLAN_REASONING_ATTR",
+    "protocore.runtime.loop_strategies._PLAN_FALLBACK_RESPONSE_FORMATS",
+    "protocore.runtime.loop_strategies.PLAN_TOOL_NAME",
+    "protocore.runtime.loop_strategies._parse_plan_text",
+    "protocore.runtime.loop_strategies._plan_fallback_instruction",
+    "protocore.runtime.loop_strategies._plan_tool_definition",
+    "protocore.runtime.loop_strategies.plan_tool_schema",
 ]
 # Field-only dataclasses the native code only builds: the facade copies the pin's.
 dataclass_python = [
