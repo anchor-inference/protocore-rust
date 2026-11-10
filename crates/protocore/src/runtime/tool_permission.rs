@@ -3,3 +3,941 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Translation of protocore/runtime/tool_permission.py @ 5e0f073.
+//!
+//! The four-stage permission pipeline: the tenant whitelist (and a delegated
+//! run's narrowing), the per-side-effect-class safety policies, the rate
+//! limit (a policy like any other), and the `PreToolUse` hook, which fails
+//! closed.
+//!
+//! Every stage is a function here, so the binding (which holds the host's
+//! objects) and the native turn (which holds ports) take the same decisions:
+//! [`ToolPermissionGate::whitelist`], [`ToolPermissionGate::classify`], the
+//! policies' text-level `decide`, [`project_hook_result`] and
+//! [`settle_hook_decision`]. [`ToolPermissionGate::check`] runs them over
+//! the ports.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::{Arc, OnceLock};
+
+use serde_json::{Map, Value};
+
+use crate::contracts::hooks::{HookAction, HookResult};
+use crate::contracts::tool_registry::ToolVisibilityPolicy;
+use crate::contracts::tool_roles::{
+    ToolArgumentSlot, ToolRole, ToolRoleMap, WORKSPACE_MUTATION_ROLES,
+};
+use crate::contracts::tools::ToolContext;
+use crate::exec::lock::{Level, LevelLock};
+use crate::ports::PortError;
+use crate::prompts::str_repr;
+use crate::runtime::permission_widen::{CommandGrant, grant_covers};
+use crate::runtime::tool_arguments::argument_names;
+use crate::safety::ShellPolicyVerdict;
+use crate::safety::shell::DefaultShellSafetyPolicy;
+
+/// The logger of the reference module.
+pub const LOGGER: &str = "protocore.runtime.tool_permission";
+
+/// Side-effect classes (`SIDE_EFFECT_*`): protocol values, not tunables.
+pub const SIDE_EFFECT_SANDBOX: &str = "sandbox";
+pub const SIDE_EFFECT_HTTP: &str = "http";
+pub const SIDE_EFFECT_WORKSPACE: &str = "workspace";
+pub const SIDE_EFFECT_STATE_ONLY: &str = "state_only";
+
+/// The warning of the shell adapter with no declared command spelling
+/// (`tool_permission.py:236`); `%r` is the tool's name.
+pub const SHELL_UNDECLARED_WARNING: &str = "shell deny patterns cannot run for %r: no argument spelling is declared for the command, so the call is sent for approval instead of being examined";
+/// The warning of the host allowlist with no declared URL spelling (`:320`).
+pub const URL_UNDECLARED_WARNING: &str = "the host allowlist cannot run for %r: no argument spelling is declared for the target address, so the call is sent for approval instead of being checked";
+/// The warning of a raising `PreToolUse` hook (`:601`), with `exc_info`.
+pub const HOOK_RAISED_WARNING: &str = "PreToolUse hook raised for tool=%s; denying";
+
+/// `side_effect_class_for_roles(held)` (`tool_permission.py:97`).
+pub fn side_effect_class_for_roles(held: &BTreeSet<ToolRole>) -> Option<&'static str> {
+    if held.contains(&ToolRole::RunsShell) {
+        return Some(SIDE_EFFECT_SANDBOX);
+    }
+    if held.contains(&ToolRole::FetchesUrl) {
+        return Some(SIDE_EFFECT_HTTP);
+    }
+    if WORKSPACE_MUTATION_ROLES.iter().any(|r| held.contains(r)) {
+        return Some(SIDE_EFFECT_WORKSPACE);
+    }
+    None
+}
+
+/// `ToolPermissionOutcome`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ToolPermissionOutcome {
+    #[default]
+    Allow,
+    Deny,
+    RequireApproval,
+}
+
+impl ToolPermissionOutcome {
+    pub const ALL: [Self; 3] = [Self::Allow, Self::Deny, Self::RequireApproval];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Allow => "allow",
+            Self::Deny => "deny",
+            Self::RequireApproval => "require_approval",
+        }
+    }
+
+    pub fn from_value(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|o| o.as_str() == value)
+    }
+}
+
+/// `PermissionStage`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PermissionStage {
+    Whitelist,
+    SafetyPolicy,
+    RateLimit,
+    Hook,
+    #[default]
+    Default,
+}
+
+impl PermissionStage {
+    pub const ALL: [Self; 5] = [
+        Self::Whitelist,
+        Self::SafetyPolicy,
+        Self::RateLimit,
+        Self::Hook,
+        Self::Default,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Whitelist => "whitelist",
+            Self::SafetyPolicy => "safety_policy",
+            Self::RateLimit => "rate_limit",
+            Self::Hook => "hook",
+            Self::Default => "default",
+        }
+    }
+
+    pub fn from_value(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.as_str() == value)
+    }
+}
+
+/// `ToolPermissionDecision` (`tool_permission.py:136`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ToolPermissionDecision {
+    pub outcome: ToolPermissionOutcome,
+    pub reason: String,
+    pub stage: PermissionStage,
+    pub modified_input: Option<Map<String, Value>>,
+    pub approval_token: Option<String>,
+}
+
+impl ToolPermissionDecision {
+    /// `ToolPermissionDecision(outcome=allow)`.
+    pub fn allow() -> Self {
+        Self::default()
+    }
+
+    pub fn new(
+        outcome: ToolPermissionOutcome,
+        reason: impl Into<String>,
+        stage: PermissionStage,
+    ) -> Self {
+        Self {
+            outcome,
+            reason: reason.into(),
+            stage,
+            modified_input: None,
+            approval_token: None,
+        }
+    }
+
+    pub fn allowed(&self) -> bool {
+        self.outcome == ToolPermissionOutcome::Allow
+    }
+
+    pub fn denied(&self) -> bool {
+        self.outcome == ToolPermissionOutcome::Deny
+    }
+
+    pub fn requires_approval(&self) -> bool {
+        self.outcome == ToolPermissionOutcome::RequireApproval
+    }
+}
+
+// --- warn once ---------------------------------------------------------------
+
+fn warned() -> &'static LevelLock<HashSet<String>> {
+    static WARNED: OnceLock<LevelLock<HashSet<String>>> = OnceLock::new();
+    // A leaf: nothing is taken, awaited or called under it.
+    WARNED.get_or_init(|| LevelLock::new(Level::Cell, HashSet::new()))
+}
+
+/// `_warn_once(message, subject)` (`tool_permission.py:61`): whether this
+/// pair is new (and is now remembered). The key is the reference's
+/// `f"{message}:{subject}"`.
+pub fn first_warning(message: &str, subject: &str) -> bool {
+    let key = format!("{message}:{subject}");
+    warned().with(|set| set.insert(key))
+}
+
+/// The keys remembered so far (`_warned_undeclared_slots`), unordered.
+pub fn warned_keys() -> Vec<String> {
+    warned().with(|set| set.iter().cloned().collect())
+}
+
+/// Forget every key (`_warned_undeclared_slots.clear()`).
+pub fn clear_warned() {
+    warned().with(HashSet::clear);
+}
+
+/// Remember `key` as the reference's `set.add` would.
+pub fn remember_warned(key: String) {
+    warned().with(|set| set.insert(key));
+}
+
+/// Forget `key` (`set.discard`); whether it was there.
+pub fn forget_warned(key: &str) -> bool {
+    warned().with(|set| set.remove(key))
+}
+
+/// `_warn_once` with the message formatted as `%r` of `tool_name`.
+fn warn_once(message: &'static str, tool_name: &str) {
+    if first_warning(message, tool_name) {
+        let text = message.replacen("%r", &str_repr(tool_name), 1);
+        tracing::warn!(target: LOGGER, "{text}");
+    }
+}
+
+// --- arguments ----------------------------------------------------------------
+
+/// The first string of `arguments` under a spelling of `slot`
+/// (`present_string_argument` / `string_argument` over a dict).
+pub fn slot_string<'a>(
+    arguments: &'a Map<String, Value>,
+    slot: ToolArgumentSlot,
+    roles: &ToolRoleMap,
+    accept_empty: bool,
+) -> Option<&'a str> {
+    argument_names(slot, roles).iter().find_map(|name| {
+        arguments
+            .get(name)
+            .and_then(Value::as_str)
+            .filter(|text| accept_empty || !text.is_empty())
+    })
+}
+
+// --- the policies -------------------------------------------------------------
+
+/// `ShellSafetyPolicyAdapter` (`tool_permission.py:208`).
+#[derive(Clone, Debug)]
+pub struct ShellSafetyPolicyAdapter {
+    pub policy: DefaultShellSafetyPolicy,
+    pub roles: Arc<ToolRoleMap>,
+}
+
+impl ShellSafetyPolicyAdapter {
+    pub fn new(policy: DefaultShellSafetyPolicy, roles: Arc<ToolRoleMap>) -> Self {
+        Self { policy, roles }
+    }
+
+    pub fn applies(side_effect_class: &str) -> bool {
+        side_effect_class == SIDE_EFFECT_SANDBOX
+    }
+
+    /// Whether the host declared a spelling for the command at all; when it
+    /// did not, [`Self::undeclared`] is the decision.
+    pub fn declared(&self) -> bool {
+        !argument_names(ToolArgumentSlot::ShellCommand, &self.roles).is_empty()
+    }
+
+    /// The decision with no declared spelling (`:235-246`), warning once.
+    pub fn undeclared(tool_name: &str) -> ToolPermissionDecision {
+        warn_once(SHELL_UNDECLARED_WARNING, tool_name);
+        ToolPermissionDecision::new(
+            ToolPermissionOutcome::RequireApproval,
+            "shell command argument spelling is not declared",
+            PermissionStage::SafetyPolicy,
+        )
+    }
+
+    /// The verdict on the command the arguments carry (`:247-259`), with
+    /// `decide_command` standing for `self.policy.evaluate(command)`.
+    pub fn decide_with(
+        command: Option<&str>,
+        decide_command: impl FnOnce(&str) -> (ShellPolicyVerdict, String),
+    ) -> ToolPermissionDecision {
+        let Some(command) = command else {
+            return ToolPermissionDecision::allow();
+        };
+        let (verdict, reason) = decide_command(command);
+        if verdict == ShellPolicyVerdict::Deny {
+            return ToolPermissionDecision::new(
+                ToolPermissionOutcome::Deny,
+                reason,
+                PermissionStage::SafetyPolicy,
+            );
+        }
+        ToolPermissionDecision::allow()
+    }
+
+    /// `evaluate(tool, arguments, ctx)` over plain arguments.
+    pub fn evaluate_arguments(
+        &self,
+        tool_name: &str,
+        arguments: &Map<String, Value>,
+    ) -> ToolPermissionDecision {
+        if !self.declared() {
+            return Self::undeclared(tool_name);
+        }
+        let command = slot_string(arguments, ToolArgumentSlot::ShellCommand, &self.roles, true);
+        Self::decide_with(command, |text| {
+            let decision = self.policy.evaluate(text);
+            (decision.verdict, decision.reason)
+        })
+    }
+}
+
+/// What the address parser read: the host of a URL (`urlparse(url).hostname`,
+/// `None` when it has none), or that the address is one this parser leaves
+/// to the interpreter's own `urllib` (a bracketed host, or a non-ASCII
+/// network location, whose checks need the interpreter's `ipaddress` and
+/// NFKC tables).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UrlHost {
+    Host(Option<String>),
+    Deferred,
+}
+
+/// `urlsplit`'s error for a network location with an unbalanced bracket.
+pub const INVALID_IPV6_URL: &str = "Invalid IPv6 URL";
+
+/// Bytes `urlsplit` removes anywhere in the URL.
+const UNSAFE_URL_BYTES: [char; 3] = ['\t', '\r', '\n'];
+
+/// `urlsplit`'s scheme characters.
+fn is_scheme_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')
+}
+
+/// `urlparse(url).hostname` for the URLs whose answer does not depend on
+/// the interpreter, as Python 3.12–3.14 compute it: leading C0 controls and
+/// spaces stripped, tab/CR/LF removed, the scheme split off, the network
+/// location up to the first of `/?#`, the user info dropped, the port cut at
+/// `:`, the part before a `%` lowercased. `Err` is the reference's
+/// `ValueError` text.
+pub fn url_hostname(url: &str) -> Result<UrlHost, String> {
+    let stripped = url.trim_start_matches(|c: char| c <= ' ');
+    let cleaned: String = stripped
+        .chars()
+        .filter(|c| !UNSAFE_URL_BYTES.contains(c))
+        .collect();
+    let mut rest = cleaned.as_str();
+    if let Some(i) = rest.find(':')
+        && i > 0
+    {
+        let first = rest.chars().next().unwrap_or(' ');
+        if first.is_ascii_alphabetic() && rest[..i].chars().all(is_scheme_char) {
+            rest = &rest[i + 1..];
+        }
+    }
+    let Some(after) = rest.strip_prefix("//") else {
+        return Ok(UrlHost::Host(None));
+    };
+    let end = after.find(['/', '?', '#']).unwrap_or(after.len());
+    let netloc = &after[..end];
+    let open = netloc.contains('[');
+    let close = netloc.contains(']');
+    if open != close {
+        return Err(INVALID_IPV6_URL.to_owned());
+    }
+    if open || !netloc.is_ascii() {
+        return Ok(UrlHost::Deferred);
+    }
+    let hostinfo = netloc.rsplit_once('@').map_or(netloc, |(_, h)| h);
+    let hostname = hostinfo.split_once(':').map_or(hostinfo, |(h, _)| h);
+    if hostname.is_empty() {
+        return Ok(UrlHost::Host(None));
+    }
+    let lowered = match hostname.split_once('%') {
+        Some((host, zone)) => format!("{}%{zone}", host.to_ascii_lowercase()),
+        None => hostname.to_ascii_lowercase(),
+    };
+    Ok(UrlHost::Host(Some(lowered)))
+}
+
+/// Python's `str.lower()`. Rust's full lowercase mapping is the same one
+/// (special casing and the final sigma included); the Unicode version is
+/// Rust's.
+pub fn py_lower(text: &str) -> String {
+    if text.is_ascii() {
+        text.to_ascii_lowercase()
+    } else {
+        text.to_lowercase()
+    }
+}
+
+/// Reads a URL's host where [`url_hostname`] defers (the binding asks the
+/// interpreter's `urllib.parse.urlparse`).
+pub type HostReader = Arc<dyn Fn(&str) -> Result<Option<String>, PortError> + Send + Sync>;
+
+/// `HttpDnsAllowlistPolicy` (`tool_permission.py:263`).
+#[derive(Clone)]
+pub struct HttpDnsAllowlistPolicy {
+    pub allowed_hosts: BTreeSet<String>,
+    pub blocked_hosts: BTreeSet<String>,
+    pub roles: Arc<ToolRoleMap>,
+    /// Where a deferred address is read; without one, such an address is
+    /// refused with an error rather than read differently.
+    pub host_reader: Option<HostReader>,
+}
+
+impl std::fmt::Debug for HttpDnsAllowlistPolicy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpDnsAllowlistPolicy")
+            .field("allowed_hosts", &self.allowed_hosts)
+            .field("blocked_hosts", &self.blocked_hosts)
+            .field("roles", &self.roles)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The class chain of `ValueError`.
+pub const VALUE_ERROR: [&str; 3] = [
+    "builtins.ValueError",
+    "builtins.Exception",
+    "builtins.BaseException",
+];
+
+impl HttpDnsAllowlistPolicy {
+    /// The sets lowercased (`__post_init__`, `:293`).
+    pub fn new(
+        allowed_hosts: impl IntoIterator<Item = String>,
+        blocked_hosts: impl IntoIterator<Item = String>,
+        roles: Arc<ToolRoleMap>,
+    ) -> Self {
+        Self {
+            allowed_hosts: allowed_hosts.into_iter().map(|h| py_lower(&h)).collect(),
+            blocked_hosts: blocked_hosts.into_iter().map(|h| py_lower(&h)).collect(),
+            roles,
+            host_reader: None,
+        }
+    }
+
+    pub fn applies(side_effect_class: &str) -> bool {
+        side_effect_class == SIDE_EFFECT_HTTP
+    }
+
+    pub fn declared(&self) -> bool {
+        !argument_names(ToolArgumentSlot::Url, &self.roles).is_empty()
+    }
+
+    /// The decision with no declared spelling (`:319-330`), warning once.
+    pub fn undeclared(tool_name: &str) -> ToolPermissionDecision {
+        warn_once(URL_UNDECLARED_WARNING, tool_name);
+        ToolPermissionDecision::new(
+            ToolPermissionOutcome::RequireApproval,
+            "target address argument spelling is not declared",
+            PermissionStage::SafetyPolicy,
+        )
+    }
+
+    /// The host of `url`, with the reader for a deferred one.
+    pub fn hostname(&self, url: &str) -> Result<Option<String>, PortError> {
+        match url_hostname(url) {
+            Ok(UrlHost::Host(host)) => Ok(host),
+            Ok(UrlHost::Deferred) => match &self.host_reader {
+                Some(read) => read(url),
+                None => Err(PortError::exception(
+                    VALUE_ERROR,
+                    format!(
+                        "the host of {} cannot be read natively: a bracketed or non-ASCII \
+                         network location needs the interpreter's urllib",
+                        str_repr(url)
+                    ),
+                )),
+            },
+            Err(message) => Err(PortError::exception(VALUE_ERROR, message)),
+        }
+    }
+
+    /// The verdict on a host already read (`:338-357`); `host` is
+    /// `urlparse(url).hostname`.
+    pub fn decide_host(&self, host: Option<&str>) -> ToolPermissionDecision {
+        let host = py_lower(host.unwrap_or(""));
+        if host.is_empty() {
+            return ToolPermissionDecision::new(
+                ToolPermissionOutcome::Deny,
+                "url missing host component",
+                PermissionStage::SafetyPolicy,
+            );
+        }
+        if self.blocked_hosts.contains(&host) {
+            return ToolPermissionDecision::new(
+                ToolPermissionOutcome::Deny,
+                format!("host {} is on the blocklist", str_repr(&host)),
+                PermissionStage::SafetyPolicy,
+            );
+        }
+        if !self.allowed_hosts.is_empty() && !self.allowed_hosts.contains(&host) {
+            return ToolPermissionDecision::new(
+                ToolPermissionOutcome::Deny,
+                format!("host {} not in DNS allowlist", str_repr(&host)),
+                PermissionStage::SafetyPolicy,
+            );
+        }
+        ToolPermissionDecision::allow()
+    }
+
+    pub fn evaluate_arguments(
+        &self,
+        tool_name: &str,
+        arguments: &Map<String, Value>,
+    ) -> Result<ToolPermissionDecision, PortError> {
+        if !self.declared() {
+            return Ok(Self::undeclared(tool_name));
+        }
+        let Some(url) = slot_string(arguments, ToolArgumentSlot::Url, &self.roles, false) else {
+            return Ok(ToolPermissionDecision::allow());
+        };
+        let host = self.hostname(url)?;
+        Ok(self.decide_host(host.as_deref()))
+    }
+}
+
+/// `WorkspacePathPolicy` (`tool_permission.py:361`).
+#[derive(Clone, Debug, Default)]
+pub struct WorkspacePathPolicy {
+    pub denied_path_prefixes: BTreeSet<String>,
+    pub roles: Arc<ToolRoleMap>,
+}
+
+impl WorkspacePathPolicy {
+    pub fn applies(side_effect_class: &str) -> bool {
+        side_effect_class == SIDE_EFFECT_WORKSPACE
+    }
+
+    /// The verdict on the path the arguments carry (`:382-394`). Which
+    /// prefix matched does not reach the reason, so the order the
+    /// reference's frozenset is walked in cannot show.
+    pub fn decide_path(prefixes: &BTreeSet<String>, path: Option<&str>) -> ToolPermissionDecision {
+        let Some(path) = path else {
+            return ToolPermissionDecision::allow();
+        };
+        let denied = prefixes.iter().any(|prefix| {
+            path == prefix || {
+                let trimmed = prefix.trim_end_matches('/');
+                path.strip_prefix(trimmed)
+                    .is_some_and(|rest| rest.starts_with('/'))
+            }
+        });
+        if denied {
+            return ToolPermissionDecision::new(
+                ToolPermissionOutcome::Deny,
+                format!("path {} is denied by tenant policy", str_repr(path)),
+                PermissionStage::SafetyPolicy,
+            );
+        }
+        ToolPermissionDecision::allow()
+    }
+
+    pub fn evaluate_arguments(&self, arguments: &Map<String, Value>) -> ToolPermissionDecision {
+        let path = slot_string(arguments, ToolArgumentSlot::Path, &self.roles, true);
+        Self::decide_path(&self.denied_path_prefixes, path)
+    }
+}
+
+// --- the hook stage -----------------------------------------------------------
+
+/// Python's truthiness of a JSON value.
+pub fn json_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(o) => !o.is_empty(),
+    }
+}
+
+/// What the hook stage read off a `HookResult`, for a caller that holds the
+/// host's object: `modifications.get("requires_approval")` is truthy, the
+/// token when it is a `str`, the action, the reason, and whether
+/// `modifications.get("tool_input")` is a `dict`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HookFacts {
+    pub requires_approval: bool,
+    pub approval_token: Option<String>,
+    pub action: Option<HookAction>,
+    pub reason: String,
+    pub tool_input_is_dict: bool,
+}
+
+impl HookFacts {
+    pub fn of(result: &HookResult) -> Self {
+        Self {
+            requires_approval: result
+                .modifications
+                .get("requires_approval")
+                .is_some_and(json_truthy),
+            approval_token: result
+                .modifications
+                .get("approval_token")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            action: Some(result.action),
+            reason: result.reason.clone(),
+            tool_input_is_dict: matches!(
+                result.modifications.get("tool_input"),
+                Some(Value::Object(_))
+            ),
+        }
+    }
+}
+
+fn or_default(reason: &str, fallback: &str) -> String {
+    if reason.is_empty() {
+        fallback.to_owned()
+    } else {
+        reason.to_owned()
+    }
+}
+
+/// `_project_hook_result` (`tool_permission.py:628`) over the facts. The
+/// decision of a `MODIFY` with a dict `tool_input` has `modified_input`
+/// left `None`: the caller puts the copy of its dict there (see
+/// [`project_hook_result`]).
+pub fn project_hook_facts(facts: &HookFacts) -> ToolPermissionDecision {
+    if facts.requires_approval {
+        let mut decision = ToolPermissionDecision::new(
+            ToolPermissionOutcome::RequireApproval,
+            facts.reason.clone(),
+            PermissionStage::Hook,
+        );
+        decision.approval_token = facts.approval_token.clone();
+        return decision;
+    }
+    match facts.action {
+        Some(HookAction::Deny) => ToolPermissionDecision::new(
+            ToolPermissionOutcome::Deny,
+            or_default(&facts.reason, "blocked by policy"),
+            PermissionStage::Hook,
+        ),
+        Some(HookAction::Modify) if facts.tool_input_is_dict => ToolPermissionDecision::new(
+            ToolPermissionOutcome::Allow,
+            or_default(&facts.reason, "modified by hook"),
+            PermissionStage::Hook,
+        ),
+        Some(HookAction::Modify) => ToolPermissionDecision::new(
+            ToolPermissionOutcome::Allow,
+            facts.reason.clone(),
+            PermissionStage::Hook,
+        ),
+        _ => ToolPermissionDecision::allow(),
+    }
+}
+
+/// `_project_hook_result(hook_result, original_args)`.
+pub fn project_hook_result(result: &HookResult) -> ToolPermissionDecision {
+    let facts = HookFacts::of(result);
+    let mut decision = project_hook_facts(&facts);
+    if facts.action == Some(HookAction::Modify)
+        && !facts.requires_approval
+        && let Some(Value::Object(input)) = result.modifications.get("tool_input")
+    {
+        decision.modified_input = Some(input.clone());
+    }
+    decision
+}
+
+/// The decision of a hook stage that raised (`:595-610`): fail closed.
+pub fn hook_failed() -> ToolPermissionDecision {
+    ToolPermissionDecision::new(
+        ToolPermissionOutcome::Deny,
+        "hook dispatch failed; denying",
+        PermissionStage::Hook,
+    )
+}
+
+/// What follows the projection (`:612-625`): a satisfied pre-tool approval
+/// and a covering session grant turn a `require_approval` into an allow.
+/// `grant_covers` is asked only when it can change the answer.
+pub fn settle_hook_decision<E>(
+    decision: ToolPermissionDecision,
+    skip_pre_tool_approval: bool,
+    grant_covers: impl FnOnce() -> Result<bool, E>,
+) -> Result<ToolPermissionDecision, E> {
+    if skip_pre_tool_approval && decision.requires_approval() {
+        return Ok(ToolPermissionDecision::new(
+            ToolPermissionOutcome::Allow,
+            "pre-tool approval already satisfied",
+            PermissionStage::Hook,
+        ));
+    }
+    if decision.requires_approval() && grant_covers()? {
+        return Ok(ToolPermissionDecision::new(
+            ToolPermissionOutcome::Allow,
+            "session_grant_covers",
+            PermissionStage::Hook,
+        ));
+    }
+    Ok(decision)
+}
+
+/// The command `_session_grant_covers` matches (`:77`): `str(arguments.get
+/// ("command") or "")`, `None` when that is empty. A non-string truthy value
+/// is the caller's to render with `str()`; here it is `None`.
+pub fn grant_command(arguments: &Map<String, Value>) -> Option<&str> {
+    arguments
+        .get("command")
+        .and_then(Value::as_str)
+        .filter(|c| !c.is_empty())
+}
+
+/// `any(grant_covers(grant, command) for grant in grants)`.
+pub fn grants_cover(
+    grants: &[CommandGrant],
+    command: &str,
+) -> Result<bool, crate::runtime::permission_widen::GrantIndexError> {
+    for grant in grants {
+        if grant_covers(grant, command)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The `PreToolUse` payload (`:586-592`).
+pub fn hook_payload(
+    ctx: &ToolContext,
+    tool_name: &str,
+    arguments: &Map<String, Value>,
+    side_effect: &str,
+) -> Map<String, Value> {
+    let mut payload = Map::new();
+    payload.insert("run_id".into(), Value::String(ctx.run_id.clone()));
+    payload.insert("tenant_id".into(), Value::String(ctx.tenant_id.clone()));
+    payload.insert("tool_name".into(), Value::String(tool_name.to_owned()));
+    payload.insert("tool_input".into(), Value::Object(arguments.clone()));
+    payload.insert(
+        "side_effect_class".into(),
+        Value::String(side_effect.to_owned()),
+    );
+    payload
+}
+
+// --- the gate -----------------------------------------------------------------
+
+/// `_session_grant_covers(ctx, arguments)` (`:75`) over the crate's run
+/// state: its grants are host values holding [`CommandGrant`]s.
+pub fn session_grant_covers(
+    ctx: &ToolContext,
+    arguments: &Map<String, Value>,
+) -> Result<bool, PortError> {
+    let Some(command) = grant_command(arguments) else {
+        return Ok(false);
+    };
+    let Some(state) = ctx.run_state.as_ref() else {
+        return Ok(false);
+    };
+    let grants = state.with(|data| data.session_grants.clone());
+    if grants.is_empty() {
+        return Ok(false);
+    }
+    let mut read = Vec::with_capacity(grants.len());
+    for grant in &grants {
+        let Some(grant) = grant.downcast_ref::<CommandGrant>() else {
+            return Err(PortError::exception(
+                [
+                    "builtins.AttributeError",
+                    "builtins.Exception",
+                    "builtins.BaseException",
+                ],
+                "a session grant is not a CommandGrant",
+            ));
+        };
+        read.push(grant.clone());
+    }
+    grants_cover(&read, command).map_err(|e| {
+        PortError::exception(
+            [
+                "builtins.IndexError",
+                "builtins.LookupError",
+                "builtins.Exception",
+                "builtins.BaseException",
+            ],
+            e.to_string(),
+        )
+    })
+}
+
+/// `classify` as a function of its inputs.
+pub fn classify_with(
+    declared: Option<&str>,
+    side_effect_map: &HashMap<String, String>,
+    roles: &ToolRoleMap,
+    tool_name: &str,
+) -> String {
+    if let Some(declared) = declared {
+        return declared.to_owned();
+    }
+    if let Some(found) = side_effect_map.get(tool_name) {
+        return found.clone();
+    }
+    side_effect_class_for_roles(&roles.roles_of(Some(tool_name)))
+        .unwrap_or(SIDE_EFFECT_STATE_ONLY)
+        .to_owned()
+}
+
+/// The whitelist stage as a function of its inputs.
+pub fn whitelist_stage(
+    roles: &ToolRoleMap,
+    tool_name: &str,
+    visibility: &ToolVisibilityPolicy,
+    subagent_whitelist: Option<&[String]>,
+    child_run: bool,
+) -> Option<ToolPermissionDecision> {
+    let name = str_repr(tool_name);
+    if visibility.blocked.contains(tool_name) {
+        return Some(ToolPermissionDecision::new(
+            ToolPermissionOutcome::Deny,
+            format!("tool {name} is on the tenant blocked list"),
+            PermissionStage::Whitelist,
+        ));
+    }
+    if !visibility.visible.is_empty()
+        && !(visibility.visible.contains(tool_name)
+            || visibility.pinned.contains(tool_name)
+            || visibility.forced_pinned.contains(tool_name))
+    {
+        return Some(ToolPermissionDecision::new(
+            ToolPermissionOutcome::Deny,
+            format!("tool {name} is not in the tenant visible set"),
+            PermissionStage::Whitelist,
+        ));
+    }
+    if child_run && roles.has_role(Some(tool_name), ToolRole::NeverDelegated) {
+        return Some(ToolPermissionDecision::new(
+            ToolPermissionOutcome::Deny,
+            format!("tool {name} is never offered to a delegated run"),
+            PermissionStage::Whitelist,
+        ));
+    }
+    if let Some(allow) = subagent_whitelist
+        && !allow.is_empty()
+        && !allow.iter().any(|n| n == tool_name)
+    {
+        return Some(ToolPermissionDecision::new(
+            ToolPermissionOutcome::Deny,
+            format!("tool {name} not in subagent whitelist"),
+            PermissionStage::Whitelist,
+        ));
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn obj(v: Value) -> Map<String, Value> {
+        v.as_object().cloned().unwrap()
+    }
+
+    #[test]
+    fn hostnames() {
+        let host = |u: &str| url_hostname(u).unwrap();
+        assert_eq!(
+            host("https://Api.Example.com/x"),
+            UrlHost::Host(Some("api.example.com".into()))
+        );
+        assert_eq!(host("  http://u:p@H:80/"), UrlHost::Host(Some("h".into())));
+        assert_eq!(host("ht\ttp://a\n.b/"), UrlHost::Host(Some("a.b".into())));
+        assert_eq!(host("example.com/x"), UrlHost::Host(None));
+        assert_eq!(host("https:///x"), UrlHost::Host(None));
+        assert_eq!(host("//x.org?q"), UrlHost::Host(Some("x.org".into())));
+        assert_eq!(host("1http://x"), UrlHost::Host(None));
+        assert_eq!(host("http://A%ZONE/"), UrlHost::Host(Some("a%ZONE".into())));
+        assert_eq!(host("http://[::1]/"), UrlHost::Deferred);
+        assert_eq!(host("http://пример.рф/"), UrlHost::Deferred);
+        assert_eq!(url_hostname("http://[::1/"), Err(INVALID_IPV6_URL.into()));
+        assert_eq!(url_hostname("http://::1]/"), Err(INVALID_IPV6_URL.into()));
+    }
+
+    #[test]
+    fn workspace_prefixes() {
+        let set: BTreeSet<String> = ["/etc/".to_string()].into();
+        assert!(WorkspacePathPolicy::decide_path(&set, Some("/etc/passwd")).denied());
+        assert!(WorkspacePathPolicy::decide_path(&set, Some("/etc")).allowed());
+        assert!(WorkspacePathPolicy::decide_path(&set, Some("/etc/")).denied());
+        assert!(WorkspacePathPolicy::decide_path(&set, Some("/etcetera")).allowed());
+        assert!(WorkspacePathPolicy::decide_path(&set, None).allowed());
+    }
+
+    #[test]
+    fn hook_projection() {
+        let result = HookResult {
+            action: HookAction::Modify,
+            modifications: obj(json!({"tool_input": {"v": 1}})),
+            ..HookResult::default()
+        };
+        let d = project_hook_result(&result);
+        assert_eq!(d.reason, "modified by hook");
+        assert_eq!(d.modified_input, Some(obj(json!({"v": 1}))));
+        let approval = HookResult {
+            action: HookAction::Deny,
+            modifications: obj(json!({"requires_approval": 1, "approval_token": 3})),
+            ..HookResult::default()
+        };
+        let d = project_hook_result(&approval);
+        assert!(d.requires_approval());
+        assert_eq!(d.approval_token, None);
+        let deny = HookResult {
+            action: HookAction::Deny,
+            ..HookResult::default()
+        };
+        assert_eq!(project_hook_result(&deny).reason, "blocked by policy");
+        let settled =
+            settle_hook_decision::<()>(project_hook_result(&approval), false, || Ok(true));
+        assert_eq!(settled.unwrap().reason, "session_grant_covers");
+    }
+
+    #[test]
+    fn whitelist_order() {
+        let roles = ToolRoleMap::declare(
+            [("Agent".to_string(), vec![ToolRole::NeverDelegated])],
+            Vec::<(ToolArgumentSlot, Vec<String>)>::new(),
+        );
+        let mut policy = ToolVisibilityPolicy::default();
+        assert!(whitelist_stage(&roles, "Agent", &policy, None, false).is_none());
+        let d = whitelist_stage(&roles, "Agent", &policy, None, true).unwrap();
+        assert_eq!(d.reason, "tool 'Agent' is never offered to a delegated run");
+        policy.visible.insert("X".into());
+        policy.forced_pinned.insert("Agent".into());
+        assert!(whitelist_stage(&roles, "Agent", &policy, Some(&[]), false).is_none());
+        let only = ["Y".to_string()];
+        assert!(whitelist_stage(&roles, "Agent", &policy, Some(&only), false).is_some());
+    }
+
+    #[test]
+    fn classification() {
+        let roles = ToolRoleMap::declare(
+            [
+                ("Bash".to_string(), vec![ToolRole::RunsShell]),
+                ("Write".to_string(), vec![ToolRole::WritesPath]),
+            ],
+            Vec::<(ToolArgumentSlot, Vec<String>)>::new(),
+        );
+        let map = HashMap::from([("Bash".to_string(), "http".to_string())]);
+        assert_eq!(classify_with(None, &map, &roles, "Bash"), "http");
+        assert_eq!(classify_with(Some("x"), &map, &roles, "Bash"), "x");
+        assert_eq!(classify_with(None, &map, &roles, "Write"), "workspace");
+        assert_eq!(classify_with(None, &map, &roles, "Read"), "state_only");
+    }
+}

@@ -17,6 +17,8 @@
 //! * [`host_error`] - exceptions across the turn; [`py_clock`] - the host's
 //!   clocks as the crate's; [`gil`] - `py_enter`, the one way to the GIL;
 //! * the log bridge (`crate::log_bridge`) - `tracing` to `logging`;
+//! * [`callable`] - a callable of the host as the crate's `Arc<dyn Fn>`
+//!   primitives, and async generators across the bridge both ways;
 //! * [`counters`] - the process counters of the native turn the gate reads
 //!   (`protocore._rs.runtime_info()`);
 //! * `testing` - a scripted turn for the bridge's own tests (feature
@@ -41,6 +43,7 @@ use pyo3::types::PyDict;
 
 use crate::surface::namespace::{module, publish};
 
+pub(crate) mod callable;
 pub(crate) mod counters;
 pub(crate) mod drive;
 pub(crate) mod gil;
@@ -91,6 +94,7 @@ fn runtime_info(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
         "threadsafe_wakeups",
         s.threadsafe_wakeups.load(Ordering::Relaxed),
     )?;
+
     Ok(info)
 }
 
@@ -115,6 +119,20 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         ns.add_function(wrap_pyfunction!(handoff::_hold_wake_relay, &ns)?)?;
         ns.add_function(wrap_pyfunction!(handoff::_arm_wake_relay, &ns)?)?;
         ns.add_function(wrap_pyfunction!(handoff::_armed_job_ran_in, &ns)?)?;
+        ns.add_function(wrap_pyfunction!(callable::testing::_bridge_call, &ns)?)?;
+        ns.add_function(wrap_pyfunction!(callable::testing::_bridge_call_here, &ns)?)?;
+        ns.add_function(wrap_pyfunction!(
+            callable::testing::_bridge_event_source,
+            &ns
+        )?)?;
+        ns.add_function(wrap_pyfunction!(
+            callable::testing::_bridge_native_events,
+            &ns
+        )?)?;
+        ns.add_function(wrap_pyfunction!(
+            callable::testing::_bridge_native_progress,
+            &ns
+        )?)?;
     }
     publish(
         m,

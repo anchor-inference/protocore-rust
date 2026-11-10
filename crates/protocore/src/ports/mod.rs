@@ -312,6 +312,12 @@ pub struct Ports {
     pub background_pool: Option<Arc<dyn background::BackgroundTaskPool>>,
     pub lifecycle_hooks: Option<Arc<dyn hooks::LifecycleRegistry>>,
     pub tool_safety_policies: Arc<[Arc<dyn tools::ToolSafetyPolicy>]>,
+    /// Whether the host passed no policies at all
+    /// (`tool_safety_policies=None`, `runtime/query_engine.py:1184`): the
+    /// permission gate then runs the core's default policies, and
+    /// `tool_safety_policies` is empty. `false` with an empty list is a
+    /// host that passed an empty sequence: no policies.
+    pub tool_safety_policies_default: bool,
     pub compaction_providers: Arc<[llm::Summariser]>,
     pub tool_outcome_store: Option<Arc<dyn tools::ToolOutcomeStore>>,
     pub turn_policies: Arc<[Arc<dyn policy::TurnPolicy>]>,
@@ -339,6 +345,7 @@ impl Ports {
             background_pool: None,
             lifecycle_hooks: None,
             tool_safety_policies: Arc::from(Vec::new()),
+            tool_safety_policies_default: true,
             compaction_providers: Arc::from(Vec::new()),
             tool_outcome_store: None,
             turn_policies: Arc::from(Vec::new()),
