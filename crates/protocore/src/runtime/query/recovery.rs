@@ -38,7 +38,8 @@ use crate::runtime::turn_policies::empty_model_turn::{
     ContinuePromptEvent, ReasoningCutEvent, ReasoningCutStep,
 };
 use crate::runtime::turn_policies::provider_failure::{
-    BackoffWait, ChainAdvance, ContextOverflowRecovery, FallbackAnnouncer, RetryAnnouncer,
+    BackoffWait, ChainAdvance, ContextOverflowRecovery, CurrentRung, FallbackAnnouncer,
+    ModelChange, ModelChangeAnnouncer, RetryAnnouncer,
 };
 use crate::runtime::turn_policies::{HistoryAppender, RunPredicate};
 
@@ -210,6 +211,43 @@ pub fn policy_fallback_event(engine: &QueryEngine) -> FallbackAnnouncer {
             payload.push(("error_class", Value::from(class)));
         }
         Ok(same_state_event(&engine, payload))
+    })
+}
+
+/// `_model_changed_event(engine, from_model, to_model, *, reason, exc,
+/// error_class)` (`query.py:590`): the model that answers from here on,
+/// the one it replaces, why, and the provider's verdict on the error when
+/// it carried one.
+pub fn model_changed_event(engine: &QueryEngine) -> ModelChangeAnnouncer {
+    let engine = engine.clone();
+    Arc::new(move |_, _, change: ModelChange<'_>| {
+        let failure = crate::runtime::loop_strategies::llm_error_of(change.exc)
+            .as_ref()
+            .and_then(crate::contracts::llm::provider_failure_of)
+            .map_or(Value::Null, |f| {
+                serde_json::to_value(f).unwrap_or(Value::Null)
+            });
+        let mut payload = Map::new();
+        payload.insert("from".into(), Value::from(change.left));
+        payload.insert("to".into(), Value::from(change.advanced_to));
+        payload.insert("reason".into(), Value::from(change.reason));
+        payload.insert("error_class".into(), Value::from(change.error_class));
+        payload.insert("failure".into(), failure);
+        Ok(TurnEvent::new(
+            EventType::ModelChanged,
+            engine.config().run_id.clone(),
+            payload,
+        ))
+    })
+}
+
+/// `_current_chain_rung(engine)` (`query.py:622`): the rung the run is on,
+/// named as the chain names it, or the configured model without a chain.
+pub fn current_chain_rung(engine: &QueryEngine) -> CurrentRung {
+    let engine = engine.clone();
+    Arc::new(move |cx, _| match cx.ports().provider_chain.clone() {
+        Some(chain) => chain.current_model_name(cx),
+        None => Ok(engine.config().model_name.clone()),
     })
 }
 
