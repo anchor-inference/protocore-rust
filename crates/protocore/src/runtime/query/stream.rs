@@ -197,7 +197,8 @@ pub async fn drive_one_stream(
     }
     // `tool_surface_advertised` (`query.py:5212-5223`), claimed once the
     // event was handed over.
-    let (advert, described) = tool_surface_advertisement(engine, cx, &context.tools)?;
+    let (advert, described, advert_digest) =
+        tool_surface_advertisement(engine, cx, &context.tools)?;
     yield_event(engine, cx, advert).await?;
     if let Some((digest, audience)) = described {
         crate::runtime::tool_surface::note_surface_described(&digest, &audience);
@@ -253,8 +254,14 @@ pub async fn drive_one_stream(
         )
     })?;
 
-    // `_record_step_settings` (`query.py:5323`), after the fit.
-    let settings = record_step_settings(engine, cx, &request, EMPTY_SURFACE_DIGEST, None)?;
+    // `block_idx = engine.next_block_idx()` (`query.py:5275`): the round's
+    // first block index is taken before the provider is asked, whether or
+    // not a block ever opens on it.
+    let mut blocks = Blocks::new(engine.with_state(cx, |s| s.next_block_idx()));
+    // `_manifest_request(engine, request, call_purpose="run")` (`query.py:5319`).
+    manifest_request(engine, cx, &request, "run").await?;
+    // `_record_step_settings` (`query.py:5323`), after the fit and the manifest.
+    let settings = record_step_settings(engine, cx, &request, &advert_digest, None)?;
     if rc.step_settings_event_enabled {
         let evt = turn_event(
             engine,
@@ -277,11 +284,6 @@ pub async fn drive_one_stream(
     let calibration_request = request.clone();
 
     let llm = cx.ports().llm.clone();
-    // `result.reasoning_items` (`query.py:4927`): the opaque reasoning
-    // records every delta may carry, kept for the assistant message.
-    let text = &mut result.text_buffer;
-    let reasoning = &mut result.reasoning_buffer;
-    let reasoning_items = &mut result.reasoning_items;
     let mut stream = match cancellable_task(cx.cancel(), llm.stream_with_tools(cx, request)).await?
     {
         Ok(stream) => stream,
@@ -290,8 +292,14 @@ pub async fn drive_one_stream(
         }
         Err(other) => return Err(other.into()),
     };
-    let mut open: Option<(i64, ProviderDeltaKind)> = None;
-    let mut stop_reason: Option<String> = None;
+    // Decided once per attempt (`query.py:5355-5379`): the text of a
+    // terminal-only turn that only narrates is kept off the wire and out of
+    // the transcript; calls a forced terminal turn does not admit are
+    // withheld from the reader; the leading narration of a delegating run's
+    // first text block is held until it can be cut off the answer.
+    let suppress_meta_text = suppress_terminal_only_meta_text(engine, cx)?;
+    let mut withheld_call_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    blocks.head_scan_available = answer_narration_split_active(engine);
     let mut kind: Option<crate::ports::llm::StreamKind> = None;
     // `_iter_with_idle_watchdog(_as_provider_deltas(upstream), ...)`
     // (`query.py:5429-5435`): every wait for the next delta has its budget.
@@ -337,133 +345,119 @@ pub async fn drive_one_stream(
         };
         let Some(item) = item else { break };
         watchdog.observe(&item, timer.now());
+        // `ProviderDelta(...)` of an event (`delta_bridge.py:32`): a value
+        // the model refuses raises out of the iteration, as the attempt's
+        // failure.
+        let delta = match item {
+            StreamItem::Delta(d) => d,
+            StreamItem::Event(ev) => {
+                match crate::runtime::llm::delta_bridge::provider_delta_of(&ev) {
+                    Ok(Some(d)) => d,
+                    Ok(None) => continue,
+                    Err(error) => return Ok(AttemptEnd::Raised(delta_value_error(&error))),
+                }
+            }
+        };
         // `if engine.stop_requested: break` (`query.py:5436`), the first
         // statement of every iteration over the provider's deltas.
         if engine.stop_requested() {
             break;
         }
-        match item {
-            StreamItem::Event(ev) => match ev.name.as_str() {
-                // `stream_events_to_provider_deltas`: a block's stop is an
-                // empty text delta, a delta of kind `thinking` is reasoning.
-                "content_block_stop" => {
-                    content_delta(engine, cx, &mut open, ProviderDeltaKind::Text, text, "").await?;
-                }
-                "content_block_delta" => {
-                    let delta = ev.payload.get("text").and_then(Value::as_str).unwrap_or("");
-                    if ev.payload.get("kind").and_then(Value::as_str) == Some("thinking") {
-                        content_delta(
-                            engine,
-                            cx,
-                            &mut open,
-                            ProviderDeltaKind::Thinking,
-                            reasoning,
-                            delta,
-                        )
-                        .await?;
-                    } else {
-                        content_delta(engine, cx, &mut open, ProviderDeltaKind::Text, text, delta)
-                            .await?;
-                    }
-                }
-                // `if delta.kind is usage and delta.usage` (`query.py:5470`):
-                // an empty envelope is not one.
-                "usage" if !ev.payload.is_empty() => {
-                    if let Err(error) = add_usage(engine, cx, &calibration_request, &ev.payload) {
-                        return failed_attempt(error);
-                    }
-                }
-                "message_stop" => {
-                    // `_normalise_finish_reason(str(value).lower())`
-                    // (`llm/delta_bridge.py`); no reason is `stop`.
-                    let finish = ev.payload.get("stop_reason").map_or(
-                        crate::contracts::llm::FinishReason::Stop,
-                        crate::runtime::llm::delta_bridge::finish_reason_of_value,
-                    );
-                    stop_reason = Some(finish.as_str().to_string());
-                    // The finish delta ends the iteration (`query.py:5468`):
-                    // what the provider sends after it is not read.
-                    break;
-                }
-                name @ ("tool_use_start" | "tool_use_input_delta" | "tool_use_stop") => {
-                    return Err(TurnError::unbuilt(
-                        "stream",
-                        format!("the provider event {name:?}"),
-                    ));
-                }
-                // Unknown events are ignored, telemetry only.
-                _ => {}
-            },
-            StreamItem::Delta(d) => {
-                // `if delta.reasoning_items: result.reasoning_items.extend(...)`
-                // (`query.py:5439`), before the delta's kind is looked at.
-                if let Some(items) = d.reasoning_items.as_ref() {
-                    reasoning_items.extend(items.iter().cloned());
-                }
-                match d.kind {
-                    ProviderDeltaKind::Text => {
-                        content_delta(
-                            engine,
-                            cx,
-                            &mut open,
-                            ProviderDeltaKind::Text,
-                            text,
-                            d.content.as_deref().unwrap_or(""),
-                        )
-                        .await?;
-                    }
-                    ProviderDeltaKind::Thinking => {
-                        content_delta(
-                            engine,
-                            cx,
-                            &mut open,
-                            ProviderDeltaKind::Thinking,
-                            reasoning,
-                            d.content.as_deref().unwrap_or(""),
-                        )
-                        .await?;
-                    }
-                    ProviderDeltaKind::Usage => {
-                        if let Some(u) = d.usage.as_ref().filter(|u| !u.is_empty())
-                            && let Err(error) = add_usage(engine, cx, &calibration_request, u)
-                        {
-                            return failed_attempt(error);
-                        }
-                    }
-                    ProviderDeltaKind::Finish => {
-                        // `result.finish_reason = delta.finish_reason; break`.
-                        stop_reason = d.finish_reason.map(|f| f.as_str().to_string());
-                        break;
-                    }
-                    // A transport heartbeat: it resets the watchdog and is
-                    // nothing else (`query.py:5436-5747` has no branch for it).
-                    ProviderDeltaKind::Progress => {}
-                    other => {
-                        return Err(TurnError::unbuilt("stream", format!("a {other:?} delta")));
-                    }
+        // `result.reasoning_items.extend(...)` (`query.py:5439`), before the
+        // delta's kind is looked at.
+        if let Some(items) = delta.reasoning_items.as_ref() {
+            result.reasoning_items.extend(items.iter().cloned());
+        }
+        match delta.kind {
+            // `query.py:5442-5468`: the open block closes on its settled
+            // visibility, and the finish ends the iteration.
+            ProviderDeltaKind::Finish => {
+                blocks.close_open(engine, cx, result).await?;
+                result.finish_reason = delta.finish_reason.map(|f| f.as_str().to_string());
+                break;
+            }
+            // `if delta.kind is usage and delta.usage` (`query.py:5470`): an
+            // empty envelope is not one.
+            ProviderDeltaKind::Usage => {
+                if let Some(u) = delta.usage.as_ref().filter(|u| !u.is_empty())
+                    && let Err(error) = add_usage(engine, cx, &calibration_request, u)
+                {
+                    return failed_attempt(error);
                 }
             }
+            ProviderDeltaKind::Text | ProviderDeltaKind::Thinking => {
+                if suppress_meta_text && delta.kind == ProviderDeltaKind::Text {
+                    continue;
+                }
+                blocks.content(engine, cx, result, &delta).await?;
+            }
+            // `query.py:5620-5645`: a call a forced terminal turn does not
+            // admit is recorded on the attempt and never shown.
+            ProviderDeltaKind::ToolUseStart
+                if delta
+                    .tool_call_id
+                    .as_deref()
+                    .is_some_and(|id| !id.is_empty())
+                    && delta.tool_name.as_deref().is_some_and(|n| !n.is_empty())
+                    && crate::runtime::forced_terminal::request_mode(engine).is_some()
+                    && !super::terminal::forced_terminal_admits(
+                        engine,
+                        delta.tool_name.as_deref().unwrap_or_default(),
+                    ) =>
+            {
+                let id = delta.tool_call_id.clone().unwrap_or_default();
+                remember_tool_name(engine, &id, delta.tool_name.as_deref().unwrap_or_default());
+                withheld_call_ids.insert(id);
+            }
+            ProviderDeltaKind::ToolUseInput | ProviderDeltaKind::ToolUseStop
+                if delta
+                    .tool_call_id
+                    .as_ref()
+                    .is_some_and(|id| withheld_call_ids.contains(id)) =>
+            {
+                if delta.kind == ProviderDeltaKind::ToolUseStop
+                    && let Some(id) = delta.tool_call_id.as_deref().filter(|id| !id.is_empty())
+                {
+                    result.tool_calls.push(ToolCall {
+                        id: id.to_string(),
+                        name: tool_name_for(engine, id),
+                        arguments: delta.tool_input_final.clone().unwrap_or_default(),
+                        truncated_by_output_cap: false,
+                        args_partial_truncated: false,
+                    });
+                }
+            }
+            ProviderDeltaKind::ToolUseStart => {
+                blocks.tool_use_start(engine, cx, result, &delta).await?;
+            }
+            ProviderDeltaKind::ToolUseInput => {
+                blocks.emit(engine, cx, &delta).await?;
+            }
+            ProviderDeltaKind::ToolUseStop => {
+                blocks.tool_use_stop(engine, cx, result, &delta).await?;
+            }
+            // A transport heartbeat, or a kind the reference has no branch
+            // for: it resets the watchdog and is nothing else.
+            _ => {}
         }
     }
     // Leaving the iteration drops the provider's stream, as the reference
     // leaves its generator behind at the `break`.
     drop(stream);
-    // The finish reason of the round (`result.finish_reason`): `None` when
-    // the stream ended without a finish or the stop flag cut it short;
-    // `stop` is the model's own end of turn.
-    if let Some(finish) = stop_reason.as_deref()
+    // Every non-finish exit closes a block still open (`query.py:5748-5768`).
+    blocks.close_open(engine, cx, result).await?;
+    // The loop answers `stop` and `tool_use`; a round that stopped on its
+    // output cap or a provider's filter is the output-cap and refusal
+    // policies', which the native turn does not drive yet.
+    if let Some(finish) = result.finish_reason.as_deref()
         && finish != "stop"
+        && finish != "tool_use"
     {
         return Err(TurnError::unbuilt(
             "stream",
             format!("a round that stopped with {finish:?}"),
         ));
     }
-    // Every exit closes a block still open (`query.py:5748-5768`).
-    if let Some((idx, kind)) = open.take() {
-        close_block(engine, cx, idx, kind).await?;
-    }
-    result.finish_reason = stop_reason;
     Ok(AttemptEnd::Finished)
 }
 
@@ -501,6 +495,11 @@ fn refuse_forced_tool_slot(
     }
 }
 
+/// The `tool_surface_advertised` event, the claim to record once it was
+/// handed over (the digest and the reader, when the event describes the
+/// surface), and the surface's digest.
+type Advertisement = (TurnEvent, Option<(String, String)>, String);
+
 /// `_tool_surface_advertised_payload(engine, context)` (`query.py:1969`):
 /// the exact tool list sent to the provider, why each tool is on it and the
 /// roles it carries, with the descriptions on the first advertisement of a
@@ -509,7 +508,7 @@ fn tool_surface_advertisement(
     engine: &QueryEngine,
     cx: &mut CallCx,
     tools: &[crate::contracts::types::ToolDefinition],
-) -> Result<(TurnEvent, Option<(String, String)>), TurnError> {
+) -> Result<Advertisement, TurnError> {
     let config = engine.config();
     let policy = engine.effective_tool_policy();
     let roles = &config.tool_roles;
@@ -600,6 +599,7 @@ fn tool_surface_advertisement(
     Ok((
         turn_event(engine, EventType::ToolSurfaceAdvertised, payload),
         claim,
+        surface.digest,
     ))
 }
 
@@ -1072,6 +1072,73 @@ fn tool_policy_digest(policy: &crate::contracts::tool_registry::ToolVisibilityPo
     }))
 }
 
+/// `_manifest_request(engine, request, call_purpose=...)` (`query.py:1822`):
+/// with a sink configured, the manifest of the request about to be sent is
+/// built, its reference stamped on the engine (`note_request_manifest`,
+/// `query_engine.py:4634`), then handed to the sink; a sink that raises is
+/// logged and the run goes on. Inert without a sink.
+pub async fn manifest_request(
+    engine: &QueryEngine,
+    cx: &mut CallCx,
+    request: &LLMRequest,
+    call_purpose: &str,
+) -> Result<(), TurnError> {
+    use crate::contracts::observability::{
+        ManifestScope, REQUEST_MANIFEST_SCHEMA_KEY, build_request_manifest, constants_digest,
+    };
+    let config = engine.config();
+    let Some(sink) = config.request_manifest_sink.clone() else {
+        return Ok(());
+    };
+    let provider_chain_model = match cx.ports().provider_chain.clone() {
+        Some(chain) => Some(chain.current_model_name(cx)?),
+        None => None,
+    };
+    let rc = engine.rc();
+    let scope = ManifestScope {
+        attempt_scope: format!("{}/{}/{}", config.run_id, engine.turn_id(), call_purpose),
+        constants_sha256: constants_digest(&Value::Object(rc.to_document())),
+        inline_value_max_bytes: rc.request_manifest_inline_value_max_bytes,
+        provider_chain_position: engine.with_state(cx, |s| s.provider_chain_advances),
+        provider_chain_model,
+    };
+    let (manifest, bodies) =
+        build_request_manifest(request, &scope).map_err(TurnError::Internal)?;
+    let manifest_id = manifest.manifest_id();
+    let mut reference = Map::new();
+    reference.insert("manifest_id".into(), Value::from(manifest_id.clone()));
+    reference.insert(
+        REQUEST_MANIFEST_SCHEMA_KEY.into(),
+        Value::from(manifest.manifest_schema_version),
+    );
+    reference.insert(
+        "attempt_id".into(),
+        Value::from(manifest.attempt_id.clone()),
+    );
+    engine.with_state(cx, |s| s.last_request_manifest = Some(reference));
+    let attempt_id = manifest.attempt_id.clone();
+    let bodies: std::collections::BTreeMap<String, Vec<u8>> = bodies.into_iter().collect();
+    match sink
+        .record_request_manifest(cx, manifest, &manifest_id, bodies)
+        .await
+    {
+        Ok(()) => {}
+        // `except Exception as exc` (`query.py:1871`); anything else leaves.
+        Err(crate::ports::PortError::Exception(raised)) => {
+            tracing::warn!(
+                target: "protocore.runtime.query",
+                "request manifest sink failed for run={} attempt={} (err={}); the run continues \
+                 without the record",
+                config.run_id,
+                attempt_id,
+                raised.message()
+            );
+        }
+        Err(other) => return Err(other.into()),
+    }
+    Ok(())
+}
+
 /// `_record_step_settings` (`query.py:1898`).
 fn record_step_settings(
     engine: &QueryEngine,
@@ -1094,19 +1161,26 @@ fn record_step_settings(
         .extra
         .get("reasoning_effort")
         .and_then(Value::as_str);
-    let (rules_mark, previous) = engine.with_state(cx, |s| {
+    let (rules_mark, previous, rung, manifest_id) = engine.with_state(cx, |s| {
         (
             s.deferral.tool_rules_mark.clone(),
             s.last_step_settings.clone(),
+            s.provider_chain_advances,
+            // `str(manifest["manifest_id"])` of `engine.last_request_manifest`.
+            s.last_request_manifest
+                .as_ref()
+                .map(|m| match m.get("manifest_id") {
+                    Some(Value::String(id)) => id.clone(),
+                    Some(other) => other.to_string(),
+                    None => String::new(),
+                }),
         )
     });
     let values = obj(json!({
         "turn_id": engine.turn_id(),
         "model": request.model,
         "provider_model": provider_model,
-        // `_provider_chain_advances`: the stream area's count; no chain
-        // advances on the skeleton's path.
-        "provider_rung": 0,
+        "provider_rung": rung,
         "thinking_enabled": thinking,
         "reasoning_effort": effort,
         "forced_tool": forced_tool,
@@ -1120,16 +1194,8 @@ fn record_step_settings(
         "context_window": rc.model_context_window,
         "max_turns_per_run": rc.max_turns_per_run,
         "tool_timeout_seconds": rc.tool_timeout_seconds as f64,
-        // `last_request_manifest`: the observability area's; `None` while
-        // no manifest sink is wired.
-        "request_manifest_id": Value::Null,
+        "request_manifest_id": manifest_id,
     }));
-    if config.request_manifest_sink.is_some() {
-        return Err(TurnError::unbuilt(
-            "stream",
-            "_manifest_request with a manifest sink",
-        ));
-    }
     let settings =
         crate::contracts::step_settings::settle_step_settings(&values, previous.as_ref())
             .map_err(TurnError::Internal)?;
@@ -1147,83 +1213,410 @@ fn record_step_settings(
     Ok(settings)
 }
 
-/// `_content_block_visibility(kind, tool_interleaved=False)`
-/// (`query.py:3369`): reasoning is collapsed, prose public.
-fn block_visibility(kind: ProviderDeltaKind) -> &'static str {
-    if kind == ProviderDeltaKind::Thinking {
+/// `_content_block_visibility(kind, tool_interleaved=..., narration_prefix=...)`
+/// (`query.py:3369`): reasoning is collapsed, and so is text that shares a
+/// message with a call that continues the run or that is a narration cut off
+/// the answer; prose is public otherwise.
+fn block_visibility(
+    kind: ProviderDeltaKind,
+    tool_interleaved: bool,
+    narration_prefix: bool,
+) -> &'static str {
+    if kind == ProviderDeltaKind::Thinking || tool_interleaved || narration_prefix {
         "collapsed"
     } else {
         "public"
     }
 }
 
-/// The `content_block_stop` of the open block (`query.py:5546-5557`).
-async fn close_block(
-    engine: &QueryEngine,
-    cx: &mut CallCx,
-    idx: i64,
-    kind: ProviderDeltaKind,
-) -> Result<(), TurnError> {
-    let stop = turn_event(
-        engine,
-        EventType::ContentBlockStop,
-        obj(json!({
-            "turn_id": engine.turn_id(),
-            "block_idx": idx,
-            "visibility": block_visibility(kind),
-        })),
-    );
-    yield_event(engine, cx, stop).await
+/// `_tool_call_continues_run(engine, tool_name)` (`query.py:3533`): every
+/// call but the run's terminal one guarantees another turn; an unnamed call
+/// proves it only when the run has no terminal tool.
+fn tool_call_continues_run(engine: &QueryEngine, tool_name: Option<&str>) -> bool {
+    match engine.config().expected_terminal_tool.as_deref() {
+        None => true,
+        Some(terminal) => tool_name.is_some_and(|name| name != terminal),
+    }
 }
 
-/// A text or thinking delta (`query.py:5528-5617`): a change of kind closes
-/// the open block, a delta with no block open opens one (an empty delta
-/// too), the content goes to its buffer and, when there is any, on the wire
-/// (`delta_to_turn_events`).
-async fn content_delta(
+/// `_answer_narration_split_active(engine)` (`query.py:3434`).
+fn answer_narration_split_active(engine: &QueryEngine) -> bool {
+    let rc = engine.rc();
+    rc.delegated_answer_narration_split_enabled
+        && rc.delegated_answer_narration_scan_chars > 0
+        && engine.with_state_host(|s| s.run_delegated)
+}
+
+/// `_settled_narration_split(engine, text, complete=...)` (`query.py:3452`):
+/// `(narration, answer)` once knowable, `None` while the head may still grow.
+fn settled_narration_split(
     engine: &QueryEngine,
-    cx: &mut CallCx,
-    open: &mut Option<(i64, ProviderDeltaKind)>,
-    kind: ProviderDeltaKind,
-    buffer: &mut String,
-    delta: &str,
-) -> Result<(), TurnError> {
-    if let Some((idx, open_kind)) = *open
-        && open_kind != kind
-    {
-        close_block(engine, cx, idx, open_kind).await?;
-        *open = None;
+    text: &str,
+    complete: bool,
+) -> Option<(String, String)> {
+    let rc = engine.rc();
+    let span = crate::runtime::answer_narration::leading_narration_span(
+        text,
+        rc.delegated_answer_narration_scan_chars,
+        complete,
+    );
+    if !span.settled {
+        return None;
     }
-    let idx = match *open {
-        Some((idx, _)) => idx,
-        None => {
-            let (idx, turn_id) = {
-                let run_id = engine.config().run_id.clone();
-                engine.with_state(cx, |s| (s.next_block_idx(), s.turn_id(&run_id)))
-            };
-            *open = Some((idx, kind));
-            let start = turn_event(
-                engine,
-                EventType::ContentBlockStart,
-                obj(json!({
-                    "turn_id": turn_id,
-                    "block_idx": idx,
-                    "kind": kind.as_str(),
-                    "visibility": block_visibility(kind),
-                })),
-            );
-            yield_event(engine, cx, start).await?;
-            idx
-        }
+    if !span.found() {
+        return Some((String::new(), text.to_string()));
+    }
+    let total = text.chars().count();
+    let answer_chars = i64::try_from(total - span.length).unwrap_or(i64::MAX);
+    if answer_chars < rc.delegated_answer_narration_min_answer_chars {
+        return complete.then(|| (String::new(), text.to_string()));
+    }
+    let cut = text
+        .char_indices()
+        .nth(span.length)
+        .map_or(text.len(), |(at, _)| at);
+    Some((text[..cut].to_string(), text[cut..].to_string()))
+}
+
+/// `_terminal_tool_carries_answer_field(engine, terminal_tool)`
+/// (`query.py:8816`): whether the terminal tool takes the answer in its
+/// arguments; anything that cannot be read is treated as carrying it.
+fn terminal_tool_carries_answer_field(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    terminal_tool: &str,
+) -> Result<bool, TurnError> {
+    use crate::contracts::tool_roles::ToolArgumentSlot;
+    let Some(tool) = cx.ports().tools.get(cx, terminal_tool)? else {
+        return Ok(true);
     };
-    buffer.push_str(delta);
-    let mut d = crate::contracts::llm::ProviderDelta::new(kind);
-    d.content = Some(delta.to_string());
-    let run_id = engine.config().run_id.clone();
-    for evt in
-        crate::runtime::llm::delta_bridge::delta_to_turn_events(&d, &run_id, &engine.turn_id(), idx)
-    {
-        yield_event(engine, cx, evt).await?;
+    let Ok(definition) = tool.definition(cx) else {
+        return Ok(true);
+    };
+    let config = engine.config();
+    let answer_names: Vec<&String> = config
+        .tool_roles
+        .argument_aliases()
+        .filter(|(slot, _)| *slot == ToolArgumentSlot::Answer)
+        .flat_map(|(_, names)| names.iter())
+        .collect();
+    if answer_names.is_empty() {
+        return Ok(true);
     }
-    Ok(())
+    Ok(answer_names
+        .iter()
+        .any(|name| definition.parameters.properties.contains_key(name.as_str())))
+}
+
+/// `_suppress_terminal_only_meta_text(engine)` (`query.py:7815`): the text
+/// of a forced terminal request, or of a terminal-only turn of a background
+/// terminal tool after an answer was given, is narration nobody reads.
+fn suppress_terminal_only_meta_text(engine: &QueryEngine, cx: &CallCx) -> Result<bool, TurnError> {
+    if crate::runtime::forced_terminal::request_mode(engine).is_some() {
+        return Ok(true);
+    }
+    if !engine.with_state_host(|s| s.terminal_only_active) {
+        return Ok(false);
+    }
+    let Some(terminal_tool) = super::terminal::resolved_terminal_tool_name(engine) else {
+        return Ok(false);
+    };
+    if terminal_tool_carries_answer_field(engine, cx, &terminal_tool)? {
+        return Ok(false);
+    }
+    Ok(super::terminal::has_visible_assistant_prose_after_work(
+        engine,
+    )?)
+}
+
+/// `_pending_tool_call_names` (`query_engine.py:1280`): the name each
+/// streamed call announced at its start, by call id, for the stop that
+/// closes it. Not in `_REARM_PRESERVED_ATTRS`: an engine slot.
+#[derive(Clone, Debug, Default)]
+pub struct PendingToolCallNames(pub std::collections::HashMap<String, String>);
+
+/// `engine.remember_tool_name(tool_call_id, tool_name)` (`:2814`).
+pub fn remember_tool_name(engine: &QueryEngine, tool_call_id: &str, tool_name: &str) {
+    engine
+        .slots()
+        .with_unwitnessed(|names: &mut PendingToolCallNames| {
+            names
+                .0
+                .insert(tool_call_id.to_string(), tool_name.to_string());
+        });
+}
+
+/// `engine.tool_name_for(tool_call_id)` (`:2817`): `""` for an unknown id.
+pub fn tool_name_for(engine: &QueryEngine, tool_call_id: &str) -> String {
+    engine
+        .slots()
+        .with_unwitnessed(|names: &mut PendingToolCallNames| {
+            names.0.get(tool_call_id).cloned().unwrap_or_default()
+        })
+}
+
+/// `engine.forget_tool_name(tool_call_id)` (`:2820`).
+pub fn forget_tool_name(engine: &QueryEngine, tool_call_id: &str) {
+    engine
+        .slots()
+        .with_unwitnessed(|names: &mut PendingToolCallNames| {
+            names.0.remove(tool_call_id);
+        });
+}
+
+/// The `ValidationError` a `ProviderDelta` built from an event's payload
+/// raises, as the attempt's failure.
+fn delta_value_error(
+    error: &crate::runtime::llm::delta_bridge::DeltaValueError,
+) -> crate::ports::PortError {
+    crate::ports::PortError::exception(
+        [
+            "pydantic_core._pydantic_core.ValidationError".to_owned(),
+            "builtins.ValueError".to_owned(),
+            "builtins.Exception".to_owned(),
+            "builtins.BaseException".to_owned(),
+        ],
+        error.to_string(),
+    )
+}
+
+/// The content blocks of one attempt (`query.py:5275-5305`, `:5360-5425`):
+/// the index of the current block, the kind of the open one, whether the
+/// last index went to a tool call, whether a call that continues the run
+/// has started in this message, and the held head of a narration split.
+struct Blocks {
+    block_idx: i64,
+    open: Option<ProviderDeltaKind>,
+    last_block_was_tool: bool,
+    tool_interleaved: bool,
+    head: Option<String>,
+    head_scan_available: bool,
+}
+
+impl Blocks {
+    fn new(block_idx: i64) -> Self {
+        Self {
+            block_idx,
+            open: None,
+            last_block_was_tool: false,
+            tool_interleaved: false,
+            head: None,
+            head_scan_available: false,
+        }
+    }
+
+    fn next_idx(engine: &QueryEngine, cx: &mut CallCx) -> i64 {
+        engine.with_state(cx, |s| s.next_block_idx())
+    }
+
+    async fn event(
+        &self,
+        engine: &QueryEngine,
+        cx: &mut CallCx,
+        kind: EventType,
+        payload: Value,
+    ) -> Result<(), TurnError> {
+        let evt = turn_event(engine, kind, obj(payload));
+        yield_event(engine, cx, evt).await
+    }
+
+    /// `delta_to_turn_events(delta, ..., block_idx=block_idx)`.
+    async fn emit(
+        &self,
+        engine: &QueryEngine,
+        cx: &mut CallCx,
+        delta: &crate::contracts::llm::ProviderDelta,
+    ) -> Result<(), TurnError> {
+        let run_id = engine.config().run_id.clone();
+        for evt in crate::runtime::llm::delta_bridge::delta_to_turn_events(
+            delta,
+            &run_id,
+            &engine.turn_id(),
+            self.block_idx,
+        ) {
+            yield_event(engine, cx, evt).await?;
+        }
+        Ok(())
+    }
+
+    /// `_text_delta_events(engine, text, block_idx=...)` (`query.py:3490`).
+    async fn text(
+        &self,
+        engine: &QueryEngine,
+        cx: &mut CallCx,
+        text: &str,
+    ) -> Result<(), TurnError> {
+        let mut d = crate::contracts::llm::ProviderDelta::new(ProviderDeltaKind::Text);
+        d.content = Some(text.to_string());
+        self.emit(engine, cx, &d).await
+    }
+
+    /// `_emit_pending_head(complete=...)` (`query.py:5375-5425`).
+    async fn pending_head(
+        &mut self,
+        engine: &QueryEngine,
+        cx: &mut CallCx,
+        result: &mut StreamAttemptResult,
+        complete: bool,
+    ) -> Result<(), TurnError> {
+        let Some(head) = self.head.as_deref() else {
+            return Ok(());
+        };
+        let Some((narration, answer)) = settled_narration_split(engine, head, complete) else {
+            return Ok(());
+        };
+        self.head = None;
+        if !narration.is_empty() {
+            self.text(engine, cx, &narration).await?;
+            self.event(
+                engine,
+                cx,
+                EventType::ContentBlockStop,
+                json!({
+                    "turn_id": engine.turn_id(),
+                    "block_idx": self.block_idx,
+                    "visibility": block_visibility(ProviderDeltaKind::Text, self.tool_interleaved, true),
+                }),
+            )
+            .await?;
+            self.block_idx = Self::next_idx(engine, cx);
+            self.event(
+                engine,
+                cx,
+                EventType::ContentBlockStart,
+                json!({
+                    "turn_id": engine.turn_id(),
+                    "block_idx": self.block_idx,
+                    "kind": ProviderDeltaKind::Text.as_str(),
+                    "visibility": block_visibility(ProviderDeltaKind::Text, self.tool_interleaved, false),
+                }),
+            )
+            .await?;
+            result.narration_prefix_chars = narration.chars().count();
+        }
+        if !answer.is_empty() {
+            self.text(engine, cx, &answer).await?;
+        }
+        Ok(())
+    }
+
+    /// Close the open block, its held head released first, on the block's
+    /// settled visibility; nothing when no block is open.
+    async fn close_open(
+        &mut self,
+        engine: &QueryEngine,
+        cx: &mut CallCx,
+        result: &mut StreamAttemptResult,
+    ) -> Result<(), TurnError> {
+        let Some(kind) = self.open else {
+            return Ok(());
+        };
+        self.pending_head(engine, cx, result, true).await?;
+        self.event(
+            engine,
+            cx,
+            EventType::ContentBlockStop,
+            json!({
+                "turn_id": engine.turn_id(),
+                "block_idx": self.block_idx,
+                "visibility": block_visibility(kind, self.tool_interleaved, false),
+            }),
+        )
+        .await?;
+        self.open = None;
+        Ok(())
+    }
+
+    /// A text or thinking delta (`query.py:5528-5617`).
+    async fn content(
+        &mut self,
+        engine: &QueryEngine,
+        cx: &mut CallCx,
+        result: &mut StreamAttemptResult,
+        delta: &crate::contracts::llm::ProviderDelta,
+    ) -> Result<(), TurnError> {
+        if self.open.is_some_and(|open| open != delta.kind) {
+            self.close_open(engine, cx, result).await?;
+            self.block_idx = Self::next_idx(engine, cx);
+        }
+        if self.open.is_none() {
+            if self.last_block_was_tool {
+                self.block_idx = Self::next_idx(engine, cx);
+            }
+            self.event(
+                engine,
+                cx,
+                EventType::ContentBlockStart,
+                json!({
+                    "turn_id": engine.turn_id(),
+                    "block_idx": self.block_idx,
+                    "kind": delta.kind.as_str(),
+                    "visibility": block_visibility(delta.kind, self.tool_interleaved, false),
+                }),
+            )
+            .await?;
+            self.open = Some(delta.kind);
+            if self.head_scan_available && delta.kind == ProviderDeltaKind::Text {
+                self.head = Some(String::new());
+                self.head_scan_available = false;
+            }
+        }
+        let content = delta.content.as_deref().unwrap_or("");
+        if delta.kind == ProviderDeltaKind::Text {
+            result.text_buffer.push_str(content);
+            if let Some(head) = self.head.as_mut() {
+                head.push_str(content);
+                return self.pending_head(engine, cx, result, false).await;
+            }
+        } else {
+            result.reasoning_buffer.push_str(content);
+        }
+        self.emit(engine, cx, delta).await
+    }
+
+    /// `tool_use_start` (`query.py:5647-5685`).
+    async fn tool_use_start(
+        &mut self,
+        engine: &QueryEngine,
+        cx: &mut CallCx,
+        result: &mut StreamAttemptResult,
+        delta: &crate::contracts::llm::ProviderDelta,
+    ) -> Result<(), TurnError> {
+        self.tool_interleaved =
+            self.tool_interleaved || tool_call_continues_run(engine, delta.tool_name.as_deref());
+        self.close_open(engine, cx, result).await?;
+        self.block_idx = Self::next_idx(engine, cx);
+        self.last_block_was_tool = true;
+        if let (Some(id), Some(name)) = (
+            delta.tool_call_id.as_deref().filter(|id| !id.is_empty()),
+            delta.tool_name.as_deref().filter(|name| !name.is_empty()),
+        ) {
+            remember_tool_name(engine, id, name);
+        }
+        self.emit(engine, cx, delta).await
+    }
+
+    /// `tool_use_stop` (`query.py:5697-5734`): the call is recorded with the
+    /// parser's truncation signals, and the next block gets a fresh index.
+    async fn tool_use_stop(
+        &mut self,
+        engine: &QueryEngine,
+        cx: &mut CallCx,
+        result: &mut StreamAttemptResult,
+        delta: &crate::contracts::llm::ProviderDelta,
+    ) -> Result<(), TurnError> {
+        self.emit(engine, cx, delta).await?;
+        if let Some(id) = delta.tool_call_id.as_deref().filter(|id| !id.is_empty()) {
+            result.tool_calls.push(ToolCall {
+                id: id.to_string(),
+                name: tool_name_for(engine, id),
+                arguments: delta.tool_input_final.clone().unwrap_or_default(),
+                truncated_by_output_cap: delta.truncated_by_output_cap,
+                args_partial_truncated: delta.args_partial_truncated,
+            });
+        }
+        self.last_block_was_tool = false;
+        self.block_idx = Self::next_idx(engine, cx);
+        Ok(())
+    }
 }
