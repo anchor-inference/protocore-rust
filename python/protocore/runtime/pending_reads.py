@@ -62,25 +62,24 @@ disabled every entry point is a no-op, so behaviour is bit-identical to a build
 without the driver.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from typing import TYPE_CHECKING, Any
 from protocore.contracts.tool_roles import ToolArgumentSlot, ToolRole
 from protocore.contracts.types import PENDING_READS_METADATA_KEY
 from protocore.logging_utils import get_logger
 from protocore.runtime.tool_arguments import string_argument
-_logger = _Unbuilt("protocore.runtime.pending_reads._logger")
-forced_tool_name = _Unbuilt("protocore.runtime.pending_reads.forced_tool_name")
-is_enabled = _Unbuilt("protocore.runtime.pending_reads.is_enabled")
-_normalise = _Unbuilt("protocore.runtime.pending_reads._normalise")
-_same_file = _Unbuilt("protocore.runtime.pending_reads._same_file")
-_already_read = _Unbuilt("protocore.runtime.pending_reads._already_read")
-_abandoned = _Unbuilt("protocore.runtime.pending_reads._abandoned")
-_declared_paths = _Unbuilt("protocore.runtime.pending_reads._declared_paths")
-observe_tool_result = _Unbuilt("protocore.runtime.pending_reads.observe_tool_result")
-_record_read = _Unbuilt("protocore.runtime.pending_reads._record_read")
-_record_declarations = _Unbuilt("protocore.runtime.pending_reads._record_declarations")
-peek_forced_tool = _Unbuilt("protocore.runtime.pending_reads.peek_forced_tool")
-_attempts_exhausted = _Unbuilt("protocore.runtime.pending_reads._attempts_exhausted")
-charge_forced_attempt = _Unbuilt("protocore.runtime.pending_reads.charge_forced_attempt")
-note_not_forced = _Unbuilt("protocore.runtime.pending_reads.note_not_forced")
-release_exhausted = _Unbuilt("protocore.runtime.pending_reads.release_exhausted")
+from protocore._rs.runtime.pending_reads import _logger as _logger
+from protocore._rs.runtime.pending_reads import forced_tool_name as forced_tool_name
+from protocore._rs.runtime.pending_reads import is_enabled as is_enabled
+from protocore._rs.runtime.pending_reads import _normalise as _normalise
+from protocore._rs.runtime.pending_reads import _same_file as _same_file
+from protocore._rs.runtime.pending_reads import _already_read as _already_read
+from protocore._rs.runtime.pending_reads import _abandoned as _abandoned
+from protocore._rs.runtime.pending_reads import _declared_paths as _declared_paths
+from protocore._rs.runtime.pending_reads import observe_tool_result as observe_tool_result
+from protocore._rs.runtime.pending_reads import _record_read as _record_read
+from protocore._rs.runtime.pending_reads import _record_declarations as _record_declarations
+from protocore._rs.runtime.pending_reads import peek_forced_tool as peek_forced_tool
+from protocore._rs.runtime.pending_reads import _attempts_exhausted as _attempts_exhausted
+from protocore._rs.runtime.pending_reads import charge_forced_attempt as charge_forced_attempt
+from protocore._rs.runtime.pending_reads import note_not_forced as note_not_forced
+from protocore._rs.runtime.pending_reads import release_exhausted as release_exhausted

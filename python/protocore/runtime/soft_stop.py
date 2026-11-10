@@ -44,7 +44,6 @@ loop's job (:func:`protocore.runtime.query._soft_stop_cause`); deciding what
 entering MEANS is this module's.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from typing import TYPE_CHECKING, Final
 from protocore.contracts.llm import ProviderFailure
 from protocore.contracts.outcome import RunCause, RunOutcome
@@ -58,40 +57,40 @@ from protocore.contracts.types import (
 )
 from protocore.logging_utils import get_logger
 from protocore.runtime.events import EventType, TurnEvent
-_logger = _Unbuilt("protocore.runtime.soft_stop._logger")
-CAUSE_TOOL_CALL_BUDGET = _Unbuilt("protocore.runtime.soft_stop.CAUSE_TOOL_CALL_BUDGET")
-CAUSE_MAX_TURNS = _Unbuilt("protocore.runtime.soft_stop.CAUSE_MAX_TURNS")
-CAUSE_OUTPUT_TOKEN_BUDGET = _Unbuilt("protocore.runtime.soft_stop.CAUSE_OUTPUT_TOKEN_BUDGET")
-CAUSE_DEADLINE = _Unbuilt("protocore.runtime.soft_stop.CAUSE_DEADLINE")
-CAUSE_PROVIDER_ERROR = _Unbuilt("protocore.runtime.soft_stop.CAUSE_PROVIDER_ERROR")
-CAUSE_MODEL_NO_PROGRESS = _Unbuilt("protocore.runtime.soft_stop.CAUSE_MODEL_NO_PROGRESS")
-CAUSES = _Unbuilt("protocore.runtime.soft_stop.CAUSES")
-FAILING_CAUSES = _Unbuilt("protocore.runtime.soft_stop.FAILING_CAUSES")
-outcome_of = _Unbuilt("protocore.runtime.soft_stop.outcome_of")
-STAGE_NONE = _Unbuilt("protocore.runtime.soft_stop.STAGE_NONE")
-STAGE_NOTIFIED = _Unbuilt("protocore.runtime.soft_stop.STAGE_NOTIFIED")
-STAGE_WITHDRAWN = _Unbuilt("protocore.runtime.soft_stop.STAGE_WITHDRAWN")
-STAGE_FINALIZED = _Unbuilt("protocore.runtime.soft_stop.STAGE_FINALIZED")
-REASON_NOTIFIED = _Unbuilt("protocore.runtime.soft_stop.REASON_NOTIFIED")
-REASON_WITHDRAWN = _Unbuilt("protocore.runtime.soft_stop.REASON_WITHDRAWN")
-REASON_FINALIZED = _Unbuilt("protocore.runtime.soft_stop.REASON_FINALIZED")
-STOP_REASON = _Unbuilt("protocore.runtime.soft_stop.STOP_REASON")
-is_enabled = _Unbuilt("protocore.runtime.soft_stop.is_enabled")
-is_armed = _Unbuilt("protocore.runtime.soft_stop.is_armed")
-cause = _Unbuilt("protocore.runtime.soft_stop.cause")
-stage = _Unbuilt("protocore.runtime.soft_stop.stage")
-tools_withdrawn = _Unbuilt("protocore.runtime.soft_stop.tools_withdrawn")
-NO_TOOL_SENTINEL = _Unbuilt("protocore.runtime.soft_stop.NO_TOOL_SENTINEL")
-terminal_surface = _Unbuilt("protocore.runtime.soft_stop.terminal_surface")
-restricted_policy = _Unbuilt("protocore.runtime.soft_stop.restricted_policy")
-notification_text = _Unbuilt("protocore.runtime.soft_stop.notification_text")
-enter = _Unbuilt("protocore.runtime.soft_stop.enter")
-_has_notice = _Unbuilt("protocore.runtime.soft_stop._has_notice")
-_append_notice = _Unbuilt("protocore.runtime.soft_stop._append_notice")
-restore = _Unbuilt("protocore.runtime.soft_stop.restore")
-leave = _Unbuilt("protocore.runtime.soft_stop.leave")
-finalize = _Unbuilt("protocore.runtime.soft_stop.finalize")
-_state_event = _Unbuilt("protocore.runtime.soft_stop._state_event")
+from protocore._rs.runtime.soft_stop import _logger as _logger
+from protocore._rs.runtime.soft_stop import CAUSE_TOOL_CALL_BUDGET as CAUSE_TOOL_CALL_BUDGET
+from protocore._rs.runtime.soft_stop import CAUSE_MAX_TURNS as CAUSE_MAX_TURNS
+from protocore._rs.runtime.soft_stop import CAUSE_OUTPUT_TOKEN_BUDGET as CAUSE_OUTPUT_TOKEN_BUDGET
+from protocore._rs.runtime.soft_stop import CAUSE_DEADLINE as CAUSE_DEADLINE
+from protocore._rs.runtime.soft_stop import CAUSE_PROVIDER_ERROR as CAUSE_PROVIDER_ERROR
+from protocore._rs.runtime.soft_stop import CAUSE_MODEL_NO_PROGRESS as CAUSE_MODEL_NO_PROGRESS
+from protocore._rs.runtime.soft_stop import CAUSES as CAUSES
+from protocore._rs.runtime.soft_stop import FAILING_CAUSES as FAILING_CAUSES
+from protocore._rs.runtime.soft_stop import outcome_of as outcome_of
+from protocore._rs.runtime.soft_stop import STAGE_NONE as STAGE_NONE
+from protocore._rs.runtime.soft_stop import STAGE_NOTIFIED as STAGE_NOTIFIED
+from protocore._rs.runtime.soft_stop import STAGE_WITHDRAWN as STAGE_WITHDRAWN
+from protocore._rs.runtime.soft_stop import STAGE_FINALIZED as STAGE_FINALIZED
+from protocore._rs.runtime.soft_stop import REASON_NOTIFIED as REASON_NOTIFIED
+from protocore._rs.runtime.soft_stop import REASON_WITHDRAWN as REASON_WITHDRAWN
+from protocore._rs.runtime.soft_stop import REASON_FINALIZED as REASON_FINALIZED
+from protocore._rs.runtime.soft_stop import STOP_REASON as STOP_REASON
+from protocore._rs.runtime.soft_stop import is_enabled as is_enabled
+from protocore._rs.runtime.soft_stop import is_armed as is_armed
+from protocore._rs.runtime.soft_stop import cause as cause
+from protocore._rs.runtime.soft_stop import stage as stage
+from protocore._rs.runtime.soft_stop import tools_withdrawn as tools_withdrawn
+from protocore._rs.runtime.soft_stop import NO_TOOL_SENTINEL as NO_TOOL_SENTINEL
+from protocore._rs.runtime.soft_stop import terminal_surface as terminal_surface
+from protocore._rs.runtime.soft_stop import restricted_policy as restricted_policy
+from protocore._rs.runtime.soft_stop import notification_text as notification_text
+from protocore._rs.runtime.soft_stop import enter as enter
+from protocore._rs.runtime.soft_stop import _has_notice as _has_notice
+from protocore._rs.runtime.soft_stop import _append_notice as _append_notice
+from protocore._rs.runtime.soft_stop import restore as restore
+from protocore._rs.runtime.soft_stop import leave as leave
+from protocore._rs.runtime.soft_stop import finalize as finalize
+from protocore._rs.runtime.soft_stop import _state_event as _state_event
 __all__ = [
     "CAUSES",
     "CAUSE_DEADLINE",

@@ -12,7 +12,6 @@ The service that owns a public event stream decides when to use the gate and
 durably coordinates any terminal projection.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from dataclasses import dataclass
 from protocore.contracts.evidence import (
     CandidateReleasedProjection,
@@ -20,6 +19,6 @@ from protocore.contracts.evidence import (
     VerificationLifecycle,
 )
 from protocore.runtime.events import EventType, TurnEvent
-_HELD_CANDIDATE_EVENT_TYPES = _Unbuilt("protocore.runtime.candidate_delivery._HELD_CANDIDATE_EVENT_TYPES")
-CandidateDeliveryGate = _Unbuilt("protocore.runtime.candidate_delivery.CandidateDeliveryGate")
+from protocore._rs.runtime.candidate_delivery import _HELD_CANDIDATE_EVENT_TYPES as _HELD_CANDIDATE_EVENT_TYPES
+from protocore._rs.runtime.candidate_delivery import CandidateDeliveryGate as CandidateDeliveryGate
 __all__ = ["CandidateDeliveryGate"]
