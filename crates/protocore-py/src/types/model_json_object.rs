@@ -163,7 +163,7 @@ pub(crate) fn canonicalise<'py>(
         if !value.is_instance(&mapping)? {
             return Err(raise(
                 py,
-                model,
+                &crate::types::model_input::called_as(model),
                 vec![line(
                     py,
                     "dict_type",
@@ -187,7 +187,11 @@ pub(crate) fn canonicalise<'py>(
             }
         }
         if !refused.is_empty() {
-            return Err(raise(py, model, refused));
+            return Err(raise(
+                py,
+                &crate::types::model_input::called_as(model),
+                refused,
+            ));
         }
         let restored = match canonical_object(&value, label) {
             Ok(restored) => restored,
@@ -201,7 +205,11 @@ pub(crate) fn canonicalise<'py>(
                 let ctx = PyDict::new(py);
                 ctx.set_item("error", error.value(py))?;
                 failed.set_item("ctx", ctx)?;
-                return Err(raise(py, model, vec![failed]));
+                return Err(raise(
+                    py,
+                    &crate::types::model_input::called_as(model),
+                    vec![failed],
+                ));
             }
             Err(error) => return Err(error),
         };

@@ -188,6 +188,18 @@ fn spent() -> EngineState {
             std::sync::Arc::new(lock)
         },
         exact_count_model: Some("m".into()),
+        live_reasoning_effort: Some("xhigh".into()),
+        classified_reasoning_effort: Some("high".into()),
+        reasoning_effort_classified: true,
+        run_settled_emitted: true,
+        tool_call_ledger: vec![
+            serde_json::json!({"seq": 1, "name": "Note", "ok": true})
+                .as_object()
+                .cloned()
+                .unwrap(),
+        ],
+        tool_call_ledger_seq: 1,
+        tool_call_ledger_truncated: true,
         per_turn: PerTurnState {
             tool_call_truncated_recovery_count: 1,
             post_tool_empty_nudge_count: 1,
@@ -297,6 +309,13 @@ fn field(state: &EngineState, name: &str) -> String {
             )
         }),
         "exact_count_model" => format!("{:?}", s.exact_count_model),
+        "live_reasoning_effort" => format!("{:?}", s.live_reasoning_effort),
+        "classified_reasoning_effort" => format!("{:?}", s.classified_reasoning_effort),
+        "reasoning_effort_classified" => s.reasoning_effort_classified.to_string(),
+        "run_settled_emitted" => s.run_settled_emitted.to_string(),
+        "tool_call_ledger" => format!("{:?}", s.tool_call_ledger),
+        "tool_call_ledger_seq" => s.tool_call_ledger_seq.to_string(),
+        "tool_call_ledger_truncated" => s.tool_call_ledger_truncated.to_string(),
         "resumed_skill_catalog_sha256" => format!("{:?}", s.resumed_skill_catalog_sha256),
         "resumed_background_task_ids" => format!("{:?}", s.resumed_background_task_ids),
         "consecutive_empty_responses" => s.consecutive_empty_responses.to_string(),
@@ -424,6 +443,7 @@ fn classified() -> Inventory {
         resumed_skill_catalog_sha256 => Some("_resumed_skill_catalog_sha256"),
         resumed_background_task_ids => Some("_resumed_background_task_ids"),
         exact_token_counts => Some("_exact_token_counts"),
+        live_reasoning_effort => Some("_live_reasoning_effort"),
     ],
     started_over: [
         state, turn_count, block_idx, wire_round_seq, run_started_monotonic,
@@ -434,7 +454,8 @@ fn classified() -> Inventory {
         proactive_suspension_gates_left, proactive_suspension_prompt_tokens,
         idle_compaction_probe, consecutive_empty_responses, reasoning_length_cut_count,
         skip_terminal_hooks, run_cause, stored_stream_error, provider_chain_advances, run_delegated,
-        exact_count_model,
+        exact_count_model, classified_reasoning_effort, reasoning_effort_classified,
+        run_settled_emitted, tool_call_ledger, tool_call_ledger_seq, tool_call_ledger_truncated,
     ],
     }
 }

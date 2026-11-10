@@ -64,6 +64,7 @@ use crate::runtime::events::types::EventType;
 use crate::runtime::loop_state::LoopState;
 use crate::runtime::query_engine::{QueryEngine, TurnError};
 use crate::runtime::turn_policies::TurnPolicyRegistry;
+use crate::runtime::turn_policies::{effort_classifier, run_settled};
 
 /// An event of the turn, made the way `TurnEvent(type=…, run_id=…,
 /// payload=…)` is.
@@ -596,8 +597,8 @@ pub async fn drive_turn(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), Tur
     }
 
     // `_classify_reasoning_effort` (`:2593-2595`).
-    if config.reasoning_effort_classifier.is_some() {
-        return Err(TurnError::unbuilt("policies", "_classify_reasoning_effort"));
+    if let Some(chosen) = effort_classifier::classify_reasoning_effort(cx, engine).await? {
+        yield_event(engine, cx, chosen).await?;
     }
 
     // ── 4. Context bundle (`:2601-2642`).
@@ -1296,9 +1297,9 @@ pub async fn stream_one_assistant_message(
             if let Some(evt) = resume::inject_follow_up_into_history(engine)? {
                 yield_event(engine, cx, evt).await?;
                 resume::persist_live_control(engine, cx).await?;
-                // `engine._run_settled_emitted = False`: the latch of the
-                // run-settled event, which `maybe_run_settled` refuses
-                // while it is not built.
+                // `engine._run_settled_emitted = False` (`:4100`): the
+                // follow-up is a new stretch of the run, settled anew.
+                engine.with_state_host(|s| s.run_settled_emitted = false);
                 max_messages = max_messages.max(flags.snapshot().assistant_message_idx + 1);
                 current_context = recovery::rebuild_context_for_recovery(engine, cx).await?;
                 continue;
@@ -1421,6 +1422,7 @@ pub async fn emit_llm_terminal(
         let config = engine.config();
         tracing::warn!(
             target: "protocore.runtime.query",
+            exc_info = exc as &(dyn std::error::Error + 'static),
             "DIAG query.internal_error run={} tenant={} turn={} exception={} message={}",
             config.run_id,
             config.tenant_id,
@@ -1448,7 +1450,7 @@ pub async fn emit_llm_terminal(
     // reason whatever its taxonomy, and each flag the verdict has.
     if let Some(classified) = llm.as_ref().and_then(|e| e.classified_fields()) {
         if let Some(reason) = classified.reason {
-            error_payload.insert("classified_reason".into(), Value::from(reason));
+            error_payload.insert("classified_reason".into(), reason);
         }
         for (key, flag) in [
             ("retryable", classified.retryable),
@@ -1479,13 +1481,89 @@ pub async fn emit_llm_terminal(
     Ok(())
 }
 
-/// `_maybe_run_settled_event` (`query.py:1230`) while `run_settled_enabled`
-/// is off.
-async fn maybe_run_settled(engine: &QueryEngine, _cx: &CallCx) -> Result<(), TurnError> {
-    if engine.rc().run_settled_enabled {
-        return Err(TurnError::unbuilt("policies", "_maybe_run_settled_event"));
+/// `settled = _maybe_run_settled_event(engine)` and `if settled is not
+/// None: yield settled` (`query.py:2700`, `:2745`, `:4092`).
+async fn maybe_run_settled(engine: &QueryEngine, cx: &CallCx) -> Result<(), TurnError> {
+    if let Some(settled) = run_settled::maybe_run_settled_event(engine) {
+        yield_event(engine, cx, settled).await?;
     }
     Ok(())
+}
+
+/// What `_classify_reasoning_effort` (`query.py:3098`) reads of the engine
+/// and writes to it.
+impl effort_classifier::EffortHost for QueryEngine {
+    fn classifier(&self) -> Option<Arc<dyn crate::ports::policy::ReasoningEffortClassifier>> {
+        self.config().reasoning_effort_classifier.clone()
+    }
+    fn already_classified(&self) -> bool {
+        self.with_state_host(|s| s.reasoning_effort_classified)
+    }
+    fn live_effort_in_force(&self) -> bool {
+        self.with_state_host(|s| s.live_reasoning_effort.is_some())
+    }
+    fn mark_classified(&self) {
+        self.with_state_host(|s| s.reasoning_effort_classified = true);
+    }
+    fn base_effort(&self) -> String {
+        self.config().reasoning_effort.clone()
+    }
+    fn tenant_id(&self) -> String {
+        self.config().tenant_id.clone()
+    }
+    fn run_id(&self) -> String {
+        self.config().run_id.clone()
+    }
+    fn session_id(&self) -> String {
+        self.config().session_id.clone()
+    }
+    fn turn_id(&self) -> String {
+        QueryEngine::turn_id(self)
+    }
+    fn model(&self) -> String {
+        self.effective_model_name()
+    }
+    fn latest_user_message(&self) -> Option<Message> {
+        QueryEngine::latest_user_message(self).map(|m| (*m).clone())
+    }
+    fn state(&self) -> LoopState {
+        QueryEngine::state(self)
+    }
+    fn set_classified_effort(&self, effort: &str) {
+        self.with_state_host(|s| s.classified_reasoning_effort = Some(effort.to_string()));
+    }
+}
+
+/// What `_maybe_run_settled_event` (`query.py:1230`) reads of the engine and
+/// writes to it.
+impl run_settled::SettledHost for QueryEngine {
+    fn run_settled_enabled(&self) -> bool {
+        self.rc().run_settled_enabled
+    }
+    fn run_settled_emitted(&self) -> bool {
+        self.with_state_host(|s| s.run_settled_emitted)
+    }
+    fn latch_run_settled(&self) {
+        self.with_state_host(|s| s.run_settled_emitted = true);
+    }
+    fn state(&self) -> LoopState {
+        QueryEngine::state(self)
+    }
+    fn run_id(&self) -> String {
+        self.config().run_id.clone()
+    }
+    fn turn_id(&self) -> String {
+        QueryEngine::turn_id(self)
+    }
+    fn has_final_answer(&self) -> bool {
+        QueryEngine::has_final_answer(self)
+    }
+    fn tool_call_ledger(&self) -> Vec<Map<String, Value>> {
+        QueryEngine::tool_call_ledger(self)
+    }
+    fn tool_call_ledger_truncated(&self) -> bool {
+        QueryEngine::tool_call_ledger_truncated(self)
+    }
 }
 
 /// Step 4's guards: what `build_tool_surface` and `_llm_history`
@@ -1879,20 +1957,36 @@ pub mod policies {
     fn provider_failure(engine: &QueryEngine) -> ProviderFailurePolicy {
         use crate::runtime::turn_policies::RunCounter;
         use crate::runtime::turn_policies::provider_failure::ErrorLogger;
-        let logger = |engine: QueryEngine, name: &'static str| -> ErrorLogger {
+        let logger = |engine: QueryEngine, name: &'static str, traceback: bool| -> ErrorLogger {
             Arc::new(move |_, _, exc| {
                 let raised = exc.raised();
                 let config = engine.config();
-                tracing::warn!(
-                    target: "protocore.runtime.query",
-                    "DIAG {} run={} tenant={} turn={} exception={} message={}",
-                    name,
-                    config.run_id,
-                    config.tenant_id,
-                    engine.turn_id(),
-                    raised.class().rsplit('.').next().unwrap_or("Exception"),
-                    raised.message()
-                );
+                let exception = raised.class().rsplit('.').next().unwrap_or("Exception");
+                if traceback {
+                    // `_policy_log_stream_crash` logs with `exc_info=exc`.
+                    tracing::warn!(
+                        target: "protocore.runtime.query",
+                        exc_info = exc as &(dyn std::error::Error + 'static),
+                        "DIAG {} run={} tenant={} turn={} exception={} message={}",
+                        name,
+                        config.run_id,
+                        config.tenant_id,
+                        engine.turn_id(),
+                        exception,
+                        raised.message()
+                    );
+                } else {
+                    tracing::warn!(
+                        target: "protocore.runtime.query",
+                        "DIAG {} run={} tenant={} turn={} exception={} message={}",
+                        name,
+                        config.run_id,
+                        config.tenant_id,
+                        engine.turn_id(),
+                        exception,
+                        raised.message()
+                    );
+                }
                 Ok(())
             })
         };
@@ -1928,7 +2022,18 @@ pub mod policies {
             }),
             fallback_event: super::recovery::policy_fallback_event(engine),
             retry_event: super::recovery::policy_transient_retry_event(engine),
-            commit_usage: Arc::new(|_, _, _, _, _, _| Err(not_built("_policy_commit_usage"))),
+            // `_policy_commit_usage` (`query.py:546`) over `commit_usage`
+            // (`correctness_bind.py:22`), which does nothing while the usage
+            // ledger is off; the native engine keeps no usage rows yet.
+            commit_usage: {
+                let engine = engine.clone();
+                Arc::new(move |_, _, _, _, _, _| {
+                    if !engine.rc().usage_ledger_enabled {
+                        return Ok(None);
+                    }
+                    Err(not_built("_policy_commit_usage with the usage ledger on"))
+                })
+            },
             backoff: Arc::new(super::recovery::transient_retry_backoff_seconds),
             may_retry: super::recovery::transient_retry_permitted(engine),
             await_backoff: super::recovery::await_transient_retry_backoff(engine),
@@ -1947,8 +2052,8 @@ pub mod policies {
                     Ok(())
                 }),
             },
-            log_crash: logger(engine.clone(), "query.stream_crashed"),
-            log_failure: logger(engine.clone(), "query.stream_failed"),
+            log_crash: logger(engine.clone(), "query.stream_crashed", true),
+            log_failure: logger(engine.clone(), "query.stream_failed", false),
             store_stream_error: {
                 let engine = engine.clone();
                 Arc::new(move |exc, kind| {
@@ -1956,8 +2061,8 @@ pub mod policies {
                 })
             },
             error_reader: Arc::new(crate::runtime::loop_strategies::llm_error_of),
-            model_changed_event: None,
-            current_rung: None,
+            model_changed_event: Some(super::recovery::model_changed_event(engine)),
+            current_rung: Some(super::recovery::current_chain_rung(engine)),
             draw_retry: Some(super::recovery::draw_transient_retry(engine)),
         })
     }

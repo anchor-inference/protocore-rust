@@ -16,7 +16,7 @@
 //! Where it stops: `AnalyzedCatalogue` and `ToolIndex` are the crate's, so
 //! patching them on the module (`monkeypatch.setattr(tool_registry_module,
 //! "ToolIndex", ...)`) does not reach the registry — a native exception of
-//! the area; `_catalogue` is a fresh tuple on each read.
+//! the area.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -27,6 +27,7 @@ use protocore::exec::lock::{Level, LevelLock};
 use protocore::runtime::tool_registry::{
     LexiconChoice, MAX_CACHED_INDEXES, RegistryCore, Snapshot,
 };
+use protocore::runtime::tool_retrieval::AnalyzedCatalogue;
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyModule, PyString, PyTuple};
@@ -103,6 +104,17 @@ struct PyToolRegistry {
     groups: LevelLock<HashMap<String, Handle>>,
     retriever: Option<Py<PyAny>>,
     lexicon: Option<Py<PyLexicon>>,
+    /// The tuple `_catalogue` last handed out and the crate's catalogue it
+    /// wraps: while the registry caches that same catalogue, the attribute
+    /// reads as the same object, as the pin's does.
+    catalogue_view: LevelLock<Option<CatalogueView>>,
+}
+
+/// What `_catalogue` showed for one cached catalogue.
+struct CatalogueView {
+    generation: u64,
+    inner: Arc<AnalyzedCatalogue>,
+    tuple: Py<PyTuple>,
 }
 
 impl PyToolRegistry {
@@ -207,6 +219,7 @@ impl PyToolRegistry {
         let this = Self {
             core: RegistryCore::new(choice),
             groups: LevelLock::new(Level::Cell, HashMap::new()),
+            catalogue_view: LevelLock::new(Level::Cell, None),
             retriever: retriever
                 .filter(|value| !value.is_none())
                 .map(Bound::unbind),
@@ -448,14 +461,47 @@ impl PyToolRegistry {
         let Some((generation, catalogue)) = self.core.cached_catalogue() else {
             return Ok(None);
         };
-        let catalogue = Py::new(py, PyAnalyzedCatalogue::of(catalogue))?;
-        Ok(Some(PyTuple::new(
+        let held = self.catalogue_view.with(|view| {
+            view.as_ref()
+                .filter(|held| {
+                    held.generation == generation && Arc::ptr_eq(&held.inner, &catalogue)
+                })
+                .map(|held| held.tuple.clone_ref(py))
+        });
+        if let Some(tuple) = held {
+            return Ok(Some(tuple.into_bound(py)));
+        }
+        let wrapped = Py::new(py, PyAnalyzedCatalogue::of(catalogue.clone()))?;
+        let tuple = PyTuple::new(
             py,
             [
                 generation.into_pyobject(py)?.into_any(),
-                catalogue.into_bound(py).into_any(),
+                wrapped.into_bound(py).into_any(),
             ],
-        )?))
+        )?;
+        let replaced = self.catalogue_view.with(|view| {
+            view.replace(CatalogueView {
+                generation,
+                inner: catalogue,
+                tuple: tuple.clone().unbind(),
+            })
+        });
+        drop(replaced);
+        Ok(Some(tuple))
+    }
+
+    /// `RetrievalSettings.from_constants(LoopConstants())`: what a search
+    /// without settings of its own uses.
+    #[getter]
+    fn _default_settings<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let constants =
+            facade_attr(py, "protocore.contracts.runtime_constants", "LoopConstants")?.call0()?;
+        facade_attr(
+            py,
+            "protocore.contracts.tool_retrieval",
+            "RetrievalSettings",
+        )?
+        .call_method1("from_constants", (constants,))
     }
 
     #[getter]

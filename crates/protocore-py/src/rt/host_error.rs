@@ -224,11 +224,18 @@ fn classified_fields(verdict: &Bound<'_, PyAny>) -> ClassifiedFields {
             .and_then(|v| v.is_truthy().ok())
     };
     ClassifiedFields {
+        // `getattr(reason, "value", reason)`, the value itself: an HTTP
+        // status stays a number on the wire.
         reason: verdict
             .getattr("reason")
             .ok()
             .filter(|v| !v.is_none())
-            .and_then(|reason| wire_string(&reason)),
+            .map(|reason| reason.getattr("value").unwrap_or(reason))
+            .map(|reason| {
+                crate::types::pydantic::py_to_value(&reason).unwrap_or_else(|_| {
+                    serde_json::Value::from(reason.str().map(|t| t.to_string()).unwrap_or_default())
+                })
+            }),
         retryable: flag("retryable"),
         should_compress: flag("should_compress"),
         should_fallback: flag("should_fallback"),

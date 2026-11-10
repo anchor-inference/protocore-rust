@@ -54,7 +54,6 @@ than letting it propagate as a dispatch failure. (Validation errors still raise
 so the dispatcher surfaces a corrective message.)
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import inspect
 from datetime import UTC, datetime
 from typing import Any, ClassVar, Final
@@ -97,30 +96,30 @@ from protocore._rs.tools.memory import RECALL_DEFAULT_LIMIT as RECALL_DEFAULT_LI
 from protocore._rs.tools.memory import RECALL_MAX_LIMIT as RECALL_MAX_LIMIT
 from protocore._rs.tools.memory import DEFAULT_MEMORY_KIND as DEFAULT_MEMORY_KIND
 from protocore._rs.tools.memory import _normalise_kind as _normalise_kind
-_memory_disabled = _Unbuilt("protocore.tools.memory._memory_disabled")
-_resolved_similarity_threshold = _Unbuilt("protocore.tools.memory._resolved_similarity_threshold")
-_resolved_max_records_per_scope = _Unbuilt("protocore.tools.memory._resolved_max_records_per_scope")
-_resolve_scope = _Unbuilt("protocore.tools.memory._resolve_scope")
+from protocore._rs.tools.memory import _memory_disabled as _memory_disabled
+from protocore._rs.tools.memory import _resolved_similarity_threshold as _resolved_similarity_threshold
+from protocore._rs.tools.memory import _resolved_max_records_per_scope as _resolved_max_records_per_scope
+from protocore._rs.tools.memory import _resolve_scope as _resolve_scope
 from protocore._rs.tools.memory import _EMPTY_ALLOWLIST_FALLBACK as _EMPTY_ALLOWLIST_FALLBACK
-_allowed_scope_values = _Unbuilt("protocore.tools.memory._allowed_scope_values")
-_injected_scope_key = _Unbuilt("protocore.tools.memory._injected_scope_key")
+from protocore._rs.tools.memory import _allowed_scope_values as _allowed_scope_values
+from protocore._rs.tools.memory import _injected_scope_key as _injected_scope_key
 from protocore._rs.tools.memory import RememberInput as RememberInput
-RememberTool = _Unbuilt("protocore.tools.memory.RememberTool")
+from protocore._rs.tools.memory import RememberTool as RememberTool
 from protocore._rs.tools.memory import RecallInput as RecallInput
-RecallTool = _Unbuilt("protocore.tools.memory.RecallTool")
+from protocore._rs.tools.memory import RecallTool as RecallTool
 from protocore._rs.tools.memory import ForgetInput as ForgetInput
-ForgetTool = _Unbuilt("protocore.tools.memory.ForgetTool")
-_ambient_scope_keys = _Unbuilt("protocore.tools.memory._ambient_scope_keys")
-_allowed_recall_scopes = _Unbuilt("protocore.tools.memory._allowed_recall_scopes")
-_memory_disabled_error = _Unbuilt("protocore.tools.memory._memory_disabled_error")
-_blocked_write_error = _Unbuilt("protocore.tools.memory._blocked_write_error")
-memory_provenance = _Unbuilt("protocore.tools.memory.memory_provenance")
+from protocore._rs.tools.memory import ForgetTool as ForgetTool
+from protocore._rs.tools.memory import _ambient_scope_keys as _ambient_scope_keys
+from protocore._rs.tools.memory import _allowed_recall_scopes as _allowed_recall_scopes
+from protocore._rs.tools.memory import _memory_disabled_error as _memory_disabled_error
+from protocore._rs.tools.memory import _blocked_write_error as _blocked_write_error
+from protocore._rs.tools.memory import memory_provenance as memory_provenance
 from protocore._rs.tools.memory import _scannable_strings as _scannable_strings
-_accepts_keyword = _Unbuilt("protocore.tools.memory._accepts_keyword")
-_call_id = _Unbuilt("protocore.tools.memory._call_id")
-_non_fatal_error = _Unbuilt("protocore.tools.memory._non_fatal_error")
-_definition_from_model = _Unbuilt("protocore.tools.memory._definition_from_model")
-build_memory_tools = _Unbuilt("protocore.tools.memory.build_memory_tools")
+from protocore._rs.tools.memory import _accepts_keyword as _accepts_keyword
+from protocore._rs.tools.memory import _call_id as _call_id
+from protocore._rs.tools.memory import _non_fatal_error as _non_fatal_error
+from protocore._rs.tools.memory import _definition_from_model as _definition_from_model
+from protocore._rs.tools.memory import build_memory_tools as build_memory_tools
 __all__ = [
     "FORGET_TOOL_NAME",
     "MEMORY_ALLOWED_SCOPES_CONTEXT_KEY",

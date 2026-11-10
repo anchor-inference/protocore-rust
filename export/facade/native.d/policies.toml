@@ -48,9 +48,13 @@ names = [
     "protocore.runtime.loop_strategies._plan_fallback_instruction",
     "protocore.runtime.loop_strategies._plan_tool_definition",
     "protocore.runtime.loop_strategies.plan_tool_schema",
+    "protocore.runtime.turn_policies.TURN_POLICY_ORDER",
+    "protocore.runtime.turn_policies.TurnPolicyRegistry",
+    "protocore.runtime.turn_policies._order_index",
 ]
 # Field-only dataclasses the native code only builds: the facade copies the pin's.
 dataclass_python = [
     "protocore.runtime.deadline_clock.DeadlineClockRestore",
     "protocore.runtime.loop_guard.LoopGuardHit",
+    "protocore.runtime.turn_policies.RunCounter",
 ]

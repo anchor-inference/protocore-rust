@@ -31,6 +31,9 @@ NOT_CALLED = {
     ("protocore.contracts.middleware.ILifecycleRegistry", "around"):
         "next_ needs a native continuation as a Python callable",
     ("protocore.contracts.tools.Tool", "untrusted"): None,
+    ("protocore.contracts.tools.Tool", "always_load"): None,
+    ("protocore.contracts.tools.Tool", "tool_group"): None,
+    ("protocore.contracts.tools.Tool", "tool_roles"): None,
 }
 
 #: Protocol classes whose members are not port methods.

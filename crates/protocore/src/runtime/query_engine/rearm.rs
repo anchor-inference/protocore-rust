@@ -150,7 +150,7 @@ pub const REARM_PRESERVED_ATTRS: &[&str] = &[
 /// `_restored_model_change`, `_tool_rules_mark`, `_live_model_name`,
 /// `_steer_queue`, `_follow_up_queue`, `_queue_sync`,
 /// `_resumed_skill_catalog_sha256`, `_resumed_background_task_ids`,
-/// `_exact_token_counts` and `_last_step_settings` (and the estimate of the history, which is derived
+/// `_exact_token_counts`, `_live_reasoning_effort` and `_last_step_settings` (and the estimate of the history, which is derived
 /// from the history alone). Then `compaction_state.reset_retries()`
 /// (`:2688`). The caller checks `is_terminal` first, and clears the slots,
 /// the stop flag and the run state's streaks.
@@ -180,6 +180,7 @@ pub fn rearm_state(state: &mut EngineState) {
         resumed_skill_catalog_sha256: s.resumed_skill_catalog_sha256,
         resumed_background_task_ids: s.resumed_background_task_ids,
         exact_token_counts: s.exact_token_counts,
+        live_reasoning_effort: s.live_reasoning_effort,
         ..EngineState::default()
     };
     fresh.compaction_state.reset_retries();

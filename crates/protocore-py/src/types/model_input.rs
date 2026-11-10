@@ -260,6 +260,35 @@ fn model_type_error(py: Python<'_>, title: &str, refusals: &[Refusal], json: boo
     built.unwrap_or_else(|failed| failed)
 }
 
+thread_local! {
+    /// The name a refusal raised under [`TitleGuard`] is titled with.
+    static CALLED_AS: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// While it lives, a refusal that only knows its native model's name is
+/// titled with the class that was called, as Pydantic titles it. Held around
+/// the reading of one input, never around a nested model's.
+pub(crate) struct TitleGuard(Option<String>);
+
+impl TitleGuard {
+    pub(crate) fn class(cls: &Bound<'_, PyType>) -> Self {
+        let name = cls.name().ok().map(|name| name.to_string());
+        Self(CALLED_AS.with(|slot| slot.replace(name)))
+    }
+}
+
+impl Drop for TitleGuard {
+    fn drop(&mut self) {
+        CALLED_AS.with(|slot| *slot.borrow_mut() = self.0.take());
+    }
+}
+
+/// The title of a refusal of `model`: the class called when a
+/// [`TitleGuard`] is held, else the native model's name.
+pub(crate) fn called_as(model: &str) -> String {
+    CALLED_AS.with(|slot| slot.borrow().clone().unwrap_or_else(|| model.to_owned()))
+}
+
 /// What an error is titled with: the class called, or the name of the native
 /// one where a constructor is not handed its class.
 #[derive(Clone, Copy)]

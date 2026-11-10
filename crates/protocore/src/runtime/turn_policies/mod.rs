@@ -534,7 +534,8 @@ impl TurnPolicyRegistry {
     }
 }
 
-fn order_index(name: &str) -> Result<usize, UnknownTurnPolicyError> {
+/// The place of `name` in [`TURN_POLICY_ORDER`] (`_order_index`).
+pub fn order_index(name: &str) -> Result<usize, UnknownTurnPolicyError> {
     TURN_POLICY_ORDER
         .iter()
         .position(|known| *known == name)
