@@ -934,7 +934,9 @@ impl ToolPermissionGate {
             .await;
         let hook_result = match result {
             Ok(result) => result,
-            Err(PortError::Exception(raised)) => {
+            Err(PortError::Exception(raised))
+                if !raised.is_instance("protocore._rs.UnbuiltError") =>
+            {
                 tracing::warn!(
                     target: LOGGER,
                     exc = %raised,
