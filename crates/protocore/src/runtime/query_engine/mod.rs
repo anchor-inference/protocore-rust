@@ -552,14 +552,19 @@ impl QueryEngine {
         loop_state::assert_awaiting_is_witnessed(new_state, state.pending_interrupts.len() as i64)
             .map_err(|e| TurnError::Internal(e.to_string()))?;
         state.state = new_state;
-        // `reset_reasoning_recovery()` on a terminal state: the reasoning
-        // overrides are the recovery area's slots.
+        // `reset_reasoning_recovery()` on a terminal state is
+        // `transition_to`'s: the overrides are a slot of the recovery area.
         Ok(())
     }
 
-    /// `transition_to(new_state)` from the host's side.
+    /// `transition_to(new_state)` from the host's side; a terminal state
+    /// resets the reasoning recovery (`:2710-2711`).
     pub fn transition_to(&self, new_state: LoopState) -> Result<(), TurnError> {
-        self.with_state_host(|s| Self::transition_in(s, new_state))
+        self.with_state_host(|s| Self::transition_in(s, new_state))?;
+        if loop_state::is_terminal(new_state) {
+            crate::runtime::query::recovery::reset_reasoning_recovery(self);
+        }
+        Ok(())
     }
 
     // --- stop ------------------------------------------------------------
@@ -922,9 +927,15 @@ impl QueryEngine {
         self.0.run_state.store(Arc::new(state));
     }
 
-    /// `effective_thinking_enabled` (`:4331`) while no recovery or live
-    /// override is set: the config's.
+    /// `effective_thinking_enabled` (`:4331`): the reasoning-recovery
+    /// override of a length cut when set, else the config's (the live
+    /// override is not held natively yet).
     pub fn effective_thinking_enabled(&self) -> bool {
+        if let Some(thinking) =
+            crate::runtime::query::recovery::reasoning_recovery(self).thinking_enabled
+        {
+            return thinking;
+        }
         self.config().thinking_enabled
     }
 
@@ -985,9 +996,12 @@ impl QueryEngine {
 
     /// `engine.effective_reasoning_effort` (`:4339`): the live effort, else
     /// the classified one, else the config's (`or`: an empty string counts
-    /// as unset). The reasoning-recovery override that comes first in the
-    /// reference is never set by the native turn.
+    /// as unset), after the reasoning-recovery override of a length cut
+    /// (`_reasoning_recovery_effort`), which comes first when set.
     pub fn effective_reasoning_effort(&self) -> String {
+        if let Some(effort) = crate::runtime::query::recovery::reasoning_recovery(self).effort {
+            return effort;
+        }
         let (live, classified) = self.with_state_host(|s| {
             (
                 s.live_reasoning_effort.clone(),
