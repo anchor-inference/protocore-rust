@@ -414,6 +414,18 @@ pub struct ProseGateLatches {
     pub pointer_attempts: i64,
 }
 
+/// `_terminal_tool_nudge_required(engine)` (`query.py:7797`): a terminal
+/// tool is declared, the nudge is on, and no terminal tool result is in
+/// this run's history yet.
+pub fn terminal_tool_nudge_required(engine: &QueryEngine) -> bool {
+    let config = engine.config();
+    if history_has_terminal_tool_result(&engine.history(), config.expected_terminal_tool.as_deref())
+    {
+        return false;
+    }
+    config.expected_terminal_tool.is_some() && config.rc.terminal_tool_nudge_enabled
+}
+
 /// `_history_has_terminal_tool_result(engine)` (`query.py:7752`): a
 /// successful terminal tool result in THIS run, through the declared tool
 /// when one is declared.
