@@ -2017,7 +2017,18 @@ pub mod policies {
             }),
             fallback_event: super::recovery::policy_fallback_event(engine),
             retry_event: super::recovery::policy_transient_retry_event(engine),
-            commit_usage: Arc::new(|_, _, _, _, _, _| Err(not_built("_policy_commit_usage"))),
+            // `_policy_commit_usage` (`query.py:546`) over `commit_usage`
+            // (`correctness_bind.py:22`), which does nothing while the usage
+            // ledger is off; the native engine keeps no usage rows yet.
+            commit_usage: {
+                let engine = engine.clone();
+                Arc::new(move |_, _, _, _, _, _| {
+                    if !engine.rc().usage_ledger_enabled {
+                        return Ok(None);
+                    }
+                    Err(not_built("_policy_commit_usage with the usage ledger on"))
+                })
+            },
             backoff: Arc::new(super::recovery::transient_retry_backoff_seconds),
             may_retry: super::recovery::transient_retry_permitted(engine),
             await_backoff: super::recovery::await_transient_retry_backoff(engine),
