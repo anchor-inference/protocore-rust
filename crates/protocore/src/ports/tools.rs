@@ -78,6 +78,41 @@ pub trait Tool: Send + Sync {
         let _ = cx;
         Ok(false)
     }
+    /// `bool(getattr(tool, "is_concurrent_safe", False))`: the tool may run
+    /// beside its siblings of one message (`runtime/query.py`,
+    /// `_is_parallel_safe_tool`).
+    fn is_concurrent_safe(&self, cx: &CallCx) -> Result<bool, PortError> {
+        let _ = cx;
+        Ok(false)
+    }
+    /// `bool(getattr(tool, "is_destructive", False))`.
+    fn is_destructive(&self, cx: &CallCx) -> Result<bool, PortError> {
+        let _ = cx;
+        Ok(false)
+    }
+    /// `getattr(tool, "should_defer", False) is True` - the tool owns its own
+    /// clock (`runtime/tool_dispatch.py`, `_resolve_tool_timeout_seconds`).
+    fn should_defer(&self, cx: &CallCx) -> Result<bool, PortError> {
+        let _ = cx;
+        Ok(false)
+    }
+    /// `getattr(tool, "default_timeout_ms", None)` as a JSON value (`None`
+    /// when absent); the dispatcher coerces it.
+    fn default_timeout_ms(&self, cx: &CallCx) -> Result<Option<Value>, PortError> {
+        let _ = cx;
+        Ok(None)
+    }
+    /// `getattr(tool, "side_effect_class", None)` when it is a `str`.
+    fn side_effect_class(&self, cx: &CallCx) -> Result<Option<String>, PortError> {
+        let _ = cx;
+        Ok(None)
+    }
+    /// `tool if isinstance(tool, IDelegationTool) else None`
+    /// (`runtime/query.py`, `_tool_is_delegation` / `_delegation_tool`).
+    fn as_delegation(&self, cx: &CallCx) -> Result<Option<Arc<dyn DelegationTool>>, PortError> {
+        let _ = cx;
+        Ok(None)
+    }
 }
 
 /// `IToolRegistry` (`contracts/tool_registry.py:298`). Every method is sync.

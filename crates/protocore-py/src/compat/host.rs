@@ -114,6 +114,7 @@ pub(crate) static SYNC_TRAMPOLINE_CALLS: AtomicU64 = AtomicU64::new(0);
 pub(crate) static SYNC_THREAD_SAFE_CALLS: AtomicU64 = AtomicU64::new(0);
 
 /// A Python object of the host behind a port.
+#[derive(Clone)]
 pub(crate) struct HostObj {
     obj: Arc<Py<PyAny>>,
     thread_safe: bool,
