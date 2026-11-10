@@ -23,6 +23,7 @@ files = [
     "crates/protocore/src/runtime/context/manager.rs",
     "crates/protocore/src/runtime/context/mod.rs",
     "crates/protocore/src/runtime/context/session_compaction.rs",
+    "crates/protocore/src/runtime/context/session_compaction/**",
     "crates/protocore/src/runtime/context/session_memory.rs",
     "python/protocore/runtime/context/__init__.py",
     "python/protocore/runtime/context/manager.py",

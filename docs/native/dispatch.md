@@ -59,6 +59,43 @@ Built and answering the pin:
   (`bind/dispatch/post_init.rs`), which runs the reference's `__post_init__`
   (both host sets lowercased with `str.lower`).
 
+- **Outcome store** (`runtime/tool_outcomes.rs`): `OutcomeBook` (the
+  dict of `InMemoryToolOutcomeStore._records` over any record type: a
+  finished record is never overwritten, the first finish wins, insertion
+  order kept), `InMemoryToolOutcomeStore` (the `ToolOutcomeStore` port),
+  `new_invocation_id`, `unanswered_tool_use_positions` /
+  `unanswered_tool_uses`, `result_position` /
+  `place_result_in_source_order` over any `PairingView`.
+- **Durable intent** (`runtime/intent.rs`): `IntentRecord` and its
+  lifecycle (`mark_*`, `settle_*`), the fingerprint (`json.dumps(...,
+  ensure_ascii=False, sort_keys=True)` of the arguments, SHA-256, 32 hex
+  digits), `replay_policy_for`, `repeat_is_safe_for`, `commit_intent`,
+  `intent_from_dict` over an `IntentSource`, `assert_pause_matches`,
+  `find_intent`, `orphaned_intents`, `should_dispatch`. The run's records
+  are `EngineState.open_intents` (a re-arm keeps them), written by the
+  snapshot (`to_dict`) and read back by a resume (`from_dict`).
+- **Tool preconditions** (`runtime/tool_preconditions.rs`): the
+  resolution of `{param}` placeholders (`\w` as `re` reads it, path
+  fields normalised), the check, the satisfaction entries, the masking,
+  `derive_satisfied_from_messages`.
+- **Run tool preconditions** (`runtime/run_tool_preconditions.rs`): the
+  progress rules over `RunPreconditionState`, the engine's slot (a re-arm
+  clears it, as the pin's attributes are not preserved); the snapshot
+  writes it and a resume reads it back.
+- **Turn seams** (`query/dispatch.rs`): `replay_recorded_tool_outcomes`
+  and `discard_answered_tool_outcomes` with a store (`query.py:11349`,
+  `:11433`).
+- **Binding** of the four modules (`bind/dispatch/{outcomes,intent,
+  preconditions,run_preconditions,common}.rs`). The store keeps the host's
+  record objects and copies them with `model_copy`; `IntentRecord` is the
+  mutable slotted dataclass over Python fields (the crate decides the
+  transitions and writes back only what changed); a fingerprint's payload
+  is the interpreter's own `json.dumps(..., default=str)` (with `repr` when
+  it raises), so any Python value digests as in the pin. The precondition
+  functions read a host's engine through its attributes; on the native
+  engine the four `_tool_precondition_*` attributes are slots over the
+  crate's state.
+
 Checks: `crates/protocore-py/tests/test_dispatch_permission.py` loads the pin's
 `tool_permission.py` and `permission_widen.py` and runs them beside the wheel's over
 the same contracts: 9 702 gate decisions (two role maps, seven tools, 21 argument
@@ -70,18 +107,31 @@ in the three modules.
 
 ## Where it stops
 
-- `query/dispatch.rs` (`dispatch_tool_calls`, `interrupt_parked_event`, the
-  outcome replay and discard, `settle_interrupted_tool_intents`) and
-  `query/helpers.rs` (`synthesize_missing_tool_results`) are the skeleton's
-  `Unbuilt` seams. `runtime/tool_dispatch.rs` (`ToolDispatcher`),
-  `tool_preconditions`, `run_tool_preconditions`, `tool_outcomes`, `intent` and
-  the `$regex` matcher are not translated yet.
+- `query/dispatch.rs::dispatch_tool_calls` (the tool round,
+  `query.py:4151-4797`), `interrupt_parked_event` and
+  `query/helpers.rs::synthesize_missing_tool_results` are `Unbuilt`;
+  `settle_interrupted_tool_intents` answers only a run with no open intent.
+  `runtime/tool_dispatch.rs` (`ToolDispatcher`) and the `$regex` matcher
+  are not translated.
+- `engine.open_intents` has no Python attribute yet (the pin's list is
+  live and keeps the identity of its records); the query-module functions
+  the tests call directly (`_replay_recorded_tool_outcomes`, …) are the
+  facade's stand-ins (engine-surface's module).
 - The crate's `ToolPermissionGate::check` takes the tool's own
   `side_effect_class` as an argument (`CheckArgs::declared_side_effect_class`):
   the `Tool` port has no such property, so the dispatcher will read it off the
   host object.
 
 ## Known differences
+
+- `InMemoryToolOutcomeStore.list_run` returns the stored record objects
+  as the pin does; arguments of the store's methods are read when the
+  coroutine runs, except `discard`'s ids, read at the call.
+- `tool_preconditions` reads a call's arguments through `items()` once
+  (a mapping without `items` raises even with no placeholder).
+- `derive_satisfied_from_messages` decodes `arguments_json` with the
+  crate's lenient `json.loads` (`NaN` becomes `null`, a value no path
+  field holds).
 
 - `HttpDnsAllowlistPolicy` in the crate lowercases a host with Rust's full
   lowercase mapping (`py_lower`), the same mapping as `str.lower` but of Rust's

@@ -11,8 +11,7 @@
 //! engine's registry and context manager as the reference does. A tool is read as the reference reads it: `name`,
 //! `definition`, `getattr(tool, "tool_group", "")` and
 //! `getattr(tool, "tool_roles", ())`; a group and a definition through their
-//! JSON dump. The functions that take the engine wait for the engine's
-//! view (its configuration and context manager are not native yet).
+//! JSON dump. The functions that take the engine are in `deferral_engine.rs`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -39,7 +38,7 @@ native_dataclass!(
     "protocore.runtime.tool_deferral"
 );
 
-fn read<T: DeserializeOwned>(model: &Bound<'_, PyAny>) -> PyResult<T> {
+pub(super) fn read<T: DeserializeOwned>(model: &Bound<'_, PyAny>) -> PyResult<T> {
     let kwargs = PyDict::new(model.py());
     kwargs.set_item("mode", "json")?;
     let dumped = model.call_method("model_dump", (), Some(&kwargs))?;
@@ -68,7 +67,7 @@ fn discovers(tool: &Bound<'_, PyAny>) -> PyResult<bool> {
     own.contains(role)
 }
 
-fn tool_of(tool: &Bound<'_, PyAny>) -> PyResult<DeferralTool> {
+pub(super) fn tool_of(tool: &Bound<'_, PyAny>) -> PyResult<DeferralTool> {
     let own_group = match tool.getattr("tool_group") {
         Ok(group) if group.is_instance_of::<PyString>() => Some(group.extract::<String>()?),
         _ => None,
@@ -85,7 +84,7 @@ fn tools_of(tools: &Bound<'_, PyAny>) -> PyResult<Vec<DeferralTool>> {
     tools.try_iter()?.map(|tool| tool_of(&tool?)).collect()
 }
 
-fn groups_of(groups: &Bound<'_, PyAny>) -> PyResult<Vec<ToolGroup>> {
+pub(super) fn groups_of(groups: &Bound<'_, PyAny>) -> PyResult<Vec<ToolGroup>> {
     groups.try_iter()?.map(|group| read(&group?)).collect()
 }
 
@@ -94,7 +93,10 @@ fn definitions_of(definitions: &Bound<'_, PyAny>) -> PyResult<Vec<ToolDefinition
 }
 
 /// `ToolDeferral(...)` of the crate's decision.
-fn deferral_object(py: Python<'_>, found: &ToolDeferral) -> PyResult<Py<PyToolDeferral>> {
+pub(super) fn deferral_object(
+    py: Python<'_>,
+    found: &ToolDeferral,
+) -> PyResult<Py<PyToolDeferral>> {
     let pairs: Vec<Bound<'_, PyTuple>> = found
         .group_loads
         .iter()
@@ -137,7 +139,7 @@ fn _group_of(engine: &Bound<'_, PyAny>, name: &str) -> PyResult<String> {
 }
 
 /// The decision a `ToolDeferral` object holds.
-fn decision_of(decision: &Bound<'_, PyToolDeferral>) -> PyResult<ToolDeferral> {
+pub(super) fn decision_of(decision: &Bound<'_, PyToolDeferral>) -> PyResult<ToolDeferral> {
     let py = decision.py();
     let this = decision.get();
     let mut group_loads = Vec::new();
@@ -409,5 +411,6 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ] {
         add_function(&ns, MODULE, function)?;
     }
+    super::deferral_engine::register(m)?;
     Ok(())
 }
