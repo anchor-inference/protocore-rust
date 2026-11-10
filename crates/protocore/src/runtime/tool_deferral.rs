@@ -27,19 +27,24 @@ use std::sync::Arc;
 
 use crate::contracts::runtime_constants::LoopConstants;
 use crate::contracts::tool_registry::{
-    TOOL_GROUP_LOADS, ToolGroup, ToolVisibilityPolicy, group_rules_text, policy_admits,
+    TOOL_GROUP_LOADS, TOOL_GROUP_RULES_METADATA_KEY, TOOL_GROUPS_LOADED_METADATA_KEY,
+    TOOLS_LOADED_METADATA_KEY, ToolGroup, ToolVisibilityPolicy, group_rules_text, policy_admits,
     tool_group_of,
 };
 use crate::contracts::tool_roles::ToolRole;
-use crate::contracts::types::{Message, ToolDefinition};
+use crate::contracts::types::{Message, ToolCall, ToolDefinition};
 use crate::ports::tools::{SurfaceArgs, Tool, ToolRegistry};
 use crate::ports::{CallCx, PortError};
 use crate::runtime::context::budgets::derive_budgets;
 use crate::runtime::context::manager::ContextManager;
+use crate::runtime::events::envelope::TurnEvent;
+use crate::runtime::events::types::EventType;
 use crate::runtime::query_engine::{QueryEngine, QueryEngineConfig};
 use crate::runtime::text_analysis::pystr::casefold;
 use crate::runtime::token_counting::estimate_tokens;
+use crate::runtime::tool_dispatch::{DispatchErrorKind, DispatchOutcome};
 use crate::runtime::tool_retrieval::settings_from_constants;
+use crate::runtime::tool_retrieval::tool_line;
 use crate::runtime::tool_surface::definition_json;
 
 /// How the tools of a group came to be loaded, as `tool_group_loaded` says.
@@ -1380,6 +1385,439 @@ pub fn build_tool_surface<E: SurfaceEngine + ?Sized>(
     }
     base.extend(appended);
     Ok(base)
+}
+
+fn payload(value: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+    match value {
+        serde_json::Value::Object(map) => map,
+        _ => serde_json::Map::new(),
+    }
+}
+
+/// `_group_loaded_events(engine, loads)`: one `tool_group_loaded` per group,
+/// in name order: `{group: (via, tools)}`.
+fn group_loaded_events(
+    run_id: &str,
+    loads: &BTreeMap<String, (String, Vec<String>)>,
+) -> Vec<TurnEvent> {
+    loads
+        .iter()
+        .filter(|(_, (_, tools))| !tools.is_empty())
+        .map(|(group, (via, tools))| {
+            TurnEvent::new(
+                EventType::ToolGroupLoaded,
+                run_id,
+                payload(serde_json::json!({"group": group, "via": via, "tools": tools})),
+            )
+        })
+        .collect()
+}
+
+/// `seed_group_events(engine)`: `tool_group_loaded` for the groups the
+/// host's seed loaded; once per run, beside the first advertisement.
+pub fn seed_group_events<E: SurfaceEngine + ?Sized>(
+    engine: &E,
+    cx: &CallCx,
+) -> Result<Vec<TurnEvent>, PortError> {
+    let seeded = engine.with_deferral(|state, _| std::mem::take(&mut state.seeded_tool_names));
+    if seeded.is_empty() {
+        return Ok(Vec::new());
+    }
+    // A seeded name the run may not call was not loaded for it, whatever the
+    // seed said, and is not announced as loaded either.
+    let admitted = admits(engine, cx)?;
+    let present: HashSet<String> = engine
+        .context_manager()
+        .discovered_tool_names()
+        .into_iter()
+        .filter(|name| admitted(name))
+        .collect();
+    let mut by_group: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
+    for name in &seeded {
+        let group = if present.contains(name) {
+            group_of(engine, cx, name)?
+        } else {
+            String::new()
+        };
+        if !group.is_empty() {
+            by_group
+                .entry(group)
+                .or_insert_with(|| ("seed".to_owned(), Vec::new()))
+                .1
+                .push(name.clone());
+        }
+    }
+    Ok(group_loaded_events(&engine.config().run_id, &by_group))
+}
+
+/// `calls_held_for_rules(engine, calls)`: the calls of one model message to
+/// answer with their group's rules instead of running, each call's id mapped
+/// to its group. A call of a tool the request did not advertise was written
+/// without its schema, and - when its group has rules the run has not been
+/// given - without its rules.
+pub fn calls_held_for_rules<E: SurfaceEngine + ?Sized>(
+    engine: &E,
+    cx: &CallCx,
+    calls: &[ToolCall],
+) -> Result<BTreeMap<String, String>, PortError> {
+    let (advertised, given) = engine.with_deferral(|state, slots| {
+        (
+            slots.advertised_tool_names.clone(),
+            state.tool_group_rules_given.clone(),
+        )
+    });
+    let Some(advertised) = advertised else {
+        return Ok(BTreeMap::new());
+    };
+    let registry = engine.tools();
+    let groups = registry.tool_groups(cx)?;
+    let config = engine.config();
+    let discovery = discovery_names_of(&registry.list_all(cx)?, &config, cx)?;
+    let admitted = admits(engine, cx)?;
+    let mut held = BTreeMap::new();
+    for call in calls {
+        if advertised.contains(&call.name) || discovery.contains(&call.name) {
+            continue;
+        }
+        let Some(tool) = registry.get(cx, &call.name)? else {
+            continue;
+        };
+        if !admitted(&call.name) {
+            continue;
+        }
+        let group = tool_group_of(&call.name, tool.tool_group(cx)?.as_deref(), &groups);
+        let ruled = groups
+            .iter()
+            .any(|declared| declared.name == group && !declared.instructions.is_empty());
+        if !ruled || given.contains(&group) {
+            continue;
+        }
+        held.insert(call.id.clone(), group);
+    }
+    Ok(held)
+}
+
+/// `observe_dispatched_tool(engine, tool_name, tool_call_id, outcome)`: fold
+/// one dispatched call into the run's loaded tools; return what to announce.
+///
+/// Two things load a tool. A discovery tool's result names what it loaded
+/// (`protocore.tools_loaded`); only a tool in the discovery role is believed,
+/// and only for names the live policy admits. And a call of a registered tool
+/// the request did not advertise has already been served, since dispatch
+/// checks the policy and not the surface; loading it puts its schema in front
+/// of the model for the next call.
+pub fn observe_dispatched_tool<E: SurfaceEngine + ?Sized>(
+    engine: &E,
+    cx: &CallCx,
+    tool_name: &str,
+    tool_call_id: &str,
+    outcome: &DispatchOutcome,
+) -> Result<Vec<TurnEvent>, PortError> {
+    let manager = engine.context_manager();
+    let registry = engine.tools();
+    let Some(tool) = registry.get(cx, tool_name)? else {
+        return Ok(Vec::new());
+    };
+    manager.note_tool_used(tool_name);
+    let admitted = admits(engine, cx)?;
+    let config = engine.config();
+    let run_id = config.run_id.clone();
+    let mut events = Vec::new();
+    let discovery = discovery_names_of(std::slice::from_ref(&tool), &config, cx)?;
+    if discovery.contains(tool_name) {
+        let empty = serde_json::Map::new();
+        let metadata = outcome.metadata.as_ref().unwrap_or(&empty);
+        let Some(raw) = metadata
+            .get(TOOLS_LOADED_METADATA_KEY)
+            .and_then(serde_json::Value::as_array)
+        else {
+            return Ok(events);
+        };
+        if outcome.is_error {
+            return Ok(events);
+        }
+        let whole: HashSet<&str> = metadata
+            .get(TOOL_GROUPS_LOADED_METADATA_KEY)
+            .and_then(serde_json::Value::as_array)
+            .map(|names| names.iter().filter_map(serde_json::Value::as_str).collect())
+            .unwrap_or_default();
+        let via_query =
+            metadata.get("load_via").and_then(serde_json::Value::as_str) == Some("search");
+        let advertised_now = engine
+            .with_deferral(|_, slots| slots.advertised_tool_names.clone())
+            .unwrap_or_default();
+        let mut loaded: Vec<String> = Vec::new();
+        let mut newly: Vec<String> = Vec::new();
+        let mut by_group: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
+        for name in raw.iter().filter_map(serde_json::Value::as_str) {
+            if loaded.iter().any(|seen| seen == name) {
+                continue;
+            }
+            if registry.get(cx, name)?.is_none() || !admitted(name) {
+                continue;
+            }
+            loaded.push(name.to_owned());
+            if advertised_now.contains(name)
+                && !manager.discovered_tool_last_used().contains_key(name)
+            {
+                continue;
+            }
+            let group = group_of(engine, cx, name)?;
+            let as_group = if !group.is_empty() && whole.contains(group.as_str()) {
+                group.as_str()
+            } else {
+                ""
+            };
+            if manager.discover_tool(name, as_group) {
+                newly.push(name.to_owned());
+                if !group.is_empty() {
+                    let via = if !as_group.is_empty() {
+                        "group"
+                    } else if via_query {
+                        "search"
+                    } else {
+                        "select"
+                    };
+                    by_group
+                        .entry(group)
+                        .or_insert_with(|| (via.to_owned(), Vec::new()))
+                        .1
+                        .push(name.to_owned());
+                }
+            }
+        }
+        let declared = registry.tool_groups(cx)?;
+        if let Some(rules) = metadata
+            .get(TOOL_GROUP_RULES_METADATA_KEY)
+            .and_then(serde_json::Value::as_array)
+        {
+            let given: Vec<String> = rules
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .filter(|name| {
+                    declared
+                        .iter()
+                        .any(|group| group.name == *name && !group.instructions.is_empty())
+                })
+                .map(str::to_owned)
+                .collect();
+            engine.with_deferral(|state, _| state.tool_group_rules_given.extend(given));
+        }
+        if !loaded.is_empty() {
+            events.push(TurnEvent::new(
+                EventType::ToolDiscovered,
+                &run_id,
+                payload(serde_json::json!({
+                    "tool_call_id": tool_call_id,
+                    "tool_name": tool_name,
+                    "loaded_tool_names": loaded,
+                    "newly_loaded_tool_names": newly,
+                    "discovered_tool_names": manager.discovered_tool_names(),
+                })),
+            ));
+        }
+        events.extend(group_loaded_events(&run_id, &by_group));
+        let groups: Vec<String> = by_group.keys().cloned().collect();
+        catalogue_follows_load(engine, cx, &groups)?;
+        return Ok(events);
+    }
+    let advertised = engine.with_deferral(|_, slots| slots.advertised_tool_names.clone());
+    let Some(advertised) = advertised else {
+        return Ok(events);
+    };
+    if advertised.contains(tool_name)
+        || outcome.error_kind == Some(DispatchErrorKind::Permission)
+        || !admitted(tool_name)
+    {
+        return Ok(events);
+    }
+    let newly_loaded = manager.discover_tool(tool_name, "");
+    manager.note_tool_used(tool_name);
+    let deferred = engine.with_deferral(|state, _| {
+        state
+            .tool_deferral
+            .as_ref()
+            .is_some_and(|decision| decision.deferred_names.contains(tool_name))
+    });
+    events.push(TurnEvent::new(
+        EventType::ToolUnadvertisedCall,
+        &run_id,
+        payload(serde_json::json!({
+            "tool_call_id": tool_call_id,
+            "tool_name": tool_name,
+            "executed": true,
+            "success": !outcome.is_error,
+            "deferred": deferred,
+            "loaded": newly_loaded,
+            "discovered_tool_names": manager.discovered_tool_names(),
+        })),
+    ));
+    let group = group_of(engine, cx, tool_name)?;
+    if newly_loaded && !group.is_empty() {
+        let mut loads = BTreeMap::new();
+        loads.insert(
+            group.clone(),
+            ("direct_call".to_owned(), vec![tool_name.to_owned()]),
+        );
+        events.extend(group_loaded_events(&run_id, &loads));
+        catalogue_follows_load(engine, cx, &[group])?;
+    }
+    Ok(events)
+}
+
+/// `hold_call_for_rules(engine, call, group)`: load `call`'s whole group and
+/// answer it with the group's rules. The answer is not an error: nothing
+/// failed, and the model is one step from the call it wanted. Unless the
+/// whole group would not fit the tool list ([`group_load_overflow`]): then
+/// only the called tool is loaded and the answer says how to load the rest.
+pub fn hold_call_for_rules<E: SurfaceEngine + ?Sized>(
+    engine: &E,
+    cx: &CallCx,
+    call: &ToolCall,
+    group: &str,
+) -> Result<(String, Vec<TurnEvent>), PortError> {
+    let manager = engine.context_manager();
+    let registry = engine.tools();
+    let config = engine.config();
+    let declared = registry.tool_groups(cx)?;
+    let declaration = declared.iter().find(|candidate| candidate.name == group);
+    let first = engine.with_deferral(|state, _| !state.tool_group_rules_given.contains(group));
+    let admitted = admits(engine, cx)?;
+    let advertised = engine
+        .with_deferral(|_, slots| slots.advertised_tool_names.clone())
+        .unwrap_or_default();
+    let mut on_surface: BTreeSet<String> = advertised.clone();
+    on_surface.extend(tools_loaded_this_step(engine, cx)?);
+    let already = manager.discovered_tool_last_used();
+    let mut members: Vec<String> = Vec::new();
+    for tool in registry.list_all(cx)? {
+        let name = tool.name(cx)?;
+        if tool_group_of(&name, tool.tool_group(cx)?.as_deref(), &declared) == group
+            && admitted(&name)
+            && (!advertised.contains(&name) || already.contains_key(&name))
+        {
+            members.push(name);
+        }
+    }
+    members.sort();
+    if !members.contains(&call.name) {
+        members.push(call.name.clone());
+        members.sort();
+    }
+    let definitions = |names: &[String]| -> Result<Vec<ToolDefinition>, PortError> {
+        let mut out = Vec::new();
+        for name in names {
+            if let Some(tool) = registry.get(cx, name)? {
+                out.push(tool.definition(cx)?);
+            }
+        }
+        Ok(out)
+    };
+    let adding: Vec<String> = members
+        .iter()
+        .filter(|name| !on_surface.contains(*name))
+        .cloned()
+        .collect();
+    let surface_names: Vec<String> = on_surface.iter().cloned().collect();
+    let mut unloaded: Vec<String> = Vec::new();
+    if !group_load_overflow(
+        &config.rc,
+        &definitions(&surface_names)?,
+        &definitions(&adding)?,
+    )
+    .is_empty()
+    {
+        unloaded = members
+            .iter()
+            .filter(|name| **name != call.name)
+            .cloned()
+            .collect();
+        members = vec![call.name.clone()];
+    }
+    let as_group = if unloaded.is_empty() { group } else { "" };
+    let newly: Vec<String> = members
+        .iter()
+        .filter(|name| manager.discover_tool(name, as_group))
+        .cloned()
+        .collect();
+    let rules = declaration
+        .map(|declared| declared.instructions.clone())
+        .unwrap_or_default();
+    if first && !rules.is_empty() {
+        engine.with_deferral(|state, _| {
+            state.tool_group_rules_given.insert(group.to_owned());
+        });
+    }
+    let signature = match registry.get(cx, &call.name)? {
+        Some(tool) => tool_line(&tool.definition(cx)?),
+        None => call.name.clone(),
+    };
+    let discovery = discovery_names_of(&registry.list_all(cx)?, &config, cx)?;
+    let discovery_tool = discovery
+        .iter()
+        .find(|name| admitted(name))
+        .cloned()
+        .unwrap_or_default();
+    let mark = engine.with_deferral(|state, _| state.tool_rules_mark.clone());
+    let content = held_call_text(
+        &call.name,
+        group,
+        &HeldCall {
+            rules: &rules,
+            signature: &signature,
+            loaded: &members,
+            first,
+            mark: &mark,
+            unloaded: &unloaded,
+            discovery_tool: &discovery_tool,
+        },
+    );
+    let deferred = engine.with_deferral(|state, _| {
+        state
+            .tool_deferral
+            .as_ref()
+            .is_some_and(|decision| decision.deferred_names.contains(&call.name))
+    });
+    let mut events = vec![TurnEvent::new(
+        EventType::ToolUnadvertisedCall,
+        &config.run_id,
+        payload(serde_json::json!({
+            "tool_call_id": call.id,
+            "tool_name": call.name,
+            "executed": false,
+            "success": false,
+            "deferred": deferred,
+            "loaded": newly.contains(&call.name),
+            "discovered_tool_names": manager.discovered_tool_names(),
+        })),
+    )];
+    if !newly.is_empty() {
+        let mut loads = BTreeMap::new();
+        loads.insert(group.to_owned(), ("direct_call".to_owned(), newly));
+        events.extend(group_loaded_events(&config.run_id, &loads));
+        catalogue_follows_load(engine, cx, &[group.to_owned()])?;
+    }
+    Ok((content, events))
+}
+
+/// `tool_group_states(decision, advertised, engine)`: each group's load mode
+/// and state on one request, by name.
+pub fn tool_group_states<E: SurfaceEngine + ?Sized>(
+    engine: &E,
+    cx: &CallCx,
+    decision: Option<&ToolDeferral>,
+    advertised: &BTreeSet<String>,
+) -> Result<Vec<(String, String, String)>, PortError> {
+    if decision.is_none() {
+        return Ok(Vec::new());
+    }
+    let mut loaded_groups = HashSet::new();
+    for name in engine.context_manager().discovered_tool_names() {
+        if advertised.contains(&name) {
+            loaded_groups.insert(group_of(engine, cx, &name)?);
+        }
+    }
+    Ok(group_states(decision, &loaded_groups))
 }
 
 /// What the engine keeps of this module in its slots: the attributes
