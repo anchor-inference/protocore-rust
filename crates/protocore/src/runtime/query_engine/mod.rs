@@ -209,6 +209,23 @@ pub trait SnapshotSource: Send + Sync {
         let _ = cx;
         self.snapshot(engine)
     }
+
+    /// [`snapshot_with`](Self::snapshot_with), its history possibly held
+    /// shared and dumped when the payload is read
+    /// ([`SharedSnapshot`](crate::ports::snapshot::SharedSnapshot)). By
+    /// default the payload is built whole.
+    fn snapshot_shared(
+        &self,
+        cx: &CallCx,
+        engine: &QueryEngine,
+    ) -> Result<crate::ports::snapshot::SharedSnapshot, TurnError> {
+        match self.snapshot_with(cx, engine)? {
+            Value::Object(payload) => Ok(crate::ports::snapshot::SharedSnapshot::ready(payload)),
+            other => Err(TurnError::Internal(format!(
+                "a snapshot is a mapping, not {other}"
+            ))),
+        }
+    }
 }
 
 /// What other areas of the crate plug into the turn. An empty seam is a
