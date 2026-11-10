@@ -14,7 +14,9 @@ pub mod harness;
 
 use std::sync::Arc;
 
+use protocore::contracts::llm::LLMRequest;
 use protocore::contracts::runtime_constants::LoopConstants;
+use protocore::contracts::types::{Message, MessageRole, StopReason};
 use protocore::ports::Ports;
 use protocore::ports::drive::{DriveId, NativeDrive};
 use protocore::ports::llm::{LlmProvider, Summariser};
@@ -88,8 +90,8 @@ fn the_manager_reads_the_engines_config_and_ports() {
     );
 }
 
-#[test]
-fn the_summariser_is_the_compaction_provider_then_the_ladder() {
+#[tokio::test]
+async fn the_summariser_is_the_compaction_provider_then_the_ladder() {
     let llm: Arc<dyn LlmProvider> = Arc::new(InMemoryLLMProvider::new());
     let small: Arc<dyn LlmProvider> = Arc::new(InMemoryLLMProvider::new());
     let mut p = ports(llm.clone());
@@ -100,17 +102,27 @@ fn the_summariser_is_the_compaction_provider_then_the_ladder() {
         &small
     ));
 
-    let rung: Arc<dyn LlmProvider> = Arc::new(InMemoryLLMProvider::new());
+    // With a ladder: a `SummariserLadder` over its rungs, falling back to
+    // the run's provider as the drive's ports have it at the call.
+    let rung_mem = InMemoryLLMProvider::new();
+    rung_mem.queue_response("summary", StopReason::EndTurn, 1, 1);
+    let rung: Arc<dyn LlmProvider> = Arc::new(rung_mem.clone());
     p.compaction_providers = Arc::from(vec![Summariser {
         provider: rung.clone(),
         model: "s".into(),
         label: String::new(),
     }]);
     let engine = QueryEngine::new(config_with(Map::new(), Vec::new()), p).unwrap();
-    assert!(same(
-        &engine.context_manager().compaction_llm().unwrap(),
-        &rung
-    ));
+    let summariser = engine.context_manager().compaction_llm().unwrap();
+    assert!(!same(&summariser, &rung));
+    assert!(!same(&summariser, &llm));
+    let (drive, _pull) = NativeDrive::open();
+    let cx = engine.call_cx(drive, DriveId::next());
+    let request = LLMRequest::new("m", vec![Message::text_message(MessageRole::User, "sum")]);
+
+    let answered = summariser.complete_text(&cx, request).await.unwrap();
+    assert_eq!(answered.message.text(), "summary");
+    assert_eq!(rung_mem.calls().len(), 1);
 }
 
 #[test]
