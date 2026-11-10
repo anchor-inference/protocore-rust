@@ -21,6 +21,10 @@ use crate::contracts::interrupt::InterruptResolution;
 use crate::contracts::types::{Message, ToolCall};
 use crate::ports::drive::CallCx;
 use crate::runtime::events::envelope::TurnEvent;
+use crate::runtime::events::types::EventType;
+use crate::runtime::live_control::{
+    KIND_FOLLOW_UP, KIND_STEER, QueueEntry, QueuedPrompt, placed_as_user_message, placed_count,
+};
 use crate::runtime::query_engine::{QueryEngine, TurnError};
 
 const AREA: &str = "resume";
@@ -88,11 +92,23 @@ pub struct RestoredQueue {
 }
 
 /// `restore_queued_items(engine)` (`runtime/live_control.py:182`): the
-/// steer and follow-up queues drained. The queues are not in the native
-/// state until the area builds them, and the reload that would fill them
-/// is refused ([`reload_live_control`]), so they are empty.
-pub fn restore_queued_items(_engine: &QueryEngine) -> Result<RestoredQueue, TurnError> {
-    Ok(RestoredQueue::default())
+/// steer and follow-up queues drained, each item whole, steers first;
+/// `_restored_queue_text(items)` (`query.py:1601`) beside them.
+pub fn restore_queued_items(engine: &QueryEngine) -> Result<RestoredQueue, TurnError> {
+    let items = engine.with_state_host(|s| s.live_queues.restore());
+    let text = items
+        .iter()
+        .map(|item| item.stripped())
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    Ok(RestoredQueue {
+        text,
+        items: items
+            .iter()
+            .map(|item| Value::Object(item.to_dict()))
+            .collect(),
+    })
 }
 
 /// `_reload_live_control(engine)` (`query.py:1585`): the host's
@@ -111,27 +127,101 @@ pub async fn reload_live_control(engine: &QueryEngine, _cx: &mut CallCx) -> Resu
 }
 
 /// `_persist_live_control(engine)` (`query.py:1593`): the host's
-/// `persist_live_control`, when it has one. Nothing is queued natively, so
-/// nothing changed that it would persist.
-pub async fn persist_live_control(
-    _engine: &QueryEngine,
-    _cx: &mut CallCx,
-) -> Result<(), TurnError> {
+/// `persist_live_control`, when it has one.
+pub async fn persist_live_control(engine: &QueryEngine, _cx: &mut CallCx) -> Result<(), TurnError> {
+    if engine
+        .host()
+        .is_some_and(|host| host.has_attr("persist_live_control"))
+    {
+        return Err(TurnError::unbuilt(
+            AREA,
+            "persist_live_control after the queues changed",
+        ));
+    }
     Ok(())
 }
 
-/// `_inject_steer_into_history(engine)` (`query.py:1635`): no steer is
-/// queued natively.
-pub fn inject_steer_into_history(_engine: &QueryEngine) -> Result<Option<TurnEvent>, TurnError> {
-    Ok(None)
+/// `_inject_queue_into_history(engine, kind=..., raw_queue=..., mode=...)`
+/// (`query.py:1604-1632`): the front of the queue placed as one user
+/// message, the rest left queued.
+fn inject_queue_into_history(
+    engine: &QueryEngine,
+    kind: &'static str,
+) -> Result<Option<TurnEvent>, TurnError> {
+    let rc = engine.rc();
+    let mode = if kind == KIND_STEER {
+        rc.steer_default_mode
+    } else {
+        rc.follow_up_default_mode
+    };
+    let enabled = rc.steer_follow_up_enabled;
+    let placed = engine.with_state_host(
+        |s| -> Result<Option<(Vec<QueuedPrompt>, usize)>, TurnError> {
+            let queue = if kind == KIND_STEER {
+                &mut s.live_queues.steer
+            } else {
+                &mut s.live_queues.follow_up
+            };
+            if !enabled || queue.is_empty() {
+                return Ok(None);
+            }
+            // `[QueuedPrompt.from_dict(raw) for raw in raw_queue]`.
+            let items = queue
+                .iter()
+                .map(|raw| match raw {
+                    QueueEntry::Dict(map) => QueuedPrompt::from_dict(map).map_err(|missing| {
+                        TurnError::Internal(format!("KeyError: '{}'", missing.0))
+                    }),
+                    QueueEntry::Prompt(item) => Ok(item.clone()),
+                    QueueEntry::Other { .. } => Err(TurnError::Internal(
+                        "a queued entry that is not a dict cannot be placed".into(),
+                    )),
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let count = placed_count(items.len(), mode);
+            let Some(message) = placed_as_user_message(&items[..count]) else {
+                return Ok(None);
+            };
+            s.history.push(message);
+            let remaining: Vec<QueueEntry> = items[count..]
+                .iter()
+                .map(|item| QueueEntry::Dict(item.to_dict()))
+                .collect();
+            let left = remaining.len();
+            *queue = remaining;
+            Ok(Some((items[..count].to_vec(), left)))
+        },
+    )?;
+    let Some((placed, remaining)) = placed else {
+        return Ok(None);
+    };
+    let mut payload = Map::new();
+    payload.insert(
+        "placed".into(),
+        Value::Array(
+            placed
+                .iter()
+                .map(|item| Value::from(item.id.clone()))
+                .collect(),
+        ),
+    );
+    payload.insert("kind".into(), Value::from(kind));
+    payload.insert("remaining".into(), Value::from(remaining));
+    Ok(Some(super::turn_event(
+        engine,
+        EventType::QueueUpdate,
+        payload,
+    )))
 }
 
-/// `_inject_follow_up_into_history(engine)` (`query.py:1644`): no follow-up
-/// is queued natively.
-pub fn inject_follow_up_into_history(
-    _engine: &QueryEngine,
-) -> Result<Option<TurnEvent>, TurnError> {
-    Ok(None)
+/// `_inject_steer_into_history(engine)` (`query.py:1635`).
+pub fn inject_steer_into_history(engine: &QueryEngine) -> Result<Option<TurnEvent>, TurnError> {
+    inject_queue_into_history(engine, KIND_STEER)
+}
+
+/// `_inject_follow_up_into_history(engine)` (`query.py:1644`).
+pub fn inject_follow_up_into_history(engine: &QueryEngine) -> Result<Option<TurnEvent>, TurnError> {
+    inject_queue_into_history(engine, KIND_FOLLOW_UP)
 }
 
 /// `_model_changed_event(engine, *restored_rung, reason="snapshot_restore")`
