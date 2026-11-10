@@ -126,6 +126,15 @@ pub struct EngineState {
     /// `stored_stream_error` of the assistant message being streamed
     /// (`query.py:3810`): a failure a wind-down was started for.
     pub stored_stream_error: Option<(crate::ports::PortError, String)>,
+    /// `_steer_queue`, `_follow_up_queue` and `_queue_sync`
+    /// (`query_engine.py:1546-1548`): the live-control queues.
+    pub live_queues: crate::runtime::live_control::LiveQueues,
+    /// `_resumed_skill_catalog_sha256` (`:1819`, set at `:4231`): the digest a
+    /// resumed snapshot recorded, compared once by the next catalogue build.
+    pub resumed_skill_catalog_sha256: Option<String>,
+    /// `_resumed_background_task_ids`: the background tasks a resumed
+    /// snapshot recorded (`()` until a resume sets them).
+    pub resumed_background_task_ids: Vec<String>,
 }
 
 /// `_idle_compaction_probe` (`query_engine.py:1314`).
@@ -203,6 +212,9 @@ impl Default for EngineState {
             skip_terminal_hooks: false,
             run_cause: None,
             stored_stream_error: None,
+            live_queues: Default::default(),
+            resumed_skill_catalog_sha256: None,
+            resumed_background_task_ids: Vec::new(),
         }
     }
 }
@@ -226,6 +238,18 @@ impl EngineState {
     pub fn begin_wire_round(&mut self) {
         self.wire_round_seq += 1;
         self.block_idx = 0;
+    }
+
+    /// `reset_recovery_state()` (`query_engine.py:2756-2807`), at every new
+    /// assistant message: the per-message recovery state of the fields the
+    /// native state carries. The latches of the recoveries not built yet
+    /// (`_compaction_attempted_for_current_turn`,
+    /// `_context_overflow_retry_max_tokens`, `_max_output_recovery_count`
+    /// and the backstop's exception) are reset here by the area that adds
+    /// them.
+    pub fn reset_recovery_state(&mut self) {
+        self.last_fitted_request_max_tokens = None;
+        self.last_dispatched_prompt = None;
     }
 
     /// `next_block_idx()` (`:2747`).

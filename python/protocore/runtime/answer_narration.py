@@ -42,23 +42,22 @@ and does not match: «Обзор охватывает пять аспектов�
 :data:`_PRESENTATIVE` states that distinction directly.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import re
 from dataclasses import dataclass
 from typing import Final
-_SENTENCE_END = _Unbuilt("protocore.runtime.answer_narration._SENTENCE_END")
-_SELF = _Unbuilt("protocore.runtime.answer_narration._SELF")
-_ENOUGH = _Unbuilt("protocore.runtime.answer_narration._ENOUGH")
-_MATERIAL = _Unbuilt("protocore.runtime.answer_narration._MATERIAL")
-_DONE = _Unbuilt("protocore.runtime.answer_narration._DONE")
-_ACT_1SG = _Unbuilt("protocore.runtime.answer_narration._ACT_1SG")
-_INTENT_VERB = _Unbuilt("protocore.runtime.answer_narration._INTENT_VERB")
-_PURPOSE = _Unbuilt("protocore.runtime.answer_narration._PURPOSE")
-_DELIVERABLE = _Unbuilt("protocore.runtime.answer_narration._DELIVERABLE")
-_PRESENTATIVE = _Unbuilt("protocore.runtime.answer_narration._PRESENTATIVE")
-_MAX_STATE_SENTENCE_CHARS = _Unbuilt("protocore.runtime.answer_narration._MAX_STATE_SENTENCE_CHARS")
-_MAX_INTENT_SENTENCE_CHARS = _Unbuilt("protocore.runtime.answer_narration._MAX_INTENT_SENTENCE_CHARS")
-NarrationSpan = _Unbuilt("protocore.runtime.answer_narration.NarrationSpan")
-_is_state = _Unbuilt("protocore.runtime.answer_narration._is_state")
-_is_intent = _Unbuilt("protocore.runtime.answer_narration._is_intent")
-leading_narration_span = _Unbuilt("protocore.runtime.answer_narration.leading_narration_span")
+from protocore._rs.runtime.answer_narration import _SENTENCE_END as _SENTENCE_END
+from protocore._rs.runtime.answer_narration import _SELF as _SELF
+from protocore._rs.runtime.answer_narration import _ENOUGH as _ENOUGH
+from protocore._rs.runtime.answer_narration import _MATERIAL as _MATERIAL
+from protocore._rs.runtime.answer_narration import _DONE as _DONE
+from protocore._rs.runtime.answer_narration import _ACT_1SG as _ACT_1SG
+from protocore._rs.runtime.answer_narration import _INTENT_VERB as _INTENT_VERB
+from protocore._rs.runtime.answer_narration import _PURPOSE as _PURPOSE
+from protocore._rs.runtime.answer_narration import _DELIVERABLE as _DELIVERABLE
+from protocore._rs.runtime.answer_narration import _PRESENTATIVE as _PRESENTATIVE
+from protocore._rs.runtime.answer_narration import _MAX_STATE_SENTENCE_CHARS as _MAX_STATE_SENTENCE_CHARS
+from protocore._rs.runtime.answer_narration import _MAX_INTENT_SENTENCE_CHARS as _MAX_INTENT_SENTENCE_CHARS
+from protocore._rs.runtime.answer_narration import NarrationSpan as NarrationSpan
+from protocore._rs.runtime.answer_narration import _is_state as _is_state
+from protocore._rs.runtime.answer_narration import _is_intent as _is_intent
+from protocore._rs.runtime.answer_narration import leading_narration_span as leading_narration_span
