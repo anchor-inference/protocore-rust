@@ -448,3 +448,22 @@ def test_the_self_verify_trigger_does_not_keep_the_engine_alive() -> None:
     del engine
     gc.collect()
     assert ref() is None
+
+
+async def test_a_method_replaced_on_the_provider_is_called_by_the_next_request() -> None:
+    llm = InMemoryLLMProvider()
+    engine = _engine(llm_provider=llm)
+    seen = []
+    original = type(llm).stream_with_tools
+
+    def stream_with_tools(request):
+        seen.append(request.model)
+        return original(llm, request)
+
+    # Replaced after the engine took the provider, as the pin's tests do.
+    engine.llm.stream_with_tools = stream_with_tools
+    events = await _text_turn(engine)
+    assert seen == ["m"]
+    assert "message_stop" in events and str(engine.state) == "completed"
+    del engine.llm.stream_with_tools
+    assert "stream_with_tools" not in vars(engine.llm)

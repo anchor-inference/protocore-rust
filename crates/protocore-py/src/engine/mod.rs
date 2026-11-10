@@ -53,6 +53,7 @@ pub(crate) mod self_verify;
 pub(crate) mod slot_attrs;
 pub(crate) mod stop;
 pub(crate) mod turn;
+pub(crate) mod watched;
 
 use crate::surface::namespace::publish;
 
