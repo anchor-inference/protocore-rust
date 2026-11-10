@@ -108,17 +108,10 @@ def test_a_provider_that_goes_silent_meets_the_pins_idle_watchdog(
 ) -> None:
     # The watchdog cuts the stream after the idle budget with the pin's
     # error. With retries and the wind-down off the run fails on it event for
-    # event; with them on (the defaults), the retry is a restart of the turn,
-    # not built yet: the wheel ends there with UnbuiltError, after the pin's
-    # events up to the retry's state change.
+    # event; with them on (the defaults) it retries in place, winds down and
+    # fails as the pin does, event for event.
     pin, wheel = answers
-    if case == "idle_without_retries_or_wind_down":
-        assert wheel[case] == pin[case]
-        return
-    retry = next(i for i, e in enumerate(pin[case]) if isinstance(e, list) and e[0] == "state_changed"
-                 and e[1].get("reason") == "transient_llm_error_retry")
-    assert wheel[case][:retry] == pin[case][:retry]
-    assert wheel[case][retry][0] == "raised" and wheel[case][retry][1] == "UnbuiltError"
+    assert wheel[case] == pin[case]
 
 
 @pytest.mark.parametrize(
