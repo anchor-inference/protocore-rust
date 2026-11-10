@@ -31,9 +31,26 @@ pub async fn populate_discovered_rules(
 }
 
 /// `_run_catalogue_blocks` (`query.py:13277`): the skill catalogue, built
-/// once per run, then the held-back tools' catalogue (empty on a surface
-/// with no tools).
+/// once per run, then the held-back tools' catalogue (empty unless the run
+/// holds tool groups back), joined by a newline when both are there.
 pub async fn run_catalogue_blocks(
+    engine: &QueryEngine,
+    cx: &mut CallCx,
+) -> Result<String, TurnError> {
+    let skills = ensure_run_skill_catalog(engine, cx).await?;
+    let tools = crate::runtime::tool_deferral::tool_catalogue_block(engine);
+    Ok(if tools.is_empty() {
+        skills
+    } else if skills.is_empty() {
+        tools
+    } else {
+        format!("{skills}\n{tools}")
+    })
+}
+
+/// `_ensure_run_skill_catalog(engine)` (`query.py:13287`): the skill catalogue,
+/// built at most once per run.
+async fn ensure_run_skill_catalog(
     engine: &QueryEngine,
     cx: &mut CallCx,
 ) -> Result<String, TurnError> {
