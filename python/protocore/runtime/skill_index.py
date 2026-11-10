@@ -17,14 +17,13 @@ rows (the read path of an :class:`~protocore.contracts.skills.ISkillStore`
 adapter).
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import Awaitable, Callable, Iterable
 from protocore.contracts.skills import SkillIndexEntry
-SYSTEM_REMINDER_HEADER = _Unbuilt("protocore.runtime.skill_index.SYSTEM_REMINDER_HEADER")
+from protocore._rs.runtime.skill_index import SYSTEM_REMINDER_HEADER as SYSTEM_REMINDER_HEADER
 TokenCounter = Callable[[str], Awaitable[int]]
-_wrap = _Unbuilt("protocore.runtime.skill_index._wrap")
-render_skills_catalog = _Unbuilt("protocore.runtime.skill_index.render_skills_catalog")
-derive_skill_index_budget_tokens = _Unbuilt("protocore.runtime.skill_index.derive_skill_index_budget_tokens")
+from protocore._rs.runtime.skill_index import _wrap as _wrap
+from protocore._rs.runtime.skill_index import render_skills_catalog as render_skills_catalog
+from protocore._rs.runtime.skill_index import derive_skill_index_budget_tokens as derive_skill_index_budget_tokens
 __all__ = [
     "SYSTEM_REMINDER_HEADER",
     "TokenCounter",
