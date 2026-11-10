@@ -182,3 +182,33 @@ fn a_rearm_unloads_what_is_over_the_cap() {
         vec!["B".to_string()]
     );
 }
+
+/// `effective_tool_policy` (`query_engine.py:2475-2513`): the circuit-broken
+/// tools join `blocked`, and a discovered tool joins `pinned` only when the
+/// host's policy admits it on its own, under the floor and those blocks.
+#[test]
+fn the_policy_pins_admitted_discovered_tools_and_blocks_broken_ones() {
+    let mut config = config_with(Map::new(), Vec::new());
+    config.tool_visibility_policy.visible = ["Search".to_string(), "Fetch".to_string()]
+        .into_iter()
+        .collect();
+    let engine = QueryEngine::new(config, ports(Arc::new(InMemoryLLMProvider::new()))).unwrap();
+    let manager = engine.context_manager();
+    for name in ["Search", "Fetch", "Hidden"] {
+        manager.discover_tool(name, "");
+    }
+    engine.with_state_host(|s| s.circuit_broken_tools.insert("Fetch".to_string()));
+    let policy = engine.effective_tool_policy();
+    assert!(policy.blocked.contains("Fetch"));
+    assert!(policy.pinned.contains("Search"));
+    assert!(
+        !policy.pinned.contains("Fetch"),
+        "a broken tool is not pinned back"
+    );
+    assert!(
+        !policy.pinned.contains("Hidden"),
+        "loading is no way past `visible`"
+    );
+    // The rc floor is still there.
+    assert!(policy.forced_pinned.contains("Read"));
+}

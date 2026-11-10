@@ -401,6 +401,7 @@ fn build(
                     .collect(),
                 tool_call_ledger_seq: s.tool_call_ledger_seq,
                 tool_call_ledger_truncated: s.tool_call_ledger_truncated,
+                circuit_broken_tools: s.circuit_broken_tools.iter().cloned().collect(),
             },
             s.history.clone(),
         )
@@ -501,7 +502,17 @@ fn build(
     put("finalize_prose_gate_used", Value::Bool(false));
     put("pointer_answer_repair_attempts", Value::from(0));
     put("pointer_answer_repair_released", Value::Bool(false));
-    put("circuit_broken_tools", Value::Array(Vec::new()));
+    // `sorted(self._circuit_broken_tools)` (`:3287`).
+    put(
+        "circuit_broken_tools",
+        Value::Array(
+            state_fields
+                .circuit_broken_tools
+                .into_iter()
+                .map(Value::String)
+                .collect(),
+        ),
+    );
     put("circuit_breaker_notified_tools", Value::Array(Vec::new()));
     put("circuit_breaker_streak", Value::Null);
     put(
@@ -795,6 +806,7 @@ struct StateFields {
     tool_call_ledger: Vec<Value>,
     tool_call_ledger_seq: i64,
     tool_call_ledger_truncated: bool,
+    circuit_broken_tools: Vec<String>,
     open_intents: Vec<crate::runtime::intent::IntentRecord>,
 }
 

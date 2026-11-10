@@ -114,13 +114,13 @@ async fn a_refused_snapshot_changes_nothing() {
 async fn a_field_the_native_engine_does_not_hold_is_refused_loudly_and_changes_nothing() {
     let source = a_finished_run().await;
     let mut taken = snapshot_of(&source.engine);
-    taken.insert("circuit_broken_tools".into(), json!(["Bash"]));
+    taken.insert("circuit_breaker_notified_tools".into(), json!(["Bash"]));
     let picked_up = rig();
     seamed(&picked_up.engine);
     let before = timeless(snapshot_of(&picked_up.engine));
     match resume(&picked_up.engine, &taken).await {
         Err(ResumeError::Turn(TurnError::Unbuilt { what, .. })) => {
-            assert!(what.contains("circuit_broken_tools"), "{what}")
+            assert!(what.contains("circuit_breaker_notified_tools"), "{what}")
         }
         other => panic!("not refused as unbuilt: {other:?}"),
     }
