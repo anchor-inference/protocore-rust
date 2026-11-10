@@ -898,8 +898,16 @@ pub async fn stream_one_assistant_message(
             Some(Next::NextMessage) => continue,
             None => {}
         }
-        // Per-message recovery state (`:3646-3652`).
-        engine.with_state(cx, |s| s.reset_recovery_state());
+        // Per-message recovery state (`:3646-3652`): a proactive pass that
+        // completed before this message counts as its compaction attempt.
+        engine.with_state(cx, |s| {
+            let proactive = s.proactive_compaction_attempted_for_next_message;
+            s.reset_recovery_state();
+            s.proactive_compaction_attempted_for_next_message = false;
+            if proactive {
+                s.compaction_attempted_for_current_turn = true;
+            }
+        });
         let message_idx = flags.snapshot().assistant_message_idx;
         if message_idx > 1 {
             engine.with_state(cx, |s| s.begin_wire_round());

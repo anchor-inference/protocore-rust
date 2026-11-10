@@ -901,8 +901,9 @@ impl crate::ports::policy::TurnState for EngineTurnState {
     fn needs_emergency_compaction(&self, _cx: &CallCx) -> Result<bool, PortError> {
         Ok(self.0.needs_compaction_estimate().1)
     }
-    fn forget_tool_name(&self, _cx: &CallCx, _tool_call_id: &str) -> Result<(), PortError> {
-        Err(unbuilt_port_error("dispatch", "forget_tool_name"))
+    fn forget_tool_name(&self, _cx: &CallCx, tool_call_id: &str) -> Result<(), PortError> {
+        crate::runtime::query::stream::forget_tool_name(&self.0, tool_call_id);
+        Ok(())
     }
     fn release_interrupt(&self, _cx: &CallCx, interrupt_id: &str) -> Result<(), PortError> {
         self.0.with_state_host(|s| {
