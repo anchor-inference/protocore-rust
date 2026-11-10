@@ -176,6 +176,19 @@ pub struct EngineState {
     /// reference to the last request this run manifested (`manifest_id`,
     /// the schema version, `attempt_id`), kept by a re-arm.
     pub last_request_manifest: Option<serde_json::Map<String, serde_json::Value>>,
+    /// `_compaction_attempted_for_current_turn` (`:1290`): a compaction ran
+    /// for the current assistant message.
+    pub compaction_attempted_for_current_turn: bool,
+    /// `_reactive_compaction_attempted_for_current_turn` (`:1296`).
+    pub reactive_compaction_attempted_for_current_turn: bool,
+    /// `_proactive_compaction_attempted_for_next_message` (`:1300`): a
+    /// proactive pass completed; the next message counts it as attempted.
+    pub proactive_compaction_attempted_for_next_message: bool,
+    /// `_context_overflow_retry_max_tokens` (`:1342`): the smaller output
+    /// cap of a bounded context-overflow retry.
+    pub context_overflow_retry_max_tokens: Option<i64>,
+    /// `_context_overflow_corrective_retry_count` (`:1346`).
+    pub context_overflow_corrective_retry_count: i64,
 }
 
 /// `_idle_compaction_probe` (`query_engine.py:1314`).
@@ -270,6 +283,11 @@ impl Default for EngineState {
             tool_call_ledger_truncated: false,
             circuit_broken_tools: Default::default(),
             last_request_manifest: None,
+            compaction_attempted_for_current_turn: false,
+            reactive_compaction_attempted_for_current_turn: false,
+            proactive_compaction_attempted_for_next_message: false,
+            context_overflow_retry_max_tokens: None,
+            context_overflow_corrective_retry_count: 0,
         }
     }
 }
@@ -297,14 +315,15 @@ impl EngineState {
 
     /// `reset_recovery_state()` (`query_engine.py:2756-2807`), at every new
     /// assistant message: the per-message recovery state of the fields the
-    /// native state carries. The latches of the recoveries not built yet
-    /// (`_compaction_attempted_for_current_turn`,
-    /// `_context_overflow_retry_max_tokens`, `_max_output_recovery_count`
-    /// and the backstop's exception) are reset here by the area that adds
-    /// them.
+    /// native state carries. `_max_output_recovery_count` and the
+    /// backstop's exception are reset here by the area that adds them.
     pub fn reset_recovery_state(&mut self) {
+        self.compaction_attempted_for_current_turn = false;
+        self.reactive_compaction_attempted_for_current_turn = false;
         self.last_fitted_request_max_tokens = None;
         self.last_dispatched_prompt = None;
+        self.context_overflow_retry_max_tokens = None;
+        self.context_overflow_corrective_retry_count = 0;
     }
 
     /// `next_block_idx()` (`:2747`).

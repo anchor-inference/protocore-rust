@@ -215,6 +215,11 @@ fn spent() -> EngineState {
         tool_call_ledger_seq: 1,
         tool_call_ledger_truncated: true,
         circuit_broken_tools: ["Bash".to_string()].into_iter().collect(),
+        compaction_attempted_for_current_turn: true,
+        reactive_compaction_attempted_for_current_turn: true,
+        proactive_compaction_attempted_for_next_message: true,
+        context_overflow_retry_max_tokens: Some(64),
+        context_overflow_corrective_retry_count: 1,
         last_request_manifest:
             serde_json::json!({"manifest_id": "m-1", "manifest_schema_version": 1})
                 .as_object()
@@ -336,6 +341,19 @@ fn field(state: &EngineState, name: &str) -> String {
         "tool_call_ledger_seq" => s.tool_call_ledger_seq.to_string(),
         "tool_call_ledger_truncated" => s.tool_call_ledger_truncated.to_string(),
         "circuit_broken_tools" => format!("{:?}", s.circuit_broken_tools),
+        "compaction_attempted_for_current_turn" => {
+            s.compaction_attempted_for_current_turn.to_string()
+        }
+        "reactive_compaction_attempted_for_current_turn" => {
+            s.reactive_compaction_attempted_for_current_turn.to_string()
+        }
+        "proactive_compaction_attempted_for_next_message" => s
+            .proactive_compaction_attempted_for_next_message
+            .to_string(),
+        "context_overflow_retry_max_tokens" => format!("{:?}", s.context_overflow_retry_max_tokens),
+        "context_overflow_corrective_retry_count" => {
+            s.context_overflow_corrective_retry_count.to_string()
+        }
         "resumed_skill_catalog_sha256" => format!("{:?}", s.resumed_skill_catalog_sha256),
         "resumed_background_task_ids" => format!("{:?}", s.resumed_background_task_ids),
         "consecutive_empty_responses" => s.consecutive_empty_responses.to_string(),
@@ -477,6 +495,9 @@ fn classified() -> Inventory {
         skip_terminal_hooks, run_cause, stored_stream_error, provider_chain_advances, run_delegated,
         exact_count_model, classified_reasoning_effort, reasoning_effort_classified,
         run_settled_emitted, tool_call_ledger, tool_call_ledger_seq, tool_call_ledger_truncated, circuit_broken_tools,
+        compaction_attempted_for_current_turn, reactive_compaction_attempted_for_current_turn,
+        proactive_compaction_attempted_for_next_message, context_overflow_retry_max_tokens,
+        context_overflow_corrective_retry_count,
     ],
     }
 }
