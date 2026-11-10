@@ -1416,6 +1416,7 @@ pub async fn emit_llm_terminal(
         let config = engine.config();
         tracing::warn!(
             target: "protocore.runtime.query",
+            exc_info = exc as &(dyn std::error::Error + 'static),
             "DIAG query.internal_error run={} tenant={} turn={} exception={} message={}",
             config.run_id,
             config.tenant_id,
@@ -1874,20 +1875,36 @@ pub mod policies {
     fn provider_failure(engine: &QueryEngine) -> ProviderFailurePolicy {
         use crate::runtime::turn_policies::RunCounter;
         use crate::runtime::turn_policies::provider_failure::ErrorLogger;
-        let logger = |engine: QueryEngine, name: &'static str| -> ErrorLogger {
+        let logger = |engine: QueryEngine, name: &'static str, traceback: bool| -> ErrorLogger {
             Arc::new(move |_, _, exc| {
                 let raised = exc.raised();
                 let config = engine.config();
-                tracing::warn!(
-                    target: "protocore.runtime.query",
-                    "DIAG {} run={} tenant={} turn={} exception={} message={}",
-                    name,
-                    config.run_id,
-                    config.tenant_id,
-                    engine.turn_id(),
-                    raised.class().rsplit('.').next().unwrap_or("Exception"),
-                    raised.message()
-                );
+                let exception = raised.class().rsplit('.').next().unwrap_or("Exception");
+                if traceback {
+                    // `_policy_log_stream_crash` logs with `exc_info=exc`.
+                    tracing::warn!(
+                        target: "protocore.runtime.query",
+                        exc_info = exc as &(dyn std::error::Error + 'static),
+                        "DIAG {} run={} tenant={} turn={} exception={} message={}",
+                        name,
+                        config.run_id,
+                        config.tenant_id,
+                        engine.turn_id(),
+                        exception,
+                        raised.message()
+                    );
+                } else {
+                    tracing::warn!(
+                        target: "protocore.runtime.query",
+                        "DIAG {} run={} tenant={} turn={} exception={} message={}",
+                        name,
+                        config.run_id,
+                        config.tenant_id,
+                        engine.turn_id(),
+                        exception,
+                        raised.message()
+                    );
+                }
                 Ok(())
             })
         };
@@ -1942,8 +1959,8 @@ pub mod policies {
                     Ok(())
                 }),
             },
-            log_crash: logger(engine.clone(), "query.stream_crashed"),
-            log_failure: logger(engine.clone(), "query.stream_failed"),
+            log_crash: logger(engine.clone(), "query.stream_crashed", true),
+            log_failure: logger(engine.clone(), "query.stream_failed", false),
             store_stream_error: {
                 let engine = engine.clone();
                 Arc::new(move |exc, kind| {
