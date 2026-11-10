@@ -20,7 +20,6 @@ use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-use crate::engine::convert::config_to_native;
 use crate::engine::core::QueryEngineCore;
 use crate::surface::unbuilt::UnbuiltError;
 
@@ -45,7 +44,7 @@ impl QueryEngineCore {
         let py = slf.py();
         let engine = slf.get().engine("snapshot")?;
         // The config as the host holds it now (`engine.config = replace(...)`).
-        engine.set_config(config_to_native(&slf.as_any().getattr("config")?)?);
+        engine.set_config(slf.get().native_config(&slf.as_any().getattr("config")?)?);
         let source = engine
             .seams()
             .snapshot
