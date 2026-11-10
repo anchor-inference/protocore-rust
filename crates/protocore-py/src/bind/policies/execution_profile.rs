@@ -63,7 +63,7 @@ fn apply_execution_profile(
         Some(given) => roles_of(given)?,
         None => ToolRoleMap::default(),
     };
-    let masked = profile_rules::apply_execution_profile(&read, profile, &*constants, &roles);
+    let masked = profile_rules::apply_execution_profile(&read, profile, &constants, &roles);
     model_to_host(py, POLICY, &masked)
 }
 

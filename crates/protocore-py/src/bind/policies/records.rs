@@ -275,7 +275,7 @@ fn lane_error(error: LaneError) -> PyErr {
 }
 
 fn is_main(item: &Bound<'_, PyAny>) -> PyResult<bool> {
-    Ok(item.getattr("lane_id")?.eq(lane_rules::MAIN)?)
+    item.getattr("lane_id")?.eq(lane_rules::MAIN)
 }
 
 fn list_of<'py>(py: Python<'py>, items: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyList>> {

@@ -29,6 +29,7 @@ use serde_json::{Map, Value};
 
 use crate::bind::leaves::add_function;
 use crate::compat::convert::model_to_host;
+use crate::rt::gil::py_enter;
 use crate::rt::host_error::{port_error_from_py, port_error_into_py};
 use crate::surface::namespace;
 use crate::types::runtime_constants::snapshot_of;
@@ -115,7 +116,7 @@ const MESSAGE: &str = "protocore.contracts.types.Message";
 struct PyEngine(Py<PyAny>);
 
 fn unbuilt(what: &str) -> PortError {
-    Python::attach(|py| {
+    py_enter(|py| {
         let message =
             format!("{what} is not built yet: its native translation has not landed in this wheel");
         port_error_from_py(py, crate::surface::unbuilt::UnbuiltError::new_err(message))
@@ -123,7 +124,7 @@ fn unbuilt(what: &str) -> PortError {
 }
 
 fn through_host<T>(result: PyResult<T>) -> Result<T, PortError> {
-    result.map_err(|err| Python::attach(|py| port_error_from_py(py, err)))
+    result.map_err(|err| py_enter(|py| port_error_from_py(py, err)))
 }
 
 impl PyEngine {
@@ -132,7 +133,7 @@ impl PyEngine {
     }
 
     fn config_text(&self, name: &str) -> String {
-        Python::attach(|py| {
+        py_enter(|py| {
             self.config(py)
                 .and_then(|config| config.getattr(name)?.extract())
                 .unwrap_or_default()
@@ -142,7 +143,7 @@ impl PyEngine {
 
 impl StrategyEngine for PyEngine {
     fn rc(&self) -> Arc<LoopConstants> {
-        Python::attach(|py| {
+        py_enter(|py| {
             self.config(py)
                 .and_then(|config| snapshot_of(&config.getattr("rc")?))
                 .unwrap_or_default()
@@ -158,7 +159,7 @@ impl StrategyEngine for PyEngine {
     }
 
     fn turn_id(&self) -> Result<String, PortError> {
-        Python::attach(|py| {
+        py_enter(|py| {
             through_host(
                 self.0
                     .bind(py)
@@ -169,7 +170,7 @@ impl StrategyEngine for PyEngine {
     }
 
     fn new_tool_call_id(&self) -> String {
-        Python::attach(|py| {
+        py_enter(|py| {
             self.0
                 .bind(py)
                 .call_method0("new_tool_call_id")
@@ -179,7 +180,7 @@ impl StrategyEngine for PyEngine {
     }
 
     fn append_history(&self, message: Message) -> Result<(), PortError> {
-        Python::attach(|py| {
+        py_enter(|py| {
             through_host((|| {
                 let made = model_to_host(py, MESSAGE, &message)?;
                 self.0
@@ -221,7 +222,7 @@ impl StrategyEngine for PyEngine {
     }
 
     fn charge_plan_usage(&self, usage: PlanUsage) -> Result<(), PortError> {
-        Python::attach(|py| {
+        py_enter(|py| {
             through_host((|| {
                 let engine = self.0.bind(py);
                 let counts = PyDict::new(py);
@@ -255,7 +256,7 @@ impl StrategyEngine for PyEngine {
     }
 
     fn stash_plan_reasoning(&self, reasoning: String) {
-        Python::attach(|py| {
+        py_enter(|py| {
             let _ = self
                 .0
                 .bind(py)
@@ -264,7 +265,7 @@ impl StrategyEngine for PyEngine {
     }
 
     fn take_plan_reasoning(&self) -> Option<String> {
-        Python::attach(|py| {
+        py_enter(|py| {
             let engine = self.0.bind(py);
             let attr = strategies::DEEP_PLAN_REASONING_ATTR;
             let captured = engine.getattr(attr).ok();
