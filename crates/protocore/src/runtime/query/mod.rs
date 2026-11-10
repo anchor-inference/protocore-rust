@@ -624,6 +624,15 @@ pub async fn drive_turn(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), Tur
     let skill_index_block = skill_index_block(catalogue, rule_bodies);
     let mut context =
         RoundContext::built(engine, cx, snapshot, estimate, tools, &skill_index_block)?;
+    // `:2637-2642`: only the first build of the turn reports what it evicted.
+    if !context.evicted.is_empty() {
+        let evicted = turn_event(
+            engine,
+            EventType::ToolResultEvicted,
+            obj(json!({"tool_call_ids": context.evicted})),
+        );
+        yield_event(engine, cx, evicted).await?;
+    }
     engine.with_state(cx, |s| s.begin_wire_round());
     // ── 4b. The loop strategy's step (`:2667-2682`): Direct contributes
     // nothing; Deep's planning turn, once recorded, is in the history the
@@ -668,6 +677,8 @@ pub struct RoundContext {
     /// run's catalogue block, then the loaded skills' - what the request's
     /// system message is made of.
     pub system_sections: Vec<String>,
+    /// The call ids `_llm_history` evicted from this view (`:2629`).
+    pub evicted: Vec<String>,
 }
 
 /// The block `build_context` takes as `skill_index_block` (`query.py:2608-2618`):
@@ -689,14 +700,16 @@ impl RoundContext {
     /// estimated as `estimate`.
     pub fn built(
         engine: &QueryEngine,
-        _cx: &CallCx,
+        cx: &CallCx,
         snapshot: HistorySnapshot,
         estimate: HistoryEstimate,
         tools: Vec<ToolDefinition>,
         skill_index_block: &str,
     ) -> Result<Self, TurnError> {
-        guard_context_inputs(engine, &snapshot)?;
-        let history = request::shared_messages(&snapshot);
+        let request::LlmHistory {
+            view: history,
+            evicted,
+        } = request::llm_history(engine, cx, &snapshot)?;
         // `build_context(...)`: the skills a message triggered are loaded
         // through `load_triggered_skill_bodies`, which refuses one.
         let bundle = engine.context_manager().build_context(
@@ -711,6 +724,7 @@ impl RoundContext {
             estimate,
             tools: Arc::from(tools),
             system_sections: bundle.system_prompt_sections,
+            evicted,
         })
     }
 
@@ -1632,30 +1646,6 @@ impl run_settled::SettledHost for QueryEngine {
     fn tool_call_ledger_truncated(&self) -> bool {
         QueryEngine::tool_call_ledger_truncated(self)
     }
-}
-
-/// Step 4's guard: what `_llm_history` (`query.py:1159`) does nothing for.
-fn guard_context_inputs(engine: &QueryEngine, history: &HistorySnapshot) -> Result<(), TurnError> {
-    let rc = engine.rc();
-    let any_result = history.iter().any(|m| {
-        m.content_blocks.iter().any(|b| {
-            matches!(
-                b,
-                ContentBlock::ToolResult(_) | ContentBlock::ToolUse(_) | ContentBlock::ImageRef(_)
-            )
-        })
-    });
-    if any_result
-        && (rc.tool_result_stale_trim_enabled
-            || rc.tool_result_split_enabled
-            || rc.tool_result_image_keep.is_some())
-    {
-        return Err(TurnError::unbuilt(
-            "context",
-            "_llm_history over tool results",
-        ));
-    }
-    Ok(())
 }
 
 /// One estimate of the history, made once per round: the calibrated figure
