@@ -204,6 +204,11 @@ impl QueueCore {
         }
     }
 
+    /// Whether jobs wait for the next pump (a wake-up is on its way).
+    pub(crate) fn has_jobs(&self) -> bool {
+        self.armed.load(Ordering::Acquire)
+    }
+
     /// `"eventfd"`, `"socket"` or `"threadsafe"`: how the loop is woken.
     pub(crate) fn wakeup_kind(&self) -> &'static str {
         match self.waker.get() {
