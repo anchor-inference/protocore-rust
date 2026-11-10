@@ -17,7 +17,8 @@ use std::sync::Arc;
 use serde_json::{Map, Value, json};
 
 use super::{HistoryEstimate, obj, turn_event, yield_event};
-use crate::contracts::llm::{LLMObservabilityContext, LLMRequest};
+use crate::contracts::llm::{LLMObservabilityContext, LLMRequest, LlmError};
+use crate::contracts::recovery::RecoveryKind;
 use crate::contracts::types::{HookEvent, Message};
 use crate::exec::cancel::Detach;
 use crate::exec::clock::Timer;
@@ -35,6 +36,7 @@ use crate::runtime::loop_state::LoopState;
 use crate::runtime::query_engine::state::IdleCompactionProbe;
 use crate::runtime::query_engine::{QueryEngine, TurnError};
 use crate::runtime::request_budget::near_limit;
+use crate::runtime::turn_policies::{EventSink, PolicyStop};
 
 const AREA: &str = "stream";
 
@@ -71,16 +73,6 @@ pub async fn calibrate_near_compaction_trigger(
         ));
     }
     Ok(())
-}
-
-/// The latch a completed proactive pass sets for the next assistant message
-/// (`_proactive_compaction_attempted_for_next_message`, `query.py:3036`),
-/// which the loop turns into `_compaction_attempted_for_current_turn` for
-/// the reactive path (`:3646-3651`). Not in `_REARM_PRESERVED_ATTRS`: an
-/// engine slot.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct CompactionLatches {
-    pub proactive_attempted_for_next_message: bool,
 }
 
 /// Where a summariser call of a batch goes when another one raised: on the
@@ -394,18 +386,8 @@ pub async fn run_compaction_protecting(
             .await
     };
     // The pass works on the engine's own list and state (`history=engine.
-    // history`, `compaction_state=engine.compaction_state`): what it wrote
-    // stays, whatever it ended with.
-    let unchanged = history.len() == history_before_pass.len()
-        && history.iter().enumerate().all(|(i, m)| {
-            history_before_pass
-                .get_shared(i)
-                .is_some_and(|b| Arc::ptr_eq(b, m))
-        });
-    if !unchanged {
-        engine.set_history(history.iter().cloned().collect());
-    }
-    engine.with_state(cx, |s| s.compaction_state = state);
+    // history`, `compaction_state=engine.compaction_state`).
+    write_back(engine, &history_before_pass, &history, state);
 
     let attempt = match outcome {
         Ok(attempt) => attempt,
@@ -437,11 +419,9 @@ pub async fn run_compaction_protecting(
         }
     };
 
-    engine
-        .slots()
-        .with_unwitnessed(|l: &mut CompactionLatches| {
-            l.proactive_attempted_for_next_message = true;
-        });
+    engine.with_state(cx, |s| {
+        s.proactive_compaction_attempted_for_next_message = true
+    });
     unload_tools_over_cap(engine, reason);
     let mut completed = compaction_event_payload(&attempt, reason);
     completed.extend(history_rewrite(&history_before_pass, &engine.history()));
@@ -470,4 +450,326 @@ pub async fn run_compaction_protecting(
     engine.with_state(cx, |s| s.last_observed_prompt_tokens = 0);
     super::persist_snapshot(engine, cx).await?;
     move_to(engine, cx, LoopState::Running, "compaction_completed").await
+}
+
+// ---- the reactive path ---------------------------------------------------
+
+/// `_context_overflow_rejected_wire_cap(engine, exc)` (`query.py`): the
+/// output cap the rejected request went out with.
+fn rejected_wire_cap(engine: &QueryEngine, exc: &LlmError) -> Option<i64> {
+    let rejected = engine.with_state_host(|s| s.last_fitted_request_max_tokens)?;
+    Some(match exc.requested_output_tokens() {
+        Some(requested) => rejected.min(requested),
+        None => rejected,
+    })
+}
+
+/// `_context_overflow_retry_cap(engine, exc)`: the smaller cap to retry
+/// with, inside what the provider said is left.
+fn retry_cap(engine: &QueryEngine, exc: &LlmError) -> Option<i64> {
+    let rejected = rejected_wire_cap(engine, exc)?;
+    let rc = engine.rc();
+    let mut retry = (rejected as f64 * rc.context_overflow_retry_output_ratio) as i64;
+    if let (Some(window), Some(input)) = (exc.context_window(), exc.input_tokens()) {
+        let provider_safe_output = window - input - rc.request_context_safety_tokens;
+        if provider_safe_output > 0 {
+            retry = retry.min(provider_safe_output);
+        }
+    }
+    Some(retry)
+}
+
+/// `_calibrate_from_context_rejection(engine, exc)`: raise the estimate
+/// factor to the floor a provider's rejection proves; a refusal the loop
+/// made itself, before anything was sent, proves nothing.
+fn calibrate_from_context_rejection(engine: &QueryEngine, exc: &LlmError) {
+    let Some((model_name, raw)) = engine.with_state_host(|s| s.last_dispatched_prompt.clone())
+    else {
+        return;
+    };
+    let rc = engine.rc();
+    let bound_model = engine.with_state_host(|s| s.token_estimate_calibration_model.clone());
+    if !rc.token_estimate_calibration_enabled
+        || raw <= 0
+        || model_name != engine.effective_model_name()
+        || bound_model != model_name
+    {
+        return;
+    }
+    let floor_tokens = match exc.input_tokens() {
+        Some(input) if input > 0 => input,
+        _ => {
+            let window = exc
+                .context_window()
+                .filter(|w| *w != 0)
+                .unwrap_or(rc.model_context_window);
+            let reserved = match rejected_wire_cap(engine, exc) {
+                Some(cap) if rc.provider_reserves_output_in_context_window => cap,
+                _ => 0,
+            };
+            window - reserved + 1
+        }
+    };
+    let floor_factor = super::stream::py_round3((floor_tokens as f64 / raw as f64).clamp(1.0, 4.0));
+    let current = rc.token_estimate_calibration;
+    if floor_factor <= current {
+        return;
+    }
+    tracing::warn!(
+        target: "protocore.runtime.query",
+        "DIAG request_budget.rejection_floor run={} model={} raw_estimate={} prompt_at_least={} \
+         calibration={:.3}->{:.3}",
+        engine.config().run_id,
+        model_name,
+        raw,
+        floor_tokens,
+        current,
+        floor_factor
+    );
+    engine.set_token_estimate_calibration(floor_factor, &model_name);
+}
+
+fn stop_of(error: TurnError) -> PolicyStop {
+    match error {
+        TurnError::Port(port) => PolicyStop::Port(port),
+        other => PolicyStop::Port(crate::runtime::query_engine::unbuilt_port_error(
+            AREA,
+            &other.to_string(),
+        )),
+    }
+}
+
+/// A state change emitted to the policy's sink.
+async fn move_to_out(
+    engine: &QueryEngine,
+    out: &mut dyn EventSink,
+    to: LoopState,
+    reason: &str,
+) -> Result<(), PolicyStop> {
+    let from = engine.state();
+    engine.transition_to(to).map_err(stop_of)?;
+    out.emit(super::state_change(engine, from, to, reason))
+        .await?;
+    Ok(())
+}
+
+/// `_handle_context_window_exceeded(engine, exc)` (`query.py:5956-6152`):
+/// one reactive compaction and bounded, strictly smaller output caps.
+pub async fn handle_context_window_exceeded(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    raised: &PortError,
+    out: &mut dyn EventSink,
+) -> Result<(), PolicyStop> {
+    let exc = crate::runtime::loop_strategies::llm_error_of(raised).unwrap_or_else(|| {
+        LlmError::context_window_exceeded(raised.raised().message().to_owned(), None, None, None)
+    });
+    calibrate_from_context_rejection(engine, &exc);
+    let rc = engine.rc();
+    let retry_max_tokens = retry_cap(engine, &exc);
+    let rejected = rejected_wire_cap(engine, &exc);
+    let measured_retry_fits = match (exc.context_window(), exc.input_tokens(), retry_max_tokens) {
+        (Some(window), Some(input), Some(retry)) => input + retry <= window,
+        _ => false,
+    };
+    let (corrective, reactive_attempted, attempted) = engine.with_state_host(|s| {
+        (
+            s.context_overflow_corrective_retry_count,
+            s.reactive_compaction_attempted_for_current_turn,
+            s.compaction_attempted_for_current_turn,
+        )
+    });
+    let attempts_exhausted = corrective >= rc.context_overflow_retry_max_attempts;
+    let retry_strictly_shrinks = match (retry_max_tokens, rejected) {
+        (Some(retry), Some(rejected)) => retry >= 1 && retry < rejected,
+        _ => false,
+    };
+
+    if (reactive_attempted && (attempts_exhausted || !retry_strictly_shrinks))
+        || !super::recovery::draw_recovery(engine, RecoveryKind::ContextOverflow)
+    {
+        return super::emit_llm_terminal(engine, raised, "llm_context_window_exceeded", out).await;
+    }
+
+    let corrective_retry = |engine: &QueryEngine| {
+        engine.with_state_host(|s| {
+            s.context_overflow_retry_max_tokens = retry_max_tokens;
+            s.context_overflow_corrective_retry_count += 1;
+        });
+    };
+    if retry_strictly_shrinks
+        && corrective == 0
+        && !attempted
+        && exc.requested_output_tokens().is_some()
+        && measured_retry_fits
+    {
+        corrective_retry(engine);
+        let state = engine.state();
+        out.emit(super::state_change(
+            engine,
+            state,
+            state,
+            "context_overflow_corrective_retry",
+        ))
+        .await?;
+        return Ok(());
+    }
+    // Only a reactive pass counts: a proactive one ran the routine profile.
+    if reactive_attempted {
+        corrective_retry(engine);
+        let state = engine.state();
+        out.emit(super::state_change(
+            engine,
+            state,
+            state,
+            "context_overflow_corrective_retry",
+        ))
+        .await?;
+        return Ok(());
+    }
+    if retry_strictly_shrinks {
+        corrective_retry(engine);
+    }
+    // A request has been refused: the evidence a suspended proactive gate
+    // and a no-gain backoff were waiting for.
+    engine.with_state_host(|s| {
+        s.compaction_attempted_for_current_turn = true;
+        s.reactive_compaction_attempted_for_current_turn = true;
+        s.proactive_suspension_gates_left = 0;
+        s.proactive_suspension_prompt_tokens = 0;
+        s.idle_compaction_probe = None;
+        s.compaction_backoff_left = 0;
+    });
+    move_to_out(engine, out, LoopState::Compacting, "reactive_413").await?;
+
+    let manager = engine.context_manager();
+    let manager_rc = manager.rc();
+    let budgets = derive_budgets(&manager_rc);
+    let tokens_before = manager.current_prompt_tokens(&history_vec(&engine.history()));
+    super::persist_history(engine).map_err(stop_of)?;
+    let history_before_pass = engine.history();
+    out.emit(turn_event(
+        engine,
+        EventType::CompactionStarted,
+        obj(json!({
+            "reason": REACTIVE_REASON,
+            "tokens_before": tokens_before,
+            "trigger_threshold": budgets.compaction_trigger_tokens,
+            "configured_trigger_tokens": budgets.configured_trigger_tokens,
+            "trigger_limited_by": budgets.trigger_limited_by,
+            "history_messages": history_before_pass.len(),
+            "holds_settled": rc.run_settled_enabled,
+        })),
+    ))
+    .await?;
+
+    // The reactive pass records no summariser request (`query.py:6060-6072`
+    // passes no `record_request`).
+    let model = compaction_model(engine, cx).map(|m| CompactionModel {
+        record_request: None,
+        ..m
+    });
+    let request = PassRequest {
+        tenant_id: engine.config().tenant_id.clone(),
+        protect_tail_from_index: None,
+        llm_tiers: true,
+        overhead_tokens: engine.request_overhead_tokens(),
+        reactive: true,
+    };
+    let mut history = history_vec(&history_before_pass);
+    let mut state = engine.with_state_host(|s| s.compaction_state.clone());
+    let outcome = manager
+        .force_compaction(cx, &mut history, &mut state, model.as_ref(), &request)
+        .await;
+    write_back(engine, &history_before_pass, &history, state);
+    let attempt = match outcome {
+        Ok(attempt) => attempt,
+        Err(PassError::Port(error)) => return Err(PolicyStop::Port(error)),
+        Err(PassError::Exhausted { message, .. }) => {
+            if retry_strictly_shrinks && !attempts_exhausted {
+                // History cannot be rewritten further, but the output cap
+                // can still shrink: the ladder is the recovery left.
+                engine.with_state_host(|s| s.last_observed_prompt_tokens = 0);
+                return move_to_out(
+                    engine,
+                    out,
+                    LoopState::Running,
+                    "reactive_413_compaction_exhausted_retry",
+                )
+                .await;
+            }
+            // The death-spiral guard, set before the state transition.
+            let skip = rc.skip_terminal_hooks_on_llm_error;
+            engine.with_state_host(|s| s.skip_terminal_hooks = skip);
+            move_to_out(
+                engine,
+                out,
+                LoopState::Failed,
+                "reactive_413_compaction_exhausted",
+            )
+            .await?;
+            out.emit(turn_event(
+                engine,
+                EventType::Error,
+                obj(json!({
+                    "kind": "llm_context_window_exceeded",
+                    "message": message,
+                    "primary_error": raised.raised().message(),
+                })),
+            ))
+            .await?;
+            out.emit(turn_event(
+                engine,
+                EventType::MessageStop,
+                obj(json!({
+                    "turn_id": engine.turn_id(),
+                    "stop_reason": "error",
+                })),
+            ))
+            .await?;
+            return Ok(());
+        }
+    };
+    unload_tools_over_cap(engine, REACTIVE_REASON);
+    let mut completed = compaction_event_payload(&attempt, REACTIVE_REASON);
+    completed.extend(history_rewrite(&history_before_pass, &engine.history()));
+    out.emit(turn_event(
+        engine,
+        EventType::CompactionCompleted,
+        completed,
+    ))
+    .await?;
+    // `force_compaction` was called directly, not through `_run_compaction`:
+    // the diagnostic scalar describes the request before the rewrite.
+    engine.with_state_host(|s| s.last_observed_prompt_tokens = 0);
+    super::persist_snapshot(engine, cx).await.map_err(stop_of)?;
+    move_to_out(
+        engine,
+        out,
+        LoopState::Running,
+        "reactive_413_compaction_completed",
+    )
+    .await
+}
+
+/// The reason of the reactive pass.
+const REACTIVE_REASON: &str = "reactive_413";
+
+/// What a pass wrote stays on the engine, whatever it ended with: the
+/// history when it changed, and the state.
+fn write_back(
+    engine: &QueryEngine,
+    before: &HistorySnapshot,
+    history: &[Arc<Message>],
+    state: crate::runtime::context::compaction::CompactionState,
+) {
+    let unchanged = history.len() == before.len()
+        && history
+            .iter()
+            .enumerate()
+            .all(|(i, m)| before.get_shared(i).is_some_and(|b| Arc::ptr_eq(b, m)));
+    if !unchanged {
+        engine.set_history(history.iter().cloned().collect());
+    }
+    engine.with_state_host(|s| s.compaction_state = state);
 }

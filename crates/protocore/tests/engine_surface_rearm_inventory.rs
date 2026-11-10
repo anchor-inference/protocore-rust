@@ -220,6 +220,8 @@ fn spent() -> EngineState {
         proactive_compaction_attempted_for_next_message: true,
         context_overflow_retry_max_tokens: Some(64),
         context_overflow_corrective_retry_count: 1,
+        max_output_recovery_count: 2,
+        terminal_backstop_turn_active: true,
         last_request_manifest:
             serde_json::json!({"manifest_id": "m-1", "manifest_schema_version": 1})
                 .as_object()
@@ -233,6 +235,8 @@ fn spent() -> EngineState {
             terminal_call_forced_mode: Some("required".into()),
             transient_stream_retry_count: 1,
         },
+        pinned_tool_result_ids: ["c1".to_string()].into_iter().collect(),
+        trimmed_tool_result_ids: ["c2".to_string()].into_iter().collect(),
     }
 }
 
@@ -341,6 +345,8 @@ fn field(state: &EngineState, name: &str) -> String {
         "tool_call_ledger_seq" => s.tool_call_ledger_seq.to_string(),
         "tool_call_ledger_truncated" => s.tool_call_ledger_truncated.to_string(),
         "circuit_broken_tools" => format!("{:?}", s.circuit_broken_tools),
+        "pinned_tool_result_ids" => format!("{:?}", s.pinned_tool_result_ids),
+        "trimmed_tool_result_ids" => format!("{:?}", s.trimmed_tool_result_ids),
         "compaction_attempted_for_current_turn" => {
             s.compaction_attempted_for_current_turn.to_string()
         }
@@ -354,6 +360,8 @@ fn field(state: &EngineState, name: &str) -> String {
         "context_overflow_corrective_retry_count" => {
             s.context_overflow_corrective_retry_count.to_string()
         }
+        "max_output_recovery_count" => s.max_output_recovery_count.to_string(),
+        "terminal_backstop_turn_active" => s.terminal_backstop_turn_active.to_string(),
         "resumed_skill_catalog_sha256" => format!("{:?}", s.resumed_skill_catalog_sha256),
         "resumed_background_task_ids" => format!("{:?}", s.resumed_background_task_ids),
         "consecutive_empty_responses" => s.consecutive_empty_responses.to_string(),
@@ -483,6 +491,8 @@ fn classified() -> Inventory {
         exact_token_counts => Some("_exact_token_counts"),
         live_reasoning_effort => Some("_live_reasoning_effort"),
         last_request_manifest => Some("_last_request_manifest"),
+        pinned_tool_result_ids => Some("_pinned_tool_result_ids"),
+        trimmed_tool_result_ids => Some("_trimmed_tool_result_ids"),
     ],
     started_over: [
         state, turn_count, block_idx, wire_round_seq, run_started_monotonic,
@@ -497,7 +507,8 @@ fn classified() -> Inventory {
         run_settled_emitted, tool_call_ledger, tool_call_ledger_seq, tool_call_ledger_truncated, circuit_broken_tools,
         compaction_attempted_for_current_turn, reactive_compaction_attempted_for_current_turn,
         proactive_compaction_attempted_for_next_message, context_overflow_retry_max_tokens,
-        context_overflow_corrective_retry_count,
+        context_overflow_corrective_retry_count, max_output_recovery_count,
+        terminal_backstop_turn_active,
     ],
     }
 }

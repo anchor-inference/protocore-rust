@@ -153,6 +153,43 @@ impl EngineHost for BindingHost {
         }
     }
 
+    /// `self.config = replace(self.config, rc=self.config.rc.model_copy(
+    /// update={"token_estimate_calibration": factor}))`: the Python config
+    /// follows what the native engine learned, so the next admission, which
+    /// makes the native config again from it, keeps the factor.
+    fn calibration_changed(&self, factor: f64) {
+        let weak = self.engine.clone();
+        let outcome = py_enter(|py| -> PyResult<()> {
+            let engine = engine_object(py, &weak)?;
+            let core = engine.cast::<QueryEngineCore>()?.get();
+            let config = engine.getattr("config")?;
+            let rc = config.getattr("rc")?;
+            if rc
+                .getattr("token_estimate_calibration")?
+                .extract::<f64>()
+                .is_ok_and(|current| current == factor)
+            {
+                return Ok(());
+            }
+            let update = PyDict::new(py);
+            update.set_item("token_estimate_calibration", factor)?;
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("update", update)?;
+            let calibrated = rc.call_method("model_copy", (), Some(&kwargs))?;
+            let fields = PyDict::new(py);
+            fields.set_item("rc", calibrated)?;
+            let replaced = py
+                .import("dataclasses")?
+                .getattr("replace")?
+                .call((config,), Some(&fields))?;
+            core.keep_object(py, CONFIG_SLOT, &replaced)?;
+            Ok(())
+        });
+        if let Err(err) = outcome {
+            tracing::error!("engine.config did not follow the learned calibration: {err}");
+        }
+    }
+
     fn enter_drive(&self, cx: &CallCx) -> Result<(), PortError> {
         let Some(drive) = drive_of(cx) else {
             return Ok(());
