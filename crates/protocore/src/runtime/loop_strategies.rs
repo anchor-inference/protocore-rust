@@ -35,7 +35,9 @@ use std::sync::Arc;
 use futures::future::BoxFuture;
 use serde_json::{Map, Value, json};
 
-use crate::contracts::llm::{LLMRequest, LlmError, ProviderDelta, ProviderDeltaKind};
+use crate::contracts::llm::{
+    LLMRequest, LLMStreamEvent, LlmError, ProviderDelta, ProviderDeltaKind,
+};
 use crate::contracts::runtime_constants::LoopConstants;
 use crate::contracts::types::{
     ContentBlock, Message, MessageRole, TextBlock, ToolDefinition, ToolParameterSchema,
@@ -46,9 +48,10 @@ use crate::json_utils::encode::{DumpOptions, dumps_serde};
 use crate::json_utils::parse::{DEFAULT_MAX_DEPTH, ParseError, parse_complete_json};
 use crate::json_utils::value::Value as PyValue;
 use crate::json_utils::{PyStr, strip_thinking, structured_json_candidates};
-use crate::ports::PortError;
-use crate::ports::contract::ContextBundle;
 use crate::ports::drive::{CallCx, PortStream};
+use crate::ports::llm::{StreamItem, StreamKind};
+use crate::ports::{PortError, PortFuture};
+use crate::runtime::context::manager::ContextBundle;
 use crate::runtime::events::envelope::TurnEvent;
 use crate::runtime::events::types::EventType;
 use crate::runtime::request_budget::{BudgetError, fit_request_to_context};
@@ -211,10 +214,6 @@ pub trait StrategyEngine: Send + Sync {
     /// `engine.history.append(message)`.
     fn append_history(&self, message: Message) -> Result<(), PortError>;
 
-    /// `[t.name for t in context.tools]`.
-    fn surface_names(&self, context: &ContextBundle) -> Vec<String>;
-    /// `context.budgets.max_context` when the bundle has budgets.
-    fn context_max_tokens(&self, context: &ContextBundle) -> Option<i64>;
     /// The plan call's outbound messages, assembled on the SAME wire path the
     /// action stream uses: `_prepend_system_sections(context.
     /// system_prompt_sections, context.messages)`, then the unconditional
@@ -264,6 +263,11 @@ pub trait StrategyEngine: Send + Sync {
     fn stash_plan_reasoning(&self, reasoning: String);
     /// Read and clear `_deep_plan_reasoning`; `None` when it was never set.
     fn take_plan_reasoning(&self) -> Option<String>;
+}
+
+/// `[t.name for t in context.tools]`: the live per-turn surface.
+pub fn surface_names(context: &ContextBundle) -> Vec<String> {
+    context.tools.iter().map(|tool| tool.name.clone()).collect()
 }
 
 /// An [`LlmError`] out of a port error: the native one the exception carries
@@ -352,7 +356,7 @@ impl AgentLoop for DeepStrategy {
         out: &'a mut dyn EventSink,
     ) -> BoxFuture<'a, PolicyResult> {
         Box::pin(async move {
-            let surface_names = engine.surface_names(context);
+            let surface_names = surface_names(context);
             if surface_names.is_empty() {
                 // No surface to plan over (e.g. an empty-policy tenant). Skip
                 // the plan step rather than force an enum-less tool - the
@@ -409,7 +413,7 @@ impl DeepStrategy {
         let include_summary = rc.agent_deep_plan_include_summary;
         let plan_tool = plan_tool_definition(surface_names, include_summary);
         let full_messages = engine.plan_messages(cx, context)?;
-        let max_tokens = plan_max_tokens(&rc, engine.context_max_tokens(context));
+        let max_tokens = plan_max_tokens(&rc, Some(context.budgets.max_context));
         let request = engine.build_plan_request(PlanRequestSpec {
             messages: full_messages.clone(),
             tools: vec![plan_tool],
@@ -1013,6 +1017,95 @@ fn parse_error_to_port(error: ParseError) -> PortError {
 pub fn plan_max_tokens(rc: &LoopConstants, context_max_tokens: Option<i64>) -> i64 {
     let window = context_max_tokens.unwrap_or(rc.model_context_window);
     (((window as f64) * rc.llm_output_max_tokens_ratio).trunc() as i64).max(1)
+}
+
+/// One `LLMStreamEvent` as the `ProviderDelta` it becomes
+/// (`stream_events_to_provider_deltas`, `runtime/llm/delta_bridge.py:32`), or
+/// `None` for the events that yield nothing.
+pub type EventToDelta = fn(&LLMStreamEvent) -> Option<ProviderDelta>;
+
+/// Which kind of item the stream opened with (`_normalised_deltas`,
+/// `loop_strategies.py:933`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Opened {
+    /// Nothing read yet.
+    Unread,
+    /// The first item was a `ProviderDelta`: only deltas pass.
+    Deltas,
+    /// The first item was an `LLMStreamEvent`: only events pass, bridged.
+    Events,
+    /// The stream ended (before its first item, or by `aclose`).
+    Over,
+}
+
+/// `_normalised_deltas` (`loop_strategies.py:933`): the plan stream as
+/// `ProviderDelta`s, whichever of the two item kinds the adapter streams.
+///
+/// The first item decides: a `ProviderDelta` (a streaming provider client)
+/// passes through and every later item that is not one is dropped; an
+/// `LLMStreamEvent` (the in-memory doubles) is bridged event by event and
+/// every later item that is not one is dropped. An empty stream is an empty
+/// stream. The reference also logs `deep_strategy: unknown plan-stream item
+/// type: %s` and ends for an item of neither kind; `StreamItem` has only the
+/// two kinds, so that branch cannot be reached here.
+pub struct NormalisedDeltas<'u> {
+    upstream: &'u mut dyn PortStream<StreamItem>,
+    bridge: EventToDelta,
+    opened: Opened,
+}
+
+impl<'u> NormalisedDeltas<'u> {
+    pub fn new(upstream: &'u mut dyn PortStream<StreamItem>, bridge: EventToDelta) -> Self {
+        Self {
+            upstream,
+            bridge,
+            opened: Opened::Unread,
+        }
+    }
+}
+
+impl PortStream<ProviderDelta> for NormalisedDeltas<'_> {
+    fn next<'a>(&'a mut self, cx: &CallCx) -> PortFuture<'a, Option<ProviderDelta>> {
+        // A `PortFuture` does not borrow the caller's witness, and this one
+        // reads the upstream more than once (a dropped item is not an item):
+        // it keeps a witness of the same drive.
+        let cx = cx.fork();
+        crate::ports::native(async move {
+            loop {
+                if self.opened == Opened::Over {
+                    return Ok(None);
+                }
+                let Some(item) = await_port(&cx, self.upstream.next(&cx)).await? else {
+                    self.opened = Opened::Over;
+                    return Ok(None);
+                };
+                if self.opened == Opened::Unread {
+                    self.opened = match item.kind() {
+                        StreamKind::Delta => Opened::Deltas,
+                        StreamKind::Event => Opened::Events,
+                    };
+                }
+                match (self.opened, item) {
+                    (Opened::Deltas, StreamItem::Delta(delta)) => return Ok(Some(delta)),
+                    (Opened::Events, StreamItem::Event(event)) => {
+                        if let Some(delta) = (self.bridge)(&event) {
+                            return Ok(Some(delta));
+                        }
+                    }
+                    // An item of the other kind than the stream opened with.
+                    _ => {}
+                }
+            }
+        })
+    }
+
+    fn aclose<'a>(&'a mut self, cx: &CallCx) -> PortFuture<'a, ()> {
+        let cx = cx.fork();
+        crate::ports::native(async move {
+            self.opened = Opened::Over;
+            await_port(&cx, self.upstream.aclose(&cx)).await
+        })
+    }
 }
 
 /// Return the loop strategy for `run_mode` - the SINGLE branch point.
