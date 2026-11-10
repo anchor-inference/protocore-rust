@@ -335,6 +335,11 @@ fn build(
         fields.extend(slots.with_unwitnessed(
             |s: &mut crate::runtime::longfile_convergence::LongfileState| s.snapshot_fields(),
         ));
+        fields.extend(slots.with_unwitnessed(
+            |s: &mut crate::runtime::run_tool_preconditions::RunPreconditionState| {
+                s.snapshot_fields()
+            },
+        ));
         fields.into_iter().collect()
     };
     let slot_field = |key: &str| slot_fields.get(key).cloned().unwrap_or(Value::Null);
@@ -390,6 +395,7 @@ fn build(
                     .map(|cause| serde_json::to_value(cause).map_err(|e| e.to_string())),
                 provider_chain_advances: s.provider_chain_advances,
                 run_delegated: s.run_delegated,
+                open_intents: s.open_intents.clone(),
                 steer_queue: LiveQueues::snapshot_list(&s.live_queues.steer),
                 follow_up_queue: LiveQueues::snapshot_list(&s.live_queues.follow_up),
                 live_reasoning_effort: s.live_reasoning_effort.clone(),
@@ -508,10 +514,22 @@ fn build(
     put("circuit_broken_tools", Value::Array(Vec::new()));
     put("circuit_breaker_notified_tools", Value::Array(Vec::new()));
     put("circuit_breaker_streak", Value::Null);
-    put("tool_precondition_index", Value::from(0));
-    put("tool_precondition_calls", Value::from(0));
-    put("tool_precondition_attempts", Value::from(0));
-    put("tool_precondition_last_error", Value::Null);
+    put(
+        "tool_precondition_index",
+        slot_field("tool_precondition_index"),
+    );
+    put(
+        "tool_precondition_calls",
+        slot_field("tool_precondition_calls"),
+    );
+    put(
+        "tool_precondition_attempts",
+        slot_field("tool_precondition_attempts"),
+    );
+    put(
+        "tool_precondition_last_error",
+        slot_field("tool_precondition_last_error"),
+    );
     put("pending_read_paths", slot_field("pending_read_paths"));
     put(
         "pending_reads_satisfied",
@@ -710,7 +728,17 @@ fn build(
     );
     // `verification` only when the lifecycle is not the default one; no
     // native path moves it.
-    put("open_intents", Value::Array(Vec::new()));
+    // `[item.to_dict() for item in self.open_intents]` (`:3521`).
+    put(
+        "open_intents",
+        Value::Array(
+            state_fields
+                .open_intents
+                .iter()
+                .map(|record| Value::Object(record.to_dict()))
+                .collect(),
+        ),
+    );
     put("usage_rows", Value::Array(Vec::new()));
     put("lanes", Value::Array(Vec::new()));
     Ok((out, history))
@@ -756,6 +784,7 @@ struct StateFields {
     tool_call_ledger: Vec<Value>,
     tool_call_ledger_seq: i64,
     tool_call_ledger_truncated: bool,
+    open_intents: Vec<crate::runtime::intent::IntentRecord>,
 }
 
 /// `effective_model_name` (`:4327`) on a state already locked.

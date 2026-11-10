@@ -121,6 +121,11 @@ pub const RESTORED_FIELDS: &[&str] = &[
     "pending_reads_abandoned",
     "pending_reads_satisfied",
     "pending_read_paths",
+    "tool_precondition_index",
+    "tool_precondition_calls",
+    "tool_precondition_attempts",
+    "tool_precondition_last_error",
+    "open_intents",
     "trimmed_tool_result_ids",
     "verification",
 ];
@@ -161,10 +166,6 @@ pub fn unheld_fields() -> Vec<(&'static str, Value)> {
         ("circuit_broken_tools", l()),
         ("circuit_breaker_notified_tools", l()),
         ("circuit_breaker_streak", n()),
-        ("tool_precondition_index", z()),
-        ("tool_precondition_calls", z()),
-        ("tool_precondition_attempts", z()),
-        ("tool_precondition_last_error", n()),
         ("pinned_tool_result_ids", l()),
         ("identical_tool_counts", m()),
         ("loop_guard_nudge_count", z()),
@@ -178,7 +179,6 @@ pub fn unheld_fields() -> Vec<(&'static str, Value)> {
         ("spans", l()),
         ("discovered_tools", l()),
         ("last_request_manifest", n()),
-        ("open_intents", l()),
         ("usage_rows", l()),
         ("lanes", l()),
     ]
@@ -487,6 +487,37 @@ fn parse_pending_reads(snapshot: &Map<String, Value>) -> Result<PendingReadsStat
     })
 }
 
+/// The tool-precondition progress (`:3963-3977`): `int(...)` of each
+/// counter, the last error only when it is a `str`.
+fn parse_preconditions(
+    snapshot: &Map<String, Value>,
+) -> Result<crate::runtime::run_tool_preconditions::RunPreconditionState, ResumeError> {
+    Ok(
+        crate::runtime::run_tool_preconditions::RunPreconditionState {
+            index: int_or(snapshot, "tool_precondition_index", 0)?,
+            calls: int_or(snapshot, "tool_precondition_calls", 0)?,
+            attempts: int_or(snapshot, "tool_precondition_attempts", 0)?,
+            last_error: snapshot
+                .get("tool_precondition_last_error")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        },
+    )
+}
+
+/// `[IntentRecord.from_dict(item) for item in snapshot.get("open_intents")
+/// or [] if isinstance(item, dict)]` (`:4187-4192`).
+fn parse_open_intents(snapshot: &Map<String, Value>) -> Vec<crate::runtime::intent::IntentRecord> {
+    match snapshot.get("open_intents") {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(Value::as_object)
+            .map(|item| crate::runtime::intent::intent_from_dict(item))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// The long-file convergence (`:4005-4062`).
 fn parse_longfile(snapshot: &Map<String, Value>) -> Result<LongfileState, ResumeError> {
     let deltas = match snapshot.get("longfile_mutation_deltas") {
@@ -742,6 +773,8 @@ pub async fn resume_from_snapshot(
         Some(v) => py_int(v, "terminal_call_forced_attempts")?,
     };
     let pending_reads = parse_pending_reads(snapshot)?;
+    let preconditions = parse_preconditions(snapshot)?;
+    let open_intents = parse_open_intents(snapshot);
     let longfile = parse_longfile(snapshot)?;
     // The reasoning effort, the settle latch and the tool-call ledger
     // (`:4125-4167`).
@@ -869,6 +902,7 @@ pub async fn resume_from_snapshot(
         s.turns_since_last_byte_adding_mutation = restored_turns_since;
         // `bool(snapshot.get("run_delegated", False))` (`:3867`).
         s.run_delegated = truthy(snapshot, "run_delegated");
+        s.open_intents = open_intents;
         s.live_queues.steer = queue("steer_queue");
         s.live_queues.follow_up = queue("follow_up_queue");
         s.live_model_name = live_model;
@@ -913,6 +947,9 @@ pub async fn resume_from_snapshot(
     let slots = engine.slots();
     slots.with_unwitnessed(|s: &mut crate::runtime::soft_stop::SoftStopState| *s = soft_stop);
     slots.with_unwitnessed(|s: &mut PendingReadsState| *s = pending_reads);
+    slots.with_unwitnessed(
+        |s: &mut crate::runtime::run_tool_preconditions::RunPreconditionState| *s = preconditions,
+    );
     slots.with_unwitnessed(|s: &mut LongfileState| {
         // What a snapshot does not carry stays (`_longfile_roles_warned`,
         // `_longfile_force_next_tool`).
