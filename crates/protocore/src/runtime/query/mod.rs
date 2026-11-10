@@ -2810,3 +2810,13 @@ pub mod policies {
         Ok(turn.outcome.snapshot().directive)
     }
 }
+
+/// The context bundle a round is streamed from: what `build_context`
+/// (`context_manager.build_context`) puts in a request, as far as the
+/// skeleton builds it - the history as it is, and the one estimate of it
+/// the round's compaction gate and request size read.
+#[derive(Clone)]
+pub struct RoundContext {
+    pub history: Vec<Arc<Message>>,
+    pub estimate: HistoryEstimate,
+}
