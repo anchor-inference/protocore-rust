@@ -118,6 +118,12 @@ pub async fn drive_one_stream(
     let budgets = derive_budgets(&rc);
     let max_output_tokens =
         1.max((budgets.max_context as f64 * rc.llm_output_max_tokens_ratio) as i64);
+    // `_apply_context_overflow_retry_output_cap` (`query.py:7920`): a
+    // bounded context-overflow recovery asks for less output.
+    let max_output_tokens = match engine.with_state(cx, |s| s.context_overflow_retry_max_tokens) {
+        Some(cap) => max_output_tokens.min(cap),
+        None => max_output_tokens,
+    };
     let mut messages: Vec<Arc<Message>> = Vec::with_capacity(history.len() + 1);
     let body: Vec<&str> = config
         .system_prompt_sections
@@ -247,12 +253,19 @@ pub async fn drive_one_stream(
         + crate::runtime::request_budget::request_surface_tokens(&request.tools, &rc);
     let prompt_tokens =
         estimate_request_prompt_tokens_from(&request, &rc, estimate.uncalibrated + system_tokens);
-    let request = fit_request_to_prompt_tokens(request, &rc, prompt_tokens).map_err(|e| {
-        TurnError::unbuilt(
-            "stream",
-            format!("a request that does not fit the window: {e}"),
-        )
-    })?;
+    // Cleared before the fit (`query.py:5262`): a fit that refuses the
+    // request locally raises what a provider does, and the rejection's
+    // handler must not read a size the provider never saw as evidence.
+    engine.with_state(cx, |s| s.last_dispatched_prompt = None);
+    let request = match fit_request_to_prompt_tokens(request, &rc, prompt_tokens) {
+        Ok(request) => request,
+        Err(crate::runtime::request_budget::BudgetError::ContextWindowExceeded(error)) => {
+            return Ok(AttemptEnd::Raised(
+                crate::runtime::turn_policies::llm_port_error(*error),
+            ));
+        }
+        Err(crate::runtime::request_budget::BudgetError::Port(error)) => return Err(error.into()),
+    };
 
     // `block_idx = engine.next_block_idx()` (`query.py:5275`): the round's
     // first block index is taken before the provider is asked, whether or
@@ -1054,7 +1067,7 @@ fn calibrate_token_estimate(engine: &QueryEngine, request: &LLMRequest, observed
 }
 
 /// `round(x, 3)`: to the nearest thousandth, ties to even.
-fn py_round3(x: f64) -> f64 {
+pub(super) fn py_round3(x: f64) -> f64 {
     (x * 1000.0).round_ties_even() / 1000.0
 }
 

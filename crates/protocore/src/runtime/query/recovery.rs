@@ -32,8 +32,7 @@ use crate::ports::PortError;
 use crate::ports::drive::CallCx;
 use crate::runtime::events::envelope::TurnEvent;
 use crate::runtime::events::types::EventType;
-use crate::runtime::query_engine::{QueryEngine, TurnError, unbuilt_port_error};
-use crate::runtime::turn_policies::PolicyStop;
+use crate::runtime::query_engine::{QueryEngine, TurnError};
 use crate::runtime::turn_policies::empty_model_turn::{
     ContinuePromptEvent, ReasoningCutEvent, ReasoningCutStep,
 };
@@ -44,10 +43,6 @@ use crate::runtime::turn_policies::provider_failure::{
 use crate::runtime::turn_policies::{HistoryAppender, RunPredicate};
 
 const AREA: &str = "stream";
-
-fn not_built(what: &str) -> PortError {
-    unbuilt_port_error(AREA, what)
-}
 
 /// `_persist_partial_attempt_to_history(engine, stream_result)`
 /// (`query.py:3315-3366`): the partial a failed attempt already showed the
@@ -180,12 +175,12 @@ pub fn advance_provider_chain(engine: &QueryEngine) -> ChainAdvance {
 }
 
 /// `_handle_context_window_exceeded` (`query.py:5956`) as `context_overflow`.
-pub fn handle_context_window_exceeded(_engine: &QueryEngine) -> ContextOverflowRecovery {
-    Arc::new(|_, _, _, _| {
-        Box::pin(async {
-            Err(PolicyStop::Port(not_built(
-                "_handle_context_window_exceeded",
-            )))
+pub fn handle_context_window_exceeded(engine: &QueryEngine) -> ContextOverflowRecovery {
+    let engine = engine.clone();
+    Arc::new(move |cx, _, exc, out| {
+        let engine = engine.clone();
+        Box::pin(async move {
+            super::compaction_round::handle_context_window_exceeded(&engine, cx, exc, out).await
         })
     })
 }
@@ -396,6 +391,11 @@ pub fn transient_retry_backoff_seconds(
 pub fn draw_transient_retry(engine: &QueryEngine) -> RunPredicate {
     let engine = engine.clone();
     Arc::new(move |_, _| Ok(draw(&engine, RecoveryKind::TransientRetry)))
+}
+
+/// `engine.recovery_budget.draw(kind)`, for the turn's other recoveries.
+pub(super) fn draw_recovery(engine: &QueryEngine, kind: RecoveryKind) -> bool {
+    draw(engine, kind)
 }
 
 /// `engine.recovery_budget.draw(kind)`.
