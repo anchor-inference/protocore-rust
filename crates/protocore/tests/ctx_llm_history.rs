@@ -16,12 +16,14 @@ use std::sync::Arc;
 
 use protocore::contracts::runtime_constants::LoopConstants;
 use protocore::contracts::tool_roles::{ToolArgumentSlot, ToolRole, ToolRoleMap};
-use protocore::contracts::types::{ContractModel, Message};
+use protocore::contracts::types::{ContractModel, Message, MessageRole, StopReason};
 use protocore::ports::drive::{DriveId, NativeDrive};
 use protocore::ports::history::HistorySnapshot;
 use protocore::runtime::compact_checkpoint::CompactCheckpoint;
+use protocore::runtime::events::types::EventType;
 use protocore::runtime::query::request::llm_history;
 use protocore::runtime::query_engine::QueryEngine;
+use protocore::tests_support::adapters::RecordedCall;
 use serde_json::Value;
 
 const GOLDEN: &str = include_str!(concat!(
@@ -84,8 +86,11 @@ fn rc_with(overrides: &Value) -> LoopConstants {
 
 /// A native engine configured as the case's.
 fn engine_for(case: &Value) -> QueryEngine {
-    let rig = harness::rig();
-    let engine = rig.engine;
+    configured(harness::rig().engine, case)
+}
+
+/// `engine` configured as the case's.
+fn configured(engine: QueryEngine, case: &Value) -> QueryEngine {
     let mut config = (*engine.config()).clone();
     config.rc = Arc::new(rc_with(&case["rc"]));
     if !case["roles"].is_null() {
@@ -188,4 +193,97 @@ fn unrewritten_messages_are_shared() {
     }
     // The two long results are projected; the rest is shared.
     assert_eq!(shared, built.view.len() - 2);
+}
+
+/// The session's next run: its first request, made by a native turn over a
+/// history that already holds tool rounds, carries the pin's view after the
+/// system message, and the turn keeps the pin's trim set.
+#[tokio::test]
+async fn a_native_turn_after_tool_rounds_sends_the_pins_view() {
+    let mut turns = 0;
+    for line in GOLDEN.lines() {
+        let case: Value = serde_json::from_str(line).unwrap();
+        let name = case["case"].as_str().unwrap();
+        if !name.starts_with("next_run") {
+            continue;
+        }
+        let step = &case["steps"][0];
+        let mut appended = messages(&step["append"]);
+        let user = appended.pop().expect("the run's user message");
+        assert_eq!(user.role, MessageRole::User, "{name}");
+        let rig = harness::rig();
+        rig.llm.queue_response("done", StopReason::EndTurn, 1, 1);
+        let engine = configured(rig.engine, &case);
+        engine.set_history(appended.into_iter().collect());
+        let admitted = engine.admit(Some(user)).unwrap();
+        let (mut pull, task) = harness::start(&engine, admitted);
+        harness::collect(&mut pull).await;
+        task.await
+            .unwrap()
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        let calls = rig.llm.calls();
+        let RecordedCall::Native(request) = &calls[0] else {
+            panic!("{name}: a native request")
+        };
+        let sent: Vec<Value> = request
+            .messages
+            .iter()
+            .skip_while(|m| m.role == MessageRole::System)
+            .map(|m| m.to_json())
+            .collect();
+        let want = step["view"].as_array().unwrap();
+        assert_eq!(sent.len(), want.len(), "{name}: request length");
+        for (i, (g, w)) in sent.iter().zip(want).enumerate() {
+            assert_eq!(
+                serde_json::to_string(g).unwrap(),
+                serde_json::to_string(w).unwrap(),
+                "{name}: request message {i}"
+            );
+        }
+        assert_eq!(
+            engine.trimmed_tool_result_ids(),
+            strings(&step["trimmed"]),
+            "{name}: trimmed"
+        );
+        turns += 1;
+    }
+    assert_eq!(turns, 2);
+}
+
+/// The first request of a turn reports the results it evicted, once and
+/// before the round opens (`query.py:2637-2642`), with the pin's ids.
+#[tokio::test]
+async fn a_native_turn_reports_the_evicted_results_before_the_round() {
+    let case: Value = GOLDEN
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .find(|c| c["case"] == "eviction")
+        .unwrap();
+    let rig = harness::rig();
+    rig.llm.queue_response("done", StopReason::EndTurn, 1, 1);
+    let engine = configured(rig.engine, &case);
+    engine.set_history(messages(&case["steps"][0]["append"]).into_iter().collect());
+    let admitted = engine
+        .admit(Some(Message::text_message(MessageRole::User, "go on")))
+        .unwrap();
+    let (mut pull, task) = harness::start(&engine, admitted);
+    let events = harness::collect(&mut pull).await;
+    task.await.unwrap().unwrap();
+    let evicted: Vec<usize> = events
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.kind == EventType::ToolResultEvicted)
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(evicted.len(), 1, "{:?}", harness::kinds(&events));
+    let at = evicted[0];
+    assert_eq!(
+        events[at].payload["tool_call_ids"],
+        case["steps"][0]["evicted"]
+    );
+    let start = events
+        .iter()
+        .position(|e| e.kind == EventType::MessageStart)
+        .expect("a message start");
+    assert!(at < start, "{:?}", harness::kinds(&events));
 }
