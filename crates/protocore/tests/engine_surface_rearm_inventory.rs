@@ -113,6 +113,13 @@ fn spent() -> EngineState {
             catalogue_takes_loaded_rules: true,
             ..DeferralState::default()
         },
+        open_intents: vec![protocore::runtime::intent::IntentRecord::new(
+            "op",
+            "Send",
+            "c-1",
+            Vec::new(),
+            "safe",
+        )],
         turns_since_last_byte_adding_mutation: 2,
         longfile_turn_added_bytes: true,
         request_overhead_tokens_raw: 9,
@@ -248,6 +255,7 @@ fn field(state: &EngineState, name: &str) -> String {
         "last_step_settings" => format!("{:?}", s.last_step_settings),
         "skill_catalog_block" => format!("{:?}", s.skill_catalog_block),
         "deferral" => format!("{:?}", s.deferral),
+        "open_intents" => format!("{:?}", s.open_intents),
         "turns_since_last_byte_adding_mutation" => {
             s.turns_since_last_byte_adding_mutation.to_string()
         }
@@ -436,6 +444,7 @@ fn classified() -> Inventory {
         skill_catalog_block => Some("_skill_catalog_block"),
         // `_tool_deferral` and the seven attributes of `tool_deferral` beside it.
         deferral => Some("_tool_deferral"),
+        open_intents => Some("open_intents"),
         restored_model_change => Some("_restored_model_change"),
         live_model_name => Some("_live_model_name"),
         last_step_settings => Some("_last_step_settings"),

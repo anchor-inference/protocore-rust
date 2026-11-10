@@ -146,7 +146,7 @@ pub const REARM_PRESERVED_ATTRS: &[&str] = &[
 /// `compaction_state`, `compact_checkpoint`, `last_observed_prompt_tokens`,
 /// `_prompt_anchor`, `_dispatched_history`, `_token_estimate_calibration_baseline`,
 /// `_token_estimate_calibration_model`, `_request_overhead_tokens_raw`,
-/// `_skill_catalog_block`, the deferral state (`_tool_deferral` and the seven
+/// `_skill_catalog_block`, `open_intents`, the deferral state (`_tool_deferral` and the seven
 /// beside it), `_restored_model_change`, `_live_model_name`,
 /// `_steer_queue`, `_follow_up_queue`, `_queue_sync`,
 /// `_resumed_skill_catalog_sha256`, `_resumed_background_task_ids`,
@@ -170,6 +170,7 @@ pub fn rearm_state(state: &mut EngineState) {
         request_overhead_tokens_raw: s.request_overhead_tokens_raw,
         skill_catalog_block: s.skill_catalog_block,
         deferral: s.deferral,
+        open_intents: s.open_intents,
         restored_model_change: s.restored_model_change,
         live_model_name: s.live_model_name,
         last_step_settings: s.last_step_settings,
