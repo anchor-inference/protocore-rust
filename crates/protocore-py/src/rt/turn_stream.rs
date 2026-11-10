@@ -453,6 +453,16 @@ pub(crate) fn step(
         let Some(drive) = with(slf, |s| s.drive.clone()) else {
             return Outcome::End;
         };
+        #[cfg(feature = "rt-testing")]
+        super::testing::settle_before_pop(&drive);
+        // What the turn queued for the loop before its next request - its
+        // log records, the jobs it made on the loop - runs before the
+        // request is taken, as the wake-up that brings the request would
+        // have run it: the turn may push both while this task still steps
+        // (its first step, the step that answered an event).
+        if drive.queue.has_jobs() {
+            drive.queue.pump(py);
+        }
         let refuse = mode != Mode::Next
             || drive.closed.load(Ordering::Acquire)
             || drive.refuse_events.load(Ordering::Acquire);

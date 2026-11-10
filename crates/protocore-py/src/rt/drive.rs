@@ -313,6 +313,11 @@ impl DriveShared {
         self.requests.pop()
     }
 
+    /// Whether a request waits for the consumer.
+    pub(crate) fn has_request(&self) -> bool {
+        !self.requests.is_empty()
+    }
+
     /// Wake the consuming task: resolve the future it waits on.
     pub(crate) fn wake_on_loop(&self, py: Python<'_>) {
         let waiting = self.slot.with(|s| s.waiting.take());
