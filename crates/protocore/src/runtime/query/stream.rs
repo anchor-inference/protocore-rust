@@ -1079,7 +1079,7 @@ fn tool_policy_digest(policy: &crate::contracts::tool_registry::ToolVisibilityPo
 /// logged and the run goes on. Inert without a sink.
 pub async fn manifest_request(
     engine: &QueryEngine,
-    cx: &mut CallCx,
+    cx: &CallCx,
     request: &LLMRequest,
     call_purpose: &str,
 ) -> Result<(), TurnError> {
@@ -1099,7 +1099,7 @@ pub async fn manifest_request(
         attempt_scope: format!("{}/{}/{}", config.run_id, engine.turn_id(), call_purpose),
         constants_sha256: constants_digest(&Value::Object(rc.to_document())),
         inline_value_max_bytes: rc.request_manifest_inline_value_max_bytes,
-        provider_chain_position: engine.with_state(cx, |s| s.provider_chain_advances),
+        provider_chain_position: engine.with_state_host(|s| s.provider_chain_advances),
         provider_chain_model,
     };
     let (manifest, bodies) =
@@ -1115,7 +1115,7 @@ pub async fn manifest_request(
         "attempt_id".into(),
         Value::from(manifest.attempt_id.clone()),
     );
-    engine.with_state(cx, |s| s.last_request_manifest = Some(reference));
+    engine.with_state_host(|s| s.last_request_manifest = Some(reference));
     let attempt_id = manifest.attempt_id.clone();
     let bodies: std::collections::BTreeMap<String, Vec<u8>> = bodies.into_iter().collect();
     match sink
