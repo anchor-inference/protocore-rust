@@ -7,86 +7,78 @@ Written by this area only (`export/owners.d/resume.toml`); the shared index is
 
 ## Current state
 
-- `engine.snapshot()` (`query_engine.py:3164-3541`, with `_live_background_task_ids`)
-  is native: `crates/protocore/src/runtime/query_engine/snapshot.rs`.
-  - `EngineSnapshot` is the engine's `SnapshotSource` (`EngineSeams::snapshot`);
-    `snapshot(&engine)` and `snapshot_with(cx, &engine)` are the free functions,
-    `snapshot_gap(&engine, with_cx)` says why one would refuse.
-  - The payload is the pin's flat mapping, key for key and in order (103 keys,
-    `verification` only for a non-default lifecycle): `schema_version` first,
-    `last_heartbeat_ms` at the top level.
-  - Every field comes from the config, the `EngineState` (including what a
-    model round leaves: step settings, skill catalogue, tool deferral, stall
-    clock, request overhead, prompt anchor, calibration model, rules mark), the
-    run state, the stop flag, the engine clock, and on a drive the background
-    pool and the provider chain through the drive's `CallCx`.
-  - A field the native engine does not hold is its constructor value only when
-    every writer of it in the pin sits behind a step the native turn refuses
-    with `Unbuilt` (circuit breaker, longfile, pending reads, live control,
-    soft stop, verification, compaction, …).
-- Everything else of the area (resume / `from_snapshot`, background work, skills,
-  live control) is not translated yet: its modules are doc lines naming their
-  source, and the facade binds stand-ins for its names.
+### Modules of the area
 
-## Where the snapshot refuses (`SnapshotGap`, `TurnError::Unbuilt`)
+| Module | Crate | Binding | Facade |
+|---|---|---|---|
+| `skill_index` | `runtime/skill_index.rs`: `CatalogRender` (the render split where the reference awaits the counter), `derive_skill_index_budget_tokens` (refuses a non-finite product as `int()` does) | `bind/resume/skill_index.rs`: `render_skills_catalog` is a native coroutine that awaits the caller's counter on the caller's loop | every name native |
+| `rules_activation` | `runtime/rules_activation.rs`: paths read as `PurePosixPath` (`//` is its own root), bodies cut by code point with Python's slice rules | `bind/resume/rules_activation.rs`: `RuleFile` (frozen slotted dataclass), the seven functions | every name native |
+| `live_control` | `runtime/live_control.rs`: `QueuedPrompt`, `QueueEntry` (dict, item, or another object of which only `text` is read), `LiveQueues` (restore, queue, withdraw, promote, load, merge), the placement | `bind/resume/live_control.rs`: `QueuedPrompt`, `QueueSync`, `QueueMerge`, every function; slots `_steer_queue`, `_follow_up_queue`, `_queue_sync` over `EngineState::live_queues` | every name native |
 
-| Gap | Area that closes it | Why |
-|---|---|---|
-| `BackgroundPool` / `ProviderChain` without a `CallCx` | — | `snapshot(&engine)` outside a drive cannot call the port; the turn uses `snapshot_with` |
-| `DiscoveredTools` | context-manager | `context_manager.discovered_tool_state()` of a config that seeds it |
-| `HostAttribute(name)` | resume / engine-surface | the host set a private attribute the snapshot reads (`HOST_SNAPSHOT_ATTRS`) |
+### The engine (`#[pymethods]` of the area on `QueryEngineCore`, `bind/resume/engine_methods.rs`)
+
+- `snapshot()` — the engine's snapshot seam (`EngineSnapshot`, its history cache), payload as a dict.
+- `queued`, `queue_input`, `withdraw_queued`, `promote_queued`, `load_queued`, `merge_queued` — the module functions of `live_control`, as the pin's methods call them.
+- `resume_from_snapshot(snapshot)` — `migrate_snapshot` (the snapshot area's) when the coroutine is made, then `runtime/query_engine/resume.rs` on the bridge (`host_awaitable`), then the host's config takes the resumed `model_name` and calibration (`dataclasses.replace`, `rc.model_copy`).
+- Slot `_provider_chain_advances` over `EngineState::provider_chain_advances`.
+
+### `resume_from_snapshot` (`runtime/query_engine/resume.rs`)
+
+The reference's order (`query_engine.py:3622-4263`): delivery binding, run identity, deadline clock, tree ledger, every parse (history, state, turn count, usage, anchor, continuity, step settings, compaction, interrupts, run cause), then the provider chain (`_restore_provider_chain_position` before `self.history = …`, `:3773-3776`), then the mutations. A refusal (`ResumeError::Refused` → `ValueError`) leaves the engine as it was.
+
+A field the native engine does not hold (`unheld_fields()`: circuit breaker, longfile, pending reads, preconditions, soft stop, verification, intents, lanes, rules, grants, spans, discovered tools, last request manifest, …) is restored only when it carries the value a fresh engine writes; any other value is `TurnError::Unbuilt("resume", "resume_from_snapshot of a snapshot carrying <field>")`, raised before the first change.
+
+The chain: no chain and a demotion → refused; a chain and `walked > advances` → refused; a demotion on a chain the run has not walked as far yet → `Unbuilt` (the walk swaps the provider, `self.llm = chain.current()`); a chain already at the position → the rung is checked by name.
+
+### Seams of the turn the area builds (`runtime/query/{resume,skills,background}.rs`)
+
+- `restore_queued_items`, `inject_steer_into_history`, `inject_follow_up_into_history` — on `EngineState::live_queues`.
+- `reload_live_control` / `persist_live_control` — `Unbuilt` when the host set the method (the call is `await engine.<attr>(engine)`, a host call the `EngineHost` port does not offer yet).
+- `run_catalogue_blocks` — renders the enabled skills (`CatalogRender`, the provider's `count_tokens` or one token per four characters), reports a rebuilt block that differs from the one a resume recorded (`_report_skill_catalog_drift`); pinned skills are still `Unbuilt`.
+- `resume`, `resume_interrupts`, `answer_pending`, `resume_approved_tool`, `background_wake_events` with a pool, rule discovery and triggered skill bodies — still `Unbuilt`.
+
+### The snapshot (`runtime/query_engine/snapshot.rs`)
+
+`engine.snapshot()` (`query_engine.py:3164-3541`): the pin's flat mapping, key for key and in order (103 keys). The queues are written from `EngineState::live_queues` (`list(self._steer_queue)`; an entry that is not a dict is refused, the pin would write a non-JSON object), `provider_chain_advances` from the state.
+
+**The history travels shared.** `SnapshotSource::snapshot_shared` gives a `SharedSnapshot` (`ports/snapshot.rs`): every other field built, `history` a `null` placeholder at its place, the history held as `HistorySnapshot` beside the engine's `HistoryJsonCache`. The turn persists it as a `SnapshotEvent` (`EventStream::emit_snapshot`): the default implementation hands every stream the materialized `Event` (a host's, enterprise's: byte for byte what a whole snapshot gives); the native `InMemoryEventStream` keeps it as it came and dumps the history on the first read, outside its lock. Checks: `tests/resume_snapshot_shared.rs` (default stream, in-memory store, subscription replay = `emit(snapshot_with)`), the golden test compares `snapshot_shared(..).materialize()` with `snapshot()` on all 12 cases.
 
 ## Known differences
 
-- The ledger is minted with the crate's `run_work_budget::RcAllowances` (a
-  `SharedRunWorkLedger`).
-- `run_scoped_state` is composed outside the run state's lock:
-  `RunScopedData::to_snapshot()` reads `SubagentTreeBudget::in_use()` (a
-  `Level::Cell` lock) under the run state's own `Level::Cell` lock, a
-  lock-order panic once a tree budget exists (reported to contracts-core).
-- `compaction.summarised_turn_ids` is listed **sorted**. The pin writes
-  `list(self.compaction_state.summarised_turn_ids)` (`query_engine.py:3222`): the
-  iteration order of a `set[str]`, which follows the string hash and so changes with
-  `PYTHONHASHSEED` (random per process by default). The pin's own snapshot of the same
-  state therefore differs from process to process in this list's order alone, and no
-  byte-exact order exists to match. Sorting is safe for `from_snapshot`: the pin reads
-  the list back as `set(compaction.get("summarised_turn_ids", []))` (`:3760`), and
-  every reader of it uses membership only (`compaction.py:1983, 2237, 2337, 2726`). The
-  golden cases carry no summarised turn (a compaction is refused by the native turn), so
-  they do not depend on the hash seed.
-- `provider_chain_advances` is 0: only the stream area's recovery advances a chain.
+- `compaction.summarised_turn_ids` is listed **sorted** (the pin's order follows the string hash, `PYTHONHASHSEED`); every reader uses membership only.
+- A list read off the native engine's queue slots is a new list: `engine._steer_queue.append(x)` does not reach the engine, an assignment does. An entry that is neither a dict nor a `QueuedPrompt` is refused at the assignment (`TypeError`) rather than lost on the next read.
+- `engine._queue_sync` read off the native engine is a new `QueueSync` with the engine's records; changing its lists in place does not reach the engine.
+- `snapshot()` from Python outside a drive refuses a background pool or a provider chain (`Unbuilt`): reading them is a port call.
+- A resume does not update the context manager's copy of the rc (`self.context_manager.update_rc`, the context-manager area's).
+- `render_skills_catalog` reads `entry.name` / `entry.description` as strings; the reference would sort and format any objects.
+
+## Measured
+
+Release, shared host (load 19–25), `bench/turn_bench.py --impl wheel --only turn`, cold (a fresh engine per turn), medians:
+
+| | h=0 | h=1k | h=3k |
+|---|---|---|---|
+| before (`71524d1`) | 9.6 ms | 14.8 ms | 28.5 ms |
+| after (`17d0e89`, two runs) | 5.2 / 1.6 ms | 12.8 / 8.6 ms | 12.6 / 3.5 ms |
+
+The crate alone (`tests/resume_turn_bench.rs`, `--release -- --ignored`): 0.95 / 10.2 / 29.4 ms → 1.0 / 1.8 / 3.7 ms. The cold snapshot itself is unchanged (`to_json` of 3 000 messages, 14–30 ms under that load); the turn no longer pays for it.
+
+`engine.snapshot()` from Python at 3k: 25–27 ms (the payload converted to Python objects message by message); the approved target for a repeated snapshot (≤ 5 ms) is not met.
 
 ## Checks
 
 | What | Where |
 |---|---|
-| golden from the pin (11 cases: fresh, child/rc, gated, admitted, admitted+stop, answered history, 60- and 23-message histories, a text turn, a text turn then `rearm()`, a text turn with usage) | `export/gate/golden_cases/resume_snapshot.py` (`--check` in `gate.d/resume.toml`) → `export/gate/golden/resume_snapshot.jsonl` |
-| byte parity (`python_compact_json`) and the gaps | `crates/protocore/tests/resume_snapshot_golden.rs` |
-| repeated snapshot over 1k / 3k messages | `crates/protocore/tests/resume_snapshot_bench.rs` (`--release -- --ignored`) |
-
-`EngineSnapshot` keeps the serialised history between snapshots
-(`HistoryJsonCache`: each message's `Arc` with its dump; the longest common prefix by
-pointer is reused, the rest dumped again). Holding the `Arc` keeps the pointer from
-being reused and makes an in-place change impossible (`make_mut` copies a shared
-message). The free `snapshot(&engine)` dumps everything.
-
-Measured (release, one core, shared host at load ~9, medians of 51; the history of the
-generator's shape):
-
-| | 1k | 3k |
-|---|---|---|
-| uncached `snapshot()` → `Value` | 1.0–1.5 ms | 3.3–5.6 ms |
-| repeated, one message more (the seam, cached) | 0.45 ms | 1.6 ms |
-| payload to JSON text | 0.6 ms | 2.4 ms |
-| pin `engine.snapshot()` | 7.5–8.1 ms | 25–27 ms |
-
-The conversion of the payload to Python objects (the binding's) is not in these numbers.
+| golden from the pin (12 cases) | `export/gate/golden_cases/resume_snapshot.py` → `export/gate/golden/resume_snapshot.jsonl`; `tests/resume_snapshot_golden.rs` |
+| shared snapshot = whole snapshot | `tests/resume_snapshot_shared.rs` |
+| resume round trip, refusals | `tests/resume_from_snapshot.rs` |
+| cold turn and snapshot timing | `tests/resume_turn_bench.rs`, `tests/resume_snapshot_bench.rs` (`--release -- --ignored`) |
+| modules on the wheel, method lookup before the fallback | `crates/protocore-py/tests/test_resume_engine_methods.py` |
 
 ## Files
 
 Every file this area owns matches a pattern of `export/owners.d/resume.toml`, where the area
 adds its new files.
-Its gate fragments: `export/gate/subsets.d/resume.toml` (the upstream tests that answer
-for it), `export/gate/native_exceptions.d/resume.toml`, `export/gate/log_messages.d/resume.toml`,
-`export/gate/gate.d/resume.toml` (its checks) and `export/facade/native.d/resume.toml` (the
-names the extension builds for its modules).
+Its gate fragments: `export/gate/subsets.d/resume.toml`, `export/gate/native_exceptions.d/resume.toml`,
+`export/gate/log_messages.d/resume.toml`, `export/gate/gate.d/resume.toml` and
+`export/facade/native.d/resume.toml`.
