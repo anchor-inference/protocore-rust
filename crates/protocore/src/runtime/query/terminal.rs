@@ -119,6 +119,14 @@ pub fn drop_calls_a_forced_turn_does_not_admit(
     Ok(kept)
 }
 
+/// `config.pre_terminal_self_verify_trigger(engine)` (`query.py:8073`) as
+/// the crate calls it: a synchronous call of the host's callable with the
+/// engine, `Ok(None)` when it returned `None` (or nothing a `str` can be
+/// made of), `Ok(Some(text))` otherwise - an empty `text` declines, as the
+/// pin's `if not corrective`. An exception of the trigger is the `Err`.
+pub type SelfVerifyTrigger =
+    Arc<dyn Fn(&CallCx) -> Result<Option<String>, PortError> + Send + Sync>;
+
 /// The self-verify latch and counter the reference keeps on the engine
 /// (`_pre_terminal_self_verify_used`, `_self_verify_extra_turns_used`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
