@@ -1292,6 +1292,24 @@ pub async fn stream_one_assistant_message(
             }
             let mut restart = false;
             for seam in policies::FINISH_SEAMS {
+                // The core's `TerminalNudgePolicy` (`turn_policies/
+                // terminal_nudge.py`) is not in the skeleton's set: a run that
+                // owes its terminal call would end on its prose here, where the
+                // reference nudges it or forces the call. Refused loudly
+                // unless the host installed a policy under that name.
+                if seam == TurnCoordinate::FinishNudge
+                    && terminal::terminal_tool_nudge_required(engine)
+                    && !policies
+                        .at(seam)
+                        .iter()
+                        .any(|p| p.name() == "terminal_nudge")
+                {
+                    return Err(TurnError::unbuilt(
+                        "terminal",
+                        "TerminalNudgePolicy at the finish_nudge seam of a run that owes its \
+                         terminal call",
+                    ));
+                }
                 let stored = engine.with_state(cx, |s| s.stored_stream_error.clone());
                 let (text_emitted, reasoning_emitted) =
                     (!text_buffer.is_empty(), !reasoning_buffer.is_empty());

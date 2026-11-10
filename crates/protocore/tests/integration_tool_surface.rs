@@ -147,3 +147,33 @@ async fn a_forced_tool_the_request_would_carry_is_refused_loudly() {
     }
     assert!(llm.calls().is_empty());
 }
+
+/// A run that owes its terminal call and answers in prose: the reference's
+/// `TerminalNudgePolicy` nudges it or forces the call; the skeleton has no
+/// such policy and says so instead of ending the run on the prose.
+#[tokio::test]
+async fn a_run_that_owes_its_terminal_call_is_refused_at_the_finish() {
+    let llm = InMemoryLLMProvider::new();
+    llm.queue_response("144", StopReason::EndTurn, 1, 1);
+    let engine = engine_with_tools(&llm);
+    let mut config = (*engine.config()).clone();
+    config.expected_terminal_tool = Some("Write".into());
+    let mut update = Map::new();
+    update.insert("terminal_tool_nudge_enabled".into(), json!(true));
+    config.rc = Arc::new(
+        protocore::contracts::runtime_constants::LoopConstants::default()
+            .with_update(update)
+            .unwrap(),
+    );
+    engine.set_config(config);
+    let admitted = engine.admit(Some(hello())).unwrap();
+    let (mut pull, task) = start(&engine, admitted);
+    collect(&mut pull).await;
+    match task.await.unwrap() {
+        Err(TurnError::Unbuilt { area, what }) => {
+            assert_eq!(area, "terminal");
+            assert!(what.contains("TerminalNudgePolicy"), "{what}");
+        }
+        other => panic!("ended on the prose: {other:?}"),
+    }
+}
