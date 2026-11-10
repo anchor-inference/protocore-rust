@@ -62,27 +62,26 @@ does with it lives in :mod:`protocore.runtime.query` and the terminal-nudge
 turn policy.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from typing import TYPE_CHECKING, Final
 from protocore.logging_utils import get_logger
-_logger = _Unbuilt("protocore.runtime.forced_terminal._logger")
-MODE_TERMINAL = _Unbuilt("protocore.runtime.forced_terminal.MODE_TERMINAL")
-MODE_ANY_TOOL = _Unbuilt("protocore.runtime.forced_terminal.MODE_ANY_TOOL")
-MODES = _Unbuilt("protocore.runtime.forced_terminal.MODES")
-REASON_FORCED = _Unbuilt("protocore.runtime.forced_terminal.REASON_FORCED")
-REASON_RETRY = _Unbuilt("protocore.runtime.forced_terminal.REASON_RETRY")
-REASON_EXHAUSTED = _Unbuilt("protocore.runtime.forced_terminal.REASON_EXHAUSTED")
-REASON_UNAVAILABLE = _Unbuilt("protocore.runtime.forced_terminal.REASON_UNAVAILABLE")
-REASON_RELEASED = _Unbuilt("protocore.runtime.forced_terminal.REASON_RELEASED")
-is_armed = _Unbuilt("protocore.runtime.forced_terminal.is_armed")
-request_mode = _Unbuilt("protocore.runtime.forced_terminal.request_mode")
-set_request_mode = _Unbuilt("protocore.runtime.forced_terminal.set_request_mode")
-arm = _Unbuilt("protocore.runtime.forced_terminal.arm")
-release = _Unbuilt("protocore.runtime.forced_terminal.release")
-attempts_spent = _Unbuilt("protocore.runtime.forced_terminal.attempts_spent")
-exhausted = _Unbuilt("protocore.runtime.forced_terminal.exhausted")
-charge_attempt = _Unbuilt("protocore.runtime.forced_terminal.charge_attempt")
-spend_all = _Unbuilt("protocore.runtime.forced_terminal.spend_all")
+from protocore._rs.runtime.forced_terminal import _logger as _logger
+from protocore._rs.runtime.forced_terminal import MODE_TERMINAL as MODE_TERMINAL
+from protocore._rs.runtime.forced_terminal import MODE_ANY_TOOL as MODE_ANY_TOOL
+from protocore._rs.runtime.forced_terminal import MODES as MODES
+from protocore._rs.runtime.forced_terminal import REASON_FORCED as REASON_FORCED
+from protocore._rs.runtime.forced_terminal import REASON_RETRY as REASON_RETRY
+from protocore._rs.runtime.forced_terminal import REASON_EXHAUSTED as REASON_EXHAUSTED
+from protocore._rs.runtime.forced_terminal import REASON_UNAVAILABLE as REASON_UNAVAILABLE
+from protocore._rs.runtime.forced_terminal import REASON_RELEASED as REASON_RELEASED
+from protocore._rs.runtime.forced_terminal import is_armed as is_armed
+from protocore._rs.runtime.forced_terminal import request_mode as request_mode
+from protocore._rs.runtime.forced_terminal import set_request_mode as set_request_mode
+from protocore._rs.runtime.forced_terminal import arm as arm
+from protocore._rs.runtime.forced_terminal import release as release
+from protocore._rs.runtime.forced_terminal import attempts_spent as attempts_spent
+from protocore._rs.runtime.forced_terminal import exhausted as exhausted
+from protocore._rs.runtime.forced_terminal import charge_attempt as charge_attempt
+from protocore._rs.runtime.forced_terminal import spend_all as spend_all
 __all__ = [
     "MODES",
     "MODE_ANY_TOOL",
