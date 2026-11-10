@@ -11,7 +11,7 @@ Written by this area only (`export/owners.d/context-manager.toml`); the shared i
 |---|---|---|---|
 | `runtime/context/manager.py` | `runtime/context/manager.rs` | `bind/context_manager/manager.rs` | translated |
 | `runtime/context/session_memory.py` | `runtime/context/session_memory.rs` | `bind/context_manager/session_memory.rs` | translated |
-| `runtime/context/session_compaction.py` | `runtime/context/session_compaction.rs` | — | not yet: the facade binds stand-ins |
+| `runtime/context/session_compaction.py` | `runtime/context/session_compaction.rs` + `session_compaction/{ladder,format,run,cancellable}.rs` | `bind/context_manager/{records,session_compaction}.rs` | translated (`_Run`, `_guard` bound as stand-ins) |
 
 ### The manager
 
@@ -50,6 +50,46 @@ Written by this area only (`export/owners.d/context-manager.toml`); the shared i
 - `ContextBundle` and `FoldResult` are field-only dataclasses the facade copies;
   `ArtifactLedger` and `SessionMemory` are native classes whose fields hold the objects
   assigned to them.
+
+### Session compaction
+
+`compact_session` is the crate's (`session_compaction/run.rs`), pure with respect to storage.
+
+- **Parts.** A history longer than `chunk_tokens` is split on line ends; each part is a
+  branch of one fail-fast `gather`, at most `parallel_calls` past a gate. The first part to
+  fail ends the gather and the rest are detached, as `asyncio.gather` leaves them running.
+  Notes are merged in rounds (`_pack`, at least two to a group), the last merge made onto
+  the previous summary.
+- **A call.** `_Run.request`: a refusal that is not retryable, and a rate limit or a quota
+  verdict, go back to the ladder at once; a transient one is asked again after each of
+  `retry_pauses`; a stall (`TimeoutError`) gets one more try at twice the deadline. The
+  deadline is the loop's clock (`PyLoopTimer`), the pause is `sleep` of the host, else the
+  loop's.
+- **The cancel event** is raced against every call (`_guard`, the crate's `Guard`): set
+  first, the call is interrupted, awaited, and `SessionCompactionCancelled` raised. The
+  drive's own cancellation interrupts both and ends with the cancellation.
+- **Host callbacks.** `render`, `decorate` (sync) go through `Drive::inline_blocking`,
+  `progress`, `sleep` and `cancel.wait()` through `Drive::inline`. Messages in `render`
+  and `decorate` are the caller's own objects, and `SessionCompaction.source`, `carried`
+  and `tail` are the objects of the history passed in (`applies_to` compares them by `is`).
+- **`SummariserLadder`** is a native class: `complete_text` runs the crate's ladder over the
+  rungs' providers (each asked for its own model, the per-call deadline on the loop's clock,
+  `fallback()` read at the time of use); `stream_with_tools`, `complete_structured` and
+  `count_tokens` go to `fallback()`. Its request and response cross as the facade's models
+  (a rung's provider sees an equal `LLMRequest`, not the caller's object).
+- **Dataclasses** (`SummaryPrompts`, `SessionCompactionSettings`, `Summariser`, `SummaryInput`,
+  `CompactionProgress`, `SessionCompaction`, `CompactionHold`, `CompactionHoldPolicy`) are
+  frozen native records (`records.rs`): `__init__` binds arguments as a dataclass does, eq,
+  hash and repr over the fields, `FrozenInstanceError`, `dataclasses.fields/replace/asdict`.
+- **Known differences.** `str.format_map` over the prompts is the part of the format
+  mini-language a prompt plausibly uses (`format.rs`): an attribute or index on a field
+  (`{a.b}`) is refused with `ValueError` rather than rendered. `2 ** (failures - 1)` of the
+  hold is a float power: it saturates at infinity where Python raises `OverflowError` past
+  1023 failures in a row.
+
+Tests: `crates/protocore/tests/context_manager_{session_compaction,ladder}.rs`,
+`crates/protocore-py/tests/test_context_manager_session_compaction.py` (the pure functions
+against the values the pinned module gives).
 
 ### Tier functions the host replaced
 

@@ -88,18 +88,18 @@ from protocore.contracts.types import (
 )
 from protocore.logging_utils import get_logger
 from protocore.runtime.context.ledger import is_ledger, operator_words
-_logger = _Unbuilt("protocore.runtime.context.session_compaction._logger")
-SESSION_COMPACTION_METADATA_KEY = _Unbuilt("protocore.runtime.context.session_compaction.SESSION_COMPACTION_METADATA_KEY")
-CHARS_PER_TOKEN = _Unbuilt("protocore.runtime.context.session_compaction.CHARS_PER_TOKEN")
-_SCAFFOLDING = _Unbuilt("protocore.runtime.context.session_compaction._SCAFFOLDING")
-DEFAULT_SECTIONS = _Unbuilt("protocore.runtime.context.session_compaction.DEFAULT_SECTIONS")
-_DEFAULT_SECTION_RULES = _Unbuilt("protocore.runtime.context.session_compaction._DEFAULT_SECTION_RULES")
-_Missing = _Unbuilt("protocore.runtime.context.session_compaction._Missing")
-SummaryPrompts = _Unbuilt("protocore.runtime.context.session_compaction.SummaryPrompts")
-SessionCompactionSettings = _Unbuilt("protocore.runtime.context.session_compaction.SessionCompactionSettings")
-Summariser = _Unbuilt("protocore.runtime.context.session_compaction.Summariser")
-SummaryInput = _Unbuilt("protocore.runtime.context.session_compaction.SummaryInput")
-CompactionProgress = _Unbuilt("protocore.runtime.context.session_compaction.CompactionProgress")
+from protocore._rs.runtime.context.session_compaction import _logger as _logger
+from protocore._rs.runtime.context.session_compaction import SESSION_COMPACTION_METADATA_KEY as SESSION_COMPACTION_METADATA_KEY
+from protocore._rs.runtime.context.session_compaction import CHARS_PER_TOKEN as CHARS_PER_TOKEN
+from protocore._rs.runtime.context.session_compaction import _SCAFFOLDING as _SCAFFOLDING
+from protocore._rs.runtime.context.session_compaction import DEFAULT_SECTIONS as DEFAULT_SECTIONS
+from protocore._rs.runtime.context.session_compaction import _DEFAULT_SECTION_RULES as _DEFAULT_SECTION_RULES
+from protocore._rs.runtime.context.session_compaction import _Missing as _Missing
+from protocore._rs.runtime.context.session_compaction import SummaryPrompts as SummaryPrompts
+from protocore._rs.runtime.context.session_compaction import SessionCompactionSettings as SessionCompactionSettings
+from protocore._rs.runtime.context.session_compaction import Summariser as Summariser
+from protocore._rs.runtime.context.session_compaction import SummaryInput as SummaryInput
+from protocore._rs.runtime.context.session_compaction import CompactionProgress as CompactionProgress
 
 
 class NothingToCompact(ValueError):
@@ -122,27 +122,27 @@ class SummaryEmptyError(Exception):
     """A summariser answered with no text. The next rung of the ladder is asked."""
 
 
-SessionCompaction = _Unbuilt("protocore.runtime.context.session_compaction.SessionCompaction")
-CompactionHold = _Unbuilt("protocore.runtime.context.session_compaction.CompactionHold")
-CompactionHoldPolicy = _Unbuilt("protocore.runtime.context.session_compaction.CompactionHoldPolicy")
-_clip_middle = _Unbuilt("protocore.runtime.context.session_compaction._clip_middle")
-_summary_text = _Unbuilt("protocore.runtime.context.session_compaction._summary_text")
-_is_users_turn = _Unbuilt("protocore.runtime.context.session_compaction._is_users_turn")
-leading_summaries = _Unbuilt("protocore.runtime.context.session_compaction.leading_summaries")
-render_for_summary = _Unbuilt("protocore.runtime.context.session_compaction.render_for_summary")
-split_transcript = _Unbuilt("protocore.runtime.context.session_compaction.split_transcript")
-_pack = _Unbuilt("protocore.runtime.context.session_compaction._pack")
-_joined = _Unbuilt("protocore.runtime.context.session_compaction._joined")
-_with_base = _Unbuilt("protocore.runtime.context.session_compaction._with_base")
-validate_sections = _Unbuilt("protocore.runtime.context.session_compaction.validate_sections")
-session_compaction_cut = _Unbuilt("protocore.runtime.context.session_compaction.session_compaction_cut")
-_operator_passages = _Unbuilt("protocore.runtime.context.session_compaction._operator_passages")
+from protocore._rs.runtime.context.session_compaction import SessionCompaction as SessionCompaction
+from protocore._rs.runtime.context.session_compaction import CompactionHold as CompactionHold
+from protocore._rs.runtime.context.session_compaction import CompactionHoldPolicy as CompactionHoldPolicy
+from protocore._rs.runtime.context.session_compaction import _clip_middle as _clip_middle
+from protocore._rs.runtime.context.session_compaction import _summary_text as _summary_text
+from protocore._rs.runtime.context.session_compaction import _is_users_turn as _is_users_turn
+from protocore._rs.runtime.context.session_compaction import leading_summaries as leading_summaries
+from protocore._rs.runtime.context.session_compaction import render_for_summary as render_for_summary
+from protocore._rs.runtime.context.session_compaction import split_transcript as split_transcript
+from protocore._rs.runtime.context.session_compaction import _pack as _pack
+from protocore._rs.runtime.context.session_compaction import _joined as _joined
+from protocore._rs.runtime.context.session_compaction import _with_base as _with_base
+from protocore._rs.runtime.context.session_compaction import validate_sections as validate_sections
+from protocore._rs.runtime.context.session_compaction import session_compaction_cut as session_compaction_cut
+from protocore._rs.runtime.context.session_compaction import _operator_passages as _operator_passages
 _guard = _Unbuilt("protocore.runtime.context.session_compaction._guard")
 _Run = _Unbuilt("protocore.runtime.context.session_compaction._Run")
-compact_session = _Unbuilt("protocore.runtime.context.session_compaction.compact_session")
-commit_session_compaction = _Unbuilt("protocore.runtime.context.session_compaction.commit_session_compaction")
-SummariserLadder = _Unbuilt("protocore.runtime.context.session_compaction.SummariserLadder")
-_weak_fallback = _Unbuilt("protocore.runtime.context.session_compaction._weak_fallback")
+from protocore._rs.runtime.context.session_compaction import compact_session as compact_session
+from protocore._rs.runtime.context.session_compaction import commit_session_compaction as commit_session_compaction
+from protocore._rs.runtime.context.session_compaction import SummariserLadder as SummariserLadder
+from protocore._rs.runtime.context.session_compaction import _weak_fallback as _weak_fallback
 __all__ = [
     "CHARS_PER_TOKEN",
     "DEFAULT_SECTIONS",
