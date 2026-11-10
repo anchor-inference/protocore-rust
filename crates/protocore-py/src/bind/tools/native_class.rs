@@ -128,6 +128,13 @@ impl<'py> ClassBody<'py> {
         )
     }
 
+    /// A method: a native callable that is bound like a function.
+    pub(crate) fn method(&self, name: &'static str, body: MethodBody) -> PyResult<&Self> {
+        let method = self.method_object(name, body)?;
+        self.namespace.set_item(name, method)?;
+        Ok(self)
+    }
+
     /// A read-only property.
     pub(crate) fn property(&self, name: &'static str, getter: MethodBody) -> PyResult<&Self> {
         let getter = self.method_object(name, getter)?;

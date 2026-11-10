@@ -24,10 +24,10 @@ use std::sync::Arc;
 use protocore::contracts::tool_registry::ToolVisibilityPolicy;
 use protocore::contracts::tool_retrieval::{RetrievalSettings, ToolDocument};
 use protocore::exec::lock::{Level, LevelLock};
-use protocore::runtime::tool_retrieval::AnalyzedCatalogue;
 use protocore::runtime::tool_registry::{
     LexiconChoice, MAX_CACHED_INDEXES, RegistryCore, Snapshot,
 };
+use protocore::runtime::tool_retrieval::AnalyzedCatalogue;
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyModule, PyString, PyTuple};
@@ -496,8 +496,12 @@ impl PyToolRegistry {
     fn _default_settings<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let constants =
             facade_attr(py, "protocore.contracts.runtime_constants", "LoopConstants")?.call0()?;
-        facade_attr(py, "protocore.contracts.tool_retrieval", "RetrievalSettings")?
-            .call_method1("from_constants", (constants,))
+        facade_attr(
+            py,
+            "protocore.contracts.tool_retrieval",
+            "RetrievalSettings",
+        )?
+        .call_method1("from_constants", (constants,))
     }
 
     #[getter]

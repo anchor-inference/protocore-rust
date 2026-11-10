@@ -261,6 +261,58 @@ pub fn scannable_strings(values: &Map<String, Value>) -> Vec<String> {
     found
 }
 
+/// `RememberTool.description_`.
+pub const REMEMBER_DESCRIPTION: &str = "Save a durable fact, decision, or lesson to long-term memory so you can recall it later (this turn or a future one). Idempotent: re-saving the same fact merges or skips, never duplicates. Use for reusable knowledge (schemas, ID mappings, conventions, things that failed), not raw data dumps.";
+/// `RememberTool.search_hint`.
+pub const REMEMBER_SEARCH_HINT: &str = "memory remember save store fact note persist long-term память запомнить запомни сохранить заметка факт";
+/// `RecallTool.description_`.
+pub const RECALL_DESCRIPTION: &str = "Search your long-term memory and return the most relevant saved facts, ranked. Keyword/lexical search: pass exact tokens (SKUs, order IDs, table/column names, file paths) for precise recall. Use this before re-deriving something you may already know or before re-querying a flaky data source.";
+/// `RecallTool.search_hint`.
+pub const RECALL_SEARCH_HINT: &str = "memory recall search retrieve lookup saved facts память вспомнить вспомни найти поиск сохранённые факты";
+/// `ForgetTool.description_`.
+pub const FORGET_DESCRIPTION: &str = "Delete a saved memory by its id (idempotent \u{2014} already-gone is fine). Use to remove a fact that is now wrong or no longer useful.";
+/// `ForgetTool.search_hint`.
+pub const FORGET_SEARCH_HINT: &str =
+    "memory forget delete remove erase память забыть забудь удалить стереть";
+
+/// What a tool says when memory is off for the tenant
+/// (`_memory_disabled_error`).
+pub const MEMORY_DISABLED_TEXT: &str = "memory is disabled for this tenant; the Remember/Recall/Forget tools are unavailable. Do not call them again.";
+
+/// What a tool says when no memory matched.
+pub const NO_MATCHING_MEMORIES_TEXT: &str = "No matching memories.";
+
+/// `_blocked_write_error`: the text of a write the scanner refused.
+pub fn blocked_write_text(threat: &str) -> String {
+    format!(
+        "memory write blocked: the text matched a content-safety pattern ({threat}). Rewrite it as a plain factual note without instruction-like or exfiltration content, then retry."
+    )
+}
+
+/// `_resolve_scope`: the scope the model named is not one there is.
+pub fn unknown_scope_text(scope_repr: &str, valid: &[String]) -> String {
+    format!(
+        "unknown memory scope {scope_repr}; valid: {}",
+        valid.join(", ")
+    )
+}
+
+/// `_resolve_scope`: the tenant's allow-list refuses the scope.
+pub fn scope_not_permitted_text(scope: &str, allowed: &BTreeSet<String>) -> String {
+    let allowed: Vec<&str> = allowed.iter().map(String::as_str).collect();
+    format!(
+        "memory scope '{scope}' not permitted for this tenant; allowed: {}",
+        allowed.join(", ")
+    )
+}
+
+/// `_resolve_scope`: a scope that needs a key has none.
+pub fn scope_key_required_text(scope: &str) -> String {
+    format!(
+        "scope_key required for memory scope '{scope}': no key was supplied and none is resolvable for this scope. Pass an explicit 'scope_key', or use the 'session' / 'global' scope."
+    )
+}
+
 /// `RememberTool.describe_write(result, scope)`.
 pub fn describe_write(decision: &str, memory_id: &str, scope: &str, kind: &str) -> String {
     format!("{decision} memory {memory_id} (scope={scope}; kind={kind})")
@@ -303,6 +355,24 @@ mod tests {
             allowed_scope_values(&AllowlistValue::Text("user, session".into())),
             Some(BTreeSet::from(["session".to_owned(), "user".to_owned()]))
         );
+    }
+
+    #[test]
+    fn the_texts_the_model_reads_are_the_references() {
+        let allowed = BTreeSet::from(["session".to_owned(), "user".to_owned()]);
+        assert_eq!(
+            scope_not_permitted_text("global", &allowed),
+            "memory scope 'global' not permitted for this tenant; allowed: session, user"
+        );
+        assert_eq!(
+            unknown_scope_text("'x'", &["global".into(), "user".into()]),
+            "unknown memory scope 'x'; valid: global, user"
+        );
+        assert!(
+            scope_key_required_text("user")
+                .starts_with("scope_key required for memory scope 'user':")
+        );
+        assert!(blocked_write_text("p1").contains("(p1). Rewrite it"));
     }
 
     #[test]
