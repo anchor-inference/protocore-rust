@@ -94,6 +94,8 @@ pub const RESTORED_FIELDS: &[&str] = &[
     "follow_up_queue",
     "live_model_name",
     "reasoning_length_cut_count",
+    "reasoning_recovery_thinking_enabled",
+    "reasoning_recovery_effort",
     "run_cause",
     "last_step_settings",
     "run_delegated",
@@ -171,8 +173,6 @@ pub fn unheld_fields() -> Vec<(&'static str, Value)> {
         ("identical_tool_counts", m()),
         ("loop_guard_nudge_count", z()),
         ("live_thinking_enabled", n()),
-        ("reasoning_recovery_thinking_enabled", n()),
-        ("reasoning_recovery_effort", n()),
         ("active_rule_paths", l()),
         ("discovered_rules", l()),
         ("session_grants", l()),
@@ -982,6 +982,20 @@ pub async fn resume_from_snapshot(
     engine
         .context_manager()
         .restore_discovered_tools(&discovered_tools, true);
+    // `_reasoning_recovery_thinking_enabled` / `_reasoning_recovery_effort`
+    // (`:4142-4149`): a bool and a string, anything else is no override.
+    crate::runtime::query::recovery::set_reasoning_recovery(
+        engine,
+        crate::runtime::query::recovery::ReasoningRecovery {
+            thinking_enabled: snapshot
+                .get("reasoning_recovery_thinking_enabled")
+                .and_then(Value::as_bool),
+            effort: snapshot
+                .get("reasoning_recovery_effort")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        },
+    );
     let slots = engine.slots();
     slots.with_unwitnessed(|s: &mut crate::runtime::soft_stop::SoftStopState| *s = soft_stop);
     slots.with_unwitnessed(|s: &mut PendingReadsState| *s = pending_reads);
@@ -1018,8 +1032,10 @@ pub async fn resume_from_snapshot(
         factor = baseline.max(value);
     }
     engine.set_token_estimate_calibration(factor, &effective);
-    // `if self.is_terminal: self.reset_reasoning_recovery()`: the native
-    // engine keeps no recovery override, so there is nothing to reset.
+    // `if self.is_terminal: self.reset_reasoning_recovery()` (`:4150`).
+    if crate::runtime::loop_state::is_terminal(engine.state()) {
+        crate::runtime::query::recovery::reset_reasoning_recovery(engine);
+    }
     // `self.run_state.apply_snapshot(persisted_run_state)` (`:4263`).
     let rc = engine.rc();
     let allowances = RcAllowances::new(

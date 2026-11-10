@@ -1935,8 +1935,7 @@ pub mod policies {
             }),
             continue_prompt_event: super::recovery::policy_continue_prompt_event(engine),
             reasoning_cut_step: super::recovery::step_reasoning_after_cut(engine),
-            // `clear_reasoning_recovery_overrides()`: the skeleton sets none.
-            reasoning_cut_restore: Arc::new(|_, _| Ok(())),
+            reasoning_cut_restore: super::recovery::restore_reasoning_after_cut(engine),
             append_reasoning_cut_nudge: super::recovery::append_reasoning_cut_nudge(engine),
             reasoning_cut_event: super::recovery::policy_reasoning_cut_event(engine),
             enter_wind_down: super::terminal::enter_soft_stop(engine),

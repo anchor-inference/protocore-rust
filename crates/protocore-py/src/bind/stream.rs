@@ -9,6 +9,7 @@
 
 mod delta_bridge;
 mod driven;
+mod reasoning;
 mod request_budget;
 mod resilience;
 
@@ -18,5 +19,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     resilience::register(m)?;
     delta_bridge::register(m)?;
     request_budget::register(m)?;
+    reasoning::register(m)?;
     Ok(())
 }

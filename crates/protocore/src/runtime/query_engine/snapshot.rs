@@ -628,8 +628,15 @@ fn build(
         "reasoning_length_cut_count",
         Value::from(state_fields.reasoning_length_cut_count),
     );
-    put("reasoning_recovery_thinking_enabled", Value::Null);
-    put("reasoning_recovery_effort", Value::Null);
+    let recovery = crate::runtime::query::recovery::reasoning_recovery(engine);
+    put(
+        "reasoning_recovery_thinking_enabled",
+        recovery.thinking_enabled.map_or(Value::Null, Value::Bool),
+    );
+    put(
+        "reasoning_recovery_effort",
+        recovery.effort.map_or(Value::Null, Value::from),
+    );
     put(
         "run_settled_emitted",
         Value::Bool(state_fields.run_settled_emitted),

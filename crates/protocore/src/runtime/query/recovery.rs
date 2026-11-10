@@ -465,9 +465,90 @@ pub fn policy_continue_prompt_event(engine: &QueryEngine) -> ContinuePromptEvent
     })
 }
 
-/// `_step_reasoning_after_cut` (`query.py:405`).
-pub fn step_reasoning_after_cut(_engine: &QueryEngine) -> ReasoningCutStep {
-    Arc::new(|_, _, _| Err(not_built("_step_reasoning_after_cut")))
+/// The temporary reasoning controls a reasoning-only length cut sets
+/// (`_reasoning_recovery_thinking_enabled`, `_reasoning_recovery_effort`,
+/// `query_engine.py:1561-1562`): they come before the live and configured
+/// controls while set. Not in `_REARM_PRESERVED_ATTRS`, so they live in the
+/// engine's slots and a re-arm clears them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReasoningRecovery {
+    /// `_reasoning_recovery_thinking_enabled`.
+    pub thinking_enabled: Option<bool>,
+    /// `_reasoning_recovery_effort`.
+    pub effort: Option<String>,
+}
+
+/// The overrides as they are now.
+pub fn reasoning_recovery(engine: &QueryEngine) -> ReasoningRecovery {
+    engine
+        .slots()
+        .with_unwitnessed(|s: &mut ReasoningRecovery| s.clone())
+}
+
+/// Set the overrides (a snapshot's restore, a host's assignment).
+pub fn set_reasoning_recovery(engine: &QueryEngine, value: ReasoningRecovery) {
+    engine
+        .slots()
+        .with_unwitnessed(|s: &mut ReasoningRecovery| *s = value);
+}
+
+/// `clear_reasoning_recovery_overrides()` (`query_engine.py:4348`): drop the
+/// temporary controls without refunding the retry budget.
+pub fn clear_reasoning_recovery_overrides(engine: &QueryEngine) {
+    set_reasoning_recovery(engine, ReasoningRecovery::default());
+}
+
+/// `reset_reasoning_recovery()` (`query_engine.py:4353`): clear the
+/// temporary controls and start a fresh retry budget.
+pub fn reset_reasoning_recovery(engine: &QueryEngine) {
+    clear_reasoning_recovery_overrides(engine);
+    engine.with_state_host(|s| s.reasoning_length_cut_count = 0);
+}
+
+/// `_step_reasoning_after_cut(engine, round_)` (`query.py:405-417`): the
+/// next bounded control change after a reasoning-only cut, `None` when no
+/// step is left.
+pub fn step_reasoning_after_cut(engine: &QueryEngine) -> ReasoningCutStep {
+    let engine = engine.clone();
+    Arc::new(move |_, _, round| Ok(step_reasoning(&engine, round)))
+}
+
+/// The step of [`step_reasoning_after_cut`] itself: the change made, as
+/// the policy reports it, or `None`.
+pub fn step_reasoning(engine: &QueryEngine, round: i64) -> Option<String> {
+    /// The effort the first step lowers to (`query.py:406-408`).
+    const LOWERED_EFFORT: &str = "low";
+    /// The run mode whose thinking a cut never disables (`query.py:412`).
+    const DEEP_RUN_MODE: &str = "deep";
+    if round == 1 && engine.effective_reasoning_effort() != LOWERED_EFFORT {
+        engine
+            .slots()
+            .with_unwitnessed(|s: &mut ReasoningRecovery| {
+                s.effort = Some(LOWERED_EFFORT.to_string());
+            });
+        return Some(format!("reasoning_effort={LOWERED_EFFORT}"));
+    }
+    if engine.rc().reasoning_length_cut_disable_thinking
+        && engine.config().run_mode != DEEP_RUN_MODE
+        && engine.effective_thinking_enabled()
+    {
+        engine
+            .slots()
+            .with_unwitnessed(|s: &mut ReasoningRecovery| s.thinking_enabled = Some(false));
+        return Some("thinking=off".to_string());
+    }
+    None
+}
+
+/// `_restore_reasoning_after_cut(engine)` (`query.py:420`).
+pub fn restore_reasoning_after_cut(
+    engine: &QueryEngine,
+) -> crate::runtime::turn_policies::empty_model_turn::ReasoningCutRestore {
+    let engine = engine.clone();
+    Arc::new(move |_, _| {
+        clear_reasoning_recovery_overrides(&engine);
+        Ok(())
+    })
 }
 
 /// `_append_reasoning_cut_nudge` (`query.py:425`).

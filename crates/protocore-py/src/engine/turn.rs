@@ -126,6 +126,9 @@ fn failure(error: TurnError) -> TurnFailure {
             TurnFailure::Raise(Box::new(move |py| invalid_transition(py, from, to)))
         }
         TurnError::Unbuilt { area, what } => TurnFailure::Raise(Box::new(move |_py| {
+            // Counted as a use of something not built, as a stand-in's use
+            // is, even when nobody awaits the run that raised it.
+            crate::surface::unbuilt::note_unbuilt_hit();
             UnbuiltError::new_err(format!(
                 "{what} is not built yet: its native translation (area {area}) has not \
                  landed in this wheel"
