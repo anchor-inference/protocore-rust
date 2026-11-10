@@ -118,6 +118,11 @@ impl PyLlmProvider {
 }
 
 impl LlmProvider for PyLlmProvider {
+    fn host_object(&self) -> Option<protocore::ports::HostValue> {
+        Some(protocore::ports::HostValue::new(
+            crate::compat::convert::PyHost(self.host.shared()),
+        ))
+    }
     fn stream_with_tools<'a>(
         &'a self,
         cx: &CallCx,
