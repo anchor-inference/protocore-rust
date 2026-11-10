@@ -19,6 +19,8 @@
 //! * the log bridge (`crate::log_bridge`) - `tracing` to `logging`;
 //! * [`callable`] - a callable of the host as the crate's `Arc<dyn Fn>`
 //!   primitives, and async generators across the bridge both ways;
+//! * [`spin`] - the short spin each side of a drive's handshake makes
+//!   before it sleeps (`PROTOCORE_RT_SPIN_US`);
 //! * [`counters`] - the process counters of the native turn the gate reads
 //!   (`protocore._rs.runtime_info()`);
 //! * `testing` - a scripted turn for the bridge's own tests (feature
@@ -54,6 +56,7 @@ pub(crate) mod host_error;
 pub(crate) mod loop_queue;
 pub(crate) mod py_clock;
 pub(crate) mod runtime;
+pub(crate) mod spin;
 pub(crate) mod sync_cell;
 #[cfg(feature = "rt-testing")]
 pub(crate) mod testing;
@@ -94,6 +97,12 @@ fn runtime_info(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
         "threadsafe_wakeups",
         s.threadsafe_wakeups.load(Ordering::Relaxed),
     )?;
+    info.set_item(
+        "spin_us",
+        u64::try_from(spin::budget().as_micros()).unwrap_or(u64::MAX),
+    )?;
+    info.set_item("spin_hits", spin::STATS.hits.load(Ordering::Relaxed))?;
+    info.set_item("spin_misses", spin::STATS.misses.load(Ordering::Relaxed))?;
 
     Ok(info)
 }
