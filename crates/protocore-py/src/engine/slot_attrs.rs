@@ -1,0 +1,186 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Engine attributes other areas publish over the crate's state.
+//!
+//! The pin's tests read and write private attributes of the engine
+//! (`engine._pending_read_paths`, `engine._terminal_call_forced`, …). On the
+//! wheel each such attribute is a *slot*: a getter and a setter over the
+//! crate engine's own state (`EngineState` or an `EngineSlots` cell), so a
+//! write through the attribute is what the next turn reads, and a re-arm that
+//! starts the state over starts the attribute over with it.
+//!
+//! An area registers its names in its own `register()` with [`register`]:
+//!
+//! * `engine.name` - found by `QueryEngineCore.__getattr__` before the
+//!   pin-member fallback; the getter may raise `AttributeError` for a name
+//!   the pin only has once something set it (`hasattr` is then false);
+//! * `engine.name = v` - `__setattr__` calls the setter and keeps nothing in
+//!   the instance's `__dict__`;
+//! * `del engine.name` - the deleter, or `AttributeError` when the slot has
+//!   none (state the pin never deletes);
+//! * `dir(engine)` - lists every slot whose getter answers.
+//!
+//! A name registered twice, or one the engine class already defines (a
+//! property or method would shadow the slot), is refused at registration:
+//! the import of the extension fails, loudly, naming both areas.
+
+use pyo3::exceptions::{PyAttributeError, PyRuntimeError};
+use pyo3::prelude::*;
+
+use protocore::exec::lock::{Level, LevelLock};
+use protocore::runtime::query_engine::QueryEngine;
+
+/// Reads the attribute off the crate engine.
+pub(crate) type SlotGet = fn(&QueryEngine, Python<'_>) -> PyResult<Py<PyAny>>;
+/// Writes the attribute into the crate engine.
+pub(crate) type SlotSet = fn(&QueryEngine, &Bound<'_, PyAny>) -> PyResult<()>;
+/// Deletes the attribute (puts the state back where the pin has no
+/// attribute).
+pub(crate) type SlotDel = fn(&QueryEngine) -> PyResult<()>;
+
+/// One registered attribute.
+#[derive(Clone, Copy)]
+pub(crate) struct SlotAttr {
+    pub(crate) name: &'static str,
+    /// The area that registered it, for the duplicate error.
+    pub(crate) area: &'static str,
+    pub(crate) get: SlotGet,
+    pub(crate) set: SlotSet,
+    pub(crate) del: Option<SlotDel>,
+}
+
+/// Every slot, in registration order. Written only while the extension
+/// loads; read by the engine object's attribute protocol. The lock is held
+/// for the copy of one entry, never across a call into Python.
+static REGISTRY: LevelLock<Vec<SlotAttr>> = LevelLock::new(Level::Cell, Vec::new());
+
+/// Register `slot`. Refused when another area registered the name, or when
+/// the engine class defines it already (it would shadow the slot).
+pub(crate) fn register(py: Python<'_>, slot: SlotAttr) -> PyResult<()> {
+    let core = py.get_type::<super::core::QueryEngineCore>();
+    if core.hasattr(slot.name)? {
+        return Err(PyRuntimeError::new_err(format!(
+            "engine slot {} of area {}: QueryEngineCore defines {} itself, which would shadow \
+             the slot",
+            slot.name, slot.area, slot.name
+        )));
+    }
+    let clash = REGISTRY.with(|all| match all.iter().find(|s| s.name == slot.name) {
+        Some(existing) => Some(existing.area),
+        None => {
+            all.push(slot);
+            None
+        }
+    });
+    match clash {
+        Some(area) => Err(PyRuntimeError::new_err(format!(
+            "engine slot {} is registered by area {area} and again by area {}",
+            slot.name, slot.area
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// The slot named `name`, if one is registered.
+pub(crate) fn lookup(name: &str) -> Option<SlotAttr> {
+    REGISTRY.with(|all| all.iter().find(|s| s.name == name).copied())
+}
+
+/// Every registered slot (for `dir()`).
+pub(crate) fn all() -> Vec<SlotAttr> {
+    REGISTRY.with(|all| all.clone())
+}
+
+/// `del engine.name` of a slot.
+pub(crate) fn delete(slot: &SlotAttr, engine: &QueryEngine, class: &str) -> PyResult<()> {
+    match slot.del {
+        Some(del) => del(engine),
+        None => Err(PyAttributeError::new_err(format!(
+            "'{class}' object attribute '{}' is the engine's state and cannot be deleted",
+            slot.name
+        ))),
+    }
+}
+
+/// The slots of this area: the engine's own state the pin keeps as private
+/// attributes.
+pub(crate) fn register_own(py: Python<'_>) -> PyResult<()> {
+    use pyo3::IntoPyObjectExt;
+
+    /// `engine._terminal_only_active`: the terminal-only finalisation latch,
+    /// which the turn lowers at its boundary.
+    fn get_terminal_only(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        engine
+            .with_state_host(|s| s.terminal_only_active)
+            .into_py_any(py)
+    }
+    fn set_terminal_only(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        let value: bool = value.extract()?;
+        engine.with_state_host(|s| s.terminal_only_active = value);
+        Ok(())
+    }
+    register(
+        py,
+        SlotAttr {
+            name: "_terminal_only_active",
+            area: "engine-surface",
+            get: get_terminal_only,
+            set: set_terminal_only,
+            del: None,
+        },
+    )
+}
+
+/// A slot the binding's own tests drive, over a real field of the state
+/// (`turn_count`, which `engine.turn_count` and the turn read too), in the
+/// test build only. A negative count stands for "deleted".
+#[cfg(feature = "rt-testing")]
+pub(crate) fn register_probe(py: Python<'_>) -> PyResult<()> {
+    use pyo3::IntoPyObjectExt;
+
+    fn get(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let value = engine.turn_count();
+        if value < 0 {
+            // The pin's "never set": no attribute.
+            return Err(PyAttributeError::new_err("_slot_attr_probe"));
+        }
+        value.into_py_any(py)
+    }
+    fn set(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        let value: i64 = value.extract()?;
+        engine.with_state_host(|s| s.turn_count = value);
+        Ok(())
+    }
+    fn del(engine: &QueryEngine) -> PyResult<()> {
+        engine.with_state_host(|s| s.turn_count = -1);
+        Ok(())
+    }
+    register(
+        py,
+        SlotAttr {
+            name: "_slot_attr_probe",
+            area: "engine-surface",
+            get,
+            set,
+            del: Some(del),
+        },
+    )
+}
+
+/// `register` refusing a second registration, for the binding's tests:
+/// `_slot_attr_register_twice()` raises the duplicate error.
+#[cfg(feature = "rt-testing")]
+#[pyfunction]
+pub(crate) fn _slot_attr_register_twice(py: Python<'_>) -> PyResult<()> {
+    let probe = lookup("_slot_attr_probe")
+        .ok_or_else(|| PyRuntimeError::new_err("the probe slot is not registered"))?;
+    register(
+        py,
+        SlotAttr {
+            area: "another-area",
+            ..probe
+        },
+    )
+}

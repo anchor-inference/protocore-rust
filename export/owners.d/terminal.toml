@@ -35,4 +35,8 @@ files = [
     "crates/protocore/tests/terminal_*.rs",
     "crates/protocore/tests/terminal/**",
     "crates/protocore-py/tests/test_terminal_*.py",
+    "crates/protocore-py/src/bind/terminal.rs",
+    "crates/protocore-py/src/bind/terminal/**",
+    "export/gate/golden_cases/terminal.py",
+    "export/gate/golden/terminal.jsonl",
 ]

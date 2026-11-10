@@ -1,0 +1,534 @@
+{"case": "narration-0-600-True", "fn": "narration", "input": {"text": "Теперь у меня есть все материалы. Составлю итоговый обзор.\n\nОбзор охватывает пять аспектов.", "scan_chars": 600, "complete": true}, "output": {"length": 58, "settled": true}}
+{"case": "narration-0-600-False", "fn": "narration", "input": {"text": "Теперь у меня есть все материалы. Составлю итоговый обзор.\n\nОбзор охватывает пять аспектов.", "scan_chars": 600, "complete": false}, "output": {"length": 58, "settled": true}}
+{"case": "narration-0-40-True", "fn": "narration", "input": {"text": "Теперь у меня есть все материалы. Составлю итоговый обзор.\n\nОбзор охватывает пять аспектов.", "scan_chars": 40, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-0-40-False", "fn": "narration", "input": {"text": "Теперь у меня есть все материалы. Составлю итоговый обзор.\n\nОбзор охватывает пять аспектов.", "scan_chars": 40, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-0-0-True", "fn": "narration", "input": {"text": "Теперь у меня есть все материалы. Составлю итоговый обзор.\n\nОбзор охватывает пять аспектов.", "scan_chars": 0, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-0-0-False", "fn": "narration", "input": {"text": "Теперь у меня есть все материалы. Составлю итоговый обзор.\n\nОбзор охватывает пять аспектов.", "scan_chars": 0, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-0--5-True", "fn": "narration", "input": {"text": "Теперь у меня есть все материалы. Составлю итоговый обзор.\n\nОбзор охватывает пять аспектов.", "scan_chars": -5, "complete": true}, "output": {"length": 58, "settled": true}}
+{"case": "narration-0--5-False", "fn": "narration", "input": {"text": "Теперь у меня есть все материалы. Составлю итоговый обзор.\n\nОбзор охватывает пять аспектов.", "scan_chars": -5, "complete": false}, "output": {"length": 58, "settled": true}}
+{"case": "narration-0-prefix-0", "fn": "narration", "input": {"text": "", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-0-prefix-5", "fn": "narration", "input": {"text": "Тепер", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-0-prefix-10", "fn": "narration", "input": {"text": "Теперь у м", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-0-prefix-15", "fn": "narration", "input": {"text": "Теперь у меня е", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-0-prefix-20", "fn": "narration", "input": {"text": "Теперь у меня есть в", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-0-prefix-25", "fn": "narration", "input": {"text": "Теперь у меня есть все ма", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-0-prefix-30", "fn": "narration", "input": {"text": "Теперь у меня есть все материа", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-0-prefix-35", "fn": "narration", "input": {"text": "Теперь у меня есть все материалы. С", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-0-prefix-40", "fn": "narration", "input": {"text": "Теперь у меня есть все материалы. Состав", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-0-prefix-45", "fn": "narration", "input": {"text": "Теперь у меня есть все материалы. Составлю ит", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-0-prefix-50", "fn": "narration", "input": {"text": "Теперь у меня есть все материалы. Составлю итоговы", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-0-prefix-55", "fn": "narration", "input": {"text": "Теперь у меня есть все материалы. Составлю итоговый обз", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-0-prefix-60", "fn": "narration", "input": {"text": "Теперь у меня есть все материалы. Составлю итоговый обзор.\n\n", "scan_chars": 600, "complete": false}, "output": {"length": 58, "settled": true}}
+{"case": "narration-0-prefix-65", "fn": "narration", "input": {"text": "Теперь у меня есть все материалы. Составлю итоговый обзор.\n\nОбзор", "scan_chars": 600, "complete": false}, "output": {"length": 58, "settled": true}}
+{"case": "narration-0-prefix-70", "fn": "narration", "input": {"text": "Теперь у меня есть все материалы. Составлю итоговый обзор.\n\nОбзор охва", "scan_chars": 600, "complete": false}, "output": {"length": 58, "settled": true}}
+{"case": "narration-0-prefix-75", "fn": "narration", "input": {"text": "Теперь у меня есть все материалы. Составлю итоговый обзор.\n\nОбзор охватывае", "scan_chars": 600, "complete": false}, "output": {"length": 58, "settled": true}}
+{"case": "narration-0-prefix-80", "fn": "narration", "input": {"text": "Теперь у меня есть все материалы. Составлю итоговый обзор.\n\nОбзор охватывает пят", "scan_chars": 600, "complete": false}, "output": {"length": 58, "settled": true}}
+{"case": "narration-0-prefix-85", "fn": "narration", "input": {"text": "Теперь у меня есть все материалы. Составлю итоговый обзор.\n\nОбзор охватывает пять асп", "scan_chars": 600, "complete": false}, "output": {"length": 58, "settled": true}}
+{"case": "narration-0-prefix-90", "fn": "narration", "input": {"text": "Теперь у меня есть все материалы. Составлю итоговый обзор.\n\nОбзор охватывает пять аспектов", "scan_chars": 600, "complete": false}, "output": {"length": 58, "settled": true}}
+{"case": "narration-1-600-True", "fn": "narration", "input": {"text": "Now I have a good collection of sources. Let me compile the article.\n\nThe article follows.", "scan_chars": 600, "complete": true}, "output": {"length": 68, "settled": true}}
+{"case": "narration-1-600-False", "fn": "narration", "input": {"text": "Now I have a good collection of sources. Let me compile the article.\n\nThe article follows.", "scan_chars": 600, "complete": false}, "output": {"length": 68, "settled": true}}
+{"case": "narration-1-40-True", "fn": "narration", "input": {"text": "Now I have a good collection of sources. Let me compile the article.\n\nThe article follows.", "scan_chars": 40, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-1-40-False", "fn": "narration", "input": {"text": "Now I have a good collection of sources. Let me compile the article.\n\nThe article follows.", "scan_chars": 40, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-1-0-True", "fn": "narration", "input": {"text": "Now I have a good collection of sources. Let me compile the article.\n\nThe article follows.", "scan_chars": 0, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-1-0-False", "fn": "narration", "input": {"text": "Now I have a good collection of sources. Let me compile the article.\n\nThe article follows.", "scan_chars": 0, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-1--5-True", "fn": "narration", "input": {"text": "Now I have a good collection of sources. Let me compile the article.\n\nThe article follows.", "scan_chars": -5, "complete": true}, "output": {"length": 68, "settled": true}}
+{"case": "narration-1--5-False", "fn": "narration", "input": {"text": "Now I have a good collection of sources. Let me compile the article.\n\nThe article follows.", "scan_chars": -5, "complete": false}, "output": {"length": 68, "settled": true}}
+{"case": "narration-1-prefix-0", "fn": "narration", "input": {"text": "", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-1-prefix-5", "fn": "narration", "input": {"text": "Now I", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-1-prefix-10", "fn": "narration", "input": {"text": "Now I have", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-1-prefix-15", "fn": "narration", "input": {"text": "Now I have a go", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-1-prefix-20", "fn": "narration", "input": {"text": "Now I have a good co", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-1-prefix-25", "fn": "narration", "input": {"text": "Now I have a good collect", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-1-prefix-30", "fn": "narration", "input": {"text": "Now I have a good collection o", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-1-prefix-35", "fn": "narration", "input": {"text": "Now I have a good collection of sou", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-1-prefix-40", "fn": "narration", "input": {"text": "Now I have a good collection of sources.", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-1-prefix-45", "fn": "narration", "input": {"text": "Now I have a good collection of sources. Let ", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-1-prefix-50", "fn": "narration", "input": {"text": "Now I have a good collection of sources. Let me co", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-1-prefix-55", "fn": "narration", "input": {"text": "Now I have a good collection of sources. Let me compile", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-1-prefix-60", "fn": "narration", "input": {"text": "Now I have a good collection of sources. Let me compile the ", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-1-prefix-65", "fn": "narration", "input": {"text": "Now I have a good collection of sources. Let me compile the artic", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-1-prefix-70", "fn": "narration", "input": {"text": "Now I have a good collection of sources. Let me compile the article.\n\n", "scan_chars": 600, "complete": false}, "output": {"length": 68, "settled": true}}
+{"case": "narration-1-prefix-75", "fn": "narration", "input": {"text": "Now I have a good collection of sources. Let me compile the article.\n\nThe a", "scan_chars": 600, "complete": false}, "output": {"length": 68, "settled": true}}
+{"case": "narration-1-prefix-80", "fn": "narration", "input": {"text": "Now I have a good collection of sources. Let me compile the article.\n\nThe articl", "scan_chars": 600, "complete": false}, "output": {"length": 68, "settled": true}}
+{"case": "narration-1-prefix-85", "fn": "narration", "input": {"text": "Now I have a good collection of sources. Let me compile the article.\n\nThe article fol", "scan_chars": 600, "complete": false}, "output": {"length": 68, "settled": true}}
+{"case": "narration-1-prefix-90", "fn": "narration", "input": {"text": "Now I have a good collection of sources. Let me compile the article.\n\nThe article follows.", "scan_chars": 600, "complete": false}, "output": {"length": 68, "settled": true}}
+{"case": "narration-2-600-True", "fn": "narration", "input": {"text": "У меня есть все данные, которые вы просили.", "scan_chars": 600, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-2-600-False", "fn": "narration", "input": {"text": "У меня есть все данные, которые вы просили.", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-2-40-True", "fn": "narration", "input": {"text": "У меня есть все данные, которые вы просили.", "scan_chars": 40, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-2-40-False", "fn": "narration", "input": {"text": "У меня есть все данные, которые вы просили.", "scan_chars": 40, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-2-0-True", "fn": "narration", "input": {"text": "У меня есть все данные, которые вы просили.", "scan_chars": 0, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-2-0-False", "fn": "narration", "input": {"text": "У меня есть все данные, которые вы просили.", "scan_chars": 0, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-2--5-True", "fn": "narration", "input": {"text": "У меня есть все данные, которые вы просили.", "scan_chars": -5, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-2--5-False", "fn": "narration", "input": {"text": "У меня есть все данные, которые вы просили.", "scan_chars": -5, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-2-prefix-0", "fn": "narration", "input": {"text": "", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-2-prefix-5", "fn": "narration", "input": {"text": "У мен", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-2-prefix-10", "fn": "narration", "input": {"text": "У меня ест", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-2-prefix-15", "fn": "narration", "input": {"text": "У меня есть все", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-2-prefix-20", "fn": "narration", "input": {"text": "У меня есть все данн", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-2-prefix-25", "fn": "narration", "input": {"text": "У меня есть все данные, к", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-2-prefix-30", "fn": "narration", "input": {"text": "У меня есть все данные, которы", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-2-prefix-35", "fn": "narration", "input": {"text": "У меня есть все данные, которые вы ", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-2-prefix-40", "fn": "narration", "input": {"text": "У меня есть все данные, которые вы проси", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-3-600-True", "fn": "narration", "input": {"text": "Составлю обзор.", "scan_chars": 600, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-3-600-False", "fn": "narration", "input": {"text": "Составлю обзор.", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-3-40-True", "fn": "narration", "input": {"text": "Составлю обзор.", "scan_chars": 40, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-3-40-False", "fn": "narration", "input": {"text": "Составлю обзор.", "scan_chars": 40, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-3-0-True", "fn": "narration", "input": {"text": "Составлю обзор.", "scan_chars": 0, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-3-0-False", "fn": "narration", "input": {"text": "Составлю обзор.", "scan_chars": 0, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-3--5-True", "fn": "narration", "input": {"text": "Составлю обзор.", "scan_chars": -5, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-3--5-False", "fn": "narration", "input": {"text": "Составлю обзор.", "scan_chars": -5, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-3-prefix-0", "fn": "narration", "input": {"text": "", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-3-prefix-5", "fn": "narration", "input": {"text": "Соста", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-3-prefix-10", "fn": "narration", "input": {"text": "Составлю о", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-3-prefix-15", "fn": "narration", "input": {"text": "Составлю обзор.", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-4-600-True", "fn": "narration", "input": {"text": "Все материалы собраны. Ниже — полный связный обзор, собранный из всех источников.", "scan_chars": 600, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-4-600-False", "fn": "narration", "input": {"text": "Все материалы собраны. Ниже — полный связный обзор, собранный из всех источников.", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-4-40-True", "fn": "narration", "input": {"text": "Все материалы собраны. Ниже — полный связный обзор, собранный из всех источников.", "scan_chars": 40, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-4-40-False", "fn": "narration", "input": {"text": "Все материалы собраны. Ниже — полный связный обзор, собранный из всех источников.", "scan_chars": 40, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-4-0-True", "fn": "narration", "input": {"text": "Все материалы собраны. Ниже — полный связный обзор, собранный из всех источников.", "scan_chars": 0, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-4-0-False", "fn": "narration", "input": {"text": "Все материалы собраны. Ниже — полный связный обзор, собранный из всех источников.", "scan_chars": 0, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-4--5-True", "fn": "narration", "input": {"text": "Все материалы собраны. Ниже — полный связный обзор, собранный из всех источников.", "scan_chars": -5, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-4--5-False", "fn": "narration", "input": {"text": "Все материалы собраны. Ниже — полный связный обзор, собранный из всех источников.", "scan_chars": -5, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-4-prefix-0", "fn": "narration", "input": {"text": "", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-4-prefix-5", "fn": "narration", "input": {"text": "Все м", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-4-prefix-10", "fn": "narration", "input": {"text": "Все матери", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-4-prefix-15", "fn": "narration", "input": {"text": "Все материалы с", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-4-prefix-20", "fn": "narration", "input": {"text": "Все материалы собран", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-4-prefix-25", "fn": "narration", "input": {"text": "Все материалы собраны. Ни", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-4-prefix-30", "fn": "narration", "input": {"text": "Все материалы собраны. Ниже — ", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-4-prefix-35", "fn": "narration", "input": {"text": "Все материалы собраны. Ниже — полны", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-4-prefix-40", "fn": "narration", "input": {"text": "Все материалы собраны. Ниже — полный свя", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-4-prefix-45", "fn": "narration", "input": {"text": "Все материалы собраны. Ниже — полный связный ", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-4-prefix-50", "fn": "narration", "input": {"text": "Все материалы собраны. Ниже — полный связный обзор", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-4-prefix-55", "fn": "narration", "input": {"text": "Все материалы собраны. Ниже — полный связный обзор, соб", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-4-prefix-60", "fn": "narration", "input": {"text": "Все материалы собраны. Ниже — полный связный обзор, собранны", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-4-prefix-65", "fn": "narration", "input": {"text": "Все материалы собраны. Ниже — полный связный обзор, собранный из ", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-4-prefix-70", "fn": "narration", "input": {"text": "Все материалы собраны. Ниже — полный связный обзор, собранный из всех ", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-4-prefix-75", "fn": "narration", "input": {"text": "Все материалы собраны. Ниже — полный связный обзор, собранный из всех источ", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-4-prefix-80", "fn": "narration", "input": {"text": "Все материалы собраны. Ниже — полный связный обзор, собранный из всех источников", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-5-600-True", "fn": "narration", "input": {"text": "Получил содержимое четырёх файлов. Собставлю полный обзор. Обзор: всё хорошо.", "scan_chars": 600, "complete": true}, "output": {"length": 77, "settled": true}}
+{"case": "narration-5-600-False", "fn": "narration", "input": {"text": "Получил содержимое четырёх файлов. Собставлю полный обзор. Обзор: всё хорошо.", "scan_chars": 600, "complete": false}, "output": {"length": 77, "settled": false}}
+{"case": "narration-5-40-True", "fn": "narration", "input": {"text": "Получил содержимое четырёх файлов. Собставлю полный обзор. Обзор: всё хорошо.", "scan_chars": 40, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-5-40-False", "fn": "narration", "input": {"text": "Получил содержимое четырёх файлов. Собставлю полный обзор. Обзор: всё хорошо.", "scan_chars": 40, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-5-0-True", "fn": "narration", "input": {"text": "Получил содержимое четырёх файлов. Собставлю полный обзор. Обзор: всё хорошо.", "scan_chars": 0, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-5-0-False", "fn": "narration", "input": {"text": "Получил содержимое четырёх файлов. Собставлю полный обзор. Обзор: всё хорошо.", "scan_chars": 0, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-5--5-True", "fn": "narration", "input": {"text": "Получил содержимое четырёх файлов. Собставлю полный обзор. Обзор: всё хорошо.", "scan_chars": -5, "complete": true}, "output": {"length": 72, "settled": true}}
+{"case": "narration-5--5-False", "fn": "narration", "input": {"text": "Получил содержимое четырёх файлов. Собставлю полный обзор. Обзор: всё хорошо.", "scan_chars": -5, "complete": false}, "output": {"length": 58, "settled": true}}
+{"case": "narration-5-prefix-0", "fn": "narration", "input": {"text": "", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-5-prefix-5", "fn": "narration", "input": {"text": "Получ", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-5-prefix-10", "fn": "narration", "input": {"text": "Получил со", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-5-prefix-15", "fn": "narration", "input": {"text": "Получил содержи", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-5-prefix-20", "fn": "narration", "input": {"text": "Получил содержимое ч", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-5-prefix-25", "fn": "narration", "input": {"text": "Получил содержимое четырё", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-5-prefix-30", "fn": "narration", "input": {"text": "Получил содержимое четырёх фай", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-5-prefix-35", "fn": "narration", "input": {"text": "Получил содержимое четырёх файлов. ", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-5-prefix-40", "fn": "narration", "input": {"text": "Получил содержимое четырёх файлов. Собст", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-5-prefix-45", "fn": "narration", "input": {"text": "Получил содержимое четырёх файлов. Собставлю ", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-5-prefix-50", "fn": "narration", "input": {"text": "Получил содержимое четырёх файлов. Собставлю полны", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-5-prefix-55", "fn": "narration", "input": {"text": "Получил содержимое четырёх файлов. Собставлю полный обз", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-5-prefix-60", "fn": "narration", "input": {"text": "Получил содержимое четырёх файлов. Собставлю полный обзор. О", "scan_chars": 600, "complete": false}, "output": {"length": 58, "settled": false}}
+{"case": "narration-5-prefix-65", "fn": "narration", "input": {"text": "Получил содержимое четырёх файлов. Собставлю полный обзор. Обзор:", "scan_chars": 600, "complete": false}, "output": {"length": 58, "settled": false}}
+{"case": "narration-5-prefix-70", "fn": "narration", "input": {"text": "Получил содержимое четырёх файлов. Собставлю полный обзор. Обзор: всё ", "scan_chars": 600, "complete": false}, "output": {"length": 58, "settled": false}}
+{"case": "narration-5-prefix-75", "fn": "narration", "input": {"text": "Получил содержимое четырёх файлов. Собставлю полный обзор. Обзор: всё хорош", "scan_chars": 600, "complete": false}, "output": {"length": 58, "settled": false}}
+{"case": "narration-6-600-True", "fn": "narration", "input": {"text": "Файлы прочитаны. Теперь у меня достаточно данных для формирования итогового ответа. Ответ.", "scan_chars": 600, "complete": true}, "output": {"length": 90, "settled": true}}
+{"case": "narration-6-600-False", "fn": "narration", "input": {"text": "Файлы прочитаны. Теперь у меня достаточно данных для формирования итогового ответа. Ответ.", "scan_chars": 600, "complete": false}, "output": {"length": 90, "settled": false}}
+{"case": "narration-6-40-True", "fn": "narration", "input": {"text": "Файлы прочитаны. Теперь у меня достаточно данных для формирования итогового ответа. Ответ.", "scan_chars": 40, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-6-40-False", "fn": "narration", "input": {"text": "Файлы прочитаны. Теперь у меня достаточно данных для формирования итогового ответа. Ответ.", "scan_chars": 40, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-6-0-True", "fn": "narration", "input": {"text": "Файлы прочитаны. Теперь у меня достаточно данных для формирования итогового ответа. Ответ.", "scan_chars": 0, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-6-0-False", "fn": "narration", "input": {"text": "Файлы прочитаны. Теперь у меня достаточно данных для формирования итогового ответа. Ответ.", "scan_chars": 0, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-6--5-True", "fn": "narration", "input": {"text": "Файлы прочитаны. Теперь у меня достаточно данных для формирования итогового ответа. Ответ.", "scan_chars": -5, "complete": true}, "output": {"length": 83, "settled": true}}
+{"case": "narration-6--5-False", "fn": "narration", "input": {"text": "Файлы прочитаны. Теперь у меня достаточно данных для формирования итогового ответа. Ответ.", "scan_chars": -5, "complete": false}, "output": {"length": 83, "settled": true}}
+{"case": "narration-6-prefix-0", "fn": "narration", "input": {"text": "", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-6-prefix-5", "fn": "narration", "input": {"text": "Файлы", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-6-prefix-10", "fn": "narration", "input": {"text": "Файлы проч", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-6-prefix-15", "fn": "narration", "input": {"text": "Файлы прочитаны", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-6-prefix-20", "fn": "narration", "input": {"text": "Файлы прочитаны. Теп", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-6-prefix-25", "fn": "narration", "input": {"text": "Файлы прочитаны. Теперь у", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-6-prefix-30", "fn": "narration", "input": {"text": "Файлы прочитаны. Теперь у меня", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-6-prefix-35", "fn": "narration", "input": {"text": "Файлы прочитаны. Теперь у меня дост", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-6-prefix-40", "fn": "narration", "input": {"text": "Файлы прочитаны. Теперь у меня достаточн", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-6-prefix-45", "fn": "narration", "input": {"text": "Файлы прочитаны. Теперь у меня достаточно дан", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-6-prefix-50", "fn": "narration", "input": {"text": "Файлы прочитаны. Теперь у меня достаточно данных д", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-6-prefix-55", "fn": "narration", "input": {"text": "Файлы прочитаны. Теперь у меня достаточно данных для фо", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-6-prefix-60", "fn": "narration", "input": {"text": "Файлы прочитаны. Теперь у меня достаточно данных для формиро", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-6-prefix-65", "fn": "narration", "input": {"text": "Файлы прочитаны. Теперь у меня достаточно данных для формирования", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-6-prefix-70", "fn": "narration", "input": {"text": "Файлы прочитаны. Теперь у меня достаточно данных для формирования итог", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-6-prefix-75", "fn": "narration", "input": {"text": "Файлы прочитаны. Теперь у меня достаточно данных для формирования итогового", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-6-prefix-80", "fn": "narration", "input": {"text": "Файлы прочитаны. Теперь у меня достаточно данных для формирования итогового отве", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-6-prefix-85", "fn": "narration", "input": {"text": "Файлы прочитаны. Теперь у меня достаточно данных для формирования итогового ответа. О", "scan_chars": 600, "complete": false}, "output": {"length": 83, "settled": false}}
+{"case": "narration-6-prefix-90", "fn": "narration", "input": {"text": "Файлы прочитаны. Теперь у меня достаточно данных для формирования итогового ответа. Ответ.", "scan_chars": 600, "complete": false}, "output": {"length": 90, "settled": false}}
+{"case": "narration-7-600-True", "fn": "narration", "input": {"text": "I've gathered enough material to write the summary.  I'll write it now. Here is the summary.", "scan_chars": 600, "complete": true}, "output": {"length": 51, "settled": true}}
+{"case": "narration-7-600-False", "fn": "narration", "input": {"text": "I've gathered enough material to write the summary.  I'll write it now. Here is the summary.", "scan_chars": 600, "complete": false}, "output": {"length": 51, "settled": true}}
+{"case": "narration-7-40-True", "fn": "narration", "input": {"text": "I've gathered enough material to write the summary.  I'll write it now. Here is the summary.", "scan_chars": 40, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-7-40-False", "fn": "narration", "input": {"text": "I've gathered enough material to write the summary.  I'll write it now. Here is the summary.", "scan_chars": 40, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-7-0-True", "fn": "narration", "input": {"text": "I've gathered enough material to write the summary.  I'll write it now. Here is the summary.", "scan_chars": 0, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-7-0-False", "fn": "narration", "input": {"text": "I've gathered enough material to write the summary.  I'll write it now. Here is the summary.", "scan_chars": 0, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-7--5-True", "fn": "narration", "input": {"text": "I've gathered enough material to write the summary.  I'll write it now. Here is the summary.", "scan_chars": -5, "complete": true}, "output": {"length": 51, "settled": true}}
+{"case": "narration-7--5-False", "fn": "narration", "input": {"text": "I've gathered enough material to write the summary.  I'll write it now. Here is the summary.", "scan_chars": -5, "complete": false}, "output": {"length": 51, "settled": true}}
+{"case": "narration-7-prefix-0", "fn": "narration", "input": {"text": "", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-7-prefix-5", "fn": "narration", "input": {"text": "I've ", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-7-prefix-10", "fn": "narration", "input": {"text": "I've gathe", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-7-prefix-15", "fn": "narration", "input": {"text": "I've gathered e", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-7-prefix-20", "fn": "narration", "input": {"text": "I've gathered enough", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-7-prefix-25", "fn": "narration", "input": {"text": "I've gathered enough mate", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-7-prefix-30", "fn": "narration", "input": {"text": "I've gathered enough material ", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-7-prefix-35", "fn": "narration", "input": {"text": "I've gathered enough material to wr", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-7-prefix-40", "fn": "narration", "input": {"text": "I've gathered enough material to write t", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-7-prefix-45", "fn": "narration", "input": {"text": "I've gathered enough material to write the su", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-7-prefix-50", "fn": "narration", "input": {"text": "I've gathered enough material to write the summary", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-7-prefix-55", "fn": "narration", "input": {"text": "I've gathered enough material to write the summary.  I'", "scan_chars": 600, "complete": false}, "output": {"length": 51, "settled": false}}
+{"case": "narration-7-prefix-60", "fn": "narration", "input": {"text": "I've gathered enough material to write the summary.  I'll wr", "scan_chars": 600, "complete": false}, "output": {"length": 51, "settled": false}}
+{"case": "narration-7-prefix-65", "fn": "narration", "input": {"text": "I've gathered enough material to write the summary.  I'll write i", "scan_chars": 600, "complete": false}, "output": {"length": 51, "settled": false}}
+{"case": "narration-7-prefix-70", "fn": "narration", "input": {"text": "I've gathered enough material to write the summary.  I'll write it now", "scan_chars": 600, "complete": false}, "output": {"length": 51, "settled": false}}
+{"case": "narration-7-prefix-75", "fn": "narration", "input": {"text": "I've gathered enough material to write the summary.  I'll write it now. Her", "scan_chars": 600, "complete": false}, "output": {"length": 51, "settled": true}}
+{"case": "narration-7-prefix-80", "fn": "narration", "input": {"text": "I've gathered enough material to write the summary.  I'll write it now. Here is ", "scan_chars": 600, "complete": false}, "output": {"length": 51, "settled": true}}
+{"case": "narration-7-prefix-85", "fn": "narration", "input": {"text": "I've gathered enough material to write the summary.  I'll write it now. Here is the s", "scan_chars": 600, "complete": false}, "output": {"length": 51, "settled": true}}
+{"case": "narration-7-prefix-90", "fn": "narration", "input": {"text": "I've gathered enough material to write the summary.  I'll write it now. Here is the summar", "scan_chars": 600, "complete": false}, "output": {"length": 51, "settled": true}}
+{"case": "narration-8-600-True", "fn": "narration", "input": {"text": "Все материалы собраны. Составлю обзор на 3 страницы.", "scan_chars": 600, "complete": true}, "output": {"length": 52, "settled": true}}
+{"case": "narration-8-600-False", "fn": "narration", "input": {"text": "Все материалы собраны. Составлю обзор на 3 страницы.", "scan_chars": 600, "complete": false}, "output": {"length": 52, "settled": false}}
+{"case": "narration-8-40-True", "fn": "narration", "input": {"text": "Все материалы собраны. Составлю обзор на 3 страницы.", "scan_chars": 40, "complete": true}, "output": {"length": 40, "settled": true}}
+{"case": "narration-8-40-False", "fn": "narration", "input": {"text": "Все материалы собраны. Составлю обзор на 3 страницы.", "scan_chars": 40, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-8-0-True", "fn": "narration", "input": {"text": "Все материалы собраны. Составлю обзор на 3 страницы.", "scan_chars": 0, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-8-0-False", "fn": "narration", "input": {"text": "Все материалы собраны. Составлю обзор на 3 страницы.", "scan_chars": 0, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-8--5-True", "fn": "narration", "input": {"text": "Все материалы собраны. Составлю обзор на 3 страницы.", "scan_chars": -5, "complete": true}, "output": {"length": 47, "settled": true}}
+{"case": "narration-8--5-False", "fn": "narration", "input": {"text": "Все материалы собраны. Составлю обзор на 3 страницы.", "scan_chars": -5, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-8-prefix-0", "fn": "narration", "input": {"text": "", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-8-prefix-5", "fn": "narration", "input": {"text": "Все м", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-8-prefix-10", "fn": "narration", "input": {"text": "Все матери", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-8-prefix-15", "fn": "narration", "input": {"text": "Все материалы с", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-8-prefix-20", "fn": "narration", "input": {"text": "Все материалы собран", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-8-prefix-25", "fn": "narration", "input": {"text": "Все материалы собраны. Со", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-8-prefix-30", "fn": "narration", "input": {"text": "Все материалы собраны. Составл", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-8-prefix-35", "fn": "narration", "input": {"text": "Все материалы собраны. Составлю обз", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-8-prefix-40", "fn": "narration", "input": {"text": "Все материалы собраны. Составлю обзор на", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-8-prefix-45", "fn": "narration", "input": {"text": "Все материалы собраны. Составлю обзор на 3 ст", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-8-prefix-50", "fn": "narration", "input": {"text": "Все материалы собраны. Составлю обзор на 3 страниц", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-9-600-True", "fn": "narration", "input": {"text": "Обзор охватывает пять аспектов… Ниже — полный связный обзор.", "scan_chars": 600, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-9-600-False", "fn": "narration", "input": {"text": "Обзор охватывает пять аспектов… Ниже — полный связный обзор.", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-9-40-True", "fn": "narration", "input": {"text": "Обзор охватывает пять аспектов… Ниже — полный связный обзор.", "scan_chars": 40, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-9-40-False", "fn": "narration", "input": {"text": "Обзор охватывает пять аспектов… Ниже — полный связный обзор.", "scan_chars": 40, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-9-0-True", "fn": "narration", "input": {"text": "Обзор охватывает пять аспектов… Ниже — полный связный обзор.", "scan_chars": 0, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-9-0-False", "fn": "narration", "input": {"text": "Обзор охватывает пять аспектов… Ниже — полный связный обзор.", "scan_chars": 0, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-9--5-True", "fn": "narration", "input": {"text": "Обзор охватывает пять аспектов… Ниже — полный связный обзор.", "scan_chars": -5, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-9--5-False", "fn": "narration", "input": {"text": "Обзор охватывает пять аспектов… Ниже — полный связный обзор.", "scan_chars": -5, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-9-prefix-0", "fn": "narration", "input": {"text": "", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-9-prefix-5", "fn": "narration", "input": {"text": "Обзор", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-9-prefix-10", "fn": "narration", "input": {"text": "Обзор охва", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-9-prefix-15", "fn": "narration", "input": {"text": "Обзор охватывае", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-9-prefix-20", "fn": "narration", "input": {"text": "Обзор охватывает пят", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-9-prefix-25", "fn": "narration", "input": {"text": "Обзор охватывает пять асп", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-9-prefix-30", "fn": "narration", "input": {"text": "Обзор охватывает пять аспектов", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-9-prefix-35", "fn": "narration", "input": {"text": "Обзор охватывает пять аспектов… Ниж", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-9-prefix-40", "fn": "narration", "input": {"text": "Обзор охватывает пять аспектов… Ниже — п", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-9-prefix-45", "fn": "narration", "input": {"text": "Обзор охватывает пять аспектов… Ниже — полный", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-9-prefix-50", "fn": "narration", "input": {"text": "Обзор охватывает пять аспектов… Ниже — полный связ", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-9-prefix-55", "fn": "narration", "input": {"text": "Обзор охватывает пять аспектов… Ниже — полный связный о", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-9-prefix-60", "fn": "narration", "input": {"text": "Обзор охватывает пять аспектов… Ниже — полный связный обзор.", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-10-600-True", "fn": "narration", "input": {"text": "Достаточно информации! Перейду к ответу? Да.", "scan_chars": 600, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-10-600-False", "fn": "narration", "input": {"text": "Достаточно информации! Перейду к ответу? Да.", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-10-40-True", "fn": "narration", "input": {"text": "Достаточно информации! Перейду к ответу? Да.", "scan_chars": 40, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-10-40-False", "fn": "narration", "input": {"text": "Достаточно информации! Перейду к ответу? Да.", "scan_chars": 40, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-10-0-True", "fn": "narration", "input": {"text": "Достаточно информации! Перейду к ответу? Да.", "scan_chars": 0, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-10-0-False", "fn": "narration", "input": {"text": "Достаточно информации! Перейду к ответу? Да.", "scan_chars": 0, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-10--5-True", "fn": "narration", "input": {"text": "Достаточно информации! Перейду к ответу? Да.", "scan_chars": -5, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-10--5-False", "fn": "narration", "input": {"text": "Достаточно информации! Перейду к ответу? Да.", "scan_chars": -5, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-10-prefix-0", "fn": "narration", "input": {"text": "", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-10-prefix-5", "fn": "narration", "input": {"text": "Доста", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-10-prefix-10", "fn": "narration", "input": {"text": "Достаточно", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-10-prefix-15", "fn": "narration", "input": {"text": "Достаточно инфо", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-10-prefix-20", "fn": "narration", "input": {"text": "Достаточно информаци", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-10-prefix-25", "fn": "narration", "input": {"text": "Достаточно информации! Пе", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-10-prefix-30", "fn": "narration", "input": {"text": "Достаточно информации! Перейду", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-10-prefix-35", "fn": "narration", "input": {"text": "Достаточно информации! Перейду к от", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-10-prefix-40", "fn": "narration", "input": {"text": "Достаточно информации! Перейду к ответу?", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-11-600-True", "fn": "narration", "input": {"text": "We have all the data we need. Let's write the review.\tThe review: done.", "scan_chars": 600, "complete": true}, "output": {"length": 71, "settled": true}}
+{"case": "narration-11-600-False", "fn": "narration", "input": {"text": "We have all the data we need. Let's write the review.\tThe review: done.", "scan_chars": 600, "complete": false}, "output": {"length": 71, "settled": false}}
+{"case": "narration-11-40-True", "fn": "narration", "input": {"text": "We have all the data we need. Let's write the review.\tThe review: done.", "scan_chars": 40, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-11-40-False", "fn": "narration", "input": {"text": "We have all the data we need. Let's write the review.\tThe review: done.", "scan_chars": 40, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-11-0-True", "fn": "narration", "input": {"text": "We have all the data we need. Let's write the review.\tThe review: done.", "scan_chars": 0, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-11-0-False", "fn": "narration", "input": {"text": "We have all the data we need. Let's write the review.\tThe review: done.", "scan_chars": 0, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-11--5-True", "fn": "narration", "input": {"text": "We have all the data we need. Let's write the review.\tThe review: done.", "scan_chars": -5, "complete": true}, "output": {"length": 66, "settled": true}}
+{"case": "narration-11--5-False", "fn": "narration", "input": {"text": "We have all the data we need. Let's write the review.\tThe review: done.", "scan_chars": -5, "complete": false}, "output": {"length": 53, "settled": true}}
+{"case": "narration-11-prefix-0", "fn": "narration", "input": {"text": "", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-11-prefix-5", "fn": "narration", "input": {"text": "We ha", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-11-prefix-10", "fn": "narration", "input": {"text": "We have al", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-11-prefix-15", "fn": "narration", "input": {"text": "We have all the", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-11-prefix-20", "fn": "narration", "input": {"text": "We have all the data", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-11-prefix-25", "fn": "narration", "input": {"text": "We have all the data we n", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-11-prefix-30", "fn": "narration", "input": {"text": "We have all the data we need. ", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-11-prefix-35", "fn": "narration", "input": {"text": "We have all the data we need. Let's", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-11-prefix-40", "fn": "narration", "input": {"text": "We have all the data we need. Let's writ", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-11-prefix-45", "fn": "narration", "input": {"text": "We have all the data we need. Let's write the", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-11-prefix-50", "fn": "narration", "input": {"text": "We have all the data we need. Let's write the revi", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-11-prefix-55", "fn": "narration", "input": {"text": "We have all the data we need. Let's write the review.\tT", "scan_chars": 600, "complete": false}, "output": {"length": 53, "settled": false}}
+{"case": "narration-11-prefix-60", "fn": "narration", "input": {"text": "We have all the data we need. Let's write the review.\tThe re", "scan_chars": 600, "complete": false}, "output": {"length": 53, "settled": false}}
+{"case": "narration-11-prefix-65", "fn": "narration", "input": {"text": "We have all the data we need. Let's write the review.\tThe review:", "scan_chars": 600, "complete": false}, "output": {"length": 53, "settled": false}}
+{"case": "narration-11-prefix-70", "fn": "narration", "input": {"text": "We have all the data we need. Let's write the review.\tThe review: done", "scan_chars": 600, "complete": false}, "output": {"length": 53, "settled": false}}
+{"case": "narration-12-600-True", "fn": "narration", "input": {"text": "", "scan_chars": 600, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-12-600-False", "fn": "narration", "input": {"text": "", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-12-40-True", "fn": "narration", "input": {"text": "", "scan_chars": 40, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-12-40-False", "fn": "narration", "input": {"text": "", "scan_chars": 40, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-12-0-True", "fn": "narration", "input": {"text": "", "scan_chars": 0, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-12-0-False", "fn": "narration", "input": {"text": "", "scan_chars": 0, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-12--5-True", "fn": "narration", "input": {"text": "", "scan_chars": -5, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-12--5-False", "fn": "narration", "input": {"text": "", "scan_chars": -5, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-12-prefix-0", "fn": "narration", "input": {"text": "", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-13-600-True", "fn": "narration", "input": {"text": "   \n\n", "scan_chars": 600, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-13-600-False", "fn": "narration", "input": {"text": "   \n\n", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-13-40-True", "fn": "narration", "input": {"text": "   \n\n", "scan_chars": 40, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-13-40-False", "fn": "narration", "input": {"text": "   \n\n", "scan_chars": 40, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-13-0-True", "fn": "narration", "input": {"text": "   \n\n", "scan_chars": 0, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-13-0-False", "fn": "narration", "input": {"text": "   \n\n", "scan_chars": 0, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-13--5-True", "fn": "narration", "input": {"text": "   \n\n", "scan_chars": -5, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-13--5-False", "fn": "narration", "input": {"text": "   \n\n", "scan_chars": -5, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-13-prefix-0", "fn": "narration", "input": {"text": "", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-13-prefix-5", "fn": "narration", "input": {"text": "   \n\n", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-14-600-True", "fn": "narration", "input": {"text": "Итак, все файлы собраны. Составлю ответ.", "scan_chars": 600, "complete": true}, "output": {"length": 40, "settled": true}}
+{"case": "narration-14-600-False", "fn": "narration", "input": {"text": "Итак, все файлы собраны. Составлю ответ.", "scan_chars": 600, "complete": false}, "output": {"length": 40, "settled": false}}
+{"case": "narration-14-40-True", "fn": "narration", "input": {"text": "Итак, все файлы собраны. Составлю ответ.", "scan_chars": 40, "complete": true}, "output": {"length": 40, "settled": true}}
+{"case": "narration-14-40-False", "fn": "narration", "input": {"text": "Итак, все файлы собраны. Составлю ответ.", "scan_chars": 40, "complete": false}, "output": {"length": 40, "settled": false}}
+{"case": "narration-14-0-True", "fn": "narration", "input": {"text": "Итак, все файлы собраны. Составлю ответ.", "scan_chars": 0, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-14-0-False", "fn": "narration", "input": {"text": "Итак, все файлы собраны. Составлю ответ.", "scan_chars": 0, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-14--5-True", "fn": "narration", "input": {"text": "Итак, все файлы собраны. Составлю ответ.", "scan_chars": -5, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-14--5-False", "fn": "narration", "input": {"text": "Итак, все файлы собраны. Составлю ответ.", "scan_chars": -5, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-14-prefix-0", "fn": "narration", "input": {"text": "", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-14-prefix-5", "fn": "narration", "input": {"text": "Итак,", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-14-prefix-10", "fn": "narration", "input": {"text": "Итак, все ", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-14-prefix-15", "fn": "narration", "input": {"text": "Итак, все файлы", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-14-prefix-20", "fn": "narration", "input": {"text": "Итак, все файлы собр", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-14-prefix-25", "fn": "narration", "input": {"text": "Итак, все файлы собраны. ", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-14-prefix-30", "fn": "narration", "input": {"text": "Итак, все файлы собраны. Соста", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-14-prefix-35", "fn": "narration", "input": {"text": "Итак, все файлы собраны. Составлю о", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-14-prefix-40", "fn": "narration", "input": {"text": "Итак, все файлы собраны. Составлю ответ.", "scan_chars": 600, "complete": false}, "output": {"length": 40, "settled": false}}
+{"case": "narration-15-600-True", "fn": "narration", "input": {"text": "У МЕНЯ ЕСТЬ ВСЕ ИСТОЧНИКИ. НАПИШУ СТАТЬЮ. Статья.", "scan_chars": 600, "complete": true}, "output": {"length": 49, "settled": true}}
+{"case": "narration-15-600-False", "fn": "narration", "input": {"text": "У МЕНЯ ЕСТЬ ВСЕ ИСТОЧНИКИ. НАПИШУ СТАТЬЮ. Статья.", "scan_chars": 600, "complete": false}, "output": {"length": 49, "settled": false}}
+{"case": "narration-15-40-True", "fn": "narration", "input": {"text": "У МЕНЯ ЕСТЬ ВСЕ ИСТОЧНИКИ. НАПИШУ СТАТЬЮ. Статья.", "scan_chars": 40, "complete": true}, "output": {"length": 40, "settled": true}}
+{"case": "narration-15-40-False", "fn": "narration", "input": {"text": "У МЕНЯ ЕСТЬ ВСЕ ИСТОЧНИКИ. НАПИШУ СТАТЬЮ. Статья.", "scan_chars": 40, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-15-0-True", "fn": "narration", "input": {"text": "У МЕНЯ ЕСТЬ ВСЕ ИСТОЧНИКИ. НАПИШУ СТАТЬЮ. Статья.", "scan_chars": 0, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-15-0-False", "fn": "narration", "input": {"text": "У МЕНЯ ЕСТЬ ВСЕ ИСТОЧНИКИ. НАПИШУ СТАТЬЮ. Статья.", "scan_chars": 0, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-15--5-True", "fn": "narration", "input": {"text": "У МЕНЯ ЕСТЬ ВСЕ ИСТОЧНИКИ. НАПИШУ СТАТЬЮ. Статья.", "scan_chars": -5, "complete": true}, "output": {"length": 41, "settled": true}}
+{"case": "narration-15--5-False", "fn": "narration", "input": {"text": "У МЕНЯ ЕСТЬ ВСЕ ИСТОЧНИКИ. НАПИШУ СТАТЬЮ. Статья.", "scan_chars": -5, "complete": false}, "output": {"length": 41, "settled": true}}
+{"case": "narration-15-prefix-0", "fn": "narration", "input": {"text": "", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-15-prefix-5", "fn": "narration", "input": {"text": "У МЕН", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-15-prefix-10", "fn": "narration", "input": {"text": "У МЕНЯ ЕСТ", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-15-prefix-15", "fn": "narration", "input": {"text": "У МЕНЯ ЕСТЬ ВСЕ", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-15-prefix-20", "fn": "narration", "input": {"text": "У МЕНЯ ЕСТЬ ВСЕ ИСТО", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-15-prefix-25", "fn": "narration", "input": {"text": "У МЕНЯ ЕСТЬ ВСЕ ИСТОЧНИКИ", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-15-prefix-30", "fn": "narration", "input": {"text": "У МЕНЯ ЕСТЬ ВСЕ ИСТОЧНИКИ. НАП", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-15-prefix-35", "fn": "narration", "input": {"text": "У МЕНЯ ЕСТЬ ВСЕ ИСТОЧНИКИ. НАПИШУ С", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-15-prefix-40", "fn": "narration", "input": {"text": "У МЕНЯ ЕСТЬ ВСЕ ИСТОЧНИКИ. НАПИШУ СТАТЬЮ", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-15-prefix-45", "fn": "narration", "input": {"text": "У МЕНЯ ЕСТЬ ВСЕ ИСТОЧНИКИ. НАПИШУ СТАТЬЮ. Ста", "scan_chars": 600, "complete": false}, "output": {"length": 41, "settled": false}}
+{"case": "narration-16-600-True", "fn": "narration", "input": {"text": "Все материалы собраны.\nСоставлю итоговый обзор. Текст", "scan_chars": 600, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-16-600-False", "fn": "narration", "input": {"text": "Все материалы собраны.\nСоставлю итоговый обзор. Текст", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-16-40-True", "fn": "narration", "input": {"text": "Все материалы собраны.\nСоставлю итоговый обзор. Текст", "scan_chars": 40, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-16-40-False", "fn": "narration", "input": {"text": "Все материалы собраны.\nСоставлю итоговый обзор. Текст", "scan_chars": 40, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-16-0-True", "fn": "narration", "input": {"text": "Все материалы собраны.\nСоставлю итоговый обзор. Текст", "scan_chars": 0, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-16-0-False", "fn": "narration", "input": {"text": "Все материалы собраны.\nСоставлю итоговый обзор. Текст", "scan_chars": 0, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-16--5-True", "fn": "narration", "input": {"text": "Все материалы собраны.\nСоставлю итоговый обзор. Текст", "scan_chars": -5, "complete": true}, "output": {"length": 0, "settled": true}}
+{"case": "narration-16--5-False", "fn": "narration", "input": {"text": "Все материалы собраны.\nСоставлю итоговый обзор. Текст", "scan_chars": -5, "complete": false}, "output": {"length": 0, "settled": true}}
+{"case": "narration-16-prefix-0", "fn": "narration", "input": {"text": "", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-16-prefix-5", "fn": "narration", "input": {"text": "Все м", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-16-prefix-10", "fn": "narration", "input": {"text": "Все матери", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-16-prefix-15", "fn": "narration", "input": {"text": "Все материалы с", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-16-prefix-20", "fn": "narration", "input": {"text": "Все материалы собран", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-16-prefix-25", "fn": "narration", "input": {"text": "Все материалы собраны.\nСо", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-16-prefix-30", "fn": "narration", "input": {"text": "Все материалы собраны.\nСоставл", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-16-prefix-35", "fn": "narration", "input": {"text": "Все материалы собраны.\nСоставлю ито", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-16-prefix-40", "fn": "narration", "input": {"text": "Все материалы собраны.\nСоставлю итоговый", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-16-prefix-45", "fn": "narration", "input": {"text": "Все материалы собраны.\nСоставлю итоговый обзо", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "narration-16-prefix-50", "fn": "narration", "input": {"text": "Все материалы собраны.\nСоставлю итоговый обзор. Те", "scan_chars": 600, "complete": false}, "output": {"length": 0, "settled": false}}
+{"case": "normalise-'reports/a.md'", "fn": "normalise", "input": {"path": "reports/a.md"}, "output": "reports/a.md"}
+{"case": "normalise-'./reports/a.md'", "fn": "normalise", "input": {"path": "./reports/a.md"}, "output": "reports/a.md"}
+{"case": "normalise-'././reports/a.md/'", "fn": "normalise", "input": {"path": "././reports/a.md/"}, "output": "reports/a.md"}
+{"case": "normalise-'/workspace/reports/a.md'", "fn": "normalise", "input": {"path": "/workspace/reports/a.md"}, "output": "/workspace/reports/a.md"}
+{"case": "normalise-'reports\\\\a.md'", "fn": "normalise", "input": {"path": "reports\\a.md"}, "output": "reports/a.md"}
+{"case": "normalise-' reports/a.md \\t'", "fn": "normalise", "input": {"path": " reports/a.md \t"}, "output": "reports/a.md"}
+{"case": "normalise-'a.md'", "fn": "normalise", "input": {"path": "a.md"}, "output": "a.md"}
+{"case": "normalise-'xa.md'", "fn": "normalise", "input": {"path": "xa.md"}, "output": "xa.md"}
+{"case": "normalise-'b/a.md'", "fn": "normalise", "input": {"path": "b/a.md"}, "output": "b/a.md"}
+{"case": "normalise-''", "fn": "normalise", "input": {"path": ""}, "output": ""}
+{"case": "normalise-'/'", "fn": "normalise", "input": {"path": "/"}, "output": ""}
+{"case": "normalise-'\\u2003reports/a.md\\u2003'", "fn": "normalise", "input": {"path": " reports/a.md "}, "output": "reports/a.md"}
+{"case": "same_file-'reports/a.md'-'reports/a.md'", "fn": "same_file", "input": {"declared": "reports/a.md", "read": "reports/a.md"}, "output": true}
+{"case": "same_file-'reports/a.md'-'./reports/a.md'", "fn": "same_file", "input": {"declared": "reports/a.md", "read": "./reports/a.md"}, "output": true}
+{"case": "same_file-'reports/a.md'-'././reports/a.md/'", "fn": "same_file", "input": {"declared": "reports/a.md", "read": "././reports/a.md/"}, "output": true}
+{"case": "same_file-'reports/a.md'-'/workspace/reports/a.md'", "fn": "same_file", "input": {"declared": "reports/a.md", "read": "/workspace/reports/a.md"}, "output": true}
+{"case": "same_file-'reports/a.md'-'reports\\\\a.md'", "fn": "same_file", "input": {"declared": "reports/a.md", "read": "reports\\a.md"}, "output": true}
+{"case": "same_file-'reports/a.md'-' reports/a.md \\t'", "fn": "same_file", "input": {"declared": "reports/a.md", "read": " reports/a.md \t"}, "output": true}
+{"case": "same_file-'reports/a.md'-'a.md'", "fn": "same_file", "input": {"declared": "reports/a.md", "read": "a.md"}, "output": true}
+{"case": "same_file-'reports/a.md'-'xa.md'", "fn": "same_file", "input": {"declared": "reports/a.md", "read": "xa.md"}, "output": false}
+{"case": "same_file-'reports/a.md'-'b/a.md'", "fn": "same_file", "input": {"declared": "reports/a.md", "read": "b/a.md"}, "output": false}
+{"case": "same_file-'reports/a.md'-''", "fn": "same_file", "input": {"declared": "reports/a.md", "read": ""}, "output": false}
+{"case": "same_file-'reports/a.md'-'/'", "fn": "same_file", "input": {"declared": "reports/a.md", "read": "/"}, "output": false}
+{"case": "same_file-'reports/a.md'-'\\u2003reports/a.md\\u2003'", "fn": "same_file", "input": {"declared": "reports/a.md", "read": " reports/a.md "}, "output": true}
+{"case": "same_file-'./reports/a.md'-'reports/a.md'", "fn": "same_file", "input": {"declared": "./reports/a.md", "read": "reports/a.md"}, "output": true}
+{"case": "same_file-'./reports/a.md'-'./reports/a.md'", "fn": "same_file", "input": {"declared": "./reports/a.md", "read": "./reports/a.md"}, "output": true}
+{"case": "same_file-'./reports/a.md'-'././reports/a.md/'", "fn": "same_file", "input": {"declared": "./reports/a.md", "read": "././reports/a.md/"}, "output": true}
+{"case": "same_file-'./reports/a.md'-'/workspace/reports/a.md'", "fn": "same_file", "input": {"declared": "./reports/a.md", "read": "/workspace/reports/a.md"}, "output": true}
+{"case": "same_file-'./reports/a.md'-'reports\\\\a.md'", "fn": "same_file", "input": {"declared": "./reports/a.md", "read": "reports\\a.md"}, "output": true}
+{"case": "same_file-'./reports/a.md'-' reports/a.md \\t'", "fn": "same_file", "input": {"declared": "./reports/a.md", "read": " reports/a.md \t"}, "output": true}
+{"case": "same_file-'./reports/a.md'-'a.md'", "fn": "same_file", "input": {"declared": "./reports/a.md", "read": "a.md"}, "output": true}
+{"case": "same_file-'./reports/a.md'-'xa.md'", "fn": "same_file", "input": {"declared": "./reports/a.md", "read": "xa.md"}, "output": false}
+{"case": "same_file-'./reports/a.md'-'b/a.md'", "fn": "same_file", "input": {"declared": "./reports/a.md", "read": "b/a.md"}, "output": false}
+{"case": "same_file-'./reports/a.md'-''", "fn": "same_file", "input": {"declared": "./reports/a.md", "read": ""}, "output": false}
+{"case": "same_file-'./reports/a.md'-'/'", "fn": "same_file", "input": {"declared": "./reports/a.md", "read": "/"}, "output": false}
+{"case": "same_file-'./reports/a.md'-'\\u2003reports/a.md\\u2003'", "fn": "same_file", "input": {"declared": "./reports/a.md", "read": " reports/a.md "}, "output": true}
+{"case": "same_file-'././reports/a.md/'-'reports/a.md'", "fn": "same_file", "input": {"declared": "././reports/a.md/", "read": "reports/a.md"}, "output": true}
+{"case": "same_file-'././reports/a.md/'-'./reports/a.md'", "fn": "same_file", "input": {"declared": "././reports/a.md/", "read": "./reports/a.md"}, "output": true}
+{"case": "same_file-'././reports/a.md/'-'././reports/a.md/'", "fn": "same_file", "input": {"declared": "././reports/a.md/", "read": "././reports/a.md/"}, "output": true}
+{"case": "same_file-'././reports/a.md/'-'/workspace/reports/a.md'", "fn": "same_file", "input": {"declared": "././reports/a.md/", "read": "/workspace/reports/a.md"}, "output": true}
+{"case": "same_file-'././reports/a.md/'-'reports\\\\a.md'", "fn": "same_file", "input": {"declared": "././reports/a.md/", "read": "reports\\a.md"}, "output": true}
+{"case": "same_file-'././reports/a.md/'-' reports/a.md \\t'", "fn": "same_file", "input": {"declared": "././reports/a.md/", "read": " reports/a.md \t"}, "output": true}
+{"case": "same_file-'././reports/a.md/'-'a.md'", "fn": "same_file", "input": {"declared": "././reports/a.md/", "read": "a.md"}, "output": true}
+{"case": "same_file-'././reports/a.md/'-'xa.md'", "fn": "same_file", "input": {"declared": "././reports/a.md/", "read": "xa.md"}, "output": false}
+{"case": "same_file-'././reports/a.md/'-'b/a.md'", "fn": "same_file", "input": {"declared": "././reports/a.md/", "read": "b/a.md"}, "output": false}
+{"case": "same_file-'././reports/a.md/'-''", "fn": "same_file", "input": {"declared": "././reports/a.md/", "read": ""}, "output": false}
+{"case": "same_file-'././reports/a.md/'-'/'", "fn": "same_file", "input": {"declared": "././reports/a.md/", "read": "/"}, "output": false}
+{"case": "same_file-'././reports/a.md/'-'\\u2003reports/a.md\\u2003'", "fn": "same_file", "input": {"declared": "././reports/a.md/", "read": " reports/a.md "}, "output": true}
+{"case": "same_file-'/workspace/reports/a.md'-'reports/a.md'", "fn": "same_file", "input": {"declared": "/workspace/reports/a.md", "read": "reports/a.md"}, "output": true}
+{"case": "same_file-'/workspace/reports/a.md'-'./reports/a.md'", "fn": "same_file", "input": {"declared": "/workspace/reports/a.md", "read": "./reports/a.md"}, "output": true}
+{"case": "same_file-'/workspace/reports/a.md'-'././reports/a.md/'", "fn": "same_file", "input": {"declared": "/workspace/reports/a.md", "read": "././reports/a.md/"}, "output": true}
+{"case": "same_file-'/workspace/reports/a.md'-'/workspace/reports/a.md'", "fn": "same_file", "input": {"declared": "/workspace/reports/a.md", "read": "/workspace/reports/a.md"}, "output": true}
+{"case": "same_file-'/workspace/reports/a.md'-'reports\\\\a.md'", "fn": "same_file", "input": {"declared": "/workspace/reports/a.md", "read": "reports\\a.md"}, "output": true}
+{"case": "same_file-'/workspace/reports/a.md'-' reports/a.md \\t'", "fn": "same_file", "input": {"declared": "/workspace/reports/a.md", "read": " reports/a.md \t"}, "output": true}
+{"case": "same_file-'/workspace/reports/a.md'-'a.md'", "fn": "same_file", "input": {"declared": "/workspace/reports/a.md", "read": "a.md"}, "output": true}
+{"case": "same_file-'/workspace/reports/a.md'-'xa.md'", "fn": "same_file", "input": {"declared": "/workspace/reports/a.md", "read": "xa.md"}, "output": false}
+{"case": "same_file-'/workspace/reports/a.md'-'b/a.md'", "fn": "same_file", "input": {"declared": "/workspace/reports/a.md", "read": "b/a.md"}, "output": false}
+{"case": "same_file-'/workspace/reports/a.md'-''", "fn": "same_file", "input": {"declared": "/workspace/reports/a.md", "read": ""}, "output": false}
+{"case": "same_file-'/workspace/reports/a.md'-'/'", "fn": "same_file", "input": {"declared": "/workspace/reports/a.md", "read": "/"}, "output": false}
+{"case": "same_file-'/workspace/reports/a.md'-'\\u2003reports/a.md\\u2003'", "fn": "same_file", "input": {"declared": "/workspace/reports/a.md", "read": " reports/a.md "}, "output": true}
+{"case": "same_file-'reports\\\\a.md'-'reports/a.md'", "fn": "same_file", "input": {"declared": "reports\\a.md", "read": "reports/a.md"}, "output": true}
+{"case": "same_file-'reports\\\\a.md'-'./reports/a.md'", "fn": "same_file", "input": {"declared": "reports\\a.md", "read": "./reports/a.md"}, "output": true}
+{"case": "same_file-'reports\\\\a.md'-'././reports/a.md/'", "fn": "same_file", "input": {"declared": "reports\\a.md", "read": "././reports/a.md/"}, "output": true}
+{"case": "same_file-'reports\\\\a.md'-'/workspace/reports/a.md'", "fn": "same_file", "input": {"declared": "reports\\a.md", "read": "/workspace/reports/a.md"}, "output": true}
+{"case": "same_file-'reports\\\\a.md'-'reports\\\\a.md'", "fn": "same_file", "input": {"declared": "reports\\a.md", "read": "reports\\a.md"}, "output": true}
+{"case": "same_file-'reports\\\\a.md'-' reports/a.md \\t'", "fn": "same_file", "input": {"declared": "reports\\a.md", "read": " reports/a.md \t"}, "output": true}
+{"case": "same_file-'reports\\\\a.md'-'a.md'", "fn": "same_file", "input": {"declared": "reports\\a.md", "read": "a.md"}, "output": true}
+{"case": "same_file-'reports\\\\a.md'-'xa.md'", "fn": "same_file", "input": {"declared": "reports\\a.md", "read": "xa.md"}, "output": false}
+{"case": "same_file-'reports\\\\a.md'-'b/a.md'", "fn": "same_file", "input": {"declared": "reports\\a.md", "read": "b/a.md"}, "output": false}
+{"case": "same_file-'reports\\\\a.md'-''", "fn": "same_file", "input": {"declared": "reports\\a.md", "read": ""}, "output": false}
+{"case": "same_file-'reports\\\\a.md'-'/'", "fn": "same_file", "input": {"declared": "reports\\a.md", "read": "/"}, "output": false}
+{"case": "same_file-'reports\\\\a.md'-'\\u2003reports/a.md\\u2003'", "fn": "same_file", "input": {"declared": "reports\\a.md", "read": " reports/a.md "}, "output": true}
+{"case": "same_file-' reports/a.md \\t'-'reports/a.md'", "fn": "same_file", "input": {"declared": " reports/a.md \t", "read": "reports/a.md"}, "output": true}
+{"case": "same_file-' reports/a.md \\t'-'./reports/a.md'", "fn": "same_file", "input": {"declared": " reports/a.md \t", "read": "./reports/a.md"}, "output": true}
+{"case": "same_file-' reports/a.md \\t'-'././reports/a.md/'", "fn": "same_file", "input": {"declared": " reports/a.md \t", "read": "././reports/a.md/"}, "output": true}
+{"case": "same_file-' reports/a.md \\t'-'/workspace/reports/a.md'", "fn": "same_file", "input": {"declared": " reports/a.md \t", "read": "/workspace/reports/a.md"}, "output": true}
+{"case": "same_file-' reports/a.md \\t'-'reports\\\\a.md'", "fn": "same_file", "input": {"declared": " reports/a.md \t", "read": "reports\\a.md"}, "output": true}
+{"case": "same_file-' reports/a.md \\t'-' reports/a.md \\t'", "fn": "same_file", "input": {"declared": " reports/a.md \t", "read": " reports/a.md \t"}, "output": true}
+{"case": "same_file-' reports/a.md \\t'-'a.md'", "fn": "same_file", "input": {"declared": " reports/a.md \t", "read": "a.md"}, "output": true}
+{"case": "same_file-' reports/a.md \\t'-'xa.md'", "fn": "same_file", "input": {"declared": " reports/a.md \t", "read": "xa.md"}, "output": false}
+{"case": "same_file-' reports/a.md \\t'-'b/a.md'", "fn": "same_file", "input": {"declared": " reports/a.md \t", "read": "b/a.md"}, "output": false}
+{"case": "same_file-' reports/a.md \\t'-''", "fn": "same_file", "input": {"declared": " reports/a.md \t", "read": ""}, "output": false}
+{"case": "same_file-' reports/a.md \\t'-'/'", "fn": "same_file", "input": {"declared": " reports/a.md \t", "read": "/"}, "output": false}
+{"case": "same_file-' reports/a.md \\t'-'\\u2003reports/a.md\\u2003'", "fn": "same_file", "input": {"declared": " reports/a.md \t", "read": " reports/a.md "}, "output": true}
+{"case": "same_file-'a.md'-'reports/a.md'", "fn": "same_file", "input": {"declared": "a.md", "read": "reports/a.md"}, "output": true}
+{"case": "same_file-'a.md'-'./reports/a.md'", "fn": "same_file", "input": {"declared": "a.md", "read": "./reports/a.md"}, "output": true}
+{"case": "same_file-'a.md'-'././reports/a.md/'", "fn": "same_file", "input": {"declared": "a.md", "read": "././reports/a.md/"}, "output": true}
+{"case": "same_file-'a.md'-'/workspace/reports/a.md'", "fn": "same_file", "input": {"declared": "a.md", "read": "/workspace/reports/a.md"}, "output": true}
+{"case": "same_file-'a.md'-'reports\\\\a.md'", "fn": "same_file", "input": {"declared": "a.md", "read": "reports\\a.md"}, "output": true}
+{"case": "same_file-'a.md'-' reports/a.md \\t'", "fn": "same_file", "input": {"declared": "a.md", "read": " reports/a.md \t"}, "output": true}
+{"case": "same_file-'a.md'-'a.md'", "fn": "same_file", "input": {"declared": "a.md", "read": "a.md"}, "output": true}
+{"case": "same_file-'a.md'-'xa.md'", "fn": "same_file", "input": {"declared": "a.md", "read": "xa.md"}, "output": false}
+{"case": "same_file-'a.md'-'b/a.md'", "fn": "same_file", "input": {"declared": "a.md", "read": "b/a.md"}, "output": true}
+{"case": "same_file-'a.md'-''", "fn": "same_file", "input": {"declared": "a.md", "read": ""}, "output": false}
+{"case": "same_file-'a.md'-'/'", "fn": "same_file", "input": {"declared": "a.md", "read": "/"}, "output": false}
+{"case": "same_file-'a.md'-'\\u2003reports/a.md\\u2003'", "fn": "same_file", "input": {"declared": "a.md", "read": " reports/a.md "}, "output": true}
+{"case": "same_file-'xa.md'-'reports/a.md'", "fn": "same_file", "input": {"declared": "xa.md", "read": "reports/a.md"}, "output": false}
+{"case": "same_file-'xa.md'-'./reports/a.md'", "fn": "same_file", "input": {"declared": "xa.md", "read": "./reports/a.md"}, "output": false}
+{"case": "same_file-'xa.md'-'././reports/a.md/'", "fn": "same_file", "input": {"declared": "xa.md", "read": "././reports/a.md/"}, "output": false}
+{"case": "same_file-'xa.md'-'/workspace/reports/a.md'", "fn": "same_file", "input": {"declared": "xa.md", "read": "/workspace/reports/a.md"}, "output": false}
+{"case": "same_file-'xa.md'-'reports\\\\a.md'", "fn": "same_file", "input": {"declared": "xa.md", "read": "reports\\a.md"}, "output": false}
+{"case": "same_file-'xa.md'-' reports/a.md \\t'", "fn": "same_file", "input": {"declared": "xa.md", "read": " reports/a.md \t"}, "output": false}
+{"case": "same_file-'xa.md'-'a.md'", "fn": "same_file", "input": {"declared": "xa.md", "read": "a.md"}, "output": false}
+{"case": "same_file-'xa.md'-'xa.md'", "fn": "same_file", "input": {"declared": "xa.md", "read": "xa.md"}, "output": true}
+{"case": "same_file-'xa.md'-'b/a.md'", "fn": "same_file", "input": {"declared": "xa.md", "read": "b/a.md"}, "output": false}
+{"case": "same_file-'xa.md'-''", "fn": "same_file", "input": {"declared": "xa.md", "read": ""}, "output": false}
+{"case": "same_file-'xa.md'-'/'", "fn": "same_file", "input": {"declared": "xa.md", "read": "/"}, "output": false}
+{"case": "same_file-'xa.md'-'\\u2003reports/a.md\\u2003'", "fn": "same_file", "input": {"declared": "xa.md", "read": " reports/a.md "}, "output": false}
+{"case": "same_file-'b/a.md'-'reports/a.md'", "fn": "same_file", "input": {"declared": "b/a.md", "read": "reports/a.md"}, "output": false}
+{"case": "same_file-'b/a.md'-'./reports/a.md'", "fn": "same_file", "input": {"declared": "b/a.md", "read": "./reports/a.md"}, "output": false}
+{"case": "same_file-'b/a.md'-'././reports/a.md/'", "fn": "same_file", "input": {"declared": "b/a.md", "read": "././reports/a.md/"}, "output": false}
+{"case": "same_file-'b/a.md'-'/workspace/reports/a.md'", "fn": "same_file", "input": {"declared": "b/a.md", "read": "/workspace/reports/a.md"}, "output": false}
+{"case": "same_file-'b/a.md'-'reports\\\\a.md'", "fn": "same_file", "input": {"declared": "b/a.md", "read": "reports\\a.md"}, "output": false}
+{"case": "same_file-'b/a.md'-' reports/a.md \\t'", "fn": "same_file", "input": {"declared": "b/a.md", "read": " reports/a.md \t"}, "output": false}
+{"case": "same_file-'b/a.md'-'a.md'", "fn": "same_file", "input": {"declared": "b/a.md", "read": "a.md"}, "output": true}
+{"case": "same_file-'b/a.md'-'xa.md'", "fn": "same_file", "input": {"declared": "b/a.md", "read": "xa.md"}, "output": false}
+{"case": "same_file-'b/a.md'-'b/a.md'", "fn": "same_file", "input": {"declared": "b/a.md", "read": "b/a.md"}, "output": true}
+{"case": "same_file-'b/a.md'-''", "fn": "same_file", "input": {"declared": "b/a.md", "read": ""}, "output": false}
+{"case": "same_file-'b/a.md'-'/'", "fn": "same_file", "input": {"declared": "b/a.md", "read": "/"}, "output": false}
+{"case": "same_file-'b/a.md'-'\\u2003reports/a.md\\u2003'", "fn": "same_file", "input": {"declared": "b/a.md", "read": " reports/a.md "}, "output": false}
+{"case": "same_file-''-'reports/a.md'", "fn": "same_file", "input": {"declared": "", "read": "reports/a.md"}, "output": false}
+{"case": "same_file-''-'./reports/a.md'", "fn": "same_file", "input": {"declared": "", "read": "./reports/a.md"}, "output": false}
+{"case": "same_file-''-'././reports/a.md/'", "fn": "same_file", "input": {"declared": "", "read": "././reports/a.md/"}, "output": false}
+{"case": "same_file-''-'/workspace/reports/a.md'", "fn": "same_file", "input": {"declared": "", "read": "/workspace/reports/a.md"}, "output": false}
+{"case": "same_file-''-'reports\\\\a.md'", "fn": "same_file", "input": {"declared": "", "read": "reports\\a.md"}, "output": false}
+{"case": "same_file-''-' reports/a.md \\t'", "fn": "same_file", "input": {"declared": "", "read": " reports/a.md \t"}, "output": false}
+{"case": "same_file-''-'a.md'", "fn": "same_file", "input": {"declared": "", "read": "a.md"}, "output": false}
+{"case": "same_file-''-'xa.md'", "fn": "same_file", "input": {"declared": "", "read": "xa.md"}, "output": false}
+{"case": "same_file-''-'b/a.md'", "fn": "same_file", "input": {"declared": "", "read": "b/a.md"}, "output": false}
+{"case": "same_file-''-''", "fn": "same_file", "input": {"declared": "", "read": ""}, "output": false}
+{"case": "same_file-''-'/'", "fn": "same_file", "input": {"declared": "", "read": "/"}, "output": false}
+{"case": "same_file-''-'\\u2003reports/a.md\\u2003'", "fn": "same_file", "input": {"declared": "", "read": " reports/a.md "}, "output": false}
+{"case": "same_file-'/'-'reports/a.md'", "fn": "same_file", "input": {"declared": "/", "read": "reports/a.md"}, "output": false}
+{"case": "same_file-'/'-'./reports/a.md'", "fn": "same_file", "input": {"declared": "/", "read": "./reports/a.md"}, "output": false}
+{"case": "same_file-'/'-'././reports/a.md/'", "fn": "same_file", "input": {"declared": "/", "read": "././reports/a.md/"}, "output": false}
+{"case": "same_file-'/'-'/workspace/reports/a.md'", "fn": "same_file", "input": {"declared": "/", "read": "/workspace/reports/a.md"}, "output": false}
+{"case": "same_file-'/'-'reports\\\\a.md'", "fn": "same_file", "input": {"declared": "/", "read": "reports\\a.md"}, "output": false}
+{"case": "same_file-'/'-' reports/a.md \\t'", "fn": "same_file", "input": {"declared": "/", "read": " reports/a.md \t"}, "output": false}
+{"case": "same_file-'/'-'a.md'", "fn": "same_file", "input": {"declared": "/", "read": "a.md"}, "output": false}
+{"case": "same_file-'/'-'xa.md'", "fn": "same_file", "input": {"declared": "/", "read": "xa.md"}, "output": false}
+{"case": "same_file-'/'-'b/a.md'", "fn": "same_file", "input": {"declared": "/", "read": "b/a.md"}, "output": false}
+{"case": "same_file-'/'-''", "fn": "same_file", "input": {"declared": "/", "read": ""}, "output": false}
+{"case": "same_file-'/'-'/'", "fn": "same_file", "input": {"declared": "/", "read": "/"}, "output": false}
+{"case": "same_file-'/'-'\\u2003reports/a.md\\u2003'", "fn": "same_file", "input": {"declared": "/", "read": " reports/a.md "}, "output": false}
+{"case": "same_file-'\\u2003reports/a.md\\u2003'-'reports/a.md'", "fn": "same_file", "input": {"declared": " reports/a.md ", "read": "reports/a.md"}, "output": true}
+{"case": "same_file-'\\u2003reports/a.md\\u2003'-'./reports/a.md'", "fn": "same_file", "input": {"declared": " reports/a.md ", "read": "./reports/a.md"}, "output": true}
+{"case": "same_file-'\\u2003reports/a.md\\u2003'-'././reports/a.md/'", "fn": "same_file", "input": {"declared": " reports/a.md ", "read": "././reports/a.md/"}, "output": true}
+{"case": "same_file-'\\u2003reports/a.md\\u2003'-'/workspace/reports/a.md'", "fn": "same_file", "input": {"declared": " reports/a.md ", "read": "/workspace/reports/a.md"}, "output": true}
+{"case": "same_file-'\\u2003reports/a.md\\u2003'-'reports\\\\a.md'", "fn": "same_file", "input": {"declared": " reports/a.md ", "read": "reports\\a.md"}, "output": true}
+{"case": "same_file-'\\u2003reports/a.md\\u2003'-' reports/a.md \\t'", "fn": "same_file", "input": {"declared": " reports/a.md ", "read": " reports/a.md \t"}, "output": true}
+{"case": "same_file-'\\u2003reports/a.md\\u2003'-'a.md'", "fn": "same_file", "input": {"declared": " reports/a.md ", "read": "a.md"}, "output": true}
+{"case": "same_file-'\\u2003reports/a.md\\u2003'-'xa.md'", "fn": "same_file", "input": {"declared": " reports/a.md ", "read": "xa.md"}, "output": false}
+{"case": "same_file-'\\u2003reports/a.md\\u2003'-'b/a.md'", "fn": "same_file", "input": {"declared": " reports/a.md ", "read": "b/a.md"}, "output": false}
+{"case": "same_file-'\\u2003reports/a.md\\u2003'-''", "fn": "same_file", "input": {"declared": " reports/a.md ", "read": ""}, "output": false}
+{"case": "same_file-'\\u2003reports/a.md\\u2003'-'/'", "fn": "same_file", "input": {"declared": " reports/a.md ", "read": "/"}, "output": false}
+{"case": "same_file-'\\u2003reports/a.md\\u2003'-'\\u2003reports/a.md\\u2003'", "fn": "same_file", "input": {"declared": " reports/a.md ", "read": " reports/a.md "}, "output": true}
+{"case": "declared-none", "fn": "declared_paths", "input": {"metadata": null}, "output": []}
+{"case": "declared-empty", "fn": "declared_paths", "input": {"metadata": {}}, "output": []}
+{"case": "declared-list", "fn": "declared_paths", "input": {"metadata": {"protocore.pending_reads": ["a.md", " b.md ", "", "  ", "c.md"]}}, "output": ["a.md", "b.md", "c.md"]}
+{"case": "declared-not-list", "fn": "declared_paths", "input": {"metadata": {"protocore.pending_reads": "a.md"}}, "output": []}
+{"case": "declared-mixed", "fn": "declared_paths", "input": {"metadata": {"protocore.pending_reads": ["a.md", 3, null, true, "d.md"]}}, "output": ["a.md", "d.md"]}
+{"case": "declared-other-key", "fn": "declared_paths", "input": {"metadata": {"x": ["a.md"]}}, "output": []}
+{"case": "format-0", "fn": "format_map", "input": {"template": "INCOMPLETE {path} has {file_bytes} bytes and {bytes} more. Tail: {tail}.", "fields": {"path": "/workspace/big.py", "file_bytes": 1234567, "file_lines": 42, "expected_floor_bytes": 4096, "tail": "end of {tail}"}}, "output": "INCOMPLETE /workspace/big.py has 1234567 bytes and {bytes} more. Tail: end of {tail}."}
+{"case": "format-1", "fn": "format_map", "input": {"template": "{{literal}} {path!r} {file_lines:>6} {file_bytes:,} {file_bytes:_}", "fields": {"path": "/workspace/big.py", "file_bytes": 1234567, "file_lines": 42, "expected_floor_bytes": 4096, "tail": "end of {tail}"}}, "output": "{literal} '/workspace/big.py'     42 1,234,567 1_234_567"}
+{"case": "format-2", "fn": "format_map", "input": {"template": "{path:<20}|{tail:^20}|", "fields": {"path": "/workspace/big.py", "file_bytes": 1234567, "file_lines": 42, "expected_floor_bytes": 4096, "tail": "end of {tail}"}}, "output": "/workspace/big.py   |   end of {tail}    |"}
+{"case": "format-3", "fn": "format_map", "input": {"template": "plain text", "fields": {"path": "/workspace/big.py", "file_bytes": 1234567, "file_lines": 42, "expected_floor_bytes": 4096, "tail": "end of {tail}"}}, "output": "plain text"}
+{"case": "format-4", "fn": "format_map", "input": {"template": "}", "fields": {"path": "/workspace/big.py", "file_bytes": 1234567, "file_lines": 42, "expected_floor_bytes": 4096, "tail": "end of {tail}"}}, "output": {"error": "Single '}' encountered in format string"}}
+{"case": "format-5", "fn": "format_map", "input": {"template": "{", "fields": {"path": "/workspace/big.py", "file_bytes": 1234567, "file_lines": 42, "expected_floor_bytes": 4096, "tail": "end of {tail}"}}, "output": {"error": "Single '{' encountered in format string"}}
+{"case": "format-6", "fn": "format_map", "input": {"template": "{0}", "fields": {"path": "/workspace/big.py", "file_bytes": 1234567, "file_lines": 42, "expected_floor_bytes": 4096, "tail": "end of {tail}"}}, "output": {"error": "Format string contains positional fields"}}
+{"case": "format-7", "fn": "format_map", "input": {"template": "{}", "fields": {"path": "/workspace/big.py", "file_bytes": 1234567, "file_lines": 42, "expected_floor_bytes": 4096, "tail": "end of {tail}"}}, "output": {"error": "Format string contains positional fields"}}
+{"case": "format-8", "fn": "format_map", "input": {"template": "{unknown!r}", "fields": {"path": "/workspace/big.py", "file_bytes": 1234567, "file_lines": 42, "expected_floor_bytes": 4096, "tail": "end of {tail}"}}, "output": "'{unknown}'"}
+{"case": "format-9", "fn": "format_map", "input": {"template": "{unknown:>10}", "fields": {"path": "/workspace/big.py", "file_bytes": 1234567, "file_lines": 42, "expected_floor_bytes": 4096, "tail": "end of {tail}"}}, "output": " {unknown}"}
+{"case": "format-10", "fn": "format_map", "input": {"template": "НЕПОЛНАЯ {path} — {file_bytes} байт и {bytes} ещё.", "fields": {"path": "/workspace/big.py", "file_bytes": 1234567, "file_lines": 42, "expected_floor_bytes": 4096, "tail": "end of {tail}"}}, "output": "НЕПОЛНАЯ /workspace/big.py — 1234567 байт и {bytes} ещё."}
+{"case": "floor-4096-1.0", "fn": "finalize_floor", "input": {"longfile_expected_floor_bytes": 4096, "longfile_min_finalize_fraction": 1.0}, "output": 4096}
+{"case": "floor-4096-0.75", "fn": "finalize_floor", "input": {"longfile_expected_floor_bytes": 4096, "longfile_min_finalize_fraction": 0.75}, "output": 3072}
+{"case": "floor-1-0.5", "fn": "finalize_floor", "input": {"longfile_expected_floor_bytes": 1, "longfile_min_finalize_fraction": 0.5}, "output": 1}
+{"case": "floor-3-0.1", "fn": "finalize_floor", "input": {"longfile_expected_floor_bytes": 3, "longfile_min_finalize_fraction": 0.1}, "output": 1}
+{"case": "floor-100-0.333", "fn": "finalize_floor", "input": {"longfile_expected_floor_bytes": 100, "longfile_min_finalize_fraction": 0.333}, "output": 33}
+{"case": "notice-deadline", "fn": "notification_text", "input": {"cause": "deadline"}, "output": "[internal control — not part of the reply] The run has reached its wall-clock time limit and is now closing. This is not a token or tool budget: the time allowed for this run is up. Every tool except the finalizing one has been removed from your surface, so no further work is possible. Write your final response to the user now, as an ordinary assistant message in plain prose, in the language of the conversation: your best answer from what you already have, and where results are. Say plainly what you could not establish or finish; do not describe your steps. Then call the terminal tool to end the run. [внутреннее управление — не часть ответа] Выполнение достигло предела по времени и сейчас завершается. Это не предел по токенам или вызовам инструментов: закончилось отведённое на выполнение время. Все инструменты, кроме завершающего, убраны из вашей поверхности, продолжать работу нельзя. Напишите финальный ответ пользователю сейчас — обычным сообщением ассистента, простым текстом, на языке диалога: лучший ответ из уже собранного и где лежат результаты. Прямо укажите, что выяснить или доделать не удалось; не описывайте шаги. Затем вызовите терминальный инструмент, чтобы завершить выполнение."}
+{"case": "outcome-deadline", "fn": "outcome_of", "input": {"cause": "deadline"}, "output": "wound_down"}
+{"case": "notice-max_turns", "fn": "notification_text", "input": {"cause": "max_turns"}, "output": "[internal control — not part of the reply] The run has reached its budget (max_turns) and is now closing. Every tool except the finalizing one has been removed from your surface, so no further work is possible. Write your final response to the user now, as an ordinary assistant message in plain prose, in the language of the conversation: your best answer from what you already have, and where results are. Say plainly what you could not establish or finish; do not describe your steps. Then call the terminal tool to end the run. [внутреннее управление — не часть ответа] Выполнение достигло предела (max_turns) и сейчас завершается. Все инструменты, кроме завершающего, убраны из вашей поверхности, продолжать работу нельзя. Напишите финальный ответ пользователю сейчас — обычным сообщением ассистента, простым текстом, на языке диалога: лучший ответ из уже собранного и где лежат результаты. Прямо укажите, что выяснить или доделать не удалось; не описывайте шаги. Затем вызовите терминальный инструмент, чтобы завершить выполнение."}
+{"case": "outcome-max_turns", "fn": "outcome_of", "input": {"cause": "max_turns"}, "output": "wound_down"}
+{"case": "notice-model_no_progress", "fn": "notification_text", "input": {"cause": "model_no_progress"}, "output": "[internal control — not part of the reply] The model returned reasoning repeatedly without an answer or a tool call, and the recovery attempts are spent. This is a failure of the model's output, not of the endpoint and not a budget limit; the requests did consume tokens and time. Every tool except the finalizing one has been removed from your surface. Write one short final message, as an ordinary assistant message in plain prose, in the language of the conversation: the verified results of this run, if any, what remains unfinished, and that the model stopped making progress. Then call the terminal tool to end the run. [внутреннее управление — не часть ответа] Модель несколько раз вернула рассуждения без ответа и без вызова инструмента, попытки восстановления исчерпаны. Это сбой вывода модели, а не эндпоинта и не предел бюджета; запросы расходовали токены и время. Все инструменты, кроме завершающего, убраны из вашей поверхности. Напишите одно короткое финальное сообщение обычным текстом, на языке диалога: проверенные результаты этого выполнения, если они есть, что осталось незавершённым и что модель перестала продвигаться. Затем вызовите терминальный инструмент, чтобы завершить выполнение."}
+{"case": "outcome-model_no_progress", "fn": "outcome_of", "input": {"cause": "model_no_progress"}, "output": "failed"}
+{"case": "notice-output_token_budget", "fn": "notification_text", "input": {"cause": "output_token_budget"}, "output": "[internal control — not part of the reply] The run has reached its budget (output_token_budget) and is now closing. Every tool except the finalizing one has been removed from your surface, so no further work is possible. Write your final response to the user now, as an ordinary assistant message in plain prose, in the language of the conversation: your best answer from what you already have, and where results are. Say plainly what you could not establish or finish; do not describe your steps. Then call the terminal tool to end the run. [внутреннее управление — не часть ответа] Выполнение достигло предела (output_token_budget) и сейчас завершается. Все инструменты, кроме завершающего, убраны из вашей поверхности, продолжать работу нельзя. Напишите финальный ответ пользователю сейчас — обычным сообщением ассистента, простым текстом, на языке диалога: лучший ответ из уже собранного и где лежат результаты. Прямо укажите, что выяснить или доделать не удалось; не описывайте шаги. Затем вызовите терминальный инструмент, чтобы завершить выполнение."}
+{"case": "outcome-output_token_budget", "fn": "outcome_of", "input": {"cause": "output_token_budget"}, "output": "wound_down"}
+{"case": "notice-provider_error", "fn": "notification_text", "input": {"cause": "provider_error"}, "output": "[internal control — not part of the reply] This run is closing because the model endpoint failed: the requests it was sent were refused or came back with nothing usable, and the retries are spent. This is not a budget limit; earlier requests may have consumed tokens and time. Do not claim otherwise, and do not present this as a limit you hit. The operator has already been shown the provider's own error, so your reply is not the only trace of it. Write one short final message, as an ordinary assistant message in plain prose, in the language of the conversation: say plainly that the model provider failed and the task could not be completed. Report only work that actually happened in this run; if none happened, say exactly that rather than summarising anything. Then call the terminal tool to end the run. [внутреннее управление — не часть ответа] Выполнение завершается из-за сбоя эндпоинта модели: запросы к нему были отклонены или вернули непригодный ответ, попытки повтора исчерпаны. Это не предел бюджета, но предыдущие запросы могли расходовать токены и время — не утверждайте обратное и не выдавайте это за достигнутое ограничение. Пользователю уже показана собственная ошибка провайдера, ваш ответ — не единственный её след. Напишите одно короткое финальное сообщение обычным текстом, на языке диалога: прямо скажите, что произошёл сбой провайдера и задачу завершить не удалось. Упоминайте только ту работу, которая действительно была сделана в этом выполнении; если её не было — так и напишите, а не пересказывайте несделанное. Затем вызовите терминальный инструмент, чтобы завершить выполнение."}
+{"case": "outcome-provider_error", "fn": "outcome_of", "input": {"cause": "provider_error"}, "output": "failed"}
+{"case": "notice-tool_call_budget", "fn": "notification_text", "input": {"cause": "tool_call_budget"}, "output": "[internal control — not part of the reply] The run has reached its budget (tool_call_budget) and is now closing. Every tool except the finalizing one has been removed from your surface, so no further work is possible. Write your final response to the user now, as an ordinary assistant message in plain prose, in the language of the conversation: your best answer from what you already have, and where results are. Say plainly what you could not establish or finish; do not describe your steps. Then call the terminal tool to end the run. [внутреннее управление — не часть ответа] Выполнение достигло предела (tool_call_budget) и сейчас завершается. Все инструменты, кроме завершающего, убраны из вашей поверхности, продолжать работу нельзя. Напишите финальный ответ пользователю сейчас — обычным сообщением ассистента, простым текстом, на языке диалога: лучший ответ из уже собранного и где лежат результаты. Прямо укажите, что выяснить или доделать не удалось; не описывайте шаги. Затем вызовите терминальный инструмент, чтобы завершить выполнение."}
+{"case": "outcome-tool_call_budget", "fn": "outcome_of", "input": {"cause": "tool_call_budget"}, "output": "wound_down"}
+{"case": "notice-bogus", "fn": "notification_text", "input": {"cause": "bogus"}, "output": "[internal control — not part of the reply] The run has reached its budget (bogus) and is now closing. Every tool except the finalizing one has been removed from your surface, so no further work is possible. Write your final response to the user now, as an ordinary assistant message in plain prose, in the language of the conversation: your best answer from what you already have, and where results are. Say plainly what you could not establish or finish; do not describe your steps. Then call the terminal tool to end the run. [внутреннее управление — не часть ответа] Выполнение достигло предела (bogus) и сейчас завершается. Все инструменты, кроме завершающего, убраны из вашей поверхности, продолжать работу нельзя. Напишите финальный ответ пользователю сейчас — обычным сообщением ассистента, простым текстом, на языке диалога: лучший ответ из уже собранного и где лежат результаты. Прямо укажите, что выяснить или доделать не удалось; не описывайте шаги. Затем вызовите терминальный инструмент, чтобы завершить выполнение."}
+{"case": "outcome-bogus", "fn": "outcome_of", "input": {"cause": "bogus"}, "output": "wound_down"}
+{"case": "restricted-[]", "fn": "restricted_policy", "input": {"policy": {"visible": ["Done", "Read"], "blocked": ["Bash"], "pinned": ["Done", "Read"], "forced_pinned": ["Done", "Grep"]}, "allowed": []}, "output": {"visible": ["\u0000protocore.no-tool"], "blocked": ["Bash"], "pinned": [], "forced_pinned": []}}
+{"case": "restricted-['Done']", "fn": "restricted_policy", "input": {"policy": {"visible": ["Done", "Read"], "blocked": ["Bash"], "pinned": ["Done", "Read"], "forced_pinned": ["Done", "Grep"]}, "allowed": ["Done"]}, "output": {"visible": ["Done"], "blocked": ["Bash"], "pinned": ["Done"], "forced_pinned": ["Done"]}}
+{"case": "restricted-['Done', 'FinalizeFile']", "fn": "restricted_policy", "input": {"policy": {"visible": ["Done", "Read"], "blocked": ["Bash"], "pinned": ["Done", "Read"], "forced_pinned": ["Done", "Grep"]}, "allowed": ["Done", "FinalizeFile"]}, "output": {"visible": ["Done", "FinalizeFile"], "blocked": ["Bash"], "pinned": ["Done"], "forced_pinned": ["Done"]}}

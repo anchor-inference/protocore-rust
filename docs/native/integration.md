@@ -28,3 +28,56 @@ Its gate fragments: `export/gate/subsets.d/integration.toml` (the upstream tests
 for it), `export/gate/native_exceptions.d/integration.toml`, `export/gate/log_messages.d/integration.toml`,
 `export/gate/gate.d/integration.toml` (its checks) and `export/facade/native.d/integration.toml` (the
 names the extension builds for its modules).
+
+## Seams of the turn
+
+`runtime/query/mod.rs` carries the orchestration of `query.py` step by step:
+`drive_run` (`QueryEngine.run` after admission, `driving_turn`), `query_raw`
+(`_query_raw`, `:2336`), `drive_turn` (`_drive_turn`, `:2368-2750`) and
+`stream_one_assistant_message` (`_stream_one_assistant_message`,
+`:3559-4879`): the iteration loop with its policy seams, the inner stream
+loop with its in-place recoveries, the history append, the tool round, the
+finish. Every branch of another area is a call of a seam in that area's
+file, named as the reference function. A seam whose reference is a no-op for
+the run in front of it answers so; otherwise it raises `TurnError::Unbuilt`
+(a stub for the gate). Seam signatures change only additively.
+
+| seam | area | `query.py` |
+|---|---|---|
+| `stream::drive_one_stream`, `StreamAttemptResult`, `AttemptEnd` | stream | `_drive_one_stream` 4952-5770, `_StreamAttemptResult` 4882 |
+| `stream::split_answer_text_blocks` | stream | 3512 |
+| `stream::strip_stream_repeat` | stream | 1254 (not yet offered at `stream_settled`) |
+| `recovery::persist_partial_attempt_to_history` | stream | 3315, called 3806 and as `record_partial_attempt` |
+| `recovery::rebuild_context_for_recovery` | stream | 6434, every `rebuild_context` |
+| `recovery::output_truncated_without_policy` | stream | 3851 while `OutputCapRecoveryPolicy` is not wired |
+| `recovery::{advance_provider_chain, handle_context_window_exceeded, policy_fallback_event, policy_transient_retry_event, transient_retry_permitted, await_transient_retry_backoff, draw_transient_retry, charge_empty_round, append_thinking_continue_prompt, policy_continue_prompt_event, step_reasoning_after_cut, append_reasoning_cut_nudge, policy_reasoning_cut_event}` | stream | primitives of `_CORE_TURN_POLICIES` 13710 (3271, 5956, 566, 633, 8550, 8563, 618, 513, 388, 492, 405, 425, 439) |
+| `compaction_round::manual_compact_checkpoint` | stream | 2478-2519 |
+| `compaction_round::calibrate_near_compaction_trigger` | stream | 5885, called 2528 and 4834 |
+| `compaction_round::run_compaction` | stream | 2856, called 2533 |
+| `dispatch::dispatch_tool_calls`, `DispatchRound` | dispatch | inline tool round 4151-4797 |
+| `dispatch::interrupt_parked_event` | dispatch | 11018, called 4805 |
+| `dispatch::replay_recorded_tool_outcomes` | dispatch | 11349, called 2382 and 2452 |
+| `dispatch::settle_interrupted_tool_intents` | dispatch | 11197, called 2454 |
+| `dispatch::discard_answered_tool_outcomes` | dispatch | 11433, called 2457 and 3598 |
+| `helpers::synthesize_missing_tool_results` | dispatch | 13199, every terminal |
+| `terminal::forcing_this_request`, `terminal::forcing_terminal_call` | terminal | `_forced_terminal.request_mode`, 3800, 3841 |
+| `terminal::drop_calls_a_forced_turn_does_not_admit` | terminal | 9738 |
+| `terminal::finalise_or_verify_first` | terminal | 1078 (for the tool round) |
+| `terminal::soft_stop_leave`, `soft_stop_finalize` | terminal | `query_engine.py` 2140-2151, 1047 |
+| `terminal::{enter_soft_stop, soft_stop_turn_budget, complete_run_on_preserved_answer, has_visible_assistant_prose_after_work}` | terminal | 346, 383, 8522, 8422 |
+| `resume::{resume, resume_interrupts, answer_pending, resume_approved_tool}`, `ResumeArgs` | resume | 2067, 12616, 12761, 12815 |
+| `resume::restore_queued_items`, `RestoredQueue` | resume | `live_control.py` 182, called 2388 and 2718 |
+| `resume::{reload_live_control, persist_live_control}` | resume | 1585, 1593 |
+| `resume::{inject_steer_into_history, inject_follow_up_into_history}` | resume | 1635, 1644 |
+| `resume::restored_model_change_event` | resume | 2434-2439 |
+| `background::background_wake_events` | resume | 1548 / 1477, called 3599 and 4859 |
+| `skills::{populate_discovered_rules, run_catalogue_blocks, rule_bodies_for_prompt, load_triggered_skill_bodies}` | resume | 1387, 13277, 2609-2618, 13451 |
+
+The loop's own pieces stay here: `cancel_checkpoint` (1097),
+`complete_via_terminal_tool` (1115), `turn_budget_after` (985), the
+`consult` of a coordinate (`_turn_at` + `policies.apply`, 933),
+`emit_llm_terminal` (6300), `hook_denied_stop` (2293), `RoundContext` (the
+context bundle as far as the skeleton builds it: `_llm_history` and
+`build_context` with no catalogue, rules or rewrite; anything else is refused).
+`EngineState::reset_recovery_state` resets the fields the native state has;
+an area adding a recovery latch resets it there.
