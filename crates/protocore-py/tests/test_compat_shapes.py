@@ -34,6 +34,13 @@ NOT_CALLED = {
     ("protocore.contracts.tools.Tool", "always_load"): None,
     ("protocore.contracts.tools.Tool", "tool_group"): None,
     ("protocore.contracts.tools.Tool", "tool_roles"): None,
+    ("protocore.contracts.tools.Tool", "is_concurrent_safe"): None,
+    ("protocore.contracts.tools.Tool", "is_destructive"): None,
+    ("protocore.contracts.tools.Tool", "should_defer"): None,
+    ("protocore.contracts.tools.Tool", "default_timeout_ms"): None,
+    ("protocore.contracts.tools.Tool", "side_effect_class"): None,
+    ("protocore.contracts.tools.Tool", "child_run_count"): None,
+    ("protocore.contracts.tools.Tool", "is_background_call"): None,
 }
 
 #: Protocol classes whose members are not port methods.

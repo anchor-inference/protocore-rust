@@ -42,6 +42,55 @@ const TL_ALWAYS_LOAD: Shape = shape!(
 );
 const TL_TOOL_GROUP: Shape = shape!("protocore.contracts.tools.Tool", "tool_group", Attr, [], []);
 const TL_TOOL_ROLES: Shape = shape!("protocore.contracts.tools.Tool", "tool_roles", Attr, [], []);
+const TL_CONCURRENT_SAFE: Shape = shape!(
+    "protocore.contracts.tools.Tool",
+    "is_concurrent_safe",
+    Attr,
+    [],
+    []
+);
+const TL_DESTRUCTIVE: Shape = shape!(
+    "protocore.contracts.tools.Tool",
+    "is_destructive",
+    Attr,
+    [],
+    []
+);
+const TL_SHOULD_DEFER: Shape = shape!(
+    "protocore.contracts.tools.Tool",
+    "should_defer",
+    Attr,
+    [],
+    []
+);
+const TL_DEFAULT_TIMEOUT_MS: Shape = shape!(
+    "protocore.contracts.tools.Tool",
+    "default_timeout_ms",
+    Attr,
+    [],
+    []
+);
+const TL_SIDE_EFFECT_CLASS: Shape = shape!(
+    "protocore.contracts.tools.Tool",
+    "side_effect_class",
+    Attr,
+    [],
+    []
+);
+const TL_CHILD_RUN_COUNT: Shape = shape!(
+    "protocore.contracts.tools.Tool",
+    "child_run_count",
+    Attr,
+    [],
+    []
+);
+const TL_IS_BACKGROUND_CALL: Shape = shape!(
+    "protocore.contracts.tools.Tool",
+    "is_background_call",
+    Attr,
+    [],
+    []
+);
 const TL_INVOKE: Shape = shape!(
     "protocore.contracts.tools.Tool",
     "invoke",
@@ -269,6 +318,39 @@ impl Tool for PyTool {
             Err(err) => Err(err),
         }
     }
+    fn is_concurrent_safe(&self, cx: &CallCx) -> Result<bool, PortError> {
+        // `bool(getattr(tool, "is_concurrent_safe", False))`.
+        self.attr_or(cx, &TL_CONCURRENT_SAFE, Truthy(false))
+            .map(|v| v.0)
+    }
+    fn is_destructive(&self, cx: &CallCx) -> Result<bool, PortError> {
+        // `bool(getattr(tool, "is_destructive", False))`.
+        self.attr_or(cx, &TL_DESTRUCTIVE, Truthy(false))
+            .map(|v| v.0)
+    }
+    fn should_defer(&self, cx: &CallCx) -> Result<bool, PortError> {
+        // `getattr(tool, "should_defer", False) is True`.
+        self.attr_or(cx, &TL_SHOULD_DEFER, IsTrue(false))
+            .map(|v| v.0)
+    }
+    fn default_timeout_ms(&self, cx: &CallCx) -> Result<Option<Value>, PortError> {
+        // `_coerce_non_negative_int(getattr(tool, "default_timeout_ms", None))`.
+        self.attr_or(cx, &TL_DEFAULT_TIMEOUT_MS, NonNegativeInt(None))
+            .map(|v| v.0)
+    }
+    fn side_effect_class(&self, cx: &CallCx) -> Result<Option<String>, PortError> {
+        // `getattr(tool, "side_effect_class", None)` when it is a `str`.
+        self.attr_or(cx, &TL_SIDE_EFFECT_CLASS, AStr(None))
+            .map(|v| v.0)
+    }
+    fn as_delegation(&self, cx: &CallCx) -> Result<Option<Arc<dyn DelegationTool>>, PortError> {
+        // `isinstance(tool, IDelegationTool)`: the Protocol is
+        // `runtime_checkable`, so it holds when both members are present.
+        let count = self.attr_or(cx, &TL_CHILD_RUN_COUNT, Present(false))?;
+        let background = self.attr_or(cx, &TL_IS_BACKGROUND_CALL, Present(false))?;
+        Ok((count.0 && background.0)
+            .then(|| Arc::new(PyDelegationTool(self.0.clone())) as Arc<dyn DelegationTool>))
+    }
     fn invoke<'a>(
         &'a self,
         cx: &CallCx,
@@ -280,6 +362,85 @@ impl Tool for PyTool {
     }
     fn host_object(&self) -> Option<HostValue> {
         Some(HostValue::new(PyHost(self.0.shared())))
+    }
+}
+
+impl PyTool {
+    /// `getattr(tool, name, default)`: an `AttributeError` reads as `absent`.
+    fn attr_or<T: FromHost>(
+        &self,
+        cx: &CallCx,
+        shape: &'static Shape,
+        absent: T,
+    ) -> Result<T, PortError> {
+        match self.0.call_sync::<T>(cx, shape, Args::new()) {
+            Ok(v) => Ok(v),
+            Err(err) if err.is_instance("builtins.AttributeError") => Ok(absent),
+            Err(err) => Err(err),
+        }
+    }
+}
+
+/// `value is True`.
+struct IsTrue(bool);
+
+impl FromHost for IsTrue {
+    fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        Ok(IsTrue(
+            value.is(&*pyo3::types::PyBool::new(value.py(), true)),
+        ))
+    }
+}
+
+/// An attribute that is there, whatever it holds.
+struct Present(bool);
+
+impl FromHost for Present {
+    fn from_host(_value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        Ok(Present(true))
+    }
+}
+
+/// `value` when it is a `str`.
+struct AStr(Option<String>);
+
+impl FromHost for AStr {
+    fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        match value.cast::<pyo3::types::PyString>() {
+            Ok(text) => Ok(AStr(Some(text.to_str()?.to_owned()))),
+            Err(_) => Ok(AStr(None)),
+        }
+    }
+}
+
+/// `_coerce_non_negative_int(value)` (`runtime/tool_dispatch.py`): `None`
+/// for a `bool`, for what `int()` refuses with `TypeError`/`ValueError` and
+/// for a negative number; an int past `i64` saturates.
+struct NonNegativeInt(Option<Value>);
+
+impl FromHost for NonNegativeInt {
+    fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        use pyo3::exceptions::{PyTypeError, PyValueError};
+        use pyo3::types::{PyBool, PyInt};
+        let py = value.py();
+        if value.is_instance_of::<PyBool>() {
+            return Ok(NonNegativeInt(None));
+        }
+        let coerced = match py.get_type::<PyInt>().call1((value,)) {
+            Ok(v) => v,
+            Err(err)
+                if err.is_instance_of::<PyTypeError>(py)
+                    || err.is_instance_of::<PyValueError>(py) =>
+            {
+                return Ok(NonNegativeInt(None));
+            }
+            Err(err) => return Err(err),
+        };
+        if coerced.lt(0)? {
+            return Ok(NonNegativeInt(None));
+        }
+        let n = coerced.extract::<i64>().unwrap_or(i64::MAX);
+        Ok(NonNegativeInt(Some(Value::from(n))))
     }
 }
 
@@ -582,6 +743,13 @@ pub(crate) const SHAPES: &[Shape] = &[
     TL_ALWAYS_LOAD,
     TL_TOOL_GROUP,
     TL_TOOL_ROLES,
+    TL_CONCURRENT_SAFE,
+    TL_DESTRUCTIVE,
+    TL_SHOULD_DEFER,
+    TL_DEFAULT_TIMEOUT_MS,
+    TL_SIDE_EFFECT_CLASS,
+    TL_CHILD_RUN_COUNT,
+    TL_IS_BACKGROUND_CALL,
     TL_INVOKE,
     TR_REGISTER,
     TR_UNREGISTER,
