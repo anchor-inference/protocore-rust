@@ -12,100 +12,232 @@
 //! (`_finalise_or_verify_first`, `:1078`). The primitives of the core's turn
 //! policies that are the end of a run - the wind-down (`_enter_soft_stop`,
 //! `_soft_stop_turn_budget`), the finish on a preserved answer - are made
-//! here, one factory each. What is not built is [`TurnError::Unbuilt`] or an
-//! `UnbuiltError` raised through the policy.
+//! here, one factory each.
+//!
+//! Not built: the host's `pre_terminal_self_verify_trigger` is a callable
+//! of the host the crate cannot call yet (it takes the engine object); a
+//! run that enables the self-verify turn and configures a trigger meets a
+//! loud `Unbuilt` at its terminal result instead of a silent finish.
 
 use std::sync::Arc;
 
+use serde_json::{Map, Value, json};
+
 use crate::contracts::turn_policy::TurnFlagsCell;
-use crate::contracts::types::ToolCall;
+use crate::contracts::types::{
+    ContentBlock, Message, MessageRole, PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY,
+    SYNTHETIC_RECOVERY_METADATA_KEY, SYNTHETIC_RECOVERY_PRE_DISPATCH_TERMINAL_VERIFY,
+    SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR, TERMINAL_TOOL_METADATA_KEY, ToolCall,
+};
 use crate::ports::PortError;
 use crate::ports::drive::CallCx;
 use crate::runtime::events::envelope::TurnEvent;
+use crate::runtime::events::types::EventType;
+use crate::runtime::forced_terminal;
+use crate::runtime::loop_state::LoopState;
+use crate::runtime::query_engine::history::this_run_messages;
 use crate::runtime::query_engine::{QueryEngine, TurnError, unbuilt_port_error};
+use crate::runtime::result_eviction::tool_names_by_call_id;
+use crate::runtime::soft_stop;
+use crate::runtime::stale_result_trim::py_strip;
 use crate::runtime::turn_policies::provider_failure::PreservedAnswerFinish;
 use crate::runtime::turn_policies::run_ceilings::{WindDownBudget, WindDownEntry};
 use crate::runtime::turn_policies::{PolicyStop, RunPredicate};
 
 const AREA: &str = "terminal";
 
+/// Logger of the reference's module (`protocore.runtime.query`).
+pub const LOGGER: &str = "protocore.runtime.query";
+
+/// The legacy namespace prefix a tool name may carry (`_strip_tool_name_prefix`).
+pub const TOOL_NAME_PREFIX: &str = "tool:";
+
 fn not_built(what: &str) -> PortError {
     unbuilt_port_error(AREA, what)
 }
 
+/// `_strip_tool_name_prefix(name)` (`query.py:8339`).
+pub fn strip_tool_name_prefix(name: &str) -> &str {
+    name.strip_prefix(TOOL_NAME_PREFIX).unwrap_or(name)
+}
+
+/// `_is_terminal_tool_name(name, terminal_tool)` (`query.py:8351`): exact
+/// after the prefix is stripped.
+pub fn is_terminal_tool_name(name: &str, terminal_tool: &str) -> bool {
+    strip_tool_name_prefix(name) == terminal_tool
+}
+
+/// `_resolved_terminal_tool_name(engine)` (`query.py:7733`).
+pub fn resolved_terminal_tool_name(engine: &QueryEngine) -> Option<String> {
+    engine
+        .config()
+        .expected_terminal_tool
+        .clone()
+        .filter(|t| !t.is_empty())
+}
+
 /// `_forced_terminal.request_mode(engine) is not None` (`query.py:3800`,
 /// `:3841`): whether the request about to be (or just) streamed is a forced
-/// terminal one. Nothing arms a forced terminal call until the area builds
-/// it, so no request is one.
-pub fn forcing_this_request(_engine: &QueryEngine) -> Result<bool, TurnError> {
-    Ok(false)
+/// terminal one.
+pub fn forcing_this_request(engine: &QueryEngine) -> Result<bool, TurnError> {
+    Ok(forced_terminal::request_mode(engine).is_some())
+}
+
+/// `_forced_terminal_admits(engine, tool_name)` (`query.py:9724`).
+pub fn forced_terminal_admits(engine: &QueryEngine, tool_name: &str) -> bool {
+    match forced_terminal::request_mode(engine).as_deref() {
+        None | Some(forced_terminal::MODE_ANY_TOOL) => true,
+        Some(_) => is_terminal_tool_name(
+            tool_name,
+            &resolved_terminal_tool_name(engine).unwrap_or_default(),
+        ),
+    }
 }
 
 /// `_drop_calls_a_forced_turn_does_not_admit(engine, tool_calls)`
-/// (`query.py:9738`).
+/// (`query.py:9738`): what a forced turn returns beyond its mode is dropped
+/// before it is recorded or run.
 pub fn drop_calls_a_forced_turn_does_not_admit(
-    _engine: &QueryEngine,
-    _tool_calls: Vec<ToolCall>,
+    engine: &QueryEngine,
+    tool_calls: Vec<ToolCall>,
 ) -> Result<Vec<ToolCall>, TurnError> {
-    Err(TurnError::unbuilt(
-        AREA,
-        "_drop_calls_a_forced_turn_does_not_admit",
-    ))
+    let total = tool_calls.len();
+    let (kept, dropped): (Vec<ToolCall>, Vec<ToolCall>) = tool_calls
+        .into_iter()
+        .partition(|call| forced_terminal_admits(engine, &call.name));
+    if kept.len() != total {
+        let mode = forced_terminal::request_mode(engine);
+        let names: Vec<&str> = dropped.iter().map(|c| c.name.as_str()).collect();
+        tracing::warn!(
+            target: LOGGER,
+            "DIAG forced_terminal.dropped_calls run={} mode={} dropped={}",
+            engine.config().run_id,
+            mode.as_deref().unwrap_or("None"),
+            names.join(","),
+        );
+    }
+    Ok(kept)
+}
+
+/// The self-verify latch and counter the reference keeps on the engine
+/// (`_pre_terminal_self_verify_used`, `_self_verify_extra_turns_used`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SelfVerifyState {
+    pub used: bool,
+    pub extra_turns_used: i64,
 }
 
 /// `_finalise_or_verify_first(engine, flags)` (`query.py:1078`): `true`
 /// when a bounded corrective turn went in before the terminal result closes
 /// the run; otherwise `flags.terminal_tool_completed` is set.
 pub async fn finalise_or_verify_first(
-    _engine: &QueryEngine,
+    engine: &QueryEngine,
     _cx: &mut CallCx,
-    _flags: &TurnFlagsCell,
+    flags: &TurnFlagsCell,
 ) -> Result<bool, TurnError> {
-    Err(TurnError::unbuilt(
-        AREA,
-        "_finalise_or_verify_first (_maybe_inject_pre_terminal_self_verify)",
-    ))
+    // `_maybe_inject_pre_terminal_self_verify` (`query.py:8038`), up to the
+    // trigger.
+    let config = engine.config();
+    let rc = &config.rc;
+    let state = engine
+        .slots()
+        .with_unwitnessed(|s: &mut SelfVerifyState| s.clone());
+    let declines = !rc.pre_terminal_self_verify_enabled
+        || state.used
+        || state.extra_turns_used >= rc.pre_terminal_self_verify_max_extra_turns
+        || config.pre_terminal_self_verify_trigger.is_none();
+    if !declines {
+        return Err(TurnError::unbuilt(
+            AREA,
+            "_maybe_inject_pre_terminal_self_verify with a host trigger",
+        ));
+    }
+    flags.with(|f| f.terminal_tool_completed = true);
+    Ok(false)
 }
 
 /// `if self.is_terminal: soft_stop.leave(self)` of `driving_turn`'s
-/// `finally` (`query_engine.py:2140-2151`): a wind-down only this area
-/// enters; nothing to leave while none can be armed.
-pub fn soft_stop_leave(_engine: &QueryEngine) -> Result<(), TurnError> {
+/// `finally` (`query_engine.py:2140-2151`).
+pub fn soft_stop_leave(engine: &QueryEngine) -> Result<(), TurnError> {
+    soft_stop::leave(engine);
     Ok(())
 }
 
 /// `_soft_stop.finalize(engine)` of `_emit_voluntary_completion`
 /// (`query.py:1047`): the `soft_stop_finalized` state change of a run that
-/// finished during a wind-down; none while none can be armed.
-pub fn soft_stop_finalize(_engine: &QueryEngine) -> Result<Option<TurnEvent>, PortError> {
-    Ok(None)
+/// finished during a wind-down.
+pub fn soft_stop_finalize(engine: &QueryEngine) -> Result<Option<TurnEvent>, PortError> {
+    Ok(soft_stop::finalize(engine))
 }
 
-/// `_enter_soft_stop(engine, ...)` (`query.py:346`) as `enter_wind_down`:
-/// no events while the wind-down is switched off (the caller then takes its
-/// own terminal), and not built when it is on.
+/// `_enter_soft_stop(engine, *, cause, detail, failure)` (`query.py:346`):
+/// the wind-down's one entry. No events when it is disabled or already
+/// running (the caller then takes its own terminal path).
 pub fn enter_soft_stop(engine: &QueryEngine) -> WindDownEntry {
     let engine = engine.clone();
-    Arc::new(move |_, _, _, _, _| {
-        if !engine.rc().soft_stop_enabled {
+    Arc::new(move |_, _, cause, detail, failure| {
+        if !soft_stop::is_enabled(&engine.rc()) || soft_stop::is_armed(&engine) {
             return Ok(Vec::new());
         }
-        Err(not_built("_enter_soft_stop"))
+        let events = soft_stop::enter(&engine, cause, detail.unwrap_or(""), failure.cloned())
+            .map_err(|e| {
+                PortError::exception(["builtins.ValueError", "builtins.Exception"], e.to_string())
+            })?;
+        if !events.is_empty() {
+            // `engine._terminal_only_active = True` (`query.py:379`).
+            engine.with_state_host(|s| s.terminal_only_active = true);
+        }
+        Ok(events)
     })
 }
 
-/// `_soft_stop_turn_budget` (`query.py:383`).
-pub fn soft_stop_turn_budget(_engine: &QueryEngine) -> WindDownBudget {
-    Arc::new(|_, _, _| Err(not_built("_soft_stop_turn_budget")))
+/// `_soft_stop_turn_budget(engine, assistant_message_idx)` (`query.py:383`).
+pub fn soft_stop_turn_budget(engine: &QueryEngine) -> WindDownBudget {
+    let engine = engine.clone();
+    Arc::new(move |_, _, assistant_message_idx| {
+        Ok(assistant_message_idx + engine.rc().soft_stop_max_turns)
+    })
 }
 
-/// `_complete_run_on_preserved_answer` (`query.py:8522`).
-pub fn complete_run_on_preserved_answer(_engine: &QueryEngine) -> PreservedAnswerFinish {
-    Arc::new(|_, _, _, _| {
-        Box::pin(async {
-            Err(PolicyStop::Port(not_built(
-                "_complete_run_on_preserved_answer",
-            )))
+fn state_change(run_id: &str, from: LoopState, to: LoopState, reason: &str) -> TurnEvent {
+    let mut payload = Map::new();
+    payload.insert("from".into(), Value::from(from.as_str()));
+    payload.insert("to".into(), Value::from(to.as_str()));
+    payload.insert("reason".into(), Value::from(reason));
+    TurnEvent::new(EventType::StateChanged, run_id, payload)
+}
+
+/// `_complete_run_on_preserved_answer(engine, *, reason)` (`query.py:8522`):
+/// a `state_changed` naming the reason, an `end_turn` `message_stop`, then
+/// `COMPLETED`.
+pub fn complete_run_on_preserved_answer(engine: &QueryEngine) -> PreservedAnswerFinish {
+    let engine = engine.clone();
+    Arc::new(move |cx, turn, reason, out| {
+        let run_id = engine.config().run_id.clone();
+        let reason = reason.to_string();
+        Box::pin(async move {
+            let from = turn.state(cx).map_err(PolicyStop::Port)?;
+            out.emit(state_change(&run_id, from, from, &reason))
+                .await
+                .map_err(PolicyStop::from)?;
+            let usage = turn.total_usage(cx).map_err(PolicyStop::Port)?;
+            let mut payload = Map::new();
+            payload.insert(
+                "turn_id".into(),
+                Value::from(turn.turn_id(cx).map_err(PolicyStop::Port)?),
+            );
+            payload.insert("stop_reason".into(), Value::from("end_turn"));
+            payload.insert("tokens_used".into(), super::tokens_used_payload(&usage));
+            payload.insert(
+                "cache_hit_rate".into(),
+                json!(usage.this_turn_cache_hit_rate()),
+            );
+            out.emit(TurnEvent::new(EventType::MessageStop, run_id, payload))
+                .await
+                .map_err(PolicyStop::from)?;
+            turn.transition_to(cx, LoopState::Completed)
+                .map_err(PolicyStop::Port)?;
+            Ok(())
         })
     })
 }
@@ -117,8 +249,135 @@ pub fn forcing_terminal_call(engine: &QueryEngine) -> RunPredicate {
     Arc::new(move |_, _| forcing_this_request(&engine).map_err(|e| not_built(&e.to_string())))
 }
 
-/// `_has_visible_assistant_prose_after_work` (`query.py:8422`), reached by
-/// `_preserve_completed_answer_on_stream_error` once a round answered.
-pub fn has_visible_assistant_prose_after_work(_engine: &QueryEngine) -> Result<bool, PortError> {
-    Err(not_built("_has_visible_assistant_prose_after_work"))
+/// `_ANSWER_REFUSAL_KINDS` (`query.py:8405`).
+pub const ANSWER_REFUSAL_KINDS: [&str; 2] = [
+    SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR,
+    SYNTHETIC_RECOVERY_PRE_DISPATCH_TERMINAL_VERIFY,
+];
+
+/// `_refuses_answer(message)` (`query.py:8413`).
+fn refuses_answer(message: &Message) -> bool {
+    message.role == MessageRole::User
+        && message
+            .metadata
+            .get(SYNTHETIC_RECOVERY_METADATA_KEY)
+            .and_then(Value::as_str)
+            .is_some_and(|kind| ANSWER_REFUSAL_KINDS.contains(&kind))
+}
+
+/// `_is_non_terminal_tool_activity(block, terminal_tool, call_names)`
+/// (`query.py:8363`).
+fn is_non_terminal_tool_activity(
+    block: &ContentBlock,
+    terminal_tool: &str,
+    call_names: &std::collections::HashMap<&str, &str>,
+) -> bool {
+    match block {
+        ContentBlock::ToolUse(call) => !is_terminal_tool_name(&call.name, terminal_tool),
+        ContentBlock::ToolResult(result) => {
+            let named = result
+                .metadata
+                .get("tool_name")
+                .and_then(Value::as_str)
+                .or_else(|| call_names.get(result.tool_call_id.as_str()).copied());
+            match named {
+                Some(name) => !is_terminal_tool_name(name, terminal_tool),
+                None => result.metadata.get(TERMINAL_TOOL_METADATA_KEY) != Some(&Value::Bool(true)),
+            }
+        }
+        _ => false,
+    }
+}
+
+/// `_has_visible_assistant_prose_after_work(engine, terminal_tool,
+/// min_chars)` (`query.py:8422`) with the arguments its caller passes
+/// (`:8515`): the resolved terminal tool and `finalize_prose_gate_min_chars`.
+pub fn has_visible_assistant_prose_after_work(engine: &QueryEngine) -> Result<bool, PortError> {
+    let terminal_tool = resolved_terminal_tool_name(engine).unwrap_or_default();
+    let min_chars = engine.rc().finalize_prose_gate_min_chars;
+    Ok(prose_after_work(
+        &engine.history(),
+        &terminal_tool,
+        min_chars,
+    ))
+}
+
+/// The body of `_has_visible_assistant_prose_after_work` over a history.
+pub fn prose_after_work(
+    history: &crate::ports::history::HistorySnapshot,
+    terminal_tool: &str,
+    min_chars: i64,
+) -> bool {
+    let floor = usize::try_from(min_chars.max(1)).unwrap_or(usize::MAX);
+    let run_messages: Vec<&Message> = this_run_messages(history).collect();
+    let call_names = tool_names_by_call_id(run_messages.iter().copied());
+    let mut last_work_pos: i64 = -1;
+    let mut latest_prose_pos: i64 = -1;
+    let mut pos: i64 = 0;
+    for message in &run_messages {
+        if refuses_answer(message) {
+            last_work_pos = pos;
+        }
+        let partial = message.metadata.get(PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY)
+            == Some(&Value::Bool(true));
+        for block in &message.content_blocks {
+            if is_non_terminal_tool_activity(block, terminal_tool, &call_names) {
+                last_work_pos = pos;
+            }
+            if message.role == MessageRole::Assistant
+                && !partial
+                && let ContentBlock::Text(text) = block
+                && py_strip(&text.text).chars().count() >= floor
+            {
+                latest_prose_pos = pos;
+            }
+            pos += 1;
+        }
+    }
+    latest_prose_pos > last_work_pos
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contracts::types::{TextBlock, ToolUseBlock};
+
+    fn assistant(blocks: Vec<ContentBlock>) -> Message {
+        Message::new(MessageRole::Assistant, blocks)
+    }
+
+    fn tool_use(name: &str) -> ContentBlock {
+        ContentBlock::ToolUse(ToolUseBlock {
+            tool_call_id: format!("id-{name}"),
+            name: name.into(),
+            arguments_json: "{}".into(),
+        })
+    }
+
+    #[test]
+    fn prose_after_the_last_work_is_the_answer() {
+        let history: crate::ports::history::HistorySnapshot = vec![
+            assistant(vec![tool_use("Bash")]),
+            assistant(vec![ContentBlock::Text(TextBlock::new(
+                "The answer is here.",
+            ))]),
+            assistant(vec![tool_use("tool:Finalize")]),
+        ]
+        .into();
+        assert!(prose_after_work(&history, "Finalize", 5));
+        assert!(!prose_after_work(&history, "Finalize", 500));
+        // Narration before the work is not the answer.
+        let history: crate::ports::history::HistorySnapshot = vec![
+            assistant(vec![ContentBlock::Text(TextBlock::new("Let me look."))]),
+            assistant(vec![tool_use("Bash")]),
+        ]
+        .into();
+        assert!(!prose_after_work(&history, "Finalize", 1));
+    }
+
+    #[test]
+    fn terminal_names_are_exact_after_the_prefix() {
+        assert!(is_terminal_tool_name("tool:Finalize", "Finalize"));
+        assert!(!is_terminal_tool_name("FinalizeFile", "Finalize"));
+    }
 }
