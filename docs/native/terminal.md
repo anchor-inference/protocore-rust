@@ -5,4 +5,82 @@ soft stop, long-file convergence, delegated-answer narration, candidate
 delivery and pending reads (`runtime/query/terminal.rs` and the runtime
 modules listed in `export/owners.d/terminal.toml`).
 
-Status: the files are placeholders; the work is not started.
+## What is built
+
+| Module | Crate | Binding |
+|---|---|---|
+| `runtime/answer_narration.py` | `runtime::answer_narration` — the measure in characters; the reference's pattern text (`*_PATTERN`) compiled under `regex` with `(?i)`; the look-behind split by hand | `NarrationSpan` (native frozen dataclass, `found`), `leading_narration_span`, `_is_state`, `_is_intent`, the eleven patterns as `re.Pattern` of the reference's own text and flags |
+| `runtime/candidate_delivery.py` | `runtime::candidate_delivery::CandidateDeliveryGate` | the frozen dataclass by hand (its `__post_init__` check), `_HELD_CANDIDATE_EVENT_TYPES` (lazy, of the leaves area's `EventType`) |
+| `runtime/forced_terminal.py` | `runtime::forced_terminal` over `PerTurnState` (`_terminal_call_forced*`, which `_reset_per_turn_state` puts back) | every name; `is_armed` / `request_mode` read a foreign object's attributes as the pin does |
+| `runtime/pending_reads.py` | `runtime::pending_reads::PendingReadsState`, the engine's slot | every name |
+| `runtime/soft_stop.py` | `runtime::soft_stop::SoftStopState`, the engine's slot; `_run_cause` is `EngineState::run_cause` | every name |
+| `runtime/longfile_convergence.py` | `runtime::longfile_convergence::LongfileState`, the engine's slot; the stall clock stays `EngineState` (`turns_since_last_byte_adding_mutation`, `longfile_turn_added_bytes`) | every name; `_SafeFormatDict` is a `dict` subclass made with `type()` |
+| `runtime/query.py` (end of a turn) | `runtime::query::terminal`: the seams of the skeleton | — |
+
+Engine attributes (`crate::engine::slot_attrs`, `bind/terminal/slots.rs`):
+`_terminal_call_forced`, `_terminal_call_forced_attempts`,
+`_terminal_call_forced_mode`, `_soft_stop_cause`, `_soft_stop_stage`,
+`_run_cause`, `_pending_read_paths`, `_pending_reads_satisfied`,
+`_pending_reads_abandoned`, `_pending_reads_forced_attempts`, the twelve
+`_longfile_*` of the state, `_longfile_roles_warned`,
+`_longfile_force_next_tool`, `_longfile_turn_added_bytes`,
+`_turns_since_last_byte_adding_mutation`.
+
+Seams of the turn (`runtime/query/terminal.rs`): `forcing_this_request`,
+`forcing_terminal_call`, `drop_calls_a_forced_turn_does_not_admit`
+(`query.py:9724-9750`), `finalise_or_verify_first` (`:1078`, `:8038`),
+`soft_stop_leave`, `soft_stop_finalize`, `enter_soft_stop` (`:346`),
+`soft_stop_turn_budget` (`:383`), `complete_run_on_preserved_answer`
+(`:8522`), `has_visible_assistant_prose_after_work` (`:8422`).
+
+Golden: `export/gate/golden_cases/terminal.py` records 534 answers of the
+pin (narration on whole texts and on every fifth prefix of a stream, path
+matching, declared paths, the continue message's `format_map`, the finalize
+floor, the wind-down notice, outcome and narrowed policy);
+`crates/protocore/tests/terminal_golden.rs` replays them; the gate runs
+`--check` (`export/gate/gate.d/terminal.toml`).
+
+## Boundary
+
+- The module functions that take an `engine` take the native engine; any
+  other object is a `TypeError` (the pin would read its attributes).
+- The binding's module calls work on a copy of the slot taken out and
+  stored back (`pending_reads::with_state`, `longfile_convergence::with_state`):
+  no native lock is held while they log, so a record reaches `logging` at
+  once. Inside the turn the same functions run on the state under the
+  turn's own lock (`*_in` of `forced_terminal`, the `LongfileState` /
+  `PendingReadsState` methods).
+
+## Where it stops
+
+- `finalise_or_verify_first` with `pre_terminal_self_verify_enabled` and a
+  host `pre_terminal_self_verify_trigger` raises `Unbuilt`: the trigger is
+  the host's callable of the engine object, which the crate cannot call yet.
+  Disabled, or with no trigger, the run finalises as the pin does.
+- The turn's voluntary completion (`query/mod.rs`, integration) does not yet
+  call `soft_stop_finalize` nor name `stop_reason="soft_stop"` under a
+  wind-down (`_emit_voluntary_completion`, `query.py:1038`).
+- The snapshot's restore of these slots is the resume area's
+  (`query_engine/snapshot.rs` writes the defaults).
+- Most of the subset's nodes drive a whole turn; on the wheel they stop at
+  `UnbuiltError` of other areas (the tool surface with registered tools,
+  `QueryEngine.snapshot`, `begin_evidence_collection`, `total_usage`,
+  `runtime.query` private functions).
+
+## Known differences
+
+- Regular expressions: Python's `\s` also matches U+001C..U+001F and its
+  IGNORECASE folds `i` with U+0130/U+0131; the `regex` crate's Unicode
+  tables do not. Only a sentence carrying those characters can measure
+  differently.
+- `continue message`: the crate renders `str.format_map` itself — fields,
+  `{{`/`}}`, `!s`/`!r`, `[[fill]align][width][,|_]`; any other form of the
+  mini-language (attribute or index access, a precision, a type) is a
+  `ValueError` naming the field rather than a different text.
+- `_longfile_force_next_tool` set to a non-string reads back as `None`
+  (the crate keeps only that it is not a name); `take_force_next_tool`
+  leaves the attribute absent where the pin leaves it `None`.
+- `_parse_byte_result` on a payload integer beyond `i64` treats it as no
+  bytes.
+- The live sets compare equal to a `set` and support `add`, `discard`,
+  `remove`, `update`, `clear`; they are not `set` instances.
