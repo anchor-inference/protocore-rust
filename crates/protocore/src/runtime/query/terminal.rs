@@ -14,10 +14,10 @@
 //! `_soft_stop_turn_budget`), the finish on a preserved answer - are made
 //! here, one factory each.
 //!
-//! Not built: the host's `pre_terminal_self_verify_trigger` is a callable
-//! of the host the crate cannot call yet (it takes the engine object); a
-//! run that enables the self-verify turn and configures a trigger meets a
-//! loud `Unbuilt` at its terminal result instead of a silent finish.
+//! The host's `pre_terminal_self_verify_trigger` takes the engine object, so
+//! the binding makes the call (`QueryEngineConfig::pre_terminal_self_verify_call`);
+//! a trigger without that call is a loud `Unbuilt` at the terminal result
+//! instead of a silent finish.
 
 use std::sync::Arc;
 
@@ -27,7 +27,8 @@ use crate::contracts::turn_policy::TurnFlagsCell;
 use crate::contracts::types::{
     ContentBlock, Message, MessageRole, PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY,
     SYNTHETIC_RECOVERY_METADATA_KEY, SYNTHETIC_RECOVERY_PRE_DISPATCH_TERMINAL_VERIFY,
-    SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR, TERMINAL_TOOL_METADATA_KEY, ToolCall,
+    SYNTHETIC_RECOVERY_PRE_TERMINAL_SELF_VERIFY, SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR,
+    TERMINAL_TOOL_METADATA_KEY, ToolCall,
 };
 use crate::ports::PortError;
 use crate::ports::drive::CallCx;
@@ -128,11 +129,80 @@ pub type SelfVerifyTrigger =
     Arc<dyn Fn(&CallCx) -> Result<Option<String>, PortError> + Send + Sync>;
 
 /// The self-verify latch and counter the reference keeps on the engine
-/// (`_pre_terminal_self_verify_used`, `_self_verify_extra_turns_used`).
+/// (`_pre_terminal_self_verify_used`, `_self_verify_extra_turns_used`,
+/// `query_engine.py:1477-1478`), the engine's slot of this module. The
+/// counter is shared with the pre-dispatch terminal verify, which debits it
+/// too.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SelfVerifyState {
     pub used: bool,
     pub extra_turns_used: i64,
+}
+
+/// `_maybe_inject_pre_terminal_self_verify(engine)` (`query.py:8038`):
+/// `true` when the one corrective turn went in (and the snapshot was
+/// persisted).
+pub async fn maybe_inject_pre_terminal_self_verify(
+    engine: &QueryEngine,
+    cx: &mut CallCx,
+) -> Result<bool, TurnError> {
+    let config = engine.config();
+    let rc = &config.rc;
+    if !rc.pre_terminal_self_verify_enabled {
+        return Ok(false);
+    }
+    let state = engine
+        .slots()
+        .with_unwitnessed(|s: &mut SelfVerifyState| s.clone());
+    if state.used || state.extra_turns_used >= rc.pre_terminal_self_verify_max_extra_turns {
+        return Ok(false);
+    }
+    if config.pre_terminal_self_verify_trigger.is_none() {
+        return Ok(false);
+    }
+    let Some(trigger) = config.pre_terminal_self_verify_call.clone() else {
+        return Err(TurnError::unbuilt(
+            AREA,
+            "pre_terminal_self_verify_trigger of a host whose binding made no call of it",
+        ));
+    };
+    let corrective = match trigger(cx) {
+        Ok(corrective) => corrective,
+        // A cancellation (a `BaseException`) is not the trigger failing.
+        Err(error) if !matches!(error, PortError::Exception(_)) => return Err(error.into()),
+        Err(error) => {
+            // `query.py:8075-8081`: never break finalise.
+            tracing::warn!(
+                target: LOGGER,
+                "DIAG query.pre_terminal_self_verify.trigger_failed run={} error={}",
+                config.run_id,
+                error.raised().message(),
+            );
+            return Ok(false);
+        }
+    };
+    let Some(corrective) = corrective.filter(|text| !text.is_empty()) else {
+        return Ok(false);
+    };
+    engine.slots().with_unwitnessed(|s: &mut SelfVerifyState| {
+        s.used = true;
+        s.extra_turns_used += 1;
+    });
+    let mut message = Message::text_message(MessageRole::User, corrective);
+    message.metadata.insert(
+        SYNTHETIC_RECOVERY_METADATA_KEY.to_string(),
+        Value::from(SYNTHETIC_RECOVERY_PRE_TERMINAL_SELF_VERIFY),
+    );
+    engine.set_history(engine.history().pushed(message));
+    super::persist_snapshot(engine, cx).await?;
+    tracing::warn!(
+        target: LOGGER,
+        "DIAG query.pre_terminal_self_verify.injected run={} tenant={} turn={}",
+        config.run_id,
+        config.tenant_id,
+        engine.turn_id(),
+    );
+    Ok(true)
 }
 
 /// `_finalise_or_verify_first(engine, flags)` (`query.py:1078`): `true`
@@ -140,25 +210,11 @@ pub struct SelfVerifyState {
 /// the run; otherwise `flags.terminal_tool_completed` is set.
 pub async fn finalise_or_verify_first(
     engine: &QueryEngine,
-    _cx: &mut CallCx,
+    cx: &mut CallCx,
     flags: &TurnFlagsCell,
 ) -> Result<bool, TurnError> {
-    // `_maybe_inject_pre_terminal_self_verify` (`query.py:8038`), up to the
-    // trigger.
-    let config = engine.config();
-    let rc = &config.rc;
-    let state = engine
-        .slots()
-        .with_unwitnessed(|s: &mut SelfVerifyState| s.clone());
-    let declines = !rc.pre_terminal_self_verify_enabled
-        || state.used
-        || state.extra_turns_used >= rc.pre_terminal_self_verify_max_extra_turns
-        || config.pre_terminal_self_verify_trigger.is_none();
-    if !declines {
-        return Err(TurnError::unbuilt(
-            AREA,
-            "_maybe_inject_pre_terminal_self_verify with a host trigger",
-        ));
+    if maybe_inject_pre_terminal_self_verify(engine, cx).await? {
+        return Ok(true);
     }
     flags.with(|f| f.terminal_tool_completed = true);
     Ok(false)
