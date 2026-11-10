@@ -152,3 +152,44 @@ async fn a_provider_replaced_during_a_drive_serves_the_next_request_of_the_run()
         "from the next rung"
     );
 }
+
+/// A host that records what the engine tells it about a provider swap.
+struct Recorder {
+    seen: protocore::exec::lock::LevelLock<Vec<(usize, Option<String>)>>,
+}
+
+struct Host(Arc<Recorder>);
+
+impl protocore::runtime::query_engine::EngineHost for Host {
+    fn provider_replaced(&self, llm: &Arc<dyn LlmProvider>, model_name: Option<&str>) {
+        let at = Arc::as_ptr(llm) as *const () as usize;
+        self.0
+            .seen
+            .with(|seen| seen.push((at, model_name.map(str::to_string))));
+    }
+}
+
+#[test]
+fn the_host_is_told_of_each_swap_after_the_engine_made_it() {
+    let rig = rig();
+    let recorder = Arc::new(Recorder {
+        seen: protocore::exec::lock::LevelLock::new(protocore::exec::lock::Level::Cell, Vec::new()),
+    });
+    rig.engine.set_host(Box::new(Host(recorder.clone())));
+
+    let second: Arc<dyn LlmProvider> = Arc::new(InMemoryLLMProvider::new());
+    rig.engine.replace_llm(second.clone(), Some("m2"));
+    let third: Arc<dyn LlmProvider> = Arc::new(InMemoryLLMProvider::new());
+    rig.engine.replace_llm(third.clone(), None);
+
+    let addr = |p: &Arc<dyn LlmProvider>| Arc::as_ptr(p) as *const () as usize;
+    assert_eq!(
+        recorder.seen.with(|seen| seen.clone()),
+        vec![
+            (addr(&second), Some("m2".to_string())),
+            (addr(&third), None)
+        ]
+    );
+    // The engine's own config had moved before the host heard of it.
+    assert_eq!(rig.engine.config().model_name, "m2");
+}

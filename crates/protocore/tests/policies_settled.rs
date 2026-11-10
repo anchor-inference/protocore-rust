@@ -17,6 +17,7 @@ pub mod support;
 
 use std::cell::RefCell;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use protocore::contracts::reasoning_effort::EffortRequest;
 use protocore::contracts::types::Message;
@@ -130,9 +131,9 @@ impl ReasoningEffortClassifier for Classifier {
 
 struct Effort {
     classifier: Option<Arc<Classifier>>,
-    classified: RefCell<bool>,
+    classified: AtomicBool,
     live: bool,
-    chosen: RefCell<Option<String>>,
+    chosen: LevelLock<Option<String>>,
 }
 
 impl EffortHost for Effort {
@@ -142,13 +143,13 @@ impl EffortHost for Effort {
             .map(|c| c as Arc<dyn ReasoningEffortClassifier>)
     }
     fn already_classified(&self) -> bool {
-        *self.classified.borrow()
+        self.classified.load(Ordering::SeqCst)
     }
     fn live_effort_in_force(&self) -> bool {
         self.live
     }
     fn mark_classified(&self) {
-        *self.classified.borrow_mut() = true;
+        self.classified.store(true, Ordering::SeqCst);
     }
     fn base_effort(&self) -> String {
         "medium".to_owned()
@@ -175,7 +176,7 @@ impl EffortHost for Effort {
         LoopState::Running
     }
     fn set_classified_effort(&self, effort: &str) {
-        *self.chosen.borrow_mut() = Some(effort.to_owned());
+        self.chosen.with(|c| *c = Some(effort.to_owned()));
     }
 }
 
@@ -193,9 +194,9 @@ fn effort(answer: Result<Option<String>, PortError>) -> Effort {
             answer,
             asked: LevelLock::new(Level::Cell, Vec::new()),
         })),
-        classified: RefCell::new(false),
+        classified: AtomicBool::new(false),
         live: false,
-        chosen: RefCell::default(),
+        chosen: LevelLock::new(Level::Cell, None),
     }
 }
 
@@ -228,7 +229,7 @@ fn a_chosen_effort_is_announced_and_kept() {
             "turn_id": "run-1:turn-3",
         })
     );
-    assert_eq!(host.chosen.borrow().as_deref(), Some("high"));
+    assert_eq!(host.chosen.with(|c| c.clone()).as_deref(), Some("high"));
     assert!(records.is_empty());
     let asked = asked_of(&host);
     assert_eq!(asked.len(), 1);
@@ -250,7 +251,10 @@ fn the_classifier_is_not_asked_without_one_twice_or_over_a_live_effort() {
     let mut live = effort(Ok(Some("high".to_owned())));
     live.live = true;
     assert!(classify(&live).0.is_none());
-    assert!(!*live.classified.borrow(), "the flag stays down");
+    assert!(
+        !live.classified.load(Ordering::SeqCst),
+        "the flag stays down"
+    );
     assert!(asked_of(&live).is_empty());
 }
 
@@ -259,14 +263,14 @@ fn no_answer_leaves_the_turn_alone() {
     let host = effort(Ok(None));
     let (event, records) = classify(&host);
     assert!(event.is_none() && records.is_empty());
-    assert!(*host.classified.borrow(), "asked, so marked");
+    assert!(host.classified.load(Ordering::SeqCst), "asked, so marked");
 }
 
 #[test]
 fn an_answer_that_is_not_an_effort_is_warned_about() {
     let host = effort(Ok(Some("turbo".to_owned())));
     let (event, records) = classify(&host);
-    assert!(event.is_none() && host.chosen.borrow().is_none());
+    assert!(event.is_none() && host.chosen.with(|c| c.is_none()));
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].level, "WARN");
     assert_eq!(records[0].target, "protocore.runtime.query");

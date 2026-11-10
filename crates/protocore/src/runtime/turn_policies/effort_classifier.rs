@@ -31,7 +31,7 @@ use crate::runtime::turn_policies::await_port;
 const LOGGER: &str = "protocore.runtime.query";
 
 /// What `_classify_reasoning_effort` reads of the engine and writes to it.
-pub trait EffortHost {
+pub trait EffortHost: Send + Sync {
     /// `engine.config.reasoning_effort_classifier`.
     fn classifier(&self) -> Option<Arc<dyn ReasoningEffortClassifier>>;
     /// `engine._reasoning_effort_classified`.
