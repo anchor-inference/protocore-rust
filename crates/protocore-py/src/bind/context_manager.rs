@@ -6,7 +6,9 @@
 
 mod common;
 pub(crate) mod manager;
+mod records;
 mod replaced;
+mod session_compaction;
 mod session_memory;
 
 use pyo3::prelude::*;
@@ -14,5 +16,6 @@ use pyo3::prelude::*;
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     manager::register(m)?;
     session_memory::register(m)?;
+    session_compaction::register(m)?;
     Ok(())
 }
