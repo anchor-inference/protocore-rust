@@ -125,8 +125,8 @@ def test_host_attributes_set_and_clear_their_bit() -> None:
 
 def test_unbuilt_member_names_itself() -> None:
     engine = _engine()
-    with pytest.raises(rs.UnbuiltError, match="QueryEngine.snapshot"):
-        engine.snapshot  # noqa: B018
+    with pytest.raises(rs.UnbuiltError, match="QueryEngine.rearm"):
+        engine.rearm  # noqa: B018
     with pytest.raises(AttributeError):
         engine.not_a_member_of_the_engine  # noqa: B018
 
@@ -212,7 +212,7 @@ def test_new_without_init_has_no_engine_as_on_the_pin() -> None:
     engine.profile_audit = []
     engine.profile_audit.append({"actor": "user"})
     assert engine.profile_audit[0]["actor"] == "user"
-    for name in ("llm", "history", "state", "run_state", "turn_count", "_stop_requested", "snapshot"):
+    for name in ("llm", "history", "state", "run_state", "turn_count", "_stop_requested", "rearm"):
         with pytest.raises(AttributeError):
             getattr(engine, name)
     assert not hasattr(engine, "config")
@@ -408,3 +408,43 @@ def test_wire_rounds_number_the_turn_id_and_restart_the_blocks() -> None:
     assert engine._block_idx == 0
     engine._wire_round_seq = 0
     assert engine.turn_id() == "turn-run-1-1"
+
+
+async def test_the_self_verify_trigger_is_called_with_the_engine_itself() -> None:
+    if not hasattr(QueryEngine, "_await_self_verify_trigger"):
+        pytest.skip("the trigger probe is in the test build only")
+    seen = []
+
+    def trigger(engine):
+        seen.append(engine)
+        return "check the cited ref"
+
+    engine = _engine()
+    engine.config = dataclasses.replace(engine.config, pre_terminal_self_verify_trigger=trigger)
+    assert await engine._await_self_verify_trigger() == "check the cited ref"
+    assert seen == [engine] and seen[0] is engine
+
+    for declined in (None, "", 0):
+        engine.config = dataclasses.replace(
+            engine.config, pre_terminal_self_verify_trigger=lambda _e, v=declined: v
+        )
+        assert await engine._await_self_verify_trigger() is None
+
+    def broken(_engine):
+        raise LookupError("no ledger")
+
+    engine.config = dataclasses.replace(engine.config, pre_terminal_self_verify_trigger=broken)
+    with pytest.raises(LookupError, match="no ledger"):
+        await engine._await_self_verify_trigger()
+
+
+def test_the_self_verify_trigger_does_not_keep_the_engine_alive() -> None:
+    import gc
+    import weakref
+
+    engine = _engine()
+    engine.config = dataclasses.replace(engine.config, pre_terminal_self_verify_trigger=lambda e: "x")
+    ref = weakref.ref(engine)
+    del engine
+    gc.collect()
+    assert ref() is None

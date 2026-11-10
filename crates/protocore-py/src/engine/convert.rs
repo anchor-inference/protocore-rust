@@ -49,6 +49,18 @@ fn present<'py>(cfg: &Bound<'py, PyAny>, name: &str) -> PyResult<Option<Bound<'p
     Ok((!value.is_none()).then_some(value))
 }
 
+/// The crate's config of the Python config `cfg` for the engine object
+/// behind `weak` (`weakref.ref(engine)`): [`config_to_native`] and the
+/// self-verify trigger, which the reference calls with the engine itself.
+pub(crate) fn engine_config(
+    cfg: &Bound<'_, PyAny>,
+    weak: &Py<PyAny>,
+) -> PyResult<QueryEngineConfig> {
+    let mut out = config_to_native(cfg)?;
+    out.pre_terminal_self_verify_call = super::self_verify::self_verify_call(cfg, weak)?;
+    Ok(out)
+}
+
 /// The crate's config of the Python config `cfg`.
 pub(crate) fn config_to_native(cfg: &Bound<'_, PyAny>) -> PyResult<QueryEngineConfig> {
     let mut out = QueryEngineConfig::new(
