@@ -21,7 +21,6 @@ has taken the turn somewhere else is not followed by one that assumes it did
 not.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import AsyncIterator, Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
@@ -36,8 +35,26 @@ from protocore.runtime.events import TurnEvent
 StateChangeEmitter = Callable[[Any, str], "TurnEvent"]
 HistoryAppender = Callable[[Any], None]
 RunPredicate = Callable[[Any], bool]
-RunCounter = _Unbuilt("protocore.runtime.turn_policies.RunCounter")
-TURN_POLICY_ORDER = _Unbuilt("protocore.runtime.turn_policies.TURN_POLICY_ORDER")
+
+
+@dataclass(frozen=True, slots=True)
+class RunCounter:
+    """One of the run's own bounded counts, reachable without owning the run.
+
+    A policy owns the decision the count feeds, not the field it lives in: the
+    field stays an attribute of the run, and the policy is handed the three
+    things it may do to it.
+    """
+
+    #: How much of the count is spent.
+    read: Callable[[Any], int]
+    #: Spend one, and say which one this was.
+    charge: Callable[[Any], int]
+    #: Give the whole count back.
+    reset: Callable[[Any], None]
+
+
+from protocore._rs.runtime.turn_policies import TURN_POLICY_ORDER as TURN_POLICY_ORDER
 
 
 class UnknownTurnPolicyError(ValueError):
@@ -70,8 +87,8 @@ class UnsupportedTurnDirectiveError(ValueError):
         self.directive = directive
 
 
-TurnPolicyRegistry = _Unbuilt("protocore.runtime.turn_policies.TurnPolicyRegistry")
-_order_index = _Unbuilt("protocore.runtime.turn_policies._order_index")
+from protocore._rs.runtime.turn_policies import TurnPolicyRegistry as TurnPolicyRegistry
+from protocore._rs.runtime.turn_policies import _order_index as _order_index
 __all__ = [
     "TURN_POLICY_ORDER",
     "HistoryAppender",

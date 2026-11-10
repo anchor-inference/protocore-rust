@@ -81,3 +81,40 @@ context bundle as far as the skeleton builds it: `_llm_history` and
 `build_context` with no catalogue, rules or rewrite; anything else is refused).
 `EngineState::reset_recovery_state` resets the fields the native state has;
 an area adding a recovery latch resets it there.
+
+## The engine's own pieces
+
+- **Context manager.** `QueryEngine::context_manager()` is the run's
+  `ContextManager`, built in `QueryEngine::new` as `QueryEngine.__init__`
+  builds it (`query_engine.py:1838-1849`): the config's rc, the blob store,
+  the summariser (`compaction_provider`, else the run's provider), the
+  prompt provider (the config's, else the bundled one) and the tool roles,
+  then the `discovered_tools` seed cut to the cap. A calibration updates its
+  rc (`update_rc`, `:4462`); a re-arm evicts what is over the cap (`:2684`);
+  `set_context_manager` is a host's replacement.
+  *Divergence:* with a `compaction_providers` ladder the reference holds a
+  `SummariserLadder`; the crate has none, so the manager holds the ladder's
+  first rung (the manager only asks whether a summariser exists; the
+  compaction round reads the ladder from the ports).
+- **Provider swap.** `replace_llm` swaps the engine's port and config, then
+  tells the host (`EngineHost::provider_replaced`), whose own `engine.llm` /
+  `engine.config` objects follow (`query.py:3306-3307`). The hook runs on
+  the drive's thread with no lock held.
+- **Reasoning effort and settle.** `_classify_reasoning_effort` and
+  `_maybe_run_settled_event` run through the policies area's
+  `effort_classifier` / `run_settled` over `EffortHost` / `SettledHost`,
+  implemented for `QueryEngine` in `query/mod.rs`. The state carries
+  `live_reasoning_effort`, `classified_reasoning_effort`,
+  `reasoning_effort_classified`, `run_settled_emitted` and the tool-call
+  ledger (`record_tool_call`, `:2421`); `effective_reasoning_effort` reads
+  live, then classified, then the config (the recovery override of the
+  reference is never set natively). The snapshot writes and a resume reads
+  them as the reference does (`query_engine.py:4125-4167`).
+- **Usage of a failed attempt.** `_policy_commit_usage` does nothing while
+  `usage_ledger_enabled` is off, as `commit_usage` does; with it on the turn
+  raises `Unbuilt` (the native engine keeps no usage rows yet).
+
+Still refused by the skeleton: a turn with registered tools
+(`build_tool_surface`, area tools), the Deep strategy's `prepare_turn` (its
+plan stream needs the stream area's idle watchdog as a reusable stream
+wrapper and the request manifest), and a run catalogue block.
