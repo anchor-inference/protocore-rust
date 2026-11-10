@@ -81,6 +81,11 @@ impl<T> Drop for Sender<T> {
 }
 
 impl<T> Receiver<T> {
+    /// The answer, if it is there already; never registers a wake.
+    pub(crate) fn try_recv(&self) -> Option<Result<T, RecvError>> {
+        self.take()
+    }
+
     fn take(&self) -> Option<Result<T, RecvError>> {
         if let Some(value) = self.0.value.pop() {
             return Some(Ok(value));

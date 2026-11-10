@@ -6,20 +6,19 @@
 # do not edit.
 """Session-scoped approval widening: exact, program, or multiplexer verb."""
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
 from protocore.contracts.runtime_constants import LoopConstants
 GrantKind = Literal["exact", "program", "multiplexer_verb"]
-_METACHAR = _Unbuilt("protocore.runtime.permission_widen._METACHAR")
-_ENV_ASSIGN = _Unbuilt("protocore.runtime.permission_widen._ENV_ASSIGN")
-CommandGrant = _Unbuilt("protocore.runtime.permission_widen.CommandGrant")
-has_metachar_or_env = _Unbuilt("protocore.runtime.permission_widen.has_metachar_or_env")
-preview_widen = _Unbuilt("protocore.runtime.permission_widen.preview_widen")
-grant_covers = _Unbuilt("protocore.runtime.permission_widen.grant_covers")
-apply_widen = _Unbuilt("protocore.runtime.permission_widen.apply_widen")
+from protocore._rs.runtime.permission_widen import _METACHAR as _METACHAR
+from protocore._rs.runtime.permission_widen import _ENV_ASSIGN as _ENV_ASSIGN
+from protocore._rs.runtime.permission_widen import CommandGrant as CommandGrant
+from protocore._rs.runtime.permission_widen import has_metachar_or_env as has_metachar_or_env
+from protocore._rs.runtime.permission_widen import preview_widen as preview_widen
+from protocore._rs.runtime.permission_widen import grant_covers as grant_covers
+from protocore._rs.runtime.permission_widen import apply_widen as apply_widen
 __all__ = [
     "CommandGrant",
     "GrantKind",

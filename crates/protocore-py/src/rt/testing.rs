@@ -35,6 +35,7 @@
 //! | `("policy", i)` | snapshot the state's length, call `hosts[i](state, length)` inline, push its result |
 //! | `("loop_sleep", secs)` | sleep on the host loop's timer, cancellable |
 //! | `("monotonic",)` | emit `time.monotonic()` read through the trampoline |
+//! | `("loop_job", i)` | call `hosts[i]()` as a job of the loop's queue (`on_loop`) |
 //! | `("return", value)` | end the body with `value` (the value of an awaited coroutine) |
 
 use std::sync::Arc;
@@ -194,6 +195,9 @@ enum Step {
         host: Shared,
     },
     LoopSleep(Duration),
+    LoopJob {
+        host: Shared,
+    },
     Monotonic,
     Return(Shared),
 }
@@ -291,6 +295,9 @@ fn parse(py: Python<'_>, steps: &Bound<'_, PyAny>, hosts: &[Shared]) -> PyResult
             },
             "loop_sleep" => Step::LoopSleep(secs(&arg(1)?)?),
             "monotonic" => Step::Monotonic,
+            "loop_job" => Step::LoopJob {
+                host: host(&arg(1)?)?,
+            },
             "return" => Step::Return(shared(arg(1)?)),
             other => return Err(PyValueError::new_err(format!("unknown step {other:?}"))),
         });
@@ -479,6 +486,14 @@ async fn run_step(
                 log(logger, *level, msg);
             }
         }
+        Step::LoopJob { host } => {
+            let host = host.clone();
+            drive.on_loop(move |py| {
+                if let Err(err) = host.0.bind(py).call0() {
+                    err.write_unraisable(py, None);
+                }
+            });
+        }
         Step::StatePush(n) => script.state.with(|v| v.push(*n)),
         Step::Policy { host } => {
             // Snapshot under the lock, release, call the host, apply.
@@ -639,4 +654,45 @@ impl TestTurn {
             state_obj: Shared(Arc::new(state.clone().into_any().unbind())),
         })
     }
+}
+
+/// Make the consumer's step wait, before it takes the turn's next request,
+/// until the turn has pushed one (at most [`SETTLE_LIMIT`]): the order a
+/// loaded machine gives at random - the turn ahead of the consumer's step -
+/// every time.
+static SETTLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// How long a settled step waits for the turn at most.
+const SETTLE_LIMIT: Duration = Duration::from_secs(1);
+
+/// `_settle_before_pop(on)`: see [`settle_before_pop`].
+#[pyo3::pyfunction]
+pub(crate) fn _settle_before_pop(on: bool) {
+    SETTLE.store(on, std::sync::atomic::Ordering::Release);
+}
+
+pub(crate) fn settle_before_pop(drive: &Drive) {
+    if !SETTLE.load(std::sync::atomic::Ordering::Acquire) {
+        return;
+    }
+    let start = std::time::Instant::now();
+    while !drive.has_request() && start.elapsed() < SETTLE_LIMIT {
+        std::thread::yield_now();
+    }
+}
+
+/// `_enter_from_a_worker(n)`: `n` tasks of the runtime, each taking the GIL
+/// (to make a Python object and drop it) as soon as a worker runs it; the
+/// call returns at once. Called from an `atexit` hook, the tasks ask for
+/// the GIL while the interpreter shuts down.
+#[pyo3::pyfunction]
+pub(crate) fn _enter_from_a_worker(n: usize) -> pyo3::PyResult<()> {
+    for _ in 0..n {
+        super::runtime::spawn(async {
+            let _ = super::gil::py_try_enter(|py| {
+                let made = pyo3::types::PyList::new(py, [1, 2, 3]);
+                drop(made);
+            });
+        })?;
+    }
+    Ok(())
 }

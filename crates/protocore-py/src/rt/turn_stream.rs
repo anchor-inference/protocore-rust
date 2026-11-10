@@ -93,6 +93,9 @@ struct State {
     pending_ack: Option<handoff::Sender<bool>>,
     stepping: Option<Stepping>,
     saved_cancel: Option<PyErr>,
+    /// When the consumer's task last came back from a suspension: the
+    /// start of the step of the loop it is running in.
+    running_since: Option<std::time::Instant>,
 }
 
 /// A native turn as the consumer sees it.
@@ -113,6 +116,7 @@ impl TurnStream {
                 pending_ack: None,
                 stepping: None,
                 saved_cancel: None,
+                running_since: None,
             }),
         }
     }
@@ -393,6 +397,13 @@ pub(crate) fn step(
     resume: Resume,
 ) -> Outcome {
     let py = slf.py();
+    with(slf, |s| {
+        // A resumption is a new step of the task; a first step of a new
+        // awaitable may continue the step that made it.
+        if !first || s.running_since.is_none() {
+            s.running_since = Some(std::time::Instant::now());
+        }
+    });
     if first {
         if mode == Mode::Next {
             crate::log_bridge::refresh_levels(py);
@@ -453,6 +464,16 @@ pub(crate) fn step(
         let Some(drive) = with(slf, |s| s.drive.clone()) else {
             return Outcome::End;
         };
+        #[cfg(feature = "rt-testing")]
+        super::testing::settle_before_pop(&drive);
+        // What the turn queued for the loop before its next request - its
+        // log records, the jobs it made on the loop - runs before the
+        // request is taken, as the wake-up that brings the request would
+        // have run it: the turn may push both while this task still steps
+        // (its first step, the step that answered an event).
+        if drive.queue.has_jobs() {
+            drive.queue.pump(py);
+        }
         let refuse = mode != Mode::Next
             || drive.closed.load(Ordering::Acquire)
             || drive.refuse_events.load(Ordering::Acquire);
@@ -517,6 +538,10 @@ pub(crate) fn step(
                 }
             }
             Some(Request::Done(result)) => return end(slf, mode, result),
+            None if with(slf, |s| {
+                s.running_since
+                    .is_some_and(|t| t.elapsed() < super::spin::MAX_STEP_THROUGH_SPINS)
+            }) && drive.spin_for_request() => {}
             None => {
                 let event_loop = with(slf, |s| s.event_loop.as_ref().map(|l| l.clone_ref(py)));
                 let Some(event_loop) = event_loop else {

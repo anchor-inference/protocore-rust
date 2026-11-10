@@ -14,7 +14,6 @@ enough to a limit for the difference to decide something, and what it says is
 kept per request content so a retry of the same request is not counted twice.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import asyncio
 import hashlib
 import math
@@ -29,31 +28,31 @@ from protocore.contracts.types import Message, MessageRole
 from protocore.logging_utils import get_logger
 from protocore.runtime.context.compaction import estimate_history_tokens_uncalibrated
 from protocore.runtime.tool_surface import read_tool_surface, tool_surface_tokens
-_logger = _Unbuilt("protocore.runtime.request_budget._logger")
-_SIZE_INDEPENDENT_FIELDS = _Unbuilt("protocore.runtime.request_budget._SIZE_INDEPENDENT_FIELDS")
-_RENDER_NEUTRAL_EXTRA_KEYS = _Unbuilt("protocore.runtime.request_budget._RENDER_NEUTRAL_EXTRA_KEYS")
+from protocore._rs.runtime.request_budget import _logger as _logger
+from protocore._rs.runtime.request_budget import _SIZE_INDEPENDENT_FIELDS as _SIZE_INDEPENDENT_FIELDS
+from protocore._rs.runtime.request_budget import _RENDER_NEUTRAL_EXTRA_KEYS as _RENDER_NEUTRAL_EXTRA_KEYS
 RequestTokenCount = Callable[[LLMRequest], Awaitable[int | None]]
-estimate_request_prompt_tokens_uncalibrated = _Unbuilt("protocore.runtime.request_budget.estimate_request_prompt_tokens_uncalibrated")
-estimate_request_overhead_tokens_uncalibrated = _Unbuilt("protocore.runtime.request_budget.estimate_request_overhead_tokens_uncalibrated")
-fit_max_tokens = _Unbuilt("protocore.runtime.request_budget.fit_max_tokens")
-estimate_request_prompt_tokens = _Unbuilt("protocore.runtime.request_budget.estimate_request_prompt_tokens")
-fit_request_to_context = _Unbuilt("protocore.runtime.request_budget.fit_request_to_context")
-_fit_to_prompt_tokens = _Unbuilt("protocore.runtime.request_budget._fit_to_prompt_tokens")
-request_token_counter = _Unbuilt("protocore.runtime.request_budget.request_token_counter")
+from protocore._rs.runtime.request_budget import estimate_request_prompt_tokens_uncalibrated as estimate_request_prompt_tokens_uncalibrated
+from protocore._rs.runtime.request_budget import estimate_request_overhead_tokens_uncalibrated as estimate_request_overhead_tokens_uncalibrated
+from protocore._rs.runtime.request_budget import fit_max_tokens as fit_max_tokens
+from protocore._rs.runtime.request_budget import estimate_request_prompt_tokens as estimate_request_prompt_tokens
+from protocore._rs.runtime.request_budget import fit_request_to_context as fit_request_to_context
+from protocore._rs.runtime.request_budget import _fit_to_prompt_tokens as _fit_to_prompt_tokens
+from protocore._rs.runtime.request_budget import request_token_counter as request_token_counter
 from protocore._rs.runtime.request_budget import near_limit as near_limit
-CountAnchor = _Unbuilt("protocore.runtime.request_budget.CountAnchor")
-ExactTokenCountCache = _Unbuilt("protocore.runtime.request_budget.ExactTokenCountCache")
-_sha256 = _Unbuilt("protocore.runtime.request_budget._sha256")
-message_digest = _Unbuilt("protocore.runtime.request_budget.message_digest")
-RequestDigests = _Unbuilt("protocore.runtime.request_budget.RequestDigests")
-request_digests = _Unbuilt("protocore.runtime.request_budget.request_digests")
-request_content_key = _Unbuilt("protocore.runtime.request_budget.request_content_key")
-count_request_tokens_exactly = _Unbuilt("protocore.runtime.request_budget.count_request_tokens_exactly")
+from protocore._rs.runtime.request_budget import CountAnchor as CountAnchor
+from protocore._rs.runtime.request_budget import ExactTokenCountCache as ExactTokenCountCache
+from protocore._rs.runtime.request_budget import _sha256 as _sha256
+from protocore._rs.runtime.request_budget import message_digest as message_digest
+from protocore._rs.runtime.request_budget import RequestDigests as RequestDigests
+from protocore._rs.runtime.request_budget import request_digests as request_digests
+from protocore._rs.runtime.request_budget import request_content_key as request_content_key
+from protocore._rs.runtime.request_budget import count_request_tokens_exactly as count_request_tokens_exactly
 from protocore._rs.runtime.request_budget import worst_case_ratio as worst_case_ratio
-unmeasured_raw_tokens = _Unbuilt("protocore.runtime.request_budget.unmeasured_raw_tokens")
-_count_warranted = _Unbuilt("protocore.runtime.request_budget._count_warranted")
-FittedRequest = _Unbuilt("protocore.runtime.request_budget.FittedRequest")
-fit_request_to_context_measured = _Unbuilt("protocore.runtime.request_budget.fit_request_to_context_measured")
+from protocore._rs.runtime.request_budget import unmeasured_raw_tokens as unmeasured_raw_tokens
+from protocore._rs.runtime.request_budget import _count_warranted as _count_warranted
+from protocore._rs.runtime.request_budget import FittedRequest as FittedRequest
+from protocore._rs.runtime.request_budget import fit_request_to_context_measured as fit_request_to_context_measured
 __all__ = [
     "CountAnchor",
     "ExactTokenCountCache",
