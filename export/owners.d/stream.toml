@@ -29,6 +29,8 @@ files = [
     "crates/protocore/tests/stream_*.rs",
     "crates/protocore/tests/stream/**",
     "crates/protocore-py/tests/test_stream_*.py",
+    "crates/protocore-py/src/bind/stream.rs",
+    "crates/protocore-py/src/bind/stream/**",
 ]
 
 # Paths this area's next files are expected at (checked, not required to exist).
