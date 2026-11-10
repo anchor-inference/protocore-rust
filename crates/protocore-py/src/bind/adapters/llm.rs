@@ -29,6 +29,7 @@ use serde_json::{Map, Value};
 
 use super::asyncdef::{AsyncMethod, Kind};
 use crate::bind::leaves::coro::{NativeCoroutine, Ready};
+use crate::compat::native::OverrideWatch;
 use crate::types::pydantic::{json_from_py, pydantic_validation_error, read_model, wrap_model};
 
 pub(crate) const MODULE: &str = "protocore.tests_support.adapters";
@@ -102,6 +103,27 @@ fn host_call(request: &Bound<'_, PyAny>) -> RecordedCall {
 )]
 pub(crate) struct PyInMemoryLLMProvider {
     pub(crate) core: InMemoryLLMProvider,
+    /// Bumped by every attribute set or deleted on the instance (a method a
+    /// test replaces): a port made of the object earlier sees it at its
+    /// next call.
+    pub(crate) watch: Arc<OverrideWatch>,
+}
+
+/// `object.__setattr__` / `object.__delattr__` (`value` `None`).
+fn generic_setattr(
+    obj: &Bound<'_, PyAny>,
+    name: &Bound<'_, PyAny>,
+    value: Option<&Bound<'_, PyAny>>,
+) -> PyResult<()> {
+    let value = value.map_or(std::ptr::null_mut(), Bound::as_ptr);
+    // SAFETY: both pointers are live objects (or NULL for a deletion) held
+    // by the caller for the duration of the call, with the GIL held.
+    let rc = unsafe { pyo3::ffi::PyObject_GenericSetAttr(obj.as_ptr(), name.as_ptr(), value) };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(PyErr::fetch(obj.py()))
+    }
 }
 
 impl PyInMemoryLLMProvider {
@@ -133,7 +155,24 @@ impl PyInMemoryLLMProvider {
         }
         Ok(Self {
             core: InMemoryLLMProvider::new(),
+            watch: Arc::new(OverrideWatch::default()),
         })
+    }
+
+    fn __setattr__(
+        slf: &Bound<'_, Self>,
+        name: &Bound<'_, PyAny>,
+        value: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        generic_setattr(slf.as_any(), name, Some(value))?;
+        slf.borrow().watch.touched();
+        Ok(())
+    }
+
+    fn __delattr__(slf: &Bound<'_, Self>, name: &Bound<'_, PyAny>) -> PyResult<()> {
+        generic_setattr(slf.as_any(), name, None)?;
+        slf.borrow().watch.touched();
+        Ok(())
     }
 
     /// Read-only view of all calls received (for assertions).

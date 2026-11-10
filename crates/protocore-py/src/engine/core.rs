@@ -134,9 +134,20 @@ fn plain_native<'a, 'py, T: pyo3::PyClass + pyo3::type_object::PyTypeInfo>(
 }
 
 /// The engine's LLM port of `obj`.
+/// The extension's in-memory provider is the native one, watched for a
+/// method replaced on the instance later (`engine.llm.stream_with_tools =
+/// fake`), which the next call then reaches (`watched.rs`).
 fn llm_port(obj: &Bound<'_, PyAny>) -> Arc<dyn LlmProvider> {
     match plain_native::<PyInMemoryLLMProvider>(obj) {
-        Some(native) => native.borrow().native(),
+        Some(native) => {
+            let this = native.borrow();
+            Arc::new(super::watched::WatchedLlm {
+                native: this.native(),
+                host: detect::llm_provider(obj),
+                watch: this.watch.clone(),
+                epoch: this.watch.epoch(),
+            })
+        }
         None => detect::llm_provider(obj),
     }
 }

@@ -86,6 +86,18 @@ pub struct SoftStopState {
 }
 
 impl SoftStopState {
+    /// The state's keys of `QueryEngine.snapshot()` (`soft_stop_cause`,
+    /// `soft_stop_stage`; `run_cause` is the engine state's).
+    pub fn snapshot_fields(&self) -> Vec<(&'static str, Value)> {
+        vec![
+            (
+                "soft_stop_cause",
+                self.cause.clone().map_or(Value::Null, Value::from),
+            ),
+            ("soft_stop_stage", Value::from(self.stage.clone())),
+        ]
+    }
+
     /// `is_armed(engine)` (`:126`).
     pub fn is_armed(&self) -> bool {
         self.cause.as_deref().is_some_and(|c| !c.is_empty())

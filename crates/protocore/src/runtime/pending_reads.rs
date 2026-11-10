@@ -135,6 +135,26 @@ pub fn declared_paths(metadata: Option<&Map<String, Value>>) -> Vec<String> {
 }
 
 impl PendingReadsState {
+    /// The state's keys of `QueryEngine.snapshot()` (`query_engine.py:3307-3310`):
+    /// the paths in order, the sets sorted.
+    pub fn snapshot_fields(&self) -> Vec<(&'static str, Value)> {
+        vec![
+            ("pending_read_paths", Value::from(self.paths.clone())),
+            (
+                "pending_reads_satisfied",
+                Value::from(self.satisfied.iter().cloned().collect::<Vec<_>>()),
+            ),
+            (
+                "pending_reads_abandoned",
+                Value::from(self.abandoned.iter().cloned().collect::<Vec<_>>()),
+            ),
+            (
+                "pending_reads_forced_attempts",
+                Value::from(self.forced_attempts),
+            ),
+        ]
+    }
+
     pub fn already_read(&self, path: &str) -> bool {
         self.satisfied.iter().any(|seen| same_file(path, seen))
     }
@@ -379,6 +399,30 @@ mod tests {
             false,
         );
         assert!(s.paths.is_empty());
+    }
+
+    #[test]
+    fn the_snapshot_keeps_order_and_sorts_the_sets() {
+        let s = PendingReadsState {
+            paths: vec!["b.md".into(), "a.md".into()],
+            satisfied: ["z".to_string(), "c".to_string()].into_iter().collect(),
+            abandoned: BTreeSet::new(),
+            forced_attempts: 2,
+        };
+        assert_eq!(
+            Value::Object(
+                s.snapshot_fields()
+                    .into_iter()
+                    .map(|(k, v)| (k.to_string(), v))
+                    .collect()
+            ),
+            json!({
+                "pending_read_paths": ["b.md", "a.md"],
+                "pending_reads_satisfied": ["c", "z"],
+                "pending_reads_abandoned": [],
+                "pending_reads_forced_attempts": 2,
+            })
+        );
     }
 
     #[test]
