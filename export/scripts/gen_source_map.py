@@ -98,8 +98,9 @@ AREAS: dict[str, list[str]] = {
     "stream": [_R + "llm/__init__", _R + "llm/delta_bridge", _R + "resilience"],
     "dispatch": [_R + "tool_dispatch",
                  *_many(_R, "tool_permission tool_preconditions run_tool_preconditions tool_outcomes intent "
-                            "child_capabilities permission_widen soft_stop longfile_convergence forced_terminal "
-                            "answer_narration candidate_delivery pending_reads")],
+                            "child_capabilities permission_widen")],
+    "terminal": _many(_R, "soft_stop longfile_convergence forced_terminal answer_narration candidate_delivery "
+                          "pending_reads"),
     "resume": _many(_R, "live_control rules_activation skill_index"),
 }
 AREA_OF = {module: area for area, modules in AREAS.items() for module in modules}

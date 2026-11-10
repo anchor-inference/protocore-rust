@@ -9,7 +9,6 @@ files = [
     "tests/scenarios/test_ask_user_precondition_sequence.py",  # engine
     "tests/scenarios/test_delegation.py",  # engine
     "tests/scenarios/test_gated_batch.py",  # engine
-    "tests/scenarios/test_long_file_convergence.py",  # engine
     "tests/scenarios/test_tool_call_cap.py",  # engine
     "tests/scenarios/test_tool_context_surface.py",  # engine
     "tests/scenarios/test_tool_deferral.py",  # engine
@@ -24,24 +23,12 @@ files = [
     "tests/scenarios/test_truncated_tool_call.py",  # engine
     "tests/scenarios/test_turn_with_tools.py",  # engine
     "tests/scenarios/test_untrusted_tool_output.py",  # engine
-    "tests/unit/runtime/test_candidate_delivery.py",  # engine
     "tests/unit/runtime/test_circuit_breaker_tool_errors.py",  # engine
     "tests/unit/runtime/test_deep_nesting_guard.py",  # free
-    "tests/unit/runtime/test_delegated_answer_narration_split.py",  # engine
     "tests/unit/runtime/test_delegation_detection.py",  # engine
     "tests/unit/runtime/test_durable_tool_intent.py",  # engine
-    "tests/unit/runtime/test_finalize_terminal_gate.py",  # engine
-    "tests/unit/runtime/test_forced_terminal_call.py",  # engine
     "tests/unit/runtime/test_intent_ledger_tree_lanes.py",  # engine
-    "tests/unit/runtime/test_longfile_convergence.py",  # engine
-    "tests/unit/runtime/test_longfile_convergence_loop.py",  # engine
-    "tests/unit/runtime/test_longfile_forced_tool_choice_surface_gate.py",  # engine
-    "tests/unit/runtime/test_longfile_salvage_cancel_checkpoint.py",  # engine
-    "tests/unit/runtime/test_longfile_salvage_truncated_tail_flag.py",  # engine
-    "tests/unit/runtime/test_metaleak_suppression.py",  # engine
     "tests/unit/runtime/test_narrow_child_capabilities.py",  # engine
-    "tests/unit/runtime/test_pending_reads.py",  # engine
-    "tests/unit/runtime/test_pending_reads_forced_read_gate.py",  # engine
     "tests/unit/runtime/test_post_tool_use_on_failure.py",  # engine
     "tests/unit/runtime/test_query_classified_error_payload.py",  # engine
     "tests/unit/runtime/test_query_evidence_dispatch.py",  # engine
@@ -51,11 +38,7 @@ files = [
     "tests/unit/runtime/test_query_tool_pairing_repair.py",  # engine
     "tests/unit/runtime/test_query_with_tools.py",  # engine
     "tests/unit/runtime/test_run_tool_preconditions.py",  # engine
-    "tests/unit/runtime/test_soft_stop.py",  # engine
     "tests/unit/runtime/test_subagent_tool_allowlist_dispatch.py",  # engine
-    "tests/unit/runtime/test_terminal_candidate_preserve.py",  # engine
-    "tests/unit/runtime/test_terminal_finalize.py",  # engine
-    "tests/unit/runtime/test_terminal_raw_envelope_dispatch.py",  # engine
     "tests/unit/runtime/test_tool_deferral.py",  # engine
     "tests/unit/runtime/test_tool_discovery_resurrection.py",  # free
     "tests/unit/runtime/test_tool_dispatch.py",  # free

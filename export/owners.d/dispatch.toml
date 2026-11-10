@@ -10,7 +10,7 @@
 # crates/protocore-py/tests/test_dispatch_*.py.
 
 area = "dispatch"
-role = "tool dispatch, permissions, preconditions, terminal handling"
+role = "tool dispatch, permissions, preconditions, intent and outcomes"
 files = [
     "export/facade/native.d/dispatch.toml",
     "export/gate/subsets.d/dispatch.toml",
@@ -18,33 +18,20 @@ files = [
     "export/gate/log_messages.d/dispatch.toml",
     "export/gate/gate.d/dispatch.toml",
     "docs/native/dispatch.md",
-    "crates/protocore/src/runtime/answer_narration.rs",
-    "crates/protocore/src/runtime/candidate_delivery.rs",
     "crates/protocore/src/runtime/child_capabilities.rs",
-    "crates/protocore/src/runtime/forced_terminal.rs",
     "crates/protocore/src/runtime/intent.rs",
-    "crates/protocore/src/runtime/longfile_convergence.rs",
-    "crates/protocore/src/runtime/pending_reads.rs",
     "crates/protocore/src/runtime/permission_widen.rs",
     "crates/protocore/src/runtime/query/dispatch.rs",
     "crates/protocore/src/runtime/query/helpers.rs",
-    "crates/protocore/src/runtime/query/terminal.rs",
     "crates/protocore/src/runtime/run_tool_preconditions.rs",
-    "crates/protocore/src/runtime/soft_stop.rs",
     "crates/protocore/src/runtime/tool_dispatch.rs",
     "crates/protocore/src/runtime/tool_outcomes.rs",
     "crates/protocore/src/runtime/tool_permission.rs",
     "crates/protocore/src/runtime/tool_preconditions.rs",
-    "python/protocore/runtime/answer_narration.py",
-    "python/protocore/runtime/candidate_delivery.py",
     "python/protocore/runtime/child_capabilities.py",
-    "python/protocore/runtime/forced_terminal.py",
     "python/protocore/runtime/intent.py",
-    "python/protocore/runtime/longfile_convergence.py",
-    "python/protocore/runtime/pending_reads.py",
     "python/protocore/runtime/permission_widen.py",
     "python/protocore/runtime/run_tool_preconditions.py",
-    "python/protocore/runtime/soft_stop.py",
     "python/protocore/runtime/tool_dispatch.py",
     "python/protocore/runtime/tool_outcomes.py",
     "python/protocore/runtime/tool_permission.py",

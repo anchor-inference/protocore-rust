@@ -696,14 +696,14 @@ src = "protocore/runtime/answer_narration.py"
 kind = "native"
 rust = "crates/protocore/src/runtime/answer_narration.rs"
 py = "python/protocore/runtime/answer_narration.py"
-area = "dispatch"
+area = "terminal"
 
 [[files]]
 src = "protocore/runtime/candidate_delivery.py"
 kind = "native"
 rust = "crates/protocore/src/runtime/candidate_delivery.rs"
 py = "python/protocore/runtime/candidate_delivery.py"
-area = "dispatch"
+area = "terminal"
 
 [[files]]
 src = "protocore/runtime/chain_parser.py"
@@ -854,7 +854,7 @@ src = "protocore/runtime/forced_terminal.py"
 kind = "native"
 rust = "crates/protocore/src/runtime/forced_terminal.rs"
 py = "python/protocore/runtime/forced_terminal.py"
-area = "dispatch"
+area = "terminal"
 
 [[files]]
 src = "protocore/runtime/history_persist.py"
@@ -904,7 +904,7 @@ src = "protocore/runtime/longfile_convergence.py"
 kind = "native"
 rust = "crates/protocore/src/runtime/longfile_convergence.rs"
 py = "python/protocore/runtime/longfile_convergence.py"
-area = "dispatch"
+area = "terminal"
 
 [[files]]
 src = "protocore/runtime/loop_guard.py"
@@ -941,7 +941,7 @@ src = "protocore/runtime/pending_reads.py"
 kind = "native"
 rust = "crates/protocore/src/runtime/pending_reads.rs"
 py = "python/protocore/runtime/pending_reads.py"
-area = "dispatch"
+area = "terminal"
 
 [[files]]
 src = "protocore/runtime/permission_widen.py"
@@ -1039,7 +1039,7 @@ src = "protocore/runtime/soft_stop.py"
 kind = "native"
 rust = "crates/protocore/src/runtime/soft_stop.rs"
 py = "python/protocore/runtime/soft_stop.py"
-area = "dispatch"
+area = "terminal"
 
 [[files]]
 src = "protocore/runtime/stale_result_trim.py"

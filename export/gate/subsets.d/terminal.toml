@@ -1,0 +1,26 @@
+# Upstream test files at the pin whose results answer for the terminal area.
+# Every test file of the pin is in exactly one fragment of this directory;
+# the gate merges them and fails on a file listed twice or not at all.
+# The comment after a file says whether it drives a QueryEngine (engine)
+# or not (free).
+
+area = "terminal"
+files = [
+    "tests/scenarios/test_long_file_convergence.py",  # engine
+    "tests/unit/runtime/test_candidate_delivery.py",  # engine
+    "tests/unit/runtime/test_delegated_answer_narration_split.py",  # engine
+    "tests/unit/runtime/test_finalize_terminal_gate.py",  # engine
+    "tests/unit/runtime/test_forced_terminal_call.py",  # engine
+    "tests/unit/runtime/test_longfile_convergence.py",  # engine
+    "tests/unit/runtime/test_longfile_convergence_loop.py",  # engine
+    "tests/unit/runtime/test_longfile_forced_tool_choice_surface_gate.py",  # engine
+    "tests/unit/runtime/test_longfile_salvage_cancel_checkpoint.py",  # engine
+    "tests/unit/runtime/test_longfile_salvage_truncated_tail_flag.py",  # engine
+    "tests/unit/runtime/test_metaleak_suppression.py",  # engine
+    "tests/unit/runtime/test_pending_reads.py",  # engine
+    "tests/unit/runtime/test_pending_reads_forced_read_gate.py",  # engine
+    "tests/unit/runtime/test_soft_stop.py",  # engine
+    "tests/unit/runtime/test_terminal_candidate_preserve.py",  # engine
+    "tests/unit/runtime/test_terminal_finalize.py",  # engine
+    "tests/unit/runtime/test_terminal_raw_envelope_dispatch.py",  # engine
+]
