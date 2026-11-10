@@ -16,10 +16,11 @@ pub mod rig;
 pub mod support;
 
 use std::cell::RefCell;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use protocore::contracts::reasoning_effort::EffortRequest;
 use protocore::contracts::types::Message;
+use protocore::exec::lock::{Level, LevelLock};
 use protocore::ports::policy::ReasoningEffortClassifier;
 use protocore::ports::{CallCx, PortError, PortFuture, ready};
 use protocore::runtime::events::types::EventType;
@@ -113,7 +114,7 @@ fn the_event_waits_for_the_switch_and_for_the_end_of_a_compaction() {
 
 struct Classifier {
     answer: Result<Option<String>, PortError>,
-    asked: Mutex<Vec<EffortRequest>>,
+    asked: LevelLock<Vec<EffortRequest>>,
 }
 
 impl ReasoningEffortClassifier for Classifier {
@@ -122,7 +123,7 @@ impl ReasoningEffortClassifier for Classifier {
         _: &CallCx,
         request: EffortRequest,
     ) -> PortFuture<'a, Option<String>> {
-        self.asked.lock().unwrap().push(request);
+        self.asked.with(|asked| asked.push(request));
         ready(self.answer.clone())
     }
 }
@@ -178,11 +179,19 @@ impl EffortHost for Effort {
     }
 }
 
+fn asked_of(host: &Effort) -> Vec<EffortRequest> {
+    host.classifier
+        .as_ref()
+        .unwrap()
+        .asked
+        .with(|asked| asked.clone())
+}
+
 fn effort(answer: Result<Option<String>, PortError>) -> Effort {
     Effort {
         classifier: Some(Arc::new(Classifier {
             answer,
-            asked: Mutex::default(),
+            asked: LevelLock::new(Level::Cell, Vec::new()),
         })),
         classified: RefCell::new(false),
         live: false,
@@ -221,7 +230,7 @@ fn a_chosen_effort_is_announced_and_kept() {
     );
     assert_eq!(host.chosen.borrow().as_deref(), Some("high"));
     assert!(records.is_empty());
-    let asked = host.classifier.as_ref().unwrap().asked.lock().unwrap();
+    let asked = asked_of(&host);
     assert_eq!(asked.len(), 1);
     assert_eq!(asked[0].base_effort, "medium");
     assert_eq!(asked[0].model, "model-x");
@@ -236,30 +245,13 @@ fn the_classifier_is_not_asked_without_one_twice_or_over_a_live_effort() {
     let host = effort(Ok(Some("high".to_owned())));
     assert!(classify(&host).0.is_some());
     assert!(classify(&host).0.is_none(), "a second time in one turn");
-    assert_eq!(
-        host.classifier
-            .as_ref()
-            .unwrap()
-            .asked
-            .lock()
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(asked_of(&host).len(), 1);
 
     let mut live = effort(Ok(Some("high".to_owned())));
     live.live = true;
     assert!(classify(&live).0.is_none());
     assert!(!*live.classified.borrow(), "the flag stays down");
-    assert!(
-        live.classifier
-            .as_ref()
-            .unwrap()
-            .asked
-            .lock()
-            .unwrap()
-            .is_empty()
-    );
+    assert!(asked_of(&live).is_empty());
 }
 
 #[test]
