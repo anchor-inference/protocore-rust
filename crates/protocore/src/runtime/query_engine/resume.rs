@@ -98,6 +98,7 @@ pub const RESTORED_FIELDS: &[&str] = &[
     "reasoning_recovery_effort",
     "run_cause",
     "last_step_settings",
+    "last_request_manifest",
     "run_delegated",
     "live_reasoning_effort",
     "classified_reasoning_effort",
@@ -178,7 +179,6 @@ pub fn unheld_fields() -> Vec<(&'static str, Value)> {
         ("session_grants", l()),
         ("profile_audit", l()),
         ("spans", l()),
-        ("last_request_manifest", n()),
         ("usage_rows", l()),
         ("lanes", l()),
     ]
@@ -192,6 +192,9 @@ pub enum ResumeError {
     /// `InvalidDeadlineSnapshot(message)` (a `ValueError`): the persisted
     /// deadline clock is not a finite non-negative number; nothing changed.
     Deadline(String),
+    /// `ManifestSchemaError(message)` (a `ValueError`): the reference to
+    /// the last request manifest cannot be read; nothing changed.
+    ManifestSchema(String),
     /// A part the native engine cannot restore yet, or a port's error.
     Turn(TurnError),
 }
@@ -443,6 +446,44 @@ fn iterated_strings(value: &Value) -> Vec<String> {
         Value::Object(map) => map.keys().cloned().collect(),
         Value::String(text) => text.chars().map(String::from).collect(),
         _ => Vec::new(),
+    }
+}
+
+/// `_parse_request_manifest_reference(snapshot)` (`:262`): absent or
+/// `None` is no manifest; anything else must be a mapping whose schema
+/// version this build reads and which names a manifest.
+fn parse_request_manifest_reference(
+    snapshot: &Map<String, Value>,
+) -> Result<Option<Map<String, Value>>, ResumeError> {
+    let reference = match snapshot.get("last_request_manifest") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::Object(map)) => map,
+        Some(other) => {
+            return Err(ResumeError::ManifestSchema(format!(
+                "last_request_manifest must be a mapping or absent, got {}",
+                match other {
+                    Value::Bool(_) => "bool",
+                    Value::Number(number) if number.is_f64() => "float",
+                    Value::Number(_) => "int",
+                    Value::String(_) => "str",
+                    Value::Array(_) => "list",
+                    // `None` and a mapping were answered above.
+                    Value::Null | Value::Object(_) => "dict",
+                }
+            )));
+        }
+    };
+    crate::contracts::observability::read_manifest_schema_version(&Value::Object(
+        reference.clone(),
+    ))
+    .map_err(|e| ResumeError::ManifestSchema(e.0))?;
+    match reference.get("manifest_id") {
+        Some(Value::String(id)) if !id.is_empty() => Ok(Some(reference.clone())),
+        _ => Err(ResumeError::ManifestSchema(
+            "last_request_manifest states no manifest_id; a reference without one addresses \
+             nothing"
+                .into(),
+        )),
     }
 }
 
@@ -772,6 +813,7 @@ pub async fn resume_from_snapshot(
     let restored_calibration = snapshot.get("token_estimate_calibration").cloned();
     let restored_calibration_model = snapshot.get("token_estimate_calibration_model").cloned();
     let continuity = parse_continuity(snapshot)?;
+    let restored_manifest_reference = parse_request_manifest_reference(snapshot)?;
     let restored_step_settings = parse_step_settings(snapshot)?;
     let restored_compaction = parse_compaction(snapshot)?;
     let restored_interrupts =
@@ -951,6 +993,7 @@ pub async fn resume_from_snapshot(
         s.compact_checkpoint = continuity.compact_checkpoint;
         s.resumed_skill_catalog_sha256 = continuity.skill_catalog_block_sha256;
         s.last_step_settings = restored_step_settings;
+        s.last_request_manifest = restored_manifest_reference;
         // `:4237-4245`.
         s.deferral.restored_deferred_groups = continuity.deferred_tool_groups;
         s.deferral.tool_deferral = None;

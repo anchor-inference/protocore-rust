@@ -63,6 +63,18 @@ fn resume_failure(error: ResumeError) -> TurnFailure {
                 Err(error) => error,
             }))
         }
+        ResumeError::ManifestSchema(message) => {
+            TurnFailure::Raise(Box::new(move |py| match crate::bind::leaves::facade_attr(
+                py,
+                "protocore.contracts.observability",
+                "ManifestSchemaError",
+            )
+            .and_then(|class| class.call1((message,)))
+            {
+                Ok(error) => PyErr::from_value(error),
+                Err(error) => error,
+            }))
+        }
         ResumeError::Turn(TurnError::Cancelled) => TurnFailure::Cancelled,
         ResumeError::Turn(TurnError::Port(port)) => TurnFailure::Port(port),
         ResumeError::Turn(other) => {
