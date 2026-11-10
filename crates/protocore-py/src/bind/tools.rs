@@ -14,12 +14,15 @@ use pyo3::prelude::*;
 mod ask_user;
 mod deferral;
 mod memory;
+mod memory_tools;
 mod native_class;
 mod registry;
 mod retrieval;
+mod script;
 mod surface;
 mod text;
 mod tool_search;
+mod tool_search_tool;
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     text::register(m)?;

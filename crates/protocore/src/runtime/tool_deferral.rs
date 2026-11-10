@@ -23,13 +23,23 @@ use std::sync::OnceLock;
 
 use sha2::{Digest, Sha256};
 
+use std::sync::Arc;
+
 use crate::contracts::runtime_constants::LoopConstants;
 use crate::contracts::tool_registry::{
-    TOOL_GROUP_LOADS, ToolGroup, group_rules_text, tool_group_of,
+    TOOL_GROUP_LOADS, ToolGroup, ToolVisibilityPolicy, group_rules_text, policy_admits,
+    tool_group_of,
 };
-use crate::contracts::types::ToolDefinition;
+use crate::contracts::tool_roles::ToolRole;
+use crate::contracts::types::{Message, ToolDefinition};
+use crate::ports::tools::{SurfaceArgs, Tool, ToolRegistry};
+use crate::ports::{CallCx, PortError};
 use crate::runtime::context::budgets::derive_budgets;
+use crate::runtime::context::manager::ContextManager;
+use crate::runtime::query_engine::{QueryEngine, QueryEngineConfig};
+use crate::runtime::text_analysis::pystr::casefold;
 use crate::runtime::token_counting::estimate_tokens;
+use crate::runtime::tool_retrieval::settings_from_constants;
 use crate::runtime::tool_surface::definition_json;
 
 /// How the tools of a group came to be loaded, as `tool_group_loaded` says.
@@ -757,16 +767,31 @@ pub fn group_states(
         .collect()
 }
 
-/// The private attributes the reference keeps on the engine for this
-/// module (`engine._tool_deferral`, …), one value per engine.
+/// What the decision depends on that can change under a running process
+/// (`_catalogue_key`): the registered names, the declared groups whole, the
+/// run's load modes, the host's policy, the execution profile and a child's
+/// declared tool set. The pins the run adds for the tools it loaded are not
+/// part of it: loading a tool must not reopen the decision.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CatalogueKey {
+    names: Vec<String>,
+    groups: Vec<ToolGroup>,
+    loads: Vec<(String, String)>,
+    visible: BTreeSet<String>,
+    blocked: BTreeSet<String>,
+    pinned: BTreeSet<String>,
+    forced_pinned: BTreeSet<String>,
+    execution_profile: String,
+    subagent_tool_allowlist: BTreeSet<String>,
+}
+
+/// The attributes the reference keeps on the engine for this module that
+/// `rearm` keeps (`_REARM_PRESERVED_ATTRS`): one value per engine, in the
+/// engine's state and not in its slots, which `rearm` clears whole.
 #[derive(Clone, Debug, Default)]
-pub struct DeferralSlots {
-    /// `_advertised_tool_names`: `None` until a request was built.
-    pub advertised_tool_names: Option<BTreeSet<String>>,
+pub struct DeferralState {
     /// `_catalogue_takes_loaded_rules`.
     pub catalogue_takes_loaded_rules: bool,
-    /// `_discovered_when_advertised`.
-    pub discovered_when_advertised: BTreeSet<String>,
     /// `_pending_seed_tool_groups`.
     pub pending_seed_tool_groups: Vec<String>,
     /// `_restored_deferred_groups`: a snapshot's decision, `None` for none.
@@ -775,20 +800,659 @@ pub struct DeferralSlots {
     pub seeded_tool_names: Vec<String>,
     /// `_tool_deferral`: the run's decision, `None` before the first.
     pub tool_deferral: Option<ToolDeferral>,
-    /// `_tool_deferral_key`: what the decision was made under, as JSON.
-    pub tool_deferral_key: Option<serde_json::Value>,
+    /// `_tool_deferral_key`: what the decision was made under.
+    pub tool_deferral_key: Option<CatalogueKey>,
     /// `_tool_group_rules_given`.
     pub tool_group_rules_given: BTreeSet<String>,
-    /// `_tool_rules_mark`.
+    /// `_tool_rules_mark`: computed once, at construction.
     pub tool_rules_mark: String,
 }
 
-impl DeferralSlots {
+impl DeferralState {
     /// `note_prompt_prefix_restarted(engine)`: the next decision is made
     /// afresh and writes the rules of every loaded group into the catalogue.
     pub fn note_prompt_prefix_restarted(&mut self) {
         self.tool_deferral_key = None;
         self.catalogue_takes_loaded_rules = true;
+    }
+}
+
+/// The attributes this module keeps on the engine that `rearm` drops
+/// (they are not in `_REARM_PRESERVED_ATTRS`): the engine's slots.
+#[derive(Clone, Debug, Default)]
+pub struct DeferralSlots {
+    /// `_advertised_tool_names`: `None` until a request was built.
+    pub advertised_tool_names: Option<BTreeSet<String>>,
+    /// `_discovered_when_advertised`.
+    pub discovered_when_advertised: BTreeSet<String>,
+}
+
+/// The engine as `tool_deferral` reads and writes it: what `engine.<member>`
+/// is in the reference.
+pub trait SurfaceEngine {
+    /// `engine.config`.
+    fn config(&self) -> Arc<QueryEngineConfig>;
+    /// `engine.tools`.
+    fn tools(&self) -> Arc<dyn ToolRegistry>;
+    /// `engine.context_manager`.
+    fn context_manager(&self) -> Arc<ContextManager>;
+    /// `engine.effective_tool_policy`.
+    fn effective_tool_policy(&self, cx: &CallCx) -> Result<ToolVisibilityPolicy, PortError>;
+    /// `engine.effective_subagent_tool_allowlist`.
+    fn effective_subagent_tool_allowlist(&self) -> Option<Vec<String>>;
+    /// `engine.latest_user_message`.
+    fn latest_user_message(&self) -> Option<Message>;
+    /// The private attributes of this module, under the engine's lock.
+    fn with_deferral<R>(&self, f: impl FnOnce(&mut DeferralState, &mut DeferralSlots) -> R) -> R;
+}
+
+type Named = Vec<(String, Arc<dyn Tool>)>;
+
+fn sorted_names(tools: &[Arc<dyn Tool>], cx: &CallCx) -> Result<Named, PortError> {
+    let mut named = Vec::with_capacity(tools.len());
+    for tool in tools {
+        named.push((tool.name(cx)?, tool.clone()));
+    }
+    Ok(named)
+}
+
+fn deferral_tool(tool: &Arc<dyn Tool>, cx: &CallCx) -> Result<DeferralTool, PortError> {
+    Ok(DeferralTool {
+        name: tool.name(cx)?,
+        own_group: tool.tool_group(cx)?,
+        discovers_tools: tool.discovers_tools(cx)?,
+        definition: tool.definition(cx)?,
+    })
+}
+
+fn discovery_names_of(
+    tools: &[Arc<dyn Tool>],
+    config: &QueryEngineConfig,
+    cx: &CallCx,
+) -> Result<BTreeSet<String>, PortError> {
+    let declared = config.tool_roles.names_with(&[ToolRole::DiscoversTools]);
+    let mut names = BTreeSet::new();
+    for tool in tools {
+        let name = tool.name(cx)?;
+        if declared.contains(&name) || tool.discovers_tools(cx)? {
+            names.insert(name);
+        }
+    }
+    Ok(names)
+}
+
+/// `_group_of(engine, name)`.
+pub fn group_of<E: SurfaceEngine + ?Sized>(
+    engine: &E,
+    cx: &CallCx,
+    name: &str,
+) -> Result<String, PortError> {
+    let registry = engine.tools();
+    let Some(tool) = registry.get(cx, name)? else {
+        return Ok(String::new());
+    };
+    Ok(tool_group_of(
+        name,
+        tool.tool_group(cx)?.as_deref(),
+        &registry.tool_groups(cx)?,
+    ))
+}
+
+/// `_admits(engine)`: the two stages dispatch applies, the policy and a
+/// child's declared tool set.
+pub fn admits<E: SurfaceEngine + ?Sized>(
+    engine: &E,
+    cx: &CallCx,
+) -> Result<impl Fn(&str) -> bool + use<E>, PortError> {
+    let policy = engine.effective_tool_policy(cx)?;
+    let allowlist: Option<BTreeSet<String>> = engine
+        .effective_subagent_tool_allowlist()
+        .map(|names| names.into_iter().collect());
+    Ok(move |name: &str| {
+        policy_admits(Some(&policy), name)
+            && allowlist.as_ref().is_none_or(|names| names.contains(name))
+    })
+}
+
+/// `tools_loaded_this_step(engine)`: the tools loaded since the current
+/// request was built, which the next one carries.
+pub fn tools_loaded_this_step<E: SurfaceEngine + ?Sized>(
+    engine: &E,
+    cx: &CallCx,
+) -> Result<BTreeSet<String>, PortError> {
+    let (advertised, before) = engine.with_deferral(|_, slots| {
+        (
+            slots.advertised_tool_names.clone(),
+            slots.discovered_when_advertised.clone(),
+        )
+    });
+    let Some(advertised) = advertised else {
+        return Ok(BTreeSet::new());
+    };
+    let admitted = admits(engine, cx)?;
+    Ok(engine
+        .context_manager()
+        .discovered_tool_names()
+        .into_iter()
+        .filter(|name| !before.contains(name) && !advertised.contains(name) && admitted(name))
+        .collect())
+}
+
+/// `_catalogue_key(engine)`.
+pub fn catalogue_key<E: SurfaceEngine + ?Sized>(
+    engine: &E,
+    cx: &CallCx,
+) -> Result<CatalogueKey, PortError> {
+    let config = engine.config();
+    let registry = engine.tools();
+    let policy = &config.tool_visibility_policy;
+    let mut loads = config.tool_group_loads.clone();
+    loads.sort();
+    Ok(CatalogueKey {
+        names: sorted_names(&registry.list_all(cx)?, cx)?
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect(),
+        groups: registry.tool_groups(cx)?,
+        loads,
+        visible: policy.visible.clone(),
+        blocked: policy.blocked.clone(),
+        pinned: policy.pinned.clone(),
+        forced_pinned: policy.forced_pinned.clone(),
+        execution_profile: config.execution_profile.clone(),
+        subagent_tool_allowlist: config.subagent_tool_allowlist.clone(),
+    })
+}
+
+/// `_unpinned_policy(engine, policy)`: `policy` without the pins that stand
+/// for discovered tools. The engine folds the discovered tools into
+/// `pinned` so dispatch admits them; the surface places them itself, after
+/// the base.
+pub fn unpinned_policy<E: SurfaceEngine + ?Sized>(
+    engine: &E,
+    policy: &ToolVisibilityPolicy,
+) -> ToolVisibilityPolicy {
+    let config = engine.config();
+    let loaded: BTreeSet<String> = engine
+        .context_manager()
+        .discovered_tool_names()
+        .into_iter()
+        .filter(|name| !config.tool_visibility_policy.pinned.contains(name))
+        .collect();
+    if loaded.is_disjoint(&policy.pinned) {
+        return policy.clone();
+    }
+    let mut policy = policy.clone();
+    policy.pinned = policy.pinned.difference(&loaded).cloned().collect();
+    policy
+}
+
+/// `seed_tool_groups(engine)`: load the groups the host seeded whole, once,
+/// before the first surface. Each is one entry under the cap, newer than the
+/// tools seeded by name, and only its tools dispatch would admit are loaded.
+/// Case is ignored in a group's name.
+pub fn seed_tool_groups<E: SurfaceEngine + ?Sized>(
+    engine: &E,
+    cx: &CallCx,
+) -> Result<(), PortError> {
+    let requested =
+        engine.with_deferral(|state, _| std::mem::take(&mut state.pending_seed_tool_groups));
+    if requested.is_empty() {
+        return Ok(());
+    }
+    let admitted = admits(engine, cx)?;
+    let registry = engine.tools();
+    let declared = registry.tool_groups(cx)?;
+    let mut members: indexmap::IndexMap<String, (String, Vec<String>)> = indexmap::IndexMap::new();
+    let mut tools = sorted_names(&registry.list_all(cx)?, cx)?;
+    tools.sort_by(|a, b| a.0.cmp(&b.0));
+    for (name, tool) in tools {
+        let group = tool_group_of(&name, tool.tool_group(cx)?.as_deref(), &declared);
+        if !group.is_empty() && admitted(&name) {
+            members
+                .entry(casefold(&group))
+                .or_insert_with(|| (group.clone(), Vec::new()))
+                .1
+                .push(name);
+        }
+    }
+    let manager = engine.context_manager();
+    let mut seen = HashSet::new();
+    for key in requested.iter().map(|name| casefold(name)) {
+        if !seen.insert(key.clone()) {
+            continue;
+        }
+        if let Some((group, names)) = members.get(&key) {
+            for name in names {
+                manager.discover_tool(name, group);
+            }
+        }
+    }
+    // The start of a run is where its prompt begins, so a seed over the cap
+    // is cut down here as the tools seeded by name were at construction.
+    manager.evict_discovered_tools();
+    let used = manager.discovered_tool_last_used();
+    let discovered = manager.discovered_tool_names();
+    engine.with_deferral(|state, _| {
+        let mut merged: Vec<String> = Vec::new();
+        for name in state.seeded_tool_names.iter().chain(discovered.iter()) {
+            if !merged.contains(name) && used.contains_key(name) {
+                merged.push(name.clone());
+            }
+        }
+        state.seeded_tool_names = merged;
+    });
+    Ok(())
+}
+
+/// `ensure_tool_deferral(engine, policy)`: the run's deferral decision, made
+/// on first use and kept for the run. A change of the catalogue or of the
+/// policy makes it again, with the decision in force as the floor: a group
+/// held back stays held back while it has tools, a dynamic group this run is
+/// newly admitted to joins it, and the limits are enforced on top.
+pub fn ensure_tool_deferral<E: SurfaceEngine + ?Sized>(
+    engine: &E,
+    cx: &CallCx,
+    policy: Option<&ToolVisibilityPolicy>,
+) -> Result<ToolDeferral, PortError> {
+    // The seeded groups are loaded tools the first decision must see: their
+    // rules go into its catalogue.
+    seed_tool_groups(engine, cx)?;
+    let key = catalogue_key(engine, cx)?;
+    let current = engine.with_deferral(|state, _| {
+        state
+            .tool_deferral
+            .clone()
+            .filter(|_| state.tool_deferral_key.as_ref() == Some(&key))
+    });
+    if let Some(current) = current {
+        return Ok(current);
+    }
+    let policy = match policy {
+        Some(policy) => policy.clone(),
+        None => engine.effective_tool_policy(cx)?,
+    };
+    let config = engine.config();
+    let base = unpinned_policy(engine, &policy);
+    let registry = engine.tools();
+    // The would-be surface is what the run may call: the policy's surface,
+    // narrowed to a child's declared tool set as dispatch narrows it.
+    let allowlist = engine.effective_subagent_tool_allowlist();
+    let mut candidates: Vec<Arc<dyn Tool>> = Vec::new();
+    let surface =
+        registry.compute_effective_surface(cx, &config.tenant_id, &base, SurfaceArgs::default())?;
+    for definition in surface {
+        if allowlist
+            .as_ref()
+            .is_some_and(|names| !names.contains(&definition.name))
+        {
+            continue;
+        }
+        if let Some(tool) = registry.get(cx, &definition.name)? {
+            candidates.push(tool);
+        }
+    }
+    let mut protected: BTreeSet<String> = policy.forced_pinned.clone();
+    protected.extend(config.tool_visibility_policy.pinned.iter().cloned());
+    for tool in &candidates {
+        if tool.always_loaded(cx)? {
+            protected.insert(tool.name(cx)?);
+        }
+    }
+    let planned = candidates
+        .iter()
+        .map(|tool| deferral_tool(tool, cx))
+        .collect::<Result<Vec<_>, _>>()?;
+    let groups = registry.tool_groups(cx)?;
+    let discovery = discovery_names_of(&candidates, &config, cx)?;
+    let loads: BTreeMap<String, String> = config.tool_group_loads.iter().cloned().collect();
+    let manager = engine.context_manager();
+    let (restored, restored_reasons, restarted, ruled, mark, floor_present) =
+        engine.with_deferral(|state, _| {
+            let current = state.tool_deferral.clone();
+            let mut restored = state.restored_deferred_groups.take();
+            let mut reasons: Option<Vec<String>> = None;
+            if restored.is_none()
+                && let Some(current) = &current
+            {
+                restored = Some(current.deferred_groups.clone());
+                reasons = Some(current.reasons.clone());
+            }
+            let restarted = current.is_some() && state.catalogue_takes_loaded_rules;
+            state.catalogue_takes_loaded_rules = false;
+            let ruled = match &current {
+                Some(current) if !restarted => current.ruled_groups.clone(),
+                _ => Vec::new(),
+            };
+            (
+                restored,
+                reasons,
+                restarted,
+                ruled,
+                state.tool_rules_mark.clone(),
+                current.is_some(),
+            )
+        });
+    // The loaded tools' rules go into the catalogue where the run's prompt
+    // begins - its first decision, after a compaction, or at the request
+    // whose tool list a load has already changed - and not when a change of
+    // catalogue makes it again mid-run.
+    let loaded: Vec<String> = if !floor_present || restarted {
+        manager.discovered_tool_names()
+    } else {
+        Vec::new()
+    };
+    let decision = plan_tool_deferral(
+        &planned,
+        &groups,
+        &config.rc,
+        &PlanArgs {
+            protected: &protected,
+            discovery_names: &discovery,
+            restored: restored.as_deref(),
+            restored_reasons: restored_reasons.as_deref(),
+            loads: Some(&loads),
+            loaded: &loaded,
+            ruled: &ruled,
+            mark: &mark,
+        },
+    );
+    engine.with_deferral(|state, _| {
+        state.tool_deferral = Some(decision.clone());
+        state.tool_deferral_key = Some(key);
+        if restarted {
+            // What was given before the compaction was given in results the
+            // summary may have cut or masked, so the catalogue is now the
+            // whole of what the model can still read.
+            state.tool_group_rules_given = decision.ruled_groups.iter().cloned().collect();
+        } else {
+            // Rules in the catalogue are rules given: a call of one of those
+            // tools is not held back to give them again.
+            state
+                .tool_group_rules_given
+                .extend(decision.ruled_groups.iter().cloned());
+        }
+    });
+    Ok(decision)
+}
+
+/// `_catalogue_follows_load(engine, groups)`: write a newly loaded group's
+/// rules into the catalogue at the next request. Only a group whose rules
+/// the catalogue does not carry yet asks for it.
+pub fn catalogue_follows_load<E: SurfaceEngine + ?Sized>(
+    engine: &E,
+    cx: &CallCx,
+    groups: &[String],
+) -> Result<(), PortError> {
+    let decision = engine.with_deferral(|state, _| state.tool_deferral.clone());
+    // The first decision has not been made; it takes the loaded tools'
+    // rules on its own.
+    let Some(decision) = decision else {
+        return Ok(());
+    };
+    let declared = engine.tools().tool_groups(cx)?;
+    for name in groups {
+        let asks = declared.iter().any(|group| {
+            group.name == *name
+                && !group.instructions.is_empty()
+                && !decision.ruled_groups.contains(name)
+        });
+        if asks {
+            engine.with_deferral(|state, _| state.note_prompt_prefix_restarted());
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
+/// `tool_catalogue_block(engine)`: the run's catalogue of held-back tools,
+/// or `""`.
+pub fn tool_catalogue_block<E: SurfaceEngine + ?Sized>(engine: &E) -> String {
+    engine.with_deferral(|state, _| {
+        state
+            .tool_deferral
+            .as_ref()
+            .map(|decision| decision.catalogue.clone())
+            .unwrap_or_default()
+    })
+}
+
+/// `_clip_left_tools_off(engine, present)`: whether an admitted tool is
+/// missing from `present` for the clip alone, measured against the surface
+/// the same policy gives with no clip and the loaded tools already counted.
+fn clip_left_tools_off<E: SurfaceEngine + ?Sized>(
+    engine: &E,
+    cx: &CallCx,
+    present: &HashSet<String>,
+) -> Result<bool, PortError> {
+    let config = engine.config();
+    let policy = unpinned_policy(engine, &engine.effective_tool_policy(cx)?);
+    let unclipped = engine.tools().compute_effective_surface(
+        cx,
+        &config.tenant_id,
+        &policy,
+        SurfaceArgs::default(),
+    )?;
+    let loaded: HashSet<String> = engine
+        .context_manager()
+        .discovered_tool_names()
+        .into_iter()
+        .collect();
+    let allowlist = engine.effective_subagent_tool_allowlist();
+    Ok(unclipped.iter().any(|definition| {
+        !present.contains(&definition.name)
+            && !loaded.contains(&definition.name)
+            && allowlist
+                .as_ref()
+                .is_none_or(|names| names.contains(&definition.name))
+    }))
+}
+
+/// `_fit_loaded(engine, appended, room)`: keep the most recently used loaded
+/// entries that fit in `room`, in discovery order. An entry is one tool, or
+/// every tool of a group loaded whole; one too large for the room left is
+/// passed over and a smaller, older one may still fit.
+fn fit_loaded<E: SurfaceEngine + ?Sized>(
+    engine: &E,
+    appended: Vec<ToolDefinition>,
+    mut room: usize,
+) -> Vec<ToolDefinition> {
+    let manager = engine.context_manager();
+    let recency = manager.discovered_tool_last_used();
+    let groups = manager.discovered_tool_groups();
+    let mut entries: indexmap::IndexMap<String, Vec<&ToolDefinition>> = indexmap::IndexMap::new();
+    for definition in &appended {
+        let key = match groups
+            .get(&definition.name)
+            .filter(|group| !group.is_empty())
+        {
+            Some(group) => format!("group:{group}"),
+            None => format!("tool:{}", definition.name),
+        };
+        entries.entry(key).or_default().push(definition);
+    }
+    let mut ordered: Vec<(i64, &Vec<&ToolDefinition>)> = entries
+        .values()
+        .map(|members| {
+            let latest = members
+                .iter()
+                .map(|member| recency.get(&member.name).copied().unwrap_or(0))
+                .max()
+                .unwrap_or(0);
+            (latest, members)
+        })
+        .collect();
+    // Stable, newest first: equal entries keep their discovery order.
+    ordered.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+    let mut keep: HashSet<&str> = HashSet::new();
+    for (_, members) in ordered {
+        if members.len() <= room {
+            keep.extend(members.iter().map(|member| member.name.as_str()));
+            room -= members.len();
+        }
+    }
+    appended
+        .iter()
+        .filter(|definition| keep.contains(definition.name.as_str()))
+        .cloned()
+        .collect()
+}
+
+/// `build_tool_surface(engine)`: the tool definitions the next request
+/// advertises. The base surface is the registry's, in name order, minus
+/// held-back groups and - while every admitted tool is on it - minus the
+/// discovery tool, which has nothing to find then. Discovered tools follow
+/// in discovery order. The order is the cache contract: the base does not
+/// move when a tool is loaded, and a loaded tool does not move when another
+/// one is.
+pub fn build_tool_surface<E: SurfaceEngine + ?Sized>(
+    engine: &E,
+    cx: &CallCx,
+) -> Result<Vec<ToolDefinition>, PortError> {
+    // Before the policy is read: it admits loaded tools by pinning them.
+    seed_tool_groups(engine, cx)?;
+    let policy = engine.effective_tool_policy(cx)?;
+    let decision = ensure_tool_deferral(engine, cx, Some(&policy))?;
+    let registry = engine.tools();
+    let config = engine.config();
+    let rc = &config.rc;
+    let discovery = discovery_names_of(&registry.list_all(cx)?, &config, cx)?;
+    let hidden = &decision.deferred_names;
+    let mut surface_policy = unpinned_policy(engine, &policy);
+    if hidden.difference(&surface_policy.blocked).next().is_some() {
+        surface_policy.blocked = surface_policy.blocked.union(hidden).cloned().collect();
+    }
+    let top_k = (rc.tool_retrieval_top_k != 0).then_some(rc.tool_retrieval_top_k);
+    let query = engine
+        .latest_user_message()
+        .map(|message| message.text())
+        .unwrap_or_default();
+    let retrieval = settings_from_constants(rc);
+    let mut base = registry.compute_effective_surface(
+        cx,
+        &config.tenant_id,
+        &surface_policy,
+        SurfaceArgs {
+            query: &query,
+            top_k,
+            retrieval: Some(&retrieval),
+        },
+    )?;
+    let mut present: HashSet<String> = base.iter().map(|d| d.name.clone()).collect();
+    if decision.deferred_groups.is_empty() {
+        // Nothing held back: the discovery tool has something to find only
+        // if the per-message clip left admitted tools off this surface. With
+        // the whole catalogue on it, a search tool would only cost the model
+        // turns.
+        let mut explicit: BTreeSet<&String> = policy.forced_pinned.iter().collect();
+        explicit.extend(config.tool_visibility_policy.pinned.iter());
+        let superfluous: HashSet<String> = discovery
+            .iter()
+            .filter(|name| present.contains(*name) && !explicit.contains(name))
+            .cloned()
+            .collect();
+        if !superfluous.is_empty()
+            && !(top_k.is_some() && clip_left_tools_off(engine, cx, &present)?)
+        {
+            base.retain(|definition| !superfluous.contains(&definition.name));
+            present.retain(|name| !superfluous.contains(name));
+        }
+    }
+    let mut appended: Vec<ToolDefinition> = Vec::new();
+    // The same two stages dispatch applies: a loaded tool the host's policy
+    // no longer admits, or that a child's declared tool set never did, is not
+    // advertised.
+    let admitted = admits(engine, cx)?;
+    for name in engine.context_manager().discovered_tool_names() {
+        if present.contains(&name) || !admitted(&name) {
+            continue;
+        }
+        let Some(tool) = registry.get(cx, &name)? else {
+            continue;
+        };
+        appended.push(tool.definition(cx)?);
+        present.insert(name);
+    }
+    let limit = rc.max_advertised_tools;
+    if limit > 0 && to_i64(base.len() + appended.len()) > limit {
+        let room = usize::try_from((limit - to_i64(base.len())).max(0)).unwrap_or(0);
+        appended = fit_loaded(engine, appended, room);
+    }
+    base.extend(appended);
+    Ok(base)
+}
+
+/// What the engine keeps of this module in its slots: the attributes
+/// `rearm` drops, and - until the engine's state holds all of
+/// [`DeferralState`] - the five of the preserved ones it has no field for.
+#[derive(Debug, Default)]
+struct EngineDeferral {
+    state: DeferralState,
+    slots: DeferralSlots,
+}
+
+impl SurfaceEngine for QueryEngine {
+    fn config(&self) -> Arc<QueryEngineConfig> {
+        QueryEngine::config(self)
+    }
+
+    fn tools(&self) -> Arc<dyn ToolRegistry> {
+        self.ports().tools.clone()
+    }
+
+    fn context_manager(&self) -> Arc<ContextManager> {
+        QueryEngine::context_manager(self)
+    }
+
+    /// The engine's policy with the discovered tools folded into `pinned`,
+    /// as the reference folds them: the ones its other stages admit.
+    fn effective_tool_policy(&self, _cx: &CallCx) -> Result<ToolVisibilityPolicy, PortError> {
+        let mut policy = QueryEngine::effective_tool_policy(self);
+        for name in self.context_manager().discovered_tool_names() {
+            if policy_admits(Some(&policy), &name) {
+                policy.pinned.insert(name);
+            }
+        }
+        Ok(policy)
+    }
+
+    fn effective_subagent_tool_allowlist(&self) -> Option<Vec<String>> {
+        QueryEngine::effective_subagent_tool_allowlist(self)
+    }
+
+    fn latest_user_message(&self) -> Option<Message> {
+        QueryEngine::latest_user_message(self).map(|message| (*message).clone())
+    }
+
+    /// `_tool_deferral`, `_restored_deferred_groups` and `_tool_rules_mark`
+    /// are the engine state's, because the snapshot and a resume read them
+    /// there; the rest are in a slot. The state is read, `f` runs under the
+    /// slot's lock and the three are written back, one lock at a time.
+    fn with_deferral<R>(&self, f: impl FnOnce(&mut DeferralState, &mut DeferralSlots) -> R) -> R {
+        let (deferral, restored, mark) = self.with_state_host(|state| {
+            (
+                state.tool_deferral.clone(),
+                state.restored_deferred_groups.clone(),
+                state.tool_rules_mark.clone(),
+            )
+        });
+        let (result, deferral, restored) =
+            self.slots().with_unwitnessed(|held: &mut EngineDeferral| {
+                held.state.tool_deferral = deferral;
+                held.state.restored_deferred_groups = restored;
+                held.state.tool_rules_mark = mark;
+                let result = f(&mut held.state, &mut held.slots);
+                (
+                    result,
+                    held.state.tool_deferral.clone(),
+                    held.state.restored_deferred_groups.clone(),
+                )
+            });
+        self.with_state_host(|state| {
+            state.tool_deferral = deferral;
+            state.restored_deferred_groups = restored;
+        });
+        result
     }
 }
 

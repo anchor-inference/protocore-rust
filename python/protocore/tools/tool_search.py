@@ -22,7 +22,6 @@ catalogue on the surface a model offered a search tool it does not need spends
 turns on it.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import difflib
 from collections.abc import Sequence
 from typing import Any, ClassVar, Final
@@ -58,14 +57,14 @@ from protocore._rs.tools.tool_search import _DEFAULT_AUTOLOAD as _DEFAULT_AUTOLO
 from protocore._rs.tools.tool_search import _SUGGESTIONS as _SUGGESTIONS
 from protocore._rs.tools.tool_search import _SUGGESTION_CUTOFF as _SUGGESTION_CUTOFF
 from protocore._rs.tools.tool_search import ToolSearchInput as ToolSearchInput
-ToolSearchTool = _Unbuilt("protocore.tools.tool_search.ToolSearchTool")
+from protocore._rs.tools.tool_search import ToolSearchTool as ToolSearchTool
 from protocore._rs.tools.tool_search import _loaded_header as _loaded_header
 from protocore._rs.tools.tool_search import _advertised as _advertised
 from protocore._rs.tools.tool_search import _allowlist as _allowlist
-_discovers_tools = _Unbuilt("protocore.tools.tool_search._discovers_tools")
+from protocore._rs.tools.tool_search import _discovers_tools as _discovers_tools
 from protocore._rs.tools.tool_search import _positive as _positive
 from protocore._rs.tools.tool_search import _non_negative as _non_negative
-_retrieval_settings = _Unbuilt("protocore.tools.tool_search._retrieval_settings")
+from protocore._rs.tools.tool_search import _retrieval_settings as _retrieval_settings
 __all__ = [
     "GROUP_PREFIX",
     "SELECT_PREFIX",
