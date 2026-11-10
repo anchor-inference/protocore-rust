@@ -25,11 +25,14 @@ use crate::compat::convert::FromHost;
 use crate::rt::drive::{Drive, DriveResult, EventToPy, TurnBody, TurnFailure};
 use crate::surface::unbuilt::UnbuiltError;
 
-use super::convert::config_to_native;
+use super::convert::engine_config;
 
 pub(crate) struct EngineTurn {
     engine: QueryEngine,
     config: Py<PyAny>,
+    /// `weakref.ref(engine)`: the object the config's host callables are
+    /// called with.
+    weak: Py<PyAny>,
     message: Option<Py<PyAny>>,
     admitted: Option<Admitted>,
     /// Whether the running loop keeps time of its own (`loop.time()` is not
@@ -38,10 +41,16 @@ pub(crate) struct EngineTurn {
 }
 
 impl EngineTurn {
-    pub(crate) fn new(engine: QueryEngine, config: Py<PyAny>, message: Option<Py<PyAny>>) -> Self {
+    pub(crate) fn new(
+        engine: QueryEngine,
+        config: Py<PyAny>,
+        weak: Py<PyAny>,
+        message: Option<Py<PyAny>>,
+    ) -> Self {
         Self {
             engine,
             config,
+            weak,
             message,
             admitted: None,
             virtual_loop: false,
@@ -121,7 +130,7 @@ impl TurnBody for EngineTurn {
         // admission that refuses is still a run of the native engine.
         crate::rt::counters::note_native_turn();
         self.engine
-            .set_config(config_to_native(self.config.bind(py))?);
+            .set_config(engine_config(self.config.bind(py), &self.weak)?);
         let message = match self.message.take() {
             Some(m) => Some(Message::from_host(m.bind(py))?),
             None => None,

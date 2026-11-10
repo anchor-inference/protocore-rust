@@ -51,7 +51,7 @@ use protocore::ports::llm::LlmProvider;
 use protocore::ports::stores::BlobStore;
 use protocore::runtime::loop_state::LoopState;
 
-use super::convert::config_to_native;
+use super::convert::{config_to_native, engine_config};
 use super::history::EngineHistory;
 use super::host::BindingHost;
 use super::pin_surface::{HOST_ONLY, MASKED, PIN_MEMBERS};
@@ -233,6 +233,9 @@ struct Built {
     /// The crate's engine: ports, config, state, the stop flag, the turn.
     engine: QueryEngine,
     stop_event: Py<StopEvent>,
+    /// `weakref.ref(self)`: the object as native callbacks hand it to the
+    /// host, without a cycle through the crate's engine.
+    weak: Py<PyAny>,
 }
 
 /// The pin's `SummariserLadder` over `rungs` for the engine `slf`, from the
@@ -288,6 +291,16 @@ impl QueryEngineCore {
             .get()
             .map(|b| &b.engine)
             .ok_or_else(|| not_built(name))
+    }
+
+    /// The crate's config of the Python config `cfg` for this engine (the
+    /// self-verify trigger called with this object).
+    pub(crate) fn native_config(
+        &self,
+        cfg: &Bound<'_, PyAny>,
+    ) -> PyResult<protocore::runtime::query_engine::QueryEngineConfig> {
+        let built = self.built.get().ok_or_else(|| not_built("config"))?;
+        engine_config(cfg, &built.weak)
     }
 
     fn object(&self, py: Python<'_>, slot: &str) -> PyResult<Py<PyAny>> {
@@ -390,7 +403,7 @@ impl QueryEngineCore {
                 let p = llm_port(obj);
                 self.rcu(slot, |n| n.compaction_provider = Some(p.clone()))?;
             }
-            CONFIG => self.engine(slot)?.set_config(config_to_native(obj)?),
+            CONFIG => self.engine(slot)?.set_config(self.native_config(obj)?),
             RUN_STATE => {
                 // The crate's handle of a native `RunScopedState` is the same
                 // `Arc` for as long as the Python object lives; a host's own
@@ -584,12 +597,21 @@ impl QueryEngineCore {
         let built = Built {
             stop_event: Py::new(py, StopEvent::new(py, native.clone()))?,
             engine: native,
+            weak: py
+                .import("weakref")?
+                .getattr("ref")?
+                .call1((slf,))?
+                .unbind(),
         };
         if engine.built.set(built).is_err() {
             return Err(PyRuntimeError::new_err(
                 "QueryEngine.__init__ raced another __init__",
             ));
         }
+        // The config again, now with what needs the object (the trigger).
+        engine
+            .engine("config")?
+            .set_config(engine.native_config(&config)?);
         let objects = engine.objects.bind(py);
         for (slot, obj) in [
             (CONFIG, &config),
@@ -872,14 +894,17 @@ impl QueryEngineCore {
         this.cell
             .class_mask
             .store(class_mask(&slf.get_type()), Ordering::Release);
-        let weak = py
-            .import("weakref")?
-            .getattr("ref")?
-            .call1((slf,))?
-            .unbind();
-        engine.set_host(Box::new(BindingHost::new(this.cell.clone(), weak)));
+        let weak = this
+            .built
+            .get()
+            .map(|b| b.weak.clone_ref(py))
+            .ok_or_else(|| not_built("run"))?;
+        engine.set_host(Box::new(BindingHost::new(
+            this.cell.clone(),
+            weak.clone_ref(py),
+        )));
         let config = this.object(py, CONFIG)?;
-        let body = EngineTurn::new(engine.clone(), config, initial_message);
+        let body = EngineTurn::new(engine.clone(), config, weak, initial_message);
         Py::new(py, TurnStream::new(Box::new(body)))
     }
 
@@ -985,6 +1010,23 @@ impl QueryEngineCore {
             .iter()
             .map(|r| (r.model.clone(), r.label.clone()))
             .collect())
+    }
+
+    /// `await engine._await_self_verify_trigger()`: the crate config's
+    /// self-verify trigger called as the turn calls it, from a drive on a
+    /// worker; its answer, or `False` when the config has no trigger.
+    fn _await_self_verify_trigger(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        use pyo3::IntoPyObjectExt;
+
+        let engine = self.engine("config")?;
+        let Some(call) = engine.config().pre_terminal_self_verify_call.clone() else {
+            return false.into_py_any(py);
+        };
+        let body = super::self_verify::testing::CallTrigger {
+            engine: engine.clone(),
+            call,
+        };
+        Ok(crate::rt::host_awaitable::host_awaitable(py, Box::new(body))?.into_any())
     }
 
     /// The number of host turn policies the crate holds.
