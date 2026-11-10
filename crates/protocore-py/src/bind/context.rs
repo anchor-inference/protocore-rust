@@ -36,6 +36,29 @@ const BUDGET: &str = "protocore.runtime.request_budget";
 const EVICTION: &str = "protocore.runtime.result_eviction";
 const RETENTION: &str = "protocore.runtime.tool_image_retention";
 
+/// The names a host's own `tool_names_by_call_id` gave for `history`, when it
+/// replaced the one the extension builds in the module `module` of the
+/// facade (`monkeypatch.setattr(module, "tool_names_by_call_id", ...)`):
+/// the pin looks the function up in its module at every call, so the
+/// replacement is what a pass asks. `None` when the module holds the
+/// extension's own.
+pub(crate) fn replaced_tool_names(
+    py: Python<'_>,
+    module: &str,
+    history: &Bound<'_, PyAny>,
+) -> PyResult<Option<std::collections::HashMap<String, String>>> {
+    let held = super::leaves::facade_attr(py, module, "tool_names_by_call_id")?;
+    let native = py
+        .import("sys")?
+        .getattr("modules")?
+        .get_item("protocore._rs.runtime.result_eviction")?
+        .getattr("tool_names_by_call_id")?;
+    if held.is(&native) {
+        return Ok(None);
+    }
+    held.call1((history,))?.extract().map(Some)
+}
+
 // ---- wire_format -------------------------------------------------------------
 
 /// `wire_format.is_compacted_placeholder(text)`.

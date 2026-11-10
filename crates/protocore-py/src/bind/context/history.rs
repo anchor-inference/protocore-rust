@@ -191,17 +191,25 @@ fn evict_history_for_llm<'py>(
     roles: Option<PyRef<'py, PyToolRoleMap>>,
 ) -> PyResult<Bound<'py, PyTuple>> {
     let rc = snapshot_of(rc)?;
+    let history_obj = history;
     let history = History::read(history)?;
     let snapshot: HistorySnapshot = history.messages.iter().cloned().collect();
     let pinned = strings(pinned_ids)?;
     let roles = roles_of(roles);
     let mut host = HostRender::new(prompts.clone());
-    let answer = ev::evict_history_for_llm(
+    // The pin asks `tool_names_by_call_id` of its module once, as the plan is made.
+    let given = if rc.result_eviction_enabled && !ev::evictable_tool_names(&rc, &roles).is_empty() {
+        super::replaced_tool_names(py, super::EVICTION, history_obj)?
+    } else {
+        None
+    };
+    let answer = ev::evict_history_with_names(
         &snapshot,
         &rc,
         &mut |name: &str, ctx: &serde_json::Map<String, serde_json::Value>| host.render(name, ctx),
         &pinned,
         &roles,
+        given,
     );
     let (view, evicted) = answer.map_err(|e| host.error(e))?;
     let view = PyList::new(py, history.answer(py, &view)?)?;
