@@ -50,6 +50,8 @@ Files (`crates/protocore-py/src/`):
 | `rt/gil.rs` | `py_enter` (panics under a native lock) and `py_try_enter` (`HostError::LockOrder`); counts GIL entries on runtime threads (feature `count-gil`) |
 | `rt/counters.rs` | the process counters the gate reads per node, `protocore._rs.runtime_info()`: `drives_native` (turns the native engine executed: its turn body calls `counters::note_native_turn` as the turn starts), `drives_total` (every turn driven at all: each drive `launch` starts, whatever its body, and each Python turn of the facade, which calls `protocore._rs.note_python_drive()`; the bridge's own test turn counts only here), `inline_host_calls` (`inline`, `inline_blocking` through the queue), `branch_host_tasks` (`spawn_host`, and the inline calls of a branch of `gather`), `sync_direct_calls` (`inline_blocking` off the runtime), `py_enter_on_workers` (with `count-gil`) |
 | `rt/sync_cell.rs` | `SyncCell<T>`: `&mut`-only cell, lets a pyclass keep one-shot callbacks |
+| `rt/callable.rs` | `HostFn`: a Python callable as native code calls it (sync: the returned value as it is; `call_async`: awaited when awaitable) - through the trampoline on a worker, right on the worker for a `thread_safe` callable, on the calling thread off the runtime; a primitive without a `CallCx` finds its drive by `current_drive()` (a task-local set by `launch`). Builders of the crate's primitives: `run_fn`, `maybe_str_fn`, `state_change_emitter`, `nullary`; `event_source` (a host async generator function as an `EventSource`: one `__anext__` per event, `aclose` when the sink closes, an unchanged event reaches the consumer as the host's own object); `native_events` (a native body over an `EventSink` as a Python async iterator, a `TurnStream`); `no_ports`, `turn_event_from_py` |
+| `rt/spin.rs` | the spin each side of a drive's handshake makes before it sleeps (see below) |
 | `rt/testing.rs` | `_TestTurn` / `_TestState`: a scripted turn without an engine (feature `rt-testing`) |
 | `log_bridge.rs` | `tracing` -> `logging`: thresholds without the GIL, records in queue order before the next event, nothing delivered under a native lock |
 
@@ -69,6 +71,64 @@ builds its wheel with it. A loop without `add_reader` falls back to
 `call_soon_threadsafe` in every build: without it such a loop could not
 drive a turn at all. A wheel without `rt-testing` skips the bridge's tests
 (`conftest.py`).
+
+## The handshake: spin, then sleep
+
+An event is a lockstep handshake: the turn pushes it and waits for the
+consumer's answer, the consumer takes it, runs its `async for` body, asks
+for the next one and waits for the turn's next request. Both waits used to
+end in a sleep and a wake-up (the worker parked until the relay woke it;
+the loop slept in `epoll` until the turn's `write(2)`), about 25-50 us per
+event on a loaded machine. Each side now first spins on what it waits for
+(`rt/spin.rs`): the worker on the answer, the consumer's step on the next
+request. A request pushed while the consumer spins wakes no loop
+(`consumer_spinning`, a `SeqCst` flag/fence pair with the push).
+
+* budget `PROTOCORE_RT_SPIN_US` (microseconds, default 50, `0` = off), a
+  property of the process like the number of workers, read at the first
+  spin; `runtime_info()` reports `spin_us`, `spin_hits`, `spin_misses`;
+* the spin gives the CPU up (`yield_now`) every 64 iterations: with more
+  runnable threads than cores the other side may be waiting for this CPU;
+* a spin that runs out of budget turns spinning off for the next 8 waits of
+  that side of that drive;
+* the consumer's spin holds the GIL and the loop; one step of the
+  consumer's task goes on through spins for at most 500 us
+  (`MAX_STEP_THROUGH_SPINS`) and then sleeps on the turn, so the loop runs
+  its other callbacks.
+
+Nothing of the handshake changed: no event is made before the consumer asks
+for it, `stop()` from the consumer's own task is a flag the turn reads at
+its next check, from another task a cancel. Real batching (the turn running
+ahead into a buffer) was not done: the turn would act on a stop flag one or
+more events late and its state would be ahead of what the consumer saw - a
+silent difference from the pin.
+
+Before it takes a request, a step runs what the turn queued for the loop
+(its log records, its `on_loop` jobs): the turn can push both while the
+consumer's task is still in the step that started it or answered an event,
+and that step would otherwise take the request before the wake-up that
+runs the jobs (records after the event, `_current_turn_task` set late).
+
+## Shutdown
+
+A thread of the runtime that asks for the GIL once the interpreter
+finalizes is ended by CPython inside `take_gil` (`pthread_exit`); its Rust
+frames unwind with the thread counted as holding the GIL, so what they drop
+is freed without it (a segfault at exit) or the forced unwind aborts. The
+binding registers `protocore.native._shutdown` with `atexit` (it runs after
+the host's own hooks): from then on a runtime thread does not attach
+(`py_try_enter` answers `LoopClosed`, `py_enter` parks the thread until the
+process ends), and the hook waits, with the GIL released, up to 1 s for the
+threads already on their way. `Python::try_attach` covers a finalization
+that did not run `atexit`.
+
+## exc_info
+
+A `tracing` field `exc_info` holding `&dyn Error` becomes `record.exc_info`
+of the Python record: the host's exception with its traceback for a
+`PortError` the host raised, an exception of the first importable class of
+the chain for a native `PortError` or an `LlmError`; another error type is
+kept as `exc_text` only.
 
 ## Checks
 
@@ -90,6 +150,23 @@ runtime threads during a native turn; no callback holds the loop for more
 than 2 ms during a turn of 10 000 events (the hold leaves out the time the
 kernel kept the loop's thread off the CPU, from `/proc/thread-self/schedstat`,
 so another process's load does not count; best of three turns).
+
+`crates/protocore-py/tests/test_bridge_*.py`: the callable adapter and the
+generators both ways (`test_bridge_callable.py`), records and jobs before
+the next request with a step made to wait for the turn every time
+(`_settle_before_pop`, `test_bridge_order.py`), the spin
+(`test_bridge_spin.py`), shutdown with runtime threads asking for the GIL
+in an `atexit` hook and with the threadsafe wake-up (`test_bridge_shutdown.py`,
+subprocesses), `exc_info` outside and inside a turn (`test_bridge_logs.py`),
+the wait of a foreign verdict (`test_bridge_host_error.py`).
+
+## Known differences
+
+* `classified_reason` of the terminal `error` event is always a string
+  (`ClassifiedFields.reason: Option<String>` in the crate); the pin keeps
+  the verdict's own type (`getattr(reason, "value", reason)`, 429 stays an
+  int). Agreed fix after the turn's skeleton lands: the field becomes a
+  JSON value (contracts-core, integration, bridge).
 
 ## Where it stopped
 
