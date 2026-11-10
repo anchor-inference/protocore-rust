@@ -125,8 +125,8 @@ def test_host_attributes_set_and_clear_their_bit() -> None:
 
 def test_unbuilt_member_names_itself() -> None:
     engine = _engine()
-    with pytest.raises(rs.UnbuiltError, match="QueryEngine.snapshot"):
-        engine.snapshot  # noqa: B018
+    with pytest.raises(rs.UnbuiltError, match="QueryEngine.rearm"):
+        engine.rearm  # noqa: B018
     with pytest.raises(AttributeError):
         engine.not_a_member_of_the_engine  # noqa: B018
 
@@ -205,3 +205,246 @@ def test_config_normalises_sequences() -> None:
     assert cfg.trimmed_tool_result_ids == ("x",)
     with pytest.raises(TypeError):
         cfg.tool_group_loads["g"] = "eager"
+
+
+def test_new_without_init_has_no_engine_as_on_the_pin() -> None:
+    engine = QueryEngine.__new__(QueryEngine)
+    engine.profile_audit = []
+    engine.profile_audit.append({"actor": "user"})
+    assert engine.profile_audit[0]["actor"] == "user"
+    for name in ("llm", "history", "state", "run_state", "turn_count", "_stop_requested", "rearm"):
+        with pytest.raises(AttributeError):
+            getattr(engine, name)
+    assert not hasattr(engine, "config")
+    with pytest.raises(RuntimeError, match="did not build"):
+        engine.llm = InMemoryLLMProvider()
+    # __init__ on it builds the engine, as on the pin.
+    built = _engine()
+    engine.__init__(
+        config=_config(),
+        llm_provider=built.llm,
+        tool_registry=built.tools,
+        event_stream=built.events,
+        hook_manager=built.hooks,
+        skill_store=built.skills,
+        blob_store=built.blobs,
+    )
+    assert engine.turn_count == 0 and engine.llm is built.llm
+    with pytest.raises(RuntimeError, match="already built"):
+        engine.__init__(
+            config=_config(),
+            llm_provider=built.llm,
+            tool_registry=built.tools,
+            event_stream=built.events,
+            hook_manager=built.hooks,
+            skill_store=built.skills,
+            blob_store=built.blobs,
+        )
+
+
+def test_the_constructor_refuses_as_the_pins_does() -> None:
+    with pytest.raises(TypeError, match=r"QueryEngine.__init__\(\) missing 7 required keyword-only"):
+        QueryEngine()
+    with pytest.raises(TypeError, match="unexpected keyword argument 'nope'"):
+        _engine(nope=1)
+    with pytest.raises(TypeError, match="positional"):
+        QueryEngine(_config())
+
+
+def test_tool_safety_policies_none_and_empty_are_told_apart() -> None:
+    default = _engine()
+    empty = _engine(tool_safety_policies=[])
+    assert default.tool_safety_policies is None
+    assert empty.tool_safety_policies == ()
+    if hasattr(default, "_native_tool_safety_policies"):
+        assert default._native_tool_safety_policies == (True, 0)
+        assert empty._native_tool_safety_policies == (False, 0)
+        empty.tool_safety_policies = None
+        assert empty._native_tool_safety_policies == (True, 0)
+
+
+def test_the_tool_shared_state_lock_is_on_the_run_state() -> None:
+    engine = _engine()
+    lock = engine._tool_shared_state_lock
+    assert isinstance(lock, asyncio.Lock)
+    assert engine.run_state.tool_shared_state_lock is lock
+    assert _engine()._tool_shared_state_lock is not lock
+
+
+async def _text_turn(engine) -> list[str]:
+    from protocore.contracts.types import Message, MessageRole, TextBlock
+
+    engine.llm.queue_response(text="hi there")
+    message = Message(role=MessageRole.user, content_blocks=[TextBlock(text="hi")])
+    return [str(event.type) async for event in engine.run(message)]
+
+
+async def test_a_host_attribute_set_to_none_is_absent() -> None:
+    engine = _engine()
+    engine.reload_live_control = None
+    assert engine._host_attr_mask == 0
+    await _text_turn(engine)
+    assert str(engine.state) == "completed"
+
+
+async def test_a_subclass_method_is_a_host_attribute() -> None:
+    class Live(QueryEngine):
+        async def reload_live_control(self, engine) -> None:
+            return None
+
+    engine = Live(
+        config=_config(),
+        llm_provider=InMemoryLLMProvider(),
+        tool_registry=InMemoryToolRegistry(),
+        event_stream=InMemoryEventStream(),
+        hook_manager=InMemoryHookManager(),
+        skill_store=InMemorySkillStore(),
+        blob_store=InMemoryBlobStore(),
+    )
+    assert engine._host_attr_mask != 0
+    # The reload is the live-control area's: refused loudly, never skipped.
+    with pytest.raises(rs.UnbuiltError, match="reload_live_control"):
+        await _text_turn(engine)
+    # The instance's None hides the class's method, as getattr(..., None) does.
+    engine.reload_live_control = None
+    assert engine._host_attr_mask == 0
+    del engine.reload_live_control
+    assert engine._host_attr_mask != 0
+
+
+class _ProbePolicy:
+    """A host policy under a core name, at the turn's start."""
+
+    name = "run_ceilings"
+
+    def __init__(self) -> None:
+        from protocore.contracts.turn_policy import TurnCoordinate
+
+        self.coordinates = frozenset({TurnCoordinate.turn_start})
+        self.seen: list[str] = []
+
+    async def apply(self, turn):
+        self.seen.append(str(turn.coordinate))
+        return
+        yield  # pragma: no cover - an async generator that yields nothing
+
+
+class _Registry:
+    def __init__(self, *policies) -> None:
+        self.policies = tuple(policies)
+
+
+async def test_turn_policies_reach_the_turn() -> None:
+    engine = _engine()
+    assert engine.turn_policies is None
+    probe = _ProbePolicy()
+    registry = _Registry(probe)
+    engine.turn_policies = registry
+    assert engine.turn_policies is registry
+    if hasattr(engine, "_native_turn_policies"):
+        assert engine._native_turn_policies == 1
+    try:
+        await _text_turn(engine)
+    except rs.UnbuiltError as exc:
+        # The turn consulted the policy and stopped at handing it the turn:
+        # the TurnContext conversion is another area's.
+        assert "TurnContext" in str(exc)
+    else:
+        assert probe.seen == ["turn_start"]
+    engine.turn_policies = None
+    if hasattr(engine, "_native_turn_policies"):
+        assert engine._native_turn_policies == 0
+
+
+def test_compaction_providers_wait_for_the_ladder_of_session_compaction() -> None:
+    from protocore.runtime.context import session_compaction
+
+    if isinstance(getattr(session_compaction, "SummariserLadder"), type):
+        pytest.skip("the session-compaction ladder is built; the engine's wiring is the pin's test")
+    with pytest.raises(rs.UnbuiltError, match="session_compaction"):
+        _engine(compaction_providers=[object()])
+
+
+def test_compaction_providers_are_wrapped_as_the_pin_wraps_them(monkeypatch) -> None:
+    import weakref
+
+    from protocore.runtime.context import session_compaction
+
+    class Rung:
+        def __init__(self, provider, model, label="") -> None:
+            self.provider, self.model, self.label = provider, model, label
+
+    class Ladder:
+        def __init__(self, rungs, *, fallback, per_call_timeout_seconds=None) -> None:
+            self.rungs = tuple(rungs)
+            self.fallback = fallback
+            self.per_call_timeout_seconds = per_call_timeout_seconds
+
+    def weak_fallback(engine):
+        ref = weakref.ref(engine)
+        return lambda: ref().llm
+
+    monkeypatch.setattr(session_compaction, "SummariserLadder", Ladder)
+    monkeypatch.setattr(session_compaction, "_weak_fallback", weak_fallback)
+    cheap = InMemoryLLMProvider()
+    engine = _engine(compaction_providers=iter([Rung(cheap, "cheap", "c"), Rung(cheap, "cheaper")]))
+    ladder = engine.compaction_llm
+    assert isinstance(ladder, Ladder)
+    assert ladder.fallback() is engine.llm
+    assert ladder.per_call_timeout_seconds == engine.config.rc.compaction_summary_timeout_seconds
+    if hasattr(engine, "_native_compaction_rungs"):
+        assert engine._native_compaction_rungs == [("cheap", "c"), ("cheaper", "")]
+
+
+def test_wire_rounds_number_the_turn_id_and_restart_the_blocks() -> None:
+    engine = _engine()
+    engine.turn_count = 1
+    assert engine._wire_round_seq == 0 and engine.turn_id() == "turn-run-1-1"
+    assert [engine.next_block_idx(), engine.next_block_idx()] == [0, 1]
+    assert engine._block_idx == 2
+    engine.begin_wire_round()
+    assert engine.turn_id() == "turn-run-1-1-1" and engine.next_block_idx() == 0
+    engine.reset_block_idx()
+    assert engine._block_idx == 0
+    engine._wire_round_seq = 0
+    assert engine.turn_id() == "turn-run-1-1"
+
+
+async def test_the_self_verify_trigger_is_called_with_the_engine_itself() -> None:
+    if not hasattr(QueryEngine, "_await_self_verify_trigger"):
+        pytest.skip("the trigger probe is in the test build only")
+    seen = []
+
+    def trigger(engine):
+        seen.append(engine)
+        return "check the cited ref"
+
+    engine = _engine()
+    engine.config = dataclasses.replace(engine.config, pre_terminal_self_verify_trigger=trigger)
+    assert await engine._await_self_verify_trigger() == "check the cited ref"
+    assert seen == [engine] and seen[0] is engine
+
+    for declined in (None, "", 0):
+        engine.config = dataclasses.replace(
+            engine.config, pre_terminal_self_verify_trigger=lambda _e, v=declined: v
+        )
+        assert await engine._await_self_verify_trigger() is None
+
+    def broken(_engine):
+        raise LookupError("no ledger")
+
+    engine.config = dataclasses.replace(engine.config, pre_terminal_self_verify_trigger=broken)
+    with pytest.raises(LookupError, match="no ledger"):
+        await engine._await_self_verify_trigger()
+
+
+def test_the_self_verify_trigger_does_not_keep_the_engine_alive() -> None:
+    import gc
+    import weakref
+
+    engine = _engine()
+    engine.config = dataclasses.replace(engine.config, pre_terminal_self_verify_trigger=lambda e: "x")
+    ref = weakref.ref(engine)
+    del engine
+    gc.collect()
+    assert ref() is None

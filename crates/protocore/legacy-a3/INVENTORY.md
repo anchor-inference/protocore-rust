@@ -59,9 +59,7 @@ Owner is the area that ports the file (the same names as the gate fragments in
 | `contracts/tool_action_preconditions.rs` | a3-only, not ported | 129 | no a26 module |
 | `contracts/verification.rs` | a3-only, not ported | 2785 | no a26 module |
 | `runtime/adaptive_safety_band.rs` | a3-only, not ported | 409 | no a26 module |
-| `runtime/answer_narration.rs` | dispatch | 390 | translation of protocore/runtime/answer_narration.py |
 | `runtime/background.rs` | a3-only, not ported | 416 | no a26 module |
-| `runtime/candidate_delivery.rs` | dispatch | 176 | translation of protocore/runtime/candidate_delivery.py |
 | `runtime/deadline_clock.rs` | policies | 175 | translation of protocore/runtime/deadline_clock.py |
 | `runtime/execution_profile.rs` | policies | 135 | translation of protocore/runtime/execution_profile.py |
 | `runtime/finalization_contract.rs` | a3-only, not ported | 308 | no a26 module |
@@ -86,7 +84,6 @@ Owner is the area that ports the file (the same names as the gate fragments in
 | `runtime/run_tool_preconditions.rs` | dispatch | 283 | translation of protocore/runtime/run_tool_preconditions.py |
 | `runtime/session_tree.rs` | a3-only, not ported | 106 | no a26 module |
 | `runtime/skill_index.rs` | resume | 136 | translation of protocore/runtime/skill_index.py |
-| `runtime/soft_stop.rs` | dispatch | 182 | translation of protocore/runtime/soft_stop.py |
 | `runtime/terminal_payload_normalize.rs` | a3-only, not ported | 2592 | includes the HTML entity table written by gen_html_entities.py |
 | `runtime/tool_dispatch.rs` | dispatch | 1128 | translation of protocore/runtime/tool_dispatch.py |
 | `runtime/tool_permission.rs` | dispatch | 863 | translation of protocore/runtime/tool_permission.py |

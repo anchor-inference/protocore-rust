@@ -6,6 +6,7 @@
 
 mod common;
 mod manager;
+mod replaced;
 mod session_memory;
 
 use pyo3::prelude::*;

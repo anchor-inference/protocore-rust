@@ -38,6 +38,7 @@ use protocore::runtime::context::manager::{
 };
 
 use super::common::{HostHistory, HostModel, cx_of, message_of, messages_of, ports_with};
+use super::replaced::{HostArgs, Hosted, Replaced};
 use crate::bind::leaves::facade_attr;
 use crate::compat::detect;
 use crate::rt::drive::{Drive, DriveResult, EventToPy, IntoPy, TurnBody, TurnFailure};
@@ -489,6 +490,12 @@ impl PyContextManager {
             core: self.core.clone(),
             llm: self.compaction_llm.clone_ref(py),
             prompts: self.core.prompts().cloned(),
+            held: Held {
+                rc: self.rc.clone_ref(py),
+                blob_store: self.blob_store.clone_ref(py),
+                tool_roles: self.tool_roles.clone_ref(py),
+                prompts: self.prompts.clone_ref(py),
+            },
             args,
             read: None,
         };
@@ -795,7 +802,9 @@ struct PassArgs {
 }
 
 struct PassRead {
-    history: HostHistory,
+    history: Arc<HostHistory>,
+    replaced: Replaced,
+    host: Arc<HostArgs>,
     state: CompactionState,
     model: Option<HostModel>,
     ports: protocore::ports::Ports,
@@ -805,14 +814,24 @@ struct PassCall {
     core: Arc<ContextManager>,
     llm: Py<PyAny>,
     prompts: Option<Arc<dyn PromptTemplateProvider>>,
+    /// What the manager was built with, for the tiers the host replaced.
+    held: Held,
     args: PassArgs,
     read: Option<PassRead>,
+}
+
+/// The objects the manager was built with.
+struct Held {
+    rc: Py<PyAny>,
+    blob_store: Py<PyAny>,
+    tool_roles: Py<PyAny>,
+    prompts: Py<PyAny>,
 }
 
 /// What the pass hands back, made Python objects on the loop's thread.
 struct PassDone {
     history_obj: Py<PyAny>,
-    history: HostHistory,
+    history: Arc<HostHistory>,
     view: Vec<Arc<protocore::contracts::types::Message>>,
     state_obj: Py<PyAny>,
     before: CompactionState,
@@ -871,8 +890,24 @@ impl TurnBody for PassCall {
             None => detect::llm_provider(&py.None().into_bound(py)),
         };
         let ports = ports_with(py, port_llm, self.core.blob_store().clone());
+        let history = Arc::new(history);
+        let host = Arc::new(HostArgs {
+            history: a.history.clone_ref(py),
+            state: a.state.clone_ref(py),
+            rc: self.held.rc.clone_ref(py),
+            blob_store: self.held.blob_store.clone_ref(py),
+            tool_roles: self.held.tool_roles.clone_ref(py),
+            llm: self.llm.clone_ref(py),
+            prompts: self.held.prompts.clone_ref(py),
+            model_name: a.model_name.clone(),
+            observability: a.observability.as_ref().map(|o| o.clone_ref(py)),
+            record_request: a.record_request.as_ref().map(|r| r.clone_ref(py)),
+            read: history.clone(),
+        });
         self.read = Some(PassRead {
             history,
+            replaced: Replaced::read(py)?,
+            host,
             state,
             model,
             ports,
@@ -898,7 +933,11 @@ impl TurnBody for PassCall {
             let model = read.model.as_ref().map(|m| m.for_drive(&drive));
             let mut view = read.history.messages.clone();
             let mut state = read.state.clone();
-            let tiers = Recording::default();
+            let tiers = Hosted {
+                replaced: read.replaced,
+                host: read.host,
+                recording: Recording::default(),
+            };
             let result = core
                 .pass_with(
                     &tiers,
@@ -912,7 +951,10 @@ impl TurnBody for PassCall {
                     args.forced,
                 )
                 .await;
-            let tier2_ran = tiers.tier2_ran.load(std::sync::atomic::Ordering::SeqCst);
+            let tier2_ran = tiers
+                .recording
+                .tier2_ran
+                .load(std::sync::atomic::Ordering::SeqCst);
             let outcome = match result {
                 Ok(attempt) => Ok(attempt),
                 Err(PassError::Exhausted { message, cause }) => Err((message, cause)),
@@ -934,8 +976,8 @@ impl TurnBody for PassCall {
 
 /// The crate's tiers, noting whether tier 2 returned.
 #[derive(Default)]
-struct Recording {
-    tier2_ran: std::sync::atomic::AtomicBool,
+pub(super) struct Recording {
+    pub(super) tier2_ran: std::sync::atomic::AtomicBool,
 }
 
 impl PassTiers for Recording {

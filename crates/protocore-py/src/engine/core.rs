@@ -24,8 +24,8 @@
 //!   not have raises `UnbuiltError` naming it; a name only a host sets
 //!   raises `AttributeError` while it is not set, as on the pin.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use pyo3::exceptions::{PyAttributeError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -51,7 +51,7 @@ use protocore::ports::llm::LlmProvider;
 use protocore::ports::stores::BlobStore;
 use protocore::runtime::loop_state::LoopState;
 
-use super::convert::config_to_native;
+use super::convert::{config_to_native, engine_config};
 use super::history::EngineHistory;
 use super::host::BindingHost;
 use super::pin_surface::{HOST_ONLY, MASKED, PIN_MEMBERS};
@@ -62,16 +62,50 @@ use super::turn::EngineTurn;
 /// What the binding keeps beside the crate's engine, shared with the
 /// engine's host seam ([`super::host::BindingHost`]).
 pub(crate) struct EngineCell {
-    /// One bit per name of `MASKED` the host has set on the engine.
+    /// One bit per name of `MASKED` the host has set on the instance.
     pub(crate) host_mask: AtomicU64,
+    /// Of those, the bits whose value is not `None`.
+    pub(crate) host_values: AtomicU64,
+    /// One bit per name of `MASKED` the object's class defines (not `None`,
+    /// and not `QueryEngineCore`'s own member): a subclass's method.
+    pub(crate) class_mask: AtomicU64,
     /// `_current_turn_task`: the task driving the turn.
     pub(crate) current_task: LevelLock<Option<Py<PyAny>>>,
 }
 
 impl EngineCell {
-    /// Whether the host set `name` on the engine (a name of `MASKED`).
+    /// `getattr(engine, name, None) is not None` for a name of `MASKED`:
+    /// the instance's value when the host set one there, else the class's.
     pub(crate) fn host_has(&self, name: &str) -> bool {
-        mask_bit(name).is_some_and(|bit| self.host_mask.load(Ordering::Acquire) & (1 << bit) != 0)
+        mask_bit(name).is_some_and(|bit| self.effective_mask() & (1 << bit) != 0)
+    }
+
+    /// The bits `host_has` answers.
+    pub(crate) fn effective_mask(&self) -> u64 {
+        let set = self.host_mask.load(Ordering::Acquire);
+        let values = self.host_values.load(Ordering::Acquire);
+        let class = self.class_mask.load(Ordering::Acquire);
+        (set & values) | (!set & class)
+    }
+
+    /// The instance's value of a masked name: set (`Some`), `None` or
+    /// deleted (`None` as the argument).
+    fn set_instance(&self, bit: u32, value: Option<bool>) {
+        let b = 1u64 << bit;
+        match value {
+            Some(present) => {
+                self.host_mask.fetch_or(b, Ordering::AcqRel);
+                if present {
+                    self.host_values.fetch_or(b, Ordering::AcqRel);
+                } else {
+                    self.host_values.fetch_and(!b, Ordering::AcqRel);
+                }
+            }
+            None => {
+                self.host_mask.fetch_and(!b, Ordering::AcqRel);
+                self.host_values.fetch_and(!b, Ordering::AcqRel);
+            }
+        }
     }
 
     pub(crate) fn set_current_task(&self, task: Option<Py<PyAny>>) {
@@ -140,6 +174,21 @@ fn class_name(obj: &Bound<'_, QueryEngineCore>) -> String {
         .unwrap_or_else(|_| "QueryEngine".to_string())
 }
 
+/// The bits of `MASKED` names `cls` defines as something other than `None`
+/// and other than what `QueryEngineCore` itself has under the name (a
+/// subclass's `reload_live_control`, an overridden `_persist_snapshot`).
+fn class_mask(cls: &Bound<'_, pyo3::types::PyType>) -> u64 {
+    let base = cls.py().get_type::<QueryEngineCore>();
+    MASKED.iter().fold(0, |mask, (name, bit)| {
+        let own = cls.getattr(*name).ok().filter(|v| !v.is_none());
+        let inherited = base.getattr(*name).ok();
+        match own {
+            Some(own) if !inherited.is_some_and(|b| b.is(&own)) => mask | (1 << bit),
+            _ => mask,
+        }
+    })
+}
+
 fn mask_bit(name: &str) -> Option<u32> {
     MASKED.iter().find(|(n, _)| *n == name).map(|(_, bit)| *bit)
 }
@@ -161,6 +210,7 @@ const TURN_POLICIES: &str = "turn_policies";
 const CONFIG: &str = "config";
 const RUN_STATE: &str = "run_state";
 const HISTORY: &str = "history";
+const TOOL_SHARED_STATE_LOCK: &str = "_tool_shared_state_lock";
 
 #[pyclass(
     frozen,
@@ -171,76 +221,166 @@ const HISTORY: &str = "history";
     name = "QueryEngineCore"
 )]
 pub(crate) struct QueryEngineCore {
-    /// The crate's engine: ports, config, state, the stop flag, the turn.
-    pub(crate) engine: QueryEngine,
+    /// What `__init__` builds; empty on an object `QueryEngine.__new__`
+    /// made without it, as the pin's object then has no attributes.
+    built: OnceLock<Built>,
     pub(crate) cell: Arc<EngineCell>,
     objects: Py<PyDict>,
+}
+
+/// The engine `__init__` built.
+struct Built {
+    /// The crate's engine: ports, config, state, the stop flag, the turn.
+    engine: QueryEngine,
     stop_event: Py<StopEvent>,
+    /// `weakref.ref(self)`: the object as native callbacks hand it to the
+    /// host, without a cycle through the crate's engine.
+    weak: Py<PyAny>,
+}
+
+/// The pin's `SummariserLadder` over `rungs` for the engine `slf`, from the
+/// session-compaction module (`query_engine.py:1163-1170`).
+fn summariser_ladder<'py>(
+    slf: &Bound<'py, QueryEngineCore>,
+    config: &Bound<'py, PyAny>,
+    rungs: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = slf.py();
+    let module = py.import("protocore.runtime.context.session_compaction")?;
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("fallback", module.getattr("_weak_fallback")?.call1((slf,))?)?;
+    kwargs.set_item(
+        "per_call_timeout_seconds",
+        config
+            .getattr("rc")?
+            .getattr("compaction_summary_timeout_seconds")?,
+    )?;
+    module
+        .getattr("SummariserLadder")?
+        .call((rungs,), Some(&kwargs))
+}
+
+/// The rungs as the crate's `Summariser`s: each one's provider as a port,
+/// its model and its label.
+fn summariser_rungs(
+    rungs: &Bound<'_, PyAny>,
+) -> PyResult<Arc<[protocore::ports::llm::Summariser]>> {
+    let mut out = Vec::new();
+    for rung in rungs.try_iter()? {
+        let rung = rung?;
+        out.push(protocore::ports::llm::Summariser {
+            provider: llm_port(&rung.getattr("provider")?),
+            model: rung.getattr("model")?.extract()?,
+            label: rung.getattr("label")?.extract()?,
+        });
+    }
+    Ok(Arc::from(out))
+}
+
+/// The `AttributeError` of a member read on an engine `__init__` never
+/// built (`QueryEngine.__new__(QueryEngine)`), as the pin's object gives.
+fn not_built(name: &str) -> PyErr {
+    PyAttributeError::new_err(format!("'QueryEngine' object has no attribute '{name}'"))
 }
 
 impl QueryEngineCore {
+    /// The crate's engine, or the pin's `AttributeError` for `name` on an
+    /// object `__init__` did not build.
+    pub(crate) fn engine(&self, name: &str) -> PyResult<&QueryEngine> {
+        self.built
+            .get()
+            .map(|b| &b.engine)
+            .ok_or_else(|| not_built(name))
+    }
+
+    /// The crate's config of the Python config `cfg` for this engine (the
+    /// self-verify trigger called with this object).
+    pub(crate) fn native_config(
+        &self,
+        cfg: &Bound<'_, PyAny>,
+    ) -> PyResult<protocore::runtime::query_engine::QueryEngineConfig> {
+        let built = self.built.get().ok_or_else(|| not_built("config"))?;
+        engine_config(cfg, &built.weak)
+    }
+
     fn object(&self, py: Python<'_>, slot: &str) -> PyResult<Py<PyAny>> {
-        Ok(self
-            .objects
+        self.objects
             .bind(py)
             .get_item(slot)?
             .map(Bound::unbind)
-            .unwrap_or_else(|| py.None()))
+            .ok_or_else(|| not_built(slot))
     }
 
-    fn rcu(&self, f: impl Fn(&mut Ports)) {
-        self.engine.ports_cell().rcu(|cur| {
+    fn rcu(&self, slot: &str, f: impl Fn(&mut Ports)) -> PyResult<()> {
+        self.engine(slot)?.ports_cell().rcu(|cur| {
             let mut next = (**cur).clone();
             f(&mut next);
             next
         });
+        Ok(())
+    }
+
+    /// `RunScopedState(rc=config.rc)`, as the pin's constructor makes it.
+    fn make_run_state<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let rc = self.object(py, CONFIG)?.bind(py).getattr("rc")?;
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("rc", rc)?;
+        py.import("protocore.contracts.run_state")?
+            .getattr("RunScopedState")?
+            .call((), Some(&kwargs))
     }
 
     /// Put `obj` in `slot`: classify it into its port and swap it in.
     fn put(&self, slot: &str, obj: &Bound<'_, PyAny>) -> PyResult<()> {
         let py = obj.py();
+        if self.built.get().is_none() {
+            return Err(PyRuntimeError::new_err(format!(
+                "QueryEngine.{slot} cannot be set on an engine __init__ did not build: the \
+                 native engine it would be a port of does not exist"
+            )));
+        }
         match slot {
             LLM => {
                 let p = llm_port(obj);
-                self.engine
+                self.engine(slot)?
                     .ports_cell()
                     .rcu(|cur| Arc::new(cur.with_llm(p.clone())));
             }
             TOOLS => {
                 let p = detect::tool_registry(obj);
-                self.rcu(|n| n.tools = p.clone());
+                self.rcu(slot, |n| n.tools = p.clone())?;
             }
             EVENTS => {
                 let p = events_port(obj);
-                self.rcu(|n| n.events = p.clone());
+                self.rcu(slot, |n| n.events = p.clone())?;
             }
             HOOKS => {
                 let p = hooks_port(obj);
-                self.rcu(|n| n.hooks = p.clone());
+                self.rcu(slot, |n| n.hooks = p.clone())?;
             }
             SKILLS => {
                 let p = detect::skill_store(obj);
-                self.rcu(|n| n.skills = p.clone());
+                self.rcu(slot, |n| n.skills = p.clone())?;
             }
             BLOBS => {
                 let p = blob_port(obj);
-                self.rcu(|n| n.blobs = p.clone());
+                self.rcu(slot, |n| n.blobs = p.clone())?;
             }
             PROVIDER_CHAIN => {
                 let p = (!obj.is_none()).then(|| detect::provider_chain(obj));
-                self.rcu(|n| n.provider_chain = p.clone());
+                self.rcu(slot, |n| n.provider_chain = p.clone())?;
             }
             BACKGROUND_POOL => {
                 let p = (!obj.is_none()).then(|| detect::background_pool(obj));
-                self.rcu(|n| n.background_pool = p.clone());
+                self.rcu(slot, |n| n.background_pool = p.clone())?;
             }
             LIFECYCLE_HOOKS => {
                 let p = (!obj.is_none()).then(|| detect::lifecycle_registry(obj));
-                self.rcu(|n| n.lifecycle_hooks = p.clone());
+                self.rcu(slot, |n| n.lifecycle_hooks = p.clone())?;
             }
             TOOL_OUTCOME_STORE => {
                 let p = (!obj.is_none()).then(|| detect::tool_outcome_store(obj));
-                self.rcu(|n| n.tool_outcome_store = p.clone());
+                self.rcu(slot, |n| n.tool_outcome_store = p.clone())?;
             }
             TOOL_SAFETY_POLICIES => {
                 // `None` (the core's defaults) and `()` (none) are told apart
@@ -253,24 +393,41 @@ impl QueryEngineCore {
                         .collect::<PyResult<_>>()?
                 };
                 let listed: Arc<[_]> = Arc::from(listed);
-                self.rcu(|n| n.tool_safety_policies = listed.clone());
+                let default = obj.is_none();
+                self.rcu(slot, |n| {
+                    n.tool_safety_policies = listed.clone();
+                    n.tool_safety_policies_default = default;
+                })?;
             }
             COMPACTION_LLM => {
                 let p = llm_port(obj);
-                self.rcu(|n| n.compaction_provider = Some(p.clone()));
+                self.rcu(slot, |n| n.compaction_provider = Some(p.clone()))?;
             }
-            CONFIG => self.engine.set_config(config_to_native(obj)?),
+            CONFIG => self.engine(slot)?.set_config(self.native_config(obj)?),
             RUN_STATE => {
                 // The crate's handle of a native `RunScopedState` is the same
                 // `Arc` for as long as the Python object lives; a host's own
                 // object stays the host's.
                 if let Ok(state) = obj.cast::<PyRunScopedState>() {
-                    self.engine.set_run_state(native_handle(state)?);
+                    self.engine(slot)?.set_run_state(native_handle(state)?);
                 }
             }
-            // Kept as the host's object: the turn's policy registry does not
-            // take a Python registry yet.
-            TURN_POLICIES => {}
+            // `engine.turn_policies = TurnPolicyRegistry([...])`: the
+            // registry's policies, which the turn merges into the core's set
+            // by name at its start (`_effective_policies`, `query.py:1003`);
+            // `None` is the core's set alone.
+            TURN_POLICIES => {
+                let listed: Vec<_> = if obj.is_none() {
+                    Vec::new()
+                } else {
+                    obj.getattr("policies")?
+                        .try_iter()?
+                        .map(|p| p.map(|p| detect::turn_policy(&p)))
+                        .collect::<PyResult<_>>()?
+                };
+                let listed: Arc<[_]> = Arc::from(listed);
+                self.rcu(slot, |n| n.turn_policies = listed.clone())?;
+            }
             other => return Err(PyValueError::new_err(format!("no engine slot {other}"))),
         }
         self.objects.bind(py).set_item(slot, obj)
@@ -332,7 +489,33 @@ port_properties! {
 
 #[pymethods]
 impl QueryEngineCore {
+    /// `QueryEngine.__new__`: the object without its engine, as the pin's
+    /// `object.__new__` makes it; `__init__` (the Python class's, with the
+    /// pin's signature) builds the engine through `_init_native`.
     #[new]
+    #[classmethod]
+    #[pyo3(signature = (*_args, **_kwargs))]
+    fn new(
+        cls: &Bound<'_, pyo3::types::PyType>,
+        _args: &Bound<'_, PyTuple>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> Self {
+        let py = cls.py();
+        Self {
+            built: OnceLock::new(),
+            cell: Arc::new(EngineCell {
+                host_mask: AtomicU64::new(0),
+                host_values: AtomicU64::new(0),
+                class_mask: AtomicU64::new(class_mask(cls)),
+                current_task: LevelLock::new(Level::Cell, None),
+            }),
+            objects: PyDict::new(py).unbind(),
+        }
+    }
+
+    /// The body of the pin's `__init__` (`query_engine.py:1130`), keyword
+    /// for keyword. An engine is built once: a second `__init__` is refused
+    /// rather than rebuilt behind the object's back.
     #[pyo3(signature = (
         *,
         config,
@@ -354,8 +537,8 @@ impl QueryEngineCore {
         clippy::too_many_arguments,
         reason = "the pin's constructor, keyword for keyword"
     )]
-    fn new(
-        py: Python<'_>,
+    fn _init_native(
+        slf: &Bound<'_, Self>,
         config: Bound<'_, PyAny>,
         llm_provider: Bound<'_, PyAny>,
         tool_registry: Bound<'_, PyAny>,
@@ -370,7 +553,15 @@ impl QueryEngineCore {
         tool_safety_policies: Option<Bound<'_, PyAny>>,
         compaction_providers: Option<Bound<'_, PyAny>>,
         tool_outcome_store: Option<Bound<'_, PyAny>>,
-    ) -> PyResult<Self> {
+    ) -> PyResult<()> {
+        let py = slf.py();
+        let engine = slf.get();
+        if engine.built.get().is_some() {
+            return Err(PyRuntimeError::new_err(
+                "QueryEngine.__init__ on an engine already built: the native engine is built \
+                 once, and rebuilding it under live references is not supported",
+            ));
+        }
         let compaction_providers = match compaction_providers {
             Some(p) if p.is_truthy()? => Some(p),
             _ => None,
@@ -381,14 +572,14 @@ impl QueryEngineCore {
                 "pass compaction_provider or compaction_providers, not both",
             ));
         }
-        if compaction_providers.is_some() {
-            // The pin wraps them in a `SummariserLadder` falling back to the
-            // run's provider; that ladder is not built yet.
-            return Err(UnbuiltError::new_err(
-                "protocore.runtime.query_engine.QueryEngine(compaction_providers=...) is not \
-                 built yet: its native translation has not landed in this wheel",
-            ));
-        }
+        // `SummariserLadder(compaction_providers, fallback=_weak_fallback(self),
+        // per_call_timeout_seconds=rc.compaction_summary_timeout_seconds)`
+        // (`:1163-1170`): the session-compaction module's own ladder, made
+        // as the pin makes it, before anything else of the engine is built.
+        let ladder = match &compaction_providers {
+            Some(rungs) => Some(summariser_ladder(slf, &config, rungs)?),
+            None => None,
+        };
         let ports = Ports::new(
             llm_port(&llm_provider),
             detect::tool_registry(&tool_registry),
@@ -403,15 +594,24 @@ impl QueryEngineCore {
             snapshot: Some(EngineSnapshot::shared()),
             ..EngineSeams::default()
         });
-        let engine = Self {
+        let built = Built {
             stop_event: Py::new(py, StopEvent::new(py, native.clone()))?,
             engine: native,
-            cell: Arc::new(EngineCell {
-                host_mask: AtomicU64::new(0),
-                current_task: LevelLock::new(Level::Cell, None),
-            }),
-            objects: PyDict::new(py).unbind(),
+            weak: py
+                .import("weakref")?
+                .getattr("ref")?
+                .call1((slf,))?
+                .unbind(),
         };
+        if engine.built.set(built).is_err() {
+            return Err(PyRuntimeError::new_err(
+                "QueryEngine.__init__ raced another __init__",
+            ));
+        }
+        // The config again, now with what needs the object (the trigger).
+        engine
+            .engine("config")?
+            .set_config(engine.native_config(&config)?);
         let objects = engine.objects.bind(py);
         for (slot, obj) in [
             (CONFIG, &config),
@@ -439,15 +639,43 @@ impl QueryEngineCore {
             _ => none.clone(),
         };
         engine.put(TOOL_SAFETY_POLICIES, &policies)?;
-        engine.put(
-            COMPACTION_LLM,
-            compaction_provider.as_ref().unwrap_or(&llm_provider),
-        )?;
+        match &ladder {
+            Some(ladder) => {
+                engine.put(COMPACTION_LLM, ladder)?;
+                // The ladder's `rungs` (a tuple): the providers given once.
+                let rungs = summariser_rungs(&ladder.getattr("rungs")?)?;
+                engine.rcu(COMPACTION_LLM, |n| n.compaction_providers = rungs.clone())?;
+            }
+            None => engine.put(
+                COMPACTION_LLM,
+                compaction_provider.as_ref().unwrap_or(&llm_provider),
+            )?,
+        }
         objects.set_item(TURN_POLICIES, &none)?;
-        // `self.run_state = RunScopedState(rc=config.rc)`, as the pin's
-        // constructor makes it.
-        engine.run_state(py)?;
-        Ok(engine)
+        // `self._tool_shared_state_lock = asyncio.Lock()` (`:1797`), then
+        // `self.run_state = RunScopedState(rc=config.rc)` carrying it
+        // (`:1806-1807`): set on the state before the crate takes its handle.
+        let lock = py.import("asyncio")?.getattr("Lock")?.call0()?;
+        objects.set_item(TOOL_SHARED_STATE_LOCK, &lock)?;
+        let run_state = engine.make_run_state(py)?;
+        run_state.setattr("tool_shared_state_lock", &lock)?;
+        engine.put(RUN_STATE, &run_state)?;
+        Ok(())
+    }
+
+    /// `engine._tool_shared_state_lock`: the `asyncio.Lock` the constructor
+    /// made and put on `run_state` for tool handlers' cross-call appends.
+    #[getter(_tool_shared_state_lock)]
+    fn tool_shared_state_lock(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        self.object(py, TOOL_SHARED_STATE_LOCK)
+    }
+
+    #[setter(_tool_shared_state_lock)]
+    fn set_tool_shared_state_lock(&self, py: Python<'_>, value: Bound<'_, PyAny>) -> PyResult<()> {
+        self.engine(TOOL_SHARED_STATE_LOCK)?;
+        self.objects
+            .bind(py)
+            .set_item(TOOL_SHARED_STATE_LOCK, value)
     }
 
     #[getter]
@@ -464,18 +692,7 @@ impl QueryEngineCore {
     /// the constructor (`RunScopedState(rc=config.rc)`).
     #[getter]
     fn run_state(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        if let Some(found) = self.objects.bind(py).get_item(RUN_STATE)? {
-            return Ok(found.unbind());
-        }
-        let rc = self.object(py, CONFIG)?.bind(py).getattr("rc")?;
-        let kwargs = PyDict::new(py);
-        kwargs.set_item("rc", rc)?;
-        let made = py
-            .import("protocore.contracts.run_state")?
-            .getattr("RunScopedState")?
-            .call((), Some(&kwargs))?;
-        self.put(RUN_STATE, &made)?;
-        Ok(made.unbind())
+        self.object(py, RUN_STATE)
     }
 
     #[setter]
@@ -490,13 +707,16 @@ impl QueryEngineCore {
     }
 
     #[getter]
-    fn _stop_requested(&self, py: Python<'_>) -> Py<StopEvent> {
-        self.stop_event.clone_ref(py)
+    fn _stop_requested(&self, py: Python<'_>) -> PyResult<Py<StopEvent>> {
+        self.built
+            .get()
+            .map(|b| b.stop_event.clone_ref(py))
+            .ok_or_else(|| not_built("_stop_requested"))
     }
 
     #[getter]
-    fn stop_requested(&self) -> bool {
-        self.engine.stop_requested()
+    fn stop_requested(&self) -> PyResult<bool> {
+        Ok(self.engine("stop_requested")?.stop_requested())
     }
 
     /// `engine.history`: a live sequence over the crate's history (one
@@ -506,7 +726,7 @@ impl QueryEngineCore {
         if let Some(found) = self.objects.bind(py).get_item(HISTORY)? {
             return Ok(found.unbind());
         }
-        let made = Py::new(py, EngineHistory::new(py, self.engine.clone()))?.into_any();
+        let made = Py::new(py, EngineHistory::new(py, self.engine(HISTORY)?.clone()))?.into_any();
         self.objects.bind(py).set_item(HISTORY, &made)?;
         Ok(made)
     }
@@ -526,31 +746,33 @@ impl QueryEngineCore {
     /// `engine.state`.
     #[getter]
     fn state(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        self.engine.state().to_host(py)
+        self.engine("state")?.state().to_host(py)
     }
 
     /// `engine.state = s`: a plain assignment, as on the pin.
     #[setter]
     fn set_state(&self, value: Bound<'_, PyAny>) -> PyResult<()> {
+        let engine = self.engine("state")?;
         let state = LoopState::from_host(&value)?;
-        self.engine.with_state_host(|s| s.state = state);
+        engine.with_state_host(|s| s.state = state);
         Ok(())
     }
 
     /// `transition_to(new_state)`: the pin's two checks (the loop-state
     /// module's own, with its exceptions), then the state.
     fn transition_to(&self, py: Python<'_>, new_state: Bound<'_, PyAny>) -> PyResult<()> {
+        let engine = self.engine("transition_to")?;
         let module = py.import("protocore.runtime.loop_state")?;
-        let current = self.engine.state().to_host(py)?;
+        let current = engine.state().to_host(py)?;
         module
             .getattr("assert_transition")?
             .call1((current, &new_state))?;
-        let pending = self.engine.with_state_host(|s| s.pending_interrupts.len());
+        let pending = engine.with_state_host(|s| s.pending_interrupts.len());
         module
             .getattr("assert_awaiting_is_witnessed")?
             .call1((&new_state, pending))?;
         let state = LoopState::from_host(&new_state)?;
-        self.engine.with_state_host(|s| s.state = state);
+        engine.with_state_host(|s| s.state = state);
         Ok(())
     }
 
@@ -567,27 +789,51 @@ impl QueryEngineCore {
 
     /// `engine.turn_count`.
     #[getter]
-    fn turn_count(&self) -> i64 {
-        self.engine.turn_count()
+    fn turn_count(&self) -> PyResult<i64> {
+        Ok(self.engine("turn_count")?.turn_count())
     }
 
     #[setter]
-    fn set_turn_count(&self, value: i64) {
-        self.engine.with_state_host(|s| s.turn_count = value);
+    fn set_turn_count(&self, value: i64) -> PyResult<()> {
+        self.engine("turn_count")?
+            .with_state_host(|s| s.turn_count = value);
+        Ok(())
     }
 
     #[getter]
-    fn is_terminal(&self) -> bool {
-        self.engine.is_terminal()
+    fn is_terminal(&self) -> PyResult<bool> {
+        Ok(self.engine("is_terminal")?.is_terminal())
     }
 
     #[getter]
-    fn has_final_answer(&self) -> bool {
-        self.engine.has_final_answer()
+    fn has_final_answer(&self) -> PyResult<bool> {
+        Ok(self.engine("has_final_answer")?.has_final_answer())
     }
 
-    fn turn_id(&self) -> String {
-        self.engine.turn_id()
+    fn turn_id(&self) -> PyResult<String> {
+        Ok(self.engine("turn_id")?.turn_id())
+    }
+
+    /// `begin_wire_round()` (`query_engine.py:2730`): the next assistant
+    /// message's round, with `turn_id()` suffixed and the block index at 0.
+    fn begin_wire_round(&self) -> PyResult<()> {
+        self.engine("begin_wire_round")?
+            .with_state_host(|s| s.begin_wire_round());
+        Ok(())
+    }
+
+    /// `next_block_idx()` (`:2747`).
+    fn next_block_idx(&self) -> PyResult<i64> {
+        Ok(self
+            .engine("next_block_idx")?
+            .with_state_host(|s| s.next_block_idx()))
+    }
+
+    /// `reset_block_idx()` (`:2753`).
+    fn reset_block_idx(&self) -> PyResult<()> {
+        self.engine("reset_block_idx")?
+            .with_state_host(|s| s.reset_block_idx());
+        Ok(())
     }
 
     #[getter]
@@ -609,7 +855,7 @@ impl QueryEngineCore {
     /// blocking await is interrupted now. From within the driving task (the
     /// turn's own code, or the body of the `async for`) only the flag.
     fn stop(&self, py: Python<'_>) -> PyResult<()> {
-        self.stop_event.get().set_now(py)?;
+        self._stop_requested(py)?.get().set_now(py)?;
         let task = self
             .cell
             .current_task
@@ -643,22 +889,29 @@ impl QueryEngineCore {
     ) -> PyResult<Py<TurnStream>> {
         let py = slf.py();
         let this = slf.get();
-        let weak = py
-            .import("weakref")?
-            .getattr("ref")?
-            .call1((slf,))?
-            .unbind();
-        this.engine
-            .set_host(Box::new(BindingHost::new(this.cell.clone(), weak)));
+        let engine = this.engine("run")?;
+        // A class assigned or patched since construction is read again.
+        this.cell
+            .class_mask
+            .store(class_mask(&slf.get_type()), Ordering::Release);
+        let weak = this
+            .built
+            .get()
+            .map(|b| b.weak.clone_ref(py))
+            .ok_or_else(|| not_built("run"))?;
+        engine.set_host(Box::new(BindingHost::new(
+            this.cell.clone(),
+            weak.clone_ref(py),
+        )));
         let config = this.object(py, CONFIG)?;
-        let body = EngineTurn::new(this.engine.clone(), config, initial_message);
+        let body = EngineTurn::new(engine.clone(), config, weak, initial_message);
         Py::new(py, TurnStream::new(Box::new(body)))
     }
 
     /// The bits of the host-attribute mask now set (for the binding's tests).
     #[getter]
     fn _host_attr_mask(&self) -> u64 {
-        self.cell.host_mask.load(Ordering::Acquire)
+        self.cell.effective_mask()
     }
 
     fn __setattr__(
@@ -667,28 +920,24 @@ impl QueryEngineCore {
         value: Bound<'_, PyAny>,
     ) -> PyResult<()> {
         if let Some(slot) = slot_attrs::lookup(name.to_str()?) {
-            return (slot.set)(&slf.get().engine, &value);
+            return (slot.set)(slf.get().engine(slot.name)?, &value);
         }
         generic_setattr(slf.as_any(), &name, Some(&value))?;
         if let Some(bit) = mask_bit(name.to_str()?) {
-            slf.get()
-                .cell
-                .host_mask
-                .fetch_or(1 << bit, Ordering::AcqRel);
+            // `engine.x = None` is what `getattr(engine, "x", None)` reads
+            // as absent (`query.py:1587`), whatever the class defines.
+            slf.get().cell.set_instance(bit, Some(!value.is_none()));
         }
         Ok(())
     }
 
     fn __delattr__(slf: &Bound<'_, Self>, name: Bound<'_, PyString>) -> PyResult<()> {
         if let Some(slot) = slot_attrs::lookup(name.to_str()?) {
-            return slot_attrs::delete(&slot, &slf.get().engine, &class_name(slf));
+            return slot_attrs::delete(&slot, slf.get().engine(slot.name)?, &class_name(slf));
         }
         generic_setattr(slf.as_any(), &name, None)?;
         if let Some(bit) = mask_bit(name.to_str()?) {
-            slf.get()
-                .cell
-                .host_mask
-                .fetch_and(!(1 << bit), Ordering::AcqRel);
+            slf.get().cell.set_instance(bit, None);
         }
         Ok(())
     }
@@ -702,9 +951,11 @@ impl QueryEngineCore {
             .getattr("__dir__")?
             .call1((slf,))?;
         let names = pyo3::types::PyList::new(py, names.try_iter()?.collect::<PyResult<Vec<_>>>()?)?;
-        for slot in slot_attrs::all() {
-            if (slot.get)(&slf.get().engine, py).is_ok() && !names.contains(slot.name)? {
-                names.append(slot.name)?;
+        if let Some(built) = slf.get().built.get() {
+            for slot in slot_attrs::all() {
+                if (slot.get)(&built.engine, py).is_ok() && !names.contains(slot.name)? {
+                    names.append(slot.name)?;
+                }
             }
         }
         Ok(names.into_any().unbind())
@@ -713,9 +964,15 @@ impl QueryEngineCore {
     /// Called when the ordinary lookup found nothing.
     fn __getattr__(slf: &Bound<'_, Self>, name: &str) -> PyResult<Py<PyAny>> {
         if let Some(slot) = slot_attrs::lookup(name) {
-            return (slot.get)(&slf.get().engine, slf.py());
+            return (slot.get)(slf.get().engine(name)?, slf.py());
         }
         let class = class_name(slf);
+        // An object `__init__` did not build has no attribute at all.
+        if slf.get().built.get().is_none() {
+            return Err(PyAttributeError::new_err(format!(
+                "'{class}' object has no attribute '{name}'"
+            )));
+        }
         if HOST_ONLY.contains(&name) || !PIN_MEMBERS.contains(&name) {
             return Err(PyAttributeError::new_err(format!(
                 "'{class}' object has no attribute '{name}'"
@@ -726,5 +983,60 @@ impl QueryEngineCore {
              this wheel",
             super::MODULE
         )))
+    }
+}
+
+/// What only the binding's tests read: the crate's side of a port.
+#[cfg(feature = "rt-testing")]
+#[pymethods]
+impl QueryEngineCore {
+    /// `Ports::tool_safety_policies_default` and the number of policies the
+    /// crate holds.
+    #[getter]
+    fn _native_tool_safety_policies(&self) -> PyResult<(bool, usize)> {
+        let ports = self.engine("tool_safety_policies")?.ports_cell().load();
+        Ok((
+            ports.tool_safety_policies_default,
+            ports.tool_safety_policies.len(),
+        ))
+    }
+
+    /// The crate's summariser rungs: `(model, label)` of each.
+    #[getter]
+    fn _native_compaction_rungs(&self) -> PyResult<Vec<(String, String)>> {
+        let ports = self.engine("compaction_llm")?.ports_cell().load();
+        Ok(ports
+            .compaction_providers
+            .iter()
+            .map(|r| (r.model.clone(), r.label.clone()))
+            .collect())
+    }
+
+    /// `await engine._await_self_verify_trigger()`: the crate config's
+    /// self-verify trigger called as the turn calls it, from a drive on a
+    /// worker; its answer, or `False` when the config has no trigger.
+    fn _await_self_verify_trigger(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        use pyo3::IntoPyObjectExt;
+
+        let engine = self.engine("config")?;
+        let Some(call) = engine.config().pre_terminal_self_verify_call.clone() else {
+            return false.into_py_any(py);
+        };
+        let body = super::self_verify::testing::CallTrigger {
+            engine: engine.clone(),
+            call,
+        };
+        Ok(crate::rt::host_awaitable::host_awaitable(py, Box::new(body))?.into_any())
+    }
+
+    /// The number of host turn policies the crate holds.
+    #[getter]
+    fn _native_turn_policies(&self) -> PyResult<usize> {
+        Ok(self
+            .engine("turn_policies")?
+            .ports_cell()
+            .load()
+            .turn_policies
+            .len())
     }
 }

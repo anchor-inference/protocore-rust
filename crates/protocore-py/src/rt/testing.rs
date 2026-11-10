@@ -36,6 +36,7 @@
 //! | `("loop_sleep", secs)` | sleep on the host loop's timer, cancellable |
 //! | `("monotonic",)` | emit `time.monotonic()` read through the trampoline |
 //! | `("loop_job", i)` | call `hosts[i]()` as a job of the loop's queue (`on_loop`) |
+//! | `("log_exc", logger, msg, exc)` | a WARNING record for `logger` with the exception `exc` as its `exc_info` |
 //! | `("return", value)` | end the body with `value` (the value of an awaited coroutine) |
 
 use std::sync::Arc;
@@ -198,6 +199,11 @@ enum Step {
     LoopJob {
         host: Shared,
     },
+    LogExc {
+        logger: String,
+        msg: String,
+        error: PortError,
+    },
     Monotonic,
     Return(Shared),
 }
@@ -297,6 +303,14 @@ fn parse(py: Python<'_>, steps: &Bound<'_, PyAny>, hosts: &[Shared]) -> PyResult
             "monotonic" => Step::Monotonic,
             "loop_job" => Step::LoopJob {
                 host: host(&arg(1)?)?,
+            },
+            "log_exc" => Step::LogExc {
+                logger: arg(1)?.extract()?,
+                msg: arg(2)?.extract()?,
+                error: super::host_error::port_error_from_py(
+                    py,
+                    PyErr::from_value(arg(3)?.clone()),
+                ),
             },
             "return" => Step::Return(shared(arg(1)?)),
             other => return Err(PyValueError::new_err(format!("unknown step {other:?}"))),
@@ -485,6 +499,14 @@ async fn run_step(
             } else {
                 log(logger, *level, msg);
             }
+        }
+        Step::LogExc { logger, msg, error } => {
+            tracing::warn!(
+                target: "protocore.native",
+                py_logger = logger.as_str(),
+                exc_info = error as &(dyn std::error::Error + 'static),
+                "{msg}"
+            );
         }
         Step::LoopJob { host } => {
             let host = host.clone();
@@ -678,4 +700,21 @@ pub(crate) fn settle_before_pop(drive: &Drive) {
     while !drive.has_request() && start.elapsed() < SETTLE_LIMIT {
         std::thread::yield_now();
     }
+}
+
+/// `_enter_from_a_worker(n)`: `n` tasks of the runtime, each taking the GIL
+/// (to make a Python object and drop it) as soon as a worker runs it; the
+/// call returns at once. Called from an `atexit` hook, the tasks ask for
+/// the GIL while the interpreter shuts down.
+#[pyo3::pyfunction]
+pub(crate) fn _enter_from_a_worker(n: usize) -> pyo3::PyResult<()> {
+    for _ in 0..n {
+        super::runtime::spawn(async {
+            let _ = super::gil::py_try_enter(|py| {
+                let made = pyo3::types::PyList::new(py, [1, 2, 3]);
+                drop(made);
+            });
+        })?;
+    }
+    Ok(())
 }

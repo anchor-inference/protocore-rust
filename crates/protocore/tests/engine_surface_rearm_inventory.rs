@@ -177,6 +177,7 @@ fn spent() -> EngineState {
         },
         resumed_skill_catalog_sha256: Some("digest".into()),
         resumed_background_task_ids: vec!["bg-1".into()],
+        provider_chain_advances: 2,
         per_turn: PerTurnState {
             tool_call_truncated_recovery_count: 1,
             post_tool_empty_nudge_count: 1,
@@ -276,6 +277,7 @@ fn field(state: &EngineState, name: &str) -> String {
             ))
         ),
         "live_queues" => format!("{:?}", s.live_queues),
+        "provider_chain_advances" => s.provider_chain_advances.to_string(),
         "resumed_skill_catalog_sha256" => format!("{:?}", s.resumed_skill_catalog_sha256),
         "resumed_background_task_ids" => format!("{:?}", s.resumed_background_task_ids),
         "consecutive_empty_responses" => s.consecutive_empty_responses.to_string(),
@@ -411,7 +413,7 @@ fn classified() -> Inventory {
         last_fitted_request_max_tokens, last_dispatched_prompt,
         proactive_suspension_gates_left, proactive_suspension_prompt_tokens,
         idle_compaction_probe, consecutive_empty_responses, reasoning_length_cut_count,
-        skip_terminal_hooks, run_cause, stored_stream_error,
+        skip_terminal_hooks, run_cause, stored_stream_error, provider_chain_advances,
     ],
     }
 }

@@ -116,6 +116,18 @@ every message it evicted (least recently used first: a walk from the oldest mess
 at 5k messages costs ~17 ms and at 8k ~33 ms, against ~2.6 ms at 3k; the
 tiers' planning (`tier2_has_work`) pays the same.
 
+## A replaced `tool_names_by_call_id`
+
+The pin's eviction and tier 1 look `tool_names_by_call_id` up in their module when they
+run (`result_eviction.py:273`, `compaction.py:1024`). The binding does the same
+(`replaced_tool_names` in `bind/context.rs`): when `protocore.runtime.result_eviction` (for
+`evict_history_for_llm`) or `protocore.runtime.context.compaction` (for tier 1) holds another
+object than the extension's own, it calls that object once with the host's history list and
+hands the map to the crate (`EvictionPlan::with_names`, `run_tier1_named`) in place of a walk.
+Both upstream nodes of `test_tool_name_lookup_cost.py` that count walks pass on the wheel as
+a result, and `tests/test_ctx_replaced_names.py` covers the substitution. The native
+exceptions below stay: the gate's scanner still classes these patches as native.
+
 ## Native exceptions
 
 `export/gate/native_exceptions.d/context.toml`:

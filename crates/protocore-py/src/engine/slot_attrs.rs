@@ -121,16 +121,46 @@ pub(crate) fn register_own(py: Python<'_>) -> PyResult<()> {
         engine.with_state_host(|s| s.terminal_only_active = value);
         Ok(())
     }
-    register(
-        py,
-        SlotAttr {
-            name: "_terminal_only_active",
-            area: "engine-surface",
-            get: get_terminal_only,
-            set: set_terminal_only,
-            del: None,
-        },
-    )
+    /// `engine._wire_round_seq`: the assistant-message round of the turn
+    /// (`begin_wire_round`), never in a snapshot.
+    fn get_wire_round(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        engine.with_state_host(|s| s.wire_round_seq).into_py_any(py)
+    }
+    fn set_wire_round(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        let value: i64 = value.extract()?;
+        engine.with_state_host(|s| s.wire_round_seq = value);
+        Ok(())
+    }
+    /// `engine._block_idx`: the next block index of the round.
+    fn get_block_idx(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        engine.with_state_host(|s| s.block_idx).into_py_any(py)
+    }
+    fn set_block_idx(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        let value: i64 = value.extract()?;
+        engine.with_state_host(|s| s.block_idx = value);
+        Ok(())
+    }
+    for (name, get, set) in [
+        (
+            "_terminal_only_active",
+            get_terminal_only as SlotGet,
+            set_terminal_only as SlotSet,
+        ),
+        ("_wire_round_seq", get_wire_round, set_wire_round),
+        ("_block_idx", get_block_idx, set_block_idx),
+    ] {
+        register(
+            py,
+            SlotAttr {
+                name,
+                area: "engine-surface",
+                get,
+                set,
+                del: None,
+            },
+        )?;
+    }
+    Ok(())
 }
 
 /// A slot the binding's own tests drive, over a real field of the state
