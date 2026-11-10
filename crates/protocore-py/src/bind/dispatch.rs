@@ -9,6 +9,12 @@
 
 use pyo3::prelude::*;
 
-pub(crate) fn register(_m: &Bound<'_, PyModule>) -> PyResult<()> {
+mod permission;
+mod post_init;
+mod widen;
+
+pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    widen::register(m)?;
+    permission::register(m)?;
     Ok(())
 }

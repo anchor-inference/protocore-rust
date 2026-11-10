@@ -29,7 +29,6 @@ Result envelope: :class:`ToolPermissionDecision` carries an outcome
 stage for telemetry/audit.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -56,15 +55,15 @@ from protocore.safety.shell import (
     DefaultShellSafetyPolicy,
     ShellPolicyVerdict,
 )
-_logger = _Unbuilt("protocore.runtime.tool_permission._logger")
-_warned_undeclared_slots = _Unbuilt("protocore.runtime.tool_permission._warned_undeclared_slots")
-_warn_once = _Unbuilt("protocore.runtime.tool_permission._warn_once")
-_session_grant_covers = _Unbuilt("protocore.runtime.tool_permission._session_grant_covers")
-SIDE_EFFECT_SANDBOX = _Unbuilt("protocore.runtime.tool_permission.SIDE_EFFECT_SANDBOX")
-SIDE_EFFECT_HTTP = _Unbuilt("protocore.runtime.tool_permission.SIDE_EFFECT_HTTP")
-SIDE_EFFECT_WORKSPACE = _Unbuilt("protocore.runtime.tool_permission.SIDE_EFFECT_WORKSPACE")
-SIDE_EFFECT_STATE_ONLY = _Unbuilt("protocore.runtime.tool_permission.SIDE_EFFECT_STATE_ONLY")
-side_effect_class_for_roles = _Unbuilt("protocore.runtime.tool_permission.side_effect_class_for_roles")
+from protocore._rs.runtime.tool_permission import _logger as _logger
+from protocore._rs.runtime.tool_permission import _warned_undeclared_slots as _warned_undeclared_slots
+from protocore._rs.runtime.tool_permission import _warn_once as _warn_once
+from protocore._rs.runtime.tool_permission import _session_grant_covers as _session_grant_covers
+from protocore._rs.runtime.tool_permission import SIDE_EFFECT_SANDBOX as SIDE_EFFECT_SANDBOX
+from protocore._rs.runtime.tool_permission import SIDE_EFFECT_HTTP as SIDE_EFFECT_HTTP
+from protocore._rs.runtime.tool_permission import SIDE_EFFECT_WORKSPACE as SIDE_EFFECT_WORKSPACE
+from protocore._rs.runtime.tool_permission import SIDE_EFFECT_STATE_ONLY as SIDE_EFFECT_STATE_ONLY
+from protocore._rs.runtime.tool_permission import side_effect_class_for_roles as side_effect_class_for_roles
 
 
 class ToolPermissionOutcome(StrEnum):
@@ -85,7 +84,7 @@ class PermissionStage(StrEnum):
     default = "default"
 
 
-ToolPermissionDecision = _Unbuilt("protocore.runtime.tool_permission.ToolPermissionDecision")
+from protocore._rs.runtime.tool_permission import ToolPermissionDecision as ToolPermissionDecision
 
 
 @runtime_checkable
@@ -112,10 +111,10 @@ class IToolSafetyPolicy(Protocol):
         ...
 
 
-ShellSafetyPolicyAdapter = _Unbuilt("protocore.runtime.tool_permission.ShellSafetyPolicyAdapter")
-HttpDnsAllowlistPolicy = _Unbuilt("protocore.runtime.tool_permission.HttpDnsAllowlistPolicy")
-WorkspacePathPolicy = _Unbuilt("protocore.runtime.tool_permission.WorkspacePathPolicy")
-ToolPermissionGate = _Unbuilt("protocore.runtime.tool_permission.ToolPermissionGate")
+from protocore._rs.runtime.tool_permission import ShellSafetyPolicyAdapter as ShellSafetyPolicyAdapter
+from protocore._rs.runtime.tool_permission import HttpDnsAllowlistPolicy as HttpDnsAllowlistPolicy
+from protocore._rs.runtime.tool_permission import WorkspacePathPolicy as WorkspacePathPolicy
+from protocore._rs.runtime.tool_permission import ToolPermissionGate as ToolPermissionGate
 __all__ = [
     "SIDE_EFFECT_HTTP",
     "SIDE_EFFECT_SANDBOX",
