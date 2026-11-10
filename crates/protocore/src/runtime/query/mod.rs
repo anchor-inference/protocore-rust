@@ -128,6 +128,9 @@ pub fn stamp_run_outcome(engine: &QueryEngine, mut event: TurnEvent) -> TurnEven
     }
     let state = engine.state();
     let reason = stop_reason.as_ref().and_then(Value::as_str);
+    // `_run_outcome(stop_reason, windup_cause)` (`query_engine.py:2309`): a
+    // stop and a failure outrank the wind-down.
+    let windup_cause = crate::runtime::soft_stop::cause(engine);
     let (outcome, cause) =
         if reason == Some(StopReason::Cancelled.as_str()) || state == LoopState::Cancelled {
             (
@@ -139,6 +142,14 @@ pub fn stamp_run_outcome(engine: &QueryEngine, mut event: TurnEvent) -> TurnEven
             (
                 RunOutcome::Failed,
                 Some(recorded.unwrap_or_else(|| RunCause::new(StopReason::Error.as_str()))),
+            )
+        } else if let Some(windup) = windup_cause.as_deref() {
+            let recorded = engine
+                .with_state_host(|s| s.run_cause.clone())
+                .filter(|c| c.kind == windup);
+            (
+                crate::runtime::soft_stop::outcome_of(windup),
+                Some(recorded.unwrap_or_else(|| RunCause::new(windup))),
             )
         } else {
             (RunOutcome::Completed, None)
@@ -158,6 +169,9 @@ pub fn stamp_run_outcome(engine: &QueryEngine, mut event: TurnEvent) -> TurnEven
         "has_final_answer".into(),
         Value::Bool(engine.has_final_answer()),
     );
+    if let Some(windup) = windup_cause {
+        payload.insert("soft_stop_cause".into(), Value::from(windup));
+    }
     payload.insert("outcome".into(), Value::from(outcome.as_str()));
     payload.insert(
         "cause".into(),
@@ -1527,20 +1541,34 @@ impl HistoryEstimate {
     }
 }
 
-/// `_emit_voluntary_completion` (`query.py:1037`) while no wind-down is
-/// armed: the closing `message_stop` of a model that finished on its own.
-pub fn voluntary_completion_event(engine: &QueryEngine) -> TurnEvent {
+/// `_emit_voluntary_completion` (`query.py:1037-1062`): the closing
+/// `message_stop` of a model that finished on its own. During a wind-down it
+/// is preceded by the `soft_stop_finalized` state change
+/// (`_soft_stop.finalize`) and carries `stop_reason="soft_stop"`.
+pub fn voluntary_completion_events(
+    engine: &QueryEngine,
+) -> Result<Vec<TurnEvent>, crate::ports::PortError> {
+    let mut events = Vec::with_capacity(2);
+    if let Some(finalized) = terminal::soft_stop_finalize(engine)? {
+        events.push(finalized);
+    }
+    let stop_reason = if crate::runtime::soft_stop::is_armed(engine) {
+        crate::runtime::turn_policies::soft_stop_causes::STOP_REASON
+    } else {
+        "end_turn"
+    };
     let usage = engine.total_usage();
-    turn_event(
+    events.push(turn_event(
         engine,
         EventType::MessageStop,
         obj(json!({
             "turn_id": engine.turn_id(),
-            "stop_reason": "end_turn",
+            "stop_reason": stop_reason,
             "tokens_used": tokens_used_payload(&usage),
             "cache_hit_rate": usage.this_turn_cache_hit_rate(),
         })),
-    )
+    ));
+    Ok(events)
 }
 
 /// `_tokens_used_payload` (`query.py:12979`).
@@ -1579,7 +1607,7 @@ pub mod policies {
 
     use futures::future::BoxFuture;
 
-    use super::{QueryEngine, TurnError, turn_event, voluntary_completion_event, yield_event};
+    use super::{QueryEngine, TurnError, turn_event, voluntary_completion_events, yield_event};
     use crate::contracts::turn_policy::{TurnContext, TurnCoordinate, TurnFlagsCell};
     use crate::contracts::types::SYNTHETIC_RECOVERY_POST_TOOL_EMPTY_NUDGE;
     use crate::exec::emitter::Closed;
@@ -1719,7 +1747,9 @@ pub mod policies {
             voluntary_completion: event_source(move |_, _, out| {
                 let engine = e5.clone();
                 Box::pin(async move {
-                    out.emit(voluntary_completion_event(&engine)).await?;
+                    for event in voluntary_completion_events(&engine)? {
+                        out.emit(event).await?;
+                    }
                     Ok(())
                 })
             }),
