@@ -1444,7 +1444,7 @@ pub async fn emit_llm_terminal(
     // reason whatever its taxonomy, and each flag the verdict has.
     if let Some(classified) = llm.as_ref().and_then(|e| e.classified_fields()) {
         if let Some(reason) = classified.reason {
-            error_payload.insert("classified_reason".into(), Value::from(reason));
+            error_payload.insert("classified_reason".into(), reason);
         }
         for (key, flag) in [
             ("retryable", classified.retryable),
