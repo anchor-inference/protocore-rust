@@ -215,6 +215,10 @@ fn spent() -> EngineState {
         tool_call_ledger_seq: 1,
         tool_call_ledger_truncated: true,
         circuit_broken_tools: ["Bash".to_string()].into_iter().collect(),
+        last_request_manifest:
+            serde_json::json!({"manifest_id": "m-1", "manifest_schema_version": 1})
+                .as_object()
+                .cloned(),
         per_turn: PerTurnState {
             tool_call_truncated_recovery_count: 1,
             post_tool_empty_nudge_count: 1,
@@ -324,6 +328,7 @@ fn field(state: &EngineState, name: &str) -> String {
         }),
         "exact_count_model" => format!("{:?}", s.exact_count_model),
         "live_reasoning_effort" => format!("{:?}", s.live_reasoning_effort),
+        "last_request_manifest" => format!("{:?}", s.last_request_manifest),
         "classified_reasoning_effort" => format!("{:?}", s.classified_reasoning_effort),
         "reasoning_effort_classified" => s.reasoning_effort_classified.to_string(),
         "run_settled_emitted" => s.run_settled_emitted.to_string(),
@@ -459,6 +464,7 @@ fn classified() -> Inventory {
         resumed_background_task_ids => Some("_resumed_background_task_ids"),
         exact_token_counts => Some("_exact_token_counts"),
         live_reasoning_effort => Some("_live_reasoning_effort"),
+        last_request_manifest => Some("_last_request_manifest"),
     ],
     started_over: [
         state, turn_count, block_idx, wire_round_seq, run_started_monotonic,

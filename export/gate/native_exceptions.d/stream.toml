@@ -8,4 +8,8 @@
 #   native_substitute = "the crate or binding test that asserts the same property"
 
 area = "stream"
-exceptions = []
+
+[[exceptions]]
+tests = ["tests/unit/runtime/test_request_manifest_replay.py::test_manifest_records_the_hard_fitted_output_cap"]
+reason = "patches request_budget.estimate_request_prompt_tokens to force the fit; the native turn fits the request with the crate's estimate and never looks the name up in the module"
+native_substitute = "crates/protocore/tests/stream_manifest.rs::the_manifest_records_the_fitted_output_cap"

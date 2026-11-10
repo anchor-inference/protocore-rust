@@ -744,9 +744,13 @@ fn build(
             .skill_catalog_block_sha256
             .map_or(Value::Null, Value::String),
     );
-    // Written by the request-manifest sink's path, which the native turn
-    // does not take (no sink is consulted).
-    put("last_request_manifest", Value::Null);
+    // `dict(self._last_request_manifest)` (`:3507`).
+    put(
+        "last_request_manifest",
+        engine
+            .with_state_host(|s| s.last_request_manifest.clone())
+            .map_or(Value::Null, Value::Object),
+    );
     put(
         "last_step_settings",
         match state_fields.last_step_settings {

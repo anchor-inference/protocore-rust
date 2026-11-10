@@ -172,6 +172,10 @@ pub struct EngineState {
     /// `_circuit_broken_tools` (`:1651`): the tools the repeated-error
     /// breaker took off the surface; blocked by `effective_tool_policy`.
     pub circuit_broken_tools: std::collections::BTreeSet<String>,
+    /// `_last_request_manifest` (`note_request_manifest`, `:4634`): the
+    /// reference to the last request this run manifested (`manifest_id`,
+    /// the schema version, `attempt_id`), kept by a re-arm.
+    pub last_request_manifest: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
 /// `_idle_compaction_probe` (`query_engine.py:1314`).
@@ -265,6 +269,7 @@ impl Default for EngineState {
             tool_call_ledger_seq: 0,
             tool_call_ledger_truncated: false,
             circuit_broken_tools: Default::default(),
+            last_request_manifest: None,
         }
     }
 }
