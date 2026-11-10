@@ -1833,16 +1833,8 @@ impl SurfaceEngine for QueryEngine {
         QueryEngine::context_manager(self)
     }
 
-    /// The engine's policy with the discovered tools folded into `pinned`,
-    /// as the reference folds them: the ones its other stages admit.
     fn effective_tool_policy(&self, _cx: &CallCx) -> Result<ToolVisibilityPolicy, PortError> {
-        let mut policy = QueryEngine::effective_tool_policy(self);
-        for name in self.context_manager().discovered_tool_names() {
-            if policy_admits(Some(&policy), &name) {
-                policy.pinned.insert(name);
-            }
-        }
-        Ok(policy)
+        Ok(QueryEngine::effective_tool_policy(self))
     }
 
     fn effective_subagent_tool_allowlist(&self) -> Option<Vec<String>> {
