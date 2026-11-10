@@ -147,7 +147,7 @@ fn fixture(
         None,
         config.tool_roles.clone(),
     ));
-    let mark = engine.with_state_host(|s| s.tool_rules_mark.clone());
+    let mark = engine.with_state_host(|s| s.deferral.tool_rules_mark.clone());
     Fixture {
         engine,
         registry,
@@ -439,7 +439,8 @@ fn the_crates_engine_builds_its_surface_with_the_deferral_in_its_state() {
     assert!(!names(&surface).contains(&"Srv_a"));
     assert!(tool_catalogue_block(engine).contains("srv"));
     // The decision is where the snapshot reads it.
-    let held = engine.with_state_host(|s| s.tool_deferral.clone().unwrap().deferred_groups);
+    let held =
+        engine.with_state_host(|s| s.deferral.tool_deferral.clone().unwrap().deferred_groups);
     assert_eq!(held, ["srv"]);
     // A tool loaded through the engine's manager follows the base.
     engine.context_manager().discover_tool("Srv_b", "srv");
