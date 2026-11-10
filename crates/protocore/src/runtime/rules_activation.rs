@@ -237,11 +237,25 @@ pub fn activate_on_filesystem_touch(
     rc: &LoopConstants,
     roles: &ToolRoleMap,
 ) -> Vec<String> {
+    let shell = rc.rules_discovery_enabled && roles.has_role(Some(tool_name), ToolRole::RunsShell);
+    activate_on_filesystem_touch_with(touched_path, shell, discovered, already_active, rc)
+}
+
+/// [`activate_on_filesystem_touch`] with the role question already
+/// answered: `runs_shell` is `roles.has_role(tool_name, ToolRole.runs_shell)`
+/// (asked only when discovery is on, as the reference asks it).
+pub fn activate_on_filesystem_touch_with(
+    touched_path: &str,
+    runs_shell: bool,
+    discovered: &[RuleFile],
+    already_active: &[String],
+    rc: &LoopConstants,
+) -> Vec<String> {
     let mut active = already_active.to_vec();
     if !rc.rules_discovery_enabled {
         return active;
     }
-    if roles.has_role(Some(tool_name), ToolRole::RunsShell) {
+    if runs_shell {
         return active;
     }
     let wanted: HashSet<String> = ancestor_rule_paths(touched_path).into_iter().collect();
