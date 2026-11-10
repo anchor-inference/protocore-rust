@@ -1011,12 +1011,12 @@ impl QueryEngine {
     }
 
     /// `engine.effective_tool_policy` (`:2460`): the config's policy with the
-    /// rc floor unioned into `forced_pinned`. The circuit-broken tools
-    /// (`_circuit_broken_tools`, `blocked`) and the discovered tools
-    /// (`pinned`) are the dispatch and context-manager areas' slots; a run
-    /// that has neither gets this policy exactly.
+    /// rc floor unioned into `forced_pinned`, the circuit-broken tools
+    /// (`_circuit_broken_tools`) into `blocked`, and the discovered tools the
+    /// host's policy admits on its own (under that floor and those blocks)
+    /// into `pinned` (`:2475-2513`).
     ///
-    /// After the floor: the execution profile's mask
+    /// After that: the execution profile's mask
     /// (`apply_execution_profile`), the terminal tool pinned while a forced
     /// terminal call is owed, and last the wind-down's withdrawal
     /// (`restricted_policy(policy, terminal_surface)`), which nothing above
@@ -1027,6 +1027,16 @@ impl QueryEngine {
         policy
             .forced_pinned
             .extend(config.rc.tool_surface_forced_pins.iter().cloned());
+        let broken = self.with_state_host(|s| s.circuit_broken_tools.clone());
+        policy.blocked.extend(broken);
+        let discovered = self.context_manager().discovered_tool_names();
+        if !discovered.is_empty() {
+            // Admission is read on the policy before its pins grow.
+            let admission = policy.clone();
+            policy.pinned.extend(discovered.into_iter().filter(|name| {
+                crate::contracts::tool_registry::policy_admits(Some(&admission), name)
+            }));
+        }
         let mut policy = crate::runtime::execution_profile::apply_execution_profile(
             &policy,
             &config.execution_profile,
