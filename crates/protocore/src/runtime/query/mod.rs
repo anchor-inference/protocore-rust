@@ -619,13 +619,11 @@ pub async fn drive_turn(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), Tur
     let catalogue = skills::run_catalogue_blocks(engine, cx).await?;
     let rule_bodies = skills::rule_bodies_for_prompt(engine)?;
     skills::load_triggered_skill_bodies(engine, cx).await?;
-    if !catalogue.is_empty() || !rule_bodies.is_empty() {
-        return Err(TurnError::unbuilt(
-            "context-manager",
-            "a run catalogue block in the system prompt",
-        ));
-    }
-    let mut context = RoundContext::built(engine, cx, snapshot, estimate, tools)?;
+    // `skill_catalog_block` with the active rule bodies after it
+    // (`:2608-2618`).
+    let skill_index_block = skill_index_block(catalogue, rule_bodies);
+    let mut context =
+        RoundContext::built(engine, cx, snapshot, estimate, tools, &skill_index_block)?;
     engine.with_state(cx, |s| s.begin_wire_round());
     // ── 4b. The loop strategy's step (`:2667-2682`): Direct contributes
     // nothing; Deep's planning turn, once recorded, is in the history the
@@ -636,7 +634,7 @@ pub async fn drive_turn(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), Tur
         let tools = context.tools.to_vec();
         let snapshot = engine.history();
         let estimate = engine.estimate_history(&snapshot);
-        context = RoundContext::built(engine, cx, snapshot, estimate, tools)?;
+        context = RoundContext::built(engine, cx, snapshot, estimate, tools, &skill_index_block)?;
     }
 
     // ── 5-9. The assistant messages of the turn (`:2685-2692`).
@@ -666,6 +664,24 @@ pub struct RoundContext {
     /// `context.tools`: the definitions `build_tool_surface` gave, the list
     /// the request advertises.
     pub tools: Arc<[ToolDefinition]>,
+    /// `context.system_prompt_sections`: the config's sections, then the
+    /// run's catalogue block, then the loaded skills' - what the request's
+    /// system message is made of.
+    pub system_sections: Vec<String>,
+}
+
+/// The block `build_context` takes as `skill_index_block` (`query.py:2608-2618`):
+/// the run's catalogues, then the active rule bodies, one per line.
+fn skill_index_block(catalogue: String, rule_bodies: Vec<String>) -> String {
+    if rule_bodies.is_empty() {
+        return catalogue;
+    }
+    let bodies = rule_bodies.join("\n");
+    if catalogue.is_empty() {
+        bodies
+    } else {
+        format!("{catalogue}\n{bodies}")
+    }
 }
 
 impl RoundContext {
@@ -677,12 +693,24 @@ impl RoundContext {
         snapshot: HistorySnapshot,
         estimate: HistoryEstimate,
         tools: Vec<ToolDefinition>,
+        skill_index_block: &str,
     ) -> Result<Self, TurnError> {
         guard_context_inputs(engine, &snapshot)?;
+        let history = request::shared_messages(&snapshot);
+        // `build_context(...)`: the skills a message triggered are loaded
+        // through `load_triggered_skill_bodies`, which refuses one.
+        let bundle = engine.context_manager().build_context(
+            &history,
+            &tools,
+            &[],
+            &engine.config().system_prompt_sections,
+            skill_index_block,
+        );
         Ok(Self {
-            history: request::shared_messages(&snapshot),
+            history,
             estimate,
             tools: Arc::from(tools),
+            system_sections: bundle.system_prompt_sections,
         })
     }
 
@@ -691,15 +719,8 @@ impl RoundContext {
         let tools = build_tool_surface(engine, cx)?;
         let snapshot = engine.history();
         let estimate = engine.estimate_history(&snapshot);
-        let context = Self::built(engine, cx, snapshot, estimate, tools)?;
         let catalogue = skills::run_catalogue_blocks(engine, cx).await?;
-        if !catalogue.is_empty() {
-            return Err(TurnError::unbuilt(
-                "context-manager",
-                "a run catalogue block in the system prompt",
-            ));
-        }
-        Ok(context)
+        Self::built(engine, cx, snapshot, estimate, tools, &catalogue)
     }
 }
 
