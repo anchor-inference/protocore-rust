@@ -766,29 +766,39 @@ async fn an_empty_finish_without_redrives_fails_with_no_answer() {
     assert_eq!(rig.engine.state(), LoopState::Failed);
 }
 
-/// With a re-drive left the guard appends the pin's nudge pair and asks for
-/// a restart of the turn, which is not built yet: said loudly.
+/// With a re-drive left the guard appends the pin's nudge pair and restarts
+/// the turn from the rebuilt context; the second empty finish has no
+/// re-drive left and fails with no answer.
 #[tokio::test]
-async fn an_empty_finish_with_a_redrive_appends_the_nudge_and_names_the_restart() {
+async fn an_empty_finish_with_a_redrive_appends_the_nudge_and_restarts() {
     let rig = rig();
     with_rc(&rig, "empty_completion_guard_max_redrives", json!(1));
     let admitted = rig.engine.admit(Some(user("hello"))).unwrap();
     let (mut pull, task) = start(&rig.engine, admitted);
     let events = collect(&mut pull).await;
     let out = task.await.unwrap();
-    assert!(matches!(out, Err(TurnError::Unbuilt { .. })), "{out:?}");
+    assert!(out.is_ok(), "{out:?}");
+    let reasons: Vec<&Value> = events
+        .iter()
+        .filter(|e| e.kind == protocore::runtime::events::types::EventType::StateChanged)
+        .filter_map(|e| e.payload.get("reason"))
+        .collect();
+    assert!(
+        reasons.contains(&&json!("empty_completion_redrive")),
+        "{reasons:?}"
+    );
     assert_eq!(
-        events.last().unwrap().payload["reason"],
-        json!("empty_completion_redrive")
+        **reasons.last().unwrap(),
+        json!("no_answer_empty_completion")
     );
     let history = rig.engine.history();
-    assert_eq!(history.len(), 3);
     assert_eq!(history.get(1).unwrap().text(), "(empty)");
     assert_eq!(history.get(2).unwrap().text(), "Please continue.");
     assert_eq!(
         history.get(2).unwrap().metadata["protocore.synthetic_recovery"],
         json!("post_tool_empty_nudge")
     );
+    assert_eq!(rig.engine.state(), LoopState::Failed);
 }
 
 /// A host cache observer that records every call, and raises when asked to.
