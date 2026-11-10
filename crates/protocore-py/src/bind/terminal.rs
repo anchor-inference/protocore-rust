@@ -6,9 +6,29 @@
 //!
 //! Every decision is the crate's; this side converts the Python objects it
 //! is handed and registers the names the facade imports from the extension.
+//!
+//! The module functions that take an `engine` take the native engine
+//! (`QueryEngineCore`, the facade's `QueryEngine` and its subclasses) and
+//! work on the crate engine behind it; any other object is a `TypeError`.
+//! `forced_terminal.is_armed` / `request_mode`, which the pin documents as
+//! taking any object, read a foreign object's attributes as the pin does.
 
 use pyo3::prelude::*;
 
-pub(crate) fn register(_m: &Bound<'_, PyModule>) -> PyResult<()> {
+mod common;
+mod delivery;
+mod forced;
+mod longfile;
+mod narration;
+mod pending;
+mod soft_stop;
+
+pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    narration::register(m)?;
+    delivery::register(m)?;
+    forced::register(m)?;
+    pending::register(m)?;
+    longfile::register(m)?;
+    soft_stop::register(m)?;
     Ok(())
 }
