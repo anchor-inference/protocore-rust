@@ -37,23 +37,22 @@ synthesis): ``FinalizeFile`` declares
 content before declaring the file ready.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import logging
 import posixpath
 import re
 from typing import Any
-logger = _Unbuilt("protocore.runtime.tool_preconditions.logger")
-_PARAM_RE = _Unbuilt("protocore.runtime.tool_preconditions._PARAM_RE")
-_DEFAULT_PATH_FIELDS = _Unbuilt("protocore.runtime.tool_preconditions._DEFAULT_PATH_FIELDS")
-_PRECONDITION_PATH_FIELDS_BY_TOOL_SUFFIX = _Unbuilt("protocore.runtime.tool_preconditions._PRECONDITION_PATH_FIELDS_BY_TOOL_SUFFIX")
-_normalize_path = _Unbuilt("protocore.runtime.tool_preconditions._normalize_path")
-resolve_precondition = _Unbuilt("protocore.runtime.tool_preconditions.resolve_precondition")
-check_preconditions = _Unbuilt("protocore.runtime.tool_preconditions.check_preconditions")
-_is_precondition_satisfied = _Unbuilt("protocore.runtime.tool_preconditions._is_precondition_satisfied")
-_satisfaction_path_fields = _Unbuilt("protocore.runtime.tool_preconditions._satisfaction_path_fields")
-record_satisfaction = _Unbuilt("protocore.runtime.tool_preconditions.record_satisfaction")
-compute_masked_tools = _Unbuilt("protocore.runtime.tool_preconditions.compute_masked_tools")
-derive_satisfied_from_messages = _Unbuilt("protocore.runtime.tool_preconditions.derive_satisfied_from_messages")
+from protocore._rs.runtime.tool_preconditions import logger as logger
+from protocore._rs.runtime.tool_preconditions import _PARAM_RE as _PARAM_RE
+from protocore._rs.runtime.tool_preconditions import _DEFAULT_PATH_FIELDS as _DEFAULT_PATH_FIELDS
+from protocore._rs.runtime.tool_preconditions import _PRECONDITION_PATH_FIELDS_BY_TOOL_SUFFIX as _PRECONDITION_PATH_FIELDS_BY_TOOL_SUFFIX
+from protocore._rs.runtime.tool_preconditions import _normalize_path as _normalize_path
+from protocore._rs.runtime.tool_preconditions import resolve_precondition as resolve_precondition
+from protocore._rs.runtime.tool_preconditions import check_preconditions as check_preconditions
+from protocore._rs.runtime.tool_preconditions import _is_precondition_satisfied as _is_precondition_satisfied
+from protocore._rs.runtime.tool_preconditions import _satisfaction_path_fields as _satisfaction_path_fields
+from protocore._rs.runtime.tool_preconditions import record_satisfaction as record_satisfaction
+from protocore._rs.runtime.tool_preconditions import compute_masked_tools as compute_masked_tools
+from protocore._rs.runtime.tool_preconditions import derive_satisfied_from_messages as derive_satisfied_from_messages
 __all__ = [
     "check_preconditions",
     "compute_masked_tools",

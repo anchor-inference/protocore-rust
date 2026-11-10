@@ -43,7 +43,6 @@ The state is what a resumed run reads. ``replay`` stays alongside it as the
 policy that says whether repeating THIS tool is acceptable at all.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import hashlib
 import json
 from dataclasses import dataclass, field
@@ -60,11 +59,11 @@ IntentState = Literal[
     "RESERVED", "PENDING_APPROVAL", "DISPATCHED", "PAUSED_ASK_USER", "SETTLED"
 ]
 IntentOutcome = Literal["pending", "known", "unknown"]
-RESERVED = _Unbuilt("protocore.runtime.intent.RESERVED")
-PENDING_APPROVAL = _Unbuilt("protocore.runtime.intent.PENDING_APPROVAL")
-DISPATCHED = _Unbuilt("protocore.runtime.intent.DISPATCHED")
-PAUSED_ASK_USER = _Unbuilt("protocore.runtime.intent.PAUSED_ASK_USER")
-SETTLED = _Unbuilt("protocore.runtime.intent.SETTLED")
+from protocore._rs.runtime.intent import RESERVED as RESERVED
+from protocore._rs.runtime.intent import PENDING_APPROVAL as PENDING_APPROVAL
+from protocore._rs.runtime.intent import DISPATCHED as DISPATCHED
+from protocore._rs.runtime.intent import PAUSED_ASK_USER as PAUSED_ASK_USER
+from protocore._rs.runtime.intent import SETTLED as SETTLED
 
 
 class IntentPauseMismatch(ValueError):
@@ -76,26 +75,26 @@ class IntentPauseMismatch(ValueError):
     """
 
 
-_fingerprint = _Unbuilt("protocore.runtime.intent._fingerprint")
-fingerprint_arguments = _Unbuilt("protocore.runtime.intent.fingerprint_arguments")
-IntentRecord = _Unbuilt("protocore.runtime.intent.IntentRecord")
-_STATES = _Unbuilt("protocore.runtime.intent._STATES")
-_OUTCOMES = _Unbuilt("protocore.runtime.intent._OUTCOMES")
-_named_tools = _Unbuilt("protocore.runtime.intent._named_tools")
-replay_policy_for = _Unbuilt("protocore.runtime.intent.replay_policy_for")
-repeat_is_safe_for = _Unbuilt("protocore.runtime.intent.repeat_is_safe_for")
-commit_intent = _Unbuilt("protocore.runtime.intent.commit_intent")
-mark_pending_approval = _Unbuilt("protocore.runtime.intent.mark_pending_approval")
-mark_dispatched = _Unbuilt("protocore.runtime.intent.mark_dispatched")
-mark_paused_ask_user = _Unbuilt("protocore.runtime.intent.mark_paused_ask_user")
-settle_intent = _Unbuilt("protocore.runtime.intent.settle_intent")
-settle_unknown = _Unbuilt("protocore.runtime.intent.settle_unknown")
-unknown_outcome_text = _Unbuilt("protocore.runtime.intent.unknown_outcome_text")
-assert_pause_matches = _Unbuilt("protocore.runtime.intent.assert_pause_matches")
-find_intent = _Unbuilt("protocore.runtime.intent.find_intent")
-orphaned_intents = _Unbuilt("protocore.runtime.intent.orphaned_intents")
-should_dispatch = _Unbuilt("protocore.runtime.intent.should_dispatch")
-refuse_intent_when_disabled = _Unbuilt("protocore.runtime.intent.refuse_intent_when_disabled")
+from protocore._rs.runtime.intent import _fingerprint as _fingerprint
+from protocore._rs.runtime.intent import fingerprint_arguments as fingerprint_arguments
+from protocore._rs.runtime.intent import IntentRecord as IntentRecord
+from protocore._rs.runtime.intent import _STATES as _STATES
+from protocore._rs.runtime.intent import _OUTCOMES as _OUTCOMES
+from protocore._rs.runtime.intent import _named_tools as _named_tools
+from protocore._rs.runtime.intent import replay_policy_for as replay_policy_for
+from protocore._rs.runtime.intent import repeat_is_safe_for as repeat_is_safe_for
+from protocore._rs.runtime.intent import commit_intent as commit_intent
+from protocore._rs.runtime.intent import mark_pending_approval as mark_pending_approval
+from protocore._rs.runtime.intent import mark_dispatched as mark_dispatched
+from protocore._rs.runtime.intent import mark_paused_ask_user as mark_paused_ask_user
+from protocore._rs.runtime.intent import settle_intent as settle_intent
+from protocore._rs.runtime.intent import settle_unknown as settle_unknown
+from protocore._rs.runtime.intent import unknown_outcome_text as unknown_outcome_text
+from protocore._rs.runtime.intent import assert_pause_matches as assert_pause_matches
+from protocore._rs.runtime.intent import find_intent as find_intent
+from protocore._rs.runtime.intent import orphaned_intents as orphaned_intents
+from protocore._rs.runtime.intent import should_dispatch as should_dispatch
+from protocore._rs.runtime.intent import refuse_intent_when_disabled as refuse_intent_when_disabled
 __all__ = [
     "DISPATCHED",
     "PAUSED_ASK_USER",
