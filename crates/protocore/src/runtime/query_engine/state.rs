@@ -147,6 +147,23 @@ pub struct EngineState {
     /// `_exact_count_model` (`:1337`): the model whose full request the
     /// last fit counted (a re-arm starts it over).
     pub exact_count_model: Option<String>,
+    /// `_live_reasoning_effort` (`:1551`): the user's standing choice of
+    /// effort (`apply_live_controls`), kept by a re-arm.
+    pub live_reasoning_effort: Option<String>,
+    /// `_classified_reasoning_effort` (`:1555`): what the run's classifier
+    /// chose for this turn.
+    pub classified_reasoning_effort: Option<String>,
+    /// `_reasoning_effort_classified` (`:1556`): the classifier was asked.
+    pub reasoning_effort_classified: bool,
+    /// `_run_settled_emitted` (`:1563`): the run-settled latch.
+    pub run_settled_emitted: bool,
+    /// `_tool_call_ledger`: one entry per dispatched tool call of the run,
+    /// in call order, as `record_tool_call` (`:2421`) writes them.
+    pub tool_call_ledger: Vec<serde_json::Map<String, serde_json::Value>>,
+    /// `_tool_call_ledger_seq`: the ordinal of the last call recorded.
+    pub tool_call_ledger_seq: i64,
+    /// `_tool_call_ledger_truncated`.
+    pub tool_call_ledger_truncated: bool,
 }
 
 /// `_idle_compaction_probe` (`query_engine.py:1314`).
@@ -232,6 +249,13 @@ impl Default for EngineState {
                 crate::exec::lock::Level::Cell,
             )),
             exact_count_model: None,
+            live_reasoning_effort: None,
+            classified_reasoning_effort: None,
+            reasoning_effort_classified: false,
+            run_settled_emitted: false,
+            tool_call_ledger: Vec::new(),
+            tool_call_ledger_seq: 0,
+            tool_call_ledger_truncated: false,
         }
     }
 }

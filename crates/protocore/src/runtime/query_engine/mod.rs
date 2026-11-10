@@ -928,10 +928,50 @@ impl QueryEngine {
         self.with_state_host(|s| s.token_estimate_calibration_model = model_name.to_string());
     }
 
-    /// `engine.effective_reasoning_effort` (`:4339`) while no recovery,
-    /// live or classified effort is set: the config's.
+    /// `engine.effective_reasoning_effort` (`:4339`): the live effort, else
+    /// the classified one, else the config's (`or`: an empty string counts
+    /// as unset). The reasoning-recovery override that comes first in the
+    /// reference is never set by the native turn.
     pub fn effective_reasoning_effort(&self) -> String {
-        self.config().reasoning_effort.clone()
+        let (live, classified) = self.with_state_host(|s| {
+            (
+                s.live_reasoning_effort.clone(),
+                s.classified_reasoning_effort.clone(),
+            )
+        });
+        live.filter(|e| !e.is_empty())
+            .or_else(|| classified.filter(|e| !e.is_empty()))
+            .unwrap_or_else(|| self.config().reasoning_effort.clone())
+    }
+
+    /// `record_tool_call(name, *, ok)` (`query_engine.py:2421`): one
+    /// dispatched call appended to the run's ledger; past
+    /// `run_tool_call_ledger_max_entries` the entry is dropped and the
+    /// truncation latches, while the ordinal still advances.
+    pub fn record_tool_call(&self, name: &str, ok: bool) {
+        let limit = self.rc().run_tool_call_ledger_max_entries;
+        self.with_state_host(|s| {
+            s.tool_call_ledger_seq += 1;
+            if i64::try_from(s.tool_call_ledger.len()).unwrap_or(i64::MAX) >= limit {
+                s.tool_call_ledger_truncated = true;
+                return;
+            }
+            let mut entry = Map::new();
+            entry.insert("seq".into(), Value::from(s.tool_call_ledger_seq));
+            entry.insert("name".into(), Value::from(name));
+            entry.insert("ok".into(), Value::Bool(ok));
+            s.tool_call_ledger.push(entry);
+        });
+    }
+
+    /// `engine.tool_call_ledger` (`:2403`): a copy of every entry.
+    pub fn tool_call_ledger(&self) -> Vec<Map<String, Value>> {
+        self.with_state_host(|s| s.tool_call_ledger.clone())
+    }
+
+    /// `engine.tool_call_ledger_truncated` (`:2412`).
+    pub fn tool_call_ledger_truncated(&self) -> bool {
+        self.with_state_host(|s| s.tool_call_ledger_truncated)
     }
 
     /// `engine.effective_tool_policy` (`:2460`): the config's policy with the
