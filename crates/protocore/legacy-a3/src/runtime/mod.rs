@@ -5,9 +5,7 @@
 //! Pure-core runtime utilities.
 
 pub mod adaptive_safety_band;
-pub mod answer_narration;
 pub mod background;
-pub mod candidate_delivery;
 pub mod chain_parser;
 pub mod compact_checkpoint;
 pub mod context;
@@ -39,7 +37,6 @@ pub mod run_work_budget;
 pub mod runtime_constants;
 pub mod session_tree;
 pub mod skill_index;
-pub mod soft_stop;
 pub mod subagent_budget;
 pub mod terminal_payload_normalize;
 pub mod token_counting;
