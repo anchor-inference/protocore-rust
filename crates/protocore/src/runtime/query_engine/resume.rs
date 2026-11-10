@@ -34,6 +34,7 @@ use crate::ports::drive::CallCx;
 use crate::ports::history::HistorySnapshot;
 use crate::runtime::compact_checkpoint::CompactCheckpoint;
 use crate::runtime::context::compaction::CompactionState;
+use crate::runtime::context::manager::RestoreRow;
 use crate::runtime::deadline_clock::{DeadlineValue, restore_deadline_clock};
 use crate::runtime::live_control::QueueEntry;
 use crate::runtime::longfile_convergence::LongfileState;
@@ -177,7 +178,6 @@ pub fn unheld_fields() -> Vec<(&'static str, Value)> {
         ("session_grants", l()),
         ("profile_audit", l()),
         ("spans", l()),
-        ("discovered_tools", l()),
         ("last_request_manifest", n()),
         ("usage_rows", l()),
         ("lanes", l()),
@@ -468,6 +468,30 @@ fn path_list(value: Option<&Value>) -> Vec<String> {
             items
                 .iter()
                 .filter_map(|p| p.as_str().filter(|p| !p.is_empty()).map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `discovered_tools` of the continuity block (`:385-389`): the names and
+/// the rows, as `restore_discovered_tools` reads them
+/// (`context/manager.py:240-262`); any other entry is dropped.
+fn parse_discovered_tools(snapshot: &Map<String, Value>) -> Vec<RestoreRow> {
+    snapshot
+        .get("discovered_tools")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| match row {
+                    Value::String(name) => Some(RestoreRow::Name(name.clone())),
+                    Value::Object(row) => Some(RestoreRow::Row {
+                        name: row.get("name").and_then(Value::as_str).map(str::to_string),
+                        last_used: row.get("last_used").and_then(Value::as_i64),
+                        group: row.get("group").and_then(Value::as_str).map(str::to_string),
+                        called: (row.get("called") == Some(&Value::Bool(false))).then_some(false),
+                    }),
+                    _ => None,
+                })
                 .collect()
         })
         .unwrap_or_default()
@@ -772,6 +796,7 @@ pub async fn resume_from_snapshot(
         Some(v) if crate::runtime::live_control::py_falsy(v) => 0,
         Some(v) => py_int(v, "terminal_call_forced_attempts")?,
     };
+    let discovered_tools = parse_discovered_tools(snapshot);
     let pending_reads = parse_pending_reads(snapshot)?;
     let preconditions = parse_preconditions(snapshot)?;
     let open_intents = parse_open_intents(snapshot);
@@ -944,6 +969,11 @@ pub async fn resume_from_snapshot(
             .unwrap_or_default()
             .to_string(),
     };
+    // `self.context_manager.restore_discovered_tools(..., replace=True)`
+    // (`:4234`): a snapshot is the whole truth about the run it came from.
+    engine
+        .context_manager()
+        .restore_discovered_tools(&discovered_tools, true);
     let slots = engine.slots();
     slots.with_unwitnessed(|s: &mut crate::runtime::soft_stop::SoftStopState| *s = soft_stop);
     slots.with_unwitnessed(|s: &mut PendingReadsState| *s = pending_reads);

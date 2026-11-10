@@ -24,7 +24,6 @@
 //!
 //! * with a background pool or a provider chain and no drive context
 //!   ([`snapshot`] called outside a drive; the turn passes its `CallCx`);
-//! * with `discovered_tools` in the config — the context manager's state;
 //! * with a private attribute of the snapshot set by the host on the
 //!   instance ([`EngineHost::has_attr`]).
 
@@ -121,8 +120,6 @@ pub enum SnapshotGap {
     BackgroundPool,
     /// `provider_chain.current_model_name()`: the same.
     ProviderChain,
-    /// `context_manager.discovered_tool_state()` of a config that seeds it.
-    DiscoveredTools,
     /// A private attribute the snapshot reads, set by the host.
     HostAttribute(&'static str),
 }
@@ -137,10 +134,6 @@ impl SnapshotGap {
             SnapshotGap::ProviderChain => TurnError::unbuilt(
                 "resume",
                 "engine.snapshot() provider_chain_model_name with a provider chain (no drive context for current_model_name)",
-            ),
-            SnapshotGap::DiscoveredTools => TurnError::unbuilt(
-                "context-manager",
-                "engine.snapshot() discovered_tools of a config that seeds them",
             ),
             SnapshotGap::HostAttribute(name) => TurnError::unbuilt(
                 "resume",
@@ -269,9 +262,6 @@ pub fn snapshot_gap(engine: &QueryEngine, with_cx: bool) -> Option<SnapshotGap> 
     }
     if !with_cx && ports.provider_chain.is_some() {
         return Some(SnapshotGap::ProviderChain);
-    }
-    if !engine.config().discovered_tools.is_empty() {
-        return Some(SnapshotGap::DiscoveredTools);
     }
     if let Some(host) = engine.host()
         && let Some(name) = HOST_SNAPSHOT_ATTRS.iter().find(|name| host.has_attr(name))
@@ -686,7 +676,28 @@ fn build(
     put("profile_audit", Value::Array(Vec::new()));
     put("spans", Value::Array(Vec::new()));
     // A config with discovered tools is refused above.
-    put("discovered_tools", Value::Array(Vec::new()));
+    // `self.context_manager.discovered_tool_state()` (`:3470`): a row per
+    // tool in discovery order, `group` only for a tool loaded with its group.
+    put(
+        "discovered_tools",
+        Value::Array(
+            engine
+                .context_manager()
+                .discovered_tool_state()
+                .into_iter()
+                .map(|row| {
+                    let mut out = Map::new();
+                    out.insert("name".into(), Value::from(row.name));
+                    out.insert("last_used".into(), Value::from(row.last_used));
+                    out.insert("called".into(), Value::Bool(row.called));
+                    if let Some(group) = row.group {
+                        out.insert("group".into(), Value::from(group));
+                    }
+                    Value::Object(out)
+                })
+                .collect(),
+        ),
+    );
     put(
         "deferred_tool_groups",
         state_fields
