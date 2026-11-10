@@ -394,3 +394,17 @@ def test_compaction_providers_are_wrapped_as_the_pin_wraps_them(monkeypatch) -> 
     assert ladder.per_call_timeout_seconds == engine.config.rc.compaction_summary_timeout_seconds
     if hasattr(engine, "_native_compaction_rungs"):
         assert engine._native_compaction_rungs == [("cheap", "c"), ("cheaper", "")]
+
+
+def test_wire_rounds_number_the_turn_id_and_restart_the_blocks() -> None:
+    engine = _engine()
+    engine.turn_count = 1
+    assert engine._wire_round_seq == 0 and engine.turn_id() == "turn-run-1-1"
+    assert [engine.next_block_idx(), engine.next_block_idx()] == [0, 1]
+    assert engine._block_idx == 2
+    engine.begin_wire_round()
+    assert engine.turn_id() == "turn-run-1-1-1" and engine.next_block_idx() == 0
+    engine.reset_block_idx()
+    assert engine._block_idx == 0
+    engine._wire_round_seq = 0
+    assert engine.turn_id() == "turn-run-1-1"

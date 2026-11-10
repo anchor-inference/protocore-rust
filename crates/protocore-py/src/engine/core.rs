@@ -792,6 +792,28 @@ impl QueryEngineCore {
         Ok(self.engine("turn_id")?.turn_id())
     }
 
+    /// `begin_wire_round()` (`query_engine.py:2730`): the next assistant
+    /// message's round, with `turn_id()` suffixed and the block index at 0.
+    fn begin_wire_round(&self) -> PyResult<()> {
+        self.engine("begin_wire_round")?
+            .with_state_host(|s| s.begin_wire_round());
+        Ok(())
+    }
+
+    /// `next_block_idx()` (`:2747`).
+    fn next_block_idx(&self) -> PyResult<i64> {
+        Ok(self
+            .engine("next_block_idx")?
+            .with_state_host(|s| s.next_block_idx()))
+    }
+
+    /// `reset_block_idx()` (`:2753`).
+    fn reset_block_idx(&self) -> PyResult<()> {
+        self.engine("reset_block_idx")?
+            .with_state_host(|s| s.reset_block_idx());
+        Ok(())
+    }
+
     #[getter]
     fn _current_turn_task(&self, py: Python<'_>) -> Py<PyAny> {
         self.cell
