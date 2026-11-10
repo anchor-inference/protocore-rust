@@ -1088,7 +1088,6 @@ pub async fn stream_one_assistant_message(
             }
             // ── The output budget ran out before the round finished
             // (`:3851-3884`).
-            recovery::output_truncated_without_policy(engine, &result)?;
             let partial = {
                 let (engine, result) = (engine.clone(), result.clone());
                 Arc::new(move || {
@@ -1914,6 +1913,7 @@ pub mod policies {
             Arc::new(longfile),
             Arc::new(empty_model_turn(engine)),
             Arc::new(provider_failure(engine)),
+            Arc::new(super::recovery::output_cap_policy(engine)),
             Arc::new(CancellationPolicy::new(teardown)),
             Arc::new(guard),
         ];

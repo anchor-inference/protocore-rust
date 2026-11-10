@@ -1073,24 +1073,24 @@ async fn the_idle_budget_is_per_delta_and_spares_a_live_stream() {
 }
 
 /// A stream that ends without a finish is a cut round the reference resumes
-/// (`OutputCapRecoveryPolicy`); that recovery is not built, and the turn
-/// says so instead of completing on the partial.
+/// (`OutputCapRecoveryPolicy`): the run asks the model to carry on rather
+/// than complete on the partial.
 #[tokio::test]
-async fn a_round_without_a_finish_is_refused_as_not_built() {
+async fn a_round_without_a_finish_is_resumed() {
     let rig = rig();
     rig.llm.queue_scripted_stream(vec![stream_event(
         "content_block_delta",
         json!({"kind": "text", "text": "The total is EUR 12"}),
     )]);
+    rig.llm.queue_response(".50", StopReason::EndTurn, 1, 1);
     let admitted = rig.engine.admit(Some(user("hello"))).unwrap();
     let (mut pull, task) = start(&rig.engine, admitted);
-    collect(&mut pull).await;
-    let out = task.await.unwrap();
-    assert!(
-        matches!(&out, Err(TurnError::Unbuilt { what, .. }) if what.contains("OutputCapRecoveryPolicy")),
-        "{out:?}"
-    );
-    assert_ne!(rig.engine.state(), LoopState::Completed);
+    let events = collect(&mut pull).await;
+    task.await.unwrap().unwrap();
+    assert!(events.iter().any(|e| e.kind.as_str() == "state_changed"
+        && e.payload.get("reason") == Some(&json!("max_output_token_recovery"))));
+    assert_eq!(rig.llm.call_count(), 2);
+    assert_eq!(rig.engine.state(), LoopState::Completed);
 }
 
 /// A provider that raises an `LLMProviderError` whose verdict a host read
