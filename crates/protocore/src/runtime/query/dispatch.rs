@@ -24,10 +24,10 @@ use super::terminal::LOGGER;
 use crate::contracts::interrupt::PendingInterrupt;
 use crate::contracts::tool_outcome::{ToolInvocationRecord, ToolInvocationState};
 use crate::contracts::turn_policy::TurnFlagsCell;
-use crate::contracts::types::ToolCall;
 use crate::contracts::types::{
     ContentBlock, ContractModel, Message, MessageRole, ToolResultBlock, ToolUseBlock,
 };
+use crate::contracts::types::{HookEvent, ToolCall};
 use crate::json_utils::loads_lenient;
 use crate::ports::drive::CallCx;
 use crate::ports::history::HistorySnapshot;
@@ -37,6 +37,13 @@ use crate::runtime::intent;
 use crate::runtime::query_engine::{QueryEngine, TurnError};
 use crate::runtime::tool_outcomes::{result_position, unanswered_tool_uses};
 use crate::runtime::turn_policies::TurnPolicyRegistry;
+
+mod serial;
+
+pub use serial::{
+    RoundSink, RoundState, mark_pending_approval, park_pause_interrupt, result_block_from_outcome,
+    tool_result_content_with_finalization_hint,
+};
 
 const AREA: &str = "dispatch";
 
@@ -56,30 +63,318 @@ pub struct DispatchRound {
 
 /// The tool round of `_stream_one_assistant_message` (`query.py:4151-4797`):
 /// the per-message cap, the calls held for rules, the hook predicate and
-/// its cancel checkpoint, the parallel and delegation partitions, and the
-/// walk over `pending_tool_calls` in batches. Every result lands in the
-/// history; `max_messages` grows by the corrective turns it grants.
+/// its cancel checkpoint, the parallel partition, and the serial walk over
+/// `pending_tool_calls`. Every result lands in the history; `max_messages`
+/// grows by the corrective turns it grants. A fanned-out batch (two or more
+/// adjacent concurrent-safe calls) is not built natively.
 pub async fn dispatch_tool_calls(
-    _engine: &QueryEngine,
-    _cx: &mut CallCx,
-    _flags: &TurnFlagsCell,
-    _policies: &TurnPolicyRegistry,
-    _pending_tool_calls: &[ToolCall],
-    _max_messages: &mut i64,
+    engine: &QueryEngine,
+    cx: &mut CallCx,
+    flags: &TurnFlagsCell,
+    policies: &TurnPolicyRegistry,
+    pending_tool_calls: &[ToolCall],
+    max_messages: &mut i64,
 ) -> Result<DispatchRound, TurnError> {
-    Err(TurnError::unbuilt(
-        AREA,
-        "the tool round of _stream_one_assistant_message",
-    ))
+    flags.with(|f| {
+        f.approval_pending = false;
+        f.terminal_tool_completed = false;
+    });
+    let over_cap = serial::calls_over_cap(engine, pending_tool_calls);
+    let not_over: Vec<ToolCall> = pending_tool_calls
+        .iter()
+        .filter(|tc| !over_cap.contains(&tc.id))
+        .cloned()
+        .collect();
+    let held = crate::runtime::tool_deferral::calls_held_for_rules(engine, cx, &not_over)?;
+    serial::with_round(engine, |r| {
+        r.over_cap_tool_call_ids = over_cap.clone();
+        r.rules_first_tool_call_ids = held.clone();
+    });
+    let mut round = DispatchRound::default();
+    let mut sink = serial::RoundSink::new();
+
+    let hook_predicate = pre_tool_use_match_predicate(engine, cx).await?;
+
+    super::cancel_checkpoint(engine, cx, flags, policies).await?;
+    if flags.snapshot().terminal_yielded {
+        return Ok(round);
+    }
+
+    let rc = engine.rc();
+    let mut parallel_eligible = vec![false; pending_tool_calls.len()];
+    if rc.parallel_read_tools_enabled {
+        for (i, tc) in pending_tool_calls.iter().enumerate() {
+            parallel_eligible[i] = !over_cap.contains(&tc.id)
+                && !held.contains_key(&tc.id)
+                && is_parallel_safe_tool(cx, tc, hook_predicate.as_ref())?;
+        }
+    }
+
+    if !engine.with_state_host(|s| s.run_delegated) {
+        let mut delegates = false;
+        for tc in pending_tool_calls {
+            if serial::tool_is_delegation(engine, cx, tc)? {
+                delegates = true;
+                break;
+            }
+        }
+        if delegates {
+            engine.with_state_host(|s| s.run_delegated = true);
+        }
+    }
+
+    let n = pending_tool_calls.len();
+    let configured_fanout = rc.parallel_read_tools_max_fanout;
+    let max_fanout = if configured_fanout > 0 {
+        usize::try_from(configured_fanout).unwrap_or(usize::MAX)
+    } else {
+        n
+    };
+    let mut idx = 0;
+    while idx < n {
+        if engine.stop_requested() && !sink.parked.is_empty() {
+            for wait in std::mem::take(&mut sink.parked) {
+                engine.with_state_host(|s| {
+                    s.pending_interrupts = crate::contracts::interrupt::release_interrupt(
+                        &s.pending_interrupts,
+                        Some(&wait.interrupt_id),
+                        None,
+                    );
+                });
+            }
+            flags.with(|f| f.approval_pending = false);
+        }
+        super::cancel_checkpoint(engine, cx, flags, policies).await?;
+        if flags.snapshot().terminal_yielded {
+            round.parked_calls = sink.parked;
+            return Ok(round);
+        }
+        let single_batch = if parallel_eligible[idx] {
+            let start = idx;
+            while idx < n && parallel_eligible[idx] && (idx - start) < max_fanout {
+                idx += 1;
+            }
+            if idx - start > 1 {
+                return Err(TurnError::unbuilt(
+                    AREA,
+                    "a fanned-out batch of concurrent-safe tool calls",
+                ));
+            }
+            true
+        } else {
+            idx += 1;
+            false
+        };
+        let tool_call = &pending_tool_calls[idx - 1];
+        let held_count = sink.parked.len();
+        serial::dispatch_tool(engine, cx, tool_call, &mut sink).await?;
+        if sink.parked.len() > held_count {
+            flags.with(|f| f.approval_pending = true);
+            continue;
+        }
+        if flags.snapshot().approval_pending {
+            continue;
+        }
+        if !single_batch && prose_gate_just_injected(engine) {
+            *max_messages = (*max_messages).max(flags.snapshot().assistant_message_idx + 1);
+            round.self_verify_injected = true;
+            break;
+        }
+        if serial::history_tool_result_is_terminal(engine, &tool_call.id) {
+            if super::terminal::finalise_or_verify_first(engine, cx, flags).await? {
+                *max_messages = (*max_messages).max(flags.snapshot().assistant_message_idx + 1);
+                round.self_verify_injected = true;
+            }
+            break;
+        }
+    }
+    round.parked_calls = sink.parked;
+    Ok(round)
+}
+
+/// `_prose_gate_just_injected(engine)` (`query.py:8802`).
+fn prose_gate_just_injected(engine: &QueryEngine) -> bool {
+    use crate::contracts::types::{
+        SYNTHETIC_RECOVERY_METADATA_KEY, SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR,
+    };
+    let history = engine.history();
+    history.last().is_some_and(|last| {
+        last.role == MessageRole::User
+            && last.metadata.get(SYNTHETIC_RECOVERY_METADATA_KEY)
+                == Some(&Value::from(SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR))
+    })
+}
+
+/// A predicate over tool names: "could an enabled `pre_tool_use` hook match
+/// this name?".
+pub enum HookMatch {
+    /// The hooks could not be listed: every tool could match.
+    Everything,
+    /// The matchers of the enabled hooks.
+    Matchers(Vec<Map<String, Value>>),
+}
+
+impl HookMatch {
+    pub fn could_match(&self, tool_name: &str) -> bool {
+        match self {
+            HookMatch::Everything => true,
+            HookMatch::Matchers(all) => all
+                .iter()
+                .any(|m| hook_matchers_could_match_tool(m, tool_name)),
+        }
+    }
+}
+
+/// `_pre_tool_use_match_predicate(engine)` (`query.py:6716`).
+async fn pre_tool_use_match_predicate(
+    engine: &QueryEngine,
+    cx: &CallCx,
+) -> Result<Option<HookMatch>, TurnError> {
+    let hooks = cx.ports().hooks.clone();
+    let config = engine.config();
+    match hooks
+        .list(cx, &config.tenant_id, Some(HookEvent::PreToolUse))
+        .await
+    {
+        Ok(specs) => Ok(Some(HookMatch::Matchers(
+            specs
+                .into_iter()
+                .filter(|s| s.enabled)
+                .map(|s| s.matchers)
+                .collect(),
+        ))),
+        Err(crate::ports::PortError::Exception(raised))
+            if !raised.is_instance("protocore._rs.UnbuiltError") =>
+        {
+            tracing::warn!(
+                target: LOGGER,
+                "DIAG query.pre_tool_use_predicate.list_failed tenant={} — falling back to serial dispatch for the turn",
+                config.tenant_id
+            );
+            Ok(Some(HookMatch::Everything))
+        }
+        Err(other) => Err(other.into()),
+    }
+}
+
+/// `_hook_matchers_could_match_tool(matchers, tool_name)` (`query.py:6649`).
+pub fn hook_matchers_could_match_tool(matchers: &Map<String, Value>, tool_name: &str) -> bool {
+    for (key, spec) in matchers {
+        if key != "tool_name" {
+            return true;
+        }
+        match spec {
+            Value::Object(ops) => {
+                for (op, expected) in ops {
+                    match op.as_str() {
+                        "$eq" => {
+                            if expected.as_str() != Some(tool_name) {
+                                return false;
+                            }
+                        }
+                        "$ne" => {
+                            if expected.as_str() == Some(tool_name) {
+                                return false;
+                            }
+                        }
+                        "$in" => match expected {
+                            Value::Array(items)
+                                if items.iter().any(|v| v.as_str() == Some(tool_name)) => {}
+                            _ => return false,
+                        },
+                        "$nin" => {
+                            if let Value::Array(items) = expected
+                                && items.iter().any(|v| v.as_str() == Some(tool_name))
+                            {
+                                return false;
+                            }
+                        }
+                        "$exists" => {
+                            if !serial_truthy(expected) {
+                                return false;
+                            }
+                        }
+                        "$regex" => {
+                            let Some(pattern) = expected.as_str() else {
+                                return false;
+                            };
+                            // A pattern the `regex` crate cannot read (a
+                            // look-around, a backreference) reads as one that
+                            // could match: the call goes the serial way.
+                            match regex::Regex::new(&format!("^(?:{pattern})$")) {
+                                Ok(re) => {
+                                    if !re.is_match(tool_name) {
+                                        return false;
+                                    }
+                                }
+                                Err(_) => return true,
+                            }
+                        }
+                        _ => return true,
+                    }
+                }
+            }
+            other => {
+                if other.as_str() != Some(tool_name) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+fn serial_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(o) => !o.is_empty(),
+    }
+}
+
+/// `_is_parallel_safe_tool(engine, tool_call, hook_match_predicate)`
+/// (`query.py:6455`).
+fn is_parallel_safe_tool(
+    cx: &CallCx,
+    tool_call: &ToolCall,
+    hooks: Option<&HookMatch>,
+) -> Result<bool, TurnError> {
+    let Some(tool) = cx.ports().tools.get(cx, &tool_call.name)? else {
+        return Ok(false);
+    };
+    if !tool.is_concurrent_safe(cx)? || tool.is_destructive(cx)? {
+        return Ok(false);
+    }
+    Ok(!hooks.is_some_and(|h| h.could_match(&tool_call.name)))
 }
 
 /// `_interrupt_parked_event(engine, parked_calls[0])` (`query.py:11018`):
 /// the one announcement of a message whose calls a gate held.
 pub fn interrupt_parked_event(
-    _engine: &QueryEngine,
-    _parked: &PendingInterrupt,
+    engine: &QueryEngine,
+    parked: &PendingInterrupt,
 ) -> Result<TurnEvent, TurnError> {
-    Err(TurnError::unbuilt(AREA, "_interrupt_parked_event"))
+    let mut payload = Map::new();
+    payload.insert("turn_id".into(), Value::from(engine.turn_id()));
+    payload.insert("interrupt".into(), Value::Object(parked.to_dict()));
+    payload.insert(
+        "pending_interrupts".into(),
+        Value::Array(
+            engine
+                .pending_interrupts()
+                .iter()
+                .map(|i| Value::Object(i.to_dict()))
+                .collect(),
+        ),
+    );
+    Ok(super::turn_event(
+        engine,
+        EventType::InterruptParked,
+        payload,
+    ))
 }
 
 /// `_parsed_arguments(arguments_json)` (`query.py:12913`): the values a
@@ -284,12 +579,10 @@ pub async fn discard_answered_tool_outcomes(
 }
 
 /// `if engine.open_intents: async for evt in
-/// _settle_interrupted_tool_intents(engine)` (`query.py:2454`,
-/// `:11197`). The native state carries no open intents until the area
-/// builds them, so a run never has one to settle.
+/// _settle_interrupted_tool_intents(engine)` (`query.py:2454`, `:11197`).
 pub async fn settle_interrupted_tool_intents(
-    _engine: &QueryEngine,
-    _cx: &mut CallCx,
+    engine: &QueryEngine,
+    cx: &mut CallCx,
 ) -> Result<(), TurnError> {
-    Ok(())
+    serial::settle_interrupted_tool_intents(engine, cx).await
 }
