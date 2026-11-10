@@ -513,3 +513,25 @@ def test_a_host_attribute_the_snapshot_cannot_see_is_refused() -> None:
         engine.snapshot()
     engine._finalize_prose_gate_used = None
     assert isinstance(engine.snapshot(), dict)
+
+
+async def test_query_resets_when_called_and_drives_without_admission() -> None:
+    from protocore.contracts.types import Message, MessageRole, TextBlock
+    from protocore.runtime.query import _query
+
+    assert not inspect.isasyncgenfunction(_query)
+    llm = InMemoryLLMProvider()
+    llm.queue_response(text="hi there")
+    engine = _engine(llm_provider=llm)
+    engine.history.append(Message(role=MessageRole.user, content_blocks=[TextBlock(text="hi")]))
+    engine._terminal_only_active = True
+    turns = rs.runtime_info()["drives_native"]
+    gen = _query(engine)
+    # The reset is the call's, not the first step's.
+    assert engine._terminal_only_active is False
+    assert inspect.isasyncgen(gen)
+    events = [str(event.type) async for event in gen]
+    assert "message_stop" in events
+    assert engine._current_turn_task is None
+    assert rs.runtime_info()["drives_native"] == turns + 1
+    assert engine.history[-1].role == MessageRole.assistant

@@ -351,6 +351,17 @@ impl QueryEngineCore {
         self.objects.bind(py).set_item(slot, obj)
     }
 
+    /// The crate engine and `weakref.ref(self)`, for a turn opened on this
+    /// object by a module function (`_query`).
+    pub(crate) fn native_and_weak(
+        &self,
+        py: Python<'_>,
+        name: &str,
+    ) -> PyResult<(QueryEngine, Py<PyAny>)> {
+        let built = self.built.get().ok_or_else(|| not_built(name))?;
+        Ok((built.engine.clone(), built.weak.clone_ref(py)))
+    }
+
     fn object(&self, py: Python<'_>, slot: &str) -> PyResult<Py<PyAny>> {
         self.objects
             .bind(py)
