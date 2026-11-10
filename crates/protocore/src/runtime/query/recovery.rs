@@ -126,7 +126,13 @@ pub fn reason_permits_provider_advance(exc: &PortError) -> bool {
     }
     let reason = match (&error.classified, &error.classified_fields) {
         (Some(verdict), _) => Some(verdict.reason.as_str().to_string()),
-        (None, Some(fields)) => fields.reason.clone(),
+        // `str(getattr(reason, "value", reason))`.
+        (None, Some(fields)) => fields.reason.as_ref().map(|reason| match reason {
+            Value::String(text) => text.clone(),
+            Value::Bool(true) => "True".into(),
+            Value::Bool(false) => "False".into(),
+            other => other.to_string(),
+        }),
         (None, None) => None,
     };
     reason.is_some_and(|r| PROVIDER_ADVANCE_REASONS.iter().any(|a| a.as_str() == r))
