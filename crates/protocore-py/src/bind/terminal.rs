@@ -12,6 +12,9 @@
 //! work on the crate engine behind it; any other object is a `TypeError`.
 //! `forced_terminal.is_armed` / `request_mode`, which the pin documents as
 //! taking any object, read a foreign object's attributes as the pin does.
+//!
+//! The engine's private attributes of these modules are slots over the
+//! crate's state ([`slots`]).
 
 use pyo3::prelude::*;
 
@@ -21,6 +24,7 @@ mod forced;
 mod longfile;
 mod narration;
 mod pending;
+mod slots;
 mod soft_stop;
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -30,5 +34,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     pending::register(m)?;
     longfile::register(m)?;
     soft_stop::register(m)?;
+    slots::register_all(m.py())?;
     Ok(())
 }
