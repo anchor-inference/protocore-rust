@@ -235,6 +235,8 @@ fn spent() -> EngineState {
             terminal_call_forced_mode: Some("required".into()),
             transient_stream_retry_count: 1,
         },
+        pinned_tool_result_ids: ["c1".to_string()].into_iter().collect(),
+        trimmed_tool_result_ids: ["c2".to_string()].into_iter().collect(),
     }
 }
 
@@ -343,6 +345,8 @@ fn field(state: &EngineState, name: &str) -> String {
         "tool_call_ledger_seq" => s.tool_call_ledger_seq.to_string(),
         "tool_call_ledger_truncated" => s.tool_call_ledger_truncated.to_string(),
         "circuit_broken_tools" => format!("{:?}", s.circuit_broken_tools),
+        "pinned_tool_result_ids" => format!("{:?}", s.pinned_tool_result_ids),
+        "trimmed_tool_result_ids" => format!("{:?}", s.trimmed_tool_result_ids),
         "compaction_attempted_for_current_turn" => {
             s.compaction_attempted_for_current_turn.to_string()
         }
@@ -487,6 +491,8 @@ fn classified() -> Inventory {
         exact_token_counts => Some("_exact_token_counts"),
         live_reasoning_effort => Some("_live_reasoning_effort"),
         last_request_manifest => Some("_last_request_manifest"),
+        pinned_tool_result_ids => Some("_pinned_tool_result_ids"),
+        trimmed_tool_result_ids => Some("_trimmed_tool_result_ids"),
     ],
     started_over: [
         state, turn_count, block_idx, wire_round_seq, run_started_monotonic,

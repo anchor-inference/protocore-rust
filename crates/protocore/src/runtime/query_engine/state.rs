@@ -195,6 +195,14 @@ pub struct EngineState {
     /// `_terminal_backstop_turn_active` (`:1364`): the wind-down an exhausted
     /// output budget began is under way; the next message keeps the count.
     pub terminal_backstop_turn_active: bool,
+    /// `_pinned_tool_result_ids` (`:1535`): the results a call asked to keep
+    /// (`pin_tool_result`); eviction and stale trimming leave them whole.
+    /// Kept by a re-arm.
+    pub pinned_tool_result_ids: std::collections::HashSet<String>,
+    /// `_trimmed_tool_result_ids` (`:1541`): the results the request view has
+    /// cut down to their head, sticky for the run; seeded from the config's
+    /// `trimmed_tool_result_ids`, kept by a re-arm.
+    pub trimmed_tool_result_ids: std::collections::HashSet<String>,
 }
 
 /// `_idle_compaction_probe` (`query_engine.py:1314`).
@@ -296,6 +304,8 @@ impl Default for EngineState {
             context_overflow_corrective_retry_count: 0,
             max_output_recovery_count: 0,
             terminal_backstop_turn_active: false,
+            pinned_tool_result_ids: Default::default(),
+            trimmed_tool_result_ids: Default::default(),
         }
     }
 }
