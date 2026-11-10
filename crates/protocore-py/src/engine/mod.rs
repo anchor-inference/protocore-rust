@@ -53,6 +53,7 @@ pub(crate) mod self_verify;
 pub(crate) mod slot_attrs;
 pub(crate) mod stop;
 pub(crate) mod turn;
+pub(crate) mod view;
 pub(crate) mod watched;
 
 use crate::surface::namespace::publish;
@@ -74,6 +75,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     {
         slot_attrs::register_probe(py)?;
         m.add_function(wrap_pyfunction!(slot_attrs::_slot_attr_register_twice, m)?)?;
+        m.add_function(wrap_pyfunction!(view::_engine_view_probe, m)?)?;
     }
     publish(m, MODULE, "RUN_MODES", config::run_modes(py)?)?;
     publish(
