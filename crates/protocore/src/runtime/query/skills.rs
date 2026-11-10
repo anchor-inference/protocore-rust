@@ -84,11 +84,34 @@ pub async fn run_catalogue_blocks(
         None => true,
     };
     let block = render.settle(fits);
-    // `_report_skill_catalog_drift` has nothing to compare on a run not
-    // resumed from a snapshot that recorded a catalogue (the native resume
-    // refuses such a snapshot).
     engine.with_state(cx, |s| s.skill_catalog_block = Some(block.clone()));
+    report_skill_catalog_drift(engine, cx, &block);
     Ok(block)
+}
+
+/// `_report_skill_catalog_drift(engine, block)` (`query.py:13367-13392`):
+/// once, after a resume, say when the rebuilt block differs from the one the
+/// previous process recorded.
+fn report_skill_catalog_drift(engine: &QueryEngine, cx: &mut CallCx, block: &str) {
+    let Some(expected) = engine.with_state(cx, |s| s.resumed_skill_catalog_sha256.take()) else {
+        return;
+    };
+    use sha2::{Digest, Sha256};
+    let rebuilt: String = Sha256::digest(block.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    if rebuilt == expected {
+        return;
+    }
+    tracing::warn!(
+        target: "protocore.runtime.query",
+        "DIAG skill_catalog.rebuilt_differently run_id={} expected={} rebuilt={}; the cached \
+         prompt prefix is invalid for the rest of this run",
+        engine.config().run_id,
+        expected,
+        rebuilt
+    );
 }
 
 /// The fallback of `_count` (`query.py:13348`): `max(1, len(text) // 4)`.

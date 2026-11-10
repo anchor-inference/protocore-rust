@@ -115,13 +115,20 @@ impl Spinner {
                 return Some(found);
             }
             spins = spins.wrapping_add(1);
-            if spins.is_multiple_of(SPINS_PER_CLOCK_READ) && start.elapsed() >= budget {
-                self.skip
-                    .store(WAITS_WITHOUT_SPIN_AFTER_A_MISS, Ordering::Relaxed);
-                STATS.misses.fetch_add(1, Ordering::Relaxed);
-                return None;
+            if spins.is_multiple_of(SPINS_PER_CLOCK_READ) {
+                if start.elapsed() >= budget {
+                    self.skip
+                        .store(WAITS_WITHOUT_SPIN_AFTER_A_MISS, Ordering::Relaxed);
+                    STATS.misses.fetch_add(1, Ordering::Relaxed);
+                    return None;
+                }
+                // The other side may be waiting for this very CPU (more
+                // threads than cores): let it run. With a core to spare
+                // the call returns at once.
+                std::thread::yield_now();
+            } else {
+                std::hint::spin_loop();
             }
-            std::hint::spin_loop();
         }
     }
 }
