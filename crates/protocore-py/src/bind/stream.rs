@@ -9,6 +9,7 @@
 
 mod delta_bridge;
 mod driven;
+mod request_budget;
 mod resilience;
 
 use pyo3::prelude::*;
@@ -16,5 +17,6 @@ use pyo3::prelude::*;
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     resilience::register(m)?;
     delta_bridge::register(m)?;
+    request_budget::register(m)?;
     Ok(())
 }
