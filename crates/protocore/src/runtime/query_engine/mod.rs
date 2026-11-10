@@ -198,6 +198,15 @@ pub trait EngineHost: Send + Sync {
         let _ = (llm, model_name);
     }
 
+    /// The engine learned a token-estimate factor
+    /// (`set_token_estimate_calibration`, `:4451`): the native config already
+    /// carries it; the host brings the config object it keeps along
+    /// (`self.config = replace(self.config, rc=...)`), so the next turn,
+    /// which reads the host's config again, starts from what was learned.
+    fn calibration_changed(&self, factor: f64) {
+        let _ = factor;
+    }
+
     /// `driving_turn` entered (`query_engine.py:2137`):
     /// `self._current_turn_task = asyncio.current_task()` — on the task
     /// that consumes the drive.
@@ -993,6 +1002,9 @@ impl QueryEngine {
         }
         self.set_config(config);
         self.with_state_host(|s| s.token_estimate_calibration_model = model_name.to_string());
+        if let Some(host) = self.host() {
+            host.calibration_changed(factor);
+        }
     }
 
     /// `engine.effective_reasoning_effort` (`:4339`): the live effort, else
