@@ -1068,8 +1068,13 @@ pub fn split_host<'py>(
 ) -> PyResult<(Value, HostFields)> {
     // A float field given `inf`, `-inf` or `nan` (see `model_non_finite`).
     if let Some(given) = input
-        && let Some((stood_in, held)) =
-            crate::types::model_non_finite::split(py, checks, model, model, given)?
+        && let Some((stood_in, held)) = crate::types::model_non_finite::split(
+            py,
+            checks,
+            model,
+            &crate::types::model_input::called_as(model),
+            given,
+        )?
     {
         let (document, fields) = split_host_with(py, model, host, Some(stood_in.as_any()))?;
         return Ok((document, fields.with(py, held)));
@@ -3228,7 +3233,7 @@ macro_rules! frozen_py_model {
                     return Self::instantiate_as(cls, made?);
                 }
                 let built = (|| -> PyResult<Self> {
-                    let (document, host) = Self::with_checks(|checks| $crate::types::model::split_host_mirrored_in(py, Some(checks), $pyname, Self::HOST, Self::MIRROR, Some(&obj)))?;
+                    let (document, host) = { let _title = $crate::types::model_input::TitleGuard::class(cls); Self::with_checks(|checks| $crate::types::model::split_host_mirrored_in(py, Some(checks), $pyname, Self::HOST, Self::MIRROR, Some(&obj)))? };
                     let given = $crate::types::model::given_of(&obj, &document)?;
                     Self::from_document(py, document, host, given, true)
                 })();
@@ -3250,7 +3255,7 @@ macro_rules! frozen_py_model {
                     $crate::types::model_input::require_mapping(py, $crate::types::model_input::Title::Class(cls), mapping.bind(py), true)?;
                     Self::with_checks(|checks| $crate::types::model_input::check_nested_in(py, Some(checks), $crate::types::model_input::Title::Class(cls), $pyname, mapping.bind(py), true))?;
                     let given = $crate::types::pydantic::GivenFields::from_py(mapping.bind(py))?;
-                    let (document, host) = Self::with_checks(|checks| $crate::types::model::split_host_mirrored_in(py, Some(checks), $pyname, Self::HOST, Self::MIRROR, Some(mapping.bind(py))))?;
+                    let (document, host) = { let _title = $crate::types::model_input::TitleGuard::class(cls); Self::with_checks(|checks| $crate::types::model::split_host_mirrored_in(py, Some(checks), $pyname, Self::HOST, Self::MIRROR, Some(mapping.bind(py))))? };
                     Self::from_document(py, document, host, given, true)
                 })();
                 match built {

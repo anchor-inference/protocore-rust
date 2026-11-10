@@ -147,7 +147,12 @@ What the base does now, beyond the description above (which it keeps):
   wrong scalar) is reported once these are fixed, as it is for every other
   error of the base. A constructor is not handed its class, so an error
   raised by a Python subclass's constructor carries the native class's name
-  as its title. `ConstantGroup` is a hand-written class of the rc area; it
+  as its title. The refusals of a canonical-object field and of a non-finite
+  float under a bound are titled with the class called by `model_validate` and
+  `model_validate_json` (`model_input::TitleGuard`, held while the input is
+  read), and by the constructor of the native class itself; only a Python
+  subclass's constructor still names the native class there
+  (`crates/protocore-py/tests/test_types_error_title.py`). `ConstantGroup` is a hand-written class of the rc area; it
   makes the same two calls (`require_mapping`, `check_nested`) before its own
   reading.
 - **A `bytes` field read back** from the dump (`as_annotated`) decodes standard
