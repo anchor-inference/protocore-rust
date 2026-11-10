@@ -252,6 +252,53 @@ pub fn await_transient_retry_backoff(engine: &QueryEngine) -> BackoffWait {
     })
 }
 
+/// The delay of [`transient_retry_backoff_seconds`] from its inputs:
+/// `base * 2 ** (attempt - 1)` (none for a base that is not above zero),
+/// a server-stated `retry_after` above zero taking precedence when longer,
+/// both clamped by a ceiling above zero, never below zero. Python's
+/// `max`/`min` keep the first of a pair they cannot order.
+pub fn transient_retry_backoff(
+    base: f64,
+    ceiling: f64,
+    attempt: i64,
+    retry_after: Option<f64>,
+) -> f64 {
+    let exponent = (attempt - 1).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+    let mut delay = if base > 0.0 {
+        base * 2f64.powi(exponent)
+    } else {
+        0.0
+    };
+    if let Some(after) = retry_after
+        && after > 0.0
+        && after > delay
+    {
+        delay = after;
+    }
+    if ceiling > 0.0 && ceiling < delay {
+        delay = ceiling;
+    }
+    if delay > 0.0 { delay } else { 0.0 }
+}
+
+/// `_transient_retry_backoff_seconds(rc, attempt, exc)` (`query.py:8588`):
+/// the `Retry-After` is the one the classifier put on the error's verdict.
+pub fn transient_retry_backoff_seconds(
+    rc: &crate::contracts::runtime_constants::LoopConstants,
+    attempt: i64,
+    exc: &PortError,
+) -> f64 {
+    let retry_after = crate::runtime::loop_strategies::llm_error_of(exc)
+        .and_then(|e| e.classified)
+        .and_then(|verdict| verdict.retry_after_seconds);
+    transient_retry_backoff(
+        rc.llm_transient_error_retry_backoff_base_seconds,
+        rc.llm_transient_error_retry_backoff_max_seconds,
+        attempt,
+        retry_after,
+    )
+}
+
 /// `_draw_transient_retry(engine)` (`query.py:618`): one in-place retry
 /// drawn from the run's recovery budget.
 pub fn draw_transient_retry(engine: &QueryEngine) -> RunPredicate {
