@@ -33,6 +33,15 @@ const TL_EVIDENCE: Shape = shape!(
     []
 );
 const TL_UNTRUSTED: Shape = shape!("protocore.contracts.tools.Tool", "untrusted", Attr, [], []);
+const TL_ALWAYS_LOAD: Shape = shape!(
+    "protocore.contracts.tools.Tool",
+    "always_load",
+    Attr,
+    [],
+    []
+);
+const TL_TOOL_GROUP: Shape = shape!("protocore.contracts.tools.Tool", "tool_group", Attr, [], []);
+const TL_TOOL_ROLES: Shape = shape!("protocore.contracts.tools.Tool", "tool_roles", Attr, [], []);
 const TL_INVOKE: Shape = shape!(
     "protocore.contracts.tools.Tool",
     "invoke",
@@ -229,6 +238,37 @@ impl Tool for PyTool {
             Err(err) => Err(err),
         }
     }
+    fn always_loaded(&self, cx: &CallCx) -> Result<bool, PortError> {
+        // `bool(getattr(tool, "always_load", False))`.
+        match self.0.call_sync::<Truthy>(cx, &TL_ALWAYS_LOAD, Args::new()) {
+            Ok(v) => Ok(v.0),
+            Err(err) if err.is_instance("builtins.AttributeError") => Ok(false),
+            Err(err) => Err(err),
+        }
+    }
+    fn tool_group(&self, cx: &CallCx) -> Result<Option<String>, PortError> {
+        // `tool_group_of`: an explicit group counts only as a non-empty str.
+        match self
+            .0
+            .call_sync::<OwnGroup>(cx, &TL_TOOL_GROUP, Args::new())
+        {
+            Ok(v) => Ok(v.0),
+            Err(err) if err.is_instance("builtins.AttributeError") => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+    fn discovers_tools(&self, cx: &CallCx) -> Result<bool, PortError> {
+        // `discovery_tool_names`: `own` is read only as a tuple, frozenset
+        // or list, and holds the role by equality.
+        match self
+            .0
+            .call_sync::<StatesDiscovery>(cx, &TL_TOOL_ROLES, Args::new())
+        {
+            Ok(v) => Ok(v.0),
+            Err(err) if err.is_instance("builtins.AttributeError") => Ok(false),
+            Err(err) => Err(err),
+        }
+    }
     fn invoke<'a>(
         &'a self,
         cx: &CallCx,
@@ -240,6 +280,43 @@ impl Tool for PyTool {
     }
     fn host_object(&self) -> Option<HostValue> {
         Some(HostValue::new(PyHost(self.0.shared())))
+    }
+}
+
+/// A `tool_group` attribute: the string when it is a non-empty `str`.
+struct OwnGroup(Option<String>);
+
+impl FromHost for OwnGroup {
+    fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        match value.cast::<pyo3::types::PyString>() {
+            Ok(text) => {
+                let text = text.to_str()?;
+                Ok(OwnGroup((!text.is_empty()).then(|| text.to_owned())))
+            }
+            Err(_) => Ok(OwnGroup(None)),
+        }
+    }
+}
+
+/// A `tool_roles` attribute that is a tuple, frozenset or list holding the
+/// `discovers_tools` role.
+struct StatesDiscovery(bool);
+
+impl FromHost for StatesDiscovery {
+    fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        use pyo3::types::{PyFrozenSet, PyList, PyTuple};
+        if !(value.is_instance_of::<PyTuple>()
+            || value.is_instance_of::<PyFrozenSet>()
+            || value.is_instance_of::<PyList>())
+        {
+            return Ok(StatesDiscovery(false));
+        }
+        for role in value.try_iter()? {
+            if role?.eq("discovers_tools")? {
+                return Ok(StatesDiscovery(true));
+            }
+        }
+        Ok(StatesDiscovery(false))
     }
 }
 
@@ -502,6 +579,9 @@ pub(crate) const SHAPES: &[Shape] = &[
     TL_DEFINITION,
     TL_EVIDENCE,
     TL_UNTRUSTED,
+    TL_ALWAYS_LOAD,
+    TL_TOOL_GROUP,
+    TL_TOOL_ROLES,
     TL_INVOKE,
     TR_REGISTER,
     TR_UNREGISTER,
