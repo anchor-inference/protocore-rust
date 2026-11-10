@@ -51,6 +51,18 @@ fn resume_failure(error: ResumeError) -> TurnFailure {
         ResumeError::Refused(message) => {
             TurnFailure::Raise(Box::new(move |_py| PyValueError::new_err(message)))
         }
+        ResumeError::Deadline(message) => {
+            TurnFailure::Raise(Box::new(move |py| match crate::bind::leaves::facade_attr(
+                py,
+                "protocore.runtime.deadline_clock",
+                "InvalidDeadlineSnapshot",
+            )
+            .and_then(|class| class.call1((message,)))
+            {
+                Ok(error) => PyErr::from_value(error),
+                Err(error) => error,
+            }))
+        }
         ResumeError::Turn(TurnError::Cancelled) => TurnFailure::Cancelled,
         ResumeError::Turn(TurnError::Port(port)) => TurnFailure::Port(port),
         ResumeError::Turn(other) => {
@@ -294,15 +306,128 @@ fn set_chain_advances(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResul
     Ok(())
 }
 
+/// `engine._skill_catalog_block`: the run's catalogue block, `None` until
+/// built.
+fn get_catalog_block(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    use pyo3::IntoPyObjectExt;
+    engine
+        .with_state_host(|s| s.skill_catalog_block.clone())
+        .into_py_any(py)
+}
+
+fn set_catalog_block(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    let value: Option<String> = value.extract()?;
+    engine.with_state_host(|s| s.skill_catalog_block = value);
+    Ok(())
+}
+
+/// `engine._resumed_skill_catalog_sha256`: the digest a resume recorded.
+fn get_resumed_digest(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    use pyo3::IntoPyObjectExt;
+    engine
+        .with_state_host(|s| s.resumed_skill_catalog_sha256.clone())
+        .into_py_any(py)
+}
+
+fn set_resumed_digest(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    let value: Option<String> = value.extract()?;
+    engine.with_state_host(|s| s.resumed_skill_catalog_sha256 = value);
+    Ok(())
+}
+
+/// `engine._resumed_background_task_ids`: a tuple of the ids a resume
+/// recorded.
+fn get_resumed_tasks(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    let ids = engine.with_state_host(|s| s.resumed_background_task_ids.clone());
+    Ok(pyo3::types::PyTuple::new(py, ids)?.into_any().unbind())
+}
+
+fn set_resumed_tasks(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    let ids = value
+        .try_iter()?
+        .map(|i| i?.extract::<String>())
+        .collect::<PyResult<Vec<_>>>()?;
+    engine.with_state_host(|s| s.resumed_background_task_ids = ids);
+    Ok(())
+}
+
+/// `engine._run_delegated`.
+fn get_delegated(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    use pyo3::IntoPyObjectExt;
+    engine.with_state_host(|s| s.run_delegated).into_py_any(py)
+}
+
+fn set_delegated(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    let value = value.is_truthy()?;
+    engine.with_state_host(|s| s.run_delegated = value);
+    Ok(())
+}
+
+/// `engine._run_started_monotonic` / `engine._run_started_epoch`: the
+/// deadline clock's anchors (0.0 until the run is stamped).
+fn get_started_monotonic(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    use pyo3::IntoPyObjectExt;
+    engine
+        .with_state_host(|s| s.run_started_monotonic)
+        .into_py_any(py)
+}
+
+fn set_started_monotonic(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    let value: f64 = value.extract()?;
+    engine.with_state_host(|s| s.run_started_monotonic = value);
+    Ok(())
+}
+
+fn get_started_epoch(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    use pyo3::IntoPyObjectExt;
+    engine
+        .with_state_host(|s| s.run_started_epoch)
+        .into_py_any(py)
+}
+
+fn set_started_epoch(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    let value: f64 = value.extract()?;
+    engine.with_state_host(|s| s.run_started_epoch = value);
+    Ok(())
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    crate::engine::slot_attrs::register(
-        m.py(),
-        crate::engine::slot_attrs::SlotAttr {
-            name: "_provider_chain_advances",
-            area: "resume",
-            get: get_chain_advances,
-            set: set_chain_advances,
-            del: None,
-        },
-    )
+    use crate::engine::slot_attrs::{SlotAttr, SlotGet, SlotSet, register};
+    for (name, get, set) in [
+        (
+            "_provider_chain_advances",
+            get_chain_advances as SlotGet,
+            set_chain_advances as SlotSet,
+        ),
+        ("_skill_catalog_block", get_catalog_block, set_catalog_block),
+        (
+            "_resumed_skill_catalog_sha256",
+            get_resumed_digest,
+            set_resumed_digest,
+        ),
+        (
+            "_resumed_background_task_ids",
+            get_resumed_tasks,
+            set_resumed_tasks,
+        ),
+        ("_run_delegated", get_delegated, set_delegated),
+        (
+            "_run_started_monotonic",
+            get_started_monotonic,
+            set_started_monotonic,
+        ),
+        ("_run_started_epoch", get_started_epoch, set_started_epoch),
+    ] {
+        register(
+            m.py(),
+            SlotAttr {
+                name,
+                area: "resume",
+                get,
+                set,
+                del: None,
+            },
+        )?;
+    }
+    Ok(())
 }

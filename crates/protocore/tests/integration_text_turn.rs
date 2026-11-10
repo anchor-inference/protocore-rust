@@ -1111,7 +1111,7 @@ impl LlmProvider for RaisesForeignVerdict {
             lift_verdict(true, verdict.as_object().unwrap()),
         );
         error.classified_fields = Some(Box::new(ClassifiedFields {
-            reason: Some("insufficient_quota".into()),
+            reason: Some(json!("insufficient_quota")),
             retryable: Some(true),
             should_compress: Some(true),
             should_fallback: Some(true),

@@ -13,7 +13,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyFrozenSet, PyInt, PyList, PyModule, PySet, PyString, PyTuple};
 use serde_json::Value;
 
-use crate::bind::leaves::add_function;
+use crate::bind::leaves::{add_function, publish_lazy};
 use crate::frozen_py_model;
 use crate::surface::namespace;
 
@@ -52,7 +52,10 @@ fn names_of(raw: &Bound<'_, PyAny>) -> PyResult<Option<Vec<String>>> {
 
 /// `_loaded_header(loaded, advertised)`.
 #[pyfunction]
-fn _loaded_header(loaded: Vec<String>, advertised: &Bound<'_, PyAny>) -> PyResult<Vec<String>> {
+pub(super) fn _loaded_header(
+    loaded: Vec<String>,
+    advertised: &Bound<'_, PyAny>,
+) -> PyResult<Vec<String>> {
     let advertised = if advertised.is_none() {
         None
     } else {
@@ -63,7 +66,9 @@ fn _loaded_header(loaded: Vec<String>, advertised: &Bound<'_, PyAny>) -> PyResul
 
 /// `_advertised(raw)`.
 #[pyfunction]
-fn _advertised<'py>(raw: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyFrozenSet>>> {
+pub(super) fn _advertised<'py>(
+    raw: &Bound<'py, PyAny>,
+) -> PyResult<Option<Bound<'py, PyFrozenSet>>> {
     names_of(raw)?
         .map(|names| PyFrozenSet::new(raw.py(), names))
         .transpose()
@@ -71,7 +76,9 @@ fn _advertised<'py>(raw: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyFro
 
 /// `_allowlist(raw)`: as `_advertised`, `None` for an empty set too.
 #[pyfunction]
-fn _allowlist<'py>(raw: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyFrozenSet>>> {
+pub(super) fn _allowlist<'py>(
+    raw: &Bound<'py, PyAny>,
+) -> PyResult<Option<Bound<'py, PyFrozenSet>>> {
     match names_of(raw)? {
         Some(names) if !names.is_empty() => Ok(Some(PyFrozenSet::new(raw.py(), names)?)),
         _ => Ok(None),
@@ -92,13 +99,13 @@ fn number(value: &Bound<'_, PyAny>) -> PyResult<Value> {
 
 /// `_positive(value, default)`.
 #[pyfunction]
-fn _positive(value: &Bound<'_, PyAny>, default: i64) -> PyResult<i64> {
+pub(super) fn _positive(value: &Bound<'_, PyAny>, default: i64) -> PyResult<i64> {
     Ok(core::positive(&number(value)?, default))
 }
 
 /// `_non_negative(value, default)`.
 #[pyfunction]
-fn _non_negative(value: &Bound<'_, PyAny>, default: i64) -> PyResult<i64> {
+pub(super) fn _non_negative(value: &Bound<'_, PyAny>, default: i64) -> PyResult<i64> {
     Ok(core::non_negative(&number(value)?, default))
 }
 
@@ -122,5 +129,7 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ] {
         add_function(&ns, MODULE, function)?;
     }
+    super::tool_search_tool::register(&ns)?;
+    publish_lazy(m, MODULE, super::tool_search_tool::lazy)?;
     Ok(())
 }

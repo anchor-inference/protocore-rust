@@ -59,6 +59,25 @@ pub trait Tool: Send + Sync {
     fn always_load(&self) -> bool {
         false
     }
+    /// `always_load` as the deferral reads it off a host's tool:
+    /// `bool(getattr(tool, "always_load", False))`.
+    fn always_loaded(&self, cx: &CallCx) -> Result<bool, PortError> {
+        let _ = cx;
+        Ok(self.always_load())
+    }
+    /// The optional `tool_group` attribute (`getattr(tool, "tool_group",
+    /// "")`): the group the tool names for itself. `None` when it has none
+    /// or the attribute is not a string.
+    fn tool_group(&self, cx: &CallCx) -> Result<Option<String>, PortError> {
+        let _ = cx;
+        Ok(None)
+    }
+    /// Whether the tool's own `tool_roles` (a tuple, frozenset or list)
+    /// include `discovers_tools` (`getattr(tool, "tool_roles", ())`).
+    fn discovers_tools(&self, cx: &CallCx) -> Result<bool, PortError> {
+        let _ = cx;
+        Ok(false)
+    }
 }
 
 /// `IToolRegistry` (`contracts/tool_registry.py:298`). Every method is sync.

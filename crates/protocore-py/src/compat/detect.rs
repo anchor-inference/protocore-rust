@@ -130,6 +130,9 @@ impl LlmProvider for Routed<dyn LlmProvider, lm::PyLlmProvider> {
     fn vision(&self) -> Option<&dyn protocore::ports::llm::VisionCapability> {
         Some(self)
     }
+    fn host_object(&self) -> Option<protocore::ports::HostValue> {
+        self.host.host_object()
+    }
 }
 
 impl protocore::ports::llm::RequestTokenCounter for Routed<dyn LlmProvider, lm::PyLlmProvider> {

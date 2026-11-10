@@ -147,6 +147,9 @@ pub struct EngineState {
     /// `_exact_count_model` (`:1337`): the model whose full request the
     /// last fit counted (a re-arm starts it over).
     pub exact_count_model: Option<String>,
+    /// `_run_delegated` (`:1632`): the run handed its work to a subagent,
+    /// which decides how its answer is rendered (a re-arm starts it over).
+    pub run_delegated: bool,
     /// `_live_reasoning_effort` (`:1551`): the user's standing choice of
     /// effort (`apply_live_controls`), kept by a re-arm.
     pub live_reasoning_effort: Option<String>,
@@ -249,6 +252,7 @@ impl Default for EngineState {
                 crate::exec::lock::Level::Cell,
             )),
             exact_count_model: None,
+            run_delegated: false,
             live_reasoning_effort: None,
             classified_reasoning_effort: None,
             reasoning_effort_classified: false,

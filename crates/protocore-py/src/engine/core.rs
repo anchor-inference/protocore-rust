@@ -206,6 +206,8 @@ fn mask_bit(name: &str) -> Option<u32> {
 
 /// The keys of `objects`: the Python object behind each slot.
 const LLM: &str = "llm";
+pub(crate) const LLM_SLOT: &str = LLM;
+pub(crate) const CONFIG_SLOT: &str = CONFIG;
 const TOOLS: &str = "tools";
 const EVENTS: &str = "events";
 const HOOKS: &str = "hooks";
@@ -312,6 +314,17 @@ impl QueryEngineCore {
     ) -> PyResult<protocore::runtime::query_engine::QueryEngineConfig> {
         let built = self.built.get().ok_or_else(|| not_built("config"))?;
         engine_config(cfg, &built.weak)
+    }
+
+    /// Keep `obj` as the Python object of `slot` without making a port of
+    /// it: the crate already holds the port (a provider swap of the turn).
+    pub(crate) fn keep_object(
+        &self,
+        py: Python<'_>,
+        slot: &str,
+        obj: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        self.objects.bind(py).set_item(slot, obj)
     }
 
     fn object(&self, py: Python<'_>, slot: &str) -> PyResult<Py<PyAny>> {
