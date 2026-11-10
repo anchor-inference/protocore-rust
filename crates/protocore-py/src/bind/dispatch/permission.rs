@@ -25,15 +25,18 @@ use std::collections::BTreeSet;
 
 use protocore::contracts::hooks::HookAction;
 use protocore::contracts::tool_registry::ToolVisibilityPolicy;
-use protocore::contracts::tool_roles::ToolRole;
+use protocore::contracts::tool_roles::{ToolArgumentSlot, ToolRole};
+use protocore::runtime::tool_arguments::argument_names;
 use protocore::runtime::tool_permission::{
     self as core, HookFacts, HttpDnsAllowlistPolicy, PermissionStage, SIDE_EFFECT_HTTP,
     SIDE_EFFECT_SANDBOX, SIDE_EFFECT_STATE_ONLY, SIDE_EFFECT_WORKSPACE, ShellSafetyPolicyAdapter,
     ToolPermissionDecision, ToolPermissionOutcome, UrlHost, WorkspacePathPolicy,
 };
 use protocore::safety::ShellPolicyVerdict;
+use protocore::safety::shell::DefaultShellSafetyPolicy;
 use pyo3::exceptions::{PyException, PyTypeError};
 use pyo3::prelude::*;
+use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyFrozenSet, PyList, PySet, PyString, PyType};
 
 use super::post_init::post_init_dataclass;
@@ -49,15 +52,41 @@ const ARGUMENTS_MODULE: &str = "protocore.runtime.tool_arguments";
 
 // --- reading and making the reference's objects --------------------------------
 
+/// `module.name[.attr]` of the facade, read once: classes, enum members and
+/// functions the module binds at import and never rebinds.
+macro_rules! cached {
+    ($py:expr, $module:expr, $name:expr $(, $attr:expr)?) => {{
+        static CELL: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+        CELL.get_or_try_init($py, || -> PyResult<Py<PyAny>> {
+            let value = facade_attr($py, $module, $name)?;
+            $(let value = value.getattr($attr)?;)?
+            Ok(value.unbind())
+        })
+        .map(|value| value.bind($py).clone())
+    }};
+}
+
 fn outcome_member<'py>(
     py: Python<'py>,
     outcome: ToolPermissionOutcome,
 ) -> PyResult<Bound<'py, PyAny>> {
-    facade_attr(py, MODULE, "ToolPermissionOutcome")?.getattr(outcome.as_str())
+    match outcome {
+        ToolPermissionOutcome::Allow => cached!(py, MODULE, "ToolPermissionOutcome", "allow"),
+        ToolPermissionOutcome::Deny => cached!(py, MODULE, "ToolPermissionOutcome", "deny"),
+        ToolPermissionOutcome::RequireApproval => {
+            cached!(py, MODULE, "ToolPermissionOutcome", "require_approval")
+        }
+    }
 }
 
 fn stage_member<'py>(py: Python<'py>, stage: PermissionStage) -> PyResult<Bound<'py, PyAny>> {
-    facade_attr(py, MODULE, "PermissionStage")?.getattr(stage.as_str())
+    match stage {
+        PermissionStage::Whitelist => cached!(py, MODULE, "PermissionStage", "whitelist"),
+        PermissionStage::SafetyPolicy => cached!(py, MODULE, "PermissionStage", "safety_policy"),
+        PermissionStage::RateLimit => cached!(py, MODULE, "PermissionStage", "rate_limit"),
+        PermissionStage::Hook => cached!(py, MODULE, "PermissionStage", "hook"),
+        PermissionStage::Default => cached!(py, MODULE, "PermissionStage", "default"),
+    }
 }
 
 fn is_allow(decision: &Bound<'_, PyAny>) -> PyResult<bool> {
@@ -102,15 +131,30 @@ fn decision_object(
 }
 
 fn slot<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
-    facade_attr(py, ROLES_MODULE, "ToolArgumentSlot")?.getattr(name)
+    match name {
+        "shell_command" => cached!(py, ROLES_MODULE, "ToolArgumentSlot", "shell_command"),
+        "url" => cached!(py, ROLES_MODULE, "ToolArgumentSlot", "url"),
+        "path" => cached!(py, ROLES_MODULE, "ToolArgumentSlot", "path"),
+        other => facade_attr(py, ROLES_MODULE, "ToolArgumentSlot")?.getattr(other),
+    }
+}
+
+/// The crate's spellings of `slot_name` when `roles` is the native map.
+fn native_names(roles: &Bound<'_, PyAny>, slot_name: &str) -> Option<Vec<String>> {
+    let native = roles.cast::<PyToolRoleMap>().ok()?;
+    let slot = ToolArgumentSlot::from_value(slot_name)?;
+    Some(argument_names(slot, &native.get().inner))
 }
 
 /// `argument_names(slot, roles=roles)` is non-empty.
 fn declared(roles: &Bound<'_, PyAny>, slot_name: &str) -> PyResult<bool> {
+    if let Some(names) = native_names(roles, slot_name) {
+        return Ok(!names.is_empty());
+    }
     let py = roles.py();
     let kwargs = PyDict::new(py);
     kwargs.set_item("roles", roles)?;
-    facade_attr(py, ARGUMENTS_MODULE, "argument_names")?
+    cached!(py, ARGUMENTS_MODULE, "argument_names")?
         .call((slot(py, slot_name)?,), Some(&kwargs))?
         .is_truthy()
 }
@@ -123,15 +167,29 @@ fn slot_argument<'py>(
     present: bool,
 ) -> PyResult<Option<Bound<'py, PyString>>> {
     let py = arguments.py();
+    // The native map over a plain dict: the readers' own walk (`dict.get`
+    // of each spelling, the first `str` kept).
+    if let (Some(names), Ok(dict)) = (native_names(roles, slot_name), arguments.cast::<PyDict>())
+        && dict.is_exact_instance_of::<PyDict>()
+    {
+        for name in names {
+            if let Some(value) = dict.get_item(name)?
+                && let Ok(text) = value.cast_into::<PyString>()
+                && (present || text.is_truthy()?)
+            {
+                return Ok(Some(text));
+            }
+        }
+        return Ok(None);
+    }
     let kwargs = PyDict::new(py);
     kwargs.set_item("roles", roles)?;
     let reader = if present {
-        "present_string_argument"
+        cached!(py, ARGUMENTS_MODULE, "present_string_argument")?
     } else {
-        "string_argument"
+        cached!(py, ARGUMENTS_MODULE, "string_argument")?
     };
-    let found = facade_attr(py, ARGUMENTS_MODULE, reader)?
-        .call((arguments, slot(py, slot_name)?), Some(&kwargs))?;
+    let found = reader.call((arguments, slot(py, slot_name)?), Some(&kwargs))?;
     Ok(found.cast_into::<PyString>().ok())
 }
 
@@ -283,11 +341,21 @@ impl PyShellSafetyPolicyAdapter {
         let Some(command) = command else {
             return decision_object(py, &ToolPermissionDecision::allow(), None);
         };
-        let verdict = self
-            .field(py, "policy")
-            .call_method1("evaluate", (&command,))?;
-        let deny =
-            facade_attr(py, "protocore.safety.shell", "ShellPolicyVerdict")?.getattr("deny")?;
+        let policy = self.field(py, "policy");
+        if policy.get_type().is(&cached!(
+            py,
+            "protocore.safety.shell",
+            "DefaultShellSafetyPolicy"
+        )?) {
+            // The native policy itself: its decision without the Python object.
+            let decision = running_shell_policy(py)?.evaluate(&command.to_string_lossy());
+            let verdict = decision.verdict;
+            let reason = decision.reason;
+            let found = ShellSafetyPolicyAdapter::decide_with(Some(""), |_| (verdict, reason));
+            return decision_object(py, &found, None);
+        }
+        let verdict = policy.call_method1("evaluate", (&command,))?;
+        let deny = cached!(py, "protocore.safety.shell", "ShellPolicyVerdict", "deny")?;
         let is_deny = verdict.getattr("verdict")?.is(&deny);
         if is_deny {
             // The reason is the policy's object, as the reference passes it on.
@@ -304,6 +372,24 @@ impl PyShellSafetyPolicyAdapter {
         });
         decision_object(py, &decision, None)
     }
+}
+
+/// The shell policy as the running interpreter's `re` matches, as
+/// `DefaultShellSafetyPolicy()` makes it.
+fn running_shell_policy(py: Python<'_>) -> PyResult<DefaultShellSafetyPolicy> {
+    static POLICY: PyOnceLock<Option<DefaultShellSafetyPolicy>> = PyOnceLock::new();
+    let found = POLICY.get_or_try_init(py, || -> PyResult<_> {
+        let info = py.import("sys")?.getattr("version_info")?;
+        let version = format!(
+            "{}.{}",
+            info.getattr("major")?.extract::<u32>()?,
+            info.getattr("minor")?.extract::<u32>()?
+        );
+        Ok(DefaultShellSafetyPolicy::for_python(&version))
+    })?;
+    // An instance exists, so its constructor found a table for this
+    // interpreter; the same lookup cannot miss here.
+    found.ok_or_else(|| PyTypeError::new_err("no shell deny table for this interpreter"))
 }
 
 /// `__post_init__`: both host sets lowercased with `str.lower`.
@@ -443,7 +529,7 @@ fn never_delegated(roles: &Bound<'_, PyAny>, name: &str) -> PyResult<bool> {
             .has_role(Some(name), ToolRole::NeverDelegated));
     }
     let py = roles.py();
-    let role = facade_attr(py, ROLES_MODULE, "ToolRole")?.getattr("never_delegated")?;
+    let role = cached!(py, ROLES_MODULE, "ToolRole", "never_delegated")?;
     roles.call_method1("roles_of", (name,))?.contains(role)
 }
 
@@ -469,11 +555,20 @@ fn hook_facts(result: &Bound<'_, PyAny>) -> PyResult<(HookFacts, Option<Py<PyAny
         Ok(token) => Some(token.to_str()?.to_owned()),
         Err(_) => None,
     };
-    let kind = facade_attr(py, "protocore.contracts.hooks", "HookActionKind")?;
     let action = result.getattr("action")?;
-    let action = if action.eq(kind.getattr("DENY")?)? {
+    let action = if action.eq(cached!(
+        py,
+        "protocore.contracts.hooks",
+        "HookActionKind",
+        "DENY"
+    )?)? {
         Some(HookAction::Deny)
-    } else if action.eq(kind.getattr("MODIFY")?)? {
+    } else if action.eq(cached!(
+        py,
+        "protocore.contracts.hooks",
+        "HookActionKind",
+        "MODIFY"
+    )?)? {
         Some(HookAction::Modify)
     } else {
         None
@@ -766,8 +861,7 @@ impl PyToolPermissionGate {
             payload.set_item("tool_name", &name_obj)?;
             payload.set_item("tool_input", arguments)?;
             payload.set_item("side_effect_class", &side_effect)?;
-            let event = facade_attr(py, "protocore.contracts.types", "HookEvent")?
-                .getattr("pre_tool_use")?;
+            let event = cached!(py, "protocore.contracts.types", "HookEvent", "pre_tool_use")?;
             let skip = match &skip {
                 Some(s) => s.bind(py).is_truthy()?,
                 None => false,

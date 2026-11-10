@@ -9,12 +9,14 @@
 
 use pyo3::prelude::*;
 
+mod child;
 mod permission;
 mod post_init;
 mod widen;
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     widen::register(m)?;
+    child::register(m)?;
     permission::register(m)?;
     Ok(())
 }
