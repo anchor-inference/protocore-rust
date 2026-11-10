@@ -111,8 +111,6 @@ pub const HOST_SNAPSHOT_ATTRS: &[&str] = &[
     "_tool_call_ledger",
     "_tool_call_ledger_seq",
     "_tool_call_ledger_truncated",
-    "_soft_stop_cause",
-    "_soft_stop_stage",
     "_run_cause",
     "compact_checkpoint",
     "active_rule_paths",
@@ -124,7 +122,6 @@ pub const HOST_SNAPSHOT_ATTRS: &[&str] = &[
     "_restored_deferred_groups",
     "_tool_group_rules_given",
     "_tool_rules_mark",
-    "_skill_catalog_block",
     "_last_request_manifest",
     "_last_step_settings",
     "_verification_lifecycle",
@@ -341,6 +338,7 @@ fn build(
         data.ensure_run_work_ledger(&allowances);
     });
     let now_monotonic = engine.clock().monotonic();
+    let soft_stop = crate::runtime::soft_stop::state(engine);
     let (state_fields, history) = engine.with_state_host(|s| {
         (
             StateFields {
@@ -554,8 +552,9 @@ fn build(
     put("tool_call_ledger", Value::Array(Vec::new()));
     put("tool_call_ledger_seq", Value::from(0));
     put("tool_call_ledger_truncated", Value::Bool(false));
-    put("soft_stop_cause", Value::Null);
-    put("soft_stop_stage", Value::from(""));
+    // `self._soft_stop_cause`, `self._soft_stop_stage` (`:3368-3369`).
+    put("soft_stop_cause", opt_str(&soft_stop.cause));
+    put("soft_stop_stage", Value::from(soft_stop.stage.clone()));
     // `self._run_cause.model_dump(mode="json")` (`query_engine.py:3372`).
     put(
         "run_cause",

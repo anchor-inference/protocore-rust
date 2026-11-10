@@ -58,8 +58,53 @@ pub const REQUIRED_CONTINUITY_FIELDS: &[&str] = &[
     "skill_catalog_block_sha256",
 ];
 
+/// The keys of the payload a resume reads into the engine's state, besides
+/// the identity, the continuity block and [`unheld_fields`].
+pub const RESTORED_FIELDS: &[&str] = &[
+    "schema_version",
+    "verification_delivery",
+    "model_name",
+    "provider_chain_advances",
+    "provider_chain_model_name",
+    "run_started_epoch",
+    "run_deadline_elapsed_seconds",
+    "run_scoped_state",
+    "history",
+    "state",
+    "turn_count",
+    "pending_interrupts",
+    "background_task_ids",
+    "usage",
+    "last_observed_prompt_tokens",
+    "prompt_anchor",
+    "request_overhead_tokens_raw",
+    "token_estimate_calibration",
+    "token_estimate_calibration_model",
+    "compaction",
+    "terminal_only_active",
+    "terminal_call_forced",
+    "terminal_call_forced_attempts",
+    "terminal_call_forced_mode",
+    "stop_requested",
+    "turns_since_last_byte_adding_mutation",
+    "steer_queue",
+    "follow_up_queue",
+    "live_model_name",
+    "reasoning_length_cut_count",
+    "run_cause",
+    "last_step_settings",
+    "soft_stop_cause",
+    "soft_stop_stage",
+    "trimmed_tool_result_ids",
+    "verification",
+];
+
+/// The keys of the payload no resume reads: derived from the rest, or
+/// evidence for the host (`has_final_answer`, …).
+pub const NOT_RESTORED_FIELDS: &[&str] = &["has_final_answer"];
+
 /// The run identity a snapshot is bound to (`:3672-3690`).
-const IDENTITY_FIELDS: &[&str] = &[
+pub const IDENTITY_FIELDS: &[&str] = &[
     "run_id",
     "tenant_id",
     "session_id",
@@ -124,8 +169,6 @@ pub fn unheld_fields() -> Vec<(&'static str, Value)> {
         ("tool_call_ledger", l()),
         ("tool_call_ledger_seq", z()),
         ("tool_call_ledger_truncated", f()),
-        ("soft_stop_cause", n()),
-        ("soft_stop_stage", Value::from("")),
         ("active_rule_paths", l()),
         ("discovered_rules", l()),
         ("session_grants", l()),
@@ -354,7 +397,6 @@ fn first_unheld(snapshot: &Map<String, Value>, engine: &QueryEngine) -> Option<S
     for (key, default) in unheld_fields() {
         if let Some(value) = snapshot.get(key)
             && *value != default
-            && !(key == "soft_stop_stage" && value.is_null())
             && !matches!((key, value), (_, Value::Null) if default.is_array() || default.is_object())
         {
             return Some(key.to_string());
@@ -652,6 +694,24 @@ pub async fn resume_from_snapshot(
         }
     });
     engine.forget_persisted_history();
+    // The wind-down (`:4168-4182`): its state, then the notice put back in
+    // front of a run that is still wound down.
+    let soft_stop = crate::runtime::soft_stop::SoftStopState {
+        cause: snapshot
+            .get("soft_stop_cause")
+            .and_then(Value::as_str)
+            .filter(|c| !c.is_empty())
+            .map(str::to_string),
+        stage: snapshot
+            .get("soft_stop_stage")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+    };
+    engine
+        .slots()
+        .with_unwitnessed(|s: &mut crate::runtime::soft_stop::SoftStopState| *s = soft_stop);
+    crate::runtime::soft_stop::restore(engine);
     if truthy(snapshot, "stop_requested") {
         // Only ever set: `self._stop_requested.set()`.
         engine.stop_flag().set();
