@@ -92,10 +92,10 @@ an area adding a recovery latch resets it there.
   then the `discovered_tools` seed cut to the cap. A calibration updates its
   rc (`update_rc`, `:4462`); a re-arm evicts what is over the cap (`:2684`);
   `set_context_manager` is a host's replacement.
-  *Divergence:* with a `compaction_providers` ladder the reference holds a
-  `SummariserLadder`; the crate has none, so the manager holds the ladder's
-  first rung (the manager only asks whether a summariser exists; the
-  compaction round reads the ladder from the ports).
+  With `compaction_providers` the summariser is a `SummariserLadder` over
+  them, falling back to the run's provider as the drive's ports have it, its
+  per-call deadline on the engine's timer (`EngineTimer`, which follows
+  `set_timer`).
 - **Provider swap.** `replace_llm` swaps the engine's port and config, then
   tells the host (`EngineHost::provider_replaced`), whose own `engine.llm` /
   `engine.config` objects follow (`query.py:3306-3307`). The hook runs on
@@ -114,7 +114,21 @@ an area adding a recovery latch resets it there.
   `usage_ledger_enabled` is off, as `commit_usage` does; with it on the turn
   raises `Unbuilt` (the native engine keeps no usage rows yet).
 
-Still refused by the skeleton: a turn with registered tools
-(`build_tool_surface`, area tools), the Deep strategy's `prepare_turn` (its
-plan stream needs the stream area's idle watchdog as a reusable stream
-wrapper and the request manifest), and a run catalogue block.
+- **Tool surface.** Each message's context carries the definitions
+  `tool_deferral::build_tool_surface` gives (`RoundContext.tools`); the
+  request sends them and the advertisement names them. The forced-tool slot
+  (a precondition, a forced terminal call, a convergence hint, a read-back)
+  is refused over a surface with tools until the stream area builds it.
+- **Loop strategy.** `run_mode="deep"` runs `DeepStrategy.prepare_turn`
+  (`query/strategy.rs`): the plan call under the shared idle watchdog, its
+  usage the run's; a recorded planning turn rebuilds the context. Refused:
+  the outbound pairing repair over a history with tool calls, a manifest
+  sink.
+- **A prepared turn.** `QueryEngine::drive_prepared` is `_query`
+  (`query.py:2249`): the per-turn reset at the call, then `_query_raw`
+  without admission, snapshots or a bound drive.
+- **Deferral state.** `EngineState.deferral` (`DeferralState`) holds what
+  `tool_deferral` keeps on the engine across a re-arm; the constructor seeds
+  the rules mark, the seeded tool names and the pending seed groups.
+
+Still refused by the skeleton: a run catalogue block in the system prompt.

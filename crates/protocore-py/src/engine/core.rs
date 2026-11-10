@@ -40,6 +40,7 @@ use crate::bind::adapters::llm::PyInMemoryLLMProvider;
 use crate::bind::adapters::stores::{
     PyInMemoryBlobStore, PyInMemoryEventStream, PyInMemoryHookManager,
 };
+use crate::bind::context_manager::manager::PyContextManager;
 use crate::bind::contracts_core::run_state::{PyRunScopedState, native_handle};
 use crate::compat::convert::{FromHost, ToHost};
 use crate::compat::detect;
@@ -69,15 +70,37 @@ pub(crate) struct EngineCell {
     /// One bit per name of `MASKED` the object's class defines (not `None`,
     /// and not `QueryEngineCore`'s own member): a subclass's method.
     pub(crate) class_mask: AtomicU64,
+    /// The other names the host put a value (not `None`) under in the
+    /// instance's `__dict__`.
+    pub(crate) dict_names: LevelLock<Vec<String>>,
     /// `_current_turn_task`: the task driving the turn.
     pub(crate) current_task: LevelLock<Option<Py<PyAny>>>,
 }
 
 impl EngineCell {
-    /// `getattr(engine, name, None) is not None` for a name of `MASKED`:
-    /// the instance's value when the host set one there, else the class's.
+    /// `getattr(engine, name, None) is not None`: for a name of `MASKED`
+    /// the instance's value when the host set one there, else the class's;
+    /// for any other name, whether the host put a value other than `None`
+    /// in the instance's `__dict__` (a pin attribute the native engine does
+    /// not keep, which the snapshot then refuses rather than miss).
     pub(crate) fn host_has(&self, name: &str) -> bool {
-        mask_bit(name).is_some_and(|bit| self.effective_mask() & (1 << bit) != 0)
+        match mask_bit(name) {
+            Some(bit) => self.effective_mask() & (1 << bit) != 0,
+            None => self
+                .dict_names
+                .with(|names| names.iter().any(|n| n == name)),
+        }
+    }
+
+    /// Note `name` set on the instance (`Some(true)`: a value, `Some(false)`:
+    /// `None`) or deleted (`None`).
+    fn note_dict_name(&self, name: &str, value: Option<bool>) {
+        self.dict_names.with(|names| {
+            names.retain(|n| n != name);
+            if value == Some(true) {
+                names.push(name.to_string());
+            }
+        });
     }
 
     /// The bits `host_has` answers.
@@ -223,6 +246,7 @@ const TURN_POLICIES: &str = "turn_policies";
 const CONFIG: &str = "config";
 const RUN_STATE: &str = "run_state";
 const HISTORY: &str = "history";
+const CONTEXT_MANAGER: &str = "context_manager";
 const TOOL_SHARED_STATE_LOCK: &str = "_tool_shared_state_lock";
 
 #[pyclass(
@@ -531,6 +555,7 @@ impl QueryEngineCore {
                 host_mask: AtomicU64::new(0),
                 host_values: AtomicU64::new(0),
                 class_mask: AtomicU64::new(class_mask(cls)),
+                dict_names: LevelLock::new(Level::Cell, Vec::new()),
                 current_task: LevelLock::new(Level::Cell, None),
             }),
             objects: PyDict::new(py).unbind(),
@@ -604,7 +629,7 @@ impl QueryEngineCore {
             Some(rungs) => Some(summariser_ladder(slf, &config, rungs)?),
             None => None,
         };
-        let ports = Ports::new(
+        let mut ports = Ports::new(
             llm_port(&llm_provider),
             detect::tool_registry(&tool_registry),
             events_port(&event_stream),
@@ -612,6 +637,21 @@ impl QueryEngineCore {
             detect::skill_store(&skill_store),
             blob_port(&blob_store),
         );
+        // The summariser is known before the crate engine is made, as the
+        // pin's `compaction_llm` is before its `ContextManager`
+        // (`query_engine.py:1163-1170`, `:1838`): the crate builds its
+        // manager from these ports.
+        match &ladder {
+            Some(ladder) => {
+                ports.compaction_provider = Some(llm_port(ladder));
+                ports.compaction_providers = summariser_rungs(&ladder.getattr("rungs")?)?;
+            }
+            None => {
+                ports.compaction_provider = Some(llm_port(
+                    compaction_provider.as_ref().unwrap_or(&llm_provider),
+                ));
+            }
+        }
         let native = QueryEngine::new(config_to_native(&config)?, ports)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
         native.set_seams(EngineSeams {
@@ -631,6 +671,15 @@ impl QueryEngineCore {
             return Err(PyRuntimeError::new_err(
                 "QueryEngine.__init__ raced another __init__",
             ));
+        }
+        // The host seam from the start, not only from the first run: a
+        // snapshot or a hook outside a turn asks it too.
+        {
+            let built = engine.built.get().ok_or_else(|| not_built("__init__"))?;
+            built.engine.set_host(Box::new(BindingHost::new(
+                engine.cell.clone(),
+                built.weak.clone_ref(py),
+            )));
         }
         // The config again, now with what needs the object (the trigger).
         engine
@@ -685,6 +734,52 @@ impl QueryEngineCore {
         run_state.setattr("tool_shared_state_lock", &lock)?;
         engine.put(RUN_STATE, &run_state)?;
         Ok(())
+    }
+
+    /// `engine.context_manager`: the crate engine's own manager (the one
+    /// the turn uses), as one Python object while the crate keeps that
+    /// manager; a manager the crate replaced (a resume) gets a new object.
+    #[getter]
+    fn context_manager(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let engine = self.engine(CONTEXT_MANAGER)?;
+        let core = engine.context_manager();
+        if let Some(found) = self.objects.bind(py).get_item(CONTEXT_MANAGER)?
+            && let Ok(held) = found.cast::<PyContextManager>()
+            && Arc::ptr_eq(&held.borrow().core, &core)
+        {
+            return Ok(found.unbind());
+        }
+        let config = self.object(py, CONFIG)?.into_bound(py);
+        let made = PyContextManager::from_native(
+            py,
+            core,
+            config.getattr("rc")?,
+            self.object(py, BLOBS)?.into_bound(py),
+            self.object(py, COMPACTION_LLM)?.into_bound(py),
+            config.getattr("prompt_provider")?,
+            config.getattr("tool_roles")?,
+        )?;
+        let made = Py::new(py, made)?.into_any();
+        self.objects.bind(py).set_item(CONTEXT_MANAGER, &made)?;
+        Ok(made)
+    }
+
+    /// `engine.context_manager = manager`: the crate's turn uses the
+    /// manager's own state from now on. A manager that is not the
+    /// extension's has no native state to hand over.
+    #[setter]
+    fn set_context_manager(&self, py: Python<'_>, value: Bound<'_, PyAny>) -> PyResult<()> {
+        let engine = self.engine(CONTEXT_MANAGER)?;
+        let Ok(manager) = value.cast::<PyContextManager>() else {
+            return Err(UnbuiltError::new_err(format!(
+                "{}.QueryEngine.context_manager = {} is not built yet: the native turn takes \
+                 only the extension's ContextManager",
+                super::MODULE,
+                value.get_type().qualname()?
+            )));
+        };
+        engine.set_context_manager(manager.borrow().core.clone());
+        self.objects.bind(py).set_item(CONTEXT_MANAGER, &value)
     }
 
     /// `engine._tool_shared_state_lock`: the `asyncio.Lock` the constructor
@@ -944,13 +1039,35 @@ impl QueryEngineCore {
         value: Bound<'_, PyAny>,
     ) -> PyResult<()> {
         if let Some(slot) = slot_attrs::lookup(name.to_str()?) {
-            return (slot.set)(slf.get().engine(slot.name)?, &value);
+            // The pin's attribute takes any value; a value the native state
+            // cannot hold is a gap of the translation, said as one.
+            return (slot.set)(slf.get().engine(slot.name)?, &value).map_err(|err| {
+                if err.is_instance_of::<UnbuiltError>(slf.py()) {
+                    err
+                } else {
+                    UnbuiltError::new_err(format!(
+                        "{}.QueryEngine.{} = {} is not built yet: the native engine keeps this \
+                         attribute as typed state and cannot hold that value ({err})",
+                        super::MODULE,
+                        slot.name,
+                        value
+                            .get_type()
+                            .name()
+                            .map(|n| n.to_string())
+                            .unwrap_or_default()
+                    ))
+                }
+            });
         }
         generic_setattr(slf.as_any(), &name, Some(&value))?;
-        if let Some(bit) = mask_bit(name.to_str()?) {
+        match mask_bit(name.to_str()?) {
             // `engine.x = None` is what `getattr(engine, "x", None)` reads
             // as absent (`query.py:1587`), whatever the class defines.
-            slf.get().cell.set_instance(bit, Some(!value.is_none()));
+            Some(bit) => slf.get().cell.set_instance(bit, Some(!value.is_none())),
+            None => slf
+                .get()
+                .cell
+                .note_dict_name(name.to_str()?, Some(!value.is_none())),
         }
         Ok(())
     }
@@ -960,8 +1077,9 @@ impl QueryEngineCore {
             return slot_attrs::delete(&slot, slf.get().engine(slot.name)?, &class_name(slf));
         }
         generic_setattr(slf.as_any(), &name, None)?;
-        if let Some(bit) = mask_bit(name.to_str()?) {
-            slf.get().cell.set_instance(bit, None);
+        match mask_bit(name.to_str()?) {
+            Some(bit) => slf.get().cell.set_instance(bit, None),
+            None => slf.get().cell.note_dict_name(name.to_str()?, None),
         }
         Ok(())
     }

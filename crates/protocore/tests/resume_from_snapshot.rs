@@ -114,13 +114,13 @@ async fn a_refused_snapshot_changes_nothing() {
 async fn a_field_the_native_engine_does_not_hold_is_refused_loudly_and_changes_nothing() {
     let source = a_finished_run().await;
     let mut taken = snapshot_of(&source.engine);
-    taken.insert("circuit_broken_tools".into(), json!(["Bash"]));
+    taken.insert("circuit_breaker_notified_tools".into(), json!(["Bash"]));
     let picked_up = rig();
     seamed(&picked_up.engine);
     let before = timeless(snapshot_of(&picked_up.engine));
     match resume(&picked_up.engine, &taken).await {
         Err(ResumeError::Turn(TurnError::Unbuilt { what, .. })) => {
-            assert!(what.contains("circuit_broken_tools"), "{what}")
+            assert!(what.contains("circuit_breaker_notified_tools"), "{what}")
         }
         other => panic!("not refused as unbuilt: {other:?}"),
     }
@@ -169,5 +169,43 @@ async fn every_key_of_the_snapshot_is_restored_refused_or_named_as_derived() {
     assert!(
         unaccounted.is_empty(),
         "keys no resume accounts for: {unaccounted:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_discovered_tools_travel_row_for_row() {
+    use protocore::runtime::context::manager::RestoreRow;
+    let source = a_finished_run().await;
+    source.engine.context_manager().restore_discovered_tools(
+        &[
+            RestoreRow::Name("Read".into()),
+            RestoreRow::Row {
+                name: Some("Grep".into()),
+                last_used: Some(7),
+                group: Some("search".into()),
+                called: Some(false),
+            },
+        ],
+        false,
+    );
+    let taken = snapshot_of(&source.engine);
+    assert_eq!(
+        taken["discovered_tools"],
+        json!([
+            {"name": "Read", "last_used": 1, "called": true},
+            {"name": "Grep", "last_used": 7, "called": false, "group": "search"},
+        ])
+    );
+    let picked_up = rig();
+    seamed(&picked_up.engine);
+    picked_up
+        .engine
+        .context_manager()
+        .restore_discovered_tools(&[RestoreRow::Name("Stale".into())], false);
+    resume(&picked_up.engine, &taken).await.unwrap();
+    assert_eq!(
+        snapshot_of(&picked_up.engine)["discovered_tools"],
+        taken["discovered_tools"],
+        "the snapshot replaces what the engine had loaded"
     );
 }

@@ -124,3 +124,29 @@ fn a_rearm_keeps_the_deferral_state() {
         assert!(s.deferral.catalogue_takes_loaded_rules);
     });
 }
+
+#[tokio::test]
+async fn the_broken_tools_travel_with_the_snapshot() {
+    let source = rig();
+    source.engine.with_state_host(|s| {
+        s.circuit_broken_tools = ["Edit".to_string(), "Bash".to_string()]
+            .into_iter()
+            .collect();
+    });
+    let mut taken = snapshot_of(&source.engine);
+    assert_eq!(taken["circuit_broken_tools"], json!(["Bash", "Edit"]));
+    // Only the string entries of a list are read back.
+    taken.insert("circuit_broken_tools".into(), json!(["Bash", 3]));
+    let picked_up = rig();
+    let (drive, _pull) = NativeDrive::open();
+    let cx = picked_up.engine.call_cx(drive, DriveId::next());
+    resume_from_snapshot(&picked_up.engine, &cx, &taken)
+        .await
+        .unwrap();
+    assert_eq!(
+        picked_up
+            .engine
+            .with_state_host(|s| s.circuit_broken_tools.clone()),
+        ["Bash".to_string()].into_iter().collect()
+    );
+}

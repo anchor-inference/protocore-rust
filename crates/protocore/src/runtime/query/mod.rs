@@ -38,6 +38,7 @@ pub mod recovery;
 pub mod request;
 pub mod resume;
 pub mod skills;
+pub mod strategy;
 pub mod stream;
 pub mod terminal;
 
@@ -50,6 +51,7 @@ use crate::contracts::middleware::LifecycleOutcome;
 use crate::contracts::turn_policy::{
     TurnCoordinate, TurnDirective, TurnFlags, TurnFlagsCell, TurnPolicyOutcome,
 };
+use crate::contracts::types::ToolDefinition;
 use crate::contracts::types::{
     ContentBlock, Event, HookEvent, Message, MessageRole, StopReason, Timestamp, ToolCall,
     ToolUseBlock,
@@ -226,6 +228,17 @@ pub async fn drive_run(engine: QueryEngine, mut cx: CallCx) -> Result<(), TurnEr
         drive_run_scoped(&engine, &mut cx).await
     } else {
         TurnScope::run(id, drive_run_scoped(&engine, &mut cx)).await
+    }
+}
+
+/// The body of `_query` (`query.py:2249-2289`), the reset already done by
+/// [`QueryEngine::drive_prepared`]: `_query_raw` under the drive's scope.
+pub async fn drive_prepared(engine: QueryEngine, mut cx: CallCx) -> Result<(), TurnError> {
+    let id = cx.drive();
+    if TurnScope::current() == Some(id) {
+        query_raw(&engine, &mut cx).await
+    } else {
+        TurnScope::run(id, query_raw(&engine, &mut cx)).await
     }
 }
 
@@ -602,7 +615,7 @@ pub async fn drive_turn(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), Tur
     }
 
     // ── 4. Context bundle (`:2601-2642`).
-    build_tool_surface(engine, cx)?;
+    let tools = build_tool_surface(engine, cx)?;
     let catalogue = skills::run_catalogue_blocks(engine, cx).await?;
     let rule_bodies = skills::rule_bodies_for_prompt(engine)?;
     skills::load_triggered_skill_bodies(engine, cx).await?;
@@ -612,14 +625,18 @@ pub async fn drive_turn(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), Tur
             "a run catalogue block in the system prompt",
         ));
     }
-    let context = RoundContext::built(engine, cx, snapshot, estimate)?;
+    let mut context = RoundContext::built(engine, cx, snapshot, estimate, tools)?;
     engine.with_state(cx, |s| s.begin_wire_round());
-    // ── 4b. The loop strategy's step (`:2667-2682`).
-    if config.run_mode != "direct" {
-        return Err(TurnError::unbuilt(
-            "policies",
-            "the deep loop strategy's prepare_turn",
-        ));
+    // ── 4b. The loop strategy's step (`:2667-2682`): Direct contributes
+    // nothing; Deep's planning turn, once recorded, is in the history the
+    // action stream sees.
+    if config.run_mode == "deep"
+        && strategy::prepare_deep_turn(engine, cx, &context.history, &context.tools).await?
+    {
+        let tools = context.tools.to_vec();
+        let snapshot = engine.history();
+        let estimate = engine.estimate_history(&snapshot);
+        context = RoundContext::built(engine, cx, snapshot, estimate, tools)?;
     }
 
     // ── 5-9. The assistant messages of the turn (`:2685-2692`).
@@ -646,6 +663,9 @@ pub async fn drive_turn(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), Tur
 pub struct RoundContext {
     pub history: Vec<Arc<Message>>,
     pub estimate: HistoryEstimate,
+    /// `context.tools`: the definitions `build_tool_surface` gave, the list
+    /// the request advertises.
+    pub tools: Arc<[ToolDefinition]>,
 }
 
 impl RoundContext {
@@ -653,23 +673,25 @@ impl RoundContext {
     /// estimated as `estimate`.
     pub fn built(
         engine: &QueryEngine,
-        cx: &CallCx,
+        _cx: &CallCx,
         snapshot: HistorySnapshot,
         estimate: HistoryEstimate,
+        tools: Vec<ToolDefinition>,
     ) -> Result<Self, TurnError> {
-        guard_context_inputs(engine, cx, &snapshot)?;
+        guard_context_inputs(engine, &snapshot)?;
         Ok(Self {
             history: request::shared_messages(&snapshot),
             estimate,
+            tools: Arc::from(tools),
         })
     }
 
     /// The context of the next message, after a tool round (`:4865-4875`).
     pub async fn next(engine: &QueryEngine, cx: &mut CallCx) -> Result<Self, TurnError> {
-        build_tool_surface(engine, cx)?;
+        let tools = build_tool_surface(engine, cx)?;
         let snapshot = engine.history();
         let estimate = engine.estimate_history(&snapshot);
-        let context = Self::built(engine, cx, snapshot, estimate)?;
+        let context = Self::built(engine, cx, snapshot, estimate, tools)?;
         let catalogue = skills::run_catalogue_blocks(engine, cx).await?;
         if !catalogue.is_empty() {
             return Err(TurnError::unbuilt(
@@ -1566,21 +1588,9 @@ impl run_settled::SettledHost for QueryEngine {
     }
 }
 
-/// Step 4's guards: what `build_tool_surface` and `_llm_history`
-/// (`query.py:1159`) do nothing for.
-fn guard_context_inputs(
-    engine: &QueryEngine,
-    cx: &CallCx,
-    history: &HistorySnapshot,
-) -> Result<(), TurnError> {
+/// Step 4's guard: what `_llm_history` (`query.py:1159`) does nothing for.
+fn guard_context_inputs(engine: &QueryEngine, history: &HistorySnapshot) -> Result<(), TurnError> {
     let rc = engine.rc();
-    let tools = cx.ports().tools.clone();
-    if !tools.list_all(cx)?.is_empty() {
-        return Err(TurnError::unbuilt(
-            "tools",
-            "build_tool_surface with registered tools",
-        ));
-    }
     let any_result = history.iter().any(|m| {
         m.content_blocks.iter().any(|b| {
             matches!(
@@ -1665,22 +1675,16 @@ pub fn tokens_used_payload(usage: &crate::runtime::usage::TokenUsage) -> Value {
     })
 }
 
-/// `build_tool_surface(engine)` (`tool_deferral.py:856`) on a registry with
-/// no tools: the deferral is decided once, and holds nothing back.
-fn build_tool_surface(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), TurnError> {
-    let restored = engine.with_state(cx, |s| s.deferral.restored_deferred_groups.clone());
-    if restored.is_some() {
-        return Err(TurnError::unbuilt(
-            "tools",
-            "replaying restored deferred tool groups",
-        ));
-    }
-    engine.with_state(cx, |s| {
-        if s.deferral.tool_deferral.is_none() {
-            s.deferral.tool_deferral = Some(crate::runtime::tool_deferral::ToolDeferral::default());
-        }
-    });
-    Ok(())
+/// `tool_defs = build_tool_surface(engine)` (`tool_deferral.py:856`,
+/// called `query.py:2601` and `:4865`): the definitions the next request
+/// advertises.
+fn build_tool_surface(
+    engine: &QueryEngine,
+    cx: &mut CallCx,
+) -> Result<Vec<ToolDefinition>, TurnError> {
+    Ok(crate::runtime::tool_deferral::build_tool_surface(
+        engine, cx,
+    )?)
 }
 
 /// The turn's policy set and its consultations (`_effective_policies`,

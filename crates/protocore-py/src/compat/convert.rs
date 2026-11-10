@@ -608,6 +608,46 @@ impl ToHost for c::SharedLoopConstants {
     }
 }
 
+/// `RetrievalSettings` (`contracts/tool_retrieval.py:36`), a frozen
+/// dataclass of numbers: built with the facade's class from the fields, and
+/// read back attribute by attribute.
+const RETRIEVAL_SETTINGS: &str = "protocore.contracts.tool_retrieval.RetrievalSettings";
+
+impl ToHost for c::RetrievalSettings {
+    fn to_host(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("name_weight", self.name_weight)?;
+        kwargs.set_item("search_hint_weight", self.search_hint_weight)?;
+        kwargs.set_item("summary_weight", self.summary_weight)?;
+        kwargs.set_item("description_weight", self.description_weight)?;
+        kwargs.set_item("parameters_weight", self.parameters_weight)?;
+        kwargs.set_item("bm25_k1", self.bm25_k1)?;
+        kwargs.set_item("bm25_b", self.bm25_b)?;
+        kwargs.set_item("lexicon_weight", self.lexicon_weight)?;
+        kwargs.set_item("fusion_rank_constant", self.fusion_rank_constant)?;
+        Ok(facade_class(py, RETRIEVAL_SETTINGS)?
+            .call((), Some(&kwargs))?
+            .unbind())
+    }
+}
+
+impl FromHost for c::RetrievalSettings {
+    fn from_host(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let float = |name: &str| -> PyResult<f64> { value.getattr(name)?.extract() };
+        Ok(Self {
+            name_weight: float("name_weight")?,
+            search_hint_weight: float("search_hint_weight")?,
+            summary_weight: float("summary_weight")?,
+            description_weight: float("description_weight")?,
+            parameters_weight: float("parameters_weight")?,
+            bm25_k1: float("bm25_k1")?,
+            bm25_b: float("bm25_b")?,
+            lexicon_weight: float("lexicon_weight")?,
+            fusion_rank_constant: value.getattr("fusion_rank_constant")?.extract()?,
+        })
+    }
+}
+
 /// `dict[<enum>, str]` keyed by the enumeration's members.
 pub(crate) struct EnumKeyed(pub(crate) &'static str, pub(crate) BTreeMap<String, String>);
 
@@ -624,7 +664,6 @@ impl ToHost for EnumKeyed {
 waits! {
     c::PendingInterrupt => "protocore.contracts.interrupt.PendingInterrupt",
     c::EffortRequest => "protocore.contracts.reasoning_effort.EffortRequest",
-    c::RetrievalSettings => "protocore.contracts.tool_retrieval.RetrievalSettings",
     c::ToolDocument => "protocore.contracts.tool_retrieval.ToolDocument",
     c::ToolContext => "protocore.contracts.tools.ToolContext",
     c::TurnContextRequest => "protocore.contracts.turn_context.TurnContextRequest",

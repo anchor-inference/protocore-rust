@@ -169,9 +169,35 @@ pub async fn drive_one_stream(
             "_with_turn_context with a provider",
         ));
     }
+    // The forced-tool slot (`query.py:5057-5205`): a precondition, a
+    // forced terminal call, a convergence hint or a read-back gate may
+    // claim it, and each may only name a tool this request advertises.
+    // Not built over a surface with tools; refused while any of them could
+    // want the slot.
+    if !context.tools.is_empty() {
+        refuse_forced_tool_slot(engine, &config)?;
+    }
+    // The calls this request comes back with are judged against what it
+    // offered (`query.py:5209-5212`).
+    let advertised: std::collections::BTreeSet<String> =
+        context.tools.iter().map(|t| t.name.clone()).collect();
+    let discovered: std::collections::BTreeSet<String> = engine
+        .context_manager()
+        .discovered_tool_names()
+        .into_iter()
+        .collect();
+    engine
+        .slots()
+        .with_unwitnessed(|slots: &mut crate::runtime::tool_deferral::DeferralSlots| {
+            slots.advertised_tool_names = Some(advertised);
+            slots.discovered_when_advertised = discovered;
+        });
+    for seed_event in crate::runtime::tool_deferral::seed_group_events(engine, cx)? {
+        yield_event(engine, cx, seed_event).await?;
+    }
     // `tool_surface_advertised` (`query.py:5212-5223`), claimed once the
     // event was handed over.
-    let (advert, described) = tool_surface_advertisement(engine, cx)?;
+    let (advert, described) = tool_surface_advertisement(engine, cx, &context.tools)?;
     yield_event(engine, cx, advert).await?;
     if let Some((digest, audience)) = described {
         crate::runtime::tool_surface::note_surface_described(&digest, &audience);
@@ -191,6 +217,7 @@ pub async fn drive_one_stream(
         thinking_enabled: Some(engine.effective_thinking_enabled()),
         reasoning_effort: Some(engine.effective_reasoning_effort()),
         cache_breakpoints: Some(cache_breakpoints),
+        tools: context.tools.to_vec(),
         // `_observability_context(engine, call_purpose="run", ...)` (`query.py:1675`).
         observability: Some(crate::contracts::llm::LLMObservabilityContext {
             tenant_id: Some(config.tenant_id.clone()),
@@ -440,24 +467,65 @@ pub async fn drive_one_stream(
     Ok(AttemptEnd::Finished)
 }
 
-/// The payload of `tool_surface_advertised` for the empty surface of a run
-/// without tools (`_tool_surface_advertised_payload`, `query.py:1969`), and
-/// the claim to record once it was handed over: the digest and the reader
-/// when the advertisement describes the surface.
+/// Whatever could claim the forced-tool slot of a request (`query.py:
+/// 5057-5205`): a run-level tool precondition, a forced terminal call, the
+/// convergence driver's hint, a pending read-back. Refused loudly rather
+/// than a request sent without the choice the reference would force.
+fn refuse_forced_tool_slot(
+    engine: &QueryEngine,
+    config: &crate::runtime::query_engine::QueryEngineConfig,
+) -> Result<(), TurnError> {
+    let claim = if !config.tool_preconditions.is_empty() {
+        Some("a run-level tool precondition")
+    } else if crate::runtime::forced_terminal::request_mode(engine).is_some() {
+        Some("a forced terminal call")
+    } else if engine.slots().with_unwitnessed(
+        |state: &mut crate::runtime::longfile_convergence::LongfileState| {
+            state.peek_force_next_tool().is_some()
+        },
+    ) {
+        Some("the convergence driver's forced tool")
+    } else if engine.slots().with_unwitnessed(
+        |state: &mut crate::runtime::pending_reads::PendingReadsState| !state.paths.is_empty(),
+    ) {
+        Some("the read-back gate")
+    } else {
+        None
+    };
+    match claim {
+        Some(what) => Err(TurnError::unbuilt(
+            "stream",
+            format!("the forced-tool slot of a request with tools, claimed by {what}"),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// `_tool_surface_advertised_payload(engine, context)` (`query.py:1969`):
+/// the exact tool list sent to the provider, why each tool is on it and the
+/// roles it carries, with the descriptions on the first advertisement of a
+/// surface to each reader; and the claim to record once it was handed over.
 fn tool_surface_advertisement(
     engine: &QueryEngine,
     cx: &mut CallCx,
+    tools: &[crate::contracts::types::ToolDefinition],
 ) -> Result<(TurnEvent, Option<(String, String)>), TurnError> {
     let config = engine.config();
-    if !config.discovered_tools.is_empty() {
-        // `seed_group_events` and the discovered tools of the surface.
-        return Err(TurnError::unbuilt(
-            "context",
-            "the discovered tools of the advertised surface",
-        ));
-    }
     let policy = engine.effective_tool_policy();
-    let surface = crate::runtime::tool_surface::read_tool_surface(&[]);
+    let roles = &config.tool_roles;
+    let discovered = engine.context_manager().discovered_tool_names();
+    let discovered_set: std::collections::HashSet<&str> =
+        discovered.iter().map(String::as_str).collect();
+    let forced_pins: std::collections::BTreeSet<String> =
+        policy.forced_pinned.iter().cloned().collect();
+    let configured_pins: std::collections::BTreeSet<String> = config
+        .tool_visibility_policy
+        .pinned
+        .iter()
+        .cloned()
+        .collect();
+    let deferral = engine.with_state(cx, |s| s.deferral.tool_deferral.clone());
+    let surface = crate::runtime::tool_surface::read_tool_surface(tools);
     let audience = if config.session_id.is_empty() {
         config.run_id.clone()
     } else {
@@ -465,11 +533,44 @@ fn tool_surface_advertisement(
     };
     let describe =
         crate::runtime::tool_surface::surface_needs_describing(&surface.digest, &audience);
-    let deferral = engine.with_state(cx, |s| s.deferral.tool_deferral.clone());
-    let groups: Vec<Value> = crate::runtime::tool_deferral::group_states(
+    let mut entries: Vec<Value> = Vec::with_capacity(tools.len());
+    for tool in tools {
+        let mut sources: Vec<&str> = Vec::new();
+        if discovered_set.contains(tool.name.as_str()) {
+            sources.push("discovered");
+        }
+        if configured_pins.contains(&tool.name) {
+            sources.push("configured_pin");
+        }
+        if forced_pins.contains(&tool.name) {
+            sources.push("forced_pin");
+        }
+        if sources.is_empty() {
+            sources.push("retrieved_or_visible");
+        }
+        let mut role_names: Vec<&str> = roles
+            .roles_of(Some(&tool.name))
+            .iter()
+            .map(|role| role.as_str())
+            .collect();
+        role_names.sort_unstable();
+        let mut entry = obj(json!({
+            "name": tool.name,
+            "sources": sources,
+            "roles": role_names,
+        }));
+        if describe {
+            entry.insert("description".into(), Value::from(tool.description.clone()));
+        }
+        entries.push(Value::Object(entry));
+    }
+    let advertised: std::collections::BTreeSet<String> = surface.names.iter().cloned().collect();
+    let groups: Vec<Value> = crate::runtime::tool_deferral::tool_group_states(
+        engine,
+        cx,
         deferral.as_ref(),
-        &std::collections::HashSet::new(),
-    )
+        &advertised,
+    )?
     .into_iter()
     .map(|(name, load, state)| json!({"name": name, "load": load, "state": state}))
     .collect();
@@ -484,16 +585,16 @@ fn tool_surface_advertisement(
         "tool_names": surface.names,
         "tool_surface_digest": surface.digest,
         "tool_surface_described": describe,
-        "discovered_tool_names": [],
-        "configured_pinned_tool_names": config.tool_visibility_policy.pinned,
-        "forced_pinned_tool_names": policy.forced_pinned,
+        "discovered_tool_names": discovered,
+        "configured_pinned_tool_names": configured_pins,
+        "forced_pinned_tool_names": forced_pins,
         "deferred_tool_groups": deferral.as_ref().map(|d| d.deferred_groups.clone()).unwrap_or_default(),
         "deferred_tool_count": deferral.as_ref().map_or(0, |d| d.deferred_names.len()),
         "tool_deferral_reasons": deferral.as_ref().map(|d| d.reasons.clone()).unwrap_or_default(),
         "tool_groups": groups,
         "retrieval_top_k": config.rc.tool_retrieval_top_k,
         "argument_names": argument_names,
-        "tools": [],
+        "tools": entries,
     }));
     let claim = describe.then(|| (surface.digest.clone(), audience));
     Ok((

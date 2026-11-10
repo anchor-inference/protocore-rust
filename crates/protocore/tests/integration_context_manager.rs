@@ -14,7 +14,9 @@ pub mod harness;
 
 use std::sync::Arc;
 
+use protocore::contracts::llm::LLMRequest;
 use protocore::contracts::runtime_constants::LoopConstants;
+use protocore::contracts::types::{Message, MessageRole, StopReason};
 use protocore::ports::Ports;
 use protocore::ports::drive::{DriveId, NativeDrive};
 use protocore::ports::llm::{LlmProvider, Summariser};
@@ -88,8 +90,8 @@ fn the_manager_reads_the_engines_config_and_ports() {
     );
 }
 
-#[test]
-fn the_summariser_is_the_compaction_provider_then_the_ladder() {
+#[tokio::test]
+async fn the_summariser_is_the_compaction_provider_then_the_ladder() {
     let llm: Arc<dyn LlmProvider> = Arc::new(InMemoryLLMProvider::new());
     let small: Arc<dyn LlmProvider> = Arc::new(InMemoryLLMProvider::new());
     let mut p = ports(llm.clone());
@@ -100,17 +102,27 @@ fn the_summariser_is_the_compaction_provider_then_the_ladder() {
         &small
     ));
 
-    let rung: Arc<dyn LlmProvider> = Arc::new(InMemoryLLMProvider::new());
+    // With a ladder: a `SummariserLadder` over its rungs, falling back to
+    // the run's provider as the drive's ports have it at the call.
+    let rung_mem = InMemoryLLMProvider::new();
+    rung_mem.queue_response("summary", StopReason::EndTurn, 1, 1);
+    let rung: Arc<dyn LlmProvider> = Arc::new(rung_mem.clone());
     p.compaction_providers = Arc::from(vec![Summariser {
         provider: rung.clone(),
         model: "s".into(),
         label: String::new(),
     }]);
     let engine = QueryEngine::new(config_with(Map::new(), Vec::new()), p).unwrap();
-    assert!(same(
-        &engine.context_manager().compaction_llm().unwrap(),
-        &rung
-    ));
+    let summariser = engine.context_manager().compaction_llm().unwrap();
+    assert!(!same(&summariser, &rung));
+    assert!(!same(&summariser, &llm));
+    let (drive, _pull) = NativeDrive::open();
+    let cx = engine.call_cx(drive, DriveId::next());
+    let request = LLMRequest::new("m", vec![Message::text_message(MessageRole::User, "sum")]);
+
+    let answered = summariser.complete_text(&cx, request).await.unwrap();
+    assert_eq!(answered.message.text(), "summary");
+    assert_eq!(rung_mem.calls().len(), 1);
 }
 
 #[test]
@@ -181,4 +193,34 @@ fn a_rearm_unloads_what_is_over_the_cap() {
         engine.context_manager().discovered_tool_names(),
         vec!["B".to_string()]
     );
+}
+
+/// `effective_tool_policy` (`query_engine.py:2475-2513`): the circuit-broken
+/// tools join `blocked`, and a discovered tool joins `pinned` only when the
+/// host's policy admits it on its own, under the floor and those blocks.
+#[test]
+fn the_policy_pins_admitted_discovered_tools_and_blocks_broken_ones() {
+    let mut config = config_with(Map::new(), Vec::new());
+    config.tool_visibility_policy.visible = ["Search".to_string(), "Fetch".to_string()]
+        .into_iter()
+        .collect();
+    let engine = QueryEngine::new(config, ports(Arc::new(InMemoryLLMProvider::new()))).unwrap();
+    let manager = engine.context_manager();
+    for name in ["Search", "Fetch", "Hidden"] {
+        manager.discover_tool(name, "");
+    }
+    engine.with_state_host(|s| s.circuit_broken_tools.insert("Fetch".to_string()));
+    let policy = engine.effective_tool_policy();
+    assert!(policy.blocked.contains("Fetch"));
+    assert!(policy.pinned.contains("Search"));
+    assert!(
+        !policy.pinned.contains("Fetch"),
+        "a broken tool is not pinned back"
+    );
+    assert!(
+        !policy.pinned.contains("Hidden"),
+        "loading is no way past `visible`"
+    );
+    // The rc floor is still there.
+    assert!(policy.forced_pinned.contains("Read"));
 }

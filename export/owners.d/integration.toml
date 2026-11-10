@@ -49,6 +49,7 @@ files = [
     "crates/protocore/src/lib.rs",
     "crates/protocore/src/runtime/mod.rs",
     "crates/protocore/src/runtime/query/mod.rs",
+    "crates/protocore/src/runtime/query/strategy.rs",
     "crates/protocore/src/runtime/query_engine/config.rs",
     "crates/protocore/src/runtime/query_engine/history.rs",
     "crates/protocore/src/runtime/query_engine/mod.rs",
