@@ -34,4 +34,6 @@ files = [
 # Paths this area's next files are expected at (checked, not required to exist).
 examples = [
     "crates/protocore/src/runtime/llm/retry.rs",
+    "crates/protocore-py/src/bind/stream.rs",
+    "crates/protocore-py/src/bind/stream/**",
 ]

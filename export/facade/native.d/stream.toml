@@ -1,0 +1,6 @@
+# Names of the pin that the extension builds, for the stream area (the provider stream, its recovery and the compaction round).
+# The facade generator (export/scripts/gen_facade.py) imports each of them
+# from protocore._rs.<module> instead of binding a stand-in.
+
+area = "stream"
+names = []

@@ -11,13 +11,17 @@ pub mod context;
 pub mod context_manager;
 pub mod contracts_core;
 pub mod contracts_stores;
+pub mod dispatch;
 pub mod hooks;
 pub mod leaves;
 pub mod policies;
 pub mod prompts;
 pub mod providers;
 pub mod rc;
+pub mod resume;
 pub mod snapshot;
+pub mod stream;
+pub mod terminal;
 pub mod tools;
 pub mod window;
 
@@ -36,5 +40,9 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     hooks::register(m)?;
     providers::register(m)?;
     adapters::register(m)?;
+    stream::register(m)?;
+    dispatch::register(m)?;
+    terminal::register(m)?;
+    resume::register(m)?;
     Ok(())
 }
