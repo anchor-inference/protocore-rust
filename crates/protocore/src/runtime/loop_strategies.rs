@@ -302,7 +302,14 @@ pub fn llm_error_of(error: &PortError) -> Option<LlmError> {
 /// 400 classifies as `format_error` whose `should_fallback` flag is `True`.
 /// The verdict is read, never a provider name; an error with no verdict (or a
 /// transient one) does not trigger the prompted-JSON fallback.
+///
+/// `getattr(exc.classified, "should_fallback", False)`: the verdict's own
+/// flag as the host's object carries it (`classified_fields`, read off any
+/// duck-typed verdict), else the typed verdict's.
 pub fn is_fallback_worthy(error: &LlmError) -> bool {
+    if let Some(fields) = error.classified_fields.as_deref() {
+        return fields.should_fallback.unwrap_or(false);
+    }
     error
         .classified
         .as_ref()
