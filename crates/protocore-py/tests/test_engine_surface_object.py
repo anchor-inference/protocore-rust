@@ -205,3 +205,108 @@ def test_config_normalises_sequences() -> None:
     assert cfg.trimmed_tool_result_ids == ("x",)
     with pytest.raises(TypeError):
         cfg.tool_group_loads["g"] = "eager"
+
+
+def test_new_without_init_has_no_engine_as_on_the_pin() -> None:
+    engine = QueryEngine.__new__(QueryEngine)
+    engine.profile_audit = []
+    engine.profile_audit.append({"actor": "user"})
+    assert engine.profile_audit[0]["actor"] == "user"
+    for name in ("llm", "history", "state", "run_state", "turn_count", "_stop_requested", "snapshot"):
+        with pytest.raises(AttributeError):
+            getattr(engine, name)
+    assert not hasattr(engine, "config")
+    with pytest.raises(RuntimeError, match="did not build"):
+        engine.llm = InMemoryLLMProvider()
+    # __init__ on it builds the engine, as on the pin.
+    built = _engine()
+    engine.__init__(
+        config=_config(),
+        llm_provider=built.llm,
+        tool_registry=built.tools,
+        event_stream=built.events,
+        hook_manager=built.hooks,
+        skill_store=built.skills,
+        blob_store=built.blobs,
+    )
+    assert engine.turn_count == 0 and engine.llm is built.llm
+    with pytest.raises(RuntimeError, match="already built"):
+        engine.__init__(
+            config=_config(),
+            llm_provider=built.llm,
+            tool_registry=built.tools,
+            event_stream=built.events,
+            hook_manager=built.hooks,
+            skill_store=built.skills,
+            blob_store=built.blobs,
+        )
+
+
+def test_the_constructor_refuses_as_the_pins_does() -> None:
+    with pytest.raises(TypeError, match=r"QueryEngine.__init__\(\) missing 7 required keyword-only"):
+        QueryEngine()
+    with pytest.raises(TypeError, match="unexpected keyword argument 'nope'"):
+        _engine(nope=1)
+    with pytest.raises(TypeError, match="positional"):
+        QueryEngine(_config())
+
+
+def test_tool_safety_policies_none_and_empty_are_told_apart() -> None:
+    default = _engine()
+    empty = _engine(tool_safety_policies=[])
+    assert default.tool_safety_policies is None
+    assert empty.tool_safety_policies == ()
+    if hasattr(default, "_native_tool_safety_policies"):
+        assert default._native_tool_safety_policies == (True, 0)
+        assert empty._native_tool_safety_policies == (False, 0)
+        empty.tool_safety_policies = None
+        assert empty._native_tool_safety_policies == (True, 0)
+
+
+def test_the_tool_shared_state_lock_is_on_the_run_state() -> None:
+    engine = _engine()
+    lock = engine._tool_shared_state_lock
+    assert isinstance(lock, asyncio.Lock)
+    assert engine.run_state.tool_shared_state_lock is lock
+    assert _engine()._tool_shared_state_lock is not lock
+
+
+async def _text_turn(engine) -> list[str]:
+    from protocore.contracts.types import Message, MessageRole, TextBlock
+
+    engine.llm.queue_response(text="hi there")
+    message = Message(role=MessageRole.user, content_blocks=[TextBlock(text="hi")])
+    return [str(event.type) async for event in engine.run(message)]
+
+
+async def test_a_host_attribute_set_to_none_is_absent() -> None:
+    engine = _engine()
+    engine.reload_live_control = None
+    assert engine._host_attr_mask == 0
+    await _text_turn(engine)
+    assert str(engine.state) == "completed"
+
+
+async def test_a_subclass_method_is_a_host_attribute() -> None:
+    class Live(QueryEngine):
+        async def reload_live_control(self, engine) -> None:
+            return None
+
+    engine = Live(
+        config=_config(),
+        llm_provider=InMemoryLLMProvider(),
+        tool_registry=InMemoryToolRegistry(),
+        event_stream=InMemoryEventStream(),
+        hook_manager=InMemoryHookManager(),
+        skill_store=InMemorySkillStore(),
+        blob_store=InMemoryBlobStore(),
+    )
+    assert engine._host_attr_mask != 0
+    # The reload is the live-control area's: refused loudly, never skipped.
+    with pytest.raises(rs.UnbuiltError, match="reload_live_control"):
+        await _text_turn(engine)
+    # The instance's None hides the class's method, as getattr(..., None) does.
+    engine.reload_live_control = None
+    assert engine._host_attr_mask == 0
+    del engine.reload_live_control
+    assert engine._host_attr_mask != 0
