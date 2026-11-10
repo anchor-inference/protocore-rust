@@ -79,23 +79,7 @@ pub const HOST_SNAPSHOT_ATTRS: &[&str] = &[
     "_tool_precondition_calls",
     "_tool_precondition_attempts",
     "_tool_precondition_last_error",
-    "_pending_read_paths",
-    "_pending_reads_satisfied",
-    "_pending_reads_abandoned",
-    "_pending_reads_forced_attempts",
     "_turns_since_last_byte_adding_mutation",
-    "_longfile_forced_appends",
-    "_longfile_forced_finalizes",
-    "_longfile_active_path",
-    "_longfile_active_file_bytes",
-    "_longfile_active_file_lines",
-    "_longfile_mutation_deltas",
-    "_longfile_last_mutation_truncated",
-    "_longfile_finalized",
-    "_longfile_truncated_paths",
-    "_longfile_appends_per_path",
-    "_longfile_salvage_seq",
-    "_longfile_voluntary_seal_used",
     "_pinned_tool_result_ids",
     "_trimmed_tool_result_ids",
     "_identical_tool_counts",
@@ -338,7 +322,23 @@ fn build(
         data.ensure_run_work_ledger(&allowances);
     });
     let now_monotonic = engine.clock().monotonic();
-    let soft_stop = crate::runtime::soft_stop::state(engine);
+    // What the wind-down, the declared-file read-back and the long-file
+    // convergence keep in their engine slots, as their snapshot keys.
+    let slot_fields: std::collections::HashMap<&'static str, Value> = {
+        let slots = engine.slots();
+        let mut fields =
+            slots.with_unwitnessed(|s: &mut crate::runtime::soft_stop::SoftStopState| {
+                s.snapshot_fields()
+            });
+        fields.extend(slots.with_unwitnessed(
+            |s: &mut crate::runtime::pending_reads::PendingReadsState| s.snapshot_fields(),
+        ));
+        fields.extend(slots.with_unwitnessed(
+            |s: &mut crate::runtime::longfile_convergence::LongfileState| s.snapshot_fields(),
+        ));
+        fields.into_iter().collect()
+    };
+    let slot_field = |key: &str| slot_fields.get(key).cloned().unwrap_or(Value::Null);
     let (state_fields, history) = engine.with_state_host(|s| {
         (
             StateFields {
@@ -494,26 +494,62 @@ fn build(
     put("tool_precondition_calls", Value::from(0));
     put("tool_precondition_attempts", Value::from(0));
     put("tool_precondition_last_error", Value::Null);
-    put("pending_read_paths", Value::Array(Vec::new()));
-    put("pending_reads_satisfied", Value::Array(Vec::new()));
-    put("pending_reads_abandoned", Value::Array(Vec::new()));
-    put("pending_reads_forced_attempts", Value::from(0));
+    put("pending_read_paths", slot_field("pending_read_paths"));
+    put(
+        "pending_reads_satisfied",
+        slot_field("pending_reads_satisfied"),
+    );
+    put(
+        "pending_reads_abandoned",
+        slot_field("pending_reads_abandoned"),
+    );
+    put(
+        "pending_reads_forced_attempts",
+        slot_field("pending_reads_forced_attempts"),
+    );
     put(
         "turns_since_last_byte_adding_mutation",
         Value::from(state_fields.turns_since_last_byte_adding_mutation),
     );
-    put("longfile_forced_appends", Value::from(0));
-    put("longfile_forced_finalizes", Value::from(0));
-    put("longfile_active_path", Value::Null);
-    put("longfile_active_file_bytes", Value::from(0));
-    put("longfile_active_file_lines", Value::from(0));
-    put("longfile_mutation_deltas", Value::Array(Vec::new()));
-    put("longfile_last_mutation_truncated", Value::Bool(false));
-    put("longfile_finalized", Value::Bool(false));
-    put("longfile_truncated_paths", Value::Array(Vec::new()));
-    put("longfile_appends_per_path", Value::Object(Map::new()));
-    put("longfile_salvage_seq", Value::from(0));
-    put("longfile_voluntary_seal_used", Value::Bool(false));
+    put(
+        "longfile_forced_appends",
+        slot_field("longfile_forced_appends"),
+    );
+    put(
+        "longfile_forced_finalizes",
+        slot_field("longfile_forced_finalizes"),
+    );
+    put("longfile_active_path", slot_field("longfile_active_path"));
+    put(
+        "longfile_active_file_bytes",
+        slot_field("longfile_active_file_bytes"),
+    );
+    put(
+        "longfile_active_file_lines",
+        slot_field("longfile_active_file_lines"),
+    );
+    put(
+        "longfile_mutation_deltas",
+        slot_field("longfile_mutation_deltas"),
+    );
+    put(
+        "longfile_last_mutation_truncated",
+        slot_field("longfile_last_mutation_truncated"),
+    );
+    put("longfile_finalized", slot_field("longfile_finalized"));
+    put(
+        "longfile_truncated_paths",
+        slot_field("longfile_truncated_paths"),
+    );
+    put(
+        "longfile_appends_per_path",
+        slot_field("longfile_appends_per_path"),
+    );
+    put("longfile_salvage_seq", slot_field("longfile_salvage_seq"));
+    put(
+        "longfile_voluntary_seal_used",
+        slot_field("longfile_voluntary_seal_used"),
+    );
     put("pinned_tool_result_ids", Value::Array(Vec::new()));
     // `frozenset(str(i) for i in config.trimmed_tool_result_ids)`, sorted.
     put(
@@ -553,8 +589,8 @@ fn build(
     put("tool_call_ledger_seq", Value::from(0));
     put("tool_call_ledger_truncated", Value::Bool(false));
     // `self._soft_stop_cause`, `self._soft_stop_stage` (`:3368-3369`).
-    put("soft_stop_cause", opt_str(&soft_stop.cause));
-    put("soft_stop_stage", Value::from(soft_stop.stage.clone()));
+    put("soft_stop_cause", slot_field("soft_stop_cause"));
+    put("soft_stop_stage", slot_field("soft_stop_stage"));
     // `self._run_cause.model_dump(mode="json")` (`query_engine.py:3372`).
     put(
         "run_cause",

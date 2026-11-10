@@ -51,6 +51,18 @@ fn resume_failure(error: ResumeError) -> TurnFailure {
         ResumeError::Refused(message) => {
             TurnFailure::Raise(Box::new(move |_py| PyValueError::new_err(message)))
         }
+        ResumeError::Deadline(message) => {
+            TurnFailure::Raise(Box::new(move |py| match crate::bind::leaves::facade_attr(
+                py,
+                "protocore.runtime.deadline_clock",
+                "InvalidDeadlineSnapshot",
+            )
+            .and_then(|class| class.call1((message,)))
+            {
+                Ok(error) => PyErr::from_value(error),
+                Err(error) => error,
+            }))
+        }
         ResumeError::Turn(TurnError::Cancelled) => TurnFailure::Cancelled,
         ResumeError::Turn(TurnError::Port(port)) => TurnFailure::Port(port),
         ResumeError::Turn(other) => {

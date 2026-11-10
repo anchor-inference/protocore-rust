@@ -36,7 +36,9 @@ use crate::runtime::compact_checkpoint::CompactCheckpoint;
 use crate::runtime::context::compaction::CompactionState;
 use crate::runtime::deadline_clock::{DeadlineValue, restore_deadline_clock};
 use crate::runtime::live_control::QueueEntry;
+use crate::runtime::longfile_convergence::LongfileState;
 use crate::runtime::loop_state::{LoopState, assert_awaiting_is_witnessed};
+use crate::runtime::pending_reads::PendingReadsState;
 use crate::runtime::run_work_budget::RcAllowances;
 use crate::runtime::usage::TokenUsage;
 
@@ -95,6 +97,22 @@ pub const RESTORED_FIELDS: &[&str] = &[
     "last_step_settings",
     "soft_stop_cause",
     "soft_stop_stage",
+    "longfile_voluntary_seal_used",
+    "longfile_salvage_seq",
+    "longfile_appends_per_path",
+    "longfile_truncated_paths",
+    "longfile_finalized",
+    "longfile_last_mutation_truncated",
+    "longfile_mutation_deltas",
+    "longfile_active_file_lines",
+    "longfile_active_file_bytes",
+    "longfile_active_path",
+    "longfile_forced_finalizes",
+    "longfile_forced_appends",
+    "pending_reads_forced_attempts",
+    "pending_reads_abandoned",
+    "pending_reads_satisfied",
+    "pending_read_paths",
     "trimmed_tool_result_ids",
     "verification",
 ];
@@ -140,22 +158,6 @@ pub fn unheld_fields() -> Vec<(&'static str, Value)> {
         ("tool_precondition_calls", z()),
         ("tool_precondition_attempts", z()),
         ("tool_precondition_last_error", n()),
-        ("pending_read_paths", l()),
-        ("pending_reads_satisfied", l()),
-        ("pending_reads_abandoned", l()),
-        ("pending_reads_forced_attempts", z()),
-        ("longfile_forced_appends", z()),
-        ("longfile_forced_finalizes", z()),
-        ("longfile_active_path", n()),
-        ("longfile_active_file_bytes", z()),
-        ("longfile_active_file_lines", z()),
-        ("longfile_mutation_deltas", l()),
-        ("longfile_last_mutation_truncated", f()),
-        ("longfile_finalized", f()),
-        ("longfile_truncated_paths", l()),
-        ("longfile_appends_per_path", m()),
-        ("longfile_salvage_seq", z()),
-        ("longfile_voluntary_seal_used", f()),
         ("pinned_tool_result_ids", l()),
         ("identical_tool_counts", m()),
         ("loop_guard_nudge_count", z()),
@@ -188,6 +190,9 @@ pub fn unheld_fields() -> Vec<(&'static str, Value)> {
 pub enum ResumeError {
     /// `ValueError(message)`: the snapshot is refused, nothing changed.
     Refused(String),
+    /// `InvalidDeadlineSnapshot(message)` (a `ValueError`): the persisted
+    /// deadline clock is not a finite non-negative number; nothing changed.
+    Deadline(String),
     /// A part the native engine cannot restore yet, or a port's error.
     Turn(TurnError),
 }
@@ -351,6 +356,79 @@ fn parse_step_settings(snapshot: &Map<String, Value>) -> Result<Option<StepSetti
     }
 }
 
+/// The non-empty strings of a list (`[p for p in raw if isinstance(p, str) and p]`).
+fn path_list(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|p| p.as_str().filter(|p| !p.is_empty()).map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The declared-file read-back (`:3978-4000`).
+fn parse_pending_reads(snapshot: &Map<String, Value>) -> Result<PendingReadsState, ResumeError> {
+    Ok(PendingReadsState {
+        paths: path_list(snapshot.get("pending_read_paths")),
+        satisfied: path_list(snapshot.get("pending_reads_satisfied"))
+            .into_iter()
+            .collect(),
+        abandoned: path_list(snapshot.get("pending_reads_abandoned"))
+            .into_iter()
+            .collect(),
+        forced_attempts: int_or(snapshot, "pending_reads_forced_attempts", 0)?,
+    })
+}
+
+/// The long-file convergence (`:4005-4062`).
+fn parse_longfile(snapshot: &Map<String, Value>) -> Result<LongfileState, ResumeError> {
+    let deltas = match snapshot.get("longfile_mutation_deltas") {
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|d| py_int(d, "longfile_mutation_deltas"))
+            .collect::<Result<Vec<_>, _>>()?,
+        _ => Vec::new(),
+    };
+    let truncated = match snapshot.get("longfile_truncated_paths") {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(|p| p.as_str().map(str::to_string))
+            .collect(),
+        _ => Default::default(),
+    };
+    let appends = match snapshot.get("longfile_appends_per_path") {
+        Some(Value::Object(map)) => map
+            .iter()
+            .filter_map(|(k, v)| match v {
+                Value::Number(n) if n.is_i64() || n.is_u64() => n.as_i64().map(|v| (k.clone(), v)),
+                _ => None,
+            })
+            .collect(),
+        _ => Default::default(),
+    };
+    Ok(LongfileState {
+        forced_appends: int_or(snapshot, "longfile_forced_appends", 0)?,
+        forced_finalizes: int_or(snapshot, "longfile_forced_finalizes", 0)?,
+        active_path: snapshot
+            .get("longfile_active_path")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        active_file_bytes: int_or(snapshot, "longfile_active_file_bytes", 0)?,
+        active_file_lines: int_or(snapshot, "longfile_active_file_lines", 0)?,
+        mutation_deltas: deltas,
+        last_mutation_truncated: truthy(snapshot, "longfile_last_mutation_truncated"),
+        finalized: truthy(snapshot, "longfile_finalized"),
+        truncated_paths: truncated,
+        appends_per_path: appends,
+        salvage_seq: int_or(snapshot, "longfile_salvage_seq", 0)?,
+        voluntary_seal_used: truthy(snapshot, "longfile_voluntary_seal_used"),
+        ..LongfileState::default()
+    })
+}
+
 /// The compaction block (`:3757-3768`).
 fn parse_compaction(snapshot: &Map<String, Value>) -> Result<CompactionState, ResumeError> {
     let empty = Map::new();
@@ -477,7 +555,7 @@ pub async fn resume_from_snapshot(
         clock.time(),
         clock.monotonic(),
     )
-    .map_err(|e| refused(e.to_string()))?;
+    .map_err(|e| ResumeError::Deadline(e.to_string()))?;
     // The tree ledger (`:3707-3717`).
     let persisted_run_state = match snapshot.get(RUN_SCOPED_STATE_SNAPSHOT_KEY) {
         Some(state @ Value::Object(map))
@@ -559,6 +637,8 @@ pub async fn resume_from_snapshot(
         Some(v) if crate::runtime::live_control::py_falsy(v) => 0,
         Some(v) => py_int(v, "terminal_call_forced_attempts")?,
     };
+    let pending_reads = parse_pending_reads(snapshot)?;
+    let longfile = parse_longfile(snapshot)?;
     // A field the native engine does not hold: restored only as a fresh
     // engine has it.
     if let Some(field) = first_unheld(snapshot, engine) {
@@ -708,9 +788,16 @@ pub async fn resume_from_snapshot(
             .unwrap_or_default()
             .to_string(),
     };
-    engine
-        .slots()
-        .with_unwitnessed(|s: &mut crate::runtime::soft_stop::SoftStopState| *s = soft_stop);
+    let slots = engine.slots();
+    slots.with_unwitnessed(|s: &mut crate::runtime::soft_stop::SoftStopState| *s = soft_stop);
+    slots.with_unwitnessed(|s: &mut PendingReadsState| *s = pending_reads);
+    slots.with_unwitnessed(|s: &mut LongfileState| {
+        // What a snapshot does not carry stays (`_longfile_roles_warned`,
+        // `_longfile_force_next_tool`).
+        let kept = (s.roles_warned, s.force_next_tool.clone());
+        *s = longfile;
+        (s.roles_warned, s.force_next_tool) = kept;
+    });
     crate::runtime::soft_stop::restore(engine);
     if truthy(snapshot, "stop_requested") {
         // Only ever set: `self._stop_requested.set()`.
