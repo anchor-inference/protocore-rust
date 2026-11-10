@@ -130,6 +130,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         ns.add_function(wrap_pyfunction!(handoff::_armed_job_ran_in, &ns)?)?;
         ns.add_function(wrap_pyfunction!(testing::_settle_before_pop, &ns)?)?;
         ns.add_function(wrap_pyfunction!(testing::_enter_from_a_worker, &ns)?)?;
+        ns.add_function(wrap_pyfunction!(host_error::testing::_read_llm_error, &ns)?)?;
         ns.add_function(wrap_pyfunction!(
             crate::log_bridge::testing::_log_exc_info,
             &ns
