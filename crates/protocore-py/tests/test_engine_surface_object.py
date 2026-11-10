@@ -310,3 +310,87 @@ async def test_a_subclass_method_is_a_host_attribute() -> None:
     assert engine._host_attr_mask == 0
     del engine.reload_live_control
     assert engine._host_attr_mask != 0
+
+
+class _ProbePolicy:
+    """A host policy under a core name, at the turn's start."""
+
+    name = "run_ceilings"
+
+    def __init__(self) -> None:
+        from protocore.contracts.turn_policy import TurnCoordinate
+
+        self.coordinates = frozenset({TurnCoordinate.turn_start})
+        self.seen: list[str] = []
+
+    async def apply(self, turn):
+        self.seen.append(str(turn.coordinate))
+        return
+        yield  # pragma: no cover - an async generator that yields nothing
+
+
+class _Registry:
+    def __init__(self, *policies) -> None:
+        self.policies = tuple(policies)
+
+
+async def test_turn_policies_reach_the_turn() -> None:
+    engine = _engine()
+    assert engine.turn_policies is None
+    probe = _ProbePolicy()
+    registry = _Registry(probe)
+    engine.turn_policies = registry
+    assert engine.turn_policies is registry
+    if hasattr(engine, "_native_turn_policies"):
+        assert engine._native_turn_policies == 1
+    try:
+        await _text_turn(engine)
+    except rs.UnbuiltError as exc:
+        # The turn consulted the policy and stopped at handing it the turn:
+        # the TurnContext conversion is another area's.
+        assert "TurnContext" in str(exc)
+    else:
+        assert probe.seen == ["turn_start"]
+    engine.turn_policies = None
+    if hasattr(engine, "_native_turn_policies"):
+        assert engine._native_turn_policies == 0
+
+
+def test_compaction_providers_wait_for_the_ladder_of_session_compaction() -> None:
+    from protocore.runtime.context import session_compaction
+
+    if isinstance(getattr(session_compaction, "SummariserLadder"), type):
+        pytest.skip("the session-compaction ladder is built; the engine's wiring is the pin's test")
+    with pytest.raises(rs.UnbuiltError, match="session_compaction"):
+        _engine(compaction_providers=[object()])
+
+
+def test_compaction_providers_are_wrapped_as_the_pin_wraps_them(monkeypatch) -> None:
+    import weakref
+
+    from protocore.runtime.context import session_compaction
+
+    class Rung:
+        def __init__(self, provider, model, label="") -> None:
+            self.provider, self.model, self.label = provider, model, label
+
+    class Ladder:
+        def __init__(self, rungs, *, fallback, per_call_timeout_seconds=None) -> None:
+            self.rungs = tuple(rungs)
+            self.fallback = fallback
+            self.per_call_timeout_seconds = per_call_timeout_seconds
+
+    def weak_fallback(engine):
+        ref = weakref.ref(engine)
+        return lambda: ref().llm
+
+    monkeypatch.setattr(session_compaction, "SummariserLadder", Ladder)
+    monkeypatch.setattr(session_compaction, "_weak_fallback", weak_fallback)
+    cheap = InMemoryLLMProvider()
+    engine = _engine(compaction_providers=iter([Rung(cheap, "cheap", "c"), Rung(cheap, "cheaper")]))
+    ladder = engine.compaction_llm
+    assert isinstance(ladder, Ladder)
+    assert ladder.fallback() is engine.llm
+    assert ladder.per_call_timeout_seconds == engine.config.rc.compaction_summary_timeout_seconds
+    if hasattr(engine, "_native_compaction_rungs"):
+        assert engine._native_compaction_rungs == [("cheap", "c"), ("cheaper", "")]

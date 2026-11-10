@@ -24,8 +24,8 @@
 //!   not have raises `UnbuiltError` naming it; a name only a host sets
 //!   raises `AttributeError` while it is not set, as on the pin.
 
-use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use pyo3::exceptions::{PyAttributeError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -235,6 +235,45 @@ struct Built {
     stop_event: Py<StopEvent>,
 }
 
+/// The pin's `SummariserLadder` over `rungs` for the engine `slf`, from the
+/// session-compaction module (`query_engine.py:1163-1170`).
+fn summariser_ladder<'py>(
+    slf: &Bound<'py, QueryEngineCore>,
+    config: &Bound<'py, PyAny>,
+    rungs: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = slf.py();
+    let module = py.import("protocore.runtime.context.session_compaction")?;
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("fallback", module.getattr("_weak_fallback")?.call1((slf,))?)?;
+    kwargs.set_item(
+        "per_call_timeout_seconds",
+        config
+            .getattr("rc")?
+            .getattr("compaction_summary_timeout_seconds")?,
+    )?;
+    module
+        .getattr("SummariserLadder")?
+        .call((rungs,), Some(&kwargs))
+}
+
+/// The rungs as the crate's `Summariser`s: each one's provider as a port,
+/// its model and its label.
+fn summariser_rungs(
+    rungs: &Bound<'_, PyAny>,
+) -> PyResult<Arc<[protocore::ports::llm::Summariser]>> {
+    let mut out = Vec::new();
+    for rung in rungs.try_iter()? {
+        let rung = rung?;
+        out.push(protocore::ports::llm::Summariser {
+            provider: llm_port(&rung.getattr("provider")?),
+            model: rung.getattr("model")?.extract()?,
+            label: rung.getattr("label")?.extract()?,
+        });
+    }
+    Ok(Arc::from(out))
+}
+
 /// The `AttributeError` of a member read on an engine `__init__` never
 /// built (`QueryEngine.__new__(QueryEngine)`), as the pin's object gives.
 fn not_built(name: &str) -> PyErr {
@@ -360,9 +399,22 @@ impl QueryEngineCore {
                     self.engine(slot)?.set_run_state(native_handle(state)?);
                 }
             }
-            // Kept as the host's object: the turn's policy registry does not
-            // take a Python registry yet.
-            TURN_POLICIES => {}
+            // `engine.turn_policies = TurnPolicyRegistry([...])`: the
+            // registry's policies, which the turn merges into the core's set
+            // by name at its start (`_effective_policies`, `query.py:1003`);
+            // `None` is the core's set alone.
+            TURN_POLICIES => {
+                let listed: Vec<_> = if obj.is_none() {
+                    Vec::new()
+                } else {
+                    obj.getattr("policies")?
+                        .try_iter()?
+                        .map(|p| p.map(|p| detect::turn_policy(&p)))
+                        .collect::<PyResult<_>>()?
+                };
+                let listed: Arc<[_]> = Arc::from(listed);
+                self.rcu(slot, |n| n.turn_policies = listed.clone())?;
+            }
             other => return Err(PyValueError::new_err(format!("no engine slot {other}"))),
         }
         self.objects.bind(py).set_item(slot, obj)
@@ -507,14 +559,14 @@ impl QueryEngineCore {
                 "pass compaction_provider or compaction_providers, not both",
             ));
         }
-        if compaction_providers.is_some() {
-            // The pin wraps them in a `SummariserLadder` falling back to the
-            // run's provider; that ladder is not built yet.
-            return Err(UnbuiltError::new_err(
-                "protocore.runtime.query_engine.QueryEngine(compaction_providers=...) is not \
-                 built yet: its native translation has not landed in this wheel",
-            ));
-        }
+        // `SummariserLadder(compaction_providers, fallback=_weak_fallback(self),
+        // per_call_timeout_seconds=rc.compaction_summary_timeout_seconds)`
+        // (`:1163-1170`): the session-compaction module's own ladder, made
+        // as the pin makes it, before anything else of the engine is built.
+        let ladder = match &compaction_providers {
+            Some(rungs) => Some(summariser_ladder(slf, &config, rungs)?),
+            None => None,
+        };
         let ports = Ports::new(
             llm_port(&llm_provider),
             detect::tool_registry(&tool_registry),
@@ -534,7 +586,9 @@ impl QueryEngineCore {
             engine: native,
         };
         if engine.built.set(built).is_err() {
-            return Err(PyRuntimeError::new_err("QueryEngine.__init__ raced another __init__"));
+            return Err(PyRuntimeError::new_err(
+                "QueryEngine.__init__ raced another __init__",
+            ));
         }
         let objects = engine.objects.bind(py);
         for (slot, obj) in [
@@ -563,10 +617,18 @@ impl QueryEngineCore {
             _ => none.clone(),
         };
         engine.put(TOOL_SAFETY_POLICIES, &policies)?;
-        engine.put(
-            COMPACTION_LLM,
-            compaction_provider.as_ref().unwrap_or(&llm_provider),
-        )?;
+        match &ladder {
+            Some(ladder) => {
+                engine.put(COMPACTION_LLM, ladder)?;
+                // The ladder's `rungs` (a tuple): the providers given once.
+                let rungs = summariser_rungs(&ladder.getattr("rungs")?)?;
+                engine.rcu(COMPACTION_LLM, |n| n.compaction_providers = rungs.clone())?;
+            }
+            None => engine.put(
+                COMPACTION_LLM,
+                compaction_provider.as_ref().unwrap_or(&llm_provider),
+            )?,
+        }
         objects.set_item(TURN_POLICIES, &none)?;
         // `self._tool_shared_state_lock = asyncio.Lock()` (`:1797`), then
         // `self.run_state = RunScopedState(rc=config.rc)` carrying it
@@ -589,7 +651,9 @@ impl QueryEngineCore {
     #[setter(_tool_shared_state_lock)]
     fn set_tool_shared_state_lock(&self, py: Python<'_>, value: Bound<'_, PyAny>) -> PyResult<()> {
         self.engine(TOOL_SHARED_STATE_LOCK)?;
-        self.objects.bind(py).set_item(TOOL_SHARED_STATE_LOCK, value)
+        self.objects
+            .bind(py)
+            .set_item(TOOL_SHARED_STATE_LOCK, value)
     }
 
     #[getter]
@@ -888,5 +952,27 @@ impl QueryEngineCore {
             ports.tool_safety_policies_default,
             ports.tool_safety_policies.len(),
         ))
+    }
+
+    /// The crate's summariser rungs: `(model, label)` of each.
+    #[getter]
+    fn _native_compaction_rungs(&self) -> PyResult<Vec<(String, String)>> {
+        let ports = self.engine("compaction_llm")?.ports_cell().load();
+        Ok(ports
+            .compaction_providers
+            .iter()
+            .map(|r| (r.model.clone(), r.label.clone()))
+            .collect())
+    }
+
+    /// The number of host turn policies the crate holds.
+    #[getter]
+    fn _native_turn_policies(&self) -> PyResult<usize> {
+        Ok(self
+            .engine("turn_policies")?
+            .ports_cell()
+            .load()
+            .turn_policies
+            .len())
     }
 }
