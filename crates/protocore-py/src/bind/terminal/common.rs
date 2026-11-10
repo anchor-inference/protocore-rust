@@ -17,7 +17,7 @@ use crate::types::pydantic::json_from_py;
 /// The crate engine behind a native engine object.
 pub(crate) fn native_engine(engine: &Bound<'_, PyAny>) -> PyResult<QueryEngine> {
     match engine.cast::<QueryEngineCore>() {
-        Ok(core) => Ok(core.get().engine.clone()),
+        Ok(core) => Ok(core.get().engine("engine")?.clone()),
         Err(_) => Err(PyTypeError::new_err(format!(
             "expected the native QueryEngine, got {}",
             engine.get_type().qualname()?

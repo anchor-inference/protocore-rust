@@ -21,6 +21,44 @@ def build(core):
     class QueryEngine(core):
         """Per-conversation engine instance: the native engine object."""
 
+        def __init__(
+            self,
+            *,
+            config,
+            llm_provider,
+            tool_registry,
+            event_stream,
+            hook_manager,
+            skill_store,
+            blob_store,
+            compaction_provider=None,
+            provider_chain=None,
+            background_pool=None,
+            lifecycle_hooks=None,
+            tool_safety_policies=None,
+            compaction_providers=None,
+            tool_outcome_store=None,
+        ):
+            # The pin's signature, so a missing or unknown keyword fails as
+            # the pin's does; ``QueryEngine.__new__(QueryEngine)`` alone
+            # leaves the object without an engine, as on the pin.
+            self._init_native(
+                config=config,
+                llm_provider=llm_provider,
+                tool_registry=tool_registry,
+                event_stream=event_stream,
+                hook_manager=hook_manager,
+                skill_store=skill_store,
+                blob_store=blob_store,
+                compaction_provider=compaction_provider,
+                provider_chain=provider_chain,
+                background_pool=background_pool,
+                lifecycle_hooks=lifecycle_hooks,
+                tool_safety_policies=tool_safety_policies,
+                compaction_providers=compaction_providers,
+                tool_outcome_store=tool_outcome_store,
+            )
+
         async def run(self, initial_message=None):
             """Run one turn end-to-end. Yields events as they happen."""
             turn = self._open_turn(initial_message)
@@ -37,6 +75,7 @@ def build(core):
     QueryEngine.__module__ = "protocore.runtime.query_engine"
     QueryEngine.__qualname__ = "QueryEngine"
     QueryEngine.run.__qualname__ = "QueryEngine.run"
+    QueryEngine.__init__.__qualname__ = "QueryEngine.__init__"
     return QueryEngine
 
 
