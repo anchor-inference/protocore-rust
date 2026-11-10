@@ -13,6 +13,7 @@ use pyo3::prelude::*;
 
 mod ask_user;
 mod deferral;
+mod deferral_engine;
 mod memory;
 mod memory_tools;
 mod native_class;

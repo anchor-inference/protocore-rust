@@ -273,7 +273,7 @@ pub struct EngineShared {
     host: ArcSwapOption<Box<dyn EngineHost>>,
     seams: ArcSwap<EngineSeams>,
     clock: ArcSwap<Box<dyn Clock>>,
-    timer: ArcSwap<Box<dyn Timer>>,
+    timer: Arc<EngineTimer>,
     active: LevelLock<Option<ActiveDrive>>,
     /// `self.context_manager` (`query_engine.py:1838`).
     context_manager: ArcSwap<ContextManager>,
@@ -296,7 +296,11 @@ impl QueryEngine {
     /// validated (`__post_init__`) unless it already was.
     pub fn new(mut config: QueryEngineConfig, ports: Ports) -> Result<Self, ConfigError> {
         config.validate()?;
-        let context_manager = initial_context_manager(&config, &ports);
+        let timers = Arc::new(EngineTimer(ArcSwap::from_pointee(Box::new(
+            crate::exec::clock::TokioTimer::new(),
+        )
+            as Box<dyn Timer>)));
+        let context_manager = initial_context_manager(&config, &ports, timers.clone());
         let initial = EngineState {
             token_estimate_calibration_baseline: config.rc.token_estimate_calibration,
             token_estimate_calibration_model: config.model_name.clone(),
@@ -331,7 +335,7 @@ impl QueryEngine {
             host: ArcSwapOption::empty(),
             seams: ArcSwap::from_pointee(EngineSeams::default()),
             clock: ArcSwap::from_pointee(Box::new(crate::exec::clock::SystemClock)),
-            timer: ArcSwap::from_pointee(Box::new(crate::exec::clock::TokioTimer::new())),
+            timer: timers,
             active: LevelLock::new(Level::Cell, None),
         })))
     }
@@ -452,11 +456,13 @@ impl QueryEngine {
     /// (`asyncio.wait_for` measures `loop.time()`): tokio's clock unless the
     /// host installs its loop's.
     pub fn timer(&self) -> Arc<Box<dyn Timer>> {
-        self.0.timer.load_full()
+        self.0.timer.0.load_full()
     }
 
+    /// Replace the loop's clock; what holds the engine's timer (the
+    /// summariser ladder's deadline) follows.
     pub fn set_timer(&self, timer: Box<dyn Timer>) {
-        self.0.timer.store(Arc::new(timer));
+        self.0.timer.0.store(Arc::new(timer));
     }
 
     pub fn slots(&self) -> &EngineSlots {
@@ -638,6 +644,19 @@ impl QueryEngine {
         let engine = self.clone();
         let _ = admitted;
         Box::pin(async move { crate::runtime::query::drive_run(engine, cx).await })
+    }
+
+    /// `_query(engine)` (`query.py:2249`): drive a turn its caller already
+    /// prepared. The per-turn counters and latches are put back now, at the
+    /// call (`_reset_per_turn_state`), not when the future is first polled;
+    /// the future is `_query_raw` with every event through the public
+    /// delivery boundary - no admission, no turn-start or turn-end snapshot,
+    /// and the drive is never bound (`driving_turn` is not entered), so
+    /// [`stop`](Self::stop) only sets the flag.
+    pub fn drive_prepared(&self, cx: CallCx) -> BoxFuture<'static, Result<(), TurnError>> {
+        self.with_state_host(rearm::reset_per_turn_state);
+        let engine = self.clone();
+        Box::pin(async move { crate::runtime::query::drive_prepared(engine, cx).await })
     }
 
     /// [`admit`](Self::admit) and [`drive`](Self::drive).
@@ -1354,20 +1373,35 @@ impl EngineView for QueryEngine {
 /// (the config's, else the bundled one, `prompt_provider` `:2371`) and the
 /// tool roles; then the host's `discovered_tools` seed, cut to the cap.
 ///
-/// The summariser is `self.compaction_llm` (`:1163`): the
-/// `compaction_provider`, else the run's own provider. With a
-/// `compaction_providers` ladder the reference builds a `SummariserLadder`
-/// over it; the crate has none, so the manager holds the ladder's first
-/// rung, which says what the manager asks of it - that a summariser exists
-/// - and the compaction round reads the ladder itself from the ports.
-fn initial_context_manager(config: &QueryEngineConfig, ports: &Ports) -> ContextManager {
-    let summariser = match ports.compaction_providers.first() {
-        Some(rung) => rung.provider.clone(),
-        None => ports
-            .compaction_provider
-            .clone()
-            .unwrap_or_else(|| ports.llm.clone()),
-    };
+/// The summariser is `self.compaction_llm` (`:1163`): with
+/// `compaction_providers`, a `SummariserLadder` over them whose fallback is
+/// the run's provider as it is at each call (`_weak_fallback`, read through
+/// the drive's ports) and whose per-call deadline is
+/// `compaction_summary_timeout_seconds` on the engine's timer; else the
+/// `compaction_provider`; else the run's own provider.
+fn initial_context_manager(
+    config: &QueryEngineConfig,
+    ports: &Ports,
+    timer: Arc<dyn Timer>,
+) -> ContextManager {
+    let summariser: Arc<dyn crate::ports::llm::LlmProvider> =
+        if ports.compaction_providers.is_empty() {
+            ports
+                .compaction_provider
+                .clone()
+                .unwrap_or_else(|| ports.llm.clone())
+        } else {
+            let fallback: crate::runtime::context::session_compaction::Fallback =
+                Arc::new(|cx: &CallCx| Ok(cx.ports().llm.clone()));
+            Arc::new(
+                crate::runtime::context::session_compaction::SummariserLadder::new(
+                    ports.compaction_providers.clone(),
+                    fallback,
+                    Some(config.rc.compaction_summary_timeout_seconds),
+                    timer,
+                ),
+            )
+        };
     let prompts: Arc<dyn PromptTemplateProvider> = match &config.prompt_provider {
         Some(provider) => provider.clone(),
         None => Arc::new(crate::prompts::BundledPromptProvider),
@@ -1404,6 +1438,19 @@ fn discovered_tool_row(entry: &config::DiscoveredTool) -> RestoreRow {
             group: row.get("group").and_then(Value::as_str).map(str::to_string),
             called: (row.get("called") == Some(&Value::Bool(false))).then_some(false),
         },
+    }
+}
+
+/// The engine's timer as one handle: whoever holds it reads the clock the
+/// engine has now (`set_timer` replaces it underneath).
+pub struct EngineTimer(ArcSwap<Box<dyn Timer>>);
+
+impl Timer for EngineTimer {
+    fn now(&self) -> std::time::Duration {
+        self.0.load().now()
+    }
+    fn sleep_until(&self, deadline: std::time::Duration) -> BoxFuture<'static, ()> {
+        self.0.load().sleep_until(deadline)
     }
 }
 
