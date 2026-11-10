@@ -12,7 +12,9 @@
 pub mod harness;
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+
+use protocore::exec::lock::{Level, LevelLock};
 
 use harness::{collect, rig, start};
 use protocore::contracts::llm::LLMRequest;
@@ -29,10 +31,18 @@ use protocore::tests_support::adapters::RecordedCall;
 use serde_json::{Map, Value, json};
 
 /// Keeps what it is handed, or raises like a store that is not answering.
-#[derive(Default)]
 struct Sink {
-    kept: Mutex<Vec<(RequestManifest, String)>>,
+    kept: LevelLock<Vec<(RequestManifest, String)>>,
     raises: bool,
+}
+
+impl Default for Sink {
+    fn default() -> Self {
+        Self {
+            kept: LevelLock::new(Level::Cell, Vec::new()),
+            raises: false,
+        }
+    }
 }
 
 impl RequestManifestSink for Sink {
@@ -50,9 +60,7 @@ impl RequestManifestSink for Sink {
             )));
         }
         self.kept
-            .lock()
-            .unwrap()
-            .push((manifest, manifest_id.to_string()));
+            .with(|kept| kept.push((manifest, manifest_id.to_string())));
         protocore::ports::ready(Ok(()))
     }
 }
@@ -106,7 +114,9 @@ fn snapshot_of(engine: &QueryEngine) -> Map<String, Value> {
 async fn resume(engine: &QueryEngine, snapshot: &Map<String, Value>) -> Result<(), ResumeError> {
     let (drive, _pull) = NativeDrive::open();
     let cx = engine.call_cx(drive, DriveId::next());
-    resume_from_snapshot(engine, &cx, snapshot).await.map(|_| ())
+    resume_from_snapshot(engine, &cx, snapshot)
+        .await
+        .map(|_| ())
 }
 
 #[tokio::test]
@@ -114,7 +124,7 @@ async fn the_manifest_describes_the_request_that_was_sent() {
     let sink = Arc::new(Sink::default());
     let (engine, rig) = engine_with(Some(sink.clone()), None);
     drive(&engine, &rig, "do the thing").await;
-    let kept = sink.kept.lock().unwrap().clone();
+    let kept = sink.kept.with(|kept| kept.clone());
     assert_eq!(kept.len(), 1);
     let (manifest, id) = &kept[0];
     let request = &sent(&rig)[0];
@@ -163,8 +173,8 @@ async fn the_manifest_records_the_fitted_output_cap() {
         "the fit did not cut the cap: {} >= {unfitted}",
         request.max_tokens
     );
-    let kept = sink.kept.lock().unwrap();
-    assert_eq!(kept[0].0.max_tokens, request.max_tokens);
+    let kept = sink.kept.with(|kept| kept[0].0.max_tokens);
+    assert_eq!(kept, request.max_tokens);
 }
 
 #[tokio::test]
