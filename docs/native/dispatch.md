@@ -105,22 +105,68 @@ the hook calls; grants and widening over 24 commands × 9 grants with the
 exceptions. `test_dispatch_child.py` compares 1 152 narrowings. Crate unit tests
 in the three modules.
 
+## The tool round
+
+- **One call** (`crates/protocore/src/runtime/tool_dispatch/dispatcher.rs`).
+  `ToolDispatcher::dispatch` is `ToolDispatcher.dispatch` over the crate's
+  ports: registry lookup (the `<x>_contract` hint, the unknown tool's nearest
+  admitted names by `difflib.get_close_matches` in `near_names.rs`), the
+  nesting ceiling, the unseen-schema line, the permission gate (the tool's
+  `side_effect_class` read off the `Tool` port and passed through
+  `CheckArgs`), the declared preconditions, the invocation under
+  `exec::timeout` with the deferring tool's own budget, the error streaks
+  (consecutive, transport-down, schema), the post_tool_use hook on every
+  result, the replay metadata, the untrusted mark and the inline images
+  moved to the blob store. The events are collected into the caller's list
+  (every serial caller of the pin buffers them until the outcome).
+- **The round** (`query/dispatch.rs`, `query/dispatch/serial.rs`).
+  `dispatch_tool_calls` is the inline block of
+  `_stream_one_assistant_message` (`query.py:4151-4797`): the per-message
+  cap and the rules-first holds answered without running, the pre_tool_use
+  hook predicate (`_hook_matchers_could_match_tool`), the parallel
+  partition, the serial walk with its cancel checkpoints and the stop that
+  releases what the walk parked. `dispatch_tool` is `_dispatch_tool`: the
+  wind-down's terminal-only block, the durable intent (committed, made
+  durable at the tool's door for a non-repeatable tool, settled and
+  forgotten), the dispatcher, `_admit_fresh_result` (entry cap, untrusted
+  fence), the web-mode approval downgrade, the surface observation, the
+  pending reads, the long-file driver and the run's preconditions, the
+  history, the circuit breaker, the snapshot. `RoundSink` parks the first
+  `tool_call_pending` (`mark_pending_approval`, snapshot, then the
+  envelope); `interrupt_parked_event` announces the open set.
+  `settle_interrupted_tool_intents` drops the records history answers and
+  settles an orphaned dispatched one as an unknown outcome.
+- The round's per-message ids and the breaker's streak, its notified set and
+  the chunked-write paths live in the engine slot `RoundState`
+  (`snapshot_fields()` names the two snapshot keys).
+
+Tests: `crates/protocore/tests/dispatch_tool_round.rs` drives native turns
+with a native tool (a call runs once, a misspelt name, the per-message cap,
+a fanned-out batch refused).
+
 ## Where it stops
 
-- `query/dispatch.rs::dispatch_tool_calls` (the tool round,
-  `query.py:4151-4797`), `interrupt_parked_event` and
-  `query/helpers.rs::synthesize_missing_tool_results` are `Unbuilt`;
-  `settle_interrupted_tool_intents` answers only a run with no open intent.
-  `runtime/tool_dispatch.rs` (`ToolDispatcher`) and the `$regex` matcher
-  are not translated.
-- `engine.open_intents` has no Python attribute yet (the pin's list is
-  live and keeps the identity of its records); the query-module functions
-  the tests call directly (`_replay_recorded_tool_outcomes`, …) are the
-  facade's stand-ins (engine-surface's module).
-- The crate's `ToolPermissionGate::check` takes the tool's own
-  `side_effect_class` as an argument (`CheckArgs::declared_side_effect_class`):
-  the `Tool` port has no such property, so the dispatcher will read it off the
-  host object.
+- `TurnError::Unbuilt` (area `dispatch`): a fanned-out batch of two or more
+  concurrent-safe calls (`_drain_dispatch_tool_deferred`, the replay in LLM
+  order) and the concurrent delegation group; any delegation call (run-work
+  budget, tree permit, child charge); a terminal call while the prose gate,
+  the candidate repair or the pre-dispatch verify is on; `keep=True`
+  (`engine.pin_tool_result`); a per-tool soft cap of a subagent run; an
+  ask-user pause; a tool with an evidence producer binding; a tool raced
+  against the run's cancel event; a live `tool_execute` around-chain; rule
+  activation with discovery on; a run error counter wired on the run state.
+- Area `policies`: live pre/post_tool_use lifecycle registrations,
+  `commit_usage` with the usage ledger, `persist_correctness` with a writer,
+  recovery spans of a settled intent with `intent_settlement_enabled`.
+- Outside the area: the next request after a tool result stops at the
+  context guard (`_llm_history over tool results`), and a host tool cannot
+  be invoked natively until `ToolContext` crosses the binding
+  (`compat/convert.rs`, `waits_for_types`).
+- The snapshot still writes the breaker's keys as constants; `RoundState`
+  holds the live values.
+- `query/helpers.rs::synthesize_missing_tool_results` is `Unbuilt` over a
+  dangling `tool_use`. The Python `ToolDispatcher` class and the module's
+  other names are the facade's stand-ins.
 
 ## Known differences
 
@@ -132,6 +178,13 @@ in the three modules.
 - `derive_satisfied_from_messages` decodes `arguments_json` with the
   crate's lenient `json.loads` (`NaN` becomes `null`, a value no path
   field holds).
+
+- The advertised and loaded tool names reach a tool's metadata as JSON
+  lists (sorted), where the pin hands its sets.
+- A `$regex` matcher the `regex` crate cannot compile (a look-around, a
+  backreference) reads as one that could match: the call goes the serial way.
+- `_record_chunk_write_success` keys the chunked path on the call's path
+  argument alone.
 
 - `HttpDnsAllowlistPolicy` in the crate lowercases a host with Rust's full
   lowercase mapping (`py_lower`), the same mapping as `str.lower` but of Rust's
