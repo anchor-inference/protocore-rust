@@ -434,7 +434,7 @@ _ToolSurfaceAdvert = _Unbuilt("protocore.runtime.query._ToolSurfaceAdvert")
 _tool_surface_advertised_payload = _Unbuilt("protocore.runtime.query._tool_surface_advertised_payload")
 resume = _Unbuilt("protocore.runtime.query.resume")
 _abandon_pending_approval = _Unbuilt("protocore.runtime.query._abandon_pending_approval")
-_query = _Unbuilt("protocore.runtime.query._query")
+from protocore._rs.runtime.query import _query as _query
 _projected_turn_events = _Unbuilt("protocore.runtime.query._projected_turn_events")
 _hook_denied_stop = _Unbuilt("protocore.runtime.query._hook_denied_stop")
 _apply_context_transform = _Unbuilt("protocore.runtime.query._apply_context_transform")

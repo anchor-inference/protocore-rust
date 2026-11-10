@@ -30,7 +30,7 @@ use protocore::runtime::query_engine::QueryEngine;
 use super::view::native_engine;
 use crate::surface::namespace;
 
-const MODULE: &str = "protocore.runtime.query";
+pub(crate) const MODULE: &str = "protocore.runtime.query";
 
 /// A call context for a predicate the host calls synchronously: no drive,
 /// so a port it reaches is called on this thread.
@@ -47,7 +47,7 @@ fn instance_attr<'py>(
     name: &str,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
     let dict = engine.getattr("__dict__")?;
-    Ok(dict.cast::<PyDict>()?.get_item(name)?)
+    dict.cast::<PyDict>()?.get_item(name)
 }
 
 fn latches(engine: &Bound<'_, PyAny>) -> PyResult<ProseGateLatches> {
@@ -84,8 +84,35 @@ fn suppress_terminal_only_meta_text(engine: &Bound<'_, PyAny>) -> PyResult<bool>
     Ok(engine.py().detach(|| suppress(&native, &cx)))
 }
 
+/// The native half of `_query(engine)` (`query.py:2249`): the per-turn
+/// state reset now, as the reference resets it when `_query` is called,
+/// then the turn as the bridge's stream, driven without admission,
+/// snapshots or `_current_turn_task` when the generator is first advanced.
+#[pyfunction]
+fn _open_prepared_turn(
+    engine: &Bound<'_, PyAny>,
+) -> PyResult<Py<crate::rt::turn_stream::TurnStream>> {
+    let py = engine.py();
+    let core = engine.cast::<super::core::QueryEngineCore>().map_err(|_| {
+        pyo3::exceptions::PyTypeError::new_err(format!(
+            "expected the native QueryEngine, got {}",
+            engine
+                .get_type()
+                .qualname()
+                .map(|n| n.to_string())
+                .unwrap_or_default()
+        ))
+    })?;
+    let (native, weak) = core.get().native_and_weak(py, "_query")?;
+    native.with_state_host(protocore::runtime::query_engine::rearm::reset_per_turn_state);
+    let config = engine.getattr("config")?.unbind();
+    let body = super::turn::EngineTurn::prepared(native, config, weak);
+    Py::new(py, crate::rt::turn_stream::TurnStream::new(Box::new(body)))
+}
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let ns = namespace::module(m, MODULE)?;
+    ns.add_function(wrap_pyfunction!(_open_prepared_turn, &ns)?)?;
     ns.add_function(wrap_pyfunction!(plain_stop_answer_floor_applies, &ns)?)?;
     ns.add_function(wrap_pyfunction!(suppress_terminal_only_meta_text, &ns)?)?;
     Ok(())

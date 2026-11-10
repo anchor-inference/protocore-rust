@@ -79,6 +79,34 @@ def build(core):
     return QueryEngine
 
 
+def build_query(open_prepared_turn):
+    """``_query(engine)`` of ``protocore.runtime.query``: deliberately not an
+    async generator, so the per-turn reset happens when it is called; the
+    events come from ``_projected_turn_events``, a real async generator over
+    the native turn."""
+
+    def _query(engine):
+        """Drive one already-prepared turn through the public delivery boundary."""
+        return _projected_turn_events(open_prepared_turn(engine))
+
+    async def _projected_turn_events(turn):
+        """The body of :func:`_query`, split out so the reset above stays eager."""
+        try:
+            while True:
+                try:
+                    event = await turn.next()
+                except StopAsyncIteration:
+                    return
+                yield event
+        finally:
+            await turn.close()
+
+    for function in (_query, _projected_turn_events):
+        function.__module__ = "protocore.runtime.query"
+        function.__qualname__ = function.__name__
+    return _query
+
+
 def build_config(core):
     class QueryEngineConfig(core):
         """Immutable per-conversation config bound at engine construction."""

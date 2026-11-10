@@ -103,5 +103,9 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         .getattr("build_config")?
         .call1((py.get_type::<config::QueryEngineConfig>(),))?;
     publish(m, MODULE, "QueryEngineConfig", config_class)?;
+    let open_prepared = crate::surface::namespace::module(m, query_names::MODULE)?
+        .getattr("_open_prepared_turn")?;
+    let query = wrapper.getattr("build_query")?.call1((open_prepared,))?;
+    publish(m, query_names::MODULE, "_query", query)?;
     Ok(())
 }

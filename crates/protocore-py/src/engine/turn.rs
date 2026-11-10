@@ -38,6 +38,9 @@ pub(crate) struct EngineTurn {
     /// Whether the running loop keeps time of its own (`loop.time()` is not
     /// the monotonic clock), read at admission.
     virtual_loop: bool,
+    /// `_query(engine)`: a turn its caller prepared, driven without
+    /// admission, snapshots or `_current_turn_task`.
+    prepared: bool,
 }
 
 impl EngineTurn {
@@ -54,6 +57,16 @@ impl EngineTurn {
             message,
             admitted: None,
             virtual_loop: false,
+            prepared: false,
+        }
+    }
+
+    /// The turn `_query(engine)` returns (`query.py:2249`): the per-turn
+    /// reset is the caller's, made when `_query` is called.
+    pub(crate) fn prepared(engine: QueryEngine, config: Py<PyAny>, weak: Py<PyAny>) -> Self {
+        Self {
+            prepared: true,
+            ..Self::new(engine, config, weak, None)
         }
     }
 }
@@ -124,6 +137,21 @@ fn failure(error: TurnError) -> TurnFailure {
     }
 }
 
+impl EngineTurn {
+    /// The loop's own clock when it keeps virtual time, tokio's otherwise.
+    fn set_timer(&self, drive: &Drive) {
+        if self.virtual_loop {
+            self.engine
+                .set_timer(Box::new(crate::rt::py_clock::PyLoopTimer::new(
+                    drive.clone(),
+                )));
+        } else {
+            self.engine
+                .set_timer(Box::new(protocore::exec::clock::TokioTimer::new()));
+        }
+    }
+}
+
 impl TurnBody for EngineTurn {
     fn admit(&mut self, py: Python<'_>) -> PyResult<()> {
         // The run starts here, as the reference's generator body does: an
@@ -131,6 +159,10 @@ impl TurnBody for EngineTurn {
         crate::rt::counters::note_native_turn();
         self.engine
             .set_config(engine_config(self.config.bind(py), &self.weak)?);
+        if self.prepared {
+            self.virtual_loop = keeps_virtual_time(py)?;
+            return Ok(());
+        }
         let message = match self.message.take() {
             Some(m) => Some(Message::from_host(m.bind(py))?),
             None => None,
@@ -149,22 +181,25 @@ impl TurnBody for EngineTurn {
     }
 
     fn run(self: Box<Self>, drive: Drive) -> BoxFuture<'static, DriveResult> {
-        let this = *self;
+        let mut this = *self;
         Box::pin(async move {
-            let Some(admitted) = this.admitted else {
+            if this.prepared {
+                this.set_timer(&drive);
+                let scope: std::sync::Arc<dyn DriveScope> = drive.clone();
+                let cx = this.engine.call_cx(scope, drive.id());
+                return match protocore::runtime::query::drive_prepared(this.engine.clone(), cx)
+                    .await
+                {
+                    Ok(()) => Ok(None),
+                    Err(error) => Err(failure(error)),
+                };
+            }
+            let Some(admitted) = this.admitted.take() else {
                 return Err(TurnFailure::Raise(Box::new(|_py| {
                     PyRuntimeError::new_err("the native turn was driven without admission")
                 })));
             };
-            if this.virtual_loop {
-                this.engine
-                    .set_timer(Box::new(crate::rt::py_clock::PyLoopTimer::new(
-                        drive.clone(),
-                    )));
-            } else {
-                this.engine
-                    .set_timer(Box::new(protocore::exec::clock::TokioTimer::new()));
-            }
+            this.set_timer(&drive);
             let scope: std::sync::Arc<dyn DriveScope> = drive.clone();
             let cx = this.engine.call_cx(scope, drive.id());
             match this.engine.drive(cx, admitted).await {

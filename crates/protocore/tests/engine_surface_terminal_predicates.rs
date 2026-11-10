@@ -55,11 +55,13 @@ fn result(id: &str, is_error: bool, terminal: bool) -> Message {
 }
 
 fn config(visible: bool) -> QueryEngineConfig {
-    let mut rc = LoopConstants::default();
-    rc.workspace_visible_to_user = visible;
-    rc.finalize_prose_gate_pointer_max_answer_fraction = 0.2;
-    rc.finalize_prose_gate_pointer_min_written_chars = 1000;
-    rc.terminal_tool_nudge_file_write_tool_names = vec!["Write".into(), "AppendFile".into()];
+    let rc = LoopConstants {
+        workspace_visible_to_user: visible,
+        finalize_prose_gate_pointer_max_answer_fraction: 0.2,
+        finalize_prose_gate_pointer_min_written_chars: 1000,
+        terminal_tool_nudge_file_write_tool_names: vec!["Write".into(), "AppendFile".into()],
+        ..LoopConstants::default()
+    };
     let mut config = QueryEngineConfig::new("r", "t", "s", "m");
     config.rc = Arc::new(rc);
     config
