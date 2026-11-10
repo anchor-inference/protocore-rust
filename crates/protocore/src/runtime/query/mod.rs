@@ -231,6 +231,17 @@ pub async fn drive_run(engine: QueryEngine, mut cx: CallCx) -> Result<(), TurnEr
     }
 }
 
+/// The body of `_query` (`query.py:2249-2289`), the reset already done by
+/// [`QueryEngine::drive_prepared`]: `_query_raw` under the drive's scope.
+pub async fn drive_prepared(engine: QueryEngine, mut cx: CallCx) -> Result<(), TurnError> {
+    let id = cx.drive();
+    if TurnScope::current() == Some(id) {
+        query_raw(&engine, &mut cx).await
+    } else {
+        TurnScope::run(id, query_raw(&engine, &mut cx)).await
+    }
+}
+
 async fn drive_run_scoped(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), TurnError> {
     // `await self._persist_snapshot()` (`:2092`): before `driving_turn`, so
     // an error here leaves without `run_finalize` and without the closing

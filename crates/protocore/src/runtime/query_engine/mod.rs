@@ -640,6 +640,19 @@ impl QueryEngine {
         Box::pin(async move { crate::runtime::query::drive_run(engine, cx).await })
     }
 
+    /// `_query(engine)` (`query.py:2249`): drive a turn its caller already
+    /// prepared. The per-turn counters and latches are put back now, at the
+    /// call (`_reset_per_turn_state`), not when the future is first polled;
+    /// the future is `_query_raw` with every event through the public
+    /// delivery boundary - no admission, no turn-start or turn-end snapshot,
+    /// and the drive is never bound (`driving_turn` is not entered), so
+    /// [`stop`](Self::stop) only sets the flag.
+    pub fn drive_prepared(&self, cx: CallCx) -> BoxFuture<'static, Result<(), TurnError>> {
+        self.with_state_host(rearm::reset_per_turn_state);
+        let engine = self.clone();
+        Box::pin(async move { crate::runtime::query::drive_prepared(engine, cx).await })
+    }
+
     /// [`admit`](Self::admit) and [`drive`](Self::drive).
     pub fn run(
         &self,
