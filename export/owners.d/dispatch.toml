@@ -40,4 +40,6 @@ files = [
     "crates/protocore/tests/dispatch_*.rs",
     "crates/protocore/tests/dispatch/**",
     "crates/protocore-py/tests/test_dispatch_*.py",
+    "crates/protocore-py/src/bind/dispatch.rs",
+    "crates/protocore-py/src/bind/dispatch/**",
 ]

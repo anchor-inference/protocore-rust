@@ -36,4 +36,6 @@ files = [
     "crates/protocore/tests/resume_*.rs",
     "crates/protocore/tests/resume/**",
     "crates/protocore-py/tests/test_resume_*.py",
+    "crates/protocore-py/src/bind/resume.rs",
+    "crates/protocore-py/src/bind/resume/**",
 ]
