@@ -4,7 +4,9 @@
 
 //! Translation of protocore/runtime/tool_dispatch.py @ 5e0f073.
 
+mod dispatcher;
+mod near_names;
 mod outcome;
-// Empty until the dispatch outcome types land; the re-export is the module's shape.
-#[allow(unused_imports)]
+pub use dispatcher::*;
+pub use near_names::{get_close_matches, ratio as sequence_ratio};
 pub use outcome::*;

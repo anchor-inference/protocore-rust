@@ -386,6 +386,8 @@ fn build(
                 provider_chain_advances: s.provider_chain_advances,
                 run_delegated: s.run_delegated,
                 open_intents: s.open_intents.clone(),
+                pinned_tool_result_ids: sorted_unique(s.pinned_tool_result_ids.iter().cloned()),
+                trimmed_tool_result_ids: sorted_unique(s.trimmed_tool_result_ids.iter().cloned()),
                 steer_queue: LiveQueues::snapshot_list(&s.live_queues.steer),
                 follow_up_queue: LiveQueues::snapshot_list(&s.live_queues.follow_up),
                 live_reasoning_effort: s.live_reasoning_effort.clone(),
@@ -587,13 +589,26 @@ fn build(
         "longfile_voluntary_seal_used",
         slot_field("longfile_voluntary_seal_used"),
     );
-    put("pinned_tool_result_ids", Value::Array(Vec::new()));
-    // `frozenset(str(i) for i in config.trimmed_tool_result_ids)`, sorted.
+    // `sorted(self._pinned_tool_result_ids)`, `sorted(self._trimmed_tool_result_ids)`
+    // (`:3341-3342`).
+    put(
+        "pinned_tool_result_ids",
+        Value::Array(
+            state_fields
+                .pinned_tool_result_ids
+                .iter()
+                .cloned()
+                .map(Value::String)
+                .collect(),
+        ),
+    );
     put(
         "trimmed_tool_result_ids",
         Value::Array(
-            sorted_unique(config.trimmed_tool_result_ids.iter().cloned())
-                .into_iter()
+            state_fields
+                .trimmed_tool_result_ids
+                .iter()
+                .cloned()
                 .map(Value::String)
                 .collect(),
         ),
@@ -819,6 +834,8 @@ struct StateFields {
     tool_call_ledger_truncated: bool,
     circuit_broken_tools: Vec<String>,
     open_intents: Vec<crate::runtime::intent::IntentRecord>,
+    pinned_tool_result_ids: Vec<String>,
+    trimmed_tool_result_ids: Vec<String>,
 }
 
 /// `effective_model_name` (`:4327`) on a state already locked.

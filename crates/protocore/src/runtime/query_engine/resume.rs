@@ -131,6 +131,7 @@ pub const RESTORED_FIELDS: &[&str] = &[
     "tool_precondition_attempts",
     "tool_precondition_last_error",
     "open_intents",
+    "pinned_tool_result_ids",
     "trimmed_tool_result_ids",
     "verification",
 ];
@@ -170,7 +171,6 @@ pub fn unheld_fields() -> Vec<(&'static str, Value)> {
         ("pointer_answer_repair_released", f()),
         ("circuit_breaker_notified_tools", l()),
         ("circuit_breaker_streak", n()),
-        ("pinned_tool_result_ids", l()),
         ("identical_tool_counts", m()),
         ("loop_guard_nudge_count", z()),
         ("live_thinking_enabled", n()),
@@ -669,9 +669,21 @@ fn parse_compaction(snapshot: &Map<String, Value>) -> Result<CompactionState, Re
     })
 }
 
+/// The string entries of a list field of the snapshot; nothing when the
+/// field is missing or not a list.
+fn string_entries(snapshot: &Map<String, Value>, key: &str) -> HashSet<String> {
+    match snapshot.get(key) {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(|item| item.as_str().map(str::to_string))
+            .collect(),
+        _ => HashSet::new(),
+    }
+}
+
 /// The snapshot's value of an unheld field, when it is not what a fresh
 /// engine writes.
-fn first_unheld(snapshot: &Map<String, Value>, engine: &QueryEngine) -> Option<String> {
+fn first_unheld(snapshot: &Map<String, Value>) -> Option<String> {
     for (key, default) in unheld_fields() {
         if let Some(value) = snapshot.get(key)
             && *value != default
@@ -682,19 +694,6 @@ fn first_unheld(snapshot: &Map<String, Value>, engine: &QueryEngine) -> Option<S
     }
     if snapshot.contains_key("verification") {
         return Some("verification".into());
-    }
-    // `_trimmed_tool_result_ids`: the native engine reads the config's.
-    if let Some(Value::Array(ids)) = snapshot.get("trimmed_tool_result_ids") {
-        let restored: HashSet<&str> = ids.iter().filter_map(Value::as_str).collect();
-        let config = engine.config();
-        let held: HashSet<&str> = config
-            .trimmed_tool_result_ids
-            .iter()
-            .map(String::as_str)
-            .collect();
-        if restored != held {
-            return Some("trimmed_tool_result_ids".into());
-        }
     }
     None
 }
@@ -849,7 +848,7 @@ pub async fn resume_from_snapshot(
     let restored_ledger = parse_tool_call_ledger(snapshot)?;
     // A field the native engine does not hold: restored only as a fresh
     // engine has it.
-    if let Some(field) = first_unheld(snapshot, engine) {
+    if let Some(field) = first_unheld(snapshot) {
         return Err(ResumeError::Turn(TurnError::unbuilt(
             AREA,
             format!("resume_from_snapshot of a snapshot carrying {field}"),
@@ -990,6 +989,10 @@ pub async fn resume_from_snapshot(
             _ => Default::default(),
         };
         s.run_cause = restored_run_cause;
+        // `{str(x) for x in restored if isinstance(x, str)}` when the value
+        // is a list, else empty (`:4062-4073`).
+        s.pinned_tool_result_ids = string_entries(snapshot, "pinned_tool_result_ids");
+        s.trimmed_tool_result_ids = string_entries(snapshot, "trimmed_tool_result_ids");
         s.compact_checkpoint = continuity.compact_checkpoint;
         s.resumed_skill_catalog_sha256 = continuity.skill_catalog_block_sha256;
         s.last_step_settings = restored_step_settings;

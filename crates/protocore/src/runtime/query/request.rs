@@ -27,11 +27,18 @@ use crate::contracts::llm::{CacheBreakpoint, LLMObservabilityContext, LLMRequest
 use crate::contracts::runtime_constants::LoopConstants;
 use crate::contracts::tool_roles::ToolRoleMap;
 use crate::contracts::turn_context::VOLATILE_SUFFIX_MESSAGES_EXTRA_KEY;
-use crate::contracts::types::{Message, ToolDefinition};
+use crate::contracts::types::{ContentBlock, Message, ToolDefinition, ToolResultBlock};
 use crate::ports::PortError;
+use crate::ports::drive::CallCx;
 use crate::ports::history::HistorySnapshot;
-use crate::runtime::result_eviction::{EvictionPlan, Render};
-use crate::runtime::tool_image_retention::ImageRetentionPlan;
+use crate::runtime::compact_checkpoint::apply_checkpoint;
+use crate::runtime::query_engine::QueryEngine;
+use crate::runtime::result_eviction::{
+    CloneWithout, CloneWithoutContent, EvictionPlan, Render, evict_history_for_llm,
+};
+use crate::runtime::stale_result_trim::trim_stale_results;
+use crate::runtime::tool_image_retention::{ImageRetentionPlan, retain_recent_tool_images};
+use crate::runtime::tool_result_split::{project_result_content, py_len, split_plan};
 
 /// The arguments of [`build_llm_request`] (`build_llm_request(*, ...)`).
 #[derive(Clone, Debug, Default)]
@@ -347,6 +354,117 @@ impl<'s> OutboundPipeline<'s> {
         }
         Ok((out, stats))
     }
+}
+
+/// The history view of the next request and the call ids eviction replaced
+/// in it (`_llm_history(engine)`, `query.py:1159-1227`). Every pass rewrites
+/// the view only - the engine's history keeps the whole values - and a
+/// message no pass rewrites is the history's own `Arc`.
+pub struct LlmHistory {
+    pub view: Vec<Arc<Message>>,
+    pub evicted: Vec<String>,
+}
+
+/// `_llm_history(engine)` over `history` (the engine's, as the caller read
+/// it): eviction, the compaction checkpoint, stale trimming, tool image
+/// retention and the split, in the reference's order. The stale-trim
+/// decision is sticky for the run: the engine state's
+/// `trimmed_tool_result_ids` (`_trimmed_tool_result_ids`) is read and
+/// replaced here.
+pub fn llm_history(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    history: &HistorySnapshot,
+) -> Result<LlmHistory, PortError> {
+    let config = engine.config();
+    let rc = &config.rc;
+    // `engine.prompt_provider`: the config's, else the bundled one.
+    let render =
+        |name: &str, context: &Map<String, Value>| engine.prompt_text(cx, name, context.clone());
+    let (pinned, checkpoint) = engine.with_state_host(|s| {
+        (
+            s.pinned_tool_result_ids.clone(),
+            s.compact_checkpoint.clone(),
+        )
+    });
+    // `:1163-1169`.
+    let mut evict_render = render;
+    let (evicted_view, evicted) =
+        evict_history_for_llm(history, rc, &mut evict_render, &pinned, &config.tool_roles)?;
+    // `:1170`: `apply_checkpoint(view, getattr(engine, "compact_checkpoint", None))`.
+    let evicted_view: HistorySnapshot = evicted_view.into_iter().collect();
+    let mut view = apply_checkpoint(&evicted_view, checkpoint.as_ref());
+    // `:1171-1186`: after the checkpoint, before the split; the decision is
+    // sticky and the engine keeps it.
+    if rc.tool_result_stale_trim_enabled {
+        let already = engine.with_state_host(|s| s.trimmed_tool_result_ids.clone());
+        let (trimmed, sticky) =
+            trim_stale_results(&view, rc, &render, &pinned, already, &config.tool_roles)?;
+        view = trimmed;
+        engine.with_state_host(|s| s.trimmed_tool_result_ids = sticky);
+    }
+    let mut view = shared_messages(&view);
+    // `:1187-1193`: after the checkpoint and the trim.
+    if rc.tool_result_image_keep.is_some() {
+        let mut image_render = render;
+        view = retain_recent_tool_images(&view, rc, &mut image_render)?;
+    }
+    // `:1194-1226`: the projection replaces the text in the view only.
+    if rc.tool_result_split_enabled {
+        for message in &mut view {
+            if let Some(projected) = split_message(message, rc) {
+                *message = Arc::new(projected);
+            }
+        }
+    }
+    Ok(LlmHistory { view, evicted })
+}
+
+/// `message` with every result `project_result_content` shortens replaced
+/// by its projection, or `None` when none is (`query.py:1199-1225`).
+fn split_message(message: &Message, rc: &LoopConstants) -> Option<Message> {
+    let mut projections: Vec<Option<String>> = Vec::new();
+    let mut changed = false;
+    for block in &message.content_blocks {
+        let projected = match block {
+            // `split_plan` first: a result that stays whole is not copied.
+            ContentBlock::ToolResult(result)
+                if split_plan(
+                    i64::try_from(py_len(&result.content)).unwrap_or(i64::MAX),
+                    rc,
+                    result.canonical_ref.as_deref(),
+                )
+                .is_some() =>
+            {
+                let projection =
+                    project_result_content(&result.content, rc, result.canonical_ref.as_deref());
+                projection.is_shortened().then_some(projection.content)
+            }
+            _ => None,
+        };
+        changed |= projected.is_some();
+        projections.push(projected);
+    }
+    if !changed {
+        return None;
+    }
+    let blocks = message
+        .content_blocks
+        .iter()
+        .zip(projections)
+        .map(|(block, projected)| match (block, projected) {
+            (ContentBlock::ToolResult(result), Some(content)) => {
+                ContentBlock::ToolResult(ToolResultBlock {
+                    content,
+                    ..result.clone_without_content()
+                })
+            }
+            (block, _) => block.clone(),
+        })
+        .collect();
+    let mut copy = message.clone_without_blocks();
+    copy.content_blocks = blocks;
+    Some(copy)
 }
 
 /// The history as a list of its shared messages: one pointer copy each.

@@ -77,8 +77,9 @@ The loop's own pieces stay here: `cancel_checkpoint` (1097),
 `complete_via_terminal_tool` (1115), `turn_budget_after` (985), the
 `consult` of a coordinate (`_turn_at` + `policies.apply`, 933),
 `emit_llm_terminal` (6300), `hook_denied_stop` (2293), `RoundContext` (the
-context bundle as far as the skeleton builds it: `_llm_history` and
-`build_context` with no catalogue, rules or rewrite; anything else is refused).
+context bundle: the view of `request::llm_history`, the context area's
+`_llm_history` 1159, and `build_context`; the first build of a turn emits
+`TOOL_RESULT_EVICTED` with the evicted ids, 2637).
 `EngineState::reset_recovery_state` resets the fields the native state has;
 an area adding a recovery latch resets it there.
 

@@ -198,6 +198,15 @@ pub trait EngineHost: Send + Sync {
         let _ = (llm, model_name);
     }
 
+    /// The engine learned a token-estimate factor
+    /// (`set_token_estimate_calibration`, `:4451`): the native config already
+    /// carries it; the host brings the config object it keeps along
+    /// (`self.config = replace(self.config, rc=...)`), so the next turn,
+    /// which reads the host's config again, starts from what was learned.
+    fn calibration_changed(&self, factor: f64) {
+        let _ = factor;
+    }
+
     /// `driving_turn` entered (`query_engine.py:2137`):
     /// `self._current_turn_task = asyncio.current_task()` — on the task
     /// that consumes the drive.
@@ -323,6 +332,9 @@ impl QueryEngine {
                 pending_seed_tool_groups: config.loaded_tool_groups.clone(),
                 ..Default::default()
             },
+            // `frozenset(str(i) for i in config.trimmed_tool_result_ids)`
+            // (`:1541`).
+            trimmed_tool_result_ids: config.trimmed_tool_result_ids.iter().cloned().collect(),
             ..EngineState::default()
         };
         Ok(Self(Arc::new(EngineShared {
@@ -993,6 +1005,9 @@ impl QueryEngine {
         }
         self.set_config(config);
         self.with_state_host(|s| s.token_estimate_calibration_model = model_name.to_string());
+        if let Some(host) = self.host() {
+            host.calibration_changed(factor);
+        }
     }
 
     /// `engine.effective_reasoning_effort` (`:4339`): the live effort, else
@@ -1037,6 +1052,22 @@ impl QueryEngine {
     /// `engine.tool_call_ledger` (`:2403`): a copy of every entry.
     pub fn tool_call_ledger(&self) -> Vec<Map<String, Value>> {
         self.with_state_host(|s| s.tool_call_ledger.clone())
+    }
+
+    /// `engine.pin_tool_result(tool_call_id)` (`:4465`).
+    pub fn pin_tool_result(&self, tool_call_id: &str) {
+        self.with_state_host(|s| {
+            s.pinned_tool_result_ids.insert(tool_call_id.to_string());
+        });
+    }
+
+    /// `engine.trimmed_tool_result_ids` (`:2395`): the results stale
+    /// trimming has cut so far, sorted.
+    pub fn trimmed_tool_result_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> =
+            self.with_state_host(|s| s.trimmed_tool_result_ids.iter().cloned().collect());
+        ids.sort();
+        ids
     }
 
     /// `engine.tool_call_ledger_truncated` (`:2412`).
