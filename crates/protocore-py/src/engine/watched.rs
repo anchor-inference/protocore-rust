@@ -82,4 +82,8 @@ impl LlmProvider for WatchedLlm {
     fn vision(&self) -> Option<&dyn VisionCapability> {
         self.pick().vision()
     }
+
+    fn host_object(&self) -> Option<protocore::ports::HostValue> {
+        self.host.host_object()
+    }
 }
