@@ -532,22 +532,46 @@ pub async fn resume_from_snapshot(
         _ => return Err(refused("snapshot is missing model_name")),
     };
     let advances = as_snapshot_count(snapshot.get("provider_chain_advances"));
-    if cx.ports().provider_chain.is_none() && advances > 0 {
-        return Err(refused(
-            "snapshot records a demoted provider but this engine has no provider chain to \
-             re-seat it on",
-        ));
+    let walked = engine.with_state_host(|s| s.provider_chain_advances);
+    match cx.ports().provider_chain.clone() {
+        None if advances > 0 => {
+            return Err(refused(
+                "snapshot records a demoted provider but this engine has no provider chain to \
+                 re-seat it on",
+            ));
+        }
+        None => {}
+        Some(chain) => {
+            if walked > advances {
+                return Err(refused(format!(
+                    "snapshot records position {advances} but this run has already advanced to \
+                     {walked}; the chain cursor does not rewind"
+                )));
+            }
+            if advances > 0 {
+                let rung = match snapshot.get("provider_chain_model_name") {
+                    Some(Value::String(name)) if !name.is_empty() => name.clone(),
+                    _ => return Err(refused("snapshot is missing provider_chain_model_name")),
+                };
+                if advances > walked {
+                    // The walk moves the host's chain and swaps the provider
+                    // (`self.llm = chain.current()`).
+                    return Err(ResumeError::Turn(TurnError::unbuilt(
+                        AREA,
+                        "_restore_provider_chain_position walking the chain forward",
+                    )));
+                }
+                let seated = chain.current_model_name(cx).map_err(TurnError::from)?;
+                if seated != rung {
+                    return Err(refused(format!(
+                        "provider chain does not contain the snapshot rung {} at position \
+                         {advances}",
+                        crate::contracts::config::python_str_repr(&rung)
+                    )));
+                }
+            }
+        }
     }
-    if advances > 0 {
-        // The walk moves the host's chain and swaps the provider
-        // (`self.llm = chain.current()`); the native engine does not count
-        // its own advances yet.
-        return Err(ResumeError::Turn(TurnError::unbuilt(
-            AREA,
-            "_restore_provider_chain_position of a demoted run",
-        )));
-    }
-    let _ = cx;
     let mut new_config = (*config).clone();
     new_config.model_name = persisted_model;
     engine.set_config(new_config);

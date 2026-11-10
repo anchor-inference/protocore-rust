@@ -1,0 +1,147 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! `resume_from_snapshot` on the native engine: a run picked up by another
+//! engine snapshots as the first did; a refused snapshot changes nothing;
+//! a field the native engine does not hold is refused loudly.
+
+#[path = "integration/harness.rs"]
+pub mod harness;
+
+use harness::{collect, rig, start};
+use protocore::contracts::types::{Message, MessageRole, StopReason};
+use protocore::ports::drive::{DriveId, NativeDrive};
+use protocore::runtime::live_control::QueueEntry;
+use protocore::runtime::query_engine::resume::{ResumeError, resume_from_snapshot};
+use protocore::runtime::query_engine::snapshot::{EngineSnapshot, snapshot_with};
+use protocore::runtime::query_engine::{EngineSeams, QueryEngine, TurnError};
+use serde_json::{Map, Value, json};
+
+fn seamed(engine: &QueryEngine) {
+    engine.set_seams(EngineSeams {
+        snapshot: Some(EngineSnapshot::shared()),
+        ..EngineSeams::default()
+    });
+}
+
+fn snapshot_of(engine: &QueryEngine) -> Map<String, Value> {
+    let (drive, _pull) = NativeDrive::open();
+    let cx = engine.call_cx(drive, DriveId::next());
+    snapshot_with(&cx, engine).unwrap()
+}
+
+async fn resume(engine: &QueryEngine, snapshot: &Map<String, Value>) -> Result<(), ResumeError> {
+    let (drive, _pull) = NativeDrive::open();
+    let cx = engine.call_cx(drive, DriveId::next());
+    resume_from_snapshot(engine, &cx, snapshot)
+        .await
+        .map(|_| ())
+}
+
+/// A snapshot without the fields that read the clock now.
+fn timeless(mut snapshot: Map<String, Value>) -> Map<String, Value> {
+    snapshot.remove("run_deadline_elapsed_seconds");
+    snapshot
+}
+
+async fn a_finished_run() -> harness::Rig {
+    let source = rig();
+    seamed(&source.engine);
+    source
+        .llm
+        .queue_response("hi there", StopReason::EndTurn, 3, 4);
+    let admitted = source
+        .engine
+        .admit(Some(Message::text_message(MessageRole::User, "hello")))
+        .unwrap();
+    let (mut pull, task) = start(&source.engine, admitted);
+    let _ = collect(&mut pull).await;
+    task.await.unwrap().unwrap();
+    source.engine.with_state_host(|s| {
+        s.live_queues.steer = vec![QueueEntry::Dict(
+            json!({"id": "s1", "kind": "steer", "text": "later"})
+                .as_object()
+                .cloned()
+                .unwrap(),
+        )];
+    });
+    source
+}
+
+#[tokio::test]
+async fn a_resumed_engine_snapshots_as_the_engine_it_was_taken_from() {
+    let source = a_finished_run().await;
+    let taken = snapshot_of(&source.engine);
+    let picked_up = rig();
+    seamed(&picked_up.engine);
+    resume(&picked_up.engine, &taken).await.unwrap();
+    // The catalogue's digest is carried for the comparison of the next
+    // build (`_resumed_skill_catalog_sha256`); the block itself is not, so
+    // the resumed engine writes none until it builds one, as the reference.
+    let mut expected = timeless(taken);
+    expected.insert("skill_catalog_block_sha256".into(), Value::Null);
+    assert_eq!(timeless(snapshot_of(&picked_up.engine)), expected);
+    assert!(
+        picked_up
+            .engine
+            .with_state_host(|s| s.resumed_skill_catalog_sha256.is_some())
+    );
+    assert_eq!(picked_up.engine.history().len(), 2);
+}
+
+#[tokio::test]
+async fn a_refused_snapshot_changes_nothing() {
+    let source = a_finished_run().await;
+    let mut taken = snapshot_of(&source.engine);
+    taken.insert("run_id".into(), Value::from("another-run"));
+    let picked_up = rig();
+    seamed(&picked_up.engine);
+    let before = timeless(snapshot_of(&picked_up.engine));
+    match resume(&picked_up.engine, &taken).await {
+        Err(ResumeError::Refused(message)) => {
+            assert_eq!(
+                message,
+                "snapshot run identity does not match engine: 'run_id'"
+            )
+        }
+        other => panic!("not refused: {other:?}"),
+    }
+    assert_eq!(timeless(snapshot_of(&picked_up.engine)), before);
+}
+
+#[tokio::test]
+async fn a_field_the_native_engine_does_not_hold_is_refused_loudly_and_changes_nothing() {
+    let source = a_finished_run().await;
+    let mut taken = snapshot_of(&source.engine);
+    taken.insert("circuit_broken_tools".into(), json!(["Bash"]));
+    let picked_up = rig();
+    seamed(&picked_up.engine);
+    let before = timeless(snapshot_of(&picked_up.engine));
+    match resume(&picked_up.engine, &taken).await {
+        Err(ResumeError::Turn(TurnError::Unbuilt { what, .. })) => {
+            assert!(what.contains("circuit_broken_tools"), "{what}")
+        }
+        other => panic!("not refused as unbuilt: {other:?}"),
+    }
+    assert_eq!(timeless(snapshot_of(&picked_up.engine)), before);
+}
+
+#[tokio::test]
+async fn a_demotion_without_a_chain_is_refused_and_a_missing_ledger_too() {
+    let source = a_finished_run().await;
+    let mut taken = snapshot_of(&source.engine);
+    taken.insert("provider_chain_advances".into(), json!(1));
+    let picked_up = rig();
+    seamed(&picked_up.engine);
+    assert!(matches!(
+        resume(&picked_up.engine, &taken).await,
+        Err(ResumeError::Refused(m)) if m.contains("no provider chain")
+    ));
+    let mut taken = snapshot_of(&source.engine);
+    taken.remove("run_scoped_state");
+    assert!(matches!(
+        resume(&picked_up.engine, &taken).await,
+        Err(ResumeError::Refused(m)) if m.contains("run_work_ledger")
+    ));
+}
