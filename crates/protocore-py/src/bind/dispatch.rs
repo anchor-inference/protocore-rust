@@ -10,13 +10,22 @@
 use pyo3::prelude::*;
 
 mod child;
+mod common;
+mod intent;
+mod outcomes;
 mod permission;
 mod post_init;
+mod preconditions;
+mod run_preconditions;
 mod widen;
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     widen::register(m)?;
     child::register(m)?;
     permission::register(m)?;
+    outcomes::register(m)?;
+    intent::register(m)?;
+    preconditions::register(m)?;
+    run_preconditions::register(m)?;
     Ok(())
 }

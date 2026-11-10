@@ -12,7 +12,6 @@ outcome is matched back to the call it answers after a restart, and where in
 history a replayed result goes.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import Sequence
 from uuid import uuid4
 from protocore.contracts.tool_outcome import ToolInvocationRecord
@@ -22,10 +21,10 @@ from protocore.contracts.types import (
     ToolResultBlock,
     ToolUseBlock,
 )
-InMemoryToolOutcomeStore = _Unbuilt("protocore.runtime.tool_outcomes.InMemoryToolOutcomeStore")
-new_invocation_id = _Unbuilt("protocore.runtime.tool_outcomes.new_invocation_id")
-unanswered_tool_uses = _Unbuilt("protocore.runtime.tool_outcomes.unanswered_tool_uses")
-place_result_in_source_order = _Unbuilt("protocore.runtime.tool_outcomes.place_result_in_source_order")
+from protocore._rs.runtime.tool_outcomes import InMemoryToolOutcomeStore as InMemoryToolOutcomeStore
+from protocore._rs.runtime.tool_outcomes import new_invocation_id as new_invocation_id
+from protocore._rs.runtime.tool_outcomes import unanswered_tool_uses as unanswered_tool_uses
+from protocore._rs.runtime.tool_outcomes import place_result_in_source_order as place_result_in_source_order
 __all__ = [
     "InMemoryToolOutcomeStore",
     "new_invocation_id",
