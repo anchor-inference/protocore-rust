@@ -68,9 +68,26 @@ pub(crate) struct PyInMemoryRequestManifestSink {
 
 #[pymethods]
 impl PyInMemoryRequestManifestSink {
+    /// The object before `__init__`: the arguments are `__init__`'s, as a
+    /// Python class with only `__init__` takes them, so a subclass may give
+    /// its own and pass the sink's through `super().__init__(blobs)`.
     #[new]
+    #[pyo3(signature = (*_args, **_kwargs))]
+    fn new(
+        py: Python<'_>,
+        _args: &Bound<'_, PyTuple>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> Self {
+        Self {
+            blobs: LevelLock::new(Level::Cell, py.None()),
+            recorded: LevelLock::new(Level::Cell, Recorded::default()),
+        }
+    }
+
+    /// `__init__(self, blobs=None)`: the store the oversized bodies go to (a
+    /// fresh `InMemoryBlobStore` when none is given), and nothing recorded.
     #[pyo3(signature = (blobs = None))]
-    fn new(py: Python<'_>, blobs: Option<Py<PyAny>>) -> PyResult<Self> {
+    fn __init__(&self, py: Python<'_>, blobs: Option<Py<PyAny>>) -> PyResult<()> {
         let blobs = match blobs {
             Some(blobs) if !blobs.is_none(py) => blobs,
             _ => py
@@ -79,10 +96,9 @@ impl PyInMemoryRequestManifestSink {
                 .call0()?
                 .unbind(),
         };
-        Ok(Self {
-            blobs: LevelLock::new(Level::Cell, blobs),
-            recorded: LevelLock::new(Level::Cell, Recorded::default()),
-        })
+        self.blobs.with(|b| *b = blobs);
+        self.recorded.with(|r| *r = Recorded::default());
+        Ok(())
     }
 
     #[getter]
