@@ -84,8 +84,10 @@ build 6–16×, a query 1.2–5×.
 
 - Built over an engine, in the crate (`runtime/tool_deferral.rs`, `SurfaceEngine`,
   implemented for `QueryEngine`): `build_tool_surface`, `ensure_tool_deferral`,
-  `seed_tool_groups`, `catalogue_key`, `unpinned_policy`, `catalogue_follows_load`,
-  `tool_catalogue_block`, `tools_loaded_this_step`, `group_of`, `admits`. The state the
+  `seed_tool_groups`, `seed_group_events`, `observe_dispatched_tool`,
+  `calls_held_for_rules`, `hold_call_for_rules`, `tool_group_states`, `catalogue_key`,
+  `unpinned_policy`, `catalogue_follows_load`, `tool_catalogue_block`,
+  `tools_loaded_this_step`, `group_of`, `admits`. The state the
   reference keeps on the engine is `DeferralState` (the eight attributes `rearm`
   preserves) and `DeferralSlots` (the two it drops). Until the engine's state holds
   all of `DeferralState`, `_tool_deferral`, `_restored_deferred_groups` and
@@ -93,9 +95,7 @@ build 6–16×, a query 1.2–5×.
   `crates/protocore/tests/tools_surface_engine.rs` asks it.
 - Still stand-ins in the facade: the 22 deferral functions that take the engine (the
   binding over a Python `QueryEngine` waits for the engine-surface area's
-  `engine_view`), and in the crate `seed_group_events`, `observe_dispatched_tool`,
-  `calls_held_for_rules`, `hold_call_for_rules` and `tool_group_states`, which build
-  events.
+  `engine_view`).
 - `Tool` gained three methods with defaults (`always_loaded`, `tool_group`,
   `discovers_tools`; a ports-area change) so a host's tool answers `getattr(tool,
   "tool_group")`, its own `tool_roles` and `always_load`.

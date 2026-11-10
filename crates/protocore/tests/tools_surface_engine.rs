@@ -446,3 +446,146 @@ fn the_crates_engine_builds_its_surface_with_the_deferral_in_its_state() {
     let surface = build_tool_surface(engine, &f.cx).unwrap();
     assert_eq!(names(&surface).last().copied(), Some("Srv_b"));
 }
+
+mod announcing {
+    use super::*;
+    use protocore::contracts::types::ToolCall;
+    use protocore::runtime::tool_deferral::{
+        calls_held_for_rules, hold_call_for_rules, observe_dispatched_tool, seed_group_events,
+    };
+    use protocore::runtime::tool_dispatch::DispatchOutcome;
+
+    fn call(id: &str, name: &str) -> ToolCall {
+        serde_json::from_value(serde_json::json!({"id": id, "name": name, "arguments": {}}))
+            .unwrap()
+    }
+
+    /// A group `srv` with rules, three tools, and a discovery tool.
+    fn ruled() -> Fixture {
+        let f = fixture(
+            &[
+                ("Base", None, false),
+                ("ToolSearch", None, true),
+                ("Srv_a", None, false),
+                ("Srv_b", None, false),
+            ],
+            |_| {},
+        );
+        let mut group = GroupDeclaration::new("srv", "A server");
+        group.prefix = Some("Srv_".into());
+        group.instructions = "Ask before you write.".into();
+        f.registry.declare_group(&f.cx, group).unwrap();
+        f.with_deferral(|_, slots| {
+            slots.advertised_tool_names = Some(["Base".to_owned(), "ToolSearch".to_owned()].into());
+        });
+        f
+    }
+
+    fn payload(event: &protocore::runtime::events::envelope::TurnEvent) -> serde_json::Value {
+        serde_json::Value::Object(event.payload.clone())
+    }
+
+    #[test]
+    fn a_discovery_result_loads_what_it_names_and_announces_it() {
+        let f = ruled();
+        let mut outcome = DispatchOutcome::new(call("c1", "ToolSearch"), true, "ok", false);
+        outcome.metadata = Some(
+            serde_json::json!({
+                "protocore.tools_loaded": ["Srv_a", "Srv_b", "Nope"],
+                "protocore.tool_groups_loaded": ["srv"],
+                "protocore.tool_group_rules": ["srv"],
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        let events = observe_dispatched_tool(&f, &f.cx, "ToolSearch", "c1", &outcome).unwrap();
+        let kinds: Vec<_> = events.iter().map(|e| e.kind.as_str()).collect();
+        assert_eq!(kinds, ["tool_discovered", "tool_group_loaded"]);
+        assert_eq!(
+            payload(&events[0])["loaded_tool_names"],
+            serde_json::json!(["Srv_a", "Srv_b"])
+        );
+        assert_eq!(payload(&events[1])["via"], "group");
+        assert_eq!(f.manager.discovered_tool_names(), ["Srv_a", "Srv_b"]);
+        f.with_deferral(|state, _| assert!(state.tool_group_rules_given.contains("srv")));
+    }
+
+    #[test]
+    fn an_errored_discovery_result_loads_nothing() {
+        let f = ruled();
+        let mut outcome = DispatchOutcome::new(call("c1", "ToolSearch"), false, "no", true);
+        outcome.metadata = Some(
+            serde_json::json!({"protocore.tools_loaded": ["Srv_a"]})
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        assert!(
+            observe_dispatched_tool(&f, &f.cx, "ToolSearch", "c1", &outcome)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(f.manager.discovered_tool_names().is_empty());
+    }
+
+    #[test]
+    fn a_call_of_an_unadvertised_tool_loads_it_for_the_next_call() {
+        let f = ruled();
+        let outcome = DispatchOutcome::new(call("c2", "Srv_a"), true, "done", false);
+        let events = observe_dispatched_tool(&f, &f.cx, "Srv_a", "c2", &outcome).unwrap();
+        let kinds: Vec<_> = events.iter().map(|e| e.kind.as_str()).collect();
+        assert_eq!(kinds, ["tool_unadvertised_call", "tool_group_loaded"]);
+        assert_eq!(payload(&events[0])["executed"], true);
+        assert_eq!(payload(&events[0])["loaded"], true);
+        assert_eq!(payload(&events[1])["via"], "direct_call");
+        // An advertised tool is not announced.
+        let outcome = DispatchOutcome::new(call("c3", "Base"), true, "done", false);
+        assert!(
+            observe_dispatched_tool(&f, &f.cx, "Base", "c3", &outcome)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_blind_call_of_a_ruled_group_is_held_and_answered_with_the_rules() {
+        let f = ruled();
+        let calls = [
+            call("c1", "Srv_a"),
+            call("c2", "Base"),
+            call("c3", "Missing"),
+        ];
+        let held = calls_held_for_rules(&f, &f.cx, &calls).unwrap();
+        assert_eq!(held.len(), 1);
+        assert_eq!(held["c1"], "srv");
+        let (answer, events) = hold_call_for_rules(&f, &f.cx, &calls[0], "srv").unwrap();
+        assert!(answer.contains("Ask before you write."), "{answer}");
+        assert!(answer.contains("Srv_a is loaded now"), "{answer}");
+        assert!(answer.contains("Srv_b"), "{answer}");
+        assert_eq!(events[0].kind.as_str(), "tool_unadvertised_call");
+        assert_eq!(payload(&events[0])["executed"], false);
+        assert_eq!(f.manager.discovered_tool_names(), ["Srv_a", "Srv_b"]);
+        // The rules are given now: the same call is no longer held.
+        assert!(calls_held_for_rules(&f, &f.cx, &calls).unwrap().is_empty());
+        // Nothing is held before a request was built.
+        let g = ruled();
+        g.with_deferral(|_, slots| slots.advertised_tool_names = None);
+        assert!(calls_held_for_rules(&g, &g.cx, &calls).unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_seed_is_announced_once_by_group() {
+        let f = ruled();
+        f.with_deferral(|state, _| state.pending_seed_tool_groups = vec!["srv".into()]);
+        seed_tool_groups(&f, &f.cx).unwrap();
+        let events = seed_group_events(&f, &f.cx).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(payload(&events[0])["via"], "seed");
+        assert_eq!(
+            payload(&events[0])["tools"],
+            serde_json::json!(["Srv_a", "Srv_b"])
+        );
+        assert!(seed_group_events(&f, &f.cx).unwrap().is_empty());
+    }
+}
