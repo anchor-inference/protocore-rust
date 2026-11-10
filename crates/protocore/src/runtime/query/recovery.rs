@@ -19,9 +19,19 @@ use std::sync::Arc;
 
 use super::RoundContext;
 use super::stream::{StreamAttemptResult, split_answer_text_blocks};
-use crate::contracts::types::{Message, MessageRole, PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY};
+use serde_json::{Map, Value};
+
+use super::terminal::LOGGER;
+use crate::contracts::recovery::RecoveryKind;
+use crate::contracts::types::{
+    ContentBlock, Message, MessageRole, PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY,
+    SYNTHETIC_RECOVERY_METADATA_KEY, SYNTHETIC_RECOVERY_REASONING_CUT,
+    SYNTHETIC_RECOVERY_THINKING_CONTINUE, TextBlock,
+};
 use crate::ports::PortError;
 use crate::ports::drive::CallCx;
+use crate::runtime::events::envelope::TurnEvent;
+use crate::runtime::events::types::EventType;
 use crate::runtime::query_engine::{QueryEngine, TurnError, unbuilt_port_error};
 use crate::runtime::turn_policies::PolicyStop;
 use crate::runtime::turn_policies::empty_model_turn::{
@@ -73,12 +83,14 @@ pub fn persist_partial_attempt_to_history(
 }
 
 /// `_rebuild_context_for_recovery(engine)` (`query.py:6434`): the context a
-/// restart that asked for one streams from.
+/// restart that asked for one streams from - the tool surface, the history
+/// the model sees and the run's catalogue blocks, built as the context of
+/// the next message is.
 pub async fn rebuild_context_for_recovery(
-    _engine: &QueryEngine,
-    _cx: &mut CallCx,
+    engine: &QueryEngine,
+    cx: &mut CallCx,
 ) -> Result<RoundContext, TurnError> {
-    Err(TurnError::unbuilt(AREA, "_rebuild_context_for_recovery"))
+    RoundContext::next(engine, cx).await
 }
 
 /// The `output_truncated` coordinate (`query.py:3851`) while the core's
@@ -99,15 +111,63 @@ pub fn output_truncated_without_policy(
     Ok(())
 }
 
-/// `_advance_provider_chain` (`query.py:3271`) as `advance_chain`: `""`
-/// with no chain configured.
-pub fn advance_provider_chain(_engine: &QueryEngine) -> ChainAdvance {
-    Arc::new(|cx, _, _, _| {
-        let chained = cx.ports().provider_chain.is_some();
-        crate::ports::ready(if chained {
-            Err(not_built("_advance_provider_chain with a provider chain"))
-        } else {
-            Ok(String::new())
+/// `_reason_permits_provider_advance(exc)` (`query.py:3250`): a rate limit
+/// or a timeout is its own answer; anything else advances only on a
+/// verdict whose reason is one of `PROVIDER_ADVANCE_REASONS`, compared by
+/// value.
+pub fn reason_permits_provider_advance(exc: &PortError) -> bool {
+    use crate::contracts::llm::{LlmErrorKind, PROVIDER_ADVANCE_REASONS};
+    let Some(error) = crate::runtime::loop_strategies::llm_error_of(exc) else {
+        return false;
+    };
+    if matches!(error.kind, LlmErrorKind::RateLimit | LlmErrorKind::Timeout) {
+        return true;
+    }
+    let reason = match (&error.classified, &error.classified_fields) {
+        (Some(verdict), _) => Some(verdict.reason.as_str().to_string()),
+        (None, Some(fields)) => fields.reason.clone(),
+        (None, None) => None,
+    };
+    reason.is_some_and(|r| PROVIDER_ADVANCE_REASONS.iter().any(|a| a.as_str() == r))
+}
+
+/// `_advance_provider_chain(engine, exc, kind=...)` (`query.py:3271`) as
+/// `advance_chain`: the whole provider moves to the chain's next rung, or
+/// `""` when there is no chain, the failure does not advance, the advance
+/// budget or the recovery budget is spent, or no rung is left.
+pub fn advance_provider_chain(engine: &QueryEngine) -> ChainAdvance {
+    let engine = engine.clone();
+    Arc::new(move |cx, _, exc, kind| {
+        let engine = engine.clone();
+        let kind = kind.to_string();
+        crate::ports::native(async move {
+            let Some(chain) = cx.ports().provider_chain.clone() else {
+                return Ok(String::new());
+            };
+            if !reason_permits_provider_advance(exc) {
+                return Ok(String::new());
+            }
+            if engine.with_state_host(|s| s.provider_chain_advances)
+                >= engine.rc().llm_provider_chain_max_advances
+            {
+                return Ok(String::new());
+            }
+            // Checked before the step and drawn after it.
+            let budget = engine.ensure_recovery_budget();
+            if !budget.permits(Some(engine.clock().time()), 0.0) {
+                return Ok(String::new());
+            }
+            if !chain.advance(cx, &kind).await? {
+                return Ok(String::new());
+            }
+            draw(&engine, RecoveryKind::ChainAdvance);
+            engine.with_state_host(|s| s.provider_chain_advances += 1);
+            let llm = chain.current(cx)?;
+            let name = chain.current_model_name(cx)?;
+            engine.replace_llm(llm, Some(&name));
+            let baseline = engine.with_state_host(|s| s.token_estimate_calibration_baseline);
+            engine.set_token_estimate_calibration(baseline, &name);
+            Ok(name)
         })
     })
 }
@@ -123,45 +183,242 @@ pub fn handle_context_window_exceeded(_engine: &QueryEngine) -> ContextOverflowR
     })
 }
 
-/// `_policy_fallback_event` (`query.py:566`).
-pub fn policy_fallback_event(_engine: &QueryEngine) -> FallbackAnnouncer {
-    Arc::new(|_, _, _, _, _| Err(not_built("_policy_fallback_event")))
+/// A `state_changed` that reports no transition, with `payload` after the
+/// two states.
+fn same_state_event(engine: &QueryEngine, payload: Vec<(&str, Value)>) -> TurnEvent {
+    let state = Value::from(engine.state().as_str());
+    let mut map = Map::new();
+    map.insert("from".into(), state.clone());
+    map.insert("to".into(), state);
+    for (key, value) in payload {
+        map.insert(key.into(), value);
+    }
+    TurnEvent::new(EventType::StateChanged, engine.config().run_id.clone(), map)
 }
 
-/// `_policy_transient_retry_event` (`query.py:633`).
-pub fn policy_transient_retry_event(_engine: &QueryEngine) -> RetryAnnouncer {
-    Arc::new(|_, _, _, _, _, _| Err(not_built("_policy_transient_retry_event")))
+/// `_policy_fallback_event(engine, advanced_to, exc, error_class)`
+/// (`query.py:566`).
+pub fn policy_fallback_event(engine: &QueryEngine) -> FallbackAnnouncer {
+    let engine = engine.clone();
+    Arc::new(move |_, _, advanced_to, exc, error_class| {
+        let mut payload = vec![
+            ("reason", Value::from("model_fallback_triggered")),
+            ("fallback_model_id", Value::from(advanced_to)),
+            ("primary_error", Value::from(exc.raised().message())),
+        ];
+        if let Some(class) = error_class {
+            payload.push(("error_class", Value::from(class)));
+        }
+        Ok(same_state_event(&engine, payload))
+    })
 }
 
-/// `_transient_retry_permitted` (`query.py:8550`) as `may_retry`.
-pub fn transient_retry_permitted(_engine: &QueryEngine) -> RunPredicate {
-    Arc::new(|_, _| Err(not_built("_transient_retry_permitted")))
+/// `_policy_transient_retry_event(engine, kind, attempt, backoff_seconds,
+/// exc)` (`query.py:633`): the warning for whoever reads the logs, the event
+/// for the host.
+pub fn policy_transient_retry_event(engine: &QueryEngine) -> RetryAnnouncer {
+    let engine = engine.clone();
+    Arc::new(move |_, _, kind, attempt, backoff_seconds, exc| {
+        let config = engine.config();
+        let message = exc.raised().message().to_string();
+        tracing::warn!(
+            target: LOGGER,
+            "DIAG query.transient_llm_error_retry run={} tenant={} error_class={} attempt={}/{} backoff_seconds={:.3} message={}",
+            config.run_id,
+            config.tenant_id,
+            kind,
+            attempt,
+            engine.rc().llm_transient_error_retry_max_attempts,
+            backoff_seconds,
+            message
+        );
+        Ok(same_state_event(
+            &engine,
+            vec![
+                ("reason", Value::from("transient_llm_error_retry")),
+                ("error_class", Value::from(kind)),
+                ("attempt", Value::from(attempt)),
+                ("backoff_seconds", Value::from(backoff_seconds)),
+                ("primary_error", Value::from(message)),
+            ],
+        ))
+    })
 }
 
-/// `_await_transient_retry_backoff` (`query.py:8563`).
-pub fn await_transient_retry_backoff(_engine: &QueryEngine) -> BackoffWait {
-    Arc::new(|_, _, _| crate::ports::ready(Err(not_built("_await_transient_retry_backoff"))))
+/// `_terminal_deadline_reached(engine)` (`query.py:8007`): the run's
+/// wall-clock budget is at its finalisation threshold.
+pub fn terminal_deadline_reached(engine: &QueryEngine) -> bool {
+    let rc = engine.rc();
+    let budget = rc.agent_max_seconds;
+    if budget <= 0.0 {
+        return false;
+    }
+    let started = engine.with_state_host(|s| s.run_started_monotonic);
+    if started == 0.0 {
+        return false;
+    }
+    let threshold = (budget - rc.agent_deadline_finalize_slack_seconds).max(0.0);
+    engine.clock().monotonic() - started >= threshold
 }
 
-/// `_draw_transient_retry` (`query.py:618`).
-pub fn draw_transient_retry(_engine: &QueryEngine) -> RunPredicate {
-    Arc::new(|_, _| Err(not_built("_draw_transient_retry")))
+/// `_transient_retry_permitted` (`query.py:8550`) as `may_retry`: no stop
+/// was asked for and the wall-clock budget is not at its threshold.
+pub fn transient_retry_permitted(engine: &QueryEngine) -> RunPredicate {
+    let engine = engine.clone();
+    Arc::new(move |_, _| Ok(!engine.stop_requested() && !terminal_deadline_reached(&engine)))
+}
+
+/// `_await_transient_retry_backoff(engine, seconds)` (`query.py:8563`): the
+/// pause waits on the stop flag, not on the clock, and is clamped to what is
+/// left of the run's wall-clock budget.
+pub fn await_transient_retry_backoff(engine: &QueryEngine) -> BackoffWait {
+    let engine = engine.clone();
+    Arc::new(move |_, _, seconds| {
+        let engine = engine.clone();
+        crate::ports::native(async move {
+            let mut seconds = seconds;
+            if seconds.is_nan() || seconds <= 0.0 {
+                return Ok(());
+            }
+            let budget = engine.rc().agent_max_seconds;
+            let started = engine.with_state_host(|s| s.run_started_monotonic);
+            if budget > 0.0 && started != 0.0 {
+                let left = budget - (engine.clock().monotonic() - started);
+                seconds = seconds.min(left);
+                if seconds.is_nan() || seconds <= 0.0 {
+                    return Ok(());
+                }
+            }
+            let timer = engine.timer();
+            let deadline = timer.now() + std::time::Duration::from_secs_f64(seconds);
+            let elapsed = timer.sleep_until(deadline);
+            let stopped = engine.stop_flag().wait();
+            futures::pin_mut!(stopped);
+            futures::future::select(elapsed, stopped).await;
+            Ok(())
+        })
+    })
+}
+
+/// The delay of [`transient_retry_backoff_seconds`] from its inputs:
+/// `base * 2 ** (attempt - 1)` (none for a base that is not above zero),
+/// a server-stated `retry_after` above zero taking precedence when longer,
+/// both clamped by a ceiling above zero, never below zero. Python's
+/// `max`/`min` keep the first of a pair they cannot order.
+pub fn transient_retry_backoff(
+    base: f64,
+    ceiling: f64,
+    attempt: i64,
+    retry_after: Option<f64>,
+) -> f64 {
+    let exponent = (attempt - 1).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+    let mut delay = if base > 0.0 {
+        base * 2f64.powi(exponent)
+    } else {
+        0.0
+    };
+    if let Some(after) = retry_after
+        && after > 0.0
+        && after > delay
+    {
+        delay = after;
+    }
+    if ceiling > 0.0 && ceiling < delay {
+        delay = ceiling;
+    }
+    if delay > 0.0 { delay } else { 0.0 }
+}
+
+/// `_transient_retry_backoff_seconds(rc, attempt, exc)` (`query.py:8588`):
+/// the `Retry-After` is the one the classifier put on the error's verdict.
+pub fn transient_retry_backoff_seconds(
+    rc: &crate::contracts::runtime_constants::LoopConstants,
+    attempt: i64,
+    exc: &PortError,
+) -> f64 {
+    let retry_after = crate::runtime::loop_strategies::llm_error_of(exc)
+        .and_then(|e| e.classified)
+        .and_then(|verdict| verdict.retry_after_seconds);
+    transient_retry_backoff(
+        rc.llm_transient_error_retry_backoff_base_seconds,
+        rc.llm_transient_error_retry_backoff_max_seconds,
+        attempt,
+        retry_after,
+    )
+}
+
+/// `_draw_transient_retry(engine)` (`query.py:618`): one in-place retry
+/// drawn from the run's recovery budget.
+pub fn draw_transient_retry(engine: &QueryEngine) -> RunPredicate {
+    let engine = engine.clone();
+    Arc::new(move |_, _| Ok(draw(&engine, RecoveryKind::TransientRetry)))
+}
+
+/// `engine.recovery_budget.draw(kind)`.
+fn draw(engine: &QueryEngine, kind: RecoveryKind) -> bool {
+    let now = engine.clock().time();
+    let bounds = engine.recovery_bounds();
+    engine.run_state().with(|d| {
+        d.ensure_recovery_budget(&bounds)
+            .draw(kind.as_str(), Some(now))
+    })
 }
 
 /// `_charge_empty_round` (`query.py:513`): the counter, and a draw on the
-/// recovery budget.
-pub fn charge_empty_round(_engine: &QueryEngine) -> crate::runtime::turn_policies::RunFn<i64> {
-    Arc::new(|_, _| Err(not_built("_charge_empty_round (recovery_budget.draw)")))
+/// recovery budget; a refused draw reports the round as past the bound.
+pub fn charge_empty_round(engine: &QueryEngine) -> crate::runtime::turn_policies::RunFn<i64> {
+    let engine = engine.clone();
+    Arc::new(move |_, _| {
+        let spent = engine.with_state_host(|s| {
+            s.consecutive_empty_responses += 1;
+            s.consecutive_empty_responses
+        });
+        if !draw(&engine, RecoveryKind::EmptyResponse) {
+            return Ok(spent.max(engine.rc().max_consecutive_empty_responses + 1));
+        }
+        Ok(spent)
+    })
+}
+
+/// A user message of recovery scaffolding, marked with `kind`.
+fn recovery_prompt(text: &str, kind: &str) -> Message {
+    let mut message = Message::new(
+        MessageRole::User,
+        vec![ContentBlock::Text(TextBlock::new(text))],
+    );
+    message
+        .metadata
+        .insert(SYNTHETIC_RECOVERY_METADATA_KEY.into(), Value::from(kind));
+    message
 }
 
 /// `_append_thinking_continue_prompt` (`query.py:388`).
-pub fn append_thinking_continue_prompt(_engine: &QueryEngine) -> HistoryAppender {
-    Arc::new(|_, _| Err(not_built("_append_thinking_continue_prompt")))
+pub fn append_thinking_continue_prompt(engine: &QueryEngine) -> HistoryAppender {
+    let engine = engine.clone();
+    Arc::new(move |_, _| {
+        let message = recovery_prompt(
+            &engine.rc().continue_prompt_text,
+            SYNTHETIC_RECOVERY_THINKING_CONTINUE,
+        );
+        engine.with_state_host(|s| s.history.push(message));
+        Ok(())
+    })
 }
 
-/// `_policy_continue_prompt_event` (`query.py:492`).
-pub fn policy_continue_prompt_event(_engine: &QueryEngine) -> ContinuePromptEvent {
-    Arc::new(|_, _, _, _| Err(not_built("_policy_continue_prompt_event")))
+/// `_policy_continue_prompt_event(engine, round_, reasoning_chars)`
+/// (`query.py:492`).
+pub fn policy_continue_prompt_event(engine: &QueryEngine) -> ContinuePromptEvent {
+    let engine = engine.clone();
+    Arc::new(move |_, _, round, reasoning_chars| {
+        Ok(same_state_event(
+            &engine,
+            vec![
+                ("reason", Value::from("continue_prompt_injected")),
+                ("round", Value::from(round)),
+                ("reasoning_content_chars", Value::from(reasoning_chars)),
+            ],
+        ))
+    })
 }
 
 /// `_step_reasoning_after_cut` (`query.py:405`).
@@ -170,11 +427,38 @@ pub fn step_reasoning_after_cut(_engine: &QueryEngine) -> ReasoningCutStep {
 }
 
 /// `_append_reasoning_cut_nudge` (`query.py:425`).
-pub fn append_reasoning_cut_nudge(_engine: &QueryEngine) -> HistoryAppender {
-    Arc::new(|_, _| Err(not_built("_append_reasoning_cut_nudge")))
+pub fn append_reasoning_cut_nudge(engine: &QueryEngine) -> HistoryAppender {
+    let engine = engine.clone();
+    Arc::new(move |_, _| {
+        let message = recovery_prompt(
+            &engine.rc().reasoning_length_cut_nudge_text,
+            SYNTHETIC_RECOVERY_REASONING_CUT,
+        );
+        engine.with_state_host(|s| s.history.push(message));
+        Ok(())
+    })
 }
 
-/// `_policy_reasoning_cut_event` (`query.py:439`).
-pub fn policy_reasoning_cut_event(_engine: &QueryEngine) -> ReasoningCutEvent {
-    Arc::new(|_, _, _, _, _| Err(not_built("_policy_reasoning_cut_event")))
+/// `_policy_reasoning_cut_event(engine, round_, control_change,
+/// reasoning_chars)` (`query.py:439`).
+pub fn policy_reasoning_cut_event(engine: &QueryEngine) -> ReasoningCutEvent {
+    let engine = engine.clone();
+    Arc::new(move |_, _, round, control_change, reasoning_chars| {
+        tracing::warn!(
+            target: LOGGER,
+            "reasoning-only length cut: {} chars of reasoning and no answer; retry {} with {}",
+            reasoning_chars,
+            round,
+            control_change
+        );
+        Ok(same_state_event(
+            &engine,
+            vec![
+                ("reason", Value::from("reasoning_length_cut_retry")),
+                ("round", Value::from(round)),
+                ("changed", Value::from(control_change)),
+                ("reasoning_content_chars", Value::from(reasoning_chars)),
+            ],
+        ))
+    })
 }

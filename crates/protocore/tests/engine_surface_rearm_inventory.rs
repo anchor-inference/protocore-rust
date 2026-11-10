@@ -178,6 +178,15 @@ fn spent() -> EngineState {
         resumed_skill_catalog_sha256: Some("digest".into()),
         resumed_background_task_ids: vec!["bg-1".into()],
         provider_chain_advances: 2,
+        exact_token_counts: {
+            let mut cache = protocore::runtime::request_budget::ExactTokenCountCache::new();
+            cache.put("k", 7, 4);
+            let lock =
+                protocore::exec::lock::LevelLock::with_default(protocore::exec::lock::Level::Cell);
+            lock.with(|c| *c = cache);
+            std::sync::Arc::new(lock)
+        },
+        exact_count_model: Some("m".into()),
         per_turn: PerTurnState {
             tool_call_truncated_recovery_count: 1,
             post_tool_empty_nudge_count: 1,
@@ -278,6 +287,14 @@ fn field(state: &EngineState, name: &str) -> String {
         ),
         "live_queues" => format!("{:?}", s.live_queues),
         "provider_chain_advances" => s.provider_chain_advances.to_string(),
+        "exact_token_counts" => s.exact_token_counts.with(|cache| {
+            format!(
+                "{} {:?}",
+                cache.len(),
+                cache.anchor.as_ref().map(|a| a.measured)
+            )
+        }),
+        "exact_count_model" => format!("{:?}", s.exact_count_model),
         "resumed_skill_catalog_sha256" => format!("{:?}", s.resumed_skill_catalog_sha256),
         "resumed_background_task_ids" => format!("{:?}", s.resumed_background_task_ids),
         "consecutive_empty_responses" => s.consecutive_empty_responses.to_string(),
@@ -404,6 +421,7 @@ fn classified() -> Inventory {
         live_queues => Some("_steer_queue"),
         resumed_skill_catalog_sha256 => Some("_resumed_skill_catalog_sha256"),
         resumed_background_task_ids => Some("_resumed_background_task_ids"),
+        exact_token_counts => Some("_exact_token_counts"),
     ],
     started_over: [
         state, turn_count, block_idx, wire_round_seq, run_started_monotonic,
@@ -414,6 +432,7 @@ fn classified() -> Inventory {
         proactive_suspension_gates_left, proactive_suspension_prompt_tokens,
         idle_compaction_probe, consecutive_empty_responses, reasoning_length_cut_count,
         skip_terminal_hooks, run_cause, stored_stream_error, provider_chain_advances,
+        exact_count_model,
     ],
     }
 }
