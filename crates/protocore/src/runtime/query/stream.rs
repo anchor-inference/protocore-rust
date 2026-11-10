@@ -465,7 +465,7 @@ fn tool_surface_advertisement(
     };
     let describe =
         crate::runtime::tool_surface::surface_needs_describing(&surface.digest, &audience);
-    let deferral = engine.with_state(cx, |s| s.tool_deferral.clone());
+    let deferral = engine.with_state(cx, |s| s.deferral.tool_deferral.clone());
     let groups: Vec<Value> = crate::runtime::tool_deferral::group_states(
         deferral.as_ref(),
         &std::collections::HashSet::new(),
@@ -994,7 +994,10 @@ fn record_step_settings(
         .get("reasoning_effort")
         .and_then(Value::as_str);
     let (rules_mark, previous) = engine.with_state(cx, |s| {
-        (s.tool_rules_mark.clone(), s.last_step_settings.clone())
+        (
+            s.deferral.tool_rules_mark.clone(),
+            s.last_step_settings.clone(),
+        )
     });
     let values = obj(json!({
         "turn_id": engine.turn_id(),

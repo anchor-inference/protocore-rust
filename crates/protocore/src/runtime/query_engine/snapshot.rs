@@ -359,12 +359,17 @@ fn build(
                 }),
                 calibration_model: s.token_estimate_calibration_model.clone(),
                 turns_since_last_byte_adding_mutation: s.turns_since_last_byte_adding_mutation,
-                deferred_tool_groups: match (&s.tool_deferral, &s.restored_deferred_groups) {
+                deferred_tool_groups: match (
+                    &s.deferral.tool_deferral,
+                    &s.deferral.restored_deferred_groups,
+                ) {
                     (Some(decision), _) => Some(decision.deferred_groups.clone()),
                     (None, Some(groups)) => Some(groups.clone()),
                     (None, None) => None,
                 },
-                tool_rules_mark: s.tool_rules_mark.clone(),
+                tool_rules_mark: s.deferral.tool_rules_mark.clone(),
+                // `sorted(self._tool_group_rules_given)` (`:3485`).
+                tool_group_rules_given: s.deferral.tool_group_rules_given.iter().cloned().collect(),
                 compaction: compaction_state(&s.compaction_state),
                 compact_checkpoint: s
                     .compact_checkpoint
@@ -672,7 +677,16 @@ fn build(
                 Value::Array(groups.into_iter().map(Value::String).collect())
             }),
     );
-    put("tool_group_rules_given", Value::Array(Vec::new()));
+    put(
+        "tool_group_rules_given",
+        Value::Array(
+            state_fields
+                .tool_group_rules_given
+                .into_iter()
+                .map(Value::String)
+                .collect(),
+        ),
+    );
     put(
         "tool_group_rules_mark",
         Value::from(state_fields.tool_rules_mark),
@@ -724,6 +738,7 @@ struct StateFields {
     turns_since_last_byte_adding_mutation: i64,
     deferred_tool_groups: Option<Vec<String>>,
     tool_rules_mark: String,
+    tool_group_rules_given: Vec<String>,
     compaction: Value,
     compact_checkpoint: Option<Map<String, Value>>,
     skill_catalog_block_sha256: Option<String>,

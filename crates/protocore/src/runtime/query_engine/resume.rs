@@ -177,7 +177,6 @@ pub fn unheld_fields() -> Vec<(&'static str, Value)> {
         ("profile_audit", l()),
         ("spans", l()),
         ("discovered_tools", l()),
-        ("tool_group_rules_given", l()),
         ("last_request_manifest", n()),
         ("open_intents", l()),
         ("usage_rows", l()),
@@ -374,6 +373,7 @@ fn parse_prompt_anchor(raw: Option<&Value>) -> Option<(String, i64, i64)> {
 struct Continuity {
     compact_checkpoint: Option<CompactCheckpoint>,
     deferred_tool_groups: Option<Vec<String>>,
+    tool_group_rules_given: Vec<String>,
     tool_group_rules_mark: String,
     skill_catalog_block_sha256: Option<String>,
 }
@@ -420,6 +420,7 @@ fn parse_continuity(snapshot: &Map<String, Value>) -> Result<Continuity, ResumeE
         deferred_tool_groups: snapshot["deferred_tool_groups"]
             .is_array()
             .then(|| strings(&snapshot["deferred_tool_groups"])),
+        tool_group_rules_given: iterated_strings(&snapshot["tool_group_rules_given"]),
         tool_group_rules_mark: snapshot["tool_group_rules_mark"]
             .as_str()
             .unwrap_or_default()
@@ -428,6 +429,21 @@ fn parse_continuity(snapshot: &Map<String, Value>) -> Result<Continuity, ResumeE
             .as_str()
             .map(str::to_string),
     })
+}
+
+/// `tuple(name for name in value or [] if isinstance(name, str))`: what
+/// iterating the value yields (a list's items, a dict's keys, a string's
+/// characters), the strings of it.
+fn iterated_strings(value: &Value) -> Vec<String> {
+    match value {
+        Value::Array(items) => items
+            .iter()
+            .filter_map(|i| i.as_str().map(str::to_string))
+            .collect(),
+        Value::Object(map) => map.keys().cloned().collect(),
+        Value::String(text) => text.chars().map(String::from).collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// `_parse_step_settings(snapshot)`.
@@ -868,11 +884,16 @@ pub async fn resume_from_snapshot(
         s.compact_checkpoint = continuity.compact_checkpoint;
         s.resumed_skill_catalog_sha256 = continuity.skill_catalog_block_sha256;
         s.last_step_settings = restored_step_settings;
-        s.restored_deferred_groups = continuity.deferred_tool_groups;
-        s.tool_deferral = None;
+        // `:4237-4245`.
+        s.deferral.restored_deferred_groups = continuity.deferred_tool_groups;
+        s.deferral.tool_deferral = None;
+        s.deferral.tool_deferral_key = None;
+        s.deferral.tool_group_rules_given = continuity.tool_group_rules_given.into_iter().collect();
         if !continuity.tool_group_rules_mark.is_empty() {
-            s.tool_rules_mark = continuity.tool_group_rules_mark;
+            s.deferral.tool_rules_mark = continuity.tool_group_rules_mark;
         }
+        s.deferral.seeded_tool_names = Vec::new();
+        s.deferral.pending_seed_tool_groups = Vec::new();
     });
     engine.forget_persisted_history();
     // The wind-down (`:4168-4182`): its state, then the notice put back in

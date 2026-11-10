@@ -1668,7 +1668,7 @@ pub fn tokens_used_payload(usage: &crate::runtime::usage::TokenUsage) -> Value {
 /// `build_tool_surface(engine)` (`tool_deferral.py:856`) on a registry with
 /// no tools: the deferral is decided once, and holds nothing back.
 fn build_tool_surface(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), TurnError> {
-    let restored = engine.with_state(cx, |s| s.restored_deferred_groups.clone());
+    let restored = engine.with_state(cx, |s| s.deferral.restored_deferred_groups.clone());
     if restored.is_some() {
         return Err(TurnError::unbuilt(
             "tools",
@@ -1676,8 +1676,8 @@ fn build_tool_surface(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), TurnE
         ));
     }
     engine.with_state(cx, |s| {
-        if s.tool_deferral.is_none() {
-            s.tool_deferral = Some(crate::runtime::tool_deferral::ToolDeferral::default());
+        if s.deferral.tool_deferral.is_none() {
+            s.deferral.tool_deferral = Some(crate::runtime::tool_deferral::ToolDeferral::default());
         }
     });
     Ok(())

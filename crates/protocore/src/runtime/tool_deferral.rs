@@ -1820,15 +1820,6 @@ pub fn tool_group_states<E: SurfaceEngine + ?Sized>(
     Ok(group_states(decision, &loaded_groups))
 }
 
-/// What the engine keeps of this module in its slots: the attributes
-/// `rearm` drops, and - until the engine's state holds all of
-/// [`DeferralState`] - the five of the preserved ones it has no field for.
-#[derive(Debug, Default)]
-struct EngineDeferral {
-    state: DeferralState,
-    slots: DeferralSlots,
-}
-
 impl SurfaceEngine for QueryEngine {
     fn config(&self) -> Arc<QueryEngineConfig> {
         QueryEngine::config(self)
@@ -1862,34 +1853,18 @@ impl SurfaceEngine for QueryEngine {
         QueryEngine::latest_user_message(self).map(|message| (*message).clone())
     }
 
-    /// `_tool_deferral`, `_restored_deferred_groups` and `_tool_rules_mark`
-    /// are the engine state's, because the snapshot and a resume read them
-    /// there; the rest are in a slot. The state is read, `f` runs under the
-    /// slot's lock and the three are written back, one lock at a time.
+    /// [`DeferralState`] is the engine state's `deferral` (a re-arm keeps
+    /// it, the snapshot and a resume read it there); [`DeferralSlots`] is a
+    /// slot (a re-arm drops it). The slots are copied out, `f` runs under the
+    /// state's lock - it only moves data - and the slots are written back,
+    /// one lock at a time.
     fn with_deferral<R>(&self, f: impl FnOnce(&mut DeferralState, &mut DeferralSlots) -> R) -> R {
-        let (deferral, restored, mark) = self.with_state_host(|state| {
-            (
-                state.tool_deferral.clone(),
-                state.restored_deferred_groups.clone(),
-                state.tool_rules_mark.clone(),
-            )
-        });
-        let (result, deferral, restored) =
-            self.slots().with_unwitnessed(|held: &mut EngineDeferral| {
-                held.state.tool_deferral = deferral;
-                held.state.restored_deferred_groups = restored;
-                held.state.tool_rules_mark = mark;
-                let result = f(&mut held.state, &mut held.slots);
-                (
-                    result,
-                    held.state.tool_deferral.clone(),
-                    held.state.restored_deferred_groups.clone(),
-                )
-            });
-        self.with_state_host(|state| {
-            state.tool_deferral = deferral;
-            state.restored_deferred_groups = restored;
-        });
+        let mut slots = self
+            .slots()
+            .with_unwitnessed(|held: &mut DeferralSlots| held.clone());
+        let result = self.with_state_host(|state| f(&mut state.deferral, &mut slots));
+        self.slots()
+            .with_unwitnessed(|held: &mut DeferralSlots| *held = slots);
         result
     }
 }

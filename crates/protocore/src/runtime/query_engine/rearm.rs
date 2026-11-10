@@ -146,8 +146,8 @@ pub const REARM_PRESERVED_ATTRS: &[&str] = &[
 /// `compaction_state`, `compact_checkpoint`, `last_observed_prompt_tokens`,
 /// `_prompt_anchor`, `_dispatched_history`, `_token_estimate_calibration_baseline`,
 /// `_token_estimate_calibration_model`, `_request_overhead_tokens_raw`,
-/// `_skill_catalog_block`, `_tool_deferral`, `_restored_deferred_groups`,
-/// `_restored_model_change`, `_tool_rules_mark`, `_live_model_name`,
+/// `_skill_catalog_block`, the deferral state (`_tool_deferral` and the seven
+/// beside it), `_restored_model_change`, `_live_model_name`,
 /// `_steer_queue`, `_follow_up_queue`, `_queue_sync`,
 /// `_resumed_skill_catalog_sha256`, `_resumed_background_task_ids`,
 /// `_exact_token_counts`, `_live_reasoning_effort` and `_last_step_settings` (and the estimate of the history, which is derived
@@ -169,10 +169,8 @@ pub fn rearm_state(state: &mut EngineState) {
         token_estimate_calibration_model: s.token_estimate_calibration_model,
         request_overhead_tokens_raw: s.request_overhead_tokens_raw,
         skill_catalog_block: s.skill_catalog_block,
-        tool_deferral: s.tool_deferral,
-        restored_deferred_groups: s.restored_deferred_groups,
+        deferral: s.deferral,
         restored_model_change: s.restored_model_change,
-        tool_rules_mark: s.tool_rules_mark,
         live_model_name: s.live_model_name,
         last_step_settings: s.last_step_settings,
         history_estimate: s.history_estimate,
@@ -212,7 +210,10 @@ mod tests {
     fn rearm_keeps_exactly_the_preserved_attributes() {
         let mut s = EngineState {
             turn_count: 3,
-            tool_rules_mark: "mark".into(),
+            deferral: crate::runtime::tool_deferral::DeferralState {
+                tool_rules_mark: "mark".into(),
+                ..Default::default()
+            },
             skill_catalog_block: Some(String::new()),
             last_observed_prompt_tokens: 9,
             request_overhead_tokens_raw: 4,
@@ -227,7 +228,7 @@ mod tests {
         rearm_state(&mut s);
         assert_eq!(s.turn_count, 0);
         assert_eq!(s.turns_since_last_byte_adding_mutation, 0);
-        assert_eq!(s.tool_rules_mark, "mark");
+        assert_eq!(s.deferral.tool_rules_mark, "mark");
         assert_eq!(s.skill_catalog_block.as_deref(), Some(""));
         assert_eq!(s.last_observed_prompt_tokens, 9);
         assert_eq!(s.request_overhead_tokens_raw, 4);
