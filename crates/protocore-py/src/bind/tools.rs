@@ -22,6 +22,7 @@ mod script;
 mod surface;
 mod text;
 mod tool_search;
+mod tool_search_tool;
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     text::register(m)?;
