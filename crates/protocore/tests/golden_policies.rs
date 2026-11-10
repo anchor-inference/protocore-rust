@@ -19,8 +19,8 @@ use protocore::contracts::tool_roles::{ToolArgumentSlot, ToolRole, ToolRoleMap};
 use protocore::contracts::types::Message;
 use protocore::exec::lock::{Level, LevelLock};
 use protocore::ports::PortError;
-use protocore::ports::contract::ContextBundle;
 use protocore::ports::drive::{CallCx, PortStream};
+use protocore::runtime::context::manager::ContextBundle;
 use protocore::runtime::deadline_clock::{
     DeadlineValue, consumed_deadline_seconds, parse_deadline_seconds, restore_deadline_clock,
 };
@@ -423,12 +423,6 @@ impl StrategyEngine for Recorder {
     fn append_history(&self, message: Message) -> Result<(), PortError> {
         self.history.with(|h| h.push(message));
         Ok(())
-    }
-    fn surface_names(&self, _: &ContextBundle) -> Vec<String> {
-        unimplemented!()
-    }
-    fn context_max_tokens(&self, _: &ContextBundle) -> Option<i64> {
-        unimplemented!()
     }
     fn plan_messages(&self, _: &CallCx, _: &ContextBundle) -> Result<Vec<Message>, PortError> {
         unimplemented!()

@@ -51,6 +51,36 @@ Written by this area only (`export/owners.d/context-manager.toml`); the shared i
   `ArtifactLedger` and `SessionMemory` are native classes whose fields hold the objects
   assigned to them.
 
+### Tier functions the host replaced
+
+The pin's manager looks `run_tier1_truncation`, `run_tier2_summarisation`,
+`run_tier3_fold` and `run_floor` up in its module at every call, so
+`monkeypatch.setattr("protocore.runtime.context.manager.run_floor", ...)` changes a
+pass. The binding does the same (`bind/context_manager/replaced.rs`): when a pass starts it
+compares the four names of the facade's `manager` module with the extension's own
+(`protocore._rs.runtime.context.compaction`), and for a tier that is another object it calls
+the host's function in place of the crate's, with the arguments the pin passes
+(`manager.py:402, 637, 657, 708`: keywords for the first three, the history and the
+constants positionally for the floor) and the caller's own objects (`_rc`, `_blob_store`,
+`_tool_roles`, `_prompts`, the history list, the state). The pass's view of the history is
+written to the caller's list before the call, so the function sees what earlier tiers did.
+What it raises is taken as the pin takes a tier's error (`except Exception`: charged, the
+pass goes on; `BaseException`: ends the pass). Tests: `test_context_manager_replaced_tiers.py`.
+
+**Known difference.** A replacement that *returns* is not carried: the pass works on its
+own copy of the history, the state and the ledger and writes them back when it ends, so a
+result the function builds and the edits it makes in place would be lost. Such a pass ends
+with `protocore._rs.UnbuiltError` (a `BaseException` to `except Exception`, so it is not
+read as the tier failing) naming the function. A fault injected into a tier, which is what
+the pin's tests do, raises and is carried in full. The `state` a replacement is given holds
+the values from before the pass (its fields are written back when the pass ends); the
+`ledger` is a copy.
+
+The scanner of the gate (`export/scripts/scan_monkeypatch.py`) still classes these targets
+as native and asks for the exceptions of `native_exceptions.d/context-manager.toml`; the
+five nodes of the area pass on the wheel with them, and the crate tests
+(`tests/context_manager_pass.rs`) keep covering the pass without Python.
+
 ### Measured
 
 Median milliseconds per call, the release wheel against the pin on the same Python, with a

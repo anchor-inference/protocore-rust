@@ -6,7 +6,8 @@
 //! method block of their own on the native engine object
 //! (`multiple-pymethods`): `snapshot()` and the live queue
 //! (`queued`, `queue_input`, `withdraw_queued`, `promote_queued`,
-//! `load_queued`, `merge_queued`, `query_engine.py:3164`, `:4362-4419`).
+//! `load_queued`, `merge_queued`, `query_engine.py:3164`, `:4362-4419`) and
+//! `resume_from_snapshot` (`:3622`), a native coroutine on the bridge.
 //!
 //! Each is a method of the class, so the ordinary lookup finds it before
 //! `QueryEngineCore.__getattr__` (the pin-member fallback that raises
@@ -15,12 +16,18 @@
 //! is the engine's own snapshot seam (the cache the turn's snapshots warm),
 //! its payload handed over as a dict.
 
-use protocore::runtime::query_engine::TurnError;
+use futures::future::BoxFuture;
+use protocore::ports::DriveScope;
+use protocore::runtime::query_engine::resume::{ResumeError, ResumeOutcome, resume_from_snapshot};
+use protocore::runtime::query_engine::{QueryEngine, TurnError};
+use serde_json::{Map, Value};
+
+use crate::rt::drive::{Drive, DriveResult, EventToPy, IntoPy, TurnBody, TurnFailure};
+use crate::rt::host_awaitable::host_awaitable;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-use crate::engine::convert::config_to_native;
 use crate::engine::core::QueryEngineCore;
 use crate::surface::unbuilt::UnbuiltError;
 
@@ -38,22 +45,163 @@ fn turn_error(error: TurnError) -> PyErr {
     }
 }
 
+/// The failure of a resume as the bridge raises it.
+fn resume_failure(error: ResumeError) -> TurnFailure {
+    match error {
+        ResumeError::Refused(message) => {
+            TurnFailure::Raise(Box::new(move |_py| PyValueError::new_err(message)))
+        }
+        ResumeError::Turn(TurnError::Cancelled) => TurnFailure::Cancelled,
+        ResumeError::Turn(TurnError::Port(port)) => TurnFailure::Port(port),
+        ResumeError::Turn(other) => {
+            let error = turn_error_text(other);
+            TurnFailure::Raise(Box::new(move |_py| error.into_err()))
+        }
+    }
+}
+
+/// A [`TurnError`] carried to the loop's thread, where it becomes the
+/// Python error.
+enum Carried {
+    Unbuilt(String),
+    Runtime(String),
+}
+
+impl Carried {
+    fn into_err(self) -> PyErr {
+        match self {
+            Self::Unbuilt(text) => UnbuiltError::new_err(text),
+            Self::Runtime(text) => PyRuntimeError::new_err(text),
+        }
+    }
+}
+
+fn turn_error_text(error: TurnError) -> Carried {
+    match error {
+        TurnError::Unbuilt { area, what } => Carried::Unbuilt(format!(
+            "{what} is not built yet: its native translation (area {area}) has not landed in \
+             this wheel"
+        )),
+        other => Carried::Runtime(other.to_string()),
+    }
+}
+
+fn no_events(
+    _py: Python<'_>,
+    _event: protocore::ports::contract::TurnEvent,
+) -> PyResult<Py<PyAny>> {
+    Err(PyRuntimeError::new_err(
+        "resume_from_snapshot emits no events",
+    ))
+}
+
+/// `await engine.resume_from_snapshot(snapshot)` on the bridge.
+struct Resume {
+    engine: QueryEngine,
+    host: Py<QueryEngineCore>,
+    snapshot: Map<String, Value>,
+}
+
+/// After the native resume: the host's config takes what the resume put on
+/// the engine's (`self.config = replace(self.config, model_name=..., rc=...)`).
+struct Resumed {
+    host: Py<QueryEngineCore>,
+    outcome: ResumeOutcome,
+}
+
+impl IntoPy for Resumed {
+    fn into_py(self: Box<Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let engine = self.host.bind(py).as_any();
+        let config = engine.getattr("config")?;
+        let rc = config.getattr("rc")?;
+        let update = PyDict::new(py);
+        update.set_item(
+            "token_estimate_calibration",
+            self.outcome.token_estimate_calibration,
+        )?;
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("update", update)?;
+        let calibrated = rc.call_method("model_copy", (), Some(&kwargs))?;
+        let fields = PyDict::new(py);
+        fields.set_item("model_name", &self.outcome.model_name)?;
+        fields.set_item("rc", calibrated)?;
+        let replaced = py
+            .import("dataclasses")?
+            .getattr("replace")?
+            .call((config,), Some(&fields))?;
+        engine.setattr("config", replaced)?;
+        Ok(py.None())
+    }
+}
+
+impl TurnBody for Resume {
+    fn events(&self) -> EventToPy {
+        no_events
+    }
+
+    fn is_turn(&self) -> bool {
+        false
+    }
+
+    fn run(self: Box<Self>, drive: Drive) -> BoxFuture<'static, DriveResult> {
+        let this = *self;
+        Box::pin(async move {
+            let scope: std::sync::Arc<dyn DriveScope> = drive.clone();
+            let cx = this.engine.call_cx(scope, drive.id());
+            match resume_from_snapshot(&this.engine, &cx, &this.snapshot).await {
+                Ok(outcome) => Ok(Some(Box::new(Resumed {
+                    host: this.host,
+                    outcome,
+                }) as Box<dyn IntoPy>)),
+                Err(error) => Err(resume_failure(error)),
+            }
+        })
+    }
+}
+
 #[pymethods]
 impl QueryEngineCore {
+    /// `async resume_from_snapshot(snapshot)`: the snapshot is brought to the
+    /// current schema (`migrate_snapshot`) when the coroutine is made, then
+    /// the engine is restored from it, or nothing changes.
+    fn resume_from_snapshot<'py>(
+        slf: &Bound<'py, Self>,
+        snapshot: Bound<'py, PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let py = slf.py();
+        let engine = slf.get().engine("resume_from_snapshot")?;
+        engine.set_config(slf.get().native_config(&slf.as_any().getattr("config")?)?);
+        let migrated = crate::bind::leaves::facade_attr(
+            py,
+            "protocore.contracts.snapshot",
+            "migrate_snapshot",
+        )?
+        .call1((snapshot,))?;
+        let snapshot: Map<String, Value> = pythonize::depythonize(&migrated)
+            .map_err(|e| PyValueError::new_err(format!("the snapshot is not JSON: {e}")))?;
+        Ok(host_awaitable(
+            py,
+            Box::new(Resume {
+                engine: engine.clone(),
+                host: slf.clone().unbind(),
+                snapshot,
+            }),
+        )?
+        .into_any())
+    }
+
     /// `snapshot()`: the flat payload another process resumes the run from.
     fn snapshot<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
         let py = slf.py();
-        let this = slf.get();
+        let engine = slf.get().engine("snapshot")?;
         // The config as the host holds it now (`engine.config = replace(...)`).
-        this.engine
-            .set_config(config_to_native(&slf.as_any().getattr("config")?)?);
-        let source = this
-            .engine
+        engine.set_config(slf.get().native_config(&slf.as_any().getattr("config")?)?);
+        let source = engine
             .seams()
             .snapshot
             .clone()
             .ok_or_else(|| turn_error(TurnError::unbuilt("resume", "engine.snapshot()")))?;
-        let payload = source.snapshot(&this.engine).map_err(turn_error)?;
+        let payload = source.snapshot(engine).map_err(turn_error)?;
         Ok(pythonize::pythonize(py, &payload)?)
     }
 
@@ -131,6 +279,30 @@ where
     crate::bind::leaves::facade_attr(slf.py(), LIVE_CONTROL, name)?.call(args, kwargs)
 }
 
-pub(super) fn register(_m: &Bound<'_, PyModule>) -> PyResult<()> {
+/// `engine._provider_chain_advances`: the rungs the run stepped down,
+/// which the snapshot writes and a resume walks from.
+fn get_chain_advances(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    use pyo3::IntoPyObjectExt;
+    engine
+        .with_state_host(|s| s.provider_chain_advances)
+        .into_py_any(py)
+}
+
+fn set_chain_advances(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    let value: i64 = value.extract()?;
+    engine.with_state_host(|s| s.provider_chain_advances = value);
     Ok(())
+}
+
+pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    crate::engine::slot_attrs::register(
+        m.py(),
+        crate::engine::slot_attrs::SlotAttr {
+            name: "_provider_chain_advances",
+            area: "resume",
+            get: get_chain_advances,
+            set: set_chain_advances,
+            del: None,
+        },
+    )
 }

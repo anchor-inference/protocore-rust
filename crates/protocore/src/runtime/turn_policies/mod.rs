@@ -39,6 +39,7 @@
 pub mod answer_floor;
 pub mod cancellation;
 pub mod compaction;
+pub mod effort_classifier;
 pub mod empty_completion;
 pub mod empty_model_turn;
 pub mod longfile;
@@ -46,6 +47,7 @@ pub mod output_cap;
 pub mod provider_failure;
 pub mod repeat_guard;
 pub mod run_ceilings;
+pub mod run_settled;
 pub mod sibling_walk;
 pub mod soft_stop_causes;
 pub mod terminal_nudge;

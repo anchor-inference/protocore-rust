@@ -25,10 +25,13 @@ use protocore::contracts::llm::{
     ProviderFailureReason,
 };
 use protocore::contracts::runtime_constants::LoopConstants;
-use protocore::contracts::types::{ContentBlock, Message, MessageRole};
-use protocore::ports::contract::ContextBundle;
+use protocore::contracts::types::{
+    ContentBlock, Message, MessageRole, ToolDefinition, ToolParameterSchema,
+};
 use protocore::ports::drive::PortStream;
 use protocore::ports::{CallCx, PortError, PortFuture, ready};
+use protocore::runtime::context::budgets::derive_budgets;
+use protocore::runtime::context::manager::ContextBundle;
 use protocore::runtime::events::types::EventType;
 use protocore::runtime::loop_strategies::{
     AgentLoop, DeepStrategy, DirectStrategy, PlanRequestSpec, PlanUsage, StrategyEngine,
@@ -97,6 +100,22 @@ fn engine(rc: LoopConstants, surface: &[&str], scripts: Vec<Script>) -> Engine {
 }
 
 impl Engine {
+    /// The bundle the loop hands the strategy: the surface as tools, the
+    /// budgets of the engine's constants.
+    fn bundle(&self) -> ContextBundle {
+        ContextBundle {
+            system_prompt_sections: Vec::new(),
+            tools: self
+                .surface
+                .iter()
+                .map(|name| ToolDefinition::new(name.as_str(), "", ToolParameterSchema::default()))
+                .collect(),
+            messages: Vec::new(),
+            active_language: "en".to_owned(),
+            budgets: derive_budgets(&self.rc),
+        }
+    }
+
     fn calls(&self) -> Vec<String> {
         self.log.with(|l| l.clone())
     }
@@ -121,12 +140,6 @@ impl StrategyEngine for Engine {
     fn append_history(&self, message: Message) -> Result<(), PortError> {
         self.history.with(|h| h.push(message));
         Ok(())
-    }
-    fn surface_names(&self, _: &ContextBundle) -> Vec<String> {
-        self.surface.clone()
-    }
-    fn context_max_tokens(&self, _: &ContextBundle) -> Option<i64> {
-        None
     }
     fn plan_messages(&self, _: &CallCx, _: &ContextBundle) -> Result<Vec<Message>, PortError> {
         note(&self.log, "plan_messages");
@@ -234,7 +247,7 @@ fn run(
     let rig = Rig::new();
     let mut sink = VecSink::default();
     let (result, records) = log_capture::capture(|| {
-        block_on(strategy.prepare_turn(&rig.cx, engine, &ContextBundle::default(), &mut sink))
+        block_on(strategy.prepare_turn(&rig.cx, engine, &engine.bundle(), &mut sink))
     });
     (result, sink.events, records)
 }
@@ -823,12 +836,7 @@ fn a_consumer_that_has_closed_stops_the_step_after_the_plan_call() {
         vec![Script::Deltas(vec![plan_delta(good_plan())])],
     );
     let rig = Rig::new();
-    let result = block_on(DeepStrategy.prepare_turn(
-        &rig.cx,
-        &e,
-        &ContextBundle::default(),
-        &mut ClosedSink,
-    ));
+    let result = block_on(DeepStrategy.prepare_turn(&rig.cx, &e, &e.bundle(), &mut ClosedSink));
     assert!(matches!(result, Err(PolicyStop::Closed)));
     // Nothing was recorded: the record follows the event.
     assert!(e.history.with(|h| h.is_empty()));

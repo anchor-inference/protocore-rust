@@ -14,11 +14,17 @@
 use pyo3::prelude::*;
 
 mod deadline_clock;
+mod execution_profile;
 mod loop_guard;
+mod loop_strategies;
 mod pyvalue;
+mod records;
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     deadline_clock::register(m)?;
+    execution_profile::register(m)?;
     loop_guard::register(m)?;
+    loop_strategies::register(m)?;
+    records::register(m)?;
     Ok(())
 }

@@ -49,6 +49,7 @@ pub(crate) mod core;
 pub(crate) mod history;
 pub(crate) mod host;
 pub(crate) mod pin_surface;
+pub(crate) mod self_verify;
 pub(crate) mod slot_attrs;
 pub(crate) mod stop;
 pub(crate) mod turn;

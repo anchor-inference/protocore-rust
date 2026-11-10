@@ -27,6 +27,7 @@ Engine attributes (`crate::engine::slot_attrs`, `bind/terminal/slots.rs`):
 `_turns_since_last_byte_adding_mutation`.
 
 Seams of the turn (`runtime/query/terminal.rs`): `forcing_this_request`,
+`maybe_inject_pre_terminal_self_verify` (`:8038`),
 `forcing_terminal_call`, `drop_calls_a_forced_turn_does_not_admit`
 (`query.py:9724-9750`), `finalise_or_verify_first` (`:1078`, `:8038`),
 `soft_stop_leave`, `soft_stop_finalize`, `enter_soft_stop` (`:346`),
@@ -53,13 +54,21 @@ floor, the wind-down notice, outcome and narrowed policy);
 
 ## Where it stops
 
-- `finalise_or_verify_first` with `pre_terminal_self_verify_enabled` and a
-  host `pre_terminal_self_verify_trigger` raises `Unbuilt`: the trigger is
-  the host's callable of the engine object, which the crate cannot call yet.
-  Disabled, or with no trigger, the run finalises as the pin does.
+- The self-verify turn (`finalise_or_verify_first`) calls
+  `QueryEngineConfig::pre_terminal_self_verify_call`
+  (`query::terminal::SelfVerifyTrigger`), which the engine-surface binding
+  makes of the host's trigger with the engine object. Until it does, a
+  config with `pre_terminal_self_verify_enabled` and a trigger raises
+  `Unbuilt` at the terminal result. Latch and counter:
+  `query::terminal::SelfVerifyState` (`_pre_terminal_self_verify_used`,
+  `_self_verify_extra_turns_used`; the counter is shared with the
+  pre-dispatch verify of the dispatch area).
 - The turn's voluntary completion (`query/mod.rs`, integration) does not yet
   call `soft_stop_finalize` nor name `stop_reason="soft_stop"` under a
   wind-down (`_emit_voluntary_completion`, `query.py:1038`).
+- `legacy-a3/src/runtime/{answer_narration,candidate_delivery,soft_stop}.rs`
+  are ported; `export/scripts/check_legacy.py` asks for their deletion,
+  which is the integration area's (the legacy tree).
 - The snapshot's restore of these slots is the resume area's
   (`query_engine/snapshot.rs` writes the defaults).
 - Most of the subset's nodes drive a whole turn; on the wheel they stop at

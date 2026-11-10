@@ -16,8 +16,8 @@ from protocore.contracts.tool_roles import (
 )
 from protocore.logging_utils import get_logger
 _logger = _Unbuilt("protocore.runtime.execution_profile._logger")
-parse_csv_names = _Unbuilt("protocore.runtime.execution_profile.parse_csv_names")
-write_class = _Unbuilt("protocore.runtime.execution_profile.write_class")
-apply_execution_profile = _Unbuilt("protocore.runtime.execution_profile.apply_execution_profile")
-plan_forbids = _Unbuilt("protocore.runtime.execution_profile.plan_forbids")
+from protocore._rs.runtime.execution_profile import parse_csv_names as parse_csv_names
+from protocore._rs.runtime.execution_profile import write_class as write_class
+from protocore._rs.runtime.execution_profile import apply_execution_profile as apply_execution_profile
+from protocore._rs.runtime.execution_profile import plan_forbids as plan_forbids
 __all__ = ["apply_execution_profile", "parse_csv_names", "plan_forbids", "write_class"]

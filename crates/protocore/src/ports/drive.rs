@@ -18,6 +18,7 @@ use arc_swap::{ArcSwap, Guard};
 use futures::future::BoxFuture;
 
 use super::contract::{Event, TurnEvent};
+use super::snapshot::SnapshotEvent;
 use super::{PortError, PortFuture, Ports};
 use crate::exec::cancel::CancelSignal;
 use crate::exec::emitter::{self, Closed, Emitter, EventPull};
@@ -252,6 +253,12 @@ pub trait CancelEventPort: Send + Sync {
 pub trait EventStream: Send + Sync {
     /// `async def emit(event)` (`:171`).
     fn emit<'a>(&'a self, cx: &CallCx, event: Event) -> PortFuture<'a, ()>;
+    /// `emit` of a `state_snapshot` event whose history may not be dumped
+    /// yet. A stream that keeps events may hold it as it is; every other
+    /// one is handed the whole event, as `emit` would have been.
+    fn emit_snapshot<'a>(&'a self, cx: &CallCx, event: SnapshotEvent) -> PortFuture<'a, ()> {
+        self.emit(cx, event.materialize())
+    }
     /// `def subscribe(run_id, tenant_id, *, from_event_id=None) ->
     /// AsyncIterator[Event]` (`:183`).
     fn subscribe(

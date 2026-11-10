@@ -253,6 +253,7 @@ pub async fn drive_one_stream(
     // `result.reasoning_items` (`query.py:4927`): the opaque reasoning
     // records every delta may carry, kept for the assistant message.
     let text = &mut result.text_buffer;
+    let reasoning = &mut result.reasoning_buffer;
     let reasoning_items = &mut result.reasoning_items;
     let mut stream = match cancellable_task(cx.cancel(), llm.stream_with_tools(cx, request)).await?
     {
@@ -262,7 +263,7 @@ pub async fn drive_one_stream(
         }
         Err(other) => return Err(other.into()),
     };
-    let mut open: Option<i64> = None;
+    let mut open: Option<(i64, ProviderDeltaKind)> = None;
     let mut stop_reason: Option<String> = None;
     let mut kind: Option<crate::ports::llm::StreamKind> = None;
     // `_iter_with_idle_watchdog(_as_provider_deltas(upstream), ...)`
@@ -303,18 +304,6 @@ pub async fn drive_one_stream(
             if *kind.get_or_insert(k) != k {
                 continue;
             }
-            if let StreamItem::Event(ev) = &item
-                && ev.name == "content_block_start"
-            {
-                let block = ev
-                    .payload
-                    .get("kind")
-                    .and_then(Value::as_str)
-                    .unwrap_or("text");
-                if block != "text" {
-                    return Err(TurnError::unbuilt("stream", format!("a {block} block")));
-                }
-            }
             if yields_delta(&item) {
                 break Some(item);
             }
@@ -328,15 +317,27 @@ pub async fn drive_one_stream(
         }
         match item {
             StreamItem::Event(ev) => match ev.name.as_str() {
-                "content_block_stop" => {}
-                "content_block_delta"
-                    if ev.payload.get("kind").and_then(Value::as_str) == Some("thinking") =>
-                {
-                    return Err(TurnError::unbuilt("stream", "a thinking delta"));
+                // `stream_events_to_provider_deltas`: a block's stop is an
+                // empty text delta, a delta of kind `thinking` is reasoning.
+                "content_block_stop" => {
+                    content_delta(engine, cx, &mut open, ProviderDeltaKind::Text, text, "").await?;
                 }
                 "content_block_delta" => {
                     let delta = ev.payload.get("text").and_then(Value::as_str).unwrap_or("");
-                    text_delta(engine, cx, &mut open, text, delta).await?;
+                    if ev.payload.get("kind").and_then(Value::as_str) == Some("thinking") {
+                        content_delta(
+                            engine,
+                            cx,
+                            &mut open,
+                            ProviderDeltaKind::Thinking,
+                            reasoning,
+                            delta,
+                        )
+                        .await?;
+                    } else {
+                        content_delta(engine, cx, &mut open, ProviderDeltaKind::Text, text, delta)
+                            .await?;
+                    }
                 }
                 // `if delta.kind is usage and delta.usage` (`query.py:5470`):
                 // an empty envelope is not one.
@@ -374,11 +375,23 @@ pub async fn drive_one_stream(
                 }
                 match d.kind {
                     ProviderDeltaKind::Text => {
-                        text_delta(
+                        content_delta(
                             engine,
                             cx,
                             &mut open,
+                            ProviderDeltaKind::Text,
                             text,
+                            d.content.as_deref().unwrap_or(""),
+                        )
+                        .await?;
+                    }
+                    ProviderDeltaKind::Thinking => {
+                        content_delta(
+                            engine,
+                            cx,
+                            &mut open,
+                            ProviderDeltaKind::Thinking,
+                            reasoning,
                             d.content.as_deref().unwrap_or(""),
                         )
                         .await?;
@@ -420,13 +433,8 @@ pub async fn drive_one_stream(
         ));
     }
     // Every exit closes a block still open (`query.py:5748-5768`).
-    if let Some(idx) = open.take() {
-        let stop = turn_event(
-            engine,
-            EventType::ContentBlockStop,
-            obj(json!({"turn_id": engine.turn_id(), "block_idx": idx, "visibility": "public"})),
-        );
-        yield_event(engine, cx, stop).await?;
+    if let Some((idx, kind)) = open.take() {
+        close_block(engine, cx, idx, kind).await?;
     }
     result.finish_reason = stop_reason;
     Ok(AttemptEnd::Finished)
@@ -958,40 +966,83 @@ fn record_step_settings(
     Ok(settings)
 }
 
-async fn text_delta(
+/// `_content_block_visibility(kind, tool_interleaved=False)`
+/// (`query.py:3369`): reasoning is collapsed, prose public.
+fn block_visibility(kind: ProviderDeltaKind) -> &'static str {
+    if kind == ProviderDeltaKind::Thinking {
+        "collapsed"
+    } else {
+        "public"
+    }
+}
+
+/// The `content_block_stop` of the open block (`query.py:5546-5557`).
+async fn close_block(
     engine: &QueryEngine,
     cx: &mut CallCx,
-    open: &mut Option<i64>,
-    text: &mut String,
-    delta: &str,
+    idx: i64,
+    kind: ProviderDeltaKind,
 ) -> Result<(), TurnError> {
-    if delta.is_empty() {
-        return Ok(());
-    }
-    if open.is_none() {
-        let (idx, turn_id) = {
-            let run_id = engine.config().run_id.clone();
-            engine.with_state(cx, |s| (s.next_block_idx(), s.turn_id(&run_id)))
-        };
-        *open = Some(idx);
-        let start = turn_event(
-            engine,
-            EventType::ContentBlockStart,
-            obj(
-                json!({"turn_id": turn_id, "block_idx": idx, "kind": "text", "visibility": "public"}),
-            ),
-        );
-        yield_event(engine, cx, start).await?;
-    }
-    text.push_str(delta);
-    let evt = turn_event(
+    let stop = turn_event(
         engine,
-        EventType::ContentBlockDelta,
+        EventType::ContentBlockStop,
         obj(json!({
             "turn_id": engine.turn_id(),
-            "block_idx": open.unwrap_or_default(),
-            "delta": {"type": "text_delta", "text": delta},
+            "block_idx": idx,
+            "visibility": block_visibility(kind),
         })),
     );
-    yield_event(engine, cx, evt).await
+    yield_event(engine, cx, stop).await
+}
+
+/// A text or thinking delta (`query.py:5528-5617`): a change of kind closes
+/// the open block, a delta with no block open opens one (an empty delta
+/// too), the content goes to its buffer and, when there is any, on the wire
+/// (`delta_to_turn_events`).
+async fn content_delta(
+    engine: &QueryEngine,
+    cx: &mut CallCx,
+    open: &mut Option<(i64, ProviderDeltaKind)>,
+    kind: ProviderDeltaKind,
+    buffer: &mut String,
+    delta: &str,
+) -> Result<(), TurnError> {
+    if let Some((idx, open_kind)) = *open
+        && open_kind != kind
+    {
+        close_block(engine, cx, idx, open_kind).await?;
+        *open = None;
+    }
+    let idx = match *open {
+        Some((idx, _)) => idx,
+        None => {
+            let (idx, turn_id) = {
+                let run_id = engine.config().run_id.clone();
+                engine.with_state(cx, |s| (s.next_block_idx(), s.turn_id(&run_id)))
+            };
+            *open = Some((idx, kind));
+            let start = turn_event(
+                engine,
+                EventType::ContentBlockStart,
+                obj(json!({
+                    "turn_id": turn_id,
+                    "block_idx": idx,
+                    "kind": kind.as_str(),
+                    "visibility": block_visibility(kind),
+                })),
+            );
+            yield_event(engine, cx, start).await?;
+            idx
+        }
+    };
+    buffer.push_str(delta);
+    let mut d = crate::contracts::llm::ProviderDelta::new(kind);
+    d.content = Some(delta.to_string());
+    let run_id = engine.config().run_id.clone();
+    for evt in
+        crate::runtime::llm::delta_bridge::delta_to_turn_events(&d, &run_id, &engine.turn_id(), idx)
+    {
+        yield_event(engine, cx, evt).await?;
+    }
+    Ok(())
 }

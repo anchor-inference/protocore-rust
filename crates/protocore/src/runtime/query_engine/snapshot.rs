@@ -45,6 +45,7 @@ use crate::contracts::types::Message;
 use crate::exec::lock::{Level, LevelLock};
 use crate::ports::drive::CallCx;
 use crate::ports::history::HistorySnapshot;
+use crate::ports::snapshot::{HistoryDump, SNAPSHOT_HISTORY_KEY, SharedSnapshot};
 use crate::runtime::deadline_clock::consumed_deadline_seconds;
 use crate::runtime::live_control::{LiveQueues, QueueRefusal};
 use crate::runtime::request_budget::hex_digest;
@@ -113,7 +114,6 @@ pub const HOST_SNAPSHOT_ATTRS: &[&str] = &[
     "_soft_stop_cause",
     "_soft_stop_stage",
     "_run_cause",
-    "_provider_chain_advances",
     "compact_checkpoint",
     "active_rule_paths",
     "discovered_rules",
@@ -176,7 +176,7 @@ impl SnapshotGap {
 /// repeated snapshot serialises only the messages that changed.
 #[derive(Default)]
 pub struct EngineSnapshot {
-    history: HistoryJsonCache,
+    history: Arc<HistoryJsonCache>,
 }
 
 impl EngineSnapshot {
@@ -198,11 +198,26 @@ impl std::fmt::Debug for EngineSnapshot {
 
 impl SnapshotSource for EngineSnapshot {
     fn snapshot(&self, engine: &QueryEngine) -> Result<Value, TurnError> {
-        build(engine, None, Some(&self.history)).map(Value::Object)
+        build(engine, None, History::Cached(&self.history))
+            .map(|(payload, _)| Value::Object(payload))
     }
 
     fn snapshot_with(&self, cx: &CallCx, engine: &QueryEngine) -> Result<Value, TurnError> {
-        build(engine, Some(cx), Some(&self.history)).map(Value::Object)
+        build(engine, Some(cx), History::Cached(&self.history))
+            .map(|(payload, _)| Value::Object(payload))
+    }
+
+    /// The payload with its history held shared: every other field is
+    /// built now, the history is dumped (through the same cache) when the
+    /// payload is read.
+    fn snapshot_shared(
+        &self,
+        cx: &CallCx,
+        engine: &QueryEngine,
+    ) -> Result<SharedSnapshot, TurnError> {
+        let (payload, history) = build(engine, Some(cx), History::Deferred)?;
+        let dump: Arc<dyn HistoryDump> = self.history.clone();
+        Ok(SharedSnapshot::deferred(payload, history, dump))
     }
 }
 
@@ -223,6 +238,23 @@ impl Default for HistoryJsonCache {
             entries: LevelLock::new(Level::Cell, Vec::new()),
         }
     }
+}
+
+impl HistoryDump for HistoryJsonCache {
+    fn dump(&self, history: &HistorySnapshot) -> Vec<Value> {
+        HistoryJsonCache::dump(self, history)
+    }
+}
+
+/// How `build` writes the history.
+#[derive(Clone, Copy)]
+enum History<'a> {
+    /// Every message dumped now.
+    Plain,
+    /// Through the cache of the last snapshot.
+    Cached(&'a HistoryJsonCache),
+    /// A `null` placeholder; the caller dumps the history it is handed.
+    Deferred,
 }
 
 impl HistoryJsonCache {
@@ -272,20 +304,20 @@ pub fn snapshot_gap(engine: &QueryEngine, with_cx: bool) -> Option<SnapshotGap> 
 /// [`snapshot`] on a drive: the background pool and the provider chain are
 /// read through `cx`.
 pub fn snapshot_with(cx: &CallCx, engine: &QueryEngine) -> Result<Map<String, Value>, TurnError> {
-    build(engine, Some(cx), None)
+    build(engine, Some(cx), History::Plain).map(|(payload, _)| payload)
 }
 
 /// `QueryEngine.snapshot()` (`query_engine.py:3164`): the flat payload, or
 /// the loud refusal of a field the native engine cannot answer honestly.
 pub fn snapshot(engine: &QueryEngine) -> Result<Map<String, Value>, TurnError> {
-    build(engine, None, None)
+    build(engine, None, History::Plain).map(|(payload, _)| payload)
 }
 
 fn build(
     engine: &QueryEngine,
     cx: Option<&CallCx>,
-    cache: Option<&HistoryJsonCache>,
-) -> Result<Map<String, Value>, TurnError> {
+    mode: History<'_>,
+) -> Result<(Map<String, Value>, HistorySnapshot), TurnError> {
     if let Some(gap) = snapshot_gap(engine, cx.is_some()) {
         return Err(gap.into_error());
     }
@@ -354,6 +386,7 @@ fn build(
                     .run_cause
                     .as_ref()
                     .map(|cause| serde_json::to_value(cause).map_err(|e| e.to_string())),
+                provider_chain_advances: s.provider_chain_advances,
                 steer_queue: LiveQueues::snapshot_list(&s.live_queues.steer),
                 follow_up_queue: LiveQueues::snapshot_list(&s.live_queues.follow_up),
             },
@@ -382,11 +415,12 @@ fn build(
     );
     put("model_name", Value::from(config.model_name.clone()));
     put(
-        "history",
-        Value::Array(match cache {
-            Some(cache) => cache.dump(&history),
-            None => history.iter().map(ContractModel::to_json).collect(),
-        }),
+        SNAPSHOT_HISTORY_KEY,
+        match mode {
+            History::Plain => Value::Array(history.iter().map(ContractModel::to_json).collect()),
+            History::Cached(cache) => Value::Array(cache.dump(&history)),
+            History::Deferred => Value::Null,
+        },
     );
     put("state", Value::from(state_fields.state));
     put("turn_count", Value::from(state_fields.turn_count));
@@ -536,9 +570,10 @@ fn build(
         "background_task_ids",
         Value::Array(background_task_ids.into_iter().map(Value::String).collect()),
     );
-    // Advanced only by the stream area's recovery, which the native turn
-    // refuses.
-    put("provider_chain_advances", Value::from(0));
+    put(
+        "provider_chain_advances",
+        Value::from(state_fields.provider_chain_advances),
+    );
     put(
         "provider_chain_model_name",
         chain_model.map_or(Value::Null, Value::String),
@@ -595,7 +630,7 @@ fn build(
     put("open_intents", Value::Array(Vec::new()));
     put("usage_rows", Value::Array(Vec::new()));
     put("lanes", Value::Array(Vec::new()));
-    Ok(out)
+    Ok((out, history))
 }
 
 /// The number of top-level keys of the payload (without `verification`).
@@ -626,6 +661,7 @@ struct StateFields {
     last_step_settings: Option<Result<Value, String>>,
     reasoning_length_cut_count: i64,
     run_cause: Option<Result<Value, String>>,
+    provider_chain_advances: i64,
     steer_queue: Result<Vec<Value>, QueueRefusal>,
     follow_up_queue: Result<Vec<Value>, QueueRefusal>,
 }

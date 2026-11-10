@@ -14,7 +14,6 @@ counters so ``message_stop.tokens_used`` can surface a real-time hit
 rate alongside the input/output totals.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from dataclasses import dataclass
-TokenUsage = _Unbuilt("protocore.runtime.usage.TokenUsage")
+from protocore._rs.runtime.usage import TokenUsage as TokenUsage
 __all__ = ["TokenUsage"]
