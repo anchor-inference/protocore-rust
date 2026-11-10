@@ -276,13 +276,32 @@ async fn run_case(case: &Map<String, Value>) -> Result<Value, TurnError> {
     // The engine's seam (with its history cache, warmed by the turn's own
     // snapshots) answers the same.
     let mut seamed = engine.seams().snapshot.clone().unwrap().snapshot(&engine)?;
+    // The shared form the turn persists (its history dumped when read)
+    // materializes to the same payload, byte for byte.
+    let (drive, _pull) = protocore::ports::drive::NativeDrive::open();
+    let cx = engine.call_cx(drive, protocore::ports::drive::DriveId::next());
+    let shared = engine
+        .seams()
+        .snapshot
+        .clone()
+        .unwrap()
+        .snapshot_shared(&cx, &engine)?;
+    assert!(
+        shared.is_deferred(),
+        "the engine's snapshot defers its history"
+    );
+    let mut materialized = Value::Object(shared.materialize());
     if turned {
         mask_created_at(&mut seamed);
-    }
-    if turned {
         mask_created_at(&mut native);
+        mask_created_at(&mut materialized);
     }
     assert_eq!(native, seamed, "the cached snapshot is the uncached one");
+    assert_eq!(
+        python_compact_json(&native),
+        python_compact_json(&materialized),
+        "the shared snapshot materializes to the whole one"
+    );
     Ok(native)
 }
 

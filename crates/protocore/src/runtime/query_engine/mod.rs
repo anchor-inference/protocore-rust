@@ -209,6 +209,23 @@ pub trait SnapshotSource: Send + Sync {
         let _ = cx;
         self.snapshot(engine)
     }
+
+    /// [`snapshot_with`](Self::snapshot_with), its history possibly held
+    /// shared and dumped when the payload is read
+    /// ([`SharedSnapshot`](crate::ports::snapshot::SharedSnapshot)). By
+    /// default the payload is built whole.
+    fn snapshot_shared(
+        &self,
+        cx: &CallCx,
+        engine: &QueryEngine,
+    ) -> Result<crate::ports::snapshot::SharedSnapshot, TurnError> {
+        match self.snapshot_with(cx, engine)? {
+            Value::Object(payload) => Ok(crate::ports::snapshot::SharedSnapshot::ready(payload)),
+            other => Err(TurnError::Internal(format!(
+                "a snapshot is a mapping, not {other}"
+            ))),
+        }
+    }
 }
 
 /// What other areas of the crate plug into the turn. An empty seam is a
@@ -315,6 +332,33 @@ impl QueryEngine {
     /// Replace the ports (`engine.llm = …` and the like).
     pub fn set_ports(&self, ports: Ports) {
         self.0.ports.store(Arc::new(ports));
+    }
+
+    /// `engine.llm = provider`, and with a model name `engine.config =
+    /// replace(engine.config, model_name=...)` (`_advance_provider_chain`,
+    /// `query.py:3306-3307`). Each is one atomic read-modify-write of its
+    /// cell (`rcu`): a drive in progress sees the new provider at its next
+    /// `cx.ports().llm` and the new name at its next `config()`, and the other
+    /// ports, or a config assigned meanwhile, are kept. No lock, nothing held
+    /// across an await. A request already in flight finishes on the provider
+    /// it was started on.
+    pub fn replace_llm(
+        &self,
+        llm: Arc<dyn crate::ports::llm::LlmProvider>,
+        model_name: Option<&str>,
+    ) {
+        self.0.ports.rcu(|ports| {
+            let mut next = Ports::clone(ports);
+            next.llm = llm.clone();
+            next
+        });
+        if let Some(model_name) = model_name {
+            self.0.config.rcu(|config| {
+                let mut next = QueryEngineConfig::clone(config);
+                next.model_name = model_name.to_string();
+                next
+            });
+        }
     }
 
     pub fn config(&self) -> Arc<QueryEngineConfig> {
@@ -878,12 +922,36 @@ impl QueryEngine {
     /// (`_circuit_broken_tools`, `blocked`) and the discovered tools
     /// (`pinned`) are the dispatch and context-manager areas' slots; a run
     /// that has neither gets this policy exactly.
+    ///
+    /// After the floor: the execution profile's mask
+    /// (`apply_execution_profile`), the terminal tool pinned while a forced
+    /// terminal call is owed, and last the wind-down's withdrawal
+    /// (`restricted_policy(policy, terminal_surface)`), which nothing above
+    /// it may re-admit.
     pub fn effective_tool_policy(&self) -> ToolVisibilityPolicy {
         let config = self.config();
         let mut policy = config.tool_visibility_policy.clone();
         policy
             .forced_pinned
             .extend(config.rc.tool_surface_forced_pins.iter().cloned());
+        let mut policy = crate::runtime::execution_profile::apply_execution_profile(
+            &policy,
+            &config.execution_profile,
+            &config.rc,
+            &config.tool_roles,
+        );
+        if let Some(terminal_tool) = config.expected_terminal_tool.as_deref()
+            && !terminal_tool.is_empty()
+            && crate::runtime::forced_terminal::is_armed(self)
+        {
+            policy.forced_pinned.insert(terminal_tool.to_string());
+        }
+        if crate::runtime::soft_stop::tools_withdrawn(self) {
+            policy = crate::runtime::soft_stop::restricted_policy(
+                &policy,
+                &crate::runtime::soft_stop::terminal_surface(self),
+            );
+        }
         policy
     }
 

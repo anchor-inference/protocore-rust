@@ -6,21 +6,20 @@
 # do not edit.
 """Directory-scoped AGENTS.md discovery and on-touch activation."""
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from protocore.contracts.runtime_constants import LoopConstants
 from protocore.contracts.tool_roles import EMPTY_TOOL_ROLE_MAP, ToolRole, ToolRoleMap
-HIDDEN_PREFIX = _Unbuilt("protocore.runtime.rules_activation.HIDDEN_PREFIX")
-RuleFile = _Unbuilt("protocore.runtime.rules_activation.RuleFile")
-skip_dir = _Unbuilt("protocore.runtime.rules_activation.skip_dir")
-classify_rule_origin = _Unbuilt("protocore.runtime.rules_activation.classify_rule_origin")
-_as_path_body = _Unbuilt("protocore.runtime.rules_activation._as_path_body")
-discover_agents_md = _Unbuilt("protocore.runtime.rules_activation.discover_agents_md")
-ancestor_rule_paths = _Unbuilt("protocore.runtime.rules_activation.ancestor_rule_paths")
-is_trusted = _Unbuilt("protocore.runtime.rules_activation.is_trusted")
-activate_on_filesystem_touch = _Unbuilt("protocore.runtime.rules_activation.activate_on_filesystem_touch")
-bodies_for_prompt = _Unbuilt("protocore.runtime.rules_activation.bodies_for_prompt")
+from protocore._rs.runtime.rules_activation import HIDDEN_PREFIX as HIDDEN_PREFIX
+from protocore._rs.runtime.rules_activation import RuleFile as RuleFile
+from protocore._rs.runtime.rules_activation import skip_dir as skip_dir
+from protocore._rs.runtime.rules_activation import classify_rule_origin as classify_rule_origin
+from protocore._rs.runtime.rules_activation import _as_path_body as _as_path_body
+from protocore._rs.runtime.rules_activation import discover_agents_md as discover_agents_md
+from protocore._rs.runtime.rules_activation import ancestor_rule_paths as ancestor_rule_paths
+from protocore._rs.runtime.rules_activation import is_trusted as is_trusted
+from protocore._rs.runtime.rules_activation import activate_on_filesystem_touch as activate_on_filesystem_touch
+from protocore._rs.runtime.rules_activation import bodies_for_prompt as bodies_for_prompt
 __all__ = [
     "RuleFile",
     "activate_on_filesystem_touch",

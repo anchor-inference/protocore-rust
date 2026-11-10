@@ -729,7 +729,35 @@ pub async fn run_tier1_truncation(
     rc: &LoopConstants,
     truncation_threshold_tokens: i64,
     options: &Tier1Options,
+    ledger: Option<&mut Ledger>,
+) -> Result<Tier1Result, CompactionError> {
+    run_tier1_named(
+        cx,
+        history,
+        blob_store,
+        tenant_id,
+        rc,
+        truncation_threshold_tokens,
+        options,
+        ledger,
+        None,
+    )
+    .await
+}
+
+/// [`run_tier1_truncation`] over the names a host's own
+/// `tool_names_by_call_id` gave (`names`), instead of a walk of the history.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_tier1_named(
+    cx: &CallCx,
+    history: &mut CompactionHistory,
+    blob_store: &dyn BlobStore,
+    tenant_id: &str,
+    rc: &LoopConstants,
+    truncation_threshold_tokens: i64,
+    options: &Tier1Options,
     mut ledger: Option<&mut Ledger>,
+    names: Option<HashMap<String, String>>,
 ) -> Result<Tier1Result, CompactionError> {
     if history.is_empty() {
         return Ok(Tier1Result::default());
@@ -740,10 +768,12 @@ pub async fn run_tier1_truncation(
     let eligible_upper =
         effective_eligible_upper(history, keep, options.protect_tail_from_index, rc);
     let preview_cap = rc.compaction_placeholder_preview_chars;
-    let tool_names = tool_names_by_call_id(history.iter().map(|m| m.as_ref()))
-        .into_iter()
-        .map(|(k, v)| (k.to_string(), v.to_string()))
-        .collect();
+    let tool_names = names.unwrap_or_else(|| {
+        tool_names_by_call_id(history.iter().map(|m| m.as_ref()))
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    });
     let mut pass = Tier1Pass {
         rc,
         tool_names,

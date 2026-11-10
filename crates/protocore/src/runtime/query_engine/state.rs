@@ -135,6 +135,9 @@ pub struct EngineState {
     /// `_resumed_background_task_ids`: the background tasks a resumed
     /// snapshot recorded (`()` until a resume sets them).
     pub resumed_background_task_ids: Vec<String>,
+    /// `_provider_chain_advances` (`:1405`): how many rungs of the provider
+    /// chain this run stepped down (a re-arm starts it over).
+    pub provider_chain_advances: i64,
 }
 
 /// `_idle_compaction_probe` (`query_engine.py:1314`).
@@ -215,6 +218,7 @@ impl Default for EngineState {
             live_queues: Default::default(),
             resumed_skill_catalog_sha256: None,
             resumed_background_task_ids: Vec::new(),
+            provider_chain_advances: 0,
         }
     }
 }

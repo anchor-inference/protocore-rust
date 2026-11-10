@@ -2,4 +2,691 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Translation of protocore/runtime/query_engine.py @ 5e0f073.
+//! Translation of protocore/runtime/query_engine.py @ 5e0f073:
+//! `resume_from_snapshot` (`:3622-4263`) and
+//! `_restore_provider_chain_position` (`:3543-3620`).
+//!
+//! Refusals come first: the delivery binding, the run identity, the deadline
+//! clock, the tree ledger, every value that can fail to parse, and the
+//! provider chain - in the reference's order - so a refused snapshot leaves
+//! the engine as it was. The chain is re-seated before `self.history = …`
+//! (`:3773-3776`); its refusal changes nothing.
+//!
+//! The snapshot has already been brought to the current schema by the
+//! caller (`migrate_snapshot`, the snapshot area's). A field the native
+//! engine does not hold is restored only when it carries the value a fresh
+//! engine writes for it ([`UNHELD_FIELDS`]); any other value is a loud
+//! [`TurnError::Unbuilt`] naming the field, raised before the first change,
+//! instead of a run that quietly forgot it.
+
+use std::collections::HashSet;
+
+use serde_json::{Map, Value};
+
+use super::state::PromptAnchor;
+use super::{QueryEngine, TurnError};
+use crate::contracts::interrupt::deserialise_interrupts;
+use crate::contracts::outcome::RunCause;
+use crate::contracts::snapshot::RUN_SCOPED_STATE_SNAPSHOT_KEY;
+use crate::contracts::step_settings::StepSettings;
+use crate::contracts::types::{ContractModel, Message};
+use crate::ports::drive::CallCx;
+use crate::ports::history::HistorySnapshot;
+use crate::runtime::compact_checkpoint::CompactCheckpoint;
+use crate::runtime::context::compaction::CompactionState;
+use crate::runtime::deadline_clock::{DeadlineValue, restore_deadline_clock};
+use crate::runtime::live_control::QueueEntry;
+use crate::runtime::loop_state::{LoopState, assert_awaiting_is_witnessed};
+use crate::runtime::run_work_budget::RcAllowances;
+use crate::runtime::usage::TokenUsage;
+
+const AREA: &str = "resume";
+
+/// The run continuity a snapshot must state outright
+/// (`_REQUIRED_CONTINUITY_FIELDS`, `query_engine.py:195-207`).
+pub const REQUIRED_CONTINUITY_FIELDS: &[&str] = &[
+    "compact_checkpoint",
+    "active_rule_paths",
+    "discovered_rules",
+    "session_grants",
+    "profile_audit",
+    "spans",
+    "discovered_tools",
+    "deferred_tool_groups",
+    "tool_group_rules_given",
+    "tool_group_rules_mark",
+    "skill_catalog_block_sha256",
+];
+
+/// The run identity a snapshot is bound to (`:3672-3690`).
+const IDENTITY_FIELDS: &[&str] = &[
+    "run_id",
+    "tenant_id",
+    "session_id",
+    "root_run_id",
+    "parent_run_id",
+    "subagent_id",
+];
+
+/// The fields a resume restores into state the native engine does not
+/// hold, with the value a fresh engine's snapshot writes for each
+/// (`snapshot.rs`). A snapshot whose field differs is refused loudly.
+pub fn unheld_fields() -> Vec<(&'static str, Value)> {
+    let f = || Value::Bool(false);
+    let z = || Value::from(0);
+    let n = || Value::Null;
+    let l = || Value::Array(Vec::new());
+    let m = || Value::Object(Map::new());
+    vec![
+        ("last_heartbeat_ms", z()),
+        ("run_delegated", f()),
+        ("pre_terminal_self_verify_used", f()),
+        ("self_verify_extra_turns_used", z()),
+        ("pre_dispatch_terminal_verify_used", f()),
+        ("terminal_candidate", n()),
+        ("terminal_candidate_reveto_used", f()),
+        ("finalize_prose_gate_used", f()),
+        ("pointer_answer_repair_attempts", z()),
+        ("pointer_answer_repair_released", f()),
+        ("circuit_broken_tools", l()),
+        ("circuit_breaker_notified_tools", l()),
+        ("circuit_breaker_streak", n()),
+        ("tool_precondition_index", z()),
+        ("tool_precondition_calls", z()),
+        ("tool_precondition_attempts", z()),
+        ("tool_precondition_last_error", n()),
+        ("pending_read_paths", l()),
+        ("pending_reads_satisfied", l()),
+        ("pending_reads_abandoned", l()),
+        ("pending_reads_forced_attempts", z()),
+        ("longfile_forced_appends", z()),
+        ("longfile_forced_finalizes", z()),
+        ("longfile_active_path", n()),
+        ("longfile_active_file_bytes", z()),
+        ("longfile_active_file_lines", z()),
+        ("longfile_mutation_deltas", l()),
+        ("longfile_last_mutation_truncated", f()),
+        ("longfile_finalized", f()),
+        ("longfile_truncated_paths", l()),
+        ("longfile_appends_per_path", m()),
+        ("longfile_salvage_seq", z()),
+        ("longfile_voluntary_seal_used", f()),
+        ("pinned_tool_result_ids", l()),
+        ("identical_tool_counts", m()),
+        ("loop_guard_nudge_count", z()),
+        ("live_thinking_enabled", n()),
+        ("live_reasoning_effort", n()),
+        ("classified_reasoning_effort", n()),
+        ("reasoning_effort_classified", f()),
+        ("reasoning_recovery_thinking_enabled", n()),
+        ("reasoning_recovery_effort", n()),
+        ("run_settled_emitted", f()),
+        ("tool_call_ledger", l()),
+        ("tool_call_ledger_seq", z()),
+        ("tool_call_ledger_truncated", f()),
+        ("soft_stop_cause", n()),
+        ("soft_stop_stage", Value::from("")),
+        ("active_rule_paths", l()),
+        ("discovered_rules", l()),
+        ("session_grants", l()),
+        ("profile_audit", l()),
+        ("spans", l()),
+        ("discovered_tools", l()),
+        ("tool_group_rules_given", l()),
+        ("last_request_manifest", n()),
+        ("open_intents", l()),
+        ("usage_rows", l()),
+        ("lanes", l()),
+    ]
+}
+
+/// Why a resume did not happen.
+#[derive(Debug)]
+pub enum ResumeError {
+    /// `ValueError(message)`: the snapshot is refused, nothing changed.
+    Refused(String),
+    /// A part the native engine cannot restore yet, or a port's error.
+    Turn(TurnError),
+}
+
+impl From<TurnError> for ResumeError {
+    fn from(error: TurnError) -> Self {
+        Self::Turn(error)
+    }
+}
+
+fn refused(message: impl Into<String>) -> ResumeError {
+    ResumeError::Refused(message.into())
+}
+
+/// What a resume changed on the engine's configuration, which the host
+/// keeps a copy of (`self.config = replace(self.config, ...)`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResumeOutcome {
+    pub model_name: String,
+    pub token_estimate_calibration: f64,
+}
+
+/// `int(value)` of a JSON value as Python reads it.
+fn py_int(value: &Value, field: &str) -> Result<i64, ResumeError> {
+    match value {
+        Value::Bool(b) => Ok(i64::from(*b)),
+        Value::Number(n) => n
+            .as_i64()
+            .or_else(|| {
+                n.as_f64()
+                    .filter(|f| f.is_finite())
+                    .map(|f| f.trunc() as i64)
+            })
+            .ok_or_else(|| refused(format!("snapshot {field} is not an integer"))),
+        Value::String(s) => s
+            .trim()
+            .parse::<i64>()
+            .map_err(|_| refused(format!("invalid literal for int() with base 10: {s:?}"))),
+        _ => Err(refused(format!(
+            "int() argument must be a string, a bytes-like object or a real number, not {}",
+            json_type(value)
+        ))),
+    }
+}
+
+fn json_type(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "NoneType",
+        Value::Bool(_) => "bool",
+        Value::Number(n) if n.is_f64() => "float",
+        Value::Number(_) => "int",
+        Value::String(_) => "str",
+        Value::Array(_) => "list",
+        Value::Object(_) => "dict",
+    }
+}
+
+/// `int(snapshot.get(key, default))`.
+fn int_or(snapshot: &Map<String, Value>, key: &str, default: i64) -> Result<i64, ResumeError> {
+    snapshot.get(key).map_or(Ok(default), |v| py_int(v, key))
+}
+
+/// `bool(snapshot.get(key, False))`.
+fn truthy(snapshot: &Map<String, Value>, key: &str) -> bool {
+    snapshot
+        .get(key)
+        .is_some_and(|v| !crate::runtime::live_control::py_falsy(v))
+}
+
+/// `_as_snapshot_count(value)`.
+fn as_snapshot_count(value: Option<&Value>) -> i64 {
+    match value {
+        Some(Value::Number(n)) => n.as_i64().map_or(0, |v| v.max(0)),
+        _ => 0,
+    }
+}
+
+/// `_parse_prompt_anchor(raw)`.
+fn parse_prompt_anchor(raw: Option<&Value>) -> Option<(String, i64, i64)> {
+    let raw = raw?.as_object()?;
+    let model = raw.get("model")?.as_str()?;
+    let prompt_tokens = raw.get("prompt_tokens")?.as_i64()?;
+    let prefix_length = raw.get("prefix_length")?.as_i64()?;
+    if prompt_tokens <= 0 || prefix_length < 0 {
+        return None;
+    }
+    Some((model.to_string(), prompt_tokens, prefix_length))
+}
+
+/// The continuity the native engine holds, parsed before any change.
+struct Continuity {
+    compact_checkpoint: Option<CompactCheckpoint>,
+    deferred_tool_groups: Option<Vec<String>>,
+    tool_group_rules_mark: String,
+    skill_catalog_block_sha256: Option<String>,
+}
+
+/// `_parse_run_continuity(snapshot)` for the fields the native engine holds;
+/// the rest are [`unheld_fields`].
+fn parse_continuity(snapshot: &Map<String, Value>) -> Result<Continuity, ResumeError> {
+    for key in REQUIRED_CONTINUITY_FIELDS {
+        if !snapshot.contains_key(*key) {
+            return Err(refused(format!(
+                "snapshot is missing the run continuity field '{key}'"
+            )));
+        }
+    }
+    let compact_checkpoint = match &snapshot["compact_checkpoint"] {
+        Value::Object(raw) => {
+            let mut checkpoint = CompactCheckpoint::from_dict(raw);
+            checkpoint.retained_from_index = as_snapshot_count(raw.get("retained_from_index"));
+            Some(checkpoint)
+        }
+        Value::Null => None,
+        _ => {
+            return Err(refused(
+                "snapshot compact_checkpoint is neither a mapping nor absent",
+            ));
+        }
+    };
+    if !snapshot["discovered_rules"].is_array() {
+        return Err(refused("snapshot discovered_rules is not a list"));
+    }
+    let strings = |value: &Value| -> Vec<String> {
+        value
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|i| i.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    Ok(Continuity {
+        compact_checkpoint,
+        deferred_tool_groups: snapshot["deferred_tool_groups"]
+            .is_array()
+            .then(|| strings(&snapshot["deferred_tool_groups"])),
+        tool_group_rules_mark: snapshot["tool_group_rules_mark"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
+        skill_catalog_block_sha256: snapshot["skill_catalog_block_sha256"]
+            .as_str()
+            .map(str::to_string),
+    })
+}
+
+/// `_parse_step_settings(snapshot)`.
+fn parse_step_settings(snapshot: &Map<String, Value>) -> Result<Option<StepSettings>, ResumeError> {
+    match snapshot.get("last_step_settings") {
+        None | Some(Value::Null) => Ok(None),
+        Some(value @ Value::Object(_)) => serde_json::from_value(value.clone())
+            .map(Some)
+            .map_err(|e| refused(format!("last_step_settings is not a step's settings: {e}"))),
+        Some(other) => Err(refused(format!(
+            "last_step_settings must be a mapping or absent, got {}",
+            json_type(other)
+        ))),
+    }
+}
+
+/// The compaction block (`:3757-3768`).
+fn parse_compaction(snapshot: &Map<String, Value>) -> Result<CompactionState, ResumeError> {
+    let empty = Map::new();
+    let compaction = match snapshot.get("compaction") {
+        None => &empty,
+        Some(Value::Object(map)) => map,
+        Some(other) => {
+            return Err(refused(format!(
+                "'{}' object has no attribute 'get'",
+                json_type(other)
+            )));
+        }
+    };
+    let strings = |key: &str| -> Vec<String> {
+        compaction
+            .get(key)
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let mut failed = indexmap::IndexMap::new();
+    if let Some(Value::Object(keys)) = compaction.get("failed_anchor_keys") {
+        for (key, count) in keys {
+            failed.insert(key.clone(), py_int(count, "failed_anchor_keys")?);
+        }
+    }
+    Ok(CompactionState {
+        retry_count: int_or(compaction, "retry_count", 0)?,
+        reactive_retry_count: int_or(compaction, "reactive_retry_count", 0)?,
+        summarised_turn_ids: strings("summarised_turn_ids").into_iter().collect(),
+        blob_refs_created: strings("blob_refs_created"),
+        failed_anchor_keys: failed,
+    })
+}
+
+/// The snapshot's value of an unheld field, when it is not what a fresh
+/// engine writes.
+fn first_unheld(snapshot: &Map<String, Value>, engine: &QueryEngine) -> Option<String> {
+    for (key, default) in unheld_fields() {
+        if let Some(value) = snapshot.get(key)
+            && *value != default
+            && !(key == "soft_stop_stage" && value.is_null())
+            && !matches!((key, value), (_, Value::Null) if default.is_array() || default.is_object())
+        {
+            return Some(key.to_string());
+        }
+    }
+    if snapshot.contains_key("verification") {
+        return Some("verification".into());
+    }
+    // `_trimmed_tool_result_ids`: the native engine reads the config's.
+    if let Some(Value::Array(ids)) = snapshot.get("trimmed_tool_result_ids") {
+        let restored: HashSet<&str> = ids.iter().filter_map(Value::as_str).collect();
+        let config = engine.config();
+        let held: HashSet<&str> = config
+            .trimmed_tool_result_ids
+            .iter()
+            .map(String::as_str)
+            .collect();
+        if restored != held {
+            return Some("trimmed_tool_result_ids".into());
+        }
+    }
+    None
+}
+
+/// `await engine.resume_from_snapshot(snapshot)`, on a snapshot already at
+/// the current schema.
+pub async fn resume_from_snapshot(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    snapshot: &Map<String, Value>,
+) -> Result<ResumeOutcome, ResumeError> {
+    let config = engine.config();
+    // The delivery binding (`:3655-3664`).
+    let expected_delivery = config
+        .verification_delivery
+        .map_or(Value::Null, |d| Value::from(d.as_str()));
+    if snapshot.get("verification_delivery") != Some(&expected_delivery) {
+        return Err(refused(
+            "verification delivery snapshot binding does not match engine",
+        ));
+    }
+    // The run identity (`:3672-3690`).
+    for field in IDENTITY_FIELDS {
+        let expected = match *field {
+            "run_id" => Value::from(config.run_id.clone()),
+            "tenant_id" => Value::from(config.tenant_id.clone()),
+            "session_id" => Value::from(config.session_id.clone()),
+            "root_run_id" => Value::from(config.root_run_id.clone()),
+            "parent_run_id" => config
+                .parent_run_id
+                .clone()
+                .map_or(Value::Null, Value::from),
+            _ => config.subagent_id.clone().map_or(Value::Null, Value::from),
+        };
+        match snapshot.get(*field) {
+            None => {
+                return Err(refused(format!(
+                    "snapshot is missing the run identity field '{field}'"
+                )));
+            }
+            Some(value) if *value != expected => {
+                return Err(refused(format!(
+                    "snapshot run identity does not match engine: '{field}'"
+                )));
+            }
+            Some(_) => {}
+        }
+    }
+    // The deadline clock (`:3694-3699`).
+    let clock = engine.clock();
+    let deadline = restore_deadline_clock(
+        snapshot
+            .get("run_started_epoch")
+            .map_or_else(DeadlineValue::default, DeadlineValue::from_json),
+        snapshot
+            .get("run_deadline_elapsed_seconds")
+            .map_or_else(DeadlineValue::default, DeadlineValue::from_json),
+        clock.time(),
+        clock.monotonic(),
+    )
+    .map_err(|e| refused(e.to_string()))?;
+    // The tree ledger (`:3707-3717`).
+    let persisted_run_state = match snapshot.get(RUN_SCOPED_STATE_SNAPSHOT_KEY) {
+        Some(state @ Value::Object(map))
+            if map.get("run_work_ledger").is_some_and(Value::is_object) =>
+        {
+            state.clone()
+        }
+        _ => {
+            return Err(refused(format!(
+                "snapshot is missing {RUN_SCOPED_STATE_SNAPSHOT_KEY}.run_work_ledger; a resumed \
+                 run may not be granted a fresh tree work budget"
+            )));
+        }
+    };
+    // Every value that can refuse, parsed before the chain moves
+    // (`:3725-3768`).
+    let restored_history: HistorySnapshot = match snapshot.get("history") {
+        None => HistorySnapshot::new(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|m| Message::from_json(m.clone()).map_err(refused))
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .collect(),
+        Some(other) => {
+            return Err(refused(format!(
+                "'{}' object is not iterable",
+                json_type(other)
+            )));
+        }
+    };
+    let state_name = snapshot
+        .get("state")
+        .cloned()
+        .unwrap_or_else(|| Value::from(LoopState::Pending.as_str()));
+    let restored_state = state_name
+        .as_str()
+        .and_then(LoopState::parse)
+        .ok_or_else(|| refused(format!("{state_name} is not a valid LoopState")))?;
+    let restored_turn_count = int_or(snapshot, "turn_count", 0)?;
+    let restored_usage = match snapshot.get("usage") {
+        None => TokenUsage::default(),
+        Some(Value::Object(map)) => {
+            TokenUsage::from_dict(map).map_err(|e| refused(e.to_string()))?
+        }
+        Some(other) => {
+            return Err(refused(format!(
+                "'{}' object has no attribute 'get'",
+                json_type(other)
+            )));
+        }
+    };
+    let restored_observed = int_or(snapshot, "last_observed_prompt_tokens", 0)?;
+    let restored_anchor = parse_prompt_anchor(snapshot.get("prompt_anchor"));
+    let restored_calibration = snapshot.get("token_estimate_calibration").cloned();
+    let restored_calibration_model = snapshot.get("token_estimate_calibration_model").cloned();
+    let continuity = parse_continuity(snapshot)?;
+    let restored_step_settings = parse_step_settings(snapshot)?;
+    let restored_compaction = parse_compaction(snapshot)?;
+    let restored_interrupts =
+        deserialise_interrupts(snapshot.get("pending_interrupts").unwrap_or(&Value::Null))
+            .map_err(|e| refused(e.to_string()))?;
+    let restored_run_cause = match snapshot.get("run_cause") {
+        Some(raw @ Value::Object(_)) => Some(
+            serde_json::from_value::<RunCause>(raw.clone()).map_err(|e| refused(e.to_string()))?,
+        ),
+        _ => None,
+    };
+    let restored_overhead = match snapshot.get("request_overhead_tokens_raw") {
+        None => 0,
+        Some(v) if crate::runtime::live_control::py_falsy(v) => 0,
+        Some(v) => py_int(v, "request_overhead_tokens_raw")?,
+    }
+    .max(0);
+    let restored_turns_since = int_or(snapshot, "turns_since_last_byte_adding_mutation", 0)?;
+    let restored_cut_count = int_or(snapshot, "reasoning_length_cut_count", 0)?;
+    let restored_forced_attempts = match snapshot.get("terminal_call_forced_attempts") {
+        None => 0,
+        Some(v) if crate::runtime::live_control::py_falsy(v) => 0,
+        Some(v) => py_int(v, "terminal_call_forced_attempts")?,
+    };
+    // A field the native engine does not hold: restored only as a fresh
+    // engine has it.
+    if let Some(field) = first_unheld(snapshot, engine) {
+        return Err(ResumeError::Turn(TurnError::unbuilt(
+            AREA,
+            format!("resume_from_snapshot of a snapshot carrying {field}"),
+        )));
+    }
+
+    // `await self._restore_provider_chain_position(snapshot)` (`:3776`).
+    let persisted_model = match snapshot.get("model_name") {
+        Some(Value::String(name)) if !name.is_empty() => name.clone(),
+        _ => return Err(refused("snapshot is missing model_name")),
+    };
+    let advances = as_snapshot_count(snapshot.get("provider_chain_advances"));
+    let walked = engine.with_state_host(|s| s.provider_chain_advances);
+    match cx.ports().provider_chain.clone() {
+        None if advances > 0 => {
+            return Err(refused(
+                "snapshot records a demoted provider but this engine has no provider chain to \
+                 re-seat it on",
+            ));
+        }
+        None => {}
+        Some(chain) => {
+            if walked > advances {
+                return Err(refused(format!(
+                    "snapshot records position {advances} but this run has already advanced to \
+                     {walked}; the chain cursor does not rewind"
+                )));
+            }
+            if advances > 0 {
+                let rung = match snapshot.get("provider_chain_model_name") {
+                    Some(Value::String(name)) if !name.is_empty() => name.clone(),
+                    _ => return Err(refused("snapshot is missing provider_chain_model_name")),
+                };
+                if advances > walked {
+                    // The walk moves the host's chain and swaps the provider
+                    // (`self.llm = chain.current()`).
+                    return Err(ResumeError::Turn(TurnError::unbuilt(
+                        AREA,
+                        "_restore_provider_chain_position walking the chain forward",
+                    )));
+                }
+                let seated = chain.current_model_name(cx).map_err(TurnError::from)?;
+                if seated != rung {
+                    return Err(refused(format!(
+                        "provider chain does not contain the snapshot rung {} at position \
+                         {advances}",
+                        crate::contracts::config::python_str_repr(&rung)
+                    )));
+                }
+            }
+        }
+    }
+    let mut new_config = (*config).clone();
+    new_config.model_name = persisted_model;
+    engine.set_config(new_config);
+
+    // The mutations (`:3778-4263`).
+    let terminal_mode = snapshot
+        .get("terminal_call_forced_mode")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let background_ids: Vec<String> = match snapshot.get("background_task_ids") {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(|i| i.as_str().map(str::to_string))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let queue = |key: &str| -> Vec<QueueEntry> {
+        snapshot
+            .get(key)
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|i| i.as_object().cloned().map(QueueEntry::Dict))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let live_model = snapshot
+        .get("live_model_name")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let witnessed = assert_awaiting_is_witnessed(restored_state, restored_interrupts.len() as i64);
+    if let Err(error) = witnessed {
+        // Refused while the payload is still identifiable; the reference
+        // raises here too, after the history and state were assigned.
+        return Err(refused(error.to_string()));
+    }
+    engine.with_state_host(|s| {
+        s.history = restored_history.clone();
+        s.state = restored_state;
+        s.turn_count = restored_turn_count;
+        s.pending_interrupts = restored_interrupts;
+        s.resumed_background_task_ids = background_ids;
+        s.total_usage = restored_usage;
+        s.last_observed_prompt_tokens = restored_observed;
+        s.dispatched_history = None;
+        s.prompt_anchor = restored_anchor.and_then(|(model, prompt_tokens, prefix)| {
+            (prefix as usize <= restored_history.len()).then(|| PromptAnchor {
+                model,
+                prompt_tokens,
+                prefix: (0..prefix as usize)
+                    .filter_map(|i| restored_history.get_shared(i).cloned())
+                    .collect(),
+            })
+        });
+        s.request_overhead_tokens_raw = restored_overhead;
+        s.compaction_state = restored_compaction;
+        s.terminal_only_active = truthy(snapshot, "terminal_only_active");
+        s.per_turn.terminal_call_forced = truthy(snapshot, "terminal_call_forced");
+        s.per_turn.terminal_call_forced_attempts = restored_forced_attempts;
+        s.per_turn.terminal_call_forced_mode = terminal_mode;
+        s.run_started_epoch = deadline.epoch;
+        s.run_started_monotonic = deadline.monotonic_anchor;
+        s.turns_since_last_byte_adding_mutation = restored_turns_since;
+        s.live_queues.steer = queue("steer_queue");
+        s.live_queues.follow_up = queue("follow_up_queue");
+        s.live_model_name = live_model;
+        s.reasoning_length_cut_count = restored_cut_count;
+        s.run_cause = restored_run_cause;
+        s.compact_checkpoint = continuity.compact_checkpoint;
+        s.resumed_skill_catalog_sha256 = continuity.skill_catalog_block_sha256;
+        s.last_step_settings = restored_step_settings;
+        s.restored_deferred_groups = continuity.deferred_tool_groups;
+        s.tool_deferral = None;
+        if !continuity.tool_group_rules_mark.is_empty() {
+            s.tool_rules_mark = continuity.tool_group_rules_mark;
+        }
+    });
+    engine.forget_persisted_history();
+    if truthy(snapshot, "stop_requested") {
+        // Only ever set: `self._stop_requested.set()`.
+        engine.stop_flag().set();
+    }
+    // The calibration (`:4082-4100`).
+    let effective = engine.with_state_host(|s| {
+        s.live_model_name
+            .clone()
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| engine.config().model_name.clone())
+    });
+    let baseline = engine.with_state_host(|s| s.token_estimate_calibration_baseline);
+    let mut factor = baseline;
+    if engine.rc().token_estimate_calibration_enabled
+        && restored_calibration_model.as_ref().and_then(Value::as_str) == Some(effective.as_str())
+        && let Some(Value::Number(n)) = &restored_calibration
+        && let Some(value) = n.as_f64()
+        && (1.0..=4.0).contains(&value)
+    {
+        factor = baseline.max(value);
+    }
+    engine.set_token_estimate_calibration(factor, &effective);
+    // `if self.is_terminal: self.reset_reasoning_recovery()`: the native
+    // engine keeps no recovery override, so there is nothing to reset.
+    // `self.run_state.apply_snapshot(persisted_run_state)` (`:4263`).
+    let rc = engine.rc();
+    let allowances = RcAllowances::new(
+        Some(rc.max_subagent_runs_per_tree),
+        Some(rc.max_total_tokens_per_tree),
+    );
+    engine
+        .run_state()
+        .apply_snapshot(&persisted_run_state, &allowances);
+    Ok(ResumeOutcome {
+        model_name: engine.config().model_name.clone(),
+        token_estimate_calibration: factor,
+    })
+}

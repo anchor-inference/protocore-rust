@@ -487,6 +487,8 @@ enum Tier {
 /// What `admit` read, for the runtime.
 struct Read {
     originals: Vec<(Arc<Message>, Py<PyAny>)>,
+    /// The names a replaced `tool_names_by_call_id` gave (tier 1).
+    names: Option<HashMap<String, String>>,
     rc: Arc<LoopConstants>,
     state: CompactionState,
     ledger: Option<Ledger>,
@@ -541,8 +543,14 @@ impl TurnBody for TierCall {
             .as_ref()
             .filter(|b| !b.bind(py).is_none())
             .map(|b| detect::blob_store(b.bind(py)));
+        let names = if matches!(self.tier, Tier::One) {
+            super::replaced_tool_names(py, super::COMPACTION, a.history.bind(py))?
+        } else {
+            None
+        };
         self.read = Some(Read {
             originals,
+            names,
             rc: snapshot_of(a.rc.bind(py))?,
             state,
             ledger: a.ledger.as_ref().map(|l| l.bind(py).borrow().inner.clone()),
@@ -611,7 +619,7 @@ impl TurnBody for TierCall {
             let (outcome, write) = match tier {
                 Tier::One => {
                     let blobs = read.blobs.clone().expect("tier 1 takes a blob store");
-                    let r = cp::run_tier1_truncation(
+                    let r = cp::run_tier1_named(
                         &cx,
                         &mut history,
                         blobs.as_ref(),
@@ -625,6 +633,7 @@ impl TurnBody for TierCall {
                             free_target_tokens: args.free_target_tokens,
                         },
                         ledger.as_mut(),
+                        read.names.clone(),
                     )
                     .await
                     .map_err(tier_error)?;
