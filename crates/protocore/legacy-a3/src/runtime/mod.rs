@@ -31,7 +31,6 @@ pub mod query_engine;
 pub mod read_dedup_cache;
 pub mod resilience;
 pub mod result_eviction;
-pub mod rules_activation;
 pub mod run_tool_preconditions;
 pub mod run_work_budget;
 pub mod runtime_constants;

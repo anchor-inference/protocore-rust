@@ -1924,7 +1924,7 @@ pub mod policies {
             fallback_event: super::recovery::policy_fallback_event(engine),
             retry_event: super::recovery::policy_transient_retry_event(engine),
             commit_usage: Arc::new(|_, _, _, _, _, _| Err(not_built("_policy_commit_usage"))),
-            backoff: Arc::new(|_, _, _| 0.0),
+            backoff: Arc::new(super::recovery::transient_retry_backoff_seconds),
             may_retry: super::recovery::transient_retry_permitted(engine),
             await_backoff: super::recovery::await_transient_retry_backoff(engine),
             retries: RunCounter {

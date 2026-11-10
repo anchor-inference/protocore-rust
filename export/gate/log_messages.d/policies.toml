@@ -9,4 +9,29 @@
 #   tests = ["tests/...::test_name"]
 
 area = "policies"
-messages = []
+[[messages]]
+logger = "protocore.runtime.query"
+level = "WARNING"
+message = "DIAG query.finalize_prose_gate.pointer_answer_repair run=%s tenant=%s turn=%s attempt=%d/%d answer_chars=%d written_chars=%d max_fraction=%.3f path=%s"
+tests = [
+    "tests/unit/runtime/test_pointer_answer_floor.py::test_giving_up_is_said_out_loud",
+    "tests/unit/runtime/test_pointer_answer_floor.py::test_the_log_says_which_file_and_how_much_was_withheld",
+]
+
+[[messages]]
+logger = "protocore.runtime.query"
+level = "WARNING"
+message = "DIAG query.finalize_prose_gate.pointer_answer_budget_spent run=%s tenant=%s turn=%s attempts=%d/%d answer_chars=%d written_chars=%d path=%s"
+tests = [
+    "tests/unit/runtime/test_pointer_answer_floor.py::test_giving_up_is_said_out_loud",
+    "tests/unit/runtime/test_pointer_answer_floor.py::test_a_run_that_was_repaired_announces_nothing",
+    "tests/unit/runtime/test_pointer_answer_floor.py::test_a_budget_of_zero_switches_the_refusal_off",
+]
+
+[[messages]]
+logger = "protocore.runtime.query"
+level = "WARNING"
+message = "DIAG query.finalize_prose_gate.plain_stop_repair run=%s tenant=%s turn=%s floor=%d"
+tests = [
+    "tests/unit/runtime/test_pointer_answer_floor.py::test_the_log_says_which_file_and_how_much_was_withheld",
+]

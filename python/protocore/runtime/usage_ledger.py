@@ -6,15 +6,14 @@
 # do not edit.
 """Append-only usage ledger. Failed attempt + retry is two rows."""
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from dataclasses import dataclass
 from protocore.contracts.runtime_constants import LoopConstants
 UsageKind = str
-UsageRow = _Unbuilt("protocore.runtime.usage_ledger.UsageRow")
-append_usage = _Unbuilt("protocore.runtime.usage_ledger.append_usage")
-session_total = _Unbuilt("protocore.runtime.usage_ledger.session_total")
-from_seq = _Unbuilt("protocore.runtime.usage_ledger.from_seq")
-refuse_ledger_when_disabled = _Unbuilt("protocore.runtime.usage_ledger.refuse_ledger_when_disabled")
+from protocore._rs.runtime.usage_ledger import UsageRow as UsageRow
+from protocore._rs.runtime.usage_ledger import append_usage as append_usage
+from protocore._rs.runtime.usage_ledger import session_total as session_total
+from protocore._rs.runtime.usage_ledger import from_seq as from_seq
+from protocore._rs.runtime.usage_ledger import refuse_ledger_when_disabled as refuse_ledger_when_disabled
 __all__ = [
     "UsageKind",
     "UsageRow",
