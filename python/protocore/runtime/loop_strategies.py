@@ -64,12 +64,12 @@ from protocore.runtime.context.manager import ContextBundle
 from protocore.runtime.events import EventType, TurnEvent
 from protocore.runtime.llm.delta_bridge import stream_events_to_provider_deltas
 _logger = _Unbuilt("protocore.runtime.loop_strategies._logger")
-PLAN_TOOL_NAME = _Unbuilt("protocore.runtime.loop_strategies.PLAN_TOOL_NAME")
-PLAN_SUMMARY_MAX_LENGTH = _Unbuilt("protocore.runtime.loop_strategies.PLAN_SUMMARY_MAX_LENGTH")
-_DEEP_PLAN_REASONING_ATTR = _Unbuilt("protocore.runtime.loop_strategies._DEEP_PLAN_REASONING_ATTR")
-_PLAN_FALLBACK_RESPONSE_FORMATS = _Unbuilt("protocore.runtime.loop_strategies._PLAN_FALLBACK_RESPONSE_FORMATS")
-plan_tool_schema = _Unbuilt("protocore.runtime.loop_strategies.plan_tool_schema")
-_plan_tool_definition = _Unbuilt("protocore.runtime.loop_strategies._plan_tool_definition")
+from protocore._rs.runtime.loop_strategies import PLAN_TOOL_NAME as PLAN_TOOL_NAME
+from protocore._rs.runtime.loop_strategies import PLAN_SUMMARY_MAX_LENGTH as PLAN_SUMMARY_MAX_LENGTH
+from protocore._rs.runtime.loop_strategies import _DEEP_PLAN_REASONING_ATTR as _DEEP_PLAN_REASONING_ATTR
+from protocore._rs.runtime.loop_strategies import _PLAN_FALLBACK_RESPONSE_FORMATS as _PLAN_FALLBACK_RESPONSE_FORMATS
+from protocore._rs.runtime.loop_strategies import plan_tool_schema as plan_tool_schema
+from protocore._rs.runtime.loop_strategies import _plan_tool_definition as _plan_tool_definition
 
 
 @runtime_checkable
@@ -99,8 +99,8 @@ class AgentLoop(Protocol):
 DirectStrategy = _Unbuilt("protocore.runtime.loop_strategies.DirectStrategy")
 DeepStrategy = _Unbuilt("protocore.runtime.loop_strategies.DeepStrategy")
 _is_fallback_worthy = _Unbuilt("protocore.runtime.loop_strategies._is_fallback_worthy")
-_plan_fallback_instruction = _Unbuilt("protocore.runtime.loop_strategies._plan_fallback_instruction")
-_parse_plan_text = _Unbuilt("protocore.runtime.loop_strategies._parse_plan_text")
+from protocore._rs.runtime.loop_strategies import _plan_fallback_instruction as _plan_fallback_instruction
+from protocore._rs.runtime.loop_strategies import _parse_plan_text as _parse_plan_text
 _plan_max_tokens = _Unbuilt("protocore.runtime.loop_strategies._plan_max_tokens")
 _normalised_deltas = _Unbuilt("protocore.runtime.loop_strategies._normalised_deltas")
 select_strategy = _Unbuilt("protocore.runtime.loop_strategies.select_strategy")
