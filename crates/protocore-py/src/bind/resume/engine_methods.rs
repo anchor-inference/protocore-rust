@@ -170,7 +170,7 @@ impl QueryEngineCore {
     ) -> PyResult<Py<PyAny>> {
         let py = slf.py();
         let engine = slf.get().engine("resume_from_snapshot")?;
-        engine.set_config(config_to_native(&slf.as_any().getattr("config")?)?);
+        engine.set_config(slf.get().native_config(&slf.as_any().getattr("config")?)?);
         let migrated = crate::bind::leaves::facade_attr(
             py,
             "protocore.contracts.snapshot",

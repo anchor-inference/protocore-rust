@@ -80,7 +80,6 @@ Owner is the area that ports the file (the same names as the gate fragments in
 | `runtime/query_engine.rs` | integration | 2245 | a26 splits it into runtime/query_engine/ (snapshot, resume, live: resume) |
 | `runtime/read_dedup_cache.rs` | a3-only, not ported | 285 | no a26 module |
 | `runtime/resilience.rs` | stream | 770 | translation of protocore/runtime/resilience.py |
-| `runtime/rules_activation.rs` | resume | 367 | translation of protocore/runtime/rules_activation.py |
 | `runtime/run_tool_preconditions.rs` | dispatch | 283 | translation of protocore/runtime/run_tool_preconditions.py |
 | `runtime/session_tree.rs` | a3-only, not ported | 106 | no a26 module |
 | `runtime/skill_index.rs` | resume | 136 | translation of protocore/runtime/skill_index.py |
