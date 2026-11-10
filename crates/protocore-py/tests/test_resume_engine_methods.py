@@ -12,6 +12,8 @@ import inspect
 
 import pytest
 
+import protocore._rs as rs
+
 from protocore.contracts.runtime_constants import LoopConstants
 from protocore.runtime.live_control import QueueMerge, QueueSync, QueuedPrompt
 from protocore.runtime.query_engine import QueryEngine, QueryEngineConfig
@@ -68,8 +70,11 @@ def test_the_queue_is_the_engines_state_and_reaches_the_snapshot() -> None:
 
 
 def test_an_entry_the_native_queue_cannot_hold_is_refused_loudly() -> None:
+    # The pin's attribute takes any list; the native queue cannot hold this
+    # entry, and says so as a gap of the translation rather than a TypeError
+    # the reference never raises.
     engine = _engine()
-    with pytest.raises(TypeError):
+    with pytest.raises(rs.UnbuiltError, match="queues hold dicts"):
         engine._steer_queue = [object()]
 
 

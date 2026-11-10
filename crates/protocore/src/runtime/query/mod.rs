@@ -38,6 +38,7 @@ pub mod recovery;
 pub mod request;
 pub mod resume;
 pub mod skills;
+pub mod strategy;
 pub mod stream;
 pub mod terminal;
 
@@ -227,6 +228,17 @@ pub async fn drive_run(engine: QueryEngine, mut cx: CallCx) -> Result<(), TurnEr
         drive_run_scoped(&engine, &mut cx).await
     } else {
         TurnScope::run(id, drive_run_scoped(&engine, &mut cx)).await
+    }
+}
+
+/// The body of `_query` (`query.py:2249-2289`), the reset already done by
+/// [`QueryEngine::drive_prepared`]: `_query_raw` under the drive's scope.
+pub async fn drive_prepared(engine: QueryEngine, mut cx: CallCx) -> Result<(), TurnError> {
+    let id = cx.drive();
+    if TurnScope::current() == Some(id) {
+        query_raw(&engine, &mut cx).await
+    } else {
+        TurnScope::run(id, query_raw(&engine, &mut cx)).await
     }
 }
 
@@ -613,14 +625,18 @@ pub async fn drive_turn(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), Tur
             "a run catalogue block in the system prompt",
         ));
     }
-    let context = RoundContext::built(engine, cx, snapshot, estimate, tools)?;
+    let mut context = RoundContext::built(engine, cx, snapshot, estimate, tools)?;
     engine.with_state(cx, |s| s.begin_wire_round());
-    // ── 4b. The loop strategy's step (`:2667-2682`).
-    if config.run_mode != "direct" {
-        return Err(TurnError::unbuilt(
-            "policies",
-            "the deep loop strategy's prepare_turn",
-        ));
+    // ── 4b. The loop strategy's step (`:2667-2682`): Direct contributes
+    // nothing; Deep's planning turn, once recorded, is in the history the
+    // action stream sees.
+    if config.run_mode == "deep"
+        && strategy::prepare_deep_turn(engine, cx, &context.history, &context.tools).await?
+    {
+        let tools = context.tools.to_vec();
+        let snapshot = engine.history();
+        let estimate = engine.estimate_history(&snapshot);
+        context = RoundContext::built(engine, cx, snapshot, estimate, tools)?;
     }
 
     // ── 5-9. The assistant messages of the turn (`:2685-2692`).
