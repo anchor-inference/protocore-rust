@@ -93,9 +93,15 @@ build 6–16×, a query 1.2–5×.
   all of `DeferralState`, `_tool_deferral`, `_restored_deferred_groups` and
   `_tool_rules_mark` are the engine state's and the other five are in a slot.
   `crates/protocore/tests/tools_surface_engine.rs` asks it.
-- Still stand-ins in the facade: the 22 deferral functions that take the engine (the
-  binding over a Python `QueryEngine` waits for the engine-surface area's
-  `engine_view`).
+- Bound over the engine object (`bind/tools/deferral_engine.rs`): the 22 functions of
+  `runtime/tool_deferral.py` that take the engine, run over the crate's engine under a
+  `QueryEngineCore` (`engine::view::native_engine`) with a call context of their own,
+  detached from any drive; any other object is a `TypeError`. The ten private
+  attributes the module keeps are engine slots (`engine::slot_attrs`): the eight the
+  re-arm keeps read the engine state's `deferral`, the two it drops are
+  `DeferralSlots`. `_tool_deferral_key` reads as an empty tuple when set and accepts
+  only `None` (the key is made by the engine and compared in the crate).
+  `crates/protocore-py/tests/test_tools_deferral_engine.py` asks it.
 - `Tool` gained three methods with defaults (`always_loaded`, `tool_group`,
   `discovers_tools`; a ports-area change) so a host's tool answers `getattr(tool,
   "tool_group")`, its own `tool_roles` and `always_load`.

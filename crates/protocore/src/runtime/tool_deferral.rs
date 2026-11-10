@@ -75,7 +75,7 @@ pub fn tool_rules_scope(tenant_id: &str, session_id: Option<&str>) -> String {
 
 /// The key a rules mark is derived under when the host sets none: random,
 /// drawn once per process (`_PROCESS_RULES_MARK_KEY`).
-fn process_rules_mark_key() -> &'static [u8; 32] {
+pub fn process_rules_mark_key() -> &'static [u8; 32] {
     static KEY: OnceLock<[u8; 32]> = OnceLock::new();
     KEY.get_or_init(|| {
         let mut key = [0u8; 32];
@@ -165,7 +165,7 @@ pub fn discovery_tool_names(
         .collect()
 }
 
-fn definition_tokens(definition: &ToolDefinition, rc: &LoopConstants) -> i64 {
+pub fn definition_tokens(definition: &ToolDefinition, rc: &LoopConstants) -> i64 {
     estimate_tokens(&definition_json(definition), rc)
 }
 
@@ -208,7 +208,7 @@ pub fn load_of(
         .map_or_else(|| "auto".to_owned(), |group| group.load.as_str().to_owned())
 }
 
-fn is_dynamic(declared: &HashMap<&str, &ToolGroup>, name: &str) -> bool {
+pub fn is_dynamic(declared: &HashMap<&str, &ToolGroup>, name: &str) -> bool {
     declared.get(name).is_some_and(|group| group.dynamic)
 }
 
@@ -350,7 +350,7 @@ pub fn plan_tool_deferral(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn choose_deferred(
+pub fn choose_deferred(
     tools: &[DeferralTool],
     groups: &[ToolGroup],
     declared: &HashMap<&str, &ToolGroup>,
@@ -779,15 +779,15 @@ pub fn group_states(
 /// part of it: loading a tool must not reopen the decision.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CatalogueKey {
-    names: Vec<String>,
-    groups: Vec<ToolGroup>,
-    loads: Vec<(String, String)>,
-    visible: BTreeSet<String>,
-    blocked: BTreeSet<String>,
-    pinned: BTreeSet<String>,
-    forced_pinned: BTreeSet<String>,
-    execution_profile: String,
-    subagent_tool_allowlist: BTreeSet<String>,
+    pub names: Vec<String>,
+    pub groups: Vec<ToolGroup>,
+    pub loads: Vec<(String, String)>,
+    pub visible: BTreeSet<String>,
+    pub blocked: BTreeSet<String>,
+    pub pinned: BTreeSet<String>,
+    pub forced_pinned: BTreeSet<String>,
+    pub execution_profile: String,
+    pub subagent_tool_allowlist: BTreeSet<String>,
 }
 
 /// The attributes the reference keeps on the engine for this module that
@@ -1225,7 +1225,7 @@ pub fn tool_catalogue_block<E: SurfaceEngine + ?Sized>(engine: &E) -> String {
 /// `_clip_left_tools_off(engine, present)`: whether an admitted tool is
 /// missing from `present` for the clip alone, measured against the surface
 /// the same policy gives with no clip and the loaded tools already counted.
-fn clip_left_tools_off<E: SurfaceEngine + ?Sized>(
+pub fn clip_left_tools_off<E: SurfaceEngine + ?Sized>(
     engine: &E,
     cx: &CallCx,
     present: &HashSet<String>,
@@ -1257,7 +1257,7 @@ fn clip_left_tools_off<E: SurfaceEngine + ?Sized>(
 /// entries that fit in `room`, in discovery order. An entry is one tool, or
 /// every tool of a group loaded whole; one too large for the room left is
 /// passed over and a smaller, older one may still fit.
-fn fit_loaded<E: SurfaceEngine + ?Sized>(
+pub fn fit_loaded<E: SurfaceEngine + ?Sized>(
     engine: &E,
     appended: Vec<ToolDefinition>,
     mut room: usize,
@@ -1396,7 +1396,7 @@ fn payload(value: serde_json::Value) -> serde_json::Map<String, serde_json::Valu
 
 /// `_group_loaded_events(engine, loads)`: one `tool_group_loaded` per group,
 /// in name order: `{group: (via, tools)}`.
-fn group_loaded_events(
+pub fn group_loaded_events(
     run_id: &str,
     loads: &BTreeMap<String, (String, Vec<String>)>,
 ) -> Vec<TurnEvent> {
