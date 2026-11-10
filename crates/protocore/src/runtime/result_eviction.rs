@@ -349,13 +349,29 @@ pub fn is_pinned_result(
     }
 }
 
+/// The id -> tool name map of a plan: walked from the history, or given by a
+/// host that replaced `tool_names_by_call_id`.
+enum ToolNames<'h> {
+    Walked(HashMap<&'h str, &'h str>),
+    Given(HashMap<String, String>),
+}
+
+impl ToolNames<'_> {
+    fn get(&self, call_id: &str) -> Option<&str> {
+        match self {
+            ToolNames::Walked(names) => names.get(call_id).copied(),
+            ToolNames::Given(names) => names.get(call_id).map(String::as_str),
+        }
+    }
+}
+
 /// What one request build decides about eviction, computed once over the
 /// history and then applied message by message ([`EvictionPlan::apply`]).
 pub struct EvictionPlan<'h> {
     evictable: BTreeSet<String>,
     pinned: HashSet<String>,
     keep_marked: bool,
-    tool_names: HashMap<&'h str, &'h str>,
+    tool_names: ToolNames<'h>,
     invalidated: HashSet<String>,
 }
 
@@ -368,6 +384,18 @@ impl<'h> EvictionPlan<'h> {
         pinned_ids: &HashSet<String>,
         roles: &ToolRoleMap,
     ) -> Option<Self> {
+        Self::with_names(history, rc, pinned_ids, roles, None)
+    }
+
+    /// [`EvictionPlan::new`] over the names a host's own
+    /// `tool_names_by_call_id` gave, instead of a walk of the history.
+    pub fn with_names(
+        history: &'h HistorySnapshot,
+        rc: &LoopConstants,
+        pinned_ids: &HashSet<String>,
+        roles: &ToolRoleMap,
+        given: Option<HashMap<String, String>>,
+    ) -> Option<Self> {
         if !rc.result_eviction_enabled {
             return None;
         }
@@ -379,7 +407,10 @@ impl<'h> EvictionPlan<'h> {
             evictable,
             pinned: pinned_ids.clone(),
             keep_marked: rc.result_eviction_keep_marked,
-            tool_names: tool_names_by_call_id(history.iter()),
+            tool_names: match given {
+                Some(names) => ToolNames::Given(names),
+                None => ToolNames::Walked(tool_names_by_call_id(history.iter())),
+            },
             invalidated: pins_invalidated_by_writes(history, roles),
         })
     }
@@ -451,7 +482,7 @@ impl<'h> EvictionPlan<'h> {
             && self
                 .tool_names
                 .get(block.tool_call_id.as_str())
-                .is_some_and(|name| self.evictable.contains(*name))
+                .is_some_and(|name| self.evictable.contains(name))
             && !is_pinned_result(block, &self.pinned, self.keep_marked, &self.invalidated)
     }
 
@@ -466,7 +497,7 @@ impl<'h> EvictionPlan<'h> {
         let Some(name) = self.tool_names.get(block.tool_call_id.as_str()) else {
             return Ok(None);
         };
-        if !self.evictable.contains(*name) {
+        if !self.evictable.contains(name) {
             return Ok(None);
         }
         if is_pinned_result(block, &self.pinned, self.keep_marked, &self.invalidated) {
@@ -541,8 +572,21 @@ pub fn evict_history_for_llm(
     pinned_ids: &HashSet<String>,
     roles: &ToolRoleMap,
 ) -> Result<(Vec<ViewMessage>, Vec<String>), PortError> {
+    evict_history_with_names(history, rc, render, pinned_ids, roles, None)
+}
+
+/// [`evict_history_for_llm`] over the names a host's own
+/// `tool_names_by_call_id` gave.
+pub fn evict_history_with_names(
+    history: &HistorySnapshot,
+    rc: &LoopConstants,
+    render: &mut Render<'_>,
+    pinned_ids: &HashSet<String>,
+    roles: &ToolRoleMap,
+    given: Option<HashMap<String, String>>,
+) -> Result<(Vec<ViewMessage>, Vec<String>), PortError> {
     let shared = || (0..history.len()).filter_map(|i| history.get_shared(i).cloned());
-    let Some(plan) = EvictionPlan::new(history, rc, pinned_ids, roles) else {
+    let Some(plan) = EvictionPlan::with_names(history, rc, pinned_ids, roles, given) else {
         return Ok((shared().collect(), Vec::new()));
     };
     let mut evicted = Vec::new();
