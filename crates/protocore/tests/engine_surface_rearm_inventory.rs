@@ -178,6 +178,7 @@ fn spent() -> EngineState {
         resumed_skill_catalog_sha256: Some("digest".into()),
         resumed_background_task_ids: vec!["bg-1".into()],
         provider_chain_advances: 2,
+        run_delegated: true,
         exact_token_counts: {
             let mut cache = protocore::runtime::request_budget::ExactTokenCountCache::new();
             cache.put("k", 7, 4);
@@ -287,6 +288,7 @@ fn field(state: &EngineState, name: &str) -> String {
         ),
         "live_queues" => format!("{:?}", s.live_queues),
         "provider_chain_advances" => s.provider_chain_advances.to_string(),
+        "run_delegated" => s.run_delegated.to_string(),
         "exact_token_counts" => s.exact_token_counts.with(|cache| {
             format!(
                 "{} {:?}",
@@ -431,7 +433,7 @@ fn classified() -> Inventory {
         last_fitted_request_max_tokens, last_dispatched_prompt,
         proactive_suspension_gates_left, proactive_suspension_prompt_tokens,
         idle_compaction_probe, consecutive_empty_responses, reasoning_length_cut_count,
-        skip_terminal_hooks, run_cause, stored_stream_error, provider_chain_advances,
+        skip_terminal_hooks, run_cause, stored_stream_error, provider_chain_advances, run_delegated,
         exact_count_model,
     ],
     }
