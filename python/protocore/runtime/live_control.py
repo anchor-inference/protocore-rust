@@ -6,7 +6,6 @@
 # do not edit.
 """Steer / follow-up queues, live model/thinking, and settled helper."""
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -22,29 +21,29 @@ from protocore.contracts.types import (
 )
 QueueKind = Literal["steer", "follow_up"]
 QueueMode = Literal["one-at-a-time", "all"]
-QueuedPrompt = _Unbuilt("protocore.runtime.live_control.QueuedPrompt")
-new_queued_prompt = _Unbuilt("protocore.runtime.live_control.new_queued_prompt")
-enqueue = _Unbuilt("protocore.runtime.live_control.enqueue")
-place_items = _Unbuilt("protocore.runtime.live_control.place_items")
-_image_ref = _Unbuilt("protocore.runtime.live_control._image_ref")
-placed_as_user_message = _Unbuilt("protocore.runtime.live_control.placed_as_user_message")
-validate_thinking_for_mode = _Unbuilt("protocore.runtime.live_control.validate_thinking_for_mode")
-lease_key = _Unbuilt("protocore.runtime.live_control.lease_key")
-_restorable = _Unbuilt("protocore.runtime.live_control._restorable")
-restore_queued_items = _Unbuilt("protocore.runtime.live_control.restore_queued_items")
-restore_queued_prompts = _Unbuilt("protocore.runtime.live_control.restore_queued_prompts")
-_queue_item_id = _Unbuilt("protocore.runtime.live_control._queue_item_id")
-QueueSync = _Unbuilt("protocore.runtime.live_control.QueueSync")
-QueueMerge = _Unbuilt("protocore.runtime.live_control.QueueMerge")
-merge_queue = _Unbuilt("protocore.runtime.live_control.merge_queue")
-_queue_sync = _Unbuilt("protocore.runtime.live_control._queue_sync")
-queued_items = _Unbuilt("protocore.runtime.live_control.queued_items")
-queue_input = _Unbuilt("protocore.runtime.live_control.queue_input")
-withdraw_queued = _Unbuilt("protocore.runtime.live_control.withdraw_queued")
-promote_queued = _Unbuilt("protocore.runtime.live_control.promote_queued")
-load_queued = _Unbuilt("protocore.runtime.live_control.load_queued")
-merge_queued = _Unbuilt("protocore.runtime.live_control.merge_queued")
-leftover_queued_ids = _Unbuilt("protocore.runtime.live_control.leftover_queued_ids")
+from protocore._rs.runtime.live_control import QueuedPrompt as QueuedPrompt
+from protocore._rs.runtime.live_control import new_queued_prompt as new_queued_prompt
+from protocore._rs.runtime.live_control import enqueue as enqueue
+from protocore._rs.runtime.live_control import place_items as place_items
+from protocore._rs.runtime.live_control import _image_ref as _image_ref
+from protocore._rs.runtime.live_control import placed_as_user_message as placed_as_user_message
+from protocore._rs.runtime.live_control import validate_thinking_for_mode as validate_thinking_for_mode
+from protocore._rs.runtime.live_control import lease_key as lease_key
+from protocore._rs.runtime.live_control import _restorable as _restorable
+from protocore._rs.runtime.live_control import restore_queued_items as restore_queued_items
+from protocore._rs.runtime.live_control import restore_queued_prompts as restore_queued_prompts
+from protocore._rs.runtime.live_control import _queue_item_id as _queue_item_id
+from protocore._rs.runtime.live_control import QueueSync as QueueSync
+from protocore._rs.runtime.live_control import QueueMerge as QueueMerge
+from protocore._rs.runtime.live_control import merge_queue as merge_queue
+from protocore._rs.runtime.live_control import _queue_sync as _queue_sync
+from protocore._rs.runtime.live_control import queued_items as queued_items
+from protocore._rs.runtime.live_control import queue_input as queue_input
+from protocore._rs.runtime.live_control import withdraw_queued as withdraw_queued
+from protocore._rs.runtime.live_control import promote_queued as promote_queued
+from protocore._rs.runtime.live_control import load_queued as load_queued
+from protocore._rs.runtime.live_control import merge_queued as merge_queued
+from protocore._rs.runtime.live_control import leftover_queued_ids as leftover_queued_ids
 SequenceLike = list[QueuedPrompt]
 __all__ = [
     "QueueKind",
