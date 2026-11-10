@@ -461,7 +461,10 @@ fn items_to_py<'py>(py: Python<'py>, items: &[QueuedPrompt]) -> PyResult<Bound<'
 /// object's attributes, read, changed by `f`, and written back.
 fn with_queues<R>(engine: &Bound<'_, PyAny>, f: impl FnOnce(&mut LiveQueues) -> R) -> PyResult<R> {
     if let Ok(core) = engine.cast::<QueryEngineCore>() {
-        return Ok(core.get().engine.with_state_host(|s| f(&mut s.live_queues)));
+        return Ok(core
+            .get()
+            .engine("_steer_queue")?
+            .with_state_host(|s| f(&mut s.live_queues)));
     }
     let py = engine.py();
     let steer = engine.getattr("_steer_queue").ok();

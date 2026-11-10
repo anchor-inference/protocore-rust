@@ -43,17 +43,15 @@ impl QueryEngineCore {
     /// `snapshot()`: the flat payload another process resumes the run from.
     fn snapshot<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
         let py = slf.py();
-        let this = slf.get();
+        let engine = slf.get().engine("snapshot")?;
         // The config as the host holds it now (`engine.config = replace(...)`).
-        this.engine
-            .set_config(config_to_native(&slf.as_any().getattr("config")?)?);
-        let source = this
-            .engine
+        engine.set_config(config_to_native(&slf.as_any().getattr("config")?)?);
+        let source = engine
             .seams()
             .snapshot
             .clone()
             .ok_or_else(|| turn_error(TurnError::unbuilt("resume", "engine.snapshot()")))?;
-        let payload = source.snapshot(&this.engine).map_err(turn_error)?;
+        let payload = source.snapshot(engine).map_err(turn_error)?;
         Ok(pythonize::pythonize(py, &payload)?)
     }
 

@@ -184,17 +184,19 @@ pub async fn persist_snapshot(engine: &QueryEngine, cx: &CallCx) -> Result<(), T
     let Some(source) = engine.seams().snapshot.clone() else {
         return Err(TurnError::unbuilt("resume", "engine.snapshot()"));
     };
-    let snapshot = source.snapshot_with(cx, engine)?;
+    // The history travels shared and is dumped where the event is read.
+    let snapshot = source.snapshot_shared(cx, engine)?;
     let config = engine.config();
     let event = Event {
         id: crate::runtime::events::envelope::new_event_id(),
         run_id: config.run_id.clone(),
         name: "state_snapshot".into(),
-        payload: engine.snapshot_payload(snapshot),
+        payload: engine.snapshot_payload(Value::Null),
         created_at: Timestamp::now_utc(),
     };
+    let event = crate::ports::snapshot::SnapshotEvent::new(event, snapshot);
     let events = cx.ports().events.clone();
-    Ok(cancellable_task(cx.cancel(), events.emit(cx, event)).await??)
+    Ok(cancellable_task(cx.cancel(), events.emit_snapshot(cx, event)).await??)
 }
 
 /// `QueryEngine.run` after its admission, to the end of `driving_turn`.
