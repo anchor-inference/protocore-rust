@@ -485,6 +485,30 @@ impl PyContextManager {
 }
 
 impl PyContextManager {
+    /// The Python object over a manager the crate already holds (an
+    /// engine's own, `engine.context_manager`), with the objects the pin's
+    /// constructor would have been given.
+    pub(crate) fn from_native(
+        py: Python<'_>,
+        core: Arc<ContextManager>,
+        rc: Bound<'_, PyAny>,
+        blob_store: Bound<'_, PyAny>,
+        compaction_llm: Bound<'_, PyAny>,
+        prompts: Bound<'_, PyAny>,
+        tool_roles: Bound<'_, PyAny>,
+    ) -> PyResult<Self> {
+        let token_estimator = facade_attr(py, COMPACTION, "TokenEstimator")?.call0()?;
+        Ok(Self {
+            core,
+            rc: rc.unbind(),
+            blob_store: blob_store.unbind(),
+            compaction_llm: compaction_llm.unbind(),
+            prompts: prompts.unbind(),
+            tool_roles: tool_roles.unbind(),
+            token_estimator: token_estimator.unbind(),
+        })
+    }
+
     fn pass(&self, py: Python<'_>, args: PassArgs) -> PyResult<Py<PyAny>> {
         let body = PassCall {
             core: self.core.clone(),
