@@ -55,6 +55,7 @@ use super::convert::config_to_native;
 use super::history::EngineHistory;
 use super::host::BindingHost;
 use super::pin_surface::{HOST_ONLY, MASKED, PIN_MEMBERS};
+use super::slot_attrs;
 use super::stop::StopEvent;
 use super::turn::EngineTurn;
 
@@ -128,6 +129,15 @@ fn hooks_port(obj: &Bound<'_, PyAny>) -> Arc<dyn HookManager> {
         Some(native) => Arc::new(native.borrow().core.clone()),
         None => detect::hook_manager(obj),
     }
+}
+
+/// The name of the object's class, for the messages the pin's object
+/// model would give.
+fn class_name(obj: &Bound<'_, QueryEngineCore>) -> String {
+    obj.get_type()
+        .name()
+        .map(|n| n.to_string())
+        .unwrap_or_else(|_| "QueryEngine".to_string())
 }
 
 fn mask_bit(name: &str) -> Option<u32> {
@@ -555,19 +565,6 @@ impl QueryEngineCore {
         .unbind())
     }
 
-    /// `engine._terminal_only_active`: the terminal-only finalisation latch,
-    /// which the turn lowers at its boundary.
-    #[getter(_terminal_only_active)]
-    fn terminal_only_active(&self) -> bool {
-        self.engine.with_state_host(|s| s.terminal_only_active)
-    }
-
-    #[setter(_terminal_only_active)]
-    fn set_terminal_only_active(&self, value: bool) {
-        self.engine
-            .with_state_host(|s| s.terminal_only_active = value);
-    }
-
     /// `engine.turn_count`.
     #[getter]
     fn turn_count(&self) -> i64 {
@@ -669,6 +666,9 @@ impl QueryEngineCore {
         name: Bound<'_, PyString>,
         value: Bound<'_, PyAny>,
     ) -> PyResult<()> {
+        if let Some(slot) = slot_attrs::lookup(name.to_str()?) {
+            return (slot.set)(&slf.get().engine, &value);
+        }
         generic_setattr(slf.as_any(), &name, Some(&value))?;
         if let Some(bit) = mask_bit(name.to_str()?) {
             slf.get()
@@ -680,6 +680,9 @@ impl QueryEngineCore {
     }
 
     fn __delattr__(slf: &Bound<'_, Self>, name: Bound<'_, PyString>) -> PyResult<()> {
+        if let Some(slot) = slot_attrs::lookup(name.to_str()?) {
+            return slot_attrs::delete(&slot, &slf.get().engine, &class_name(slf));
+        }
         generic_setattr(slf.as_any(), &name, None)?;
         if let Some(bit) = mask_bit(name.to_str()?) {
             slf.get()
@@ -690,13 +693,29 @@ impl QueryEngineCore {
         Ok(())
     }
 
+    /// `dir(engine)`: `object.__dir__` and every slot whose getter answers
+    /// (a slot the pin has only once set is listed only then).
+    fn __dir__(slf: &Bound<'_, Self>) -> PyResult<Py<PyAny>> {
+        let py = slf.py();
+        let names = py
+            .get_type::<pyo3::types::PyAny>()
+            .getattr("__dir__")?
+            .call1((slf,))?;
+        let names = pyo3::types::PyList::new(py, names.try_iter()?.collect::<PyResult<Vec<_>>>()?)?;
+        for slot in slot_attrs::all() {
+            if (slot.get)(&slf.get().engine, py).is_ok() && !names.contains(slot.name)? {
+                names.append(slot.name)?;
+            }
+        }
+        Ok(names.into_any().unbind())
+    }
+
     /// Called when the ordinary lookup found nothing.
     fn __getattr__(slf: &Bound<'_, Self>, name: &str) -> PyResult<Py<PyAny>> {
-        let class = slf
-            .get_type()
-            .name()
-            .map(|n| n.to_string())
-            .unwrap_or_else(|_| "QueryEngine".to_string());
+        if let Some(slot) = slot_attrs::lookup(name) {
+            return (slot.get)(&slf.get().engine, slf.py());
+        }
+        let class = class_name(slf);
         if HOST_ONLY.contains(&name) || !PIN_MEMBERS.contains(&name) {
             return Err(PyAttributeError::new_err(format!(
                 "'{class}' object has no attribute '{name}'"

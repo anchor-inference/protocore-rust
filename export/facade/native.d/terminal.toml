@@ -1,0 +1,6 @@
+# Names of the pin that the extension builds, for the terminal area (how a turn ends: terminal finalize, forced terminal call, soft stop, long-file convergence, narration, candidate delivery and pending reads).
+# The facade generator (export/scripts/gen_facade.py) imports each of them
+# from protocore._rs.<module> instead of binding a stand-in.
+
+area = "terminal"
+names = []

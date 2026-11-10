@@ -184,6 +184,17 @@ pub(crate) struct LoopSlot {
     pub(crate) consumer_context: Option<Arc<Py<PyAny>>>,
 }
 
+tokio::task_local! {
+    /// The drive whose turn the current task of the runtime runs.
+    static CURRENT: Drive;
+}
+
+/// The drive whose turn this task of the runtime runs: what a primitive that
+/// gets no `CallCx` calls the host through. `None` off a turn.
+pub(crate) fn current_drive() -> Option<Drive> {
+    CURRENT.try_with(Clone::clone).ok()
+}
+
 /// The drive: the binding's [`DriveScope`].
 pub(crate) struct DriveShared {
     me: Weak<DriveShared>,
@@ -201,6 +212,10 @@ pub(crate) struct DriveShared {
     pub(crate) slot: LevelLock<LoopSlot>,
     /// Calls of gather branches not yet handed to the loop.
     branch_starts: LevelLock<Vec<BranchStart>>,
+    /// Events the host made that native code is handing on, with the host's
+    /// objects: an event emitted unchanged reaches the consumer as that
+    /// object (`async for e in source: yield e`).
+    origins: LevelLock<Vec<(TurnEvent, Py<PyAny>)>>,
 }
 
 /// The start of one call of a gather branch, on the loop's thread.
@@ -223,15 +238,19 @@ pub(crate) fn new_drive(queue: Arc<QueueCore>, events: EventToPy) -> Drive {
         refuse_events: AtomicBool::new(false),
         slot: LevelLock::new(Level::Cell, LoopSlot::default()),
         branch_starts: LevelLock::new(Level::Cell, Vec::new()),
+        origins: LevelLock::new(Level::Cell, Vec::new()),
     })
 }
 
 impl DriveScope for DriveShared {
     fn emit(&self, ev: TurnEvent) -> BoxFuture<'_, Result<(), Closed>> {
-        let value = Box::new(EventValue {
-            event: ev,
-            convert: self.events,
-        });
+        let value: Box<dyn IntoPy> = match self.origin_of(&ev) {
+            Some(object) => Box::new(object),
+            None => Box::new(EventValue {
+                event: ev,
+                convert: self.events,
+            }),
+        };
         Box::pin(self.emit_value(value))
     }
 
@@ -253,6 +272,41 @@ impl DriveShared {
         self.me
             .upgrade()
             .expect("a drive is used only while somebody holds it")
+    }
+
+    /// This drive, shared.
+    pub(crate) fn handle(&self) -> Drive {
+        self.me()
+    }
+
+    /// Remember that `event` is the host's `object`, until it is emitted or
+    /// forgotten.
+    pub(crate) fn remember_origin(&self, event: &TurnEvent, object: Py<PyAny>) {
+        self.origins.with(|o| o.push((event.clone(), object)));
+    }
+
+    /// Forget the host's object of the event with id `id`, if it is still
+    /// remembered (the event was dropped or changed on its way).
+    pub(crate) fn forget_origin(&self, id: &str) {
+        let gone = self.origins.with(|o| {
+            o.iter()
+                .position(|(e, _)| e.id == id)
+                .map(|at| o.swap_remove(at))
+        });
+        drop(gone);
+    }
+
+    /// The host's object of `event`, when the host made exactly this event.
+    fn origin_of(&self, event: &TurnEvent) -> Option<Py<PyAny>> {
+        let found = self.origins.with(|o| {
+            if o.is_empty() {
+                return None;
+            }
+            o.iter()
+                .position(|(e, _)| e.id == event.id)
+                .map(|at| o.swap_remove(at))
+        })?;
+        (found.0 == *event).then_some(found.1)
     }
 
     pub(crate) fn pop(&self) -> Option<Request> {
@@ -791,8 +845,12 @@ pub(crate) fn launch(body: Box<dyn TurnBody>, drive: Drive) -> PyResult<()> {
     if is_turn {
         counters::DRIVES_TOTAL.bump();
     }
+    let current = drive.clone();
     runtime::spawn(async move {
-        let scoped = TurnScope::run(id, AssertUnwindSafe(fut).catch_unwind());
+        let scoped = TurnScope::run(
+            id,
+            CURRENT.scope(current, AssertUnwindSafe(fut).catch_unwind()),
+        );
         let out = crate::log_bridge::scoped(queue, scoped).await;
         let result = match out {
             Ok(result) => result,

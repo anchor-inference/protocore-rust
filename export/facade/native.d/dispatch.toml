@@ -1,0 +1,6 @@
+# Names of the pin that the extension builds, for the dispatch area (tool dispatch, permissions, preconditions, intent and outcomes).
+# The facade generator (export/scripts/gen_facade.py) imports each of them
+# from protocore._rs.<module> instead of binding a stand-in.
+
+area = "dispatch"
+names = []
