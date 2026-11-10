@@ -118,8 +118,8 @@ pub fn project_public_turn_event(
 
 /// `_stamp_run_outcome` (`query_engine.py:2264-2307`) and `_run_outcome`
 /// (`:2309-2331`) for a run with no wind-down (`soft_stop.cause` is `None`
-/// until the soft-stop area builds it), no queued input (`leftover_queued_ids`
-/// empty until the live-control area builds it) and no recorded cause.
+/// until the soft-stop area builds it), the queued input left unplaced
+/// (`leftover_queued_ids`) and no recorded cause.
 pub fn stamp_run_outcome(engine: &QueryEngine, mut event: TurnEvent) -> TurnEvent {
     use crate::contracts::outcome::{RunCause, RunOutcome};
     let stop_reason = event.payload.get("stop_reason").cloned();
@@ -179,7 +179,12 @@ pub fn stamp_run_outcome(engine: &QueryEngine, mut event: TurnEvent) -> TurnEven
             serde_json::to_value(c).unwrap_or(Value::Null)
         }),
     );
-    payload.insert("leftover_queued".into(), Value::Array(Vec::new()));
+    // `leftover_queued_ids(self)`.
+    let leftover = engine.with_state_host(|s| s.live_queues.leftover_ids());
+    payload.insert(
+        "leftover_queued".into(),
+        Value::Array(leftover.into_iter().map(Value::String).collect()),
+    );
     payload.insert(
         "recoverable_after".into(),
         recoverable.map_or(Value::Null, Value::from),
