@@ -334,6 +334,33 @@ impl QueryEngine {
         self.0.ports.store(Arc::new(ports));
     }
 
+    /// `engine.llm = provider`, and with a model name `engine.config =
+    /// replace(engine.config, model_name=...)` (`_advance_provider_chain`,
+    /// `query.py:3306-3307`). Each is one atomic read-modify-write of its
+    /// cell (`rcu`): a drive in progress sees the new provider at its next
+    /// `cx.ports().llm` and the new name at its next `config()`, and the other
+    /// ports, or a config assigned meanwhile, are kept. No lock, nothing held
+    /// across an await. A request already in flight finishes on the provider
+    /// it was started on.
+    pub fn replace_llm(
+        &self,
+        llm: Arc<dyn crate::ports::llm::LlmProvider>,
+        model_name: Option<&str>,
+    ) {
+        self.0.ports.rcu(|ports| {
+            let mut next = Ports::clone(ports);
+            next.llm = llm.clone();
+            next
+        });
+        if let Some(model_name) = model_name {
+            self.0.config.rcu(|config| {
+                let mut next = QueryEngineConfig::clone(config);
+                next.model_name = model_name.to_string();
+                next
+            });
+        }
+    }
+
     pub fn config(&self) -> Arc<QueryEngineConfig> {
         self.0.config.load_full()
     }
