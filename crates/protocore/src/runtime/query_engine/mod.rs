@@ -895,12 +895,36 @@ impl QueryEngine {
     /// (`_circuit_broken_tools`, `blocked`) and the discovered tools
     /// (`pinned`) are the dispatch and context-manager areas' slots; a run
     /// that has neither gets this policy exactly.
+    ///
+    /// After the floor: the execution profile's mask
+    /// (`apply_execution_profile`), the terminal tool pinned while a forced
+    /// terminal call is owed, and last the wind-down's withdrawal
+    /// (`restricted_policy(policy, terminal_surface)`), which nothing above
+    /// it may re-admit.
     pub fn effective_tool_policy(&self) -> ToolVisibilityPolicy {
         let config = self.config();
         let mut policy = config.tool_visibility_policy.clone();
         policy
             .forced_pinned
             .extend(config.rc.tool_surface_forced_pins.iter().cloned());
+        let mut policy = crate::runtime::execution_profile::apply_execution_profile(
+            &policy,
+            &config.execution_profile,
+            &config.rc,
+            &config.tool_roles,
+        );
+        if let Some(terminal_tool) = config.expected_terminal_tool.as_deref()
+            && !terminal_tool.is_empty()
+            && crate::runtime::forced_terminal::is_armed(self)
+        {
+            policy.forced_pinned.insert(terminal_tool.to_string());
+        }
+        if crate::runtime::soft_stop::tools_withdrawn(self) {
+            policy = crate::runtime::soft_stop::restricted_policy(
+                &policy,
+                &crate::runtime::soft_stop::terminal_surface(self),
+            );
+        }
         policy
     }
 
