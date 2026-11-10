@@ -3,4 +3,29 @@
 # from protocore._rs.<module> instead of binding a stand-in.
 
 area = "stream"
-names = []
+names = [
+    "protocore.runtime.llm.delta_bridge._normalise_finish_reason",
+    "protocore.runtime.llm.delta_bridge.delta_to_turn_events",
+    "protocore.runtime.llm.delta_bridge.stream_events_to_provider_deltas",
+    "protocore.runtime.resilience.ResiliencePolicy",
+    "protocore.runtime.resilience.TokenBucketRetryBudget",
+    "protocore.runtime.resilience._LLM_REASON_TO_CLASS",
+    "protocore.runtime.resilience._MAX_HONOURED_RATE_LIMIT_RESET_SECONDS",
+    "protocore.runtime.resilience._PolicyParams",
+    "protocore.runtime.resilience._RATE_LIMIT_MARKERS",
+    "protocore.runtime.resilience._RETRY_ACTION_FOR_CLASS",
+    "protocore.runtime.resilience._STALE_CONNECTION_MARKERS",
+    "protocore.runtime.resilience._TRANSIENT_TIMEOUT_MARKERS",
+    "protocore.runtime.resilience._any_marker",
+    "protocore.runtime.resilience._classified_verdict",
+    "protocore.runtime.resilience._coerce_positive_seconds",
+    "protocore.runtime.resilience._maybe_rebuild_transport",
+    "protocore.runtime.resilience._resolve_policy_params",
+    "protocore.runtime.resilience.classify_transport_error",
+    "protocore.runtime.resilience.deadline_finalization_reserve_ok",
+    "protocore.runtime.resilience.decorrelated_jitter_backoff",
+    "protocore.runtime.resilience.logger",
+    "protocore.runtime.resilience.reason_to_error_class",
+    "protocore.runtime.resilience.resilient_transport_call",
+    "protocore.runtime.resilience.transport_retry_after_seconds",
+]

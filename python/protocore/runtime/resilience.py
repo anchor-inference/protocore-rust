@@ -45,7 +45,6 @@ decisions that match the conservative call paths, and
 bit-identical to a plain attempt-count retry loop.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import asyncio
 import logging
 import random
@@ -64,27 +63,27 @@ from protocore.contracts.resilience import (
     ToolTransportTimeout,
     TransportCallSpec,
 )
-logger = _Unbuilt("protocore.runtime.resilience.logger")
-_TRANSIENT_TIMEOUT_MARKERS = _Unbuilt("protocore.runtime.resilience._TRANSIENT_TIMEOUT_MARKERS")
-_STALE_CONNECTION_MARKERS = _Unbuilt("protocore.runtime.resilience._STALE_CONNECTION_MARKERS")
-_RATE_LIMIT_MARKERS = _Unbuilt("protocore.runtime.resilience._RATE_LIMIT_MARKERS")
-_MAX_HONOURED_RATE_LIMIT_RESET_SECONDS = _Unbuilt("protocore.runtime.resilience._MAX_HONOURED_RATE_LIMIT_RESET_SECONDS")
-_LLM_REASON_TO_CLASS = _Unbuilt("protocore.runtime.resilience._LLM_REASON_TO_CLASS")
-reason_to_error_class = _Unbuilt("protocore.runtime.resilience.reason_to_error_class")
-_classified_verdict = _Unbuilt("protocore.runtime.resilience._classified_verdict")
-_coerce_positive_seconds = _Unbuilt("protocore.runtime.resilience._coerce_positive_seconds")
-transport_retry_after_seconds = _Unbuilt("protocore.runtime.resilience.transport_retry_after_seconds")
-classify_transport_error = _Unbuilt("protocore.runtime.resilience.classify_transport_error")
-_any_marker = _Unbuilt("protocore.runtime.resilience._any_marker")
-decorrelated_jitter_backoff = _Unbuilt("protocore.runtime.resilience.decorrelated_jitter_backoff")
-TokenBucketRetryBudget = _Unbuilt("protocore.runtime.resilience.TokenBucketRetryBudget")
-deadline_finalization_reserve_ok = _Unbuilt("protocore.runtime.resilience.deadline_finalization_reserve_ok")
-_RETRY_ACTION_FOR_CLASS = _Unbuilt("protocore.runtime.resilience._RETRY_ACTION_FOR_CLASS")
-_PolicyParams = _Unbuilt("protocore.runtime.resilience._PolicyParams")
-_resolve_policy_params = _Unbuilt("protocore.runtime.resilience._resolve_policy_params")
-ResiliencePolicy = _Unbuilt("protocore.runtime.resilience.ResiliencePolicy")
-_maybe_rebuild_transport = _Unbuilt("protocore.runtime.resilience._maybe_rebuild_transport")
-resilient_transport_call = _Unbuilt("protocore.runtime.resilience.resilient_transport_call")
+from protocore._rs.runtime.resilience import logger as logger
+from protocore._rs.runtime.resilience import _TRANSIENT_TIMEOUT_MARKERS as _TRANSIENT_TIMEOUT_MARKERS
+from protocore._rs.runtime.resilience import _STALE_CONNECTION_MARKERS as _STALE_CONNECTION_MARKERS
+from protocore._rs.runtime.resilience import _RATE_LIMIT_MARKERS as _RATE_LIMIT_MARKERS
+from protocore._rs.runtime.resilience import _MAX_HONOURED_RATE_LIMIT_RESET_SECONDS as _MAX_HONOURED_RATE_LIMIT_RESET_SECONDS
+from protocore._rs.runtime.resilience import _LLM_REASON_TO_CLASS as _LLM_REASON_TO_CLASS
+from protocore._rs.runtime.resilience import reason_to_error_class as reason_to_error_class
+from protocore._rs.runtime.resilience import _classified_verdict as _classified_verdict
+from protocore._rs.runtime.resilience import _coerce_positive_seconds as _coerce_positive_seconds
+from protocore._rs.runtime.resilience import transport_retry_after_seconds as transport_retry_after_seconds
+from protocore._rs.runtime.resilience import classify_transport_error as classify_transport_error
+from protocore._rs.runtime.resilience import _any_marker as _any_marker
+from protocore._rs.runtime.resilience import decorrelated_jitter_backoff as decorrelated_jitter_backoff
+from protocore._rs.runtime.resilience import TokenBucketRetryBudget as TokenBucketRetryBudget
+from protocore._rs.runtime.resilience import deadline_finalization_reserve_ok as deadline_finalization_reserve_ok
+from protocore._rs.runtime.resilience import _RETRY_ACTION_FOR_CLASS as _RETRY_ACTION_FOR_CLASS
+from protocore._rs.runtime.resilience import _PolicyParams as _PolicyParams
+from protocore._rs.runtime.resilience import _resolve_policy_params as _resolve_policy_params
+from protocore._rs.runtime.resilience import ResiliencePolicy as ResiliencePolicy
+from protocore._rs.runtime.resilience import _maybe_rebuild_transport as _maybe_rebuild_transport
+from protocore._rs.runtime.resilience import resilient_transport_call as resilient_transport_call
 __all__ = [
     "ResiliencePolicy",
     "TokenBucketRetryBudget",
