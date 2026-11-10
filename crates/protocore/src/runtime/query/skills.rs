@@ -15,6 +15,7 @@ use super::is_unbuilt;
 use crate::exec::cancel::cancellable_task;
 use crate::ports::drive::CallCx;
 use crate::runtime::query_engine::{QueryEngine, TurnError};
+use crate::runtime::skill_index::{CatalogRender, derive_skill_index_budget_tokens};
 
 const AREA: &str = "resume";
 
@@ -63,18 +64,35 @@ pub async fn run_catalogue_blocks(
         }
         Err(other) => return Err(other.into()),
     };
-    if !entries.is_empty() {
-        return Err(TurnError::unbuilt(
-            AREA,
-            "render_skills_catalog of enabled skills",
-        ));
-    }
-    // `render_skills_catalog([])` is "" (`skill_index.py:62`);
+    // `derive_skill_index_budget_tokens(...)` (`query.py:13337-13340`), outside
+    // the render's `try`: a non-finite ratio raises out of the turn.
+    let budget =
+        derive_skill_index_budget_tokens(rc.model_context_window, rc.skill_index_budget_ratio)
+            .map_err(|why| TurnError::Internal(why.message().to_string()))?;
+    let render = CatalogRender::start(&entries, budget);
+    let fits = match render.to_count() {
+        // `_count(text)` (`query.py:13343-13348`): the provider's count, or
+        // one token per four characters (at least one) when it raises.
+        Some(text) => {
+            let count = match cx.ports().llm.clone().count_tokens(cx, text, None) {
+                Ok(count) => count,
+                Err(e) if is_unbuilt(&e) => return Err(e.into()),
+                Err(_) => (text.chars().count() as i64 / CHARS_PER_TOKEN_FALLBACK).max(1),
+            };
+            render.fits(count)
+        }
+        None => true,
+    };
+    let block = render.settle(fits);
     // `_report_skill_catalog_drift` has nothing to compare on a run not
-    // resumed from a snapshot that recorded a catalogue.
-    engine.with_state(cx, |s| s.skill_catalog_block = Some(String::new()));
-    Ok(String::new())
+    // resumed from a snapshot that recorded a catalogue (the native resume
+    // refuses such a snapshot).
+    engine.with_state(cx, |s| s.skill_catalog_block = Some(block.clone()));
+    Ok(block)
 }
+
+/// The fallback of `_count` (`query.py:13348`): `max(1, len(text) // 4)`.
+const CHARS_PER_TOKEN_FALLBACK: i64 = 4;
 
 /// The active rule bodies of the prompt (`query.py:2609-2618`): none while
 /// rules discovery is off, and [`populate_discovered_rules`] refuses it on.
