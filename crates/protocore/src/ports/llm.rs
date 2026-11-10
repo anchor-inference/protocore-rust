@@ -75,6 +75,12 @@ pub trait LlmProvider: Send + Sync {
     fn vision(&self) -> Option<&dyn VisionCapability> {
         None
     }
+
+    /// The host object behind the provider, when there is one: what the
+    /// host's `engine.llm` becomes when the turn moves onto this provider.
+    fn host_object(&self) -> Option<super::HostValue> {
+        None
+    }
 }
 
 /// `IRequestTokenCounter` (`contracts/llm.py:655`).

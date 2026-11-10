@@ -4,6 +4,11 @@
 
 area = "dispatch"
 names = [
+    "protocore.runtime.child_capabilities.ChildCapabilities",
+    "protocore.runtime.child_capabilities.ParentCapabilities",
+    "protocore.runtime.child_capabilities._UNBOUNDED_DEPTH",
+    "protocore.runtime.child_capabilities.narrow_child_capabilities",
+    "protocore.runtime.child_capabilities.stricter_permission_mode",
     "protocore.runtime.permission_widen.CommandGrant",
     "protocore.runtime.permission_widen._ENV_ASSIGN",
     "protocore.runtime.permission_widen._METACHAR",

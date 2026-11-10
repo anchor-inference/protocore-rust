@@ -293,18 +293,18 @@ fn lifted_verdict(verdict: &Bound<'_, PyAny>, error_retryable: bool) -> Option<P
             Value::Bool(flag.is_truthy().unwrap_or(false)),
         );
     }
+    // A number is read here, not through the fields: JSON holds no `inf`,
+    // and `_positive_seconds(float("inf"))` is `inf` (`contracts/llm.py:895`).
+    let mut number_wait: Option<f64> = None;
     if let Some(wait) = attr("retry_after_seconds").filter(|v| !v.is_instance_of::<PyBool>()) {
         if wait.is_instance_of::<PyString>() {
             if let Ok(text) = wait.extract::<String>() {
                 fields.insert("retry_after_seconds".into(), Value::from(text));
             }
         } else if (wait.is_instance_of::<PyInt>() || wait.is_instance_of::<PyFloat>())
-            && let Some(number) = wait
-                .extract::<f64>()
-                .ok()
-                .and_then(serde_json::Number::from_f64)
+            && let Ok(seconds) = wait.extract::<f64>()
         {
-            fields.insert("retry_after_seconds".into(), Value::Number(number));
+            number_wait = Some(seconds);
         }
     }
     if let Some(text) = attr("provider_message").and_then(|m| {
@@ -314,7 +314,12 @@ fn lifted_verdict(verdict: &Bound<'_, PyAny>, error_retryable: bool) -> Option<P
     }) {
         fields.insert("provider_message".into(), Value::from(text));
     }
-    protocore::contracts::llm::lift_verdict(error_retryable, &fields)
+    let mut lifted = protocore::contracts::llm::lift_verdict(error_retryable, &fields)?;
+    if let Some(seconds) = number_wait {
+        // `seconds > 0.0`: a NaN is no wait, as in the reference.
+        lifted.retry_after_seconds = (seconds > 0.0).then_some(seconds);
+    }
+    Some(lifted)
 }
 
 /// An exception the host raised, as the contract's error: class chain,
@@ -381,5 +386,36 @@ pub(crate) fn port_error_into_py(py: Python<'_>, err: &PortError) -> PyErr {
     match err {
         PortError::Cancelled(_) => new_cancelled(py),
         _ => PyRuntimeError::new_err(raised.to_string()),
+    }
+}
+
+/// The native reading of a host exception, for the bridge's tests (feature
+/// `rt-testing`).
+#[cfg(feature = "rt-testing")]
+pub(crate) mod testing {
+    use pyo3::prelude::*;
+
+    use super::{LlmError, port_error_from_py};
+
+    /// `_read_llm_error(exc)`: what the turn reads of the host's `LLMError`
+    /// `exc` without the GIL - `(reason, retryable, retry_after_seconds,
+    /// provider_message)` of its typed verdict, `None` without one.
+    #[pyfunction]
+    pub(crate) fn _read_llm_error(
+        py: Python<'_>,
+        exc: &Bound<'_, PyAny>,
+    ) -> Option<(String, bool, Option<f64>, String)> {
+        let err = port_error_from_py(py, PyErr::from_value(exc.clone()));
+        let error = err.raised().native()?.downcast_ref::<LlmError>()?;
+        let verdict = error.classified.as_ref()?;
+        Some((
+            serde_json::to_value(verdict.reason)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .unwrap_or_default(),
+            verdict.retryable,
+            verdict.retry_after_seconds,
+            verdict.provider_message.clone(),
+        ))
     }
 }

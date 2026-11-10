@@ -64,6 +64,7 @@ use crate::runtime::events::types::EventType;
 use crate::runtime::loop_state::LoopState;
 use crate::runtime::query_engine::{QueryEngine, TurnError};
 use crate::runtime::turn_policies::TurnPolicyRegistry;
+use crate::runtime::turn_policies::{effort_classifier, run_settled};
 
 /// An event of the turn, made the way `TurnEvent(type=…, run_id=…,
 /// payload=…)` is.
@@ -591,8 +592,8 @@ pub async fn drive_turn(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), Tur
     }
 
     // `_classify_reasoning_effort` (`:2593-2595`).
-    if config.reasoning_effort_classifier.is_some() {
-        return Err(TurnError::unbuilt("policies", "_classify_reasoning_effort"));
+    if let Some(chosen) = effort_classifier::classify_reasoning_effort(cx, engine).await? {
+        yield_event(engine, cx, chosen).await?;
     }
 
     // ── 4. Context bundle (`:2601-2642`).
@@ -1291,9 +1292,9 @@ pub async fn stream_one_assistant_message(
             if let Some(evt) = resume::inject_follow_up_into_history(engine)? {
                 yield_event(engine, cx, evt).await?;
                 resume::persist_live_control(engine, cx).await?;
-                // `engine._run_settled_emitted = False`: the latch of the
-                // run-settled event, which `maybe_run_settled` refuses
-                // while it is not built.
+                // `engine._run_settled_emitted = False` (`:4100`): the
+                // follow-up is a new stretch of the run, settled anew.
+                engine.with_state_host(|s| s.run_settled_emitted = false);
                 max_messages = max_messages.max(flags.snapshot().assistant_message_idx + 1);
                 current_context = recovery::rebuild_context_for_recovery(engine, cx).await?;
                 continue;
@@ -1474,13 +1475,89 @@ pub async fn emit_llm_terminal(
     Ok(())
 }
 
-/// `_maybe_run_settled_event` (`query.py:1230`) while `run_settled_enabled`
-/// is off.
-async fn maybe_run_settled(engine: &QueryEngine, _cx: &CallCx) -> Result<(), TurnError> {
-    if engine.rc().run_settled_enabled {
-        return Err(TurnError::unbuilt("policies", "_maybe_run_settled_event"));
+/// `settled = _maybe_run_settled_event(engine)` and `if settled is not
+/// None: yield settled` (`query.py:2700`, `:2745`, `:4092`).
+async fn maybe_run_settled(engine: &QueryEngine, cx: &CallCx) -> Result<(), TurnError> {
+    if let Some(settled) = run_settled::maybe_run_settled_event(engine) {
+        yield_event(engine, cx, settled).await?;
     }
     Ok(())
+}
+
+/// What `_classify_reasoning_effort` (`query.py:3098`) reads of the engine
+/// and writes to it.
+impl effort_classifier::EffortHost for QueryEngine {
+    fn classifier(&self) -> Option<Arc<dyn crate::ports::policy::ReasoningEffortClassifier>> {
+        self.config().reasoning_effort_classifier.clone()
+    }
+    fn already_classified(&self) -> bool {
+        self.with_state_host(|s| s.reasoning_effort_classified)
+    }
+    fn live_effort_in_force(&self) -> bool {
+        self.with_state_host(|s| s.live_reasoning_effort.is_some())
+    }
+    fn mark_classified(&self) {
+        self.with_state_host(|s| s.reasoning_effort_classified = true);
+    }
+    fn base_effort(&self) -> String {
+        self.config().reasoning_effort.clone()
+    }
+    fn tenant_id(&self) -> String {
+        self.config().tenant_id.clone()
+    }
+    fn run_id(&self) -> String {
+        self.config().run_id.clone()
+    }
+    fn session_id(&self) -> String {
+        self.config().session_id.clone()
+    }
+    fn turn_id(&self) -> String {
+        QueryEngine::turn_id(self)
+    }
+    fn model(&self) -> String {
+        self.effective_model_name()
+    }
+    fn latest_user_message(&self) -> Option<Message> {
+        QueryEngine::latest_user_message(self).map(|m| (*m).clone())
+    }
+    fn state(&self) -> LoopState {
+        QueryEngine::state(self)
+    }
+    fn set_classified_effort(&self, effort: &str) {
+        self.with_state_host(|s| s.classified_reasoning_effort = Some(effort.to_string()));
+    }
+}
+
+/// What `_maybe_run_settled_event` (`query.py:1230`) reads of the engine and
+/// writes to it.
+impl run_settled::SettledHost for QueryEngine {
+    fn run_settled_enabled(&self) -> bool {
+        self.rc().run_settled_enabled
+    }
+    fn run_settled_emitted(&self) -> bool {
+        self.with_state_host(|s| s.run_settled_emitted)
+    }
+    fn latch_run_settled(&self) {
+        self.with_state_host(|s| s.run_settled_emitted = true);
+    }
+    fn state(&self) -> LoopState {
+        QueryEngine::state(self)
+    }
+    fn run_id(&self) -> String {
+        self.config().run_id.clone()
+    }
+    fn turn_id(&self) -> String {
+        QueryEngine::turn_id(self)
+    }
+    fn has_final_answer(&self) -> bool {
+        QueryEngine::has_final_answer(self)
+    }
+    fn tool_call_ledger(&self) -> Vec<Map<String, Value>> {
+        QueryEngine::tool_call_ledger(self)
+    }
+    fn tool_call_ledger_truncated(&self) -> bool {
+        QueryEngine::tool_call_ledger_truncated(self)
+    }
 }
 
 /// Step 4's guards: what `build_tool_surface` and `_llm_history`

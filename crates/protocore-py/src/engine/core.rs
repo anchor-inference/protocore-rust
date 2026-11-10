@@ -134,9 +134,20 @@ fn plain_native<'a, 'py, T: pyo3::PyClass + pyo3::type_object::PyTypeInfo>(
 }
 
 /// The engine's LLM port of `obj`.
+/// The extension's in-memory provider is the native one, watched for a
+/// method replaced on the instance later (`engine.llm.stream_with_tools =
+/// fake`), which the next call then reaches (`watched.rs`).
 fn llm_port(obj: &Bound<'_, PyAny>) -> Arc<dyn LlmProvider> {
     match plain_native::<PyInMemoryLLMProvider>(obj) {
-        Some(native) => native.borrow().native(),
+        Some(native) => {
+            let this = native.borrow();
+            Arc::new(super::watched::WatchedLlm {
+                native: this.native(),
+                host: detect::llm_provider(obj),
+                watch: this.watch.clone(),
+                epoch: this.watch.epoch(),
+            })
+        }
         None => detect::llm_provider(obj),
     }
 }
@@ -195,6 +206,8 @@ fn mask_bit(name: &str) -> Option<u32> {
 
 /// The keys of `objects`: the Python object behind each slot.
 const LLM: &str = "llm";
+pub(crate) const LLM_SLOT: &str = LLM;
+pub(crate) const CONFIG_SLOT: &str = CONFIG;
 const TOOLS: &str = "tools";
 const EVENTS: &str = "events";
 const HOOKS: &str = "hooks";
@@ -301,6 +314,17 @@ impl QueryEngineCore {
     ) -> PyResult<protocore::runtime::query_engine::QueryEngineConfig> {
         let built = self.built.get().ok_or_else(|| not_built("config"))?;
         engine_config(cfg, &built.weak)
+    }
+
+    /// Keep `obj` as the Python object of `slot` without making a port of
+    /// it: the crate already holds the port (a provider swap of the turn).
+    pub(crate) fn keep_object(
+        &self,
+        py: Python<'_>,
+        slot: &str,
+        obj: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        self.objects.bind(py).set_item(slot, obj)
     }
 
     fn object(&self, py: Python<'_>, slot: &str) -> PyResult<Py<PyAny>> {

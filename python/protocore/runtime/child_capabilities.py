@@ -25,7 +25,6 @@ No input, no output, no clock. Given the same parent and the same definition it
 answers the same thing, which is what makes it safe to run on every call.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from collections.abc import Sequence
 from dataclasses import dataclass
 from protocore.contracts.tool_roles import (
@@ -35,11 +34,11 @@ from protocore.contracts.tool_roles import (
     narrow_tool_capabilities,
 )
 from protocore.contracts.types import SubagentDef
-_UNBOUNDED_DEPTH = _Unbuilt("protocore.runtime.child_capabilities._UNBOUNDED_DEPTH")
-ParentCapabilities = _Unbuilt("protocore.runtime.child_capabilities.ParentCapabilities")
-ChildCapabilities = _Unbuilt("protocore.runtime.child_capabilities.ChildCapabilities")
-stricter_permission_mode = _Unbuilt("protocore.runtime.child_capabilities.stricter_permission_mode")
-narrow_child_capabilities = _Unbuilt("protocore.runtime.child_capabilities.narrow_child_capabilities")
+from protocore._rs.runtime.child_capabilities import _UNBOUNDED_DEPTH as _UNBOUNDED_DEPTH
+from protocore._rs.runtime.child_capabilities import ParentCapabilities as ParentCapabilities
+from protocore._rs.runtime.child_capabilities import ChildCapabilities as ChildCapabilities
+from protocore._rs.runtime.child_capabilities import stricter_permission_mode as stricter_permission_mode
+from protocore._rs.runtime.child_capabilities import narrow_child_capabilities as narrow_child_capabilities
 __all__ = [
     "ChildCapabilities",
     "ParentCapabilities",
