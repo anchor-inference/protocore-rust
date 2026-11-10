@@ -52,6 +52,14 @@ fn message(qualname: &str) -> String {
     format!("{qualname} is not built yet: its native translation has not landed in this wheel")
 }
 
+/// Count one use of something not built yet that is not a stand-in of the
+/// facade: a native seam the turn reached (`TurnError::Unbuilt`). The error
+/// it raises may surface only where nobody awaits it (a run driven in a
+/// task the test never joins), so the use is counted where it happens.
+pub(crate) fn note_unbuilt_hit() {
+    HITS.fetch_add(1, Ordering::Relaxed);
+}
+
 fn unbuilt(qualname: &str) -> PyErr {
     HITS.fetch_add(1, Ordering::Relaxed);
     UnbuiltError::new_err(message(qualname))
