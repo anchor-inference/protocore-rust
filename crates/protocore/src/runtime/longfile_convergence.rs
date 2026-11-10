@@ -216,6 +216,55 @@ pub fn finalize_floor(rc: &LoopConstants) -> i64 {
 }
 
 impl LongfileState {
+    /// The state's keys of `QueryEngine.snapshot()` (`query_engine.py:3320-3341`):
+    /// the set sorted, the dict in insertion order. The stall clock's
+    /// `turns_since_last_byte_adding_mutation` is the engine state's key.
+    pub fn snapshot_fields(&self) -> Vec<(&'static str, Value)> {
+        let appends: serde_json::Map<String, Value> = self
+            .appends_per_path
+            .iter()
+            .map(|(path, count)| (path.clone(), Value::from(*count)))
+            .collect();
+        vec![
+            ("longfile_forced_appends", Value::from(self.forced_appends)),
+            (
+                "longfile_forced_finalizes",
+                Value::from(self.forced_finalizes),
+            ),
+            (
+                "longfile_active_path",
+                self.active_path.clone().map_or(Value::Null, Value::from),
+            ),
+            (
+                "longfile_active_file_bytes",
+                Value::from(self.active_file_bytes),
+            ),
+            (
+                "longfile_active_file_lines",
+                Value::from(self.active_file_lines),
+            ),
+            (
+                "longfile_mutation_deltas",
+                Value::from(self.mutation_deltas.clone()),
+            ),
+            (
+                "longfile_last_mutation_truncated",
+                Value::Bool(self.last_mutation_truncated),
+            ),
+            ("longfile_finalized", Value::Bool(self.finalized)),
+            (
+                "longfile_truncated_paths",
+                Value::from(self.truncated_paths.iter().cloned().collect::<Vec<_>>()),
+            ),
+            ("longfile_appends_per_path", Value::Object(appends)),
+            ("longfile_salvage_seq", Value::from(self.salvage_seq)),
+            (
+                "longfile_voluntary_seal_used",
+                Value::Bool(self.voluntary_seal_used),
+            ),
+        ]
+    }
+
     /// `_warn_no_byte_producing_tools` (`:112`): once per run.
     pub fn warn_no_byte_producing_tools(&mut self, cx: LongfileCx<'_>) {
         if self.roles_warned {
