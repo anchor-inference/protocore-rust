@@ -280,6 +280,30 @@ where
     crate::bind::leaves::facade_attr(slf.py(), LIVE_CONTROL, name)?.call(args, kwargs)
 }
 
-pub(super) fn register(_m: &Bound<'_, PyModule>) -> PyResult<()> {
+/// `engine._provider_chain_advances`: the rungs the run stepped down,
+/// which the snapshot writes and a resume walks from.
+fn get_chain_advances(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    use pyo3::IntoPyObjectExt;
+    engine
+        .with_state_host(|s| s.provider_chain_advances)
+        .into_py_any(py)
+}
+
+fn set_chain_advances(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    let value: i64 = value.extract()?;
+    engine.with_state_host(|s| s.provider_chain_advances = value);
     Ok(())
+}
+
+pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    crate::engine::slot_attrs::register(
+        m.py(),
+        crate::engine::slot_attrs::SlotAttr {
+            name: "_provider_chain_advances",
+            area: "resume",
+            get: get_chain_advances,
+            set: set_chain_advances,
+            del: None,
+        },
+    )
 }
