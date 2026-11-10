@@ -40,7 +40,6 @@ state. RC-gated by ``longfile_convergence_enabled`` — when disabled every entr
 point is a no-op, so behaviour is bit-identical to pre-FEAT.
 """
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 import json
 from typing import TYPE_CHECKING, Any, Literal
 from protocore.contracts.tool_roles import (
@@ -50,42 +49,42 @@ from protocore.contracts.tool_roles import (
 )
 from protocore.logging_utils import get_logger
 from protocore.runtime.tool_arguments import string_argument
-_logger = _Unbuilt("protocore.runtime.longfile_convergence._logger")
-_SafeFormatDict = _Unbuilt("protocore.runtime.longfile_convergence._SafeFormatDict")
+from protocore._rs.runtime.longfile_convergence import _logger as _logger
+from protocore._rs.runtime.longfile_convergence import _SafeFormatDict as _SafeFormatDict
 ForcedRole = Literal[ToolRole.appends_path, ToolRole.finalizes_path]
-byte_producing_tools = _Unbuilt("protocore.runtime.longfile_convergence.byte_producing_tools")
-_ROLES_WARNED_ATTR = _Unbuilt("protocore.runtime.longfile_convergence._ROLES_WARNED_ATTR")
-_warn_no_byte_producing_tools = _Unbuilt("protocore.runtime.longfile_convergence._warn_no_byte_producing_tools")
-forced_tool_name = _Unbuilt("protocore.runtime.longfile_convergence.forced_tool_name")
-sealing_tool_name = _Unbuilt("protocore.runtime.longfile_convergence.sealing_tool_name")
-FORCE_NEXT_TOOL_ATTR = _Unbuilt("protocore.runtime.longfile_convergence.FORCE_NEXT_TOOL_ATTR")
-_TURN_ADDED_BYTES_ATTR = _Unbuilt("protocore.runtime.longfile_convergence._TURN_ADDED_BYTES_ATTR")
-is_enabled = _Unbuilt("protocore.runtime.longfile_convergence.is_enabled")
-_int_field = _Unbuilt("protocore.runtime.longfile_convergence._int_field")
-_parse_byte_result = _Unbuilt("protocore.runtime.longfile_convergence._parse_byte_result")
-_appends = _Unbuilt("protocore.runtime.longfile_convergence._appends")
-_resolve_write_path = _Unbuilt("protocore.runtime.longfile_convergence._resolve_write_path")
-observe_tool_result = _Unbuilt("protocore.runtime.longfile_convergence.observe_tool_result")
-_resolve_file_lines = _Unbuilt("protocore.runtime.longfile_convergence._resolve_file_lines")
-note_truncated_mutation = _Unbuilt("protocore.runtime.longfile_convergence.note_truncated_mutation")
-register_turn_byte_production = _Unbuilt("protocore.runtime.longfile_convergence.register_turn_byte_production")
-register_completed_turn = _Unbuilt("protocore.runtime.longfile_convergence.register_completed_turn")
-active_file_bytes = _Unbuilt("protocore.runtime.longfile_convergence.active_file_bytes")
-_finalize_floor = _Unbuilt("protocore.runtime.longfile_convergence._finalize_floor")
-finalize_permitted = _Unbuilt("protocore.runtime.longfile_convergence.finalize_permitted")
-_below_expected_floor = _Unbuilt("protocore.runtime.longfile_convergence._below_expected_floor")
-plausibly_complete = _Unbuilt("protocore.runtime.longfile_convergence.plausibly_complete")
-_plateau_reached = _Unbuilt("protocore.runtime.longfile_convergence._plateau_reached")
-active_path_truncation_seen = _Unbuilt("protocore.runtime.longfile_convergence.active_path_truncation_seen")
-append_breaker_tripped = _Unbuilt("protocore.runtime.longfile_convergence.append_breaker_tripped")
-_stall_detected = _Unbuilt("protocore.runtime.longfile_convergence._stall_detected")
-decide_next_forced_tool = _Unbuilt("protocore.runtime.longfile_convergence.decide_next_forced_tool")
-terminal_seal_required = _Unbuilt("protocore.runtime.longfile_convergence.terminal_seal_required")
-commit_forced_append = _Unbuilt("protocore.runtime.longfile_convergence.commit_forced_append")
-commit_forced_finalize = _Unbuilt("protocore.runtime.longfile_convergence.commit_forced_finalize")
-set_force_next_tool = _Unbuilt("protocore.runtime.longfile_convergence.set_force_next_tool")
-peek_force_next_tool = _Unbuilt("protocore.runtime.longfile_convergence.peek_force_next_tool")
-take_force_next_tool = _Unbuilt("protocore.runtime.longfile_convergence.take_force_next_tool")
-build_continue_message = _Unbuilt("protocore.runtime.longfile_convergence.build_continue_message")
-_active_file_tail = _Unbuilt("protocore.runtime.longfile_convergence._active_file_tail")
-_tool_use_block = _Unbuilt("protocore.runtime.longfile_convergence._tool_use_block")
+from protocore._rs.runtime.longfile_convergence import byte_producing_tools as byte_producing_tools
+from protocore._rs.runtime.longfile_convergence import _ROLES_WARNED_ATTR as _ROLES_WARNED_ATTR
+from protocore._rs.runtime.longfile_convergence import _warn_no_byte_producing_tools as _warn_no_byte_producing_tools
+from protocore._rs.runtime.longfile_convergence import forced_tool_name as forced_tool_name
+from protocore._rs.runtime.longfile_convergence import sealing_tool_name as sealing_tool_name
+from protocore._rs.runtime.longfile_convergence import FORCE_NEXT_TOOL_ATTR as FORCE_NEXT_TOOL_ATTR
+from protocore._rs.runtime.longfile_convergence import _TURN_ADDED_BYTES_ATTR as _TURN_ADDED_BYTES_ATTR
+from protocore._rs.runtime.longfile_convergence import is_enabled as is_enabled
+from protocore._rs.runtime.longfile_convergence import _int_field as _int_field
+from protocore._rs.runtime.longfile_convergence import _parse_byte_result as _parse_byte_result
+from protocore._rs.runtime.longfile_convergence import _appends as _appends
+from protocore._rs.runtime.longfile_convergence import _resolve_write_path as _resolve_write_path
+from protocore._rs.runtime.longfile_convergence import observe_tool_result as observe_tool_result
+from protocore._rs.runtime.longfile_convergence import _resolve_file_lines as _resolve_file_lines
+from protocore._rs.runtime.longfile_convergence import note_truncated_mutation as note_truncated_mutation
+from protocore._rs.runtime.longfile_convergence import register_turn_byte_production as register_turn_byte_production
+from protocore._rs.runtime.longfile_convergence import register_completed_turn as register_completed_turn
+from protocore._rs.runtime.longfile_convergence import active_file_bytes as active_file_bytes
+from protocore._rs.runtime.longfile_convergence import _finalize_floor as _finalize_floor
+from protocore._rs.runtime.longfile_convergence import finalize_permitted as finalize_permitted
+from protocore._rs.runtime.longfile_convergence import _below_expected_floor as _below_expected_floor
+from protocore._rs.runtime.longfile_convergence import plausibly_complete as plausibly_complete
+from protocore._rs.runtime.longfile_convergence import _plateau_reached as _plateau_reached
+from protocore._rs.runtime.longfile_convergence import active_path_truncation_seen as active_path_truncation_seen
+from protocore._rs.runtime.longfile_convergence import append_breaker_tripped as append_breaker_tripped
+from protocore._rs.runtime.longfile_convergence import _stall_detected as _stall_detected
+from protocore._rs.runtime.longfile_convergence import decide_next_forced_tool as decide_next_forced_tool
+from protocore._rs.runtime.longfile_convergence import terminal_seal_required as terminal_seal_required
+from protocore._rs.runtime.longfile_convergence import commit_forced_append as commit_forced_append
+from protocore._rs.runtime.longfile_convergence import commit_forced_finalize as commit_forced_finalize
+from protocore._rs.runtime.longfile_convergence import set_force_next_tool as set_force_next_tool
+from protocore._rs.runtime.longfile_convergence import peek_force_next_tool as peek_force_next_tool
+from protocore._rs.runtime.longfile_convergence import take_force_next_tool as take_force_next_tool
+from protocore._rs.runtime.longfile_convergence import build_continue_message as build_continue_message
+from protocore._rs.runtime.longfile_convergence import _active_file_tail as _active_file_tail
+from protocore._rs.runtime.longfile_convergence import _tool_use_block as _tool_use_block
