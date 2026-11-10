@@ -111,15 +111,63 @@ pub fn output_truncated_without_policy(
     Ok(())
 }
 
-/// `_advance_provider_chain` (`query.py:3271`) as `advance_chain`: `""`
-/// with no chain configured.
-pub fn advance_provider_chain(_engine: &QueryEngine) -> ChainAdvance {
-    Arc::new(|cx, _, _, _| {
-        let chained = cx.ports().provider_chain.is_some();
-        crate::ports::ready(if chained {
-            Err(not_built("_advance_provider_chain with a provider chain"))
-        } else {
-            Ok(String::new())
+/// `_reason_permits_provider_advance(exc)` (`query.py:3250`): a rate limit
+/// or a timeout is its own answer; anything else advances only on a
+/// verdict whose reason is one of `PROVIDER_ADVANCE_REASONS`, compared by
+/// value.
+pub fn reason_permits_provider_advance(exc: &PortError) -> bool {
+    use crate::contracts::llm::{LlmErrorKind, PROVIDER_ADVANCE_REASONS};
+    let Some(error) = crate::runtime::loop_strategies::llm_error_of(exc) else {
+        return false;
+    };
+    if matches!(error.kind, LlmErrorKind::RateLimit | LlmErrorKind::Timeout) {
+        return true;
+    }
+    let reason = match (&error.classified, &error.classified_fields) {
+        (Some(verdict), _) => Some(verdict.reason.as_str().to_string()),
+        (None, Some(fields)) => fields.reason.clone(),
+        (None, None) => None,
+    };
+    reason.is_some_and(|r| PROVIDER_ADVANCE_REASONS.iter().any(|a| a.as_str() == r))
+}
+
+/// `_advance_provider_chain(engine, exc, kind=...)` (`query.py:3271`) as
+/// `advance_chain`: the whole provider moves to the chain's next rung, or
+/// `""` when there is no chain, the failure does not advance, the advance
+/// budget or the recovery budget is spent, or no rung is left.
+pub fn advance_provider_chain(engine: &QueryEngine) -> ChainAdvance {
+    let engine = engine.clone();
+    Arc::new(move |cx, _, exc, kind| {
+        let engine = engine.clone();
+        let kind = kind.to_string();
+        crate::ports::native(async move {
+            let Some(chain) = cx.ports().provider_chain.clone() else {
+                return Ok(String::new());
+            };
+            if !reason_permits_provider_advance(exc) {
+                return Ok(String::new());
+            }
+            if engine.with_state_host(|s| s.provider_chain_advances)
+                >= engine.rc().llm_provider_chain_max_advances
+            {
+                return Ok(String::new());
+            }
+            // Checked before the step and drawn after it.
+            let budget = engine.ensure_recovery_budget();
+            if !budget.permits(Some(engine.clock().time()), 0.0) {
+                return Ok(String::new());
+            }
+            if !chain.advance(cx, &kind).await? {
+                return Ok(String::new());
+            }
+            draw(&engine, RecoveryKind::ChainAdvance);
+            engine.with_state_host(|s| s.provider_chain_advances += 1);
+            let llm = chain.current(cx)?;
+            let name = chain.current_model_name(cx)?;
+            engine.replace_llm(llm, Some(&name));
+            let baseline = engine.with_state_host(|s| s.token_estimate_calibration_baseline);
+            engine.set_token_estimate_calibration(baseline, &name);
+            Ok(name)
         })
     })
 }
