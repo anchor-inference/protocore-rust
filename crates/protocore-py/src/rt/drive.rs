@@ -60,6 +60,7 @@ use super::host_call::{CallKind, HostCall, Start};
 use super::host_error::{HostError, new_cancelled, port_error_from_py};
 use super::loop_queue::{LoopJob, QueueCore, upgrade};
 use super::runtime::{self, on_runtime_thread};
+use super::spin::Spinner;
 
 /// How long a wait for the host goes before it looks whether the host's loop
 /// is still there (a constant of the binding, not a runtime constant: it
@@ -216,6 +217,13 @@ pub(crate) struct DriveShared {
     /// objects: an event emitted unchanged reaches the consumer as that
     /// object (`async for e in source: yield e`).
     origins: LevelLock<Vec<(TurnEvent, Py<PyAny>)>>,
+    /// The worker's spin on the consumer's answer to an event.
+    ack_spin: Spinner,
+    /// The loop's spin on the turn's next request.
+    request_spin: Spinner,
+    /// The consumer is spinning for the next request: a request needs no
+    /// wake-up of the loop.
+    consumer_spinning: AtomicBool,
 }
 
 /// The start of one call of a gather branch, on the loop's thread.
@@ -239,6 +247,9 @@ pub(crate) fn new_drive(queue: Arc<QueueCore>, events: EventToPy) -> Drive {
         slot: LevelLock::new(Level::Cell, LoopSlot::default()),
         branch_starts: LevelLock::new(Level::Cell, Vec::new()),
         origins: LevelLock::new(Level::Cell, Vec::new()),
+        ack_spin: Spinner::new(),
+        request_spin: Spinner::new(),
+        consumer_spinning: AtomicBool::new(false),
     })
 }
 
@@ -349,7 +360,36 @@ impl DriveShared {
             self.drain();
             return;
         }
+        // Pairs with the fence of `spin_for_request`: either the consumer
+        // still spins and finds the request, or this sees it stopped and
+        // wakes the loop.
+        std::sync::atomic::fence(Ordering::SeqCst);
+        if self.consumer_spinning.load(Ordering::SeqCst) {
+            return;
+        }
         self.queue.push(LoopJob::Wake(self.me()));
+    }
+
+    /// On the loop's thread, in the consumer's step: spin for the turn's
+    /// next request ([`super::spin`]). `true` when a request is there; what
+    /// the turn queued for the loop before it (its log records) has then
+    /// run, as the wake-up would have run it first.
+    pub(crate) fn spin_for_request(&self) -> bool {
+        self.consumer_spinning.store(true, Ordering::SeqCst);
+        let caught = self
+            .request_spin
+            .spin(|| (!self.requests.is_empty()).then_some(()))
+            .is_some();
+        self.consumer_spinning.store(false, Ordering::SeqCst);
+        std::sync::atomic::fence(Ordering::SeqCst);
+        // A request pushed while the flag was being cleared woke nobody:
+        // it is taken here.
+        caught || !self.requests.is_empty()
+    }
+
+    /// Whether a request waits for the consumer.
+    pub(crate) fn has_request(&self) -> bool {
+        !self.requests.is_empty()
     }
 
     /// Why a wait for the host found nobody to answer.
@@ -376,6 +416,13 @@ impl DriveShared {
     }
 
     async fn wait_ack(&self, rx: handoff::Receiver<bool>) -> bool {
+        if let Some(answer) = self.ack_spin.spin(|| rx.try_recv()) {
+            return answer.unwrap_or(false);
+        }
+        self.sleep_for_ack(rx).await
+    }
+
+    async fn sleep_for_ack(&self, rx: handoff::Receiver<bool>) -> bool {
         let mut rx = std::pin::pin!(rx);
         loop {
             tokio::select! {

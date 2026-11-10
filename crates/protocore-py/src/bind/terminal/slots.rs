@@ -8,6 +8,8 @@
 //! * `_terminal_call_forced*`: the engine state's per-turn fields;
 //! * `_soft_stop_cause` / `_soft_stop_stage`: the wind-down's slot;
 //!   `_run_cause`: the engine state's `run_cause`;
+//! * `_pre_terminal_self_verify_used` / `_self_verify_extra_turns_used`:
+//!   the self-verify turn's slot (`query::terminal::SelfVerifyState`);
 //! * `_pending_read*`: the read-back gate's slot;
 //! * `_longfile_*`: the convergence driver's slot, and
 //!   `_turns_since_last_byte_adding_mutation` / `_longfile_turn_added_bytes`
@@ -28,6 +30,7 @@ use indexmap::IndexMap;
 use protocore::contracts::outcome::RunCause;
 use protocore::runtime::longfile_convergence::{ForceHint, LongfileState};
 use protocore::runtime::pending_reads::PendingReadsState;
+use protocore::runtime::query::terminal::SelfVerifyState;
 use protocore::runtime::query_engine::QueryEngine;
 use protocore::runtime::soft_stop::SoftStopState;
 use pyo3::IntoPyObjectExt;
@@ -517,7 +520,36 @@ fn longfile_convergence(py: Python<'_>) -> PyResult<()> {
     Ok(())
 }
 
+fn self_verify<R>(engine: &QueryEngine, f: impl FnOnce(&mut SelfVerifyState) -> R) -> R {
+    engine.slots().with_unwitnessed(f)
+}
+
+fn self_verify_slots(py: Python<'_>) -> PyResult<()> {
+    slot!(
+        py,
+        "_pre_terminal_self_verify_used",
+        |e: &QueryEngine, py| self_verify(e, |s| s.used).into_py_any(py),
+        |e: &QueryEngine, v: &Bound<'_, PyAny>| {
+            let v = v.is_truthy()?;
+            self_verify(e, |s| s.used = v);
+            Ok(())
+        }
+    );
+    slot!(
+        py,
+        "_self_verify_extra_turns_used",
+        |e: &QueryEngine, py| self_verify(e, |s| s.extra_turns_used).into_py_any(py),
+        |e: &QueryEngine, v: &Bound<'_, PyAny>| {
+            let v: i64 = v.extract()?;
+            self_verify(e, |s| s.extra_turns_used = v);
+            Ok(())
+        }
+    );
+    Ok(())
+}
+
 pub(super) fn register_all(py: Python<'_>) -> PyResult<()> {
+    self_verify_slots(py)?;
     forced_terminal(py)?;
     soft_stop(py)?;
     pending_reads(py)?;

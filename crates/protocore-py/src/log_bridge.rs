@@ -35,6 +35,19 @@
 //! `logger.exception` of the reference attaches (`record.exc_text`), and
 //! `py_level` a Python level `tracing` has no name for (`CRITICAL`).
 //!
+//! `exc_info` is the reference's `exc_info=exc` (`logger.exception`,
+//! `logger.warning(..., exc_info=True)` in an `except`): the field holds the
+//! error as `&dyn std::error::Error` (`exc_info = &err as &(dyn Error +
+//! 'static)`), and the record gets `record.exc_info = (type, value,
+//! traceback)` of the Python exception it stands for - the host's own object
+//! with its traceback when the error is a [`PortError`] the host raised, an
+//! exception of the first importable class of its chain otherwise (a
+//! [`PortError`] of native code, or an `LlmError`, through
+//! `llm_port_error`). Any other error type is kept as text only
+//! (`record.exc_text`), as `exc` is.
+//!
+//! [`PortError`]: protocore::ports::PortError
+//!
 //! A Rust host installs its own subscriber; the binding installs this one
 //! only when none is installed yet.
 
@@ -53,7 +66,10 @@ use tracing::subscriber::Interest;
 use tracing::{Event, Level, Metadata};
 use tracing_subscriber::layer::{Context as LayerContext, Layer};
 
+use protocore::ports::PortError;
+
 use crate::rt::gil::py_enter;
+use crate::rt::host_error::port_error_into_py;
 use crate::rt::loop_queue::{LoopJob, QueueCore};
 
 /// Python's numeric levels.
@@ -88,6 +104,7 @@ pub(crate) struct LogRecordBuf {
     level: u8,
     msg: String,
     exc: Option<String>,
+    exc_info: Option<PortError>,
 }
 
 static GET_LOGGER: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
@@ -128,6 +145,10 @@ impl LogRecordBuf {
             {
                 return Ok(());
             }
+            let exc_info = match &self.exc_info {
+                Some(err) => exc_info_tuple(py, err)?,
+                None => py.None(),
+            };
             let record = logger.call_method1(
                 "makeRecord",
                 (
@@ -137,7 +158,7 @@ impl LogRecordBuf {
                     0,
                     &self.msg,
                     pyo3::types::PyTuple::empty(py),
-                    py.None(),
+                    exc_info,
                 ),
             )?;
             if let Some(exc) = &self.exc {
@@ -150,6 +171,18 @@ impl LogRecordBuf {
             err.write_unraisable(py, None);
         }
     }
+}
+
+/// `(type(exc), exc, exc.__traceback__)` of the exception `err` stands for.
+fn exc_info_tuple(py: Python<'_>, err: &PortError) -> PyResult<Py<PyAny>> {
+    let value = port_error_into_py(py, err).into_value(py).into_bound(py);
+    let traceback = value.getattr("__traceback__")?;
+    Ok(pyo3::types::PyTuple::new(
+        py,
+        [value.get_type().into_any(), value.into_any(), traceback],
+    )?
+    .into_any()
+    .unbind())
 }
 
 /// Re-read the level of every logger records have gone to. Cheap when
@@ -215,11 +248,49 @@ pub(crate) fn flush_pending() {
 struct Fields {
     message: Option<String>,
     exc: Option<String>,
+    exc_info: Option<PortError>,
     py_logger: Option<String>,
     py_level: Option<u8>,
 }
 
+/// The name of the field that carries an error as `exc_info`.
+const EXC_INFO: &str = "exc_info";
+
+/// The Python exception an error of native code stands for: a
+/// [`PortError`] as it is, an `LlmError` as the port error it is raised as.
+fn as_port_error(error: &(dyn std::error::Error + 'static)) -> Option<PortError> {
+    if let Some(err) = error.downcast_ref::<PortError>() {
+        return Some(err.clone());
+    }
+    error
+        .downcast_ref::<protocore::contracts::llm::LlmError>()
+        .map(|err| protocore::runtime::turn_policies::llm_port_error(err.clone()))
+}
+
+/// The text of an error and of its sources, one per line.
+fn error_text(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        text.push('\n');
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
+}
+
 impl Visit for Fields {
+    fn record_error(&mut self, field: &Field, value: &(dyn std::error::Error + 'static)) {
+        match field.name() {
+            EXC_INFO => match as_port_error(value) {
+                Some(err) => self.exc_info = Some(err),
+                None => self.exc = Some(error_text(value)),
+            },
+            "exc" => self.exc = Some(error_text(value)),
+            _ => self.record_debug(field, &tracing::field::display(value)),
+        }
+    }
+
     fn record_str(&mut self, field: &Field, value: &str) {
         match field.name() {
             "message" => self.message = Some(value.to_string()),
@@ -294,6 +365,7 @@ impl<S: tracing::Subscriber> Layer<S> for LogBridge {
                 .min(PY_CRITICAL),
             msg: fields.message.unwrap_or_default(),
             exc: fields.exc,
+            exc_info: fields.exc_info,
         };
         if protocore::exec::lock::locks_held() > 0 {
             PENDING.with(|p| p.borrow_mut().push(record));
@@ -343,5 +415,48 @@ impl<F: Future> Future for Scoped<F> {
         flush_pending();
         SINK.with(|s| *s.borrow_mut() = previous);
         out
+    }
+}
+
+/// Records with an error as `exc_info`, for the bridge's tests (feature
+/// `rt-testing`).
+#[cfg(feature = "rt-testing")]
+pub(crate) mod testing {
+    use protocore::ports::PortError;
+    use pyo3::prelude::*;
+
+    use crate::rt::host_error::port_error_from_py;
+
+    /// `_log_exc_info(logger, msg, exc, native)`: a WARNING record for
+    /// `logger` with `exc` as its `exc_info` - the host's exception itself,
+    /// or with `native`, a native error of its class chain and message (no
+    /// object of the host) - written on this thread, outside a turn.
+    #[pyfunction]
+    #[pyo3(signature = (logger, msg, exc, native=false))]
+    pub(crate) fn _log_exc_info(
+        py: Python<'_>,
+        logger: &str,
+        msg: &str,
+        exc: &Bound<'_, PyAny>,
+        native: bool,
+    ) {
+        let err = port_error_from_py(py, PyErr::from_value(exc.clone()));
+        let err = if native {
+            let raised = err.raised();
+            PortError::exception(
+                raised.classes().iter().map(|c| c.to_string()),
+                raised.message().to_owned(),
+            )
+        } else {
+            err
+        };
+        py.detach(|| {
+            tracing::warn!(
+                target: "protocore.native",
+                py_logger = logger,
+                exc_info = &err as &(dyn std::error::Error + 'static),
+                "{msg}"
+            );
+        });
     }
 }
