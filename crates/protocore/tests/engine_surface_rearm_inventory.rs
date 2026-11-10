@@ -207,6 +207,7 @@ fn spent() -> EngineState {
         ],
         tool_call_ledger_seq: 1,
         tool_call_ledger_truncated: true,
+        circuit_broken_tools: ["Bash".to_string()].into_iter().collect(),
         per_turn: PerTurnState {
             tool_call_truncated_recovery_count: 1,
             post_tool_empty_nudge_count: 1,
@@ -321,6 +322,7 @@ fn field(state: &EngineState, name: &str) -> String {
         "tool_call_ledger" => format!("{:?}", s.tool_call_ledger),
         "tool_call_ledger_seq" => s.tool_call_ledger_seq.to_string(),
         "tool_call_ledger_truncated" => s.tool_call_ledger_truncated.to_string(),
+        "circuit_broken_tools" => format!("{:?}", s.circuit_broken_tools),
         "resumed_skill_catalog_sha256" => format!("{:?}", s.resumed_skill_catalog_sha256),
         "resumed_background_task_ids" => format!("{:?}", s.resumed_background_task_ids),
         "consecutive_empty_responses" => s.consecutive_empty_responses.to_string(),
@@ -459,7 +461,7 @@ fn classified() -> Inventory {
         idle_compaction_probe, consecutive_empty_responses, reasoning_length_cut_count,
         skip_terminal_hooks, run_cause, stored_stream_error, provider_chain_advances, run_delegated,
         exact_count_model, classified_reasoning_effort, reasoning_effort_classified,
-        run_settled_emitted, tool_call_ledger, tool_call_ledger_seq, tool_call_ledger_truncated,
+        run_settled_emitted, tool_call_ledger, tool_call_ledger_seq, tool_call_ledger_truncated, circuit_broken_tools,
     ],
     }
 }
