@@ -10,11 +10,12 @@
 #[path = "integration/harness.rs"]
 pub mod harness;
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use harness::{collect, rig, start};
 use protocore::contracts::snapshot::python_compact_json;
 use protocore::contracts::types::{Event, Message, MessageRole, Timestamp};
+use protocore::exec::lock::{Level, LevelLock};
 use protocore::ports::drive::{CallCx, DriveId, EventStream, NativeDrive, PortStream};
 use protocore::ports::snapshot::SnapshotEvent;
 use protocore::ports::{PortError, PortFuture, ready};
@@ -24,12 +25,17 @@ use protocore::tests_support::adapters::InMemoryEventStream;
 use serde_json::{Value, json};
 
 /// A host stream: `emit` only, the event recorded as it is handed over.
-#[derive(Default)]
-struct Recording(Mutex<Vec<Event>>);
+struct Recording(LevelLock<Vec<Event>>);
+
+impl Default for Recording {
+    fn default() -> Self {
+        Self(LevelLock::new(Level::Cell, Vec::new()))
+    }
+}
 
 impl EventStream for Recording {
     fn emit<'a>(&'a self, _cx: &CallCx, event: Event) -> PortFuture<'a, ()> {
-        self.0.lock().unwrap().push(event);
+        self.0.with(|events| events.push(event));
         ready(Ok(()))
     }
     fn subscribe(
@@ -93,7 +99,7 @@ async fn every_stream_gets_the_event_a_whole_snapshot_gives() {
 
     let host = Arc::new(Recording::default());
     host.emit_snapshot(&cx, deferred()).await.unwrap();
-    assert_eq!(text(&host.0.lock().unwrap()[0]), expected);
+    assert_eq!(host.0.with(|events| text(&events[0])), expected);
 
     let memory = InMemoryEventStream::new();
     memory.emit_snapshot(&cx, deferred()).await.unwrap();
