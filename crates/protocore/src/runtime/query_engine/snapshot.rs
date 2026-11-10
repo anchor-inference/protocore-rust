@@ -114,7 +114,6 @@ pub const HOST_SNAPSHOT_ATTRS: &[&str] = &[
     "_soft_stop_cause",
     "_soft_stop_stage",
     "_run_cause",
-    "_provider_chain_advances",
     "compact_checkpoint",
     "active_rule_paths",
     "discovered_rules",
@@ -387,6 +386,7 @@ fn build(
                     .run_cause
                     .as_ref()
                     .map(|cause| serde_json::to_value(cause).map_err(|e| e.to_string())),
+                provider_chain_advances: s.provider_chain_advances,
                 steer_queue: LiveQueues::snapshot_list(&s.live_queues.steer),
                 follow_up_queue: LiveQueues::snapshot_list(&s.live_queues.follow_up),
             },
@@ -570,9 +570,10 @@ fn build(
         "background_task_ids",
         Value::Array(background_task_ids.into_iter().map(Value::String).collect()),
     );
-    // Advanced only by the stream area's recovery, which the native turn
-    // refuses.
-    put("provider_chain_advances", Value::from(0));
+    put(
+        "provider_chain_advances",
+        Value::from(state_fields.provider_chain_advances),
+    );
     put(
         "provider_chain_model_name",
         chain_model.map_or(Value::Null, Value::String),
@@ -660,6 +661,7 @@ struct StateFields {
     last_step_settings: Option<Result<Value, String>>,
     reasoning_length_cut_count: i64,
     run_cause: Option<Result<Value, String>>,
+    provider_chain_advances: i64,
     steer_queue: Result<Vec<Value>, QueueRefusal>,
     follow_up_queue: Result<Vec<Value>, QueueRefusal>,
 }
