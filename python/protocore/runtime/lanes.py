@@ -6,18 +6,17 @@
 # do not edit.
 """Named lanes over shared history. Main always exists; extras take exclusive locks."""
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from dataclasses import dataclass
 from protocore.contracts.runtime_constants import LoopConstants
-MAIN = _Unbuilt("protocore.runtime.lanes.MAIN")
-Lane = _Unbuilt("protocore.runtime.lanes.Lane")
-ensure_main = _Unbuilt("protocore.runtime.lanes.ensure_main")
-refuse_lanes_when_disabled = _Unbuilt("protocore.runtime.lanes.refuse_lanes_when_disabled")
-create_lane = _Unbuilt("protocore.runtime.lanes.create_lane")
-acquire_lane = _Unbuilt("protocore.runtime.lanes.acquire_lane")
-release_lane = _Unbuilt("protocore.runtime.lanes.release_lane")
-mark_diverged = _Unbuilt("protocore.runtime.lanes.mark_diverged")
-reviewer_blocks_main = _Unbuilt("protocore.runtime.lanes.reviewer_blocks_main")
+from protocore._rs.runtime.lanes import MAIN as MAIN
+from protocore._rs.runtime.lanes import Lane as Lane
+from protocore._rs.runtime.lanes import ensure_main as ensure_main
+from protocore._rs.runtime.lanes import refuse_lanes_when_disabled as refuse_lanes_when_disabled
+from protocore._rs.runtime.lanes import create_lane as create_lane
+from protocore._rs.runtime.lanes import acquire_lane as acquire_lane
+from protocore._rs.runtime.lanes import release_lane as release_lane
+from protocore._rs.runtime.lanes import mark_diverged as mark_diverged
+from protocore._rs.runtime.lanes import reviewer_blocks_main as reviewer_blocks_main
 __all__ = [
     "MAIN",
     "Lane",

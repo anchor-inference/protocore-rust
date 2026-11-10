@@ -96,14 +96,14 @@ class AgentLoop(Protocol):
         ...
 
 
-DirectStrategy = _Unbuilt("protocore.runtime.loop_strategies.DirectStrategy")
-DeepStrategy = _Unbuilt("protocore.runtime.loop_strategies.DeepStrategy")
-_is_fallback_worthy = _Unbuilt("protocore.runtime.loop_strategies._is_fallback_worthy")
+from protocore._rs.runtime.loop_strategies import DirectStrategy as DirectStrategy
+from protocore._rs.runtime.loop_strategies import DeepStrategy as DeepStrategy
+from protocore._rs.runtime.loop_strategies import _is_fallback_worthy as _is_fallback_worthy
 from protocore._rs.runtime.loop_strategies import _plan_fallback_instruction as _plan_fallback_instruction
 from protocore._rs.runtime.loop_strategies import _parse_plan_text as _parse_plan_text
 _plan_max_tokens = _Unbuilt("protocore.runtime.loop_strategies._plan_max_tokens")
 _normalised_deltas = _Unbuilt("protocore.runtime.loop_strategies._normalised_deltas")
-select_strategy = _Unbuilt("protocore.runtime.loop_strategies.select_strategy")
+from protocore._rs.runtime.loop_strategies import select_strategy as select_strategy
 __all__ = [
     "PLAN_SUMMARY_MAX_LENGTH",
     "PLAN_TOOL_NAME",
