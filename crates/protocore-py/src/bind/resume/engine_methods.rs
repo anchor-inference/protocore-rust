@@ -351,6 +351,46 @@ fn set_resumed_tasks(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult
     Ok(())
 }
 
+/// `engine._run_delegated`.
+fn get_delegated(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    use pyo3::IntoPyObjectExt;
+    engine.with_state_host(|s| s.run_delegated).into_py_any(py)
+}
+
+fn set_delegated(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    let value = value.is_truthy()?;
+    engine.with_state_host(|s| s.run_delegated = value);
+    Ok(())
+}
+
+/// `engine._run_started_monotonic` / `engine._run_started_epoch`: the
+/// deadline clock's anchors (0.0 until the run is stamped).
+fn get_started_monotonic(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    use pyo3::IntoPyObjectExt;
+    engine
+        .with_state_host(|s| s.run_started_monotonic)
+        .into_py_any(py)
+}
+
+fn set_started_monotonic(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    let value: f64 = value.extract()?;
+    engine.with_state_host(|s| s.run_started_monotonic = value);
+    Ok(())
+}
+
+fn get_started_epoch(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    use pyo3::IntoPyObjectExt;
+    engine
+        .with_state_host(|s| s.run_started_epoch)
+        .into_py_any(py)
+}
+
+fn set_started_epoch(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    let value: f64 = value.extract()?;
+    engine.with_state_host(|s| s.run_started_epoch = value);
+    Ok(())
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     use crate::engine::slot_attrs::{SlotAttr, SlotGet, SlotSet, register};
     for (name, get, set) in [
@@ -370,6 +410,13 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
             get_resumed_tasks,
             set_resumed_tasks,
         ),
+        ("_run_delegated", get_delegated, set_delegated),
+        (
+            "_run_started_monotonic",
+            get_started_monotonic,
+            set_started_monotonic,
+        ),
+        ("_run_started_epoch", get_started_epoch, set_started_epoch),
     ] {
         register(
             m.py(),
