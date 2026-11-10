@@ -170,9 +170,8 @@ impl QueryEngineCore {
         snapshot: Bound<'py, PyAny>,
     ) -> PyResult<Py<PyAny>> {
         let py = slf.py();
-        let this = slf.get();
-        this.engine
-            .set_config(config_to_native(&slf.as_any().getattr("config")?)?);
+        let engine = slf.get().engine("resume_from_snapshot")?;
+        engine.set_config(config_to_native(&slf.as_any().getattr("config")?)?);
         let migrated = crate::bind::leaves::facade_attr(
             py,
             "protocore.contracts.snapshot",
@@ -184,7 +183,7 @@ impl QueryEngineCore {
         Ok(host_awaitable(
             py,
             Box::new(Resume {
-                engine: this.engine.clone(),
+                engine: engine.clone(),
                 host: slf.clone().unbind(),
                 snapshot,
             }),
