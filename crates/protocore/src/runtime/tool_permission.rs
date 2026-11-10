@@ -828,6 +828,20 @@ impl ToolPermissionGate {
         }
     }
 
+    /// The gate the turn's dispatcher makes (`query.py:13587`):
+    /// `ToolPermissionGate(policies=engine.tool_safety_policies, roles=...)`,
+    /// where a host that passed `None` (`tool_safety_policies_default`) gets
+    /// the defaults and an empty sequence gets none.
+    pub fn for_ports(
+        ports: &crate::ports::Ports,
+        roles: Arc<ToolRoleMap>,
+        shell: DefaultShellSafetyPolicy,
+    ) -> Self {
+        let policies =
+            (!ports.tool_safety_policies_default).then(|| ports.tool_safety_policies.to_vec());
+        Self::new(policies, None, roles, shell)
+    }
+
     /// `_default_policies(roles)`: the shell deny patterns only.
     pub fn default_policies(
         roles: &Arc<ToolRoleMap>,
@@ -1006,43 +1020,63 @@ pub fn whitelist_stage(
     subagent_whitelist: Option<&[String]>,
     child_run: bool,
 ) -> Option<ToolPermissionDecision> {
+    let refused = whitelist_with(tool_name, visibility, subagent_whitelist, || {
+        Ok::<_, std::convert::Infallible>(
+            child_run && roles.has_role(Some(tool_name), ToolRole::NeverDelegated),
+        )
+    });
+    match refused {
+        Ok(decision) => decision,
+        Err(never) => match never {},
+    }
+}
+
+/// The whitelist stage with the delegated-run refusal asked of
+/// `refuse_delegated` (`child_run and never_delegated in roles_of(name)`),
+/// which is asked only once the visibility checks let the call on.
+pub fn whitelist_with<E>(
+    tool_name: &str,
+    visibility: &ToolVisibilityPolicy,
+    subagent_whitelist: Option<&[String]>,
+    refuse_delegated: impl FnOnce() -> Result<bool, E>,
+) -> Result<Option<ToolPermissionDecision>, E> {
     let name = str_repr(tool_name);
     if visibility.blocked.contains(tool_name) {
-        return Some(ToolPermissionDecision::new(
+        return Ok(Some(ToolPermissionDecision::new(
             ToolPermissionOutcome::Deny,
             format!("tool {name} is on the tenant blocked list"),
             PermissionStage::Whitelist,
-        ));
+        )));
     }
     if !visibility.visible.is_empty()
         && !(visibility.visible.contains(tool_name)
             || visibility.pinned.contains(tool_name)
             || visibility.forced_pinned.contains(tool_name))
     {
-        return Some(ToolPermissionDecision::new(
+        return Ok(Some(ToolPermissionDecision::new(
             ToolPermissionOutcome::Deny,
             format!("tool {name} is not in the tenant visible set"),
             PermissionStage::Whitelist,
-        ));
+        )));
     }
-    if child_run && roles.has_role(Some(tool_name), ToolRole::NeverDelegated) {
-        return Some(ToolPermissionDecision::new(
+    if refuse_delegated()? {
+        return Ok(Some(ToolPermissionDecision::new(
             ToolPermissionOutcome::Deny,
             format!("tool {name} is never offered to a delegated run"),
             PermissionStage::Whitelist,
-        ));
+        )));
     }
     if let Some(allow) = subagent_whitelist
         && !allow.is_empty()
         && !allow.iter().any(|n| n == tool_name)
     {
-        return Some(ToolPermissionDecision::new(
+        return Ok(Some(ToolPermissionDecision::new(
             ToolPermissionOutcome::Deny,
             format!("tool {name} not in subagent whitelist"),
             PermissionStage::Whitelist,
-        ));
+        )));
     }
-    None
+    Ok(None)
 }
 
 #[cfg(test)]
