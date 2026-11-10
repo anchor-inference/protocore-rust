@@ -5,7 +5,7 @@
 //! Python names of the context manager, session compaction and session memory.
 
 mod common;
-mod manager;
+pub(crate) mod manager;
 mod replaced;
 mod session_memory;
 
