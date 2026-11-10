@@ -6,15 +6,14 @@
 # do not edit.
 """Low-cardinality span names; high-cardinality ids stay attributes."""
 from __future__ import annotations
-from protocore._rs import _Unbuilt
 from dataclasses import dataclass, field
 from typing import Any
 from protocore.contracts.runtime_constants import LoopConstants
-SPAN_NAMES = _Unbuilt("protocore.runtime.telemetry.SPAN_NAMES")
-Span = _Unbuilt("protocore.runtime.telemetry.Span")
-start_span = _Unbuilt("protocore.runtime.telemetry.start_span")
-mark_recovery = _Unbuilt("protocore.runtime.telemetry.mark_recovery")
-is_prometheus_safe_label = _Unbuilt("protocore.runtime.telemetry.is_prometheus_safe_label")
+from protocore._rs.runtime.telemetry import SPAN_NAMES as SPAN_NAMES
+from protocore._rs.runtime.telemetry import Span as Span
+from protocore._rs.runtime.telemetry import start_span as start_span
+from protocore._rs.runtime.telemetry import mark_recovery as mark_recovery
+from protocore._rs.runtime.telemetry import is_prometheus_safe_label as is_prometheus_safe_label
 __all__ = [
     "SPAN_NAMES",
     "Span",
