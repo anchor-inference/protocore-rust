@@ -465,7 +465,7 @@ fn tool_surface_advertisement(
     };
     let describe =
         crate::runtime::tool_surface::surface_needs_describing(&surface.digest, &audience);
-    let deferral = engine.with_state(cx, |s| s.tool_deferral.clone());
+    let deferral = engine.with_state(cx, |s| s.deferral.tool_deferral.clone());
     let groups: Vec<Value> = crate::runtime::tool_deferral::group_states(
         deferral.as_ref(),
         &std::collections::HashSet::new(),
@@ -505,7 +505,7 @@ fn tool_surface_advertisement(
 /// `_first_delta_budget(request, rc)` (`query.py:6156`): a request that
 /// asked for thinking may stay silent for the reasoning budget before its
 /// first token.
-fn first_delta_budget(
+pub fn first_delta_budget(
     request: &LLMRequest,
     rc: &crate::contracts::runtime_constants::LoopConstants,
 ) -> Option<f64> {
@@ -534,7 +534,25 @@ fn wait_delay(
 
 /// The state `_iter_with_idle_watchdog` (`query.py:6170`) keeps between two
 /// deltas: which budget the next wait gets, and when the last delta came.
-struct IdleWatchdog {
+///
+/// Contract, for a caller that reads a provider stream of its own (see
+/// [`next_watched_delta`], which does all of it):
+///
+/// * before each wait for the next delta, [`IdleWatchdog::budget`] gives the
+///   seconds the wait may last and the window they belong to (`first_token`
+///   until the first non-progress delta when a first-delta budget was given,
+///   `reasoning` while thinking deltas flow, `baseline` otherwise); an
+///   infinite budget waits without end, zero or less times out at once;
+/// * items that are not deltas (`message_start`, `content_block_start`,
+///   unknown events, items of the stream's other kind) are read within the
+///   same wait, they neither reset nor extend it;
+/// * every delta is handed to [`IdleWatchdog::observe`] with the timer's
+///   `now` before it is acted on: it logs the stall warning and moves the
+///   windows;
+/// * a wait that runs out ends the stream with [`IdleWatchdog::idle_error`]
+///   (`LLMStreamIdleError`, classified `timeout`, retryable), raised where
+///   the provider's own failure would be.
+pub struct IdleWatchdog {
     idle_timeout: f64,
     stall_threshold: f64,
     reasoning_idle_timeout: f64,
@@ -545,7 +563,9 @@ struct IdleWatchdog {
 }
 
 impl IdleWatchdog {
-    fn new(
+    /// A watchdog over the constants' idle, stall and reasoning budgets;
+    /// `first_delta_timeout` is [`first_delta_budget`] of the request.
+    pub fn new(
         rc: &crate::contracts::runtime_constants::LoopConstants,
         first_delta_timeout: Option<f64>,
     ) -> Self {
@@ -561,7 +581,7 @@ impl IdleWatchdog {
     }
 
     /// The budget of the next wait and the window it belongs to.
-    fn budget(&self) -> (f64, &'static str) {
+    pub fn budget(&self) -> (f64, &'static str) {
         match self.first_delta_timeout {
             Some(first) if self.awaiting_first_token => {
                 (first.max(self.idle_timeout), "first_token")
@@ -572,7 +592,7 @@ impl IdleWatchdog {
     }
 
     /// A delta came at `now`: the stall warning, then the windows.
-    fn observe(&mut self, item: &StreamItem, now: std::time::Duration) {
+    pub fn observe(&mut self, item: &StreamItem, now: std::time::Duration) {
         let (active, window) = self.budget();
         if let Some(last) = self.last_delta_at {
             let gap = now.saturating_sub(last).as_secs_f64();
@@ -614,7 +634,7 @@ impl IdleWatchdog {
 
     /// `LLMStreamIdleError`, classified as a timeout the next provider may
     /// answer (`query.py:6237-6256`).
-    fn idle_error(&self, active: f64, window: &str) -> crate::ports::PortError {
+    pub fn idle_error(&self, active: f64, window: &str) -> crate::ports::PortError {
         use crate::contracts::llm::{
             LlmError, LlmErrorKind, ProviderFailure, ProviderFailureReason,
         };
@@ -641,6 +661,63 @@ impl IdleWatchdog {
             crate::ports::Raised::new(LlmErrorKind::StreamIdle.class_chain(), message)
                 .with_native(Arc::new(error)),
         )
+    }
+}
+
+/// What [`next_watched_delta`] read.
+pub enum WatchedDelta {
+    /// The next delta, already observed by the watchdog.
+    Delta(StreamItem),
+    /// The provider's stream ended.
+    End,
+    /// The wait ran out: the watchdog's idle error.
+    Idle(crate::ports::PortError),
+    /// The provider's stream raised.
+    Failed(crate::ports::PortError),
+}
+
+/// `_iter_with_idle_watchdog(_as_provider_deltas(upstream), ...)`
+/// (`query.py:5429-5435`, `:6170`) for one delta: waits for the next item
+/// of `stream` that is a delta within the watchdog's budget, the stream's
+/// kind decided by its first item (`kind`, `None` before it), and hands the
+/// delta to the watchdog. A cancellation of the drive ends the wait as
+/// [`TurnError::Cancelled`].
+pub async fn next_watched_delta(
+    watchdog: &mut IdleWatchdog,
+    stream: &mut crate::ports::llm::ProviderStream,
+    kind: &mut Option<crate::ports::llm::StreamKind>,
+    cx: &CallCx,
+    timer: &dyn crate::exec::clock::Timer,
+) -> Result<WatchedDelta, TurnError> {
+    let (active, window) = watchdog.budget();
+    let began = timer.now();
+    let mut waited = false;
+    loop {
+        let delay = wait_delay(active, began, timer, waited);
+        waited = true;
+        let outcome = match delay {
+            Some(delay) => {
+                cancellable_task(cx.cancel(), timeout_task(timer, delay, stream.next(cx))).await?
+            }
+            None => Timed::Done(cancellable_task(cx.cancel(), stream.next(cx)).await?),
+        };
+        let next = match outcome {
+            Timed::Elapsed => return Ok(WatchedDelta::Idle(watchdog.idle_error(active, window))),
+            Timed::Done(next) => next,
+        };
+        let item = match next {
+            Ok(Some(item)) => item,
+            Ok(None) => return Ok(WatchedDelta::End),
+            Err(error) => return Ok(WatchedDelta::Failed(error)),
+        };
+        let k = item.kind();
+        if *kind.get_or_insert(k) != k {
+            continue;
+        }
+        if yields_delta(&item) {
+            watchdog.observe(&item, timer.now());
+            return Ok(WatchedDelta::Delta(item));
+        }
     }
 }
 
@@ -917,7 +994,10 @@ fn record_step_settings(
         .get("reasoning_effort")
         .and_then(Value::as_str);
     let (rules_mark, previous) = engine.with_state(cx, |s| {
-        (s.tool_rules_mark.clone(), s.last_step_settings.clone())
+        (
+            s.deferral.tool_rules_mark.clone(),
+            s.last_step_settings.clone(),
+        )
     });
     let values = obj(json!({
         "turn_id": engine.turn_id(),

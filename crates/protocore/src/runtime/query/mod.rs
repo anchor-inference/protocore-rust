@@ -119,8 +119,8 @@ pub fn project_public_turn_event(
 
 /// `_stamp_run_outcome` (`query_engine.py:2264-2307`) and `_run_outcome`
 /// (`:2309-2331`) for a run with no wind-down (`soft_stop.cause` is `None`
-/// until the soft-stop area builds it), no queued input (`leftover_queued_ids`
-/// empty until the live-control area builds it) and no recorded cause.
+/// until the soft-stop area builds it), the queued input left unplaced
+/// (`leftover_queued_ids`) and no recorded cause.
 pub fn stamp_run_outcome(engine: &QueryEngine, mut event: TurnEvent) -> TurnEvent {
     use crate::contracts::outcome::{RunCause, RunOutcome};
     let stop_reason = event.payload.get("stop_reason").cloned();
@@ -180,7 +180,12 @@ pub fn stamp_run_outcome(engine: &QueryEngine, mut event: TurnEvent) -> TurnEven
             serde_json::to_value(c).unwrap_or(Value::Null)
         }),
     );
-    payload.insert("leftover_queued".into(), Value::Array(Vec::new()));
+    // `leftover_queued_ids(self)`.
+    let leftover = engine.with_state_host(|s| s.live_queues.leftover_ids());
+    payload.insert(
+        "leftover_queued".into(),
+        Value::Array(leftover.into_iter().map(Value::String).collect()),
+    );
     payload.insert(
         "recoverable_after".into(),
         recoverable.map_or(Value::Null, Value::from),
@@ -1417,6 +1422,7 @@ pub async fn emit_llm_terminal(
         let config = engine.config();
         tracing::warn!(
             target: "protocore.runtime.query",
+            exc_info = exc as &(dyn std::error::Error + 'static),
             "DIAG query.internal_error run={} tenant={} turn={} exception={} message={}",
             config.run_id,
             config.tenant_id,
@@ -1444,7 +1450,7 @@ pub async fn emit_llm_terminal(
     // reason whatever its taxonomy, and each flag the verdict has.
     if let Some(classified) = llm.as_ref().and_then(|e| e.classified_fields()) {
         if let Some(reason) = classified.reason {
-            error_payload.insert("classified_reason".into(), Value::from(reason));
+            error_payload.insert("classified_reason".into(), reason);
         }
         for (key, flag) in [
             ("retryable", classified.retryable),
@@ -1662,7 +1668,7 @@ pub fn tokens_used_payload(usage: &crate::runtime::usage::TokenUsage) -> Value {
 /// `build_tool_surface(engine)` (`tool_deferral.py:856`) on a registry with
 /// no tools: the deferral is decided once, and holds nothing back.
 fn build_tool_surface(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), TurnError> {
-    let restored = engine.with_state(cx, |s| s.restored_deferred_groups.clone());
+    let restored = engine.with_state(cx, |s| s.deferral.restored_deferred_groups.clone());
     if restored.is_some() {
         return Err(TurnError::unbuilt(
             "tools",
@@ -1670,8 +1676,8 @@ fn build_tool_surface(engine: &QueryEngine, cx: &mut CallCx) -> Result<(), TurnE
         ));
     }
     engine.with_state(cx, |s| {
-        if s.tool_deferral.is_none() {
-            s.tool_deferral = Some(crate::runtime::tool_deferral::ToolDeferral::default());
+        if s.deferral.tool_deferral.is_none() {
+            s.deferral.tool_deferral = Some(crate::runtime::tool_deferral::ToolDeferral::default());
         }
     });
     Ok(())
@@ -1951,20 +1957,36 @@ pub mod policies {
     fn provider_failure(engine: &QueryEngine) -> ProviderFailurePolicy {
         use crate::runtime::turn_policies::RunCounter;
         use crate::runtime::turn_policies::provider_failure::ErrorLogger;
-        let logger = |engine: QueryEngine, name: &'static str| -> ErrorLogger {
+        let logger = |engine: QueryEngine, name: &'static str, traceback: bool| -> ErrorLogger {
             Arc::new(move |_, _, exc| {
                 let raised = exc.raised();
                 let config = engine.config();
-                tracing::warn!(
-                    target: "protocore.runtime.query",
-                    "DIAG {} run={} tenant={} turn={} exception={} message={}",
-                    name,
-                    config.run_id,
-                    config.tenant_id,
-                    engine.turn_id(),
-                    raised.class().rsplit('.').next().unwrap_or("Exception"),
-                    raised.message()
-                );
+                let exception = raised.class().rsplit('.').next().unwrap_or("Exception");
+                if traceback {
+                    // `_policy_log_stream_crash` logs with `exc_info=exc`.
+                    tracing::warn!(
+                        target: "protocore.runtime.query",
+                        exc_info = exc as &(dyn std::error::Error + 'static),
+                        "DIAG {} run={} tenant={} turn={} exception={} message={}",
+                        name,
+                        config.run_id,
+                        config.tenant_id,
+                        engine.turn_id(),
+                        exception,
+                        raised.message()
+                    );
+                } else {
+                    tracing::warn!(
+                        target: "protocore.runtime.query",
+                        "DIAG {} run={} tenant={} turn={} exception={} message={}",
+                        name,
+                        config.run_id,
+                        config.tenant_id,
+                        engine.turn_id(),
+                        exception,
+                        raised.message()
+                    );
+                }
                 Ok(())
             })
         };
@@ -2000,7 +2022,18 @@ pub mod policies {
             }),
             fallback_event: super::recovery::policy_fallback_event(engine),
             retry_event: super::recovery::policy_transient_retry_event(engine),
-            commit_usage: Arc::new(|_, _, _, _, _, _| Err(not_built("_policy_commit_usage"))),
+            // `_policy_commit_usage` (`query.py:546`) over `commit_usage`
+            // (`correctness_bind.py:22`), which does nothing while the usage
+            // ledger is off; the native engine keeps no usage rows yet.
+            commit_usage: {
+                let engine = engine.clone();
+                Arc::new(move |_, _, _, _, _, _| {
+                    if !engine.rc().usage_ledger_enabled {
+                        return Ok(None);
+                    }
+                    Err(not_built("_policy_commit_usage with the usage ledger on"))
+                })
+            },
             backoff: Arc::new(super::recovery::transient_retry_backoff_seconds),
             may_retry: super::recovery::transient_retry_permitted(engine),
             await_backoff: super::recovery::await_transient_retry_backoff(engine),
@@ -2019,8 +2052,8 @@ pub mod policies {
                     Ok(())
                 }),
             },
-            log_crash: logger(engine.clone(), "query.stream_crashed"),
-            log_failure: logger(engine.clone(), "query.stream_failed"),
+            log_crash: logger(engine.clone(), "query.stream_crashed", true),
+            log_failure: logger(engine.clone(), "query.stream_failed", false),
             store_stream_error: {
                 let engine = engine.clone();
                 Arc::new(move |exc, kind| {
@@ -2028,8 +2061,8 @@ pub mod policies {
                 })
             },
             error_reader: Arc::new(crate::runtime::loop_strategies::llm_error_of),
-            model_changed_event: None,
-            current_rung: None,
+            model_changed_event: Some(super::recovery::model_changed_event(engine)),
+            current_rung: Some(super::recovery::current_chain_rung(engine)),
             draw_retry: Some(super::recovery::draw_transient_retry(engine)),
         })
     }

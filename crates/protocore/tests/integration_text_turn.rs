@@ -418,16 +418,19 @@ async fn a_text_turn_leaves_the_engine_state_the_reference_snapshot_reads() {
     rig.engine.with_state_host(|s| {
         assert_eq!(s.skill_catalog_block.as_deref(), Some(""));
         assert_eq!(
-            s.tool_deferral.as_ref().map(|d| d.deferred_groups.clone()),
+            s.deferral
+                .tool_deferral
+                .as_ref()
+                .map(|d| d.deferred_groups.clone()),
             Some(Vec::<String>::new())
         );
-        assert!(s.restored_deferred_groups.is_none());
+        assert!(s.deferral.restored_deferred_groups.is_none());
         assert_eq!(s.turns_since_last_byte_adding_mutation, 1);
         assert_eq!(s.request_overhead_tokens_raw, 0);
         assert_eq!(s.last_observed_prompt_tokens, 0);
         assert!(s.prompt_anchor.is_none());
         assert_eq!(s.token_estimate_calibration_model, "m");
-        assert_eq!(s.tool_rules_mark, "1269979c");
+        assert_eq!(s.deferral.tool_rules_mark, "1269979c");
     });
     assert_eq!(rig.engine.rc().token_estimate_calibration, 1.0);
     let budget = rig
@@ -1111,7 +1114,7 @@ impl LlmProvider for RaisesForeignVerdict {
             lift_verdict(true, verdict.as_object().unwrap()),
         );
         error.classified_fields = Some(Box::new(ClassifiedFields {
-            reason: Some("insufficient_quota".into()),
+            reason: Some(json!("insufficient_quota")),
             retryable: Some(true),
             should_compress: Some(true),
             should_fallback: Some(true),

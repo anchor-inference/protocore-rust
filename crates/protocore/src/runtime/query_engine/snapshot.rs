@@ -63,7 +63,6 @@ pub const HOST_SNAPSHOT_ATTRS: &[&str] = &[
     "_token_estimate_calibration_model",
     "compaction_state",
     "last_heartbeat_ms",
-    "_run_delegated",
     "_pre_terminal_self_verify_used",
     "_self_verify_extra_turns_used",
     "_pre_dispatch_terminal_verify_used",
@@ -79,23 +78,7 @@ pub const HOST_SNAPSHOT_ATTRS: &[&str] = &[
     "_tool_precondition_calls",
     "_tool_precondition_attempts",
     "_tool_precondition_last_error",
-    "_pending_read_paths",
-    "_pending_reads_satisfied",
-    "_pending_reads_abandoned",
-    "_pending_reads_forced_attempts",
     "_turns_since_last_byte_adding_mutation",
-    "_longfile_forced_appends",
-    "_longfile_forced_finalizes",
-    "_longfile_active_path",
-    "_longfile_active_file_bytes",
-    "_longfile_active_file_lines",
-    "_longfile_mutation_deltas",
-    "_longfile_last_mutation_truncated",
-    "_longfile_finalized",
-    "_longfile_truncated_paths",
-    "_longfile_appends_per_path",
-    "_longfile_salvage_seq",
-    "_longfile_voluntary_seal_used",
     "_pinned_tool_result_ids",
     "_trimmed_tool_result_ids",
     "_identical_tool_counts",
@@ -111,8 +94,6 @@ pub const HOST_SNAPSHOT_ATTRS: &[&str] = &[
     "_tool_call_ledger",
     "_tool_call_ledger_seq",
     "_tool_call_ledger_truncated",
-    "_soft_stop_cause",
-    "_soft_stop_stage",
     "_run_cause",
     "compact_checkpoint",
     "active_rule_paths",
@@ -124,7 +105,6 @@ pub const HOST_SNAPSHOT_ATTRS: &[&str] = &[
     "_restored_deferred_groups",
     "_tool_group_rules_given",
     "_tool_rules_mark",
-    "_skill_catalog_block",
     "_last_request_manifest",
     "_last_step_settings",
     "_verification_lifecycle",
@@ -341,6 +321,23 @@ fn build(
         data.ensure_run_work_ledger(&allowances);
     });
     let now_monotonic = engine.clock().monotonic();
+    // What the wind-down, the declared-file read-back and the long-file
+    // convergence keep in their engine slots, as their snapshot keys.
+    let slot_fields: std::collections::HashMap<&'static str, Value> = {
+        let slots = engine.slots();
+        let mut fields =
+            slots.with_unwitnessed(|s: &mut crate::runtime::soft_stop::SoftStopState| {
+                s.snapshot_fields()
+            });
+        fields.extend(slots.with_unwitnessed(
+            |s: &mut crate::runtime::pending_reads::PendingReadsState| s.snapshot_fields(),
+        ));
+        fields.extend(slots.with_unwitnessed(
+            |s: &mut crate::runtime::longfile_convergence::LongfileState| s.snapshot_fields(),
+        ));
+        fields.into_iter().collect()
+    };
+    let slot_field = |key: &str| slot_fields.get(key).cloned().unwrap_or(Value::Null);
     let (state_fields, history) = engine.with_state_host(|s| {
         (
             StateFields {
@@ -362,12 +359,17 @@ fn build(
                 }),
                 calibration_model: s.token_estimate_calibration_model.clone(),
                 turns_since_last_byte_adding_mutation: s.turns_since_last_byte_adding_mutation,
-                deferred_tool_groups: match (&s.tool_deferral, &s.restored_deferred_groups) {
+                deferred_tool_groups: match (
+                    &s.deferral.tool_deferral,
+                    &s.deferral.restored_deferred_groups,
+                ) {
                     (Some(decision), _) => Some(decision.deferred_groups.clone()),
                     (None, Some(groups)) => Some(groups.clone()),
                     (None, None) => None,
                 },
-                tool_rules_mark: s.tool_rules_mark.clone(),
+                tool_rules_mark: s.deferral.tool_rules_mark.clone(),
+                // `sorted(self._tool_group_rules_given)` (`:3485`).
+                tool_group_rules_given: s.deferral.tool_group_rules_given.iter().cloned().collect(),
                 compaction: compaction_state(&s.compaction_state),
                 compact_checkpoint: s
                     .compact_checkpoint
@@ -387,6 +389,7 @@ fn build(
                     .as_ref()
                     .map(|cause| serde_json::to_value(cause).map_err(|e| e.to_string())),
                 provider_chain_advances: s.provider_chain_advances,
+                run_delegated: s.run_delegated,
                 steer_queue: LiveQueues::snapshot_list(&s.live_queues.steer),
                 follow_up_queue: LiveQueues::snapshot_list(&s.live_queues.follow_up),
                 live_reasoning_effort: s.live_reasoning_effort.clone(),
@@ -482,7 +485,7 @@ fn build(
         "terminal_call_forced_mode",
         opt_str(&state_fields.terminal_call_forced_mode),
     );
-    put("run_delegated", Value::Bool(false));
+    put("run_delegated", Value::Bool(state_fields.run_delegated));
     put(
         "run_started_epoch",
         Value::from(state_fields.run_started_epoch),
@@ -509,26 +512,62 @@ fn build(
     put("tool_precondition_calls", Value::from(0));
     put("tool_precondition_attempts", Value::from(0));
     put("tool_precondition_last_error", Value::Null);
-    put("pending_read_paths", Value::Array(Vec::new()));
-    put("pending_reads_satisfied", Value::Array(Vec::new()));
-    put("pending_reads_abandoned", Value::Array(Vec::new()));
-    put("pending_reads_forced_attempts", Value::from(0));
+    put("pending_read_paths", slot_field("pending_read_paths"));
+    put(
+        "pending_reads_satisfied",
+        slot_field("pending_reads_satisfied"),
+    );
+    put(
+        "pending_reads_abandoned",
+        slot_field("pending_reads_abandoned"),
+    );
+    put(
+        "pending_reads_forced_attempts",
+        slot_field("pending_reads_forced_attempts"),
+    );
     put(
         "turns_since_last_byte_adding_mutation",
         Value::from(state_fields.turns_since_last_byte_adding_mutation),
     );
-    put("longfile_forced_appends", Value::from(0));
-    put("longfile_forced_finalizes", Value::from(0));
-    put("longfile_active_path", Value::Null);
-    put("longfile_active_file_bytes", Value::from(0));
-    put("longfile_active_file_lines", Value::from(0));
-    put("longfile_mutation_deltas", Value::Array(Vec::new()));
-    put("longfile_last_mutation_truncated", Value::Bool(false));
-    put("longfile_finalized", Value::Bool(false));
-    put("longfile_truncated_paths", Value::Array(Vec::new()));
-    put("longfile_appends_per_path", Value::Object(Map::new()));
-    put("longfile_salvage_seq", Value::from(0));
-    put("longfile_voluntary_seal_used", Value::Bool(false));
+    put(
+        "longfile_forced_appends",
+        slot_field("longfile_forced_appends"),
+    );
+    put(
+        "longfile_forced_finalizes",
+        slot_field("longfile_forced_finalizes"),
+    );
+    put("longfile_active_path", slot_field("longfile_active_path"));
+    put(
+        "longfile_active_file_bytes",
+        slot_field("longfile_active_file_bytes"),
+    );
+    put(
+        "longfile_active_file_lines",
+        slot_field("longfile_active_file_lines"),
+    );
+    put(
+        "longfile_mutation_deltas",
+        slot_field("longfile_mutation_deltas"),
+    );
+    put(
+        "longfile_last_mutation_truncated",
+        slot_field("longfile_last_mutation_truncated"),
+    );
+    put("longfile_finalized", slot_field("longfile_finalized"));
+    put(
+        "longfile_truncated_paths",
+        slot_field("longfile_truncated_paths"),
+    );
+    put(
+        "longfile_appends_per_path",
+        slot_field("longfile_appends_per_path"),
+    );
+    put("longfile_salvage_seq", slot_field("longfile_salvage_seq"));
+    put(
+        "longfile_voluntary_seal_used",
+        slot_field("longfile_voluntary_seal_used"),
+    );
     put("pinned_tool_result_ids", Value::Array(Vec::new()));
     // `frozenset(str(i) for i in config.trimmed_tool_result_ids)`, sorted.
     put(
@@ -588,8 +627,9 @@ fn build(
         "tool_call_ledger_truncated",
         Value::Bool(state_fields.tool_call_ledger_truncated),
     );
-    put("soft_stop_cause", Value::Null);
-    put("soft_stop_stage", Value::from(""));
+    // `self._soft_stop_cause`, `self._soft_stop_stage` (`:3368-3369`).
+    put("soft_stop_cause", slot_field("soft_stop_cause"));
+    put("soft_stop_stage", slot_field("soft_stop_stage"));
     // `self._run_cause.model_dump(mode="json")` (`query_engine.py:3372`).
     put(
         "run_cause",
@@ -637,7 +677,16 @@ fn build(
                 Value::Array(groups.into_iter().map(Value::String).collect())
             }),
     );
-    put("tool_group_rules_given", Value::Array(Vec::new()));
+    put(
+        "tool_group_rules_given",
+        Value::Array(
+            state_fields
+                .tool_group_rules_given
+                .into_iter()
+                .map(Value::String)
+                .collect(),
+        ),
+    );
     put(
         "tool_group_rules_mark",
         Value::from(state_fields.tool_rules_mark),
@@ -689,6 +738,7 @@ struct StateFields {
     turns_since_last_byte_adding_mutation: i64,
     deferred_tool_groups: Option<Vec<String>>,
     tool_rules_mark: String,
+    tool_group_rules_given: Vec<String>,
     compaction: Value,
     compact_checkpoint: Option<Map<String, Value>>,
     skill_catalog_block_sha256: Option<String>,
@@ -696,6 +746,7 @@ struct StateFields {
     reasoning_length_cut_count: i64,
     run_cause: Option<Result<Value, String>>,
     provider_chain_advances: i64,
+    run_delegated: bool,
     steer_queue: Result<Vec<Value>, QueueRefusal>,
     follow_up_queue: Result<Vec<Value>, QueueRefusal>,
     live_reasoning_effort: Option<String>,

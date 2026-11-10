@@ -220,13 +220,14 @@ impl LlmErrorKind {
 
 /// The fields of the verdict object a raised error carried, as the
 /// terminal's `error` event reads them one by one (`query.py:6396-6411`):
-/// the reason's wire string whatever taxonomy it is from, and each flag as
+/// the reason as `getattr(reason, "value", reason)` gives it, whatever its
+/// taxonomy and type (an HTTP status stays a number), and each flag as
 /// `bool(...)` when the object has it. Set by a host whose verdict is not a
 /// [`ProviderFailure`] of this crate; `None` reads the fields off
 /// [`LlmError::classified`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ClassifiedFields {
-    pub reason: Option<String>,
+    pub reason: Option<serde_json::Value>,
     pub retryable: Option<bool>,
     pub should_compress: Option<bool>,
     pub should_fallback: Option<bool>,
@@ -321,7 +322,7 @@ impl LlmError {
             return Some((**fields).clone());
         }
         self.classified.as_ref().map(|verdict| ClassifiedFields {
-            reason: Some(verdict.reason.as_str().to_owned()),
+            reason: Some(serde_json::Value::from(verdict.reason.as_str())),
             retryable: Some(verdict.retryable),
             // `ProviderFailure` has no `should_compress`.
             should_compress: None,

@@ -296,19 +296,31 @@ impl QueryEngine {
     /// validated (`__post_init__`) unless it already was.
     pub fn new(mut config: QueryEngineConfig, ports: Ports) -> Result<Self, ConfigError> {
         config.validate()?;
+        let context_manager = initial_context_manager(&config, &ports);
         let initial = EngineState {
             token_estimate_calibration_baseline: config.rc.token_estimate_calibration,
             token_estimate_calibration_model: config.model_name.clone(),
-            tool_rules_mark: crate::runtime::tool_deferral::tool_rules_mark(
-                &crate::runtime::tool_deferral::tool_rules_scope(
-                    &config.tenant_id,
-                    config.tool_rules_session_id.as_deref(),
+            deferral: crate::runtime::tool_deferral::DeferralState {
+                tool_rules_mark: crate::runtime::tool_deferral::tool_rules_mark(
+                    &crate::runtime::tool_deferral::tool_rules_scope(
+                        &config.tenant_id,
+                        config.tool_rules_session_id.as_deref(),
+                    ),
+                    &config.tool_rules_mark_key,
                 ),
-                &config.tool_rules_mark_key,
-            ),
+                // What the seed loaded, announced beside the first
+                // advertisement (`:1853-1855`), and the groups the host
+                // seeded whole, loaded at the first surface build (`:1860`).
+                seeded_tool_names: if config.discovered_tools.is_empty() {
+                    Vec::new()
+                } else {
+                    context_manager.discovered_tool_names()
+                },
+                pending_seed_tool_groups: config.loaded_tool_groups.clone(),
+                ..Default::default()
+            },
             ..EngineState::default()
         };
-        let context_manager = initial_context_manager(&config, &ports);
         Ok(Self(Arc::new(EngineShared {
             context_manager: ArcSwap::from_pointee(context_manager),
             ports: Arc::new(ArcSwap::from_pointee(ports)),

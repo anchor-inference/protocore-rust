@@ -57,7 +57,7 @@ fn spent() -> EngineState {
     use protocore::runtime::query_engine::state::{
         HistoryEstimateMemo, IdleCompactionProbe, PromptAnchor,
     };
-    use protocore::runtime::tool_deferral::ToolDeferral;
+    use protocore::runtime::tool_deferral::{DeferralState, ToolDeferral};
 
     let history = history_of(&["hi", "there"]);
     let rc = Arc::new(LoopConstants::default());
@@ -100,11 +100,19 @@ fn spent() -> EngineState {
         terminal_only_active: true,
         last_step_settings: Some(settings),
         skill_catalog_block: Some("catalogue".into()),
-        tool_deferral: Some(ToolDeferral {
-            deferred_groups: vec!["g".into()],
-            ..ToolDeferral::default()
-        }),
-        restored_deferred_groups: Some(vec!["g".into()]),
+        deferral: DeferralState {
+            tool_deferral: Some(ToolDeferral {
+                deferred_groups: vec!["g".into()],
+                ..ToolDeferral::default()
+            }),
+            restored_deferred_groups: Some(vec!["g".into()]),
+            tool_rules_mark: "mark".into(),
+            tool_group_rules_given: ["g".to_string()].into_iter().collect(),
+            seeded_tool_names: vec!["Seeded".into()],
+            pending_seed_tool_groups: vec!["g".into()],
+            catalogue_takes_loaded_rules: true,
+            ..DeferralState::default()
+        },
         turns_since_last_byte_adding_mutation: 2,
         longfile_turn_added_bytes: true,
         request_overhead_tokens_raw: 9,
@@ -117,7 +125,6 @@ fn spent() -> EngineState {
         }),
         token_estimate_calibration_baseline: 1.5,
         token_estimate_calibration_model: "m-2".into(),
-        tool_rules_mark: "mark".into(),
         last_fitted_request_max_tokens: Some(12),
         last_dispatched_prompt: Some(("m".into(), 30)),
         compact_checkpoint: Some(CompactCheckpoint {
@@ -178,6 +185,7 @@ fn spent() -> EngineState {
         resumed_skill_catalog_sha256: Some("digest".into()),
         resumed_background_task_ids: vec!["bg-1".into()],
         provider_chain_advances: 2,
+        run_delegated: true,
         exact_token_counts: {
             let mut cache = protocore::runtime::request_budget::ExactTokenCountCache::new();
             cache.put("k", 7, 4);
@@ -239,8 +247,7 @@ fn field(state: &EngineState, name: &str) -> String {
         "terminal_only_active" => s.terminal_only_active.to_string(),
         "last_step_settings" => format!("{:?}", s.last_step_settings),
         "skill_catalog_block" => format!("{:?}", s.skill_catalog_block),
-        "tool_deferral" => format!("{:?}", s.tool_deferral),
-        "restored_deferred_groups" => format!("{:?}", s.restored_deferred_groups),
+        "deferral" => format!("{:?}", s.deferral),
         "turns_since_last_byte_adding_mutation" => {
             s.turns_since_last_byte_adding_mutation.to_string()
         }
@@ -256,7 +263,6 @@ fn field(state: &EngineState, name: &str) -> String {
         ),
         "token_estimate_calibration_baseline" => s.token_estimate_calibration_baseline.to_string(),
         "token_estimate_calibration_model" => s.token_estimate_calibration_model.clone(),
-        "tool_rules_mark" => s.tool_rules_mark.clone(),
         "last_fitted_request_max_tokens" => format!("{:?}", s.last_fitted_request_max_tokens),
         "last_dispatched_prompt" => format!("{:?}", s.last_dispatched_prompt),
         "compact_checkpoint" => format!("{:?}", s.compact_checkpoint),
@@ -299,6 +305,7 @@ fn field(state: &EngineState, name: &str) -> String {
         ),
         "live_queues" => format!("{:?}", s.live_queues),
         "provider_chain_advances" => s.provider_chain_advances.to_string(),
+        "run_delegated" => s.run_delegated.to_string(),
         "exact_token_counts" => s.exact_token_counts.with(|cache| {
             format!(
                 "{} {:?}",
@@ -427,10 +434,9 @@ fn classified() -> Inventory {
         token_estimate_calibration_model => Some("_token_estimate_calibration_model"),
         request_overhead_tokens_raw => Some("_request_overhead_tokens_raw"),
         skill_catalog_block => Some("_skill_catalog_block"),
-        tool_deferral => Some("_tool_deferral"),
-        restored_deferred_groups => Some("_restored_deferred_groups"),
+        // `_tool_deferral` and the seven attributes of `tool_deferral` beside it.
+        deferral => Some("_tool_deferral"),
         restored_model_change => Some("_restored_model_change"),
-        tool_rules_mark => Some("_tool_rules_mark"),
         live_model_name => Some("_live_model_name"),
         last_step_settings => Some("_last_step_settings"),
         // The running estimate of the history: no attribute of the pin,
@@ -451,7 +457,7 @@ fn classified() -> Inventory {
         last_fitted_request_max_tokens, last_dispatched_prompt,
         proactive_suspension_gates_left, proactive_suspension_prompt_tokens,
         idle_compaction_probe, consecutive_empty_responses, reasoning_length_cut_count,
-        skip_terminal_hooks, run_cause, stored_stream_error, provider_chain_advances,
+        skip_terminal_hooks, run_cause, stored_stream_error, provider_chain_advances, run_delegated,
         exact_count_model, classified_reasoning_effort, reasoning_effort_classified,
         run_settled_emitted, tool_call_ledger, tool_call_ledger_seq, tool_call_ledger_truncated,
     ],

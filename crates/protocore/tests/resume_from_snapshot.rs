@@ -145,3 +145,29 @@ async fn a_demotion_without_a_chain_is_refused_and_a_missing_ledger_too() {
         Err(ResumeError::Refused(m)) if m.contains("run_work_ledger")
     ));
 }
+
+#[tokio::test]
+async fn every_key_of_the_snapshot_is_restored_refused_or_named_as_derived() {
+    use protocore::runtime::query_engine::resume::{
+        IDENTITY_FIELDS, NOT_RESTORED_FIELDS, REQUIRED_CONTINUITY_FIELDS, RESTORED_FIELDS,
+        unheld_fields,
+    };
+    let source = a_finished_run().await;
+    let taken = snapshot_of(&source.engine);
+    let unheld: Vec<&str> = unheld_fields().into_iter().map(|(k, _)| k).collect();
+    let unaccounted: Vec<&String> = taken
+        .keys()
+        .filter(|key| {
+            let key = key.as_str();
+            !(RESTORED_FIELDS.contains(&key)
+                || IDENTITY_FIELDS.contains(&key)
+                || REQUIRED_CONTINUITY_FIELDS.contains(&key)
+                || NOT_RESTORED_FIELDS.contains(&key)
+                || unheld.contains(&key))
+        })
+        .collect();
+    assert!(
+        unaccounted.is_empty(),
+        "keys no resume accounts for: {unaccounted:?}"
+    );
+}

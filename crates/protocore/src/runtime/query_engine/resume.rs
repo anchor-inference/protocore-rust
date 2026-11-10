@@ -36,7 +36,9 @@ use crate::runtime::compact_checkpoint::CompactCheckpoint;
 use crate::runtime::context::compaction::CompactionState;
 use crate::runtime::deadline_clock::{DeadlineValue, restore_deadline_clock};
 use crate::runtime::live_control::QueueEntry;
+use crate::runtime::longfile_convergence::LongfileState;
 use crate::runtime::loop_state::{LoopState, assert_awaiting_is_witnessed};
+use crate::runtime::pending_reads::PendingReadsState;
 use crate::runtime::run_work_budget::RcAllowances;
 use crate::runtime::usage::TokenUsage;
 
@@ -58,8 +60,77 @@ pub const REQUIRED_CONTINUITY_FIELDS: &[&str] = &[
     "skill_catalog_block_sha256",
 ];
 
+/// The keys of the payload a resume reads into the engine's state, besides
+/// the identity, the continuity block and [`unheld_fields`].
+pub const RESTORED_FIELDS: &[&str] = &[
+    "schema_version",
+    "verification_delivery",
+    "model_name",
+    "provider_chain_advances",
+    "provider_chain_model_name",
+    "run_started_epoch",
+    "run_deadline_elapsed_seconds",
+    "run_scoped_state",
+    "history",
+    "state",
+    "turn_count",
+    "pending_interrupts",
+    "background_task_ids",
+    "usage",
+    "last_observed_prompt_tokens",
+    "prompt_anchor",
+    "request_overhead_tokens_raw",
+    "token_estimate_calibration",
+    "token_estimate_calibration_model",
+    "compaction",
+    "terminal_only_active",
+    "terminal_call_forced",
+    "terminal_call_forced_attempts",
+    "terminal_call_forced_mode",
+    "stop_requested",
+    "turns_since_last_byte_adding_mutation",
+    "steer_queue",
+    "follow_up_queue",
+    "live_model_name",
+    "reasoning_length_cut_count",
+    "run_cause",
+    "last_step_settings",
+    "run_delegated",
+    "live_reasoning_effort",
+    "classified_reasoning_effort",
+    "reasoning_effort_classified",
+    "run_settled_emitted",
+    "tool_call_ledger",
+    "tool_call_ledger_seq",
+    "tool_call_ledger_truncated",
+    "soft_stop_cause",
+    "soft_stop_stage",
+    "longfile_voluntary_seal_used",
+    "longfile_salvage_seq",
+    "longfile_appends_per_path",
+    "longfile_truncated_paths",
+    "longfile_finalized",
+    "longfile_last_mutation_truncated",
+    "longfile_mutation_deltas",
+    "longfile_active_file_lines",
+    "longfile_active_file_bytes",
+    "longfile_active_path",
+    "longfile_forced_finalizes",
+    "longfile_forced_appends",
+    "pending_reads_forced_attempts",
+    "pending_reads_abandoned",
+    "pending_reads_satisfied",
+    "pending_read_paths",
+    "trimmed_tool_result_ids",
+    "verification",
+];
+
+/// The keys of the payload no resume reads: derived from the rest, or
+/// evidence for the host (`has_final_answer`, …).
+pub const NOT_RESTORED_FIELDS: &[&str] = &["has_final_answer"];
+
 /// The run identity a snapshot is bound to (`:3672-3690`).
-const IDENTITY_FIELDS: &[&str] = &[
+pub const IDENTITY_FIELDS: &[&str] = &[
     "run_id",
     "tenant_id",
     "session_id",
@@ -79,7 +150,6 @@ pub fn unheld_fields() -> Vec<(&'static str, Value)> {
     let m = || Value::Object(Map::new());
     vec![
         ("last_heartbeat_ms", z()),
-        ("run_delegated", f()),
         ("pre_terminal_self_verify_used", f()),
         ("self_verify_extra_turns_used", z()),
         ("pre_dispatch_terminal_verify_used", f()),
@@ -95,37 +165,18 @@ pub fn unheld_fields() -> Vec<(&'static str, Value)> {
         ("tool_precondition_calls", z()),
         ("tool_precondition_attempts", z()),
         ("tool_precondition_last_error", n()),
-        ("pending_read_paths", l()),
-        ("pending_reads_satisfied", l()),
-        ("pending_reads_abandoned", l()),
-        ("pending_reads_forced_attempts", z()),
-        ("longfile_forced_appends", z()),
-        ("longfile_forced_finalizes", z()),
-        ("longfile_active_path", n()),
-        ("longfile_active_file_bytes", z()),
-        ("longfile_active_file_lines", z()),
-        ("longfile_mutation_deltas", l()),
-        ("longfile_last_mutation_truncated", f()),
-        ("longfile_finalized", f()),
-        ("longfile_truncated_paths", l()),
-        ("longfile_appends_per_path", m()),
-        ("longfile_salvage_seq", z()),
-        ("longfile_voluntary_seal_used", f()),
         ("pinned_tool_result_ids", l()),
         ("identical_tool_counts", m()),
         ("loop_guard_nudge_count", z()),
         ("live_thinking_enabled", n()),
         ("reasoning_recovery_thinking_enabled", n()),
         ("reasoning_recovery_effort", n()),
-        ("soft_stop_cause", n()),
-        ("soft_stop_stage", Value::from("")),
         ("active_rule_paths", l()),
         ("discovered_rules", l()),
         ("session_grants", l()),
         ("profile_audit", l()),
         ("spans", l()),
         ("discovered_tools", l()),
-        ("tool_group_rules_given", l()),
         ("last_request_manifest", n()),
         ("open_intents", l()),
         ("usage_rows", l()),
@@ -138,6 +189,9 @@ pub fn unheld_fields() -> Vec<(&'static str, Value)> {
 pub enum ResumeError {
     /// `ValueError(message)`: the snapshot is refused, nothing changed.
     Refused(String),
+    /// `InvalidDeadlineSnapshot(message)` (a `ValueError`): the persisted
+    /// deadline clock is not a finite non-negative number; nothing changed.
+    Deadline(String),
     /// A part the native engine cannot restore yet, or a port's error.
     Turn(TurnError),
 }
@@ -319,6 +373,7 @@ fn parse_prompt_anchor(raw: Option<&Value>) -> Option<(String, i64, i64)> {
 struct Continuity {
     compact_checkpoint: Option<CompactCheckpoint>,
     deferred_tool_groups: Option<Vec<String>>,
+    tool_group_rules_given: Vec<String>,
     tool_group_rules_mark: String,
     skill_catalog_block_sha256: Option<String>,
 }
@@ -365,6 +420,7 @@ fn parse_continuity(snapshot: &Map<String, Value>) -> Result<Continuity, ResumeE
         deferred_tool_groups: snapshot["deferred_tool_groups"]
             .is_array()
             .then(|| strings(&snapshot["deferred_tool_groups"])),
+        tool_group_rules_given: iterated_strings(&snapshot["tool_group_rules_given"]),
         tool_group_rules_mark: snapshot["tool_group_rules_mark"]
             .as_str()
             .unwrap_or_default()
@@ -373,6 +429,21 @@ fn parse_continuity(snapshot: &Map<String, Value>) -> Result<Continuity, ResumeE
             .as_str()
             .map(str::to_string),
     })
+}
+
+/// `tuple(name for name in value or [] if isinstance(name, str))`: what
+/// iterating the value yields (a list's items, a dict's keys, a string's
+/// characters), the strings of it.
+fn iterated_strings(value: &Value) -> Vec<String> {
+    match value {
+        Value::Array(items) => items
+            .iter()
+            .filter_map(|i| i.as_str().map(str::to_string))
+            .collect(),
+        Value::Object(map) => map.keys().cloned().collect(),
+        Value::String(text) => text.chars().map(String::from).collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// `_parse_step_settings(snapshot)`.
@@ -387,6 +458,79 @@ fn parse_step_settings(snapshot: &Map<String, Value>) -> Result<Option<StepSetti
             json_type(other)
         ))),
     }
+}
+
+/// The non-empty strings of a list (`[p for p in raw if isinstance(p, str) and p]`).
+fn path_list(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|p| p.as_str().filter(|p| !p.is_empty()).map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The declared-file read-back (`:3978-4000`).
+fn parse_pending_reads(snapshot: &Map<String, Value>) -> Result<PendingReadsState, ResumeError> {
+    Ok(PendingReadsState {
+        paths: path_list(snapshot.get("pending_read_paths")),
+        satisfied: path_list(snapshot.get("pending_reads_satisfied"))
+            .into_iter()
+            .collect(),
+        abandoned: path_list(snapshot.get("pending_reads_abandoned"))
+            .into_iter()
+            .collect(),
+        forced_attempts: int_or(snapshot, "pending_reads_forced_attempts", 0)?,
+    })
+}
+
+/// The long-file convergence (`:4005-4062`).
+fn parse_longfile(snapshot: &Map<String, Value>) -> Result<LongfileState, ResumeError> {
+    let deltas = match snapshot.get("longfile_mutation_deltas") {
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|d| py_int(d, "longfile_mutation_deltas"))
+            .collect::<Result<Vec<_>, _>>()?,
+        _ => Vec::new(),
+    };
+    let truncated = match snapshot.get("longfile_truncated_paths") {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(|p| p.as_str().map(str::to_string))
+            .collect(),
+        _ => Default::default(),
+    };
+    let appends = match snapshot.get("longfile_appends_per_path") {
+        Some(Value::Object(map)) => map
+            .iter()
+            .filter_map(|(k, v)| match v {
+                Value::Number(n) if n.is_i64() || n.is_u64() => n.as_i64().map(|v| (k.clone(), v)),
+                _ => None,
+            })
+            .collect(),
+        _ => Default::default(),
+    };
+    Ok(LongfileState {
+        forced_appends: int_or(snapshot, "longfile_forced_appends", 0)?,
+        forced_finalizes: int_or(snapshot, "longfile_forced_finalizes", 0)?,
+        active_path: snapshot
+            .get("longfile_active_path")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        active_file_bytes: int_or(snapshot, "longfile_active_file_bytes", 0)?,
+        active_file_lines: int_or(snapshot, "longfile_active_file_lines", 0)?,
+        mutation_deltas: deltas,
+        last_mutation_truncated: truthy(snapshot, "longfile_last_mutation_truncated"),
+        finalized: truthy(snapshot, "longfile_finalized"),
+        truncated_paths: truncated,
+        appends_per_path: appends,
+        salvage_seq: int_or(snapshot, "longfile_salvage_seq", 0)?,
+        voluntary_seal_used: truthy(snapshot, "longfile_voluntary_seal_used"),
+        ..LongfileState::default()
+    })
 }
 
 /// The compaction block (`:3757-3768`).
@@ -435,7 +579,6 @@ fn first_unheld(snapshot: &Map<String, Value>, engine: &QueryEngine) -> Option<S
     for (key, default) in unheld_fields() {
         if let Some(value) = snapshot.get(key)
             && *value != default
-            && !(key == "soft_stop_stage" && value.is_null())
             && !matches!((key, value), (_, Value::Null) if default.is_array() || default.is_object())
         {
             return Some(key.to_string());
@@ -516,7 +659,7 @@ pub async fn resume_from_snapshot(
         clock.time(),
         clock.monotonic(),
     )
-    .map_err(|e| refused(e.to_string()))?;
+    .map_err(|e| ResumeError::Deadline(e.to_string()))?;
     // The tree ledger (`:3707-3717`).
     let persisted_run_state = match snapshot.get(RUN_SCOPED_STATE_SNAPSHOT_KEY) {
         Some(state @ Value::Object(map))
@@ -598,6 +741,8 @@ pub async fn resume_from_snapshot(
         Some(v) if crate::runtime::live_control::py_falsy(v) => 0,
         Some(v) => py_int(v, "terminal_call_forced_attempts")?,
     };
+    let pending_reads = parse_pending_reads(snapshot)?;
+    let longfile = parse_longfile(snapshot)?;
     // The reasoning effort, the settle latch and the tool-call ledger
     // (`:4125-4167`).
     let restored_efforts = parse_efforts(snapshot);
@@ -722,6 +867,8 @@ pub async fn resume_from_snapshot(
         s.run_started_epoch = deadline.epoch;
         s.run_started_monotonic = deadline.monotonic_anchor;
         s.turns_since_last_byte_adding_mutation = restored_turns_since;
+        // `bool(snapshot.get("run_delegated", False))` (`:3867`).
+        s.run_delegated = truthy(snapshot, "run_delegated");
         s.live_queues.steer = queue("steer_queue");
         s.live_queues.follow_up = queue("follow_up_queue");
         s.live_model_name = live_model;
@@ -737,13 +884,43 @@ pub async fn resume_from_snapshot(
         s.compact_checkpoint = continuity.compact_checkpoint;
         s.resumed_skill_catalog_sha256 = continuity.skill_catalog_block_sha256;
         s.last_step_settings = restored_step_settings;
-        s.restored_deferred_groups = continuity.deferred_tool_groups;
-        s.tool_deferral = None;
+        // `:4237-4245`.
+        s.deferral.restored_deferred_groups = continuity.deferred_tool_groups;
+        s.deferral.tool_deferral = None;
+        s.deferral.tool_deferral_key = None;
+        s.deferral.tool_group_rules_given = continuity.tool_group_rules_given.into_iter().collect();
         if !continuity.tool_group_rules_mark.is_empty() {
-            s.tool_rules_mark = continuity.tool_group_rules_mark;
+            s.deferral.tool_rules_mark = continuity.tool_group_rules_mark;
         }
+        s.deferral.seeded_tool_names = Vec::new();
+        s.deferral.pending_seed_tool_groups = Vec::new();
     });
     engine.forget_persisted_history();
+    // The wind-down (`:4168-4182`): its state, then the notice put back in
+    // front of a run that is still wound down.
+    let soft_stop = crate::runtime::soft_stop::SoftStopState {
+        cause: snapshot
+            .get("soft_stop_cause")
+            .and_then(Value::as_str)
+            .filter(|c| !c.is_empty())
+            .map(str::to_string),
+        stage: snapshot
+            .get("soft_stop_stage")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+    };
+    let slots = engine.slots();
+    slots.with_unwitnessed(|s: &mut crate::runtime::soft_stop::SoftStopState| *s = soft_stop);
+    slots.with_unwitnessed(|s: &mut PendingReadsState| *s = pending_reads);
+    slots.with_unwitnessed(|s: &mut LongfileState| {
+        // What a snapshot does not carry stays (`_longfile_roles_warned`,
+        // `_longfile_force_next_tool`).
+        let kept = (s.roles_warned, s.force_next_tool.clone());
+        *s = longfile;
+        (s.roles_warned, s.force_next_tool) = kept;
+    });
+    crate::runtime::soft_stop::restore(engine);
     if truthy(snapshot, "stop_requested") {
         // Only ever set: `self._stop_requested.set()`.
         engine.stop_flag().set();

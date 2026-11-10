@@ -18,17 +18,32 @@ Translated in the crate, bound to Python (`crates/protocore-py/src/bind/policies
   `DeepStrategy` that does not build the plan request (`_validated_plan_args`, `_append_plan_turn`,
   `_record_plan_usage`, `_reasoning_step_payload`, `_plan_turn_reasoning`).
 
-Translated in the crate, not reached from the turn yet (the integrator calls them):
+Reached from the turn (`query/mod.rs` implements the hosts for `QueryEngine`):
 
 - `turn_policies::run_settled::maybe_run_settled_event` over `SettledHost`;
-- `turn_policies::effort_classifier::classify_reasoning_effort` over `EffortHost`;
-- `loop_strategies::NormalisedDeltas` (`_normalised_deltas`), `surface_names`; `StrategyEngine` takes the
-  real `ContextBundle`.
+- `turn_policies::effort_classifier::classify_reasoning_effort` over `EffortHost` (`Send + Sync`: the
+  host is held across the classifier's await);
+- `correctness_bind::commit_usage` as `_policy_commit_usage` while the usage ledger is off (no row is
+  written; with the ledger on the turn raises `Unbuilt`).
 
-Still `_Unbuilt` in the facade: the thirteen policy classes and `TurnPolicyRegistry` (their constructors take
-host callables - the adapters of `rt::callable` - and the registry is read by the engine's `turn_policies`
-slot), `DeepStrategy.prepare_turn` / `_fetch_plan*` (they need the loop's request builder), `correctness_bind`
-(called by the loop with the engine), `_normalised_deltas` as a Python generator.
+Bound on the engine object (`bind/policies/engine.rs`): `record_tool_call`, `tool_call_ledger`,
+`tool_call_ledger_truncated`, and the slots `_live_reasoning_effort`, `_classified_reasoning_effort`,
+`_reasoning_effort_classified`, `_run_settled_emitted`, `_tool_call_ledger_seq`, `_tool_call_ledger_truncated`.
+`_tool_call_ledger` is not a slot: the pin's attribute is the list itself, and a copy would take an
+`append` silently.
+
+`turn_policies` (`bind/policies/registry.rs`): `TURN_POLICY_ORDER`, `_order_index`, `TurnPolicyRegistry`
+(the host's policy objects in the core's order, indexed by coordinate at construction, `merged_with`,
+`at`); `RunCounter` is the pin's dataclass. `TurnPolicyRegistry.apply` driven from Python raises
+`UnbuiltError`: the turn consults the registry natively.
+
+Not reached yet: `loop_strategies::NormalisedDeltas`, `surface_names` and `DeepStrategy.prepare_turn` (the
+turn refuses `run_mode="deep"`: the plan stream needs the stream area's idle watchdog as a reusable wrapper
+and the request manifest).
+
+Still `_Unbuilt` in the facade: the thirteen policy classes (their constructors take host callables - the
+adapters of `rt::callable`; no node of the subset builds one directly), `DeepStrategy.prepare_turn` /
+`_fetch_plan*`, the rest of `correctness_bind`, `_normalised_deltas` as a Python generator.
 
 ## Files
 

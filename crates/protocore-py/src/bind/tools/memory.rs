@@ -12,7 +12,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFrozenSet, PyList, PyModule, PyString, PyTuple};
 use serde_json::{Map, Value};
 
-use crate::bind::leaves::add_function;
+use crate::bind::leaves::{add_function, publish_lazy};
 use crate::frozen_py_model;
 use crate::surface::namespace;
 
@@ -135,5 +135,7 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ns.add("ForgetInput", py.get_type::<PyForgetInput>())?;
     add_function(&ns, MODULE, wrap_pyfunction!(_normalise_kind, &ns)?)?;
     add_function(&ns, MODULE, wrap_pyfunction!(_scannable_strings, &ns)?)?;
+    super::memory_tools::register(&ns)?;
+    publish_lazy(m, MODULE, super::memory_tools::lazy)?;
     Ok(())
 }
