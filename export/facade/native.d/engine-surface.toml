@@ -9,4 +9,6 @@ names = [
     "protocore.runtime.query_engine.QueryEngineConfig",
     "protocore.runtime.query_engine.REASONING_EFFORTS",
     "protocore.runtime.query_engine.RUN_MODES",
+    "protocore.runtime.query._plain_stop_answer_floor_applies",
+    "protocore.runtime.query._suppress_terminal_only_meta_text",
 ]

@@ -508,7 +508,7 @@ _resolved_terminal_tool_name = _Unbuilt("protocore.runtime.query._resolved_termi
 _tool_name_for_call_id = _Unbuilt("protocore.runtime.query._tool_name_for_call_id")
 _history_has_terminal_tool_result = _Unbuilt("protocore.runtime.query._history_has_terminal_tool_result")
 _terminal_tool_nudge_required = _Unbuilt("protocore.runtime.query._terminal_tool_nudge_required")
-_suppress_terminal_only_meta_text = _Unbuilt("protocore.runtime.query._suppress_terminal_only_meta_text")
+from protocore._rs.runtime.query import _suppress_terminal_only_meta_text as _suppress_terminal_only_meta_text
 _apply_terminal_synthesis_output_reserve = _Unbuilt("protocore.runtime.query._apply_terminal_synthesis_output_reserve")
 _apply_context_overflow_retry_output_cap = _Unbuilt("protocore.runtime.query._apply_context_overflow_retry_output_cap")
 _history_has_file_write_result = _Unbuilt("protocore.runtime.query._history_has_file_write_result")
@@ -540,7 +540,7 @@ _emit_tool_precondition_terminal = _Unbuilt("protocore.runtime.query._emit_tool_
 _prose_gate_just_injected = _Unbuilt("protocore.runtime.query._prose_gate_just_injected")
 _terminal_tool_carries_answer_field = _Unbuilt("protocore.runtime.query._terminal_tool_carries_answer_field")
 _finalize_prose_gate_applies = _Unbuilt("protocore.runtime.query._finalize_prose_gate_applies")
-_plain_stop_answer_floor_applies = _Unbuilt("protocore.runtime.query._plain_stop_answer_floor_applies")
+from protocore._rs.runtime.query import _plain_stop_answer_floor_applies as _plain_stop_answer_floor_applies
 _run_did_non_terminal_work = _Unbuilt("protocore.runtime.query._run_did_non_terminal_work")
 _parse_write_call = _Unbuilt("protocore.runtime.query._parse_write_call")
 _run_written_content_by_path = _Unbuilt("protocore.runtime.query._run_written_content_by_path")
