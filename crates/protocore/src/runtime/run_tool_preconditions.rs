@@ -32,6 +32,22 @@ pub struct RunPreconditionState {
     pub last_error: Option<String>,
 }
 
+impl RunPreconditionState {
+    /// The snapshot's keys for the progress (`query_engine.py:3298-3301`).
+    pub fn snapshot_fields(&self) -> Vec<(&'static str, serde_json::Value)> {
+        use serde_json::Value;
+        vec![
+            ("tool_precondition_index", Value::from(self.index)),
+            ("tool_precondition_calls", Value::from(self.calls)),
+            ("tool_precondition_attempts", Value::from(self.attempts)),
+            (
+                "tool_precondition_last_error",
+                self.last_error.clone().map_or(Value::Null, Value::String),
+            ),
+        ]
+    }
+}
+
 /// `current_entry(engine)` (`run_tool_preconditions.py:52`) over the
 /// entries and the state.
 pub fn current_entry_of<'a>(
