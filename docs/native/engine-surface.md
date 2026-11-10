@@ -174,6 +174,73 @@ Real methods (another area's `#[pymethods] impl QueryEngineCore`) are found by
 the ordinary lookup and never reach `__getattr__`, so neither the registry nor
 the pin-member fallback masks them.
 
+### Other bindings reach the engine through `engine/view.rs`
+
+`native_engine(obj)` is the crate engine under an engine object (a handle),
+`engine_view(obj)` its `EngineView` with the same `EngineSlots` the turn
+reads. Any other object is a `TypeError`; an object `__new__` made without
+`__init__` an `AttributeError`.
+
+`engine.context_manager` is `QueryEngine::context_manager()` (the turn's own
+manager) as one `ContextManager` object while the crate keeps that manager;
+assigning the extension's `ContextManager` hands its state to the turn, any
+other object raises `UnbuiltError`. The summariser (`compaction_llm`, the
+ladder's rungs) is in the ports before the crate engine is made, so the
+crate builds its manager over it as the pin builds `ContextManager` after
+`compaction_llm`.
+
+### Host callables and swaps
+
+- `config.pre_terminal_self_verify_trigger` becomes
+  `QueryEngineConfig::pre_terminal_self_verify_call` wherever the binding
+  makes the crate config (`engine_config`: `__init__`, `engine.config = …`,
+  every admission, `snapshot()`/`resume_from_snapshot`): a `HostFn` called
+  synchronously with the engine object itself, held by a weak reference; a
+  falsy answer declines, a truthy non-`str` is a `TypeError`, an exception
+  travels as the host's error (`engine/self_verify.rs`).
+- `EngineHost::provider_replaced` (a chain advance in the turn) sets
+  `engine.llm` to the host object behind the new provider
+  (`LlmProvider::host_object`) without classifying it again, and
+  `engine.config` to `dataclasses.replace(config, model_name=…)`. A provider
+  of native code only leaves `engine.llm` as it was.
+- The extension's `InMemoryLLMProvider` counts attributes set on its
+  instance; the engine's native port of it (`engine/watched.rs`) goes through
+  the host adapter at every call once anything was set since the port was
+  made, so `engine.llm.stream_with_tools = fake` reaches the next request.
+  The in-memory blob store, event stream and hook manager do not have this
+  yet: a method replaced on their instance after the engine took them is not
+  seen.
+
+### A host attribute is `getattr(engine, name, None) is not None`
+
+Beside the masked names, `EngineHost::has_attr` answers for any other name
+whether the host put a value other than `None` in the instance's `__dict__`
+(kept as a list of names by `__setattr__`/`__delattr__`, read without the
+GIL). The snapshot refuses such a name (`HOST_SNAPSHOT_ATTRS`) with
+`UnbuiltError` instead of writing its default. The host seam is bound from
+`__init__`, not from the first `run()`. A slot setter given a value the
+native state cannot hold raises `UnbuiltError` naming the slot: the pin's
+attribute takes any value, so a `TypeError` would be an answer the pin never
+gives.
+
+### Names of `runtime.query`
+
+- `_plain_stop_answer_floor_applies(engine)`,
+  `_suppress_terminal_only_meta_text(engine)`: `query::terminal`'s
+  predicates (translated here, the terminal area being closed). The prose
+  gate's latches `_finalize_prose_gate_used` and
+  `_pointer_answer_repair_attempts` are host attributes on the wheel; they
+  are read off the instance's `__dict__` with the constructor's values
+  (`False`, `0`). The terminal tool's schema is read through the registry
+  port on the calling thread (a `CallCx` on a `NativeDrive`).
+- `_query(engine)`: not an async generator; it resets the per-turn state
+  when called and returns `_projected_turn_events`, an async generator over
+  the native turn that runs `query::drive_prepared` (no admission, no
+  turn-start/turn-end snapshot, no `_current_turn_task`). It calls the
+  crate's `query::drive_prepared` directly rather than
+  `QueryEngine::drive_prepared`, which would reset a second time at the
+  first step where the pin resets only at the call.
+
 ### `stop()` and `_current_turn_task`
 
 `stop()` is the pin's word for word: set `_stop_requested`; if
