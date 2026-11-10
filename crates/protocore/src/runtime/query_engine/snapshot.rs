@@ -46,6 +46,7 @@ use crate::exec::lock::{Level, LevelLock};
 use crate::ports::drive::CallCx;
 use crate::ports::history::HistorySnapshot;
 use crate::runtime::deadline_clock::consumed_deadline_seconds;
+use crate::runtime::live_control::{LiveQueues, QueueRefusal};
 use crate::runtime::request_budget::hex_digest;
 use crate::runtime::run_work_budget::RcAllowances;
 use sha2::{Digest, Sha256};
@@ -98,8 +99,6 @@ pub const HOST_SNAPSHOT_ATTRS: &[&str] = &[
     "_trimmed_tool_result_ids",
     "_identical_tool_counts",
     "_loop_guard_nudge_count",
-    "_steer_queue",
-    "_follow_up_queue",
     "_live_thinking_enabled",
     "_live_reasoning_effort",
     "_classified_reasoning_effort",
@@ -355,6 +354,8 @@ fn build(
                     .run_cause
                     .as_ref()
                     .map(|cause| serde_json::to_value(cause).map_err(|e| e.to_string())),
+                steer_queue: LiveQueues::snapshot_list(&s.live_queues.steer),
+                follow_up_queue: LiveQueues::snapshot_list(&s.live_queues.follow_up),
             },
             s.history.clone(),
         )
@@ -494,8 +495,16 @@ fn build(
     );
     put("identical_tool_counts", Value::Object(Map::new()));
     put("loop_guard_nudge_count", Value::from(0));
-    put("steer_queue", Value::Array(Vec::new()));
-    put("follow_up_queue", Value::Array(Vec::new()));
+    // `list(self._steer_queue)` / `list(self._follow_up_queue)` (`:3345-3346`).
+    let queue_error = |refusal: QueueRefusal| TurnError::Internal(refusal.0.to_string());
+    put(
+        "steer_queue",
+        Value::Array(state_fields.steer_queue.clone().map_err(queue_error)?),
+    );
+    put(
+        "follow_up_queue",
+        Value::Array(state_fields.follow_up_queue.clone().map_err(queue_error)?),
+    );
     put("live_model_name", opt_str(&state_fields.live_model_name));
     put("live_thinking_enabled", Value::Null);
     put("live_reasoning_effort", Value::Null);
@@ -617,6 +626,8 @@ struct StateFields {
     last_step_settings: Option<Result<Value, String>>,
     reasoning_length_cut_count: i64,
     run_cause: Option<Result<Value, String>>,
+    steer_queue: Result<Vec<Value>, QueueRefusal>,
+    follow_up_queue: Result<Vec<Value>, QueueRefusal>,
 }
 
 /// `effective_model_name` (`:4327`) on a state already locked.

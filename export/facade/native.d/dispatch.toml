@@ -3,4 +3,26 @@
 # from protocore._rs.<module> instead of binding a stand-in.
 
 area = "dispatch"
-names = []
+names = [
+    "protocore.runtime.permission_widen.CommandGrant",
+    "protocore.runtime.permission_widen._ENV_ASSIGN",
+    "protocore.runtime.permission_widen._METACHAR",
+    "protocore.runtime.permission_widen.apply_widen",
+    "protocore.runtime.permission_widen.grant_covers",
+    "protocore.runtime.permission_widen.has_metachar_or_env",
+    "protocore.runtime.permission_widen.preview_widen",
+    "protocore.runtime.tool_permission.HttpDnsAllowlistPolicy",
+    "protocore.runtime.tool_permission.SIDE_EFFECT_HTTP",
+    "protocore.runtime.tool_permission.SIDE_EFFECT_SANDBOX",
+    "protocore.runtime.tool_permission.SIDE_EFFECT_STATE_ONLY",
+    "protocore.runtime.tool_permission.SIDE_EFFECT_WORKSPACE",
+    "protocore.runtime.tool_permission.ShellSafetyPolicyAdapter",
+    "protocore.runtime.tool_permission.ToolPermissionDecision",
+    "protocore.runtime.tool_permission.ToolPermissionGate",
+    "protocore.runtime.tool_permission.WorkspacePathPolicy",
+    "protocore.runtime.tool_permission._logger",
+    "protocore.runtime.tool_permission._session_grant_covers",
+    "protocore.runtime.tool_permission._warn_once",
+    "protocore.runtime.tool_permission._warned_undeclared_slots",
+    "protocore.runtime.tool_permission.side_effect_class_for_roles",
+]

@@ -679,3 +679,20 @@ pub(crate) fn settle_before_pop(drive: &Drive) {
         std::thread::yield_now();
     }
 }
+
+/// `_enter_from_a_worker(n)`: `n` tasks of the runtime, each taking the GIL
+/// (to make a Python object and drop it) as soon as a worker runs it; the
+/// call returns at once. Called from an `atexit` hook, the tasks ask for
+/// the GIL while the interpreter shuts down.
+#[pyo3::pyfunction]
+pub(crate) fn _enter_from_a_worker(n: usize) -> pyo3::PyResult<()> {
+    for _ in 0..n {
+        super::runtime::spawn(async {
+            let _ = super::gil::py_try_enter(|py| {
+                let made = pyo3::types::PyList::new(py, [1, 2, 3]);
+                drop(made);
+            });
+        })?;
+    }
+    Ok(())
+}

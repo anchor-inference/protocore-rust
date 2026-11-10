@@ -6,9 +6,27 @@
 //!
 //! Every decision is the crate's; this side converts the Python objects it
 //! is handed and registers the names the facade imports from the extension.
+//!
+//! * [`skill_index`] - `protocore.runtime.skill_index`;
+//! * [`rules_activation`] - `protocore.runtime.rules_activation`;
+//! * [`live_control`] - `protocore.runtime.live_control`;
+//! * [`engine_methods`] - the public methods of `QueryEngine` that belong to
+//!   the area (`snapshot`, the live queue), a `#[pymethods]` block of its own
+//!   on the engine object.
 
 use pyo3::prelude::*;
 
-pub(crate) fn register(_m: &Bound<'_, PyModule>) -> PyResult<()> {
+mod awaiting;
+mod dataclass;
+mod engine_methods;
+mod live_control;
+mod rules_activation;
+mod skill_index;
+
+pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    skill_index::register(m)?;
+    rules_activation::register(m)?;
+    live_control::register(m)?;
+    engine_methods::register(m)?;
     Ok(())
 }

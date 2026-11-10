@@ -20,13 +20,16 @@
 //! without a file descriptor to wake it by, to look whether a loop it waits
 //! for has closed, or to deliver a log record from outside any turn.
 
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
 use pyo3::prelude::*;
+
+use super::runtime::on_runtime_thread;
 
 #[cfg(feature = "count-gil")]
 use super::counters::PY_ENTER_ON_WORKERS;
 use super::host_error::HostError;
-#[cfg(feature = "count-gil")]
-use super::runtime::on_runtime_thread;
 
 /// How many times a thread of the runtime has taken the GIL.
 #[cfg(feature = "count-gil")]
@@ -44,19 +47,67 @@ fn count() {
 #[cfg(not(feature = "count-gil"))]
 fn count() {}
 
+/// The interpreter is shutting down: no thread of the runtime takes the GIL
+/// any more (set by `_shutdown`, the binding's `atexit` hook).
+static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
+/// Threads of the runtime between the look at [`SHUTTING_DOWN`] and the end
+/// of their time with the GIL.
+static ENTERING: AtomicUsize = AtomicUsize::new(0);
+/// How long `_shutdown` waits for the threads of the runtime that are
+/// already on their way to the GIL.
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(1);
+
 /// The one place the binding attaches to the interpreter directly: under a
 /// native lock hold neither a port call nor the GIL, which both callers below
 /// have checked.
+///
+/// A thread of the runtime is a thread Python does not know. One that asks
+/// for the GIL once the interpreter finalizes is ended by CPython inside
+/// `take_gil` (`pthread_exit`): its Rust frames unwind with the thread
+/// counted as holding the GIL, so what they drop is freed without it, or
+/// the forced unwind aborts the process. So such a thread does not attach
+/// once `_shutdown` has run (and `_shutdown` waits for the ones already on
+/// their way), nor when the interpreter is finalizing (`try_attach`):
+/// `None` then. A thread of the host attaches as always.
 #[allow(clippy::disallowed_methods)]
-fn attach<F, R>(f: F) -> R
+fn attach<F, R>(f: F) -> Option<R>
 where
     F: for<'py> FnOnce(Python<'py>) -> R,
 {
     count();
-    Python::attach(f)
+    if !on_runtime_thread() {
+        return Some(Python::attach(f));
+    }
+    ENTERING.fetch_add(1, Ordering::SeqCst);
+    let out = if SHUTTING_DOWN.load(Ordering::SeqCst) {
+        None
+    } else {
+        Python::try_attach(f)
+    };
+    ENTERING.fetch_sub(1, Ordering::SeqCst);
+    out
+}
+
+/// `_shutdown()`: the binding's `atexit` hook. From now on no thread of the
+/// runtime takes the GIL; the ones already waiting for it get it while this
+/// waits (at most [`SHUTDOWN_WAIT`]) with the GIL released.
+#[pyfunction]
+#[pyo3(name = "_shutdown")]
+pub(crate) fn shutdown(py: Python<'_>) {
+    SHUTTING_DOWN.store(true, Ordering::SeqCst);
+    py.detach(|| {
+        let start = Instant::now();
+        while ENTERING.load(Ordering::SeqCst) > 0 && start.elapsed() < SHUTDOWN_WAIT {
+            std::thread::yield_now();
+        }
+    });
 }
 
 /// Run `f` with the GIL held. Panics when the thread holds a native lock.
+///
+/// A thread of the runtime that may not take the GIL any more (the
+/// interpreter is shutting down) never returns: it parks until the process
+/// ends, as CPython parks a thread of its own that asks for the GIL then.
 pub(crate) fn py_enter<F, R>(f: F) -> R
 where
     F: for<'py> FnOnce(Python<'py>) -> R,
@@ -66,7 +117,12 @@ where
         held == 0,
         "the GIL is taken while this thread holds {held} native lock(s)"
     );
-    attach(f)
+    match attach(f) {
+        Some(out) => out,
+        None => loop {
+            std::thread::park();
+        },
+    }
 }
 
 /// [`py_enter`] that answers [`HostError::LockOrder`] instead of taking the
@@ -83,5 +139,5 @@ where
         );
         return Err(HostError::LockOrder { held });
     }
-    Ok(attach(f))
+    attach(f).ok_or(HostError::LoopClosed)
 }
