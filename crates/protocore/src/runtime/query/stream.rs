@@ -346,16 +346,13 @@ pub async fn drive_one_stream(
                     }
                 }
                 "message_stop" => {
-                    // `_normalise_finish_reason` (`llm/delta_bridge.py`).
-                    let raw = ev
-                        .payload
-                        .get("stop_reason")
-                        .map(|v| match v {
-                            Value::String(s) => s.to_lowercase(),
-                            other => other.to_string().to_lowercase(),
-                        })
-                        .unwrap_or_else(|| "stop".to_string());
-                    stop_reason = Some(normalise_finish_reason(&raw).to_string());
+                    // `_normalise_finish_reason(str(value).lower())`
+                    // (`llm/delta_bridge.py`); no reason is `stop`.
+                    let finish = ev.payload.get("stop_reason").map_or(
+                        crate::contracts::llm::FinishReason::Stop,
+                        crate::runtime::llm::delta_bridge::finish_reason_of_value,
+                    );
+                    stop_reason = Some(finish.as_str().to_string());
                     // The finish delta ends the iteration (`query.py:5468`):
                     // what the provider sends after it is not read.
                     break;
@@ -997,15 +994,4 @@ async fn text_delta(
         })),
     );
     yield_event(engine, cx, evt).await
-}
-
-/// `_normalise_finish_reason(value)` (`runtime/llm/delta_bridge.py`).
-fn normalise_finish_reason(value: &str) -> &'static str {
-    match value {
-        "stop" | "end_turn" => "stop",
-        "tool_use" | "tool_call" => "tool_use",
-        "length" | "max_tokens" | "max_output_tokens" => "length",
-        "content_filter" | "filter" => "content_filter",
-        _ => "stop",
-    }
 }
