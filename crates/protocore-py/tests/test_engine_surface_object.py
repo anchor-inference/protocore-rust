@@ -507,12 +507,11 @@ def test_a_value_a_slot_cannot_hold_is_refused_as_unbuilt() -> None:
 
 
 def test_a_host_attribute_the_snapshot_cannot_see_is_refused() -> None:
-    # The write itself is refused: the value would sit in `__dict__` where
-    # neither the turn nor the snapshot reads it.
     engine = _engine()
-    with pytest.raises(rs.UnbuiltError, match="_finalize_prose_gate_used = bool"):
-        engine._finalize_prose_gate_used = True
-    assert "_finalize_prose_gate_used" not in engine.__dict__
+    engine._finalize_prose_gate_used = True
+    with pytest.raises(rs.UnbuiltError):
+        engine.snapshot()
+    engine._finalize_prose_gate_used = None
     assert isinstance(engine.snapshot(), dict)
 
 

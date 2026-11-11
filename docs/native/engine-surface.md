@@ -225,8 +225,10 @@ raises `UnbuiltError`) is not put in `__dict__` at all: `engine.name = v` and
 `del engine.name` raise `UnbuiltError` too, because a stored value would
 answer the next read while the turn never sees it. Only the names a host
 attaches on the pin (`HOST_ONLY`: `_REARM_ATTACHED_DROPPED`,
-`_REARM_ATTACHED_KEPT` and the masked seams) and names that are not the pin's
-are kept in `__dict__`; before `__init__` built the engine nothing is
+`_REARM_ATTACHED_KEPT` and the masked seams), the prose gate's two latches the
+binding reads off the instance (`query_names::INSTANCE_LATCHES`:
+`_finalize_prose_gate_used`, `_pointer_answer_repair_attempts`) and names that
+are not the pin's are kept in `__dict__`; before `__init__` built the engine nothing is
 refused. `_tool_call_truncated_recovery_count` is a slot over
 `per_turn.tool_call_truncated_recovery_count`, the counter
 `TruncatedToolCallRecoveryPolicy` spends and `run()` zeroes. The host seam is bound from

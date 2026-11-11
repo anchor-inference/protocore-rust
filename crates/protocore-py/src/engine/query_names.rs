@@ -50,6 +50,15 @@ fn instance_attr<'py>(
     dict.cast::<PyDict>()?.get_item(name)
 }
 
+/// The prose gate's latches, which the wheel's engine keeps nowhere but the
+/// instance: the engine's `__setattr__` lets a host put them there (they are
+/// read here), and the snapshot refuses a value it would not carry. Once the
+/// native turn keeps them, each becomes a slot and leaves this list.
+pub(crate) const INSTANCE_LATCHES: &[&str] = &[
+    "_finalize_prose_gate_used",
+    "_pointer_answer_repair_attempts",
+];
+
 fn latches(engine: &Bound<'_, PyAny>) -> PyResult<ProseGateLatches> {
     let used = match instance_attr(engine, "_finalize_prose_gate_used")? {
         Some(value) => value.is_truthy()?,
