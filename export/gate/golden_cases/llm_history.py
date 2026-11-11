@@ -13,9 +13,12 @@ Writes ``export/gate/golden/llm_history.jsonl`` (one case per line), which
 A case is an engine (``rc`` overrides, tool roles, a compaction checkpoint,
 pinned results, the results a previous run trimmed) and a sequence of steps.
 A step appends messages to the engine's history and builds the history the
-next request is made of with the pin's ``query._llm_history``:
-``{"append": [message], "view": [message], "evicted": [id], "trimmed":
-[id, sorted]}``. The engine is a plain object carrying exactly the
+next request is made of with the pin's ``query._llm_history``, then the
+wire's pairing repair over it (``query._repair_outbound_tool_pairing``, with
+the ``tool_result_pairing_repair`` placeholder): ``{"append": [message],
+"view": [message], "evicted": [id], "trimmed": [id, sorted], "repaired":
+[message]}``. A tool message the repair builds is stamped when it is built;
+its ``created_at`` is written as ``null`` and not compared. The engine is a plain object carrying exactly the
 attributes ``_llm_history`` reads, so the steps share its sticky trim set
 as one run does. The checkpoint's summary message is stamped when it is
 built; its ``created_at`` is written as ``null`` and not compared.
@@ -172,6 +175,25 @@ def cases() -> list[dict]:
         [*rounds, *shots[1:], *split[1:], msg(nxt(), "user", [TextBlock(text="continue")])]])
     case("next_run_defaults", {}, [[*first, msg(nxt(), "user", [TextBlock(text="and b.py")])]])
 
+    # The wire's pairing repair: an orphaned call, an orphaned result, a
+    # result out of position, duplicate ids, two results in one message.
+    rep = Counter()
+    case("repair", ALL_OFF, [[
+        msg(rep(), "user", [TextBlock(text="go")]),
+        msg(rep(), "assistant", [TextBlock(text="two"), _use("p1", "Read", {"path": "a"}),
+                                 _use("p2", "Read", {"path": "b"})]),
+        msg(rep(), "tool", [_result("p2", "b body"), _result("p1", "a body", metadata={"keep": True})]),
+        msg(rep(), "assistant", [_use("p3", "Grep", {"pattern": "x"})]),
+        msg(rep(), "user", [TextBlock(text="interjection")]),
+        msg(rep(), "tool", [_result("p3", "late")]),
+        msg(rep(), "tool", [_result("ghost", "no call")]),
+        msg(rep(), "assistant", [_use("p4", "Read", {"path": "c"}), _use("p4", "Read", {"path": "c"})]),
+        msg(rep(), "assistant", [_use("p1", "Read", {"path": "a"})]),
+        msg(rep(), "tool", [_result("p1", "second answer")]),
+        msg(rep(), "user", [_result("p3", "again")]),
+        msg(rep(), "assistant", [TextBlock(text="dangling"), _use("p5", "Write", {"path": "d"})]),
+    ]])
+
     # Everything at once, in the pin's order.
     case("all_passes", {**EVICT, **TRIM, **SPLIT, **IMAGES}, [rounds, split, shots[1:], more],
          roles=ROLES,
@@ -203,11 +225,20 @@ def run(spec: dict) -> dict:
         dumped = dump_history(view)
         if engine.compact_checkpoint is not None:
             dumped[0]["created_at"] = None
+        placeholder = engine.prompt_provider.render("tool_result_pairing_repair", {})
+        repaired = query._repair_outbound_tool_pairing(view, placeholder=placeholder)
+        built = {id(message) for message in view}
+        repaired_dump = dump_history(repaired)
+        for message, dumped_message in zip(repaired, repaired_dump, strict=True):
+            if (id(message) not in built and message.role.value == "tool") or (
+                    engine.compact_checkpoint is not None and message is view[0]):
+                dumped_message["created_at"] = None
         steps.append({
             "append": dump_history(append),
             "view": dumped,
             "evicted": evicted,
             "trimmed": sorted(engine._trimmed_tool_result_ids),
+            "repaired": repaired_dump,
         })
     return {**spec, "steps": steps}
 

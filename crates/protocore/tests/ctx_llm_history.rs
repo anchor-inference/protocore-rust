@@ -21,10 +21,10 @@ use protocore::ports::drive::{DriveId, NativeDrive};
 use protocore::ports::history::HistorySnapshot;
 use protocore::runtime::compact_checkpoint::CompactCheckpoint;
 use protocore::runtime::events::types::EventType;
-use protocore::runtime::query::request::llm_history;
+use protocore::runtime::query::request::{llm_history, repair_outbound_tool_pairing};
 use protocore::runtime::query_engine::QueryEngine;
 use protocore::tests_support::adapters::RecordedCall;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 const GOLDEN: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -147,6 +147,36 @@ fn every_step_builds_the_pins_view() {
                     serde_json::to_string(g).unwrap(),
                     serde_json::to_string(w).unwrap(),
                     "{name} step {index}: message {i}"
+                );
+            }
+            let placeholder = engine
+                .prompt_text(&cx, "tool_result_pairing_repair", Map::new())
+                .unwrap();
+            let repaired = repair_outbound_tool_pairing(built.view.clone(), &placeholder);
+            let checkpoint = !case["checkpoint"].is_null();
+            let got: Vec<Value> = repaired
+                .iter()
+                .map(|m| {
+                    let mut dumped = m.to_json();
+                    let built_here = !built.view.iter().any(|v| Arc::ptr_eq(v, m));
+                    let summary = checkpoint && Arc::ptr_eq(m, &built.view[0]);
+                    if (built_here && m.role == MessageRole::Tool) || summary {
+                        dumped["created_at"] = Value::Null;
+                    }
+                    dumped
+                })
+                .collect();
+            let want = step["repaired"].as_array().unwrap();
+            assert_eq!(
+                got.len(),
+                want.len(),
+                "{name} step {index}: repaired length"
+            );
+            for (i, (g, w)) in got.iter().zip(want).enumerate() {
+                assert_eq!(
+                    serde_json::to_string(g).unwrap(),
+                    serde_json::to_string(w).unwrap(),
+                    "{name} step {index}: repaired message {i}"
                 );
             }
             assert_eq!(
