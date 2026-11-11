@@ -48,6 +48,7 @@ files = [
     ".gitlab-ci.yml",
     ".github/workflows/gate.yml",
     "docs/native.md",
+    "docs/bisect-skip.txt",
     "docs/native/design.md",
     "docs/export.md",
     "docs/substitution.md",
