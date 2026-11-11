@@ -984,6 +984,7 @@ impl QueryEngine {
     /// (`update_rc`), and the model it is bound to.
     pub fn set_token_estimate_calibration(&self, factor: f64, model_name: &str) {
         let mut config = (*self.config()).clone();
+        let changed = config.rc.token_estimate_calibration != factor;
         let mut update = Map::new();
         update.insert("token_estimate_calibration".into(), Value::from(factor));
         match config.rc.with_update(update) {
@@ -1002,7 +1003,9 @@ impl QueryEngine {
         }
         self.set_config(config);
         self.with_state_host(|s| s.token_estimate_calibration_model = model_name.to_string());
-        if let Some(host) = self.host() {
+        // Only a factor that moved is the host's news: a rebinding to the
+        // same value (every turn's model check) costs it nothing.
+        if changed && let Some(host) = self.host() {
             host.calibration_changed(factor);
         }
     }
