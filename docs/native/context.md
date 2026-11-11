@@ -25,6 +25,7 @@ Translated in `crates/protocore`, each checked against the pin by a golden file:
 | `compaction.py` floor, ledger placement, event payload (`:2747-3081`) | `compaction/floor.rs` | `context_core.jsonl` (`tiers`, `floor`) |
 | `runtime/request_budget.py` | `runtime/request_budget.rs`, over `tool_surface` | `request_budget.jsonl` |
 | `query.py:1693` `build_llm_request` | `runtime/query/request.rs` | `ctx_outbound.rs` |
+| `query.py:1159` `_llm_history` | `runtime/query/request.rs` (`llm_history`) | `llm_history.jsonl`, `ctx_llm_history.rs` |
 
 The tiers' golden cases (`kind` `tiers`, `floor`, `clip_middle`) are recorded
 on the pin with a scripted summariser (its reply is a function of the request:
@@ -75,6 +76,31 @@ Python class yet (types area), so a summariser call of the host fails with
 `UnbuiltError` and the tier counts it as a transport failure; and a native
 coroutine of the bridge counts in `drives_total` without `drives_native`,
 so the gate reads every tier call as a turn that was not native.
+
+## The request view after a tool round
+
+`request::llm_history(engine, cx, history)` is `_llm_history` (`query.py:1159-1227`) line by
+line: `evict_history_for_llm` (pinned results from the engine state's
+`pinned_tool_result_ids`), `apply_checkpoint` over the state's `compact_checkpoint`,
+`trim_stale_results` when `tool_result_stale_trim_enabled` (the sticky set is the state's
+`trimmed_tool_result_ids`, read and replaced on every build, seeded from the config and carried
+by the snapshot), `retain_recent_tool_images` when `tool_result_image_keep` is set, and the
+split's `project_result_content` per result when `tool_result_split_enabled`. Templates render
+through `engine.prompt_text` (the config's provider, else the bundled one). It returns the view
+and the evicted call ids; `RoundContext::built` (`query/mod.rs`) takes the view as the round's
+history and the evicted ids for `TOOL_RESULT_EVICTED`.
+
+The passes run one after another as in the pin, each sharing the messages it does not rewrite;
+`OutboundPipeline` is not used here, because the trim plans over the evicted texts and the
+checkpoint changes which messages there are, so the passes cannot be planned over the history
+alone. A result the split keeps whole is decided by `split_plan` on its length and not copied.
+
+The golden (`export/gate/golden_cases/llm_history.py` → `export/gate/golden/llm_history.jsonl`,
+`--check`) records the pin's `_llm_history` over 17 cases (defaults, every pass alone, the
+sticky trim across two requests, a trim seeded by the config, pinned results, eviction by names
+and by roles, a checkpoint, the passes together, the session's next run); `tests/ctx_llm_history.rs`
+compares every message's JSON text, the evicted ids and the trim set after each step. The
+checkpoint's summary message is stamped when it is built; its `created_at` is not compared.
 
 ## The hot path
 

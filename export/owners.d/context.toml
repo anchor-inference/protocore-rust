@@ -50,6 +50,8 @@ files = [
     "export/gate/golden/wire_format.jsonl",
     "crates/protocore/tests/golden_wire_format.rs",
     "export/gate/golden_cases/_context_golden.py",
+    "export/gate/golden_cases/llm_history.py",
+    "export/gate/golden/llm_history.jsonl",
 ]
 
 # Paths this area's next files are expected at (checked, not required to exist).
