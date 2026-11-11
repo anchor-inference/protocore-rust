@@ -421,6 +421,11 @@ fn build(
                 tool_call_ledger_seq: s.tool_call_ledger_seq,
                 tool_call_ledger_truncated: s.tool_call_ledger_truncated,
                 circuit_broken_tools: s.circuit_broken_tools.iter().cloned().collect(),
+                finalize_prose_gate_used: s.finalize_prose_gate_used,
+                pointer_answer_repair_attempts: s.pointer_answer_repair_attempts,
+                pointer_answer_repair_released: s.pointer_answer_repair_released,
+                identical_tool_counts: s.identical_tool_counts.clone(),
+                loop_guard_nudge_count: s.loop_guard_nudge_count,
             },
             s.history.clone(),
         )
@@ -524,9 +529,19 @@ fn build(
     put("pre_dispatch_terminal_verify_used", Value::Bool(false));
     put("terminal_candidate", Value::Null);
     put("terminal_candidate_reveto_used", Value::Bool(false));
-    put("finalize_prose_gate_used", Value::Bool(false));
-    put("pointer_answer_repair_attempts", Value::from(0));
-    put("pointer_answer_repair_released", Value::Bool(false));
+    // `:3277-3282`.
+    put(
+        "finalize_prose_gate_used",
+        Value::Bool(state_fields.finalize_prose_gate_used),
+    );
+    put(
+        "pointer_answer_repair_attempts",
+        Value::from(state_fields.pointer_answer_repair_attempts),
+    );
+    put(
+        "pointer_answer_repair_released",
+        Value::Bool(state_fields.pointer_answer_repair_released),
+    );
     // `sorted(self._circuit_broken_tools)` (`:3287`).
     put(
         "circuit_broken_tools",
@@ -642,8 +657,22 @@ fn build(
                 .collect(),
         ),
     );
-    put("identical_tool_counts", Value::Object(Map::new()));
-    put("loop_guard_nudge_count", Value::from(0));
+    // `dict(self._identical_tool_counts)` and `_loop_guard_nudge_count`
+    // (`:3343-3344`).
+    put(
+        "identical_tool_counts",
+        Value::Object(
+            state_fields
+                .identical_tool_counts
+                .iter()
+                .map(|(fingerprint, count)| (fingerprint.clone(), Value::from(*count)))
+                .collect(),
+        ),
+    );
+    put(
+        "loop_guard_nudge_count",
+        Value::from(state_fields.loop_guard_nudge_count),
+    );
     // `list(self._steer_queue)` / `list(self._follow_up_queue)` (`:3345-3346`).
     let queue_error = |refusal: QueueRefusal| TurnError::Internal(refusal.0.to_string());
     put(
@@ -862,6 +891,11 @@ struct StateFields {
     tool_call_ledger_seq: i64,
     tool_call_ledger_truncated: bool,
     circuit_broken_tools: Vec<String>,
+    finalize_prose_gate_used: bool,
+    pointer_answer_repair_attempts: i64,
+    pointer_answer_repair_released: bool,
+    identical_tool_counts: Vec<(String, i64)>,
+    loop_guard_nudge_count: i64,
     open_intents: Vec<crate::runtime::intent::IntentRecord>,
     pinned_tool_result_ids: Vec<String>,
     trimmed_tool_result_ids: Vec<String>,

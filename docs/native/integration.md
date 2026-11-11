@@ -85,39 +85,47 @@ an area adding a recovery latch resets it there.
 
 ## The core set of turn policies
 
-The pin builds its set once (`_CORE_TURN_POLICIES`, `query.py:13710-13895`,
+The pin builds its set once (`_CORE_TURN_POLICIES`, `query.py:13714-13895`,
 in the order of `TURN_POLICY_ORDER`) from 13 policies, each handed the loop
-primitives it borrows. The native turn assembles eight of them in
+primitives it borrows. The native turn assembles twelve of them in
 `skeleton_core_policies` (`runtime/query/mod.rs`) unless the host installs a
-set of its own. Not every one of the 13 is native yet, and the
-coordinate of a missing policy is consulted all the same: a `consult` at a
-coordinate with no policy answers "carry on". The sentence "a run on the
-skeleton never reaches the seams where they would act differently", which
-the doc comment of `SKELETON_POLICIES` makes, is therefore **not true** for a
-turn that runs tools: the tool round is native, and the rows marked "no"
-below are runs that end or go on differently from the pin without an
-error. Where the loop has a guard that refuses loudly instead, the table
-says so.
+set of its own (`EngineSeams::core_policies`).
 
-| name in `TURN_POLICY_ORDER` | policy of the pin | native | when it is missing |
+`policies::PIN_CORE_SET` is the pin's set as the crate holds it - name, the
+line of `query.py` the constructor stands on, coordinates - and
+`export/gate/golden/core_policy_set.jsonl` is the same set recorded on the
+pinned package by `export/gate/golden_cases/core_policy_set.py` (`--check`).
+`policies::NOT_BUILT` lists every policy of the pin the native set does not
+build, with a test of whether the pin's policy would act at a coordinate.
+`consult` asks it first at every coordinate: where an unbuilt policy of the
+pin would act and no policy of that name is installed, the consultation is
+`Unbuilt`, not "carry on". `tests/integration_core_policy_set.rs` fails when
+the pin's set and the crate's copy differ, when a policy of the pin is
+neither built nor in `NOT_BUILT`, or when a built policy answers at other
+coordinates than the pin's.
+
+| name in `TURN_POLICY_ORDER` | policy of the pin | native | notes |
 |---|---|---|---|
 | `longfile_convergence` | `LongFileConvergencePolicy` | yes |  |
 | `run_ceilings` | `RunCeilingsPolicy` | yes |  |
 | `empty_model_turn` | `EmptyModelTurnPolicy` | yes |  |
-| `truncated_tool_call_recovery` | `TruncatedToolCallRecoveryPolicy` | yes | without it a call cut short outside the output cap is refused rather than dispatched |
+| `truncated_tool_call_recovery` | `TruncatedToolCallRecoveryPolicy` | yes |  |
 | `output_cap_recovery` | `OutputCapRecoveryPolicy` | yes | the mid-call salvage callbacks are dispatch's and refuse loudly |
-| `terminal_nudge` | `TerminalNudgePolicy` | no | loud: `Unbuilt` at the `finish_nudge` seam for a run that owes its terminal call, unless the host installed a policy named `terminal_nudge` |
-| `answer_floor` | `AnswerFloorPolicy` | no | quiet: a plain stop with a short answer or a pointer is not repaired (`terminal::plain_stop_answer_floor_applies` exists and nothing calls it) |
+| `terminal_nudge` | `TerminalNudgePolicy` | no | loud (`NOT_BUILT`): `Unbuilt` at `turn_start` while a forcing is armed and at `finish_nudge` for a run that owes its terminal call |
+| `answer_floor` | `AnswerFloorPolicy` | yes | latches `finalize_prose_gate_used`, `pointer_answer_repair_attempts`, `pointer_answer_repair_released` live in the engine state and the snapshot |
 | `empty_completion_guard` | `EmptyCompletionGuardPolicy` | yes |  |
-| `terminal_tool_finish` | `TerminalToolFinishPolicy` | no | quiet: a terminal tool's result does not complete the run (it stays `RUNNING`, no `message_stop`) |
-| `per_iteration_compaction` | `PerIterationCompactionPolicy` | no | quiet: a tool loop that crosses the compaction trigger midway is not compacted (`compaction_per_iteration_enabled` is on by default); only the compaction at the start of a turn runs |
-| `stream_loop_guard` | `StreamLoopGuardPolicy` | no | loud: `drive_one_stream` refuses `loop_guard_enabled`; with the guard off the pin still counts identical tool calls into the snapshot, and the native snapshot writes `{}` |
+| `terminal_tool_finish` | `TerminalToolFinishPolicy` | yes | pairs the abandoned calls, seals the run `COMPLETED` |
+| `per_iteration_compaction` | `PerIterationCompactionPolicy` | yes | over `compaction_round::run_compaction_into` |
+| `stream_loop_guard` | `StreamLoopGuardPolicy` | yes | with the guard off it counts identical calls (`identical_tool_counts`, `loop_guard_nudge_count`, both in the snapshot); `drive_one_stream` still refuses `loop_guard_enabled` loudly, so the repeated-tail probe is never reached |
 | `provider_failure` | `ProviderFailurePolicy` | yes |  |
 | `cancellation` | `CancellationPolicy` | yes |  |
 
-The three "quiet" rows are the open differences of the turn with tools;
-until a policy is built, its seam should refuse loudly where the pin's policy
-would act. This table is edited when a policy joins the set.
+A turn error that crosses a policy (a `PolicyStop`, a turn-state method, a
+seam callable) goes through the one conversion `From<TurnError> for
+PortError` / `PolicyStop` (`query_engine/mod.rs`), which carries the original
+and reads it back: a close stays a close, a cancellation a cancellation, an
+illegal transition `InvalidStateTransitionError`; only `TurnError::Unbuilt`
+is `UnbuiltError`.
 
 ## The engine's own pieces
 

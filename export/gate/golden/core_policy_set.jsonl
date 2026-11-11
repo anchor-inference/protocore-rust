@@ -1,0 +1,13 @@
+{"coordinates": ["terminal_tool_finish", "turn_end", "voluntary_finish"], "line": 13716, "name": "longfile_convergence"}
+{"coordinates": ["turn_budget", "turn_start"], "line": 13730, "name": "run_ceilings"}
+{"coordinates": ["empty_model_turn"], "line": 13747, "name": "empty_model_turn"}
+{"coordinates": ["tool_calls_ready"], "line": 13880, "name": "truncated_tool_call_recovery"}
+{"coordinates": ["output_truncated"], "line": 13813, "name": "output_cap_recovery"}
+{"coordinates": ["finish_nudge", "turn_start"], "line": 13791, "name": "terminal_nudge"}
+{"coordinates": ["answer_floor"], "line": 13720, "name": "answer_floor"}
+{"coordinates": ["terminal_tool_finish", "voluntary_finish"], "line": 13776, "name": "empty_completion_guard"}
+{"coordinates": ["terminal_tool_finish"], "line": 13842, "name": "terminal_tool_finish"}
+{"coordinates": ["iteration_end"], "line": 13786, "name": "per_iteration_compaction"}
+{"coordinates": ["stream_settled"], "line": 13843, "name": "stream_loop_guard"}
+{"coordinates": ["finish_nudge", "stream_failed", "stream_settled"], "line": 13852, "name": "provider_failure"}
+{"coordinates": ["cancel_checkpoint"], "line": 13812, "name": "cancellation"}

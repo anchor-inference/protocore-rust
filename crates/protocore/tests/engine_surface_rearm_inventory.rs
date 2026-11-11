@@ -215,6 +215,11 @@ fn spent() -> EngineState {
         tool_call_ledger_seq: 1,
         tool_call_ledger_truncated: true,
         circuit_broken_tools: ["Bash".to_string()].into_iter().collect(),
+        finalize_prose_gate_used: true,
+        pointer_answer_repair_attempts: 1,
+        pointer_answer_repair_released: true,
+        identical_tool_counts: vec![("Read:{}".to_string(), 2)],
+        loop_guard_nudge_count: 1,
         compaction_attempted_for_current_turn: true,
         reactive_compaction_attempted_for_current_turn: true,
         proactive_compaction_attempted_for_next_message: true,
@@ -345,6 +350,11 @@ fn field(state: &EngineState, name: &str) -> String {
         "tool_call_ledger_seq" => s.tool_call_ledger_seq.to_string(),
         "tool_call_ledger_truncated" => s.tool_call_ledger_truncated.to_string(),
         "circuit_broken_tools" => format!("{:?}", s.circuit_broken_tools),
+        "finalize_prose_gate_used" => s.finalize_prose_gate_used.to_string(),
+        "pointer_answer_repair_attempts" => s.pointer_answer_repair_attempts.to_string(),
+        "pointer_answer_repair_released" => s.pointer_answer_repair_released.to_string(),
+        "identical_tool_counts" => format!("{:?}", s.identical_tool_counts),
+        "loop_guard_nudge_count" => s.loop_guard_nudge_count.to_string(),
         "pinned_tool_result_ids" => format!("{:?}", s.pinned_tool_result_ids),
         "trimmed_tool_result_ids" => format!("{:?}", s.trimmed_tool_result_ids),
         "compaction_attempted_for_current_turn" => {
@@ -508,7 +518,8 @@ fn classified() -> Inventory {
         compaction_attempted_for_current_turn, reactive_compaction_attempted_for_current_turn,
         proactive_compaction_attempted_for_next_message, context_overflow_retry_max_tokens,
         context_overflow_corrective_retry_count, max_output_recovery_count,
-        terminal_backstop_turn_active,
+        terminal_backstop_turn_active, finalize_prose_gate_used, pointer_answer_repair_attempts,
+        pointer_answer_repair_released, identical_tool_counts, loop_guard_nudge_count,
     ],
     }
 }

@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 
-use super::{HistoryEstimate, obj, turn_event, yield_event};
+use super::{HistoryEstimate, obj, turn_event};
 use crate::contracts::llm::{LLMObservabilityContext, LLMRequest, LlmError};
 use crate::contracts::recovery::RecoveryKind;
 use crate::contracts::types::{HookEvent, Message};
@@ -274,19 +274,6 @@ fn compaction_model(engine: &QueryEngine, cx: &CallCx) -> Option<CompactionModel
     })
 }
 
-/// A state change of the pass: the transition, then its event.
-async fn move_to(
-    engine: &QueryEngine,
-    cx: &mut CallCx,
-    to: LoopState,
-    reason: &str,
-) -> Result<(), TurnError> {
-    let from = engine.state();
-    engine.transition_to(to)?;
-    let evt = super::state_change(engine, from, to, reason);
-    yield_event(engine, cx, evt).await
-}
-
 /// `async for evt in _run_compaction(engine, force=..., reason=...)`
 /// (`query.py:2856-3093`): one proactive compaction attempt, between
 /// `compacting` and back to `running`.
@@ -300,7 +287,7 @@ pub async fn run_compaction(
 }
 
 /// [`run_compaction`] with `protect_tail_from_index` (the per-iteration
-/// gate's in-flight tool batch).
+/// gate's in-flight tool batch), its events yielded by the turn.
 pub async fn run_compaction_protecting(
     engine: &QueryEngine,
     cx: &mut CallCx,
@@ -308,13 +295,40 @@ pub async fn run_compaction_protecting(
     reason: &str,
     protect_tail_from_index: Option<i64>,
 ) -> Result<(), TurnError> {
-    let llm_tiers = proactive_llm_tiers_allowed(engine);
-    if proactive_pass_is_idle(engine, force, protect_tail_from_index, llm_tiers)? {
-        return Ok(());
-    }
-    move_to(
+    let mut sink = super::policies::TurnSink::new(engine, cx);
+    let ran = run_compaction_into(
         engine,
         cx,
+        force,
+        reason,
+        protect_tail_from_index,
+        &mut sink,
+    )
+    .await;
+    sink.finish(ran)
+}
+
+/// `_run_compaction(engine, force=..., reason=..., protect_tail_from_index=...)`
+/// (`query.py:2856-3093`) as a policy's compactor: the same pass, its events
+/// handed to `out` (the per-iteration gate reads the tokens off the
+/// `compaction_completed` that goes by).
+pub async fn run_compaction_into(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    force: bool,
+    reason: &str,
+    protect_tail_from_index: Option<i64>,
+    out: &mut dyn EventSink,
+) -> Result<(), PolicyStop> {
+    let llm_tiers = proactive_llm_tiers_allowed(engine);
+    if proactive_pass_is_idle(engine, force, protect_tail_from_index, llm_tiers)
+        .map_err(PolicyStop::from)?
+    {
+        return Ok(());
+    }
+    move_to_out(
+        engine,
+        out,
         LoopState::Compacting,
         &format!("compaction_triggered:{reason}"),
     )
@@ -324,9 +338,9 @@ pub async fn run_compaction_protecting(
     let rc = manager.rc();
     let budgets = derive_budgets(&rc);
     let tokens_before = manager.current_prompt_tokens(&history_vec(&engine.history()));
-    super::persist_history(engine)?;
+    super::persist_history(engine).map_err(PolicyStop::from)?;
     let history_before_pass = engine.history();
-    let started = turn_event(
+    out.emit(turn_event(
         engine,
         EventType::CompactionStarted,
         obj(json!({
@@ -339,18 +353,20 @@ pub async fn run_compaction_protecting(
             "history_messages": history_before_pass.len(),
             "holds_settled": engine.rc().run_settled_enabled,
         })),
-    );
-    yield_event(engine, cx, started).await?;
+    ))
+    .await?;
 
     let mut payload = Map::new();
     payload.insert("reason".into(), Value::from(reason));
     let (pre_compact, pre_compact_evt) =
-        super::fire_lifecycle(engine, cx, HookEvent::PreCompact, payload).await?;
+        super::fire_lifecycle(engine, cx, HookEvent::PreCompact, payload)
+            .await
+            .map_err(PolicyStop::from)?;
     if let Some(evt) = pre_compact_evt {
-        yield_event(engine, cx, evt).await?;
+        out.emit(evt).await?;
     }
     if !pre_compact.allowed() {
-        let evt = turn_event(
+        out.emit(turn_event(
             engine,
             EventType::HookFired,
             obj(json!({
@@ -358,9 +374,15 @@ pub async fn run_compaction_protecting(
                 "decision": pre_compact.verdict.as_str(),
                 "reason": pre_compact.reason,
             })),
-        );
-        yield_event(engine, cx, evt).await?;
-        return move_to(engine, cx, LoopState::Running, "compaction_refused_by_hook").await;
+        ))
+        .await?;
+        return move_to_out(
+            engine,
+            out,
+            LoopState::Running,
+            "compaction_refused_by_hook",
+        )
+        .await;
     }
 
     let model = compaction_model(engine, cx);
@@ -372,7 +394,7 @@ pub async fn run_compaction_protecting(
         reactive: false,
     };
     let mut history = history_vec(&history_before_pass);
-    let mut state = engine.with_state(cx, |s| s.compaction_state.clone());
+    let mut state = engine.with_state_host(|s| s.compaction_state.clone());
     let outcome = if force {
         manager
             .force_compaction(cx, &mut history, &mut state, model.as_ref(), &request)
@@ -388,15 +410,17 @@ pub async fn run_compaction_protecting(
 
     let attempt = match outcome {
         Ok(attempt) => attempt,
-        Err(PassError::Port(error)) => return Err(error.into()),
+        Err(PassError::Port(error)) => return Err(PolicyStop::from(TurnError::from(error))),
         Err(PassError::Exhausted { message, .. }) => {
             let mut payload = Map::new();
             payload.insert("reason".into(), Value::from(reason));
             payload.insert("error".into(), Value::from(message.clone()));
             let (_, rollback_evt) =
-                super::fire_lifecycle(engine, cx, HookEvent::CompactionRollback, payload).await?;
+                super::fire_lifecycle(engine, cx, HookEvent::CompactionRollback, payload)
+                    .await
+                    .map_err(PolicyStop::from)?;
             if let Some(evt) = rollback_evt {
-                yield_event(engine, cx, evt).await?;
+                out.emit(evt).await?;
             }
             suspend_proactive_compaction(engine);
             tracing::warn!(
@@ -406,9 +430,9 @@ pub async fn run_compaction_protecting(
                 reason,
                 message
             );
-            return move_to(
+            return move_to_out(
                 engine,
-                cx,
+                out,
                 LoopState::Running,
                 "compaction_exhausted_proactive_suspended",
             )
@@ -416,37 +440,44 @@ pub async fn run_compaction_protecting(
         }
     };
 
-    engine.with_state(cx, |s| {
-        s.proactive_compaction_attempted_for_next_message = true
-    });
+    engine.with_state_host(|s| s.proactive_compaction_attempted_for_next_message = true);
     unload_tools_over_cap(engine, reason);
     let mut completed = compaction_event_payload(&attempt, reason);
     completed.extend(history_rewrite(&history_before_pass, &engine.history()));
-    let evt = turn_event(engine, EventType::CompactionCompleted, completed);
-    yield_event(engine, cx, evt).await?;
+    out.emit(turn_event(
+        engine,
+        EventType::CompactionCompleted,
+        completed,
+    ))
+    .await?;
     let mut payload = Map::new();
     payload.insert("reason".into(), Value::from(reason));
     payload.insert("tokens_before".into(), Value::from(attempt.tokens_before));
     payload.insert("tokens_after".into(), Value::from(attempt.tokens_after));
-    let (_, commit_evt) =
-        super::fire_lifecycle(engine, cx, HookEvent::CompactionCommit, payload).await?;
+    let (_, commit_evt) = super::fire_lifecycle(engine, cx, HookEvent::CompactionCommit, payload)
+        .await
+        .map_err(PolicyStop::from)?;
     if let Some(evt) = commit_evt {
-        yield_event(engine, cx, evt).await?;
+        out.emit(evt).await?;
     }
     let mut payload = Map::new();
     payload.insert("reason".into(), Value::from(reason));
-    let (_, after_evt) = super::fire_lifecycle(engine, cx, HookEvent::PostCompact, payload).await?;
+    let (_, after_evt) = super::fire_lifecycle(engine, cx, HookEvent::PostCompact, payload)
+        .await
+        .map_err(PolicyStop::from)?;
     if let Some(evt) = after_evt {
-        yield_event(engine, cx, evt).await?;
+        out.emit(evt).await?;
     }
     // `commit_usage(engine, kind="compaction", ...)`.
-    if let Some(evt) = super::commit_usage(engine)? {
-        yield_event(engine, cx, evt).await?;
+    if let Some(evt) = super::commit_usage(engine).map_err(PolicyStop::from)? {
+        out.emit(evt).await?;
     }
     // The diagnostic scalar describes the request before the rewrite.
-    engine.with_state(cx, |s| s.last_observed_prompt_tokens = 0);
-    super::persist_snapshot(engine, cx).await?;
-    move_to(engine, cx, LoopState::Running, "compaction_completed").await
+    engine.with_state_host(|s| s.last_observed_prompt_tokens = 0);
+    super::persist_snapshot(engine, cx)
+        .await
+        .map_err(PolicyStop::from)?;
+    move_to_out(engine, out, LoopState::Running, "compaction_completed").await
 }
 
 // ---- the reactive path ---------------------------------------------------
