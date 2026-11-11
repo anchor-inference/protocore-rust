@@ -237,6 +237,7 @@ pub(crate) fn native_handle(state: &Bound<'_, PyRunScopedState>) -> PyResult<Run
     }
     let handle = this.native(py, RunScopedState::default).clone();
     drop(this);
+    pull_allowances(state, &handle)?;
     remember(state)?;
     let sync: Arc<dyn protocore::contracts::run_state::RunStateHostSync> = Arc::new(HostSync {
         state: Arc::new(PyWeakrefReference::new(state)?.into_any().unbind()),
@@ -365,11 +366,129 @@ impl protocore::contracts::run_state::RunStateHostSync for HostSync {
                 .and_then(|held| held.downcast_ref::<RunScopedState>())
                 .cloned();
             match handle {
-                Some(handle) => push_native_writes(state, &handle),
+                Some(handle) => {
+                    push_native_writes(state, &handle)?;
+                    adopt_allowances(state, &handle)
+                }
                 None => Ok(()),
             }
         });
     }
+}
+
+/// Whether two `Arc`s, of any pointee type, point at the same object.
+fn same_object<A: ?Sized, B: ?Sized>(a: &Arc<A>, b: &Arc<B>) -> bool {
+    std::ptr::addr_eq(Arc::as_ptr(a), Arc::as_ptr(b))
+}
+
+/// The tree's allowances (`run_work_ledger`, `subagent_tree_budget`) from
+/// the fields into the handle: the native object's own crate value, so a
+/// charge the turn makes is the one the host reads and a snapshot states
+/// what the host put there. A field left `None` keeps what the crate
+/// minted (`ensure_run_work_ledger`), which is put on the field instead,
+/// as the reference's `ensure_*` puts it there. A field holding an object
+/// of the host's own type is not read: the handle names it
+/// (`foreign_allowance`) and a snapshot refuses.
+fn pull_allowances(state: &Bound<'_, PyRunScopedState>, handle: &RunScopedState) -> PyResult<()> {
+    use crate::bind::leaves::{PyRunWorkLedger, PySubagentTreeBudget};
+    let py = state.py();
+    let (ledger, budget) = {
+        let this = state.borrow();
+        (
+            field(&this.values, py, RUN_WORK_LEDGER),
+            field(&this.values, py, SUBAGENT_TREE_BUDGET),
+        )
+    };
+    let mut foreign = None;
+    if let Ok(native) = ledger.cast::<PyRunWorkLedger>() {
+        let shared = native.get().shared();
+        handle.with(|d| {
+            if !d
+                .run_work_ledger
+                .as_ref()
+                .is_some_and(|held| same_object(held, &shared))
+            {
+                d.run_work_ledger = Some(shared);
+            }
+        });
+    } else if !ledger.is_none() {
+        foreign = Some("run_work_ledger");
+    }
+    if let Ok(native) = budget.cast::<PySubagentTreeBudget>() {
+        let shared = native.get().shared();
+        handle.with(|d| {
+            if !d
+                .subagent_tree_budget
+                .as_ref()
+                .is_some_and(|held| same_object(held, &shared))
+            {
+                d.subagent_tree_budget = Some(shared);
+            }
+        });
+    } else if !budget.is_none() && foreign.is_none() {
+        foreign = Some("subagent_tree_budget");
+    }
+    handle.with(|d| d.foreign_allowance = foreign);
+    adopt_allowances(state, handle)
+}
+
+/// The tree's allowances from the handle onto the fields, where the field
+/// does not already hold the same object: what the crate minted or a
+/// resume restored is what `run_state.run_work_ledger` /
+/// `run_state.subagent_tree_budget` read. An allowance the handle does not
+/// hold leaves the field alone, and so does a field of the host's own type.
+pub(crate) fn adopt_allowances(
+    state: &Bound<'_, PyRunScopedState>,
+    handle: &RunScopedState,
+) -> PyResult<()> {
+    use crate::bind::leaves::{PyRunWorkLedger, PySubagentTreeBudget};
+    use protocore::runtime::run_work_budget::SharedRunWorkLedger;
+    use protocore::runtime::subagent_budget::SubagentTreeBudget;
+    let py = state.py();
+    let (ledger, budget, foreign) = handle.with(|d| {
+        (
+            d.run_work_ledger.clone(),
+            d.subagent_tree_budget.clone(),
+            d.foreign_allowance,
+        )
+    });
+    if foreign.is_some() {
+        return Ok(());
+    }
+    let (held_ledger, held_budget) = {
+        let this = state.borrow();
+        (
+            field(&this.values, py, RUN_WORK_LEDGER),
+            field(&this.values, py, SUBAGENT_TREE_BUDGET),
+        )
+    };
+    if let Some(ledger) = ledger {
+        let same = held_ledger
+            .cast::<PyRunWorkLedger>()
+            .is_ok_and(|held| same_object(&held.get().shared(), &ledger));
+        if !same
+            && let Some(shared) = ledger
+                .as_any_arc()
+                .and_then(|any| any.downcast::<SharedRunWorkLedger>().ok())
+        {
+            let object = Py::new(py, PyRunWorkLedger::from_shared(shared))?.into_any();
+            state.borrow_mut().values[RUN_WORK_LEDGER] = object;
+        }
+    }
+    if let Some(budget) = budget {
+        let same = held_budget
+            .cast::<PySubagentTreeBudget>()
+            .is_ok_and(|held| same_object(&held.get().shared(), &budget));
+        if !same
+            && let Some(shared) = budget
+                .as_any_arc()
+                .and_then(|any| any.downcast::<SubagentTreeBudget>().ok())
+        {
+            let object = Py::new(py, PySubagentTreeBudget::from_shared(py, shared)?)?.into_any();
+            state.borrow_mut().values[SUBAGENT_TREE_BUDGET] = object;
+        }
+    }
+    Ok(())
 }
 
 /// The Python object that holds `handle`, when one is alive.
@@ -418,6 +537,8 @@ pub(crate) fn push_native_writes(
             run_metadata: _,
             host: _,
             host_sync: _,
+            // Kept in step by `pull_allowances` / `adopt_allowances`.
+            foreign_allowance: _,
             // Written by the crate's dispatcher.
             consecutive_error,
             transport_down,

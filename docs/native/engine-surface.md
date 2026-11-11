@@ -225,13 +225,22 @@ raises `UnbuiltError`) is not put in `__dict__` at all: `engine.name = v` and
 `del engine.name` raise `UnbuiltError` too, because a stored value would
 answer the next read while the turn never sees it. Only the names a host
 attaches on the pin (`HOST_ONLY`: `_REARM_ATTACHED_DROPPED`,
-`_REARM_ATTACHED_KEPT` and the masked seams), the prose gate's two latches the
-binding reads off the instance (`query_names::INSTANCE_LATCHES`:
-`_finalize_prose_gate_used`, `_pointer_answer_repair_attempts`) and names that
-are not the pin's are kept in `__dict__`; before `__init__` built the engine nothing is
+`_REARM_ATTACHED_KEPT` and the masked seams) and names that are not the
+pin's are kept in `__dict__`; before `__init__` built the engine nothing is
 refused. `_tool_call_truncated_recovery_count` is a slot over
 `per_turn.tool_call_truncated_recovery_count`, the counter
-`TruncatedToolCallRecoveryPolicy` spends and `run()` zeroes. The host seam is bound from
+`TruncatedToolCallRecoveryPolicy` spends and `run()` zeroes. The prose
+gate's latches `_finalize_prose_gate_used`, `_pointer_answer_repair_attempts`
+and `_pointer_answer_repair_released` are slots over the `EngineState`
+fields of the same names: the one store `AnswerFloorPolicy` reads and
+spends, the snapshot writes, a resume restores and a re-arm starts over
+(none of them is in `_REARM_PRESERVED_ATTRS`). The masked seams the native
+turn does not read off the engine (`core::NATIVE_UNREAD`: `needs_compaction`,
+`needs_emergency_compaction`, `_tool_dispatcher`,
+`_outbound_system_normalized_warned`, `rule_files`, `list_rule_files`,
+`rule_project_roots`) refuse a value other than `None` with `UnbuiltError`,
+and a turn (`run()`, `_query`) of a class that defines one is refused when it
+opens: the pin's turn would honour such a seam, the native turn would not. The host seam is bound from
 `__init__`, not from the first `run()`. A slot setter given a value the
 native state cannot hold raises `UnbuiltError` naming the slot: the pin's
 attribute takes any value, so a `TypeError` would be an answer the pin never
@@ -243,9 +252,8 @@ gives.
   `_suppress_terminal_only_meta_text(engine)`: `query::terminal`'s
   predicates (translated here, the terminal area being closed). The prose
   gate's latches `_finalize_prose_gate_used` and
-  `_pointer_answer_repair_attempts` are host attributes on the wheel; they
-  are read off the instance's `__dict__` with the constructor's values
-  (`False`, `0`). The terminal tool's schema is read through the registry
+  `_pointer_answer_repair_attempts` are read off the native engine's state,
+  the same fields the turn spends and the slots write. The terminal tool's schema is read through the registry
   port on the calling thread (a `CallCx` on a `NativeDrive`).
 - `_query(engine)`: not an async generator; it resets the per-turn state
   when called and returns `_projected_turn_events`, an async generator over

@@ -54,6 +54,17 @@ exceptions and the field-only dataclasses `FoundWindow`, `ResolvedWindow`, `Spen
   maps; their keys, filters, gates, rankings, quotas and orders are native.
 - `ListProviderChain.advance` and `ContextWindowResolver.resolve` are native coroutines over
   the crate's state that wait for an `asyncio.Lock` and await the host's factory / probe.
+- `InMemoryHookManager.invocations` is one Python list for the life of the manager, as the
+  reference's attribute is: what a host appends to it (a replaced `invoke` recording its call)
+  stays, and the invocations the native manager recorded since the last read are appended to
+  it, in order, whenever it is read. An assignment replaces the list. The LLM provider's
+  `_calls` is such a list too, and `calls` is `tuple(self._calls)`, so a subclass whose
+  `stream_with_tools` appends to it is what `calls` reads.
+- The reference's private state of the in-memory LLM provider, blob store, event stream and
+  hook manager (`_queue`, `_store`, `_streams`, `_specs`, … as their `__init__`
+  sets it, `tests_support/adapters.py`) is the native adapter's; reading one of those names is
+  `UnbuiltError` naming it (`adapters::llm::missing_attr`), any other missing name the
+  ordinary `AttributeError`.
 
 ## Where it stops
 

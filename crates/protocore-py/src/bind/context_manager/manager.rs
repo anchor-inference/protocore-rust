@@ -15,6 +15,7 @@
 //! compaction state's fields are written back.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures::future::BoxFuture;
 use pyo3::exceptions::PyRuntimeError;
@@ -68,6 +69,11 @@ pub(crate) struct PyContextManager {
     prompts: Py<PyAny>,
     tool_roles: Py<PyAny>,
     token_estimator: Py<PyAny>,
+    /// The manager is an engine's (`engine.context_manager`): the native
+    /// turn calls the crate's manager directly, so a method replaced on
+    /// this object would be one the pin's turn calls and the wheel's does
+    /// not. Such a replacement is refused (`__setattr__`).
+    engine_held: AtomicBool,
 }
 
 fn prompts_of(obj: &Bound<'_, PyAny>) -> Option<Arc<dyn PromptTemplateProvider>> {
@@ -156,6 +162,7 @@ impl PyContextManager {
             prompts: prompts.unbind(),
             tool_roles: tool_roles.unbind(),
             token_estimator: token_estimator.unbind(),
+            engine_held: AtomicBool::new(false),
         })
     }
 
@@ -203,6 +210,29 @@ impl PyContextManager {
             Some(detect::llm_provider(&llm))
         });
         self.compaction_llm = llm.unbind();
+    }
+
+    /// `object.__setattr__`, except a method of the manager replaced on
+    /// the instance of an engine's manager (`engine.context_manager.
+    /// run_compaction = fake`): the pin's turn would call the replacement,
+    /// the native turn calls the crate's manager, so the write is
+    /// `UnbuiltError` rather than a value nothing reads.
+    fn __setattr__(
+        slf: &Bound<'_, Self>,
+        name: &Bound<'_, PyAny>,
+        value: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        if slf.borrow().engine_held.load(Ordering::Acquire)
+            && let Ok(name) = name.extract::<String>()
+            && is_method(&slf.get_type(), &name)
+        {
+            return Err(replaced_method(&name));
+        }
+        crate::bind::adapters::llm::generic_setattr(slf.as_any(), name, Some(value))
+    }
+
+    fn __delattr__(slf: &Bound<'_, Self>, name: &Bound<'_, PyAny>) -> PyResult<()> {
+        crate::bind::adapters::llm::generic_setattr(slf.as_any(), name, None)
     }
 
     /// Take a refreshed snapshot: the loop recalibrated the token estimate.
@@ -484,7 +514,54 @@ impl PyContextManager {
     }
 }
 
+/// Whether `name` is a method of `cls` (not a dunder, not a property).
+fn is_method(cls: &Bound<'_, pyo3::types::PyType>, name: &str) -> bool {
+    !name.starts_with("__")
+        && cls
+            .getattr(name)
+            .is_ok_and(|attr| attr.is_callable() && !attr.hasattr("__set__").unwrap_or(true))
+}
+
+fn replaced_method(name: &str) -> PyErr {
+    crate::surface::unbuilt::UnbuiltError::new_err(format!(
+        "{MODULE}.ContextManager.{name} replaced on an engine's manager is not built yet: the \
+         native turn calls the crate's manager directly, not the method on this object"
+    ))
+}
+
 impl PyContextManager {
+    /// Hand `obj` to an engine (`engine.context_manager = obj`, or the
+    /// object made over the engine's own manager): refused when a method is
+    /// already replaced on the instance or redefined by a subclass, which
+    /// the native turn would not call; from now on such a replacement is
+    /// refused when it is made.
+    pub(crate) fn hold_for_engine(obj: &Bound<'_, PyContextManager>) -> PyResult<()> {
+        let py = obj.py();
+        let cls = obj.get_type();
+        if let Ok(dict) = obj.getattr("__dict__")
+            && let Ok(dict) = dict.cast_into::<PyDict>()
+        {
+            for key in dict.keys() {
+                if let Ok(name) = key.extract::<String>()
+                    && is_method(&cls, &name)
+                {
+                    return Err(replaced_method(&name));
+                }
+            }
+        }
+        let base = py.get_type::<PyContextManager>();
+        if !cls.is(&base) {
+            for name in base.dir()?.iter() {
+                let name: String = name.extract()?;
+                if is_method(&base, &name) && !cls.getattr(&name)?.is(&base.getattr(&name)?) {
+                    return Err(replaced_method(&name));
+                }
+            }
+        }
+        obj.borrow().engine_held.store(true, Ordering::Release);
+        Ok(())
+    }
+
     /// The Python object over a manager the crate already holds (an
     /// engine's own, `engine.context_manager`), with the objects the pin's
     /// constructor would have been given.
@@ -506,6 +583,7 @@ impl PyContextManager {
             prompts: prompts.unbind(),
             tool_roles: tool_roles.unbind(),
             token_estimator: token_estimator.unbind(),
+            engine_held: AtomicBool::new(false),
         })
     }
 

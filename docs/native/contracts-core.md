@@ -168,9 +168,17 @@ non-finite number in a container or in `RetryBudgetState` is the pin's
   is one object and no such window.
 - An error of a pull or a push is logged (`protocore.contracts.run_state`,
   warning) and the turn goes on with the handle as it was; it is not raised.
-- The pull happens around a tool call only. A snapshot and the transcript
-  state read the handle without a pull, so a host write after the last call
-  is not in them.
+- The pull happens around a tool call, a snapshot and a resume. The
+  transcript state reads the handle without a pull.
+- The tree's allowances are shared, not copied: `run_work_ledger` and
+  `subagent_tree_budget` of the native types hand the handle their crate
+  object (`RunWorkLedgerState::as_any_arc` / `SubagentTreeBudgetState::
+  as_any_arc` lead back), and what the crate minted or a resume restored is
+  put on the host's fields as the native type. A field the host set to
+  `None` keeps the crate's allowance (it is put back on the field), where
+  the pin's next `ensure_*` would mint a fresh one. An allowance of the
+  host's own type is named in `foreign_allowance`, and the snapshot refuses
+  it.
 
 A change of `tool_roles`' Rust API changes `crates/protocore-py/src/types/tool_roles.rs` too: ask the types area.
 

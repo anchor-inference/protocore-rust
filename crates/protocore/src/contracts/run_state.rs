@@ -70,12 +70,24 @@ pub trait RunWorkLedgerState: Send + Sync + fmt::Debug {
     /// while it charges. The default is the read-only implementor's: it
     /// states a ledger and charges nothing.
     fn charge_tokens(&self, _input_tokens: i64, _output_tokens: i64) {}
+
+    /// The implementor as `Any`, for a host binding that hands the same
+    /// ledger back to its own object of the run state; `None` for one that
+    /// has no such object.
+    fn as_any_arc(self: Arc<Self>) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
+        None
+    }
 }
 
 /// The concurrency budget shared by a run tree, as the run state snapshots it.
 pub trait SubagentTreeBudgetState: Send + Sync + fmt::Debug {
     fn capacity(&self) -> i64;
     fn in_use(&self) -> i64;
+
+    /// The implementor as `Any` (see [`RunWorkLedgerState::as_any_arc`]).
+    fn as_any_arc(self: Arc<Self>) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
+        None
+    }
 }
 
 /// What restores the tree-wide allowances a snapshot states, and mints them
@@ -121,6 +133,12 @@ pub struct RunScopedData {
     pub host: MetaMap,
     /// The way to the host's own object of this state, when it has one.
     pub host_sync: Option<Arc<dyn RunStateHostSync>>,
+    /// The name of a tree allowance (`run_work_ledger`,
+    /// `subagent_tree_budget`) the host's object holds as an object the
+    /// crate cannot read (not the native type): the handle's value is then
+    /// not the host's, and a snapshot refuses rather than state the wrong
+    /// one.
+    pub foreign_allowance: Option<&'static str>,
 }
 
 /// The host's object of a run state, kept in step with the handle at the

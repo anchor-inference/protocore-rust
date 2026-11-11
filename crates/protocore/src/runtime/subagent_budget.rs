@@ -303,6 +303,10 @@ impl crate::contracts::run_state::SubagentTreeBudgetState for SubagentTreeBudget
     fn in_use(&self) -> i64 {
         SubagentTreeBudget::in_use(self)
     }
+
+    fn as_any_arc(self: Arc<Self>) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
+        Some(self)
+    }
 }
 
 impl std::fmt::Debug for SubagentTreeBudget {

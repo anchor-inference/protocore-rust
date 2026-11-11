@@ -39,6 +39,13 @@ Written by this area only (`export/owners.d/context-manager.toml`); the shared i
   `_compaction_llm`, `_prompts`, `_tool_roles`) and has an instance `__dict__`, so a test
   may set attributes on it. `_compaction_llm` may be reassigned; a pass reads it when it
   starts.
+- The native turn calls the crate's manager directly, not the methods of this object. So a
+  manager an engine holds (`engine.context_manager`, or one assigned to it) refuses a method
+  replaced on the instance (`engine.context_manager.run_compaction = fake`,
+  `monkeypatch.setattr(manager, "has_proactive_work", ...)`) with `UnbuiltError`, and the
+  engine refuses a manager that already has a replaced method on the instance or a subclass
+  that redefines one (`PyContextManager::hold_for_engine`). Data attributes, the
+  `_compaction_llm` setter and a manager no engine holds are unaffected.
 - `run_compaction` / `force_compaction` are native coroutines over the bridge's
   trampoline. When the pass ends, the history list is rewritten in place only if it
   changed (the caller's objects for the messages left alone), and the state is written

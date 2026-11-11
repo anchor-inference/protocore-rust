@@ -338,6 +338,10 @@ impl RunWorkLedgerState for SharedRunWorkLedger {
         }
     }
 
+    fn as_any_arc(self: Arc<Self>) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
+        Some(self)
+    }
+
     fn charge_tokens(&self, input_tokens: i64, output_tokens: i64) {
         self.with(|ledger| ledger.charge_tokens(input_tokens, output_tokens));
     }

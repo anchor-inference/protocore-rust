@@ -256,17 +256,54 @@ fn class_mask(cls: &Bound<'_, pyo3::types::PyType>) -> u64 {
 /// or deleting it is too: in the instance's `__dict__` the value would
 /// shadow the error while the turn never reads it. A host's own attribute
 /// on the pin (`_REARM_ATTACHED_DROPPED` / `_REARM_ATTACHED_KEPT`, the
-/// seams of `MASKED`) still goes where the host put it, and so do the
-/// prose gate's latches the binding reads off the instance
-/// (`query_names::INSTANCE_LATCHES`). Before `__init__` built the engine
-/// there is nothing to keep it from.
+/// seams of `MASKED`) still goes where the host put it. Before `__init__`
+/// built the engine there is nothing to keep it from.
 fn unbuilt_member(obj: &Bound<'_, QueryEngineCore>, name: &str) -> bool {
     obj.get().built.get().is_some()
         && PIN_MEMBERS.contains(&name)
         && !HOST_ONLY.contains(&name)
-        && !super::query_names::INSTANCE_LATCHES.contains(&name)
         && mask_bit(name).is_none()
         && !obj.get_type().hasattr(name).unwrap_or(true)
+}
+
+/// The masked names a host sets on the pin's engine that the native turn
+/// does not read: the pin's turn calls `engine.needs_compaction()` /
+/// `engine.needs_emergency_compaction()` (`query.py:2531-2533`), reuses
+/// `engine._tool_dispatcher` (`:13582`), reads the warning latch
+/// `_outbound_system_normalized_warned` (`:5032`) and the rule sources
+/// `rule_files` / `list_rule_files` / `rule_project_roots` (`:1372-1406`);
+/// the native turn takes none of them from the instance. A value put there
+/// would be a seam the pin honours and the wheel silently ignores, so the
+/// write (anything but `None`, which the pin reads as absent) is
+/// `UnbuiltError`, and so is a subclass that defines one (refused when a
+/// turn opens).
+pub(crate) const NATIVE_UNREAD: &[&str] = &[
+    "_outbound_system_normalized_warned",
+    "_tool_dispatcher",
+    "list_rule_files",
+    "needs_compaction",
+    "needs_emergency_compaction",
+    "rule_files",
+    "rule_project_roots",
+];
+
+/// `UnbuiltError` when the engine's class defines a name of
+/// [`NATIVE_UNREAD`] (a subclass's `needs_compaction`): the turn would not
+/// call it.
+pub(crate) fn refuse_unread_class_seams(cls: &Bound<'_, pyo3::types::PyType>) -> PyResult<()> {
+    let mask = class_mask(cls);
+    match NATIVE_UNREAD
+        .iter()
+        .find(|name| mask_bit(name).is_some_and(|bit| mask & (1 << bit) != 0))
+    {
+        Some(name) => Err(UnbuiltError::new_err(format!(
+            "{}.QueryEngine.{name} defined by {} is not built yet: the native turn does not \
+             call it",
+            super::MODULE,
+            cls.qualname().map(|n| n.to_string()).unwrap_or_default()
+        ))),
+        None => Ok(()),
+    }
 }
 
 fn mask_bit(name: &str) -> Option<u32> {
@@ -816,7 +853,9 @@ impl QueryEngineCore {
             config.getattr("prompt_provider")?,
             config.getattr("tool_roles")?,
         )?;
-        let made = Py::new(py, made)?.into_any();
+        let made = Bound::new(py, made)?;
+        PyContextManager::hold_for_engine(&made)?;
+        let made = made.into_any().unbind();
         self.objects.bind(py).set_item(CONTEXT_MANAGER, &made)?;
         Ok(made)
     }
@@ -835,6 +874,7 @@ impl QueryEngineCore {
                 value.get_type().qualname()?
             )));
         };
+        PyContextManager::hold_for_engine(manager)?;
         engine.set_context_manager(manager.borrow().core.clone());
         self.objects.bind(py).set_item(CONTEXT_MANAGER, &value)
     }
@@ -1084,6 +1124,7 @@ impl QueryEngineCore {
         let this = slf.get();
         let engine = this.engine("run")?;
         // A class assigned or patched since construction is read again.
+        refuse_unread_class_seams(&slf.get_type())?;
         this.cell
             .class_mask
             .store(class_mask(&slf.get_type()), Ordering::Release);
@@ -1137,6 +1178,23 @@ impl QueryEngineCore {
             return Err(UnbuiltError::new_err(format!(
                 "{}.QueryEngine.{} = {} is not built yet: the native engine does not keep this \
                  attribute, and a value left in the instance's __dict__ would not reach the turn",
+                super::MODULE,
+                name.to_str()?,
+                value
+                    .get_type()
+                    .name()
+                    .map(|n| n.to_string())
+                    .unwrap_or_default()
+            )));
+        }
+        if slf.get().built.get().is_some()
+            && NATIVE_UNREAD.contains(&name.to_str()?)
+            && !value.is_none()
+        {
+            return Err(UnbuiltError::new_err(format!(
+                "{}.QueryEngine.{} = {} is not built yet: the native turn does not read this \
+                 seam off the engine, so the value would change nothing the pin's turn would \
+                 change",
                 super::MODULE,
                 name.to_str()?,
                 value

@@ -356,3 +356,29 @@ async fn a_malformed_breaker_streak_resumes_as_none_and_non_strings_are_dropped(
         assert_eq!(notified, ["Bash".to_string()].into());
     }
 }
+
+#[tokio::test]
+async fn a_stored_wait_for_nothing_is_refused_as_unwitnessed_after_the_assignments() {
+    // `query_engine.py:3775-3791`: the history, the state, the turn count
+    // and the interrupts are assigned, then `assert_awaiting_is_witnessed`
+    // raises `UnwitnessedAwaitError`.
+    let source = a_finished_run().await;
+    let mut taken = snapshot_of(&source.engine);
+    taken.insert("state".into(), json!("awaiting"));
+    taken.insert("pending_interrupts".into(), json!([]));
+    taken.insert("turn_count".into(), json!(7));
+    let picked_up = rig();
+    seamed(&picked_up.engine);
+    match resume(&picked_up.engine, &taken).await {
+        Err(ResumeError::UnwitnessedAwait(message)) => {
+            assert!(message.contains("AWAITING"), "{message}")
+        }
+        other => panic!("not refused as an unwitnessed await: {other:?}"),
+    }
+    assert_eq!(picked_up.engine.history().len(), 2);
+    assert_eq!(picked_up.engine.turn_count(), 7);
+    assert_eq!(
+        picked_up.engine.with_state_host(|s| s.state),
+        protocore::runtime::loop_state::LoopState::Awaiting
+    );
+}
