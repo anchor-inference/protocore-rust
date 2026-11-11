@@ -228,7 +228,29 @@ impl PortError {
     pub fn is_instance(&self, qualname: &str) -> bool {
         self.raised().is_instance(qualname)
     }
+
+    /// Whether this is the wheel's `UnbuiltError`: a part of the core not
+    /// translated yet, not a failure of the host.
+    pub fn is_unbuilt(&self) -> bool {
+        self.is_instance(UNBUILT_ERROR)
+    }
+
+    /// `except Exception` of the reference, as the crate takes it: `Ok`
+    /// with the error when the reference's handler catches it, `Err` with it
+    /// when it goes on - a cancellation, another `BaseException`, and an
+    /// `UnbuiltError`, which no handler of the reference ever sees (there the
+    /// part is built), so swallowing it would read a missing part as a host
+    /// that failed and answer what the reference does not.
+    pub fn swallow_unless_unbuilt(self) -> Result<PortError, PortError> {
+        match self {
+            PortError::Exception(_) if !self.is_unbuilt() => Ok(self),
+            other => Err(other),
+        }
+    }
 }
+
+/// The qualified name of the wheel's `UnbuiltError`.
+pub const UNBUILT_ERROR: &str = "protocore._rs.UnbuiltError";
 
 impl IsCancelled for PortError {
     fn is_cancelled(&self) -> bool {
