@@ -121,11 +121,15 @@ interpreter, the plugin and the files are the same. Each worktree has its own
 ## A node that does not end: the per-node timeout
 
 `run_upstream_tests.py` gives the plugin `node_timeout` (`NODE_TIMEOUT_SECONDS`,
-300 s): a node whose setup, call and teardown run longer gets a
-`GateNodeTimeout` raised in the main thread (a `BaseException`, so the code
-under test cannot swallow it with `except Exception`), repeated every
-`NODE_TIMEOUT_REPEAT_SECONDS` while it still runs (an asyncio callback that
-swallows one does not keep the node alive). The node is `failed`, named in
+300 s): a node whose setup, call and teardown run longer is interrupted,
+again every `NODE_TIMEOUT_REPEAT_SECONDS` while it still runs. Inside an
+event loop every task of the loop is cancelled: an exception raised into
+whatever the loop is stepping lands in a host coroutine a native turn
+awaits, which the turn reads as that call's failure and goes on (measured:
+the turn of `test_a_failed_wind_down_does_not_leave_its_notice_behind` on a
+wheel without the run ceilings ran on through it), while a cancel of its
+consumer ends it. Outside a loop a `GateNodeTimeout` is raised in the main
+thread (a `BaseException`, so `except Exception` does not swallow it). The node is `failed`, named in
 the summary's `timed_out` and in the runner's log (`timed out   wheel: ...`),
 and the session goes on. A node still running `NODE_TIMEOUT_GRACE_SECONDS`
 after its timeout is stuck outside Python: `faulthandler` ends the process
