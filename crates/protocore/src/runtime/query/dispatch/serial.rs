@@ -122,19 +122,33 @@ pub(super) fn with_round<R>(engine: &QueryEngine, f: impl FnOnce(&mut RoundState
 /// Where the events of a round go: through the public boundary to the
 /// consumer, the first `tool_call_pending` of a call parked before it is
 /// announced (`dispatch_parking_holds`, `turn_policies/sibling_walk.py`).
-pub struct RoundSink {
+pub struct RoundSink<'s> {
     pub parked: Vec<PendingInterrupt>,
     /// The current call was parked: nothing more of it is read.
     held: bool,
     call_id: String,
+    /// A policy's sink: the events go there as they are, and the policy's
+    /// walk parks what a gate held (`dispatch_parking_holds`).
+    forward: Option<&'s mut dyn crate::runtime::turn_policies::EventSink>,
 }
 
-impl RoundSink {
+impl<'s> RoundSink<'s> {
     pub fn new() -> Self {
         Self {
             parked: Vec::new(),
             held: false,
             call_id: String::new(),
+            forward: None,
+        }
+    }
+
+    /// A sink that hands every event to a policy's `out`.
+    pub fn forwarding(out: &'s mut dyn crate::runtime::turn_policies::EventSink) -> Self {
+        Self {
+            parked: Vec::new(),
+            held: false,
+            call_id: String::new(),
+            forward: Some(out),
         }
     }
 
@@ -152,6 +166,9 @@ impl RoundSink {
         if self.held {
             return Ok(());
         }
+        if let Some(out) = self.forward.as_mut() {
+            return out.emit(event).await.map_err(|_| TurnError::Closed);
+        }
         if event.kind == EventType::ToolCallPending {
             let wait = park_pause_interrupt(engine, &self.call_id, Some(&event), "")?;
             self.parked.push(wait);
@@ -164,7 +181,7 @@ impl RoundSink {
     }
 }
 
-impl Default for RoundSink {
+impl Default for RoundSink<'_> {
     fn default() -> Self {
         Self::new()
     }
@@ -305,7 +322,7 @@ async fn refuse_call_over_cap(
     engine: &QueryEngine,
     cx: &CallCx,
     tool_call: &ToolCall,
-    sink: &mut RoundSink,
+    sink: &mut RoundSink<'_>,
 ) -> Result<(), TurnError> {
     let left = with_round(engine, |r| {
         r.over_cap_tool_call_ids.remove(&tool_call.id);
@@ -338,7 +355,7 @@ async fn answer_with_group_rules(
     cx: &CallCx,
     tool_call: &ToolCall,
     group: &str,
-    sink: &mut RoundSink,
+    sink: &mut RoundSink<'_>,
 ) -> Result<(), TurnError> {
     with_round(engine, |r| {
         r.rules_first_tool_call_ids.remove(&tool_call.id)
@@ -931,7 +948,7 @@ pub async fn dispatch_tool(
     engine: &QueryEngine,
     cx: &CallCx,
     tool_call: &ToolCall,
-    sink: &mut RoundSink,
+    sink: &mut RoundSink<'_>,
 ) -> Result<(), TurnError> {
     // The run state is read here and written by the dispatch: the host's
     // object of it is read in first and written back after.
@@ -946,7 +963,7 @@ async fn dispatch_tool_in_step(
     engine: &QueryEngine,
     cx: &CallCx,
     tool_call: &ToolCall,
-    sink: &mut RoundSink,
+    sink: &mut RoundSink<'_>,
 ) -> Result<(), TurnError> {
     sink.begin(&tool_call.id);
     if with_round(engine, |r| r.over_cap_tool_call_ids.contains(&tool_call.id)) {
@@ -957,12 +974,9 @@ async fn dispatch_tool_in_step(
     }) {
         return answer_with_group_rules(engine, cx, tool_call, &group, sink).await;
     }
-    // `_pin_keep_flag`: `engine.pin_tool_result(id)` is not native yet.
+    // `_pin_keep_flag` (`query.py:1653`).
     if tool_call.arguments.get("keep") == Some(&Value::Bool(true)) {
-        return Err(TurnError::unbuilt(
-            AREA,
-            "engine.pin_tool_result for a call with keep=True",
-        ));
+        engine.pin_tool_result(&tool_call.id);
     }
     if terminal_only_blocks(engine, tool_call) {
         let terminal = resolved_terminal_tool_name(engine)
