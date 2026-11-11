@@ -1750,6 +1750,7 @@ pub mod policies {
     use crate::runtime::turn_policies::provider_failure::{
         ProviderFailureArgs, ProviderFailurePolicy,
     };
+    use crate::runtime::turn_policies::run_ceilings::{RunCeilingsArgs, RunCeilingsPolicy};
     use crate::runtime::turn_policies::{
         EventSink, HostTurnPolicy, NativeTurnPolicy, PolicyStop, TurnPolicyRegistry, event_source,
     };
@@ -1766,8 +1767,9 @@ pub mod policies {
     /// (`_CORE_TURN_POLICIES`, `query.py:13710`), by name. The others need
     /// loop primitives of areas not built yet; a run on the skeleton never
     /// reaches the seams where they would act differently for a text answer.
-    pub const SKELETON_POLICIES: [&str; 5] = [
+    pub const SKELETON_POLICIES: [&str; 6] = [
         "longfile_convergence",
+        "run_ceilings",
         "empty_model_turn",
         "provider_failure",
         "cancellation",
@@ -1901,6 +1903,7 @@ pub mod policies {
         };
         let set: Vec<Arc<dyn NativeTurnPolicy>> = vec![
             Arc::new(longfile),
+            Arc::new(run_ceilings(engine)),
             Arc::new(empty_model_turn(engine)),
             Arc::new(provider_failure(engine)),
             Arc::new(super::recovery::output_cap_policy(engine)),
@@ -1986,6 +1989,176 @@ pub mod policies {
                 Ok(policy_state_change(&state_engine, reason))
             }),
             forcing_terminal_call: super::terminal::forcing_terminal_call(engine),
+        })
+    }
+
+    /// `_tool_call_budget_reached(engine)` (`query.py:1139`): the run has
+    /// dispatched its whole cumulative tool-call budget, counted off the
+    /// ledger's ordinal; a subagent's engine reads its own cap.
+    pub fn tool_call_budget_reached(engine: &QueryEngine) -> bool {
+        let rc = engine.rc();
+        let cap = if engine.config().parent_run_id.is_some() {
+            rc.subagent_tool_call_soft_cap
+        } else {
+            rc.leader_tool_call_soft_cap
+        };
+        if cap <= 0 {
+            return false;
+        }
+        engine.with_state_host(|s| s.tool_call_ledger_seq) >= cap
+    }
+
+    /// `_emit_tool_precondition_terminal(engine)` (`query.py:8759`): the
+    /// run asked for a tool before its answer and the attempts are spent;
+    /// `state_changed -> error -> message_stop`, the run FAILED.
+    async fn tool_precondition_terminal(
+        engine: &QueryEngine,
+        out: &mut dyn EventSink,
+    ) -> Result<(), PolicyStop> {
+        use crate::runtime::loop_state::LoopState;
+        super::helpers::synthesize_missing_tool_results(engine)
+            .map_err(|e| super::policy_stop("dispatch", e))?;
+        let from = engine.state();
+        let reason = "tool_precondition_unsatisfied";
+        let message = crate::runtime::run_tool_preconditions::failure_message(engine);
+        engine
+            .transition_to(LoopState::Failed)
+            .map_err(|e| super::policy_stop("integration", e))?;
+        let events = [
+            turn_event(
+                engine,
+                EventType::StateChanged,
+                super::obj(serde_json::json!({
+                    "from": from.as_str(),
+                    "to": LoopState::Failed.as_str(),
+                    "reason": reason,
+                })),
+            ),
+            turn_event(
+                engine,
+                EventType::Error,
+                super::obj(serde_json::json!({"kind": reason, "message": message})),
+            ),
+            turn_event(
+                engine,
+                EventType::MessageStop,
+                super::obj(serde_json::json!({
+                    "turn_id": engine.turn_id(),
+                    "stop_reason": crate::contracts::types::StopReason::Error.as_str(),
+                })),
+            ),
+        ];
+        for event in events {
+            out.emit(event).await?;
+        }
+        Ok(())
+    }
+
+    /// `RunCeilingsPolicy(...)` of `_CORE_TURN_POLICIES` (`query.py:13730`):
+    /// the cumulative tool-call budget, the output-token budget, an
+    /// exhausted run precondition, the turn cap and the wall clock, all
+    /// through the one wind-down.
+    fn run_ceilings(engine: &QueryEngine) -> RunCeilingsPolicy {
+        use crate::runtime::loop_state::LoopState;
+        let (e1, e2, e3, e4, e5, e6) = (
+            engine.clone(),
+            engine.clone(),
+            engine.clone(),
+            engine.clone(),
+            engine.clone(),
+            engine.clone(),
+        );
+        let (e7, e8, e9, e10, e11) = (
+            engine.clone(),
+            engine.clone(),
+            engine.clone(),
+            engine.clone(),
+            engine.clone(),
+        );
+        RunCeilingsPolicy::new(RunCeilingsArgs {
+            tool_call_budget_reached: Arc::new(move |_, _| Ok(tool_call_budget_reached(&e1))),
+            deadline_reached: Arc::new(move |_, _| {
+                Ok(super::recovery::terminal_deadline_reached(&e2))
+            }),
+            // `_history_has_terminal_tool_result` (`query.py:7752`).
+            has_terminal_tool_result: Arc::new(move |_, _| {
+                Ok(super::terminal::history_has_terminal_tool_result(
+                    &e3.history(),
+                    e3.config().expected_terminal_tool.as_deref(),
+                ))
+            }),
+            // `run_has_final_answer` (`query.py:8652`).
+            has_final_answer: Arc::new(move |_, _| Ok(e4.has_final_answer())),
+            enter_wind_down: super::terminal::enter_soft_stop(engine),
+            wind_down_budget: super::terminal::soft_stop_turn_budget(engine),
+            llm_terminal: Arc::new(move |_, _, exc, kind, out| {
+                let engine = e5.clone();
+                Box::pin(async move { super::emit_llm_terminal(&engine, exc, kind, out).await })
+            }),
+            // `_preconditions.is_exhausted` (`run_tool_preconditions.py:192`).
+            precondition_exhausted: Arc::new(move |_, _| {
+                Ok(crate::runtime::run_tool_preconditions::is_exhausted(&e6))
+            }),
+            precondition_terminal: event_source(move |_, _, out| {
+                let engine = e7.clone();
+                Box::pin(async move { tool_precondition_terminal(&engine, out).await })
+            }),
+            // `_soft_stop.is_armed` / `_soft_stop.finalize` (`soft_stop.py`).
+            wind_down_armed: Arc::new(move |_, _| Ok(crate::runtime::soft_stop::is_armed(&e8))),
+            wind_down_finalize: Arc::new(move |_, _| Ok(crate::runtime::soft_stop::finalize(&e9))),
+            // `_policy_pair_orphan_tool_calls` (`query.py:911`).
+            pair_orphans: Arc::new(move |_, _| {
+                super::helpers::synthesize_missing_tool_results(&e10).map_err(|e| match e {
+                    TurnError::Port(p) => p,
+                    other => crate::runtime::query_engine::unbuilt_port_error(
+                        "dispatch",
+                        &other.to_string(),
+                    ),
+                })
+            }),
+            // `_emit_state_change(engine, from, to, reason=...)` (`query.py:3165`).
+            transition_event: {
+                let engine = engine.clone();
+                Arc::new(move |_, _, from: LoopState, to: LoopState, reason| {
+                    Ok(turn_event(
+                        &engine,
+                        EventType::StateChanged,
+                        super::obj(serde_json::json!({
+                            "from": from.as_str(),
+                            "to": to.as_str(),
+                            "reason": reason,
+                        })),
+                    ))
+                })
+            },
+            // `_policy_message_stop(engine, stop_reason)` (`query.py:902`).
+            message_stop: {
+                let engine = engine.clone();
+                Arc::new(move |_, _, stop_reason| {
+                    Ok(turn_event(
+                        &engine,
+                        EventType::MessageStop,
+                        super::obj(serde_json::json!({
+                            "turn_id": engine.turn_id(),
+                            "stop_reason": stop_reason,
+                        })),
+                    ))
+                })
+            },
+            // `_log_output_token_budget_exhausted` (`query.py:820`).
+            log_output_budget_exhausted: Arc::new(move |_, _, spent, budget, turn| {
+                let config = e11.config();
+                tracing::warn!(
+                    target: "protocore.runtime.query",
+                    "DIAG query.run_output_token_budget_exhausted run={} tenant={} output_tokens={} budget={} turn={}",
+                    config.run_id,
+                    config.tenant_id,
+                    spent,
+                    budget,
+                    turn
+                );
+                Ok(())
+            }),
         })
     }
 
