@@ -122,6 +122,9 @@ pub enum SnapshotGap {
     ProviderChain,
     /// A private attribute the snapshot reads, set by the host.
     HostAttribute(&'static str),
+    /// A tree allowance of `run_state` the host holds as an object the
+    /// crate cannot read (`RunScopedData::foreign_allowance`).
+    ForeignAllowance(&'static str),
 }
 
 impl SnapshotGap {
@@ -138,6 +141,13 @@ impl SnapshotGap {
             SnapshotGap::HostAttribute(name) => TurnError::unbuilt(
                 "resume",
                 format!("engine.snapshot() with {name} set on the instance by the host"),
+            ),
+            SnapshotGap::ForeignAllowance(name) => TurnError::unbuilt(
+                "resume",
+                format!(
+                    "engine.snapshot() with run_state.{name} an object of the host's own type \
+                     (only the native one is read)"
+                ),
             ),
         }
     }
@@ -268,6 +278,9 @@ pub fn snapshot_gap(engine: &QueryEngine, with_cx: bool) -> Option<SnapshotGap> 
     {
         return Some(SnapshotGap::HostAttribute(name));
     }
+    if let Some(name) = engine.run_state().with(|d| d.foreign_allowance) {
+        return Some(SnapshotGap::ForeignAllowance(name));
+    }
     None
 }
 
@@ -288,6 +301,12 @@ fn build(
     cx: Option<&CallCx>,
     mode: History<'_>,
 ) -> Result<(Map<String, Value>, HistorySnapshot), TurnError> {
+    // `self.run_state` is the host's object: what the host put on it since
+    // (a ledger, a tree budget) is read in first. Without a drive the
+    // caller (the host's `snapshot()`) has read it in already.
+    if let Some(cx) = cx {
+        engine.run_state().pull_from_host(cx);
+    }
     if let Some(gap) = snapshot_gap(engine, cx.is_some()) {
         return Err(gap.into_error());
     }
@@ -310,6 +329,10 @@ fn build(
     run_state.with(|data| {
         data.ensure_run_work_ledger(&allowances);
     });
+    // `ensure_run_work_ledger` puts what it minted on the host's object.
+    if let Some(cx) = cx {
+        run_state.push_to_host(cx);
+    }
     let now_monotonic = engine.clock().monotonic();
     // What the wind-down, the declared-file read-back and the long-file
     // convergence keep in their engine slots, as their snapshot keys.

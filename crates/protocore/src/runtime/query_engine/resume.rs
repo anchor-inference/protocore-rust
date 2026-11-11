@@ -758,6 +758,20 @@ pub async fn resume_from_snapshot(
     cx: &CallCx,
     snapshot: &Map<String, Value>,
 ) -> Result<ResumeOutcome, ResumeError> {
+    // `self.run_state.apply_snapshot(...)` reads the host's object: what
+    // the host put on it is read in first, and what the restore puts in the
+    // handle is written back to it when the restore ends.
+    engine.run_state().pull_from_host(cx);
+    let outcome = resume_pulled(engine, cx, snapshot).await;
+    engine.run_state().push_to_host(cx);
+    outcome
+}
+
+async fn resume_pulled(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    snapshot: &Map<String, Value>,
+) -> Result<ResumeOutcome, ResumeError> {
     let config = engine.config();
     // The delivery binding (`:3655-3664`).
     let expected_delivery = config

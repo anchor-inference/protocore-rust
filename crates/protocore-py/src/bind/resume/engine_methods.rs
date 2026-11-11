@@ -237,7 +237,22 @@ impl QueryEngineCore {
             .snapshot
             .clone()
             .ok_or_else(|| turn_error(TurnError::unbuilt("resume", "engine.snapshot()")))?;
+        // `self.run_state` is the host's object: what the host put on it is
+        // read in first, and what the snapshot minted on it written back.
+        let run_state = slf.as_any().getattr("run_state")?;
+        let run_state = run_state
+            .cast::<crate::bind::contracts_core::run_state::PyRunScopedState>()
+            .ok();
+        let handle = match run_state {
+            Some(state) => Some(crate::bind::contracts_core::run_state::native_handle(
+                state,
+            )?),
+            None => None,
+        };
         let payload = source.snapshot(engine).map_err(turn_error)?;
+        if let (Some(state), Some(handle)) = (run_state, handle.as_ref()) {
+            crate::bind::contracts_core::run_state::adopt_allowances(state, handle)?;
+        }
         Ok(pythonize::pythonize(py, &payload)?)
     }
 
