@@ -19,8 +19,8 @@ use std::sync::Arc;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-use protocore::ports::DriveScope;
 use protocore::ports::drive::{CallCx, DriveId, NativeDrive};
+use protocore::ports::{DriveScope, PortError};
 use protocore::runtime::query::terminal::{
     ProseGateLatches, plain_stop_answer_floor_applies as floor_applies,
     suppress_terminal_only_meta_text as suppress,
@@ -28,6 +28,7 @@ use protocore::runtime::query::terminal::{
 use protocore::runtime::query_engine::QueryEngine;
 
 use super::view::native_engine;
+use crate::rt::host_error::port_error_into_py;
 use crate::surface::namespace;
 
 pub(crate) const MODULE: &str = "protocore.runtime.query";
@@ -81,7 +82,8 @@ fn plain_stop_answer_floor_applies(engine: &Bound<'_, PyAny>) -> PyResult<bool> 
     let native = native_engine(engine)?;
     let latches = latches(engine)?;
     let cx = host_cx(&native);
-    Ok(engine.py().detach(|| floor_applies(&native, &cx, latches)))
+    let applies = engine.py().detach(|| floor_applies(&native, &cx, latches));
+    applies.map_err(|e| port_error_into_py(engine.py(), &PortError::from(e)))
 }
 
 /// `_suppress_terminal_only_meta_text(engine)`.
@@ -90,7 +92,8 @@ fn plain_stop_answer_floor_applies(engine: &Bound<'_, PyAny>) -> PyResult<bool> 
 fn suppress_terminal_only_meta_text(engine: &Bound<'_, PyAny>) -> PyResult<bool> {
     let native = native_engine(engine)?;
     let cx = host_cx(&native);
-    Ok(engine.py().detach(|| suppress(&native, &cx)))
+    let suppressed = engine.py().detach(|| suppress(&native, &cx));
+    suppressed.map_err(|e| port_error_into_py(engine.py(), &PortError::from(e)))
 }
 
 /// The native half of `_query(engine)` (`query.py:2249`): the per-turn

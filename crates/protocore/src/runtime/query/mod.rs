@@ -2352,7 +2352,7 @@ pub mod policies {
                     &e1,
                     cx,
                     prose_gate_latches(&e1),
-                ))
+                )?)
             }),
             pointer: Arc::new(move |_, _| Ok(pointer_evidence(&e2))),
             // `_charge_pointer_answer_repair` (`query.py:9344`).

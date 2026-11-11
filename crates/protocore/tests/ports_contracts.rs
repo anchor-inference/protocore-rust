@@ -556,3 +556,27 @@ mod stubs {
         }
     }
 }
+
+/// `except Exception` takes a host's exception and nothing else: not a
+/// cancellation, not another `BaseException`, and not the wheel's
+/// `UnbuiltError`, which says a part is missing rather than that the host
+/// failed.
+#[test]
+fn except_exception_swallows_a_host_exception_but_not_unbuilt() {
+    let host = PortError::exception(["builtins.KeyError", "builtins.Exception"], "k");
+    assert!(!host.is_unbuilt());
+    assert!(host.swallow_unless_unbuilt().is_ok());
+    let unbuilt = protocore::runtime::query_engine::unbuilt_port_error("stream", "a part");
+    assert!(unbuilt.is_unbuilt());
+    let unbuilt = unbuilt.swallow_unless_unbuilt().unwrap_err();
+    assert!(unbuilt.is_instance(protocore::ports::UNBUILT_ERROR));
+    assert!(matches!(
+        PortError::cancelled().swallow_unless_unbuilt(),
+        Err(PortError::Cancelled(_))
+    ));
+    let base = PortError::Base(Raised::new(
+        ["builtins.KeyboardInterrupt", "builtins.BaseException"],
+        "",
+    ));
+    assert!(base.swallow_unless_unbuilt().is_err());
+}
