@@ -1,0 +1,24 @@
+# Commits of c8e0f87..0727b42 on which `cargo check --workspace --all-targets` fails.
+# `git bisect skip` them, so a bisect over this range lands on a commit that builds:
+#
+#     git bisect skip $(grep -v '^#' docs/bisect-skip.txt)
+#
+# Checked: 29 commits of the review plus 10 random non-merge commits (all 10 build).
+# The commits come in series; the comment above each series names the first commit
+# after it that builds again. The SHAs hold while the range keeps its history.
+#
+# builds again at ed97157 (series: a verdict's reason kept as the host gave it)
+389ec1d389d43a7ba54ba9f52baa3455b0c3825f
+d392b27a839dec8c4bfe4aa8ee0d1a2506a96bb0
+4e1c0dedcb9a7361e66d52ec9bf1c0d71aa1249d
+# builds again at cc1cecb (series: tool deferral state in the engine state)
+37f924719e6d4e50e29eceeaa1ce2366c79f9a7b
+35b5c073f9605b0109c86ca54513f7c11729f912
+f637cc0910ac2b7fa821be1f2954f8a2f0da0c16
+926f01ed832780afdfafd517a34f92f598b11a19
+# builds again at aaea06c (series: the provider error kept small)
+227f678df84466ce6f54c56e69cf821a2ea75531
+2fc38764c723fdfc7e50359b35814d1b82619033
+d743eba8ea0662a8c375311ac6c2b0820ddef66c
+# builds again at 107153b (EngineState gained fields that the re-arm inventory test did not list)
+36a31973e88672f31c0ddf98bde5470f4df60362

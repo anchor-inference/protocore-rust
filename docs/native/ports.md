@@ -56,6 +56,27 @@ a `finally` in Python. `shield` is `asyncio.shield(ensure_future(...))`.
 | `engine_view.rs` | `EngineView` (public members of `QueryEngine` read by `soft_stop`, `tool_deferral`, `session_compaction`, `run_tool_preconditions`, `forced_terminal`, `loop_strategies`) and `EngineSlots` (each module's private attributes on the engine as the module's own state type) |
 | `contract.rs` | the data types the signatures name, re-exported from their modules (below) |
 
+Additive members since the first translation (each with a default, so an
+implementor that predates them still compiles):
+
+* `Tool` (`ports/tools.rs`) reads the attributes the tool round partitions
+  and times calls by, each with the value a tool that lacks the attribute
+  reads as: `is_concurrent_safe` (`false`), `is_destructive` (`false`),
+  `should_defer` (`false`), `default_timeout_ms` (`None`, a JSON value the
+  dispatcher coerces), `side_effect_class` (`None`) and `as_delegation`
+  (`None`, else the tool as an `Arc<dyn DelegationTool>`). Their pinned
+  readers are `_is_parallel_safe_tool`, `_resolve_tool_timeout_seconds` and
+  `_tool_is_delegation` / `_delegation_tool`.
+* `contracts::run_state::RunStateHostSync` (`pull` / `push`, taking the
+  `CallCx`) is reached through `RunScopedState::pull_from_host` /
+  `push_to_host`: see [contracts-core](contracts-core.md).
+* `SystemClock::monotonic` on unix reads `clock_gettime(CLOCK_MONOTONIC)`,
+  the clock `time.monotonic()` reads, so a reading the host stamps on a run
+  (`_run_started_monotonic = time.monotonic() - 60`) and one the turn takes
+  are on one base; the wall-clock deadline of a native turn is measured on
+  it. Off unix it still counts seconds from the first reading in the process,
+  which is not the host's base (the bridge works on unix only).
+
 Each method's doc names the pinned `file:line` it mirrors. Not ported as
 ports, on purpose: `IConstantsRegistry` (a registry of the constants area,
 not called by the turn), `ISpendAdmission`, `TextToolCallGrammar` (internal

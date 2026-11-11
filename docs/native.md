@@ -41,3 +41,21 @@ when an area does.
 - [`stream`](native/stream.md) — streaming, recovery, resilience.
 - [`dispatch`](native/dispatch.md) — tool dispatch, permissions, preconditions, terminal handling.
 - [`resume`](native/resume.md) — resume, background work, skills, live control.
+
+## Bisecting the history
+
+Some commits of the translation do not build: a series of three or four commits
+changes a type before its users follow, and the commit that fixes the series
+builds again. `docs/bisect-skip.txt` lists them, one SHA per line, with a
+comment (`#`) above each series that names the commit where the tree builds
+again. Skip them all at the start of a bisect:
+
+```sh
+git bisect start <bad> <good>
+git bisect skip $(grep -v '^#' docs/bisect-skip.txt)
+```
+
+The list was made with `cargo check --workspace --all-targets` on each commit,
+and holds while the history keeps its SHAs: a rewrite of the range makes it
+obsolete. A commit added to the range that does not build goes into the file
+with the commit that fixes it.

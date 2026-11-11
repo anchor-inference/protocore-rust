@@ -166,13 +166,18 @@ a fanned-out batch refused).
 - `truncated_tool_call_policy` builds `TruncatedToolCallRecoveryPolicy` of
   the core set over the round's own dispatch; without that policy a call cut
   short outside the output cap is refused rather than dispatched.
-- `synthesize_missing_tool_results` pairs a teardown's orphans (with a
-  host's prompt provider it is refused: the text is a host call).
+- `synthesize_missing_tool_results` pairs a teardown's orphans (see the
+  last bullet of this list for the one case it refuses).
 - The snapshot still writes the breaker's keys as constants; `RoundState`
   holds the live values.
-- `query/helpers.rs::synthesize_missing_tool_results` is `Unbuilt` over a
-  dangling `tool_use`. The Python `ToolDispatcher` class and the module's
-  other names are the facade's stand-ins.
+- `query/helpers.rs::synthesize_missing_tool_results`
+  (`query.py:13199`) is built: over a dangling `tool_use` it inserts, right
+  after the assistant message that made the call, an `is_error` tool result
+  holding the `tool_result_interrupted` prompt text, once per call id. It is
+  `Unbuilt` only when the engine has a host prompt provider, because that
+  text is then a host call which the seam has no drive context for. The
+  Python `ToolDispatcher` class and the module's other names are the
+  facade's stand-ins.
 
 ## Known differences
 

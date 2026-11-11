@@ -107,6 +107,7 @@ test), marks every pass of that file. The reasons are listed in
 from __future__ import annotations
 
 import asyncio
+import atexit
 import faulthandler
 import json
 import os
@@ -193,6 +194,16 @@ class _SourceReads:
             str(Path(p).resolve()) + os.sep for p in {sysconfig.get_paths()["stdlib"], sysconfig.get_paths()["platstdlib"]}
         )
         self.active = True
+        # Audit events keep arriving while the interpreter finalizes, after its
+        # modules were cleared and every global of this one is ``None``. The hook
+        # cannot be removed, so it is switched off before that: ``atexit`` runs
+        # while the globals are still there.
+        self.alive = True
+        atexit.register(self.close)
+
+    def close(self) -> None:
+        """Stop reporting: the interpreter is about to tear its modules down."""
+        self.alive = False
 
     def _what(self, event: str, args: tuple) -> str | None:
         if event == "open":
@@ -234,6 +245,8 @@ class _SourceReads:
         return None
 
     def __call__(self, event: str, args: tuple) -> None:
+        if not self.alive:
+            return
         if event in _SPAWN_EVENTS and self.note_spawns:
             _note_spawn(event, args, sys._getframe(1))
             if event != "subprocess.Popen":
@@ -592,6 +605,9 @@ def _arm_turn_trace() -> None:
 
     monitoring.register_callback(_TURN_TOOL, monitoring.events.PY_START, on_start)
     monitoring.set_events(_TURN_TOOL, monitoring.events.PY_START)
+    # The callback reads module globals, which the interpreter clears before
+    # its last code runs: stop it while they are still there.
+    atexit.register(monitoring.set_events, _TURN_TOOL, 0)
 
 
 if not _WHEEL and _SPEC.get("summary"):

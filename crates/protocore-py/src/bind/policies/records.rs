@@ -182,7 +182,10 @@ impl PyUsageRow {
 /// The ledger with one more row, or the rows as they are while it is off.
 #[pyfunction]
 #[pyo3(signature = (rows, *, kind, run_id, input_tokens, output_tokens, success, rc, operation_id=None))]
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the keyword arguments of the reference's append_usage()"
+)]
 fn append_usage<'py>(
     py: Python<'py>,
     rows: &Bound<'py, PyAny>,

@@ -164,7 +164,10 @@ fn _is_dynamic(declared: &Bound<'_, PyAny>, name: &str) -> PyResult<bool> {
 #[pyfunction]
 #[pyo3(signature = (*, tools, groups, declared, overrides, protected, discovery_names, rc,
                     restored, restored_reasons))]
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the keyword arguments of the reference's _choose_deferred()"
+)]
 fn _choose_deferred<'py>(
     py: Python<'py>,
     tools: &Bound<'py, PyAny>,
