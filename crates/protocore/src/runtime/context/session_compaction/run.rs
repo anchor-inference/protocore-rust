@@ -729,7 +729,10 @@ type Branch = Cancellable<'static, String, SessionCompactionError>;
 
 /// `note(prompt, body)` as a branch of a gather; with `report_total` it is a
 /// `part_note`, which reports the part done.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the branch carries what the reference's note() and part_note() closures capture"
+)]
 fn note_branch(
     run: &Arc<Run>,
     cx: &CallCx,
