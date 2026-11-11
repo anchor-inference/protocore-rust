@@ -17,10 +17,9 @@
 use std::sync::Arc;
 use std::task::Waker;
 
-use protocore::exec::lock::{Level, LevelLock};
 use protocore::runtime::run_work_budget::{
     self as work, ChildRunGrant, RUN_TREE_TOKEN_BUDGET_EXHAUSTED, RunWorkLedger,
-    SUBAGENT_RUN_BUDGET_EXHAUSTED, SUBAGENT_RUN_BUDGET_SHORT,
+    SUBAGENT_RUN_BUDGET_EXHAUSTED, SUBAGENT_RUN_BUDGET_SHORT, SharedRunWorkLedger,
 };
 use protocore::runtime::subagent_budget::{Attempt, SubagentTreeBudget, UNLIMITED_TREE_CAP};
 use pyo3::exceptions::PyTypeError;
@@ -204,14 +203,26 @@ impl PyChildRunGrant {
     module = "protocore.runtime.run_work_budget"
 )]
 pub(crate) struct PyRunWorkLedger {
-    ledger: Arc<LevelLock<RunWorkLedger>>,
+    /// The crate's shared ledger: the one the run state's handle holds, so
+    /// a charge the native turn makes is what this object reads.
+    ledger: Arc<SharedRunWorkLedger>,
 }
 
 impl PyRunWorkLedger {
     fn of(ledger: RunWorkLedger) -> Self {
         Self {
-            ledger: Arc::new(LevelLock::new(Level::Cell, ledger)),
+            ledger: Arc::new(SharedRunWorkLedger::new(ledger)),
         }
+    }
+
+    /// The object over a ledger the crate holds.
+    pub(crate) fn from_shared(ledger: Arc<SharedRunWorkLedger>) -> Self {
+        Self { ledger }
+    }
+
+    /// The crate's ledger behind the object.
+    pub(crate) fn shared(&self) -> Arc<SharedRunWorkLedger> {
+        Arc::clone(&self.ledger)
     }
 
     fn read<R>(&self, f: impl FnOnce(&RunWorkLedger) -> R) -> R {
@@ -455,6 +466,20 @@ impl PyBudgetSemaphore {
     #[getter]
     fn _value(&self) -> i64 {
         self.budget.semaphore_value().unwrap_or(0)
+    }
+}
+
+impl PySubagentTreeBudget {
+    /// The crate's budget behind the object.
+    pub(crate) fn shared(&self) -> Arc<SubagentTreeBudget> {
+        Arc::clone(&self.budget)
+    }
+
+    /// The object over a budget the crate holds (a resume rebuilt it):
+    /// `capacity` is the crate's.
+    pub(crate) fn from_shared(py: Python<'_>, budget: Arc<SubagentTreeBudget>) -> PyResult<Self> {
+        let cap = budget.capacity().into_pyobject(py)?.into_any().unbind();
+        Ok(Self { budget, cap })
     }
 }
 
