@@ -37,7 +37,7 @@ use crate::runtime::events::types::EventType;
 use crate::runtime::forced_terminal;
 use crate::runtime::loop_state::LoopState;
 use crate::runtime::query_engine::history::this_run_messages;
-use crate::runtime::query_engine::{QueryEngine, TurnError, unbuilt_port_error};
+use crate::runtime::query_engine::{QueryEngine, TurnError};
 use crate::runtime::result_eviction::tool_names_by_call_id;
 use crate::runtime::soft_stop;
 use crate::runtime::stale_result_trim::py_strip;
@@ -52,10 +52,6 @@ pub const LOGGER: &str = "protocore.runtime.query";
 
 /// The legacy namespace prefix a tool name may carry (`_strip_tool_name_prefix`).
 pub const TOOL_NAME_PREFIX: &str = "tool:";
-
-fn not_built(what: &str) -> PortError {
-    unbuilt_port_error(AREA, what)
-}
 
 /// `_strip_tool_name_prefix(name)` (`query.py:8339`).
 pub fn strip_tool_name_prefix(name: &str) -> &str {
@@ -310,7 +306,7 @@ pub fn complete_run_on_preserved_answer(engine: &QueryEngine) -> PreservedAnswer
 /// `forcing_terminal_call` predicate.
 pub fn forcing_terminal_call(engine: &QueryEngine) -> RunPredicate {
     let engine = engine.clone();
-    Arc::new(move |_, _| forcing_this_request(&engine).map_err(|e| not_built(&e.to_string())))
+    Arc::new(move |_, _| forcing_this_request(&engine).map_err(PortError::from))
 }
 
 /// `_ANSWER_REFUSAL_KINDS` (`query.py:8405`).
