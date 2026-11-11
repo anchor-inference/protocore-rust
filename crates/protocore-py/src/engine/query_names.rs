@@ -91,6 +91,7 @@ fn _open_prepared_turn(
         ))
     })?;
     super::core::refuse_unread_class_seams(&engine.get_type())?;
+    core.get().refuse_replaced_manager_methods(py)?;
     let (native, weak) = core.get().native_and_weak(py, "_query")?;
     native.with_state_host(protocore::runtime::query_engine::rearm::reset_per_turn_state);
     let config = engine.getattr("config")?.unbind();
