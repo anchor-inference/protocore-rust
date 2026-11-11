@@ -30,7 +30,6 @@ NOT_CALLED = {
         "the handler needs a native handler as a Python callable",
     ("protocore.contracts.middleware.ILifecycleRegistry", "around"):
         "next_ needs a native continuation as a Python callable",
-    ("protocore.contracts.tools.Tool", "untrusted"): None,
     ("protocore.contracts.tools.Tool", "always_load"): None,
     ("protocore.contracts.tools.Tool", "tool_group"): None,
     ("protocore.contracts.tools.Tool", "tool_roles"): None,
@@ -68,12 +67,16 @@ def test_a_shape_binds_to_the_pins_signature(protocol, method, kind, pos, kw):
     proto = _resolve(protocol)
     member = _member(proto, method)
     if member is None:
-        # `Tool.untrusted`: read with getattr(tool, "untrusted", False) by
-        # `is_untrusted_tool`; the ABC does not declare it.
+        # An attribute the pin reads with getattr and the ABC does not
+        # declare (`Tool.always_load`, `tool_group`, ...).
         assert (protocol, method) in NOT_CALLED, f"{protocol}.{method} is not in the pin"
         return
     if kind == "attr":
-        assert isinstance(member, property), f"{method} is not a property of the pin"
+        # A property, or a class attribute the pin reads with getattr
+        # (`Tool.output_trust`).
+        assert isinstance(member, property) or not callable(member), (
+            f"{method} is not a property of the pin"
+        )
         return
     func = member
     assert callable(func)
