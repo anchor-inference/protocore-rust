@@ -933,6 +933,21 @@ pub async fn dispatch_tool(
     tool_call: &ToolCall,
     sink: &mut RoundSink,
 ) -> Result<(), TurnError> {
+    // The run state is read here and written by the dispatch: the host's
+    // object of it is read in first and written back after.
+    let state = engine.run_state();
+    state.pull_from_host(cx);
+    let result = dispatch_tool_in_step(engine, cx, tool_call, sink).await;
+    state.push_to_host(cx);
+    result
+}
+
+async fn dispatch_tool_in_step(
+    engine: &QueryEngine,
+    cx: &CallCx,
+    tool_call: &ToolCall,
+    sink: &mut RoundSink,
+) -> Result<(), TurnError> {
     sink.begin(&tool_call.id);
     if with_round(engine, |r| r.over_cap_tool_call_ids.contains(&tool_call.id)) {
         return refuse_call_over_cap(engine, cx, tool_call, sink).await;

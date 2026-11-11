@@ -119,6 +119,17 @@ pub struct RunScopedData {
     pub adaptive_safety_band: Option<HostValue>,
     pub run_metadata: MetaMap,
     pub host: MetaMap,
+    /// The way to the host's own object of this state, when it has one.
+    pub host_sync: Option<Arc<dyn RunStateHostSync>>,
+}
+
+/// The host's object of a run state, kept in step with the handle at the
+/// boundaries where the crate reads or writes it.
+pub trait RunStateHostSync: Send + Sync {
+    /// Read into the handle what the host's object holds now.
+    fn pull(&self, cx: &crate::ports::drive::CallCx);
+    /// Write into the host's object what the crate wrote into the handle.
+    fn push(&self, cx: &crate::ports::drive::CallCx);
 }
 
 impl fmt::Debug for RunScopedData {
@@ -248,6 +259,21 @@ impl RunScopedState {
     /// A fresh state holding `data`.
     pub fn new(data: RunScopedData) -> Self {
         Self(Arc::new(LevelLock::new(Level::Cell, data)))
+    }
+
+    /// Read into the handle what the host's object of this state holds now;
+    /// nothing for a state the crate made.
+    pub fn pull_from_host(&self, cx: &crate::ports::drive::CallCx) {
+        if let Some(sync) = self.with(|d| d.host_sync.clone()) {
+            sync.pull(cx);
+        }
+    }
+
+    /// Write into the host's object what the crate wrote into the handle.
+    pub fn push_to_host(&self, cx: &crate::ports::drive::CallCx) {
+        if let Some(sync) = self.with(|d| d.host_sync.clone()) {
+            sync.push(cx);
+        }
     }
 
     /// Read or change the data, synchronously, under the state's lock.
