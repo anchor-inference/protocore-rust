@@ -1154,17 +1154,7 @@ pub async fn stream_one_assistant_message(
             }
             // ── The output budget ran out before the round finished
             // (`:3851-3884`).
-            let partial = {
-                let (engine, result) = (engine.clone(), result.clone());
-                Arc::new(move || {
-                    if let Err(e) = recovery::persist_partial_attempt_to_history(&engine, &result) {
-                        tracing::error!(
-                            target: "protocore.runtime.query",
-                            "record_partial_attempt refused: {e}"
-                        );
-                    }
-                }) as crate::contracts::turn_policy::TurnCallback
-            };
+            let (partial, partial_refusal) = recovery::partial_recorder(engine, &result);
             let (calls, finish) = (result.tool_calls.clone(), result.finish_reason.clone());
             let (text_emitted, reasoning_emitted) = (
                 !result.text_buffer.is_empty(),
@@ -1188,7 +1178,10 @@ pub async fn stream_one_assistant_message(
                     t.cancel_checkpoint = Some(checkpoint);
                 },
             )
-            .await?;
+            .await;
+            // A partial the policy could not record leaves the turn as the
+            // reference's exception would.
+            let outcome = partial_refusal.raise(outcome)?;
             max_messages = turn_budget_after(&outcome, max_messages, &flags);
             match outcome.directive {
                 TurnDirective::RestartTurn => {
@@ -1270,17 +1263,7 @@ pub async fn stream_one_assistant_message(
         let text_buffer = stream_result.text_buffer.clone();
         let reasoning_buffer = stream_result.reasoning_buffer.clone();
         let finish_reason = stream_result.finish_reason.clone().unwrap_or_default();
-        let partial = {
-            let (engine, result) = (engine.clone(), stream_result.clone());
-            Arc::new(move || {
-                if let Err(e) = recovery::persist_partial_attempt_to_history(&engine, &result) {
-                    tracing::error!(
-                        target: "protocore.runtime.query",
-                        "record_partial_attempt refused: {e}"
-                    );
-                }
-            }) as crate::contracts::turn_policy::TurnCallback
-        };
+        let (partial, partial_refusal) = recovery::partial_recorder(engine, &stream_result);
         let (tool_calls_pending, tool_results_ready) = (
             !pending_tool_calls.is_empty(),
             tool_results_ready_at.is_some(),
@@ -1301,7 +1284,8 @@ pub async fn stream_one_assistant_message(
                 t.record_partial_attempt = Some(partial);
             },
         )
-        .await?;
+        .await;
+        let outcome = partial_refusal.raise(outcome)?;
         max_messages = turn_budget_after(&outcome, max_messages, &flags);
         match after_seam(engine, cx, &outcome, &mut current_context).await? {
             Some(Next::Return) => return Ok(()),
