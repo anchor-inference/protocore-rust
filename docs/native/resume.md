@@ -24,7 +24,7 @@ Written by this area only (`export/owners.d/resume.toml`); the shared index is
 
 ### `resume_from_snapshot` (`runtime/query_engine/resume.rs`)
 
-The reference's order (`query_engine.py:3622-4263`): delivery binding, run identity, deadline clock, tree ledger, every parse (history, state, turn count, usage, anchor, continuity, step settings, compaction, interrupts, run cause), then the provider chain (`_restore_provider_chain_position` before `self.history = …`, `:3773-3776`), then the mutations. A refusal (`ResumeError::Refused` → `ValueError`) leaves the engine as it was.
+The reference's order (`query_engine.py:3622-4263`): delivery binding, run identity, deadline clock, tree ledger, every parse (history, state, turn count, usage, anchor, continuity, step settings, compaction, interrupts, run cause), then the provider chain (`_restore_provider_chain_position` before `self.history = …`, `:3773-3776`), then the mutations. A refusal (`ResumeError::Refused` → `ValueError`) leaves the engine as it was. A stored `AWAITING` with no pending interrupt is `ResumeError::UnwitnessedAwait` → `UnwitnessedAwaitError`, raised as the pin raises it: after the history (persisted marker forgotten), state, turn count and interrupts were assigned (`:3775-3791`).
 
 A field the native engine does not hold (`unheld_fields()`: longfile, pending reads, preconditions, soft stop, verification, intents, lanes, rules, grants, spans, discovered tools, last request manifest, …) is restored only when it carries the value a fresh engine writes; any other value is `TurnError::Unbuilt("resume", "resume_from_snapshot of a snapshot carrying <field>")`, raised before the first change.
 

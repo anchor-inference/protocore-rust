@@ -194,6 +194,11 @@ pub enum ResumeError {
     /// `ManifestSchemaError(message)` (a `ValueError`): the reference to
     /// the last request manifest cannot be read; nothing changed.
     ManifestSchema(String),
+    /// `UnwitnessedAwaitError(message)` (a `ValueError`): the snapshot is
+    /// `AWAITING` with no pending interrupt. Raised as the reference raises
+    /// it (`query_engine.py:3775-3791`), after the history, the state, the
+    /// turn count and the (empty) interrupts were assigned.
+    UnwitnessedAwait(String),
     /// A part the native engine cannot restore yet, or a port's error.
     Turn(TurnError),
 }
@@ -1003,9 +1008,18 @@ pub async fn resume_from_snapshot(
         .map(str::to_string);
     let witnessed = assert_awaiting_is_witnessed(restored_state, restored_interrupts.len() as i64);
     if let Err(error) = witnessed {
-        // Refused while the payload is still identifiable; the reference
-        // raises here too, after the history and state were assigned.
-        return Err(refused(error.to_string()));
+        // `self.history = ...`, `forget_persisted_history()`, `self.state`,
+        // `self.turn_count`, `self._pending_interrupts` (`:3775-3784`), then
+        // `assert_awaiting_is_witnessed` raises (`:3791`): the reference
+        // has assigned those when it refuses.
+        engine.with_state_host(|s| {
+            s.history = restored_history.clone();
+            s.state = restored_state;
+            s.turn_count = restored_turn_count;
+            s.pending_interrupts = restored_interrupts;
+        });
+        engine.forget_persisted_history();
+        return Err(ResumeError::UnwitnessedAwait(error.to_string()));
     }
     engine.with_state_host(|s| {
         s.history = restored_history.clone();

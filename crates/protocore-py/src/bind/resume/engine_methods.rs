@@ -75,6 +75,18 @@ fn resume_failure(error: ResumeError) -> TurnFailure {
                 Err(error) => error,
             }))
         }
+        ResumeError::UnwitnessedAwait(message) => {
+            TurnFailure::Raise(Box::new(move |py| match crate::bind::leaves::facade_attr(
+                py,
+                "protocore.runtime.loop_state",
+                "UnwitnessedAwaitError",
+            )
+            .and_then(|class| class.call1((message,)))
+            {
+                Ok(error) => PyErr::from_value(error),
+                Err(error) => error,
+            }))
+        }
         ResumeError::Turn(TurnError::Cancelled) => TurnFailure::Cancelled,
         ResumeError::Turn(TurnError::Port(port)) => TurnFailure::Port(port),
         ResumeError::Turn(other) => {
