@@ -174,3 +174,11 @@ pub fn has_metadata(context: &ToolContext, key: &str) -> Result<bool, String> {
 pub fn copy_metadata(context: &ToolContext) -> MetaMap {
     context.metadata.clone()
 }
+
+/// `context.model_copy(update={"metadata": metadata})`: the context with the
+/// bag a caller built from [`copy_metadata`].
+pub fn with_metadata(context: &ToolContext, metadata: MetaMap) -> ToolContext {
+    let mut next = context.clone();
+    next.metadata = metadata;
+    next
+}

@@ -31,7 +31,10 @@ use crate::contracts::run_state::{
 use crate::contracts::runtime_constants::LoopConstants;
 use crate::contracts::tool_registry::{ToolVisibilityPolicy, policy_admits};
 use crate::contracts::tool_roles::{ToolRole, ToolRoleMap};
-use crate::contracts::tools::{MetaValue, TOOL_OUTPUT_UNTRUSTED_METADATA_KEY, ToolContext};
+use crate::contracts::tools::{
+    MetaValue, TOOL_OUTPUT_UNTRUSTED_METADATA_KEY, ToolContext, copy_metadata, read_metadata,
+    with_metadata,
+};
 use crate::contracts::types::{
     HookEvent, TOOL_RESULT_CONSECUTIVE_CAP_ELIGIBLE_METADATA_KEY,
     TOOL_RESULT_COUNT_AS_ERROR_METADATA_KEY, ToolCall, ToolResultImage,
@@ -659,8 +662,8 @@ impl ToolDispatcher {
         policy: &ToolVisibilityPolicy,
         allowlist: Option<&BTreeSet<String>>,
     ) -> Result<String, PortError> {
-        let advertised = match ctx.metadata.get(ADVERTISED_TOOLS_METADATA_KEY) {
-            Some(MetaValue::Json(Value::Array(items))) => items,
+        let advertised = match read_metadata(ctx, ADVERTISED_TOOLS_METADATA_KEY) {
+            Ok(Some(MetaValue::Json(Value::Array(items)))) => items,
             _ => return Ok(String::new()),
         };
         if advertised.iter().any(|v| v.as_str() == Some(tool_name)) {
@@ -689,13 +692,13 @@ impl ToolDispatcher {
         args: DispatchArgs<'a>,
         events: &mut Vec<TurnEvent>,
     ) -> Result<DispatchOutcome, TurnError> {
-        let mut ctx = ctx;
-        ctx.metadata
+        let mut metadata = copy_metadata(&ctx);
+        metadata
             .entry("tool_call_id".into())
             .or_insert_with(|| MetaValue::Json(Value::from(tool_call.id.clone())));
-        // The live policy, as JSON: a host's tool reading it receives a dict
-        // rather than the policy object.
-        ctx.metadata.insert(
+        // The live policy, as JSON; the binding hands it to a host's tool as
+        // the policy model.
+        metadata.insert(
             TOOL_VISIBILITY_POLICY_METADATA_KEY.into(),
             MetaValue::Json(serde_json::to_value(args.visibility_policy).unwrap_or(Value::Null)),
         );
@@ -705,15 +708,16 @@ impl ToolDispatcher {
             .filter(|a| !a.is_empty());
         match &allowlist {
             None => {
-                ctx.metadata.shift_remove(TOOL_ALLOWLIST_METADATA_KEY);
+                metadata.shift_remove(TOOL_ALLOWLIST_METADATA_KEY);
             }
             Some(a) => {
-                ctx.metadata.insert(
+                metadata.insert(
                     TOOL_ALLOWLIST_METADATA_KEY.into(),
                     MetaValue::Json(Value::from(a.iter().cloned().collect::<Vec<_>>())),
                 );
             }
         }
+        let ctx = with_metadata(&ctx, metadata);
 
         // ── Step 1: registry lookup.
         let Some(tool) = self.registry.get(cx, &tool_call.name)? else {
