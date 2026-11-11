@@ -772,6 +772,58 @@ pub async fn cancel_checkpoint(
     Ok(())
 }
 
+/// `cancel_checkpoint=partial(_cancel_checkpoint, engine, flags, policies)`
+/// (`query.py:3862`, `:4018`): the checkpoint a policy runs between the side
+/// effects of its own (the dispatches of a truncated-call recovery, the
+/// salvage of an output-capped round). Each call of the callable is one
+/// checkpoint; the policy reads `flags.terminal_yielded` afterwards.
+pub fn offered_cancel_checkpoint(
+    engine: &QueryEngine,
+    flags: &TurnFlagsCell,
+    policies: &TurnPolicyRegistry,
+) -> crate::contracts::turn_policy::CancelCheckpoint {
+    let (engine, flags, policies) = (engine.clone(), flags.clone(), policies.clone());
+    Arc::new(move || {
+        Ok(Box::new(CheckpointStream {
+            engine: engine.clone(),
+            flags: flags.clone(),
+            policies: policies.clone(),
+            done: false,
+        })
+            as Box<dyn crate::ports::drive::PortStream<TurnEvent>>)
+    })
+}
+
+/// One `_cancel_checkpoint(...)` generator. Its events go to the drive as
+/// every policy event does ([`policies::TurnSink`]), so the stream itself
+/// yields nothing: the order the reader sees is the pin's, the checkpoint's
+/// events before whatever the policy emits next.
+struct CheckpointStream {
+    engine: QueryEngine,
+    flags: TurnFlagsCell,
+    policies: TurnPolicyRegistry,
+    done: bool,
+}
+
+impl crate::ports::drive::PortStream<TurnEvent> for CheckpointStream {
+    fn next<'a>(&'a mut self, cx: &CallCx) -> crate::ports::PortFuture<'a, Option<TurnEvent>> {
+        let cx = cx.fork();
+        crate::ports::native(async move {
+            if !std::mem::replace(&mut self.done, true) {
+                cancel_checkpoint(&self.engine, &cx, &self.flags, &self.policies)
+                    .await
+                    .map_err(crate::ports::PortError::from)?;
+            }
+            Ok(None)
+        })
+    }
+
+    fn aclose<'a>(&'a mut self, _cx: &CallCx) -> crate::ports::PortFuture<'a, ()> {
+        self.done = true;
+        crate::ports::ready(Ok(()))
+    }
+}
+
 /// `_complete_via_terminal_tool(engine, flags, policies)` (`query.py:1115`)
 /// and its `_finish_taken_over`: a finish is not a place a turn can be
 /// sent back from.
@@ -1118,6 +1170,7 @@ pub async fn stream_one_assistant_message(
                 !result.text_buffer.is_empty(),
                 !result.reasoning_buffer.is_empty(),
             );
+            let checkpoint = offered_cancel_checkpoint(engine, &flags, &policies);
             let outcome = policies::consult(
                 engine,
                 cx,
@@ -1130,6 +1183,9 @@ pub async fn stream_one_assistant_message(
                     t.text_emitted = text_emitted;
                     t.reasoning_emitted = reasoning_emitted;
                     t.record_partial_attempt = Some(partial);
+                    // `cancel_checkpoint=partial(_cancel_checkpoint, ...)`
+                    // (`query.py:3862`).
+                    t.cancel_checkpoint = Some(checkpoint);
                 },
             )
             .await?;
@@ -1297,6 +1353,7 @@ pub async fn stream_one_assistant_message(
 
         // A tool call the model started and never finished (`:4012-4035`).
         let (calls, finish) = (pending_tool_calls.clone(), finish_reason.clone());
+        let checkpoint = offered_cancel_checkpoint(engine, &flags, &policies);
         let outcome = policies::consult(
             engine,
             cx,
@@ -1306,6 +1363,9 @@ pub async fn stream_one_assistant_message(
             |t| {
                 t.pending_tool_calls = calls;
                 t.finish_reason = finish;
+                // `cancel_checkpoint=partial(_cancel_checkpoint, ...)`
+                // (`query.py:4018`).
+                t.cancel_checkpoint = Some(checkpoint);
             },
         )
         .await?;
