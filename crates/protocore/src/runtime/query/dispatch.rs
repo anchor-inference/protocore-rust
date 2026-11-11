@@ -604,33 +604,6 @@ pub async fn settle_interrupted_tool_intents(
     serial::settle_interrupted_tool_intents(engine, cx).await
 }
 
-/// What a round's [`TurnError`] is to a policy.
-fn policy_stop(error: TurnError) -> crate::runtime::turn_policies::PolicyStop {
-    use crate::runtime::turn_policies::PolicyStop;
-    match error {
-        TurnError::Closed => PolicyStop::Closed,
-        TurnError::Port(port) => PolicyStop::Port(port),
-        TurnError::Cancelled => PolicyStop::Port(crate::ports::PortError::cancelled()),
-        TurnError::Unbuilt { area, what } => PolicyStop::Port(
-            crate::runtime::query_engine::unbuilt_port_error(area, &what),
-        ),
-        other => PolicyStop::Port(crate::ports::PortError::exception(
-            ["builtins.RuntimeError", "builtins.Exception"],
-            other.to_string(),
-        )),
-    }
-}
-
-fn port_error(error: TurnError) -> crate::ports::PortError {
-    match policy_stop(error) {
-        crate::runtime::turn_policies::PolicyStop::Port(port) => port,
-        crate::runtime::turn_policies::PolicyStop::Closed => crate::ports::PortError::exception(
-            ["builtins.RuntimeError", "builtins.Exception"],
-            "the event consumer closed the stream",
-        ),
-    }
-}
-
 /// `TruncatedToolCallRecoveryPolicy(...)` of `_CORE_TURN_POLICIES`
 /// (`query.py:13880`): a call whose arguments were cut short is answered
 /// with the chunking lesson instead of being dispatched, and the finished
@@ -674,21 +647,22 @@ pub fn truncated_tool_call_policy(
                 let mut sink = serial::RoundSink::forwarding(out);
                 serial::dispatch_tool(&engine, cx, call, &mut sink)
                     .await
-                    .map_err(policy_stop)
+                    .map_err(crate::runtime::turn_policies::PolicyStop::from)
             })
         }),
         park: Arc::new(move |_, _, call_id, event| {
-            park_pause_interrupt(&p, call_id, event, "").map_err(port_error)
+            park_pause_interrupt(&p, call_id, event, "").map_err(crate::ports::PortError::from)
         }),
         parked_event: Arc::new(move |_, _, parked| {
-            interrupt_parked_event(&pe, parked).map_err(port_error)
+            interrupt_parked_event(&pe, parked).map_err(crate::ports::PortError::from)
         }),
         result_is_terminal: Arc::new(move |_, _, call_id| {
             Ok(serial::history_tool_result_is_terminal(&rt, call_id))
         }),
         // `_policy_pair_orphan_tool_calls` (`query.py:911`).
         pair_orphans: Arc::new(move |_, _| {
-            super::helpers::synthesize_missing_tool_results(&po).map_err(port_error)
+            super::helpers::synthesize_missing_tool_results(&po)
+                .map_err(crate::ports::PortError::from)
         }),
         // `_policy_tool_use_message_stop` (`query.py:790`).
         tool_use_stop: Arc::new(move |_, _| {
