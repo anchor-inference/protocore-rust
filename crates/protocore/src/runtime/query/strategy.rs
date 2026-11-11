@@ -275,10 +275,7 @@ impl PortStream<ProviderDelta> for WatchedPlanStream {
                     &**self.timer,
                 )
                 .await
-                .map_err(|e| match e {
-                    TurnError::Port(p) => p,
-                    other => unbuilt("stream", &other.to_string()),
-                })?;
+                .map_err(PortError::from)?;
                 match next {
                     WatchedDelta::End => return Ok(None),
                     WatchedDelta::Idle(error) | WatchedDelta::Failed(error) => return Err(error),

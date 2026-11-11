@@ -249,10 +249,7 @@ fn compaction_model(engine: &QueryEngine, cx: &CallCx) -> Option<CompactionModel
         crate::ports::native(async move {
             super::stream::manifest_request(&engine, &cx, &request, "compaction_summary")
                 .await
-                .map_err(|error| match error {
-                    TurnError::Port(port) => port,
-                    other => PortError::exception(["builtins.RuntimeError"], other.to_string()),
-                })
+                .map_err(PortError::from)
         })
     });
     Some(CompactionModel {
@@ -529,16 +526,6 @@ fn calibrate_from_context_rejection(engine: &QueryEngine, exc: &LlmError) {
     engine.set_token_estimate_calibration(floor_factor, &model_name);
 }
 
-fn stop_of(error: TurnError) -> PolicyStop {
-    match error {
-        TurnError::Port(port) => PolicyStop::Port(port),
-        other => PolicyStop::Port(crate::runtime::query_engine::unbuilt_port_error(
-            AREA,
-            &other.to_string(),
-        )),
-    }
-}
-
 /// A state change emitted to the policy's sink.
 async fn move_to_out(
     engine: &QueryEngine,
@@ -547,7 +534,7 @@ async fn move_to_out(
     reason: &str,
 ) -> Result<(), PolicyStop> {
     let from = engine.state();
-    engine.transition_to(to).map_err(stop_of)?;
+    engine.transition_to(to).map_err(PolicyStop::from)?;
     out.emit(super::state_change(engine, from, to, reason))
         .await?;
     Ok(())
@@ -646,7 +633,7 @@ pub async fn handle_context_window_exceeded(
     let manager_rc = manager.rc();
     let budgets = derive_budgets(&manager_rc);
     let tokens_before = manager.current_prompt_tokens(&history_vec(&engine.history()));
-    super::persist_history(engine).map_err(stop_of)?;
+    super::persist_history(engine).map_err(PolicyStop::from)?;
     let history_before_pass = engine.history();
     out.emit(turn_event(
         engine,
@@ -742,7 +729,9 @@ pub async fn handle_context_window_exceeded(
     // `force_compaction` was called directly, not through `_run_compaction`:
     // the diagnostic scalar describes the request before the rewrite.
     engine.with_state_host(|s| s.last_observed_prompt_tokens = 0);
-    super::persist_snapshot(engine, cx).await.map_err(stop_of)?;
+    super::persist_snapshot(engine, cx)
+        .await
+        .map_err(PolicyStop::from)?;
     move_to_out(
         engine,
         out,

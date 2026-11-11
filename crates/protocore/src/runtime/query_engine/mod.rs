@@ -115,8 +115,82 @@ impl TurnError {
     }
 }
 
+/// A [`TurnError`] that had to travel as a [`PortError`] (through a policy's
+/// [`PolicyStop`], a turn-state method, a callable of a policy's seam): the
+/// port error carries the original, and reading the port error back as a
+/// [`TurnError`] gives the original again. A cancellation stays a
+/// cancellation, a close stays a close, an `InvalidStateTransitionError`
+/// stays one and only a part not built yet is an `UnbuiltError`.
+#[derive(Debug)]
+struct CarriedTurnError(TurnError);
+
+/// The class chain of `InvalidStateTransitionError` (`loop_state.py:98`, a
+/// `ValueError`).
+pub const INVALID_STATE_TRANSITION_ERROR: [&str; 4] = [
+    "protocore.runtime.loop_state.InvalidStateTransitionError",
+    "builtins.ValueError",
+    "builtins.Exception",
+    "builtins.BaseException",
+];
+
+fn carrying(port: PortError, original: TurnError) -> PortError {
+    let carried: Arc<dyn std::any::Any + Send + Sync> = Arc::new(CarriedTurnError(original));
+    match port {
+        PortError::Cancelled(raised) => PortError::Cancelled(raised.with_native(carried)),
+        PortError::Exception(raised) => PortError::Exception(raised.with_native(carried)),
+        PortError::Base(raised) => PortError::Base(raised.with_native(carried)),
+    }
+}
+
+impl From<TurnError> for PortError {
+    /// The one reading of a turn's error as a port error. A port error goes
+    /// on as itself; everything else is the exception the reference raises
+    /// there, carrying the original so it is read back unchanged.
+    fn from(e: TurnError) -> Self {
+        let port = match &e {
+            TurnError::Port(port) => return port.clone(),
+            TurnError::Cancelled => PortError::cancelled(),
+            TurnError::Closed => PortError::Base(crate::ports::Raised::new(
+                ["builtins.GeneratorExit", "builtins.BaseException"],
+                "the event consumer closed the stream",
+            )),
+            TurnError::Admission(error) => PortError::exception(
+                ["builtins.ValueError", "builtins.Exception"],
+                error.to_string(),
+            ),
+            TurnError::InvalidTransition(error) => {
+                PortError::exception(INVALID_STATE_TRANSITION_ERROR, error.to_string())
+            }
+            TurnError::Unbuilt { area, what } => unbuilt_port_error(area, what),
+            TurnError::Internal(text) => PortError::exception(
+                ["builtins.RuntimeError", "builtins.Exception"],
+                text.clone(),
+            ),
+        };
+        carrying(port, e)
+    }
+}
+
+impl From<TurnError> for PolicyStop {
+    /// What a turn's error is to a policy: a close stops it as a close, and
+    /// every other error is the port error it raises.
+    fn from(e: TurnError) -> Self {
+        match e {
+            TurnError::Closed => PolicyStop::Closed,
+            other => PolicyStop::Port(other.into()),
+        }
+    }
+}
+
 impl From<PortError> for TurnError {
     fn from(e: PortError) -> Self {
+        if let Some(CarriedTurnError(original)) = e
+            .raised()
+            .native()
+            .and_then(|native| native.downcast_ref::<CarriedTurnError>())
+        {
+            return original.clone();
+        }
         TurnError::Port(e)
     }
 }
@@ -137,7 +211,7 @@ impl From<PolicyStop> for TurnError {
     fn from(e: PolicyStop) -> Self {
         match e {
             PolicyStop::Closed => TurnError::Closed,
-            PolicyStop::Port(p) => TurnError::Port(p),
+            PolicyStop::Port(p) => p.into(),
         }
     }
 }
@@ -812,17 +886,6 @@ pub fn unbuilt_port_error(area: &str, what: &str) -> PortError {
     )
 }
 
-fn turn_error_to_port(e: TurnError) -> PortError {
-    match e {
-        TurnError::Port(p) => p,
-        TurnError::Cancelled => PortError::cancelled(),
-        other => PortError::exception(
-            ["builtins.RuntimeError", "builtins.Exception"],
-            other.to_string(),
-        ),
-    }
-}
-
 /// [`QueryEngine`] as `ITurnState` (`contracts/turn_policy.py:110`).
 pub struct EngineTurnState(pub QueryEngine);
 
@@ -876,7 +939,7 @@ impl crate::ports::policy::TurnState for EngineTurnState {
         Ok(self.0.total_usage())
     }
     fn transition_to(&self, _cx: &CallCx, new_state: LoopState) -> Result<(), PortError> {
-        self.0.transition_to(new_state).map_err(turn_error_to_port)
+        self.0.transition_to(new_state).map_err(PortError::from)
     }
     fn turn_id(&self, _cx: &CallCx) -> Result<String, PortError> {
         Ok(self.0.turn_id())
@@ -895,7 +958,7 @@ impl crate::ports::policy::TurnState for EngineTurnState {
         crate::ports::native(async move {
             crate::runtime::query::persist_snapshot(&engine, &cx)
                 .await
-                .map_err(turn_error_to_port)
+                .map_err(PortError::from)
         })
     }
     fn mark_pending_approval(

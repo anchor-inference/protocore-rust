@@ -1481,13 +1481,6 @@ pub async fn stream_one_assistant_message(
     }
 }
 
-fn policy_stop(area: &str, e: TurnError) -> crate::runtime::turn_policies::PolicyStop {
-    crate::runtime::turn_policies::PolicyStop::Port(match e {
-        TurnError::Port(p) => p,
-        other => crate::runtime::query_engine::unbuilt_port_error(area, &other.to_string()),
-    })
-}
-
 /// `_emit_llm_terminal(engine, exc, kind=...)` (`query.py:6300`).
 pub async fn emit_llm_terminal(
     engine: &QueryEngine,
@@ -1516,13 +1509,14 @@ pub async fn emit_llm_terminal(
     } else {
         kind
     };
-    helpers::synthesize_missing_tool_results(engine).map_err(|e| policy_stop("dispatch", e))?;
+    helpers::synthesize_missing_tool_results(engine)
+        .map_err(crate::runtime::turn_policies::PolicyStop::from)?;
     let from = engine.state();
     let skip = kind != INTERNAL_ERROR_KIND && engine.rc().skip_terminal_hooks_on_llm_error;
     engine.with_state_host(|s| s.skip_terminal_hooks = skip);
     engine
         .transition_to(LoopState::Failed)
-        .map_err(|e| policy_stop("integration", e))?;
+        .map_err(crate::runtime::turn_policies::PolicyStop::from)?;
     out.emit(state_change(engine, from, LoopState::Failed, kind))
         .await?;
     let mut error_payload = Map::new();
@@ -2017,14 +2011,13 @@ pub mod policies {
         out: &mut dyn EventSink,
     ) -> Result<(), PolicyStop> {
         use crate::runtime::loop_state::LoopState;
-        super::helpers::synthesize_missing_tool_results(engine)
-            .map_err(|e| super::policy_stop("dispatch", e))?;
+        super::helpers::synthesize_missing_tool_results(engine).map_err(PolicyStop::from)?;
         let from = engine.state();
         let reason = "tool_precondition_unsatisfied";
         let message = crate::runtime::run_tool_preconditions::failure_message(engine);
         engine
             .transition_to(LoopState::Failed)
-            .map_err(|e| super::policy_stop("integration", e))?;
+            .map_err(PolicyStop::from)?;
         let events = [
             turn_event(
                 engine,
@@ -2109,13 +2102,7 @@ pub mod policies {
             wind_down_finalize: Arc::new(move |_, _| Ok(crate::runtime::soft_stop::finalize(&e9))),
             // `_policy_pair_orphan_tool_calls` (`query.py:911`).
             pair_orphans: Arc::new(move |_, _| {
-                super::helpers::synthesize_missing_tool_results(&e10).map_err(|e| match e {
-                    TurnError::Port(p) => p,
-                    other => crate::runtime::query_engine::unbuilt_port_error(
-                        "dispatch",
-                        &other.to_string(),
-                    ),
-                })
+                super::helpers::synthesize_missing_tool_results(&e10).map_err(PortError::from)
             }),
             // `_emit_state_change(engine, from, to, reason=...)` (`query.py:3165`).
             transition_event: {
@@ -2401,13 +2388,12 @@ pub mod policies {
         engine: &QueryEngine,
         out: &mut dyn EventSink,
     ) -> Result<(), PolicyStop> {
-        super::helpers::synthesize_missing_tool_results(engine)
-            .map_err(|e| PolicyStop::Port(not_built(&e.to_string())))?;
+        super::helpers::synthesize_missing_tool_results(engine).map_err(PolicyStop::from)?;
         let from = engine.state();
         let reason = "no_answer_empty_completion";
         engine
             .transition_to(crate::runtime::loop_state::LoopState::Failed)
-            .map_err(|e| PolicyStop::Port(not_built(&e.to_string())))?;
+            .map_err(PolicyStop::from)?;
         out.emit(super::state_change(
             engine,
             from,
@@ -2478,12 +2464,11 @@ pub mod policies {
         _cx: &CallCx,
         out: &mut dyn EventSink,
     ) -> Result<(), PolicyStop> {
-        super::helpers::synthesize_missing_tool_results(engine)
-            .map_err(|e| PolicyStop::Port(not_built(&e.to_string())))?;
+        super::helpers::synthesize_missing_tool_results(engine).map_err(PolicyStop::from)?;
         let from = engine.state();
         engine
             .transition_to(crate::runtime::loop_state::LoopState::Cancelled)
-            .map_err(|e| PolicyStop::Port(not_built(&e.to_string())))?;
+            .map_err(PolicyStop::from)?;
         out.emit(super::state_change(
             engine,
             from,
