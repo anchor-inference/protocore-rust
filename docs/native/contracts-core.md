@@ -102,6 +102,30 @@ interpreter (`<pinned python> export/gate/golden_cases/contracts_core.py`):
   trait objects (`RunWorkLedgerState`, `SubagentTreeBudgetState`). They are
   minted and restored through `RunAllowances`, which the types of
   `runtime::{run_work_budget, subagent_budget}` implement.
+- `RunScopedData.host_sync` (`RunStateHostSync`, `contracts/run_state.rs`)
+  is the handle's way to the host's own object of the same state, `None` for
+  a state the crate made. `pull(cx)` reads into the handle what the host's
+  object holds now; `push(cx)` writes into the object what the crate wrote
+  into the handle. `RunScopedState::pull_from_host` / `push_to_host` call
+  them, and the tool round does so around each tool call
+  (`dispatch/serial.rs`), so an assignment to a field after the state was set
+  reaches the next native read, and a streak or a satisfied precondition the
+  dispatcher wrote reaches the object the host's tool is handed. Both are
+  additive: a handle without a `host_sync` skips them.
+- The binding's `HostSync` (`bind/contracts_core/run_state.rs`) holds the
+  Python object by weak reference, since the object holds the handle. It runs
+  on the loop's thread (`drive.inline_blocking`) when a drive is running, else
+  under `py_try_enter`. `native_handle` is the pull; `push_native_writes` is
+  the push, and it names every field of the handle so a new one does not
+  build until it is classified (host-held and copied one way, or written by
+  the dispatcher). Objects whose handle the crate holds are kept in a weak
+  registry (`host_state` finds the object of a handle), and the handle now
+  carries the run's metadata envelope (`run_metadata`) too.
+- `contracts::tools::with_metadata(&ToolContext, MetaMap) -> ToolContext` is
+  `context.model_copy(update={"metadata": metadata})` over the bag
+  `copy_metadata` gave: a caller that stamps its own keys builds a new bag and
+  never writes into a context's bag directly. Additive, with
+  `copy_metadata` / `has_metadata`.
 - `TurnContext`: `flags` and `outcome` are shared cells (`TurnFlagsCell`,
   `TurnOutcomeCell`, `Level::Turn`), and a clone shares them. A callback the
   loop does not offer is `None`.
@@ -132,6 +156,20 @@ and the assignment of an unknown name to a frozen dataclass answer as the pin
 (`rb.assign.threshold`, `al.private.unknown`, `*.setattr.unknown` left the lists), and a
 non-finite number in a container or in `RetryBudgetState` is the pin's
 (`rb.full.bad.10`, `NAN_IN_JSON_TEXT` left the lists).
+
+### Known gaps of the state sync
+
+- `push` writes the five fields the dispatcher owns (`consecutive_error`,
+  `transport_down`, `transport_down_injection_pending`, `string_type`,
+  `satisfied_preconditions`) from the handle as pulled, whether or not they
+  changed. A write the host makes to one of them between the pull and the
+  push, other than through the `ToolContext` handed to the tool, is lost. In
+  the pin there is one object and no such loss.
+- An error of a pull or a push is logged (`protocore.contracts.run_state`,
+  warning) and the turn goes on with the handle as it was; it is not raised.
+- The pull happens around a tool call only. A snapshot and the transcript
+  state read the handle without a pull, so a host write after the last call
+  is not in them.
 
 A change of `tool_roles`' Rust API changes `crates/protocore-py/src/types/tool_roles.rs` too: ask the types area.
 
