@@ -188,3 +188,19 @@ def test_a_node_that_does_not_end_fails_and_the_session_goes_on(tmp_path):
         "test_endless.py::test_an_endless_loop_that_swallows_exceptions",
     ]
     assert "GateNodeTimeout" in proc.stdout
+
+
+def test_the_plugin_leaves_nothing_behind_when_the_interpreter_exits(tmp_path):
+    """The audit hook and the turn trace read the plugin's globals, which the
+    interpreter clears before its last audit events: a run must end without
+    ``Exception ignored in audit hook`` on stderr."""
+    (tmp_path / "test_plain.py").write_text("def test_plain():\n    assert True\n", encoding="utf-8")
+    spec = tmp_path / "spec.json"
+    spec.write_text(json.dumps({"mode": "reference", "summary": str(tmp_path / "summary.json")}), encoding="utf-8")
+    env = {**os.environ, "PROTOCORE_GATE_SPEC": str(spec), "PYTHONPATH": str(ROOT / "export" / "scripts"),
+           "PYTHONDONTWRITEBYTECODE": "1"}
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "_gate_plugin", "-p", "no:cacheprovider", "test_plain.py"],
+        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 0, proc.stdout
+    assert "Exception ignored" not in proc.stderr + proc.stdout, proc.stderr
