@@ -320,13 +320,15 @@ impl TierFailure {
     }
 }
 
-/// How a tier's error is taken by `except Exception`: `Ok` when caught.
+/// How a tier's error is taken by `except Exception`: `Ok` when caught. An
+/// `UnbuiltError` is not caught: a tier part not built is not a tier that
+/// failed.
 fn caught(error: CompactionError) -> Result<TierFailure, PassError> {
     match error {
-        CompactionError::Port(PortError::Exception(raised)) => {
-            Ok(TierFailure::Port(PortError::Exception(raised)))
-        }
-        CompactionError::Port(other) => Err(PassError::Port(other)),
+        CompactionError::Port(error) => match error.swallow_unless_unbuilt() {
+            Ok(error) => Ok(TierFailure::Port(error)),
+            Err(other) => Err(PassError::Port(other)),
+        },
         CompactionError::Pattern { message, .. } => Ok(TierFailure::Crate("re.error", message)),
         CompactionError::Exhausted(message) => Ok(TierFailure::Crate(
             "protocore.runtime.context.compaction.CompactionExhaustedError",

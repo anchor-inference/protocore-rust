@@ -60,7 +60,8 @@ pub trait EffortHost: Send + Sync {
 
 /// `_classify_reasoning_effort`. A raise that is an `Exception` of the
 /// classifier is logged and leaves the turn as it was; a cancellation or a
-/// `BaseException` leaves the turn (`except Exception`).
+/// `BaseException` leaves the turn (`except Exception`), and so does an
+/// `UnbuiltError`: a classifier part not built is not a classifier that failed.
 pub async fn classify_reasoning_effort(
     cx: &CallCx,
     host: &dyn EffortHost,
@@ -84,7 +85,8 @@ pub async fn classify_reasoning_effort(
     };
     let chosen = match await_port(cx, classifier.choose_effort(cx, request)).await {
         Ok(chosen) => chosen,
-        Err(error @ PortError::Exception(_)) => {
+        Err(error) => {
+            let error = error.swallow_unless_unbuilt()?;
             tracing::warn!(
                 target: LOGGER,
                 "reasoning effort classifier failed for run={} (err={}); the turn runs at {}",
@@ -94,7 +96,6 @@ pub async fn classify_reasoning_effort(
             );
             return Ok(None);
         }
-        Err(other) => return Err(other),
     };
     let Some(chosen) = chosen else {
         return Ok(None);

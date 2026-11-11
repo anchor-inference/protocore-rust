@@ -361,14 +361,14 @@ pub fn is_unbuilt(error: &crate::ports::PortError) -> bool {
     error.is_instance("protocore._rs.UnbuiltError")
 }
 
-/// Whether any message carries a tool result
-/// (`_history_has_terminal_tool_result` is false without one).
-pub fn has_tool_result(history: &HistorySnapshot) -> bool {
-    history.iter().any(|m| {
-        m.content_blocks
-            .iter()
-            .any(|b| matches!(b, ContentBlock::ToolResult(_)))
-    })
+/// `_history_has_terminal_tool_result(engine)` (`query.py:7752`) of the
+/// engine's history: a successful result the terminal tool flagged, of the
+/// expected terminal tool when one is configured - not any tool result.
+pub fn has_terminal_tool_result(engine: &QueryEngine) -> bool {
+    terminal::history_has_terminal_tool_result(
+        &engine.history(),
+        engine.config().expected_terminal_tool.as_deref(),
+    )
 }
 
 /// `commit_usage(engine, kind=…)` (`correctness_bind.py:22`) while the usage
@@ -2018,8 +2018,9 @@ pub mod policies {
         let e4 = engine.clone();
         let e5 = engine.clone();
         let guard = EmptyCompletionGuardPolicy::new(EmptyCompletionGuardArgs {
+            // `_history_has_terminal_tool_result` (`query.py:13777`).
             has_terminal_tool_result: Arc::new(move |_, _| {
-                Ok(crate::runtime::query::has_tool_result(&e1.history()))
+                Ok(super::has_terminal_tool_result(&e1))
             }),
             has_final_answer: Arc::new(move |_, _| Ok(e2.has_final_answer())),
             // `_empty_completion_redrives_spent` (`query.py:835`).
@@ -2351,7 +2352,7 @@ pub mod policies {
                     &e1,
                     cx,
                     prose_gate_latches(&e1),
-                ))
+                )?)
             }),
             pointer: Arc::new(move |_, _| Ok(pointer_evidence(&e2))),
             // `_charge_pointer_answer_repair` (`query.py:9344`).
@@ -2746,8 +2747,9 @@ pub mod policies {
                 let engine = engine.clone();
                 Arc::new(move |_, _| preserve_completed_answer_on_stream_error(&engine))
             },
+            // `_history_has_terminal_tool_result` (`query.py:13856`).
             has_terminal_tool_result: Arc::new(move |_, _| {
-                Ok(super::has_tool_result(&e1.history()))
+                Ok(super::has_terminal_tool_result(&e1))
             }),
             has_final_answer: Arc::new(move |_, _| Ok(e2.has_final_answer())),
             produced_output: {

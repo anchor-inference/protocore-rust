@@ -303,10 +303,8 @@ pub async fn drive_one_stream(
     let mut stream = match cancellable_task(cx.cancel(), llm.stream_with_tools(cx, request)).await?
     {
         Ok(stream) => stream,
-        Err(e @ crate::ports::PortError::Exception(_)) => {
-            return Ok(AttemptEnd::Raised(e));
-        }
-        Err(other) => return Err(other.into()),
+        // `except Exception` (`query.py:3792`); an `UnbuiltError` leaves.
+        Err(e) => return failed_attempt(e),
     };
     // Decided once per attempt (`query.py:5355-5379`): the text of a
     // terminal-only turn that only narrates is kept off the wire and out of
@@ -868,11 +866,12 @@ fn yields_delta(item: &StreamItem) -> bool {
 
 /// How a raise inside the stream's iteration ends the round: an `Exception`
 /// is the attempt's failure (`except Exception as exc`, `query.py:3791`),
-/// anything else leaves the turn.
+/// anything else leaves the turn - an `UnbuiltError` too, which is a part
+/// not built and not a provider that failed.
 fn failed_attempt(error: crate::ports::PortError) -> Result<AttemptEnd, TurnError> {
-    match error {
-        e @ crate::ports::PortError::Exception(_) => Ok(AttemptEnd::Raised(e)),
-        other => Err(other.into()),
+    match error.swallow_unless_unbuilt() {
+        Ok(e) => Ok(AttemptEnd::Raised(e)),
+        Err(other) => Err(other.into()),
     }
 }
 
@@ -1138,18 +1137,19 @@ pub async fn manifest_request(
         .await
     {
         Ok(()) => {}
-        // `except Exception as exc` (`query.py:1871`); anything else leaves.
-        Err(crate::ports::PortError::Exception(raised)) => {
+        // `except Exception as exc` (`query.py:1871`); anything else leaves,
+        // an `UnbuiltError` too.
+        Err(error) => {
+            let raised = error.swallow_unless_unbuilt()?;
             tracing::warn!(
                 target: "protocore.runtime.query",
                 "request manifest sink failed for run={} attempt={} (err={}); the run continues \
                  without the record",
                 config.run_id,
                 attempt_id,
-                raised.message()
+                raised.raised().message()
             );
         }
-        Err(other) => return Err(other.into()),
     }
     Ok(())
 }
@@ -1295,18 +1295,29 @@ fn settled_narration_split(
 
 /// `_terminal_tool_carries_answer_field(engine, terminal_tool)`
 /// (`query.py:8816`): whether the terminal tool takes the answer in its
-/// arguments; anything that cannot be read is treated as carrying it.
+/// arguments; anything that cannot be read is treated as carrying it
+/// (`except Exception: return True`, `:8844`, `:8850`), but a part not built
+/// is not a schema that cannot be read and goes on as `UnbuiltError`.
 fn terminal_tool_carries_answer_field(
     engine: &QueryEngine,
     cx: &CallCx,
     terminal_tool: &str,
 ) -> Result<bool, TurnError> {
     use crate::contracts::tool_roles::ToolArgumentSlot;
-    let Some(tool) = cx.ports().tools.get(cx, terminal_tool)? else {
-        return Ok(true);
+    let tool = match cx.ports().tools.get(cx, terminal_tool) {
+        Ok(Some(tool)) => tool,
+        Ok(None) => return Ok(true),
+        Err(error) => {
+            error.swallow_unless_unbuilt()?;
+            return Ok(true);
+        }
     };
-    let Ok(definition) = tool.definition(cx) else {
-        return Ok(true);
+    let definition = match tool.definition(cx) {
+        Ok(definition) => definition,
+        Err(error) => {
+            error.swallow_unless_unbuilt()?;
+            return Ok(true);
+        }
     };
     let config = engine.config();
     let answer_names: Vec<&String> = config

@@ -655,3 +655,98 @@ async fn a_batch_of_units_is_summarised_in_parallel_up_to_the_bound() {
         );
     }
 }
+
+/// The crate's tiers, with a fold whose part the wheel has not built.
+struct UnbuiltFold;
+
+impl PassTiers for UnbuiltFold {
+    fn tier1<'a>(
+        &'a self,
+        args: &'a TierArgs<'a>,
+        history: &'a mut CompactionHistory,
+        threshold: i64,
+        options: &'a Tier1Options,
+        ledger: Option<&'a mut Ledger>,
+    ) -> BoxFuture<'a, Result<Tier1Result, CompactionError>> {
+        NativeTiers.tier1(args, history, threshold, options, ledger)
+    }
+
+    fn tier2<'a>(
+        &'a self,
+        args: &'a TierArgs<'a>,
+        history: &'a mut CompactionHistory,
+        model: &'a CompactionModel,
+        state: &'a mut CompactionState,
+        options: &'a Tier2Options,
+        ledger: Option<&'a mut Ledger>,
+    ) -> BoxFuture<'a, Result<Tier2Result, CompactionError>> {
+        NativeTiers.tier2(args, history, model, state, options, ledger)
+    }
+
+    fn fold<'a>(
+        &'a self,
+        _: &'a TierArgs<'a>,
+        _: &'a mut CompactionHistory,
+        _: &'a CompactionModel,
+        _: &'a mut CompactionState,
+        _: &'a FoldOptions,
+        _: Option<&'a mut Ledger>,
+    ) -> BoxFuture<'a, Result<Tier3Result, CompactionError>> {
+        Box::pin(async {
+            Err(CompactionError::Port(
+                protocore::runtime::query_engine::unbuilt_port_error("context-manager", "a fold"),
+            ))
+        })
+    }
+
+    fn floor<'a>(
+        &'a self,
+        args: &'a TierArgs<'a>,
+        history: &'a mut CompactionHistory,
+        free_target_tokens: i64,
+        options: &'a FloorOptions,
+        ledger: Option<&'a mut Ledger>,
+    ) -> BoxFuture<'a, Result<FloorResult, CompactionError>> {
+        NativeTiers.floor(args, history, free_target_tokens, options, ledger)
+    }
+}
+
+/// A tier part not built is not a tier that failed: `except Exception`
+/// does not take its `UnbuiltError`, so the pass ends with it and charges
+/// nothing.
+#[tokio::test]
+async fn a_fold_part_not_built_ends_the_pass_with_unbuilt() {
+    let constants = rc(json!({
+        "model_context_window": 1_024,
+        "request_context_safety_tokens": 0,
+        "compaction_keep_recent_turns": 2,
+        "compaction_fold_min_messages": 4,
+        "compaction_fold_min_tokens": 0,
+        "compaction_fold_keep_operator_turns": 0,
+    }));
+    let llm = Arc::new(Summariser::new());
+    let mgr = ContextManager::new(
+        constants,
+        Arc::new(InMemoryBlobStore::new()),
+        Some(llm.clone()),
+        None,
+        Default::default(),
+    )
+    .with_tiers(Arc::new(UnbuiltFold));
+    let run = run(llm);
+    let mut state = CompactionState::default();
+    let ended = mgr
+        .run_compaction(
+            &run.cx,
+            &mut foldable_history(),
+            &mut state,
+            Some(&run.model),
+            &PassRequest::new("t1"),
+        )
+        .await;
+    match ended {
+        Err(PassError::Port(error)) => assert!(error.is_unbuilt(), "{error:?}"),
+        other => panic!("expected the UnbuiltError, got {other:?}"),
+    }
+    assert_eq!(state.retry_count, 0);
+}
