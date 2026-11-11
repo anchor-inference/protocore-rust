@@ -1907,6 +1907,7 @@ pub mod policies {
             Arc::new(empty_model_turn(engine)),
             Arc::new(provider_failure(engine)),
             Arc::new(super::recovery::output_cap_policy(engine)),
+            Arc::new(super::dispatch::truncated_tool_call_policy(engine)),
             Arc::new(CancellationPolicy::new(teardown)),
             Arc::new(guard),
         ];
