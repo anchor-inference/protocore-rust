@@ -11,6 +11,7 @@ pub mod harness;
 
 use harness::{collect, rig, start};
 use protocore::contracts::types::{Message, MessageRole, StopReason};
+use protocore::exec::clock::Clock;
 use protocore::ports::drive::{DriveId, NativeDrive};
 use protocore::runtime::live_control::QueueEntry;
 use protocore::runtime::query_engine::resume::{ResumeError, resume_from_snapshot};
@@ -125,6 +126,47 @@ async fn a_field_the_native_engine_does_not_hold_is_refused_loudly_and_changes_n
         other => panic!("not refused as unbuilt: {other:?}"),
     }
     assert_eq!(timeless(snapshot_of(&picked_up.engine)), before);
+}
+
+/// A clock that stands still.
+struct Still {
+    monotonic: f64,
+    time: f64,
+}
+
+impl Clock for Still {
+    fn monotonic(&self) -> f64 {
+        self.monotonic
+    }
+    fn time(&self) -> f64 {
+        self.time
+    }
+}
+
+/// The run start is re-anchored on the engine's clock, which a test sets to
+/// stand in for patching `time.time` / `time.monotonic` (the substitute of
+/// the resume cases of `test_terminal_finalize.py`): 200 s of wall time
+/// since the snapshot on a process with 50 s of uptime puts the start at
+/// -150 on the monotonic base, and a start of zero stays the unstamped
+/// sentinel.
+#[tokio::test]
+async fn a_resume_re_anchors_the_run_start_on_the_engines_clock() {
+    let source = a_finished_run().await;
+    for (epoch, anchor) in [(800.0, -150.0), (1_000.0, 50.0), (0.0, 0.0)] {
+        let mut taken = timeless(snapshot_of(&source.engine));
+        taken.insert("run_started_epoch".into(), json!(epoch));
+        let picked_up = rig();
+        seamed(&picked_up.engine);
+        picked_up.engine.set_clock(Box::new(Still {
+            monotonic: 50.0,
+            time: 1_000.0,
+        }));
+        resume(&picked_up.engine, &taken).await.unwrap();
+        let started = picked_up
+            .engine
+            .with_state_host(|s| s.run_started_monotonic);
+        assert_eq!(started, anchor, "epoch {epoch}");
+    }
 }
 
 #[tokio::test]

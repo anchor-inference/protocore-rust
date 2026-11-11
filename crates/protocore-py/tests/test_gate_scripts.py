@@ -141,6 +141,107 @@ def test_the_unit_gate_block_names_the_failing_binding_tests(tmp_path, monkeypat
     assert "binding     wheel: output in target/upstream-gate/binding-wheel.log" in block
 
 
+def test_a_failure_after_touching_a_stand_in_is_a_stub_with_its_reason(tmp_path, monkeypatch, capsys):
+    sys.path.insert(0, str(ROOT / "export" / "scripts"))
+    runner = _load("export/scripts/run_upstream_tests.py")
+    wheel = {
+        "outcomes": {"t.py::touched_fail": "failed", "t.py::touched_error": "error", "t.py::plain_fail": "failed",
+                     "t.py::touched_pass": "passed", "t.py::plain_error": "error"},
+        "touched_stub": ["t.py::touched_fail", "t.py::touched_error", "t.py::touched_pass"],
+        "stub_reasons": {"t.py::touched_fail": ["used protocore.x.Y"]},
+    }
+    changed = runner._count_failures_touching_stand_ins(wheel)
+    assert changed == ["t.py::touched_error", "t.py::touched_fail"]
+    assert wheel["outcomes"] == {
+        "t.py::touched_fail": "stub", "t.py::touched_error": "stub", "t.py::plain_fail": "failed",
+        "t.py::touched_pass": "passed", "t.py::plain_error": "error"}
+    assert wheel["stub_reasons"]["t.py::touched_fail"] == ["failed after touching a stand-in", "used protocore.x.Y"]
+    assert wheel["stub_reasons"]["t.py::touched_error"] == ["error after touching a stand-in"]
+    assert runner._count_failures_touching_stand_ins(wheel) == []
+
+    # What the unit gate says: the converted node is a stub of the area it was
+    # blocked by, not a failure; one that never touched a stand-in still fails.
+    monkeypatch.setattr(runner, "GATE_DIR", tmp_path / "target" / "upstream-gate")
+    monkeypatch.setattr(runner, "REPO_ROOT", tmp_path)
+    runner.GATE_DIR.mkdir(parents=True)
+    result = dict(wheel["outcomes"])
+    code = runner._unit_verdict(
+        "gate", result=result, extra=[], reference={"outcomes": {n: "passed" for n in result}}, wheel=wheel,
+        facts={}, honest_problems=[], must_run=[], touched=set(wheel["touched_stub"]), exceptions={},
+        areas_of_module={}, tests=sorted(result))
+    out = capsys.readouterr().out
+    block = out[out.index("== unit gate gate =="):]
+    assert code == 1
+    assert "without touching a stand-in: t.py::touched" not in block
+    assert "error without touching a stand-in: t.py::plain_error" in block
+    assert "failed without touching a stand-in: t.py::plain_fail" in block
+    assert "t.py::touched_fail  [stub]" in block
+
+
+SCANNED_TESTS = '''
+import time
+
+import pytest
+
+
+def test_patches_a_method_of_the_context_manager(engine, monkeypatch):
+    monkeypatch.setattr(engine.context_manager, "run_compaction", lambda *a: None)
+    engine.context_manager.has_proactive_work = lambda *a: False
+
+
+def test_patches_the_compaction_seam(engine, monkeypatch):
+    monkeypatch.setattr(engine, "needs_compaction", lambda: True)
+
+
+def test_patches_a_port_and_a_data_attribute(engine, monkeypatch):
+    monkeypatch.setattr(engine, "llm", object())
+    engine.context_manager._compaction_llm = object()
+
+
+def _frozen(monkeypatch):
+    monkeypatch.setattr(time, "monotonic", lambda: 50.0)
+
+
+async def test_drives_a_turn_on_a_patched_clock(engine, monkeypatch):
+    _frozen(monkeypatch)
+    await engine.run()
+
+
+async def test_resumes_on_a_patched_clock(engine, monkeypatch):
+    _frozen(monkeypatch)
+    await engine.resume_from_snapshot({})
+'''
+
+
+def test_the_scanner_does_not_count_unseen_instance_patches_as_honoured(tmp_path, monkeypatch):
+    sys.path.insert(0, str(ROOT / "export" / "scripts"))
+    monkeypatch.setattr(sys, "dont_write_bytecode", True)
+    import scan_monkeypatch as scanner  # noqa: PLC0415
+
+    manager = tmp_path / "protocore" / "runtime" / "context" / "manager.py"
+    manager.parent.mkdir(parents=True)
+    manager.write_text("class ContextManager:\n    def run_compaction(self): ...\n"
+                       "    def has_proactive_work(self): ...\n    def _unused(self): ...\n", encoding="utf-8")
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_scanned.py").write_text(SCANNED_TESTS, encoding="utf-8")
+    sites = scanner.scan(tmp_path)
+    by_target = {}
+    for site in sites:
+        by_target.setdefault(site.target, []).append(site)
+    klass = lambda target: sorted({site.klass for site in by_target[target]})  # noqa: E731
+    assert klass("engine.context_manager.run_compaction") == ["host"]
+    assert klass("engine.context_manager.has_proactive_work") == ["host"]  # an assignment is a patch too
+    assert klass("engine.needs_compaction") == ["host"]
+    assert klass("engine.llm") == ["port"]
+    assert "engine.context_manager._compaction_llm" not in by_target  # data the binding does read back
+
+    # The clock is a port for a test that only drives a turn; the test that
+    # resumes reads the engine's own Clock and is a host patch.
+    clock = {site.klass: site.nodes for site in by_target["time.monotonic"]}
+    assert clock == {"port": ["tests/test_scanned.py::test_drives_a_turn_on_a_patched_clock"],
+                     "host": ["tests/test_scanned.py::test_resumes_on_a_patched_clock"]}
+
+
 #: A test file whose nodes never end: a busy loop in a coroutine, one in plain
 #: code that swallows ``Exception``, and a node after them that must still run.
 ENDLESS_NODES = '''

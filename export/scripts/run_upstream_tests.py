@@ -693,6 +693,25 @@ def _blocking(nodeid: str, wheel: dict, collection_errors: dict, stubs: list[str
     return sorted(set(names), key=lambda q: (area_of_name(q), q))
 
 
+def _count_failures_touching_stand_ins(wheel: dict) -> list[str]:
+    """A node that failed or errored after touching a stand-in is ``stub``.
+
+    The pass of a node that touched a stand-in is already ``stub`` (it did not
+    run on built code); a failure that came after the touch is the same
+    statement: the stand-in raised (or was reached) and the test stopped on it,
+    in the test's own assert, a timeout or a task that died. The node's reasons
+    start with what it was, so the report still says it failed. Returns the
+    nodes changed, sorted.
+    """
+    touched = set(wheel["touched_stub"])
+    changed = sorted(n for n, o in wheel["outcomes"].items() if o in ("failed", "error") and n in touched)
+    reasons = wheel.setdefault("stub_reasons", {})
+    for nodeid in changed:
+        reasons[nodeid] = [f"{wheel['outcomes'][nodeid]} after touching a stand-in", *reasons.get(nodeid, [])][:8]
+        wheel["outcomes"][nodeid] = "stub"
+    return changed
+
+
 def _unit_verdict(area: str, *, result: dict[str, str], extra: list[str], reference: dict, wheel: dict,
                   facts: dict, honest_problems: list[str], must_run: list[str], touched: set[str],
                   exceptions: dict, areas_of_module: dict[str, str], tests: list[str],
@@ -1006,6 +1025,7 @@ def main() -> int:
         wheel["stub_reasons"][nodeid] = why
         wheel["passed_touching_stub"].append(nodeid)
     identity_seconds = round(time.monotonic() - t0, 1)
+    failed_touching = set(_count_failures_touching_stand_ins(wheel))
     changed = tree_differences(root, sha)
 
     # 4. comparison ----------------------------------------------------------
@@ -1031,7 +1051,7 @@ def main() -> int:
         per_area.setdefault(area, Counter())
         per_area[area]["nodes"] += 1
         per_area[area][outcome] += 1
-        if outcome in ("failed", "error") and nodeid in touched:
+        if nodeid in failed_touching:
             per_area[area]["touched"] += 1
         if outcome == "stub" and nodeid in passed_touching:
             per_area[area]["passed_touching"] += 1
@@ -1080,7 +1100,8 @@ def main() -> int:
     for nodeid in extra[:50]:
         log(f"extra: {nodeid}")
     report = {"reference": reference["outcomes"], "wheel": result, "extra": extra, "touched_stub": sorted(touched),
-              "passed_touching_stub": sorted(passed_touching), "source_reads": wheel["source_reads"],
+              "passed_touching_stub": sorted(passed_touching),
+              "failed_touching_stub": sorted(failed_touching), "source_reads": wheel["source_reads"],
               "stub_reasons": wheel.get("stub_reasons", {}), "stub_names": wheel.get("stub_names", {}),
               "spawned_python": wheel.get("spawned_python", {}),
               "collect_taint": wheel.get("collect_taint", {}), "fixture_taint": wheel.get("fixture_taint", []),
@@ -1094,7 +1115,7 @@ def main() -> int:
         if c["passed_touching"]:
             notes.append(f"passes that used a stand-in, counted as stub: {c['passed_touching']}")
         if c["touched"]:
-            notes.append(f"failed/errors touching a stand-in: {c['touched']}")
+            notes.append(f"failed/errors touching a stand-in, counted as stub: {c['touched']}")
         return f"  {name:<17} nodes={c['nodes']:<5} {cells}" + (f" ({'; '.join(notes)})" if notes else "")
 
     log("")

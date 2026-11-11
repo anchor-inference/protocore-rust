@@ -93,9 +93,14 @@ impl LlmProvider for Refuses {
 }
 
 fn engine(llm: Arc<Refuses>, window: i64) -> QueryEngine {
+    engine_with(llm, window, json!({}))
+}
+
+/// The engine with `more` constants over the ones every test here sets.
+fn engine_with(llm: Arc<Refuses>, window: i64, more: Value) -> QueryEngine {
     let base = rig_with(llm.clone(), InMemoryLLMProvider::new());
     let mut config = (*base.engine.config()).clone();
-    let Value::Object(update) = json!({
+    let Value::Object(mut update) = json!({
         "model_context_window": window,
         "tool_result_stale_trim_enabled": false,
         "tool_result_split_enabled": false,
@@ -104,6 +109,9 @@ fn engine(llm: Arc<Refuses>, window: i64) -> QueryEngine {
     }) else {
         unreachable!()
     };
+    if let Value::Object(more) = more {
+        update.extend(more);
+    }
     config.rc = Arc::new(config.rc.with_update(update).unwrap());
     let engine = QueryEngine::new(config, (*base.engine.ports()).clone()).unwrap();
     engine.set_seams(EngineSeams {
@@ -114,8 +122,13 @@ fn engine(llm: Arc<Refuses>, window: i64) -> QueryEngine {
 }
 
 fn read_rounds() -> Vec<Message> {
+    rounds(2)
+}
+
+/// `count` rounds of a Read and its result, each result a few thousand tokens.
+fn rounds(count: usize) -> Vec<Message> {
     let mut out = vec![Message::text_message(MessageRole::User, "Refactor main.py")];
-    for round in 0..2 {
+    for round in 0..count {
         let id = format!("c{round}");
         out.push(Message::new(
             MessageRole::Assistant,
@@ -183,6 +196,37 @@ async fn a_measured_rejection_is_retried_once_with_a_smaller_cap() {
     assert!(sent[1].max_tokens < sent[0].max_tokens);
     // A quoted prompt size is the calibration floor.
     assert!(engine.rc().token_estimate_calibration > 1.0);
+    assert_eq!(engine.state(), LoopState::Completed);
+}
+
+/// The cap of the retry is the ratio of the cap the rejected request was
+/// fitted to, not of the cap the configuration asks for (the substitute of
+/// `test_context_window_retry_ceiling_uses_the_fitted_wire_cap`). Five
+/// rounds leave the fit a cap below what the ratio asks for, under the
+/// routine trigger.
+#[tokio::test]
+async fn the_retry_cap_is_a_share_of_the_fitted_wire_cap() {
+    let llm = Refuses::new(1, (None, None, None));
+    let engine = engine_with(
+        llm.clone(),
+        20_000,
+        json!({"compaction_trigger_ratio": 0.95, "compaction_trigger_turn_headroom_ratio": 0.0}),
+    );
+    engine.set_history(rounds(5).into());
+    let events = turn(&engine, &llm, "go on").await;
+    let sent = llm.requests();
+    assert_eq!(sent.len(), 2, "{:?}", reasons(&events));
+    let rc = engine.rc();
+    let asked = (20_000.0 * rc.llm_output_max_tokens_ratio) as i64;
+    let fitted = sent[0].max_tokens;
+    assert!(
+        fitted < asked,
+        "the fit did not lower the cap: {fitted} >= {asked}"
+    );
+    assert_eq!(
+        sent[1].max_tokens,
+        (fitted as f64 * rc.context_overflow_retry_output_ratio) as i64
+    );
     assert_eq!(engine.state(), LoopState::Completed);
 }
 
