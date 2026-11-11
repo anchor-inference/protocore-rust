@@ -145,29 +145,32 @@ are built from, one factory per primitive:
 - empty and cut rounds: `charge_empty_round`, the thinking-continue prompt
   and event, and the reasoning-after-cut recovery
   (`step_reasoning_after_cut`, `restore_reasoning_after_cut`, the nudge and
-  its event; the `ReasoningRecovery` slot with its `reasoning_recovery_*`
-  overrides is read first by the `effective_*` accessors, cleared by
-  `clear_reasoning_recovery_overrides` / `reset_reasoning_recovery`, and kept
-  in the snapshot);
+  its event). The temporary thinking / effort controls it sets are the engine
+  slot `ReasoningRecovery`: they come before the live and configured controls
+  while set, `clear_reasoning_recovery_overrides` and
+  `reset_reasoning_recovery` drop them (the latter also restarts the retry
+  budget), a re-arm clears them, and a resume restores them from the snapshot;
 - context overflow: `compaction_round::handle_context_window_exceeded`
   (`query.py:5956-6152`), one reactive compaction and bounded, strictly
   smaller output caps, calibrating from the provider's rejection;
 - `output_cap_policy`: `OutputCapRecoveryPolicy` of the core set. A round cut
   in prose is resumed on `max_output_recovery_count` and, past the bound,
-  winds down or ends on `output_length_exhausted`. A round cut mid-call
-  salvages, dispatches and parks through dispatch's primitives (see below).
+  winds down or ends on `output_length_exhausted`. A round cut mid-call is
+  refused loudly: the salvage, dispatch and park callbacks are dispatch's
+  and say `Unbuilt` (see below).
 
 ### Compaction round
 
 `runtime/query/compaction_round.rs`: `run_compaction` is `_run_compaction`
 (`query.py:2856`) over the engine's context manager: idle probe, suspension
 of the turn's lifecycle hooks, the manifest of the summariser's requests,
-unload of the tools the pass drops. The calibration learned from a usage or
-a refusal returns to the Python `engine.config` through the host hook
-`EngineHost::calibration_changed`, written on the loop's thread after the
-drive is left. The latches (`compaction_attempted_for_current_turn` and its
-proactive sibling, context-overflow state) live in `EngineState`, are reset by
-`reset_recovery_state` and survive a re-arm where the reference's do.
+unload of the tools the pass drops. A token-estimate factor the pass learns from a usage or a refusal is
+bound on the native config at once and reaches the host's own config object
+through `EngineHost::calibration_changed` (called only when the factor moved),
+so the next turn, which reads the host's config again, starts from it. The
+latches (`compaction_attempted_for_current_turn`, its reactive sibling and the
+overflow state) are fields of `EngineState` and are reset by
+`reset_recovery_state`.
 
 ### What is refused loudly
 
@@ -190,10 +193,13 @@ answer:
   provider that counts requests;
 - the callbacks of the output-cap policy for a round cut mid-call
   (`_truncated_call_state_path`, `_salvage_truncated_write_to_disk`,
-  `_longfile.is_enabled`, `_dispatch_tool` of the cut call and the rest
-  of the salvage set; `salvage.partial_content` returns `""` because its
-  signature carries no error, but the turn reaches it only after
-  `driver_enabled`, which refuses).
+  `_build_truncation_chunk_recovery_text`, `_is_content_mutation_truncation`,
+  `_truncated_call_paths`, `_longfile.is_enabled`,
+  `_run_chunkable_write_names`, the longfile notes, `_dispatch_tool` of the cut
+  call, `_park_pause_interrupt`, `_interrupt_parked_event`,
+  `_history_tool_result_is_terminal`, `_policy_pair_orphan_tool_calls`).
+  `salvage.partial_content` returns `""` because its signature carries no
+  error, but the policy reaches it only after `driver_enabled`, which refuses.
 
 ### Delta bridge
 
@@ -222,18 +228,6 @@ value the model refuses fails with the model's error.
   floats; the reference would also accept other numbers.
 - The `TypeError` of a non-awaitable has the interpreter's wording of the
   running version (3.14 changed it).
-- `transient_retry_backoff_seconds` reads `Retry-After` only from a
-  `ProviderFailure` verdict; `ClassifiedFields` of another kind keeps no
-  `retry_after_seconds`.
-- The reason of a verdict is kept as the value the host gave
-  (`ClassifiedFields.reason: Option<Value>`); `reason_permits_provider_advance`
-  compares it by its text, as `str(getattr(reason, "value", reason))`.
-- The summariser ladder's deadline is `per_call x (rungs + 1)` over
-  `compaction_providers`, the formula of `ladder.rs`, because the manager
-  holds the summariser as a `dyn LlmProvider`. A summariser batch is detached
-  on the turn's tokio runtime; outside a runtime the work is dropped.
-- `_proactive_compaction_attempted_for_next_message` is carried into
-  `compaction_attempted_for_current_turn`; only the reactive path reads it.
 
 ## Checks
 
@@ -243,7 +237,7 @@ value the model refuses fails with the model's error.
   suppression, success deposit), the classifier's reading order, the hint
   precedence; unit tests in both modules.
 - `crates/protocore/tests/stream_recovery.rs` (the recovery primitives
-  against the pin, 120 cases), `stream_reasoning_recovery.rs`,
+  against the pin), `stream_reasoning_recovery.rs`,
   `stream_output_cap.rs`, `stream_context_overflow.rs`,
   `stream_compaction_round.rs`, `stream_manifest.rs`: the rounds with a
   scripted provider.
