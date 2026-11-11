@@ -249,6 +249,23 @@ fn class_mask(cls: &Bound<'_, pyo3::types::PyType>) -> u64 {
     })
 }
 
+/// Whether `name` is a member of the pin's engine that the wheel's engine
+/// does not have: no slot (checked by the caller), no attribute of the
+/// class, and not a name only a host puts on the engine (`HOST_ONLY`, the
+/// masked seams). Reading it is `UnbuiltError` (`__getattr__`), so writing
+/// or deleting it is too: in the instance's `__dict__` the value would
+/// shadow the error while the turn never reads it. A host's own attribute
+/// on the pin (`_REARM_ATTACHED_DROPPED` / `_REARM_ATTACHED_KEPT`, the
+/// seams of `MASKED`) still goes where the host put it. Before `__init__`
+/// built the engine there is nothing to keep it from.
+fn unbuilt_member(obj: &Bound<'_, QueryEngineCore>, name: &str) -> bool {
+    obj.get().built.get().is_some()
+        && PIN_MEMBERS.contains(&name)
+        && !HOST_ONLY.contains(&name)
+        && mask_bit(name).is_none()
+        && !obj.get_type().hasattr(name).unwrap_or(true)
+}
+
 fn mask_bit(name: &str) -> Option<u32> {
     MASKED.iter().find(|(n, _)| *n == name).map(|(_, bit)| *bit)
 }
@@ -1113,6 +1130,19 @@ impl QueryEngineCore {
                 }
             });
         }
+        if unbuilt_member(slf, name.to_str()?) {
+            return Err(UnbuiltError::new_err(format!(
+                "{}.QueryEngine.{} = {} is not built yet: the native engine does not keep this \
+                 attribute, and a value left in the instance's __dict__ would not reach the turn",
+                super::MODULE,
+                name.to_str()?,
+                value
+                    .get_type()
+                    .name()
+                    .map(|n| n.to_string())
+                    .unwrap_or_default()
+            )));
+        }
         generic_setattr(slf.as_any(), &name, Some(&value))?;
         match mask_bit(name.to_str()?) {
             // `engine.x = None` is what `getattr(engine, "x", None)` reads
@@ -1129,6 +1159,14 @@ impl QueryEngineCore {
     fn __delattr__(slf: &Bound<'_, Self>, name: Bound<'_, PyString>) -> PyResult<()> {
         if let Some(slot) = slot_attrs::lookup(name.to_str()?) {
             return slot_attrs::delete(&slot, slf.get().engine(slot.name)?, &class_name(slf));
+        }
+        if unbuilt_member(slf, name.to_str()?) {
+            return Err(UnbuiltError::new_err(format!(
+                "del {}.QueryEngine.{} is not built yet: the native engine does not keep this \
+                 attribute",
+                super::MODULE,
+                name.to_str()?
+            )));
         }
         generic_setattr(slf.as_any(), &name, None)?;
         match mask_bit(name.to_str()?) {

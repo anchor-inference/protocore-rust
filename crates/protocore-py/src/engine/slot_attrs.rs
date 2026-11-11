@@ -140,11 +140,31 @@ pub(crate) fn register_own(py: Python<'_>) -> PyResult<()> {
         engine.with_state_host(|s| s.block_idx = value);
         Ok(())
     }
+    /// `engine._tool_call_truncated_recovery_count`: the budget counter of
+    /// `TruncatedToolCallRecoveryPolicy` (`query.py:13880`), which
+    /// `_reset_per_turn_state` zeroes at `run()` entry
+    /// (`query_engine.py:1930`). Not in `_REARM_PRESERVED_ATTRS`, so it is
+    /// per-turn state that a re-arm starts over with the rest.
+    fn get_truncated_recovery(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        engine
+            .with_state_host(|s| s.per_turn.tool_call_truncated_recovery_count)
+            .into_py_any(py)
+    }
+    fn set_truncated_recovery(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        let value: i64 = value.extract()?;
+        engine.with_state_host(|s| s.per_turn.tool_call_truncated_recovery_count = value);
+        Ok(())
+    }
     for (name, get, set) in [
         (
+            "_tool_call_truncated_recovery_count",
+            get_truncated_recovery as SlotGet,
+            set_truncated_recovery as SlotSet,
+        ),
+        (
             "_terminal_only_active",
-            get_terminal_only as SlotGet,
-            set_terminal_only as SlotSet,
+            get_terminal_only,
+            set_terminal_only,
         ),
         ("_wire_round_seq", get_wire_round, set_wire_round),
         ("_block_idx", get_block_idx, set_block_idx),
