@@ -305,20 +305,31 @@ fixture, helper) and the node ids it reaches (after parametrization, from
 `pytest --collect-only` in the reference venv; the venv is built if missing).
 
 - `port` (a): an attribute of an object the test holds (`engine.*`,
-  `engine.context_manager.*`, `run.tools.*`) or the clock (`time.time`,
-  `time.monotonic`, `<module>.time`): the turn reaches it through Python;
+  `run.tools.*`) or the clock (`time.time`, `time.monotonic`, `<module>.time`)
+  in a test that only drives a turn: the turn reaches it through Python;
+- `host`: the test holds the object but the binding does not see the patch,
+  so it is not counted as honoured: a method of `engine.context_manager`
+  (patched with `setattr` or by assignment; the crate's manager never looks
+  the name up in the instance), the seams `engine.needs_compaction` /
+  `needs_emergency_compaction` (the native turn does not read them), and the
+  clock in a test that calls `resume_from_snapshot` (the native resume reads
+  the engine's own `Clock`). `UNWATCHED_ENGINE_ATTRS` and the methods of the
+  pin's `ContextManager` are the rule; a name leaves it when the binding
+  watches the patch. Every such node needs that or an entry in the owning
+  area's `native_exceptions.d/<area>.toml`;
 - `native` (b): a function, class, method or module reference of a `native`
   or `hybrid` module: the native turn does not see the patch, and every node
   needs an entry in the owning area's `native_exceptions.d/<area>.toml`;
 - `other` (c): the standard library, the tests' own code, `shim` modules.
 
-At the pin: 48 sites (port 22, native 22, other 4), 23 class (b) nodes of
-4 915 (ceiling 1 % = 49). The gate's `monkeypatch` check
-(`--check`) fails on a stale file and on a class (b) node without an
-exception whose target the extension already builds (a name of
-`export/facade/native.d`); while the target is still a stand-in it is RED
-(exit 3, "pending a port"). `_gate_checks.py` treats exit 3 of any check as
-RED.
+At the pin: 56 sites (port 9, host 21, native 22, other 4); 23 class (b)
+nodes and 13 `host` nodes of 4 915 (together 33; ceiling 1 % = 49). The gate's
+`monkeypatch` check (`--check`) fails (exit 1) on a stale file and on a class
+(b) node without an exception whose target the extension already builds (a
+name of `export/facade/native.d`); it is RED (exit 3) while a class (b)
+target is still a stand-in ("pending a port") and while a `host` node has
+no exception ("the binding does not see the patch"). `_gate_checks.py`
+treats exit 3 of any check as RED.
 
 ## Who owns which file
 

@@ -13,9 +13,18 @@ object through Python. Each target falls in one class:
 
 * ``port`` (a) - an object the turn reaches through a port, a seam or a host
   attribute: an attribute of an instance the test holds (``engine``,
-  ``engine.context_manager``, ``run.tools``), and the clock (``time.time``,
-  ``time.monotonic``, ``<module>.time``), which the binding reads through
-  Python. No exception is needed;
+  ``run.tools``), and the clock (``time.time``, ``time.monotonic``,
+  ``<module>.time``) in a test that only drives a turn, which the binding
+  reads through Python. No exception is needed;
+* ``host`` - a patch the binding does not see although the test holds the
+  object: a method of ``engine.context_manager`` (the instance's own
+  ``__dict__`` entry is never looked up by the crate's manager), the
+  compaction seams ``engine.needs_compaction`` / ``needs_emergency_compaction``
+  (the native turn does not read them), and the clock in a test that calls
+  ``resume_from_snapshot`` (the native resume reads the engine's own ``Clock``,
+  not the ``time`` module). Not accounted for: each node needs the binding to
+  watch the patch (and ``UNWATCHED_ENGINE_ATTRS`` below to lose the entry) or a
+  native exception with a substitute;
 * ``native`` (b) - a function, class or module reference of a module the
   extension translates (kind ``native`` or ``hybrid`` in
   ``export/SOURCE_MAP.toml``), which the native turn calls directly: the
@@ -36,10 +45,11 @@ from ``pytest --collect-only`` in the reference venv.
                                   # node not excepted while its target is still a
                                   # stand-in (the module is not ported yet): exit 3;
                                   # a class (b) node not excepted whose target the
-                                  # extension builds, or a stale file: exit 1
+                                  # extension builds, or a stale file: exit 1;
+                                  # a ``host`` node not excepted: exit 3 (RED)
 
 The ceiling of native exceptions (1 % of the nodes after parametrization) is
-printed against the number of class (b) nodes.
+printed against the number of class (b) and ``host`` nodes.
 """
 from __future__ import annotations
 
@@ -67,6 +77,13 @@ EXCEPTION_CEILING_SHARE = 0.01
 # The clock the binding reads through Python (PyClock): patching it reaches the turn.
 CLOCK_ATTRS = {"time", "monotonic", "perf_counter", "time_ns", "monotonic_ns"}
 TRANSLATED_KINDS = {"native", "hybrid"}
+# Instance patches the binding does not see. A name leaves this table when the
+# binding watches the patch (a ``__setattr__`` that raises ``UnbuiltError`` or
+# forwards it), not when a test happens to pass.
+UNWATCHED_ENGINE_ATTRS = {"needs_compaction", "needs_emergency_compaction"}
+# ``<holder>.context_manager.<method>`` for a method of the pin's ContextManager.
+CONTEXT_MANAGER_FILE = ("protocore", "runtime", "context", "manager.py")
+RESUME_ENTRY = "resume_from_snapshot"
 
 
 @dataclass
@@ -75,7 +92,7 @@ class Site:
     line: int
     how: str  # monkeypatch.setattr, mock.patch, assignment, ...
     target: str  # the patched name as resolved, or the expression
-    klass: str  # port | native | other
+    klass: str  # port | host | native | other
     why: str
     scope: str  # test:<name> | fixture:<name> | helper:<name> | module
     nodes: list[str] = field(default_factory=list)
@@ -202,6 +219,42 @@ class Classifier:
         return "native", f"a {what} of {module_name} ({kind}, area {area}) the native code calls directly", dotted
 
 
+def _context_manager_methods(pin: Path) -> set[str]:
+    tree = ast.parse(pin.joinpath(*CONTEXT_MANAGER_FILE).read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef) and node.name == "ContextManager":
+            return {item.name for item in node.body if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    raise SystemExit("ContextManager is not in the pin's runtime/context/manager.py")
+
+
+def _unwatched_instance(parts: list[str], methods: set[str]) -> str | None:
+    """Why the binding does not see a patch of ``parts`` (an instance path), or None."""
+    if len(parts) >= 3 and parts[-2] == "context_manager" and parts[-1] in methods:
+        return ("a method of the instance's context_manager: the crate's manager runs its own pass and never looks "
+                "the name up in the instance dict")
+    if len(parts) == 2 and parts[-1] in UNWATCHED_ENGINE_ATTRS:
+        return f"the seam {parts[-1]}: the native turn decides compaction itself and never reads the engine's attribute"
+    return None
+
+
+def _reaches_name(tree: ast.Module, fn: ast.AST, wanted: str) -> bool:
+    """Does ``fn`` (or a helper of the file it names) use the name ``wanted``?"""
+    by_name = {getattr(f, "name", ""): f for _, f in _functions(tree)}
+    seen: set[int] = set()
+    todo = [fn]
+    while todo:
+        current = todo.pop()
+        used = _names_used(current)
+        if wanted in used:
+            return True
+        for name in used:
+            helper = by_name.get(name)
+            if helper is not None and not name.startswith("test") and id(helper) not in seen:
+                seen.add(id(helper))
+                todo.append(helper)
+    return False
+
+
 def _str(node: ast.expr) -> str | None:
     return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
 
@@ -282,6 +335,7 @@ def _tests_reaching(tree: ast.Module, fn: ast.AST) -> tuple[str, list[str]]:
 
 def scan(pin: Path) -> list[Site]:
     classifier = Classifier(pin)
+    cm_methods = _context_manager_methods(pin)
     sites: list[Site] = []
     for path in sorted((pin / "tests").rglob("*.py")):
         rel = path.relative_to(pin).as_posix()
@@ -335,11 +389,18 @@ def scan(pin: Path) -> list[Site]:
                         base = resolve(target.value)
                         if base and base.startswith("protocore"):
                             found.append((node, "assignment", ast.unparse(target), f"{base}.{target.attr}"))
+                        elif base is None and _unwatched_instance(_dotted(target) or [], cm_methods):
+                            # ``engine.context_manager.run_compaction = fake``: a patch by assignment.
+                            found.append((node, "assignment", ast.unparse(target), None))
         for node, how, shown, resolved in found:
             fn = owner.get(id(node))
             if resolved is None:
-                klass, why, target = ("port", "an attribute of an object the test holds: a port, a seam or a host "
-                                      "attribute the turn reaches through Python", shown)
+                unwatched = _unwatched_instance(shown.replace("<", "").replace(">", "").split("."), cm_methods)
+                if unwatched is not None:
+                    klass, why, target = "host", f"{unwatched}; the binding does not watch the patch", shown
+                else:
+                    klass, why, target = ("port", "an attribute of an object the test holds: a port, a seam or a host "
+                                          "attribute the turn reaches through Python", shown)
             elif resolved.startswith(module_name) or resolved.split(".")[0] == "tests":
                 klass, why, target = "other", "the tests' own code", resolved
             else:
@@ -348,6 +409,19 @@ def scan(pin: Path) -> list[Site]:
                 scope, quals = "module", [q for q, _ in _functions(tree) if q.rsplit("::", 1)[-1].startswith("test")]
             else:
                 scope, quals = _tests_reaching(tree, fn)
+            if klass == "port" and "clock" in why:
+                # The binding reads the clock through Python while it drives a
+                # turn; resume_from_snapshot reads the engine's own Clock.
+                functions = dict(_functions(tree))
+                resumes = [q for q in quals if q in functions and _reaches_name(tree, functions[q], RESUME_ENTRY)]
+                if resumes:
+                    sites.append(Site(rel, node.lineno, how, target, "host",
+                                      "the clock in a test that resumes a snapshot: the native resume reads the "
+                                      "engine's own Clock (SystemClock), not the time module; the binding does "
+                                      "not watch the patch", scope, [f"{rel}::{q}" for q in resumes]))
+                    quals = [q for q in quals if q not in resumes]
+                    if not quals:
+                        continue
             sites.append(Site(rel, node.lineno, how, target, klass, why, scope, [f"{rel}::{q}" for q in quals]))
     return sites
 
@@ -377,20 +451,25 @@ def _collect(pin: Path, files: list[str]) -> dict[str, list[str]]:
 
 def _render(sites: list[Site], total_nodes: int) -> str:
     native_nodes = sorted({n for s in sites if s.klass == "native" for n in s.nodes})
+    host_nodes = sorted({n for s in sites if s.klass == "host" for n in s.nodes})
     lines = [
         "# Generated by export/scripts/scan_monkeypatch.py --write; do not edit by hand.",
         "# Every patch the pinned tests make, by class: port (a) - the turn reaches the target",
-        "# through Python, no exception needed; native (b) - the native turn calls the target",
-        "# directly, every node needs a native exception; other (c) - nothing of the turn.",
+        "# through Python, no exception needed; host - the test holds the object but the binding",
+        "# does not see the patch (an instance's context_manager, the compaction seams, the clock",
+        "# on resume), every node needs the binding to watch it or a native exception; native (b) -",
+        "# the native turn calls the target directly, every node needs a native exception;",
+        "# other (c) - nothing of the turn.",
         "",
         f"total_nodes = {total_nodes}",
         f"native_nodes = {len(native_nodes)}",
+        f"host_nodes = {len(host_nodes)}",
         f"exception_ceiling = {int(total_nodes * EXCEPTION_CEILING_SHARE)}",
-        f"sites = {{ port = {sum(s.klass == 'port' for s in sites)}, native = {sum(s.klass == 'native' for s in sites)}, "
+        f"sites = {{ port = {sum(s.klass == 'port' for s in sites)}, host = {sum(s.klass == 'host' for s in sites)}, native = {sum(s.klass == 'native' for s in sites)}, "
         f"other = {sum(s.klass == 'other' for s in sites)} }}",
         "",
     ]
-    for s in sorted(sites, key=lambda s: ({"native": 0, "port": 1, "other": 2}[s.klass], s.file, s.line)):
+    for s in sorted(sites, key=lambda s: ({"native": 0, "host": 1, "port": 2, "other": 3}[s.klass], s.file, s.line)):
         lines += [
             "[[site]]",
             f'class = "{s.klass}"',
@@ -436,7 +515,13 @@ def main() -> int:
     built = _built_names()
     pending: dict[str, list[str]] = defaultdict(list)
     broken: dict[str, list[str]] = defaultdict(list)
+    unseen: dict[str, list[str]] = defaultdict(list)
     for s in sites:
+        if s.klass == "host":
+            open_nodes = [n for n in s.nodes if n not in exceptions]
+            if open_nodes:
+                unseen[f"{s.file}:{s.line} {s.target}"] += open_nodes
+            continue
         if s.klass != "native":
             continue
         open_nodes = [n for n in s.nodes if n not in exceptions]
@@ -447,22 +532,29 @@ def main() -> int:
         target_built = any(s.target == name or s.target.startswith(name + ".") for name in built)
         (broken if target_built else pending)[f"{s.file}:{s.line} {s.target}"] += open_nodes
     native_nodes = sorted({n for s in sites if s.klass == "native" for n in s.nodes})
+    host_nodes = sorted({n for s in sites if s.klass == "host" for n in s.nodes})
+    needing = sorted(set(native_nodes) | set(host_nodes))
     ceiling = int(total * EXCEPTION_CEILING_SHARE)
     for where, nodes in sorted(broken.items()):
         print(f"FAIL  {where}: the target is built and {len(nodes)} nodes patch it without a native exception")
     for where, nodes in sorted(pending.items()):
         print(f"open  {where}: {len(nodes)} nodes need a native exception when the target is ported")
-    counts = {k: sum(s.klass == k for s in sites) for k in ("port", "native", "other")}
-    print(f"monkeypatch: {len(sites)} patch sites (port={counts['port']} native={counts['native']} "
-          f"other={counts['other']}); class (b) nodes {len(native_nodes)} of {total} "
-          f"(ceiling {ceiling}{', OVER' if len(native_nodes) > ceiling else ''}); "
+    for where, nodes in sorted(unseen.items()):
+        print(f"open  {where}: {len(nodes)} nodes patch what the binding does not see; the binding must watch the "
+              "patch or each node needs a native exception")
+    counts = {k: sum(s.klass == k for s in sites) for k in ("port", "host", "native", "other")}
+    print(f"monkeypatch: {len(sites)} patch sites (port={counts['port']} host={counts['host']} "
+          f"native={counts['native']} other={counts['other']}); class (b) nodes {len(native_nodes)} and host nodes "
+          f"{len(host_nodes)} of {total} (together {len(needing)}, ceiling {ceiling}"
+          f"{', OVER' if len(needing) > ceiling else ''}); "
           f"not excepted: {len({n for v in broken.values() for n in v})} nodes on built targets, "
-          f"{len({n for v in pending.values() for n in v})} nodes pending a port")
+          f"{len({n for v in pending.values() for n in v})} nodes pending a port, "
+          f"{len({n for v in unseen.values() for n in v})} host nodes")
     # Over the ceiling is printed, not failed: these are the nodes that would
     # need an exception, an upper bound until the areas write their exceptions.
     if broken:
         return 1
-    return 3 if pending else 0
+    return 3 if pending or unseen else 0
 
 
 if __name__ == "__main__":
