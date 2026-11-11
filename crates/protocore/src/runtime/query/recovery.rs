@@ -15,7 +15,7 @@
 //! touching the loop. What is not built is [`TurnError::Unbuilt`] or an
 //! `UnbuiltError` raised through the policy, never another answer.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use super::RoundContext;
 use super::stream::{StreamAttemptResult, split_answer_text_blocks};
@@ -23,11 +23,13 @@ use serde_json::{Map, Value};
 
 use super::terminal::LOGGER;
 use crate::contracts::recovery::RecoveryKind;
+use crate::contracts::turn_policy::TurnCallback;
 use crate::contracts::types::{
     ContentBlock, Message, MessageRole, PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY,
     SYNTHETIC_RECOVERY_METADATA_KEY, SYNTHETIC_RECOVERY_REASONING_CUT,
-    SYNTHETIC_RECOVERY_THINKING_CONTINUE, TextBlock,
+    SYNTHETIC_RECOVERY_THINKING_CONTINUE, TextBlock, ToolUseBlock,
 };
+use crate::json_utils::encode::{DumpOptions, dumps_serde};
 use crate::ports::PortError;
 use crate::ports::drive::CallCx;
 use crate::runtime::events::envelope::TurnEvent;
@@ -43,8 +45,6 @@ use crate::runtime::turn_policies::provider_failure::{
 };
 use crate::runtime::turn_policies::{HistoryAppender, RunPredicate};
 
-const AREA: &str = "stream";
-
 /// `_persist_partial_attempt_to_history(engine, stream_result)`
 /// (`query.py:3315-3366`): the partial a failed attempt already showed the
 /// reader goes into the transcript.
@@ -59,11 +59,17 @@ pub fn persist_partial_attempt_to_history(
             result.narration_prefix_chars,
         )?);
     }
-    if !result.tool_calls.is_empty() {
-        return Err(TurnError::unbuilt(
-            AREA,
-            "_persist_partial_attempt_to_history with completed tool calls",
-        ));
+    // `query.py:3349-3356`: every completed call of the attempt, its
+    // arguments as `json.dumps(tc.arguments, ensure_ascii=False)`.
+    for tc in &result.tool_calls {
+        blocks.push(ContentBlock::ToolUse(ToolUseBlock {
+            tool_call_id: tc.id.clone(),
+            name: tc.name.clone(),
+            arguments_json: dumps_serde(
+                &Value::Object(tc.arguments.clone()),
+                DumpOptions::default().utf8(),
+            ),
+        }));
     }
     if blocks.is_empty() && result.reasoning_buffer.is_empty() {
         return Ok(());
@@ -77,6 +83,42 @@ pub fn persist_partial_attempt_to_history(
     );
     engine.with_state_host(|s| s.history.push(partial));
     Ok(())
+}
+
+/// What `record_partial_attempt` could not do. In the reference the
+/// callback is `functools.partial(_persist_partial_attempt_to_history, ...)`
+/// and its exception leaves the policy that called it; a native
+/// [`TurnCallback`] returns nothing, so the first refusal is kept here and
+/// the loop raises it once the consultation is over ([`Self::raise`]).
+#[derive(Clone, Default)]
+pub struct PartialRefusal(Arc<OnceLock<TurnError>>);
+
+impl PartialRefusal {
+    /// The consultation's outcome, unless the partial was refused: the
+    /// refusal wins over whatever the policy did after it.
+    pub fn raise<T>(&self, outcome: Result<T, TurnError>) -> Result<T, TurnError> {
+        match self.0.get() {
+            Some(refused) => Err(refused.clone()),
+            None => outcome,
+        }
+    }
+}
+
+/// The `record_partial_attempt` the loop offers a coordinate
+/// (`partial(_persist_partial_attempt_to_history, engine, stream_result)`,
+/// `query.py:3859`, `:3961`), with the slot its refusal goes to.
+pub fn partial_recorder(
+    engine: &QueryEngine,
+    result: &StreamAttemptResult,
+) -> (TurnCallback, PartialRefusal) {
+    let refusal = PartialRefusal::default();
+    let (engine, result, slot) = (engine.clone(), result.clone(), refusal.clone());
+    let callback: TurnCallback = Arc::new(move || {
+        if let Err(e) = persist_partial_attempt_to_history(&engine, &result) {
+            let _ = slot.0.set(e);
+        }
+    });
+    (callback, refusal)
 }
 
 /// `_rebuild_context_for_recovery(engine)` (`query.py:6434`): the context a

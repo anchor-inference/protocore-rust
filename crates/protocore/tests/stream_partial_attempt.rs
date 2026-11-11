@@ -1,0 +1,166 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The partial of a round the output cap cut mid-call goes into the
+//! transcript with its calls (`_persist_partial_attempt_to_history`,
+//! `query.py:3315-3366`), also when the recovery budget is already spent
+//! and `OutputCapRecoveryPolicy` goes straight to `exhausted`. What the
+//! callback cannot record leaves the turn loudly instead of being dropped.
+
+#[path = "integration/harness.rs"]
+pub mod harness;
+
+use std::sync::Arc;
+
+use harness::{collect, rig, start};
+use protocore::contracts::llm::LLMStreamEvent;
+use protocore::contracts::types::{
+    ContentBlock, Message, MessageRole, PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY, ToolCall,
+};
+use protocore::runtime::loop_state::LoopState;
+use protocore::runtime::query::recovery::partial_recorder;
+use protocore::runtime::query::stream::StreamAttemptResult;
+use protocore::runtime::query_engine::{EngineSeams, QueryEngine, TurnError};
+use serde_json::{Map, Value, json};
+
+fn engine(rounds: i64) -> (QueryEngine, harness::Rig) {
+    let base = rig();
+    let mut config = (*base.engine.config()).clone();
+    let Value::Object(update) = json!({
+        "max_output_recovery_rounds": rounds,
+        "soft_stop_enabled": false,
+    }) else {
+        unreachable!()
+    };
+    config.rc = Arc::new(config.rc.with_update(update).unwrap());
+    let engine = QueryEngine::new(config, (*base.engine.ports()).clone()).unwrap();
+    engine.set_seams(EngineSeams {
+        snapshot: Some(base.snapshots.clone()),
+        ..EngineSeams::default()
+    });
+    (engine, base)
+}
+
+fn event(name: &str, payload: Value) -> LLMStreamEvent {
+    let Value::Object(payload) = payload else {
+        unreachable!()
+    };
+    LLMStreamEvent {
+        name: name.to_owned(),
+        payload,
+    }
+}
+
+/// `_MidToolCallTruncatedLLM` of the reference's hardening tests: a Write
+/// call whose arguments the output cap closed, then `finish_reason="length"`.
+fn cut_mid_call(id: &str) -> Vec<LLMStreamEvent> {
+    vec![
+        event("message_start", json!({})),
+        event(
+            "tool_use_start",
+            json!({"tool_call_id": id, "tool_name": "Write"}),
+        ),
+        event(
+            "tool_use_input_delta",
+            json!({
+                "tool_call_id": id,
+                "partial_input_json": "{\"path\": \"/workspace/big.md\", \"content\": \"incomplete tex",
+            }),
+        ),
+        event(
+            "tool_use_stop",
+            json!({
+                "tool_call_id": id,
+                "final_input": {"path": "/workspace/big.md", "content": "incomplete tex"},
+                "truncated_by_output_cap": true,
+            }),
+        ),
+        event("message_stop", json!({"stop_reason": "max_tokens"})),
+    ]
+}
+
+#[tokio::test]
+async fn an_exhausted_cut_mid_call_keeps_its_partial_with_the_call() {
+    let (engine, rig) = engine(0);
+    for _ in 0..3 {
+        rig.llm.queue_scripted_stream(cut_mid_call("toolu_trunc_0"));
+    }
+    let admitted = engine
+        .admit(Some(Message::text_message(MessageRole::User, "hi")))
+        .unwrap();
+    let (mut pull, task) = start(&engine, admitted);
+    collect(&mut pull).await;
+    task.await.unwrap().unwrap();
+
+    assert_eq!(engine.state(), LoopState::Failed);
+    assert_eq!(rig.llm.call_count(), 1);
+    let partials: Vec<Message> = engine
+        .history()
+        .iter()
+        .filter(|m| {
+            m.metadata.get(PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY) == Some(&Value::Bool(true))
+        })
+        .cloned()
+        .collect();
+    assert_eq!(partials.len(), 1, "{:?}", engine.history());
+    let uses: Vec<(String, String, String)> = partials[0]
+        .content_blocks
+        .iter()
+        .filter_map(|b| match b {
+            ContentBlock::ToolUse(u) => Some((
+                u.tool_call_id.clone(),
+                u.name.clone(),
+                u.arguments_json.clone(),
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        uses,
+        vec![(
+            "toolu_trunc_0".to_owned(),
+            "Write".to_owned(),
+            // `json.dumps(tc.arguments, ensure_ascii=False)`.
+            "{\"path\": \"/workspace/big.md\", \"content\": \"incomplete tex\"}".to_owned(),
+        )]
+    );
+    assert_eq!(partials[0].role, MessageRole::Assistant);
+}
+
+#[tokio::test]
+async fn a_partial_the_callback_cannot_record_is_raised_not_dropped() {
+    let (engine, _rig) = engine(0);
+    // A narration cut inside the text is what `_split_answer_text_blocks`
+    // does not build yet: the callback is refused.
+    let result = StreamAttemptResult {
+        text_buffer: "narration then answer".into(),
+        narration_prefix_chars: 4,
+        tool_calls: vec![ToolCall {
+            id: "toolu_x".into(),
+            name: "Write".into(),
+            arguments: Map::new(),
+            truncated_by_output_cap: true,
+            args_partial_truncated: false,
+        }],
+        ..StreamAttemptResult::default()
+    };
+    let before = engine.history().len();
+    let (callback, refusal) = partial_recorder(&engine, &result);
+    callback();
+    match refusal.raise(Ok::<(), TurnError>(())) {
+        Err(TurnError::Unbuilt { .. }) => {}
+        other => panic!("expected the refusal to be raised, got {other:?}"),
+    }
+    assert_eq!(engine.history().len(), before);
+
+    // Nothing refused: the consultation's own outcome goes on.
+    let plain = StreamAttemptResult {
+        text_buffer: "plain".into(),
+        ..StreamAttemptResult::default()
+    };
+    let (callback, refusal) = partial_recorder(&engine, &plain);
+    callback();
+    assert!(refusal.raise(Ok::<i32, TurnError>(7)).is_ok_and(|v| v == 7));
+    assert_eq!(engine.history().len(), before + 1);
+}

@@ -129,8 +129,17 @@ are built from, one factory per primitive:
 
 - the partial of a failed attempt into the transcript
   (`persist_partial_attempt_to_history`, marked
-  `PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY`) and `rebuild_context_for_recovery`
-  for every restart;
+  `PARTIAL_ASSISTANT_ATTEMPT_METADATA_KEY`): its text and every completed
+  call as a `ToolUseBlock` (`query.py:3349-3356`), and
+  `rebuild_context_for_recovery` for every restart. The same write is the
+  `record_partial_attempt` callback a policy gets at `output_truncated` and
+  `empty_model_turn` (`partial_recorder`). A native `TurnCallback` returns
+  nothing, so a refusal of the write (an `Unbuilt` narration split, say) is
+  kept in the callback's `PartialRefusal` and raised by the loop as soon as
+  the consultation returns; it wins over the policy's outcome. Deviation: in
+  the reference the exception leaves the policy at the call, so a Python
+  policy that catches it could go on; here the policy finishes first and
+  the turn then fails with the refusal;
 - the provider chain: `reason_permits_provider_advance` (a rate limit or a
   timeout is its own answer; any other failure advances only on a verdict
   whose reason, compared by value, is one of `PROVIDER_ADVANCE_REASONS`),
