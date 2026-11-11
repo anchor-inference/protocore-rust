@@ -209,7 +209,10 @@ macro_rules! record {
             pub(super) values: Vec<Py<PyAny>>,
         }
 
-        #[allow(dead_code)]
+        #[allow(
+            dead_code,
+            reason = "the macro emits the accessors for every record class, and not every class uses each"
+        )]
         impl $Rs {
             pub(super) fn get(&self, py: Python<'_>, name: &str) -> Py<PyAny> {
                 let at = $fields
