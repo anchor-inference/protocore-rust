@@ -299,3 +299,21 @@ fn a_classifier_that_raises_is_warned_about_and_a_cancellation_is_not_swallowed(
     let out = block_on(classify_reasoning_effort(&rig.cx, &host));
     assert!(matches!(out, Err(PortError::Cancelled(_))));
 }
+
+/// A classifier part the wheel has not built is not a classifier that
+/// failed: its `UnbuiltError` leaves the turn, with no warning and no
+/// effort chosen.
+#[test]
+fn a_classifier_part_not_built_is_not_swallowed() {
+    let host = effort(Err(protocore::runtime::query_engine::unbuilt_port_error(
+        "policies",
+        "EffortRequest",
+    )));
+    let rig = Rig::new();
+    let (out, records) =
+        log_capture::capture(|| block_on(classify_reasoning_effort(&rig.cx, &host)));
+    let error = out.expect_err("the UnbuiltError goes on");
+    assert!(error.is_unbuilt(), "{error:?}");
+    assert!(records.is_empty(), "{records:?}");
+    assert!(host.chosen.with(|c| c.is_none()));
+}
