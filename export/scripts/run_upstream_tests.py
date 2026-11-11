@@ -130,6 +130,17 @@ EXPECTED_REFERENCE = {"nodes": 4915, "passed": 4776, "skipped": 139, "failed": 0
 # The nodes the reference skips because the native extension is not installed.
 MUST_RUN_FILE = "tests/unit/runtime/test_token_counting_parity.py"
 
+#: Seconds one node (setup, call and teardown) may run before the plugin
+#: interrupts it and fails it; the slowest node of the pinned suite takes a
+#: few seconds, so a node past this is a turn that does not end.
+NODE_TIMEOUT_SECONDS = 300.0
+#: While a timed-out node still runs, the interruption is raised again this
+#: often (something on the way may have swallowed the first one).
+NODE_TIMEOUT_REPEAT_SECONDS = 1.0
+#: A node still running this long after its timeout is stuck outside
+#: Python: the run ends with every thread's stack in ``<summary>.stacks``.
+NODE_TIMEOUT_GRACE_SECONDS = 60.0
+
 UNIT_OUTCOMES = ("passed", "source_shape", "spawned_python", "failed", "error", "stub", "skipped", "missing")
 CHILD_HOOK = SCRIPTS / "_gate_child.py"
 
@@ -196,7 +207,12 @@ def _pytest(py: Path, env: dict[str, str], root: Path, mode: str, tests: list[st
     summary = GATE_DIR / f"{name or mode}-summary.json"
     spec = GATE_DIR / f"{name or mode}-spec.json"
     summary.unlink(missing_ok=True)
-    spec.write_text(json.dumps({"mode": mode, "summary": str(summary), **extra}, indent=1), encoding="utf-8")
+    stacks = Path(str(summary) + ".stacks")
+    stacks.unlink(missing_ok=True)
+    timeouts = {"node_timeout": NODE_TIMEOUT_SECONDS, "node_timeout_repeat": NODE_TIMEOUT_REPEAT_SECONDS,
+                "node_timeout_grace": NODE_TIMEOUT_GRACE_SECONDS}
+    spec.write_text(json.dumps({"mode": mode, "summary": str(summary), **timeouts, **extra}, indent=1),
+                    encoding="utf-8")
     run_env = dict(env)
     run_env["PROTOCORE_GATE_SPEC"] = str(spec)
     # Only the plugin's directory goes on the path, never this tree's python/.
@@ -226,9 +242,15 @@ def _pytest(py: Path, env: dict[str, str], root: Path, mode: str, tests: list[st
                     "params": {}, "stub_reasons": {}, "stub_names": {}, "spawned_python": {}, "collect_taint": {},
                     "problems": [], "unbuilt_hits": 0,
                     "collection_errors": {where: {"unbuilt": unbuilt, "error": f"conftest {conftest.name} does not import"}}}
+        if stacks.exists() and stacks.stat().st_size:
+            raise SystemExit(f"pytest exited {status} on the {mode} without a summary: a node was stuck "
+                             f"{NODE_TIMEOUT_GRACE_SECONDS:g} s past its {NODE_TIMEOUT_SECONDS:g} s timeout; "
+                             f"the stacks of its threads are in {stacks}")
         raise SystemExit(f"pytest exited {status} on the {mode} without a summary")
     data = json.loads(summary.read_text(encoding="utf-8"))
     data["status"] = status
+    for nodeid in data.get("timed_out", {}):
+        log(f"timed out   {mode}: {nodeid} ran past {NODE_TIMEOUT_SECONDS:g} s and failed")
     return data
 
 
@@ -245,7 +267,7 @@ def _pytest_all(py: Path, env: dict[str, str], root: Path, mode: str, tests: lis
             for key in ("collected", "touched_stub", "passed_touching_stub", "parametrized_by_stand_in", "problems"):
                 merged[key] = merged[key] + data[key]
             for key in ("outcomes", "collection_errors", "source_reads", "params", "stub_reasons", "stub_names",
-                        "spawned_python", "collect_taint", "raw", "turns", "trace"):
+                        "spawned_python", "collect_taint", "raw", "turns", "trace", "timed_out"):
                 merged[key] = {**merged.get(key, {}), **data.get(key, {})}
         if data["collected"] or len(data["collection_errors"]) != 1 or data.get("outcomes"):
             break
