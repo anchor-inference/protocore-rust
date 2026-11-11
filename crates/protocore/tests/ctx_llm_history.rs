@@ -326,3 +326,73 @@ async fn a_native_turn_reports_the_evicted_results_before_the_round() {
         .expect("a message start");
     assert!(at < start, "{:?}", harness::kinds(&events));
 }
+
+/// The view and the repair over a long history against the reference's
+/// (`cargo test --release -p protocore --test ctx_llm_history -- --ignored
+/// --nocapture`; the reference's figure comes from the same history built in
+/// Python).
+#[test]
+#[ignore = "a measurement"]
+fn view_and_repair_timing() {
+    use protocore::contracts::types::{ContentBlock, TextBlock, ToolResultBlock, ToolUseBlock};
+    for (label, rc) in [
+        ("defaults", serde_json::json!({})),
+        (
+            "all passes",
+            serde_json::json!({
+                "tool_result_stale_trim_enabled": true,
+                "tool_result_split_enabled": true,
+                "result_eviction_enabled": true,
+            }),
+        ),
+    ] {
+        for rounds in [500usize, 1500] {
+            let mut history = HistorySnapshot::new();
+            history.push(Message::text_message(MessageRole::User, "start"));
+            for i in 0..rounds {
+                let id = format!("c{i}");
+                history.push(Message::new(
+                    MessageRole::Assistant,
+                    vec![
+                        ContentBlock::Text(TextBlock::new(format!("step {i}"))),
+                        ContentBlock::ToolUse(ToolUseBlock {
+                            tool_call_id: id.clone(),
+                            name: if i % 2 == 0 { "Read" } else { "Bash" }.into(),
+                            arguments_json: format!("{{\"path\": \"f{i}.txt\"}}"),
+                        }),
+                    ],
+                ));
+                history.push(Message::new(
+                    MessageRole::Tool,
+                    vec![ContentBlock::ToolResult(ToolResultBlock::new(
+                        id,
+                        format!("Source: f{i}\n{}", "line of text\n".repeat(150)),
+                    ))],
+                ));
+            }
+            let case = serde_json::json!({"rc": rc, "roles": null, "checkpoint": null,
+                "pinned": [], "trimmed": []});
+            let engine = engine_for(&case);
+            engine.set_history(history.clone());
+            let (drive, _pull) = NativeDrive::open();
+            let cx = engine.call_cx(drive, DriveId::next());
+            let placeholder = engine
+                .prompt_text(&cx, "tool_result_pairing_repair", Map::new())
+                .unwrap();
+            let mut times = Vec::new();
+            for _ in 0..21 {
+                let start = std::time::Instant::now();
+                let built = llm_history(&engine, &cx, &history).unwrap();
+                let repaired = repair_outbound_tool_pairing(built.view, &placeholder);
+                times.push(start.elapsed().as_secs_f64() * 1e3);
+                assert!(repaired.len() > rounds);
+            }
+            times.sort_by(f64::total_cmp);
+            println!(
+                "llm_history+repair {label} messages={} median_ms={:.3}",
+                history.len(),
+                times[times.len() / 2]
+            );
+        }
+    }
+}

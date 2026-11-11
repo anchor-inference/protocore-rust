@@ -844,6 +844,23 @@ impl QueryEngineCore {
             .ok_or_else(|| not_built("_stop_requested"))
     }
 
+    /// `engine._stop_requested = event`: the engine's own flag assigned
+    /// back is kept; any other object would be a flag the native turn never
+    /// reads, so it is refused loudly rather than silently ignored.
+    #[setter(_stop_requested)]
+    fn set_stop_flag(&self, py: Python<'_>, value: Bound<'_, PyAny>) -> PyResult<()> {
+        let own = self._stop_requested(py)?;
+        if value.is(own.bind(py)) {
+            return Ok(());
+        }
+        Err(UnbuiltError::new_err(format!(
+            "{}.QueryEngine._stop_requested = {} is not built yet: the native turn reads only \
+             the engine's own stop flag",
+            super::MODULE,
+            value.get_type().qualname()?
+        )))
+    }
+
     #[getter]
     fn stop_requested(&self) -> PyResult<bool> {
         Ok(self.engine("stop_requested")?.stop_requested())
