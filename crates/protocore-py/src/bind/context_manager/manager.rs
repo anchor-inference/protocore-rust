@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use futures::future::BoxFuture;
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
+use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBool, PyDict, PyInt, PyList, PySlice, PyString, PyTuple};
 
 use protocore::contracts::tool_roles::ToolRoleMap;
@@ -522,10 +523,67 @@ fn is_method(cls: &Bound<'_, pyo3::types::PyType>, name: &str) -> bool {
             .is_ok_and(|attr| attr.is_callable() && !attr.hasattr("__set__").unwrap_or(true))
 }
 
+/// Whether `attr`, as the class keeps it, is a method (not a property).
+fn is_method_value(attr: &Bound<'_, PyAny>) -> bool {
+    attr.is_callable() && !attr.hasattr("__set__").unwrap_or(true)
+}
+
+/// The manager's methods as the extension defined them, taken from the
+/// class's own `__dict__` when the module is registered, before any host
+/// code can write to the class.
+static ORIGINAL_METHODS: PyOnceLock<Vec<(String, Py<PyAny>)>> = PyOnceLock::new();
+
+fn original_methods(py: Python<'_>) -> PyResult<&'static [(String, Py<PyAny>)]> {
+    ORIGINAL_METHODS
+        .get_or_try_init(py, || {
+            let base = py.get_type::<PyContextManager>();
+            let own = base.getattr("__dict__")?;
+            let mut methods = Vec::new();
+            for name in own.call_method0("keys")?.try_iter()? {
+                let name: String = name?.extract()?;
+                let value = own.get_item(&name)?;
+                if !name.starts_with("__") && is_method_value(&value) {
+                    methods.push((name, value.unbind()));
+                }
+            }
+            Ok(methods)
+        })
+        .map(Vec::as_slice)
+}
+
+/// What `cls` holds under `name` as a class lookup finds it, without
+/// binding it: the first `__dict__` along the MRO that has the name.
+fn class_value<'py>(
+    cls: &Bound<'py, pyo3::types::PyType>,
+    name: &str,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    for klass in cls.getattr("__mro__")?.try_iter()? {
+        let own = klass?.getattr("__dict__")?;
+        if own.contains(name)? {
+            return Ok(Some(own.get_item(name)?));
+        }
+    }
+    Ok(None)
+}
+
+/// The first of the extension's methods `cls` no longer resolves to the
+/// extension's own: written on the class (`ContextManager.run_compaction =
+/// f`), on a base of a subclass, or redefined by a subclass.
+fn replaced_on_class(cls: &Bound<'_, pyo3::types::PyType>) -> PyResult<Option<String>> {
+    for (name, original) in original_methods(cls.py())? {
+        let unchanged = class_value(cls, name)?.is_some_and(|value| value.is(original));
+        if !unchanged {
+            return Ok(Some(name.clone()));
+        }
+    }
+    Ok(None)
+}
+
 fn replaced_method(name: &str) -> PyErr {
     crate::surface::unbuilt::UnbuiltError::new_err(format!(
-        "{MODULE}.ContextManager.{name} replaced on an engine's manager is not built yet: the \
-         native turn calls the crate's manager directly, not the method on this object"
+        "{MODULE}.ContextManager.{name} replaced on an engine's manager or on its class is not \
+         built yet: the native turn calls the crate's manager directly, not the method on this \
+         object"
     ))
 }
 
@@ -536,7 +594,6 @@ impl PyContextManager {
     /// the native turn would not call; from now on such a replacement is
     /// refused when it is made.
     pub(crate) fn hold_for_engine(obj: &Bound<'_, PyContextManager>) -> PyResult<()> {
-        let py = obj.py();
         let cls = obj.get_type();
         if let Ok(dict) = obj.getattr("__dict__")
             && let Ok(dict) = dict.cast_into::<PyDict>()
@@ -549,17 +606,22 @@ impl PyContextManager {
                 }
             }
         }
-        let base = py.get_type::<PyContextManager>();
-        if !cls.is(&base) {
-            for name in base.dir()?.iter() {
-                let name: String = name.extract()?;
-                if is_method(&base, &name) && !cls.getattr(&name)?.is(&base.getattr(&name)?) {
-                    return Err(replaced_method(&name));
-                }
-            }
-        }
+        Self::refuse_replaced_on_class(&cls)?;
         obj.borrow().engine_held.store(true, Ordering::Release);
         Ok(())
+    }
+
+    /// A turn is opened on a manager of class `cls` (the engine's manager's
+    /// class, or `ContextManager` when the engine has not made the object):
+    /// refused when one of the extension's methods was replaced on the class
+    /// since - the pin's turn would call the replacement, the native turn
+    /// calls the crate's manager. Cost: one `__dict__` lookup per method
+    /// along a short MRO, once per turn.
+    pub(crate) fn refuse_replaced_on_class(cls: &Bound<'_, pyo3::types::PyType>) -> PyResult<()> {
+        match replaced_on_class(cls)? {
+            Some(name) => Err(replaced_method(&name)),
+            None => Ok(()),
+        }
     }
 
     /// The Python object over a manager the crate already holds (an
@@ -1151,6 +1213,8 @@ fn detect_active_language(latest_message: Option<&Bound<'_, PyAny>>) -> PyResult
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let ns = namespace::module(m, MODULE)?;
     ns.add_class::<PyContextManager>()?;
+    // Taken before any host code runs, so a later write to the class is seen.
+    original_methods(m.py())?;
     ns.add_class::<PyContextBundle>()?;
     crate::bind::leaves::add_function(&ns, MODULE, wrap_pyfunction!(detect_active_language, &ns)?)?;
     Ok(())

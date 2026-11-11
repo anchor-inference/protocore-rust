@@ -7,13 +7,17 @@ The pin's turn calls ``self.context_manager.run_compaction(...)`` and the
 other methods through the object, so a test that replaces one on the
 instance changes what the turn does. The native turn calls the crate's
 manager directly; a replacement would be ignored, so it is ``UnbuiltError``
-instead. A manager no engine holds is the host's plain object.
+instead. A manager no engine holds is the host's plain object. The same
+holds for a method replaced on the class (``ContextManager.run_compaction =
+f``): the engine refuses such a manager, and a turn refuses to open while the
+class of the engine's manager has one.
 """
 from __future__ import annotations
 
 import pytest
 
 from protocore._rs import UnbuiltError
+from protocore.contracts.types import Message, MessageRole, TextBlock
 from protocore.contracts.runtime_constants import LoopConstants
 from protocore.runtime.context.manager import ContextManager
 from protocore.runtime.query_engine import QueryEngine, QueryEngineConfig
@@ -101,3 +105,54 @@ def test_a_subclass_redefining_a_method_is_refused_by_the_engine() -> None:
     )
     with pytest.raises(UnbuiltError, match="has_proactive_work"):
         _engine().context_manager = custom
+
+
+async def _turn(engine: QueryEngine) -> None:
+    engine.llm.queue_response(text="hi there")
+    message = Message(role=MessageRole.user, content_blocks=[TextBlock(text="hi")])
+    async for _ in engine.run(message):
+        pass
+
+
+@pytest.mark.parametrize("name", ["run_compaction", "has_proactive_work"])
+async def test_a_method_replaced_on_the_class_refuses_the_turn(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    engine = _engine()
+    monkeypatch.setattr(ContextManager, name, lambda *_a, **_k: None)
+    with pytest.raises(UnbuiltError, match=rf"ContextManager\.{name} replaced"):
+        await _turn(engine)
+
+
+async def test_a_class_replacement_after_the_manager_was_made_refuses_the_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = _engine()
+    assert isinstance(engine.context_manager, ContextManager)
+    monkeypatch.setattr(ContextManager, "run_compaction", lambda *_a, **_k: None)
+    with pytest.raises(UnbuiltError, match="run_compaction"):
+        await _turn(engine)
+
+
+def test_a_manager_whose_class_was_patched_is_refused_by_the_engine(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = _manager()
+    monkeypatch.setattr(ContextManager, "force_compaction", lambda *_a, **_k: None)
+    with pytest.raises(UnbuiltError, match="force_compaction"):
+        _engine().context_manager = manager
+
+
+async def test_the_class_restored_runs_the_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    with monkeypatch.context() as m:
+        m.setattr(ContextManager, "run_compaction", lambda *_a, **_k: None)
+    engine = _engine()
+    await _turn(engine)
+    assert str(engine.state).endswith("completed")
+
+
+def test_a_free_manager_of_a_patched_class_is_the_hosts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(ContextManager, "has_proactive_work", lambda *_a, **_k: "patched")
+    assert _manager().has_proactive_work() == "patched"

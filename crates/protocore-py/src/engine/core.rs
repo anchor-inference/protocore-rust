@@ -445,6 +445,19 @@ impl QueryEngineCore {
         Ok((built.engine.clone(), built.weak.clone_ref(py)))
     }
 
+    /// A method of the engine's `ContextManager` replaced on its class
+    /// since the manager was handed over (`ContextManager.run_compaction =
+    /// f`) is one the pin's turn would call and the native turn does not:
+    /// the turn is refused when it opens. The class is the manager object's
+    /// when the engine made one, `ContextManager` otherwise.
+    pub(crate) fn refuse_replaced_manager_methods(&self, py: Python<'_>) -> PyResult<()> {
+        let cls = match self.objects.bind(py).get_item(CONTEXT_MANAGER)? {
+            Some(manager) => manager.get_type(),
+            None => py.get_type::<PyContextManager>(),
+        };
+        PyContextManager::refuse_replaced_on_class(&cls)
+    }
+
     fn object(&self, py: Python<'_>, slot: &str) -> PyResult<Py<PyAny>> {
         self.objects
             .bind(py)
@@ -1125,6 +1138,7 @@ impl QueryEngineCore {
         let engine = this.engine("run")?;
         // A class assigned or patched since construction is read again.
         refuse_unread_class_seams(&slf.get_type())?;
+        this.refuse_replaced_manager_methods(py)?;
         this.cell
             .class_mask
             .store(class_mask(&slf.get_type()), Ordering::Release);
