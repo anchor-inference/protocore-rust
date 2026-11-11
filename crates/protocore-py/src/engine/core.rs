@@ -853,7 +853,9 @@ impl QueryEngineCore {
             config.getattr("prompt_provider")?,
             config.getattr("tool_roles")?,
         )?;
-        let made = Py::new(py, made)?.into_any();
+        let made = Bound::new(py, made)?;
+        PyContextManager::hold_for_engine(&made)?;
+        let made = made.into_any().unbind();
         self.objects.bind(py).set_item(CONTEXT_MANAGER, &made)?;
         Ok(made)
     }
@@ -872,6 +874,7 @@ impl QueryEngineCore {
                 value.get_type().qualname()?
             )));
         };
+        PyContextManager::hold_for_engine(manager)?;
         engine.set_context_manager(manager.borrow().core.clone());
         self.objects.bind(py).set_item(CONTEXT_MANAGER, &value)
     }
