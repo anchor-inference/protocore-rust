@@ -22,7 +22,7 @@ use protocore::providers::context_window::{
     self as core, Candidate, FoundWindow, ResolvedWindow, ResolverState, WindowCatalogue,
     WindowTable,
 };
-use pyo3::exceptions::{PyException, PyValueError};
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple, PyType};
 
@@ -639,7 +639,7 @@ impl Resolve {
                 self.phase = Phase::Probing(lock, iterator.unbind());
                 self.resume(py, Input::Send(py.None().into_bound(py)))
             }
-            Err(error) if error.is_instance_of::<PyException>(py) => {
+            Err(error) if crate::surface::unbuilt::caught_by_except_exception(py, &error) => {
                 self.missed(py, &error)?;
                 self.finish(py, &lock, None)
             }
@@ -690,7 +690,7 @@ impl Resolve {
                         }
                     }
                 }
-                Err(error) if error.is_instance_of::<PyException>(py) => {
+                Err(error) if crate::surface::unbuilt::caught_by_except_exception(py, &error) => {
                     self.missed(py, &error)?;
                     self.finish(py, &lock, None)
                 }
