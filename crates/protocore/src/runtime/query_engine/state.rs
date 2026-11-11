@@ -203,6 +203,20 @@ pub struct EngineState {
     /// cut down to their head, sticky for the run; seeded from the config's
     /// `trimmed_tool_result_ids`, kept by a re-arm.
     pub trimmed_tool_result_ids: std::collections::HashSet<String>,
+    /// `_finalize_prose_gate_used` (`:1511`): the run's single short-answer
+    /// repair was spent; snapshot-persisted.
+    pub finalize_prose_gate_used: bool,
+    /// `_pointer_answer_repair_attempts` (`:1530`): the pointer refusal's
+    /// repair turns injected this run; snapshot-persisted.
+    pub pointer_answer_repair_attempts: i64,
+    /// `_pointer_answer_repair_released` (`:1531`): the budget-spent warning
+    /// was said; snapshot-persisted.
+    pub pointer_answer_repair_released: bool,
+    /// `_identical_tool_counts` (`:1544`): how often the run asked for each
+    /// call fingerprint, in the order first asked; snapshot-persisted.
+    pub identical_tool_counts: Vec<(String, i64)>,
+    /// `_loop_guard_nudge_count` (`:1545`); snapshot-persisted.
+    pub loop_guard_nudge_count: i64,
 }
 
 /// `_idle_compaction_probe` (`query_engine.py:1314`).
@@ -306,6 +320,11 @@ impl Default for EngineState {
             terminal_backstop_turn_active: false,
             pinned_tool_result_ids: Default::default(),
             trimmed_tool_result_ids: Default::default(),
+            finalize_prose_gate_used: false,
+            pointer_answer_repair_attempts: 0,
+            pointer_answer_repair_released: false,
+            identical_tool_counts: Vec::new(),
+            loop_guard_nudge_count: 0,
         }
     }
 }

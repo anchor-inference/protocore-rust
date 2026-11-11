@@ -1772,10 +1772,29 @@ pub mod policies {
 
     /// Where a policy's events go: the drive, through the public delivery
     /// boundary, like every event of the turn.
-    struct TurnSink<'a> {
+    pub(crate) struct TurnSink<'a> {
         engine: &'a QueryEngine,
         cx: &'a CallCx,
         failed: Option<TurnError>,
+    }
+
+    impl<'a> TurnSink<'a> {
+        pub(crate) fn new(engine: &'a QueryEngine, cx: &'a CallCx) -> Self {
+            Self {
+                engine,
+                cx,
+                failed: None,
+            }
+        }
+
+        /// What the drive reads of a body that emitted here: the turn's own
+        /// error when delivering an event failed, else the body's.
+        pub(crate) fn finish(mut self, ran: Result<(), PolicyStop>) -> Result<(), TurnError> {
+            if let Some(failed) = self.failed.take() {
+                return Err(failed);
+            }
+            ran.map_err(TurnError::from)
+        }
     }
 
     impl EventSink for TurnSink<'_> {
@@ -2531,16 +2550,9 @@ pub mod policies {
         let state: Arc<dyn TurnState> = engine.turn_state();
         let mut turn = TurnContext::new(state, flags.clone(), coordinate);
         fill(&mut turn);
-        let mut sink = TurnSink {
-            engine,
-            cx,
-            failed: None,
-        };
+        let mut sink = TurnSink::new(engine, cx);
         let result = policies.apply(cx, &mut turn, &mut sink).await;
-        if let Some(failed) = sink.failed.take() {
-            return Err(failed);
-        }
-        result?;
+        sink.finish(result)?;
         Ok(turn.outcome.snapshot())
     }
 }
