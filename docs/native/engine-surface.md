@@ -207,9 +207,11 @@ crate builds its manager over it as the pin builds `ContextManager` after
   instance; the engine's native port of it (`engine/watched.rs`) goes through
   the host adapter at every call once anything was set since the port was
   made, so `engine.llm.stream_with_tools = fake` reaches the next request.
-  The in-memory blob store, event stream and hook manager do not have this
-  yet: a method replaced on their instance after the engine took them is not
-  seen.
+  The in-memory blob store, event stream and hook manager count the same
+  way (`Watched<dyn BlobStore | EventStream | HookManager>`), so
+  `engine.hooks.list = fake` or `engine.events.emit = fake` after
+  construction reaches the next call, and `del` of the patch puts the native
+  method back.
 
 ### A host attribute is `getattr(engine, name, None) is not None`
 
@@ -217,7 +219,17 @@ Beside the masked names, `EngineHost::has_attr` answers for any other name
 whether the host put a value other than `None` in the instance's `__dict__`
 (kept as a list of names by `__setattr__`/`__delattr__`, read without the
 GIL). The snapshot refuses such a name (`HOST_SNAPSHOT_ATTRS`) with
-`UnbuiltError` instead of writing its default. The host seam is bound from
+`UnbuiltError` instead of writing its default. A member of the pin's engine
+that is neither a slot nor an attribute of the class (the names whose read
+raises `UnbuiltError`) is not put in `__dict__` at all: `engine.name = v` and
+`del engine.name` raise `UnbuiltError` too, because a stored value would
+answer the next read while the turn never sees it. Only the names a host
+attaches on the pin (`HOST_ONLY`: `_REARM_ATTACHED_DROPPED`,
+`_REARM_ATTACHED_KEPT` and the masked seams) and names that are not the pin's
+are kept in `__dict__`; before `__init__` built the engine nothing is
+refused. `_tool_call_truncated_recovery_count` is a slot over
+`per_turn.tool_call_truncated_recovery_count`, the counter
+`TruncatedToolCallRecoveryPolicy` spends and `run()` zeroes. The host seam is bound from
 `__init__`, not from the first `run()`. A slot setter given a value the
 native state cannot hold raises `UnbuiltError` naming the slot: the pin's
 attribute takes any value, so a `TypeError` would be an answer the pin never

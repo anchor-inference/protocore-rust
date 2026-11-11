@@ -26,8 +26,9 @@ use pyo3::types::{PyBytes, PyDict, PyList, PyTuple};
 use serde_json::{Map, Value};
 
 use super::asyncdef::{AsyncMethod, Kind};
-use super::llm::{MODULE, ready};
+use super::llm::{MODULE, generic_setattr, ready};
 use crate::bind::leaves::coro::{Body, FutureWaker, Input, NativeCoroutine, Step, loop_future};
+use crate::compat::native::OverrideWatch;
 use crate::types::pydantic::{json_from_py, json_to_py, read_model, wrap_model};
 
 const TYPES: &str = "protocore.contracts.types";
@@ -92,6 +93,10 @@ fn hook_event_to_py(py: Python<'_>, event: HookEvent) -> PyResult<Bound<'_, PyAn
 )]
 pub(crate) struct PyInMemoryBlobStore {
     pub(crate) core: InMemoryBlobStore,
+    /// Bumped by every attribute set or deleted on the instance (a method a
+    /// test replaces): a port made of the object earlier sees it at its
+    /// next call.
+    pub(crate) watch: Arc<OverrideWatch>,
 }
 
 impl PyInMemoryBlobStore {
@@ -116,6 +121,25 @@ fn metadata_to_py(py: Python<'_>, md: &BlobMetadata) -> PyResult<Py<PyAny>> {
 
 #[pymethods]
 impl PyInMemoryBlobStore {
+    /// `object.__setattr__`, then the watch: a method replaced on the
+    /// instance (`hooks.invoke = fake`) after the engine took the object
+    /// is what the engine's next call reaches, as in the reference.
+    fn __setattr__(
+        slf: &Bound<'_, Self>,
+        name: &Bound<'_, PyAny>,
+        value: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        generic_setattr(slf.as_any(), name, Some(value))?;
+        slf.borrow().watch.touched();
+        Ok(())
+    }
+
+    fn __delattr__(slf: &Bound<'_, Self>, name: &Bound<'_, PyAny>) -> PyResult<()> {
+        generic_setattr(slf.as_any(), name, None)?;
+        slf.borrow().watch.touched();
+        Ok(())
+    }
+
     #[new]
     #[pyo3(signature = (*_args, **_kwargs))]
     fn new(
@@ -126,6 +150,7 @@ impl PyInMemoryBlobStore {
         register_as_blob_store(py)?;
         Ok(Self {
             core: InMemoryBlobStore::new(),
+            watch: Arc::new(OverrideWatch::default()),
         })
     }
 }
@@ -284,6 +309,10 @@ fn blob_get_stream(instance: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>) -> PyResu
 )]
 pub(crate) struct PyInMemoryEventStream {
     pub(crate) core: InMemoryEventStream,
+    /// Bumped by every attribute set or deleted on the instance (a method a
+    /// test replaces): a port made of the object earlier sees it at its
+    /// next call.
+    pub(crate) watch: Arc<OverrideWatch>,
 }
 
 fn events_of(instance: &Bound<'_, PyAny>) -> PyResult<InMemoryEventStream> {
@@ -300,11 +329,31 @@ fn event_to_py(py: Python<'_>, event: &Event) -> PyResult<Py<PyAny>> {
 
 #[pymethods]
 impl PyInMemoryEventStream {
+    /// `object.__setattr__`, then the watch: a method replaced on the
+    /// instance (`hooks.invoke = fake`) after the engine took the object
+    /// is what the engine's next call reaches, as in the reference.
+    fn __setattr__(
+        slf: &Bound<'_, Self>,
+        name: &Bound<'_, PyAny>,
+        value: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        generic_setattr(slf.as_any(), name, Some(value))?;
+        slf.borrow().watch.touched();
+        Ok(())
+    }
+
+    fn __delattr__(slf: &Bound<'_, Self>, name: &Bound<'_, PyAny>) -> PyResult<()> {
+        generic_setattr(slf.as_any(), name, None)?;
+        slf.borrow().watch.touched();
+        Ok(())
+    }
+
     #[new]
     #[pyo3(signature = (*_args, **_kwargs))]
     fn new(_args: &Bound<'_, PyTuple>, _kwargs: Option<&Bound<'_, PyDict>>) -> Self {
         Self {
             core: InMemoryEventStream::new(),
+            watch: Arc::new(OverrideWatch::default()),
         }
     }
 
@@ -476,6 +525,10 @@ fn events_subscribe(instance: &Bound<'_, PyAny>, a: &Bound<'_, PyDict>) -> PyRes
 )]
 pub(crate) struct PyInMemoryHookManager {
     pub(crate) core: InMemoryHookManager,
+    /// Bumped by every attribute set or deleted on the instance (a method a
+    /// test replaces): a port made of the object earlier sees it at its
+    /// next call.
+    pub(crate) watch: Arc<OverrideWatch>,
 }
 
 fn hooks_of(instance: &Bound<'_, PyAny>) -> PyResult<InMemoryHookManager> {
@@ -488,11 +541,31 @@ fn hooks_of(instance: &Bound<'_, PyAny>) -> PyResult<InMemoryHookManager> {
 
 #[pymethods]
 impl PyInMemoryHookManager {
+    /// `object.__setattr__`, then the watch: a method replaced on the
+    /// instance (`hooks.invoke = fake`) after the engine took the object
+    /// is what the engine's next call reaches, as in the reference.
+    fn __setattr__(
+        slf: &Bound<'_, Self>,
+        name: &Bound<'_, PyAny>,
+        value: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        generic_setattr(slf.as_any(), name, Some(value))?;
+        slf.borrow().watch.touched();
+        Ok(())
+    }
+
+    fn __delattr__(slf: &Bound<'_, Self>, name: &Bound<'_, PyAny>) -> PyResult<()> {
+        generic_setattr(slf.as_any(), name, None)?;
+        slf.borrow().watch.touched();
+        Ok(())
+    }
+
     #[new]
     #[pyo3(signature = (*_args, **_kwargs))]
     fn new(_args: &Bound<'_, PyTuple>, _kwargs: Option<&Bound<'_, PyDict>>) -> Self {
         Self {
             core: InMemoryHookManager::new(),
+            watch: Arc::new(OverrideWatch::default()),
         }
     }
 

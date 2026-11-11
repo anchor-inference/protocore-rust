@@ -110,7 +110,7 @@ pub(crate) struct PyInMemoryLLMProvider {
 }
 
 /// `object.__setattr__` / `object.__delattr__` (`value` `None`).
-fn generic_setattr(
+pub(crate) fn generic_setattr(
     obj: &Bound<'_, PyAny>,
     name: &Bound<'_, PyAny>,
     value: Option<&Bound<'_, PyAny>>,
