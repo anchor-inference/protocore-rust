@@ -60,6 +60,15 @@ pub(crate) fn note_unbuilt_hit() {
     HITS.fetch_add(1, Ordering::Relaxed);
 }
 
+/// Whether the reference's `except Exception` takes `error` in the wheel: an
+/// `Exception`, but never an `UnbuiltError`, which says a part is not built
+/// rather than that the host failed - swallowing it would answer what the
+/// reference, whose part is built, does not.
+pub(crate) fn caught_by_except_exception(py: Python<'_>, error: &PyErr) -> bool {
+    error.is_instance_of::<pyo3::exceptions::PyException>(py)
+        && !error.is_instance_of::<UnbuiltError>(py)
+}
+
 fn unbuilt(qualname: &str) -> PyErr {
     HITS.fetch_add(1, Ordering::Relaxed);
     UnbuiltError::new_err(message(qualname))

@@ -13,7 +13,7 @@
 
 use protocore::exec::lock::{Level, LevelLock};
 use protocore::providers::chain::{self as core, ChainError, ChainState, RungSpec, Walk};
-use pyo3::exceptions::{PyException, PyValueError};
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyTuple};
 
@@ -420,7 +420,7 @@ impl Advance {
                 .and_then(|awaitable| awaitable.call_method0("__await__"));
             let iterator = match started {
                 Ok(iterator) => iterator,
-                Err(error) if error.is_instance_of::<PyException>(py) => {
+                Err(error) if crate::surface::unbuilt::caught_by_except_exception(py, &error) => {
                     self.build_failed(py, error)?;
                     continue;
                 }
@@ -465,7 +465,7 @@ impl Advance {
                     Ok(Step::Yield(value))
                 }
                 Ok(Delegated::Return(provider)) => self.land(py, provider),
-                Err(error) if error.is_instance_of::<PyException>(py) => {
+                Err(error) if crate::surface::unbuilt::caught_by_except_exception(py, &error) => {
                     self.build_failed(py, error)?;
                     self.phase = Phase::Walking;
                     self.run_walk(py)

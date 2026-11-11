@@ -582,11 +582,15 @@ impl OrderedHistoryPersister {
         let rewritten = delta.rewritten;
         match (self.write)(delta).await {
             Ok(()) => self.chain.landed(rewritten),
-            Err(error) if matches!(error, PortError::Exception(_)) => {
-                tracing::warn!(target: LOGGER, exc = %error, "{WRITE_FAILED_MESSAGE}");
-                self.lost(&engine, error, !repair);
-            }
-            Err(error) => self.lost(&engine, error, false),
+            Err(error) => match error.swallow_unless_unbuilt() {
+                Ok(error) => {
+                    tracing::warn!(target: LOGGER, exc = %error, "{WRITE_FAILED_MESSAGE}");
+                    self.lost(&engine, error, !repair);
+                }
+                // A cancellation, another `BaseException`, or an
+                // `UnbuiltError`: no repair, and the error stays the write's.
+                Err(error) => self.lost(&engine, error, false),
+            },
         }
     }
 

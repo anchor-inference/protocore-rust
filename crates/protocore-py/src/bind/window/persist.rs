@@ -27,7 +27,7 @@ use protocore::runtime::history_persist::{
     DEFAULT_PERSIST_TASK_NAME, LOGGER, PERSIST_BEHIND_MESSAGE, StartPlan, WRITE_FAILED_MESSAGE,
     WriteChain, delta_shape, history_rewrite_by, prefer_live,
 };
-use pyo3::exceptions::{PyException, PyNotImplementedError};
+use pyo3::exceptions::PyNotImplementedError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PySet, PyTuple};
 
@@ -513,7 +513,7 @@ impl RunBody {
             PyOrderedHistoryPersister::lost(persister, engine, &value, false)?;
             return Err(error);
         }
-        if !error.is_instance_of::<PyException>(py) {
+        if !crate::surface::unbuilt::caught_by_except_exception(py, &error) {
             return Err(error);
         }
         let kwargs = PyDict::new(py);

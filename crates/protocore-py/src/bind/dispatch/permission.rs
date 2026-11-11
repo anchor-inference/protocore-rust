@@ -34,7 +34,7 @@ use protocore::runtime::tool_permission::{
 };
 use protocore::safety::ShellPolicyVerdict;
 use protocore::safety::shell::DefaultShellSafetyPolicy;
-use pyo3::exceptions::{PyException, PyTypeError};
+use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyFrozenSet, PyList, PySet, PyString, PyType};
@@ -880,7 +880,7 @@ impl PyToolPermissionGate {
                         ctx_kept.bind(py),
                         skip,
                     )?),
-                    Err(err) if err.is_instance_of::<PyException>(py) => {
+                    Err(err) if crate::surface::unbuilt::caught_by_except_exception(py, &err) => {
                         // Fail CLOSED: a stage that cannot answer has not said yes.
                         let kwargs = PyDict::new(py);
                         kwargs.set_item("exc_info", err.value(py))?;
