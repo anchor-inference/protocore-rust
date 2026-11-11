@@ -13,7 +13,7 @@
 
 use std::collections::HashSet;
 
-use crate::contracts::types::ContentBlock;
+use crate::contracts::types::{ContentBlock, Message, MessageRole, ToolResultBlock};
 use crate::ports::history::HistorySnapshot;
 use crate::runtime::query_engine::{QueryEngine, TurnError};
 
@@ -41,11 +41,59 @@ pub fn has_dangling_tool_use(history: &HistorySnapshot) -> bool {
 /// error_content=engine.prompt_text("tool_result_interrupted"))`
 /// (`query.py:13199`).
 pub fn synthesize_missing_tool_results(engine: &QueryEngine) -> Result<(), TurnError> {
-    if has_dangling_tool_use(&engine.history()) {
+    let history = engine.history();
+    if !has_dangling_tool_use(&history) {
+        return Ok(());
+    }
+    // `engine.prompt_text(...)` of a host's provider is a host call, which
+    // this seam has no drive context for.
+    if engine.config().prompt_provider.is_some() {
         return Err(TurnError::unbuilt(
             AREA,
-            "_synthesize_missing_tool_results over a dangling tool_use",
+            "_synthesize_missing_tool_results with a host prompt provider",
         ));
     }
+    let error_content = crate::prompts::bundled_prompt_provider()
+        .render_json("tool_result_interrupted", Some(&serde_json::Map::new()))?;
+    let mut resolved: HashSet<String> = HashSet::new();
+    for m in history.iter() {
+        for b in &m.content_blocks {
+            if let ContentBlock::ToolResult(r) = b {
+                resolved.insert(r.tool_call_id.clone());
+            }
+        }
+    }
+    let mut rebuilt: Vec<std::sync::Arc<Message>> = Vec::with_capacity(history.len() + 1);
+    for at in 0..history.len() {
+        let Some(message) = history.get_shared(at).cloned() else {
+            continue;
+        };
+        let assistant = message.role == MessageRole::Assistant;
+        let orphans: Vec<String> = if assistant {
+            message
+                .content_blocks
+                .iter()
+                .filter_map(|b| match b {
+                    ContentBlock::ToolUse(u) => Some(u.tool_call_id.clone()),
+                    _ => None,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        rebuilt.push(message);
+        for id in orphans {
+            if !resolved.insert(id.clone()) {
+                continue;
+            }
+            let mut block = ToolResultBlock::new(id, error_content.clone());
+            block.is_error = true;
+            rebuilt.push(std::sync::Arc::new(Message::new(
+                MessageRole::Tool,
+                vec![ContentBlock::ToolResult(block)],
+            )));
+        }
+    }
+    engine.set_history(rebuilt.into_iter().collect());
     Ok(())
 }
