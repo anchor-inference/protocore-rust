@@ -351,15 +351,28 @@ impl PyDeepStrategy {
         Err(raise(_engine.py(), unbuilt("DeepStrategy.prepare_turn")))
     }
 
-    fn _fetch_plan(&self, _engine: &Bound<'_, PyAny>) -> PyResult<()> {
-        Err(raise(_engine.py(), unbuilt("DeepStrategy._fetch_plan")))
+    /// The pin's takes `(engine, context, surface_names)`; whatever a caller
+    /// passes reaches the loud refusal, not a `TypeError` about arity.
+    #[pyo3(signature = (*_args, **_kwargs))]
+    fn _fetch_plan(
+        &self,
+        py: Python<'_>,
+        _args: &Bound<'_, PyTuple>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<()> {
+        Err(raise(py, unbuilt("DeepStrategy._fetch_plan")))
     }
 
-    fn _fetch_plan_fallback(&self, _engine: &Bound<'_, PyAny>) -> PyResult<()> {
-        Err(raise(
-            _engine.py(),
-            unbuilt("DeepStrategy._fetch_plan_fallback"),
-        ))
+    /// The pin's takes `(engine, full_messages, surface_names,
+    /// include_summary, *, max_tokens)`; see `_fetch_plan`.
+    #[pyo3(signature = (*_args, **_kwargs))]
+    fn _fetch_plan_fallback(
+        &self,
+        py: Python<'_>,
+        _args: &Bound<'_, PyTuple>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<()> {
+        Err(raise(py, unbuilt("DeepStrategy._fetch_plan_fallback")))
     }
 
     /// Fold the plan call's usage envelope into `engine.total_usage`.
