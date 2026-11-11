@@ -161,10 +161,11 @@ non-finite number in a container or in `RetryBudgetState` is the pin's
 
 - `push` writes the five fields the dispatcher owns (`consecutive_error`,
   `transport_down`, `transport_down_injection_pending`, `string_type`,
-  `satisfied_preconditions`) from the handle as pulled, whether or not they
-  changed. A write the host makes to one of them between the pull and the
-  push, other than through the `ToolContext` handed to the tool, is lost. In
-  the pin there is one object and no such loss.
+  `satisfied_preconditions`) from the handle every time, whether or not they
+  changed. The pull that precedes it is the re-read after the host's tool
+  returned (`call_async_then`), so a host write to one of these fields during
+  the rest of the dispatch, after that read, is overwritten. In the pin there
+  is one object and no such window.
 - An error of a pull or a push is logged (`protocore.contracts.run_state`,
   warning) and the turn goes on with the handle as it was; it is not raised.
 - The pull happens around a tool call only. A snapshot and the transcript
