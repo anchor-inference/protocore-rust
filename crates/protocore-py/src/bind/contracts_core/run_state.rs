@@ -238,6 +238,9 @@ pub(crate) fn native_handle(state: &Bound<'_, PyRunScopedState>) -> PyResult<Run
     let handle = this.native(py, RunScopedState::default).clone();
     drop(this);
     remember(state)?;
+    let sync: Arc<dyn protocore::contracts::run_state::RunStateHostSync> = Arc::new(HostSync {
+        state: Arc::new(PyWeakrefReference::new(state)?.into_any().unbind()),
+    });
     handle.with(|data| {
         data.rc = rc;
         data.root_run_id = root_run_id;
@@ -256,6 +259,9 @@ pub(crate) fn native_handle(state: &Bound<'_, PyRunScopedState>) -> PyResult<Run
         data.satisfied_preconditions = preconditions;
         data.session_grants = grants;
         data.run_metadata = run_metadata;
+        if data.host_sync.is_none() {
+            data.host_sync = Some(sync);
+        }
     });
     Ok(handle)
 }
@@ -295,6 +301,75 @@ fn remember(state: &Bound<'_, PyRunScopedState>) -> PyResult<()> {
     refs.push(PyWeakrefReference::new(state)?.into_any().unbind());
     registry(py).with(|held| *held = refs);
     Ok(())
+}
+
+/// The handle's way back to its Python object (by weak reference: the
+/// object holds the handle).
+struct HostSync {
+    state: Arc<Py<PyAny>>,
+}
+
+impl HostSync {
+    /// Run `f` on the live object, on the loop's thread when a drive is
+    /// running, else here.
+    fn on_state(
+        &self,
+        cx: &protocore::ports::drive::CallCx,
+        what: &'static str,
+        f: fn(&Bound<'_, PyRunScopedState>) -> PyResult<()>,
+    ) {
+        let weak = self.state.clone();
+        let run = move |py: Python<'_>| -> PyResult<()> {
+            let bound = weak.bind(py).cast::<PyWeakrefReference>()?.clone();
+            match bound.upgrade() {
+                Some(obj) => match obj.cast_into::<PyRunScopedState>() {
+                    Ok(state) => f(&state),
+                    Err(_) => Ok(()),
+                },
+                None => Ok(()),
+            }
+        };
+        let outcome = match crate::compat::host::drive_of(cx) {
+            Some(drive) => drive.inline_blocking(
+                move |py| {
+                    run(py)?;
+                    Ok(py.None())
+                },
+                |_, _| Ok(()),
+            ),
+            None => crate::rt::gil::py_try_enter(|py| {
+                run(py).map_err(|e| crate::rt::host_error::port_error_from_py(py, e))
+            })
+            .map_err(crate::rt::host_error::HostError::into_port)
+            .and_then(|r| r),
+        };
+        if let Err(error) = outcome {
+            tracing::warn!(
+                target: "protocore.contracts.run_state",
+                "the run state could not be kept in step with its host object ({what}): {error}"
+            );
+        }
+    }
+}
+
+impl protocore::contracts::run_state::RunStateHostSync for HostSync {
+    fn pull(&self, cx: &protocore::ports::drive::CallCx) {
+        self.on_state(cx, "pull", |state| native_handle(state).map(|_| ()));
+    }
+    fn push(&self, cx: &protocore::ports::drive::CallCx) {
+        self.on_state(cx, "push", |state| {
+            let handle = state
+                .borrow()
+                .native
+                .get(state.py())
+                .and_then(|held| held.downcast_ref::<RunScopedState>())
+                .cloned();
+            match handle {
+                Some(handle) => push_native_writes(state, &handle),
+                None => Ok(()),
+            }
+        });
+    }
 }
 
 /// The Python object that holds `handle`, when one is alive.
@@ -342,6 +417,7 @@ pub(crate) fn push_native_writes(
             adaptive_safety_band: _,
             run_metadata: _,
             host: _,
+            host_sync: _,
             // Written by the crate's dispatcher.
             consecutive_error,
             transport_down,
