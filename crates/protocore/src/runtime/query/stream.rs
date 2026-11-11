@@ -141,6 +141,9 @@ pub async fn drive_one_stream(
         messages.push(system);
     }
     messages.extend(history.iter().cloned());
+    // `_repair_outbound_tool_pairing` (`query.py:5017`), on every request.
+    let placeholder = engine.prompt_text(cx, "tool_result_pairing_repair", Map::new())?;
+    let messages = request::repair_outbound_tool_pairing(messages, &placeholder);
     // `_normalize_outbound_system_messages`: a system message past the
     // first is turned into a user one (the context area's); the skeleton
     // refuses a history that carries one.

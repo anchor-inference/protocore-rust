@@ -90,13 +90,22 @@ through `engine.prompt_text` (the config's provider, else the bundled one). It r
 and the evicted call ids; `RoundContext::built` (`query/mod.rs`) takes the view as the round's
 history and the evicted ids for `TOOL_RESULT_EVICTED`.
 
+`request::repair_outbound_tool_pairing` is `_repair_outbound_tool_pairing` (`query.py:13036`), the
+wire's pairing repair that `drive_one_stream` runs on every request after the system message
+(`query.py:5017`): each kept call is followed at once by a new tool message with its first real
+result or an `is_error` placeholder (`tool_result_pairing_repair`), results elsewhere are dropped,
+duplicate call ids keep their first occurrence. The golden records it after every step
+(`repaired`), and a case of its own covers orphans on both sides, a result out of position,
+duplicates and two results in one message; the tool messages it builds are stamped now, so
+their `created_at` is not compared.
+
 The passes run one after another as in the pin, each sharing the messages it does not rewrite;
 `OutboundPipeline` is not used here, because the trim plans over the evicted texts and the
 checkpoint changes which messages there are, so the passes cannot be planned over the history
 alone. A result the split keeps whole is decided by `split_plan` on its length and not copied.
 
 The golden (`export/gate/golden_cases/llm_history.py` → `export/gate/golden/llm_history.jsonl`,
-`--check`) records the pin's `_llm_history` over 17 cases (defaults, every pass alone, the
+`--check`) records the pin's `_llm_history` over 18 cases (defaults, every pass alone, the
 sticky trim across two requests, a trim seeded by the config, pinned results, eviction by names
 and by roles, a checkpoint, the passes together, the session's next run); `tests/ctx_llm_history.rs`
 compares every message's JSON text, the evicted ids and the trim set after each step. The

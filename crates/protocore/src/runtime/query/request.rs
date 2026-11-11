@@ -467,6 +467,117 @@ fn split_message(message: &Message, rc: &LoopConstants) -> Option<Message> {
     Some(copy)
 }
 
+/// `_repair_outbound_tool_pairing(messages, *, placeholder)`
+/// (`query.py:13036-13176`): a pairing-valid, adjacency-correct copy of the
+/// outbound list, run on every request. Each kept tool call of an assistant
+/// message is followed at once, in call order, by a tool message with its
+/// first real result found anywhere in the list, or by an `is_error` result
+/// saying `placeholder`; every result block elsewhere is dropped (with a
+/// message it leaves empty), and only the first occurrence of a call id is
+/// kept (an assistant message left empty by that is dropped). Messages the
+/// repair does not rebuild are the list's own `Arc`s; the tool messages it
+/// emits are new, stamped now, as `Message(role=tool, content_blocks=[block])`.
+pub fn repair_outbound_tool_pairing(
+    messages: Vec<Arc<Message>>,
+    placeholder: &str,
+) -> Vec<Arc<Message>> {
+    use crate::contracts::types::MessageRole;
+    // Pass 1 (`:13077-13085`): the first real result per id.
+    let mut result_block_by_id: HashMap<&str, &ToolResultBlock> = HashMap::new();
+    for message in &messages {
+        for block in &message.content_blocks {
+            if let ContentBlock::ToolResult(result) = block {
+                result_block_by_id
+                    .entry(result.tool_call_id.as_str())
+                    .or_insert(result);
+            }
+        }
+    }
+    let mut out: Vec<Arc<Message>> = Vec::with_capacity(messages.len());
+    let mut seen_tool_use_ids: HashSet<&str> = HashSet::new();
+    let mut emitted_result_ids: HashSet<&str> = HashSet::new();
+    for shared in &messages {
+        if shared.role == MessageRole::Assistant {
+            // `:13094-13115`: the first occurrence of each call id.
+            let mut kept_tool_use_ids: Vec<&str> = Vec::new();
+            let mut changed = false;
+            for block in &shared.content_blocks {
+                if let ContentBlock::ToolUse(call) = block {
+                    if !seen_tool_use_ids.insert(call.tool_call_id.as_str()) {
+                        changed = true;
+                        continue;
+                    }
+                    kept_tool_use_ids.push(call.tool_call_id.as_str());
+                }
+            }
+            if changed {
+                let mut seen_here: HashSet<&str> = HashSet::new();
+                let blocks: Vec<ContentBlock> = shared
+                    .content_blocks
+                    .iter()
+                    .filter(|block| match block {
+                        ContentBlock::ToolUse(call) => {
+                            kept_tool_use_ids.contains(&call.tool_call_id.as_str())
+                                && seen_here.insert(call.tool_call_id.as_str())
+                        }
+                        _ => true,
+                    })
+                    .cloned()
+                    .collect();
+                if blocks.is_empty() {
+                    continue;
+                }
+                let mut copy = shared.clone_without_blocks();
+                copy.content_blocks = blocks;
+                out.push(Arc::new(copy));
+            } else {
+                out.push(Arc::clone(shared));
+            }
+            // `:13116-13138`: each kept call's result right after it.
+            for call_id in kept_tool_use_ids {
+                if !emitted_result_ids.insert(call_id) {
+                    continue;
+                }
+                let block = match result_block_by_id.get(call_id) {
+                    Some(real) => (*real).clone(),
+                    None => {
+                        let mut synthetic = ToolResultBlock::new(call_id, placeholder);
+                        synthetic.is_error = true;
+                        synthetic
+                    }
+                };
+                out.push(Arc::new(Message::new(
+                    MessageRole::Tool,
+                    vec![ContentBlock::ToolResult(block)],
+                )));
+            }
+            continue;
+        }
+        // `:13140-13157`: every result block of any other message goes.
+        if !shared
+            .content_blocks
+            .iter()
+            .any(|block| matches!(block, ContentBlock::ToolResult(_)))
+        {
+            out.push(Arc::clone(shared));
+            continue;
+        }
+        let blocks: Vec<ContentBlock> = shared
+            .content_blocks
+            .iter()
+            .filter(|block| !matches!(block, ContentBlock::ToolResult(_)))
+            .cloned()
+            .collect();
+        if blocks.is_empty() {
+            continue;
+        }
+        let mut copy = shared.clone_without_blocks();
+        copy.content_blocks = blocks;
+        out.push(Arc::new(copy));
+    }
+    out
+}
+
 /// The history as a list of its shared messages: one pointer copy each.
 pub fn shared_messages(history: &HistorySnapshot) -> Vec<Arc<Message>> {
     let mut out = Vec::with_capacity(history.len());
