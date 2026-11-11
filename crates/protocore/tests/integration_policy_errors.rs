@@ -145,3 +145,94 @@ fn a_port_error_goes_on_as_itself() {
     let back = PortError::from(TurnError::Port(raised));
     assert!(back.is_instance("builtins.KeyError"));
 }
+
+/// A tool that asks the run to stop, and counts its calls.
+struct Stopping {
+    engine: std::sync::OnceLock<protocore::runtime::query_engine::QueryEngine>,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl protocore::ports::tools::Tool for Stopping {
+    fn name(&self, _: &CallCx) -> Result<String, PortError> {
+        Ok("Stop".to_owned())
+    }
+    fn definition(
+        &self,
+        _: &CallCx,
+    ) -> Result<protocore::contracts::types::ToolDefinition, PortError> {
+        Ok(serde_json::from_value(serde_json::json!({
+            "name": "Stop",
+            "description": "stops the run",
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        }))
+        .unwrap())
+    }
+    fn invoke<'a>(
+        &'a self,
+        _: &CallCx,
+        context: protocore::ports::contract::ToolContext,
+        _: serde_json::Map<String, serde_json::Value>,
+    ) -> protocore::ports::PortFuture<'a, protocore::contracts::types::ToolResult> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.engine.get().unwrap().stop();
+        let call_id = context
+            .metadata
+            .get("tool_call_id")
+            .and_then(|v| v.as_json())
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        protocore::ports::ready(Ok(protocore::contracts::types::ToolResult::new(
+            call_id, "stopped",
+        )))
+    }
+}
+
+/// A stop asked for by the first of two serial calls ends the run at the
+/// checkpoint before the second, once: the round does not go on to the
+/// next message and tear the run down a second time.
+#[tokio::test]
+async fn a_stop_between_serial_calls_ends_the_run_once() {
+    let r = rig();
+    let tool = Arc::new(Stopping {
+        engine: std::sync::OnceLock::new(),
+        calls: std::sync::atomic::AtomicUsize::new(0),
+    });
+    tool.engine.set(r.engine.clone()).ok().unwrap();
+    let (drive, _pull) = protocore::ports::drive::NativeDrive::open();
+    let cx = r
+        .engine
+        .call_cx(drive, protocore::ports::drive::DriveId::next());
+    cx.ports().tools.register(&cx, tool.clone()).unwrap();
+    let empty = serde_json::Map::new();
+    r.llm.queue_multi_tool_call_response(
+        &[
+            ("toolu_1".into(), "Stop".into(), empty.clone()),
+            ("toolu_2".into(), "Stop".into(), empty),
+        ],
+        "",
+    );
+    r.llm.queue_response(
+        "never asked",
+        protocore::contracts::types::StopReason::EndTurn,
+        1,
+        1,
+    );
+    let admitted = r
+        .engine
+        .admit(Some(Message::text_message(MessageRole::User, "go")))
+        .unwrap();
+    let (mut pull, task) = start(&r.engine, admitted);
+    let events = collect(&mut pull).await;
+    task.await.unwrap().unwrap();
+    assert_eq!(tool.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(r.engine.state(), LoopState::Cancelled);
+    let cancelled = events
+        .iter()
+        .filter(|e| {
+            e.kind == protocore::runtime::events::types::EventType::StateChanged
+                && e.payload.get("to") == Some(&serde_json::json!("cancelled"))
+        })
+        .count();
+    assert_eq!(cancelled, 1);
+}
