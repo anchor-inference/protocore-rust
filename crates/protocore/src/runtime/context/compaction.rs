@@ -747,7 +747,10 @@ pub async fn run_tier1_truncation(
 
 /// [`run_tier1_truncation`] over the names a host's own
 /// `tool_names_by_call_id` gave (`names`), instead of a walk of the history.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "run_tier1_truncation's arguments plus the host's tool names"
+)]
 pub async fn run_tier1_named(
     cx: &CallCx,
     history: &mut CompactionHistory,
