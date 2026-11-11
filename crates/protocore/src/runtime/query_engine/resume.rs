@@ -112,6 +112,11 @@ pub const RESTORED_FIELDS: &[&str] = &[
     "circuit_breaker_streak",
     "pre_terminal_self_verify_used",
     "self_verify_extra_turns_used",
+    "finalize_prose_gate_used",
+    "pointer_answer_repair_attempts",
+    "pointer_answer_repair_released",
+    "identical_tool_counts",
+    "loop_guard_nudge_count",
     "soft_stop_cause",
     "soft_stop_stage",
     "longfile_voluntary_seal_used",
@@ -162,17 +167,11 @@ pub fn unheld_fields() -> Vec<(&'static str, Value)> {
     let z = || Value::from(0);
     let n = || Value::Null;
     let l = || Value::Array(Vec::new());
-    let m = || Value::Object(Map::new());
     vec![
         ("last_heartbeat_ms", z()),
         ("pre_dispatch_terminal_verify_used", f()),
         ("terminal_candidate", n()),
         ("terminal_candidate_reveto_used", f()),
-        ("finalize_prose_gate_used", f()),
-        ("pointer_answer_repair_attempts", z()),
-        ("pointer_answer_repair_released", f()),
-        ("identical_tool_counts", m()),
-        ("loop_guard_nudge_count", z()),
         ("live_thinking_enabled", n()),
         ("active_rule_paths", l()),
         ("discovered_rules", l()),
@@ -881,6 +880,24 @@ pub async fn resume_from_snapshot(
     .max(0);
     let restored_turns_since = int_or(snapshot, "turns_since_last_byte_adding_mutation", 0)?;
     let restored_cut_count = int_or(snapshot, "reasoning_length_cut_count", 0)?;
+    // `int(snapshot.get("pointer_answer_repair_attempts", 0))` (`:3914`).
+    let restored_pointer_attempts = int_or(snapshot, "pointer_answer_repair_attempts", 0)?;
+    // `{str(k): int(v) for k, v in restored.items() if isinstance(v, int)
+    // and not isinstance(v, bool)}` when a dict, else empty (`:4074-4083`).
+    let restored_identical: Vec<(String, i64)> = match snapshot.get("identical_tool_counts") {
+        Some(Value::Object(counts)) => counts
+            .iter()
+            .filter_map(|(fingerprint, count)| match count {
+                Value::Number(n) if n.is_i64() || n.is_u64() => {
+                    Some((fingerprint.clone(), n.as_i64().unwrap_or(i64::MAX)))
+                }
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    // `int(snapshot.get("loop_guard_nudge_count", 0))` (`:4084`).
+    let restored_nudges = int_or(snapshot, "loop_guard_nudge_count", 0)?;
     let restored_forced_attempts = match snapshot.get("terminal_call_forced_attempts") {
         None => 0,
         Some(v) if crate::runtime::live_control::py_falsy(v) => 0,
@@ -1031,6 +1048,12 @@ pub async fn resume_from_snapshot(
         s.tool_call_ledger = restored_ledger.entries;
         s.tool_call_ledger_seq = restored_ledger.seq;
         s.tool_call_ledger_truncated = truthy(snapshot, "tool_call_ledger_truncated");
+        // `:3908-3919`.
+        s.finalize_prose_gate_used = truthy(snapshot, "finalize_prose_gate_used");
+        s.pointer_answer_repair_attempts = restored_pointer_attempts;
+        s.pointer_answer_repair_released = truthy(snapshot, "pointer_answer_repair_released");
+        s.identical_tool_counts = restored_identical;
+        s.loop_guard_nudge_count = restored_nudges;
         // Only the string entries of a list (`:3924-3928`).
         s.circuit_broken_tools = match snapshot.get("circuit_broken_tools") {
             Some(Value::Array(items)) => items
