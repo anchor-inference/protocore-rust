@@ -36,9 +36,10 @@ use indexmap::IndexMap;
 use protocore::contracts::run_state::{
     ConsecutiveErrorStreak, RunScopedState, SignatureStreak, ToolStreak,
 };
+use protocore::exec::lock::{Level, LevelLock};
 use protocore::ports::HostValue;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PySet, PyType};
+use pyo3::types::{PyDict, PySet, PyType, PyWeakrefMethods, PyWeakrefReference};
 
 use crate::bind::contracts_core::dataclass::{field, mutable_dataclass};
 use crate::bind::contracts_core::support::getattr_opt;
@@ -220,7 +221,23 @@ pub(crate) fn native_handle(state: &Bound<'_, PyRunScopedState>) -> PyResult<Run
             .collect(),
         Err(_) => Vec::new(),
     };
+    // `run_metadata`: the operator's envelope, each value the host's object.
+    let mut run_metadata = protocore::contracts::tools::MetaMap::new();
+    if let Ok(envelope) = get(RUN_METADATA).cast::<PyDict>() {
+        for (key, value) in envelope.iter() {
+            if let Ok(key) = key.extract::<String>() {
+                run_metadata.insert(
+                    key,
+                    protocore::contracts::tools::MetaValue::Host(HostValue::new(PyHost(Arc::new(
+                        value.unbind(),
+                    )))),
+                );
+            }
+        }
+    }
     let handle = this.native(py, RunScopedState::default).clone();
+    drop(this);
+    remember(state)?;
     handle.with(|data| {
         data.rc = rc;
         data.root_run_id = root_run_id;
@@ -238,8 +255,178 @@ pub(crate) fn native_handle(state: &Bound<'_, PyRunScopedState>) -> PyResult<Run
         data.string_type = string_type;
         data.satisfied_preconditions = preconditions;
         data.session_grants = grants;
+        data.run_metadata = run_metadata;
     });
     Ok(handle)
+}
+
+/// The live Python objects whose handle the crate holds, by weak reference:
+/// the way back from a handle to the object a host's tool must be handed
+/// (`ctx.run_state is engine.run_state`). Nothing is called under the lock.
+fn registry(py: Python<'_>) -> &'static LevelLock<Vec<Py<PyAny>>> {
+    static REGISTRY: pyo3::sync::PyOnceLock<LevelLock<Vec<Py<PyAny>>>> =
+        pyo3::sync::PyOnceLock::new();
+    REGISTRY.get_or_init(py, || LevelLock::new(Level::Cell, Vec::new()))
+}
+
+/// The objects of the registry still alive.
+fn live<'py>(py: Python<'py>) -> Vec<Bound<'py, PyRunScopedState>> {
+    let refs: Vec<Py<PyAny>> =
+        registry(py).with(|held| held.iter().map(|r| r.clone_ref(py)).collect());
+    refs.iter()
+        .filter_map(|r| {
+            let weak = r.bind(py).cast::<PyWeakrefReference>().ok()?;
+            weak.upgrade()?.cast_into::<PyRunScopedState>().ok()
+        })
+        .collect()
+}
+
+/// Put `state` in the registry, once; drop the dead entries.
+fn remember(state: &Bound<'_, PyRunScopedState>) -> PyResult<()> {
+    let py = state.py();
+    let alive = live(py);
+    if alive.iter().any(|known| known.is(state)) {
+        return Ok(());
+    }
+    let mut refs: Vec<Py<PyAny>> = alive
+        .iter()
+        .map(|known| PyWeakrefReference::new(known).map(|r| r.into_any().unbind()))
+        .collect::<PyResult<_>>()?;
+    refs.push(PyWeakrefReference::new(state)?.into_any().unbind());
+    registry(py).with(|held| *held = refs);
+    Ok(())
+}
+
+/// The Python object that holds `handle`, when one is alive.
+pub(crate) fn host_state<'py>(
+    py: Python<'py>,
+    handle: &RunScopedState,
+) -> Option<Bound<'py, PyRunScopedState>> {
+    live(py).into_iter().find(|state| {
+        state
+            .borrow()
+            .native
+            .get(py)
+            .and_then(|held| held.downcast_ref::<RunScopedState>())
+            .is_some_and(|held| held.ptr_eq(handle))
+    })
+}
+
+/// Write into the fields of `state` what the crate's tool dispatch wrote
+/// into its handle: the error streaks, the transport-down signal and the
+/// satisfied preconditions. Every field of the handle is named here, so a
+/// new one does not build until it is classified.
+pub(crate) fn push_native_writes(
+    state: &Bound<'_, PyRunScopedState>,
+    handle: &RunScopedState,
+) -> PyResult<()> {
+    let py = state.py();
+    let (consecutive, down, pending, string_type, satisfied) = handle.with(|data| {
+        let protocore::contracts::run_state::RunScopedData {
+            // Held by the host and copied one way (`native_handle`): the
+            // constants, the cancel event, the locks, the tree's allowances,
+            // the permit, the soft caps, the grants, the counters, the
+            // envelope and the host's own bag.
+            rc: _,
+            root_run_id: _,
+            cancel_event: _,
+            tool_shared_state_lock: _,
+            run_work_ledger: _,
+            recovery_budget: _,
+            subagent_tree_budget: _,
+            subagent_tree_permit: _,
+            tool_call_soft_caps: _,
+            tool_call_soft_cap_state: _,
+            session_grants: _,
+            tool_error_counter: _,
+            adaptive_safety_band: _,
+            run_metadata: _,
+            host: _,
+            // Written by the crate's dispatcher.
+            consecutive_error,
+            transport_down,
+            transport_down_injection_pending,
+            string_type,
+            satisfied_preconditions,
+        } = data;
+        (
+            consecutive_error.clone(),
+            transport_down.clone(),
+            *transport_down_injection_pending,
+            string_type.clone(),
+            satisfied_preconditions.clone(),
+        )
+    });
+    let module = py.import("protocore.contracts.run_state")?;
+    let streak = |class: &str, kwargs: Vec<(&str, Py<PyAny>)>| -> PyResult<Py<PyAny>> {
+        let dict = PyDict::new(py);
+        for (k, v) in kwargs {
+            dict.set_item(k, v)?;
+        }
+        Ok(module.getattr(class)?.call((), Some(&dict))?.unbind())
+    };
+    let text = |v: &Option<String>| -> Py<PyAny> {
+        match v {
+            Some(s) => pyo3::types::PyString::new(py, s).into_any().unbind(),
+            None => py.None(),
+        }
+    };
+    let count = |n: i64| -> PyResult<Py<PyAny>> { Ok(n.into_pyobject(py)?.into_any().unbind()) };
+    let consecutive = match &consecutive {
+        None => py.None(),
+        Some(c) => streak(
+            "ConsecutiveErrorStreak",
+            vec![
+                ("tool_name", text(&c.tool_name)),
+                ("signature", text(&c.signature)),
+                ("count", count(c.count)?),
+            ],
+        )?,
+    };
+    let down = match &down {
+        None => py.None(),
+        Some(d) => streak(
+            "SignatureStreak",
+            vec![
+                ("signature", text(&d.signature)),
+                ("count", count(d.count)?),
+            ],
+        )?,
+    };
+    let string_type = match &string_type {
+        None => py.None(),
+        Some(t) => streak(
+            "ToolStreak",
+            vec![
+                ("tool_name", text(&t.tool_name)),
+                ("count", count(t.count)?),
+            ],
+        )?,
+    };
+    let mut this = state.borrow_mut();
+    this.values[CONSECUTIVE_ERROR] = consecutive;
+    this.values[TRANSPORT_DOWN] = down;
+    this.values[TRANSPORT_DOWN_INJECTION_PENDING] = pyo3::types::PyBool::new(py, pending)
+        .to_owned()
+        .into_any()
+        .unbind();
+    this.values[STRING_TYPE] = string_type;
+    // The set is changed in place: a holder of it sees the change.
+    let held = this.values[SATISFIED_PRECONDITIONS].bind(py).clone();
+    drop(this);
+    match held.cast::<PySet>() {
+        Ok(set) => {
+            set.clear();
+            for name in &satisfied {
+                set.add(name)?;
+            }
+        }
+        Err(_) => {
+            let fresh = PySet::new(py, satisfied.iter())?;
+            state.borrow_mut().values[SATISFIED_PRECONDITIONS] = fresh.into_any().unbind();
+        }
+    }
+    Ok(())
 }
 
 /// `dataclasses.replace(streak)`, or `None`.

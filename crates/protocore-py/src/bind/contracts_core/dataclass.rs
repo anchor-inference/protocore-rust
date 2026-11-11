@@ -20,7 +20,7 @@
 /// `#[pymethods]` block adds the class's own methods.
 macro_rules! mutable_dataclass {
     (@class $pystruct:ident, $pyname:literal, $module:literal, (dict, native)) => {
-        #[pyo3::pyclass(name = $pyname, module = $module, subclass, dict)]
+        #[pyo3::pyclass(name = $pyname, module = $module, subclass, dict, weakref)]
         pub(crate) struct $pystruct {
             pub(crate) values: Vec<pyo3::Py<pyo3::PyAny>>,
             native: pyo3::sync::PyOnceLock<Box<dyn std::any::Any + Send + Sync>>,

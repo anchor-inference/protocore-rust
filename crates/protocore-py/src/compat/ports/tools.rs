@@ -32,7 +32,13 @@ const TL_EVIDENCE: Shape = shape!(
     [],
     []
 );
-const TL_UNTRUSTED: Shape = shape!("protocore.contracts.tools.Tool", "untrusted", Attr, [], []);
+const TL_UNTRUSTED: Shape = shape!(
+    "protocore.contracts.tools.Tool",
+    "output_trust",
+    Attr,
+    [],
+    []
+);
 const TL_ALWAYS_LOAD: Shape = shape!(
     "protocore.contracts.tools.Tool",
     "always_load",
@@ -280,9 +286,10 @@ impl Tool for PyTool {
         }
     }
     fn untrusted(&self, cx: &CallCx) -> Result<bool, PortError> {
-        // `is_untrusted_tool`: `bool(getattr(tool, "untrusted", False))`.
-        match self.0.call_sync::<Truthy>(cx, &TL_UNTRUSTED, Args::new()) {
-            Ok(v) => Ok(v.0),
+        // `is_untrusted_tool`: `getattr(tool, "output_trust", "trusted") ==
+        // "untrusted"`.
+        match self.0.call_sync::<AStr>(cx, &TL_UNTRUSTED, Args::new()) {
+            Ok(v) => Ok(v.0.as_deref() == Some("untrusted")),
             Err(err) if err.is_instance("builtins.AttributeError") => Ok(false),
             Err(err) => Err(err),
         }
@@ -357,8 +364,23 @@ impl Tool for PyTool {
         context: ToolContext,
         arguments: Map<String, Value>,
     ) -> PortFuture<'a, ToolResult> {
-        self.0
-            .call_async(cx, &TL_INVOKE, Args::new().pos(context).pos(arguments))
+        // What the tool changed of the run's state reaches the crate's
+        // handle again once it returned.
+        let handle = context.run_state.clone();
+        self.0.call_async_then(
+            cx,
+            &TL_INVOKE,
+            Args::new().pos(context).pos(arguments),
+            move |py| {
+                use crate::bind::contracts_core::run_state::{host_state, native_handle};
+                if let Some(handle) = handle
+                    && let Some(state) = host_state(py, &handle)
+                {
+                    native_handle(&state)?;
+                }
+                Ok(())
+            },
+        )
     }
     fn host_object(&self) -> Option<HostValue> {
         Some(HostValue::new(PyHost(self.0.shared())))
