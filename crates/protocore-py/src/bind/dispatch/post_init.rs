@@ -25,7 +25,10 @@ macro_rules! post_init_dataclass {
             }
 
             /// The value of field `name`.
-            #[allow(dead_code)]
+            #[allow(
+                dead_code,
+                reason = "the macro emits it for every class, and not every class reads a field by name"
+            )]
             pub(crate) fn field<'py>(
                 &self,
                 py: pyo3::Python<'py>,
@@ -40,7 +43,10 @@ macro_rules! post_init_dataclass {
             }
 
             /// A new instance from values in field order.
-            #[allow(dead_code)]
+            #[allow(
+                dead_code,
+                reason = "the macro emits it for every class, and not every class builds one from values"
+            )]
             pub(crate) fn of(values: Vec<pyo3::Py<pyo3::PyAny>>) -> Self {
                 Self { values }
             }
