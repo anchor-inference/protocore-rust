@@ -28,6 +28,7 @@ use crate::rt::drive::DriveShared;
 use super::core::{CONFIG_SLOT, EngineCell, LLM_SLOT, QueryEngineCore};
 use crate::compat::convert::host_object;
 use crate::rt::gil::py_enter;
+use protocore::exec::lock::{Level, LevelLock};
 use protocore::ports::llm::LlmProvider;
 use pyo3::types::PyDict;
 
@@ -39,6 +40,9 @@ pub(crate) struct BindingHost {
     /// `weakref.ref(engine)`: the Python object, without a cycle through the
     /// crate's engine that holds this host.
     engine: Arc<Py<PyAny>>,
+    /// A token-estimate factor the drive learned that the Python config does
+    /// not carry yet; written back on the loop's thread as the drive ends.
+    calibration: Arc<LevelLock<Option<f64>>>,
 }
 
 impl BindingHost {
@@ -46,7 +50,43 @@ impl BindingHost {
         Self {
             cell,
             engine: Arc::new(engine),
+            calibration: Arc::new(LevelLock::new(Level::Cell, None)),
         }
+    }
+}
+
+/// `self.config = replace(self.config, rc=self.config.rc.model_copy(
+/// update={"token_estimate_calibration": factor}))`, unless it already says
+/// so.
+fn write_calibration(py: Python<'_>, weak: &Py<PyAny>, factor: f64) -> PyResult<()> {
+    let engine = engine_object(py, weak)?;
+    let core = engine.cast::<QueryEngineCore>()?.get();
+    let config = engine.getattr("config")?;
+    let rc = config.getattr("rc")?;
+    if rc
+        .getattr("token_estimate_calibration")?
+        .extract::<f64>()
+        .is_ok_and(|current| current == factor)
+    {
+        return Ok(());
+    }
+    let update = PyDict::new(py);
+    update.set_item("token_estimate_calibration", factor)?;
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("update", update)?;
+    let calibrated = rc.call_method("model_copy", (), Some(&kwargs))?;
+    let fields = PyDict::new(py);
+    fields.set_item("rc", calibrated)?;
+    let replaced = py
+        .import("dataclasses")?
+        .getattr("replace")?
+        .call((config,), Some(&fields))?;
+    core.keep_object(py, CONFIG_SLOT, &replaced)
+}
+
+fn report_calibration(outcome: PyResult<()>) {
+    if let Err(err) = outcome {
+        tracing::error!("engine.config did not follow the learned calibration: {err}");
     }
 }
 
@@ -153,41 +193,12 @@ impl EngineHost for BindingHost {
         }
     }
 
-    /// `self.config = replace(self.config, rc=self.config.rc.model_copy(
-    /// update={"token_estimate_calibration": factor}))`: the Python config
-    /// follows what the native engine learned, so the next admission, which
-    /// makes the native config again from it, keeps the factor.
+    /// The Python config follows what the native engine learned, so the
+    /// next admission, which makes the native config again from it, keeps
+    /// the factor. Held until the drive ends, and written then on the
+    /// loop's thread: a worker of the drive does not take the GIL for it.
     fn calibration_changed(&self, factor: f64) {
-        let weak = self.engine.clone();
-        let outcome = py_enter(|py| -> PyResult<()> {
-            let engine = engine_object(py, &weak)?;
-            let core = engine.cast::<QueryEngineCore>()?.get();
-            let config = engine.getattr("config")?;
-            let rc = config.getattr("rc")?;
-            if rc
-                .getattr("token_estimate_calibration")?
-                .extract::<f64>()
-                .is_ok_and(|current| current == factor)
-            {
-                return Ok(());
-            }
-            let update = PyDict::new(py);
-            update.set_item("token_estimate_calibration", factor)?;
-            let kwargs = PyDict::new(py);
-            kwargs.set_item("update", update)?;
-            let calibrated = rc.call_method("model_copy", (), Some(&kwargs))?;
-            let fields = PyDict::new(py);
-            fields.set_item("rc", calibrated)?;
-            let replaced = py
-                .import("dataclasses")?
-                .getattr("replace")?
-                .call((config,), Some(&fields))?;
-            core.keep_object(py, CONFIG_SLOT, &replaced)?;
-            Ok(())
-        });
-        if let Err(err) = outcome {
-            tracing::error!("engine.config did not follow the learned calibration: {err}");
-        }
+        self.calibration.with(|pending| *pending = Some(factor));
     }
 
     fn enter_drive(&self, cx: &CallCx) -> Result<(), PortError> {
@@ -209,12 +220,23 @@ impl EngineHost for BindingHost {
     }
 
     fn leave_drive(&self, cx: &CallCx) {
+        let learned = self.calibration.with(Option::take);
         let Some(drive) = drive_of(cx) else {
             self.cell.set_current_task(None);
+            if let Some(factor) = learned {
+                let weak = self.engine.clone();
+                report_calibration(py_enter(|py| write_calibration(py, &weak, factor)));
+            }
             return;
         };
         // Before the drive's end reaches the consumer (the same queue).
         let cell = self.cell.clone();
-        drive.on_loop(move |_py| cell.set_current_task(None));
+        let weak = self.engine.clone();
+        drive.on_loop(move |py| {
+            cell.set_current_task(None);
+            if let Some(factor) = learned {
+                report_calibration(write_calibration(py, &weak, factor));
+            }
+        });
     }
 }
