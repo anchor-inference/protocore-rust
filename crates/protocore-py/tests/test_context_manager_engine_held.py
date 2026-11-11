@@ -7,7 +7,9 @@ The pin's turn calls ``self.context_manager.run_compaction(...)`` and the
 other methods through the object, so a test that replaces one on the
 instance changes what the turn does. The native turn calls the crate's
 manager directly; a replacement would be ignored, so it is ``UnbuiltError``
-instead. A manager no engine holds is the host's plain object.
+instead. A manager no engine holds is the host's plain object. The same
+holds for a method replaced on the class (``ContextManager.run_compaction =
+f``): the engine refuses such a manager.
 """
 from __future__ import annotations
 
@@ -101,3 +103,19 @@ def test_a_subclass_redefining_a_method_is_refused_by_the_engine() -> None:
     )
     with pytest.raises(UnbuiltError, match="has_proactive_work"):
         _engine().context_manager = custom
+
+
+def test_a_manager_whose_class_was_patched_is_refused_by_the_engine(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = _manager()
+    monkeypatch.setattr(ContextManager, "force_compaction", lambda *_a, **_k: None)
+    with pytest.raises(UnbuiltError, match="force_compaction"):
+        _engine().context_manager = manager
+
+
+def test_a_free_manager_of_a_patched_class_is_the_hosts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(ContextManager, "has_proactive_work", lambda *_a, **_k: "patched")
+    assert _manager().has_proactive_work() == "patched"
