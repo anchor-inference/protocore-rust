@@ -26,7 +26,7 @@ use pyo3::types::{PyBytes, PyDict, PyList, PyTuple};
 use serde_json::{Map, Value};
 
 use super::asyncdef::{AsyncMethod, Kind};
-use super::llm::{MODULE, generic_setattr, ready};
+use super::llm::{MODULE, generic_setattr, missing_attr, ready};
 use crate::bind::leaves::coro::{Body, FutureWaker, Input, NativeCoroutine, Step, loop_future};
 use crate::compat::native::OverrideWatch;
 use crate::types::pydantic::{json_from_py, json_to_py, read_model, wrap_model};
@@ -138,6 +138,16 @@ impl PyInMemoryBlobStore {
         generic_setattr(slf.as_any(), name, None)?;
         slf.borrow().watch.touched();
         Ok(())
+    }
+
+    /// Called when the ordinary lookup found nothing: the private state of
+    /// `InMemoryBlobStore.__init__` (`adapters.py:434-435`) is the native adapter's.
+    fn __getattr__(&self, name: &str) -> PyResult<Py<PyAny>> {
+        Err(missing_attr(
+            "InMemoryBlobStore",
+            &["_store", "_lock"],
+            name,
+        ))
     }
 
     #[new]
@@ -348,6 +358,16 @@ impl PyInMemoryEventStream {
         Ok(())
     }
 
+    /// Called when the ordinary lookup found nothing: the private state of
+    /// `InMemoryEventStream.__init__` (`adapters.py:1971-1972`) is the native adapter's.
+    fn __getattr__(&self, name: &str) -> PyResult<Py<PyAny>> {
+        Err(missing_attr(
+            "InMemoryEventStream",
+            &["_streams", "_new_event"],
+            name,
+        ))
+    }
+
     #[new]
     #[pyo3(signature = (*_args, **_kwargs))]
     fn new(_args: &Bound<'_, PyTuple>, _kwargs: Option<&Bound<'_, PyDict>>) -> Self {
@@ -529,6 +549,13 @@ pub(crate) struct PyInMemoryHookManager {
     /// test replaces): a port made of the object earlier sees it at its
     /// next call.
     pub(crate) watch: Arc<OverrideWatch>,
+    /// `self.invocations`: the reference's list attribute, one object for
+    /// the life of the manager, so what a host appends (a replaced `invoke`
+    /// recording its call) stays in it. The native invocations are appended
+    /// to it, in order, whenever it is read.
+    invocations: Py<PyList>,
+    /// How many of the native invocations the list already holds.
+    mirrored: std::sync::atomic::AtomicUsize,
 }
 
 fn hooks_of(instance: &Bound<'_, PyAny>) -> PyResult<InMemoryHookManager> {
@@ -560,12 +587,28 @@ impl PyInMemoryHookManager {
         Ok(())
     }
 
+    /// Called when the ordinary lookup found nothing: the private state of
+    /// `InMemoryHookManager.__init__` (`adapters.py:2033-2034`) is the native adapter's.
+    fn __getattr__(&self, name: &str) -> PyResult<Py<PyAny>> {
+        Err(missing_attr(
+            "InMemoryHookManager",
+            &["_specs", "_scripted"],
+            name,
+        ))
+    }
+
     #[new]
     #[pyo3(signature = (*_args, **_kwargs))]
-    fn new(_args: &Bound<'_, PyTuple>, _kwargs: Option<&Bound<'_, PyDict>>) -> Self {
+    fn new(
+        py: Python<'_>,
+        _args: &Bound<'_, PyTuple>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> Self {
         Self {
             core: InMemoryHookManager::new(),
             watch: Arc::new(OverrideWatch::default()),
+            invocations: PyList::empty(py).unbind(),
+            mirrored: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -575,25 +618,37 @@ impl PyInMemoryHookManager {
         Ok(())
     }
 
-    /// Every invocation: `(event, payload, tenant_id)`.
+    /// Every invocation: `(event, payload, tenant_id)`. The same list on
+    /// every read (`hooks.invocations.append(...)` is kept), with the
+    /// native invocations made since the last read appended first.
     #[getter]
     fn invocations<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
-        let items = self
-            .core
-            .invocations()
-            .into_iter()
-            .map(|(event, payload, tenant)| {
-                PyTuple::new(
-                    py,
-                    [
-                        hook_event_to_py(py, event)?,
-                        json_to_py(py, &Value::Object(payload))?.into_bound(py),
-                        tenant.into_pyobject(py)?.into_any(),
-                    ],
-                )
-            })
-            .collect::<PyResult<Vec<_>>>()?;
-        PyList::new(py, items)
+        use std::sync::atomic::Ordering;
+        let list = self.invocations.bind(py).clone();
+        let native = self.core.invocations();
+        let from = self.mirrored.load(Ordering::Acquire).min(native.len());
+        for (event, payload, tenant) in native.into_iter().skip(from) {
+            list.append(PyTuple::new(
+                py,
+                [
+                    hook_event_to_py(py, event)?,
+                    json_to_py(py, &Value::Object(payload))?.into_bound(py),
+                    tenant.into_pyobject(py)?.into_any(),
+                ],
+            )?)?;
+            self.mirrored.fetch_add(1, Ordering::AcqRel);
+        }
+        Ok(list)
+    }
+
+    /// `hooks.invocations = [...]`: the list from now on; the native
+    /// invocations so far count as read.
+    #[setter]
+    fn set_invocations(&mut self, value: Bound<'_, PyList>) {
+        use std::sync::atomic::Ordering;
+        self.mirrored
+            .store(self.core.invocations().len(), Ordering::Release);
+        self.invocations = value.unbind();
     }
 }
 

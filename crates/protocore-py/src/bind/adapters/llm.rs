@@ -107,7 +107,43 @@ pub(crate) struct PyInMemoryLLMProvider {
     /// test replaces): a port made of the object earlier sees it at its
     /// next call.
     pub(crate) watch: Arc<OverrideWatch>,
+    /// `self._calls` (`adapters.py:147`): one list for the life of the
+    /// provider, so a subclass's `stream_with_tools` that appends to it is
+    /// read back by `calls`. The requests the native provider recorded are
+    /// appended to it, in order, whenever it is read.
+    calls_list: Py<PyList>,
+    /// How many of the native calls the list already holds.
+    mirrored: std::sync::atomic::AtomicUsize,
 }
+
+/// The private attributes the reference's in-memory adapter of `class`
+/// sets in its `__init__` (`tests_support/adapters.py`), which the native
+/// adapter keeps as its own state instead: reading one is `UnbuiltError`
+/// naming it (a test that reaches into the reference's internals, or a
+/// subclass that appends to them, cannot be served), any other missing
+/// name is the ordinary `AttributeError`.
+pub(crate) fn missing_attr(class: &str, private: &[&str], name: &str) -> PyErr {
+    if private.contains(&name) {
+        crate::surface::unbuilt::UnbuiltError::new_err(format!(
+            "protocore.tests_support.adapters.{class}.{name} is not built yet: the native \
+             adapter keeps this state of the reference natively and has no Python object for it"
+        ))
+    } else {
+        pyo3::exceptions::PyAttributeError::new_err(format!(
+            "'{class}' object has no attribute '{name}'"
+        ))
+    }
+}
+
+/// `InMemoryLLMProvider.__init__` (`adapters.py:142-147`) and
+/// `set_default_tool_call` (`:328-332`).
+const LLM_PRIVATE: &[&str] = &[
+    "_queue",
+    "_default_tool_call_stream",
+    "_default_tool_name",
+    "_default_tool_input",
+    "_default_tool_call_id_prefix",
+];
 
 /// `object.__setattr__` / `object.__delattr__` (`value` `None`).
 pub(crate) fn generic_setattr(
@@ -156,6 +192,8 @@ impl PyInMemoryLLMProvider {
         Ok(Self {
             core: InMemoryLLMProvider::new(),
             watch: Arc::new(OverrideWatch::default()),
+            calls_list: PyList::empty(cls.py()).unbind(),
+            mirrored: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
@@ -175,24 +213,50 @@ impl PyInMemoryLLMProvider {
         Ok(())
     }
 
-    /// Read-only view of all calls received (for assertions).
+    /// Called when the ordinary lookup found nothing.
+    fn __getattr__(&self, name: &str) -> PyResult<Py<PyAny>> {
+        Err(missing_attr("InMemoryLLMProvider", LLM_PRIVATE, name))
+    }
+
+    /// `self._calls`: the list itself, with the native calls since the
+    /// last read appended.
     #[getter]
-    fn calls<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
-        let calls = self
-            .core
-            .calls()
-            .into_iter()
-            .map(|call| match call {
+    fn _calls<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        use std::sync::atomic::Ordering;
+        let list = self.calls_list.bind(py).clone();
+        let native = self.core.calls();
+        let from = self.mirrored.load(Ordering::Acquire).min(native.len());
+        for call in native.into_iter().skip(from) {
+            let object = match call {
                 RecordedCall::Host(value) => match value.downcast_ref::<Py<PyAny>>() {
-                    Some(object) => Ok(object.clone_ref(py)),
-                    None => Err(PyTypeError::new_err("a recorded call of another host")),
+                    Some(object) => object.clone_ref(py),
+                    None => return Err(PyTypeError::new_err("a recorded call of another host")),
                 },
                 RecordedCall::Native(request) => {
-                    crate::compat::convert::llm_request_to_host(py, request.as_ref())
+                    crate::compat::convert::llm_request_to_host(py, request.as_ref())?
                 }
-            })
-            .collect::<PyResult<Vec<_>>>()?;
-        PyTuple::new(py, calls)
+            };
+            list.append(object)?;
+            self.mirrored.fetch_add(1, Ordering::AcqRel);
+        }
+        Ok(list)
+    }
+
+    /// `self._calls = [...]`: the list from now on; the native calls so far
+    /// count as read.
+    #[setter(_calls)]
+    fn set_calls(&mut self, value: Bound<'_, PyList>) {
+        use std::sync::atomic::Ordering;
+        self.mirrored
+            .store(self.core.calls().len(), Ordering::Release);
+        self.calls_list = value.unbind();
+    }
+
+    /// Read-only view of all calls received (for assertions):
+    /// `tuple(self._calls)`.
+    #[getter]
+    fn calls<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        PyTuple::new(py, self._calls(py)?.iter())
     }
 
     #[pyo3(signature = (*, text = String::new(), stop_reason = None, input_tokens = 0, output_tokens = 0))]
