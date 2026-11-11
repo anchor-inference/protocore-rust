@@ -46,6 +46,31 @@ so the adapters' only driver is the stub engine of the binding's tests.
   `OverrideWatch::touched` from its `__setattr__`/`__delattr__`, so a
   monkeypatch made after the object became a port is seen at the next call,
   and undone. Any other object is compat.
+- **A host's tool.** `PyTool` answers the attributes the tool round reads
+  with `getattr` and the ABC does not declare, each with the default of a
+  tool that does not carry it (an `AttributeError` reads as absent, any
+  other error is the call's): `is_concurrent_safe` and `is_destructive`
+  (`bool(...)`), `should_defer` (`is True`), `default_timeout_ms` (the
+  dispatcher's non-negative-int coercion), `side_effect_class` (when a
+  `str`) and `as_delegation` (`isinstance(tool, IDelegationTool)`: the
+  Protocol is `runtime_checkable`, so a tool with both `child_run_count`
+  and `is_background_call` is a delegation tool). `is_untrusted_tool` reads
+  `output_trust == "untrusted"`, as the pin does, not the older
+  `untrusted` flag. `call_shapes()` lists these as `Attr` calls.
+- **A `ToolContext` crosses to the host.** `ToHost for ToolContext` builds
+  the facade's `ToolContext(tenant_id, run_id, session_id, work_scope,
+  evidence, run_state, metadata)`. Its `run_state` is the host's own
+  `RunScopedState` object of the crate's handle (found in the weak registry
+  of `bind/contracts_core/run_state.rs`), written first with what the
+  crate's dispatch changed (`push_native_writes`); a handle the crate made
+  itself, with no Python object, fails with `UnbuiltError`. The metadata
+  names the crate states as lists (`protocore.tool_allowlist`,
+  `advertised_tools`, `tools_loaded_this_step`, `tool_group_rules_given`)
+  are handed as `frozenset`s and the live policy as a
+  `ToolVisibilityPolicy`, as the pin hands them. When the tool's coroutine
+  returns, `call_async_then` reads what it wrote into the run state back into
+  the handle (`native_handle`) on the loop's thread before the result is
+  read. The other direction (`FromHost`) still waits for the types area.
 - **Values.** Plain values map to their Python kind. A model of the contracts
   crosses through the class the facade binds under the pin's name, read at the
   call: its serde form in, `model_dump_json()` out. While the facade binds a
@@ -62,7 +87,8 @@ checks that every method of every port is called through one.
   call carrying one raises `UnbuiltError` until the types area builds it.
   The adapters downcast to native model classes once they exist.
 - Types the crate keeps without a serde form cross as `UnbuiltError`:
-  `ToolContext`, `ToolDocument`, `RetrievalSettings`, `PendingInterrupt`,
+  `ToolContext` (read back from the host; the crossing to the host is built),
+  `ToolDocument`, `RetrievalSettings`, `PendingInterrupt`,
   `EffortRequest`, `TurnContextRequest`, `TurnContext`,
   `LifecycleRegistration`, `LifecycleFailure`, `TurnEvent`,
   `ToolPermissionDecision`, `TokenUsage`, `ContextBundle`, `WorkSpec` (read
