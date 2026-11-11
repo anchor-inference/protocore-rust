@@ -114,13 +114,13 @@ async fn a_refused_snapshot_changes_nothing() {
 async fn a_field_the_native_engine_does_not_hold_is_refused_loudly_and_changes_nothing() {
     let source = a_finished_run().await;
     let mut taken = snapshot_of(&source.engine);
-    taken.insert("circuit_breaker_notified_tools".into(), json!(["Bash"]));
+    taken.insert("terminal_candidate_reveto_used".into(), json!(true));
     let picked_up = rig();
     seamed(&picked_up.engine);
     let before = timeless(snapshot_of(&picked_up.engine));
     match resume(&picked_up.engine, &taken).await {
         Err(ResumeError::Turn(TurnError::Unbuilt { what, .. })) => {
-            assert!(what.contains("circuit_breaker_notified_tools"), "{what}")
+            assert!(what.contains("terminal_candidate_reveto_used"), "{what}")
         }
         other => panic!("not refused as unbuilt: {other:?}"),
     }
@@ -208,4 +208,109 @@ async fn the_discovered_tools_travel_row_for_row() {
         taken["discovered_tools"],
         "the snapshot replaces what the engine had loaded"
     );
+}
+
+/// The breaker and the self-verify latch of a run, as their slots hold
+/// them after a tripped streak and one corrective self-verify turn.
+fn breaker_and_self_verify(engine: &QueryEngine) {
+    use protocore::runtime::query::dispatch::RoundState;
+    use protocore::runtime::query::terminal::SelfVerifyState;
+    let slots = engine.slots();
+    slots.with_unwitnessed(|s: &mut SelfVerifyState| {
+        s.used = true;
+        s.extra_turns_used = 1;
+    });
+    slots.with_unwitnessed(|s: &mut RoundState| {
+        s.circuit_breaker_notified_tools = ["Bash".to_string(), "Read".to_string()].into();
+        s.circuit_breaker_streak =
+            json!({"tool_name": "Bash", "error_class": "Timeout", "count": 2})
+                .as_object()
+                .cloned();
+    });
+}
+
+#[tokio::test]
+async fn the_snapshot_carries_the_live_breaker_and_self_verify_state() {
+    let source = a_finished_run().await;
+    breaker_and_self_verify(&source.engine);
+    let taken = snapshot_of(&source.engine);
+    assert_eq!(taken["pre_terminal_self_verify_used"], json!(true));
+    assert_eq!(taken["self_verify_extra_turns_used"], json!(1));
+    assert_eq!(
+        taken["circuit_breaker_notified_tools"],
+        json!(["Bash", "Read"])
+    );
+    assert_eq!(
+        taken["circuit_breaker_streak"],
+        json!({"tool_name": "Bash", "error_class": "Timeout", "count": 2})
+    );
+}
+
+#[tokio::test]
+async fn a_resumed_run_keeps_its_breaker_and_does_not_verify_again() {
+    use protocore::runtime::query::dispatch::RoundState;
+    use protocore::runtime::query::terminal::SelfVerifyState;
+    let source = a_finished_run().await;
+    breaker_and_self_verify(&source.engine);
+    let taken = snapshot_of(&source.engine);
+    let picked_up = rig();
+    seamed(&picked_up.engine);
+    resume(&picked_up.engine, &taken).await.unwrap();
+    let slots = picked_up.engine.slots();
+    // The one corrective turn is spent: a second self-verify does not fire.
+    assert_eq!(
+        slots.with_unwitnessed(|s: &mut SelfVerifyState| s.clone()),
+        SelfVerifyState {
+            used: true,
+            extra_turns_used: 1
+        }
+    );
+    let (notified, streak) = slots.with_unwitnessed(|s: &mut RoundState| {
+        (
+            s.circuit_breaker_notified_tools.clone(),
+            s.circuit_breaker_streak.clone(),
+        )
+    });
+    assert_eq!(notified, ["Bash".to_string(), "Read".to_string()].into());
+    assert_eq!(
+        streak.map(Value::Object),
+        Some(json!({"tool_name": "Bash", "error_class": "Timeout", "count": 2}))
+    );
+    let mut expected = timeless(taken);
+    expected.insert("skill_catalog_block_sha256".into(), Value::Null);
+    assert_eq!(timeless(snapshot_of(&picked_up.engine)), expected);
+}
+
+#[tokio::test]
+async fn a_malformed_breaker_streak_resumes_as_none_and_non_strings_are_dropped() {
+    use protocore::runtime::query::dispatch::RoundState;
+    let source = a_finished_run().await;
+    let picked_up = rig();
+    seamed(&picked_up.engine);
+    for streak in [
+        json!({"tool_name": "Bash", "error_class": "Timeout", "count": true}),
+        json!({"tool_name": "Bash", "error_class": "Timeout", "count": -1}),
+        json!({"tool_name": "Bash", "error_class": "Timeout", "count": 1.0}),
+        json!({"tool_name": 3, "error_class": "Timeout", "count": 1}),
+        json!(["Bash"]),
+    ] {
+        let mut taken = snapshot_of(&source.engine);
+        taken.insert("circuit_breaker_streak".into(), streak.clone());
+        taken.insert(
+            "circuit_breaker_notified_tools".into(),
+            json!(["Bash", 7, null]),
+        );
+        resume(&picked_up.engine, &taken).await.unwrap();
+        let (notified, kept) = picked_up
+            .engine
+            .slots()
+            .with_unwitnessed(|s: &mut RoundState| {
+                (
+                    s.circuit_breaker_notified_tools.clone(),
+                    s.circuit_breaker_streak.clone(),
+                )
+            });
+        assert_eq!(kept, None, "{streak}");
+        assert_eq!(notified, ["Bash".to_string()].into());
+    }
 }

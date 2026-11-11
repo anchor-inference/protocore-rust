@@ -330,6 +330,23 @@ fn build(
                 s.snapshot_fields()
             },
         ));
+        // The breaker's latch and pre-trip streak (`:3288-3294`).
+        fields.extend(slots.with_unwitnessed(
+            |s: &mut crate::runtime::query::dispatch::RoundState| s.snapshot_fields(),
+        ));
+        // `_pre_terminal_self_verify_used` / `_self_verify_extra_turns_used`
+        // (`:3262-3263`).
+        fields.extend(slots.with_unwitnessed(
+            |s: &mut crate::runtime::query::terminal::SelfVerifyState| {
+                [
+                    ("pre_terminal_self_verify_used", Value::Bool(s.used)),
+                    (
+                        "self_verify_extra_turns_used",
+                        Value::from(s.extra_turns_used),
+                    ),
+                ]
+            },
+        ));
         fields.into_iter().collect()
     };
     let slot_field = |key: &str| slot_fields.get(key).cloned().unwrap_or(Value::Null);
@@ -496,8 +513,14 @@ fn build(
             now_monotonic,
         )),
     );
-    put("pre_terminal_self_verify_used", Value::Bool(false));
-    put("self_verify_extra_turns_used", Value::from(0));
+    put(
+        "pre_terminal_self_verify_used",
+        slot_field("pre_terminal_self_verify_used"),
+    );
+    put(
+        "self_verify_extra_turns_used",
+        slot_field("self_verify_extra_turns_used"),
+    );
     put("pre_dispatch_terminal_verify_used", Value::Bool(false));
     put("terminal_candidate", Value::Null);
     put("terminal_candidate_reveto_used", Value::Bool(false));
@@ -515,8 +538,14 @@ fn build(
                 .collect(),
         ),
     );
-    put("circuit_breaker_notified_tools", Value::Array(Vec::new()));
-    put("circuit_breaker_streak", Value::Null);
+    put(
+        "circuit_breaker_notified_tools",
+        slot_field("circuit_breaker_notified_tools"),
+    );
+    put(
+        "circuit_breaker_streak",
+        slot_field("circuit_breaker_streak"),
+    );
     put(
         "tool_precondition_index",
         slot_field("tool_precondition_index"),
