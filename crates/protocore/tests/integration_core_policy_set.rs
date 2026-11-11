@@ -22,8 +22,8 @@ use protocore::contracts::runtime_constants::LoopConstants;
 use protocore::contracts::turn_policy::TurnCoordinate;
 use protocore::contracts::types::{
     ContentBlock, Message, MessageRole, SYNTHETIC_RECOVERY_METADATA_KEY,
-    SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR, StopReason, TERMINAL_TOOL_METADATA_KEY, ToolDefinition,
-    ToolResult,
+    SYNTHETIC_RECOVERY_POST_TOOL_EMPTY_NUDGE, SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR, StopReason,
+    TERMINAL_TOOL_METADATA_KEY, ToolDefinition, ToolResult,
 };
 use protocore::ports::contract::ToolContext;
 use protocore::ports::drive::{DriveId, NativeDrive};
@@ -474,4 +474,38 @@ async fn the_identical_call_count_is_kept_with_the_guard_off() {
         resumed.with_state_host(|s| s.identical_tool_counts.clone()),
         vec![(counts.keys().next().unwrap().clone(), 2)]
     );
+}
+
+// ---- an empty answer to a tool result ---------------------------------------
+
+/// `test_the_post_tool_empty_nudge_pair_is_a_nudge`: a model that answers a
+/// tool result with nothing is re-driven by the empty-completion guard - a
+/// tool result that no terminal tool flagged does not count as the run's
+/// answer (`_history_has_terminal_tool_result`, `query.py:7752`).
+#[tokio::test]
+async fn an_empty_answer_to_a_plain_tool_result_is_redriven() {
+    let llm = InMemoryLLMProvider::new();
+    llm.queue_tool_call_response("t1", "Read", Some(&args("a")), "", 0);
+    llm.queue_response("", StopReason::EndTurn, 1, 1);
+    llm.queue_response("done", StopReason::EndTurn, 1, 1);
+    let engine = engine_with(&llm, plain_rc(), vec![read(4)]);
+    let (events, ended) = run(&engine, "look").await;
+    ended.unwrap();
+    assert_eq!(engine.state(), LoopState::Completed);
+    assert_eq!(llm.calls().len(), 3, "{:?}", reasons(&events));
+    assert!(
+        reasons(&events).contains(&"empty_completion_redrive".to_owned()),
+        "{:?}",
+        reasons(&events)
+    );
+    let nudges: Vec<MessageRole> = engine
+        .history()
+        .iter()
+        .filter(|m| {
+            m.metadata.get(SYNTHETIC_RECOVERY_METADATA_KEY)
+                == Some(&Value::from(SYNTHETIC_RECOVERY_POST_TOOL_EMPTY_NUDGE))
+        })
+        .map(|m| m.role)
+        .collect();
+    assert_eq!(nudges.first(), Some(&MessageRole::Assistant), "{nudges:?}");
 }
