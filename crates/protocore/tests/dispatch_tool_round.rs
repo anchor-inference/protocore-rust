@@ -265,3 +265,48 @@ async fn a_fanned_out_batch_is_refused_loudly() {
     );
     assert!(calls.with(|c| c.is_empty()));
 }
+
+#[tokio::test]
+async fn an_orphaned_call_is_paired_after_its_message_on_a_teardown() {
+    use protocore::contracts::types::ToolUseBlock;
+    let llm = InMemoryLLMProvider::new();
+    let (engine, _calls) = engine_with(&llm, plain_rc(), false);
+    let call = |id: &str| {
+        ContentBlock::ToolUse(ToolUseBlock {
+            tool_call_id: id.to_owned(),
+            name: "Lookup".into(),
+            arguments_json: "{}".into(),
+        })
+    };
+    engine.set_history(
+        vec![
+            hello(),
+            Message::new(MessageRole::Assistant, vec![call("a"), call("b")]),
+            Message::text_message(MessageRole::User, "later"),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    protocore::runtime::query::helpers::synthesize_missing_tool_results(&engine).unwrap();
+    let history = engine.history();
+    let roles: Vec<MessageRole> = history.iter().map(|m| m.role).collect();
+    assert_eq!(
+        roles,
+        [
+            MessageRole::User,
+            MessageRole::Assistant,
+            MessageRole::Tool,
+            MessageRole::Tool,
+            MessageRole::User
+        ]
+    );
+    let got = results(&engine);
+    assert_eq!(
+        got.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(),
+        ["a", "b"]
+    );
+    assert!(got.iter().all(|r| r.2 && !r.1.is_empty()));
+    // Idempotent: a second teardown pairs nothing more.
+    protocore::runtime::query::helpers::synthesize_missing_tool_results(&engine).unwrap();
+    assert_eq!(engine.history().len(), 5);
+}
