@@ -1334,24 +1334,6 @@ pub async fn stream_one_assistant_message(
             }
             let mut restart = false;
             for seam in policies::FINISH_SEAMS {
-                // The core's `TerminalNudgePolicy` (`turn_policies/
-                // terminal_nudge.py`) is not in the skeleton's set: a run that
-                // owes its terminal call would end on its prose here, where the
-                // reference nudges it or forces the call. Refused loudly
-                // unless the host installed a policy under that name.
-                if seam == TurnCoordinate::FinishNudge
-                    && terminal::terminal_tool_nudge_required(engine)
-                    && !policies
-                        .at(seam)
-                        .iter()
-                        .any(|p| p.name() == "terminal_nudge")
-                {
-                    return Err(TurnError::unbuilt(
-                        "terminal",
-                        "TerminalNudgePolicy at the finish_nudge seam of a run that owes its \
-                         terminal call",
-                    ));
-                }
                 let stored = engine.with_state(cx, |s| s.stored_stream_error.clone());
                 let (text_emitted, reasoning_emitted) =
                     (!text_buffer.is_empty(), !reasoning_buffer.is_empty());
@@ -1733,7 +1715,9 @@ pub mod policies {
     use crate::ports::policy::TurnState;
     use crate::runtime::events::envelope::TurnEvent;
     use crate::runtime::events::types::EventType;
+    use crate::runtime::turn_policies::answer_floor::{AnswerFloorArgs, AnswerFloorPolicy};
     use crate::runtime::turn_policies::cancellation::CancellationPolicy;
+    use crate::runtime::turn_policies::compaction::{PerIterationCompactionPolicy, compactor};
     use crate::runtime::turn_policies::empty_completion::{
         EmptyCompletionGuardArgs, EmptyCompletionGuardPolicy,
     };
@@ -1744,7 +1728,10 @@ pub mod policies {
     use crate::runtime::turn_policies::provider_failure::{
         ProviderFailureArgs, ProviderFailurePolicy,
     };
+    use crate::runtime::turn_policies::repeat_guard::StreamLoopGuardPolicy;
     use crate::runtime::turn_policies::run_ceilings::{RunCeilingsArgs, RunCeilingsPolicy};
+    use crate::runtime::turn_policies::terminal_nudge::TerminalNudgePolicy;
+    use crate::runtime::turn_policies::terminal_tool_finish::TerminalToolFinishPolicy;
     use crate::runtime::turn_policies::{
         EventSink, HostTurnPolicy, NativeTurnPolicy, PolicyStop, TurnPolicyRegistry, event_source,
     };
@@ -1757,18 +1744,142 @@ pub mod policies {
         TurnCoordinate::VoluntaryFinish,
     ];
 
-    /// The policies the skeleton builds of the core's set
-    /// (`_CORE_TURN_POLICIES`, `query.py:13710`), by name. The others need
-    /// loop primitives of areas not built yet; a run on the skeleton never
-    /// reaches the seams where they would act differently for a text answer.
-    pub const SKELETON_POLICIES: [&str; 6] = [
-        "longfile_convergence",
-        "run_ceilings",
-        "empty_model_turn",
-        "provider_failure",
-        "cancellation",
-        "empty_completion_guard",
+    /// The pin's core set (`_CORE_TURN_POLICIES`, `query.py:13714-13895`):
+    /// every policy by name, the line its constructor stands on and the
+    /// coordinates it answers at (`turn_policies/*.py`, `coordinates`).
+    pub const PIN_CORE_SET: [(&str, u32, &[TurnCoordinate]); 13] = [
+        (
+            "longfile_convergence",
+            13716,
+            &[
+                TurnCoordinate::TurnEnd,
+                TurnCoordinate::VoluntaryFinish,
+                TurnCoordinate::TerminalToolFinish,
+            ],
+        ),
+        ("answer_floor", 13720, &[TurnCoordinate::AnswerFloor]),
+        (
+            "run_ceilings",
+            13730,
+            &[TurnCoordinate::TurnStart, TurnCoordinate::TurnBudget],
+        ),
+        ("empty_model_turn", 13747, &[TurnCoordinate::EmptyModelTurn]),
+        (
+            "empty_completion_guard",
+            13776,
+            &[
+                TurnCoordinate::VoluntaryFinish,
+                TurnCoordinate::TerminalToolFinish,
+            ],
+        ),
+        (
+            "per_iteration_compaction",
+            13786,
+            &[TurnCoordinate::IterationEnd],
+        ),
+        (
+            "terminal_nudge",
+            13791,
+            &[TurnCoordinate::TurnStart, TurnCoordinate::FinishNudge],
+        ),
+        ("cancellation", 13812, &[TurnCoordinate::CancelCheckpoint]),
+        (
+            "output_cap_recovery",
+            13813,
+            &[TurnCoordinate::OutputTruncated],
+        ),
+        (
+            "terminal_tool_finish",
+            13842,
+            &[TurnCoordinate::TerminalToolFinish],
+        ),
+        ("stream_loop_guard", 13843, &[TurnCoordinate::StreamSettled]),
+        (
+            "provider_failure",
+            13852,
+            &[
+                TurnCoordinate::StreamFailed,
+                TurnCoordinate::StreamSettled,
+                TurnCoordinate::FinishNudge,
+            ],
+        ),
+        (
+            "truncated_tool_call_recovery",
+            13880,
+            &[TurnCoordinate::ToolCallsReady],
+        ),
     ];
+
+    /// A policy of the pin's core set the native set does not build yet,
+    /// and the test of whether the pin's policy would act at a coordinate:
+    /// where it would, the consultation refuses loudly rather than answer
+    /// `proceed` for it. A host that installs a policy under the name takes
+    /// the decision over, and nothing is refused.
+    pub struct NotBuilt {
+        pub name: &'static str,
+        /// The reference's class.
+        pub class: &'static str,
+        /// The area whose primitives the policy waits for.
+        pub area: &'static str,
+        /// Whether the pin's policy would do anything at `coordinate` of
+        /// this run (`true` where that cannot be told).
+        pub acts: fn(&QueryEngine, TurnCoordinate) -> bool,
+    }
+
+    /// Every policy of [`PIN_CORE_SET`] that [`skeleton_core_policies`]
+    /// does not build. Together they are the pin's set, name for name.
+    pub const NOT_BUILT: [NotBuilt; 1] = [NotBuilt {
+        name: TerminalNudgePolicy::NAME,
+        class: "TerminalNudgePolicy",
+        area: "terminal",
+        acts: terminal_nudge_acts,
+    }];
+
+    /// `TerminalNudgePolicy.apply` (`turn_policies/terminal_nudge.py:117`):
+    /// before the request it acts only on an armed forcing
+    /// (`forced.armed`), at the finish only when the run owes its terminal
+    /// call (`_terminal_tool_nudge_required`).
+    fn terminal_nudge_acts(engine: &QueryEngine, coordinate: TurnCoordinate) -> bool {
+        match coordinate {
+            TurnCoordinate::TurnStart => crate::runtime::forced_terminal::is_armed(engine),
+            TurnCoordinate::FinishNudge => super::terminal::terminal_tool_nudge_required(engine),
+            _ => true,
+        }
+    }
+
+    /// The pin's policy not built natively that would act at `coordinate`,
+    /// absent from `policies`: refused, naming it.
+    pub fn refuse_not_built(
+        engine: &QueryEngine,
+        policies: &TurnPolicyRegistry,
+        coordinate: TurnCoordinate,
+    ) -> Result<(), TurnError> {
+        for absent in &NOT_BUILT {
+            let at = PIN_CORE_SET
+                .iter()
+                .find(|(name, _, _)| *name == absent.name)
+                .is_some_and(|(_, _, coordinates)| coordinates.contains(&coordinate));
+            if !at || policies.policies().iter().any(|p| p.name() == absent.name) {
+                continue;
+            }
+            if (absent.acts)(engine, coordinate) {
+                let line = PIN_CORE_SET
+                    .iter()
+                    .find(|(name, _, _)| *name == absent.name)
+                    .map_or(0, |(_, line, _)| *line);
+                return Err(TurnError::unbuilt(
+                    absent.area,
+                    format!(
+                        "{} ('{}', query.py:{line}) at the '{}' seam",
+                        absent.class,
+                        absent.name,
+                        coordinate.as_str()
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
 
     /// Where a policy's events go: the drive, through the public delivery
     /// boundary, like every event of the turn.
@@ -1923,8 +2034,352 @@ pub mod policies {
             Arc::new(super::dispatch::truncated_tool_call_policy(engine)),
             Arc::new(CancellationPolicy::new(teardown)),
             Arc::new(guard),
+            Arc::new(answer_floor(engine)),
+            Arc::new(per_iteration_compaction(engine)),
+            Arc::new(terminal_tool_finish(engine)),
+            Arc::new(stream_loop_guard(engine)),
         ];
         TurnPolicyRegistry::new(set).expect("the skeleton's policies are in TURN_POLICY_ORDER")
+    }
+
+    /// `StreamLoopGuardPolicy(...)` of `_CORE_TURN_POLICIES` (`query.py:13843`).
+    /// The repeated-tail probe of the round is the stream's, which refuses
+    /// a run with the loop guard on before it streams; the identical-call
+    /// count is kept on every round, as the reference keeps it.
+    fn stream_loop_guard(engine: &QueryEngine) -> StreamLoopGuardPolicy {
+        use crate::runtime::turn_policies::RunCounter;
+        let (e1, e2, e3, e4, e5) = (
+            engine.clone(),
+            engine.clone(),
+            engine.clone(),
+            engine.clone(),
+            engine.clone(),
+        );
+        // `_loop_guard_nudges_spent` / `_charge_loop_guard_nudge` /
+        // `_reset_loop_guard_nudges` (`query.py:1277-1287`).
+        let nudges = RunCounter {
+            read: Arc::new(move |_, _| Ok(e1.with_state_host(|s| s.loop_guard_nudge_count))),
+            charge: Arc::new(move |_, _| {
+                Ok(e2.with_state_host(|s| {
+                    s.loop_guard_nudge_count += 1;
+                    s.loop_guard_nudge_count
+                }))
+            }),
+            reset: Arc::new(move |_, _| {
+                e3.with_state_host(|s| s.loop_guard_nudge_count = 0);
+                Ok(())
+            }),
+        };
+        let block_identical = Arc::new(
+            move |_: &CallCx,
+                  _: &dyn TurnState,
+                  calls: &[crate::contracts::types::ToolCall],
+                  nudge_index: i64| { block_identical_tools(&e4, calls, nudge_index) },
+        );
+        // `_policy_loop_guard_event` (`query.py:1290`).
+        let guard_event = Arc::new(
+            move |_: &CallCx,
+                  _: &dyn TurnState,
+                  kind: &str,
+                  nudge_index: i64,
+                  stripped_chars: i64| {
+                Ok(turn_event(
+                    &e5,
+                    EventType::LoopGuardFired,
+                    super::obj(serde_json::json!({
+                        "kind": kind,
+                        "nudge_index": nudge_index,
+                        "stripped_chars": stripped_chars,
+                    })),
+                ))
+            },
+        );
+        StreamLoopGuardPolicy::new(nudges, block_identical, guard_event)
+    }
+
+    /// `_block_identical_tools(engine, tool_calls, nudge_index)`
+    /// (`query.py:1304`): count every call's fingerprint, and answer the
+    /// ones past the identical-call limit with an error result.
+    fn block_identical_tools(
+        engine: &QueryEngine,
+        calls: &[crate::contracts::types::ToolCall],
+        nudge_index: i64,
+    ) -> Result<(Vec<crate::contracts::types::ToolCall>, Vec<TurnEvent>), PortError> {
+        use crate::contracts::types::{ContentBlock, Message, MessageRole, ToolResultBlock};
+        use crate::runtime::loop_guard::{
+            FingerprintArguments, canonical_tool_fingerprint, identical_tool_should_block,
+        };
+        let rc = engine.rc();
+        let mut executable = Vec::new();
+        let mut events = Vec::new();
+        for call in calls {
+            let fingerprint = canonical_tool_fingerprint(
+                &call.name,
+                &FingerprintArguments::from_map(&call.arguments),
+            )
+            .map_err(|error| {
+                let class = match error {
+                    crate::json_utils::encode::EncodeError::Type(_) => "builtins.TypeError",
+                    crate::json_utils::encode::EncodeError::Value(_) => "builtins.ValueError",
+                };
+                PortError::exception([class, "builtins.Exception"], error.to_string())
+            })?;
+            let blocked = engine.with_state_host(|s| {
+                let seen = s
+                    .identical_tool_counts
+                    .iter()
+                    .find(|(known, _)| *known == fingerprint)
+                    .map_or(0, |(_, count)| *count);
+                let prior: std::collections::BTreeMap<String, i64> =
+                    [(fingerprint.clone(), seen)].into_iter().collect();
+                let blocked = identical_tool_should_block(&fingerprint, &prior, &rc);
+                match s
+                    .identical_tool_counts
+                    .iter_mut()
+                    .find(|(known, _)| *known == fingerprint)
+                {
+                    Some((_, count)) => *count += 1,
+                    None => s.identical_tool_counts.push((fingerprint.clone(), 1)),
+                }
+                blocked
+            });
+            if !blocked {
+                executable.push(call.clone());
+                continue;
+            }
+            let mut block = ToolResultBlock::new(
+                call.id.clone(),
+                "identical tool call blocked by loop guard; change arguments or stop repeating this call",
+            );
+            block.is_error = true;
+            block.metadata.insert(
+                "loop_guard".into(),
+                serde_json::Value::from("identical_tool"),
+            );
+            let message = Message::new(MessageRole::Tool, vec![ContentBlock::ToolResult(block)]);
+            engine.with_state_host(|s| s.history.push(message));
+            events.push(turn_event(
+                engine,
+                EventType::ToolResult,
+                super::obj(serde_json::json!({
+                    "tool_call_id": call.id,
+                    "success": false,
+                    "is_error": true,
+                    "content_blocks": [
+                        {"type": "text", "text": "identical tool call blocked by loop guard"}
+                    ],
+                })),
+            ));
+            events.push(turn_event(
+                engine,
+                EventType::LoopGuardFired,
+                super::obj(serde_json::json!({
+                    "kind": "identical_tool",
+                    "nudge_index": nudge_index,
+                    "tool_call_id": call.id,
+                    "tool_name": call.name,
+                })),
+            ));
+        }
+        Ok((executable, events))
+    }
+
+    /// `TerminalToolFinishPolicy(pair_orphans=_policy_pair_orphan_tool_calls)`
+    /// of `_CORE_TURN_POLICIES` (`query.py:13842`).
+    fn terminal_tool_finish(engine: &QueryEngine) -> TerminalToolFinishPolicy {
+        let engine = engine.clone();
+        // `_policy_pair_orphan_tool_calls` (`query.py:911`).
+        TerminalToolFinishPolicy::new(Arc::new(move |_, _| {
+            super::helpers::synthesize_missing_tool_results(&engine).map_err(PortError::from)
+        }))
+    }
+
+    /// `PerIterationCompactionPolicy(compact=_run_compaction,
+    /// protect_index=current_tool_batch_protect_index,
+    /// prompt_tokens=_current_prompt_tokens)` (`query.py:13786`).
+    fn per_iteration_compaction(engine: &QueryEngine) -> PerIterationCompactionPolicy {
+        let compact_engine = engine.clone();
+        let compact = compactor(move |cx, _state, request, out| {
+            let engine = compact_engine.clone();
+            Box::pin(async move {
+                super::compaction_round::run_compaction_into(
+                    &engine,
+                    cx,
+                    request.force,
+                    request.reason,
+                    request.protect_tail_from_index,
+                    out,
+                )
+                .await
+            })
+        });
+        let protect_index = Arc::new(|history: &crate::ports::history::HistorySnapshot| {
+            let messages: Vec<_> = history_messages(history);
+            crate::runtime::context::compaction::current_tool_batch_protect_index(&messages)
+                .map(|index| index as i64)
+        });
+        // `_current_prompt_tokens` (`query.py:2779`).
+        let tokens_engine = engine.clone();
+        let prompt_tokens = Arc::new(move |_: &CallCx, _: &dyn TurnState| {
+            let history = history_messages(&tokens_engine.history());
+            Ok(tokens_engine
+                .context_manager()
+                .current_prompt_tokens(&history))
+        });
+        PerIterationCompactionPolicy::new(compact, protect_index, prompt_tokens)
+    }
+
+    /// The shared messages of a history, in order.
+    fn history_messages(
+        history: &crate::ports::history::HistorySnapshot,
+    ) -> Vec<Arc<crate::contracts::types::Message>> {
+        (0..history.len())
+            .filter_map(|i| history.get_shared(i).cloned())
+            .collect()
+    }
+
+    /// The prose gate's latches as the engine holds them.
+    fn prose_gate_latches(engine: &QueryEngine) -> super::terminal::ProseGateLatches {
+        engine.with_state_host(|s| super::terminal::ProseGateLatches {
+            used: s.finalize_prose_gate_used,
+            pointer_attempts: s.pointer_answer_repair_attempts,
+        })
+    }
+
+    /// `_pointer_answer_evidence(engine)` (`query.py:9226`).
+    fn pointer_evidence(
+        engine: &QueryEngine,
+    ) -> Option<crate::runtime::turn_policies::answer_floor::PointerEvidence> {
+        let config = engine.config();
+        super::terminal::pointer_answer_evidence(&engine.history(), &config).map(
+            |(path, answer, written)| {
+                (
+                    path,
+                    i64::try_from(answer).unwrap_or(i64::MAX),
+                    i64::try_from(written).unwrap_or(i64::MAX),
+                )
+            },
+        )
+    }
+
+    /// `AnswerFloorPolicy(...)` of `_CORE_TURN_POLICIES` (`query.py:13720`).
+    fn answer_floor(engine: &QueryEngine) -> AnswerFloorPolicy {
+        use crate::contracts::types::{
+            Message, MessageRole, SYNTHETIC_RECOVERY_METADATA_KEY,
+            SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR, TextBlock,
+        };
+        let (e1, e2, e3, e4, e5, e6, e7, e8) = (
+            engine.clone(),
+            engine.clone(),
+            engine.clone(),
+            engine.clone(),
+            engine.clone(),
+            engine.clone(),
+            engine.clone(),
+            engine.clone(),
+        );
+        AnswerFloorPolicy::new(AnswerFloorArgs {
+            // `_plain_stop_answer_floor_applies` (`query.py:8930`).
+            applies: Arc::new(move |cx, _| {
+                Ok(super::terminal::plain_stop_answer_floor_applies(
+                    &e1,
+                    cx,
+                    prose_gate_latches(&e1),
+                ))
+            }),
+            pointer: Arc::new(move |_, _| Ok(pointer_evidence(&e2))),
+            // `_charge_pointer_answer_repair` (`query.py:9344`).
+            charge_pointer: Arc::new(move |_, _| {
+                Ok(e3.with_state_host(|s| {
+                    s.pointer_answer_repair_attempts += 1;
+                    s.pointer_answer_repair_attempts
+                }))
+            }),
+            // `_release_pointer_answer_repair` (`query.py:9374`).
+            release_pointer: Arc::new(move |_, _| {
+                let latches = prose_gate_latches(&e4);
+                if latches.pointer_attempts == 0
+                    || e4.with_state_host(|s| s.pointer_answer_repair_released)
+                    || !super::terminal::pointer_answer_repair_budget_spent(&e4.rc(), latches)
+                {
+                    return Ok(());
+                }
+                let Some((path, answer_chars, written_chars)) = pointer_evidence(&e4) else {
+                    return Ok(());
+                };
+                e4.with_state_host(|s| s.pointer_answer_repair_released = true);
+                let config = e4.config();
+                tracing::warn!(
+                    target: "protocore.runtime.query",
+                    "DIAG query.finalize_prose_gate.pointer_answer_budget_spent run={} tenant={} \
+                     turn={} attempts={}/{} answer_chars={} written_chars={} path={}",
+                    config.run_id,
+                    config.tenant_id,
+                    e4.turn_id(),
+                    latches.pointer_attempts,
+                    config.rc.finalize_prose_gate_pointer_max_repair_attempts,
+                    answer_chars,
+                    written_chars,
+                    path
+                );
+                Ok(())
+            }),
+            // `_spend_short_answer_repair` (`query.py:897`).
+            spend_short_answer_repair: Arc::new(move |_, _| {
+                e5.with_state_host(|s| s.finalize_prose_gate_used = true);
+                Ok(())
+            }),
+            // `_append_answer_floor_repair_turn` (`query.py:9421`).
+            append_repair: Arc::new(move |cx, _| {
+                let text =
+                    e6.prompt_text(cx, "finalize_prose_gate_repair", serde_json::Map::new())?;
+                let mut message = Message::new(
+                    MessageRole::User,
+                    vec![crate::contracts::types::ContentBlock::Text(TextBlock::new(
+                        text,
+                    ))],
+                );
+                message.metadata.insert(
+                    SYNTHETIC_RECOVERY_METADATA_KEY.into(),
+                    serde_json::Value::from(SYNTHETIC_RECOVERY_PROSE_GATE_REPAIR),
+                );
+                e6.with_state_host(|s| s.history.push(message));
+                Ok(())
+            }),
+            // `_log_answer_floor_repair` (`query.py:856`).
+            log: Arc::new(move |_, _, pointer, attempt| {
+                let config = e7.config();
+                let rc = &config.rc;
+                match pointer {
+                    None => tracing::warn!(
+                        target: "protocore.runtime.query",
+                        "DIAG query.finalize_prose_gate.plain_stop_repair run={} tenant={} turn={} \
+                         floor={}",
+                        config.run_id,
+                        config.tenant_id,
+                        e7.turn_id(),
+                        rc.finalize_prose_gate_min_chars
+                    ),
+                    Some((path, answer_chars, written_chars)) => tracing::warn!(
+                        target: "protocore.runtime.query",
+                        "DIAG query.finalize_prose_gate.pointer_answer_repair run={} tenant={} \
+                         turn={} attempt={}/{} answer_chars={} written_chars={} \
+                         max_fraction={:.3} path={}",
+                        config.run_id,
+                        config.tenant_id,
+                        e7.turn_id(),
+                        attempt,
+                        rc.finalize_prose_gate_pointer_max_repair_attempts,
+                        answer_chars,
+                        written_chars,
+                        rc.finalize_prose_gate_pointer_max_answer_fraction,
+                        path
+                    ),
+                }
+                Ok(())
+            }),
+            state_change: Arc::new(move |_, _, reason| Ok(policy_state_change(&e8, reason))),
+        })
     }
 
     /// `EmptyModelTurnPolicy(...)` of `_CORE_TURN_POLICIES` (`query.py:13747`).
@@ -2544,6 +2999,7 @@ pub mod policies {
         coordinate: TurnCoordinate,
         fill: impl FnOnce(&mut TurnContext),
     ) -> Result<crate::contracts::turn_policy::TurnPolicyOutcome, TurnError> {
+        refuse_not_built(engine, policies, coordinate)?;
         if policies.at(coordinate).is_empty() {
             return Ok(crate::contracts::turn_policy::TurnPolicyOutcome::default());
         }

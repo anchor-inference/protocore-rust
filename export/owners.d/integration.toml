@@ -45,6 +45,8 @@ files = [
     "export/gate/log_messages.d/integration.toml",
     "export/gate/gate.d/integration.toml",
     "docs/native/integration.md",
+    "export/gate/golden/core_policy_set.jsonl",
+    "export/gate/golden_cases/core_policy_set.py",
     "crates/protocore/src/contracts/mod.rs",
     "crates/protocore/src/lib.rs",
     "crates/protocore/src/runtime/mod.rs",
