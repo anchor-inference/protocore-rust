@@ -234,7 +234,13 @@ gate's latches `_finalize_prose_gate_used`, `_pointer_answer_repair_attempts`
 and `_pointer_answer_repair_released` are slots over the `EngineState`
 fields of the same names: the one store `AnswerFloorPolicy` reads and
 spends, the snapshot writes, a resume restores and a re-arm starts over
-(none of them is in `_REARM_PRESERVED_ATTRS`). The host seam is bound from
+(none of them is in `_REARM_PRESERVED_ATTRS`). The masked seams the native
+turn does not read off the engine (`core::NATIVE_UNREAD`: `needs_compaction`,
+`needs_emergency_compaction`, `_tool_dispatcher`,
+`_outbound_system_normalized_warned`, `rule_files`, `list_rule_files`,
+`rule_project_roots`) refuse a value other than `None` with `UnbuiltError`,
+and a turn (`run()`, `_query`) of a class that defines one is refused when it
+opens: the pin's turn would honour such a seam, the native turn would not. The host seam is bound from
 `__init__`, not from the first `run()`. A slot setter given a value the
 native state cannot hold raises `UnbuiltError` naming the slot: the pin's
 attribute takes any value, so a `TypeError` would be an answer the pin never

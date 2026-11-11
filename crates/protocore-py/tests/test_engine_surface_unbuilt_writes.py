@@ -118,3 +118,41 @@ async def test_the_truncated_recovery_counter_is_the_turns_and_run_resets_it() -
     async for _event in engine.run(message):
         pass
     assert engine._tool_call_truncated_recovery_count == 0
+
+
+# Seams a host sets on the pin's engine that the native turn does not read:
+# the pin's turn would honour them, the wheel's would not.
+_UNREAD_SEAMS = (
+    "needs_compaction",
+    "needs_emergency_compaction",
+    "_tool_dispatcher",
+    "_outbound_system_normalized_warned",
+    "rule_files",
+    "list_rule_files",
+    "rule_project_roots",
+)
+
+
+@pytest.mark.parametrize("name", _UNREAD_SEAMS)
+def test_a_seam_the_native_turn_does_not_read_is_refused(name: str) -> None:
+    engine = _engine()
+    with pytest.raises(UnbuiltError, match=rf"QueryEngine\.{name} = "):
+        setattr(engine, name, lambda *_a, **_k: True)
+    assert name not in engine.__dict__
+    # `None` is what the pin reads as absent: nothing to ignore.
+    setattr(engine, name, None)
+
+
+async def test_a_subclass_defining_an_unread_seam_is_refused_when_the_turn_opens() -> None:
+    class _Custom(QueryEngine):
+        def needs_compaction(self) -> bool:
+            return True
+
+    llm = InMemoryLLMProvider()
+    llm.queue_response(text="hi there")
+    engine = _engine(llm)
+    engine.__class__ = _Custom
+    message = Message(role=MessageRole.user, content_blocks=[TextBlock(text="hi")])
+    with pytest.raises(UnbuiltError, match="needs_compaction"):
+        async for _event in engine.run(message):
+            pass
