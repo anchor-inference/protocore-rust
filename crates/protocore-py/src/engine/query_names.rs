@@ -9,15 +9,13 @@
 //! * `_suppress_terminal_only_meta_text(engine)` (`query.py:7815`):
 //!   `query::terminal`'s predicates. The prose gate's latches
 //!   (`_finalize_prose_gate_used`, `_pointer_answer_repair_attempts`) are
-//!   attributes only a host sets on the wheel's engine, so they are read off
-//!   the instance with the values the pin's constructor gives them (`False`,
-//!   `0`). The terminal tool's schema is read through the engine's tool
-//!   registry port, on this thread.
+//!   read off the native engine's state, the one the turn spends and the
+//!   engine's slots write. The terminal tool's schema is read through the
+//!   engine's tool registry port, on this thread.
 
 use std::sync::Arc;
 
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
 
 use protocore::ports::DriveScope;
 use protocore::ports::drive::{CallCx, DriveId, NativeDrive};
@@ -40,37 +38,14 @@ fn host_cx(engine: &QueryEngine) -> CallCx {
     engine.call_cx(scope, DriveId::next())
 }
 
-/// `engine.<name>` as the instance holds it, or `default` (the value the
-/// pin's constructor sets).
-fn instance_attr<'py>(
-    engine: &Bound<'py, PyAny>,
-    name: &str,
-) -> PyResult<Option<Bound<'py, PyAny>>> {
-    let dict = engine.getattr("__dict__")?;
-    dict.cast::<PyDict>()?.get_item(name)
-}
-
-/// The prose gate's latches, which the wheel's engine keeps nowhere but the
-/// instance: the engine's `__setattr__` lets a host put them there (they are
-/// read here), and the snapshot refuses a value it would not carry. Once the
-/// native turn keeps them, each becomes a slot and leaves this list.
-pub(crate) const INSTANCE_LATCHES: &[&str] = &[
-    "_finalize_prose_gate_used",
-    "_pointer_answer_repair_attempts",
-];
-
-fn latches(engine: &Bound<'_, PyAny>) -> PyResult<ProseGateLatches> {
-    let used = match instance_attr(engine, "_finalize_prose_gate_used")? {
-        Some(value) => value.is_truthy()?,
-        None => false,
-    };
-    let pointer_attempts = match instance_attr(engine, "_pointer_answer_repair_attempts")? {
-        Some(value) => value.extract()?,
-        None => 0,
-    };
-    Ok(ProseGateLatches {
-        used,
-        pointer_attempts,
+/// The prose gate's latches as the native engine keeps them: the same
+/// `EngineState` fields `AnswerFloorPolicy` reads and spends, and the
+/// engine's slots `_finalize_prose_gate_used` /
+/// `_pointer_answer_repair_attempts` write.
+fn latches(engine: &QueryEngine) -> ProseGateLatches {
+    engine.with_state_host(|s| ProseGateLatches {
+        used: s.finalize_prose_gate_used,
+        pointer_attempts: s.pointer_answer_repair_attempts,
     })
 }
 
@@ -79,7 +54,7 @@ fn latches(engine: &Bound<'_, PyAny>) -> PyResult<ProseGateLatches> {
 #[pyo3(name = "_plain_stop_answer_floor_applies")]
 fn plain_stop_answer_floor_applies(engine: &Bound<'_, PyAny>) -> PyResult<bool> {
     let native = native_engine(engine)?;
-    let latches = latches(engine)?;
+    let latches = latches(&native);
     let cx = host_cx(&native);
     Ok(engine.py().detach(|| floor_applies(&native, &cx, latches)))
 }

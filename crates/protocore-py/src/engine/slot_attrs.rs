@@ -155,11 +155,64 @@ pub(crate) fn register_own(py: Python<'_>) -> PyResult<()> {
         engine.with_state_host(|s| s.per_turn.tool_call_truncated_recovery_count = value);
         Ok(())
     }
+    /// `engine._finalize_prose_gate_used` (`query_engine.py:1511`): the
+    /// run's one short-answer repair was spent. Read by `AnswerFloorPolicy`
+    /// and `_plain_stop_answer_floor_applies`, snapshot-persisted; not in
+    /// `_REARM_PRESERVED_ATTRS`, so a re-arm starts it over.
+    fn get_prose_gate_used(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        engine
+            .with_state_host(|s| s.finalize_prose_gate_used)
+            .into_py_any(py)
+    }
+    fn set_prose_gate_used(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        let value: bool = value.extract()?;
+        engine.with_state_host(|s| s.finalize_prose_gate_used = value);
+        Ok(())
+    }
+    /// `engine._pointer_answer_repair_attempts` (`:1530`): the pointer
+    /// refusal's repair turns of the run.
+    fn get_pointer_attempts(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        engine
+            .with_state_host(|s| s.pointer_answer_repair_attempts)
+            .into_py_any(py)
+    }
+    fn set_pointer_attempts(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        let value: i64 = value.extract()?;
+        engine.with_state_host(|s| s.pointer_answer_repair_attempts = value);
+        Ok(())
+    }
+    /// `engine._pointer_answer_repair_released` (`:1531`): the budget-spent
+    /// warning was said.
+    fn get_pointer_released(engine: &QueryEngine, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        engine
+            .with_state_host(|s| s.pointer_answer_repair_released)
+            .into_py_any(py)
+    }
+    fn set_pointer_released(engine: &QueryEngine, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        let value: bool = value.extract()?;
+        engine.with_state_host(|s| s.pointer_answer_repair_released = value);
+        Ok(())
+    }
     for (name, get, set) in [
         (
+            "_finalize_prose_gate_used",
+            get_prose_gate_used as SlotGet,
+            set_prose_gate_used as SlotSet,
+        ),
+        (
+            "_pointer_answer_repair_attempts",
+            get_pointer_attempts,
+            set_pointer_attempts,
+        ),
+        (
+            "_pointer_answer_repair_released",
+            get_pointer_released,
+            set_pointer_released,
+        ),
+        (
             "_tool_call_truncated_recovery_count",
-            get_truncated_recovery as SlotGet,
-            set_truncated_recovery as SlotSet,
+            get_truncated_recovery,
+            set_truncated_recovery,
         ),
         (
             "_terminal_only_active",

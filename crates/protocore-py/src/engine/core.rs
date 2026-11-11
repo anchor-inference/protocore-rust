@@ -256,15 +256,12 @@ fn class_mask(cls: &Bound<'_, pyo3::types::PyType>) -> u64 {
 /// or deleting it is too: in the instance's `__dict__` the value would
 /// shadow the error while the turn never reads it. A host's own attribute
 /// on the pin (`_REARM_ATTACHED_DROPPED` / `_REARM_ATTACHED_KEPT`, the
-/// seams of `MASKED`) still goes where the host put it, and so do the
-/// prose gate's latches the binding reads off the instance
-/// (`query_names::INSTANCE_LATCHES`). Before `__init__` built the engine
-/// there is nothing to keep it from.
+/// seams of `MASKED`) still goes where the host put it. Before `__init__`
+/// built the engine there is nothing to keep it from.
 fn unbuilt_member(obj: &Bound<'_, QueryEngineCore>, name: &str) -> bool {
     obj.get().built.get().is_some()
         && PIN_MEMBERS.contains(&name)
         && !HOST_ONLY.contains(&name)
-        && !super::query_names::INSTANCE_LATCHES.contains(&name)
         && mask_bit(name).is_none()
         && !obj.get_type().hasattr(name).unwrap_or(true)
 }

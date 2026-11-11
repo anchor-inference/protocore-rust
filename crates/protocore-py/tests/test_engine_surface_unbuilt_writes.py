@@ -90,9 +90,6 @@ def test_a_delete_of_an_unbuilt_member_is_unbuilt() -> None:
 
 def test_what_only_a_host_attaches_and_its_own_names_still_land() -> None:
     engine = _engine()
-    # The prose gate's latches are read off the instance by the binding.
-    engine._finalize_prose_gate_used = True
-    assert engine.__dict__["_finalize_prose_gate_used"] is True
 
     async def _persist(*_a, **_k) -> None:
         return None
