@@ -49,7 +49,7 @@ the run in front of it answers so; otherwise it raises `TurnError::Unbuilt`
 | `stream::strip_stream_repeat` | stream | 1254 (not yet offered at `stream_settled`) |
 | `recovery::persist_partial_attempt_to_history` | stream | 3315, called 3806 and as `record_partial_attempt` |
 | `recovery::rebuild_context_for_recovery` | stream | 6434, every `rebuild_context` |
-| `recovery::output_truncated_without_policy` | stream | 3851 while `OutputCapRecoveryPolicy` is not wired |
+| `recovery::output_cap_policy` | stream | `OutputCapRecoveryPolicy` of the core set, 13813 |
 | `recovery::{advance_provider_chain, handle_context_window_exceeded, policy_fallback_event, policy_transient_retry_event, transient_retry_permitted, await_transient_retry_backoff, draw_transient_retry, charge_empty_round, append_thinking_continue_prompt, policy_continue_prompt_event, step_reasoning_after_cut, append_reasoning_cut_nudge, policy_reasoning_cut_event}` | stream | primitives of `_CORE_TURN_POLICIES` 13710 (3271, 5956, 566, 633, 8550, 8563, 618, 513, 388, 492, 405, 425, 439) |
 | `compaction_round::manual_compact_checkpoint` | stream | 2478-2519 |
 | `compaction_round::calibrate_near_compaction_trigger` | stream | 5885, called 2528 and 4834 |
@@ -82,6 +82,42 @@ context bundle: the view of `request::llm_history`, the context area's
 `TOOL_RESULT_EVICTED` with the evicted ids, 2637).
 `EngineState::reset_recovery_state` resets the fields the native state has;
 an area adding a recovery latch resets it there.
+
+## The core set of turn policies
+
+The pin builds its set once (`_CORE_TURN_POLICIES`, `query.py:13710-13895`,
+in the order of `TURN_POLICY_ORDER`) from 13 policies, each handed the loop
+primitives it borrows. The native turn assembles eight of them in
+`skeleton_core_policies` (`runtime/query/mod.rs`) unless the host installs a
+set of its own. Not every one of the 13 is native yet, and the
+coordinate of a missing policy is consulted all the same: a `consult` at a
+coordinate with no policy answers "carry on". The sentence "a run on the
+skeleton never reaches the seams where they would act differently", which
+the doc comment of `SKELETON_POLICIES` makes, is therefore **not true** for a
+turn that runs tools: the tool round is native, and the rows marked "no"
+below are runs that end or go on differently from the pin without an
+error. Where the loop has a guard that refuses loudly instead, the table
+says so.
+
+| name in `TURN_POLICY_ORDER` | policy of the pin | native | when it is missing |
+|---|---|---|---|
+| `longfile_convergence` | `LongFileConvergencePolicy` | yes |  |
+| `run_ceilings` | `RunCeilingsPolicy` | yes |  |
+| `empty_model_turn` | `EmptyModelTurnPolicy` | yes |  |
+| `truncated_tool_call_recovery` | `TruncatedToolCallRecoveryPolicy` | yes | without it a call cut short outside the output cap is refused rather than dispatched |
+| `output_cap_recovery` | `OutputCapRecoveryPolicy` | yes | the mid-call salvage callbacks are dispatch's and refuse loudly |
+| `terminal_nudge` | `TerminalNudgePolicy` | no | loud: `Unbuilt` at the `finish_nudge` seam for a run that owes its terminal call, unless the host installed a policy named `terminal_nudge` |
+| `answer_floor` | `AnswerFloorPolicy` | no | quiet: a plain stop with a short answer or a pointer is not repaired (`terminal::plain_stop_answer_floor_applies` exists and nothing calls it) |
+| `empty_completion_guard` | `EmptyCompletionGuardPolicy` | yes |  |
+| `terminal_tool_finish` | `TerminalToolFinishPolicy` | no | quiet: a terminal tool's result does not complete the run (it stays `RUNNING`, no `message_stop`) |
+| `per_iteration_compaction` | `PerIterationCompactionPolicy` | no | quiet: a tool loop that crosses the compaction trigger midway is not compacted (`compaction_per_iteration_enabled` is on by default); only the compaction at the start of a turn runs |
+| `stream_loop_guard` | `StreamLoopGuardPolicy` | no | loud: `drive_one_stream` refuses `loop_guard_enabled`; with the guard off the pin still counts identical tool calls into the snapshot, and the native snapshot writes `{}` |
+| `provider_failure` | `ProviderFailurePolicy` | yes |  |
+| `cancellation` | `CancellationPolicy` | yes |  |
+
+The three "quiet" rows are the open differences of the turn with tools;
+until a policy is built, its seam should refuse loudly where the pin's policy
+would act. This table is edited when a policy joins the set.
 
 ## The engine's own pieces
 
