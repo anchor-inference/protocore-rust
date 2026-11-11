@@ -1387,6 +1387,12 @@ pub async fn stream_one_assistant_message(
         )
         .await?;
         let f = flags.snapshot();
+        // A cancellation checkpoint inside the round ended the run
+        // (`if flags.terminal_yielded: return`, `query.py:4298`): the
+        // policy has emitted the whole ending.
+        if f.terminal_yielded {
+            return Ok(());
+        }
         if f.approval_pending {
             if let Some(first) = round.parked_calls.first() {
                 engine.transition_to(LoopState::Awaiting)?;
