@@ -141,6 +141,43 @@ def test_the_unit_gate_block_names_the_failing_binding_tests(tmp_path, monkeypat
     assert "binding     wheel: output in target/upstream-gate/binding-wheel.log" in block
 
 
+def test_a_failure_after_touching_a_stand_in_is_a_stub_with_its_reason(tmp_path, monkeypatch, capsys):
+    sys.path.insert(0, str(ROOT / "export" / "scripts"))
+    runner = _load("export/scripts/run_upstream_tests.py")
+    wheel = {
+        "outcomes": {"t.py::touched_fail": "failed", "t.py::touched_error": "error", "t.py::plain_fail": "failed",
+                     "t.py::touched_pass": "passed", "t.py::plain_error": "error"},
+        "touched_stub": ["t.py::touched_fail", "t.py::touched_error", "t.py::touched_pass"],
+        "stub_reasons": {"t.py::touched_fail": ["used protocore.x.Y"]},
+    }
+    changed = runner._count_failures_touching_stand_ins(wheel)
+    assert changed == ["t.py::touched_error", "t.py::touched_fail"]
+    assert wheel["outcomes"] == {
+        "t.py::touched_fail": "stub", "t.py::touched_error": "stub", "t.py::plain_fail": "failed",
+        "t.py::touched_pass": "passed", "t.py::plain_error": "error"}
+    assert wheel["stub_reasons"]["t.py::touched_fail"] == ["failed after touching a stand-in", "used protocore.x.Y"]
+    assert wheel["stub_reasons"]["t.py::touched_error"] == ["error after touching a stand-in"]
+    assert runner._count_failures_touching_stand_ins(wheel) == []
+
+    # What the unit gate says: the converted node is a stub of the area it was
+    # blocked by, not a failure; one that never touched a stand-in still fails.
+    monkeypatch.setattr(runner, "GATE_DIR", tmp_path / "target" / "upstream-gate")
+    monkeypatch.setattr(runner, "REPO_ROOT", tmp_path)
+    runner.GATE_DIR.mkdir(parents=True)
+    result = dict(wheel["outcomes"])
+    code = runner._unit_verdict(
+        "gate", result=result, extra=[], reference={"outcomes": {n: "passed" for n in result}}, wheel=wheel,
+        facts={}, honest_problems=[], must_run=[], touched=set(wheel["touched_stub"]), exceptions={},
+        areas_of_module={}, tests=sorted(result))
+    out = capsys.readouterr().out
+    block = out[out.index("== unit gate gate =="):]
+    assert code == 1
+    assert "without touching a stand-in: t.py::touched" not in block
+    assert "error without touching a stand-in: t.py::plain_error" in block
+    assert "failed without touching a stand-in: t.py::plain_fail" in block
+    assert "t.py::touched_fail  [stub]" in block
+
+
 #: A test file whose nodes never end: a busy loop in a coroutine, one in plain
 #: code that swallows ``Exception``, and a node after them that must still run.
 ENDLESS_NODES = '''

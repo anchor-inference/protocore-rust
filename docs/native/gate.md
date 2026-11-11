@@ -25,6 +25,13 @@ Written by this area only (`export/owners.d/gate.toml`); the shared index is
   by them, not by count. The wheel venv gets `_gate_child.py` and a `.pth`
   for that (also: `protocore` imports from the wheel only, in every
   interpreter there).
+- A `failed` or `error` node that touched a stand-in (it is in `touched_stub`)
+  is `stub` too: the stand-in raised or was reached and the test stopped on
+  it, in its own assert, a `wait_for` or a task that died. Its first reason in
+  `stub_reasons` says `failed after touching a stand-in` (or `error`), the node
+  is listed in `failed_touching_stub` of `comparison.json`, and the area row
+  of the block counts it under "failed/errors touching a stand-in, counted as
+  stub". A failure that touched nothing stays `failed`.
 - Identity rerun: after the wheel run every pass runs again with every
   stand-in bound to `None` and with every stand-in deleted (an import
   statement still binds `None`); a pass that does not pass then, and passes
