@@ -150,18 +150,24 @@ a fanned-out batch refused).
   concurrent-safe calls (`_drain_dispatch_tool_deferred`, the replay in LLM
   order) and the concurrent delegation group; any delegation call (run-work
   budget, tree permit, child charge); a terminal call while the prose gate,
-  the candidate repair or the pre-dispatch verify is on; `keep=True`
-  (`engine.pin_tool_result`); a per-tool soft cap of a subagent run; an
+  the candidate repair or the pre-dispatch verify is on; a per-tool soft cap of a subagent run; an
   ask-user pause; a tool with an evidence producer binding; a tool raced
   against the run's cancel event; a live `tool_execute` around-chain; rule
   activation with discovery on; a run error counter wired on the run state.
 - Area `policies`: live pre/post_tool_use lifecycle registrations,
   `commit_usage` with the usage ledger, `persist_correctness` with a writer,
   recovery spans of a settled intent with `intent_settlement_enabled`.
-- Outside the area: the next request after a tool result stops at the
-  context guard (`_llm_history over tool results`), and a host tool cannot
-  be invoked natively until `ToolContext` crosses the binding
-  (`compat/convert.rs`, `waits_for_types`).
+- A host's tool is handed the facade's `ToolContext`
+  (`compat/convert.rs`): its `run_state` is the host's own `RunScopedState`
+  object for the crate's handle (a weak registry in
+  `bind/contracts_core/run_state.rs`), kept in step both ways at each call of
+  the round (`RunStateHostSync`: pull before, push after; the tool's own
+  writes are read back when it returns).
+- `truncated_tool_call_policy` builds `TruncatedToolCallRecoveryPolicy` of
+  the core set over the round's own dispatch; without that policy a call cut
+  short outside the output cap is refused rather than dispatched.
+- `synthesize_missing_tool_results` pairs a teardown's orphans (with a
+  host's prompt provider it is refused: the text is a host call).
 - The snapshot still writes the breaker's keys as constants; `RoundState`
   holds the live values.
 - `query/helpers.rs::synthesize_missing_tool_results` is `Unbuilt` over a
