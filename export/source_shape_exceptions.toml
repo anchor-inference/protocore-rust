@@ -90,8 +90,11 @@ tests = [
 reads = [
     "read protocore/contracts/evidence.py",
 ]
-reason = "reads the package's own text on the reference; to be answered by a substitute"
-native_substitute = ""
+reason = """AST-walks contracts/evidence.py and counts the mentions of each name kept only for its
+type; on the wheel it walks the pinned file again and proves nothing about the wheel. The
+property - a retained name is defined and still used as the type of a field or an argument -
+is asserted over the crate's own contracts/evidence.rs."""
+native_substitute = "crates/protocore/tests/types_source_shape.rs::every_retained_evidence_name_is_defined_and_used_as_a_type"
 
 [[exceptions]]
 upstream_test = "tests/unit/contracts/test_tool_context_metadata_keys.py"
@@ -106,8 +109,11 @@ reads = [
     "read protocore/conformance/request_manifest.py",
     "read protocore/conformance/suite.py",
 ]
-reason = "reads the package's own text on the reference; to be answered by a substitute"
-native_substitute = ""
+reason = """AST-walks every module of the pinned package for a direct `ctx.metadata` /
+`context.metadata` outside the module that publishes the accessors; on the wheel it walks the
+pinned text again. The property - the tool context's bag is read only through read_metadata,
+has_metadata and copy_metadata - is asserted over the Rust sources of the three crates."""
+native_substitute = "crates/protocore/tests/types_source_shape.rs::nothing_reaches_into_the_bag_behind_the_accessors"
 
 [[exceptions]]
 upstream_test = "tests/unit/runtime/test_history_run_boundary.py"
@@ -184,5 +190,9 @@ tests = [
 reads = [
     "read protocore/runtime/tool_retrieval_lexicon.json",
 ]
-reason = "reads the package's own text on the reference; to be answered by a substitute"
-native_substitute = ""
+reason = """Opens the package's own resource, protocore/runtime/tool_retrieval_lexicon.json; on the
+wheel it opens the facade's copy of the file and proves nothing about the extension. The
+property - the shipped lexicon holds more than 1500 translations, each with words, and the
+bundled Lexicon built from it is as large - is asserted on the file the crate embeds and on
+the Lexicon the crate builds."""
+native_substitute = "crates/protocore/tests/tools_source_shape.rs::the_bundled_lexicon_is_shipped"
