@@ -108,6 +108,10 @@ pub const RESTORED_FIELDS: &[&str] = &[
     "tool_call_ledger_seq",
     "tool_call_ledger_truncated",
     "circuit_broken_tools",
+    "circuit_breaker_notified_tools",
+    "circuit_breaker_streak",
+    "pre_terminal_self_verify_used",
+    "self_verify_extra_turns_used",
     "soft_stop_cause",
     "soft_stop_stage",
     "longfile_voluntary_seal_used",
@@ -161,16 +165,12 @@ pub fn unheld_fields() -> Vec<(&'static str, Value)> {
     let m = || Value::Object(Map::new());
     vec![
         ("last_heartbeat_ms", z()),
-        ("pre_terminal_self_verify_used", f()),
-        ("self_verify_extra_turns_used", z()),
         ("pre_dispatch_terminal_verify_used", f()),
         ("terminal_candidate", n()),
         ("terminal_candidate_reveto_used", f()),
         ("finalize_prose_gate_used", f()),
         ("pointer_answer_repair_attempts", z()),
         ("pointer_answer_repair_released", f()),
-        ("circuit_breaker_notified_tools", l()),
-        ("circuit_breaker_streak", n()),
         ("identical_tool_counts", m()),
         ("loop_guard_nudge_count", z()),
         ("live_thinking_enabled", n()),
@@ -552,6 +552,55 @@ fn parse_pending_reads(snapshot: &Map<String, Value>) -> Result<PendingReadsStat
     })
 }
 
+/// The pre-terminal self-verify latch and the extra turns it and the
+/// pre-dispatch verify have spent (`:3883-3888`): `bool(...)` and `int(...)`
+/// with the defaults of a snapshot that predates them.
+fn parse_self_verify(
+    snapshot: &Map<String, Value>,
+) -> Result<crate::runtime::query::terminal::SelfVerifyState, ResumeError> {
+    Ok(crate::runtime::query::terminal::SelfVerifyState {
+        used: truthy(snapshot, "pre_terminal_self_verify_used"),
+        extra_turns_used: int_or(snapshot, "self_verify_extra_turns_used", 0)?,
+    })
+}
+
+/// The breaker's at-most-once notice latch and its pre-trip streak
+/// (`:3930-3958`): only the string entries of a list; only a well-shaped
+/// `{tool_name: str, error_class: str, count: int >= 0}` streak (a `bool`
+/// count is refused like any other shape), anything else none.
+fn parse_breaker(
+    snapshot: &Map<String, Value>,
+) -> (
+    std::collections::BTreeSet<String>,
+    Option<Map<String, Value>>,
+) {
+    let notified = string_entries(snapshot, "circuit_breaker_notified_tools")
+        .into_iter()
+        .collect();
+    let streak = match snapshot.get("circuit_breaker_streak") {
+        Some(Value::Object(raw)) => {
+            let tool_name = raw.get("tool_name").and_then(Value::as_str);
+            let error_class = raw.get("error_class").and_then(Value::as_str);
+            // A JSON integer (never a float, never `true`) of zero or more.
+            let count = raw.get("count").filter(|c| c.is_i64() || c.is_u64());
+            match (tool_name, error_class, count) {
+                (Some(tool_name), Some(error_class), Some(count))
+                    if count.as_i64().is_none_or(|c| c >= 0) =>
+                {
+                    let mut streak = Map::new();
+                    streak.insert("tool_name".into(), Value::from(tool_name));
+                    streak.insert("error_class".into(), Value::from(error_class));
+                    streak.insert("count".into(), count.clone());
+                    Some(streak)
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    (notified, streak)
+}
+
 /// The tool-precondition progress (`:3963-3977`): `int(...)` of each
 /// counter, the last error only when it is a `str`.
 fn parse_preconditions(
@@ -842,6 +891,8 @@ pub async fn resume_from_snapshot(
     let preconditions = parse_preconditions(snapshot)?;
     let open_intents = parse_open_intents(snapshot);
     let longfile = parse_longfile(snapshot)?;
+    let self_verify = parse_self_verify(snapshot)?;
+    let (breaker_notified, breaker_streak) = parse_breaker(snapshot);
     // The reasoning effort, the settle latch and the tool-call ledger
     // (`:4125-4167`).
     let restored_efforts = parse_efforts(snapshot);
@@ -1045,6 +1096,14 @@ pub async fn resume_from_snapshot(
     let slots = engine.slots();
     slots.with_unwitnessed(|s: &mut crate::runtime::soft_stop::SoftStopState| *s = soft_stop);
     slots.with_unwitnessed(|s: &mut PendingReadsState| *s = pending_reads);
+    slots.with_unwitnessed(|s: &mut crate::runtime::query::terminal::SelfVerifyState| {
+        *s = self_verify;
+    });
+    // The rest of the round's slot is not in a snapshot and stays.
+    slots.with_unwitnessed(|s: &mut crate::runtime::query::dispatch::RoundState| {
+        s.circuit_breaker_notified_tools = breaker_notified;
+        s.circuit_breaker_streak = breaker_streak;
+    });
     slots.with_unwitnessed(
         |s: &mut crate::runtime::run_tool_preconditions::RunPreconditionState| *s = preconditions,
     );

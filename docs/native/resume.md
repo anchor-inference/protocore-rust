@@ -26,7 +26,9 @@ Written by this area only (`export/owners.d/resume.toml`); the shared index is
 
 The reference's order (`query_engine.py:3622-4263`): delivery binding, run identity, deadline clock, tree ledger, every parse (history, state, turn count, usage, anchor, continuity, step settings, compaction, interrupts, run cause), then the provider chain (`_restore_provider_chain_position` before `self.history = …`, `:3773-3776`), then the mutations. A refusal (`ResumeError::Refused` → `ValueError`) leaves the engine as it was.
 
-A field the native engine does not hold (`unheld_fields()`: circuit breaker, longfile, pending reads, preconditions, soft stop, verification, intents, lanes, rules, grants, spans, discovered tools, last request manifest, …) is restored only when it carries the value a fresh engine writes; any other value is `TurnError::Unbuilt("resume", "resume_from_snapshot of a snapshot carrying <field>")`, raised before the first change.
+A field the native engine does not hold (`unheld_fields()`: longfile, pending reads, preconditions, soft stop, verification, intents, lanes, rules, grants, spans, discovered tools, last request manifest, …) is restored only when it carries the value a fresh engine writes; any other value is `TurnError::Unbuilt("resume", "resume_from_snapshot of a snapshot carrying <field>")`, raised before the first change.
+
+The circuit breaker's notice latch and pre-trip streak (`circuit_breaker_notified_tools`, `circuit_breaker_streak`) and the self-verify latch and counter (`pre_terminal_self_verify_used`, `self_verify_extra_turns_used`) are live: the snapshot writes them from their slots (`RoundState::snapshot_fields()`, `SelfVerifyState`), and a resume reads them back as the pin does (`query_engine.py:3883-3888`, `:3930-3958`: only string entries, only a well-shaped streak with an integer count ≥ 0, else none).
 
 The chain: no chain and a demotion → refused; a chain and `walked > advances` → refused; a demotion on a chain the run has not walked as far yet → `Unbuilt` (the walk swaps the provider, `self.llm = chain.current()`); a chain already at the position → the rung is checked by name.
 
