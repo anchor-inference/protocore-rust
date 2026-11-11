@@ -126,3 +126,28 @@ async fn a_trigger_the_binding_made_no_call_of_is_unbuilt_not_silent() {
     assert!(!verified.unwrap());
     assert!(completed);
 }
+
+/// A trigger whose part the wheel has not built is not a trigger that
+/// failed: its `UnbuiltError` goes on instead of finalising the run.
+#[tokio::test]
+async fn a_trigger_part_not_built_is_not_swallowed() {
+    let rig = rig();
+    configure(
+        &rig.engine,
+        true,
+        Some(Arc::new(|_| {
+            Err(protocore::runtime::query_engine::unbuilt_port_error(
+                "terminal",
+                "a trigger part",
+            ))
+        })),
+    );
+    let (verified, completed) = finalise(&rig.engine).await;
+    let unbuilt = match &verified {
+        Err(TurnError::Unbuilt { .. }) => true,
+        Err(TurnError::Port(error)) => error.is_unbuilt(),
+        _ => false,
+    };
+    assert!(unbuilt, "{verified:?}");
+    assert!(!completed);
+}

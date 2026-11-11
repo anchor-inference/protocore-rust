@@ -164,9 +164,10 @@ pub async fn maybe_inject_pre_terminal_self_verify(
     };
     let corrective = match trigger(cx) {
         Ok(corrective) => corrective,
-        // A cancellation (a `BaseException`) is not the trigger failing.
-        Err(error) if !matches!(error, PortError::Exception(_)) => return Err(error.into()),
         Err(error) => {
+            // A cancellation (a `BaseException`) is not the trigger failing,
+            // nor is an `UnbuiltError`: a part not built.
+            let error = error.swallow_unless_unbuilt()?;
             // `query.py:8075-8081`: never break finalise.
             tracing::warn!(
                 target: LOGGER,
@@ -460,19 +461,29 @@ pub fn history_has_terminal_tool_result(
 /// (`query.py:8816`): whether the terminal tool's schema carries the answer
 /// in its own arguments. Fails safe (`true`, exempt) whenever the schema
 /// cannot be read: no tool of that name, a registry or a definition that
-/// raises, or no answer-carrying argument names declared.
+/// raises (`except Exception: return True`, `:8844`, `:8850`), or no
+/// answer-carrying argument names declared. A part not built is not a
+/// schema that cannot be read: its `UnbuiltError` goes on.
 pub fn terminal_tool_carries_answer_field(
     engine: &QueryEngine,
     cx: &CallCx,
     terminal_tool: &str,
-) -> bool {
+) -> Result<bool, TurnError> {
     let registry = cx.ports().tools.clone();
     let tool = match registry.get(cx, terminal_tool) {
         Ok(Some(tool)) => tool,
-        Ok(None) | Err(_) => return true,
+        Ok(None) => return Ok(true),
+        Err(error) => {
+            error.swallow_unless_unbuilt()?;
+            return Ok(true);
+        }
     };
-    let Ok(definition) = tool.definition(cx) else {
-        return true;
+    let definition = match tool.definition(cx) {
+        Ok(definition) => definition,
+        Err(error) => {
+            error.swallow_unless_unbuilt()?;
+            return Ok(true);
+        }
     };
     let properties = &definition.parameters.properties;
     let names = crate::runtime::tool_arguments::argument_names(
@@ -480,9 +491,9 @@ pub fn terminal_tool_carries_answer_field(
         &engine.config().tool_roles,
     );
     if names.is_empty() {
-        return true;
+        return Ok(true);
     }
-    names.iter().any(|name| properties.contains_key(name))
+    Ok(names.iter().any(|name| properties.contains_key(name)))
 }
 
 /// `_run_did_non_terminal_work(engine, terminal_tool)` (`query.py:9037`).
@@ -720,57 +731,60 @@ pub fn plain_stop_answer_floor_applies(
     engine: &QueryEngine,
     cx: &CallCx,
     latches: ProseGateLatches,
-) -> bool {
+) -> Result<bool, TurnError> {
     let config = engine.config();
     let rc = &config.rc;
     if !rc.finalize_prose_gate_enabled {
-        return false;
+        return Ok(false);
     }
     let history = engine.history();
     if !crate::runtime::query_engine::history::run_has_final_answer(&history) {
-        return false;
+        return Ok(false);
     }
     let terminal_tool = resolved_terminal_tool_name(engine);
     if let Some(tool) = &terminal_tool
         && history_has_terminal_tool_result(&history, config.expected_terminal_tool.as_deref())
-        && terminal_tool_carries_answer_field(engine, cx, tool)
+        && terminal_tool_carries_answer_field(engine, cx, tool)?
     {
-        return false;
+        return Ok(false);
     }
     let tool = terminal_tool.unwrap_or_default();
     if !run_did_non_terminal_work(&history, &tool) {
-        return false;
+        return Ok(false);
     }
     if prose_after_work(&history, &tool, rc.finalize_prose_gate_min_chars) {
         if pointer_answer_repair_budget_spent(rc, latches) {
-            return false;
+            return Ok(false);
         }
-        return pointer_answer_evidence(&history, &config).is_some();
+        return Ok(pointer_answer_evidence(&history, &config).is_some());
     }
-    !latches.used
+    Ok(!latches.used)
 }
 
 /// `_suppress_terminal_only_meta_text(engine)` (`query.py:7815`): whether
 /// the visible text of the turn now streaming is kept out of the stream and
 /// the history.
-pub fn suppress_terminal_only_meta_text(engine: &QueryEngine, cx: &CallCx) -> bool {
+pub fn suppress_terminal_only_meta_text(
+    engine: &QueryEngine,
+    cx: &CallCx,
+) -> Result<bool, TurnError> {
     if forced_terminal::request_mode(engine).is_some() {
-        return true;
+        return Ok(true);
     }
     if !engine.with_state_host(|s| s.terminal_only_active) {
-        return false;
+        return Ok(false);
     }
     let Some(terminal_tool) = resolved_terminal_tool_name(engine) else {
-        return false;
+        return Ok(false);
     };
-    if terminal_tool_carries_answer_field(engine, cx, &terminal_tool) {
-        return false;
+    if terminal_tool_carries_answer_field(engine, cx, &terminal_tool)? {
+        return Ok(false);
     }
-    prose_after_work(
+    Ok(prose_after_work(
         &engine.history(),
         &terminal_tool,
         engine.rc().finalize_prose_gate_min_chars,
-    )
+    ))
 }
 
 #[cfg(test)]
