@@ -175,26 +175,52 @@ fn llm_port(obj: &Bound<'_, PyAny>) -> Arc<dyn LlmProvider> {
     }
 }
 
-/// The engine's blob store port of `obj`.
+/// The engine's blob store port of `obj`; the in-memory one watched like
+/// the provider (`watched.rs`).
 fn blob_port(obj: &Bound<'_, PyAny>) -> Arc<dyn BlobStore> {
     match plain_native::<PyInMemoryBlobStore>(obj) {
-        Some(native) => native.borrow().native(),
+        Some(native) => {
+            let this = native.borrow();
+            Arc::new(super::watched::Watched::<dyn BlobStore> {
+                native: this.native(),
+                host: detect::blob_store(obj),
+                watch: this.watch.clone(),
+                epoch: this.watch.epoch(),
+            })
+        }
         None => detect::blob_store(obj),
     }
 }
 
-/// The engine's event stream port of `obj`.
+/// The engine's event stream port of `obj`; the in-memory one watched.
 fn events_port(obj: &Bound<'_, PyAny>) -> Arc<dyn EventStream> {
     match plain_native::<PyInMemoryEventStream>(obj) {
-        Some(native) => Arc::new(native.borrow().core.clone()),
+        Some(native) => {
+            let this = native.borrow();
+            Arc::new(super::watched::Watched::<dyn EventStream> {
+                native: Arc::new(this.core.clone()),
+                host: detect::event_stream(obj),
+                watch: this.watch.clone(),
+                epoch: this.watch.epoch(),
+            })
+        }
         None => detect::event_stream(obj),
     }
 }
 
-/// The engine's hook manager port of `obj`.
+/// The engine's hook manager port of `obj`; the in-memory one watched
+/// (`engine.hooks.list = fake` after construction reaches the next call).
 fn hooks_port(obj: &Bound<'_, PyAny>) -> Arc<dyn HookManager> {
     match plain_native::<PyInMemoryHookManager>(obj) {
-        Some(native) => Arc::new(native.borrow().core.clone()),
+        Some(native) => {
+            let this = native.borrow();
+            Arc::new(super::watched::Watched::<dyn HookManager> {
+                native: Arc::new(this.core.clone()),
+                host: detect::hook_manager(obj),
+                watch: this.watch.clone(),
+                epoch: this.watch.epoch(),
+            })
+        }
         None => detect::hook_manager(obj),
     }
 }
