@@ -665,7 +665,6 @@ waits! {
     c::PendingInterrupt => "protocore.contracts.interrupt.PendingInterrupt",
     c::EffortRequest => "protocore.contracts.reasoning_effort.EffortRequest",
     c::ToolDocument => "protocore.contracts.tool_retrieval.ToolDocument",
-    c::ToolContext => "protocore.contracts.tools.ToolContext",
     c::TurnContextRequest => "protocore.contracts.turn_context.TurnContextRequest",
     c::TurnContext => "protocore.contracts.turn_policy.TurnContext",
     c::LifecycleRegistration => "protocore.contracts.middleware.LifecycleRegistration",
@@ -674,6 +673,87 @@ waits! {
     c::ToolPermissionDecision => "protocore.runtime.tool_permission.ToolPermissionDecision",
     c::TurnEvent => "protocore.runtime.events.envelope.TurnEvent",
     c::LifecycleFailure => "protocore.contracts.middleware.LifecycleFailure",
+}
+
+/// `ToolContext(tenant_id=, run_id=, session_id=, work_scope=, evidence=,
+/// run_state=, metadata=)`: the run state is the host's own object for the
+/// crate's handle, written first with what the crate's dispatch changed.
+impl ToHost for c::ToolContext {
+    fn to_host(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        use crate::bind::contracts_core::run_state::{host_state, push_native_writes};
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("tenant_id", self.tenant_id)?;
+        kwargs.set_item("run_id", self.run_id)?;
+        kwargs.set_item("session_id", self.session_id)?;
+        kwargs.set_item("work_scope", self.work_scope)?;
+        match &self.evidence {
+            Some(evidence) => kwargs.set_item(
+                "evidence",
+                model_to_host(
+                    py,
+                    "protocore.contracts.evidence.ToolEvidenceContext",
+                    evidence,
+                )?,
+            )?,
+            None => kwargs.set_item("evidence", py.None())?,
+        }
+        match &self.run_state {
+            Some(handle) => {
+                let Some(state) = host_state(py, handle) else {
+                    return Err(UnbuiltError::new_err(
+                        "protocore.contracts.tools.ToolContext is not built yet: a run state the \
+                         crate made itself has no Python object to hand to the host",
+                    ));
+                };
+                push_native_writes(&state, handle)?;
+                kwargs.set_item("run_state", state)?;
+            }
+            None => kwargs.set_item("run_state", py.None())?,
+        }
+        // The names the crate states as lists are the pin's frozensets, and
+        // the live policy is the pin's model.
+        const SETS: [&str; 4] = [
+            "protocore.tool_allowlist",
+            "protocore.advertised_tools",
+            "protocore.tools_loaded_this_step",
+            "protocore.tool_group_rules_given",
+        ];
+        let metadata = PyDict::new(py);
+        for (key, value) in self.metadata {
+            let value = match value {
+                protocore::contracts::tools::MetaValue::Json(Value::Array(items))
+                    if SETS.contains(&key.as_str()) =>
+                {
+                    let items = Value::Array(items).to_host(py)?;
+                    pyo3::types::PyFrozenSet::new(py, items.bind(py).try_iter()?.flatten())?
+                        .into_any()
+                        .unbind()
+                }
+                protocore::contracts::tools::MetaValue::Json(v)
+                    if key == "protocore.tool_visibility_policy" && v.is_object() =>
+                {
+                    model_to_host(
+                        py,
+                        "protocore.contracts.tool_registry.ToolVisibilityPolicy",
+                        &v,
+                    )?
+                }
+                protocore::contracts::tools::MetaValue::Json(v) => v.to_host(py)?,
+                protocore::contracts::tools::MetaValue::Host(h) => h.to_host(py)?,
+            };
+            metadata.set_item(key, value)?;
+        }
+        kwargs.set_item("metadata", metadata)?;
+        Ok(facade_class(py, "protocore.contracts.tools.ToolContext")?
+            .call((), Some(&kwargs))?
+            .unbind())
+    }
+}
+
+impl FromHost for c::ToolContext {
+    fn from_host(_value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        Err(waits_for_types("protocore.contracts.tools.ToolContext"))
+    }
 }
 
 str_enum! {
