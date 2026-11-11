@@ -131,9 +131,11 @@ impl SummaryOutcome {
     }
 }
 
-/// An `Exception` (not a cancellation, not another `BaseException`).
+/// An `Exception` `except Exception` takes: not a cancellation, not another
+/// `BaseException`, and not an `UnbuiltError` (a part not built is not a
+/// store or a summariser that failed).
 fn as_exception(error: &PortError) -> bool {
-    matches!(error, PortError::Exception(_))
+    matches!(error, PortError::Exception(_)) && !error.is_unbuilt()
 }
 
 /// The stored originals of the masked outputs in `messages`, by call id
