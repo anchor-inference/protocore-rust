@@ -20,7 +20,7 @@ use protocore::contracts::resilience::{
 };
 use protocore::runtime::resilience as core;
 use protocore::runtime::resilience::{AfterDecision, FailureKind, FailureView, ReasonValue};
-use pyo3::exceptions::{PyAttributeError, PyException, PyGeneratorExit, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyAttributeError, PyGeneratorExit, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyList, PyString, PyTuple};
 
@@ -764,7 +764,7 @@ fn warn(py: Python<'_>, message: &str, exc: &PyErr) -> PyResult<()> {
 fn escapes(py: Python<'_>, error: &PyErr) -> bool {
     is_cancelled(py, error)
         || error.is_instance_of::<PyGeneratorExit>(py)
-        || !error.is_instance_of::<PyException>(py)
+        || !crate::surface::unbuilt::caught_by_except_exception(py, error)
 }
 
 /// One failed attempt being handled.

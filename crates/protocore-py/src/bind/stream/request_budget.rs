@@ -500,7 +500,7 @@ impl Count {
         let measured = match result {
             Ok(measured) => measured.into_bound(py),
             Err(error) => {
-                if !error.is_instance_of::<pyo3::exceptions::PyException>(py) {
+                if !crate::surface::unbuilt::caught_by_except_exception(py, &error) {
                     return Err(error);
                 }
                 let backoff = rc.getattr("exact_token_count_failure_backoff_seconds")?;
