@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use protocore::events::{EventBus, TOOL_TRANSPORT_EVENT_FIELD};
 use protocore::runtime::events::envelope::{TurnEvent, utcnow_ms};
-use pyo3::exceptions::{PyException, PyStopIteration, PyTypeError};
+use pyo3::exceptions::{PyStopIteration, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyString, PyTuple};
 
@@ -160,7 +160,7 @@ fn awaitable_iter<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>>
 
 impl Publish {
     fn isolate(&self, py: Python<'_>, error: PyErr) -> PyResult<()> {
-        if !error.is_instance_of::<PyException>(py) {
+        if !crate::surface::unbuilt::caught_by_except_exception(py, &error) {
             return Err(error);
         }
         let handler = self
