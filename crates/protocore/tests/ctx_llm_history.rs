@@ -226,8 +226,9 @@ fn unrewritten_messages_are_shared() {
 }
 
 /// The session's next run: its first request, made by a native turn over a
-/// history that already holds tool rounds, carries the pin's view after the
-/// system message, and the turn keeps the pin's trim set.
+/// history that already holds tool rounds, carries after the system message
+/// the pin's view as the wire's pairing repair leaves it, and the turn keeps
+/// the pin's trim set.
 #[tokio::test]
 async fn a_native_turn_after_tool_rounds_sends_the_pins_view() {
     let mut turns = 0;
@@ -255,13 +256,21 @@ async fn a_native_turn_after_tool_rounds_sends_the_pins_view() {
         let RecordedCall::Native(request) = &calls[0] else {
             panic!("{name}: a native request")
         };
+        // The repaired view: the tool messages the repair builds are
+        // stamped when it runs.
         let sent: Vec<Value> = request
             .messages
             .iter()
             .skip_while(|m| m.role == MessageRole::System)
-            .map(|m| m.to_json())
+            .map(|m| {
+                let mut dumped = m.to_json();
+                if m.role == MessageRole::Tool {
+                    dumped["created_at"] = Value::Null;
+                }
+                dumped
+            })
             .collect();
-        let want = step["view"].as_array().unwrap();
+        let want = step["repaired"].as_array().unwrap();
         assert_eq!(sent.len(), want.len(), "{name}: request length");
         for (i, (g, w)) in sent.iter().zip(want).enumerate() {
             assert_eq!(
