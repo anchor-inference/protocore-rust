@@ -603,3 +603,121 @@ pub async fn settle_interrupted_tool_intents(
 ) -> Result<(), TurnError> {
     serial::settle_interrupted_tool_intents(engine, cx).await
 }
+
+/// What a round's [`TurnError`] is to a policy.
+fn policy_stop(error: TurnError) -> crate::runtime::turn_policies::PolicyStop {
+    use crate::runtime::turn_policies::PolicyStop;
+    match error {
+        TurnError::Closed => PolicyStop::Closed,
+        TurnError::Port(port) => PolicyStop::Port(port),
+        TurnError::Cancelled => PolicyStop::Port(crate::ports::PortError::cancelled()),
+        TurnError::Unbuilt { area, what } => PolicyStop::Port(
+            crate::runtime::query_engine::unbuilt_port_error(area, &what),
+        ),
+        other => PolicyStop::Port(crate::ports::PortError::exception(
+            ["builtins.RuntimeError", "builtins.Exception"],
+            other.to_string(),
+        )),
+    }
+}
+
+fn port_error(error: TurnError) -> crate::ports::PortError {
+    match policy_stop(error) {
+        crate::runtime::turn_policies::PolicyStop::Port(port) => port,
+        crate::runtime::turn_policies::PolicyStop::Closed => crate::ports::PortError::exception(
+            ["builtins.RuntimeError", "builtins.Exception"],
+            "the event consumer closed the stream",
+        ),
+    }
+}
+
+/// `TruncatedToolCallRecoveryPolicy(...)` of `_CORE_TURN_POLICIES`
+/// (`query.py:13880`): a call whose arguments were cut short is answered
+/// with the chunking lesson instead of being dispatched, and the finished
+/// siblings of its message run through the round's own `_dispatch_tool`.
+pub fn truncated_tool_call_policy(
+    engine: &QueryEngine,
+) -> crate::runtime::turn_policies::truncated_tool_call::TruncatedToolCallRecoveryPolicy {
+    use crate::runtime::turn_policies::RunCounter;
+    use crate::runtime::turn_policies::sibling_walk::tool_dispatcher;
+    use crate::runtime::turn_policies::truncated_tool_call::{
+        TruncatedToolCallArgs, TruncatedToolCallRecoveryPolicy,
+    };
+    let e = || engine.clone();
+    let (r1, r2, r3, t, d, p, pe, rt, po, us, re) =
+        (e(), e(), e(), e(), e(), e(), e(), e(), e(), e(), e());
+    TruncatedToolCallRecoveryPolicy::new(TruncatedToolCallArgs {
+        // `_truncation_recoveries_spent` / `_charge_truncation_recovery` /
+        // `_reset_truncation_recoveries` (`query.py:753-763`).
+        recoveries: RunCounter {
+            read: Arc::new(move |_, _| {
+                Ok(r1.with_state_host(|s| s.per_turn.tool_call_truncated_recovery_count))
+            }),
+            charge: Arc::new(move |_, _| {
+                Ok(r2.with_state_host(|s| {
+                    s.per_turn.tool_call_truncated_recovery_count += 1;
+                    s.per_turn.tool_call_truncated_recovery_count
+                }))
+            }),
+            reset: Arc::new(move |_, _| {
+                r3.with_state_host(|s| s.per_turn.tool_call_truncated_recovery_count = 0);
+                Ok(())
+            }),
+        },
+        llm_terminal: Arc::new(move |_, _, exc, kind, out| {
+            let engine = t.clone();
+            Box::pin(async move { super::emit_llm_terminal(&engine, exc, kind, out).await })
+        }),
+        dispatch: tool_dispatcher(move |cx, _, call, out| {
+            let engine = d.clone();
+            Box::pin(async move {
+                let mut sink = serial::RoundSink::forwarding(out);
+                serial::dispatch_tool(&engine, cx, call, &mut sink)
+                    .await
+                    .map_err(policy_stop)
+            })
+        }),
+        park: Arc::new(move |_, _, call_id, event| {
+            park_pause_interrupt(&p, call_id, event, "").map_err(port_error)
+        }),
+        parked_event: Arc::new(move |_, _, parked| {
+            interrupt_parked_event(&pe, parked).map_err(port_error)
+        }),
+        result_is_terminal: Arc::new(move |_, _, call_id| {
+            Ok(serial::history_tool_result_is_terminal(&rt, call_id))
+        }),
+        // `_policy_pair_orphan_tool_calls` (`query.py:911`).
+        pair_orphans: Arc::new(move |_, _| {
+            super::helpers::synthesize_missing_tool_results(&po).map_err(port_error)
+        }),
+        // `_policy_tool_use_message_stop` (`query.py:790`).
+        tool_use_stop: Arc::new(move |_, _| {
+            let usage = us.total_usage();
+            let mut payload = Map::new();
+            payload.insert("turn_id".into(), Value::from(us.turn_id()));
+            payload.insert("stop_reason".into(), Value::from("tool_use"));
+            payload.insert("tokens_used".into(), super::tokens_used_payload(&usage));
+            payload.insert(
+                "cache_hit_rate".into(),
+                Value::from(usage.this_turn_cache_hit_rate()),
+            );
+            Ok(super::turn_event(&us, EventType::MessageStop, payload))
+        }),
+        // `_policy_truncation_result_event` (`query.py:766`).
+        recovery_result_event: Arc::new(move |_, _, call_id, message| {
+            let mut error = Map::new();
+            error.insert("kind".into(), Value::from("tool_call_truncated"));
+            error.insert("message".into(), Value::from(message));
+            let mut payload = Map::new();
+            payload.insert("tool_call_id".into(), Value::from(call_id));
+            payload.insert("success".into(), Value::Bool(false));
+            payload.insert("is_error".into(), Value::Bool(true));
+            payload.insert("error".into(), Value::Object(error));
+            payload.insert(
+                "content_blocks".into(),
+                serde_json::json!([{"type": "text", "text": message}]),
+            );
+            Ok(super::turn_event(&re, EventType::ToolResult, payload))
+        }),
+    })
+}
