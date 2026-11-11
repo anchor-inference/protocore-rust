@@ -76,11 +76,13 @@ function and the index of each parameter value, so the runner can match a
 node pytest named after a stand-in with the reference's node.
 
 With ``node_timeout`` in the spec (seconds, 0 = none) a node that runs
-longer - its setup, call and teardown together - is interrupted: a
-``GateNodeTimeout`` (a ``BaseException``, so ``except Exception`` in the
-code under test does not swallow it) is raised in the main thread, and again
-every ``node_timeout_repeat`` seconds while the node still runs (an asyncio
-callback that swallows one does not keep the node alive). The node fails
+longer - its setup, call and teardown together - is interrupted, and again
+every ``node_timeout_repeat`` seconds while it still runs: inside an event
+loop every task of the loop is cancelled (a native turn ends on a cancel of
+its consumer, while an exception raised into whatever the loop is stepping
+reaches the turn as a failed host call), outside one a ``GateNodeTimeout``
+(a ``BaseException``, so ``except Exception`` in the code under test does
+not swallow it) is raised in the main thread. The node fails
 and is listed in ``timed_out``; the session goes on. A node still running
 ``node_timeout_grace`` seconds after its timeout (the main thread blocked
 outside Python) ends the process with every thread's stack written to
@@ -104,6 +106,7 @@ test), marks every pass of that file. The reasons are listed in
 """
 from __future__ import annotations
 
+import asyncio
 import faulthandler
 import json
 import os
@@ -661,7 +664,19 @@ def _arm_node_timeout(nodeid: str) -> None:
 
     def on_alarm(signum, frame):
         _TIMED_OUT[nodeid] = _NODE_TIMEOUT
-        raise GateNodeTimeout(f"{nodeid} ran past the gate's {_NODE_TIMEOUT:g} s per node")
+        message = f"{nodeid} ran past the gate's {_NODE_TIMEOUT:g} s per node"
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is None:
+            raise GateNodeTimeout(message)
+        # Inside an event loop the exception would land in whatever the loop
+        # is stepping - a host coroutine a native turn awaits takes it as
+        # that call's failure and the turn goes on. A cancel of the loop's
+        # tasks is what a turn answers by ending.
+        for task in asyncio.all_tasks(running):
+            task.cancel(message)
 
     _ALARM_BEFORE[:] = [signal.signal(signal.SIGALRM, on_alarm)]
     signal.setitimer(signal.ITIMER_REAL, _NODE_TIMEOUT, _NODE_TIMEOUT_REPEAT)
