@@ -75,12 +75,13 @@ pub async fn dispatch_tool_calls(
     pending_tool_calls: &[ToolCall],
     max_messages: &mut i64,
 ) -> Result<DispatchRound, TurnError> {
-    // A call the output cap cut is the truncated-call policy's at
-    // `tool_calls_ready` (`TruncatedToolCallRecoveryPolicy`, one of the
-    // core's policies): it reaches the round only when that policy let it.
+    // A call whose arguments were cut short, other than by the output cap,
+    // is the truncated-call policy's at `tool_calls_ready`
+    // (`TruncatedToolCallRecoveryPolicy`, one of the core's policies): it is
+    // answered there and never dispatched.
     if pending_tool_calls
         .iter()
-        .any(|tc| tc.truncated_by_output_cap)
+        .any(|tc| tc.args_partial_truncated && !tc.truncated_by_output_cap)
         && !policies
             .at(crate::contracts::turn_policy::TurnCoordinate::ToolCallsReady)
             .iter()
@@ -88,7 +89,7 @@ pub async fn dispatch_tool_calls(
     {
         return Err(TurnError::unbuilt(
             AREA,
-            "TruncatedToolCallRecoveryPolicy over a call the output cap cut",
+            "TruncatedToolCallRecoveryPolicy over a call whose arguments were cut short",
         ));
     }
     flags.with(|f| {
