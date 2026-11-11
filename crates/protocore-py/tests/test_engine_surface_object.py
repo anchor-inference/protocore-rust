@@ -535,3 +535,13 @@ async def test_query_resets_when_called_and_drives_without_admission() -> None:
     assert engine._current_turn_task is None
     assert rs.runtime_info()["drives_native"] == turns + 1
     assert engine.history[-1].role == MessageRole.assistant
+
+
+def test_the_stop_flag_assigned_back_is_kept_and_another_is_refused_loudly() -> None:
+    engine = _engine()
+    own = engine._stop_requested
+    engine._stop_requested = own
+    assert engine._stop_requested is own
+    with pytest.raises(rs.UnbuiltError, match="_stop_requested"):
+        engine._stop_requested = asyncio.Event()
+    assert engine._stop_requested is own
