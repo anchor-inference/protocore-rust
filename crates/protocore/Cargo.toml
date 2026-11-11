@@ -32,6 +32,10 @@ parking_lot = { workspace = true }
 arc-swap = { workspace = true }
 minijinja = { workspace = true }
 
+# `clock_gettime(CLOCK_MONOTONIC)`: the clock `time.monotonic()` reads.
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 criterion = { workspace = true }

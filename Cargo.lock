@@ -1283,6 +1283,7 @@ dependencies = [
  "fancy-regex",
  "futures",
  "indexmap",
+ "libc",
  "minijinja",
  "parking_lot",
  "proc-macro2",
