@@ -6,6 +6,7 @@ compiled extensions an older build leaves in ``python/``."""
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import re
 import subprocess
@@ -138,3 +139,52 @@ def test_the_unit_gate_block_names_the_failing_binding_tests(tmp_path, monkeypat
     assert f"binding     wheel: {wheel[0]}" in block
     assert f"binding     release: {release[0]}" in block
     assert "binding     wheel: output in target/upstream-gate/binding-wheel.log" in block
+
+
+#: A test file whose nodes never end: a busy loop in a coroutine, one in plain
+#: code that swallows ``Exception``, and a node after them that must still run.
+ENDLESS_NODES = '''
+import asyncio
+
+
+async def test_an_endless_coroutine():
+    while True:
+        await asyncio.sleep(0)
+
+
+def test_an_endless_loop_that_swallows_exceptions():
+    while True:
+        try:
+            sum(range(100))
+        except Exception:
+            pass
+
+
+def test_the_node_after_them_runs():
+    assert True
+'''
+
+
+def test_a_node_that_does_not_end_fails_and_the_session_goes_on(tmp_path):
+    (tmp_path / "test_endless.py").write_text(ENDLESS_NODES, encoding="utf-8")
+    summary = tmp_path / "summary.json"
+    spec = tmp_path / "spec.json"
+    spec.write_text(json.dumps({"mode": "reference", "summary": str(summary), "node_timeout": 0.5,
+                                "node_timeout_repeat": 0.2, "node_timeout_grace": 30.0}), encoding="utf-8")
+    env = {**os.environ, "PROTOCORE_GATE_SPEC": str(spec), "PYTHONPATH": str(ROOT / "export" / "scripts"),
+           "PYTHONDONTWRITEBYTECODE": "1"}
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "_gate_plugin", "-p", "no:cacheprovider",
+         "-o", "asyncio_mode=auto", "test_endless.py"],
+        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120)
+    data = json.loads(summary.read_text(encoding="utf-8"))
+    assert data["outcomes"] == {
+        "test_endless.py::test_an_endless_coroutine": "failed",
+        "test_endless.py::test_an_endless_loop_that_swallows_exceptions": "failed",
+        "test_endless.py::test_the_node_after_them_runs": "passed",
+    }, proc.stdout
+    assert sorted(data["timed_out"]) == [
+        "test_endless.py::test_an_endless_coroutine",
+        "test_endless.py::test_an_endless_loop_that_swallows_exceptions",
+    ]
+    assert "GateNodeTimeout" in proc.stdout

@@ -75,6 +75,17 @@ is an ``UnbuiltError``. ``params`` records, per parametrized node, its
 function and the index of each parameter value, so the runner can match a
 node pytest named after a stand-in with the reference's node.
 
+With ``node_timeout`` in the spec (seconds, 0 = none) a node that runs
+longer - its setup, call and teardown together - is interrupted: a
+``GateNodeTimeout`` (a ``BaseException``, so ``except Exception`` in the
+code under test does not swallow it) is raised in the main thread, and again
+every ``node_timeout_repeat`` seconds while the node still runs (an asyncio
+callback that swallows one does not keep the node alive). The node fails
+and is listed in ``timed_out``; the session goes on. A node still running
+``node_timeout_grace`` seconds after its timeout (the main thread blocked
+outside Python) ends the process with every thread's stack written to
+``<summary>.stacks``: no summary then, and the runner says why.
+
 A pass that says nothing about the wheel's code is ``source_shape``: during
 the node, or while its module was collected, the test itself read the
 sources of the pinned checkout (anything there outside ``tests/``), read a
@@ -93,10 +104,13 @@ test), marks every pass of that file. The reasons are listed in
 """
 from __future__ import annotations
 
+import faulthandler
 import json
 import os
+import signal
 import sys
 import sysconfig
+import threading
 from pathlib import Path
 
 import pytest
@@ -629,7 +643,48 @@ def _check_engine() -> dict:
     return {"seen": True, "built": True, "core_in_mro": in_mro}
 
 
+class GateNodeTimeout(BaseException):
+    """A node ran past the gate's time per node."""
+
+
+_NODE_TIMEOUT = float(_SPEC.get("node_timeout") or 0)
+_NODE_TIMEOUT_REPEAT = float(_SPEC.get("node_timeout_repeat") or 0)
+_NODE_TIMEOUT_GRACE = float(_SPEC.get("node_timeout_grace") or 0)
+_TIMED_OUT: dict[str, float] = {}  # node -> the timeout it ran past
+_STACKS: list = []  # the open file the hard stop writes the stacks to
+_ALARM_BEFORE: list = []  # the SIGALRM handler a node's timeout replaced
+
+
+def _arm_node_timeout(nodeid: str) -> None:
+    if _NODE_TIMEOUT <= 0 or threading.current_thread() is not threading.main_thread():
+        return
+
+    def on_alarm(signum, frame):
+        _TIMED_OUT[nodeid] = _NODE_TIMEOUT
+        raise GateNodeTimeout(f"{nodeid} ran past the gate's {_NODE_TIMEOUT:g} s per node")
+
+    _ALARM_BEFORE[:] = [signal.signal(signal.SIGALRM, on_alarm)]
+    signal.setitimer(signal.ITIMER_REAL, _NODE_TIMEOUT, _NODE_TIMEOUT_REPEAT)
+    if _NODE_TIMEOUT_GRACE > 0:
+        if not _STACKS:
+            target = _SPEC.get("summary")
+            path = Path(target + ".stacks") if target else None
+            _STACKS.append(path.open("w", encoding="utf-8") if path else sys.__stderr__)
+        faulthandler.dump_traceback_later(_NODE_TIMEOUT + _NODE_TIMEOUT_GRACE, exit=True, file=_STACKS[0])
+
+
+def _disarm_node_timeout() -> None:
+    if _NODE_TIMEOUT <= 0 or threading.current_thread() is not threading.main_thread():
+        return
+    signal.setitimer(signal.ITIMER_REAL, 0)
+    if _ALARM_BEFORE:
+        signal.signal(signal.SIGALRM, _ALARM_BEFORE.pop())
+    if _NODE_TIMEOUT_GRACE > 0:
+        faulthandler.cancel_dump_traceback_later()
+
+
 def pytest_runtest_logstart(nodeid: str, location) -> None:
+    _arm_node_timeout(nodeid)
     # Before the node's fixtures are set up: a stand-in used by a fixture is
     # used by the node.
     if _rs is not None:
@@ -640,6 +695,7 @@ def pytest_runtest_logstart(nodeid: str, location) -> None:
 
 
 def pytest_runtest_logfinish(nodeid: str, location) -> None:
+    _disarm_node_timeout()
     if _CURRENT and _CURRENT[-1] == nodeid:
         _CURRENT.pop()
     if _RUNTIME_INFO is not None and nodeid in _INFO_AT:
@@ -773,6 +829,9 @@ def pytest_runtest_makereport(item: pytest.Item, call):
             _OUTCOMES[nodeid] = "error"
     elif report.when == "teardown" and report.failed and _OUTCOMES.get(nodeid) in (None, "passed"):
         _OUTCOMES[nodeid] = "error"
+    if report.when == "teardown" and nodeid in _TIMED_OUT and _OUTCOMES.get(nodeid) in (None, "passed"):
+        # The timeout was swallowed and the node ended on its own after it.
+        _OUTCOMES[nodeid] = "failed"
     if report.when == "teardown" and _rs is not None and nodeid in _NODE_WINDOW:
         seen = _NODE_WINDOW.pop(nodeid).close()
         why = _node_reasons(item, seen)
@@ -943,6 +1002,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         "problems": _PROBLEMS,
         "unbuilt_hits": _rs.unbuilt_hits() if _rs is not None else 0,
         "raw": _RAW,
+        "timed_out": _TIMED_OUT,
         "swapped": dict(_child.SWAPPED) if _child is not None and _SPEC.get("swap") else None,
     }
     Path(target).write_text(json.dumps(out, indent=1), encoding="utf-8")

@@ -118,6 +118,22 @@ reference-cache-<hash>.json`) and reused when the pin, the lock, the
 interpreter, the plugin and the files are the same. Each worktree has its own
 `target/`; `PROTOCORE_PINNED_DIR` is shared or not as `_upstream.py` says.
 
+## A node that does not end: the per-node timeout
+
+`run_upstream_tests.py` gives the plugin `node_timeout` (`NODE_TIMEOUT_SECONDS`,
+300 s): a node whose setup, call and teardown run longer gets a
+`GateNodeTimeout` raised in the main thread (a `BaseException`, so the code
+under test cannot swallow it with `except Exception`), repeated every
+`NODE_TIMEOUT_REPEAT_SECONDS` while it still runs (an asyncio callback that
+swallows one does not keep the node alive). The node is `failed`, named in
+the summary's `timed_out` and in the runner's log (`timed out   wheel: ...`),
+and the session goes on. A node still running `NODE_TIMEOUT_GRACE_SECONDS`
+after its timeout is stuck outside Python: `faulthandler` ends the process
+with every thread's stack in `<summary>.stacks`, and the runner stops with
+that path instead of "without a summary". Before this a turn that never
+ended (a native turn without its run ceilings, which looped on a model that
+always calls a tool) held the whole gate for good, with no output.
+
 ## The native path and the engine's class
 
 - The reference run notes per node which turn functions ran

@@ -38,6 +38,32 @@ pub trait Clock: Send + Sync {
 pub struct SystemClock;
 
 impl Clock for SystemClock {
+    /// `clock_gettime(CLOCK_MONOTONIC)`, the clock CPython's
+    /// `time.monotonic()` reads on unix: a reading the host stamps on a run
+    /// (`_run_started_monotonic`) and one the turn takes are on one base.
+    #[cfg(unix)]
+    fn monotonic(&self) -> f64 {
+        let mut now = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `now` is a valid, writable `timespec`, and
+        // `CLOCK_MONOTONIC` is a clock every unix has; the call writes the
+        // reading and nothing else.
+        let status = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut now) };
+        if status != 0 {
+            return monotonic_origin().elapsed().as_secs_f64();
+        }
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "time.monotonic() is a float of the same reading"
+        )]
+        let seconds = now.tv_sec as f64 + now.tv_nsec as f64 / NANOS_PER_SECOND;
+        seconds
+    }
+
+    /// Seconds since this process first read the clock.
+    #[cfg(not(unix))]
     fn monotonic(&self) -> f64 {
         monotonic_origin().elapsed().as_secs_f64()
     }
@@ -49,6 +75,10 @@ impl Clock for SystemClock {
             .unwrap_or(0.0)
     }
 }
+
+/// Nanoseconds in a second, for a `timespec`.
+#[cfg(unix)]
+const NANOS_PER_SECOND: f64 = 1.0e9;
 
 fn monotonic_origin() -> std::time::Instant {
     static ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();

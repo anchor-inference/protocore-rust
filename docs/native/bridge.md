@@ -158,7 +158,11 @@ the next request with a step made to wait for the turn every time
 (`test_bridge_spin.py`), shutdown with runtime threads asking for the GIL
 in an `atexit` hook and with the threadsafe wake-up (`test_bridge_shutdown.py`,
 subprocesses), `exc_info` outside and inside a turn (`test_bridge_logs.py`),
-the wait of a foreign verdict (`test_bridge_host_error.py`).
+the wait of a foreign verdict (`test_bridge_host_error.py`), the native
+monotonic clock on `time.monotonic()`'s base: the run start a turn stamps
+and a start the host stamped long ago against the deadline
+(`test_bridge_clock.py`; `SystemClock::monotonic` reads
+`clock_gettime(CLOCK_MONOTONIC)`, as CPython does).
 
 ## Known differences
 
