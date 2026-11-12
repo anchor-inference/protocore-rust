@@ -234,14 +234,42 @@ fn class_name(obj: &Bound<'_, QueryEngineCore>) -> String {
         .unwrap_or_else(|_| "QueryEngine".to_string())
 }
 
+/// What the facade's `QueryEngine` (`wrapper.py`) has under each name of
+/// `MASKED` when the extension loads, before host code can write to the
+/// class: what it defines in Python (`_persist_snapshot`) is the engine's
+/// own, not a host's override; the same name replaced on the class later
+/// (`monkeypatch.setattr(QueryEngine, "_persist_snapshot", fake)`) is.
+static ENGINE_ORIGINALS: pyo3::sync::PyOnceLock<Vec<(u32, Option<Py<PyAny>>)>> =
+    pyo3::sync::PyOnceLock::new();
+
+/// Record the engine class's own values of the masked names (once).
+pub(crate) fn record_engine_class(cls: &Bound<'_, pyo3::types::PyType>) -> PyResult<()> {
+    let originals = MASKED
+        .iter()
+        .map(|(name, bit)| (*bit, cls.getattr(*name).ok().map(Bound::unbind)))
+        .collect();
+    ENGINE_ORIGINALS
+        .set(cls.py(), originals)
+        .map_err(|_| PyRuntimeError::new_err("the engine class was built twice"))
+}
+
 /// The bits of `MASKED` names `cls` defines as something other than `None`
-/// and other than what `QueryEngineCore` itself has under the name (a
-/// subclass's `reload_live_control`, an overridden `_persist_snapshot`).
+/// and other than what the engine class had under the name when it was
+/// built (a subclass's `reload_live_control`, an overridden or replaced
+/// `_persist_snapshot`).
 fn class_mask(cls: &Bound<'_, pyo3::types::PyType>) -> u64 {
-    let base = cls.py().get_type::<QueryEngineCore>();
+    let py = cls.py();
+    let base = py.get_type::<QueryEngineCore>();
+    let originals = ENGINE_ORIGINALS.get(py);
     MASKED.iter().fold(0, |mask, (name, bit)| {
         let own = cls.getattr(*name).ok().filter(|v| !v.is_none());
-        let inherited = base.getattr(*name).ok();
+        let inherited = match originals {
+            Some(originals) => originals
+                .iter()
+                .find(|(b, _)| b == bit)
+                .and_then(|(_, v)| v.as_ref().map(|v| v.bind(py).clone())),
+            None => base.getattr(*name).ok(),
+        };
         match own {
             Some(own) if !inherited.is_some_and(|b| b.is(&own)) => mask | (1 << bit),
             _ => mask,
