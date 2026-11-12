@@ -2025,9 +2025,8 @@ pub mod policies {
             has_final_answer: Arc::new(move |_, _| Ok(e2.has_final_answer())),
             // `_empty_completion_redrives_spent` (`query.py:835`).
             redrives_spent: Arc::new(move |_, _| {
-                let budget = e3.ensure_recovery_budget();
                 let spent = e3.with_state_host(|s| s.per_turn.empty_completion_redrive_count);
-                if !budget.permits(Some(e3.clock().time()), 0.0) {
+                if !e3.recovery_budget_permits() {
                     return Ok(spent.max(e3.rc().empty_completion_guard_max_redrives));
                 }
                 Ok(spent)
@@ -2035,15 +2034,7 @@ pub mod policies {
             // `_charge_empty_completion_redrive` (`query.py:850`).
             charge_redrive: Arc::new(move |_, _| {
                 e4.with_state_host(|s| s.per_turn.empty_completion_redrive_count += 1);
-                e4.ensure_recovery_budget();
-                let now = e4.clock().time();
-                let bounds = e4.recovery_bounds();
-                e4.run_state().with(|d| {
-                    d.ensure_recovery_budget(&bounds).draw(
-                        crate::contracts::recovery::RecoveryKind::EmptyResponse.as_str(),
-                        Some(now),
-                    )
-                });
+                e4.draw_recovery_budget(crate::contracts::recovery::RecoveryKind::EmptyResponse);
                 Ok(())
             }),
             append_redrive_nudge: {

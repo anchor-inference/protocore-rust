@@ -1087,9 +1087,13 @@ fn run_scoped_snapshot(run_state: &RunScopedState) -> Map<String, Value> {
         (
             data.run_work_ledger.clone(),
             data.subagent_tree_budget.clone(),
-            data.recovery_budget.as_ref().map(|budget| budget.to_dict()),
+            data.recovery_budget.clone(),
         )
     });
+    // Read where the budget lives, after the run state's lock is let go.
+    let recovery = recovery
+        .and_then(|slot| slot.values())
+        .map(|budget| budget.to_dict());
     let mut out = Map::new();
     out.insert(
         "run_work_ledger".into(),

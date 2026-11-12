@@ -179,8 +179,7 @@ pub fn advance_provider_chain(engine: &QueryEngine) -> ChainAdvance {
                 return Ok(String::new());
             }
             // Checked before the step and drawn after it.
-            let budget = engine.ensure_recovery_budget();
-            if !budget.permits(Some(engine.clock().time()), 0.0) {
+            if !engine.recovery_budget_permits() {
                 return Ok(String::new());
             }
             if !chain.advance(cx, &kind).await? {
@@ -424,12 +423,7 @@ pub(super) fn draw_recovery(engine: &QueryEngine, kind: RecoveryKind) -> bool {
 
 /// `engine.recovery_budget.draw(kind)`.
 fn draw(engine: &QueryEngine, kind: RecoveryKind) -> bool {
-    let now = engine.clock().time();
-    let bounds = engine.recovery_bounds();
-    engine.run_state().with(|d| {
-        d.ensure_recovery_budget(&bounds)
-            .draw(kind.as_str(), Some(now))
-    })
+    engine.draw_recovery_budget(kind)
 }
 
 /// `_charge_empty_round` (`query.py:513`): the counter, and a draw on the
