@@ -345,7 +345,7 @@ pub(crate) struct QueryEngineCore {
     /// made without it, as the pin's object then has no attributes.
     built: OnceLock<Built>,
     pub(crate) cell: Arc<EngineCell>,
-    objects: Py<PyDict>,
+    pub(super) objects: Py<PyDict>,
 }
 
 /// The engine `__init__` built.
