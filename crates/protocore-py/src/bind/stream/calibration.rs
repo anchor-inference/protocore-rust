@@ -5,20 +5,22 @@
 //! `_calibrate_token_estimate(engine, request, observed, *, exact=False)`
 //! (`query.py:5772`).
 //!
-//! On the native engine it is the crate's function over the engine's own
-//! state. The reference takes any object with the engine's shape (its tests
-//! pass a dataclass with `config.rc`, `effective_model_name`, the
-//! calibration's model and baseline and `set_token_estimate_calibration`):
-//! for such an object the attributes are read and the setter called as the
-//! reference does, and every decision - the model binding, the raw
-//! estimate, the step - is the crate's.
+//! The reference takes any object with the engine's shape (its tests pass a
+//! dataclass with `config.rc`, `effective_model_name`, the calibration's
+//! model and baseline and `set_token_estimate_calibration`). The native
+//! engine's state is read off the crate engine, another object's off its
+//! attributes; a new factor is written through the object's own
+//! `set_token_estimate_calibration` either way, so on the native engine the
+//! Python config, the crate's config and the context manager move together.
+//! Every decision - the model binding, the raw estimate, the step - is the
+//! crate's (`calibration_step`).
 
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 use protocore::contracts::llm::LLMRequest;
 use protocore::contracts::runtime_constants::SharedLoopConstants;
-use protocore::runtime::query::stream::{calibrate_token_estimate, calibration_step};
+use protocore::runtime::query::stream::calibration_step;
 use protocore::runtime::request_budget::estimate_request_prompt_tokens_uncalibrated;
 
 use crate::compat::convert::FromHost;
@@ -43,23 +45,39 @@ fn _calibrate_token_estimate(
     exact: bool,
 ) -> PyResult<()> {
     let native_request = LLMRequest::from_host(request)?;
-    if let Ok(core) = engine.cast::<QueryEngineCore>() {
-        let native = core.get().engine("_calibrate_token_estimate")?.clone();
-        calibrate_token_estimate(&native, &native_request, observed, exact);
-        return Ok(());
-    }
     let model = native_request.model.clone();
-    let effective: String = engine.getattr("effective_model_name")?.extract()?;
+    // The native engine's state is read off the crate engine; a factor is
+    // written through the engine's own `set_token_estimate_calibration`, so
+    // the Python config, the crate's config and the context manager move
+    // together.
+    let native = match engine.cast::<QueryEngineCore>() {
+        Ok(core) => Some(core.get().engine("_calibrate_token_estimate")?.clone()),
+        Err(_) => None,
+    };
+    let effective: String = match &native {
+        Some(native) => native.effective_model_name(),
+        None => engine.getattr("effective_model_name")?.extract()?,
+    };
     if model != effective {
         return Ok(());
     }
-    let bound: String = engine
-        .getattr("_token_estimate_calibration_model")?
-        .extract()?;
+    let (bound, baseline): (String, f64) = match &native {
+        Some(native) => native.with_state_host(|s| {
+            (
+                s.token_estimate_calibration_model.clone(),
+                s.token_estimate_calibration_baseline,
+            )
+        }),
+        None => (
+            engine
+                .getattr("_token_estimate_calibration_model")?
+                .extract()?,
+            engine
+                .getattr("_token_estimate_calibration_baseline")?
+                .extract()?,
+        ),
+    };
     if bound != model {
-        let baseline: f64 = engine
-            .getattr("_token_estimate_calibration_baseline")?
-            .extract()?;
         set_calibration(engine, baseline, &model)?;
     }
     let rc = SharedLoopConstants::from_host(&engine.getattr("config")?.getattr("rc")?)?;

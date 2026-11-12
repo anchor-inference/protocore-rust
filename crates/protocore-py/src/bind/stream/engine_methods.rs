@@ -138,6 +138,18 @@ impl QueryEngineCore {
         Ok(())
     }
 
+    /// `engine.recovery_budget`: `self.run_state.ensure_recovery_budget(
+    /// self.config.rc)` - the run state's own object, the one the turn's
+    /// recoveries draw from.
+    #[getter]
+    fn recovery_budget<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        let engine = slf.as_any();
+        let rc = engine.getattr("config")?.getattr("rc")?;
+        engine
+            .getattr("run_state")?
+            .call_method1("ensure_recovery_budget", (rc,))
+    }
+
     /// `reset_recovery_state()`: the per-message recovery flags.
     fn reset_recovery_state(slf: &Bound<'_, Self>) -> PyResult<()> {
         slf.get()
