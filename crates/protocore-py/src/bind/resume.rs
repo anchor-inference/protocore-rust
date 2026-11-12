@@ -16,11 +16,15 @@
 //! * [`history_marker`] - what the session store holds as the engine knows
 //!   it (the persisted-history marker, its epoch, the session-state notice);
 //! * [`interrupts`] - what the run is waiting for (`pending_interrupts`, the
-//!   parks and releases).
+//!   parks and releases);
+//! * [`answer`] - `answer_pending`, the engine's and the module's;
+//! * [`background`] - the wake check's names and the detach latch.
 
 use pyo3::prelude::*;
 
+mod answer;
 mod awaiting;
+mod background;
 mod dataclass;
 mod engine_methods;
 mod history_marker;
@@ -36,5 +40,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     engine_methods::register(m)?;
     history_marker::register(m)?;
     interrupts::register(m)?;
+    answer::register(m)?;
+    background::register(m)?;
     Ok(())
 }
